@@ -18,7 +18,8 @@
 # the app no longer fits its partition; web flasher boards are packaged to
 # out/<board>/. Every board is built even when an earlier one fails, from the
 # same clean state a fresh checkout has; the exit status says whether all of
-# them built. BUILD_TIMEOUT_S caps each board's build.
+# them built. BUILD_TIMEOUT_S caps each board's build. What the
+# workflow's memory reports read is kept in build-membrowse/<board>/.
 set -uo pipefail
 : "${BOARDS:?}"
 limit=${BUILD_TIMEOUT_S:-900}
@@ -40,6 +41,8 @@ while IFS=$'\t' read -r -u 3 board target overlays; do   # fd 3: the builds may 
     rc=$?
     t=$(( $(date +%s) - s ))
     if [ $rc = 0 ]; then
+        mkdir -p "build-membrowse/$board" && cp build/muse-gadget.{elf,map} build/partition_table/partition-table.bin \
+            build/esp-idf/esp_system/ld/{memory,sections}.ld "build-membrowse/$board/"
         if NAME=$(BOARD="$board" python3 -c 'import json, os; print(next((b["name"] for b in json.load(open("../web-flasher/boards.json")) if b["board"] == os.environ["BOARD"]), ""))'); then
             if [ -n "$NAME" ]; then
                 # The manifest's version is the image's own, what the gadget reports.

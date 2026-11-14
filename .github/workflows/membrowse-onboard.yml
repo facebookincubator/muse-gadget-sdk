@@ -1,0 +1,75 @@
+name: Onboard to MemBrowse
+
+# Builds past commits to give boards a memory history. New commits are reported
+# by the ESP32 firmware workflow's own builds.
+on:
+  workflow_dispatch:
+    inputs:
+      num_commits:
+        description: 'Number of commits to process'
+        required: true
+        default: '65'   # each commit is built; more can exceed the 6 h job limit
+        type: string
+      boards:
+        description: 'Boards to process, space-separated (names from esp32.yml; empty: all)'
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  load-targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Load the board list from esp32.yml, one board per job
+        id: targets
+        env:
+          BOARDS: ${{ inputs.boards }}
+        run: |
+          sed -n "/<<'BOARDS'/,/^ *BOARDS\$/{//!p}" .github/workflows/esp32.yml |
+            python3 .github/esp32/matrix.py --per-group 1 |
+            jq -c '(env.BOARDS | split(" ") - [""]) as $only
+              | {include: [.include[].boards[] | select($only == [] or IN(.board; $only[]))]}
+              | "matrix=\(.)"' -r >> "$GITHUB_OUTPUT"
+
+  onboard:
+    name: onboard (${{ matrix.board }})
+    needs: load-targets
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.load-targets.outputs.matrix) }}
+    env:
+      # As in esp32.yml's build jobs, so both build the same image.
+      IDF_PATH: /home/runner/esp-idf
+      IDF_TOOLS_PATH: /home/runner/.espressif
+      IDF_PATH_FORCE: "1"   # the build script runs in sh, where export.sh can't find its own path
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # onboarding checks out past commits
+
+      - name: Set up ESP-IDF (esp32.yml's release)
+        run: |
+          idf() { sed -n "s/^  IDF_$1: //p" .github/workflows/esp32.yml; }
+          .github/esp32/setup_idf.sh "$(idf VERSION)" "$(idf COMMIT)" "${{ matrix.target }}"
+
+      - uses: membrowse/membrowse-action/onboard-action@v1
+        with:
+          target_name: ${{ matrix.target }}/${{ matrix.board }}
+          num_commits: ${{ inputs.num_commits }}
+          build_script: >-
+            cd esp32 && . "$IDF_PATH/export.sh" > /dev/null &&
+            idf.py -B build -DIDF_TARGET=${{ matrix.target }} -DSDKCONFIG=build/sdkconfig
+            "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults${{ matrix.overlays }}" build
+          elf: esp32/build/muse-gadget.elf
+          ld: esp32/build/esp-idf/esp_system/ld/memory.ld esp32/build/esp-idf/esp_system/ld/sections.ld
+          map_file: esp32/build/muse-gadget.map
+          partition_table: esp32/build/partition_table/partition-table.bin
+          api_key: ${{ secrets.MEMBROWSE_API_KEY }}
+          api_url: ${{ vars.MEMBROWSE_API_URL }}

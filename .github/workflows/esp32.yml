@@ -591,6 +591,66 @@ jobs:
           path: /home/runner/.ccache
           key: ${{ steps.keys.outputs.ccache }}-${{ github.sha }}
 
+      # Memory reports from the builds above, also when another board failed; they
+      # never fail the job. The action reports one board: one step for each board
+      # of a group (matrix.py's --per-group, 3). Pull requests from forks have no
+      # key and upload without one.
+      - name: Make the memory reports' directories
+        if: ${{ !cancelled() }}
+        env:
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: |
+          # The action writes $RUNNER_TEMP/membrowse_<target name>.json, and the names are <chip>/<board>.
+          for target in ${TARGETS//,/ }; do mkdir -p "$RUNNER_TEMP/membrowse_$target"; done
+
+      - name: Memory report (${{ matrix.boards[0].board }})
+        if: ${{ !cancelled() && matrix.boards[0] && github.event_name != 'workflow_dispatch' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: membrowse/membrowse-action@6120a4a73aba1449912dd42469cbc11af55e6769 # v1.4.1
+        with:
+          target_name: ${{ matrix.boards[0].target }}/${{ matrix.boards[0].board }}
+          elf: esp32/build-membrowse/${{ matrix.boards[0].board }}/muse-gadget.elf
+          ld: esp32/build-membrowse/${{ matrix.boards[0].board }}/memory.ld esp32/build-membrowse/${{ matrix.boards[0].board }}/sections.ld
+          map_file: esp32/build-membrowse/${{ matrix.boards[0].board }}/muse-gadget.map
+          partition_table: esp32/build-membrowse/${{ matrix.boards[0].board }}/partition-table.bin
+          api_key: ${{ secrets.MEMBROWSE_API_KEY }}
+          api_url: ${{ vars.MEMBROWSE_API_URL }}
+          dont_fail_on_alerts: true
+          verbose: INFO
+
+      - name: Memory report (${{ matrix.boards[1].board }})
+        if: ${{ !cancelled() && matrix.boards[1] && github.event_name != 'workflow_dispatch' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: membrowse/membrowse-action@6120a4a73aba1449912dd42469cbc11af55e6769 # v1.4.1
+        with:
+          target_name: ${{ matrix.boards[1].target }}/${{ matrix.boards[1].board }}
+          elf: esp32/build-membrowse/${{ matrix.boards[1].board }}/muse-gadget.elf
+          ld: esp32/build-membrowse/${{ matrix.boards[1].board }}/memory.ld esp32/build-membrowse/${{ matrix.boards[1].board }}/sections.ld
+          map_file: esp32/build-membrowse/${{ matrix.boards[1].board }}/muse-gadget.map
+          partition_table: esp32/build-membrowse/${{ matrix.boards[1].board }}/partition-table.bin
+          api_key: ${{ secrets.MEMBROWSE_API_KEY }}
+          api_url: ${{ vars.MEMBROWSE_API_URL }}
+          dont_fail_on_alerts: true
+          verbose: INFO
+
+      - name: Memory report (${{ matrix.boards[2].board }})
+        if: ${{ !cancelled() && matrix.boards[2] && github.event_name != 'workflow_dispatch' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: membrowse/membrowse-action@6120a4a73aba1449912dd42469cbc11af55e6769 # v1.4.1
+        with:
+          target_name: ${{ matrix.boards[2].target }}/${{ matrix.boards[2].board }}
+          elf: esp32/build-membrowse/${{ matrix.boards[2].board }}/muse-gadget.elf
+          ld: esp32/build-membrowse/${{ matrix.boards[2].board }}/memory.ld esp32/build-membrowse/${{ matrix.boards[2].board }}/sections.ld
+          map_file: esp32/build-membrowse/${{ matrix.boards[2].board }}/muse-gadget.map
+          partition_table: esp32/build-membrowse/${{ matrix.boards[2].board }}/partition-table.bin
+          api_key: ${{ secrets.MEMBROWSE_API_KEY }}
+          api_url: ${{ vars.MEMBROWSE_API_URL }}
+          dont_fail_on_alerts: true
+          verbose: INFO
+
       # Boards listed in web-flasher/boards.json also go on the web flasher.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
