@@ -1198,6 +1198,10 @@ static bool complete_setup_and_stop_ble(const char *reason, uint32_t session_gen
     return true;
 }
 
+// The restart task's stack: muse_restart() runs on it, the links' close (the pre-restart hook) and esp_restart's
+// shutdown handlers (the radios) included. 2048 bytes overflowed in a setup reset's restart.
+#define RESTART_TASK_STACK 4096
+
 static void restart_task(void *arg) {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -2041,7 +2045,7 @@ static void on_provision(const char *ssid, const char *password,
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
     vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone
-    if (xTaskCreate(restart_task, "restart", 2048, NULL, 3, NULL) != pdPASS) {
+    if (xTaskCreate(restart_task, "restart", RESTART_TASK_STACK, NULL, 3, NULL) != pdPASS) {
         muse_restart(MUSE_RESTART_SETUP);
     }
 #endif
@@ -2542,7 +2546,7 @@ static void finish_precleared_setup_reset_with_gate_held(const char *source) {
 }
 
 static void restart_after_setup_reset(void) {
-    if (xTaskCreate(restart_task, "restart", 2048, NULL, 3, NULL) != pdPASS) {
+    if (xTaskCreate(restart_task, "restart", RESTART_TASK_STACK, NULL, 3, NULL) != pdPASS) {
         stack_monitor_record(NULL);
         muse_restart(MUSE_RESTART_SETUP);
     }
