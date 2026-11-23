@@ -106,6 +106,25 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
 }
 void muse_avatar_motion_enable(bool enabled) { atomic_store(&s_enabled,enabled); if(!enabled) {atomic_store(&s_want,-1);publish(NULL);} else {atomic_store(&s_failed,false);atomic_store(&s_retry_after,0);} }
 static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
+#if defined(CONFIG_MUSE_AVATAR_ANIMATIONS_PACK)
+    /* A development pack built into the app (MUSE_AVATAR_ANIMATIONS_PACK).
+     * It has no paired-VM binding and plays whatever the current avatar, so
+     * it is checked against its own source field; the parse still validates
+     * every length and CRC before the decoder sees a byte. */
+    if(CONFIG_MUSE_AVATAR_ANIMATIONS_PACK[0]) {
+        extern const uint8_t pack_start[] asm("_binary_avatar_motion_mav_start");
+        extern const uint8_t pack_end[] asm("_binary_avatar_motion_mav_end");
+        size_t size=(size_t)(pack_end-pack_start);
+        (void)source;(void)binding;
+        uint8_t *data=size>96 && size<=MUSE_AVATAR_PACK_MAX &&
+            heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
+            heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+        if(!data) return NULL;
+        memcpy(data,pack_start,size);
+        if(!muse_avatar_pack_parse(data,size,data+28,p)) {heap_caps_free(data);return NULL;}
+        return data;
+    }
+#endif
     if(!muse_avatar_files_mount()) return NULL;
     FILE *f=fopen(PACK_FILE,"rb");if(!f)return NULL;
     uint8_t stored_binding[32];

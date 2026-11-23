@@ -295,6 +295,16 @@ if(CONFIG_MUSE_ENABLED)
     endif()
     if(CONFIG_MUSE_AVATAR_ANIMATIONS)
         list(APPEND srcs "muse_avatar_motion.c" "muse_avatar_pack.c")
+        if(CONFIG_MUSE_AVATAR_ANIMATIONS_PACK)
+            if(NOT EXISTS "${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}")
+                message(FATAL_ERROR "CONFIG_MUSE_AVATAR_ANIMATIONS_PACK: no pack at "
+                        "\"${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}\" (make one with "
+                        "tools/muse/avatar_clips.py convert --unbound, or leave it empty)")
+            endif()
+            # A fixed name gives a fixed symbol: _binary_avatar_motion_mav_start.
+            configure_file("${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}" "${CMAKE_CURRENT_BINARY_DIR}/avatar_motion.mav" COPYONLY)
+            list(APPEND embed "${CMAKE_CURRENT_BINARY_DIR}/avatar_motion.mav")
+        endif()
     endif()
     if(CONFIG_MUSE_VIDEO)
         list(APPEND srcs "muse_yuv.c")
