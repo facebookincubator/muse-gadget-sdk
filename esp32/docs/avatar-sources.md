@@ -113,7 +113,17 @@ The loader accepts static WebP, at most 512 KiB encoded and 2048 pixels on eithe
 source edge. It scales directly into bounded output rather than allocating a
 full source-sized RGBA image. Opaque output is at most 466 × 466 RGB565. Images
 with alpha use at most 320 pixels per edge and composite onto black. Animated
-WebP and other input formats are outside this release.
+WebP is not supported.
+
+It also accepts JPEG, baseline or progressive, at most 512 KiB encoded and
+4096 pixels on either edge: the stock 3D avatars' stills are 1600 × 1600
+progressive JPEGs. The chip's JPEG decoders are baseline-only, so these use
+[stb_image](../licenses/stb_image.txt), which has no scaled decode: a
+progressive JPEG peaks at about 6 bytes per source pixel in PSRAM (about
+15 MiB for 1600 × 1600) before it is area-averaged to at most 466 × 466
+RGB565. A board without that much free PSRAM reports `no_memory` instead of
+decoding. A JPEG's size is not in its header, so the range reader stops at
+the first short range, a 200, or a 416 after the end-of-image marker.
 
 Phone animation assets need a separate conversion and playback contract. The
 examined phone MP4 uses 720 × 720 H.264 High profile. The existing small video
@@ -198,6 +208,7 @@ Development validation on November 19, 2026:
 | UI simulator | 44 sanitizer checks pass, including source changes, pinned strip reads, petting, volume gestures, voice display states, settings geometry, and sleep/wake. |
 | Host adapters | Metadata bounds, cache corruption/interrupted writes, settings failures, request cancellation/late callbacks, and strip rendering pass under ASan/UBSan. |
 | WebP decoder | RGB565 ordering, alpha, scaled decoding, budget failure, truncated input, and animation rejection pass against the pinned real decoder under sanitizers. |
+| JPEG decoder | RGB565 ordering, 1600 px progressive scaled decoding, the up-front PSRAM refusal, every truncation, and non-JPEG input pass under sanitizers (`tests/avatar_jpeg`). |
 | Broad ESP32 host suite | 1,555 tests executed with 11 optional-dependency skips. The sole failure, a new log-tag namespace, was corrected and its module passed on rerun. The new request-owner harness also passes separately. |
 
 Before enabling a shipping board default or calling this production-ready,
@@ -235,6 +246,9 @@ python3 -m unittest discover -s tests -p test_avatar_render.py
 cmake -S tests/avatar_webp -B build-host-avatar-webp -G Ninja
 cmake --build build-host-avatar-webp
 ctest --test-dir build-host-avatar-webp --output-on-failure
+cmake -S tests/avatar_jpeg -B build-host-avatar-jpeg -G Ninja
+cmake --build build-host-avatar-jpeg
+ctest --test-dir build-host-avatar-jpeg --output-on-failure
 ```
 
 The model harness needs cJSON from an IDF configure/build. The simulator's

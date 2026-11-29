@@ -110,6 +110,9 @@ jobs:
             cmake -S tests/avatar_webp -B build-host-avatar-webp -G Ninja
             cmake --build build-host-avatar-webp --parallel 2
             ctest --test-dir build-host-avatar-webp --output-on-failure
+            cmake -S tests/avatar_jpeg -B build-host-avatar-jpeg -G Ninja
+            cmake --build build-host-avatar-jpeg --parallel 2
+            ctest --test-dir build-host-avatar-jpeg --output-on-failure
 
   simulator:
     name: UI simulator (${{ matrix.name }})

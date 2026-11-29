@@ -29,6 +29,7 @@
 #include "avatar_identity.h"
 #include "avatar_request.h"
 #include "avatar_webp.h"
+#include "avatar_jpeg.h"
 #include "avatar_cache.h"
 #include "config_store.h"
 #include "image_fetch.h"
@@ -259,7 +260,8 @@ static avatar_response_t *get(const char *path, const char *const *headers, size
     return avatar_request_get(path, headers, cap, generation, &ops);
 }
 /* path is the still's Gadget API URL, checked by avatar_identity_parse. */
-static uint8_t *fetch_webp(const char *path, unsigned generation, size_t *len) {
+static uint8_t *fetch_webp(const char *path, unsigned generation, size_t *len, bool *jpeg) {
+    *jpeg = false;
     if (!avatar_identity_url_ok(path, sizeof(s_identity.path))) return NULL;
     char *url = strdup(path);
     if (!url) return NULL;
@@ -273,9 +275,24 @@ static uint8_t *fetch_webp(const char *path, unsigned generation, size_t *len) {
         const char *headers[] = {"Range", range, NULL};
         atomic_fetch_add(&s_file_reads, 1);
         avatar_response_t *r = get(url, headers, want, generation);
+        if (!r && *jpeg && offset >= 2 && encoded[offset - 2] == 0xFF && encoded[offset - 1] == 0xD9) {
+            /* A JPEG whose size is a whole number of ranges ends with a 416
+             * for the range past it; it's all in once its EOI is. */
+            free(url); *len = offset; return encoded;
+        }
         if (!r) break;
         bool ok = r->len > 0 && (r->status == 206 || (r->status == 200 && offset == 0));
-        if (ok && !encoded) {
+        if (ok && !encoded && r->len >= 3 && r->body[0] == 0xFF && r->body[1] == 0xD8 && r->body[2] == 0xFF) {
+            /* A baseline or progressive JPEG (the stock avatars' stills are
+             * progressive). Its size isn't in its header: read up to the
+             * WebP cap and stop at the first short range. */
+            *jpeg = true;
+            total = 512 * 1024;
+            size_t live = avatar_webp_live_bytes();
+            if (live < AVATAR_PEAK && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > AVATAR_PEAK - live + AVATAR_RESERVE)
+                encoded = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!encoded) ok = false;
+        } else if (ok && !encoded) {
             ok = r->len >= 12 && !memcmp(r->body, "RIFF", 4) && !memcmp(r->body + 8, "WEBP", 4);
             if (ok) {
                 uint32_t n = (uint32_t)r->body[4] | (uint32_t)r->body[5] << 8 |
@@ -288,11 +305,16 @@ static uint8_t *fetch_webp(const char *path, unsigned generation, size_t *len) {
                 if (!encoded) ok = false;
             }
         }
-        if (ok) ok = r->len <= total - offset && (r->status != 206 || r->len == want || r->len == total - offset);
+        if (ok) ok = r->len <= total - offset && (*jpeg || r->status != 206 || r->len == want || r->len == total - offset);
+        bool short_read = ok && r->len < want, whole = ok && r->status == 200;
         if (ok) { memcpy(encoded + offset, r->body, r->len); offset += r->len; atomic_fetch_add(&s_bytes_received, r->len); }
         avatar_request_release(r);
         if (!ok) break;
-        if (offset == total) { free(url); *len = total; return encoded; }
+        if (*jpeg && (short_read || whole)) { free(url); *len = offset; return encoded; }
+        if (offset == total) {
+            if (*jpeg) break;   /* a JPEG over the cap */
+            free(url); *len = total; return encoded;
+        }
     }
     free(url); heap_caps_free(encoded); return NULL;
 }
@@ -401,10 +423,12 @@ static bool sync_once(unsigned generation) {
         atomic_store(&s_status, "Up to date"); return true;
     }
     size_t len = 0;
-    uint8_t *bytes = fetch_webp(identity.path, generation, &len);
+    bool jpeg = false;
+    uint8_t *bytes = fetch_webp(identity.path, generation, &len, &jpeg);
     if (!bytes) return false;
     avatar_webp_result_t decoded;
-    bool ok = avatar_webp_decode(bytes, len, 466, AVATAR_PEAK - len - 16 * 1024, &decoded);
+    bool ok = jpeg ? avatar_jpeg_decode(bytes, len, 466, &decoded)
+                   : avatar_webp_decode(bytes, len, 466, AVATAR_PEAK - len - 16 * 1024, &decoded);
     heap_caps_free(bytes);
     atomic_store(&s_last_peak, decoded.peak_bytes + len + 16 * 1024);
     if (!ok) {
