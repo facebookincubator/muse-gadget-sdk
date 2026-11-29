@@ -16,5 +16,6 @@
 # Orbit supplies its own bootloader and partition table.
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
+# The image ships without an SDK token: set it over the USB console.
 CONFIG_GADGET_SDK_TOKEN=""
 CONFIG_GADGET_SDK_TOKEN_WARN=n

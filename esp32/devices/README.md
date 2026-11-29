@@ -783,17 +783,22 @@ and can show a black screen when installed from Orbit. To build an app for
 Orbit, activate ESP-IDF v6.0.3 and run this from `esp32/`:
 
 ```sh
-idf.py -B build-muse-cardputer-adv-orbit -DIDF_TARGET=esp32s3 \
-  -DSDKCONFIG=build-muse-cardputer-adv-orbit/sdkconfig \
+idf.py -B build-muse-m5stack-cardputer-adv-orbit -DIDF_TARGET=esp32s3 \
+  -DSDKCONFIG=build-muse-m5stack-cardputer-adv-orbit/sdkconfig \
   -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv;devices/sdkconfig.muse-m5stack-cardputer-adv-orbit" \
   app
 ```
 
-Copy `build-muse-cardputer-adv-orbit/muse-gadget.bin` to the SD card and
-install it from Orbit's SD menu. Provision the SDK token over the USB
-console using the [ESP32 setup guide](../README.md#2-build), then
-pair through the Muse app to configure Wi-Fi. Use a cold power cycle to
-return to Orbit.
+Copy `build-muse-m5stack-cardputer-adv-orbit/muse-gadget.bin` to the SD card
+and install it from Orbit's SD menu. Don't flash this build over USB: that
+replaces Orbit's bootloader and partition table. Provision the SDK token over
+the USB console using the [ESP32 setup guide](../README.md#2-build), then
+pair through the Muse app to configure Wi-Fi. A cold power cycle starts Orbit
+again; press Enter during its countdown to open its menu.
+
+Muse keeps its pairing data, SDK token and Wi-Fi credentials in Orbit's NVS
+partition, which Orbit and every app it installs can read, and which Orbit's
+Format NVS erases.
 
 ## Espressif ESP-Mosaico (experimental)
 
