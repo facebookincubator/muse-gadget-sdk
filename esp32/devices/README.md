@@ -1068,6 +1068,7 @@ board's overlays, in order:
 | SenseCAP Watcher | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-sensecap-watcher`](sdkconfig.muse-sensecap-watcher) | by hand |
 | SenseCAP Watcher, Muse Gadget (SCW1) | `esp32s3` | the Watcher's, then [`devices/sdkconfig.muse-sensecap-watcher-gadget`](sdkconfig.muse-sensecap-watcher-gadget) | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer ADV, Launcher Orbit app | `esp32s3` | the Cardputer ADV's, then [`devices/sdkconfig.muse-m5stack-cardputer-adv-orbit`](sdkconfig.muse-m5stack-cardputer-adv-orbit) | by hand, `app` only (see [Launcher Orbit](#launcher-orbit)) |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-sticks3`](sdkconfig.muse-m5stack-sticks3) | by hand |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-crowpanel-advance-43`](sdkconfig.muse-crowpanel-advance-43) | `tools/muse/board.sh build crowpanel-43` |
