@@ -1088,7 +1088,7 @@ For the optional My Muse avatar source (full-UI boards with PSRAM), add
 [`devices/sdkconfig.muse-avatar-sync`](sdkconfig.muse-avatar-sync) after the
 board's overlays, then
 [`devices/sdkconfig.muse-avatar-animations`](sdkconfig.muse-avatar-animations)
-for its experimental phone clips (ESP32-S3 only). See
+for its experimental phone clips (ESP32-S3 and S31). See
 [avatar sources](../docs/avatar-sources.md).
 
 To flash, add `-p PORT flash` with the same arguments. Boards with the full UI need 16 MB
