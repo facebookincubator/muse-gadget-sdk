@@ -35,7 +35,7 @@ menu "Muse"
 
     config MUSE_AVATAR_ANIMATIONS
         bool "Experimental phone-avatar clip playback"
-        depends on MUSE_AVATAR_SYNC && IDF_TARGET_ESP32S3
+        depends on MUSE_AVATAR_SYNC && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31)
         default n
         help
             Adds bounded local H.264 clip packs to My Muse, rendered in the
@@ -43,6 +43,20 @@ menu "Muse"
             Missing interactive clips keep the personal image with local
             feedback. This does not provide a personal face or mouth rig.
             No camera view, Wi-Fi listener, or video transport is enabled.
+
+    config MUSE_AVATAR_ANIMATIONS_PACK
+        string "Clip pack built into the app (development)"
+        depends on MUSE_AVATAR_ANIMATIONS
+        default ""
+        help
+            Absolute path to a pack from tools/muse/avatar_clips.py convert,
+            embedded in the app and played instead of an installed pack. For
+            boards without a files partition or a USB console to install one
+            (the ESP-Mosaico's Vibe Mode 0.2 layout). It is played whatever
+            the current avatar, so rebuild after a daily avatar change. The
+            pack holds a personal avatar: keep it out of the source tree, and
+            don't give anyone an image built with it (clearing the avatar,
+            unpairing or a factory reset doesn't remove it). Empty embeds none.
 
     # Always present in sdkconfig.json, including when the bool is disabled.
     # The component manager resolves manifests before all managed Kconfigs.

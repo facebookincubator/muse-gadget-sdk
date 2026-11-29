@@ -245,7 +245,7 @@ standard CTest run includes the avatar UI and settings tests. Follow
 ## Phone animation development preview
 
 `CONFIG_MUSE_AVATAR_ANIMATIONS` is a separate, default-off build option. It
-requires avatar sync and the ESP32-S3. It reuses the bounded H.264 decoder,
+requires avatar sync and the ESP32-S3 or ESP32-S31. It reuses the bounded H.264 decoder,
 without enabling Phone camera, its full-screen view, a TCP listener, mDNS, or
 VP8. The preview renders decoded RGB565 frames through the existing home
 canvas and strip ownership protocol.
@@ -328,6 +328,32 @@ sync remains automatic and does not depend on the computer. Automatic daily
 animation derivation on the Muse VM is **not implemented**. It needs a defined
 conversion/manifest contract and separate validation; do not modify the daily
 avatar prompt merely to hide this limitation.
+
+### Boards without a USB console or files partition
+
+The ESP-Mosaico has neither: its USB-C port carries ESP-Iris, whose bench
+console takes UI and settings lines but not the avatar tools' commands, and
+its Vibe Mode 0.2 layout has no files partition. There, convert MP4s you already have
+without an export manifest, and build the pack into the app:
+
+```sh
+python3 tools/muse/avatar_clips.py convert --unbound --directory /tmp/muse-clips --output /tmp/muse-preview.mav --edge 240 --fps 16 --clips idle waking working
+```
+
+with `idle.mp4`, `waking.mp4` and so on in that directory, then in the build
+directory's `sdkconfig`:
+
+```text
+CONFIG_MUSE_AVATAR_ANIMATIONS_PACK="/tmp/muse-preview.mav"
+```
+
+The built-in pack has no paired-VM binding and plays whatever the current
+avatar is, so rebuild after a daily avatar change. Clearing the avatar,
+unpairing or a factory reset doesn't remove it: the image carries your avatar,
+so don't give anyone a build with it. Each pack is still
+validated in full (every length and CRC) before decoding. On an ESP-Mosaico
+v1.2, a 240 px, 16 fps pack decoded in about 27 ms a frame at idle, keeping
+the clip's pace.
 
 ### Runtime and diagnostics
 

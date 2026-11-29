@@ -295,6 +295,21 @@ if(CONFIG_MUSE_ENABLED)
     endif()
     if(CONFIG_MUSE_AVATAR_ANIMATIONS)
         list(APPEND srcs "muse_avatar_motion.c" "muse_avatar_pack.c")
+        if(NOT "${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}" STREQUAL "")
+            # Absolute only: if(EXISTS) would read a relative path from the build
+            # directory and configure_file from this one.
+            if(NOT IS_ABSOLUTE "${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}" OR NOT EXISTS "${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}")
+                message(FATAL_ERROR "CONFIG_MUSE_AVATAR_ANIMATIONS_PACK: no pack at "
+                        "\"${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}\" (an absolute path to one made with "
+                        "tools/muse/avatar_clips.py convert --unbound, or leave it empty)")
+            endif()
+            # A fixed name gives a fixed symbol: _binary_avatar_motion_mav_start.
+            configure_file("${CONFIG_MUSE_AVATAR_ANIMATIONS_PACK}" "${CMAKE_CURRENT_BINARY_DIR}/avatar_motion.mav" COPYONLY)
+            list(APPEND embed "${CMAKE_CURRENT_BINARY_DIR}/avatar_motion.mav")
+            # The C refers to the pack's symbols only when it is embedded, at any
+            # optimization level.
+            set_source_files_properties("muse_avatar_motion.c" PROPERTIES COMPILE_DEFINITIONS "MUSE_AVATAR_BUILTIN_PACK=1")
+        endif()
     endif()
     if(CONFIG_MUSE_VIDEO)
         list(APPEND srcs "muse_yuv.c")

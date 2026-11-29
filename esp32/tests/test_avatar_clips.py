@@ -147,6 +147,19 @@ class AvatarClips(unittest.TestCase):
             self.assertEqual(len(units),16)
             path=Path(tmp)/'real.mav';path.write_bytes(clips.make_pack(bytes(32),{'idle':units,'working':units}))
             self.run_harness(self.compile(tmp,DECODE,True),path)
+    def test_unbound_conversion_for_a_built_in_pack(self):
+        if not shutil.which('ffmpeg'):self.skipTest('ffmpeg required for actual conversion integration')
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','testsrc2=size=480x480:rate=24',
+                '-t','1','-an','-c:v','libx264','-profile:v','high','-pix_fmt','yuv420p',str(directory/'idle.mp4')],check=True,capture_output=True)
+            # No manifest, and a clip that isn't there is left out.
+            clips.convert(directory,directory/'built-in.mav',['idle','working'],240,16,'ffmpeg',unbound=True)
+            data=(directory/'built-in.mav').read_bytes()
+            self.assertEqual(data[:8],b'MAVPK01\0')
+            self.assertEqual(data[28:60],bytes(32))
+            self.assertEqual(int.from_bytes(data[20:24],'little'),1)
+            self.run_harness(self.compile(tmp,DECODE,True),directory/'built-in.mav')
     def test_usb_export_busy_retry_and_exact_range_eof(self):
         data=bytes(range(256))*32
         class Board:
