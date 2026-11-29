@@ -337,7 +337,7 @@ its Vibe Mode 0.2 layout has no files partition. There, convert MP4s you already
 without an export manifest, and build the pack into the app:
 
 ```sh
-python3 tools/muse/avatar_clips.py convert --unbound --directory /tmp/muse-clips --output /tmp/muse-preview.mav --clips idle waking working
+python3 tools/muse/avatar_clips.py convert --unbound --directory /tmp/muse-clips --output /tmp/muse-preview.mav --edge 240 --fps 16 --clips idle waking working
 ```
 
 with `idle.mp4`, `waking.mp4` and so on in that directory, then in the build
@@ -348,7 +348,9 @@ CONFIG_MUSE_AVATAR_ANIMATIONS_PACK="/tmp/muse-preview.mav"
 ```
 
 The built-in pack has no paired-VM binding and plays whatever the current
-avatar is, so rebuild after a daily avatar change. Each pack is still
+avatar is, so rebuild after a daily avatar change. Clearing the avatar,
+unpairing or a factory reset doesn't remove it: the image carries your avatar,
+so don't give anyone a build with it. Each pack is still
 validated in full (every length and CRC) before decoding. On an ESP-Mosaico
 v1.2, a 240 px, 16 fps pack decoded in about 27 ms a frame at idle, keeping
 the clip's pace.

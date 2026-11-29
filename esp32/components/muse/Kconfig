@@ -54,8 +54,9 @@ menu "Muse"
             boards without a files partition or a USB console to install one
             (the ESP-Mosaico's Vibe Mode 0.2 layout). It is played whatever
             the current avatar, so rebuild after a daily avatar change. The
-            pack holds a personal avatar: keep it out of the source tree.
-            Empty embeds none.
+            pack holds a personal avatar: keep it out of the source tree, and
+            don't give anyone an image built with it (clearing the avatar,
+            unpairing or a factory reset doesn't remove it). Empty embeds none.
 
     # Always present in sdkconfig.json, including when the bool is disabled.
     # The component manager resolves manifests before all managed Kconfigs.
