@@ -361,5 +361,6 @@ bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms)
     l.why = why;
     l.delay_ms = delay_ms;
     BaseType_t c = core >= 0 && core < portNUM_PROCESSORS ? core : tskNO_AFFINITY;
-    return xTaskCreatePinnedToCore(later_task, "muse_restart", 3072, &l, configMAX_PRIORITIES - 2, NULL, c) == pdPASS;
+    return xTaskCreatePinnedToCore(later_task, "muse_restart", MUSE_RESTART_TASK_STACK, &l, configMAX_PRIORITIES - 2,
+                                   NULL, c) == pdPASS;
 }
