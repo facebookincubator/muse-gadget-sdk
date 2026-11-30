@@ -1852,8 +1852,8 @@ static char *build_register_json(void) {
                            "and the agent's name."
                          : "Clear the image and bring back the animation and "
                            "the agent's name.";
-        // 2 bits are four inks on the Waveshare 1.54G, four grays elsewhere.
-#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G
+        // These two panel families have four inks instead of four grays.
+#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G || CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
         bool inks4 = bits == 2;
 #else
         bool inks4 = false;
