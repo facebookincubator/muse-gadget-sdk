@@ -3045,7 +3045,9 @@ static void safe_serial_task(void *arg)
 esp_err_t muse_input_safe_console_start(void)
 {
     /* Internal stack, as the console's (muse_stack.h). */
-    return xTaskCreate(safe_serial_task, "muse_safe_con", 3072, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_FAIL;
+    return xTaskCreate(safe_serial_task, "muse_safe_con", MUSE_RESTART_TASK_STACK, NULL, 5, NULL) == pdPASS
+               ? ESP_OK
+               : ESP_FAIL;
 }
 
 bool muse_input_console_line(char *line)

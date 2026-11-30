@@ -22,3 +22,4 @@
 
 typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP } muse_restart_why_t;
 #define muse_restart(why) ((void)(why), esp_restart())
+#define MUSE_RESTART_TASK_STACK 4096
