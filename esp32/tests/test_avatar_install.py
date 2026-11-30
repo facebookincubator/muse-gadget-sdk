@@ -19,6 +19,7 @@ test renderers (flat squares, not anyone's avatar), with a fake board."""
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -110,6 +111,11 @@ def setUpModule():
         patcher = mock.patch.object(target, name, value)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
+    env = mock.patch.dict(os.environ)   # a build option left set in your shell doesn't reach the tests
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+    for var, _ in avatar.PROFILE_ENV:
+        os.environ.pop(var, None)
 
 
 def renderer(colour, body=""):
@@ -459,19 +465,47 @@ class SameConfiguration(unittest.TestCase):
         self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_build_dirs_follow_board_sh(self):
-        # board.sh adds -video, -mirror, then -bench; an empty variable is unset to it.
+        # board.sh adds each option's suffix in its own order; an empty variable is unset to it.
         for env, suffix in (({}, ""), ({"MUSE_BENCH": "1"}, "-bench"), ({"MUSE_VIDEO": "1"}, "-video"),
                             ({"MUSE_MIRROR": "1"}, "-mirror"),
                             ({"MUSE_VIDEO": "1", "MUSE_BENCH": "1"}, "-video-bench"),
                             ({"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}, "-video-mirror-bench"),
-                            ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": ""}, ""),
+                            ({"MUSE_WAKEWORD": "1"}, "-wakeword"), ({"MUSE_CAMERA": "1"}, "-camera"),
+                            ({"MUSE_APPS": "1"}, "-apps"), ({"MUSE_HID": "1"}, "-hid"),
+                            ({"MUSE_POWER_TEST": "1"}, "-power-test"),
+                            ({"MUSE_CAMERA": "1", "MUSE_WAKEWORD": "1", "MUSE_HID": "1", "MUSE_APPS": "1",
+                              "MUSE_MIRROR": "1"}, "-camera-wakeword-hid-apps-mirror"),
+                            ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": "", "MUSE_WAKEWORD": ""}, ""),
                             ({"MUSE_BENCH": "0"}, ""), ({"MUSE_VIDEO": "1", "MUSE_BENCH": "0"}, "-video")):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
-                for var in ("MUSE_VIDEO", "MUSE_MIRROR", "MUSE_BENCH"):
-                    if var not in env:
-                        os.environ.pop(var, None)
                 self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + suffix)
                 self.assertEqual(avatar.build_dir("echoear"), "build-muse-ostb-echoear-2st" + suffix)
+
+    def test_profile_env_follows_board_sh(self):
+        # board.sh's own build directory code, run in bash with every combination of the options it or avatar.py
+        # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
+        # A new or dropped option, or a change in a suffix, its order or what turns it on, fails here.
+        board = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        code = board[board.index('defaults="sdkconfig.defaults;'):board.index("log=/tmp/muse_build_")]
+        names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)) | {var for var, _ in avatar.PROFILE_ENV})
+        (self.root / "devices").mkdir()
+        for overlay in set(re.findall(r"sdkconfig\.muse-\$(?:power_)?profile-([\w-]+)", code)):
+            (self.root / "devices" / f"sdkconfig.muse-x-{overlay}").touch()   # board x has every overlay
+        cases = [{n: "1" for n, on in zip(names, bits) if on} for bits in itertools.product((0, 1), repeat=len(names))]
+        cases += [{n: v} for n in names for v in ("0", "")]
+        script = ("set -u\nb() {\nB=build-muse-x; profile=x; board=x\n" + code + 'echo "$B"\n}\n'
+                  f"while read -r line; do (unset {' '.join(names)}; for a in $line; do export \"$a\"; done; b) "
+                  "2>/dev/null || echo -; done\n")
+        lines = "".join(" ".join(f"{k}={v}" for k, v in env.items()) + "\n" for env in cases)
+        out = subprocess.run(["bash", "-c", script], input=lines, cwd=self.root, env={"PATH": os.environ["PATH"]},
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(len(out), len(cases))
+        for env, b in zip(cases, out):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                if b == "-":   # board.sh refuses it (power-test with video, say): there's no build to find
+                    self.assertGreater(len(env), 1, "board.sh refuses an option on its own")
+                    continue
+                self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + b[len("build-muse-x"):])
 
     def test_only_muse_bench_1_is_the_bench_build(self):
         # board.sh itself: MUSE_BENCH=0 (or empty) adds no bench overlay or -bench directory; 1 does. Its bench block
@@ -508,11 +542,9 @@ class SameConfiguration(unittest.TestCase):
     def test_the_flash_command_names_the_build_options(self):
         with mock.patch.dict(os.environ, {"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}):
             self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_VIDEO=1 MUSE_MIRROR=1 MUSE_BENCH=1 "))
-        with mock.patch.dict(os.environ, {}):
-            os.environ.pop("MUSE_VIDEO", None)
-            os.environ.pop("MUSE_MIRROR", None)
-            os.environ.pop("MUSE_BENCH", None)
-            self.assertNotIn("MUSE_", avatar.flash_command("s3", "PORT0"))
+        with mock.patch.dict(os.environ, {"MUSE_WAKEWORD": "1"}):
+            self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_WAKEWORD=1 "))
+        self.assertNotIn("MUSE_", avatar.flash_command("s3", "PORT0"))
 
     def test_without_a_build_of_yours_it_starts_from_the_defaults(self):
         self.expect_dir = "build-muse-waveshare-s3-175c"
@@ -617,6 +649,16 @@ class KeptBuild(unittest.TestCase):
         for a in argv:
             setattr(ap, a, True)
         avatar.run(ap)
+
+    def test_the_power_diagnostic_is_refused(self):
+        # Its firmware never starts the avatar: nothing is built or flashed, and your avatar stays.
+        with mock.patch.dict(os.environ, {"MUSE_POWER_TEST": "1"}), self.assertRaises(avatar.Stop) as stop:
+            self.run_tool()
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("MUSE_POWER_TEST", str(stop.exception))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.active_text(), GOOD_A)
+        self.assertFalse(os.path.exists(avatar.kept_dir("s3")))
 
     def test_no_flash_keeps_the_checked_build_and_says_how_to_flash_it(self):
         self.run_tool("no_flash")
