@@ -459,19 +459,40 @@ class SameConfiguration(unittest.TestCase):
         self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_build_dirs_follow_board_sh(self):
-        # board.sh adds -video, -mirror, then -bench; an empty variable is unset to it.
+        # board.sh adds the suffixes in PROFILE_ENV's order; an empty variable is unset to it.
         for env, suffix in (({}, ""), ({"MUSE_BENCH": "1"}, "-bench"), ({"MUSE_VIDEO": "1"}, "-video"),
                             ({"MUSE_MIRROR": "1"}, "-mirror"),
                             ({"MUSE_VIDEO": "1", "MUSE_BENCH": "1"}, "-video-bench"),
                             ({"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}, "-video-mirror-bench"),
-                            ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": ""}, ""),
+                            ({"MUSE_WAKEWORD": "1"}, "-wakeword"), ({"MUSE_CAMERA": "1"}, "-camera"),
+                            ({"MUSE_APPS": "1"}, "-apps"), ({"MUSE_HID": "1"}, "-hid"),
+                            ({"MUSE_POWER_TEST": "1"}, "-power-test"),
+                            ({"MUSE_CAMERA": "1", "MUSE_WAKEWORD": "1", "MUSE_HID": "1", "MUSE_APPS": "1",
+                              "MUSE_MIRROR": "1"}, "-camera-wakeword-hid-apps-mirror"),
+                            ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": "", "MUSE_WAKEWORD": ""}, ""),
                             ({"MUSE_BENCH": "0"}, ""), ({"MUSE_VIDEO": "1", "MUSE_BENCH": "0"}, "-video")):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
-                for var in ("MUSE_VIDEO", "MUSE_MIRROR", "MUSE_BENCH"):
+                for var, _ in avatar.PROFILE_ENV:
                     if var not in env:
                         os.environ.pop(var, None)
                 self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + suffix)
                 self.assertEqual(avatar.build_dir("echoear"), "build-muse-ostb-echoear-2st" + suffix)
+
+    def test_profile_env_follows_board_sh(self):
+        # Every build option board.sh turns on from the environment, and the build directory suffix it adds, in
+        # board.sh's order. A new one there needs adding to PROFILE_ENV, or avatar.py looks in the wrong build.
+        board = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        options, var = [], None
+        for line in board.splitlines():
+            opened = re.match(r'\s*if \[ (?:-n )?"\$\{(MUSE_\w+):-\}"', line)
+            if opened:
+                var = opened.group(1)
+            elif re.match(r"\s*fi\b", line):
+                var = None
+            suffix = re.search(r"\bB=\$B(-[\w-]+);", line)
+            if var and suffix:
+                options.append((var, suffix.group(1)))
+        self.assertEqual(tuple(options), avatar.PROFILE_ENV)
 
     def test_only_muse_bench_1_is_the_bench_build(self):
         # board.sh itself: MUSE_BENCH=0 (or empty) adds no bench overlay or -bench directory; 1 does. Its bench block
@@ -508,10 +529,14 @@ class SameConfiguration(unittest.TestCase):
     def test_the_flash_command_names_the_build_options(self):
         with mock.patch.dict(os.environ, {"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}):
             self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_VIDEO=1 MUSE_MIRROR=1 MUSE_BENCH=1 "))
+        with mock.patch.dict(os.environ, {"MUSE_WAKEWORD": "1"}):
+            for var, _ in avatar.PROFILE_ENV:
+                if var != "MUSE_WAKEWORD":
+                    os.environ.pop(var, None)
+            self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_WAKEWORD=1 "))
         with mock.patch.dict(os.environ, {}):
-            os.environ.pop("MUSE_VIDEO", None)
-            os.environ.pop("MUSE_MIRROR", None)
-            os.environ.pop("MUSE_BENCH", None)
+            for var, _ in avatar.PROFILE_ENV:
+                os.environ.pop(var, None)
             self.assertNotIn("MUSE_", avatar.flash_command("s3", "PORT0"))
 
     def test_without_a_build_of_yours_it_starts_from_the_defaults(self):

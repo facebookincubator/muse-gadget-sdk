@@ -340,8 +340,11 @@ def copy_tree(dest):
     return dest
 
 
-# board.sh's build options, in the order it adds their build directory suffixes
-PROFILE_ENV = (("MUSE_VIDEO", "-video"), ("MUSE_MIRROR", "-mirror"), ("MUSE_BENCH", "-bench"))
+# board.sh's build options, in the order it adds their build directory suffixes. Keep it in step with
+# board.sh: test_profile_env_follows_board_sh checks it.
+PROFILE_ENV = (("MUSE_VIDEO", "-video"), ("MUSE_CAMERA", "-camera"), ("MUSE_WAKEWORD", "-wakeword"),
+               ("MUSE_HID", "-hid"), ("MUSE_APPS", "-apps"), ("MUSE_MIRROR", "-mirror"),
+               ("MUSE_BENCH", "-bench"), ("MUSE_POWER_TEST", "-power-test"))
 
 
 def profile_on(var):
@@ -351,8 +354,8 @@ def profile_on(var):
 
 
 def build_dir(key, root=ROOT):
-    """board.sh's build directory for `key`: build-muse-PROFILE, then the enabled
-    -video, -mirror and -bench suffixes in that order."""
+    """board.sh's build directory for `key`: build-muse-PROFILE, then the suffix of
+    each enabled build option in PROFILE_ENV, in that order."""
     with open(os.path.join(root, "tools", "muse", "board.sh"), encoding="utf-8") as f:
         m = re.search(rf"^\s*{re.escape(key)}\)\s+profile=([\w.-]+);", f.read(), re.M)
     if not m:
