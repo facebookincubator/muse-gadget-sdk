@@ -64,6 +64,12 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels);
 // (a second or two in black and white, about 30 s in six colours). LCDs have
 // shown each draw already.
 void led_status_draw_done(void);
+
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+// Commit a decoded image or discard its staged pixels on fetch failure.
+bool epd420_begin_image(void);
+bool epd420_finish_image(bool decoded);
+#endif
 // Clear the image and bring back the animation and title.
 void led_status_show_animation(void);
 

@@ -138,6 +138,11 @@ elseif(CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_ssd1677.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_SSD1681)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_ssd1681.c")
+elseif(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
+    list(APPEND GADGET_SRCS "boards/olighker-esp32-aio-01-epd420-4c-muse/status.c"
+                           "boards/olighker-esp32-aio-01-epd420-4c-muse/jd79668.c"
+                           "boards/olighker-esp32-aio-01-epd420-4c-muse/tf_card.c"
+                           "boards/olighker-esp32-aio-01-epd420-4c-muse/home_cache.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_154g.c")
 else()
@@ -158,6 +163,11 @@ endif()
 
 if(CONFIG_MUSE_GATT_DBHASH)
     list(APPEND GADGET_SRCS "gatt_dbhash.c" "gatt_dbhash_core.c")
+endif()
+
+# The classic ESP32 OLIGHKER display uses a TF card on SPI.
+if(IDF_TARGET STREQUAL "esp32")
+    list(APPEND GADGET_REQUIRES esp_driver_sdspi fatfs sdmmc)
 endif()
 
 # image_fetch.c: the P4 has no JPEG decoder in ROM, so it uses the peripheral.
@@ -216,6 +226,10 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/device_guide.cmake")
 idf_build_get_property(gadget_project_dir PROJECT_DIR)
 muse_device_guide_assemble("${CMAKE_CURRENT_BINARY_DIR}/muse_device_guide.md" "${gadget_project_dir}")
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/muse_device_guide.md" TEXT)
+if(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
+    target_add_binary_data(${COMPONENT_LIB}
+        "boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin" BINARY)
+endif()
 
 # Two of lwIP's compile-time defaults and an input check, for the tunnel.
 # ESP-IDF has no option for these, so they're compiled into its lwIP; that
