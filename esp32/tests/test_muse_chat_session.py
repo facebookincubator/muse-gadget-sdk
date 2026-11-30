@@ -1367,3 +1367,197 @@ int main(int argc, char **argv) {
 
     def test_a_failed_task_start_frees_the_stream_line_buffers(self):
         self.run_case(7)
+
+
+class ChatSessionLineBuffers(unittest.TestCase):
+    """The production feed_lines(): a long event line grows its stream's buffer, which goes back to
+    NDJSON_LINE_MAX afterwards (#519)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        out = Path(cls.tmp.name)
+        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
+        kinds = source.index('enum kind_t')
+        kinds = source[kinds:source.index('\n', kinds) + 1]
+        streams = source[source.index('struct stream_t {'):source.index('/* ---- The current turn')]
+        helpers = source[source.index('static bool alive('):source.index('static void close_stream(')]
+        feed = source.index('static void feed_lines(')
+        feed = source[feed:source.index('\n}\n', feed) + 3]
+        # open_stream()'s reuse of a slot and disconnect()'s release of every slot, as written there
+        opened = source.index('static int64_t open_stream(')
+        reuse = source.index('    slot->id = id;', opened)
+        reuse = source[reuse:source.index('\n', source.index('shrink_line(slot);', reuse)) + 1]
+        gone = source.index('static void disconnect(')
+        gone = source.index('    for (auto &s : s_streams) {', gone)
+        gone = source[gone:source.index('\n    }\n', gone) + 7]
+        code = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#define CONFIG_MUSE_LATEST_REPLY 0
+#define CONFIG_MUSE_REALTIME_VOICE 0
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+#define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
+#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+static const char *TAG = "test";
+static int skipped;
+#define ESP_LOGW(tag, fmt, ...) ((void)(tag), skipped++)
+/* feed_lines() only parses a line and hands it on: a line is "parsed" into its length and ends. */
+struct cJSON { size_t len; char first, last; };
+static cJSON *cJSON_ParseWithLength(const char *p, size_t n) { return new cJSON{n, p[0], p[n - 1]}; }
+static void cJSON_Delete(cJSON *j) { delete j; }
+''' + constants + kinds + streams + r'''
+static int fail_shrink, grows, shrinks;
+/* Grows double a 16 KB buffer, so only a shrink asks for NDJSON_LINE_MAX. */
+static void *heap_caps_realloc(void *p, size_t n, int caps) {
+    assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    bool shrink = n == NDJSON_LINE_MAX;
+    if (shrink && fail_shrink) return nullptr;
+    (shrink ? shrinks : grows)++;
+    return realloc(p, n);
+}
+''' + helpers + feed + r'''
+static void reopen(stream_t *slot, int64_t id, kind_t kind) {
+''' + reuse + r'''}
+static void release_all() {
+''' + gone + r'''}
+static size_t got[8];
+static int lines;
+static stream_t *ending;
+static void on_line(cJSON *j) {
+    assert(lines < 8);
+    got[lines++] = j->len;
+    assert(j->first == '{' && j->last == '}');
+    if (ending) ending->kind = K_NONE;   /* the handler ends its stream, as a turn's end can */
+}
+static stream_t *fresh() {
+    stream_t *s = &s_streams[0];
+    free(s->line);
+    *s = {};
+    s->id = 7;
+    s->kind = K_SUB;
+    s->line = static_cast<char *>(malloc(NDJSON_LINE_MAX));
+    s->cap = NDJSON_LINE_MAX;
+    lines = grows = shrinks = skipped = fail_shrink = 0;
+    ending = nullptr;
+    return s;
+}
+/* One NDJSON line of n bytes, newline included. */
+static char *line_of(size_t n) {
+    char *b = static_cast<char *>(malloc(n));
+    memset(b, 'x', n);
+    b[0] = '{';
+    b[n - 2] = '}';
+    b[n - 1] = '\n';
+    return b;
+}
+static void feed(stream_t *s, const char *p, size_t n, size_t piece) {
+    for (size_t at = 0; at < n; at += piece) feed_lines(s, reinterpret_cast<const uint8_t *>(p) + at, n - at < piece ? n - at : piece, on_line);
+}
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    const size_t big = 100 * 1024, short_line = 200;
+    char *b = line_of(big), *sl = line_of(short_line), *huge = line_of(SUB_LINE_MAX + 10);
+    stream_t *s = fresh();
+    switch (atoi(argv[1])) {
+    case 0:   /* short lines never grow the buffer */
+        for (int i = 0; i < 3; i++) feed(s, sl, short_line, 64);
+        assert(lines == 3 && got[2] == short_line - 1 && grows == 0 && shrinks == 0 && s->cap == NDJSON_LINE_MAX);
+        break;
+    case 1:   /* a long line arrives whole, then the buffer goes back, and the next line still parses */
+        feed(s, b, big, 1024);
+        assert(lines == 1 && got[0] == big - 1 && grows > 0 && shrinks == 1);
+        assert(s->cap == NDJSON_LINE_MAX && s->len == 0);
+        feed(s, sl, short_line, 1);
+        assert(lines == 2 && got[1] == short_line - 1 && s->cap == NDJSON_LINE_MAX);
+        break;
+    case 2: {   /* a long line and a short one in the same piece: the short one lands in the shrunk buffer */
+        char *both = static_cast<char *>(malloc(big + short_line));
+        memcpy(both, b, big);
+        memcpy(both + big, sl, short_line);
+        feed(s, both, big + short_line, big + short_line);
+        assert(lines == 2 && got[0] == big - 1 && got[1] == short_line - 1 && s->cap == NDJSON_LINE_MAX);
+        free(both);
+        break;
+    }
+    case 3:   /* a line over the cap is skipped, and the buffer still goes back */
+        feed(s, huge, SUB_LINE_MAX + 10, 4096);
+        assert(lines == 0 && skipped == 1 && s->cap == NDJSON_LINE_MAX && !s->overflow);
+        feed(s, sl, short_line, 64);
+        assert(lines == 1 && got[0] == short_line - 1);
+        break;
+    case 4:   /* a shrink that fails keeps the larger buffer working */
+        fail_shrink = 1;
+        feed(s, b, big, 1024);
+        assert(lines == 1 && s->cap > NDJSON_LINE_MAX);
+        feed(s, b, big, 1024);
+        assert(lines == 2 && got[1] == big - 1);
+        fail_shrink = 0;
+        feed(s, sl, short_line, 64);
+        assert(lines == 3 && s->cap == NDJSON_LINE_MAX);
+        break;
+    case 5:   /* a handler that ends the stream leaves the buffer to the slot's next open, which shrinks it */
+        ending = s;
+        feed(s, b, big, 1024);
+        assert(lines == 1 && s->kind == K_NONE && s->cap > NDJSON_LINE_MAX);
+        reopen(s, 8, K_DICT);
+        assert(s->id == 8 && s->kind == K_DICT && s->len == 0 && s->cap == NDJSON_LINE_MAX);
+        ending = nullptr;
+        feed(s, sl, short_line, 64);
+        assert(lines == 2 && got[1] == short_line - 1);
+        break;
+    case 6: {   /* a disconnect mid-line releases every grown buffer */
+        feed(s, b, big / 2, 1024);   /* half a long line: grown, not yet ended */
+        assert(lines == 0 && s->cap > NDJSON_LINE_MAX && s->len > 0);
+        release_all();
+        assert(s->kind == K_NONE && s->len == 0 && s->cap == NDJSON_LINE_MAX);
+        for (const auto &o : s_streams) assert(o.kind == K_NONE);
+        break;
+    }
+    default:
+        return 2;
+    }
+    free(b); free(sl); free(huge); free(s->line);
+    return 0;
+}
+'''
+        (out / 'lines.cpp').write_text(code)
+        result = subprocess.run(
+            [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
+             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+             str(out / 'lines.cpp'), '-o', str(out / 'lines')],
+            capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+        cls.binary = out / 'lines'
+
+    def run_case(self, case):
+        result = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_short_lines_never_grow_the_buffer(self):
+        self.run_case(0)
+
+    def test_a_long_line_arrives_whole_and_the_buffer_goes_back(self):
+        self.run_case(1)
+
+    def test_a_line_after_a_long_one_in_the_same_piece_parses(self):
+        self.run_case(2)
+
+    def test_a_line_over_the_cap_is_skipped_and_the_buffer_goes_back(self):
+        self.run_case(3)
+
+    def test_a_failed_shrink_keeps_the_larger_buffer_working(self):
+        self.run_case(4)
+
+    def test_a_stream_ended_by_its_handler_is_shrunk_when_reopened(self):
+        self.run_case(5)
+
+    def test_a_disconnect_mid_line_releases_the_grown_buffer(self):
+        self.run_case(6)
