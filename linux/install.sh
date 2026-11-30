@@ -34,9 +34,14 @@ UNIT="/etc/systemd/system/musegadget.service"
 STATE_DIR="/var/lib/musegadget"
 BLUEZ_CONF="/etc/bluetooth/main.conf"
 BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
+BLUEZ_CONFD="/etc/conf.d/bluetooth"
+OPENRC_UNIT="/etc/init.d/musegadget"
 PROXY_DIR="/etc/systemd/system/musegadget.service.d"
 PROXY_DROPIN="$PROXY_DIR/proxy.conf"
 PROXY_ENV="$PROXY_DIR/proxy.env"
+# On OpenRC there are no drop-ins: the service's own conf.d file, which
+# openrc-run sources before starting it, holds the proxy instead.
+PROXY_CONFD="/etc/conf.d/musegadget"
 DEFAULT_SOURCE="git+https://github.com/facebookincubator/muse-gadget-sdk@main#subdirectory=linux"
 APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography curl ca-certificates)
 ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates)
@@ -45,6 +50,7 @@ FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography
 # /usr/bin/python3 (python313-* today), so they follow its version. The root
 # CAs are in ca-certificates-mozilla, only a recommendation of ca-certificates.
 SUSE_PACKAGES=(bluez python3 python3-dbus-python python3-gobject python3-cryptography curl ca-certificates ca-certificates-mozilla)
+GENTOO_PACKAGES=(net-wireless/bluez dev-lang/python dev-python/dbus-python dev-python/pygobject dev-python/cryptography net-misc/curl app-misc/ca-certificates)
 # The root CAs musegadget won't run with, as COMPROMISED_ROOTS in
 # src/musegadget/tls.py has them (tests/test_install_sh.py checks): the
 # certificate's SHA-256, its SubjectPublicKeyInfo's SHA-256, then its name.
@@ -73,6 +79,9 @@ die_trust_store() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 78; }
 refuse_trust_store() {
     if systemd_running && [ -e "$UNIT" ]; then
         as_root systemctl stop musegadget.service >/dev/null 2>&1 || true
+    fi
+    if openrc_running && [ -e "$OPENRC_UNIT" ]; then
+        as_root rc-service musegadget stop >/dev/null 2>&1 || true
     fi
     die_trust_store "$*"
 }
@@ -130,11 +139,13 @@ as_root() {
 }
 
 systemd_running() { [ -d /run/systemd/system ]; }
+openrc_running() { [ -f /run/openrc/softlevel ]; }
 
 # --- Proxy -------------------------------------------------------------------
 
 # Values go into systemd's EnvironmentFile= and onto command lines unquoted,
-# so refuse anything that would need quoting there.
+# and single-quoted into OpenRC's conf.d file, so refuse anything that would
+# need quoting there.
 plain_value() {
     [ -n "$1" ] || return 1
     case "$1" in *[[:space:]]*) return 1 ;; esac
@@ -160,25 +171,44 @@ proxy_shown() { local rest="${1#http://}"; printf 'http://%s' "${rest##*@}"; }
 
 # A later run without --proxy keeps using the saved proxy.
 load_saved_proxy() {
-    local saved line
-    if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ] || ! as_root test -f "$PROXY_ENV"; then
+    local saved line env_file="$PROXY_ENV"
+    if openrc_running; then env_file="$PROXY_CONFD"; fi
+    if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ] || ! as_root test -f "$env_file"; then
         return 0
     fi
-    saved="$(as_root cat -- "$PROXY_ENV")" || die "couldn't read the saved proxy in $PROXY_ENV."
+    # On OpenRC, only the installer's own conf.d file holds a saved proxy.
+    if [ "$env_file" = "$PROXY_CONFD" ] &&
+        ! as_root grep -q '^# Written by the musegadget installer' "$env_file"; then
+        return 0
+    fi
+    saved="$(as_root cat -- "$env_file")" || die "couldn't read the saved proxy in $env_file."
     while IFS= read -r line; do
         case "$line" in
             https_proxy=*) PROXY="${line#https_proxy=}" ;;
             no_proxy=*) NO_PROXY_HOSTS="${line#no_proxy=}" ;;
         esac
     done <<<"$saved"
+    if [ "$env_file" = "$PROXY_CONFD" ]; then
+        # The OpenRC file single-quotes its values for the shell that sources it.
+        PROXY="${PROXY#\'}"; PROXY="${PROXY%\'}"
+        NO_PROXY_HOSTS="${NO_PROXY_HOSTS#\'}"; NO_PROXY_HOSTS="${NO_PROXY_HOSTS%\'}"
+        if [ -n "$NO_PROXY_HOSTS" ] && ! plain_value "$NO_PROXY_HOSTS"; then
+            die "the saved no_proxy in $env_file is not valid. Rerun with --proxy URL, or --proxy none."
+        fi
+    fi
     valid_proxy "$PROXY" ||
-        die "the saved proxy in $PROXY_ENV is not valid. Rerun with --proxy URL, or --proxy none."
+        die "the saved proxy in $env_file is not valid. Rerun with --proxy URL, or --proxy none."
     say "Using the saved proxy $(proxy_shown "$PROXY")"
 }
 
 remove_proxy() {
     as_root rm -f -- "$PROXY_DROPIN" "$PROXY_ENV"
     as_root rmdir -- "$PROXY_DIR" 2>/dev/null || true
+    # The OpenRC proxy file is the service's conf.d file; it is the
+    # installer's own only while it carries the installer's header.
+    if as_root grep -q '^# Written by the musegadget installer' "$PROXY_CONFD" 2>/dev/null; then
+        as_root rm -f -- "$PROXY_CONFD"
+    fi
 }
 
 # The service reads the proxy from a drop-in, so reinstalling the unit keeps
@@ -187,13 +217,25 @@ remove_proxy() {
 # EnvironmentFile instead.
 save_proxy() {
     if [ "$REMOVE_PROXY" = 1 ]; then
-        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN"; then
+        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || as_root test -e "$PROXY_CONFD"; then
             remove_proxy
             say "Removed the saved proxy; musegadget connects directly."
         fi
         return 0
     fi
     [ -n "$PROXY" ] || return 0
+    if openrc_running; then
+        # openrc-run sources the service's conf.d file before starting it,
+        # and the service script exports what it finds there. The file is
+        # root-only: the URL can hold a password. It is shell, so the values
+        # are single-quoted: a password with & or ; must stay data.
+        { printf '# Written by the musegadget installer (--proxy).\n'
+          printf "https_proxy='%s'\n" "$PROXY"
+          if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
+        } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_CONFD"
+        say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
+        return 0
+    fi
     as_root install -d -o 0 -g 0 -m 0755 "$PROXY_DIR"
     { printf 'https_proxy=%s\n' "$PROXY"
       if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
@@ -223,6 +265,8 @@ check_system() {
                 die "$PRETTY_NAME is too old. Upgrade to Ubuntu 22.04 or later." ;;
         arch)
             DISTRO_FAMILY=arch ;;
+        gentoo)
+            DISTRO_FAMILY=gentoo ;;
         fedora)
             DISTRO_FAMILY=fedora ;;
         opensuse-tumbleweed)
@@ -245,7 +289,7 @@ check_system() {
                 *" suse "*|*" opensuse "*)
                     DISTRO_FAMILY=suse
                     warn "$PRETTY_NAME is untested; continuing because it is SUSE-based." ;;
-                *) die "$PRETTY_NAME is not supported. This installer needs Debian/Ubuntu, Arch, Fedora or SUSE Linux." ;;
+                *) die "$PRETTY_NAME is not supported. This installer needs Debian/Ubuntu, Arch, Fedora, SUSE or Gentoo Linux." ;;
             esac ;;
     esac
     if [ "$DISTRO_FAMILY" = fedora ]; then
@@ -260,6 +304,10 @@ check_system() {
         command -v zypper >/dev/null || die "zypper not found."
         ARCH="$(uname -m)"
         case "$ARCH" in x86_64|aarch64) ;; *) die "unsupported SUSE architecture: $ARCH" ;; esac
+    elif [ "$DISTRO_FAMILY" = gentoo ]; then
+        command -v emerge >/dev/null || die "emerge not found."
+        ARCH="$(uname -m)"
+        case "$ARCH" in x86_64|aarch64) ;; *) die "unsupported Gentoo architecture: $ARCH" ;; esac
     else
         command -v apt-get >/dev/null || die "apt-get not found."
         # Many 32-bit Raspberry Pi installs run a 64-bit kernel, so ask dpkg,
@@ -267,7 +315,7 @@ check_system() {
         ARCH="$(dpkg --print-architecture)"
         case "$ARCH" in armhf|arm64|amd64) ;; *) die "unsupported architecture: $ARCH" ;; esac
     fi
-    if ! systemd_running; then
+    if ! systemd_running && ! openrc_running; then
         warn "systemd is not running; the service will be installed but not started."
     fi
     if [ -z "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
@@ -308,12 +356,21 @@ install_packages() {
         for pkg in "${SUSE_PACKAGES[@]}"; do
             rpm -q --whatprovides "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
         done
+    elif [ "$DISTRO_FAMILY" = gentoo ]; then
+        for pkg in "${GENTOO_PACKAGES[@]}"; do
+            portageq has_version / "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+        done
     else
         for pkg in "${APT_PACKAGES[@]}"; do
             dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
         done
     fi
-    case "$SOURCE" in git+*) command -v git >/dev/null || missing+=(git) ;; esac
+    case "$SOURCE" in
+        git+*)
+            if ! command -v git >/dev/null; then
+                if [ "$DISTRO_FAMILY" = gentoo ]; then missing+=(dev-vcs/git); else missing+=(git); fi
+            fi ;;
+    esac
     if [ "${#missing[@]}" -eq 0 ]; then return; fi
     say "Installing system packages: ${missing[*]}"
     if [ "$DISTRO_FAMILY" = fedora ]; then
@@ -322,6 +379,8 @@ install_packages() {
         as_root pacman -S --needed --noconfirm "${missing[@]}"
     elif [ "$DISTRO_FAMILY" = suse ]; then
         as_root zypper --non-interactive install "${missing[@]}"
+    elif [ "$DISTRO_FAMILY" = gentoo ]; then
+        as_root emerge --noreplace "${missing[@]}"
     else
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
         as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
@@ -342,6 +401,8 @@ update_ca_certificates() {
         # The root CAs themselves are in ca-certificates-mozilla on SUSE.
         as_root zypper --non-interactive update ca-certificates ca-certificates-mozilla \
             >/dev/null 2>&1 && updated=1
+    elif [ "$DISTRO_FAMILY" = gentoo ]; then
+        as_root emerge --update --oneshot app-misc/ca-certificates >/dev/null 2>&1 && updated=1
     else
         # Upgrading one package without the rest is a partial upgrade on Arch.
         say "ca-certificates: left to pacman -Syu, which keeps it current on Arch."
@@ -589,7 +650,14 @@ install_uv() {
 }
 
 enable_bluez() {
-    if { [ "$DISTRO_FAMILY" = arch ] || [ "$DISTRO_FAMILY" = fedora ] || [ "$DISTRO_FAMILY" = suse ]; } && systemd_running; then
+    if [ "$DISTRO_FAMILY" = gentoo ] && openrc_running; then
+        say "Enabling the BlueZ service"
+        as_root rc-update add bluetooth default || true
+        if ! rc-service bluetooth status >/dev/null 2>&1; then
+            as_root rc-service bluetooth start
+        fi
+    elif { [ "$DISTRO_FAMILY" = arch ] || [ "$DISTRO_FAMILY" = fedora ] || [ "$DISTRO_FAMILY" = suse ] ||
+           [ "$DISTRO_FAMILY" = gentoo ]; } && systemd_running; then
         say "Enabling the BlueZ service"
         as_root systemctl enable --now bluetooth.service
     fi
@@ -695,7 +763,11 @@ EOF
 )"
     if [ "$result" = changed ]; then
         say "Set BlueZ ExchangeMTU = 256 (backup: $BLUEZ_CONF.pre-musegadget)"
-        if systemd_running; then as_root systemctl restart bluetooth; fi
+        if systemd_running; then
+            as_root systemctl restart bluetooth
+        elif openrc_running; then
+            as_root rc-service bluetooth restart
+        fi
     fi
     disable_bluez_battery
 }
@@ -704,6 +776,10 @@ EOF
 # answer that only over a bonded link, so BlueZ then asks the phone to bond,
 # which this device refuses, and iOS pairing can drop. Gadgets never bond.
 disable_bluez_battery() {
+    if openrc_running; then
+        disable_bluez_battery_openrc
+        return
+    fi
     systemd_running || return 0
     local unit_text result
     unit_text="$(systemctl cat bluetooth.service 2>/dev/null || true)"
@@ -748,6 +824,67 @@ EOF
     esac
 }
 
+# OpenRC has no service drop-ins: bluetoothd's arguments come from
+# BLUETOOTH_OPTS in /etc/conf.d/bluetooth, which the init script passes on.
+disable_bluez_battery_openrc() {
+    local result
+    result="$(as_root python3 -I - "$BLUEZ_CONFD" <<'EOF'
+import re, shutil, sys
+path = sys.argv[1]
+try:
+    text = open(path).read()
+except FileNotFoundError:
+    text = ""
+lines = text.splitlines()
+# The shell keeps the last assignment, so edit that one.
+for i, line in reversed(list(enumerate(lines))):
+    m = re.match(r"^\s*(export\s+)?BLUETOOTH_OPTS\s*=\s*(.*)$", line)
+    if not m:
+        continue
+    raw = m.group(2).strip()
+    quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
+    value = raw[1:-1] if quoted else raw
+    # Leave anything we cannot rewrite safely alone: the init script runs
+    # the value through eval. (\x60 is a backtick: a literal one in this
+    # heredoc stops bash 3.2 parsing the script.)
+    if any(c in value for c in "\"'\\$%;\x60#&|<>()"):
+        print("skipped"); sys.exit()
+    args = value.split()
+    for j, arg in enumerate(args):
+        inline = arg.startswith("--noplugin=")
+        if inline or (arg in ("-P", "--noplugin") and j + 1 < len(args)):
+            names = arg.split("=", 1)[1] if inline else args[j + 1]
+            if "battery" in names.split(","):
+                print("unchanged"); sys.exit()
+            names = names + ",battery" if names else "battery"
+            if inline:
+                args[j] = "--noplugin=" + names
+            else:
+                args[j + 1] = names
+            break
+    else:
+        args.append("--noplugin=battery")
+    lines[i] = (m.group(1) or "") + 'BLUETOOTH_OPTS="' + " ".join(args) + '"'
+    break
+else:
+    lines.append('BLUETOOTH_OPTS="--noplugin=battery"')
+try:
+    shutil.copy2(path, path + ".pre-musegadget")
+except FileNotFoundError:
+    pass
+open(path, "w").write("\n".join(lines) + "\n")
+print("changed")
+EOF
+)"
+    case "$result" in
+        changed)
+            say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_CONFD)"
+            as_root rc-service bluetooth restart
+            ;;
+        skipped) say "Left BlueZ plugins as they are: could not rewrite BLUETOOTH_OPTS in $BLUEZ_CONFD safely." ;;
+    esac
+}
+
 save_sdk_token() {
     if [ -z "$SDK_TOKEN" ]; then
         if ! as_root test -s "$STATE_DIR/sdk_token"; then
@@ -775,6 +912,13 @@ prompt_sdk_token() {
 
 install_service() {
     say "Installing the musegadget service"
+    if openrc_running; then
+        sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc" | as_root tee "$OPENRC_UNIT" >/dev/null
+        as_root chmod 755 "$OPENRC_UNIT"
+        as_root rc-update add musegadget default || true
+        as_root rc-service musegadget restart || as_root rc-service musegadget start
+        return
+    fi
     sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service" | as_root tee "$UNIT" >/dev/null
     if systemd_running; then
         as_root systemctl daemon-reload
@@ -806,6 +950,15 @@ EOF
 summary() {
     echo
     as_root "$VENV/bin/musegadget" info
+    if openrc_running; then
+        cat <<EOF
+
+Service:   sudo rc-service musegadget status
+Logs:      sudo tail -f /var/log/musegadget.log
+Remove:    bash install.sh --uninstall
+EOF
+        return
+    fi
     cat <<EOF
 
 Service:   sudo systemctl status musegadget
@@ -821,7 +974,11 @@ uninstall() {
     if systemd_running && [ -f "$UNIT" ]; then
         as_root systemctl disable --now musegadget.service >/dev/null 2>&1 || true
     fi
-    as_root rm -f "$UNIT" /usr/local/bin/musegadget
+    if openrc_running && [ -f "$OPENRC_UNIT" ]; then
+        as_root rc-service musegadget stop >/dev/null 2>&1 || true
+        as_root rc-update delete musegadget default >/dev/null 2>&1 || true
+    fi
+    as_root rm -f "$UNIT" "$OPENRC_UNIT" /usr/local/bin/musegadget
     remove_proxy
     if systemd_running; then as_root systemctl daemon-reload; fi
     as_root rm -rf "$PREFIX"
@@ -841,6 +998,9 @@ uninstall() {
     fi
     if [ -f "$BLUEZ_CONF.pre-musegadget" ]; then
         say "BlueZ settings were left as they are; the original is at $BLUEZ_CONF.pre-musegadget."
+    fi
+    if [ -f "$BLUEZ_CONFD.pre-musegadget" ]; then
+        say "BLUETOOTH_OPTS in $BLUEZ_CONFD was left as it is; the original is at $BLUEZ_CONFD.pre-musegadget."
     fi
 }
 

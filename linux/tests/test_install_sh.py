@@ -152,6 +152,7 @@ source "{INSTALL_SH}"
 ARCH=amd64 UV_TMP="" CA_FILE=/checked/ca-bundle.crt
 uv_release() {{ UV_ARCHIVE_SHA256={env["archive_sha"]}; UV_BINARY_SHA256={env["binary_sha"]}; }}
 as_other() {{ setpriv --reuid={OTHER_UID} --regid={OTHER_UID} --clear-groups "$@"; }}
+openrc_running() {{ false; }}  # never the host's own OpenRC services
 show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
 # A helper planted by the other account: it answers --version like uv, and
 # records any other run.
@@ -514,6 +515,7 @@ def check_trust_store_in_installer(tmp_path, problem, warning, family="debian", 
     python.chmod(0o755)
     script = (
         f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; systemd_running() {{ false; }}; '
+        f'openrc_running() {{ false; }}; '
         f'VENV="{tmp_path / "venv"}"; DISTRO_FAMILY={family}; check_trust_store; echo "carried on"'
     )
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
@@ -634,6 +636,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
     (tmp_path / "prefix").mkdir(exist_ok=True)
     script = (
         f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; systemd_running() {{ true; }}; '
+        f'openrc_running() {{ false; }}; '
         f'DISTRO_FAMILY={family}; SYSTEM_PYTHON={shlex.quote(str(python))}; '
         f'UNIT={shlex.quote(str(unit_path))}; PREFIX={shlex.quote(str(tmp_path / "prefix"))}; '
         f'CA_BUNDLES=({" ".join(shlex.quote(str(path)) for path in bundles)}); '
@@ -914,16 +917,19 @@ def test_main_checks_the_trust_store_before_downloading():
 PROXY = "http://user:p%40ss@proxy.example:3128"
 
 
-def run_proxy(tmp_path, body):
+def run_proxy(tmp_path, body, *, openrc=False):
     """Run install.sh's proxy functions with the drop-in directory under tmp_path.
 
     as_root runs commands directly, and install drops -o/-g (recording them) so
-    this needs no root.
+    this needs no root. With ``openrc``, the proxy goes to the OpenRC conf.d
+    file, ``conf.d-musegadget`` under tmp_path.
     """
     folder = tmp_path / "musegadget.service.d"
     script = f"""
 source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
+openrc_running() {{ {"true" if openrc else "false"}; }}
+PROXY_CONFD="{tmp_path}/conf.d-musegadget"
 install() {{
     local args=()
     while [ $# -gt 0 ]; do
@@ -1000,6 +1006,102 @@ def test_a_tampered_saved_proxy_stops_the_installer(tmp_path):
     assert result.returncode != 0
     assert "carried on" not in result.stdout
     assert "saved proxy" in result.stderr and "is not valid" in result.stderr
+
+
+# Valid, and each of & ; ( ) would end or break an unquoted shell assignment.
+OPENRC_PROXY = "http://user:p&ss;(x)@proxy.example:3128"
+
+
+def sourced(path, *names):
+    """The values these variables get when a shell sources ``path``, as openrc-run does."""
+    printed = " ".join(f'"${name}"' for name in names)
+    result = subprocess.run(["sh", "-c", f'. "$1"; printf "%s\\n" {printed}', "sh", str(path)],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+def test_openrc_service_gets_the_proxy_exactly_as_given(tmp_path):
+    ran = tmp_path / "ran"
+    no_proxy = f"localhost;:>{ran}"
+    result = run_proxy(tmp_path, f"PROXY='{OPENRC_PROXY}' NO_PROXY_HOSTS='{no_proxy}'; save_proxy", openrc=True)
+    assert result.returncode == 0, result.stderr
+    confd = tmp_path / "conf.d-musegadget"
+    assert confd.stat().st_mode & 0o777 == 0o600
+    assert sourced(confd, "https_proxy", "no_proxy") == [OPENRC_PROXY, no_proxy]
+    assert not ran.exists()
+    assert not (tmp_path / "musegadget.service.d").exists()
+
+
+def test_openrc_saved_proxy_is_read_back_exactly(tmp_path):
+    result = run_proxy(tmp_path, f"""
+PROXY='{OPENRC_PROXY}' NO_PROXY_HOSTS="localhost,.lan"; save_proxy
+PROXY="" NO_PROXY_HOSTS=""; load_saved_proxy
+echo "loaded $PROXY $NO_PROXY_HOSTS"
+""", openrc=True)
+    assert result.returncode == 0, result.stderr
+    assert f"loaded {OPENRC_PROXY} localhost,.lan" in result.stdout
+
+
+def test_openrc_conf_d_file_of_your_own_is_not_a_saved_proxy(tmp_path):
+    confd = tmp_path / "conf.d-musegadget"
+    confd.write_text('rc_need="net.wlan0"\n')
+    result = run_proxy(tmp_path, 'load_saved_proxy; PROXY="" REMOVE_PROXY=1; save_proxy; echo "carried on [$PROXY]"',
+                       openrc=True)
+    assert result.returncode == 0, result.stderr
+    assert "carried on []" in result.stdout
+    assert confd.read_text() == 'rc_need="net.wlan0"\n'
+
+
+def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="" REMOVE_PROXY=1; save_proxy', openrc=True)
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "conf.d-musegadget").exists()
+    assert "connects directly" in result.stdout
+
+
+# --- BlueZ on OpenRC ---------------------------------------------------------
+
+def turn_off_bluez_battery_openrc(tmp_path, text=None):
+    """Run disable_bluez_battery_openrc on tmp_path/bluetooth, first holding ``text`` if given."""
+    confd = tmp_path / "bluetooth"
+    if text is not None:
+        confd.write_text(text)
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+rc-service() {{ echo "rc-service $*"; }}
+BLUEZ_CONFD="{confd}"
+disable_bluez_battery_openrc
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout, confd
+
+
+@pytest.mark.parametrize("text,expected", [
+    (None, "--noplugin=battery"),
+    ('#BLUETOOTH_OPTS="-E"\n', "--noplugin=battery"),  # Gentoo's own file
+    ('BLUETOOTH_OPTS="-E"\n', "-E --noplugin=battery"),
+    ("BLUETOOTH_OPTS='-E --noplugin=sap'\n", "-E --noplugin=sap,battery"),
+    ('BLUETOOTH_OPTS="-P sap"\n', "-P sap,battery"),
+    ('BLUETOOTH_OPTS="-d"\nBLUETOOTH_OPTS="-E"\n', "-E --noplugin=battery"),  # the shell keeps the last
+    ('export BLUETOOTH_OPTS="--noplugin=sap"\n', "--noplugin=sap,battery"),
+])
+def test_openrc_bluez_battery_plugin_is_turned_off_keeping_other_options(tmp_path, text, expected):
+    out, confd = turn_off_bluez_battery_openrc(tmp_path, text)
+    assert sourced(confd, "BLUETOOTH_OPTS") == [expected]
+    assert "rc-service bluetooth restart" in out
+    out, confd = turn_off_bluez_battery_openrc(tmp_path)
+    assert sourced(confd, "BLUETOOTH_OPTS") == [expected]
+    assert "rc-service" not in out  # nothing changed, so BlueZ isn't restarted
+
+
+@pytest.mark.parametrize("text", ['BLUETOOTH_OPTS="$EXTRA -E"\n', "BLUETOOTH_OPTS=-E # experimental\n"])
+def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path, text):
+    out, confd = turn_off_bluez_battery_openrc(tmp_path, text)
+    assert confd.read_text() == text
+    assert "rc-service" not in out
 
 
 @pytest.mark.parametrize("url,valid", [
