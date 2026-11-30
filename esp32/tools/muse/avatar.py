@@ -837,6 +837,9 @@ def main():
 
 
 def run(args):
+    if profile_on("MUSE_POWER_TEST"):
+        raise Stop("MUSE_POWER_TEST builds the power diagnostic, which never starts the avatar. "
+                   "Unset it and run this again.", 2)
     board, key, port = None, args.board, args.port
     work = new_work()
     try:

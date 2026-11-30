@@ -650,6 +650,16 @@ class KeptBuild(unittest.TestCase):
             setattr(ap, a, True)
         avatar.run(ap)
 
+    def test_the_power_diagnostic_is_refused(self):
+        # Its firmware never starts the avatar: nothing is built or flashed, and your avatar stays.
+        with mock.patch.dict(os.environ, {"MUSE_POWER_TEST": "1"}), self.assertRaises(avatar.Stop) as stop:
+            self.run_tool()
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("MUSE_POWER_TEST", str(stop.exception))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.active_text(), GOOD_A)
+        self.assertFalse(os.path.exists(avatar.kept_dir("s3")))
+
     def test_no_flash_keeps_the_checked_build_and_says_how_to_flash_it(self):
         self.run_tool("no_flash")
         kept = avatar.kept_dir("s3")
