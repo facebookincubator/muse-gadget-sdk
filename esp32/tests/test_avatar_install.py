@@ -19,6 +19,7 @@ test renderers (flat squares, not anyone's avatar), with a fake board."""
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -110,6 +111,11 @@ def setUpModule():
         patcher = mock.patch.object(target, name, value)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
+    env = mock.patch.dict(os.environ)   # a build option left set in your shell doesn't reach the tests
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+    for var, _ in avatar.PROFILE_ENV:
+        os.environ.pop(var, None)
 
 
 def renderer(colour, body=""):
@@ -459,7 +465,7 @@ class SameConfiguration(unittest.TestCase):
         self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_build_dirs_follow_board_sh(self):
-        # board.sh adds the suffixes in PROFILE_ENV's order; an empty variable is unset to it.
+        # board.sh adds each option's suffix in its own order; an empty variable is unset to it.
         for env, suffix in (({}, ""), ({"MUSE_BENCH": "1"}, "-bench"), ({"MUSE_VIDEO": "1"}, "-video"),
                             ({"MUSE_MIRROR": "1"}, "-mirror"),
                             ({"MUSE_VIDEO": "1", "MUSE_BENCH": "1"}, "-video-bench"),
@@ -472,27 +478,34 @@ class SameConfiguration(unittest.TestCase):
                             ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": "", "MUSE_WAKEWORD": ""}, ""),
                             ({"MUSE_BENCH": "0"}, ""), ({"MUSE_VIDEO": "1", "MUSE_BENCH": "0"}, "-video")):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
-                for var, _ in avatar.PROFILE_ENV:
-                    if var not in env:
-                        os.environ.pop(var, None)
                 self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + suffix)
                 self.assertEqual(avatar.build_dir("echoear"), "build-muse-ostb-echoear-2st" + suffix)
 
     def test_profile_env_follows_board_sh(self):
-        # Every build option board.sh turns on from the environment, and the build directory suffix it adds, in
-        # board.sh's order. A new one there needs adding to PROFILE_ENV, or avatar.py looks in the wrong build.
+        # board.sh's own build directory code, run in bash with every combination of the options it reads (and each
+        # one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it. A new option,
+        # or a change in a suffix, its order or what turns it on, fails here until avatar.py follows.
         board = (ROOT / "tools" / "muse" / "board.sh").read_text()
-        options, var = [], None
-        for line in board.splitlines():
-            opened = re.match(r'\s*if \[ (?:-n )?"\$\{(MUSE_\w+):-\}"', line)
-            if opened:
-                var = opened.group(1)
-            elif re.match(r"\s*fi\b", line):
-                var = None
-            suffix = re.search(r"\bB=\$B(-[\w-]+);", line)
-            if var and suffix:
-                options.append((var, suffix.group(1)))
-        self.assertEqual(tuple(options), avatar.PROFILE_ENV)
+        code = board[board.index('defaults="sdkconfig.defaults;'):board.index("log=/tmp/muse_build_")]
+        names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)))
+        (self.root / "devices").mkdir()
+        for overlay in set(re.findall(r"sdkconfig\.muse-\$(?:power_)?profile-([\w-]+)", code)):
+            (self.root / "devices" / f"sdkconfig.muse-x-{overlay}").touch()   # board x has every overlay
+        cases = [{n: "1" for n, on in zip(names, bits) if on} for bits in itertools.product((0, 1), repeat=len(names))]
+        cases += [{n: v} for n in names for v in ("0", "")]
+        script = ("set -u\nb() {\nB=build-muse-x; profile=x; board=x\n" + code + 'echo "$B"\n}\n'
+                  f"while read -r line; do (unset {' '.join(names)}; for a in $line; do export \"$a\"; done; b) "
+                  "2>/dev/null || echo -; done\n")
+        lines = "".join(" ".join(f"{k}={v}" for k, v in env.items()) + "\n" for env in cases)
+        out = subprocess.run(["bash", "-c", script], input=lines, cwd=self.root, env={"PATH": os.environ["PATH"]},
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(len(out), len(cases))
+        for env, b in zip(cases, out):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                if b == "-":   # board.sh refuses it (power-test with video, say): there's no build to find
+                    self.assertGreater(len(env), 1, "board.sh refuses an option on its own")
+                    continue
+                self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + b[len("build-muse-x"):])
 
     def test_only_muse_bench_1_is_the_bench_build(self):
         # board.sh itself: MUSE_BENCH=0 (or empty) adds no bench overlay or -bench directory; 1 does. Its bench block
@@ -530,14 +543,8 @@ class SameConfiguration(unittest.TestCase):
         with mock.patch.dict(os.environ, {"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}):
             self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_VIDEO=1 MUSE_MIRROR=1 MUSE_BENCH=1 "))
         with mock.patch.dict(os.environ, {"MUSE_WAKEWORD": "1"}):
-            for var, _ in avatar.PROFILE_ENV:
-                if var != "MUSE_WAKEWORD":
-                    os.environ.pop(var, None)
             self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_WAKEWORD=1 "))
-        with mock.patch.dict(os.environ, {}):
-            for var, _ in avatar.PROFILE_ENV:
-                os.environ.pop(var, None)
-            self.assertNotIn("MUSE_", avatar.flash_command("s3", "PORT0"))
+        self.assertNotIn("MUSE_", avatar.flash_command("s3", "PORT0"))
 
     def test_without_a_build_of_yours_it_starts_from_the_defaults(self):
         self.expect_dir = "build-muse-waveshare-s3-175c"
