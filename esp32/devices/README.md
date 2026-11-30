@@ -92,6 +92,7 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-LCD-1.9** | ESP32-S3 | 1.9" 170×320 LCD, touch | 16 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-LCD-1.9/Resources-And-Documents), [GitHub](https://github.com/waveshareteam/ESP32-S3-LCD-1.9) | [Waveshare](https://www.waveshare.com/esp32-s3-lcd-1.9.htm) |
 | **Waveshare ESP32-S3-Touch-LCD-3.5** | ESP32-S3 | 3.5" 320×480 LCD (ST7796), touch | 16 MB / 8 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-3.5), [xiaozhi-esp32 board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/waveshare/esp32-s3-touch-lcd-3.5) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-3.5.htm) |
 | **DFRobot UNIHIKER K10** | ESP32-S3 | 2.8" 240×320 LCD (ILI9341), no touch | 16 MB / 8 MB | [K10 setup](dfrobot-unihiker-k10.md) | [DFRobot](https://www.dfrobot.com/product-2904.html), [distributors](https://www.unihiker.com/distributors) |
+| **OpenGND S1** | ESP32-S3 | 2.8" 320×240 IPS LCD (NV3031A), touch | 16 MB / 8 MB | [OpenGND S1](https://opengnd.com/s1), [Docs](https://docs.opengnd.com/s1/muse-gadget/), [GitHub](https://github.com/OpenGND/s1-firmware) | [Amazon](https://www.amazon.com/dp/B0H6KGC3N3) |
 
 The experimental [OSTB EchoEar-2ST port](ostb-echoear-2st.md) targets the
 measured 16 MB flash / 8 MB PSRAM unit. Its hardware and validation limits
@@ -1408,3 +1409,21 @@ idf.py -p PORT erase-flash
 ```
 
 To go back, write the backup with `write-flash 0 "$BK/rorolee.bin"`.
+
+### OpenGND S1
+
+The [OpenGND S1](https://opengnd.com/s1) is a finished desktop AI terminal built on
+an ESP32-S3-WROOM-1U-N16R8 (16 MB QIO flash, 8 MB octal PSRAM) with a 2.8" 320×240
+NV3031A IPS LCD, Hynitron CST226SE capacitive touch, ES8311 speaker DAC (NS4150B PA),
+ES7210 dual-microphone ADC, mechanical top rotary crown (quadrature volume dial +
+push-to-talk/live-call button on GPIO14), two top auxiliary keys (SW4 on GPIO18, SW3
+on GPIO48), and an integrated Li-ion battery behind a soft-power PMOS latch on
+`RTC_GPIO7`.
+
+The board driver (`board_opengnd_sku01.c`) latches `RTC_GPIO7` early in boot, runs a
+high-priority power supervisor (`ognd_pwr_sup`) with a 2-stage RTC watchdog (15 s
+system reset + 5 s RTC reset), 3.25 V low-battery UVLO cutoff, physical 0 V power-off
+(hold SW4 ≥ 4 s or SW4+SW3 ≥ 2 s), and hands-free USB download rescue (hold SW3 ≥ 7 s
+or hold SW3 ≥ 4 s at boot). It enumerates on native USB Serial/JTAG (`303a:1001`):
+`tools/muse/board.sh flash opengnd-sku01`. The factory partition table lives at
+`0x10000` (`partitions_opengnd_sku01.csv`) and preserves the `fctry` partition.
