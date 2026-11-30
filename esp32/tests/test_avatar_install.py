@@ -482,12 +482,12 @@ class SameConfiguration(unittest.TestCase):
                 self.assertEqual(avatar.build_dir("echoear"), "build-muse-ostb-echoear-2st" + suffix)
 
     def test_profile_env_follows_board_sh(self):
-        # board.sh's own build directory code, run in bash with every combination of the options it reads (and each
-        # one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it. A new option,
-        # or a change in a suffix, its order or what turns it on, fails here until avatar.py follows.
+        # board.sh's own build directory code, run in bash with every combination of the options it or avatar.py
+        # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
+        # A new or dropped option, or a change in a suffix, its order or what turns it on, fails here.
         board = (ROOT / "tools" / "muse" / "board.sh").read_text()
         code = board[board.index('defaults="sdkconfig.defaults;'):board.index("log=/tmp/muse_build_")]
-        names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)))
+        names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)) | {var for var, _ in avatar.PROFILE_ENV})
         (self.root / "devices").mkdir()
         for overlay in set(re.findall(r"sdkconfig\.muse-\$(?:power_)?profile-([\w-]+)", code)):
             (self.root / "devices" / f"sdkconfig.muse-x-{overlay}").touch()   # board x has every overlay
