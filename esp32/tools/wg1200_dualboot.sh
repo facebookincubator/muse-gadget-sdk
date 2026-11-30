@@ -97,11 +97,29 @@ sign_if_key_set() {
     if [ -n "$SIGNING_KEY" ]; then
         [ -f "$SIGNING_KEY" ] || { echo "Error: WXM_SIGNING_KEY not found at $SIGNING_KEY" >&2; exit 1; }
         local signed_bin="$BUILD_DIR/muse-gadget-signed.bin"
-        espsecure.py sign_data --version 2 --keyfile "$SIGNING_KEY" --output "$signed_bin" "$src_bin"
-        espsecure.py verify_signature --version 2 --keyfile "$SIGNING_KEY" "$signed_bin"
+        # Callers capture stdout as the image path, so espsecure.py's own output
+        # goes to stderr. Command substitutions do not inherit `set -e` in
+        # bash, so each step fails explicitly.
+        espsecure.py sign_data --version 2 --keyfile "$SIGNING_KEY" --output "$signed_bin" "$src_bin" >&2 \
+            || { echo "Error: signing $src_bin failed" >&2; exit 1; }
+        espsecure.py verify_signature --version 2 --keyfile "$SIGNING_KEY" "$signed_bin" >&2 \
+            || { echo "Error: signature check of $signed_bin failed" >&2; exit 1; }
         echo "$signed_bin"
     else
         echo "$BUILD_DIR/muse-gadget.bin"
+    fi
+}
+
+# esptool v5 reads one region per read_flash call.
+backup_region() {
+    local offset=$1
+    local size=$2
+    local out=$3
+    python3 -m esptool --chip esp32s3 -p "$TARGET_PORT" -b "$BAUD" --no-stub read_flash \
+        "$offset" "$size" "$out"
+    if [ "$(wc -c < "$out" | tr -d ' ')" != "$((size))" ]; then
+        echo "Error: $out is not $((size)) bytes; backup incomplete." >&2
+        exit 1
     fi
 }
 
@@ -111,14 +129,13 @@ case "$CMD" in
         TARGET_PORT=$(resolve_port "${2:-}")
         mkdir -p "$BACKUP_DIR"
         echo "Backing up WG1200 identity and boot partitions from $TARGET_PORT to $BACKUP_DIR..."
-        python3 -m esptool --chip esp32s3 -p "$TARGET_PORT" -b "$BAUD" --no-stub read_flash \
-            0x000000 0x16000 "$BACKUP_DIR/low_flash_0x0_to_0x16000.bin" \
-            0x00C000 0x01000 "$BACKUP_DIR/partition-table.bin" \
-            0x00D000 0x02000 "$BACKUP_DIR/esp_secure_cert.bin" \
-            0x00F000 0x04000 "$BACKUP_DIR/nvs.bin" \
-            0x013000 0x02000 "$BACKUP_DIR/otadata.bin" \
-            0x015000 0x01000 "$BACKUP_DIR/phy_init.bin" \
-            0xC20000 0x01000 "$BACKUP_DIR/nvs_key.bin"
+        backup_region 0x000000 0x16000 "$BACKUP_DIR/low_flash_0x0_to_0x16000.bin"
+        backup_region 0x00C000 0x01000 "$BACKUP_DIR/partition-table.bin"
+        backup_region 0x00D000 0x02000 "$BACKUP_DIR/esp_secure_cert.bin"
+        backup_region 0x00F000 0x04000 "$BACKUP_DIR/nvs.bin"
+        backup_region 0x013000 0x02000 "$BACKUP_DIR/otadata.bin"
+        backup_region 0x015000 0x01000 "$BACKUP_DIR/phy_init.bin"
+        backup_region 0xC20000 0x01000 "$BACKUP_DIR/nvs_key.bin"
         echo "Backup saved in $BACKUP_DIR"
         ;;
 

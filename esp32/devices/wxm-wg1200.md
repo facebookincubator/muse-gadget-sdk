@@ -108,6 +108,26 @@ connect over USB-C in Chrome or Edge to install a WeatherXM-signed Muse build
 into `ota_1`, switch between Muse and WeatherXM in ~2 seconds, and pair over
 Web Bluetooth with nothing installed locally.
 
+### Signing and updates on retail units
+
+- **Secure Boot:** a retail WG1200 only boots app images signed with
+  WeatherXM's production RSA-3072 key. An unsigned or self-signed build of this
+  source does not boot on a retail unit.
+- **Who signs:** WeatherXM builds the WG1200 Muse image from this source and
+  signs it with that key. The key is not published; `WXM_SIGNING_KEY` in
+  `tools/wg1200_dualboot.sh` is the hook WeatherXM's release build uses, and
+  also serves development boards fused with your own key.
+- **Install and updates:** retail owners install WeatherXM's signed release
+  from [muse.weatherxm.com](https://muse.weatherxm.com/) over USB-C, and
+  install a newer release the same way. Muse's over-the-air update does not
+  apply on the WG1200: from `ota_1` the next update slot is `ota_0`, and
+  [`ota.c`](../main/ota.c) refuses updates that target `ota_0` or `factory`.
+- **Open / permanent-unlock path (in preparation):** WeatherXM-signed dual-boot
+  builds are one option, intended for owners who want to preserve the
+  signed-firmware trust model on the WeatherXM network. WeatherXM is separately
+  preparing a permanent-unlock option so owners can unlock their device and
+  flash self-built or arbitrary firmware, including future upstream Muse builds.
+
 ### Building from source (ESP-IDF v6.0.3)
 
 Activate ESP-IDF v6.0.3 and run commands from `esp32/`.
@@ -120,6 +140,17 @@ outside version control:
 ```sh
 tools/wg1200_dualboot.sh backup
 ```
+
+This reads seven regions, one `esptool read_flash` call each, into
+`../backups/wg1200_stock_backup/` (override with `BACKUP_DIR`), and stops at
+the first read that fails: `low_flash_0x0_to_0x16000.bin`,
+`partition-table.bin`, `esp_secure_cert.bin`, `nvs.bin`, `otadata.bin`,
+`phy_init.bin` and `nvs_key.bin`. The script has no restore command; to restore
+an individual partition (such as `partition-table.bin` or `otadata.bin`) from
+the same device's backup, write its file to the matching offset with
+`esptool write_flash`. Do not write `low_flash_0x0_to_0x16000.bin` back
+routinely on a Secure Boot V2 unit — it spans the signed bootloader and device
+identity partitions.
 
 ### 2. Build
 
@@ -134,8 +165,10 @@ tools/muse/board.sh build wg1200
 > **Secure Boot V2 note:** Unfused development boards boot the unsigned
 > `build-muse-wxm-wg1200/muse-gadget.bin` directly. Retail WG1200 units ship
 > with RSA-3072 Secure Boot V2 enabled in eFuse and only boot images signed
-> with the board's RSA-3072 key (`WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`,
-> or WeatherXM's signed dual-boot releases).
+> with WeatherXM's production key, so use WeatherXM's signed dual-boot releases
+> on them (see [Signing and updates on retail units](#signing-and-updates-on-retail-units)).
+> With the matching key, `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`
+> signs the image before writing it.
 
 ### 3. Install into `ota_1` and set SDK token
 
