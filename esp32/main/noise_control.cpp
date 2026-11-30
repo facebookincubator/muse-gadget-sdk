@@ -309,7 +309,8 @@ static void release_stack(void) {}
 // session. Taken per session, they failed once the heap had fragmented: with
 // 84 KB free and no block over 31 KB, there were no two 17 KB blocks for
 // rx_buf and sr_scratch, and every reconnect failed (97 times in five minutes
-// on one unit). reserve_stack() holds the session task's stack the same way.
+// on one unit). On PSRAM boards reserve_stack() holds the session task's
+// stack the same way.
 static uint8_t *s_keep_ws, *s_keep_rx, *s_keep_svc, *s_keep_env, *s_keep_sr;
 static bool keep_session_buffers(void) {
     if (!s_keep_rx) s_keep_rx = static_cast<uint8_t *>(
@@ -3278,7 +3279,9 @@ static session_result_t run_session(stack_monitor_t *stack) {
                 auto inbound = session.ProcessInboundWebSocketPayload(
                     ConstByteSpan(rx_buf, static_cast<size_t>(n)),
 #if INBOUND_IN_PLACE
-                    ByteSpan(tf_scratch, static_cast<size_t>(n)),
+                    // The plaintext limit tf_scratch's size sets elsewhere.
+                    ByteSpan(tf_scratch, std::min(static_cast<size_t>(n),
+                                                  static_cast<size_t>(SVC_FRAME_SCRATCH))),
 #else
                     ByteSpan(tf_scratch, SVC_FRAME_SCRATCH),
 #endif
@@ -3501,8 +3504,8 @@ static session_result_t run_session(stack_monitor_t *stack) {
 cleanup:
     clear_pending_json_body(control_tx);
     drop_held_control_message();
-    free(identity.body);
 #if INBOUND_IN_PLACE
+    free(identity.body);
     // Kept for the next session (keep_session_buffers); only the decrypted
     // traffic they held is wiped.
     if (rx_buf) memset(rx_buf, 0, WS_RX_BUF_SIZE);
@@ -3512,6 +3515,7 @@ cleanup:
     if (env_scratch) memset(env_scratch, 0, OUT_ENV_SCRATCH);
 #else
     free(ws_buf);
+    free(identity.body);
     free(rx_buf);
     free(svc_scratch);
     free(env_scratch);
