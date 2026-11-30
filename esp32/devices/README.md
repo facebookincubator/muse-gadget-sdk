@@ -775,6 +775,31 @@ BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash back
 Restore with `write-flash 0 "$BK/cardputer-adv-backup.bin"`. Pair in Muse under
 Settings > Devices > Developer mode > Add Device, then press Enter.
 
+### Launcher Orbit
+
+Launcher Orbit installs applications using its own partition table at
+`0x8000`. The standalone Muse application expects the table at `0x10000`
+and can show a black screen when installed from Orbit. To build an app for
+Orbit, activate ESP-IDF v6.0.3 and run this from `esp32/`:
+
+```sh
+idf.py -B build-muse-m5stack-cardputer-adv-orbit -DIDF_TARGET=esp32s3 \
+  -DSDKCONFIG=build-muse-m5stack-cardputer-adv-orbit/sdkconfig \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv;devices/sdkconfig.muse-m5stack-cardputer-adv-orbit" \
+  app
+```
+
+Copy `build-muse-m5stack-cardputer-adv-orbit/muse-gadget.bin` to the SD card
+and install it from Orbit's SD menu. Don't flash this build over USB: that
+replaces Orbit's bootloader and partition table. Provision the SDK token over
+the USB console using the [ESP32 setup guide](../README.md#2-build), then
+pair through the Muse app to configure Wi-Fi. A cold power cycle starts Orbit
+again; press Enter during its countdown to open its menu.
+
+Muse keeps its pairing data, SDK token and Wi-Fi credentials in Orbit's NVS
+partition, which Orbit and every app it installs can read, and which Orbit's
+Format NVS erases.
+
 ## Espressif ESP-Mosaico (experimental)
 
 ESP32-S31 (two RISC-V cores at 320 MHz, 16 MB PSRAM), a square 480×480
@@ -1048,6 +1073,7 @@ board's overlays, in order:
 | SenseCAP Watcher | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-sensecap-watcher`](sdkconfig.muse-sensecap-watcher) | by hand |
 | SenseCAP Watcher, Muse Gadget (SCW1) | `esp32s3` | the Watcher's, then [`devices/sdkconfig.muse-sensecap-watcher-gadget`](sdkconfig.muse-sensecap-watcher-gadget) | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer ADV, Launcher Orbit app | `esp32s3` | the Cardputer ADV's, then [`devices/sdkconfig.muse-m5stack-cardputer-adv-orbit`](sdkconfig.muse-m5stack-cardputer-adv-orbit) | by hand, `app` only (see [Launcher Orbit](#launcher-orbit)) |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-sticks3`](sdkconfig.muse-m5stack-sticks3) | by hand |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-crowpanel-advance-43`](sdkconfig.muse-crowpanel-advance-43) | `tools/muse/board.sh build crowpanel-43` |
