@@ -35,8 +35,8 @@ depend() {
 }
 
 start_pre() {
-    checkpath --directory --mode 0755 /run/musegadget
-    checkpath --directory --mode 0700 /var/lib/musegadget
+    checkpath --directory --owner root:root --mode 0755 /run/musegadget || return 1
+    checkpath --directory --owner root:root --mode 0700 /var/lib/musegadget || return 1
     export PYTHONUNBUFFERED=1
     export MUSEGADGET_RUN_AS="@RUN_AS@"
     # The installer saves a --proxy for this service in this file's conf.d

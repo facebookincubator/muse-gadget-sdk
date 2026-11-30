@@ -152,6 +152,7 @@ source "{INSTALL_SH}"
 ARCH=amd64 UV_TMP="" CA_FILE=/checked/ca-bundle.crt
 uv_release() {{ UV_ARCHIVE_SHA256={env["archive_sha"]}; UV_BINARY_SHA256={env["binary_sha"]}; }}
 as_other() {{ setpriv --reuid={OTHER_UID} --regid={OTHER_UID} --clear-groups "$@"; }}
+openrc_running() {{ false; }}  # never the host's own OpenRC services
 show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
 # A helper planted by the other account: it answers --version like uv, and
 # records any other run.
@@ -1085,6 +1086,7 @@ disable_bluez_battery_openrc
     ("BLUETOOTH_OPTS='-E --noplugin=sap'\n", "-E --noplugin=sap,battery"),
     ('BLUETOOTH_OPTS="-P sap"\n', "-P sap,battery"),
     ('BLUETOOTH_OPTS="-d"\nBLUETOOTH_OPTS="-E"\n', "-E --noplugin=battery"),  # the shell keeps the last
+    ('export BLUETOOTH_OPTS="--noplugin=sap"\n', "--noplugin=sap,battery"),
 ])
 def test_openrc_bluez_battery_plugin_is_turned_off_keeping_other_options(tmp_path, text, expected):
     out, confd = turn_off_bluez_battery_openrc(tmp_path, text)

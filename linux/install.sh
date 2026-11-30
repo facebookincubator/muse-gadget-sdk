@@ -838,10 +838,10 @@ except FileNotFoundError:
 lines = text.splitlines()
 # The shell keeps the last assignment, so edit that one.
 for i, line in reversed(list(enumerate(lines))):
-    m = re.match(r"^\s*BLUETOOTH_OPTS\s*=\s*(.*)$", line)
+    m = re.match(r"^\s*(export\s+)?BLUETOOTH_OPTS\s*=\s*(.*)$", line)
     if not m:
         continue
-    raw = m.group(1).strip()
+    raw = m.group(2).strip()
     quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
     value = raw[1:-1] if quoted else raw
     # Leave anything we cannot rewrite safely alone. (\x60 is a backtick:
@@ -863,7 +863,7 @@ for i, line in reversed(list(enumerate(lines))):
             break
     else:
         args.append("--noplugin=battery")
-    lines[i] = 'BLUETOOTH_OPTS="' + " ".join(args) + '"'
+    lines[i] = (m.group(1) or "") + 'BLUETOOTH_OPTS="' + " ".join(args) + '"'
     break
 else:
     lines.append('BLUETOOTH_OPTS="--noplugin=battery"')
