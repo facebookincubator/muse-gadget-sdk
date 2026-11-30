@@ -27,6 +27,12 @@ from musegadget import cli, config, doctor
 TOKEN: str = "mgst_" + "A" * 42 + "w"
 
 
+@pytest.fixture(autouse=True)
+def systemd_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checks see a systemd host, whatever runs the tests."""
+    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", tmp_path / "no-openrc-softlevel")
+
+
 @pytest.mark.parametrize("saved", ["{", "[]", "{}", '"secret"',
                                    '{"access_token": "secret", "refresh_token": " "}'])
 def test_invalid_pairing_is_reported_without_echoing_contents(
@@ -142,6 +148,26 @@ def test_service_checks_both_state_and_exit_code(
     assert "secret" not in doctor.format_check(result)
     run.assert_called_once_with(
         ["/usr/bin/systemctl", "--no-pager", "is-active", "musegadget.service"],
+        capture_output=True, text=True, errors="replace", timeout=5, check=False,
+    )
+
+
+@pytest.mark.parametrize("code,status", [(0, "OK"), (3, "FAIL"), (32, "FAIL")])
+def test_openrc_service_is_checked_with_rc_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: str,
+) -> None:
+    softlevel: Path = tmp_path / "softlevel"
+    softlevel.write_text("default\n", encoding="utf-8")
+    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", softlevel)
+    monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, " * status: x\n", "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_service()
+    assert result["status"] == status
+    assert "systemctl" not in doctor.format_check(result)
+    assert "secret" not in doctor.format_check(result)
+    run.assert_called_once_with(
+        ["/sbin/rc-service", "musegadget", "status"],
         capture_output=True, text=True, errors="replace", timeout=5, check=False,
     )
 

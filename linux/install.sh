@@ -844,9 +844,10 @@ for i, line in reversed(list(enumerate(lines))):
     raw = m.group(2).strip()
     quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
     value = raw[1:-1] if quoted else raw
-    # Leave anything we cannot rewrite safely alone. (\x60 is a backtick:
-    # a literal one in this heredoc stops bash 3.2 parsing the script.)
-    if any(c in value for c in "\"'\\$%;\x60"):
+    # Leave anything we cannot rewrite safely alone: the init script runs
+    # the value through eval. (\x60 is a backtick: a literal one in this
+    # heredoc stops bash 3.2 parsing the script.)
+    if any(c in value for c in "\"'\\$%;\x60#&|<>()"):
         print("skipped"); sys.exit()
     args = value.split()
     for j, arg in enumerate(args):

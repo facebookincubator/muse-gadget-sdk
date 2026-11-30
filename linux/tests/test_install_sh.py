@@ -1097,8 +1097,8 @@ def test_openrc_bluez_battery_plugin_is_turned_off_keeping_other_options(tmp_pat
     assert "rc-service" not in out  # nothing changed, so BlueZ isn't restarted
 
 
-def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path):
-    text = 'BLUETOOTH_OPTS="$EXTRA -E"\n'
+@pytest.mark.parametrize("text", ['BLUETOOTH_OPTS="$EXTRA -E"\n', "BLUETOOTH_OPTS=-E # experimental\n"])
+def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path, text):
     out, confd = turn_off_bluez_battery_openrc(tmp_path, text)
     assert confd.read_text() == text
     assert "rc-service" not in out

@@ -568,8 +568,8 @@ bash install.sh --uninstall              # remove it (add --purge to forget the 
 On OpenRC, use `sudo rc-service musegadget status` and
 `sudo tail -f /var/log/musegadget.log` instead.
 
-`doctor` checks saved pairing credentials, SDK token format, the systemd
-service, Bluetooth controller power, TCP connectivity to the default
+`doctor` checks saved pairing credentials, SDK token format, the systemd or
+OpenRC service, Bluetooth controller power, TCP connectivity to the default
 Muse API on port 443 (through the proxy, if one is set), and whether the
 system trust store is safe to use.
 Each check prints `OK`, `FAIL`, or `WARN` and a next step. It exits with code

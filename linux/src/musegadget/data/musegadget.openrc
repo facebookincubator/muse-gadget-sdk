@@ -25,6 +25,8 @@ command_background="yes"
 supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=0
+# Stop like systemd: kill the daemon if it hasn't exited after SIGTERM.
+retry="TERM/30/KILL/5"
 pidfile="/run/musegadget/musegadget.pid"
 output_log="/var/log/musegadget.log"
 error_log="/var/log/musegadget.log"
