@@ -222,6 +222,19 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #else
 #define WS_RX_BUF_SIZE (SMALL_CONTROL_SESSION ? 17 * 1024 : WS_BUF_SIZE)
 #endif
+// The Cardputer ADV decrypts each inbound frame in place in rx_buf rather than
+// into a tf_scratch of its own: without PSRAM, three 17 KB blocks beside Wi-Fi,
+// TLS and the display didn't fit ("session buffer alloc failed" after the
+// WebSocket upgrade), and 12 KB frames, as on the AtomS3, cut Muse's ~16 KB
+// reply frames ("REPLY TOO LONG"). The payload starts at rx_buf[0] and is
+// dispatched before the next read, and mbedtls's AES-GCM decrypts in place, as
+// it does TLS records. A frame that can't be decoded ends the session, so
+// nothing retries the payload it overwrote.
+#if SMALL_CONTROL_SESSION && CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+#define INBOUND_IN_PLACE 1
+#else
+#define INBOUND_IN_PLACE 0
+#endif
 
 static char s_node_id[64];
 // A frame too big for this board's buffers is ending the session.
@@ -289,6 +302,30 @@ static void release_stack(void) {
 static void reserve_stack(void) {}
 static void release_stack(void) {}
 #endif
+
+#if INBOUND_IN_PLACE
+// On the Cardputer ADV the session's buffers are taken once, from
+// noise_ctrl_init() while internal RAM is still whole, and kept for every
+// session. Taken per session, they failed once the heap had fragmented: with
+// 84 KB free and no block over 31 KB, there were no two 17 KB blocks for
+// rx_buf and sr_scratch, and every reconnect failed (97 times in five minutes
+// on one unit). reserve_stack() holds the session task's stack the same way.
+static uint8_t *s_keep_ws, *s_keep_rx, *s_keep_svc, *s_keep_env, *s_keep_sr;
+static bool keep_session_buffers(void) {
+    if (!s_keep_rx) s_keep_rx = static_cast<uint8_t *>(
+        heap_caps_malloc(WS_RX_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_sr) s_keep_sr = static_cast<uint8_t *>(
+        heap_caps_malloc(SVC_FRAME_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_ws) s_keep_ws = static_cast<uint8_t *>(heap_caps_aligned_alloc(
+        WS_HEADROOM, WS_HEADROOM + WS_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_svc) s_keep_svc = static_cast<uint8_t *>(
+        heap_caps_malloc(OUT_SVC_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_env) s_keep_env = static_cast<uint8_t *>(
+        heap_caps_malloc(OUT_ENV_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    return s_keep_rx && s_keep_sr && s_keep_ws && s_keep_svc && s_keep_env;
+}
+#endif
+
 static SemaphoreHandle_t s_connect_mutex = nullptr;
 // Only the single Noise session task advances this nonzero generation.
 static noise_ctrl_session_generation_t s_session_generation_counter = 0;
@@ -3037,6 +3074,16 @@ static session_result_t run_session(stack_monitor_t *stack) {
     // WS_HEADROOM in front of the payload for its frame header; the buffer is
     // cache-line aligned so the payload Noise seals in place is too.
     size_t ws_buf_size = WS_HEADROOM + WS_BUF_SIZE;
+#if INBOUND_IN_PLACE
+    if (keep_session_buffers()) {
+        ws_buf = s_keep_ws;
+        rx_buf = s_keep_rx;
+        svc_scratch = s_keep_svc;
+        env_scratch = s_keep_env;
+        tf_scratch = rx_buf;   // decrypted in place
+        sr_scratch = s_keep_sr;
+    }
+#else
     ws_buf = static_cast<uint8_t *>(heap_caps_aligned_alloc(
         WS_HEADROOM, ws_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!ws_buf) ws_buf = static_cast<uint8_t *>(heap_caps_aligned_alloc(
@@ -3062,6 +3109,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
     sr_scratch = static_cast<uint8_t *>(
         heap_caps_malloc(SVC_FRAME_SCRATCH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!sr_scratch) sr_scratch = static_cast<uint8_t *>(malloc(SVC_FRAME_SCRATCH));
+#endif  // INBOUND_IN_PLACE
 
     if (!ws_buf || !rx_buf || !svc_scratch || !env_scratch
         || !tf_scratch || !sr_scratch) {
@@ -3229,7 +3277,11 @@ static session_result_t run_session(stack_monitor_t *stack) {
 
                 auto inbound = session.ProcessInboundWebSocketPayload(
                     ConstByteSpan(rx_buf, static_cast<size_t>(n)),
+#if INBOUND_IN_PLACE
+                    ByteSpan(tf_scratch, static_cast<size_t>(n)),
+#else
                     ByteSpan(tf_scratch, SVC_FRAME_SCRATCH),
+#endif
                     ByteSpan(sr_scratch, SVC_FRAME_SCRATCH),
                     Span<HeaderView>(hdr_storage, 16));
 
@@ -3449,13 +3501,23 @@ static session_result_t run_session(stack_monitor_t *stack) {
 cleanup:
     clear_pending_json_body(control_tx);
     drop_held_control_message();
-    free(ws_buf);
     free(identity.body);
+#if INBOUND_IN_PLACE
+    // Kept for the next session (keep_session_buffers); only the decrypted
+    // traffic they held is wiped.
+    if (rx_buf) memset(rx_buf, 0, WS_RX_BUF_SIZE);
+    if (sr_scratch) memset(sr_scratch, 0, SVC_FRAME_SCRATCH);
+    if (ws_buf) memset(ws_buf, 0, ws_buf_size);
+    if (svc_scratch) memset(svc_scratch, 0, OUT_SVC_SCRATCH);
+    if (env_scratch) memset(env_scratch, 0, OUT_ENV_SCRATCH);
+#else
+    free(ws_buf);
     free(rx_buf);
     free(svc_scratch);
     free(env_scratch);
     free(tf_scratch);
     free(sr_scratch);
+#endif
     esp_tls_conn_destroy(tls);
 #if CONFIG_HOMEHUB_FAST_GCM
     fast_gcm_forget_all();   // this session's TLS and Noise keys
@@ -4633,6 +4695,11 @@ extern "C" void noise_ctrl_init(const char *node_id, const char *display_name,
     s_result_q = xQueueCreate(8, sizeof(pending_result));
     req_init();
     reserve_stack();
+#if INBOUND_IN_PLACE
+    if (!keep_session_buffers()) {
+        ESP_LOGW(TAG, "session buffers not reserved at boot; taking them at the first session");
+    }
+#endif
 }
 
 extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {
