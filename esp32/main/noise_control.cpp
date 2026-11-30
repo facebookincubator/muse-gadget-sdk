@@ -304,9 +304,12 @@ static void release_stack(void) {}
 #endif
 
 #if INBOUND_IN_PLACE
+extern "C" {
+#include "config_store.h"
+}
 // On the Cardputer ADV the session's buffers are taken once, from
-// noise_ctrl_init() while internal RAM is still whole, and kept for every
-// session. Taken per session, they failed once the heap had fragmented: with
+// noise_ctrl_init() on a set-up board's boot while internal RAM is still
+// whole, and kept for every session. Taken per session, they failed once the heap had fragmented: with
 // 84 KB free and no block over 31 KB, there were no two 17 KB blocks for
 // rx_buf and sr_scratch, and every reconnect failed (97 times in five minutes
 // on one unit). On PSRAM boards reserve_stack() holds the session task's
@@ -4700,7 +4703,9 @@ extern "C" void noise_ctrl_init(const char *node_id, const char *display_name,
     req_init();
     reserve_stack();
 #if INBOUND_IN_PLACE
-    if (!keep_session_buffers()) {
+    // Not while unpaired: setup runs BLE beside Wi-Fi and a TLS connection,
+    // and the board restarts once it ends, before any session.
+    if (config_setup_complete() && !keep_session_buffers()) {
         ESP_LOGW(TAG, "session buffers not reserved at boot; taking them at the first session");
     }
 #endif
