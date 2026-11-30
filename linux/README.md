@@ -68,11 +68,11 @@ bash install.sh --sdk-token mgst_… --proxy http://proxy.example:3128
 ```
 
 The installer uses the proxy for its own downloads and for pairing, and saves
-it for the service in `/etc/systemd/system/musegadget.service.d/`, in a file
-only root can read, since the URL can hold a password
-(`http://user:password@host:port`). Later runs reuse it. `--no-proxy HOSTS`
-lists hosts to reach directly, `--proxy none` removes the proxy, and
-`--uninstall` removes it too.
+it for the service in `/etc/systemd/system/musegadget.service.d/` (on
+OpenRC, `/etc/conf.d/musegadget`), in a file only root can read, since the
+URL can hold a password (`http://user:password@host:port`). Later runs reuse
+it. `--no-proxy HOSTS` lists hosts to reach directly, `--proxy none` removes
+the proxy, and `--uninstall` removes it too.
 
 Avoid a user name or password that needs percent-encoding in the URL, such
 as `p%40ss` for `p@ss`. websockets before 17.2, which the installer uses,
@@ -564,6 +564,9 @@ sudo journalctl -u musegadget -f         # follow the log
 sudo musegadget pair                     # pair again
 bash install.sh --uninstall              # remove it (add --purge to forget the pairing)
 ```
+
+On OpenRC, use `sudo rc-service musegadget status` and
+`sudo tail -f /var/log/musegadget.log` instead.
 
 `doctor` checks saved pairing credentials, SDK token format, the systemd
 service, Bluetooth controller power, TCP connectivity to the default

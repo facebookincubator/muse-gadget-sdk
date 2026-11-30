@@ -144,7 +144,8 @@ openrc_running() { [ -f /run/openrc/softlevel ]; }
 # --- Proxy -------------------------------------------------------------------
 
 # Values go into systemd's EnvironmentFile= and onto command lines unquoted,
-# so refuse anything that would need quoting there.
+# and single-quoted into OpenRC's conf.d file, so refuse anything that would
+# need quoting there.
 plain_value() {
     [ -n "$1" ] || return 1
     case "$1" in *[[:space:]]*) return 1 ;; esac
@@ -175,6 +176,11 @@ load_saved_proxy() {
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ] || ! as_root test -f "$env_file"; then
         return 0
     fi
+    # On OpenRC, only the installer's own conf.d file holds a saved proxy.
+    if [ "$env_file" = "$PROXY_CONFD" ] &&
+        ! as_root grep -q '^# Written by the musegadget installer' "$env_file"; then
+        return 0
+    fi
     saved="$(as_root cat -- "$env_file")" || die "couldn't read the saved proxy in $env_file."
     while IFS= read -r line; do
         case "$line" in
@@ -182,6 +188,14 @@ load_saved_proxy() {
             no_proxy=*) NO_PROXY_HOSTS="${line#no_proxy=}" ;;
         esac
     done <<<"$saved"
+    if [ "$env_file" = "$PROXY_CONFD" ]; then
+        # The OpenRC file single-quotes its values for the shell that sources it.
+        PROXY="${PROXY#\'}"; PROXY="${PROXY%\'}"
+        NO_PROXY_HOSTS="${NO_PROXY_HOSTS#\'}"; NO_PROXY_HOSTS="${NO_PROXY_HOSTS%\'}"
+        if [ -n "$NO_PROXY_HOSTS" ] && ! plain_value "$NO_PROXY_HOSTS"; then
+            die "the saved no_proxy in $env_file is not valid. Rerun with --proxy URL, or --proxy none."
+        fi
+    fi
     valid_proxy "$PROXY" ||
         die "the saved proxy in $env_file is not valid. Rerun with --proxy URL, or --proxy none."
     say "Using the saved proxy $(proxy_shown "$PROXY")"
@@ -213,10 +227,11 @@ save_proxy() {
     if openrc_running; then
         # openrc-run sources the service's conf.d file before starting it,
         # and the service script exports what it finds there. The file is
-        # root-only: the URL can hold a password.
+        # root-only: the URL can hold a password. It is shell, so the values
+        # are single-quoted: a password with & or ; must stay data.
         { printf '# Written by the musegadget installer (--proxy).\n'
-          printf 'https_proxy=%s\n' "$PROXY"
-          if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
+          printf "https_proxy='%s'\n" "$PROXY"
+          if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
         } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_CONFD"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
         return 0
@@ -641,7 +656,8 @@ enable_bluez() {
         if ! rc-service bluetooth status >/dev/null 2>&1; then
             as_root rc-service bluetooth start
         fi
-    elif { [ "$DISTRO_FAMILY" = arch ] || [ "$DISTRO_FAMILY" = fedora ] || [ "$DISTRO_FAMILY" = suse ]; } && systemd_running; then
+    elif { [ "$DISTRO_FAMILY" = arch ] || [ "$DISTRO_FAMILY" = fedora ] || [ "$DISTRO_FAMILY" = suse ] ||
+           [ "$DISTRO_FAMILY" = gentoo ]; } && systemd_running; then
         say "Enabling the BlueZ service"
         as_root systemctl enable --now bluetooth.service
     fi
@@ -820,15 +836,17 @@ try:
 except FileNotFoundError:
     text = ""
 lines = text.splitlines()
-for i, line in enumerate(lines):
+# The shell keeps the last assignment, so edit that one.
+for i, line in reversed(list(enumerate(lines))):
     m = re.match(r"^\s*BLUETOOTH_OPTS\s*=\s*(.*)$", line)
     if not m:
         continue
     raw = m.group(1).strip()
     quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
     value = raw[1:-1] if quoted else raw
-    # Leave anything we cannot rewrite safely alone.
-    if any(c in value for c in "\"'\\$%;`"):
+    # Leave anything we cannot rewrite safely alone. (\x60 is a backtick:
+    # a literal one in this heredoc stops bash 3.2 parsing the script.)
+    if any(c in value for c in "\"'\\$%;\x60"):
         print("skipped"); sys.exit()
     args = value.split()
     for j, arg in enumerate(args):
@@ -935,7 +953,7 @@ summary() {
         cat <<EOF
 
 Service:   sudo rc-service musegadget status
-Logs:      tail -f /var/log/musegadget.log
+Logs:      sudo tail -f /var/log/musegadget.log
 Remove:    bash install.sh --uninstall
 EOF
         return
