@@ -43,7 +43,7 @@ static bool s_panel_started;
 static bool s_staging;
 typedef enum {
     CARD_NONE, CARD_STARTING, CARD_PAIR, CARD_CONFIRM, CARD_CONNECTING,
-    CARD_PAIRED, CARD_CONNECTED, CARD_RECONNECTING, CARD_ERROR,
+    CARD_CONNECTED, CARD_RECONNECTING, CARD_ERROR,
 } status_card_t;
 
 static atomic_int s_card;
@@ -111,7 +111,7 @@ static bool draw_status_card(status_card_t card) {
     static const char *const labels[] = {
         [CARD_NONE] = "Starting", [CARD_STARTING] = "Starting",
         [CARD_PAIR] = "Open Muse to pair", [CARD_CONFIRM] = "Press BOOT to confirm",
-        [CARD_CONNECTING] = "Connecting", [CARD_PAIRED] = "Pairing successful",
+        [CARD_CONNECTING] = "Connecting",
         [CARD_CONNECTED] = "Paired / Connected", [CARD_RECONNECTING] = "Reconnecting",
         [CARD_ERROR] = "Connection error",
     };
@@ -348,7 +348,7 @@ void led_status_set_state(led_state_t state) {
         case LED_STATE_BLE_CONNECTED: card = CARD_PAIR; break;
         case LED_STATE_AUTH_OK:
             atomic_store(&s_paired, true);
-            card = CARD_PAIRED;
+            card = CARD_CONNECTING;
             break;
         case LED_STATE_WS_CONNECTED:
             atomic_store(&s_paired, true);
@@ -358,7 +358,8 @@ void led_status_set_state(led_state_t state) {
             card = atomic_load(&s_paired) ? CARD_RECONNECTING : CARD_CONNECTING;
             break;
         case LED_STATE_ERROR: card = CARD_ERROR; break;
-        default: card = atomic_load(&s_paired) ? CARD_PAIRED : CARD_CONNECTING; break;
+        // Wi-Fi joins and VM selection, on every boot and after a lost link.
+        default: card = CARD_CONNECTING; break;
     }
     if (atomic_exchange(&s_card, card) != (int)card && !atomic_load(&s_picture_visible)) {
         atomic_store(&s_restore_pending, true);
@@ -367,9 +368,17 @@ void led_status_set_state(led_state_t state) {
 }
 
 void led_status_set_title(const char *title) {
+    const char *next = title && title[0] ? title : "Muse";
     portENTER_CRITICAL(&s_title_lock);
-    strlcpy(s_title, title && title[0] ? title : "Muse", sizeof(s_title));
+    bool changed = strncmp(s_title, next, sizeof(s_title) - 1) != 0;
+    strlcpy(s_title, next, sizeof(s_title));
     portEXIT_CRITICAL(&s_title_lock);
+    // The name often arrives after the connected card; redraw it unless an
+    // image is on screen.
+    if (changed && atomic_load(&s_ready) && !atomic_load(&s_picture_visible)) {
+        atomic_store(&s_restore_pending, true);
+        xTaskNotifyGive(s_restore_task);
+    }
 }
 
 bool led_status_display_info(int *width, int *height) {
