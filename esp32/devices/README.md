@@ -94,7 +94,7 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-LCD-3.5** | ESP32-S3 | 3.5" 320×480 LCD (ST7796), touch | 16 MB / 8 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-3.5), [xiaozhi-esp32 board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/waveshare/esp32-s3-touch-lcd-3.5) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-3.5.htm) |
 | **DFRobot UNIHIKER K10** | ESP32-S3 | 2.8" 240×320 LCD (ILI9341), no touch | 16 MB / 8 MB | [K10 setup](dfrobot-unihiker-k10.md) | [DFRobot](https://www.dfrobot.com/product-2904.html), [distributors](https://www.unihiker.com/distributors) |
 | **WeatherXM WG1200** | ESP32-S3 | 4.0" 480×480 RGB LCD (ST7701S), touch | 16 MB / 8 MB | [WG1200 setup](wxm-wg1200.md), [dual-boot web flasher](https://muse.weatherxm.com/), [WeatherXM fork](https://github.com/WeatherXM/muse-gadget-sdk) | [WeatherXM](https://weatherxm.com/stations/) |
-| **OpenGND S1** | ESP32-S3 | 2.8" 320×240 IPS LCD (NV3031A), touch | 16 MB / 8 MB | [OpenGND S1](https://opengnd.com/s1), [Docs](https://docs.opengnd.com/s1/muse-gadget/), [GitHub](https://github.com/OpenGND/s1-firmware) | [Amazon](https://www.amazon.com/dp/B0H6KGC3N3) |
+| **OpenGND S1** | ESP32-S3 | 2.8" 320×240 IPS LCD (NV3031A), touch | 16 MB / 8 MB | [Docs](https://docs.opengnd.com/s1/muse-gadget/), [GitHub](https://github.com/OpenGND/s1-firmware) | [OpenGND](https://opengnd.com/s1) |
 
 The experimental [OSTB EchoEar-2ST port](ostb-echoear-2st.md) targets the
 measured 16 MB flash / 8 MB PSRAM unit. Its hardware and validation limits
