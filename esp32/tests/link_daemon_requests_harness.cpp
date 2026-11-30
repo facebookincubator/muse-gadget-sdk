@@ -130,6 +130,12 @@ static void on_event(void *ctx, int status, const uint8_t *data, size_t len, boo
     s_events.push_back({ctx, status, std::string(reinterpret_cast<const char *>(data ? data : (const uint8_t *)""), len), end});
 }
 
+static std::vector<std::string> s_heads;   // "name=value", with how many events came before it
+static void on_header(void *ctx, const char *name, size_t nl, const char *value, size_t vl) {
+    (void)ctx;
+    s_heads.push_back(std::string(name, nl) + "=" + std::string(value, vl) + "@" + std::to_string(s_events.size()));
+}
+
 static void pump_all() {
     for (int i = 0; i < 32; i++) {
         bool did = false;
@@ -333,6 +339,35 @@ int main() {
         }
     }
     assert(gadget_frames == 3 && reset && daemon_frames == 1);
+
+    // noise_ctrl_req_open_gadget_api_hdr: on the Gadget API too, and the response head's
+    // headers reach hdr_cb, before cb gets its status (avatar sync's ETag).
+    fresh();
+    s_heads.clear();
+    const char *validators[] = {"Range", "bytes=0-4095", "If-None-Match", "\"3ec90-1\"", nullptr};
+    int64_t t = noise_ctrl_req_open_gadget_api_hdr("GET", "/api/gadget/identity/avatar?variant=base", validators, true,
+                                                   on_event, on_header, &a);
+    pump_all();
+    bool opened = false;
+    for (const sent_frame &f : s_sent) {
+        if (f.stream == t) {
+            assert(f.service == ServiceType::Gadget);
+            opened = true;
+        }
+    }
+    assert(opened);
+    {
+        HeaderView head[] = {{StringView("ETag"), StringView("\"3ec90-1\"")}, {StringView("Content-Length"), StringView("0")}};
+        DecodedServiceFrame f;
+        f.stream_id = t;
+        f.kind = ServiceFrameKind::Response;
+        f.response.status = 304;
+        f.response.headers = Span<const HeaderView>(head, 2);
+        f.response.end_body = true;
+        assert(req_on_frame(f));
+    }
+    assert(s_heads.size() == 2 && s_heads[0] == "ETag=\"3ec90-1\"@0" && s_heads[1] == "Content-Length=0@0");
+    assert(s_events.size() == 1 && s_events[0].status == 304 && s_events[0].end);
 
     printf("ok\n");
     return 0;

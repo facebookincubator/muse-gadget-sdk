@@ -79,8 +79,10 @@ class GadgetTransportTest(unittest.TestCase):
         self.assertIn("ServiceType service = req_service(s->gadget_api);\n        req_clear(s);", pump)
         self.assertIn("return noise_ctrl_req_open_hdr(", function_source(source, 'extern "C" int64_t noise_ctrl_req_open('))
         self.assertIn("return req_open_on(false,", function_source(source, 'extern "C" int64_t noise_ctrl_req_open_hdr('))
-        self.assertIn("return req_open_on(true,",
+        self.assertIn("return noise_ctrl_req_open_gadget_api_hdr(",
                       function_source(source, 'extern "C" int64_t noise_ctrl_req_open_gadget_api('))
+        self.assertIn("return req_open_on(true,",
+                      function_source(source, 'extern "C" int64_t noise_ctrl_req_open_gadget_api_hdr('))
         # A request the BLE session sends again after its unasked end keeps its service.
         self.assertIn("s->opened_us, true, s->hdr_cb, s->gadget_api};",
                       function_source(source, "static int req_streams_requeue("))

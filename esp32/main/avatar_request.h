@@ -13,6 +13,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 typedef void (*avatar_request_cb)(void *, int, const uint8_t *, size_t, bool);
+/* A response header: name and value, not NUL-terminated (noise_ctrl_req_hdr_cb). */
+typedef void (*avatar_request_hdr_cb)(void *, const char *, size_t, const char *, size_t);
 typedef struct {
     int64_t (*open)(const char *, const char *, const char *const *, bool, avatar_request_cb, void *);
     void (*cancel)(int64_t);
@@ -21,8 +23,13 @@ typedef struct {
     int64_t (*now_us)(void);
     void (*yield)(void);
     bool (*stop)(uintptr_t);
+    /* Optional, in place of open: also passes the response's headers, so the
+     * reply keeps its ETag. */
+    int64_t (*open_hdr)(const char *, const char *, const char *const *, bool, avatar_request_cb,
+                        avatar_request_hdr_cb, void *);
 } avatar_request_ops_t;
-typedef struct { uint8_t *body; size_t len; int status; bool overflow; } avatar_response_t;
+/* etag: the reply's ETag, "" without open_hdr, without one, or one too long to keep. */
+typedef struct { uint8_t *body; size_t len; int status; bool overflow; char etag[96]; } avatar_response_t;
 
 /* open returning zero must not retain/call its callback. The waiter owns the
  * buffer: a stop, the 10 s deadline or a negative status cancels the stream and
