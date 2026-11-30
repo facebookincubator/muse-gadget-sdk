@@ -325,11 +325,10 @@ static bool g_connected;        // false: the session refuses requests
 static size_t g_alloc_limit;    // larger allocations fail; 0 for none
 
 // Every request, and the one being answered.
-#define MAX_REQUESTS 64
+#define MAX_REQUESTS 32
 static char g_ranges[MAX_REQUESTS][48];   // "" for none
 static int g_requests, g_cancels, g_frames_sent;
 static size_t g_bytes_sent;
-static const uint8_t *g_vm_fixture;
 static noise_ctrl_req_cb g_vm_cb;
 static void *g_vm_ctx;
 static char g_vm_path[256];
@@ -353,7 +352,6 @@ static void reset_vm(size_t file_len) {
     memset(g_ranges, 0, sizeof(g_ranges));
     g_requests = g_cancels = g_frames_sent = 0;
     g_bytes_sent = 0;
-    g_vm_fixture = NULL;
     g_vm_cb = NULL;
     g_vm_path[0] = '\0';
     g_answering = false;
@@ -423,7 +421,7 @@ static void vm_tick(void) {
     }
     CHECK(n <= MAX_BODY, "a %u-byte frame would end the session", (unsigned)n);
     uint8_t *data = n ? malloc(n) : NULL;
-    for (size_t i = 0; i < n; i++) data[i] = g_vm_fixture ? g_vm_fixture[g_pos+i] : (uint8_t)(g_pos+i);
+    for (size_t i = 0; i < n; i++) data[i] = (uint8_t)(g_pos + i);
     int status = g_head_sent ? 0 : g_status;
     g_head_sent = true;
     g_pos += n;
@@ -1057,7 +1055,6 @@ static void test_vm_refusals(void) {
     CHECK(strcmp(code, "invalid_params") == 0, "code %s", code);
 }
 
-#if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
 static void test_gray_refresh_result(void) {
     for (int i = 0; i < 3; ++i) {
         reset_server();
@@ -1077,238 +1074,7 @@ static void test_gray_refresh_result(void) {
     }
 }
 
-#else
-#include "boards/olighker-esp32-aio-01-epd420-4c-muse/tf_card.h"
-
-static bool g_epd_reserved, g_fake_card, g_gallery;
-static unsigned g_photo_index;
-static unsigned g_tf_resets, g_tf_shown_page;
-static bool g_tf_more;
-
-bool epd420_begin_image(void) {
-    CHECK(!g_epd_reserved, "previous image did not release the panel");
-    g_epd_reserved = true;
-    return true;
-}
-
-bool epd420_finish_image(bool decoded) {
-    CHECK(g_epd_reserved, "image did not reserve the panel");
-    g_epd_reserved = false;
-    return decoded && (g_rows_drawn > 0 || g_jpeg_pixels > 0);
-}
-
-FILE *epd420_tf_open(const char *path, const char **code, const char **message) {
-    (void)path;
-    *code = "tf_unavailable";
-    *message = "no TF card";
-    return NULL;
-}
-
-static FILE *fake_photo(unsigned index) {
-    const unsigned char broken[] = {0x01, 0x02, 0x03};
-    const unsigned char jpeg[] = {0xff, 0xd8, 0xff};
-    g_photo_index = index;
-    FILE *file = tmpfile();
-    CHECK(file, "temporary TF file");
-    CHECK(fwrite(index ? jpeg : broken, 1, 3, file) == 3, "TF fixture write");
-    rewind(file);
-    return file;
-}
-
-FILE *epd420_tf_open_next(unsigned *cursor, int64_t deadline, const char **code, const char **message) {
-    (void)deadline;
-    if (!g_fake_card) return epd420_tf_open("", code, message);
-    if (*cursor < 3) return fake_photo((*cursor)++);
-    *code = "tf_no_photo";
-    *message = "end of photos";
-    return NULL;
-}
-
-FILE *epd420_tf_open_previous(unsigned before, unsigned *cursor, int64_t deadline,
-                             const char **code, const char **message) {
-    (void)deadline;
-    if (before) {
-        *cursor = before < 3 ? before : 3;
-        return fake_photo(*cursor - 1);
-    }
-    *code = "tf_no_photo";
-    *message = "start of photos";
-    return NULL;
-}
-
-unsigned epd420_tf_file_cursor(const char *path, int64_t deadline) {
-    (void)path;
-    (void)deadline;
-    return 0;
-}
-
-void epd420_capture_home(void) {}
-bool epd420_gallery_active(void) { return g_gallery; }
-void epd420_gallery_shown(void) { g_gallery = true; }
-void epd420_gallery_close(void) { g_gallery = false; }
-
-bool epd420_tf_list(epd420_tf_page_t *page, int64_t deadline,
-                   const char **code, const char **message) {
-    (void)deadline;
-    (void)code;
-    (void)message;
-    CHECK(page->number == 2, "expected requested page");
-    page->count = 1;
-    page->more = true;
-    return true;
-}
-
-bool epd420_stage_tf_page(const epd420_tf_page_t *page) {
-    g_rows_drawn = page->count;
-    return true;
-}
-
-void epd420_tf_page_shown(unsigned page, bool more) {
-    g_tf_shown_page = page;
-    g_tf_more = more;
-}
-
-void epd420_reset_staged_image(void) {
-    CHECK(g_epd_reserved, "retry must keep its panel reservation");
-    ++g_tf_resets;
-}
-
-static void test_four_ink_tf_catalogue_and_photo(void) {
-    const char *code = NULL, *message = NULL;
-    reset_server();
-    g_done = false;
-    CHECK(image_fetch_start_tf_list(2, on_done, NULL, &code, &message), "start TF tree");
-    CHECK(g_done && g_result.ok && g_tf_shown_page == 2 && g_tf_more, "tree page result");
-    CHECK(!g_internal_used && !g_epd_reserved, "directory leaked resources");
-
-    reset_server();
-    g_width = 400;
-    g_done = false;
-    g_fake_card = true;
-    g_drawing_jpeg = true;
-    g_jpeg_pixels = 0;
-    g_jpeg = (jpeg_stream_t){.scan = true, .sof0 = true, .width = 4032, .height = 3024,
-                             .msx = 2, .msy = 2};
-    CHECK(image_fetch_start_tf("", 0, on_done, NULL, &code, &message), "start TF discovery");
-    CHECK(g_done && g_result.ok && g_tf_resets == 1, "skip the invalid photo: %s", g_result.message);
-    CHECK(g_result.width == 400 && g_result.height == 300 && g_jpeg_pixels == 120000,
-          "large TF photo did not resize to 400x300");
-    CHECK(!g_internal_used && !g_epd_reserved, "TF photo leaked resources");
-
-    const unsigned expected[] = {2, 1, 2, 1};
-    const int direction[] = {1, 1, -1, -1};
-    for (unsigned i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
-        g_done = false;
-        CHECK(image_fetch_start_tf_step(direction[i], on_done, NULL, &code, &message),
-              "step %u refused", i);
-        CHECK(g_done && g_result.ok && g_photo_index == expected[i], "step %u picked %u", i, g_photo_index);
-        CHECK(!g_internal_used && !g_epd_reserved, "step %u leaked resources", i);
-    }
-}
-
-bool epd420_draw_rgb888(int x, int y, int w, int h, const uint8_t *pixels) {
-    (void)x;
-    (void)y;
-    CHECK(pixels && w > 0 && h > 0 && w * h <= 256, "invalid JPEG block");
-    g_jpeg_pixels += (long)w * h;
-    return true;
-}
-
-bool epd420_stage_packed(const uint8_t *pixels, int rows) {
-    CHECK(rows == 4 && g_epd_reserved, "invalid native screen band");
-    for (int i = 0; i < 400; ++i) CHECK(pixels[i] == 27, "wrong native pixel byte");
-    g_rows_drawn += rows;
-    return true;
-}
-
-bool noise_tx_has_contiguous_dma_headroom(void) {
-    return heap_caps_get_largest_free_block(MALLOC_CAP_DMA) >= 2048;
-}
-
-static void test_four_ink_native_frame_under_memory_pressure(void) {
-    static uint8_t frame[30009];
-    memcpy(frame, "E4P1", 4);
-    memset(frame + 4, 27, 30000);
-    const uint8_t crc[] = {0x96, 0x3e, 0x8e, 0x5b};
-    memcpy(frame + 30004, crc, 4);
-    reset_server();
-    reset_vm(30008);
-    g_dma_free = 27 * 1024;
-    fetch_vm("page.jpg");
-    CHECK(!g_result.ok && !strcmp(g_result.code, "out_of_memory"), "legacy path should need JPEG reserve");
-    CHECK(strstr(g_result.message, ".epd4"), "JPEG memory error should suggest native conversion");
-    for (int i = 0; i < 7; ++i) {
-        reset_server();
-        reset_vm(i == 2 ? 30007 : i == 3 ? 30009 : 30008);
-        // About 18 KiB free after the image task starts, as on the device.
-        g_dma_free = (i == 5 ? 22 : 23) * 1024;
-        g_largest_block = i == 6 ? 1536 : 8192;
-        g_vm_fixture = frame;
-        frame[30004] = i == 1 ? 0 : crc[0];
-        frame[0] = i == 4 ? '?' : 'E';
-        fetch_vm("page.epd4");
-        CHECK(g_result.ok == (i == 0), "unexpected E4P1 status %d: %s", i, g_result.message);
-        if (i == 0) {
-            CHECK(g_rows_drawn == 300 && g_body_bytes < 2048 && g_requests > 1,
-                  "native image must finish using small ranges");
-        }
-        if (i >= 5) {
-            CHECK(!g_requests && !strcmp(g_result.code, "out_of_memory"),
-                  "insufficient DMA headroom must fail before sending");
-        }
-        CHECK(!g_internal_used && !g_epd_reserved, "native frame leaked resources");
-        CHECK(g_min_dma_free >= NOISE_TX_DMA_RESERVE_BYTES, "native frame consumed link reserve");
-    }
-}
-
-static void test_four_ink_refuses_public_picture_urls(void) {
-    const char *code = NULL, *message = NULL;
-    const char *url = "https://example.invalid/photo.jpg";
-    CHECK(!image_fetch_start(url, 0, on_done, NULL, &code, &message),
-          "four-ink board must reject public image URLs");
-    CHECK(!strcmp(code, "workspace_required"), "public URL error code: %s", code);
-    CHECK(!image_fetch_start_vm(url, 0, on_done, NULL, &code, &message),
-          "workspace photo command must reject URLs as paths");
-    CHECK(!strcmp(code, "workspace_required"), "workspace path error code: %s", code);
-}
-
-static void test_four_ink_repeated_low_memory(void) {
-    for (int i = 0; i < 100; ++i) {
-        reset_server();
-        reset_vm(120 * ROW_BYTES);
-        bool low = i % 5 == 0;
-        g_dma_free = (low ? 27 : 31) * 1024;
-        fetch_vm("screen.raw");
-        if (low) {
-            CHECK(!g_result.ok && !strcmp(g_result.code, "out_of_memory") && !g_requests,
-                  "low-memory cycle %d did not recover cleanly", i);
-        } else {
-            CHECK(g_result.ok && g_rows_drawn == 120, "cycle %d: %s", i, g_result.message);
-            CHECK(g_body_bytes >= 1024 && g_body_bytes < 2048 && g_requests > 1,
-                  "cycle %d did not use the small range: %zu", i, g_body_bytes);
-        }
-        CHECK(!g_internal_used && !g_external_used && !g_epd_reserved,
-              "cycle %d retained image resources", i);
-        CHECK(g_min_dma_free >= NOISE_TX_DMA_RESERVE_BYTES, "cycle %d consumed the link reserve", i);
-    }
-
-    reset_server();
-    const char *code = NULL, *message = NULL;
-    g_done = false;
-    CHECK(image_fetch_start_tf("", 0, on_done, NULL, &code, &message), "start TF: %s", message);
-    CHECK(g_done && !g_result.ok && !strcmp(g_result.code, "tf_unavailable"),
-          "missing card should return tf_unavailable");
-    CHECK(!g_internal_used && !g_external_used && !g_epd_reserved, "missing card retained resources");
-}
-#endif
-
 int main(void) {
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    test_four_ink_refuses_public_picture_urls();
-    test_four_ink_repeated_low_memory();
-    test_four_ink_native_frame_under_memory_pressure();
-    test_four_ink_tf_catalogue_and_photo();
-#else
     test_gray_refresh_result();
     test_http_redirect_to_https_is_refused();
     test_https_redirect_to_http_is_refused();
@@ -1334,7 +1100,6 @@ int main(void) {
     test_vm_session_drop();
     test_vm_timeout_drops_late_frames();
     test_vm_refusals();
-#endif
     puts("image_fetch harness: ok");
     return 0;
 }

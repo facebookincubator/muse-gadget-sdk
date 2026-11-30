@@ -1,4 +1,16 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 import os
 import shlex
 import shutil
@@ -12,7 +24,7 @@ BOARD = Path(__file__).resolve().parents[1] / "main" / "boards" / "olighker-esp3
 
 
 class Epd420Tests(unittest.TestCase):
-    def test_ink_and_tf_paths(self):
+    def test_four_ink_palette(self):
         cc = shlex.split(os.environ.get("CC", "cc"))
         if not cc or not shutil.which(cc[0]):
             self.skipTest("C compiler unavailable")
@@ -23,7 +35,6 @@ class Epd420Tests(unittest.TestCase):
             source.write_text(r'''
 #include <assert.h>
 #include "ink.h"
-#include "tf_path.h"
 
 static uint16_t rgb565(unsigned r, unsigned g, unsigned b) {
     return (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3);
@@ -51,6 +62,12 @@ int main(void) {
             assert(epd420_ink(rgb565(122, 44, 51), x, y) == INK_RED);
         }
     }
+    uint8_t band = 0;
+    epd420_set_ink(&band, 0, INK_BLACK);
+    epd420_set_ink(&band, 1, INK_WHITE);
+    epd420_set_ink(&band, 2, INK_YELLOW);
+    epd420_set_ink(&band, 3, INK_RED);
+    assert(band == 0x1b);
     assert(gray_white_count(32) > 0);
     assert(gray_white_count(64) < gray_white_count(128));
     assert(gray_white_count(128) < gray_white_count(192));
@@ -64,20 +81,6 @@ int main(void) {
     }
     assert(pink_red < 64);
     assert(skin_black < 90);
-    assert(epd420_tf_jpeg_path("photos/Sample.JPG"));
-    assert(epd420_tf_jpeg_path("sample.jpeg"));
-    assert(!epd420_tf_jpeg_path(""));
-    assert(!epd420_tf_jpeg_path("/photos/a.jpg"));
-    assert(!epd420_tf_jpeg_path("photos/../a.jpg"));
-    assert(!epd420_tf_jpeg_path("photos/.. /a.jpg"));
-    assert(!epd420_tf_jpeg_path("photos\\a.jpg"));
-    assert(!epd420_tf_jpeg_path("0:/a.jpg"));
-    assert(!epd420_tf_jpeg_path("photos//a.jpg"));
-    assert(!epd420_tf_jpeg_path("a.png"));
-    char long_name[EPD420_TF_PATH_MAX + 5];
-    memset(long_name, 'a', sizeof(long_name));
-    memcpy(long_name + sizeof(long_name) - 5, ".jpg", 5);
-    assert(!epd420_tf_jpeg_path(long_name));
     return 0;
 }
 ''', encoding="utf-8")

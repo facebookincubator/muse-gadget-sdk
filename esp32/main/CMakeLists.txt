@@ -128,6 +128,9 @@ endif()
 # the board supplies as an esp_lcd panel.
 if(CONFIG_HOMEHUB_LED_MATRIX)
     list(APPEND GADGET_SRCS "matrix_status.c")
+elseif(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
+    list(APPEND GADGET_SRCS "boards/olighker-esp32-aio-01-epd420-4c-muse/status.c"
+                           "boards/olighker-esp32-aio-01-epd420-4c-muse/jd79668.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_uc8179.c" "reterminal_battery.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_SPECTRA6)
@@ -138,11 +141,6 @@ elseif(CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_ssd1677.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_SSD1681)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_ssd1681.c")
-elseif(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
-    list(APPEND GADGET_SRCS "boards/olighker-esp32-aio-01-epd420-4c-muse/status.c"
-                           "boards/olighker-esp32-aio-01-epd420-4c-muse/jd79668.c"
-                           "boards/olighker-esp32-aio-01-epd420-4c-muse/tf_card.c"
-                           "boards/olighker-esp32-aio-01-epd420-4c-muse/home_cache.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_154g.c")
 else()
@@ -163,11 +161,6 @@ endif()
 
 if(CONFIG_MUSE_GATT_DBHASH)
     list(APPEND GADGET_SRCS "gatt_dbhash.c" "gatt_dbhash_core.c")
-endif()
-
-# The classic ESP32 OLIGHKER display uses a TF card on SPI.
-if(IDF_TARGET STREQUAL "esp32")
-    list(APPEND GADGET_REQUIRES esp_driver_sdspi fatfs sdmmc)
 endif()
 
 # image_fetch.c: the P4 has no JPEG decoder in ROM, so it uses the peripheral.

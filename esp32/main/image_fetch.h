@@ -18,7 +18,6 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
 
 #include "sdkconfig.h"
 
@@ -35,14 +34,6 @@ typedef struct {
     int scale;            // JPEG downscale: 1, 2, 4 or 8
     size_t bytes;         // bytes downloaded
     int ms;               // download and draw time
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    unsigned tf_page;
-    bool tf_more;
-    unsigned text_page, text_pages;
-    bool dashboard_cached, dashboard_unchanged;
-    bool has_item_count;
-    unsigned item_count;
-#endif
 } image_fetch_result_t;
 
 typedef void (*image_fetch_done_cb)(const image_fetch_result_t *result, void *user);
@@ -85,17 +76,6 @@ bool image_fetch_start_gray(const char *url, int row, int levels, image_fetch_do
 // image_fetch_start.
 bool image_fetch_start_vm(const char *path, int row, image_fetch_done_cb done,
                           void *user, const char **code, const char **message);
-
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-bool image_fetch_start_tf_step(int direction, image_fetch_done_cb done, void *user,
-                               const char **code, const char **message);
-// An empty path searches the TF card tree for a compatible JPEG.
-bool image_fetch_start_tf_list(unsigned page, image_fetch_done_cb done, void *user,
-                               const char **code, const char **message);
-
-bool image_fetch_start_tf(const char *path, int row, image_fetch_done_cb done,
-                          void *user, const char **code, const char **message);
-#endif
 
 // For a board that draws on the same screen: image_fetch_claim() takes the
 // one-download slot, so no download starts until image_fetch_release(); false

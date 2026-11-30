@@ -147,7 +147,7 @@ class DeviceDescriptionTest(unittest.TestCase):
         functions = "\n".join(function_source(NOISE, signature) for signature in (
             "static cJSON *string_param(", "static cJSON *integer_param(", "static cJSON *row_params(",
             "static void add_command(",
-            "static void add_preview(", "static void add_register_metadata_string(", "static char *build_register_json(",
+            "static void add_register_metadata_string(", "static char *build_register_json(",
         ))
         # Print however large it gets, so the test reports the real size.
         cap = f"size <= {REGISTER_LIMIT} && !json"
@@ -238,10 +238,10 @@ int main(void) {{
         profiles = {
             "e-paper status screen": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X"],
             "SenseCAP Indicator": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_SENSECAP_SENSORS"],
-            "OLIGHKER four-ink e-paper": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
-                                         "CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C"],
             "four-colour e-paper": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G",
                                     "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_HOMEHUB_VOICE"],
+            "OLIGHKER four-ink e-paper": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                        "CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C"],
             "full UI": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                         "CONFIG_MUSE_WATCHER_CAMERA"],
             "full UI, P4 camera": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
@@ -271,42 +271,6 @@ int main(void) {{
                     self.assertIn("device.guide", params["commands_v2"])
                     commands = params["commands_v2"]
                     self.assertIn("ble.subscribe", commands)
-                    four_ink_tf = profile == "OLIGHKER four-ink e-paper"
-                    self.assertEqual("display.list_tf" in commands, four_ink_tf)
-                    self.assertEqual("display.draw_tf" in commands, four_ink_tf)
-                    self.assertEqual("display.tf_gallery" in commands, four_ink_tf)
-                    for name in ("display.show_dashboard", "display.show_weather", "display.show_list", "led.set", "led.get"):
-                        self.assertEqual(name in commands, four_ink_tf)
-                    if four_ink_tf:
-                        desk = commands["display.show_dashboard"]
-                        self.assertEqual(set(desk["required"]), {"sections", "updated"})
-                        self.assertEqual(desk["required"]["sections"]["type"], "object")
-                        card = commands["display.show_list"]
-                        self.assertEqual(set(card["required"]), {"title"})
-                        self.assertEqual(card["optional"]["items"]["type"], "array")
-                        self.assertEqual(card["optional"]["body"]["type"], "string")
-                        self.assertEqual(card["optional"]["page"]["type"], "integer")
-                        self.assertEqual(card["optional"]["table"]["type"], "boolean")
-                        weather = commands["display.show_weather"]
-                        self.assertEqual(set(weather["required"]), {"city", "days"})
-                        self.assertEqual(weather["required"]["days"]["type"], "array")
-                        self.assertEqual(set(weather["optional"]), {"time", "date", "unit", "preview"})
-                        self.assertEqual(commands["led.set"]["required"]["on"]["type"], "boolean")
-                        self.assertEqual(set(commands["display.list_tf"]["optional"]), {"page"})
-                        self.assertEqual(commands["display.draw_tf"]["required"], {})
-                        self.assertNotIn("display.draw_url", commands)
-                        self.assertNotIn("display.draw_file", commands)
-                        text_tool = commands["display.show_text"]
-                        self.assertEqual(set(text_tool["required"]), {"title", "text"})
-                        self.assertEqual(text_tool["required"]["text"]["type"], "string")
-                        self.assertEqual(text_tool["optional"]["page"]["type"], "integer")
-                        photo = commands["display.show_photo"]
-                        self.assertIn(".epd4", photo["required"]["path"]["description"])
-                        for tool in (weather, text_tool, photo, card):
-                            self.assertEqual(tool["optional"]["preview"]["type"], "boolean")
-                        self.assertNotIn("preview", desk["optional"])
-                        self.assertEqual(set(commands["display.tf_gallery"]["required"]), {"action"})
-                        self.assertEqual(set(commands["display.tf_gallery"]["optional"]), {"seconds"})
                     for board, name in (
                         ("reTerminal E1001", "display.draw_gray4_url"),
                         ("reTerminal E1003", "display.draw_gray16_url"),

@@ -143,7 +143,7 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // below are smaller. The CYD's status screen leaves too little internal RAM for
 // the usual Link buffers, so it takes the smaller ones too.
 #if (CONFIG_MUSE_ENABLED && !CONFIG_SPIRAM && !CONFIG_HOMEHUB_TUNNEL) || \
-    CONFIG_HOMEHUB_LED_BACKEND_CYD_ILI9341 || CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    CONFIG_HOMEHUB_LED_BACKEND_CYD_ILI9341
 #define SMALL_CONTROL_SESSION 1
 #else
 #define SMALL_CONTROL_SESSION 0
@@ -1646,7 +1646,7 @@ static cJSON *integer_param(void) {
 }
 #endif
 
-#if CONFIG_HOMEHUB_DISPLAY_COMMANDS && !CONFIG_MUSE_SESSION_IMAGE && !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+#if CONFIG_HOMEHUB_DISPLAY_COMMANDS && !CONFIG_MUSE_SESSION_IMAGE
 // The optional `row` of display.draw_url and display.draw_file (neither is
 // registered beside display.show_image).
 static cJSON *row_params(void) {
@@ -1676,14 +1676,6 @@ static void add_command(cJSON *commands, const char *name,
                           optional ? optional : cJSON_CreateObject());
     cJSON_AddItemToObject(commands, name, command);
 }
-
-#if CONFIG_HOMEHUB_DISPLAY_COMMANDS && CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-static void add_preview(cJSON *options) {
-    cJSON *preview = cJSON_CreateObject();
-    cJSON_AddStringToObject(preview, "type", "boolean");
-    cJSON_AddItemToObject(options, "preview", preview);
-}
-#endif
 
 static void add_register_metadata_string(cJSON **metadata, cJSON *params,
                                          const char *key,
@@ -1792,10 +1784,6 @@ static char *build_register_json(void) {
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
     int disp_w, disp_h;
     if (led_status_display_info(&disp_w, &disp_h)) {
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-        const int image_timeout_ms = 125000;
-        const char *restore = "Restore the device status screen.";
-#else
         // The agent prepares images from this, so it states the bit depth
         // and, for e-paper, the exact inks.
         int bits = led_status_display_bits();
@@ -1823,8 +1811,8 @@ static char *build_register_json(void) {
                            "and the agent's name."
                          : "Clear the image and bring back the animation and "
                            "the agent's name.";
-        // 2 bits are four inks on the Waveshare 1.54G, four grays elsewhere.
-#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G
+        // These two panel families have four inks instead of four grays.
+#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G || CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
         bool inks4 = bits == 2;
 #else
         bool inks4 = false;
@@ -1834,9 +1822,8 @@ static char *build_register_json(void) {
                  "baseline "
                  "(not progressive) JPEG, shrunk 1/2, 1/4 or 1/8 on the "
                  "device if needed and centred across, or raw RGB565 (high "
-                 "byte first, %d bytes per row).%s "
-                 "Plain http:// uses the least device memory. "
-                 "Replies when the image is drawn. Hides the "
+                 "byte first, %d bytes per row).%s Plain http:// uses the least "
+                 "device memory. Replies when the image is drawn. Hides the "
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE
                  "avatar until display.show_animation, a tap or the talk button. "
                  "Some Muse screens are round and cut off the corners, so keep "
@@ -1861,8 +1848,7 @@ static char *build_register_json(void) {
                         "is in, taking about 2 s and flashing, so send one "
                         "whole screen rather than several parts. The image "
                         "stays on screen without power."
-                 : inks4 ?
-                               " The screen has only four inks: black #000000, "
+                 : inks4 ? " The screen has only four inks: black #000000, "
                                "white #ffffff, yellow #ffff00 and red #ff0000, "
                                "shown exactly. There is no green or blue ink: "
                                "saturated greens and blues come out nearly "
@@ -1934,159 +1920,13 @@ static char *build_register_json(void) {
                     "display.draw_url, with the same image formats and screen, "
                     "but takes a path on the VM instead of a URL: the device "
                     "reads the file over its connection to the VM, so the file "
-                    "need not be on the internet. Replies when the image is drawn.",
+                    "need not be on the internet. Replies when the image is "
+                    "drawn.",
                     path_required, row_params());
 #endif
-#endif
-#endif
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-        cJSON *desk_required = cJSON_CreateObject();
-        cJSON *sections = cJSON_CreateObject();
-        cJSON_AddStringToObject(sections, "type", "object");
-        cJSON_AddItemToObject(desk_required, "sections", sections);
-        cJSON_AddItemToObject(desk_required, "updated", string_param(nullptr));
-        cJSON *desk_optional = cJSON_CreateObject();
-        cJSON_AddItemToObject(desk_optional, "weather_city",
-                              string_param("City name matching sections.weather. Send it with a weather summary."));
-        cJSON *mail_items = cJSON_CreateObject();
-        cJSON_AddStringToObject(mail_items, "type", "array");
-        cJSON_AddStringToObject(mail_items, "description",
-                               "On explicit request for on-screen mail reading, send up to 10 entries: "
-                               "subject, sender, date, body (plain text, max 640 UTF-8 bytes), and "
-                               "truncated=true for excerpts. Include the related summary in sections.mail. "
-                               "An empty array clears cached bodies.");
-        cJSON_AddItemToObject(desk_optional, "mail_items", mail_items);
-        add_command(commands, "display.show_dashboard", "Today: weather, agenda, tasks and mail in four tiles.",
-                    desk_required, desk_optional);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "display.show_dashboard"), "timeout_ms", image_timeout_ms);
-
-        cJSON *mail_required = cJSON_CreateObject();
-        cJSON *mail_entries = cJSON_CreateObject();
-        cJSON_AddStringToObject(mail_entries, "type", "array");
-        cJSON_AddStringToObject(mail_entries, "description",
-                               "Newest first, 0-10 objects: subject (1-79 UTF-8 bytes), sender (1-63), "
-                               "optional date (0-31), body (1-640 plain-text UTF-8 bytes), and optional "
-                               "truncated boolean. An empty array clears Mail.");
-        cJSON_AddItemToObject(mail_required, "items", mail_entries);
-        cJSON *mail_options = cJSON_CreateObject();
-        cJSON_AddItemToObject(mail_options, "updated", string_param("Local date and time, if known."));
-        add_command(commands, "display.update_mailbox",
-                    "Mail compatibility command. Same as display.show_items with section mail.", mail_required, mail_options);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "display.update_mailbox"), "timeout_ms", image_timeout_ms);
-
-        cJSON *reader_required = cJSON_CreateObject();
-        cJSON_AddItemToObject(reader_required, "section", string_param("mail, agenda, tasks, or general. Use general for news."));
-        cJSON *reader_entries = cJSON_CreateObject();
-        cJSON_AddStringToObject(reader_entries, "type", "array");
-        cJSON_AddStringToObject(reader_entries, "description",
-                               "Up to 10 objects with subject and body; optional sender, date, truncated. "
-                               "Subject 1-79 and body 1-640 UTF-8 bytes. For mail send sender and the newest first, "
-                               "using the requested count; include each item's own readable content.");
-        cJSON_AddItemToObject(reader_required, "items", reader_entries);
-        cJSON *reader_options = cJSON_CreateObject();
-        cJSON_AddItemToObject(reader_options, "title", string_param("Required for general lists."));
-        cJSON_AddItemToObject(reader_options, "updated", string_param("Local date and time, if known."));
-        add_command(commands, "display.show_items",
-                    "Use for news and any selection of independent items. UP/DOWN select and MODE opens each body. "
-                    "Use for all mail updates: opens a selectable list and updates the Today Mail tile together. "
-                    "For agenda and tasks it updates the corresponding Today tile. Check payload.item_count.",
-                    reader_required, reader_options);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "display.show_items"), "timeout_ms", image_timeout_ms);
-
-        cJSON *weather_required = cJSON_CreateObject();
-        cJSON_AddItemToObject(weather_required, "city", string_param(nullptr));
-        cJSON *days = cJSON_CreateObject();
-        cJSON_AddStringToObject(days, "type", "array");
-        cJSON_AddStringToObject(days, "description",
-                               "1-7 forecast days; see guide.");
-        cJSON_AddItemToObject(weather_required, "days", days);
-        cJSON *weather_options = cJSON_CreateObject();
-        add_preview(weather_options);
-        cJSON_AddItemToObject(weather_options, "time", string_param("HH:MM"));
-        cJSON_AddItemToObject(weather_options, "date", string_param("Local calendar date of the forecast city. Always include it when sending time."));
-        cJSON_AddItemToObject(weather_options, "unit", string_param("C or F"));
-        add_command(commands, "display.show_weather", "Weather: update Today, or preview an expanded forecast.",
-                    weather_required, weather_options);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "display.show_weather"), "timeout_ms", image_timeout_ms);
-
-        cJSON *text_required = cJSON_CreateObject();
-        cJSON_AddItemToObject(text_required, "title", string_param("Title."));
-        cJSON_AddItemToObject(text_required, "text", string_param("Plain text, under 1200 UTF-8 bytes."));
-        cJSON *text_options = cJSON_CreateObject();
-        add_preview(text_options);
-        cJSON *text_page = cJSON_CreateObject();
-        cJSON_AddStringToObject(text_page, "type", "integer");
-        cJSON_AddItemToObject(text_options, "page", text_page);
-        add_command(commands, "display.show_text",
-                    "Text or clock preview. For refreshing email or for reading it from Today > Mail, "
-                    "call display.show_items with section mail first; this is the optional standalone preview.",
-                    text_required, text_options);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "display.show_text"), "timeout_ms", image_timeout_ms);
-
-        cJSON *photo_required = cJSON_CreateObject();
-        cJSON_AddItemToObject(photo_required, "path", string_param("Private workspace .epd4 or JPEG."));
-        cJSON *photo_options = cJSON_CreateObject();
-        add_preview(photo_options);
-        add_command(commands, "display.show_photo",
-                    "Private photos or artwork only.",
-                    photo_required, photo_options);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "display.show_photo"), "timeout_ms", image_timeout_ms);
-
-        cJSON *card_required = cJSON_CreateObject();
-        cJSON_AddItemToObject(card_required, "title", string_param("Short title."));
-        cJSON *items = cJSON_CreateObject();
-        cJSON_AddStringToObject(items, "type", "array");
-        cJSON_AddStringToObject(items, "description", "1-8 objects: heading, optional detail.");
-        cJSON *card_options = cJSON_CreateObject();
-        add_preview(card_options);
-        cJSON_AddItemToObject(card_options, "items", items);
-        cJSON_AddItemToObject(card_options, "body", string_param("Plain body."));
-        cJSON *card_page = cJSON_CreateObject();
-        cJSON_AddStringToObject(card_page, "type", "integer");
-        cJSON_AddItemToObject(card_options, "page", card_page);
-        cJSON *table = cJSON_CreateObject();
-        cJSON_AddStringToObject(table, "type", "boolean");
-        cJSON_AddItemToObject(card_options, "table", table);
-        add_command(commands, "display.show_list",
-                    "Native list or table.",
-                    card_required, card_options);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "display.show_list"), "timeout_ms", image_timeout_ms);
-        cJSON *led_required = cJSON_CreateObject();
-        cJSON *on = cJSON_CreateObject();
-        cJSON_AddStringToObject(on, "type", "boolean");
-        cJSON_AddItemToObject(led_required, "on", on);
-        add_command(commands, "led.set", "Turn LED on or off.", led_required, NULL);
-        add_command(commands, "led.get", "Read LED state.", NULL, NULL);
-
-        cJSON *tf_options = cJSON_CreateObject();
-        cJSON_AddItemToObject(tf_options, "path",
-                              string_param("Relative JPEG path, e.g. photos/sample.jpg."));
-        add_command(commands, "display.draw_tf",
-                    "Show a TF photo.",
-                    NULL, tf_options);
         cJSON_AddNumberToObject(
-            cJSON_GetObjectItem(commands, "display.draw_tf"), "timeout_ms", image_timeout_ms);
-        cJSON *list_options = cJSON_CreateObject();
-        cJSON *page_param = cJSON_CreateObject();
-        cJSON_AddStringToObject(page_param, "type", "integer");
-        cJSON_AddStringToObject(page_param, "description", "Page (default 1).");
-        cJSON_AddItemToObject(list_options, "page", page_param);
-        add_command(commands, "display.list_tf", "List TF files.",
-                    NULL, list_options);
-        cJSON_AddNumberToObject(
-            cJSON_GetObjectItem(commands, "display.list_tf"), "timeout_ms", image_timeout_ms);
-        cJSON *gallery_required = cJSON_CreateObject();
-        cJSON_AddItemToObject(gallery_required, "action", string_param("start, stop, next, previous, or exit"));
-        cJSON *gallery_options = cJSON_CreateObject();
-        cJSON *interval = cJSON_CreateObject();
-        cJSON_AddStringToObject(interval, "type", "integer");
-        cJSON_AddStringToObject(interval, "description", "Seconds (default 30).");
-        cJSON_AddItemToObject(gallery_options, "seconds", interval);
-        add_command(commands, "display.tf_gallery", "Control the TF photo player.", gallery_required, gallery_options);
-        cJSON_AddNumberToObject(
-            cJSON_GetObjectItem(commands, "display.tf_gallery"), "timeout_ms", image_timeout_ms);
-#endif
-#if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+            cJSON_GetObjectItem(commands, "display.draw_file"), "timeout_ms",
+            bits == 4 ? 120000 : 60000);
 #if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179
         const char *gray_command = "display.draw_gray4_url";
         const char *gray_desc = "Draw an image with four gray levels at 800 by 480.";

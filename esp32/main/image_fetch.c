@@ -16,12 +16,12 @@
 
 #include "image_fetch.h"
 #include "vm_file_path.h"
-#include "sdkconfig.h"
 #include "led_status.h"
 #if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
 #include "epd_panel.h"
 #endif
 #include "noise_control.h"
+#include "sdkconfig.h"
 
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
 
@@ -36,12 +36,6 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-#include <limits.h>
-#include "boards/olighker-esp32-aio-01-epd420-4c-muse/board_pins.h"
-#include "boards/olighker-esp32-aio-01-epd420-4c-muse/tf_card.h"
-#include "boards/olighker-esp32-aio-01-epd420-4c-muse/tf_path.h"
-#endif
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "noise_tunnel_internal.h"
@@ -113,19 +107,7 @@ static const char *TAG = "link.image";
 #define VM_PATH_PREFIX      "/fs/raw/"
 // Smaller ranges cost round trips: only shrink without PSRAM when the maximum
 // will not fit, and refuse rather than going below this.
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-#define VM_MIN_CHUNK        1024
-#define RAW_ROWS            1
-// The native frame needs neither a decoder nor a second TLS connection.
-// Keep the shared Noise reserve and limit the extra workspace RAM per range.
-#define PACKED_VM_MIN_CHUNK 512
-#define PACKED_VM_MAX_CHUNK 2048
-#define PACKED_VM_RESERVE_BYTES 1024
-#define PACKED_VM_DEADLINE_MS 90000
-#else
 #define VM_MIN_CHUNK        (2 * 1024)
-#define RAW_ROWS            4
-#endif
 // Leave room for the range allocation's heap header, alignment and optional
 // poisoning canaries; otherwise a range sized to all available bytes fails
 // the post-allocation check by its own allocator overhead.
@@ -133,6 +115,8 @@ static const char *TAG = "link.image";
 // The GET verb, Range header and separators in noise_ctrl_req_open's copy,
 // beyond the path. Enough for two unsigned 32-bit offsets in the header.
 #define VM_REQUEST_BYTES    64
+// Raw RGB565 is read and drawn this many rows at a time.
+#define RAW_ROWS            4
 #if !JPEG_PERIPHERAL
 // Work pool for the ROM JPEG decoder, the size its documentation asks for.
 #define JPEG_POOL_BYTES     3100
@@ -155,13 +139,6 @@ typedef struct {
     image_fetch_done_cb done;
     void *user;
     esp_http_client_handle_t http;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    FILE *tf_file;
-    bool from_tf, resize_jpeg, too_large, packed;
-    unsigned tf_page, tf_cursor;
-    int tf_direction;
-    int tf_src_w, tf_src_h, tf_out_w, tf_out_h;
-#endif
     int width, height;
     // The scheme the task's stack and memory budget were sized for. Redirects
     // may not change it: TLS on the HTTP stack overflows it, and an HTTPS
@@ -184,11 +161,7 @@ typedef struct {
     // JPEG output placement and one MCU converted for the panel.
     int x0, y0;
 #if !JPEG_PERIPHERAL
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    uint8_t *mcu; // Only allocated with the decoder pool for resized TF photos.
-#else
     uint16_t mcu[JPEG_MCU_PIXELS];
-#endif
 #else
     char err[48];
 #endif
@@ -272,22 +245,6 @@ static int fetch_read(fetch_t *f, uint8_t *buf, size_t len) {
         f->peek[0] = f->peek[1];
         f->peek_len--;
     }
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->tf_file) {
-        if (esp_timer_get_time() >= f->deadline_us) {
-            f->timed_out = true;
-            return -1;
-        }
-        size_t n = fread(buf + have, 1, len - have, f->tf_file);
-        if (ferror(f->tf_file)) return -1;
-        f->bytes += n;
-        if (f->bytes > EPD420_TF_PHOTO_LIMIT) {
-            f->too_large = true;
-            return -1;
-        }
-        return (int)(have + n);
-    }
-#endif
     if (f->vm) {
         int n = vm_read(f, buf + have, len - have);
         return n < 0 ? -1 : (int)have + n;
@@ -307,12 +264,6 @@ static int fetch_read(fetch_t *f, uint8_t *buf, size_t len) {
         }
         have += (size_t)n;
         f->bytes += (size_t)n;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-        if (f->bytes > EPD420_IMAGE_LIMIT) {
-            f->too_large = true;
-            return -1;
-        }
-#endif
     }
 #endif
     return (int)have;
@@ -323,10 +274,7 @@ static int fetch_read(fetch_t *f, uint8_t *buf, size_t len) {
 static const char *draw_raw(fetch_t *f, int *rows_drawn) {
     const size_t row_bytes = (size_t)f->width * sizeof(uint16_t);
     uint8_t *buf = malloc(RAW_ROWS * row_bytes);
-    if (!buf) {
-        f->low_memory = true;
-        return "out of memory";
-    }
+    if (!buf) return "out of memory";
     const char *err = NULL;
     int y = TOP_ROW(f);
     for (;;) {
@@ -366,53 +314,17 @@ static UINT jpeg_in(JDEC *jd, BYTE *buf, UINT len) {
         int n = fetch_read(f, buf, len);
         return n < 0 ? 0 : (UINT)n;
     }
-    // On four-ink builds the ROM output is passed directly to the panel.
-    // Other backends can use their RGB565 MCU buffer to skip JPEG metadata.
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    uint8_t scratch[128];
-    uint8_t *skip = scratch;
-    size_t capacity = sizeof(scratch);
-#else
-    uint8_t *skip = (uint8_t *)f->mcu;
-    size_t capacity = sizeof(f->mcu);
-#endif
+    // Skip: read into the MCU buffer, which is free between output calls.
     UINT skipped = 0;
     while (skipped < len) {
         UINT chunk = len - skipped;
-        if (chunk > capacity) chunk = capacity;
-        int n = fetch_read(f, skip, chunk);
+        if (chunk > sizeof(f->mcu)) chunk = sizeof(f->mcu);
+        int n = fetch_read(f, (uint8_t *)f->mcu, chunk);
         if (n <= 0) break;
         skipped += (UINT)n;
     }
     return skipped;
 }
-
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-// Map an MCU's half-open source bounds to the same nearest-neighbor output
-// grid as all its neighboring blocks, even when dimensions are not multiples.
-static unsigned resized_jpeg_block(fetch_t *f, const uint8_t *rgb, const JRECT *rect, int width) {
-    int x0 = (rect->left * f->tf_out_w + f->tf_src_w - 1) / f->tf_src_w;
-    int y0 = (rect->top * f->tf_out_h + f->tf_src_h - 1) / f->tf_src_h;
-    int x1 = ((rect->right + 1) * f->tf_out_w + f->tf_src_w - 1) / f->tf_src_w;
-    int y1 = ((rect->bottom + 1) * f->tf_out_h + f->tf_src_h - 1) / f->tf_src_h;
-    if (x1 > f->tf_out_w) x1 = f->tf_out_w;
-    if (y1 > f->tf_out_h) y1 = f->tf_out_h;
-    if (x1 <= x0 || y1 <= y0) return 1;
-    size_t out = 0;
-    for (int y = y0; y < y1; ++y) {
-        int sy = y * f->tf_src_h / f->tf_out_h - rect->top;
-        for (int x = x0; x < x1; ++x) {
-            int sx = x * f->tf_src_w / f->tf_out_w - rect->left;
-            const uint8_t *pixel = rgb + 3 * (sy * width + sx);
-            memcpy(f->mcu + out, pixel, 3);
-            out += 3;
-        }
-    }
-    if (!epd420_draw_rgb888(f->x0 + x0, f->y0 + y0, x1 - x0, y1 - y0, f->mcu)) return 0;
-    atomic_fetch_add(&s_bands_drawn, 1);
-    return 1;
-}
-#endif
 
 static UINT jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
     fetch_t *f = jd->device;
@@ -420,33 +332,16 @@ static UINT jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
     int h = rect->bottom - rect->top + 1;
     const uint8_t *rgb = bitmap;
     if (w <= 0 || h <= 0 || w * h > JPEG_MCU_PIXELS) return 0;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->resize_jpeg) return resized_jpeg_block(f, rgb, rect, w);
-    if (!epd420_draw_rgb888(f->x0 + rect->left, f->y0 + rect->top, w, h, rgb)) return 0;
-    atomic_fetch_add(&s_bands_drawn, 1);
-    return 1;
-#else
     for (int i = 0; i < w * h; i++, rgb += 3) {
         uint16_t px = ((rgb[0] & 0xF8) << 8) | ((rgb[1] & 0xFC) << 3) | (rgb[2] >> 3);
         f->mcu[i] = (uint16_t)((px >> 8) | (px << 8));
     }
     return draw_rect(f, f->x0 + rect->left, f->y0 + rect->top, w, h, f->mcu);
-#endif
 }
 
 static const char *draw_jpeg(fetch_t *f, int *out_w, int *out_h, int *out_scale) {
-    size_t allocation = JPEG_POOL_BYTES;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->resize_jpeg) allocation += JPEG_MCU_PIXELS * 3;
-#endif
-    uint8_t *pool = malloc(allocation);
-    if (!pool) {
-        f->low_memory = true;
-        return "out of memory";
-    }
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    f->mcu = f->resize_jpeg ? pool + JPEG_POOL_BYTES : NULL;
-#endif
+    void *pool = malloc(JPEG_POOL_BYTES);
+    if (!pool) return "out of memory";
     const char *err = NULL;
     // The ROM decoder doesn't clear this, and a JPEG with no SOF0 would
     // otherwise decode with whatever MCU size was on the stack.
@@ -460,41 +355,15 @@ static const char *draw_jpeg(fetch_t *f, int *out_w, int *out_h, int *out_scale)
                              || (int)(jd.height >> scale) > avail)) {
             scale++;
         }
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-        // Decode local photos at the next higher ROM scale when possible so
-        // the final resize uses the whole panel with the original aspect.
-        if (f->resize_jpeg && scale && (jd.width >> scale) <= f->width &&
-            (jd.height >> scale) <= avail) --scale;
-#endif
         int w = (int)(jd.width >> scale), h = (int)(jd.height >> scale);
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-        if (f->resize_jpeg && w > 0 && h > 0) {
-            f->tf_src_w = w;
-            f->tf_src_h = h;
-            if (w > f->width || h > avail) {
-                if (w * avail > h * f->width) {
-                    h = h * f->width / w;
-                    w = f->width;
-                } else {
-                    w = w * avail / h;
-                    h = avail;
-                }
-            }
-            f->tf_out_w = w;
-            f->tf_out_h = h;
-        }
-#endif
         *out_w = w;
         *out_h = h;
         *out_scale = 1 << scale;
-        if (w <= 0 || h <= 0 || w > f->width || h > avail) {
-            err = "JPEG dimensions do not fit the screen";
+        if (w > f->width || h > avail) {
+            err = "JPEG is too large even at 1/8 scale";
         } else {
             f->x0 = (f->width - w) / 2;
             f->y0 = CENTRED(f) ? (f->height - h) / 2 : f->row;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-            if (f->resize_jpeg && !f->row) f->y0 = (f->height - h) / 2;
-#endif
             rc = jd_decomp(&jd, jpeg_out, scale);
         }
     }
@@ -843,12 +712,6 @@ static bool vm_next_range(fetch_t *f, vm_reply_t *out) {
     f->body_len = out->len;
     f->next_offset += out->len;
     f->bytes += out->len;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->bytes > EPD420_IMAGE_LIMIT) {
-        f->too_large = true;
-        return false;
-    }
-#endif
     if (out->status == 200 || out->len < f->chunk) f->eof = true;
     return true;
 }
@@ -978,196 +841,40 @@ static bool http_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_
 }
 #endif  // IMAGE_FETCH_HTTP
 
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-static bool vm_allocate_body(fetch_t *f, size_t stack, int width);
-
-static bool prepare_vm_buffer(fetch_t *f) {
-    // Let transient radio/transport allocations drain on the image task,
-    // while keeping the Noise transmit reserve intact.
-    for (unsigned attempt = 0; attempt < 5; ++attempt) {
-        if (vm_allocate_body(f, 0, f->width)) return true;
-        free(f->body);
-        f->body = NULL;
-        if (attempt < 4) vTaskDelay(pdMS_TO_TICKS(250));
-    }
-    log_memory(f->packed ? "E4P1 image buffer refused" : "VM image buffer refused");
-    return false;
-}
-
-// .epd4 = E4P1, a full MSB-first frame, then little-endian CRC32.
-static const char *draw_packed(fetch_t *f, image_fetch_result_t *result) {
-    enum { ROW_BYTES = EPD420_WIDTH / 4, ROWS = 4 };
-    uint8_t data[ROWS * ROW_BYTES], marker[4];
-    int n = fetch_read(f, marker, sizeof(marker));
-    if (n < 0) return "download failed";
-    if (n != sizeof(marker) || memcmp(marker, "E4P1", sizeof(marker))) return "invalid E4P1 header";
-    uint32_t crc = UINT32_MAX;
-    for (int y = 0; y < EPD420_HEIGHT; y += ROWS) {
-        n = fetch_read(f, data, sizeof(data));
-        if (n < 0) return "download failed";
-        if (n != sizeof(data)) return "incomplete E4P1 image";
-        for (size_t i = 0; i < sizeof(data); ++i) {
-            crc ^= data[i];
-            for (unsigned bit = 0; bit < 8; ++bit) {
-                crc = (crc >> 1) ^ ((crc & 1) ? UINT32_C(0xedb88320) : 0);
-            }
-        }
-        if (!epd420_stage_packed(data, ROWS)) {
-            result->code = "display_failed";
-            return "could not stage the E4P1 image";
-        }
-    }
-    n = fetch_read(f, marker, sizeof(marker));
-    if (n < 0) return "download failed";
-    if (n != sizeof(marker)) return "missing E4P1 checksum";
-    uint32_t expected = (uint32_t)marker[0] | (uint32_t)marker[1] << 8 |
-                        (uint32_t)marker[2] << 16 | (uint32_t)marker[3] << 24;
-    if (~crc != expected) return "E4P1 checksum mismatch";
-    n = fetch_read(f, marker, 1);
-    if (n < 0) return "download failed";
-    if (n) return "unexpected data after the E4P1 image";
-    result->format = "epd4";
-    result->width = EPD420_WIDTH;
-    result->height = EPD420_HEIGHT;
-    result->scale = 1;
-    return NULL;
-}
-
-static void tf_render_list(fetch_t *f, image_fetch_result_t *result) {
-    epd420_tf_page_t *page = calloc(1, sizeof(*page));
-    if (!page) {
-        result->code = "out_of_memory";
-        result->message = "not enough memory to draw the TF directory";
-        return;
-    }
-    page->number = f->tf_page;
-    if (epd420_tf_list(page, f->deadline_us, &result->code, &result->message)) {
-        result->ok = epd420_stage_tf_page(page);
-        if (result->ok) {
-            result->format = "tf-tree";
-            result->tf_page = page->number;
-            result->tf_more = page->more;
-            result->width = f->width;
-            result->height = f->height;
-            result->scale = 1;
-            result->code = NULL;
-        } else {
-            result->code = "display_failed";
-            result->message = "could not draw the TF directory";
-        }
-    }
-    free(page);
-}
-
-// Directory entry after the last successfully displayed photo, owned by
-// the single image worker.
-static unsigned s_tf_cursor;
-
-static void tf_render_photo(fetch_t *f, image_fetch_result_t *result) {
-    bool automatic = !f->url[0];
-    const unsigned current = f->tf_direction && epd420_gallery_active() ? s_tf_cursor : 0;
-    const bool previous = f->tf_direction < 0;
-    unsigned cursor = previous && !current ? UINT_MAX : current;
-    bool wrap = current != 0;
-    while (esp_timer_get_time() < f->deadline_us) {
-        unsigned before = cursor;
-        if (!automatic) {
-            f->tf_file = epd420_tf_open(f->url, &result->code, &result->message);
-        } else if (previous) {
-            unsigned limit = cursor == UINT_MAX ? UINT_MAX : cursor - 1;
-            f->tf_file = epd420_tf_open_previous(limit, &cursor, f->deadline_us,
-                                                &result->code, &result->message);
-        } else {
-            f->tf_file = epd420_tf_open_next(&cursor, f->deadline_us,
-                                            &result->code, &result->message);
-        }
-        if (!f->tf_file) {
-            if (cursor != before) continue;
-            if (wrap && !strcmp(result->code, "tf_no_photo")) {
-                wrap = false;
-                cursor = previous ? UINT_MAX : 0;
-                continue;
-            }
-            if (cursor && !strcmp(result->code, "tf_no_photo")) {
-                result->message = "no readable baseline JPEG found on the TF card";
-            }
-            return;
-        }
-        f->bytes = f->peek_len = 0;
-        f->too_large = false;
-        int n = fetch_read(f, f->peek, sizeof(f->peek));
-        f->peek_len = n > 0 ? (size_t)n : 0;
-        const char *error = "expected a baseline JPEG";
-        if (n == 2 && f->peek[0] == 0xff && f->peek[1] == 0xd8) {
-            error = draw_jpeg(f, &result->width, &result->height, &result->scale);
-        }
-        fclose(f->tf_file);
-        f->tf_file = NULL;
-        if (!error) {
-            result->ok = true;
-            result->format = "jpeg";
-            result->code = NULL;
-            f->tf_cursor = automatic ? cursor : epd420_tf_file_cursor(f->url, f->deadline_us);
-            return;
-        }
-        result->code = f->low_memory ? "out_of_memory" : f->timed_out ? "tf_scan_timeout" :
-                       !strcmp(error, "display write failed") ? "display_failed" : "invalid_image";
-        result->message = error;
-        if (!automatic || f->low_memory || f->timed_out ||
-            !strcmp(result->code, "display_failed")) return;
-        epd420_reset_staged_image();
-    }
-    result->code = "tf_scan_timeout";
-    result->message = "TF photo search timed out";
-}
-#endif
-
 static void fetch_task(void *arg) {
     fetch_t *f = arg;
     int64_t start = esp_timer_get_time();
-    int deadline_ms = FETCH_DEADLINE_MS;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->packed) deadline_ms = PACKED_VM_DEADLINE_MS;
-#endif
-    f->deadline_us = start + deadline_ms * 1000LL;
+    f->deadline_us = start + FETCH_DEADLINE_MS * 1000LL;
     image_fetch_result_t result = { .code = "download_failed" };
     log_memory("image download start");
 
     char msg[64];
 #if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
     bool reserved = epd420_begin_image();
-    if (reserved && !f->from_tf) epd420_capture_home();
     if (!reserved) {
         result.code = "busy";
         result.message = "the e-paper is refreshing; retry when it finishes";
-    } else if (f->vm && !prepare_vm_buffer(f)) {
-        result.code = "out_of_memory";
-        result.message = f->packed ? "not enough working memory to stream an image now; retry later" :
-                         "not enough working memory for this image; convert it to a workspace .epd4 "
-                         "using device.guide and call display.show_photo";
-    } else if (f->tf_page) {
-        tf_render_list(f, &result);
-    } else if (f->from_tf) {
-        tf_render_photo(f, &result);
-    } else
+    }
 #endif
 #if IMAGE_FETCH_HTTP
-    if (f->vm ? vm_open(f, &result, msg, sizeof(msg))
-              : http_open(f, &result, msg, sizeof(msg))) {
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool opened = reserved && (f->vm ? vm_open(f, &result, msg, sizeof(msg)) :
+                                       http_open(f, &result, msg, sizeof(msg)));
 #else
-    if (vm_open(f, &result, msg, sizeof(msg))) {
+    bool opened = f->vm ? vm_open(f, &result, msg, sizeof(msg)) : http_open(f, &result, msg, sizeof(msg));
 #endif
+#else
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool opened = reserved && vm_open(f, &result, msg, sizeof(msg));
+#else
+    bool opened = vm_open(f, &result, msg, sizeof(msg));   // start() refuses a URL
+#endif
+#endif
+    if (opened) {
         int n = fetch_read(f, f->peek, sizeof(f->peek));
         f->peek_len = n > 0 ? (size_t)n : 0;
         const char *fail;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-        if (f->packed) {
-            fail = n < 0 ? "download failed" : draw_packed(f, &result);
-        } else
-#endif
-        if (n < 0) {
-            fail = "download failed";
-        } else if (f->peek_len == 2 && f->peek[0] == 0xFF && f->peek[1] == 0xD8) {
+        if (f->peek_len == 2 && f->peek[0] == 0xFF && f->peek[1] == 0xD8) {
             result.format = "jpeg";
             fail = draw_jpeg(f, &result.width, &result.height, &result.scale);
         } else {
@@ -1177,9 +884,6 @@ static void fetch_task(void *arg) {
             result.scale = 1;
             fail = draw_raw(f, &rows);
             result.height = rows;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-            if (!fail && !rows) fail = "empty image";
-#endif
         }
 #if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
         if (f->gray_levels) {
@@ -1215,28 +919,14 @@ static void fetch_task(void *arg) {
     if (f->http) esp_http_client_cleanup(f->http);
 #endif
     free(f->body);
-
 #if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->tf_file) fclose(f->tf_file);
-    if (f->too_large) {
-        result.ok = false;
-        result.code = "image_too_large";
-        result.message = f->from_tf ? "use a TF JPEG up to 16 MiB" : "use an image up to 2 MiB";
-    }
-    // Release stream resources before triggering the panel's full refresh.
     if (reserved && !epd420_finish_image(result.ok) && result.ok) {
         result.ok = false;
         result.code = "display_failed";
         result.message = "e-paper refresh failed";
     }
-    if (result.ok && f->from_tf && !result.tf_page) {
-        s_tf_cursor = f->tf_cursor;
-        epd420_gallery_shown();
-    } else if (result.ok) {
-        epd420_gallery_close();
-        epd420_tf_page_shown(result.tf_page, result.tf_more);
-    }
 #endif
+
     result.bytes = f->bytes;
     result.ms = (int)((esp_timer_get_time() - start) / 1000);
     ESP_LOGI(TAG, "image download %s: %s %dx%d (1/%d) %u bytes in %d ms, stack %u free",
@@ -1244,11 +934,9 @@ static void fetch_task(void *arg) {
              result.width, result.height, result.scale, (unsigned)result.bytes, result.ms,
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     log_memory("image download end");
-    image_fetch_done_cb done = f->done;
-    void *user = f->user;
+    f->done(&result, f->user);
     free(f->url);
     free(f);
-    done(&result, user);
     atomic_store(&s_busy, false);
     vTaskDelete(NULL);
 }
@@ -1267,33 +955,22 @@ static bool vm_allocate_body(fetch_t *f, size_t stack, int width) {
     size_t jpeg_bytes = JPEG_POOL_BYTES;
 #endif
     if (draw_bytes < jpeg_bytes) draw_bytes = jpeg_bytes;
-    size_t minimum = VM_MIN_CHUNK;
-    size_t chunk = noise_ctrl_req_max_body();
-    size_t reserve = FETCH_RESERVE_BYTES;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->packed) {
-        draw_bytes = 0; // Small stack row buffer; no JPEG pool.
-        minimum = PACKED_VM_MIN_CHUNK;
-        if (chunk > PACKED_VM_MAX_CHUNK) chunk = PACKED_VM_MAX_CHUNK;
-        reserve = PACKED_VM_RESERVE_BYTES;
-    }
-#endif
-    (void)minimum;
     size_t request_bytes = strlen(f->url) + VM_REQUEST_BYTES;
     size_t keep = NOISE_TX_DMA_RESERVE_BYTES + stack + draw_bytes
-                  + request_bytes + reserve;
+                  + request_bytes + FETCH_RESERVE_BYTES;
     size_t available = internal_free();
     size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
     if (available > dma_free) available = dma_free;
     if (available < keep) return false;
 
+    size_t chunk = noise_ctrl_req_max_body();
 #if !CONFIG_SPIRAM
     if (available - keep < VM_CHUNK_ALLOC_BYTES) return false;
     size_t room = available - keep - VM_CHUNK_ALLOC_BYTES;
     if (chunk > room) chunk = room;
     size_t block = heap_caps_get_largest_free_block(VM_CAPS);
     if (chunk > block) chunk = block;
-    if (chunk < minimum) return false;
+    if (chunk < VM_MIN_CHUNK) return false;
 #endif
     f->body = heap_caps_malloc(chunk, VM_CAPS);
     if (!f->body) return false;
@@ -1303,55 +980,21 @@ static bool vm_allocate_body(fetch_t *f, size_t stack, int width) {
     // A concurrent allocation may also have consumed the sampled headroom.
     size_t block_need = stack > draw_bytes ? stack : draw_bytes;
     if (block_need < request_bytes) block_need = request_bytes;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (f->packed && !noise_tx_has_contiguous_dma_headroom()) return false;
-#endif
     return internal_free() >= keep
         && heap_caps_get_free_size(MALLOC_CAP_DMA) >= keep
         && heap_caps_get_largest_free_block(BYTE_CAPS) >= block_need;
 }
 
-typedef enum { FETCH_URL, FETCH_VM, FETCH_TF } fetch_source_t;
-
-static bool start(const char *target, fetch_source_t source, int row, int gray_levels, unsigned tf_page, int tf_direction,
+static bool start(const char *target, bool vm, int row, int gray_levels,
                   image_fetch_done_cb done,
                   void *user, const char **code, const char **message) {
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (source == FETCH_URL || (source == FETCH_VM && strstr(target, "://"))) {
-        *code = "workspace_required";
-        *message = "pictures must use a private workspace path; text uses display.show_text";
-        return false;
-    }
-#endif
     int width, height;
     if (!led_status_display_info(&width, &height)) {
         *code = "unsupported";
         *message = "no display";
         return false;
     }
-#if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    (void)tf_page;
-    (void)tf_direction;
-#endif
-    const bool vm = source == FETCH_VM;
-    const bool https = source == FETCH_URL && strncasecmp(target, "https://", 8) == 0;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    const char *suffix = strrchr(target, '.');
-    const bool packed = vm && suffix && !strcasecmp(suffix, ".epd4");
-    if (packed && row != 0) {
-        *code = "invalid_params";
-        *message = "an E4P1 image starts at row zero";
-        return false;
-    }
-#endif
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    const size_t target_limit = source == FETCH_TF ? EPD420_TF_PATH_MAX : 768;
-    if (strnlen(target, target_limit) >= target_limit) {
-        *code = "invalid_params";
-        *message = "image path or URL is too long";
-        return false;
-    }
-#endif
+    bool https = !vm && strncasecmp(target, "https://", 8) == 0;
     if (vm) {
         const char *name = target + strspn(target, "/");
         if (!*name) {
@@ -1359,11 +1002,11 @@ static bool start(const char *target, fetch_source_t source, int row, int gray_l
             *message = "path names no file";
             return false;
         }
-    } else if (source == FETCH_URL && !IMAGE_FETCH_HTTP) {
+    } else if (!IMAGE_FETCH_HTTP) {
         *code = "unsupported";
         *message = "no network on a BLE-only gadget: draw_file takes a file from the VM";
         return false;
-    } else if (source == FETCH_URL && !https && strncasecmp(target, "http://", 7) != 0) {
+    } else if (!https && strncasecmp(target, "http://", 7) != 0) {
         *code = "invalid_params";
         *message = "url must be http:// or https://";
         return false;
@@ -1390,17 +1033,12 @@ static bool start(const char *target, fetch_source_t source, int row, int gray_l
     size_t need = stack + FETCH_RESERVE_BYTES
                 + (https ? FETCH_TLS_BYTES : FETCH_HTTP_BYTES);
     size_t block = heap_caps_get_largest_free_block(BYTE_CAPS);
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    if (source == FETCH_TF) need = stack + FETCH_RESERVE_BYTES + JPEG_POOL_BYTES + 2048;
-    if (packed) stack = 4608;
-#endif
     if (!vm && (internal_free() < need || block < stack
         || (https && block < FETCH_TLS_BLOCK))) {
         log_memory("image download refused");
         atomic_store(&s_busy, false);
         *code = "out_of_memory";
-        *message = https ? "not enough free memory for a separate HTTPS connection; "
-                           "save the image to the Muse workspace and use display.draw_file"
+        *message = https ? "not enough free memory for an HTTPS download; try http://"
                          : "not enough free memory for a download";
         return false;
     }
@@ -1408,11 +1046,8 @@ static bool start(const char *target, fetch_source_t source, int row, int gray_l
     fetch_t *f = calloc(1, sizeof(*f));
     if (f) f->url = vm ? vm_request_path(target) : strdup(target);
     bool allocated = f && f->url;
-#if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
     if (allocated && vm) allocated = vm_allocate_body(f, stack, width);
-#endif
     if (!allocated) {
-        log_memory(vm ? "VM image buffer refused" : "URL image buffer refused");
         if (f) {
             free(f->body);
             free(f->url);
@@ -1425,13 +1060,6 @@ static bool start(const char *target, fetch_source_t source, int row, int gray_l
     }
     f->vm = vm;
     f->https = https;
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-    f->from_tf = source == FETCH_TF;
-    f->resize_jpeg = f->from_tf;
-    f->packed = packed;
-    f->tf_page = tf_page;
-    f->tf_direction = tf_direction;
-#endif
     f->row = row;
     f->gray_levels = gray_levels;
     f->done = done;
@@ -1452,47 +1080,20 @@ static bool start(const char *target, fetch_source_t source, int row, int gray_l
 
 bool image_fetch_start(const char *url, int row, image_fetch_done_cb done,
                        void *user, const char **code, const char **message) {
-    return start(url, FETCH_URL, row, 0, 0, 0, done, user, code, message);
+    return start(url, false, row, 0, done, user, code, message);
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
 bool image_fetch_start_gray(const char *url, int row, int levels, image_fetch_done_cb done,
                             void *user, const char **code, const char **message) {
-    return start(url, FETCH_URL, row, levels, 0, 0, done, user, code, message);
+    return start(url, false, row, levels, done, user, code, message);
 }
 #endif
 
 bool image_fetch_start_vm(const char *path, int row, image_fetch_done_cb done,
                           void *user, const char **code, const char **message) {
-    return start(path, FETCH_VM, row, 0, 0, 0, done, user, code, message);
+    return start(path, true, row, 0, done, user, code, message);
 }
-
-#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-bool image_fetch_start_tf(const char *path, int row, image_fetch_done_cb done,
-                          void *user, const char **code, const char **message) {
-    return start(path, FETCH_TF, row, 0, 0, 0, done, user, code, message);
-}
-
-bool image_fetch_start_tf_step(int direction, image_fetch_done_cb done, void *user,
-                               const char **code, const char **message) {
-    if (direction != -1 && direction != 1) {
-        *code = "invalid_params";
-        *message = "invalid photo direction";
-        return false;
-    }
-    return start("", FETCH_TF, 0, 0, 0, direction, done, user, code, message);
-}
-
-bool image_fetch_start_tf_list(unsigned page, image_fetch_done_cb done, void *user,
-                               const char **code, const char **message) {
-    if (!page || page > EPD420_TF_PAGE_MAX) {
-        *code = "invalid_params";
-        *message = "page is out of range";
-        return false;
-    }
-    return start("", FETCH_TF, 0, 0, page, 0, done, user, code, message);
-}
-#endif
 
 bool image_fetch_claim(void) {
     bool expected = false;

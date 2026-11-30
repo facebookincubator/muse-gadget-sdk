@@ -1,4 +1,18 @@
-// SPDX-License-Identifier: Apache-2.0
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 #include "board_pins.h"
 #include "jd79668.h"
@@ -48,8 +62,7 @@ esp_err_t jd79668_init_bus(void) {
         .mode = GPIO_MODE_OUTPUT,
     };
     const gpio_config_t input = {
-        .pin_bit_mask = (1ULL << EPD420_BUSY) | (1ULL << EPD420_UP) |
-                        (1ULL << EPD420_DOWN) | (1ULL << EPD420_MODE),
+        .pin_bit_mask = 1ULL << EPD420_BUSY,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };
@@ -58,7 +71,7 @@ esp_err_t jd79668_init_bus(void) {
 
     const spi_bus_config_t bus = {
         .mosi_io_num = EPD420_MOSI,
-        .miso_io_num = EPD420_TF_MISO,
+        .miso_io_num = -1,
         .sclk_io_num = EPD420_SCK,
         .quadwp_io_num = -1, .quadhd_io_num = -1,
         .data4_io_num = -1, .data5_io_num = -1, .data6_io_num = -1, .data7_io_num = -1,

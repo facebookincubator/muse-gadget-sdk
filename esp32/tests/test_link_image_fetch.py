@@ -80,7 +80,7 @@ def _pattern_init_flags(cc: list[str], tmp: Path) -> list[str]:
 
 
 class LinkImageFetchHarnessTest(unittest.TestCase):
-    def run_harness(self, spiram: bool, four_ink: bool = False) -> None:
+    def run_harness(self, spiram: bool) -> None:
         cc = _cc_command()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -107,8 +107,7 @@ class LinkImageFetchHarnessTest(unittest.TestCase):
                 "-DLINK_FAKE_CUSTOM_TASKS",
                 "-DLINK_FAKE_CUSTOM_HEAP_CAPS",
                 f"-DCONFIG_SPIRAM={int(spiram)}",
-                ("-DCONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C=1" if four_ink
-                 else "-DCONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951=1"),
+                "-DCONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951=1",
                 "-I",
                 str(ROOT / "tests" / "image_fetch_fakes"),
                 "-I",
@@ -153,9 +152,6 @@ class LinkImageFetchHarnessTest(unittest.TestCase):
 
     def test_downloads_and_memory_without_psram(self) -> None:
         self.run_harness(False)
-
-    def test_four_ink_recovers_from_repeated_low_memory(self) -> None:
-        self.run_harness(False, four_ink=True)
 
     def test_downloads_and_memory_with_psram(self) -> None:
         self.run_harness(True)
