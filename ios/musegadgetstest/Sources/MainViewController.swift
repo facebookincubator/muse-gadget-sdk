@@ -464,6 +464,10 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
 
     private func startStream() {
         guard !grant.closed else { return }   /* Disconnect: nothing starts until a gadget is picked */
+        if bleLink != nil && benchSecs > 0 {
+            mlog("bench: no stream on this connection")   /* the throughput test has the link to itself */
+            return
+        }
         if ui.active {
             let mine = userStart
             ui.setSource(.off)

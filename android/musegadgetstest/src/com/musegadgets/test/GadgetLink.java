@@ -1465,7 +1465,7 @@ final class GadgetLink extends VideoLink {
             if (g == null || g != g0) {
                 return;   /* that connection is gone */
             }
-            int n = Math.max(4, Math.min(writeMax, mtu - 3));   /* the sequence number, at least */
+            int n = Math.max(4, Math.min(512, Math.min(writeMax, mtu - 3)));   /* 4 (the sequence) to ATT's 512 */
             Log.i(TAG, "bench over GATT, " + n + " B writes");
             byte[] start = {(byte) Mg.CMD_DEVICE_ACTION, 11, 2, (byte) secs, (byte) (secs >> 8)};
             byte[] select = {(byte) Mg.CMD_CHANGE_DATA_TYPE, 20};
@@ -1488,7 +1488,7 @@ final class GadgetLink extends VideoLink {
                     sent &= controlFailures == failures && gatt == g;
                 }
                 if (!sent) {
-                    Log.w(TAG, "bench: the start wasn't written");
+                    Log.w(TAG, "bench: not run (a Control write failed or timed out while the start went out)");
                     return;
                 }
                 long t0 = SystemClock.elapsedRealtime(), end = t0 + secs * 1000L;

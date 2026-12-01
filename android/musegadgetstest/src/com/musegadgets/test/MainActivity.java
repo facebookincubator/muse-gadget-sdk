@@ -757,6 +757,10 @@ public final class MainActivity extends Activity
         if (grant.closed()) {
             return;   /* Disconnect: nothing starts until a gadget is picked */
         }
+        if (bleLink() != null && benchSecs > 0) {
+            Log.i(TAG, "bench: no stream on this connection");   /* the throughput test has the link to itself */
+            return;
+        }
         VideoLink.Caps c = link.caps().snapshot();
         if (UiSession.isUi(source)) {
             if (!uiSession.dry && bleLink() == null) {
