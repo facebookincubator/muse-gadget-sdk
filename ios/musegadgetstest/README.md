@@ -194,8 +194,8 @@ Audio tab (`Sources/BleTab.swift`) has the **Tone** (`-tone YES`,
 `-tonecodec lc3`: an SBC or LC3 loop played beside the video,
 interleaved with change_data_type), `-mic sbc|lc3` (the gadget's mic to
 `Documents/mic.<codec>`, also the Audio tab's Capture), the gadget's speaker
-volume, `-bench SECS` (raw throughput, once the link is up, video or not),
-`-l2cap YES`, `-air`, `-wmax`, `-vbuf BYTES` (treat the gadget's receive
+volume, `-bench SECS` (raw throughput, once the link is up, video or not;
+nothing streams or plays on that connection), `-l2cap YES`, `-air`, `-wmax`, `-vbuf BYTES` (treat the gadget's receive
 buffer as this small). Small gadgets get the same frame
 cap (half their buffer), x264 under 16 KB, clip frame rate and bitrate rules
 as on Android (its README, BLE).

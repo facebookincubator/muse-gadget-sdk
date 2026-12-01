@@ -215,7 +215,7 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
         mic = Extras.string("mic")
         airSet = Extras.has("air")
         air = Extras.int("air", air)
-        benchSecs = Extras.int("bench", 0)
+        benchSecs = max(0, min(65535, Extras.int("bench", 0)))   /* the test's uint16 seconds */
         l2cap = Extras.bool("l2cap", false)
         tone = Extras.bool("tone", false)
         toneCodec = Extras.string("tonecodec")
@@ -945,14 +945,14 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
             }
             wakeClipWorker()
             bleLink?.askSpeakerVolume()
+            if bleLink != nil && benchSecs > 0 {
+                return   /* a bench connection streams and plays nothing; its test started with the link */
+            }
             if let g = bleLink, tone, !g.audioOn() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     self.startMic()
                     self.toggleTone()
                 }
-            }
-            if bleLink != nil && benchSecs > 0 {
-                return   /* a bench connection streams nothing: its test started with the link (GadgetLink.benchSecs) */
             }
             if link is GadgetLink {
                 ui.gadgetChosen(address: link.connectedAddress(), name: link.gadgetName())

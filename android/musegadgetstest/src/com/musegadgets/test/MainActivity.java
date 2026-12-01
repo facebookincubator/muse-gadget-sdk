@@ -265,7 +265,7 @@ public final class MainActivity extends Activity
         mic = i.getStringExtra("mic");
         airSet = i.hasExtra("air");
         air = i.getIntExtra("air", air);
-        benchSecs = i.getIntExtra("bench", 0);
+        benchSecs = Math.max(0, Math.min(65535, i.getIntExtra("bench", 0)));   /* the test's uint16 seconds */
         l2cap = i.getBooleanExtra("l2cap", false);
         tone = i.getBooleanExtra("tone", false);
         toneCodec = i.getStringExtra("tonecodec");   /* sbc (default) or lc3 */
@@ -1634,14 +1634,14 @@ public final class MainActivity extends Activity
             }
             g.askSpeakerVolume();
         }
+        if (g != null && benchSecs > 0) {
+            return;   /* a bench connection streams and plays nothing; its test started with the link */
+        }
         if (g != null && tone && !g.audioOn()) {
             ui.postDelayed(() -> {
                 startMic();
                 toggleTone();
             }, 1500);
-        }
-        if (g != null && benchSecs > 0) {
-            return;   /* a bench connection streams nothing: its test started with the link (GadgetLink.benchSecs) */
         }
         ui.post(() -> {
             if (from != link) {

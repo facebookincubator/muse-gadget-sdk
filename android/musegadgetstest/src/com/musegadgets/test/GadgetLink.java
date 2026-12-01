@@ -98,6 +98,7 @@ final class GadgetLink extends VideoLink {
     private final Object lock = new Object();
     private final ArrayDeque<byte[]> controlQ = new ArrayDeque<>();
     private boolean controlWriting;   /* a Control message taken from controlQ, not yet written (under lock) */
+    private int controlFailures;      /* Control messages taken from controlQ whose write failed (under lock) */
     private final ArrayDeque<byte[]> frameQ = new ArrayDeque<>();
     private byte[] cur;          /* the frame being sent */
     private int curOff;
@@ -858,7 +859,7 @@ final class GadgetLink extends VideoLink {
             int forCmd = v.length > 1 ? (v[1] & 0xff) : -1, code = TokenProof.errorCode(v);
             Log.w(TAG, "device error for command " + forCmd + " code " + code);
             if (forCmd == Mg.CMD_DEVICE_ACTION && benchOn) {
-                benchRefused = true;   /* busy: the gadget runs no test of ours (the bench is its only device_action) */
+                benchRefused = true;   /* busy; the bench is this app's only device_action */
             }
             if (forCmd == Mg.CMD_STREAM_AUDIO || forCmd == Mg.CMD_CHANGE_DATA_TYPE) {
                 Log.w(TAG, "audio: refused (" + forCmd + " code " + code + ")");
@@ -1451,9 +1452,10 @@ final class GadgetLink extends VideoLink {
     }
 
     /**
-     * Bench: device_action throughput_test receive for secs on this connection, over GATT Data (the L2CAP channel
-     * takes only video); writes as fast as Android takes them. The gadget times the test from its start, so the
-     * clock starts once the sender has written it, just before the first test packet.
+     * Bench: device_action throughput_test receive for secs (1-65535) on this connection, over GATT Data (the L2CAP
+     * channel takes only video); writes as fast as Android takes them. The gadget times the test from its start, so
+     * the clock starts once the sender has written it, just before the first test packet; the gadget reports when
+     * the time is up.
      */
     void benchReceive(int secs) {
         BluetoothGatt g0 = gatt;
@@ -1463,14 +1465,29 @@ final class GadgetLink extends VideoLink {
             if (g == null || g != g0) {
                 return;   /* that connection is gone */
             }
-            int n = Math.min(writeMax, mtu - 3);
+            int n = Math.max(4, Math.min(writeMax, mtu - 3));   /* the sequence number, at least */
             Log.i(TAG, "bench over GATT, " + n + " B writes");
+            byte[] start = {(byte) Mg.CMD_DEVICE_ACTION, 11, 2, (byte) secs, (byte) (secs >> 8)};
+            byte[] select = {(byte) Mg.CMD_CHANGE_DATA_TYPE, 20};
+            int failures;
             benchRefused = false;
             benchOn = true;
             try {
-                sendControl(new byte[] {(byte) Mg.CMD_DEVICE_ACTION, 11, 2, (byte) secs, (byte) (secs >> 8)});
-                sendControl(new byte[] {(byte) Mg.CMD_CHANGE_DATA_TYPE, 20});
-                if (!flushControl(5000) || gatt != g) {
+                synchronized (lock) {
+                    failures = controlFailures;
+                    controlQ.add(start);
+                    controlQ.add(select);
+                    lock.notifyAll();
+                }
+                boolean sent = flushControl(5000);
+                synchronized (lock) {
+                    if (!sent) {
+                        controlQ.remove(start);   /* not sent by now: never */
+                        controlQ.remove(select);
+                    }
+                    sent &= controlFailures == failures && gatt == g;
+                }
+                if (!sent) {
                     Log.w(TAG, "bench: the start wasn't written");
                     return;
                 }
@@ -1487,15 +1504,9 @@ final class GadgetLink extends VideoLink {
                     bytes += n;
                     seq++;
                 }
-                if (benchRefused) {
-                    Log.w(TAG, "bench: the gadget refused the test (busy); nothing to stop");
-                    return;
-                }
                 long ms = SystemClock.elapsedRealtime() - t0;
-                Log.i(TAG, "bench: phone wrote " + bytes + " bytes in " + ms + " ms = " + (bytes * 8 / Math.max(1, ms)) + " kb/s");
-                if (gatt == g) {
-                    sendControl(new byte[] {(byte) Mg.CMD_DEVICE_ACTION, 11, 0});
-                }
+                Log.i(TAG, benchRefused ? "bench: the gadget refused the test (busy)" : "bench: phone wrote " + bytes
+                        + " bytes in " + ms + " ms = " + (bytes * 8 / Math.max(1, ms)) + " kb/s");
             } finally {
                 benchOn = false;
             }
@@ -1751,16 +1762,19 @@ final class GadgetLink extends VideoLink {
     }
 
     private void sendLoop() {
+        boolean ctlWritten = false;   /* the Control message taken last pass was written */
         while (!Thread.currentThread().isInterrupted()) {
             byte[] ctl = null, chunk = null;
             boolean audioChunk = false;
             int frameDone = -1;   /* the chunk ends this frame (its number) */
             BluetoothGattCharacteristic ch;
             synchronized (lock) {
-                if (controlWriting) {   /* the Control message taken last pass is written (or failed) */
+                if (controlWriting) {   /* the Control message taken last pass is written, or failed */
                     controlWriting = false;
+                    controlFailures += ctlWritten ? 0 : 1;
                     lock.notifyAll();
                 }
+                ctlWritten = false;
                 while (true) {
                     if (!ready) {
                         waitLock(50);
@@ -1869,6 +1883,8 @@ final class GadgetLink extends VideoLink {
             }
             if (!write(g, ch, v)) {
                 Log.w(TAG, "write failed");
+            } else if (ctl != null) {
+                ctlWritten = true;
             } else if (chunk != null) {
                 statBytes += v.length;
                 statWrites++;

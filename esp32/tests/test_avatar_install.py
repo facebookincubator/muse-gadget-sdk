@@ -570,7 +570,8 @@ def outside_references(root):
     """(file, path) for every path outside `root` (esp32/) that its build files name, resolved as CMake,
     the component manager, Kconfig and the compiler resolve them: CMake files, idf_component.yml paths,
     Kconfig sources and C/C++ includes that climb with ../. Only the parts of the tree a copy keeps are
-    read. A CMake ${VAR} set in the same file is followed; a path through any other variable is left out."""
+    read. A CMake ${VAR} set in the same file is followed; a path through any other variable (a foreach loop's,
+    say) is left out, though the directory it is built on is checked."""
     root = Path(root)
 
     def outside(d, rel):
