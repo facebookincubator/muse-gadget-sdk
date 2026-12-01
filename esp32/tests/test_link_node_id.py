@@ -174,7 +174,7 @@ class NodeIdSourceTest(unittest.TestCase):
                         standalone.index("if (!config_clear_setup()) {"))
         # The owner cleanup is an unpair's (reset_setup_with_gate_held).
         forget = _function_body(app, "static void forget_owner_at_boot(const char *why)")
-        for part in ("passcode_forget(why)", "forget_owner_links()", "muse_apps_forget_all();"):
+        for part in ("passcode_forget(why)", "forget_owner_links()", "muse_apps_forget_all();", "muse_avatar_clear();"):
             self.assertIn(part, forget)
 
     def test_the_id_goes_with_the_tokens(self) -> None:

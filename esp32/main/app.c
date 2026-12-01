@@ -113,6 +113,9 @@
 #endif
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
+#if CONFIG_MUSE_AVATAR_SYNC
+#include "muse_avatar.h"
+#endif
 #include "muse_input.h"
 #include "muse_wakeword_glue.h"
 #include "muse_settings.h"
@@ -824,12 +827,16 @@ static bool passcode_forget(const char *why) {
 
 // Boot unpairing credentials without their node id (identity.h): what an unpair forgets beside the pairing
 // (reset_setup_with_gate_held) goes too, the passcode and face, bonded phones, the hand-set Muse server and token,
-// apps and files. Called before the pairing's erase: a power cut in between leaves it for the next boot to redo.
+// apps and files, and the saved avatar. Called before the pairing's erase: a power cut in between leaves it for the
+// next boot to redo.
 static void forget_owner_at_boot(const char *why) {
     (void)passcode_forget(why);
     if (!forget_owner_links()) ESP_LOGE(TAG, "the hand-set Muse token wasn't erased (%s)", why);
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_forget_all();
+#endif
+#if CONFIG_MUSE_ENABLED && CONFIG_MUSE_AVATAR_SYNC
+    muse_avatar_clear();   // as an unpair's LED_STATE_UNPAIRED does (muse_glue.c); kept until the worker starts
 #endif
 }
 
