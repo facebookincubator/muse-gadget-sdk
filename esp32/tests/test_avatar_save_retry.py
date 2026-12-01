@@ -85,7 +85,10 @@ int64_t esp_timer_get_time(void) { return now_us; }
 static bool files_ok;
 static int mounts;   /* a save attempt reaches the files */
 bool muse_avatar_files_mount(void) { mounts++; return files_ok; }
-static bool busy(void) { return false; }
+/* A write the device's own use stops part way (a call starting): busy once a slot is open for writing. */
+static bool interrupting;
+static long file_size(const char *path) { struct stat st; return stat(path, &st) ? -1 : (long)st.st_size; }
+static bool busy(void) { return interrupting && (file_size(CACHE_A) == 0 || file_size(CACHE_B) == 0); }
 static bool cancelled(unsigned generation) {
     return generation != atomic_load(&s_generation) || atomic_load(&s_source) != MUSE_AVATAR_PERSONAL;
 }
@@ -152,17 +155,29 @@ static void earlier_slot(const char *path, uint32_t sequence, uint16_t pixel, co
     avatar_cache_header_init(&h, sequence, 4, 4, s_binding, &id, pixels);
     assert(avatar_cache_write(path, &h, pixels));
 }
+/* A slot whose header checks but whose pixels don't. */
+static void spoil_pixels(const char *path) {
+    FILE *f = fopen(path, "r+b");
+    assert(f && fseek(f, (long)sizeof(avatar_cache_header_t) + 3, SEEK_SET) == 0 && fputc(0x5a, f) != EOF);
+    fclose(f);
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     const char *s = argv[1];
+    bool earlier = !strcmp(s, "earlier_slots") || !strncmp(s, "spoiled_newer", 13);
     if (!strcmp(s, "earlier_slots")) {
         /* This boot couldn't read them (the files unavailable at its load): its picture must still win. */
         earlier_slot(CACHE_A, 1, 0x1111, "10");
         earlier_slot(CACHE_B, 2, 0x2222, "20");
+    } else if (earlier) {
+        /* The newer one's pixels are damaged: a boot loads the older, intact B. */
+        earlier_slot(CACHE_A, 2, 0x1111, "20");
+        spoil_pixels(CACHE_A);
+        earlier_slot(CACHE_B, 1, 0x2222, "10");
     }
     /* Downloaded and shown; the files unavailable, so not saved. */
     assert(refresh() && s_image && !s_image_saved && mounts == 1 && atomic_load(&s_cache_writes) == 0);
-    assert(!strcmp(atomic_load(&s_status), "Up to date (not saved)") && exists(CACHE_A) == !strcmp(s, "earlier_slots"));
+    assert(!strcmp(atomic_load(&s_status), "Up to date (not saved)") && exists(CACHE_A) == earlier);
     files_ok = true;
     if (!strcmp(s, "same_revision")) {
         /* Refreshes before the retry is due write nothing (a reconnect, Settings' refresh). */
@@ -206,6 +221,19 @@ int main(int argc, char **argv) {
         assert(refresh() && s_image_saved && atomic_load(&s_cache_writes) == 1);
         offline_boot();
         assert(s_image->view.data.pixels[5] == 0x1234 && !strcmp(s_identity.revision, "100") && s_cache_sequence == 3);
+    } else if (!strcmp(s, "spoiled_newer")) {
+        /* The write goes over the damaged slot, never the intact one. */
+        now_us = 16 * MIN_US;
+        assert(refresh() && s_image_saved);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x1234 && !strcmp(s_identity.revision, "100") && s_cache_slot == 0);
+    } else if (!strcmp(s, "spoiled_newer_interrupted")) {
+        /* A retry stopped part way leaves the picture a boot loaded before. */
+        interrupting = true;
+        now_us = 16 * MIN_US;
+        assert(refresh() && !s_image_saved);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x2222 && !strcmp(s_identity.revision, "10"));
     } else if (!strcmp(s, "bounded")) {
         /* Files that stay unavailable: a refresh every minute for a day, a few attempts. */
         files_ok = false;
@@ -235,11 +263,11 @@ class AvatarSaveRetry(unittest.TestCase):
     def setUpClass(cls):
         source = (ROOT / "main/avatar_sync.c").read_text()
         image_type = re.search(r"typedef struct \{ muse_avatar_image_t view;[^\n]+\} image_t;", source).group()
-        retry = re.search(r"/\* A save that failed .*?static int64_t s_save_retry_at, s_save_retry_wait;\n",
-                          source, re.S).group()
+        retry = re.search(r"^#define SAVE_RETRY_MIN_US .*?^static int64_t s_save_retry_at, s_save_retry_wait;\n",
+                          source, re.S | re.M).group()
         functions = "\n".join(function(source, signature) for signature in (
             "void muse_avatar_release(", "static void publish(", "static image_t *new_image(",
-            "static bool cache_load(", "static bool cache_proceed(", "static void cached_identity(",
+            "static int cache_loadable(", "static bool cache_load(", "static bool cache_proceed(", "static void cached_identity(",
             "static bool cache_write(", "static bool cache_save(", "static bool cache_retry(",
             "static bool sync_once("))
         cjson = require_cjson(cjson_dir()) / "cJSON.c"
@@ -276,6 +304,12 @@ class AvatarSaveRetry(unittest.TestCase):
 
     def test_saved_after_slots_this_boot_could_not_read(self):
         self.run_scenario("earlier_slots")
+
+    def test_a_damaged_newer_slot_is_the_one_written(self):
+        self.run_scenario("spoiled_newer")
+
+    def test_an_interrupted_retry_keeps_the_loadable_slot(self):
+        self.run_scenario("spoiled_newer_interrupted")
 
     def test_a_new_picture_saves_at_once(self):
         self.run_scenario("new_picture")

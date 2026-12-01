@@ -358,33 +358,42 @@ static void cache_clear(void) {
     remove(CACHE_META); remove(CACHE_META_TMP);
     s_cache_sequence = 0; s_cache_slot = -1;
 }
-static bool cache_load(void) {
-    uint32_t content_epoch = atomic_load(&s_content_epoch);
-    if (!muse_avatar_files_mount()) return false;
-    avatar_cache_header_t a, b, h;
+/* The slot a boot loads: the newest whose pixels check. Its header in *h and, if pixels isn't NULL, its
+ * pixels (the caller's to free); -1 if none, -2 if there was no memory to check. */
+static int cache_loadable(avatar_cache_header_t *h, uint16_t **pixels) {
+    avatar_cache_header_t a, b;
     bool av = avatar_cache_read(CACHE_A, s_binding, &a, NULL, 0);
     bool bv = avatar_cache_read(CACHE_B, s_binding, &b, NULL, 0);
     for (int attempt = 0; attempt < 2 && (av || bv); attempt++) {
         int slot = av && (!bv || (int32_t)(a.sequence - b.sequence) > 0) ? 0 : 1;
-        h = slot ? b : a;
-        uint16_t *pixels = muse_webp_malloc(h.bytes);
-        if (!pixels) return false;
-        bool ok = avatar_cache_read(slot ? CACHE_B : CACHE_A, s_binding, &h, pixels, h.bytes);
-        if (ok) {
-            avatar_cache_identity_read(CACHE_META, &h);
-            image_t *image = new_image(pixels, h.width, h.height, content_epoch);
-            if (!image) return false;
-            publish(image); s_identity = h.identity; motion_binding(&s_identity); s_cache_slot = slot; s_cache_sequence = h.sequence;
-            s_image_saved = true;
-            atomic_store(&s_cached_path_id, avatar_cache_crc(h.identity.path, strlen(h.identity.path)));
-            atomic_store(&s_cached_revision_id, avatar_cache_crc(h.identity.revision, strlen(h.identity.revision)));
-            atomic_fetch_add(&s_cache_loads, 1);
-            atomic_store(&s_status, "Using saved avatar"); return true;
+        *h = slot ? b : a;
+        uint16_t *p = muse_webp_malloc(h->bytes);
+        if (!p) return -2;
+        if (avatar_cache_read(slot ? CACHE_B : CACHE_A, s_binding, h, p, h->bytes)) {
+            if (pixels) *pixels = p; else muse_webp_free(p);
+            return slot;
         }
-        muse_webp_free(pixels);
+        muse_webp_free(p);
         if (slot) bv = false; else av = false;
     }
-    return false;
+    return -1;
+}
+static bool cache_load(void) {
+    uint32_t content_epoch = atomic_load(&s_content_epoch);
+    if (!muse_avatar_files_mount()) return false;
+    avatar_cache_header_t h;
+    uint16_t *pixels;
+    int slot = cache_loadable(&h, &pixels);
+    if (slot < 0) return false;
+    avatar_cache_identity_read(CACHE_META, &h);
+    image_t *image = new_image(pixels, h.width, h.height, content_epoch);
+    if (!image) return false;
+    publish(image); s_identity = h.identity; motion_binding(&s_identity); s_cache_slot = slot; s_cache_sequence = h.sequence;
+    s_image_saved = true;
+    atomic_store(&s_cached_path_id, avatar_cache_crc(h.identity.path, strlen(h.identity.path)));
+    atomic_store(&s_cached_revision_id, avatar_cache_crc(h.identity.revision, strlen(h.identity.revision)));
+    atomic_fetch_add(&s_cache_loads, 1);
+    atomic_store(&s_status, "Using saved avatar"); return true;
 }
 static bool cache_proceed(void *ctx) { return !cancelled(*(unsigned *)ctx) && !busy(); }
 static void cached_identity(const avatar_identity_t *identity) {
@@ -394,15 +403,13 @@ static void cached_identity(const avatar_identity_t *identity) {
 static bool cache_write(image_t *image, const avatar_identity_t *identity, unsigned generation) {
     if (cancelled(generation) || busy() || !muse_avatar_files_mount()) return false;
     if (s_cache_slot < 0) {
-        /* Slots this boot hasn't read (the files were unavailable when it loaded): write after the newest,
-         * so it doesn't outrank this picture at the next boot. */
-        avatar_cache_header_t a, b;
-        bool av = avatar_cache_read(CACHE_A, s_binding, &a, NULL, 0);
-        bool bv = avatar_cache_read(CACHE_B, s_binding, &b, NULL, 0);
-        if (av || bv) {
-            s_cache_slot = av && (!bv || (int32_t)(a.sequence - b.sequence) > 0) ? 0 : 1;
-            s_cache_sequence = s_cache_slot ? b.sequence : a.sequence;
-        }
+        /* Slots this boot hasn't read (the files were unavailable when it loaded): keep the one a boot would
+         * load, and write the other after it, so the next boot loads this picture, or that one if the write
+         * stops part way. */
+        avatar_cache_header_t h;
+        int slot = cache_loadable(&h, NULL);
+        if (slot == -2) return false;
+        if (slot >= 0) { s_cache_slot = slot; s_cache_sequence = h.sequence; }
     }
     mkdir("/files/.muse-avatar-v1", 0700);
     avatar_cache_header_t h;

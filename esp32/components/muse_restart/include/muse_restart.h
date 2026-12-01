@@ -132,8 +132,9 @@ void muse_restart(muse_restart_why_t why) __attribute__((noreturn));
  * cleanly so it sees the restart at once); it must return within ~300 ms. */
 void muse_restart_set_pre(void (*fn)(void));
 
-/* The same from a task pinned to that core, delay_ms later (a caller that must
- * return first, such as an RPC handler that answers). False if it can't start. */
+/* The same from a task pinned to that core (-1: either), delay_ms later (a
+ * caller that must return first, such as an RPC handler that answers). False
+ * if it can't start, or for a delay over 6 days. */
 bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms);
 
 /* muse_restart() from any other stack: a timer callback (the esp_timer task),
