@@ -33,14 +33,13 @@ FIRMWARE = (ROOT / "main", ROOT / "components", ROOT / "components_mosaico")
 # when no restart task can start.
 DIRECT = {
     ("components/muse_restart/muse_restart.c", "later_task"): "the restart task, MUSE_RESTART_TASK_STACK",
-    ("components/muse_restart/muse_restart.c", "muse_restart_soon"): "no restart task: on the caller's stack",
-    ("main/app.c", "restart_task"): "Link's restart task, MUSE_RESTART_TASK_STACK",
-    ("main/app.c", "on_provision"): "no restart task: on the 8 KB provisioning task",
-    ("main/app.c", "restart_after_setup_reset"): "no restart task: on the reset task",
+    ("components/muse_restart/muse_restart.c", "muse_restart_soon_after"): "no restart task: on the caller's stack",
     ("main/ota.c", "ota_task"): "the OTA task's own 16 KB",
 }
-# Callers on someone else's stack, each through muse_restart_soon().
+# Callers on someone else's stack, each through muse_restart_soon() (or _after()).
 HANDED_OFF = {
+    "main/app.c": ("on_provision", "restart_after_setup_reset"),
+    "components/muse/muse_settings.c": ("muse_settings_set_apps_on",),
     "components/muse_gadget_ble/mg_ble.c": ("restart_after", "restart_fire", "mg_ble_gap_event"),
     "main/ble_server.c": ("safeid_back",),
     "components/muse/muse_f2.c": ("restart_now",),
@@ -171,6 +170,12 @@ int main(int argc, char **argv) {
     } else if (!strcmp(s, "soon_no_task")) {
         task_starts = false;
         muse_restart_soon(MUSE_RESTART_OTA);
+    } else if (!strcmp(s, "soon_after")) {
+        muse_restart_soon_after(MUSE_RESTART_SETUP, 500);
+        muse_restart_soon(MUSE_RESTART_CONSOLE);   /* one on its way: nothing more */
+    } else if (!strcmp(s, "soon_after_no_task")) {
+        task_starts = false;
+        muse_restart_soon_after(MUSE_RESTART_SETUP, 500);   /* at once, on this stack */
     } else if (!strcmp(s, "fire_no_link")) {
         s_restart_why = MUSE_RESTART_OTA;
         restart_fire(NULL);
@@ -259,7 +264,7 @@ class RestartStack(unittest.TestCase):
         disc = re.search(r"case BLE_GAP_EVENT_DISCONNECT:\n(.*?)#if CONFIG_MUSE_GADGET_BLE_SMP", ble, re.S)
         assert disc, "mg_ble.c's disconnect event"
         sources = "\n".join([
-            function(restart, "muse_restart_soon"),
+            function(restart, "muse_restart_soon_after"), function(restart, "muse_restart_soon"),
             function(ble, "restart_after"), function(ble, "restart_fire"),
             function((ROOT / "main/ble_server.c").read_text(), "safeid_back"),
             function((ROOT / "components/muse/muse_f2.c").read_text(), "restart_now"),
@@ -288,6 +293,11 @@ class RestartStack(unittest.TestCase):
 
     def test_soon_restarts_on_the_callers_stack_without_a_task(self):
         self.assertEqual(self.run_scenario("soon_no_task"), ["restarted here why=3 tasks=0"])
+
+    def test_soon_after_waits_on_the_restart_task(self):
+        # Link's setup restarts: the restart task waits the delay; without one, at once on this stack.
+        self.assertEqual(self.run_scenario("soon_after"), ["returned tasks=1 why=4 core=-1 delay=500 restarts=0"])
+        self.assertEqual(self.run_scenario("soon_after_no_task"), ["restarted here why=4 tasks=0"])
 
     def test_timer_and_ble_host_restarts_leave_their_stacks(self):
         # mg_ble's esp_timer callback (no link, or after the 300 ms backstop) and its disconnect event on
@@ -345,7 +355,7 @@ class RestartStack(unittest.TestCase):
             source = code_only((ROOT / rel).read_text())
             for name in names:
                 with self.subTest(f"{rel}: {name}"):
-                    self.assertIn("muse_restart_soon(", function(source, name))
+                    self.assertRegex(function(source, name), r"\bmuse_restart_soon(_after)?\(")
 
     def test_the_restart_task_is_sized_for_it(self):
         header = (ROOT / "components/muse_restart/include/muse_restart.h").read_text()

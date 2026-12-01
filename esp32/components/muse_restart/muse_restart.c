@@ -365,13 +365,18 @@ bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms)
                                    configMAX_PRIORITIES - 2, NULL, c) == pdPASS;
 }
 
-void muse_restart_soon(muse_restart_why_t why)
+void muse_restart_soon_after(muse_restart_why_t why, uint32_t delay_ms)
 {
     static atomic_bool s_soon;
     if (atomic_exchange(&s_soon, true)) {
         return;   /* one is on its way */
     }
-    if (!muse_restart_later(why, -1, 0)) {
-        muse_restart(why);   /* no restart task: on this stack */
+    if (!muse_restart_later(why, -1, delay_ms)) {
+        muse_restart(why);   /* no restart task: on this stack, at once */
     }
+}
+
+void muse_restart_soon(muse_restart_why_t why)
+{
+    muse_restart_soon_after(why, 0);
 }

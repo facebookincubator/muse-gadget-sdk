@@ -144,6 +144,9 @@ bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms);
  * later calls return. Only a task sized for it calls muse_restart() itself
  * (tests/test_restart_stack.py). */
 void muse_restart_soon(muse_restart_why_t why);
+/* The same, delay_ms later (answers that must go out first): the restart task
+ * waits; only if it can't start does the restart run here, at once. */
+void muse_restart_soon_after(muse_restart_why_t why, uint32_t delay_ms);
 
 /* Bench: a failure on purpose, delay_ms later from a task of its own (after a
  * console RPC answers): abort() (a panic, with its core dump) or a plain

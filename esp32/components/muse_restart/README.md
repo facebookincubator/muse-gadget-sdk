@@ -31,6 +31,8 @@ boot's reset reason can be trusted: a watchdog reset is a real one.
   (`MUSE_RESTART_TASK_STACK`) calls it. Every other caller (a timer callback,
   the BLE host, a console, key watch or UI task) uses `muse_restart_soon(why)`:
   the restart task runs it at once (`tests/test_restart_stack.py`).
+  `muse_restart_soon_after(why, ms)` has it wait first (Link's setup restarts,
+  500 ms, so their answers go out).
 - `esp_reset_reason()` is wrapped (`-Wl,--wrap`) for the whole image: an RTC
   watchdog reset right after a marked restart reads as a software restart;
   any other watchdog reset, and task or interrupt watchdogs and panics always,

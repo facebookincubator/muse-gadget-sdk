@@ -892,7 +892,7 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn('nvs_get_u8(s_nvs, "apps_on", &b)', settings)
         self.assertIn("static bool s_apps_on;", settings)
         self.assertIn('save_u8("apps_on", on);', function(settings, "void muse_settings_set_apps_on("))
-        self.assertIn("esp_restart();", function(settings, "void muse_settings_set_apps_on("))
+        self.assertIn("muse_restart_soon(MUSE_RESTART_OTHER);", function(settings, "void muse_settings_set_apps_on("))
         apps = read("components/muse_apps/muse_apps.c")
         self.assertIn("if (!muse_settings_apps_on()) {", function(apps, "void muse_apps_advertise(")[:120])
         command = function(apps, "cJSON *muse_apps_command(")

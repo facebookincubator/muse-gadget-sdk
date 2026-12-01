@@ -1198,12 +1198,8 @@ static bool complete_setup_and_stop_ble(const char *reason, uint32_t session_gen
     return true;
 }
 
-static void restart_task(void *arg) {
-    (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(500));
-    stack_monitor_record(NULL);
-    muse_restart(MUSE_RESTART_SETUP);
-}
+// A setup change restarts this long after it's done: its answers and status go out first.
+#define SETUP_RESTART_DELAY_MS 500
 
 // On boards with the full UI, display and audio leave too little internal RAM
 // to hold BLE, Wi-Fi and a TLS handshake at once (the S3's esp-aes DMA buffers fail even
@@ -2041,9 +2037,8 @@ static void on_provision(const char *ssid, const char *password,
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
     vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone
-    if (xTaskCreate(restart_task, "restart", MUSE_RESTART_TASK_STACK, NULL, 3, NULL) != pdPASS) {
-        muse_restart(MUSE_RESTART_SETUP);
-    }
+    stack_monitor_record(NULL);
+    muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
 #endif
 #endif  // !CONFIG_MUSE_GADGET_BLE_STANDALONE
 
@@ -2542,10 +2537,8 @@ static void finish_precleared_setup_reset_with_gate_held(const char *source) {
 }
 
 static void restart_after_setup_reset(void) {
-    if (xTaskCreate(restart_task, "restart", MUSE_RESTART_TASK_STACK, NULL, 3, NULL) != pdPASS) {
-        stack_monitor_record(NULL);
-        muse_restart(MUSE_RESTART_SETUP);
-    }
+    stack_monitor_record(NULL);
+    muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
 }
 
 // setup_gen (optional): reset only if no setup committed since it was read.
