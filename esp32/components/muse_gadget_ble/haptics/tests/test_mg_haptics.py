@@ -13,10 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The haptics core (haptics/mg_haptics.c) against its reference
-(haptics/haptics_ref.py) and protocol/test-vectors/mg-haptic-v1.json: every
-scenario replayed through the C core, built with ASan and UBSan, must give the
-vectors' trace byte for byte. A board's vendored copy runs the same test:
+"""The haptics core (haptics/mg_haptics.c) against its vectors,
+protocols/test-vectors/mg-haptic-v1.json (and its reference, haptics_ref.py,
+where the tree has it): every scenario replayed through the C core, built with
+ASan and UBSan, must give the vectors' trace byte for byte. The defaults are
+this SDK's paths; another copy of the core passes its own:
 
     python3 haptics/tests/test_mg_haptics.py [CORE_DIR [MGCOMMANDS_H [VECTORS]]]
 """
@@ -28,10 +29,10 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(HERE))
 CORE = os.path.dirname(HERE)
-MGC = os.path.join(REPO, 'protocol', 'mgcommands.h')
-VECTORS = os.path.join(REPO, 'protocol', 'test-vectors', 'mg-haptic-v1.json')
+REPO = os.path.abspath(os.path.join(CORE, '..', '..', '..', '..'))   # from esp32/components/muse_gadget_ble/haptics
+MGC = os.path.join(REPO, 'protocols', 'mgcommands.h')
+VECTORS = os.path.join(REPO, 'protocols', 'test-vectors', 'mg-haptic-v1.json')
 
 HARNESS = r'''
 #include <stdio.h>
