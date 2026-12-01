@@ -9,6 +9,7 @@
  * limitations under the License.
  */
 #include "avatar_identity.h"
+#include "avatar_webp.h"
 #include "cJSON.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -90,9 +91,9 @@ static unsigned rendition_size(const cJSON *renditions) {
     unsigned above = 0, below = 0;
     cJSON_ArrayForEach(item, sizes) {
         double v = cJSON_IsNumber(item) ? item->valuedouble : 0;
-        if (!(v >= 1 && v <= AVATAR_IDENTITY_SOURCE_EDGE) || v != (unsigned)v) continue;
+        if (!(v >= 1 && v <= AVATAR_WEBP_MAX_SOURCE) || v != (unsigned)v) continue;
         unsigned size = (unsigned)v;
-        if (size >= AVATAR_IDENTITY_STILL_EDGE) { if (!above || size < above) above = size; }
+        if (size >= AVATAR_WEBP_MAX_EDGE) { if (!above || size < above) above = size; }
         else if (size > below) below = size;
     }
     return above ? above : below;

@@ -16,18 +16,14 @@
  * it hands out. Both are requested on ServiceType::Gadget. */
 #define AVATAR_IDENTITY_PATH "/api/gadget/identity"
 #define AVATAR_IDENTITY_FILE_PREFIX "/api/gadget/identity/avatar?"
-/* Avatar sync decodes a still to at most this many pixels on a side, from a
- * source of at most AVATAR_IDENTITY_SOURCE_EDGE. */
-#define AVATAR_IDENTITY_STILL_EDGE 466
-#define AVATAR_IDENTITY_SOURCE_EDGE 2048
 /* path: the still's Gadget API URL; revision: the identity's updated_ms, which
  * changes whenever the identity or any avatar file does; etag: the still's
  * ETag from its download, "" when unknown (never from the identity). */
 typedef struct { char path[512]; char revision[128]; char etag[96]; } avatar_identity_t;
 /* 1: available; 0: explicitly absent; -1: invalid/unknown, retain last good.
  * When the identity lists still_renditions with webp, path asks for that copy
- * (&size=N&format=webp, N the smallest listed size covering
- * AVATAR_IDENTITY_STILL_EDGE, else the largest below it), so the ETag and cache
+ * (&size=N&format=webp, N the smallest listed size covering the
+ * decoder's AVATAR_WEBP_MAX_EDGE, else the largest below it), so the ETag and cache
  * follow the copy; otherwise, or when it doesn't fit, it's the URL as given. */
 int avatar_identity_parse(const char *json, size_t len, avatar_identity_t *out);
 /* The length of path without a trailing &size=N&format=webp, the only form

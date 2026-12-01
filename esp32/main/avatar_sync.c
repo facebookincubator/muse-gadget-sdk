@@ -443,7 +443,7 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     }
     if (!bytes) return false;
     avatar_webp_result_t decoded;
-    bool ok = avatar_webp_decode(bytes, len, AVATAR_IDENTITY_STILL_EDGE, AVATAR_PEAK - len - 16 * 1024, &decoded);
+    bool ok = avatar_webp_decode(bytes, len, AVATAR_WEBP_MAX_EDGE, AVATAR_PEAK - len - 16 * 1024, &decoded);
     heap_caps_free(bytes);
     atomic_store(&s_last_peak, decoded.peak_bytes + len + 16 * 1024);
     if (!ok) {
@@ -520,7 +520,9 @@ static void worker_task(void *arg) {
             bool pending = false;
             unsigned retry_after = 0;
             bool ok = sync_once(generation, &pending, &retry_after);
-            unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, atomic_load(&s_path_id), retry_after);
+            /* The copy: its URL, and the identity revision (the URL stays when the still changes). */
+            uint32_t copy = atomic_load(&s_path_id) * 31u + atomic_load(&s_revision_id);
+            unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, copy, retry_after);
             if (ok) { atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000; }
             else if (wait && !cancelled(generation) && !muse_state_asleep() && !busy()) {
                 /* The copy is being made: try again after its Retry-After. */
