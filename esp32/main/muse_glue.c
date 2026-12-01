@@ -494,7 +494,7 @@ static bool op_sdk_token_set(const char *token) {
     if (!identity_set_sdk_token(token)) return false;
     char fp[TOKEN_FP_TEXT_LEN];
     ESP_LOGI(TAG, "SDK token (%s) set in settings, restarting to use it", token_fp_text(token, fp));
-    muse_restart(MUSE_RESTART_SETUP);
+    muse_restart_soon(MUSE_RESTART_SETUP);   // off the UI task's stack
     return true;
 }
 

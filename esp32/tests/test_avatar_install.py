@@ -18,6 +18,7 @@ have (and the one before it) as they were. Runs the real host checks on small
 test renderers (flat squares, not anyone's avatar), with a fake board."""
 
 import argparse
+import fnmatch
 import hashlib
 import itertools
 import json
@@ -207,7 +208,7 @@ class Installing(unittest.TestCase):
         self.active = os.path.join(self.dir, "muse_pixel.c")
         for name, value in (("AVATAR_DIR", self.dir), ("AVATAR_SRC", self.active),
                             ("LAST_REPLY", os.path.join(self.dir, "last_reply.md")),
-                            ("BUILD_LOG", os.path.join(self.tmp, "build_{}.log")),   # not your real log
+                            ("LAST_BUILD_LOG", os.path.join(self.dir, "last_build.log")),
                             ("DEFAULT_SRC", os.path.join(self.tmp, "default_muse_pixel.c"))):
             patcher = mock.patch.object(avatar, name, value)
             patcher.start()
@@ -328,7 +329,9 @@ class FirmwareBuild(unittest.TestCase):
         built = Path(avatar_c).read_text() if os.path.exists(avatar_c) else None
         self.calls.append((args, root, built))
         if args[0] == "build":
-            Path(avatar.BUILD_LOG.format(args[1])).write_text(self.log)
+            log = Path(avatar.build_log(args[1], root))   # in the copy's build directory, as board.sh writes it
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(self.log)
             if self.result[0] and self.image:
                 b = os.path.join(root, avatar.build_dir(args[1], root))
                 os.makedirs(b, exist_ok=True)
@@ -357,6 +360,7 @@ class FirmwareBuild(unittest.TestCase):
         with self.assertRaises(avatar.Stop):
             avatar.make_avatar(None, "s3", fenced(GOOD_B))
         self.assertUntouched()
+        self.assertEqual(Path(avatar.LAST_BUILD_LOG).read_text(), self.log)   # the whole log outlives the copy
 
     def test_a_failed_rounds_tree_goes_at_once(self):
         self.result = (False, "failed")
@@ -376,8 +380,11 @@ class FirmwareBuild(unittest.TestCase):
 
     def test_firmware_build_errors_name_your_avatar_not_the_copy(self):
         root = os.path.join(self.tmp, "work", "esp32")
-        Path(avatar.BUILD_LOG.format("s3")).write_text(
-            f"{root}/components/muse/avatar/muse_pixel.c:12:5: error: oops\n  x\n  ^\n")
+        os.makedirs(os.path.join(root, "tools", "muse"))
+        shutil.copyfile(ROOT / "tools" / "muse" / "board.sh", os.path.join(root, "tools", "muse", "board.sh"))
+        log = Path(avatar.build_log("s3", root))
+        log.parent.mkdir(parents=True)
+        log.write_text(f"{root}/components/muse/avatar/muse_pixel.c:12:5: error: oops\n  x\n  ^\n")
         self.assertEqual(avatar.build_errors("s3", root).splitlines()[0],
                          "components/muse/avatar/muse_pixel.c:12:5: error: oops")
 
@@ -406,9 +413,13 @@ class FirmwareBuild(unittest.TestCase):
     def test_a_firmware_build_error_elsewhere_leaves_yours(self):
         self.result = (False, "failed")
         self.log = "main/app.c:1:1: error: unrelated\n"
-        with self.assertRaises(avatar.Stop):
+        with self.assertRaises(avatar.Stop) as stop:
             avatar.make_avatar(None, "s3", fenced(GOOD_B))
         self.assertUntouched()
+        # The copy that built is gone; its log stays, yours alone, and the message names it.
+        self.assertIn(f"See {avatar.rel(avatar.LAST_BUILD_LOG)}.", str(stop.exception))
+        self.assertEqual(Path(avatar.LAST_BUILD_LOG).read_text(), self.log)
+        self.assertEqual(os.stat(avatar.LAST_BUILD_LOG).st_mode & 0o777, 0o600)
 
 
 class SameConfiguration(unittest.TestCase):
@@ -422,6 +433,8 @@ class SameConfiguration(unittest.TestCase):
         (self.root / "tools/muse").mkdir(parents=True)
         shutil.copyfile(ROOT / "tools/muse/board.sh", self.root / "tools/muse/board.sh")
         (self.root / "components/muse").mkdir(parents=True)
+        for d in avatar.SDK_DIRS:
+            Path(self.tmp, d).mkdir()
         self.src = Path(self.tmp, "muse_pixel.c")
         self.src.write_text(GOOD_B)
         self.seen = {}
@@ -486,7 +499,8 @@ class SameConfiguration(unittest.TestCase):
         # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
         # A new or dropped option, or a change in a suffix, its order or what turns it on, fails here.
         board = (ROOT / "tools" / "muse" / "board.sh").read_text()
-        code = board[board.index('defaults="sdkconfig.defaults;'):board.index("log=/tmp/muse_build_")]
+        start = board.index('defaults="sdkconfig.defaults;')
+        code = board[start:re.compile(r"^log=", re.M).search(board, start).start()]
         names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)) | {var for var, _ in avatar.PROFILE_ENV})
         (self.root / "devices").mkdir()
         for overlay in set(re.findall(r"sdkconfig\.muse-\$(?:power_)?profile-([\w-]+)", code)):
@@ -556,20 +570,107 @@ class SameConfiguration(unittest.TestCase):
             avatar.build_dir("not-a-board")
 
 
+CMAKE_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|#[^\n]*|[^\s()"#]+')   # a string, a comment or a bare word
+INCLUDE = re.compile(r'^\s*#\s*include\s*"(\.\./[^"]+)"', re.M)
+MANIFEST_PATH = re.compile(r'^\s*(?:override_)?path:\s*["\']?(\.\./[^"\'\s]*)', re.M)
+KCONFIG_SOURCE = re.compile(r'^\s*o?r?source\s+"(\.\./[^"]+)"', re.M)
+
+
+def outside_references(root):
+    """(file, path) for every path outside `root` (esp32/) that its build files name, resolved as CMake,
+    the component manager, Kconfig and the compiler resolve them: CMake files, idf_component.yml paths,
+    Kconfig sources and C/C++ includes that climb with ../. Only the parts of the tree a copy keeps are
+    read. A CMake ${VAR} set in the same file is followed; a path through any other variable (a foreach loop's,
+    say) is left out, though the directory it is built on is checked."""
+    root = Path(root)
+
+    def outside(d, rel):
+        path = Path(os.path.normpath(os.path.join(d, rel)))
+        return [] if path == root or root in path.parents else [path]
+
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [n for n in dirs if not any(fnmatch.fnmatch(n, p) for p in avatar.COPY_IGNORE)
+                   and Path(d, n) not in (root / "components" / "muse" / "avatar", root / "gifs")]
+        for name in files:
+            path = Path(d, name)
+            if name == "CMakeLists.txt" or name.endswith(".cmake"):
+                here = {v: d for v in ("CMAKE_CURRENT_LIST_DIR", "CMAKE_CURRENT_SOURCE_DIR", "COMPONENT_DIR")}
+                words = [t[1:-1] if t.startswith('"') else t for t in CMAKE_TOKEN.findall(path.read_text())
+                         if not t.startswith("#")]
+                for i, raw in enumerate(words):
+                    word = re.sub(r"\$\{(\w+)\}", lambda m: here.get(m.group(1), m.group(0)), raw)
+                    if i >= 2 and words[i - 2] in ("set", "get_filename_component") and "$" not in word:
+                        here[words[i - 1]] = word
+                    if (raw.startswith("../") or raw.startswith("${")) and "$" not in word \
+                            and (word.startswith("../") or os.path.isabs(word)):
+                        yield from ((path, p) for p in outside(d, word))
+                continue
+            pattern = (MANIFEST_PATH if name == "idf_component.yml" else KCONFIG_SOURCE if name.startswith("Kconfig")
+                       else INCLUDE if path.suffix in (".c", ".h", ".cc", ".cpp", ".hpp", ".S", ".inc") else None)
+            for m in pattern.finditer(path.read_text(errors="replace")) if pattern else ():
+                yield from ((path, p) for p in outside(d, m.group(1)))
+
+
 class TreeCopy(unittest.TestCase):
     def test_the_copy_leaves_out_builds_downloads_and_your_avatar(self):
         with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp, "esp32")
+            src = Path(tmp, "sdk", "esp32")
             for rel in ("main/app.c", "components/muse/muse_ui.c", "build-muse-x/app.bin", "managed_components/c/x",
                         "dependencies.lock", "components/muse/avatar/muse_pixel.c",
-                        "components/muse/avatar/muse_pixel.c.prev", "tmp/x", ".cache/clangd/x", "gifs/idle.gif"):
+                        "components/muse/avatar/muse_pixel.c.prev", "tmp/x", ".cache/clangd/x", "gifs/idle.gif",
+                        "../protocols/mgcommands.h", "../portable/s/src/s.c", "../xplat/tinyh264/src/h.c",
+                        "../xplat/tests/build/h.o", "../protocols/__pycache__/x.pyc", "../linux/src/x.py"):
                 Path(src, rel).parent.mkdir(parents=True, exist_ok=True)
                 Path(src, rel).write_text(rel)
             with mock.patch.object(avatar, "ROOT", str(src)), \
                     mock.patch.object(avatar, "AVATAR_DIR", os.path.join(tmp, "elsewhere")):
                 dest = avatar.copy_tree(os.path.join(tmp, "copy"))
-            got = sorted(str(p.relative_to(dest)) for p in Path(dest).rglob("*") if p.is_file())
-            self.assertEqual(got, ["components/muse/muse_ui.c", "main/app.c"])
+            out = Path(tmp, "copy")
+            self.assertEqual(dest, str(out / "esp32"))
+            got = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
+            self.assertEqual(got, ["esp32/components/muse/muse_ui.c", "esp32/main/app.c", "portable/s/src/s.c",
+                                   "protocols/mgcommands.h", "xplat/tinyh264/src/h.c"])
+
+    def test_a_tree_without_the_sdk_beside_it_stops_before_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "esp32")
+            Path(src, "main").mkdir(parents=True)
+            Path(tmp, "protocols").mkdir()
+            with mock.patch.object(avatar, "ROOT", str(src)), self.assertRaises(avatar.Stop) as stop:
+                avatar.copy_tree(os.path.join(tmp, "copy"))
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("portable/, xplat/", str(stop.exception))
+            self.assertFalse(Path(tmp, "copy").exists())
+
+    def test_the_copy_has_every_path_outside_esp32_the_build_names(self):
+        # The firmware's build files, read as the build reads them: each path they name outside esp32/ is in a
+        # copy at the same place, and each directory the copy brings is one the build names.
+        refs = list(outside_references(ROOT))
+        sdk = ROOT.parent
+
+        def files(top, rel):   # every file a GLOB or GLOB_RECURSE of rel can match under top, at any depth
+            return sorted(p.relative_to(top) for p in (top / rel.parent).rglob(rel.name))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(avatar.copy_tree(tmp)).parent
+            for f, path in refs:
+                with self.subTest(file=str(f.relative_to(ROOT)), path=str(path)):
+                    rel = path.relative_to(sdk)   # inside the SDK checkout
+                    if "*" in rel.name:
+                        self.assertTrue(files(sdk, rel))
+                        self.assertEqual(files(copy, rel), files(sdk, rel))
+                    else:
+                        self.assertTrue((copy / rel).exists())
+        self.assertEqual({p.relative_to(sdk).parts[0] for _, p in refs}, set(avatar.SDK_DIRS))
+
+    @unittest.skipUnless(os.environ.get("IDF_PATH") and shutil.which("idf.py"),
+                         "configuring a copy needs ESP-IDF (IDF_PATH, idf.py)")
+    def test_a_copy_configures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = avatar.copy_tree(tmp)
+            r = subprocess.run(["idf.py", "-B", "build", "-DSDKCONFIG=build/sdkconfig", "reconfigure"], cwd=root,
+                               capture_output=True, text=True, timeout=840)   # inside CI's 900 s cap
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-4000:])
 
 
 DRIVER = textwrap.dedent("""

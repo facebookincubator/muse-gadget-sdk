@@ -703,8 +703,13 @@ static int ws_upgrade(esp_tls_t *tls, const char *vm_id, const char *token)
             break;
         }
     }
-    if (have >= 12 && !memcmp(hdr, "HTTP/", 5)) {
-        status = atoi(hdr + 9);
+    /* The status line's 3 digits, from the bytes read only: hdr has no NUL
+     * and a response can fill all of it (as Link's noise_upgrade_status_code,
+     * main/noise_upgrade.h). */
+    const char *code = hdr + 9;
+    if (have >= 12 && !memcmp(hdr, "HTTP/", 5) && code[0] >= '0' && code[0] <= '9' && code[1] >= '0' &&
+        code[1] <= '9' && code[2] >= '0' && code[2] <= '9') {
+        status = (code[0] - '0') * 100 + (code[1] - '0') * 10 + (code[2] - '0');
     }
     free(hdr);
     return status;

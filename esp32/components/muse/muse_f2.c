@@ -53,7 +53,7 @@ static char s_this_boot[96] = "not armed this boot";
 static void restart_now(void *arg)
 {
     (void)arg;
-    muse_restart(MUSE_RESTART_CONSOLE);
+    muse_restart_soon(MUSE_RESTART_CONSOLE);   /* the esp_timer task: too small a stack for the restart */
 }
 
 void muse_f2_arm(int restart_s)

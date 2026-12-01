@@ -46,13 +46,13 @@
  *   bucket more than the window: never less than the true use). A request that does not fit both budgets is refused;
  *   the gadget's own cues skip.
  * RAM: one mgh_t (88 B on a 32-bit target), the board's; the caps it points at stay the board's (const).
- * Host tests: haptics/tests/test_mg_haptics.py (the C core against haptics_ref.py and
- * protocol/test-vectors/mg-haptic-v1.json).
+ * Host tests: haptics/tests/test_mg_haptics.py (the C core against
+ * protocols/test-vectors/mg-haptic-v1.json).
  */
 #include <stdbool.h>
 #include <stdint.h>
 #ifndef MGH_MGCOMMANDS_H
-#define MGH_MGCOMMANDS_H "../protocol/mgcommands.h"
+#define MGH_MGCOMMANDS_H "../../../../protocols/mgcommands.h"
 #endif
 #include MGH_MGCOMMANDS_H
 

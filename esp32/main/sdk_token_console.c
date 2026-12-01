@@ -168,7 +168,7 @@ bool sdk_token_console_command(const char *line) {
     printf("@sdk_token ok\n");
     fflush(stdout);
     vTaskDelay(pdMS_TO_TICKS(500));   // let the answer reach the host
-    muse_restart(MUSE_RESTART_SETUP);
+    muse_restart_soon(MUSE_RESTART_SETUP);   // off the console task's stack
     return true;
 }
 

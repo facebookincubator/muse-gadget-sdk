@@ -399,7 +399,7 @@ bool muse_bootguard_enter_safe(const char *why)
     muse_bootguard_rec_button(&s_rec);
     ESP_LOGW(TAG, "%s: restarting into SAFE mode (the user's key hold)", why);
     vTaskDelay(pdMS_TO_TICKS(200));   /* the line reaches the log first */
-    muse_restart(MUSE_RESTART_SAFE_ON);
+    muse_restart_soon(MUSE_RESTART_SAFE_ON);
     return true;
 #else
     (void)why;
@@ -415,7 +415,7 @@ bool muse_bootguard_leave_safe(const char *why)
     muse_bootguard_reenable();
     ESP_LOGW(TAG, "leaving SAFE mode (%s): Muse on, restarting normally", why);
     vTaskDelay(pdMS_TO_TICKS(200));   /* the line reaches the log first */
-    muse_restart(MUSE_RESTART_SAFE_OFF);
+    muse_restart_soon(MUSE_RESTART_SAFE_OFF);   /* also from Link's button task */
     return true;
 }
 

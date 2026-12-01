@@ -67,7 +67,7 @@ class FlashSafety(unittest.TestCase):
         tail = src[src.index("# Flash safety: "):]
         self.script = d / "flash_tail.sh"
         self.script.write_text("set -uo pipefail\n"
-                               "B=%s; log=%s/muse_build_x.log; board=x; target=esp32s3; port=/dev/null; baud=460800\n"
+                               "B=%s; flog=%s/muse_flash.log; board=x; target=esp32s3; port=/dev/null; baud=460800\n"
                                "esptool='-m esptool'\n" % (d / "build", d) + tail)
 
     def tearDown(self) -> None:
