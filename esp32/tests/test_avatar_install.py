@@ -489,7 +489,8 @@ class SameConfiguration(unittest.TestCase):
         # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
         # A new or dropped option, or a change in a suffix, its order or what turns it on, fails here.
         board = (ROOT / "tools" / "muse" / "board.sh").read_text()
-        code = board[board.index('defaults="sdkconfig.defaults;'):board.index("log=/tmp/muse_build_")]
+        start = board.index('defaults="sdkconfig.defaults;')
+        code = board[start:re.compile(r"^log=", re.M).search(board, start).start()]
         names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)) | {var for var, _ in avatar.PROFILE_ENV})
         (self.root / "devices").mkdir()
         for overlay in set(re.findall(r"sdkconfig\.muse-\$(?:power_)?profile-([\w-]+)", code)):
