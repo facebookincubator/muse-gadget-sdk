@@ -139,6 +139,21 @@ int main(int argc, char **argv) {
         assert(read.sequence == 3 && !strcmp(read.identity.revision, "r1") && !read.identity.etag[0] &&
                !memcmp(read.magic, "MAVTR02", 8));
         assert(!avatar_cache_read(legacy, other, &read, out, sizeof(out)));
+        /* Its checkpoint (a rename that kept the pixels) still applies, so the newer revision
+         * survives the upgrade and the animation pack bound to it still matches. */
+        char legacy_meta[2048]; snprintf(legacy_meta, sizeof(legacy_meta), "%s/v1meta.dat", argv[1]);
+        struct v1_header meta1 = v1; strcpy(meta1.revision, "r2");
+        meta1.header_crc = avatar_cache_crc(&meta1, offsetof(struct v1_header, header_crc));
+        lf = fopen(legacy_meta, "wb"); assert(lf);
+        assert(fwrite(&meta1, 1, sizeof(meta1), lf) == sizeof(meta1)); fclose(lf);
+        assert(avatar_cache_read(legacy, binding, &read, out, sizeof(out)));
+        assert(avatar_cache_identity_read(legacy_meta, &read) && !strcmp(read.identity.revision, "r2") &&
+               !read.identity.etag[0] && !memcmp(read.magic, "MAVTR02", 8) && read.sequence == 3);
+        meta1.sequence = 4; meta1.header_crc = avatar_cache_crc(&meta1, offsetof(struct v1_header, header_crc));
+        lf = fopen(legacy_meta, "wb"); assert(lf);
+        assert(fwrite(&meta1, 1, sizeof(meta1), lf) == sizeof(meta1)); fclose(lf);
+        assert(avatar_cache_read(legacy, binding, &read, out, sizeof(out)));
+        assert(!avatar_cache_identity_read(legacy_meta, &read) && !strcmp(read.identity.revision, "r1"));   /* another image's */
         v1.header_crc ^= 1; lf = fopen(legacy, "r+b"); assert(lf);
         assert(fwrite(&v1, 1, sizeof(v1), lf) == sizeof(v1)); fclose(lf);
         assert(!avatar_cache_read(legacy, binding, &read, out, sizeof(out)));

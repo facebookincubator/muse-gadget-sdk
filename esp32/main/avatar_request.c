@@ -56,8 +56,9 @@ static void header(void *ctx, const char *name, size_t name_len, const char *val
     bool etag = name_len == 4;
     for (size_t i = 0; etag && i < 4; i++) etag = (name[i] | 0x20) == "etag"[i];
     if (!atomic_load(&p->done) && etag) {
-        bool fits = value_len < sizeof(r->etag) && !memchr(value, 0, value_len);
-        if (fits) memcpy(r->etag, value, value_len);
+        /* An empty value can come with a NULL pointer. */
+        bool fits = value_len < sizeof(r->etag) && (!value_len || !memchr(value, 0, value_len));
+        if (fits && value_len) memcpy(r->etag, value, value_len);
         r->etag[fits ? value_len : 0] = 0;   /* whole, or none: also over an earlier one */
     }
     atomic_store(&s_slot[v % SLOTS].word, idle);

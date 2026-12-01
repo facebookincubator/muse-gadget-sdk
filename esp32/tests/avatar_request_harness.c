@@ -14,7 +14,7 @@
 #include <string.h>
 #include <stdio.h>
 enum { NORMAL, INLINE, REFUSED, OVERFLOW, RESET, NEGATIVE, CANCEL, TIMEOUT, ALLOC_FAIL, STOPPED, RANGE_EOF,
-       TAGGED, TAGGED_304, TAGGED_LONG };
+       TAGGED, TAGGED_304, TAGGED_LONG, TAGGED_EMPTY };
 static int mode, tick, live, opens, cancels;
 static int64_t clock_us;
 static bool stop_now;
@@ -58,12 +58,13 @@ static void yield(void) {
     if(mode==RESET) {finish(-1,NULL,true);return;}
     if(mode==NEGATIVE) {finish(-5,"ab",false);return;}
     if(mode==OVERFLOW) {finish(200,"too many bytes",true);return;}
-    if(mode==TAGGED||mode==TAGGED_304||mode==TAGGED_LONG) {
+    if(mode==TAGGED||mode==TAGGED_304||mode==TAGGED_LONG||mode==TAGGED_EMPTY) {
         static char long_tag[200];
         memset(long_tag,'a',sizeof(long_tag)-1);long_tag[0]='"';long_tag[sizeof(long_tag)-2]='"';
         head("Content-Type","image/webp");
         head("eTaG","\"3ec90-1\"");
         if(mode==TAGGED_LONG) head("ETag",long_tag);   /* a second, too long: none, not the first */
+        if(mode==TAGGED_EMPTY) header_cb(callback_ctx,"ETag",4,NULL,0);   /* empty, as the codec passes it */
         head("X-Other","\"not-it\"");
         if(mode==TAGGED_304) finish(304,NULL,true); else finish(206,"abcd",true);
         return;
@@ -136,6 +137,10 @@ int main(void) {
     reset(TAGGED_LONG);
     avatar_response_t *cut=tagged_request(false);
     assert(cut&&cut->status==206&&!cut->etag[0]);avatar_request_release(cut);
+    /* So is an empty one, which arrives as a NULL pointer. */
+    reset(TAGGED_EMPTY);
+    avatar_response_t *empty=tagged_request(false);
+    assert(empty&&empty->status==206&&!empty->etag[0]);avatar_request_release(empty);
     /* A header arriving after the request was given up (cancelled) is dropped like a late frame. */
     reset(CANCEL);
     {

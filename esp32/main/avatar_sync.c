@@ -421,7 +421,9 @@ static bool sync_once(unsigned generation) {
     if (unchanged) {
         /* A 304: the still shown is current. Keep it, and note the new revision. */
         memcpy(identity.etag, s_identity.etag, sizeof(identity.etag));
-        if (s_image_saved && !busy() && !cancelled(generation)) {
+        /* Path and ETag are the shown image's, so only a new revision needs the
+         * checkpoint: an identity without one gets a 304 on every poll. */
+        if (s_image_saved && strcmp(identity.revision, s_identity.revision) && !busy() && !cancelled(generation)) {
             avatar_cache_header_t h;
             avatar_cache_header_init(&h, s_cache_sequence, s_image->view.data.width, s_image->view.data.height,
                                      s_binding, &identity, s_image->view.data.pixels);

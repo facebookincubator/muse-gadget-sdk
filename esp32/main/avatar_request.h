@@ -36,8 +36,9 @@ typedef struct { uint8_t *body; size_t len; int status; bool overflow; char etag
  * frees it at once, and later frames are dropped. At most 4 at a time. */
 avatar_response_t *avatar_request_get(const char *path, const char *const *headers,
                                      size_t cap, uintptr_t generation, const avatar_request_ops_t *ops);
-/* Diagnostic/export callers need explicit HTTP statuses (for example 416 at
- * exact-range EOF). Errors and oversized bodies still fail closed. */
+/* For callers that need explicit HTTP statuses (for example 304 to avatar
+ * sync's If-None-Match, or 416 at exact-range EOF). Errors and oversized
+ * bodies still fail closed. */
 avatar_response_t *avatar_request_get_status(const char *path, const char *const *headers,
                                             size_t cap, uintptr_t generation, const avatar_request_ops_t *ops);
 void avatar_request_release(avatar_response_t *response);
