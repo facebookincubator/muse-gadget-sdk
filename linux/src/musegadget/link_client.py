@@ -1121,6 +1121,7 @@ def _connect_within_origin():
     rejected bearer.
     """
     from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
 
     if not callable(getattr(connect, "process_redirect", None)):
         raise RuntimeError("this websockets can't be kept from following redirects")
@@ -1130,10 +1131,11 @@ def _connect_within_origin():
 
         def process_redirect(self, exc):
             target = super().process_redirect(exc)
-            if not isinstance(target, str):
-                return target if isinstance(target, Exception) else exc
-            status = exc.response.status_code
-            if not same_origin(self.uri, target):
+            if target is exc:       # not a redirect
+                return exc
+            status = exc.response.status_code if isinstance(exc, InvalidStatus) else 0
+            # websockets' own refusals (https to http) name the target; raise the 3xx instead.
+            if not isinstance(target, str) or not same_origin(self.uri, target):
                 log.warning("HTTP %d: not following a redirect to another origin", status)
                 return exc
             if self.redirects_followed >= MAX_REDIRECTS:

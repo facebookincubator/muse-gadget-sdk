@@ -177,8 +177,7 @@ load_saved_proxy() {
         return 0
     fi
     # On OpenRC, only the installer's own conf.d file holds a saved proxy.
-    if [ "$env_file" = "$PROXY_CONFD" ] &&
-        ! as_root grep -q '^# Written by the musegadget installer' "$env_file"; then
+    if [ "$env_file" = "$PROXY_CONFD" ] && ! proxy_confd_ours; then
         return 0
     fi
     saved="$(as_root cat -- "$env_file")" || die "couldn't read the saved proxy in $env_file."
@@ -199,21 +198,6 @@ load_saved_proxy() {
     valid_proxy "$PROXY" ||
         die "the saved proxy in $env_file is not valid. Rerun with --proxy URL, or --proxy none."
     say "Using the saved proxy $(proxy_shown "$PROXY")"
-}
-
-# Writes stdin to DEST as root: to a new file beside it, renamed over DEST
-# once written, so a failed or interrupted run keeps the old one. (The uutils
-# install in Ubuntu 26.04 also can't replace a file from a pipe.)
-install_from_stdin() {  # install_from_stdin DEST [install options]
-    local dest=$1 new
-    shift
-    new="$(dirname -- "$dest")/.$(basename -- "$dest").new"
-    as_root rm -f -- "$new"
-    if ! as_root install "$@" /dev/stdin "$new"; then
-        as_root rm -f -- "$new"
-        return 1
-    fi
-    as_root mv -f -- "$new" "$dest"
 }
 
 # The OpenRC proxy file is the service's conf.d file; it is the installer's
@@ -258,16 +242,16 @@ save_proxy() {
         { printf '# Written by the musegadget installer (--proxy).\n'
           printf "https_proxy='%s'\n" "$PROXY"
           if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
-        } | install_from_stdin "$PROXY_CONFD" -o 0 -g 0 -m 0600
+        } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_CONFD"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
         return 0
     fi
     as_root install -d -o 0 -g 0 -m 0755 "$PROXY_DIR"
     { printf 'https_proxy=%s\n' "$PROXY"
       if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-    } | install_from_stdin "$PROXY_ENV" -o 0 -g 0 -m 0600
+    } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_ENV"
     printf '# Written by the musegadget installer (--proxy).\n[Service]\nEnvironmentFile=%s\n' "$PROXY_ENV" |
-        install_from_stdin "$PROXY_DROPIN" -o 0 -g 0 -m 0644
+        as_root install -o 0 -g 0 -m 0644 /dev/stdin "$PROXY_DROPIN"
     say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DROPIN)"
 }
 
@@ -920,7 +904,7 @@ save_sdk_token() {
     fi
     say "Saving your SDK token"
     as_root install -d -m 0700 "$STATE_DIR"
-    printf '%s\n' "$SDK_TOKEN" | install_from_stdin "$STATE_DIR/sdk_token" -m 0600
+    printf '%s\n' "$SDK_TOKEN" | as_root install -m 0600 /dev/stdin "$STATE_DIR/sdk_token"
 }
 
 prompt_sdk_token() {
