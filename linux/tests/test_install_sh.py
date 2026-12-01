@@ -1050,7 +1050,47 @@ def test_openrc_conf_d_file_of_your_own_is_not_a_saved_proxy(tmp_path):
                        openrc=True)
     assert result.returncode == 0, result.stderr
     assert "carried on []" in result.stdout
+    assert "connects directly" not in result.stdout
     assert confd.read_text() == 'rc_need="net.wlan0"\n'
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink", "copied stanza"])
+def test_openrc_proxy_never_replaces_a_conf_d_file_of_your_own(tmp_path, kind):
+    confd, own = tmp_path / "conf.d-musegadget", tmp_path / "admin-conf"
+    text = 'rc_need="net.wlan0"\n'
+    if kind == "copied stanza":     # the installer's lines, below the admin's own
+        text += "# Written by the musegadget installer (--proxy).\nhttps_proxy='http://old.example:3128'\n"
+    own.write_text(text)
+    if kind == "symlink":
+        confd.symlink_to(own)
+    else:
+        own.rename(confd)
+    for step in ("check_proxy_confd", "save_proxy", 'PROXY="" REMOVE_PROXY=1; save_proxy'):
+        result = run_proxy(tmp_path, f'PROXY="{PROXY}"; {step}; echo "carried on [$PROXY]"', openrc=True)
+        if "REMOVE_PROXY" in step:      # --proxy none leaves it alone
+            assert result.returncode == 0, result.stderr
+            assert "connects directly" not in result.stdout
+            continue
+        assert result.returncode != 0
+        assert "carried on" not in result.stdout
+        assert f"{confd} wasn't written by this installer" in result.stderr
+        assert "p%40ss" not in result.stdout + result.stderr
+    assert confd.is_symlink() is (kind == "symlink")
+    assert confd.read_text() == text
+
+
+def test_openrc_proxy_accepts_the_installers_own_conf_d_file(tmp_path):
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="http://other.example:8080"; '
+                                 'check_proxy_confd; echo "carried on"', openrc=True)
+    assert result.returncode == 0, result.stderr
+    assert "carried on" in result.stdout
+
+
+def test_main_checks_the_openrc_proxy_file_before_changing_anything():
+    main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
+    steps = ("load_saved_proxy", "check_proxy_confd", "check_system", "install_packages", "save_proxy")
+    order = [main.index(f"\n    {step}\n") for step in steps]
+    assert order == sorted(order)
 
 
 def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):
