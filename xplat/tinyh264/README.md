@@ -19,7 +19,7 @@ limitations under the License.
 The H.264 constrained baseline decoder behind Muse video streaming
 (`CONFIG_MUSE_VIDEO`, `../../protocols/VIDEO.md`) and the opt-in personal
 avatar clip player (`CONFIG_MUSE_AVATAR_ANIMATIONS`,
-`../../esp32/docs/avatar-sources.md`). The ESP32-S3 and ESP32-P4 avatar paths use
+`../../esp32/docs/avatar-sources.md`). The ESP32-S3, ESP32-S31 and ESP32-P4 avatar paths use
 this same portable software decoder. It's the Android Open Source Project's
 software decoder (`h264bsd`, originally Hantro's) as
 packaged by [udevbe/tinyh264](https://github.com/udevbe/tinyh264) at

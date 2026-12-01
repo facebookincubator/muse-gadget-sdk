@@ -49,7 +49,7 @@ def _write_private(outputs):
                 target.write(data)
                 target.flush()
                 os.fsync(target.fileno())
-    except Exception:
+    except BaseException:  # Ctrl-C too: never leave part of the outputs behind
         for path, _fd, info in opened:
             try:
                 current = os.lstat(path)

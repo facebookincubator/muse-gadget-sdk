@@ -84,6 +84,7 @@ static unsigned s_revision,s_cache_sequence;
 static uint32_t s_cache_newest;
 static int s_cache_slot=-1;
 static bool s_image_saved;
+static bool s_reload;
 static uint8_t s_binding[32];
 static avatar_identity_t s_identity;
 /* The VM: the identity's updated_ms, and the still it serves with its strong ETag. */
@@ -92,11 +93,16 @@ static unsigned vm_revision=1;
 static char vm_etag[32]="\"still-1\"";
 static const uint8_t *fixture;
 static size_t fixture_len;
+static int vm_status;   /* nonzero: the still's reply is this error, ETag and all */
 /* PSRAM: total, the avatar's own blocks, and everything else on the board. */
 static size_t heap_total=8u*MIB,heap_used,heap_other,heap_peak,min_free=SIZE_MAX;
 static unsigned heap_blocks,alloc_calls;
 static size_t fail_payload,owner_bytes;
 static unsigned fail_payload_count;
+/* Refuse the Nth allocation after one of output_bytes (the decoder's output): with the output, VP8New and
+ * then the lossy rescaler, which libwebp reports as USER_ABORT rather than OUT_OF_MEMORY. */
+static size_t output_bytes;
+static unsigned fail_after_output,after_output;
 static bool fail_encoded,fail_queue_after_owner,post_pressure,files_ok=true;
 static const muse_avatar_image_t *release_on_free,*release_on_delay;
 static unsigned nulls,delays,release_after_delays;
@@ -107,6 +113,8 @@ void *heap_caps_malloc(size_t n,unsigned caps) {
     if(fail_encoded && n==fixture_len) {fail_encoded=false;return NULL;}
     if(fail_payload_count && n==fail_payload+sizeof(webp_header_t)) {if(!--fail_payload_count)fail_payload=0;return NULL;}
     if(n>heap_total-heap_used-heap_other)return NULL;
+    if(fail_after_output && after_output && ++after_output==fail_after_output+1) {fail_after_output=0;after_output=0;return NULL;}
+    if(fail_after_output && output_bytes && n==output_bytes+sizeof(webp_header_t))after_output=1;
     heap_header_t *h=malloc(sizeof(*h)+n);assert(h);h->bytes=n;
     heap_used+=n;heap_blocks++;if(heap_used>heap_peak)heap_peak=heap_used;
     if(heap_total-heap_used-heap_other<min_free)min_free=heap_total-heap_used-heap_other;
@@ -167,6 +175,7 @@ static int64_t noise_ctrl_req_open_gadget_api_hdr(const char *method,const char 
     }
     unsigned offset,end;assert(range && sscanf(range,"bytes=%u-%u",&offset,&end)==2 && offset<fixture_len);
     hdr(ctx,"ETag",4,vm_etag,strlen(vm_etag));
+    if(vm_status) {cb(ctx,vm_status,(const uint8_t *)"bad gateway",11,true);return 1;}
     if(match && !strcmp(match,vm_etag)) {cb(ctx,304,NULL,0,true);return 1;}
     size_t n=fixture_len-offset;if(n>(size_t)end-offset+1)n=(size_t)end-offset+1;
     cb(ctx,206,fixture+offset,n,true);
@@ -245,6 +254,14 @@ int main(int argc,char **argv) {
         /* A new revision of the same picture: a 304, no download. */
         unsigned reads=atomic_load(&s_bytes_received);vm_revision++;image_t *shown=s_image;
         assert(refresh() && s_image==shown && atomic_load(&s_bytes_received)==reads);
+    } else if(!strcmp(which,"error_etag")) {
+        /* An error reply's ETag never names the still. */
+        free_psram(3u*MIB);serve(small_fixture,small_len,"\"error-page\"");vm_status=502;
+        char etag[sizeof(s_identity.etag)]="";bool unchanged=false,pending=false;unsigned retry=0;size_t len=0,budget=0;
+        assert(!fetch_webp(STILL "&size=512&format=webp","",etag,&unchanged,&pending,&retry,1,&len,&budget));
+        assert(!etag[0] && !unchanged && !pending);
+        vm_status=0;uint8_t *bytes=fetch_webp(STILL "&size=512&format=webp","",etag,&unchanged,&pending,&retry,1,&len,&budget);
+        assert(bytes && len==small_len && !strcmp(etag,"\"error-page\""));heap_caps_free(bytes);   /* the still's own reply does */
     } else if(!strcmp(which,"reserve")) {
         image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
         free_psram(AVATAR_RESERVE+AVATAR_WORKSPACE);serve(small_fixture,small_len,"\"small-2\"");
@@ -341,7 +358,19 @@ int main(int argc,char **argv) {
         assert(s_image->alpha && !s_image->matte_pending && s_image_saved && nulls==1 && !strcmp(s_identity.etag,"\"avatar-a\""));
         disk_matches(original,bytes);
         assert(refresh() && s_image->crc!=crc_a && !strcmp(s_identity.etag,"\"avatar-b\"") && s_image->alpha);
-        free(original);
+        assert(!s_reload);free(original);
+    } else if(!strcmp(which,"s3_restore_fails")) {
+        /* Nothing comes back from flash either (the files gone meanwhile): the built-in shows, and the worker is
+         * asked to load the saved still again rather than giving up on it. */
+        image_t *a=s3_seed(free_bytes);size_t bytes=image_bytes(a);
+        fail_payload=bytes;fail_payload_count=2;files_ok=false;serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+        assert(!refresh() && !s_image && nulls==1 && s_reload);
+        files_ok=true;assert(cache_load() && s_image && s_image->alpha);
+    } else if(!strcmp(which,"s3_rescaler")) {
+        /* The decoder's rescaler is refused beside the shown still: that's no memory, so the shown still goes. */
+        image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;output_bytes=image_bytes(a);fail_after_output=2;
+        serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+        assert(refresh() && !fail_after_output && s_image->crc!=crc_a && nulls==1 && s_image->alpha);
     } else if(!strcmp(which,"s3_tight")) {
         /* Less free than matting even one still needs: B shows unmatted (not A), and is matted once there's room. */
         image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;
@@ -484,6 +513,9 @@ endforeach()
     def test_feature_off_retains_original_lower_cap(self):
         self.run_case('three_mib', matte=0)
 
+    def test_an_error_replys_etag_does_not_name_the_still(self):
+        self.run_case('error_etag')
+
     def test_reserve_refusal_preserves_live_and_durable_image(self):
         self.run_case('reserve')
 
@@ -530,6 +562,12 @@ endforeach()
     def test_s3_206_unsaved_still_is_not_let_go(self):
         self.run_case('s3_unsaved')
 
+    def test_s3_206_replacement_with_nothing_on_flash_asks_for_a_reload(self):
+        self.run_case('s3_restore_fails')
+
+    def test_s3_206_refused_rescaler_counts_as_no_memory(self):
+        self.run_case('s3_rescaler')
+
     def test_s3_206_invalid_replacement_keeps_the_shown_still(self):
         self.run_case('s3_invalid')
 
@@ -537,7 +575,7 @@ endforeach()
         self.run_case('s3_held')
 
     def test_roomier_boards_replace_in_place(self):
-        # The 1.75C and the P4 have more PSRAM free: the old still stays until the new one is ready.
+        # With more PSRAM free (the P4's 32 MiB), the shown still stays until the new one is ready.
         out = self.run_case('s3_replace', free=6 * MIB)
         self.assertIn('SWAPPED 0\n', out)
 

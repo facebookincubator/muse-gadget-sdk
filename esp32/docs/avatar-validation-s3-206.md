@@ -41,15 +41,15 @@ Admission now derives an effective per-attempt ceiling from free PSRAM, retained
 
 ## Replacing a matted still
 
-With `CONFIG_MUSE_AVATAR_WHITE_MATTE`, a shown 466 × 466 matted still keeps about 1.09 MB. Matting the next one beside it used to need about 1.95 MB more (raw, matted copy, A8 and the flood fill's queue), about 4.1 MB free with the reserve, so a new avatar never replaced a matted one on this board. Matting now frees the queue before making the matted copy, and when the new still doesn't fit beside the shown one, the shown one goes first: the built-in avatar shows while the new still decodes and is matted, and the shown still's slot on flash stays as it was until the new one is saved, so a failed replacement loads it back.
+With `CONFIG_MUSE_AVATAR_WHITE_MATTE`, a shown 466 × 466 matted still keeps about 1.09 MB. Decoding and matting the next one beside it, all four of its planes at once (raw, matted copy, A8 and the flood fill's queue), would take about 1.95 MB more: about 4.1 MB free with the reserve, more than this board has, so the new avatar would never replace the shown one. Matting frees the queue before it makes the matted copy, and when the new still doesn't fit beside the shown one, the shown one goes first: the built-in avatar shows while the new still decodes and is matted, and the shown still's slot on flash stays as it was until the new one is saved, so a failed replacement loads it back.
 
 `tests/test_avatar_budget.py` runs this against the production sync code, libwebp 1.6.0 and a counted heap with 3 MiB free beside the avatar's buffers, replacing one synthetic 512 px WebP still (the size of the VM's still copies) with another. Measured on that harness with stills of about 42 KB:
 
 | | Least free PSRAM for a replacement | At 3 MiB free |
 | --- | --- | --- |
-| Before (shown and new stills side by side) | about 4.15 MB | not replaced |
-| Now | about 2.67 MB | replaced through the built-in avatar, at least 1.37 MB free throughout |
-| Now, in place (no built-in shown) | about 3.72 MB | |
+| Both stills side by side, all planes at once | about 4.15 MB | not replaced |
+| Shown still first, queue freed before the matted copy | about 2.67 MB | replaced through the built-in avatar, at least 1.37 MB free throughout |
+| In place, queue freed before the matted copy (no built-in shown) | about 3.72 MB | |
 
 With less free than one matte needs, the new still shows unmatted and is matted once there's room. These are host measurements; the replacement has not been re-run on the board.
 

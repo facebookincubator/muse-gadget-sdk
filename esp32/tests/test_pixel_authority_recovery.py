@@ -245,6 +245,15 @@ int main(int argc,char **argv) {
         avatar_cache_header_t h;avatar_cache_header_init(&h,7,4,4,s_binding,&old,raw);assert(avatar_cache_write(CACHE_B,&h,raw));
         muse_avatar_pairing_changed();atomic_store(&s_binding_blocked,false);
         assert(cache_load() && s_image && !muse_avatar_copy_image_key(&s_image->view,still_key) && !pixel_visible && pixel_required);
+    } else if(!strcmp(which,"unkeyed_still")) {
+        /* A slot saved without an ETag, and the identity unchanged since: the still is asked for again (once),
+         * so it gets its key. */
+        publish(NULL);avatar_identity_t old=id_a;old.etag[0]=0;
+        avatar_cache_header_t h;avatar_cache_header_init(&h,7,4,4,s_binding,&old,raw);assert(avatar_cache_write(CACHE_B,&h,raw));
+        assert(cache_load() && !s_image->pixel_key_valid && !pixel_visible);
+        vm(&id_a,"\"a\"",FETCH_WHOLE);vm_raw=raw;
+        assert(refresh() && downloads==1 && s_image->pixel_key_valid && pixel_visible && !memcmp(pixel_key,digest_a,32));
+        assert(refresh() && downloads==1 && pixel_visible);   /* keyed now: up to date without a download */
     } else assert(!"unknown case");
     publish(NULL);puts("PASS pixel authority");
 }
@@ -269,6 +278,9 @@ class PixelAuthorityRecovery(unittest.TestCase):
 
     def test_a_still_without_a_strong_etag_has_no_pack(self):
         self.run_case('no_etag')
+
+    def test_a_still_saved_without_its_etag_is_asked_for_again(self):
+        self.run_case('unkeyed_still')
 
     def run_case(self, case):
         source = (ROOT / 'main/avatar_sync.c').read_text()

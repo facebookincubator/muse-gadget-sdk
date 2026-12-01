@@ -193,6 +193,10 @@ static bool s_image_saved;
 #define SAVE_RETRY_MIN_US (15LL * 60 * 1000000)
 #define SAVE_RETRY_MAX_US (4LL * 60 * 60 * 1000000)
 static int64_t s_save_retry_at, s_save_retry_wait;
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* A replacement let the shown still go and couldn't load it back: the worker tries its slot again. */
+static bool s_reload;
+#endif
 #define JOB_REFRESH 1u
 #define JOB_CLEAR 2u
 #define JOB_BINDING 4u
@@ -435,8 +439,8 @@ static avatar_response_t *get(const char *path, const char *const *headers, size
 /* path is the still's Gadget API URL, checked by avatar_identity_parse. known is
  * the ETag of the image shown, or "": a 304 to the first piece sets *unchanged
  * and returns NULL, and a 202 (a copy still being made) sets *pending and
- * *retry_after. etag gets the first piece's ETag when it's one to keep (or
- * stays ""). Every later piece has to carry the first's: a still replaced
+ * *retry_after. etag gets the first piece's ETag when that piece is the still's
+ * and the ETag is one to keep (or stays ""). Every later piece has to carry the first's: a still replaced
  * mid-download fails this round instead of mixing two images. */
 static uint8_t *fetch_webp(const char *path, const char *known, char etag[sizeof(s_identity.etag)],
                            bool *unchanged, bool *pending, unsigned *retry_after, unsigned generation, size_t *len,
@@ -461,13 +465,12 @@ static uint8_t *fetch_webp(const char *path, const char *known, char etag[sizeof
         avatar_piece_t piece = avatar_identity_piece_reply(r->status, offset, asked_unchanged, first, r->etag);
         if (piece == AVATAR_PIECE_UNCHANGED) { *unchanged = true; avatar_request_release(r); break; }
         if (piece == AVATAR_PIECE_PENDING) { *pending = true; *retry_after = r->retry_after_s; avatar_request_release(r); break; }
-        if (offset == 0) {
-            memcpy(first, r->etag, sizeof(first));
-            if (avatar_identity_etag_ok(r->etag)) memcpy(etag, r->etag, strlen(r->etag) + 1);
-        }
+        if (offset == 0) memcpy(first, r->etag, sizeof(first));
         bool ok = piece == AVATAR_PIECE_TAKE && r->len > 0;
         if (ok && !encoded) {
             ok = r->len >= 12 && !memcmp(r->body, "RIFF", 4) && !memcmp(r->body + 8, "WEBP", 4);
+            /* Only a first piece that is the still's names it (an error reply's ETag doesn't). */
+            if (ok && avatar_identity_etag_ok(r->etag)) memcpy(etag, r->etag, strlen(r->etag) + 1);
             if (ok) {
                 uint32_t n = (uint32_t)r->body[4] | (uint32_t)r->body[5] << 8 |
                              (uint32_t)r->body[6] << 16 | (uint32_t)r->body[7] << 24;
@@ -696,7 +699,13 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     if (available != 1) return false;
     atomic_store(&s_path_id, avatar_cache_crc(identity.path, strlen(identity.path)));
     atomic_store(&s_revision_id, avatar_cache_crc(identity.revision, strlen(identity.revision)));
-    if (s_image && identity.revision[0] && !strcmp(identity.path, s_identity.path) && !strcmp(identity.revision, s_identity.revision)) {
+    bool current = s_image && identity.revision[0] && !strcmp(identity.path, s_identity.path) &&
+                   !strcmp(identity.revision, s_identity.revision);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    /* A still saved without a strong ETag (older firmware) has no pack key: ask for it again, once. */
+    current = current && s_image->pixel_key_valid;
+#endif
+    if (current) {
 #if CONFIG_MUSE_PIXEL_AVATAR
         pixel_authoritative_identity(&s_identity,content_epoch);   /* the still shown is current */
 #endif
@@ -762,7 +771,7 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     heap_caps_free(bytes);
     if (!image) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        if (replaced && !cancelled(generation)) cache_load();   /* the shown still back, from its slot */
+        if (replaced && !cancelled(generation) && !cache_load()) s_reload = true;   /* the shown still back, from its slot */
 #endif
         return false;
     }
@@ -911,7 +920,9 @@ static void worker_task(void *arg) {
                 next = esp_timer_get_time() + (int64_t)wait * 1000000;
             } else {
                 atomic_store(&s_status, s_image ? "Using saved avatar" : "Unavailable");
-                if (!s_image) loaded = false;   /* a replacement that failed: the saved still, when it loads */
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+                if (s_reload) { s_reload = false; loaded = false; next_cache = 0; cache_wait = 1; }
+#endif
                 if (cancelled(generation) || muse_state_asleep() || busy()) next = 0;
                 else {
                     next = esp_timer_get_time() + (int64_t)(retry_s + esp_random() % 15) * 1000000;

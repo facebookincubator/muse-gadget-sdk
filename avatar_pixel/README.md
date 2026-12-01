@@ -24,8 +24,8 @@ python -m avatar_pixel compile --input local.png --output avatar.mspix \
 `--dither` enables deterministic fixed-point Floyd-Steinberg palette dithering.
 `--remove-white-background` explicitly enables the conservative white matte
 (default **false**). Its library name is `remove_white_background`, a strict
-boolean. Omission or explicit false preserves the previous pack, preview and
-manifest bytes. Existing nonopaque alpha is never replaced by this option.
+boolean. Omission or explicit false gives the same pack, preview and manifest
+bytes as without the option. Existing nonopaque alpha is never replaced by this option.
 `--source-key` accepts exactly 64 hex characters. Without it, the generation
 key is SHA-256 of the **original encoded input**, not resized pixels. The key is
 opaque caller data, not a credential, path, ownership proof or trusted-source

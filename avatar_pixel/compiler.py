@@ -269,7 +269,7 @@ def compile_image(
     Same bytes/options + supported Pillow version yield the same pack/preview.
     No input/output is stored, logged, fetched, or used to infer anatomy.
     Optional remove_white_background enables only conservative uniform-white
-    matting; false preserves the established pack, preview and manifest bytes.
+    matting; false gives the same pack, preview and manifest bytes as without it.
     """
     validate_options(profile, colors, dither, source_key, remove_white_background)
     image = _decode(encoded)

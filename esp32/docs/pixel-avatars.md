@@ -3,7 +3,7 @@
 
 The experimental `CONFIG_MUSE_PIXEL_AVATAR` path uses one shared local renderer for many avatar types. The converter in [`../../avatar_pixel/`](../../avatar_pixel/README.md) produces a small indexed sprite, palette and independent alpha mask. Its output is data, not custom C, WASM or an inferred face rig. A new asset therefore needs no firmware rebuild after the renderer is installed.
 
-The default conversion is deterministic image processing: contain-fit framing, palette reduction, optional dithering, and nearest-neighbor enlargement. Source alpha and background are preserved unless `--remove-white-background` (or API `remove_white_background: true`) enables [conservative uniform-white matting](avatar-background.md). Generic whole-sprite breathing, bobbing, tap feedback and subtle state tint run on the ESP32. A plant, animal, robot or abstract logo can use the same runtime. Individual eye/mouth/limb rigging and full phone-character parity are not part of v1.
+The default conversion is deterministic image processing: contain-fit framing, palette reduction, optional dithering, and nearest-neighbor enlargement. Source alpha and background are preserved unless `--remove-white-background` (or the library's `remove_white_background=True`) enables [conservative uniform-white matting](avatar-background.md). Generic whole-sprite breathing, bobbing, tap feedback and subtle state tint run on the ESP32. A plant, animal, robot or abstract logo can use the same runtime. Individual eye/mouth/limb rigging and full phone-character parity are not part of v1.
 
 ## Build
 
