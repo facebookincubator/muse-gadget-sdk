@@ -35,7 +35,7 @@
 #elif CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27
 #include "led_strip.h"
 #include "soc/spi_pins.h"
-#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
 #include "driver/gpio.h"
 #include "led_strip.h"
 #elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
@@ -122,6 +122,15 @@ static const char *TAG = "link.led";
 #define RING_POWER_GPIO      45
 #define RING_LEDS            12
 #endif
+#define LED_STRIP_RMT_RES_HZ (10 * 1000 * 1000)
+// How long the ring stays green after connecting before it goes dark.
+#define RING_CONNECTED_MS    3000
+#elif CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
+// FutureProofHomes Satellite1: 24 WS2812 LEDs in a ring on GPIO21, GRB,
+// driven directly over RMT like the Voice PE ring. No power switch: the
+// ESPHome config shows none, and the ring is always powered.
+#define RING_GPIO            21
+#define RING_LEDS            24
 #define LED_STRIP_RMT_RES_HZ (10 * 1000 * 1000)
 // How long the ring stays green after connecting before it goes dark.
 #define RING_CONNECTED_MS    3000
@@ -448,7 +457,7 @@ static bool led_hw_init(void) {
     ESP_LOGI(TAG, "LED status ready: addressable RGB (GPIO=%d)", LED_STRIP_GPIO);
     return true;
 }
-#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
 static led_strip_handle_t s_strip = NULL;
 // Steady frames shown since the ring last turned green for "connected".
 static int s_connected_frames = 0;
@@ -498,8 +507,13 @@ static bool led_hw_init(void) {
     led_strip_rmt_config_t rmt_cfg = {
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = LED_STRIP_RMT_RES_HZ,
-        // Four RMT memory blocks, so the 12 LEDs go out without refills.
+        // Four RMT memory blocks, so the 12 LEDs go out without refills;
+        // eight blocks for the Satellite1's 24 LEDs.
+#if CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
+        .mem_block_symbols = 384,
+#else
         .mem_block_symbols = 192,
+#endif
     };
     if (err == ESP_OK) err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_strip);
     if (err != ESP_OK) {
@@ -1406,7 +1420,7 @@ static bool led_hw_init(void) {
 #endif
 
 #if !CONFIG_HOMEHUB_DISPLAY
-#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
+#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
 static void led_hw_set_connected(void) {
     led_hw_set_color(COLOR_GREEN);
 }
@@ -1452,7 +1466,7 @@ static void led_wait(int ms) {
 #endif
 }
 
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
 #define VOICE_FRAME_MS 40
 // Three 200 ms flashes.
 #define VOICE_ERROR_FRAMES 30
@@ -1586,7 +1600,7 @@ static void led_task(void *arg) {
         led_wait(200);
         continue;
 #endif
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
         if (voice_render()) {   // the voice states and the volume win over the bench cue
             s_prompt_shown = false;   // ...and over the update's confirm pattern: a press then isn't the update's
             continue;
@@ -1703,7 +1717,7 @@ bool led_status_init(void) {
 
     led_hw_set_color(COLOR_ORANGE);
     // 2026-09-20: increase margin; measured only 904 bytes free with a 2048-byte stack.
-#if CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+#if CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
     // The RMT ring driver takes about 2 KB of the task's stack per frame.
     const uint32_t stack = 4096;
 #else

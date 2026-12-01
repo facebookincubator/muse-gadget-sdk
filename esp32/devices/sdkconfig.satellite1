@@ -1,0 +1,52 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# FutureProofHomes Satellite1, ESP32-S3, 16 MB flash and 8 MB octal PSRAM.
+# Load after sdkconfig.defaults. Experimental Link-only voice, with spoken
+# replies over the built-in 25 W speaker.
+# Requires Satellite1 XMOS firmware v1.0.3 (kept as-is; this port never
+# reflashes it). Flashing this firmware REPLACES ESPHome on the ESP32-S3:
+# save a known-good ESPHome binary for the unit first, to flash back.
+# Sources: https://github.com/flashingcursor/Satellite1-ESPHome and
+# https://github.com/FutureProofHomes/Satellite1-Hardware
+# Pin map assumes core rev5.1 / hat rev6.1 schematics; confirm the unit's
+# PCB revision from the silkscreen before trusting it.
+# Action=GPIO0, SPI CS=GPIO10 (CLK 12, MOSI 11, MISO 13), XMOS RST=GPIO4,
+# I2C SDA=GPIO5 SCL=GPIO6 (TAS2780 0x3F), I2S WS=GPIO7 BCLK=GPIO8 MCLK=GPIO16
+# DOUT=GPIO9 DIN=GPIO15, LED ring=GPIO21 (24x WS2812), FUSB302B IRQ=GPIO1.
+# USB serial: Espressif 303a:1001.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-satellite1"
+CONFIG_MUSE_DEVICE_MODEL_NAME="FutureProofHomes Satellite1"
+CONFIG_MUSE_DEVICE_GUIDE="devices/guides/satellite1.md"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1=y
+CONFIG_HOMEHUB_VOICE=y
+CONFIG_HOMEHUB_VOICE_BOARD_SATELLITE1=y
+# Hands-free wake word ("Jarvis") via ESP-SR WakeNet. The model is selected
+# below and packed into the model partition by the esp-sr component.
+CONFIG_HOMEHUB_WAKE_WORD=y
+CONFIG_SR_WN_WN9_JARVIS_TTS=y
+CONFIG_HOMEHUB_BLE_NAME_SUFFIX="-satellite1"
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_MODE_QUAD=n
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y

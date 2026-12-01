@@ -36,6 +36,8 @@
 #              reSpeaker Lite with XIAO ESP32-S3 (experimental voice profile)
 #   seeed-respeaker-xvf3800
 #              reSpeaker XVF3800 with XIAO ESP32-S3 (experimental voice profile)
+#   satellite1
+#              FutureProofHomes Satellite1 (experimental voice profile)
 #   reterminal-e1001
 #              Seeed reTerminal E1001 (ESP32-S3) with a 7.5 inch e-paper
 #   reterminal-e1002
@@ -124,7 +126,7 @@ case "$BOARD" in
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB* /dev/cu.usbmodem* /dev/ttyACM*"
     ;;
-  home-assistant-voice|seeed-respeaker-lite|seeed-respeaker-xvf3800)
+  home-assistant-voice|seeed-respeaker-lite|seeed-respeaker-xvf3800|satellite1)
     TARGET=esp32s3
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     # The S3's own USB-Serial-JTAG, which looks like a DevKitC-1's; check
