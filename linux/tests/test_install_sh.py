@@ -1054,22 +1054,29 @@ def test_openrc_conf_d_file_of_your_own_is_not_a_saved_proxy(tmp_path):
     assert confd.read_text() == 'rc_need="net.wlan0"\n'
 
 
-@pytest.mark.parametrize("link", [False, True])
-def test_openrc_proxy_never_replaces_a_conf_d_file_of_your_own(tmp_path, link):
+@pytest.mark.parametrize("kind", ["file", "symlink", "copied stanza"])
+def test_openrc_proxy_never_replaces_a_conf_d_file_of_your_own(tmp_path, kind):
     confd, own = tmp_path / "conf.d-musegadget", tmp_path / "admin-conf"
-    own.write_text('rc_need="net.wlan0"\n')
-    if link:
+    text = 'rc_need="net.wlan0"\n'
+    if kind == "copied stanza":     # the installer's lines, below the admin's own
+        text += "# Written by the musegadget installer (--proxy).\nhttps_proxy='http://old.example:3128'\n"
+    own.write_text(text)
+    if kind == "symlink":
         confd.symlink_to(own)
     else:
         own.rename(confd)
-    for step in ("check_proxy_confd", "save_proxy"):
-        result = run_proxy(tmp_path, f'PROXY="{PROXY}"; {step}; echo "carried on"', openrc=True)
+    for step in ("check_proxy_confd", "save_proxy", 'PROXY="" REMOVE_PROXY=1; save_proxy'):
+        result = run_proxy(tmp_path, f'PROXY="{PROXY}"; {step}; echo "carried on [$PROXY]"', openrc=True)
+        if "REMOVE_PROXY" in step:      # --proxy none leaves it alone
+            assert result.returncode == 0, result.stderr
+            assert "connects directly" not in result.stdout
+            continue
         assert result.returncode != 0
         assert "carried on" not in result.stdout
         assert f"{confd} wasn't written by this installer" in result.stderr
         assert "p%40ss" not in result.stdout + result.stderr
-    assert confd.is_symlink() is link
-    assert confd.read_text() == 'rc_need="net.wlan0"\n'
+    assert confd.is_symlink() is (kind == "symlink")
+    assert confd.read_text() == text
 
 
 def test_openrc_proxy_accepts_the_installers_own_conf_d_file(tmp_path):

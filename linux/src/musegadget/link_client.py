@@ -1130,11 +1130,14 @@ def _connect_within_origin():
         redirects_followed = 0
 
         def process_redirect(self, exc):
-            target = super().process_redirect(exc)
+            try:
+                target = super().process_redirect(exc)
+            except Exception:       # a Location websockets can't take
+                target = None
             if target is exc:       # not a redirect
                 return exc
             status = exc.response.status_code if isinstance(exc, InvalidStatus) else 0
-            # websockets' own refusals (https to http) name the target; raise the 3xx instead.
+            # websockets' own refusals and parse errors name the target; raise the 3xx instead.
             if not isinstance(target, str) or not same_origin(self.uri, target):
                 log.warning("HTTP %d: not following a redirect to another origin", status)
                 return exc

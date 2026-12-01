@@ -468,19 +468,20 @@ def upgrade(tls_pair, monkeypatch, answer_api, answer_other=lambda path: (401, {
     return asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("kind", ["host", "port", "host and port", "ws"])
+@pytest.mark.parametrize("kind", ["host", "port", "host and port", "ws", "https"])
 @pytest.mark.parametrize("code", REDIRECTS)
-def test_the_noise_upgrade_sends_nothing_to_another_origin(tls_pair, monkeypatch, code, kind):
+def test_the_noise_upgrade_sends_nothing_to_another_origin(tls_pair, monkeypatch, caplog, code, kind):
     from websockets.exceptions import InvalidStatus
 
     def answer_api(path, api_port, other_port):
-        scheme = "ws" if kind == "ws" else "wss"
+        scheme = {"ws": "ws", "https": "https"}.get(kind, "wss")
         host = "localhost" if kind in ("host", "host and port") else "127.0.0.1"
         port = api_port if kind == "host" else other_port   # "host": the same server, under another name
-        return code, {"Location": f"{scheme}://{host}:{port}/v1/noise?vm_id=vm-1"}
+        return code, {"Location": f"{scheme}://{host}:{port}/v1/noise?vm_id=vm-1&state=marker"}
 
     result, api, other = upgrade(tls_pair, monkeypatch, answer_api)
     assert isinstance(result, InvalidStatus) and result.response.status_code == code
+    assert "marker" not in caplog.text + str(result)    # the target isn't logged
     assert other.requests == []
     assert [(r["path"], r["host"], r["authorization"]) for r in api.requests] == [
         ("/v1/noise?vm_id=vm-1", f"127.0.0.1:{api.port}", "Bearer vm-token")]

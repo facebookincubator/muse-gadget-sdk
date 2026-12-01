@@ -201,8 +201,12 @@ load_saved_proxy() {
 }
 
 # The OpenRC proxy file is the service's conf.d file; it is the installer's
-# own only while it carries the installer's header.
-proxy_confd_ours() { as_root grep -q '^# Written by the musegadget installer' "$PROXY_CONFD" 2>/dev/null; }
+# own only while it is a plain file whose first line is the installer's header.
+PROXY_CONFD_HEADER="# Written by the musegadget installer (--proxy)."
+proxy_confd_ours() {
+    as_root test -f "$PROXY_CONFD" && ! as_root test -L "$PROXY_CONFD" &&
+        [ "$(as_root head -n 1 -- "$PROXY_CONFD" 2>/dev/null)" = "$PROXY_CONFD_HEADER" ]
+}
 
 # --proxy on OpenRC never replaces a conf.d file of the admin's own.
 check_proxy_confd() {
@@ -239,7 +243,7 @@ save_proxy() {
         # and the service script exports what it finds there. The file is
         # root-only: the URL can hold a password. It is shell, so the values
         # are single-quoted: a password with & or ; must stay data.
-        { printf '# Written by the musegadget installer (--proxy).\n'
+        { printf '%s\n' "$PROXY_CONFD_HEADER"
           printf "https_proxy='%s'\n" "$PROXY"
           if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
         } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_CONFD"
