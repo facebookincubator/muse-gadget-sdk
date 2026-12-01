@@ -138,6 +138,21 @@ as_root() {
     )
 }
 
+# Writes its input to the root-owned file $2 with mode $1, replacing any file
+# there (uutils' install, Ubuntu 26.04's coreutils, can't copy /dev/stdin over
+# an existing file): first into a new file beside it that only root can read,
+# then renamed over it. The input may be a secret: it never reaches a command
+# line or a file another account can read. A subshell, so its cleanup trap
+# never replaces the caller's.
+write_root_file() (
+    mode="$1" dest="$2" tmp=""
+    trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp"; fi' EXIT
+    tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX")" || die "couldn't write $dest."
+    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 -- "$tmp" && as_root chmod "$mode" -- "$tmp" &&
+        as_root mv -f -- "$tmp" "$dest"; } || die "couldn't write $dest."
+    tmp=""
+)
+
 systemd_running() { [ -d /run/systemd/system ]; }
 openrc_running() { [ -f /run/openrc/softlevel ]; }
 
@@ -246,16 +261,16 @@ save_proxy() {
         { printf '%s\n' "$PROXY_CONFD_HEADER"
           printf "https_proxy='%s'\n" "$PROXY"
           if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
-        } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_CONFD"
+        } | write_root_file 0600 "$PROXY_CONFD"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
         return 0
     fi
     as_root install -d -o 0 -g 0 -m 0755 "$PROXY_DIR"
     { printf 'https_proxy=%s\n' "$PROXY"
       if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-    } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_ENV"
+    } | write_root_file 0600 "$PROXY_ENV"
     printf '# Written by the musegadget installer (--proxy).\n[Service]\nEnvironmentFile=%s\n' "$PROXY_ENV" |
-        as_root install -o 0 -g 0 -m 0644 /dev/stdin "$PROXY_DROPIN"
+        write_root_file 0644 "$PROXY_DROPIN"
     say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DROPIN)"
 }
 
@@ -908,7 +923,7 @@ save_sdk_token() {
     fi
     say "Saving your SDK token"
     as_root install -d -m 0700 "$STATE_DIR"
-    printf '%s\n' "$SDK_TOKEN" | as_root install -m 0600 /dev/stdin "$STATE_DIR/sdk_token"
+    printf '%s\n' "$SDK_TOKEN" | write_root_file 0600 "$STATE_DIR/sdk_token"
 }
 
 prompt_sdk_token() {
