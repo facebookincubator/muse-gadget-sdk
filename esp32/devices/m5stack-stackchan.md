@@ -66,7 +66,7 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 - Respects the software **Speaker Mute** switch in Settings.
 
 ### 5. Dual-Mode Input
-- Touch-to-talk: tap or hold anywhere on the touchscreen.
+- Touch-to-talk: hold the on-screen mic.
 - Physical push-to-talk: press the lateral `PWR` button on the CoreS3.
 
 ---
@@ -117,7 +117,7 @@ print(s.read_all().decode(errors="replace"))
 s.close()
 ```
 
-The device will respond with `@sdk_token ok` and automatically reboot into paired mode.
+The device will respond with `@sdk_token ok` and restart to use the token; then pair it with Muse.
 
 ---
 
