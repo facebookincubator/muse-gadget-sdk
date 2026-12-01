@@ -478,7 +478,8 @@ python3 tools/muse/avatar.py --status           # host selection, checked builds
 ```
 
 It checks the board, asks their Muse for the renderer through the board,
-checks it on the host and builds the firmware with it in a copy of the tree,
+checks it on the host and builds the firmware with it in a copy of the tree
+(with the `portable/`, `protocols/` and `xplat/` beside it that the build reads),
 and only then saves it to `components/muse/avatar/muse_pixel.c` (gitignored)
 and flashes. It doesn't rebuild their own `build-muse-*/`: flashing that with
 `tools/muse/board.sh` before a `board.sh build` puts the previous avatar back.
