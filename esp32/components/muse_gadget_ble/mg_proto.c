@@ -4850,9 +4850,12 @@ bool mg_proto_host_command(const uint8_t *d, size_t n)
     if (n && d[0] == mg_command_change_data_type) {
         return true;
     }
-    return n >= 2 && ((d[0] == mg_command_stream_audio &&
-                       (d[1] == mg_stream_audio_video_anchor || d[1] == mg_stream_audio_flush)) ||
-                      (d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test));
+    if (n >= 2 && d[0] == mg_command_stream_audio) {
+        return d[1] == mg_stream_audio_video_anchor || d[1] == mg_stream_audio_flush;
+    }
+    /* A send test's start keeps its place among the other commands: the client's Data has no part in it. */
+    return n >= 3 && d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test &&
+           (d[2] == mg_throughput_test_receive || d[2] == mg_throughput_test_stop);
 }
 
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len)

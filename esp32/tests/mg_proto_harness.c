@@ -164,7 +164,7 @@ static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
 }
 
 /* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_host_command names by their
- * first two bytes, go in as they arrive (the BLE host task); any other Control write waits for the worker
+ * first bytes, go in as they arrive (the BLE host task); any other Control write waits for the worker
  * (worker_run). */
 static struct {
     uint8_t d[32];
@@ -177,7 +177,7 @@ static void ble_control_hex(mg_proto_t *p, const char *h)
     uint8_t b[32];
     size_t n;
     hex(h, b, &n);
-    if (mg_proto_host_command(b, n < 2 ? n : 2)) {
+    if (mg_proto_host_command(b, n < MG_HOST_COMMAND_HEAD ? n : MG_HOST_COMMAND_HEAD)) {
         mg_proto_write(p, MG_CH_CONTROL, b, n);
         return;
     }
@@ -1706,8 +1706,9 @@ static void test_throughput(void)
     /* In the transport's order: a receive start (with trailing bytes, which it ignores), its selector, Data and the
      * stop, all before the worker runs anything (here a battery request waits for it): every packet counted, none
      * after the stop. */
-    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2) && mg_proto_host_command((const uint8_t *)"\x08", 1) &&
-          !mg_proto_host_command((const uint8_t *)"\x1e\x08", 2) && !mg_proto_host_command((const uint8_t *)"\x1e", 1));
+    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b\x02", 3) && mg_proto_host_command((const uint8_t *)"\x1e\x0b\x00", 3) &&
+          mg_proto_host_command((const uint8_t *)"\x08", 1) && !mg_proto_host_command((const uint8_t *)"\x1e\x0b\x01", 3) &&
+          !mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2) && !mg_proto_host_command((const uint8_t *)"\x1e\x08", 2));
     for (int pending = 0; pending < 2; pending++) {
         mg_proto_connect(&p);
         mg_proto_set_mtu(&p, 247);
@@ -1738,15 +1739,18 @@ static void test_throughput(void)
         worker_run(&p);
         mg_proto_disconnect(&p);
     }
-    /* A send start with replies waiting: its change_data_type, behind them, goes out before any packet. */
+    /* A send start keeps its place among the other commands (the worker's), and its change_data_type, if the stack
+     * refuses it, goes out before any packet: the run sends the waiting replies first. */
     mg_proto_connect(&p);
     mg_proto_set_mtu(&p, 247);
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
     mg_proto_subscribe(&p, MG_CH_DATA, true);
     clear_notes();
-    notify_fails = true;
-    write_hex(&p, MG_CH_CONTROL, "0a");
     ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(worker_n == 1 && !mg_proto_transfer_active(&p));
+    notify_fails = true;
+    worker_run(&p);
+    CHECK(mg_proto_transfer_active(&p) && p.ctlq.n == 1);
     notify_fails = false;
     data_next = 0;
     CHECK(mg_proto_pump(&p));   /* the worker's send run, before its reply pump */

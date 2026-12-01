@@ -2812,8 +2812,8 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         return 0;
     }
 #endif
-    uint8_t cmd[2];
-    uint16_t cn = len < 2 ? len : 2;   /* its first two bytes name it */
+    uint8_t cmd[MG_HOST_COMMAND_HEAD];
+    uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);   /* its first bytes name it */
     if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_host_command(cmd, cn)) {
         /*
          * change_data_type picks which stream the Data writes after it
@@ -2827,9 +2827,9 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
          * and only measured, not held). It sends nothing (an error at most). And a flush
          * (mg_stream_audio_flush, barge-in): queued to the worker it ran after the next reply's first Data
          * writes and dropped them (the reply started clipped); here it applies between them, and its
-         * buffer_update goes from the worker (mg_proto.c flush_update_owed). So must a throughput test's start
-         * and stop: on the worker, a receive test missed the Data written right after its start. The worker
-         * still sends a send test's packets and any reply the stack refused. (mg_proto_host_command)
+         * buffer_update goes from the worker (mg_proto.c flush_update_owed). So must a receive throughput test's
+         * start and a stop: on the worker, a receive test missed the Data written right after its start. The
+         * worker still sends any reply the stack refused, and ends a send run. (mg_proto_host_command)
          */
         uint16_t n = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, s_rx, sizeof(s_rx), &n) == 0 && n) {

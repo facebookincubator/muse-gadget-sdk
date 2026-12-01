@@ -818,8 +818,9 @@ void mg_proto_subscribe(mg_proto_t *p, mg_ch_t ch, bool on);
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len);
 /* The Control commands a transport applies as they arrive, in order with the Data writes around them (mg_ble: on
  * the BLE host task, which writes the Data, not later on its worker): change_data_type, an A/V anchor and a flush,
- * which decide which stream the Data after them belongs to, and a throughput test's start or stop, which decides
- * whether it counts. */
+ * which decide which stream the Data after them belongs to, and a receive throughput test's start and a stop, which
+ * decide whether it counts. A write's first three bytes (MG_HOST_COMMAND_HEAD) name it. */
+#define MG_HOST_COMMAND_HEAD 3
 bool mg_proto_host_command(const uint8_t *d, size_t n);
 /* Timeouts (the throughput test). Call about once a second. */
 void mg_proto_tick(mg_proto_t *p);

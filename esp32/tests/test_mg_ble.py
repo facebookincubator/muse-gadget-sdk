@@ -542,14 +542,14 @@ class MgBleTest(unittest.TestCase):
             self.assertNotIn("tp_open", f.read_text(), f.name)
 
     def test_commands_that_decide_the_data_apply_in_line_with_it(self) -> None:
-        # mg_ble runs what mg_proto_host_command names by its first two bytes (the selector, an A/V anchor, a
-        # flush, a throughput test's start or stop) on the BLE host task as the Data writes arrive, whatever its
+        # mg_ble runs what mg_proto_host_command names by its first bytes (the selector, an A/V anchor, a flush,
+        # a receive throughput test's start, a stop) on the BLE host task as the Data writes arrive, whatever its
         # length, not later on the worker; mg_proto never holds them behind waiting replies (mg_proto_harness's
         # throughput case in the transport's order).
         ble = (MG / "mg_ble.c").read_text()
         access = ble[ble.index("if (ch == MG_CH_DATA) {"):]
         access = access[:access.index("xQueueSend(s_events, &ev, 0)")]
-        self.assertIn("uint16_t cn = len < 2 ? len : 2;", access)
+        self.assertIn("uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);", access)
         self.assertIn("mg_proto_host_command(cmd, cn)", access)
         self.assertNotIn("len <= 16", access)
         proto = (MG / "mg_proto.c").read_text()
