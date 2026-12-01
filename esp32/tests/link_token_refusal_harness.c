@@ -184,6 +184,13 @@ static bool s_ota_pending_verify;
 static int s_ota_kept;
 static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) { s_ota_kept++; return ESP_OK; }
 static void ota_verify_forget(void) {}
+/* An unpair's owner cleanup, done before the pairing's erase (app.c). */
+static int s_owner_forgets, s_owner_forgets_paired;
+static void forget_owner_at_boot(const char *why) {
+    (void)why;
+    s_owner_forgets++;
+    if (has("access_token")) s_owner_forgets_paired++;
+}
 static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
@@ -764,11 +771,10 @@ static void reboot_handles_each_state(void) {
           "credentials without their node id kept");
     CHECK(!has("access_token") && !has("setup_complete"), "credentials without their node id kept");
     expect_wifi_kept("credentials without a node id");
-    // The rest of the unpair (owner data) is the loop's deferred one, which restarts.
-    CHECK(atomic_load(&s_unpair_pending) && s_ota_kept == 0, "no deferred unpair");
-    app_tick();
-    CHECK(s_restarts == 1 && !atomic_load(&s_unpair_pending), "deferred unpair didn't run");
-    expect_wifi_kept("credentials without a node id, unpaired");
+    // An unpair's owner cleanup, before the erase (a power cut between them redoes it), and no restart.
+    CHECK(s_owner_forgets == 1 && s_owner_forgets_paired == 1 && s_ota_kept == 0, "owner cleanup");
+    CHECK(!atomic_load(&s_unpair_pending) && s_restarts == 0, "unpair deferred");
+    s_owner_forgets = s_owner_forgets_paired = 0;
     // An update still to be verified is kept: unpaired, nothing could verify it.
     paired_device();
     CHECK(config_erase_key("node_id"), "fixture");
@@ -776,13 +782,14 @@ static void reboot_handles_each_state(void) {
     boot();
     CHECK(!s_ota_pending_verify && s_ota_kept == 1 && !s_boot_setup_complete, "unverifiable update rolled back");
     s_ota_kept = 0;
+    s_owner_forgets = s_owner_forgets_paired = 0;
     // A Home Link build keeps them: they were issued for its homelink- id.
     paired_device();
     CHECK(config_erase_key("node_id"), "fixture");
     s_unstored_usable = true;
     boot();
     s_unstored_usable = false;
-    CHECK(s_boot_setup_complete && s_boot_provisioned && has("access_token") && !atomic_load(&s_unpair_pending),
+    CHECK(s_boot_setup_complete && s_boot_provisioned && has("access_token") && s_owner_forgets == 0,
           "a Home Link build dropped its credentials");
     expect_pairing_kept("Home Link credentials without a node id");
 

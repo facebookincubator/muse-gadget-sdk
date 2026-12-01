@@ -944,12 +944,16 @@ install_service() {
 pair() {
     local force=
     if as_root test -s "$STATE_DIR/pairing.json"; then
-        # A pairing from before pairings named their node id isn't used.
-        if as_root grep -q '"node_id"' "$STATE_DIR/pairing.json"; then
+        # One the service won't use (config.pairing_problem(), such as one
+        # from before pairings named their node id) is paired again.
+        if as_root "$VENV/bin/python" -c 'import json, sys
+from musegadget import config
+with open(sys.argv[1]) as f:
+    sys.exit(config.pairing_problem(json.load(f)) is not None)' "$STATE_DIR/pairing.json" 2>/dev/null; then
             say "Already paired; the service will reconnect to your Muse."
             return
         fi
-        say "The saved pairing is from an earlier version; pair again."
+        say "The saved pairing can't be used; pair again."
         force=1
     fi
     if [ "$NO_PAIR" = 1 ]; then
@@ -964,7 +968,8 @@ Pair with your Muse:
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 
 EOF
-    as_root "$VENV/bin/musegadget" pair ${force:+--force} || warn "not paired. Run 'sudo musegadget pair' to try again."
+    as_root "$VENV/bin/musegadget" pair ${force:+--force} \
+        || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
 }
 
 summary() {

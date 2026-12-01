@@ -822,6 +822,17 @@ static bool passcode_forget(const char *why) {
     return face;
 }
 
+// Boot unpairing credentials without their node id (identity.h): what an unpair forgets beside the pairing
+// (reset_setup_with_gate_held) goes too, the passcode and face, bonded phones, the hand-set Muse server and token,
+// apps and files. Called before the pairing's erase: a power cut in between leaves it for the next boot to redo.
+static void forget_owner_at_boot(const char *why) {
+    (void)passcode_forget(why);
+    if (!forget_owner_links()) ESP_LOGE(TAG, "the hand-set Muse token wasn't erased (%s)", why);
+#if CONFIG_MUSE_WASM_APPS
+    muse_apps_forget_all();
+#endif
+}
+
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 // The mark retires only once the cleanup is verified: the face record erased and the passcode store clean (its
 // save worked). Until then it stays, and the next boot does the cleanup again.
@@ -4041,11 +4052,10 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     if (partial) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d id=%d); clearing for a fresh setup",
                  setup_complete, have_key, !no_id);
+        if (setup_complete && no_id) forget_owner_at_boot("set up with no node id");   // it had an owner
         if (!config_clear_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
-        // A set-up gadget whose id is missing had an owner: the rest of an unpair is the loop's deferred one.
-        if (setup_complete && have_key && no_id) atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
         setup_complete = false;
         mg_glue_setup_changed();
     }
@@ -4417,21 +4427,9 @@ void app_run(void) {
         }
     }
 
-    // A gadget set up with no proof key has no owner the token proof can match (a pair kept from firmware
-    // before the key, or one cut short): start over rather than run set up with nobody able to prove it (as
-    // run_ble_standalone() does for the BLE-only gadget).
-    if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
-        ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
-        if (!config_clear_setup()) {
-            ESP_LOGE(TAG, "setup deletion could not be verified");
-        }
-        setup_complete = false;
-        provisioned = config_is_provisioned();
-    }
-
-    // Credentials without the node id they were issued for (identity.h): set up before ids were stored, for
-    // homelink-XXXXXX. Unless that's this build's id, the device is unpaired (Wi-Fi kept, as an unpair keeps it)
-    // rather than go by an id the tokens weren't issued for.
+    // Credentials without the node id they were issued for (identity.h): set up before ids were stored (and
+    // before the proof key), for homelink-XXXXXX. Unless that's this build's id, the device is unpaired, Wi-Fi
+    // kept as an unpair keeps it, rather than go by an id the tokens weren't issued for.
     if (setup_complete && provisioned && !identity_unstored_id_usable()
         && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
         ESP_LOGW(TAG, "set up with no node id at boot; unpairing for a fresh setup");
@@ -4441,12 +4439,25 @@ void app_run(void) {
             s_ota_pending_verify = false;
             ota_verify_forget();
         }
+        forget_owner_at_boot("set up with no node id");
         if (!(config_wifi_skipped() ? config_clear_setup() : config_unpair())) {
             ESP_LOGE(TAG, "setup deletion could not be verified");
         }
-        // The rest of an unpair (the owner's apps and files, bonded phones, hand-set Muse server and passcode)
-        // is the loop's deferred unpair, which then restarts.
-        atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
+        setup_complete = false;
+        provisioned = config_is_provisioned();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+        mg_glue_setup_changed();
+#endif
+    }
+
+    // A gadget set up with no proof key has no owner the token proof can match (a pair kept from firmware
+    // before the key, or one cut short): start over rather than run set up with nobody able to prove it (as
+    // run_ble_standalone() does for the BLE-only gadget).
+    if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
+        ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
+        if (!config_clear_setup()) {
+            ESP_LOGE(TAG, "setup deletion could not be verified");
+        }
         setup_complete = false;
         provisioned = config_is_provisioned();
     }
