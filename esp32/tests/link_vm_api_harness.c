@@ -59,6 +59,9 @@ static recorded_request_t g_requests[MAX_FAKE_REQUESTS];
 static int g_request_count;
 static const char *g_redirect_url;
 static bool g_redirect_scheduled;
+static unsigned g_auth_fail_mask;   // bit n: the nth Authorization set fails
+static unsigned g_auth_sets;
+static int g_live_clients;
 
 static void fail_at(const char *file, int line, const char *fmt, ...) {
     va_list ap;
@@ -97,6 +100,9 @@ static void fake_reset(void) {
     g_request_count = 0;
     g_redirect_url = NULL;
     g_redirect_scheduled = false;
+    g_auth_fail_mask = 0;
+    g_auth_sets = 0;
+    g_live_clients = 0;
 }
 
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, int len) {
@@ -160,6 +166,7 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     client->config = *config;
     copy_cstr(client->request.url, sizeof(client->request.url), config->url);
     client->request.method = config->method;
+    g_live_clients++;
     return client;
 }
 
@@ -167,6 +174,9 @@ esp_err_t esp_http_client_set_header(esp_http_client_handle_t client,
                                      const char *key, const char *value) {
     CHECK(client != NULL, "client is required");
     if (strcmp(key, "Authorization") == 0) {
+        // ESP-IDF copies the value; that allocation can fail.
+        unsigned n = g_auth_sets++;
+        if (n < 32 && (g_auth_fail_mask >> n) & 1u) return ESP_FAIL;
         copy_cstr(client->request.authorization, sizeof(client->request.authorization), value);
     } else if (strcmp(key, "X-API-Version") == 0) {
         copy_cstr(client->request.api_version, sizeof(client->request.api_version), value);
@@ -235,6 +245,7 @@ int esp_http_client_get_status_code(esp_http_client_handle_t client) {
 }
 
 esp_err_t esp_http_client_cleanup(esp_http_client_handle_t client) {
+    g_live_clients--;
     free(client);
     return ESP_OK;
 }
@@ -377,6 +388,53 @@ static void test_mint_auth_failure_is_not_retried(void) {
     CHECK(rc == VM_API_ERR_AUTH, "mint 403 rc=%d", rc);
     CHECK(g_request_count == 1, "auth failure should not retry");
     expect_empty_tokens(&tokens);
+}
+
+// A request that goes out without its Authorization header gets a 401, which on
+// mint or refresh reads as a revoked token and unpairs the device. When the
+// header can't be set, nothing is sent and the failure is transient.
+static void test_authorization_header_failure_sends_nothing(void) {
+    vm_device_tokens_t tokens = {0};
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    muse_hatch_vm_t vm = {0};
+    g_auth_fail_mask = ~0u;
+    for (int i = 0; i < MAX_FAKE_RESPONSES; i++) fake_queue_response(401, "");
+
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "mint");
+    CHECK(vm_api_refresh_device_token("a", "r", "id", &tokens, NULL) == VM_API_ERR_FAILED, "refresh");
+    CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
+          "refresh token leg");
+    CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms");
+    CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED, "Muse account lookup");
+    CHECK(g_request_count == 0, "%d requests sent without Authorization", g_request_count);
+    CHECK(g_live_clients == 0, "%d clients not cleaned up", g_live_clients);
+    expect_empty_tokens(&tokens);
+
+    fake_reset();
+    g_auth_fail_mask = 1u;
+    fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == 0, "the retry should mint");
+    CHECK(g_request_count == 1 && !strcmp(g_requests[0].authorization, "Bearer token"),
+          "the retry should carry the header");
+    expect_token_pair(&tokens, "a", "r");
+    vm_device_tokens_free(&tokens);
+}
+
+// A same-origin redirect sets the header again, which can fail the same way.
+// ESP-IDF follows the redirect anyway, so its answer is not trusted.
+static void test_redirect_that_loses_authorization_is_not_revoked(void) {
+    vm_device_tokens_t tokens = {0};
+    g_redirect_url = "https://api.muse.ai/device_token/mint";
+    g_auth_fail_mask = 1u << 1;   // the first attempt's redirect
+    fake_queue_response(401, "");
+    fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == 0, "a lost header should be retried");
+    CHECK(g_request_count == 4, "request count=%d", g_request_count);
+    CHECK(g_requests[1].authorization[0] == '\0', "the first redirect went without the header");
+    CHECK(!strcmp(g_requests[3].authorization, "Bearer token"), "the retry's redirect should carry it");
+    expect_token_pair(&tokens, "a", "r");
+    vm_device_tokens_free(&tokens);
 }
 
 static void test_refresh_success_via_access_token(void) {
@@ -991,6 +1049,8 @@ int main(void) {
     RUN_TEST(test_authorization_limit_is_unchanged);
     RUN_TEST(test_mint_rejects_malformed_or_partial_token_responses);
     RUN_TEST(test_mint_auth_failure_is_not_retried);
+    RUN_TEST(test_authorization_header_failure_sends_nothing);
+    RUN_TEST(test_redirect_that_loses_authorization_is_not_revoked);
     RUN_TEST(test_refresh_success_via_access_token);
     RUN_TEST(test_refresh_reads_expires_in);
     RUN_TEST(test_http_date);

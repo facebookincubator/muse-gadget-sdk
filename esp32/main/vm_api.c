@@ -51,6 +51,7 @@ typedef struct {
     size_t cap;
     const char *auth_header;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
+    bool auth_lost;   // a redirect went out without its Authorization header
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -125,8 +126,10 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
             || strcasecmp(before, after) != 0) {
             r->auth_header = NULL;
         }
-        if (r->auth_header && *r->auth_header) {
-            return esp_http_client_set_header(evt->client, "Authorization", r->auth_header);
+        if (r->auth_header && *r->auth_header
+            && esp_http_client_set_header(evt->client, "Authorization", r->auth_header) != ESP_OK) {
+            r->auth_lost = true;   // the redirect still goes, without it
+            return ESP_FAIL;
         }
         return ESP_OK;
     }
@@ -215,8 +218,13 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) { if (transport) esp_transport_destroy(transport); return VM_API_ERR_FAILED; }
 
-    if (auth_header && *auth_header) {
-        esp_http_client_set_header(client, "Authorization", auth_header);
+    // Never send the request without it: a 401 on mint or refresh unpairs.
+    if (auth_header && *auth_header
+        && esp_http_client_set_header(client, "Authorization", auth_header) != ESP_OK) {
+        ESP_LOGE(TAG, "couldn't set the Authorization header");
+        esp_http_client_cleanup(client);
+        if (transport) esp_transport_destroy(transport);
+        return VM_API_ERR_FAILED;
     }
     esp_http_client_set_header(client, "X-API-Version", "1.0.0");
     if (body) {
@@ -229,6 +237,11 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
 
+    if (resp->auth_lost) {
+        ESP_LOGE(TAG, "redirect lost the Authorization header");
+        *status_out = 0;
+        return VM_API_ERR_FAILED;
+    }
     // Check HTTP status first — esp_http_client_perform returns
     // ESP_ERR_NOT_SUPPORTED on 401 responses (authentication challenge),
     // but we handle auth ourselves via bearer tokens.
