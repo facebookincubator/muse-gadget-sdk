@@ -479,7 +479,8 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
 static void worker_task(void *arg) {
     (void)arg;
     int64_t next = 0;
-    unsigned retry_s = 60, pending_tries = 0;
+    unsigned retry_s = 60;
+    avatar_pending_t pending_streak = {0};
     bool loaded = false, connected = false;
     avatar_webp_set_budget(AVATAR_PEAK);
     for (;;) {
@@ -499,7 +500,7 @@ static void worker_task(void *arg) {
             if (!have || !s_have_binding || memcmp(current, s_binding, 32)) {
                 atomic_fetch_add(&s_content_epoch, 1);
                 publish(NULL); memset(&s_identity, 0, sizeof(s_identity)); loaded = false;
-                s_cache_slot = -1; s_cache_sequence = 0; next = 0;
+                s_cache_slot = -1; s_cache_sequence = 0; next = 0; pending_streak = (avatar_pending_t){0};
             }
             s_have_binding = have;
             if (have) memcpy(s_binding, current, 32);
@@ -519,11 +520,11 @@ static void worker_task(void *arg) {
             bool pending = false;
             unsigned retry_after = 0;
             bool ok = sync_once(generation, &pending, &retry_after);
-            unsigned wait = pending ? avatar_identity_pending_wait(retry_after, pending_tries) : 0;
-            if (ok) { atomic_fetch_add(&s_completions, 1); retry_s = 60; pending_tries = 0; next = esp_timer_get_time() + 900000000; }
+            unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, atomic_load(&s_path_id), retry_after);
+            if (ok) { atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000; }
             else if (wait && !cancelled(generation) && !muse_state_asleep() && !busy()) {
                 /* The copy is being made: try again after its Retry-After. */
-                pending_tries++; next = esp_timer_get_time() + (int64_t)wait * 1000000;
+                next = esp_timer_get_time() + (int64_t)wait * 1000000;
             } else {
                 atomic_store(&s_status, s_image ? "Using saved avatar" : "Unavailable");
                 if (cancelled(generation) || muse_state_asleep() || busy()) next = 0;

@@ -69,8 +69,10 @@ avatar_piece_t avatar_identity_piece_reply(int status, size_t offset, bool asked
     return !strcmp(a, b) ? AVATAR_PIECE_TAKE : AVATAR_PIECE_FAIL;
 }
 
-unsigned avatar_identity_pending_wait(unsigned retry_after_s, unsigned tries) {
-    if (tries >= 3) return 0;
+unsigned avatar_identity_pending_wait(avatar_pending_t *streak, bool pending, uint32_t copy, unsigned retry_after_s) {
+    if (!pending || copy != streak->copy) *streak = (avatar_pending_t){0, copy};
+    if (!pending || streak->tries >= 3) return 0;
+    streak->tries++;
     if (!retry_after_s) retry_after_s = 5;
     return retry_after_s < 2 ? 2 : retry_after_s > 60 ? 60 : retry_after_s;
 }

@@ -763,7 +763,7 @@ Link's control stream, tunnel and agent-name fetch use the VM's Gadget API
 `/api/gadget/me`), and avatar sync and its clip export read
 `/api/gadget/identity` and its avatar files through
 `noise_ctrl_req_open_gadget_api()`, or `noise_ctrl_req_open_gadget_api_hdr()`
-for the reply's headers (the still's ETag). The device session over BLE (BLE-only
+for the reply's headers (the still's ETag and Retry-After). The device session over BLE (BLE-only
 gadgets, through the phone's relay) keeps its control stream on the daemon's
 `POST /link-control`. The requests below go to the VM's daemon.
 

@@ -11,6 +11,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 /* The VM's Gadget API: the identity, and the prefix of every avatar file URL
  * it hands out. Both are requested on ServiceType::Gadget. */
 #define AVATAR_IDENTITY_PATH "/api/gadget/identity"
@@ -29,8 +30,9 @@ typedef struct { char path[512]; char revision[128]; char etag[96]; } avatar_ide
  * AVATAR_IDENTITY_STILL_EDGE, else the largest below it), so the ETag and cache
  * follow the copy; otherwise, or when it doesn't fit, it's the URL as given. */
 int avatar_identity_parse(const char *json, size_t len, avatar_identity_t *out);
-/* The length of path without the size and format parse adds: the still's own
- * URL, which the animation pack binding hashes. */
+/* The length of path without a trailing &size=N&format=webp, the only form
+ * parse adds (the VM's own URLs carry neither): the still's own URL, which the
+ * animation pack binding hashes. */
 size_t avatar_identity_source_len(const char *path);
 /* True for an avatar file URL from the Gadget API that fits in cap bytes. */
 bool avatar_identity_url_ok(const char *url, size_t cap);
@@ -57,7 +59,10 @@ typedef enum { AVATAR_PIECE_FAIL, AVATAR_PIECE_TAKE, AVATAR_PIECE_UNCHANGED, AVA
  * another one means the still changed mid-download. Anything else fails. */
 avatar_piece_t avatar_identity_piece_reply(int status, size_t offset, bool asked_unchanged,
                                            const char *first, const char *etag);
-/* Seconds to wait after the tries'th 202 in a row (from 0): its Retry-After
- * (0 when it had none: 5), clamped to 2..60. 0 after 3, so a copy that never
- * comes falls back to the regular backoff. */
-unsigned avatar_identity_pending_wait(unsigned retry_after_s, unsigned tries);
+/* 202s in a row for one copy (copy: an id of its URL). */
+typedef struct { unsigned tries; uint32_t copy; } avatar_pending_t;
+/* Seconds to wait after a sync whose first piece got a 202 (pending): its
+ * Retry-After (0 when it had none: 5), clamped to 2..60, for up to 3 in a row.
+ * 0 otherwise, for the regular backoff, so a copy that never comes falls back
+ * to it. Any other outcome, or another copy, starts the streak over. */
+unsigned avatar_identity_pending_wait(avatar_pending_t *streak, bool pending, uint32_t copy, unsigned retry_after_s);

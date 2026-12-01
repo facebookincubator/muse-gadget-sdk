@@ -182,11 +182,21 @@ int main(int argc, char **argv) {
     assert(avatar_identity_piece_reply(202, 0, false, "", "") == AVATAR_PIECE_PENDING);
     assert(avatar_identity_piece_reply(202, 0, true, "", "") == AVATAR_PIECE_PENDING);
     assert(avatar_identity_piece_reply(202, 4096, false, "\"a\"", "\"a\"") == AVATAR_PIECE_FAIL);
-    /* Its Retry-After, clamped, three times in a row; then the regular backoff takes over. */
-    assert(avatar_identity_pending_wait(5, 0) == 5 && avatar_identity_pending_wait(10, 1) == 10 && avatar_identity_pending_wait(5, 2) == 5);
-    assert(avatar_identity_pending_wait(0, 0) == 5);   /* none given */
-    assert(avatar_identity_pending_wait(1, 0) == 2 && avatar_identity_pending_wait(3600, 0) == 60);
-    assert(avatar_identity_pending_wait(5, 3) == 0 && avatar_identity_pending_wait(5, 1000) == 0);
+    /* After a 202: its Retry-After, clamped, three times in a row for one copy; then the regular
+     * backoff (0) while the 202s go on. Any other outcome, or another copy, starts over. */
+    {
+        avatar_pending_t streak = {0};
+        assert(avatar_identity_pending_wait(&streak, true, 7, 5) == 5);
+        assert(avatar_identity_pending_wait(&streak, true, 7, 0) == 5);      /* none given */
+        assert(avatar_identity_pending_wait(&streak, true, 7, 1) == 2);      /* never sooner than 2 s */
+        assert(avatar_identity_pending_wait(&streak, true, 7, 5) == 0 && avatar_identity_pending_wait(&streak, true, 7, 5) == 0);
+        assert(avatar_identity_pending_wait(&streak, false, 7, 0) == 0);     /* a failure or success in between */
+        assert(avatar_identity_pending_wait(&streak, true, 7, 3600) == 60);  /* never later than 60 s */
+        assert(avatar_identity_pending_wait(&streak, true, 7, 10) == 10 && avatar_identity_pending_wait(&streak, true, 7, 5) == 5);
+        assert(avatar_identity_pending_wait(&streak, true, 7, 5) == 0);
+        assert(avatar_identity_pending_wait(&streak, true, 8, 5) == 5);      /* another copy */
+        assert(avatar_identity_pending_wait(&streak, false, 8, 5) == 0 && !streak.tries);
+    }
 
     char *url = vm_file_request_path("/avatars/a b?x#y.webp");
     assert(!strcmp(url,"/fs/raw/avatars/a%20b%3Fx%23y.webp")); free(url);
