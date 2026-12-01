@@ -42,7 +42,9 @@ setting() {   # the last value of an xcconfig setting, Local.xcconfig first
 }
 bundle=${BUNDLE_ID:-$(setting MG_APP_BUNDLE_ID)}
 case "$bundle" in ''|*'$('*) bundle=$(setting PRODUCT_BUNDLE_IDENTIFIER) ;; esac
-out=${OUT:-/tmp/mgcam-ios-build}
+# Yours alone: a fixed name in a shared /tmp could be someone else's directory or link.
+out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/mgcam-ios-build}
+mkdir -p "$out"
 if [ -n "${LIB_DIR:-}" ]; then
     LIB_DIR="$LIB_DIR" "$here/native/codecs_xcconfig.sh" >/dev/null
 elif [ -f "$here/lib/codecs.xcconfig" ]; then

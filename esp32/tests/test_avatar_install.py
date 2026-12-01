@@ -207,7 +207,7 @@ class Installing(unittest.TestCase):
         self.active = os.path.join(self.dir, "muse_pixel.c")
         for name, value in (("AVATAR_DIR", self.dir), ("AVATAR_SRC", self.active),
                             ("LAST_REPLY", os.path.join(self.dir, "last_reply.md")),
-                            ("BUILD_LOG", os.path.join(self.tmp, "build_{}.log")),   # not your real log
+                            ("LAST_BUILD_LOG", os.path.join(self.dir, "last_build.log")),
                             ("DEFAULT_SRC", os.path.join(self.tmp, "default_muse_pixel.c"))):
             patcher = mock.patch.object(avatar, name, value)
             patcher.start()
@@ -328,7 +328,9 @@ class FirmwareBuild(unittest.TestCase):
         built = Path(avatar_c).read_text() if os.path.exists(avatar_c) else None
         self.calls.append((args, root, built))
         if args[0] == "build":
-            Path(avatar.BUILD_LOG.format(args[1])).write_text(self.log)
+            log = Path(avatar.build_log(args[1], root))   # in the copy's build directory, as board.sh writes it
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(self.log)
             if self.result[0] and self.image:
                 b = os.path.join(root, avatar.build_dir(args[1], root))
                 os.makedirs(b, exist_ok=True)
@@ -376,8 +378,9 @@ class FirmwareBuild(unittest.TestCase):
 
     def test_firmware_build_errors_name_your_avatar_not_the_copy(self):
         root = os.path.join(self.tmp, "work", "esp32")
-        Path(avatar.BUILD_LOG.format("s3")).write_text(
-            f"{root}/components/muse/avatar/muse_pixel.c:12:5: error: oops\n  x\n  ^\n")
+        log = Path(avatar.build_log("s3", root))
+        log.parent.mkdir(parents=True)
+        log.write_text(f"{root}/components/muse/avatar/muse_pixel.c:12:5: error: oops\n  x\n  ^\n")
         self.assertEqual(avatar.build_errors("s3", root).splitlines()[0],
                          "components/muse/avatar/muse_pixel.c:12:5: error: oops")
 
@@ -406,9 +409,13 @@ class FirmwareBuild(unittest.TestCase):
     def test_a_firmware_build_error_elsewhere_leaves_yours(self):
         self.result = (False, "failed")
         self.log = "main/app.c:1:1: error: unrelated\n"
-        with self.assertRaises(avatar.Stop):
+        with self.assertRaises(avatar.Stop) as stop:
             avatar.make_avatar(None, "s3", fenced(GOOD_B))
         self.assertUntouched()
+        # The copy that built is gone; its log stays, yours alone, and the message names it.
+        self.assertIn(f"See {avatar.rel(avatar.LAST_BUILD_LOG)}.", str(stop.exception))
+        self.assertEqual(Path(avatar.LAST_BUILD_LOG).read_text(), self.log)
+        self.assertEqual(os.stat(avatar.LAST_BUILD_LOG).st_mode & 0o777, 0o600)
 
 
 class SameConfiguration(unittest.TestCase):
@@ -486,7 +493,8 @@ class SameConfiguration(unittest.TestCase):
         # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
         # A new or dropped option, or a change in a suffix, its order or what turns it on, fails here.
         board = (ROOT / "tools" / "muse" / "board.sh").read_text()
-        code = board[board.index('defaults="sdkconfig.defaults;'):board.index("log=/tmp/muse_build_")]
+        start = board.index('defaults="sdkconfig.defaults;')
+        code = board[start:re.compile(r"^log=", re.M).search(board, start).start()]
         names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)) | {var for var, _ in avatar.PROFILE_ENV})
         (self.root / "devices").mkdir()
         for overlay in set(re.findall(r"sdkconfig\.muse-\$(?:power_)?profile-([\w-]+)", code)):

@@ -31,7 +31,7 @@ set -euo pipefail
 tag=$1; clip=$2; sz=$3; shift 3
 here=$(cd "$(dirname "$0")" && pwd)
 loops=${LOOPS:-2}
-out=${OUT:-/tmp/livebench}/$tag
+out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/livebench}/$tag   # yours alone, not a fixed name in a shared /tmp
 CLIPS=${CLIPS:?set CLIPS to the directory holding CLIP_640x480.yuv}
 pkg=com.musegadgets.test
 adb shell am force-stop $pkg

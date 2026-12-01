@@ -36,7 +36,8 @@ if [ -f "$x264so" ]; then
         }
     done
 fi
-out=${OUT:-/tmp/musegadgetstest-build}
+# Yours alone: a fixed name in a shared /tmp could be someone else's directory or link.
+out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/musegadgetstest-build}
 app_id=${APP_ID:-com.musegadgets.test}
 rm -rf "$out" && mkdir -p "$out/classes" "$out/dex"
 srcs=($(find "$here/src" -name '*.java'))
