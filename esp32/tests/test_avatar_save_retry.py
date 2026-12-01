@@ -68,7 +68,7 @@ static void log_args(const char *fmt, ...) { (void)fmt; }   /* evaluated, not pr
 #define CACHE_B SLOTS "/b.dat"
 #define CACHE_META SLOTS "/metadata.dat"
 #define CACHE_META_TMP SLOTS "/metadata.tmp"
-#define mkdir(path, mode) 0
+#define mkdir(path, mode) ((void)0)
 static atomic_uint s_source = MUSE_AVATAR_PERSONAL, s_generation = 1, s_content_epoch = 1, s_metadata_epoch;
 static atomic_uint s_identity_reads, s_cache_writes, s_cache_loads;
 static atomic_uint s_path_id, s_revision_id, s_cached_path_id, s_cached_revision_id;
@@ -142,12 +142,27 @@ static void offline_boot(void) {
     s_save_retry_at = s_save_retry_wait = 0;
     assert(cache_load());
 }
+/* A slot an earlier boot left: its picture, revision and sequence. */
+static void earlier_slot(const char *path, uint32_t sequence, uint16_t pixel, const char *revision) {
+    uint16_t pixels[16];
+    for (int i = 0; i < 16; i++) pixels[i] = pixel;
+    avatar_identity_t id = { .path = STILL };
+    strcpy(id.revision, revision);
+    avatar_cache_header_t h;
+    avatar_cache_header_init(&h, sequence, 4, 4, s_binding, &id, pixels);
+    assert(avatar_cache_write(path, &h, pixels));
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     const char *s = argv[1];
+    if (!strcmp(s, "earlier_slots")) {
+        /* This boot couldn't read them (the files unavailable at its load): its picture must still win. */
+        earlier_slot(CACHE_A, 1, 0x1111, "10");
+        earlier_slot(CACHE_B, 2, 0x2222, "20");
+    }
     /* Downloaded and shown; the files unavailable, so not saved. */
     assert(refresh() && s_image && !s_image_saved && mounts == 1 && atomic_load(&s_cache_writes) == 0);
-    assert(!strcmp(atomic_load(&s_status), "Up to date (not saved)") && !exists(CACHE_A));
+    assert(!strcmp(atomic_load(&s_status), "Up to date (not saved)") && exists(CACHE_A) == !strcmp(s, "earlier_slots"));
     files_ok = true;
     if (!strcmp(s, "same_revision")) {
         /* Refreshes before the retry is due write nothing (a reconnect, Settings' refresh). */
@@ -186,6 +201,11 @@ int main(int argc, char **argv) {
         assert(refresh() && s_image_saved && atomic_load(&s_cache_writes) == 1);
         offline_boot();
         assert(s_image->view.data.pixels[5] == 0x5678 && !strcmp(s_identity.revision, "400"));
+    } else if (!strcmp(s, "earlier_slots")) {
+        now_us = 16 * MIN_US;
+        assert(refresh() && s_image_saved && atomic_load(&s_cache_writes) == 1);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x1234 && !strcmp(s_identity.revision, "100") && s_cache_sequence == 3);
     } else if (!strcmp(s, "bounded")) {
         /* Files that stay unavailable: a refresh every minute for a day, a few attempts. */
         files_ok = false;
@@ -253,6 +273,9 @@ class AvatarSaveRetry(unittest.TestCase):
 
     def test_saved_when_the_same_picture_comes_again(self):
         self.run_scenario("same_picture")
+
+    def test_saved_after_slots_this_boot_could_not_read(self):
+        self.run_scenario("earlier_slots")
 
     def test_a_new_picture_saves_at_once(self):
         self.run_scenario("new_picture")

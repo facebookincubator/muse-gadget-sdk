@@ -209,6 +209,46 @@ int main(int argc, char **argv) {
 '''
 
 
+LATER = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP,
+               MUSE_RESTART_SAFE_OFF, MUSE_RESTART_SAFE_ON, MUSE_RESTART_WHY_COUNT } muse_restart_why_t;
+typedef int BaseType_t;
+typedef void (*TaskFunction_t)(void *);
+#define pdPASS 1
+#define portNUM_PROCESSORS 2
+#define tskNO_AFFINITY 0x7fffffff
+#define configMAX_PRIORITIES 25
+#define MUSE_RESTART_TASK_STACK 4096
+#define pdMS_TO_TICKS(ms) (ms)
+static struct { TaskFunction_t fn; void *arg; int core; unsigned stack; } tasks[4];
+static int ntasks;
+static BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, unsigned stack, void *arg, unsigned prio,
+                                          void *handle, BaseType_t core) {
+    (void)name, (void)prio, (void)handle;
+    tasks[ntasks].fn = fn, tasks[ntasks].arg = arg, tasks[ntasks].core = core, tasks[ntasks].stack = stack;
+    ntasks++;
+    return pdPASS;
+}
+static uint32_t delayed;
+static void vTaskDelay(uint32_t ms) { delayed = ms; }
+static void muse_restart(muse_restart_why_t why) { printf("restart why=%d after=%u\n", why, (unsigned)delayed); }
+@SOURCES@
+int main(void) {
+    /* Two requests before either task runs (an OTA's disconnect, a console's restart=0): each keeps its own. */
+    assert(muse_restart_later(MUSE_RESTART_OTA, -1, 0) && muse_restart_later(MUSE_RESTART_CONSOLE, 0, 300));
+    for (int i = 0; i < ntasks; i++) {
+        printf("task core=%d stack=%u: ", tasks[i].core, tasks[i].stack);
+        tasks[i].fn(tasks[i].arg);
+    }
+    return 0;
+}
+'''
+
+
 class RestartStack(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -267,6 +307,19 @@ class RestartStack(unittest.TestCase):
         # Link's console (4 KB UART / USB tasks): its answer still gets its 500 ms first.
         self.assertEqual(self.run_scenario("sdk_token"),
                          ["@sdk_token ok", "taken=1 delayed_ms=500", "returned tasks=1 why=4 core=-1 delay=0 restarts=0"])
+
+    def test_each_restart_task_owns_its_request(self):
+        restart = (ROOT / "components/muse_restart/muse_restart.c").read_text()
+        sources = "\n".join([re.search(r"^_Static_assert\(MUSE_RESTART_WHY_COUNT[^\n]*$", restart, re.M).group(),
+                             function(restart, "later_task"), function(restart, "muse_restart_later")])
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / "later.c", str(Path(tmp) / "later")
+            src.write_text(LATER.replace("@SOURCES@", sources))
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
+            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(out, ["task core=2147483647 stack=4096: restart why=3 after=0",
+                               "task core=0 stack=4096: restart why=2 after=300"])
 
     def test_only_sized_tasks_call_muse_restart(self):
         found = set()

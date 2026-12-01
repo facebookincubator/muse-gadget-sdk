@@ -393,6 +393,17 @@ static void cached_identity(const avatar_identity_t *identity) {
 }
 static bool cache_write(image_t *image, const avatar_identity_t *identity, unsigned generation) {
     if (cancelled(generation) || busy() || !muse_avatar_files_mount()) return false;
+    if (s_cache_slot < 0) {
+        /* Slots this boot hasn't read (the files were unavailable when it loaded): write after the newest,
+         * so it doesn't outrank this picture at the next boot. */
+        avatar_cache_header_t a, b;
+        bool av = avatar_cache_read(CACHE_A, s_binding, &a, NULL, 0);
+        bool bv = avatar_cache_read(CACHE_B, s_binding, &b, NULL, 0);
+        if (av || bv) {
+            s_cache_slot = av && (!bv || (int32_t)(a.sequence - b.sequence) > 0) ? 0 : 1;
+            s_cache_sequence = s_cache_slot ? b.sequence : a.sequence;
+        }
+    }
     mkdir("/files/.muse-avatar-v1", 0700);
     avatar_cache_header_t h;
     avatar_cache_header_init(&h, s_cache_sequence + 1, image->view.data.width,
