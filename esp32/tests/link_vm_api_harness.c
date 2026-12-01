@@ -36,6 +36,7 @@ typedef struct {
     size_t split_at;
     const char *date;   // a Date header, or NULL
     const char *location;   // a 3xx's Location, or NULL
+    bool before_headers;    // err comes before any answer: the status stays the last one
 } fake_response_t;
 
 typedef struct {
@@ -149,6 +150,11 @@ static void fake_queue_error(esp_err_t err, int status) {
     };
 }
 
+static void fake_queue_connect_failure(void) {
+    fake_queue_error(ESP_FAIL, 0);
+    g_responses[g_response_count - 1].before_headers = true;
+}
+
 static void emit_body(struct fake_esp_http_client *client, const char *body,
                       size_t offset, size_t len) {
     if (len == 0 || !client->config.event_handler) return;
@@ -204,9 +210,12 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
         CHECK(g_request_count < MAX_FAKE_REQUESTS, "too many fake requests");
         client->process_again = false;
         fake_response_t response = g_responses[g_response_index++];
-        client->status = response.status;
-        client->location = response.location;
         g_requests[g_request_count++] = client->request;
+        client->location = response.location;
+        if (response.before_headers) {
+            return response.err;   // ESP-IDF keeps the previous status
+        }
+        client->status = response.status;
 
         if (response.date && client->config.event_handler) {
             esp_http_client_event_t event = {
@@ -451,6 +460,25 @@ static void test_redirect_within_the_origin_is_followed(void) {
     for (int i = 0; i < 6; i++) fake_queue_redirect(307, "https://api.muse.ai/device_token/mint");
     CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "a redirect loop should fail");
     CHECK(g_request_count == 6, "request count=%d", g_request_count);
+
+    // A 3xx whose body is cut short isn't followed or retried.
+    fake_reset();
+    fake_queue_redirect(303, "https://api.muse.ai/device_token/refresh/v2");
+    g_responses[0].err = ESP_FAIL;
+    CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED, "cut-short 303");
+    CHECK(g_request_count == 1, "cut-short 303: %d requests", g_request_count);
+
+    // The redirected request failing before any answer is a transport failure,
+    // whatever status the 3xx left behind: retried from the start.
+    fake_reset();
+    fake_queue_redirect(307, "https://api.muse.ai/device_token/mint/v2");
+    fake_queue_connect_failure();
+    fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == 0, "a failed redirect hop should be retried");
+    CHECK(g_request_count == 3, "request count=%d", g_request_count);
+    expect_url(&g_requests[2], "/device_token/mint");
+    expect_token_pair(&tokens, "a", "r");
+    vm_device_tokens_free(&tokens);
 }
 
 // A redirect to another origin is refused before anything goes there: not the
@@ -484,13 +512,6 @@ static void test_redirect_to_another_origin_is_refused(void) {
         CHECK(g_live_clients == 0, "%d clients not cleaned up", g_live_clients);
         expect_empty_tokens(&tokens);
     }
-
-    // A 3xx whose body is cut short is no different, and not retried either.
-    fake_reset();
-    fake_queue_redirect(303, targets[0]);
-    g_responses[0].err = ESP_FAIL;
-    CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED, "cut-short 303");
-    CHECK(g_request_count == 1, "cut-short 303: %d requests", g_request_count);
     vm_api_set_sdk_token(NULL);
 }
 

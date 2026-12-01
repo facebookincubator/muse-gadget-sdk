@@ -51,6 +51,7 @@ typedef struct {
     size_t len;
     size_t cap;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
+    bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -109,10 +110,6 @@ static bool http_origin(esp_http_client_handle_t client, char *out, size_t cap) 
     return true;
 }
 
-static bool http_redirect(int status) {
-    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
-}
-
 // Points the client at the 3xx's target, sending nothing, and says whether the
 // target is in the same origin. noinline keeps its buffers off the stack while
 // a request (TLS handshake included) runs.
@@ -125,6 +122,10 @@ static __attribute__((noinline)) bool redirect_within_origin(esp_http_client_han
 
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
+    if (evt->event_id == HTTP_EVENT_REDIRECT && r) {
+        r->redirected = true;
+        return ESP_OK;
+    }
     if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key
         && strcasecmp(evt->header_key, "Date") == 0) {
         int64_t t = vm_api_parse_http_date(evt->header_value);
@@ -231,9 +232,12 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_err_t err;
     bool unfollowed = false;
     for (int hops = 0;; hops++) {
+        // The status can be the last request's when this one fails early, so a
+        // redirect is told by ESP-IDF's event for this request.
+        resp->redirected = false;
         err = esp_http_client_perform(client);
         *status_out = esp_http_client_get_status_code(client);
-        if (!http_redirect(*status_out)) break;
+        if (!resp->redirected) break;
         // A 3xx whose body didn't all arrive is still a redirect: not followed.
         if (err != ESP_OK || hops == MAX_REDIRECTS || !redirect_within_origin(client)) {
             unfollowed = true;
