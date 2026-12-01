@@ -442,8 +442,8 @@ static void cmdq_run(mg_proto_t *p)
     q->running = false;
 }
 
-/* The longest answer a command applied in line with the Data gives: the throughput report (mg_tp_report). */
-#define MG_HOST_REPLY_MAX 19
+/* The longest answer a command applied in line with the Data gives: the throughput report. */
+#define MG_HOST_REPLY_MAX MG_TP_REPORT_LEN
 
 /* A client's Control command: now, or after the replies already waiting. */
 static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n)
@@ -3980,7 +3980,7 @@ bool mg_tp_account(mg_tp_count_t *c, const uint8_t *buf, size_t len, uint32_t no
     return true;
 }
 
-size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[19])
+size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN])
 {
     out[0] = mg_command_device_action;
     out[1] = mg_device_action_throughput_test;
@@ -4000,7 +4000,7 @@ static void tp_finish(mg_proto_t *p, bool report)
     }
     p->tp.mode = 0;
     if (report) {
-        uint8_t m[19];
+        uint8_t m[MG_TP_REPORT_LEN];
         send_control(p, m, mg_tp_report(&p->tp.c, m));
     }
 }

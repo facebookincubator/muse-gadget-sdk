@@ -1431,7 +1431,10 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, 192 B, in order) and runs once the outbox
   is empty, so one command's answer always fits; a token proof and the
-  device session's messages never wait. A live turn's own frames
+  device session's messages never wait, and the commands applied in line
+  with the Data writes (`mg_proto_host_command`: the selector, an A/V
+  anchor, a flush, a throughput start or stop) wait only for a command held
+  before them or for room for their one line. A live turn's own frames
   (change_data_type, Data, stop_mic) pass queued replies, and button_down /
   button_up go at once when no capture control is queued; 2 notification
   slots stay free while capturing (data_room; the stack's own keep is 4

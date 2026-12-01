@@ -59,7 +59,8 @@ void mg_tp_fill(uint8_t *buf, size_t len, uint32_t seq);
 /* Counts one packet; false if it is too short to carry a sequence number. */
 bool mg_tp_account(mg_tp_count_t *c, const uint8_t *buf, size_t len, uint32_t now_ms);
 /* [device_action, throughput_test, 0, bytes, packets, ms, gaps]: 19 bytes. */
-size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[19]);
+#define MG_TP_REPORT_LEN 19
+size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN]);
 
 /* The settings the device keeps across restarts. */
 typedef struct {
