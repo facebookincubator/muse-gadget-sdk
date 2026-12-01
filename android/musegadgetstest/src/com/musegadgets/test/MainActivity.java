@@ -265,7 +265,7 @@ public final class MainActivity extends Activity
         mic = i.getStringExtra("mic");
         airSet = i.hasExtra("air");
         air = i.getIntExtra("air", air);
-        benchSecs = i.getIntExtra("bench", 0);
+        benchSecs = Math.max(0, Math.min(65535, i.getIntExtra("bench", 0)));   /* the test's uint16 seconds */
         l2cap = i.getBooleanExtra("l2cap", false);
         tone = i.getBooleanExtra("tone", false);
         toneCodec = i.getStringExtra("tonecodec");   /* sbc (default) or lc3 */
@@ -644,6 +644,7 @@ public final class MainActivity extends Activity
             g.fpsOverride = getIntent() != null ? getIntent().getIntExtra("vfps", 0) : 0;
             g.audioParams = getIntent() != null ? getIntent().getIntExtra("aparams", 3) : 3;   /* 2 full 251-byte LL packets (495 + 4 L2CAP + 3 ATT): 512 adds a 17-byte third packet and measured ~20% slower */
             g.useL2cap = l2cap;
+            g.benchSecs = benchSecs;   /* bench: the throughput test, once the link is set up */
             link = g;
         } else {
             link = new WifiLink(this, this);
@@ -755,6 +756,10 @@ public final class MainActivity extends Activity
     private void startStream() {
         if (grant.closed()) {
             return;   /* Disconnect: nothing starts until a gadget is picked */
+        }
+        if (bleLink() != null && benchSecs > 0) {
+            Log.i(TAG, "bench: no stream on this connection");   /* the throughput test has the link to itself */
+            return;
         }
         VideoLink.Caps c = link.caps().snapshot();
         if (UiSession.isUi(source)) {
@@ -1633,15 +1638,14 @@ public final class MainActivity extends Activity
             }
             g.askSpeakerVolume();
         }
+        if (g != null && benchSecs > 0) {
+            return;   /* a bench connection streams and plays nothing; its test started with the link */
+        }
         if (g != null && tone && !g.audioOn()) {
             ui.postDelayed(() -> {
                 startMic();
                 toggleTone();
             }, 1500);
-        }
-        if (g != null && benchSecs > 0) {
-            g.benchReceive(benchSecs);
-            return;
         }
         ui.post(() -> {
             if (from != link) {

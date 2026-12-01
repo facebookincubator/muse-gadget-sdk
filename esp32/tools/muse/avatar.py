@@ -25,7 +25,8 @@
    through the board (tools/muse/chat.py), so this machine needs no token.
 3. Checks the C file Muse sends back before it touches the avatar you have: it
    builds and runs it here and renders one GIF per animation, then builds the
-   firmware for the board from a copy of this tree. Errors go back to Muse to
+   firmware for the board from a copy of this tree (and the SDK directories
+   beside it that the build reads). Errors go back to Muse to
    fix, twice at most. A reply cut off on the way is never used.
 4. Only once it all passes, saves it as components/muse/avatar/muse_pixel.c (the
    one it replaces becomes muse_pixel.c.prev), with its GIFs in
@@ -77,6 +78,10 @@ TMP_SUFFIX = ".tmp"
 # your avatar (the candidate goes there instead).
 COPY_IGNORE = ("build", "build-*", "managed_components", "dependencies.lock", "sdkconfig", "sdkconfig.old",
                "__pycache__", ".git", "tmp", ".cache")
+# The directories beside esp32/ that its firmware build reads (mgcommands.h, the shared session and
+# setup code, the codecs and the video decoders), copied beside the copy. tests/test_avatar_install.py
+# checks that every path outside esp32/ the build files name is in one of them.
+SDK_DIRS = ("portable", "protocols", "xplat")
 PROMPT = os.path.join(HERE, "avatar_prompt.md")
 API = ("muse_pixel_accent", "muse_pixel_render", "muse_pixel_set_size", "muse_pixel_scale")
 FIX_ROUNDS = 2
@@ -332,12 +337,23 @@ def build(key, root=ROOT):
 
 
 def copy_tree(dest):
-    """This tree, without builds or your avatar, at `dest`: a candidate builds there, leaving yours alone."""
-    shutil.copytree(ROOT, dest, symlinks=True, ignore=lambda d, names: [
-        n for n in names if any(fnmatch.fnmatch(n, pat) for pat in COPY_IGNORE)
-        or os.path.join(d, n) in (AVATAR_DIR, os.path.join(ROOT, "components", "muse", "avatar"),
-                                  os.path.join(ROOT, "gifs"))])
-    return dest
+    """This tree, without builds or your avatar, at `dest`/esp32, with the SDK_DIRS beside it at
+    `dest`/<dir>, as in the SDK: a candidate builds there, leaving yours alone. Returns the esp32 copy."""
+    sdk = os.path.dirname(ROOT)
+    missing = [d for d in SDK_DIRS if not os.path.isdir(os.path.join(sdk, d))]
+    if missing:
+        raise Stop(f"The firmware build needs {', '.join(d + '/' for d in missing)} beside esp32/ "
+                   f"(in {sdk}), as in the SDK checkout.", 2)
+
+    def ignore(d, names):
+        return [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in COPY_IGNORE)
+                or os.path.join(d, n) in (AVATAR_DIR, os.path.join(ROOT, "components", "muse", "avatar"),
+                                          os.path.join(ROOT, "gifs"))]
+    root = os.path.join(dest, "esp32")
+    shutil.copytree(ROOT, root, symlinks=True, ignore=ignore)
+    for d in SDK_DIRS:
+        shutil.copytree(os.path.join(sdk, d), os.path.join(dest, d), symlinks=True, ignore=ignore)
+    return root
 
 
 # board.sh's build options, in the order it adds their build directory suffixes. Keep it in step with
@@ -372,7 +388,7 @@ def build_candidate(src, key, work):
     build of yours would be.
     Returns (ok, output, root): root is the copy, whose build is the one to flash.
     """
-    root = copy_tree(os.path.join(work, "esp32"))
+    root = copy_tree(work)
     b = build_dir(key)
     mine = os.path.join(ROOT, b, "sdkconfig")
     if os.path.exists(mine):
