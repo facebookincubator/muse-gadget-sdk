@@ -59,6 +59,7 @@
 #include "driver/i2s_std.h"
 #include "driver/spi_master.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -97,6 +98,12 @@
 #define SAT1_BOOT_WAIT_MS 3000
 #define SAT1_BOOT_RETRY_MS 250
 #define SAT1_RESET_PULSE_MS 100
+/* CS is driven as a GPIO, as ESPHome does, so the XMOS software SPI slave
+ * has time to arm its port before the first clock edge. With the SPI
+ * peripheral's hardware CS the first clock follows CS by half a bit time
+ * and the XMOS drops byte 0 in both directions. */
+#define SAT1_CS_SETUP_US 10
+#define SAT1_CS_HOLD_US 2
 #define SAT1_I2C_TIMEOUT_MS 100
 #define SAT1_I2S_TIMEOUT_MS 500
 #define SAT1_SPEAKER_TIMEOUT_MS 1000
@@ -183,6 +190,16 @@ static int s_tas_volume_pct;
 static bool s_vol_up_prev;
 static bool s_vol_down_prev;
 
+/* One CS-framed SPI transaction with explicit setup/hold around it. */
+static esp_err_t sat1_spi_xmit(spi_transaction_t *trans) {
+    gpio_set_level(SAT1_SPI_CS, 0);
+    esp_rom_delay_us(SAT1_CS_SETUP_US);
+    esp_err_t err = spi_device_polling_transmit(s_spi, trans);
+    esp_rom_delay_us(SAT1_CS_HOLD_US);
+    gpio_set_level(SAT1_SPI_CS, 1);
+    return err;
+}
+
 /* SPI servicer transfer, mirroring Satellite1::transfer() in ESPHome.
  * Sends [resource, command, len + read_bit] + payload, plus
  * max(0, 4 - len - 1) dummy bytes so a status-register report has room to
@@ -212,7 +229,7 @@ static bool sat1_transfer_locked(uint8_t resource, uint8_t command, uint8_t *pay
             .tx_buffer = buf,
             .rx_buffer = buf,
         };
-        if (spi_device_polling_transmit(s_spi, &trans) != ESP_OK) return false;
+        if (sat1_spi_xmit(&trans) != ESP_OK) return false;
         vTaskDelay(pdMS_TO_TICKS(SAT1_CONTROL_RETRY_MS));
         if (buf[0] != SAT1_RET_IGNORED) break;
         if (attempt == SAT1_CONTROL_RETRIES) return false;
@@ -235,7 +252,7 @@ static bool sat1_transfer_locked(uint8_t resource, uint8_t command, uint8_t *pay
                 .tx_buffer = buf,
                 .rx_buffer = buf,
             };
-            if (spi_device_polling_transmit(s_spi, &trans) != ESP_OK) return false;
+            if (sat1_spi_xmit(&trans) != ESP_OK) return false;
             vTaskDelay(pdMS_TO_TICKS(SAT1_CONTROL_RETRY_MS));
             if (buf[0] != SAT1_RET_IGNORED) break;
             if (attempt == SAT1_CONTROL_RETRIES) return false;
@@ -265,15 +282,13 @@ static bool sat1_transfer(uint8_t resource, uint8_t command, uint8_t *payload, u
 
 /* Refresh the cached status register, then read INPUT_A (the buttons).
  * Returns false when the XMOS does not answer; callers fail closed.
- * The refresh uses CONTROL_GET_VERSION, a real read command whose phase-1
- * reply carries the status report. Resource 0 / command 0 is not a
- * servicer command, so the XMOS ignores it and the cached status never
- * updates, which left the buttons dead and the mute stuck. */
+ * The refresh is ESPHome's transfer(0, 0): the XMOS treats an all-zero
+ * header as a NOP and clocks out a fresh [CNTRL_ID, CMD_SUCCESS, status...]
+ * frame, so one transaction updates the cache. */
 static bool sat1_input_a(uint8_t *out) {
     if (!s_spi || !s_lock) return false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    uint8_t ctrl_ver = 0;
-    bool ok = sat1_transfer_locked(0, SAT1_CONTROL_GET_VERSION, &ctrl_ver, 1);
+    bool ok = sat1_transfer_locked(0, 0, NULL, 0);
     if (ok) *out = s_status[SAT1_STATUS_GPIO_IN_A];
     xSemaphoreGive(s_lock);
     return ok;
@@ -556,9 +571,15 @@ esp_err_t voice_board_init(void) {
     spi_device_interface_config_t devcfg = {
         .clock_speed_hz = SAT1_SPI_HZ,
         .mode = 3,
-        .spics_io_num = SAT1_SPI_CS,
+        .spics_io_num = -1,
         .queue_size = 1,
     };
+    gpio_config_t cs = {
+        .pin_bit_mask = 1ULL << SAT1_SPI_CS,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    if (err == ESP_OK) err = gpio_config(&cs);
+    gpio_set_level(SAT1_SPI_CS, 1);
     if (err == ESP_OK) err = spi_bus_add_device(SPI2_HOST, &devcfg, &s_spi);
     if (err != ESP_OK) return err;
 
@@ -569,7 +590,7 @@ esp_err_t voice_board_init(void) {
         .tx_buffer = &dummy,
         .rx_buffer = &dummy,
     };
-    (void)spi_device_polling_transmit(s_spi, &dummy_trans);
+    (void)sat1_spi_xmit(&dummy_trans);
 
     gpio_config_t reset = {
         .pin_bit_mask = 1ULL << SAT1_XMOS_RST_GPIO,
