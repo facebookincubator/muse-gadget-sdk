@@ -61,6 +61,7 @@ NOT_SECURITY = {
     "components/muse_apps/muse_apps_vm.c": "an app request's x-request-id: a name, sent inside the Noise session",
     "components_mosaico/muse_mosaico_iris/muse_ptest_iris.c": "the power test's boot id: no secret, no network",
     "main/avatar_sync.c": "the avatar fetch's retry jitter: timing only",
+    "components/muse/muse_settings_ui.c": "the WG1200 weather card's art style, picked for the prompt: no secret",
 }
 
 # Files that hold security draws: none of them may call the RNG directly.

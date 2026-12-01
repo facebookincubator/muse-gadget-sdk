@@ -615,9 +615,9 @@ cJSON *test_run_rain_warm_restart(void);
 #define CONFIG_HOMEHUB_DISPLAY_COMMANDS 1
 #define CONFIG_HOMEHUB_LED_BACKEND_MUSE 1
 #define CONFIG_HOMEHUB_TUNNEL 1
-#define MUSE_DEVICE_FAMILY "gadget"
 #define CONFIG_MUSE_DEVICE_MODEL_ID "muse-gadget-wxm-wg1200"
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "WeatherXM WG1200"
+#include "register_family.h"   /* device_family and model_id */
 
 typedef uint32_t noise_ctrl_session_generation_t;
 typedef struct {{
@@ -652,6 +652,10 @@ static bool led_status_display_info(int *w, int *h) {{
 }}
 static int led_status_display_bits(void) {{ return 16; }}
 static bool ota_is_enabled(void) {{ return true; }}
+static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
+    (void)ip; (void)size; (void)prefix;
+    return false;   /* no station address yet */
+}}
 
 static bool muse_settings_speaker_on(void) {{ return s_speaker_on; }}
 static void wg1200_buzzer_beep_async(uint32_t duration_ms) {{ s_last_beep_ms = (int)duration_ms; }}
@@ -799,6 +803,7 @@ int main(int argc, char **argv) {{
                 "-O2",
                 f"-I{out_dir}",
                 f"-I{MUSE_DIR}",
+                f"-I{MAIN_DIR}",
                 f"-I{CJSON_DIR}",
                 str(src_path),
                 str(weather_obj),
