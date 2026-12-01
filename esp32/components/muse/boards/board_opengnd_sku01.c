@@ -58,6 +58,7 @@
 #include "esp_rom_sys.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "soc/rtc.h"
@@ -146,6 +147,7 @@ static const char *TAG = "board_sku01";
 #define GESTURE_REBOOT_SW3_MAX_MS 7000
 #define ENC_COUNTS_PER_DETENT   4
 #define ENC_VOLUME_STEP_PCT     5
+#define CROWN_SAVE_US           (500 * 1000)   /* the crown at rest this long: save its level */
 
 typedef struct {
     uint8_t cmd;
@@ -199,6 +201,10 @@ static esp_codec_dev_handle_t s_spk, s_mic;
 static muse_gpio_button_t s_talk, s_aux, s_ret;
 static pcnt_unit_handle_t s_knob;
 static int s_enc_last;
+static int s_detents;           /* crown detents not yet applied */
+static int s_crown_vol = -1;    /* the level the crown set, not yet saved; -1: none */
+static bool s_crown_up;         /* it turned up since the last save */
+static int64_t s_crown_us;      /* when it last turned */
 static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cali;
 
@@ -859,6 +865,36 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
     esp_codec_dev_set_in_gain(mic, db == 33 ? 34.5f : (float)db);
 }
 
+/* Turning: heard at once and shown, as a swipe previews. At rest: saved once
+ * (not a flash write per detent); 0 mutes, turning up unmutes, as the swipe. */
+static void crown_apply(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_detents) {
+        int vol = (s_crown_vol >= 0 ? s_crown_vol : muse_settings_volume()) + s_detents * ENC_VOLUME_STEP_PCT;
+        vol = vol < 0 ? 0 : (vol > 100 ? 100 : vol);
+        s_crown_up |= s_detents > 0;
+        s_detents = 0;
+        s_crown_vol = vol;
+        s_crown_us = now;
+        muse_audio_set_volume(vol);
+        muse_state_poke();
+        muse_ui_show_volume_hint(vol);
+    } else if (s_crown_vol >= 0 && now - s_crown_us >= CROWN_SAVE_US) {
+        int vol = s_crown_vol;
+        bool up = s_crown_up;
+        s_crown_vol = -1;
+        s_crown_up = false;
+        if (vol != muse_settings_volume()) {
+            muse_settings_set_volume(vol);
+        }
+        bool on = muse_settings_speaker_on();
+        if ((vol == 0 && on) || (up && vol > 0 && !on)) {
+            muse_settings_set_speaker_on(vol > 0);
+        }
+    }
+}
+
 static unsigned poll_buttons(void)
 {
     unsigned ev = muse_gpio_button_poll(&s_talk) | (muse_gpio_button_poll(&s_aux) << 2);
@@ -874,30 +910,20 @@ static unsigned poll_buttons(void)
         int count = 0;
         if (pcnt_unit_get_count(s_knob, &count) == ESP_OK) {
             int detents = (count - s_enc_last) / ENC_COUNTS_PER_DETENT;
-            if (detents != 0) {
-                s_enc_last += detents * ENC_COUNTS_PER_DETENT;
-                int vol = muse_settings_volume() + detents * ENC_VOLUME_STEP_PCT;
-                if (vol < 0) {
-                    vol = 0;
-                } else if (vol > 100) {
-                    vol = 100;
-                }
-                if (vol != muse_settings_volume()) {
-                    muse_settings_set_volume(vol);
-                }
-                /* As the volume swipe: 0 mutes, turning up unmutes. */
-                bool on = muse_settings_speaker_on();
-                if ((vol == 0 && on) || (detents > 0 && !on)) {
-                    muse_settings_set_speaker_on(vol > 0);
-                }
-                muse_state_poke();
-                muse_ui_show_volume_hint(vol);
-            }
+            s_enc_last += detents * ENC_COUNTS_PER_DETENT;
+            s_detents += detents;
             if (count >= 40 || count <= -40) {
                 pcnt_unit_clear_count(s_knob);
                 s_enc_last -= count;
             }
         }
+    }
+    /* The crown's work waits while a key is down or just changed, so a press
+     * is debounced and reported on schedule: pairing binds it to the prompt
+     * showing when it's reported (muse_link.c). */
+    if (!ev && gpio_get_level(TALK_GPIO) != 0 && gpio_get_level(AUX_GPIO) != 0 &&
+        gpio_get_level(RETURN_GPIO) != 0) {
+        crown_apply();
     }
     return ev;
 }
