@@ -644,6 +644,7 @@ public final class MainActivity extends Activity
             g.fpsOverride = getIntent() != null ? getIntent().getIntExtra("vfps", 0) : 0;
             g.audioParams = getIntent() != null ? getIntent().getIntExtra("aparams", 3) : 3;   /* 2 full 251-byte LL packets (495 + 4 L2CAP + 3 ATT): 512 adds a 17-byte third packet and measured ~20% slower */
             g.useL2cap = l2cap;
+            g.benchSecs = benchSecs;   /* bench: the throughput test, once the link is set up */
             link = g;
         } else {
             link = new WifiLink(this, this);
@@ -1640,8 +1641,7 @@ public final class MainActivity extends Activity
             }, 1500);
         }
         if (g != null && benchSecs > 0) {
-            g.benchReceive(benchSecs);
-            return;
+            return;   /* a bench connection streams nothing: its test started with the link (GadgetLink.benchSecs) */
         }
         ui.post(() -> {
             if (from != link) {

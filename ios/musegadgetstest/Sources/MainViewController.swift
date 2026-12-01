@@ -307,6 +307,7 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
             let g = GadgetLink(listener: self)
             g.airCap = Int64(air)
             g.bufferOverride = Int64(Extras.int("vbuf", 0))   /* bench: a small gadget's ring */
+            g.benchSecs = benchSecs   /* bench: the throughput test, once the link is ready */
             g.writeMax = wmax
             g.useL2cap = l2cap
             /* The token proof with the key pasted for the gadget (UI tab), every connection; only the
@@ -950,9 +951,8 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
                     self.toggleTone()
                 }
             }
-            if let g = bleLink, benchSecs > 0 {
-                g.benchReceive(benchSecs)
-                return
+            if bleLink != nil && benchSecs > 0 {
+                return   /* a bench connection streams nothing: its test started with the link (GadgetLink.benchSecs) */
             }
             if link is GadgetLink {
                 ui.gadgetChosen(address: link.connectedAddress(), name: link.gadgetName())

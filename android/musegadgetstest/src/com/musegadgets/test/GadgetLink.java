@@ -171,6 +171,9 @@ final class GadgetLink extends VideoLink {
     volatile long bufferOverride;
     volatile int fpsOverride;
     volatile int audioParams = 3;   /* --ei vfps N: the same for its frame rate */
+    /* Bench (--ei bench SECS): the receive throughput test, run on each connection once it's set up, whether or
+     * not the gadget shows video (one without video never reports capabilities). */
+    volatile int benchSecs;
     private Thread sender;
 
     /* Stats. */
@@ -733,6 +736,9 @@ final class GadgetLink extends VideoLink {
         sendControl(new byte[] {(byte) Mg.CMD_REQUEST_STATUS});
         sendControl(new byte[] {(byte) Mg.CMD_STREAM_VIDEO, (byte) Mg.V_REQUEST_CAPABILITIES});
         l.onStatus("Connected, MTU " + mtu);
+        if (benchSecs > 0) {
+            benchReceive(benchSecs);
+        }
     }
 
     private boolean subscribe(BluetoothGatt g, BluetoothGattCharacteristic c) {
@@ -1439,16 +1445,30 @@ final class GadgetLink extends VideoLink {
         return g != null ? g.getDevice().getBondState() : -1;
     }
 
-    /** Bench: device_action throughput_test receive for secs; writes as fast as Android takes them. */
+    /**
+     * Bench: device_action throughput_test receive for secs on this connection; writes as fast as Android takes
+     * them. The gadget times the test from its start, so this thread writes the start just before the first test
+     * packet.
+     */
     void benchReceive(int secs) {
+        BluetoothGatt g0 = gatt;
         new Thread(() -> {
-            sendControl(new byte[] {30, 11, 2, (byte) secs, (byte) (secs >> 8)});
-            sendControl(new byte[] {(byte) Mg.CMD_CHANGE_DATA_TYPE, 20});
             SystemClock.sleep(1500);   /* the L2CAP channel opens meanwhile */
             BluetoothGatt g = gatt;
+            BluetoothGattCharacteristic ctl = control;
+            if (g == null || g != g0 || ctl == null) {
+                return;   /* that connection is gone */
+            }
             int n = cocOut != null ? 2048 : Math.min(writeMax, mtu - 3);
             Log.i(TAG, "bench over " + (cocOut != null ? "L2CAP" : "GATT") + ", " + n + " B writes");
-            long end = SystemClock.elapsedRealtime() + secs * 1000L, t0 = SystemClock.elapsedRealtime();
+            synchronized (lock) {
+                if (!write(g, ctl, new byte[] {30, 11, 2, (byte) secs, (byte) (secs >> 8)})
+                        || !write(g, ctl, new byte[] {(byte) Mg.CMD_CHANGE_DATA_TYPE, 20})) {
+                    Log.w(TAG, "bench: the start wasn't written");
+                    return;
+                }
+            }
+            long t0 = SystemClock.elapsedRealtime(), end = t0 + secs * 1000L;
             long bytes = 0;
             int seq = 0;
             while (SystemClock.elapsedRealtime() < end && g != null) {

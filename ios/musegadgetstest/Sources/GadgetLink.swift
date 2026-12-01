@@ -130,6 +130,9 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
     private var creditAvail: Int64 = 0, creditRecv: Int64 = 0
     /* Bench (-vbuf N): treat the gadget's ring as N bytes (frame caps, credits), to try a small gadget's limits on a big one. */
     var bufferOverride: Int64 = 0
+    /* Bench (-bench SECS): the receive throughput test, run on each connection once it's ready, whether or not
+     * the gadget shows video (one without video never reports capabilities). */
+    var benchSecs = 0
     private var maxAhead: Int64 = 16384
     private var bufferSize: Int64 = 65536
     private var lastRecv: Int64 = -1, lastRecvMs: Int64 = 0
@@ -562,6 +565,9 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         sendControl(Data([Mg.cmdRequestStatus]))
         sendControl(Data([Mg.cmdStreamVideo, Mg.vRequestCapabilities]))
         listener?.onStatus("Connected to \(perName) over BLE")
+        if benchSecs > 0 {
+            benchReceive(benchSecs)
+        }
     }
 
     /* The gadget's GAP name read after connecting (it replaces iOS's cached one). */
@@ -974,7 +980,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         return m
     }
 
-    /* Waits (at most maxMs) until the Control messages queued so far are written, before a close. */
+    /* Waits (at most maxMs) until the Control messages queued so far are written. */
     func flushControl(maxMs: Int) {
         let until = Date().addingTimeInterval(Double(maxMs) / 1000)
         lock.lock()
@@ -1071,18 +1077,23 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         return out
     }
 
-    /* Bench: device_action throughput_test receive for secs; writes as fast as iOS takes them. */
+    /* Bench: device_action throughput_test receive for secs on this connection; writes as fast as iOS takes them.
+     * The gadget times the test from its start, so the start goes out (written) just before the first test packet. */
     func benchReceive(_ secs: Int) {
+        lock.lock()
+        let ep = epoch
+        lock.unlock()
         Thread.detachNewThread { [self] in
-            sendControl(Data([30, 11, 2, UInt8(secs & 0xff), UInt8(secs >> 8)]))
-            sendControl(Data([Mg.cmdChangeDataType, 20]))
             Thread.sleep(forTimeInterval: 1.5)
             lock.lock()
-            let ep = epoch, per0 = per, data0 = data
+            let per0 = per, data0 = data, same = epoch == ep
             lock.unlock()
-            guard let p = per0, let d = data0 else { return }
+            guard same, let p = per0, let d = data0 else { return }
             let n = min(writeMax, p.maximumWriteValueLength(for: .withoutResponse))
-            let end = nowMs() + Int64(secs) * 1000, t0 = nowMs()
+            sendControl(Data([30, 11, 2, UInt8(secs & 0xff), UInt8(secs >> 8)]))
+            sendControl(Data([Mg.cmdChangeDataType, 20]))
+            flushControl(maxMs: 2000)
+            let t0 = nowMs(), end = t0 + Int64(secs) * 1000
             var bytes = 0, seq = 0
             while nowMs() < end {
                 var b = Data(count: n)

@@ -54,6 +54,17 @@ enum Extras {
         return FileManager.default.fileExists(atPath: d.appendingPathComponent("bench").path)
     }
 
+    /* What a musegadgetstest://pick/<what> URL (or the old musegadgetscamera://) picks, as Android's
+     * --es pick: only with the bench marker, since any app or web page can open a URL. */
+    static func pick(from url: URL, marker: Bool = benchMarker) -> String? {
+        guard url.host == "pick", url.pathComponents.count > 1 else { return nil }
+        guard marker else {
+            mlog("pick URL ignored: no Documents/bench (the bench marker)")
+            return nil
+        }
+        return url.pathComponents[1]
+    }
+
     static func has(_ k: String) -> Bool {
         UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[k] != nil
     }
