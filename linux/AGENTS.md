@@ -127,11 +127,11 @@ root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
-keep it that way.
-It writes files from a pipe with `write_root_file` (a new root-only file
-beside the target, then a rename), never `install /dev/stdin`, which uutils'
-install (Ubuntu 26.04) refuses over an existing file. Root runs everything under `/opt/musegadget`, so the
-installer never runs a file there that another account could have changed.
+keep it that way. It writes files from a pipe with `write_root_file` (a new
+root-only file beside the target, then a rename), never `install /dev/stdin`,
+which uutils' install (Ubuntu 26.04) refuses over an existing file. Root runs
+everything under `/opt/musegadget`, so the installer never runs a file there
+that another account could have changed.
 To move to a new uv, update `UV_VERSION` and both checksums for each target
 in `uv_release`, from the release's `.sha256` files and the binaries in the
 archives. `tests/test_install_sh.py` checks that each target has both.

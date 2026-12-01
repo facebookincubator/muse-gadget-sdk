@@ -4189,7 +4189,8 @@ static bool tp_pump(mg_proto_t *p)
             break;
         }
         mg_tp_fill(pkt, n, p->tp.seq);
-        if (!send_data(p, pkt, n)) {
+        /* The replies waiting go first: the change_data_type that names these packets can be among them. */
+        if (!ctlq_flush(p) || !send_data(p, pkt, n)) {
             /* The stack is full: next time round, unless it has taken nothing for MG_TP_STALL_MS. */
             uint32_t since = p->tp.c.packets ? p->tp.c.last_ms : p->tp.start_ms;
             if (now_ms(p) - since >= MG_TP_STALL_MS) {

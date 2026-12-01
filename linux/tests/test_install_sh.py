@@ -945,7 +945,7 @@ install() {{
     fi
     command install "${{args[@]}}"
 }}
-chown() {{ echo "chown $1 ${{3##*/}}" >>"{tmp_path}/owners"; }}
+chown() {{ echo "chown $1 ${{2##*/}}" >>"{tmp_path}/owners"; }}
 tee() {{ ls -ln -- "$2" | cut -c1-10 >>"{tmp_path}/modes"; command tee "$@"; }}
 {f'{fail}() {{ return 1; }}' if fail else ''}
 PROXY_DIR="{folder}" PROXY_DROPIN="{folder}/proxy.conf" PROXY_ENV="{folder}/proxy.env"

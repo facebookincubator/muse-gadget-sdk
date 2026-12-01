@@ -149,8 +149,8 @@ write_root_file() (
     trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp" </dev/null; fi' EXIT
     ! as_root test -d "$dest" </dev/null || die "couldn't write $dest: it is a directory."
     tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX" </dev/null)" || die "couldn't write $dest."
-    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 -- "$tmp" </dev/null &&
-        as_root chmod "$mode" -- "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
+    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 "$tmp" </dev/null &&
+        as_root chmod "$mode" "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
         die "couldn't write $dest."
     tmp=""
 )

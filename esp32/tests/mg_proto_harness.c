@@ -1738,6 +1738,30 @@ static void test_throughput(void)
         worker_run(&p);
         mg_proto_disconnect(&p);
     }
+    /* A send start with replies waiting: its change_data_type, behind them, goes out before any packet. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    ble_control_hex(&p, "1e 0b 01 0000");
+    notify_fails = false;
+    data_next = 0;
+    CHECK(mg_proto_pump(&p));   /* the worker's send run, before its reply pump */
+    int cdt = -1, first_data = -1;
+    for (int i = 0; i < nnotes; i++) {
+        if (cdt < 0 && note_is(i, MG_CH_CONTROL, "08 14")) {
+            cdt = i;
+        }
+        if (first_data < 0 && notes[i].ch == MG_CH_DATA) {
+            first_data = i;
+        }
+    }
+    CHECK(cdt >= 0 && first_data > cdt);
+    ble_control_hex(&p, "1e 0b 00");
+    mg_proto_disconnect(&p);
 
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps
      * feeding its watchdog), and the run ends MG_TP_STALL_MS after the last packet the link took. */
