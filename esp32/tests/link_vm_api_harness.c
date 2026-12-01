@@ -69,6 +69,7 @@ static int g_request_count;
 static unsigned g_auth_fail_mask;   // bit n: the nth Authorization set fails
 static unsigned g_auth_sets;
 static int g_live_clients;
+static int g_max_redirection_count;   // the last client's config
 
 static void fail_at(const char *file, int line, const char *fmt, ...) {
     va_list ap;
@@ -178,6 +179,7 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     struct fake_esp_http_client *client = calloc(1, sizeof(*client));
     CHECK(client != NULL, "calloc client failed");
     client->config = *config;
+    g_max_redirection_count = config->max_redirection_count;
     copy_cstr(client->request.url, sizeof(client->request.url), config->url);
     client->request.method = config->method;
     g_live_clients++;
@@ -472,6 +474,7 @@ static void test_redirect_within_the_origin_is_followed(void) {
     for (int i = 0; i < 6; i++) fake_queue_redirect(307, "https://api.muse.ai/device_token/mint");
     CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "a redirect loop should fail");
     CHECK(g_request_count == 6, "request count=%d", g_request_count);
+    CHECK(g_max_redirection_count == 6, "ESP-IDF's limit should be one past ours, not %d", g_max_redirection_count);
 
     // A 3xx whose body is cut short isn't followed or retried.
     fake_reset();

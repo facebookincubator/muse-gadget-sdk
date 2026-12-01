@@ -997,6 +997,14 @@ PROXY="http://other.example:8080"; save_proxy; SDK_TOKEN=mgst_second; save_sdk_t
         assert "mgst_" not in result.stdout + result.stderr
 
 
+def test_a_directory_in_the_files_place_is_refused(tmp_path):
+    (tmp_path / "state" / "sdk_token").mkdir(parents=True)
+    result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"')
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert "it is a directory" in result.stderr
+    assert sorted(p.name for p in (tmp_path / "state").rglob("*")) == ["sdk_token"]
+
+
 @pytest.mark.parametrize("fail", ["tee", "chmod", "mv"])
 def test_a_failed_write_keeps_the_old_file_and_leaves_nothing(tmp_path, fail):
     token = tmp_path / "state" / "sdk_token"

@@ -142,14 +142,16 @@ as_root() {
 # there (uutils' install, Ubuntu 26.04's coreutils, can't copy /dev/stdin over
 # an existing file): first into a new file beside it that only root can read,
 # then renamed over it. The input may be a secret: it never reaches a command
-# line or a file another account can read. A subshell, so its cleanup trap
-# never replaces the caller's.
+# line or a file another account can read, and only tee reads it. A subshell,
+# so its cleanup trap never replaces the caller's.
 write_root_file() (
     mode="$1" dest="$2" tmp=""
-    trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp"; fi' EXIT
-    tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX")" || die "couldn't write $dest."
-    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 -- "$tmp" && as_root chmod "$mode" -- "$tmp" &&
-        as_root mv -f -- "$tmp" "$dest"; } || die "couldn't write $dest."
+    trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp" </dev/null; fi' EXIT
+    ! as_root test -d "$dest" </dev/null || die "couldn't write $dest: it is a directory."
+    tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX" </dev/null)" || die "couldn't write $dest."
+    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 -- "$tmp" </dev/null &&
+        as_root chmod "$mode" -- "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
+        die "couldn't write $dest."
     tmp=""
 )
 
