@@ -149,21 +149,80 @@ int main(int argc,char **argv) {
 }
 '''
 
+BUILTIN = r"""
+#include <assert.h>
+#include <string.h>
+#include "motion.c"
+/* The symbols ESP-IDF's EMBED_FILES makes for avatar_motion.mav. */
+__asm__(".data\n.globl _binary_avatar_motion_mav_start\n_binary_avatar_motion_mav_start:\n.incbin \"" PACK "\"\n"
+        ".globl _binary_avatar_motion_mav_end\n_binary_avatar_motion_mav_end:\n.byte 0\n.text\n");
+static int64_t clock_us=1000000;
+static int allocations,decoded,mounts;
+struct muse_vdec {int width,height;};
+static uint8_t y_plane[240*240],uv_plane[120*120];
+static void (*queued)(void *);
+static muse_avatar_source_t selected=MUSE_AVATAR_PERSONAL;
+muse_mode_t muse_state_mode(float *time) {(void)time;return MUSE_MODE_IDLE;}
+bool muse_state_asleep(void) {return false;}
+bool muse_voice_in_call(void) {return false;}
+int64_t esp_timer_get_time(void) {return clock_us;}
+muse_avatar_source_t muse_avatar_source(void) {return selected;}
+bool muse_avatar_personal_allowed(void) {return selected==MUSE_AVATAR_PERSONAL;}
+bool muse_avatar_files_mount(void) {mounts++;return true;}
+bool muse_avatar_files_space(size_t bytes) {(void)bytes;return true;}
+void *heap_caps_malloc(size_t bytes,unsigned caps) {(void)caps;void *p=malloc(bytes);if(p)allocations++;return p;}
+void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {(void)caps;void *p=calloc(n,bytes);if(p)allocations++;return p;}
+void heap_caps_free(void *p) {if(p){allocations--;free(p);}}
+size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return 64*1024*1024;}
+void vTaskDeleteWithCaps(TaskHandle_t task) {(void)task;}
+BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps) {
+    (void)name;(void)stack;(void)arg;(void)priority;(void)task;(void)core;(void)caps;queued=fn;return pdPASS;
+}
+muse_vdec_t *muse_vdec_open(uint8_t codec,int w,int h) {(void)codec;muse_vdec_t *d=malloc(sizeof(*d));assert(d);d->width=w;d->height=h;return d;}
+void muse_vdec_limit_refs(muse_vdec_t *d,unsigned refs) {(void)d;(void)refs;}
+void muse_vdec_close(muse_vdec_t *d) {free(d);}
+muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t len,muse_pic_t *pic) {
+    assert(d && data && len);decoded++;clock_us+=20000;
+    *pic=(muse_pic_t){y_plane,uv_plane,uv_plane,d->width,d->width/2,d->width,d->height,0,NULL,0,0};return MUSE_VDEC_PICTURE;
+}
+void vTaskDelay(TickType_t ticks) {clock_us+=(int64_t)ticks*1000;atomic_store(&s_last_ui,clock_us);if(decoded>=6)selected=MUSE_AVATAR_BUILTIN;}
+int main(int argc,char **argv) {
+    assert(argc==2);bool valid=atoi(argv[1]);
+    /* Any paired binding and source: the built-in pack names neither. */
+    uint8_t source[32],binding[32];memset(source,0xA5,32);memset(binding,0x5A,32);
+    muse_pose_t pose={.mode=MUSE_MODE_IDLE,.happy=1};
+    muse_avatar_motion_tick(&pose);assert(!queued); /* unpaired: nothing starts */
+    muse_avatar_motion_bind(source,binding);muse_avatar_motion_tick(&pose);
+    assert(queued);queued(NULL);
+    /* Never the installed pack: no files access either way. */
+    assert(!mounts && !allocations && !atomic_load(&s_running));
+    if(valid) assert(decoded>=6 && !atomic_load(&s_failed));
+    else assert(!decoded && atomic_load(&s_failed)); /* refused before the decoder sees a byte */
+    puts("PASS built-in pack");
+}
+"""
+
+def stage_motion(stage):
+    """The production worker with fake platform headers, as motion.c in stage. The empty
+    pack setting is what Kconfig writes by default: nothing may depend on optimization to
+    drop the built-in pack's symbols (GCC keeps them at -O0)."""
+    (stage / 'fakes.h').write_text(FAKES)
+    for name in ('muse_pixel.h', 'muse_state.h', 'muse_voice.h', 'muse_vstream.h', 'esp_heap_caps.h', 'esp_timer.h',
+                 'freertos/FreeRTOS.h', 'freertos/task.h', 'freertos/timers.h', 'freertos/idf_additions.h'):
+        path = stage / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#include "fakes.h"\n')
+    for name in ('muse_avatar_motion.h', 'muse_avatar.h', 'muse_avatar_render.h', 'muse_avatar_pack.h', 'muse_vdec.h', 'muse_mem.h'):
+        shutil.copyfile(MUSE / name, stage / name)
+    (stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS_PACK ""\n')
+    source = (MUSE / 'muse_avatar_motion.c').read_text().replace('"/files/.muse-avatar-v1/motion.dat"', '"' + str(stage / 'pack.dat') + '"')
+    (stage / 'motion.c').write_text(source)
+
 class AvatarMotionRuntime(unittest.TestCase):
     def test_worker_transitions_and_frame_pacing(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
-            (stage / 'fakes.h').write_text(FAKES)
-            for name in ('muse_pixel.h', 'muse_state.h', 'muse_voice.h', 'muse_vstream.h', 'esp_heap_caps.h', 'esp_timer.h',
-                         'freertos/FreeRTOS.h', 'freertos/task.h', 'freertos/timers.h', 'freertos/idf_additions.h'):
-                path = stage / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('#include "fakes.h"\n')
-            for name in ('muse_avatar_motion.h', 'muse_avatar.h', 'muse_avatar_render.h', 'muse_avatar_pack.h', 'muse_vdec.h'):
-                shutil.copyfile(MUSE / name, stage / name)
-            (stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
-            source = (MUSE / 'muse_avatar_motion.c').read_text().replace('"/files/.muse-avatar-v1/motion.dat"', '"' + str(stage / 'pack.dat') + '"')
-            (stage / 'motion.c').write_text(source)
+            stage_motion(stage)
             (stage / 'test.c').write_text(HARNESS)
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             (stage / 'pack.dat').write_bytes(bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8}))
@@ -175,3 +234,22 @@ class AvatarMotionRuntime(unittest.TestCase):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
                         env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+
+    def test_built_in_pack(self):
+        """CONFIG_MUSE_AVATAR_ANIMATIONS_PACK: plays for any paired binding, never reads the
+        installed pack, and a corrupt one is refused before decoding."""
+        unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
+        good = clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8})
+        for valid, pack in ((1, good), (0, good[:-1] + bytes([good[-1] ^ 1]))):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp:
+                stage = Path(tmp)
+                stage_motion(stage)
+                (stage / 'test.c').write_text(BUILTIN)
+                (stage / 'built-in.mav').write_bytes(pack)
+                exe = str(stage / 'motion')
+                subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-D_POSIX_C_SOURCE=200809L',
+                    '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
+                    '-fsanitize=address,undefined', '-DMUSE_AVATAR_BUILTIN_PACK=1', '-DPACK="%s"' % (stage / 'built-in.mav'),
+                    '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
+                subprocess.run([exe, str(valid)], check=True, timeout=10,
+                    env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

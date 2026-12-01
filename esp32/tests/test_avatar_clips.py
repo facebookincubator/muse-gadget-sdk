@@ -147,6 +147,19 @@ class AvatarClips(unittest.TestCase):
             self.assertEqual(len(units),16)
             path=Path(tmp)/'real.mav';path.write_bytes(clips.make_pack(bytes(32),{'idle':units,'working':units}))
             self.run_harness(self.compile(tmp,DECODE,True),path)
+    def test_unbound_conversion_for_a_built_in_pack(self):
+        if not shutil.which('ffmpeg'):self.skipTest('ffmpeg required for actual conversion integration')
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','testsrc2=size=480x480:rate=24',
+                '-t','1','-an','-c:v','libx264','-profile:v','high','-pix_fmt','yuv420p',str(directory/'idle.mp4')],check=True,capture_output=True)
+            # No manifest, and a clip that isn't there is left out.
+            clips.convert(directory,directory/'built-in.mav',['idle','working'],240,16,'ffmpeg',unbound=True)
+            data=(directory/'built-in.mav').read_bytes()
+            self.assertEqual(data[:8],b'MAVPK01\0')
+            self.assertEqual(data[28:60],bytes(32))
+            self.assertEqual(int.from_bytes(data[20:24],'little'),1)
+            self.run_harness(self.compile(tmp,DECODE,True),directory/'built-in.mav')
     def test_usb_export_busy_retry_and_exact_range_eof(self):
         data=bytes(range(256))*32
         class Board:
@@ -198,6 +211,13 @@ int main(void) {
     assert(avatar_clip_refs_parse(good,strlen(good),&refs));
     assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
     assert(!refs.path[MUSE_CLIP_WAKING][0]);assert(!strcmp(refs.path[MUSE_CLIP_WORKING],AV "variant=working&media=video&appearance=dark"));
+    /* Renditions are for stills: clips stay as given, the identity asks for the still's WebP copy, and
+     * the pack binding hashes the still's own URL (avatar_identity_source_len), as avatar sync's does. */
+    const char *copies="{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{" STILL ",\"still_renditions\":{\"sizes\":[128,256,512],\"formats\":[\"webp\",\"jpeg\"]},\"video_variants\":{\"idle\":{\"light\":\"" AV "variant=idle&media=video&appearance=light\"}}}}}";
+    assert(avatar_clip_refs_parse(copies,strlen(copies),&refs));
+    assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
+    assert(!strcmp(refs.identity.path,AV "variant=base&media=image&appearance=light&size=512&format=webp"));
+    assert(avatar_identity_source_len(refs.identity.path)==strlen(AV "variant=base&media=image&appearance=light"));
     const char *missing="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":42}}}}";
     assert(!avatar_clip_refs_parse(missing,strlen(missing),&refs));
     const char *file="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"workspace/idle.mp4\"}}}}}";

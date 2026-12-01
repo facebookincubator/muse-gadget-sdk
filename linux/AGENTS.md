@@ -55,7 +55,7 @@ pairing and control protocols, so the same app pairs either.
 | `config.py` | Device state: the state directory, its JSON files and the SDK token |
 | `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd unit, the OpenRC service script, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 

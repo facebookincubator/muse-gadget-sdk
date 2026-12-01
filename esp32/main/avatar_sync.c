@@ -84,7 +84,8 @@ static void motion_binding(const avatar_identity_t *id) {
     if (id) {
         mbedtls_md_context_t ctx; mbedtls_md_init(&ctx);
         if (mbedtls_md_setup(&ctx,mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),0) ||
-            mbedtls_md_starts(&ctx) || mbedtls_md_update(&ctx,(const uint8_t *)id->path,strlen(id->path)+1) ||
+            mbedtls_md_starts(&ctx) || mbedtls_md_update(&ctx,(const uint8_t *)id->path,avatar_identity_source_len(id->path)) ||
+            mbedtls_md_update(&ctx,(const uint8_t *)"",1) ||
             mbedtls_md_update(&ctx,(const uint8_t *)id->revision,strlen(id->revision)) || mbedtls_md_finish(&ctx,key)) id=NULL;
         mbedtls_md_free(&ctx);
     }
@@ -144,7 +145,7 @@ static void probe_task(void *arg) {
     /* Bounded by the request's 10 s deadline; a timeout frees the buffer. */
     const avatar_request_ops_t ops = {noise_ctrl_req_open_gadget_api, noise_ctrl_req_cancel,
                                       request_alloc, heap_caps_free, esp_timer_get_time,
-                                      request_yield, probe_stop};
+                                      request_yield, probe_stop, NULL};
     avatar_response_t *r = avatar_request_get(AVATAR_IDENTITY_PATH, NULL, IDENTITY_MAX, 0, &ops);
     cJSON *root = r && r->status == 200 ? cJSON_ParseWithLength((const char *)r->body, r->len) : NULL;
     cJSON *shape = root ? schema(root, 0) : NULL;
@@ -251,15 +252,22 @@ static bool cancelled(unsigned generation) {
 static void *request_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || muse_state_asleep() || busy(); }
 static void request_yield(void) { vTaskDelay(pdMS_TO_TICKS(20)); }
-/* Every avatar request goes to the VM's Gadget API. */
+/* Every avatar request goes to the VM's Gadget API, and its reply keeps its ETag. */
+static const avatar_request_ops_t s_ops = {noise_ctrl_req_open_gadget_api, noise_ctrl_req_cancel,
+                                           request_alloc, heap_caps_free, esp_timer_get_time,
+                                           request_yield, request_stop, noise_ctrl_req_open_gadget_api_hdr};
 static avatar_response_t *get(const char *path, const char *const *headers, size_t cap, unsigned generation) {
-    const avatar_request_ops_t ops = {noise_ctrl_req_open_gadget_api, noise_ctrl_req_cancel,
-                                      request_alloc, heap_caps_free, esp_timer_get_time,
-                                      request_yield, request_stop};
-    return avatar_request_get(path, headers, cap, generation, &ops);
+    return avatar_request_get(path, headers, cap, generation, &s_ops);
 }
-/* path is the still's Gadget API URL, checked by avatar_identity_parse. */
-static uint8_t *fetch_webp(const char *path, unsigned generation, size_t *len) {
+/* path is the still's Gadget API URL, checked by avatar_identity_parse. known is
+ * the ETag of the image shown, or "": a 304 to the first piece sets *unchanged
+ * and returns NULL, and a 202 (a copy still being made) sets *pending and
+ * *retry_after. etag gets the first piece's ETag when it's one to keep (or
+ * stays ""). Every later piece has to carry the first's: a still replaced
+ * mid-download fails this round instead of mixing two images. */
+static uint8_t *fetch_webp(const char *path, const char *known, char etag[sizeof(s_identity.etag)],
+                           bool *unchanged, bool *pending, unsigned *retry_after, unsigned generation, size_t *len) {
+    char first[sizeof(s_identity.etag)] = "";   /* as the first piece sent it, kept or not */
     if (!avatar_identity_url_ok(path, sizeof(s_identity.path))) return NULL;
     char *url = strdup(path);
     if (!url) return NULL;
@@ -270,11 +278,20 @@ static uint8_t *fetch_webp(const char *path, unsigned generation, size_t *len) {
     while (!cancelled(generation) && !muse_state_asleep() && !busy() && esp_timer_get_time() < deadline) {
         size_t want = total && total - offset < chunk ? total - offset : chunk;
         char range[64]; snprintf(range, sizeof(range), "bytes=%u-%u", (unsigned)offset, (unsigned)(offset + want - 1));
-        const char *headers[] = {"Range", range, NULL};
+        const char *headers[5];
+        avatar_identity_piece_headers(range, offset, known, headers);
+        bool asked_unchanged = offset == 0 && headers[2];
         atomic_fetch_add(&s_file_reads, 1);
-        avatar_response_t *r = get(url, headers, want, generation);
+        avatar_response_t *r = avatar_request_get_status(url, headers, want, generation, &s_ops);
         if (!r) break;
-        bool ok = r->len > 0 && (r->status == 206 || (r->status == 200 && offset == 0));
+        avatar_piece_t piece = avatar_identity_piece_reply(r->status, offset, asked_unchanged, first, r->etag);
+        if (piece == AVATAR_PIECE_UNCHANGED) { *unchanged = true; avatar_request_release(r); break; }
+        if (piece == AVATAR_PIECE_PENDING) { *pending = true; *retry_after = r->retry_after_s; avatar_request_release(r); break; }
+        if (offset == 0) {
+            memcpy(first, r->etag, sizeof(first));
+            if (avatar_identity_etag_ok(r->etag)) memcpy(etag, r->etag, strlen(r->etag) + 1);
+        }
+        bool ok = piece == AVATAR_PIECE_TAKE && r->len > 0;
         if (ok && !encoded) {
             ok = r->len >= 12 && !memcmp(r->body, "RIFF", 4) && !memcmp(r->body + 8, "WEBP", 4);
             if (ok) {
@@ -381,7 +398,7 @@ static bool cache_save(image_t *image, const avatar_identity_t *identity, unsign
     }
     return false;
 }
-static bool sync_once(unsigned generation) {
+static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after) {
     uint32_t content_epoch = atomic_load(&s_content_epoch);
     int64_t started = esp_timer_get_time();
     atomic_fetch_add(&s_identity_reads, 1);
@@ -401,10 +418,32 @@ static bool sync_once(unsigned generation) {
         atomic_store(&s_status, "Up to date"); return true;
     }
     size_t len = 0;
-    uint8_t *bytes = fetch_webp(identity.path, generation, &len);
+    bool unchanged = false;
+    const char *known = avatar_identity_known_etag(&s_identity, s_image != NULL, identity.path);
+    uint8_t *bytes = fetch_webp(identity.path, known, identity.etag, &unchanged, pending, retry_after, generation, &len);
+    if (unchanged) {
+        /* A 304: the still shown is current. Keep it, and note the new revision. */
+        memcpy(identity.etag, s_identity.etag, sizeof(identity.etag));
+        /* Path and ETag are the shown image's, so only a new revision needs the
+         * checkpoint: an identity without one gets a 304 on every poll. */
+        if (s_image_saved && strcmp(identity.revision, s_identity.revision) && !busy() && !cancelled(generation)) {
+            avatar_cache_header_t h;
+            avatar_cache_header_init(&h, s_cache_sequence, s_image->view.data.width, s_image->view.data.height,
+                                     s_binding, &identity, s_image->view.data.pixels);
+            if (avatar_cache_identity_write(CACHE_META, CACHE_META_TMP, &h)) {
+                cached_identity(&identity); atomic_fetch_add(&s_cache_writes, 1);
+            }
+        }
+        if (cancelled(generation)) return false;
+        s_identity = identity; motion_binding(&s_identity);
+        atomic_store(&s_last_ms, (int)((esp_timer_get_time() - started) / 1000));
+        atomic_store(&s_status, s_image_saved ? "Up to date" : "Up to date (not saved)");
+        ESP_LOGI("link.avatar", "unchanged; ms=%d", atomic_load(&s_last_ms));
+        return true;
+    }
     if (!bytes) return false;
     avatar_webp_result_t decoded;
-    bool ok = avatar_webp_decode(bytes, len, 466, AVATAR_PEAK - len - 16 * 1024, &decoded);
+    bool ok = avatar_webp_decode(bytes, len, AVATAR_WEBP_MAX_EDGE, AVATAR_PEAK - len - 16 * 1024, &decoded);
     heap_caps_free(bytes);
     atomic_store(&s_last_peak, decoded.peak_bytes + len + 16 * 1024);
     if (!ok) {
@@ -418,7 +457,8 @@ static bool sync_once(unsigned generation) {
                 !memcmp(image->view.data.pixels, s_image->view.data.pixels, (size_t)decoded.width * decoded.height * 2);
     bool saved = same ? s_image_saved : cache_save(image, &identity, generation);
     if (same && saved && !busy() && !cancelled(generation) &&
-        (strcmp(identity.path, s_identity.path) || strcmp(identity.revision, s_identity.revision))) {
+        (strcmp(identity.path, s_identity.path) || strcmp(identity.revision, s_identity.revision) ||
+         strcmp(identity.etag, s_identity.etag))) {
         avatar_cache_header_t h;
         avatar_cache_header_init(&h, s_cache_sequence, decoded.width, decoded.height, s_binding, &identity, decoded.pixels);
         if (avatar_cache_identity_write(CACHE_META, CACHE_META_TMP, &h)) {
@@ -440,6 +480,7 @@ static void worker_task(void *arg) {
     (void)arg;
     int64_t next = 0;
     unsigned retry_s = 60;
+    unsigned pending_streak = 0;
     bool loaded = false, connected = false;
     avatar_webp_set_budget(AVATAR_PEAK);
     for (;;) {
@@ -459,7 +500,7 @@ static void worker_task(void *arg) {
             if (!have || !s_have_binding || memcmp(current, s_binding, 32)) {
                 atomic_fetch_add(&s_content_epoch, 1);
                 publish(NULL); memset(&s_identity, 0, sizeof(s_identity)); loaded = false;
-                s_cache_slot = -1; s_cache_sequence = 0; next = 0;
+                s_cache_slot = -1; s_cache_sequence = 0; next = 0; pending_streak = 0;
             }
             s_have_binding = have;
             if (have) memcpy(s_binding, current, 32);
@@ -476,9 +517,15 @@ static void worker_task(void *arg) {
         if (s_have_binding && online && !muse_state_asleep() && !busy() &&
             (esp_timer_get_time() >= next || (jobs & JOB_REFRESH))) {
             atomic_store(&s_status, "Updating");
-            bool ok = sync_once(generation);
+            bool pending = false;
+            unsigned retry_after = 0;
+            bool ok = sync_once(generation, &pending, &retry_after);
+            unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);
             if (ok) { atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000; }
-            else {
+            else if (wait && !cancelled(generation) && !muse_state_asleep() && !busy()) {
+                /* The copy is being made: try again after its Retry-After. */
+                next = esp_timer_get_time() + (int64_t)wait * 1000000;
+            } else {
                 atomic_store(&s_status, s_image ? "Using saved avatar" : "Unavailable");
                 if (cancelled(generation) || muse_state_asleep() || busy()) next = 0;
                 else {

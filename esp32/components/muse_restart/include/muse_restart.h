@@ -125,6 +125,9 @@ const char *muse_restart_why_name(muse_restart_why_t why);
  * failure (a stuck panel, a BLE stack that won't stop) stays a plain
  * esp_restart(), so a loop of them still counts as one. */
 void muse_restart(muse_restart_why_t why) __attribute__((noreturn));
+/* The stack of a task that may call muse_restart(): the pre step, a log line
+ * and esp_restart()'s shutdown handlers (the radios) all run on it. */
+#define MUSE_RESTART_TASK_STACK 4096
 /* A step muse_restart() runs first, once (mg_ble closes the phone's link
  * cleanly so it sees the restart at once); it must return within ~300 ms. */
 void muse_restart_set_pre(void (*fn)(void));
