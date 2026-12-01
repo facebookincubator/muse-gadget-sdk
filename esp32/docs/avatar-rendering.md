@@ -30,9 +30,9 @@ The authenticated Muse identity and canonical still feed avatar sync and its pri
 
 Idle clips must loop, and absent or invalid mode clips retain the personal still fallback. Voice states and screen sleep suspend decoding; wake resumes the saved pack. Conversion of phone MP4 assets into the supported constrained-baseline stream remains necessary. No camera view, video network listener, anatomical rig or per-frame alpha is added. See [avatar sources and animation constraints](avatar-sources.md).
 
-### Pixel compiler, API and common renderer
+### Pixel compiler and common renderer
 
-[`avatar_pixel`](../../avatar_pixel/README.md) provides a Python library, CLI and self-hostable API. It contain-fits PNG/JPEG/WebP images into 64- or 96-pixel profiles, reduces the palette, optionally dithers, and emits an indexed sprite, RGB565 palette and A8 alpha. The [v1 pack contract](../../protocols/PIXEL_AVATAR.md) bounds and checks the data; there is no executable renderer or inferred face rig in a pack.
+[`avatar_pixel`](../../avatar_pixel/README.md) provides a Python library and CLI. It contain-fits PNG/JPEG/WebP images into 64- or 96-pixel profiles, reduces the palette, optionally dithers, and emits an indexed sprite, RGB565 palette and A8 alpha. The [v1 pack contract](../../protocols/PIXEL_AVATAR.md) bounds and checks the data; there is no executable renderer or inferred face rig in a pack.
 
 The shared ESP32 renderer supplies breathing, bobbing, tap feedback and subtle state tint. A new validated pack needs no firmware rebuild once feature support is installed. Normal rendering remains the default style: `pixel.on` selects pixels, `pixel.off` restores normal rendering, and `install --no-enable` updates a pack without changing the selection. No phone Settings UI is added. See [pixel build, installation and controls](pixel-avatars.md).
 
@@ -40,7 +40,7 @@ The shared ESP32 renderer supplies breathing, bobbing, tap feedback and subtle s
 
 `CONFIG_MUSE_AVATAR_WHITE_MATTE` derives an immutable display image and A8 mask from a uniformly white canonical still, preserving the original RGB565/cache bytes. It removes background-connected white, retains enclosed white details, softens the edge and composites over the canvas. Analysis runs outside frame rendering.
 
-The compiler/API offers the same opt-in treatment with `--remove-white-background` or `remove_white_background: true`; existing nonopaque RGBA is preserved. USB export can carry the pinned still's derived mask into pixel compilation. This is uniform-white matting, not general segmentation. H.264 clips remain opaque. See [background behavior, alpha export and memory limits](avatar-background.md).
+The compiler offers the same opt-in treatment with `--remove-white-background` or `remove_white_background=True`; existing nonopaque RGBA is preserved. USB export can carry the pinned still's derived mask into pixel compilation. This is uniform-white matting, not general segmentation. H.264 clips remain opaque. See [background behavior, alpha export and memory limits](avatar-background.md).
 
 ## Configuration and recovery
 
@@ -52,6 +52,6 @@ Private pixel caches bind to the stored owner and validated generation. HTTP 502
 
 ## Validation and limits
 
-Before a push, run `tools/verify_commit.sh <exact-commit>` from `esp32/` with the host packages installed. It builds the simulator, prepares pinned registry test dependencies in a clean worktree, and rejects failures or skips. Run compiler/API tests and lint from the SDK root, and build the optional P4/S3 profiles. Native sanitizer harnesses cover bounds/CRCs, alpha, strip lifetimes, cache/journal recovery and synthetic compiler-to-C packs. Hardware deployment separately requires cold-boot/offline restoration, interaction, settings and memory evidence on the target.
+Before a push, run `tools/verify_commit.sh <exact-commit>` from `esp32/` with the host packages installed. It builds the simulator, prepares pinned registry test dependencies in a clean worktree, and rejects failures or skips. Run compiler tests and lint from the SDK root, and build the optional P4/S3 profiles. Native sanitizer harnesses cover bounds/CRCs, alpha, strip lifetimes, cache/journal recovery and synthetic compiler-to-C packs. Hardware deployment separately requires cold-boot/offline restoration, interaction, settings and memory evidence on the target.
 
-The API binds loopback by default and accepts uploaded bytes, not remote image URLs. Public hosting and automatic conversion of future avatars are separate work. Anatomical rigs, lip-sync, per-frame video alpha and audio/caption fixes are outside this contribution.
+The converter reads local image bytes, not remote image URLs. Automatic conversion of future avatars is separate work. Anatomical rigs, lip-sync, per-frame video alpha and audio/caption fixes are outside this contribution.

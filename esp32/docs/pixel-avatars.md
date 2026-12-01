@@ -31,17 +31,16 @@ python tools/muse/pixel_avatar.py compile-current --port PORT \
 python tools/muse/pixel_avatar.py install --port PORT /private/path/avatar.mspix
 ```
 
-Output files are new-only private files. The helper exports the canonical personal still over the existing USB console, checks dimensions/CRC/generation, calls the same `avatar_pixel.compile_image` library as the HTTP API, then installs the validated data pack. No token, prompt, public image upload, avatar regeneration or firmware rebuild is needed. A source change during export/install rejects the candidate rather than mixing avatar generations.
+Output files are new-only private files. The helper exports the canonical personal still over the existing USB console, checks dimensions/CRC/generation, calls the `avatar_pixel.compile_image` library, then installs the validated data pack. No token, prompt, public image upload, avatar regeneration or firmware rebuild is needed. A source change during export/install rejects the candidate rather than mixing avatar generations.
 
-For independent images or other consumers, use the root CLI or self-hostable API:
+For independent images, use the root CLI:
 
 ```sh
 python -m avatar_pixel compile --input avatar.png --output avatar.mspix \
   --profile 96 --colors 24 --preview preview.png
-python -m avatar_pixel serve --port 8080
 ```
 
-See the [API/security instructions](../../avatar_pixel/README.md) and [v1 format contract](../../protocols/PIXEL_AVATAR.md). The service binds loopback by default. Internet deployment is a separate operator action with TLS, rate limits and process/decoder isolation; this code does not deploy a public endpoint or publish personal images.
+See the [converter](../../avatar_pixel/README.md) and [v1 format contract](../../protocols/PIXEL_AVATAR.md).
 
 ## Device controls and diagnostics
 
@@ -67,13 +66,13 @@ The installer bounds the entire pack to 64 KiB and every chunk to 600 bytes. It 
 
 A saved model is read from the existing private avatar directory on the `files` LittleFS volume. It is bound to the stored pairing and explicit endpoint/VM settings, not to transient connection success or a newly resolved VM bearer. A cloud HTTP 502 does not itself invalidate a matching pixel pack. Temporary storage/allocation failures are retried with bounded backoff instead of marking a failed load complete.
 
-A pack is bound to the still it was made from: the URL of the copy the device fetches and that copy's strong ETag. A new picture hides it as soon as the first piece of its download names the new ETag, and the current personal still shows until that picture is compiled; an identity edit that keeps the picture, such as a rename, keeps the pack. A still served without a strong ETag has no content key, so no pack shows or installs for it. Pairing changes, unpairing, and explicit endpoint/VM changes must not expose the old owner's assets. Credential rotation can change the stored owner fingerprint and requires revalidation/reinstallation; this release does not promise cache continuity across every credential rotation. The saved pack is private and is never exposed through the public compiler service.
+A pack is bound to the still it was made from: the URL of the copy the device fetches and that copy's strong ETag. A new picture hides it as soon as the first piece of its download names the new ETag, and the current personal still shows until that picture is compiled; an identity edit that keeps the picture, such as a rename, keeps the pack. A still served without a strong ETag has no content key, so no pack shows or installs for it. Pairing changes, unpairing, and explicit endpoint/VM changes must not expose the old owner's assets. Credential rotation can change the stored owner fingerprint and requires revalidation/reinstallation; this release does not promise cache continuity across every credential rotation. The saved pack is private.
 
 No failed mount formats existing files data. The `files` volume must already be usable for installation; otherwise report the storage failure and obtain explicit authorization before repairing or formatting it. Interrupted cache updates keep the prior valid file. A corrupted/mismatched pack is rejected, not run as code or trusted because of its hash.
 
 ## Validation
 
-Run the converter/API tests from the SDK root and the native parser/backend tests from `esp32/`:
+Run the converter tests from the SDK root and the native parser/backend tests from `esp32/`:
 
 ```sh
 python -m unittest discover -s avatar_pixel/tests -p 'test_*.py'

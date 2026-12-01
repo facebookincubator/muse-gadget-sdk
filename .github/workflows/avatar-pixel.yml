@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   test:
-    name: Compiler/API (${{ matrix.os }}, Python ${{ matrix.python }})
+    name: Compiler (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -50,5 +50,5 @@ jobs:
         run: |
           python -m black --check avatar_pixel
           python -m flake8 --config=avatar_pixel/.flake8 avatar_pixel
-      - name: Test private compile workers and real loopback HTTP
+      - name: Test the compiler and CLI
         run: python -W error -m unittest discover -s avatar_pixel/tests -v

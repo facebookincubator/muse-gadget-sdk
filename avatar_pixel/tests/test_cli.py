@@ -1,13 +1,9 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # SPDX-License-Identifier: Apache-2.0
 
-import base64
-import http.client
 import json
 import os
 from pathlib import Path
-import select
-import signal
 import stat
 import subprocess
 import sys
@@ -119,75 +115,6 @@ class CLITests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertNotIn(path.encode(), result.stderr)
                 self.assertFalse((directory / "never.mspix").exists())
-
-    def test_cli_nonloopback_refused_before_bind_and_no_token_leak(self):
-        with tempfile.TemporaryDirectory(prefix=".test-cli-", dir=ROOT) as scratch:
-            result = self.run_cli(scratch, "serve", "--host", "0.0.0.0", "--port", "0")
-            self.assertEqual(result.returncode, 2)
-            self.assertEqual(result.stderr, b"nonloopback_requires_auth\n")
-            self.assertEqual(result.stdout, b"")
-            env = environment()
-            env["AVATAR_PIXEL_BEARER_TOKEN"] = "private-short-token"
-            result = self.run_cli(scratch, "serve", env=env)
-            self.assertEqual(result.returncode, 2)
-            self.assertEqual(result.stderr, b"invalid_bearer_token\n")
-            self.assertNotIn(env["AVATAR_PIXEL_BEARER_TOKEN"].encode(), result.stderr)
-
-    def test_genuine_ephemeral_cli_http_process_no_saved_uploads(self):
-        with tempfile.TemporaryDirectory(prefix=".test-http-", dir=ROOT) as scratch:
-            process = subprocess.Popen(
-                [sys.executable, "-B", "-m", "avatar_pixel", "serve", "--port", "0"],
-                cwd=scratch,
-                env=environment(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            try:
-                self.assertTrue(
-                    select.select([process.stdout], [], [], 5)[0],
-                    "server did not become ready",
-                )
-                ready = process.stdout.readline()
-                self.assertTrue(
-                    ready.startswith(b"avatar_pixel listening on 127.0.0.1:"), ready
-                )
-                port = int(ready.rstrip().split(b":")[-1])
-                with avatar("logo") as image:
-                    source = encode(image)
-                body = json.dumps(
-                    {
-                        "image_base64": base64.b64encode(source).decode(),
-                        "profile": 64,
-                        "colors": 24,
-                    }
-                ).encode()
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-                try:
-                    connection.request(
-                        "POST",
-                        "/v1/compile",
-                        body=body,
-                        headers={"Content-Type": "application/json"},
-                    )
-                    response = connection.getresponse()
-                    self.assertEqual(response.status, 200)
-                    result = json.loads(response.read())
-                    metadata = validate_pack(base64.b64decode(result["pack_base64"]))
-                    self.assertEqual(metadata["width"], 64)
-                finally:
-                    connection.close()
-                self.assertEqual(list(Path(scratch).iterdir()), [])
-            finally:
-                process.send_signal(signal.SIGINT)
-                try:
-                    stdout, stderr = process.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.communicate()
-                    raise AssertionError("test HTTP process did not stop")
-            self.assertEqual(process.returncode, 0, stderr)
-            self.assertEqual(stdout, b"")
-            self.assertEqual(stderr, b"")
 
 
 if __name__ == "__main__":

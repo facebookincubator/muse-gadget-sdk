@@ -21,11 +21,11 @@ All integers and RGB565 palette entries are little-endian. CRCs are IEEE CRC32 (
 
 Payload: `palette_count * 2` RGB565 palette bytes; `width * height` one-byte palette indices; `width * height` alpha bytes. Every index must be smaller than palette_count, including fully transparent cells. At least one alpha cell must be nonzero. Black is an ordinary palette color, not a transparency key. Alpha is 0..255 and the runtime composites it onto the selected UI background. Pixels, palette and source_key are immutable. Package boundaries, source key, counts and CRCs are validated before publication.
 
-## Compiler and API
+## Compiler
 
 The first implementation is deterministic image processing, not a newly trained generative model. Input supports bounded single-frame PNG/JPEG/WebP only, at most 2 MiB encoded and 2048 pixels per edge / 4,194,304 source pixels. Reject animated/multipage files, decompression bombs and arbitrary URL fetches. Output profiles are 64x64 and 96x96 (contain-fit, no crop), 2..64 requested colors, default 24; optional palette dithering, no smoothing on enlargement. Preserve identity and alpha; do not invent missing limbs, faces or a background removal mask. Preserve the source background by default.
 
-Library/CLI live in root `avatar_pixel/`. `python -m avatar_pixel compile --input INPUT --output OUTPUT [--profile 64|96] [--colors N] [--dither] [--source-key HEX]` writes a private pack and optional private preview/manifest. `python -m avatar_pixel serve` offers `GET /health` and `POST /v1/compile`, binds loopback by default, and is explicitly development/self-hostable service code, not a public deployment. JSON requests accept `image_base64`, `profile`, `colors`, `dither`, optional `source_key` (64 hex chars); reject unexpected fields, duplicate keys and invalid types. JSON response includes base64 pack and PNG preview plus bounded metadata. No uploaded images, credentials or generated outputs are logged or persisted by the HTTP service. Reject unbounded concurrency, oversized request bodies and non-JSON requests. Non-loopback serving requires configured bearer authentication; internet deployment requires a production reverse proxy with TLS, rate limiting and isolated workers. This session publishes no personal assets publicly.
+Library/CLI live in root `avatar_pixel/`. `python -m avatar_pixel compile --input INPUT --output OUTPUT [--profile 64|96] [--colors N] [--dither] [--remove-white-background] [--source-key HEX]` writes a private pack and optional private preview/manifest. No images, credentials or generated outputs are logged.
 
 ## Device integration
 

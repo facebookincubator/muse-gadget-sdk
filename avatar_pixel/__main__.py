@@ -1,15 +1,21 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # SPDX-License-Identifier: Apache-2.0
-"""python -m avatar_pixel: explicit private local conversion or self-hosting."""
+"""python -m avatar_pixel: explicit private local conversion."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import stat
 import sys
 
 from .compiler import AvatarError, MAX_IMAGE_BYTES, compile_image
-from .protocol import json_bytes
+
+
+def _json_bytes(value):
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
 
 
 def _read_private(path):
@@ -58,9 +64,7 @@ def _write_private(outputs):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Image-only pixel avatar converter and self-hostable API"
-    )
+    parser = argparse.ArgumentParser(description="Image-only pixel avatar converter")
     commands = parser.add_subparsers(dest="command", required=True)
     compile_parser = commands.add_parser(
         "compile", help="write NEW private local pack/optional PNG and JSON"
@@ -84,61 +88,23 @@ def main(argv=None):
     compile_parser.add_argument(
         "--manifest", help="optional new private bounded JSON path"
     )
-    serve_parser = commands.add_parser(
-        "serve", help="development/self-hosting only; no public deployment"
-    )
-    serve_parser.add_argument(
-        "--host", default="127.0.0.1", help="literal bind IP (default loopback)"
-    )
-    serve_parser.add_argument("--port", type=int, default=8080)
-    serve_parser.add_argument("--max-connections", type=int, default=2)
-    serve_parser.add_argument("--request-timeout", type=float, default=15.0)
-    serve_parser.add_argument("--io-timeout", type=float, default=3.0)
-    serve_parser.add_argument("--compile-timeout", type=float, default=5.0)
-    serve_parser.add_argument(
-        "--token-env",
-        default="AVATAR_PIXEL_BEARER_TOKEN",
-        help="bearer-token environment variable; never put tokens on command line",
-    )
     args = parser.parse_args(argv)
     try:
-        if args.command == "compile":
-            result = compile_image(
-                _read_private(args.input),
-                profile=args.profile,
-                colors=args.colors,
-                dither=args.dither,
-                source_key=args.source_key,
-                remove_white_background=args.remove_white_background,
-            )
-            outputs = [(args.output, result.pack)]
-            if args.preview:
-                outputs.append((args.preview, result.preview_png))
-            if args.manifest:
-                outputs.append((args.manifest, json_bytes(result.manifest) + b"\n"))
-            _write_private(outputs)
-            print("compiled")
-            return 0
-        from .api import ServerConfig, make_server
-
-        config = ServerConfig(
-            host=args.host,
-            port=args.port,
-            bearer_token=os.environ.get(args.token_env),
-            max_connections=args.max_connections,
-            request_timeout=args.request_timeout,
-            io_timeout=args.io_timeout,
-            compile_timeout=args.compile_timeout,
+        result = compile_image(
+            _read_private(args.input),
+            profile=args.profile,
+            colors=args.colors,
+            dither=args.dither,
+            source_key=args.source_key,
+            remove_white_background=args.remove_white_background,
         )
-        with make_server(config) as server:
-            print(
-                f"avatar_pixel listening on {config.host}:{server.server_port}",
-                flush=True,
-            )
-            try:
-                server.serve_forever(poll_interval=0.1)
-            except KeyboardInterrupt:
-                pass
+        outputs = [(args.output, result.pack)]
+        if args.preview:
+            outputs.append((args.preview, result.preview_png))
+        if args.manifest:
+            outputs.append((args.manifest, _json_bytes(result.manifest) + b"\n"))
+        _write_private(outputs)
+        print("compiled")
         return 0
     except AvatarError as error:
         print(error.code, file=sys.stderr)

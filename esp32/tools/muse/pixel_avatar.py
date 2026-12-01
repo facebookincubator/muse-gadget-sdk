@@ -4,7 +4,7 @@
 """Compile and install a data-only pixel avatar over the existing USB console.
 
 No token, public image upload, HTTP fetch, avatar generation, firmware rebuild,
-or cache formatting. Uses the same avatar_pixel library as the self-hosted API.
+or cache formatting. Uses the avatar_pixel library.
 """
 import argparse
 import base64

@@ -6,9 +6,9 @@ Enable `CONFIG_MUSE_AVATAR_WHITE_MATTE=y` alongside avatar sync to include this 
 
 The detector requires all four corners and at least 98% of unique border cells to be near-neutral white. A four-connected flood removes only background-connected white pixels, not enclosed white highlights. A narrow soft-edge pass uses immutable strong-foreground neighbors and removes white edge contamination before A8 compositing. Blank images and nonuniform/colored borders are left unchanged. This is conservative uniform-white matting, not a learned or general-purpose segmentation model; white foreground merged into white background can remain ambiguous.
 
-## Compiler and API
+## Compiler
 
-The same algorithm is available with `compile_image(..., remove_white_background=True)`, the CLI's `--remove-white-background`, and the strict JSON boolean `remove_white_background` on `POST /v1/compile`. The default is false and retains prior output behavior. Existing nonopaque RGBA is preserved. New opaque analysis is bounded to longest edge 466 before the final pixel profile is made; skipped analysis preserves the original image.
+The same algorithm is available with `compile_image(..., remove_white_background=True)` and the CLI's `--remove-white-background`. The default is false and retains prior output behavior. Existing nonopaque RGBA is preserved. New opaque analysis is bounded to longest edge 466 before the final pixel profile is made; skipped analysis preserves the original image.
 
 ```sh
 python -m avatar_pixel compile --input avatar.png --output avatar.mspix \
@@ -39,4 +39,4 @@ H.264 clip views remain opaque and unchanged. This path handles canonical stills
 
 ## Tests
 
-`test_avatar_matte.py` exercises real native masking, alpha strip rendering, original-cache writes, pinned-image lifetime, allocation recovery, revocation, and bounded load retries under sanitizers. `test_avatar_matte_conformance.py` compares synthetic Python/C mask, rounding and RGB565 results. `test_pixel_alpha_export.py` checks legacy/RGBA export, both availability-transition directions, CRC/bounds/generation rejection, and style-preserving installation. Compiler/API tests cover opt-in defaults, enclosed-white preservation, true alpha, skip behavior and genuine loopback HTTP requests. Device appearance and memory validation remain separate from these synthetic tests.
+`test_avatar_matte.py` exercises real native masking, alpha strip rendering, original-cache writes, pinned-image lifetime, allocation recovery, revocation, and bounded load retries under sanitizers. `test_avatar_matte_conformance.py` compares synthetic Python/C mask, rounding and RGB565 results. `test_pixel_alpha_export.py` checks legacy/RGBA export, both availability-transition directions, CRC/bounds/generation rejection, and style-preserving installation. Compiler/CLI tests cover opt-in defaults, enclosed-white preservation, true alpha and skip behavior. Device appearance and memory validation remain separate from these synthetic tests.
