@@ -944,13 +944,12 @@ prompt_sdk_token() {
 install_service() {
     say "Installing the musegadget service"
     if openrc_running; then
-        sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc" | as_root tee "$OPENRC_UNIT" >/dev/null
-        as_root chmod 755 "$OPENRC_UNIT"
+        sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc" | write_root_file 0755 "$OPENRC_UNIT"
         as_root rc-update add musegadget default || true
         as_root rc-service musegadget restart || as_root rc-service musegadget start
         return
     fi
-    sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service" | as_root tee "$UNIT" >/dev/null
+    sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service" | write_root_file 0644 "$UNIT"
     if systemd_running; then
         as_root systemctl daemon-reload
         as_root systemctl enable --now musegadget.service >/dev/null 2>&1

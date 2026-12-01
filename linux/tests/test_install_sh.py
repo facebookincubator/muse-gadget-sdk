@@ -997,6 +997,24 @@ PROXY="http://other.example:8080"; save_proxy; SDK_TOKEN=mgst_second; save_sdk_t
         assert "mgst_" not in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("openrc", [False, True])
+def test_a_rerun_replaces_the_service_file(tmp_path, openrc):
+    unit = tmp_path / ("init.d-musegadget" if openrc else "musegadget.service")
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    result = run_proxy(tmp_path, f"""
+DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" OPENRC_UNIT="{tmp_path}/init.d-musegadget"
+systemd_running() {{ false; }}
+rc-update() {{ :; }}
+rc-service() {{ :; }}
+RUN_AS=alice; install_service; RUN_AS=bob; install_service
+""", openrc=openrc)
+    assert result.returncode == 0, result.stderr
+    text = unit.read_text()
+    assert "bob" in text and "alice" not in text and "@RUN_AS@" not in text
+    assert unit.stat().st_mode & 0o777 == (0o755 if openrc else 0o644)
+    assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
+
+
 def test_a_directory_in_the_files_place_is_refused(tmp_path):
     (tmp_path / "state" / "sdk_token").mkdir(parents=True)
     result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"')
