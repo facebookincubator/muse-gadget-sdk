@@ -77,7 +77,7 @@ static atomic_int s_last_ms;
 static _Atomic(const char *) s_status = "";
 static avatar_identity_t s_identity;
 static uint8_t s_binding[32] = { 1, 2, 3 };
-static uint32_t s_revision, s_cache_sequence;
+static uint32_t s_revision, s_cache_sequence, s_cache_newest;
 static int s_cache_slot = -1;
 /* The clock, the files, the VM. */
 static int64_t now_us;
@@ -141,7 +141,7 @@ static bool exists(const char *path) { FILE *f = fopen(path, "rb"); if (f) fclos
 static void offline_boot(void) {
     publish(NULL);
     memset(&s_identity, 0, sizeof(s_identity));
-    s_cache_slot = -1, s_cache_sequence = 0;
+    s_cache_slot = -1, s_cache_sequence = s_cache_newest = 0;
     s_save_retry_at = s_save_retry_wait = 0;
     assert(cache_load());
 }
@@ -164,8 +164,10 @@ static void spoil_pixels(const char *path) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     const char *s = argv[1];
-    bool earlier = !strcmp(s, "earlier_slots") || !strncmp(s, "spoiled_newer", 13);
-    if (!strcmp(s, "spoiled_newer_checkpoint")) vm_pixel = 0x1111;   /* the picture shown is the damaged slot's own */
+    bool earlier = !strcmp(s, "earlier_slots") || !strncmp(s, "spoiled_newer", 13) || !strcmp(s, "boot_spoiled_newer");
+    if (!strcmp(s, "spoiled_newer_checkpoint") || !strcmp(s, "boot_spoiled_newer")) {
+        vm_pixel = 0x1111;   /* the picture shown is the damaged slot's own */
+    }
     if (!strcmp(s, "earlier_slots")) {
         /* This boot couldn't read them (the files unavailable at its load): its picture must still win. */
         earlier_slot(CACHE_A, 1, 0x1111, "10");
@@ -173,7 +175,7 @@ int main(int argc, char **argv) {
     } else if (earlier) {
         /* The newer one's pixels are damaged: a boot loads the older, intact B. */
         earlier_slot(CACHE_A, 2, 0x1111, "20");
-        if (!strcmp(s, "spoiled_newer_checkpoint")) {   /* and a checkpoint of it under a later revision */
+        if (!strcmp(s, "spoiled_newer_checkpoint") || !strcmp(s, "boot_spoiled_newer")) {   /* and a checkpoint of it */
             uint16_t pixels[16];
             for (int i = 0; i < 16; i++) pixels[i] = 0x1111;
             avatar_identity_t id = { .path = STILL, .revision = "25" };
@@ -184,9 +186,35 @@ int main(int argc, char **argv) {
         spoil_pixels(CACHE_A);
         earlier_slot(CACHE_B, 1, 0x2222, "10");
     }
+    if (!strcmp(s, "boot_spoiled_newer")) {
+        /* This boot read the slots: it loaded the older, intact B. A new picture (the damaged slot's own
+         * pixels) then goes after the damaged slot's sequence, never at it. */
+        files_ok = true;
+        assert(cache_load() && s_image->view.data.pixels[5] == 0x2222 && s_cache_slot == 1);
+        assert(refresh() && s_image_saved && atomic_load(&s_cache_writes) == 1);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x1111 && !strcmp(s_identity.revision, "100") && s_cache_sequence == 3);
+        publish(NULL);
+        return 0;
+    }
+    if (!strcmp(s, "unreadable_only_slot")) earlier_slot(CACHE_B, 42, 0x2222, "42");
     /* Downloaded and shown; the files unavailable, so not saved. */
     assert(refresh() && s_image && !s_image_saved && mounts == 1 && atomic_load(&s_cache_writes) == 0);
     assert(!strcmp(atomic_load(&s_status), "Up to date (not saved)") && exists(CACHE_A) == earlier);
+    if (!strcmp(s, "unreadable_only_slot")) {
+        /* The only slot can't be opened just as the retry runs (no file handle free, say): this picture
+         * must still be the one the next boot loads, once that slot reads again. (As root the slot still
+         * opens: the plain path, same outcome.) */
+        files_ok = true;
+        chmod(CACHE_B, 0);
+        now_us = 16 * MIN_US;
+        assert(refresh() && s_image_saved);
+        chmod(CACHE_B, 0644);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x1234 && !strcmp(s_identity.revision, "100"));
+        publish(NULL);
+        return 0;
+    }
     files_ok = true;
     if (!strcmp(s, "same_revision")) {
         /* Refreshes before the retry is due write nothing (a reconnect, Settings' refresh). */
@@ -341,6 +369,12 @@ class AvatarSaveRetry(unittest.TestCase):
 
     def test_an_old_checkpoint_never_applies_to_the_new_slot(self):
         self.run_scenario("spoiled_newer_checkpoint")
+
+    def test_after_a_boot_that_loaded_the_older_slot(self):
+        self.run_scenario("boot_spoiled_newer")
+
+    def test_a_slot_unreadable_just_then_never_outranks_the_save(self):
+        self.run_scenario("unreadable_only_slot")
 
     def test_an_interrupted_retry_keeps_the_loadable_slot(self):
         self.run_scenario("spoiled_newer_interrupted")

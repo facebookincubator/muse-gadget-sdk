@@ -102,6 +102,8 @@ static void motion_binding(const avatar_identity_t *id) {
 static bool s_have_binding;
 static uint32_t s_revision, s_cache_sequence;
 static int s_cache_slot = -1;
+/* The newest sequence a valid slot header carried, its pixels damaged or not: a new slot comes after it. */
+static uint32_t s_cache_newest;
 static bool s_image_saved;
 /* A save that failed (the files busy or full) is tried again from RAM at a later
  * idle refresh, so an offline boot shows the avatar on screen: the first time
@@ -356,7 +358,7 @@ static void cache_clear(void) {
     muse_avatar_files_mount();
     remove(CACHE_A); remove(CACHE_B);
     remove(CACHE_META); remove(CACHE_META_TMP);
-    s_cache_sequence = 0; s_cache_slot = -1;
+    s_cache_sequence = s_cache_newest = 0; s_cache_slot = -1;
 }
 /* The slot a boot loads: the newest whose pixels check. Its header in *h and, if pixels isn't NULL, its
  * pixels (the caller's to free); -1 if none, -2 if there was no memory to check. *newest (if not NULL) gets
@@ -391,8 +393,10 @@ static bool cache_load(void) {
     if (!muse_avatar_files_mount()) return false;
     avatar_cache_header_t h;
     uint16_t *pixels;
-    int slot = cache_loadable(&h, &pixels, NULL);
+    uint32_t newest;
+    int slot = cache_loadable(&h, &pixels, &newest);
     if (slot < 0) return false;
+    s_cache_newest = newest;
     avatar_cache_identity_read(CACHE_META, &h);
     image_t *image = new_image(pixels, h.width, h.height, content_epoch);
     if (!image) return false;
@@ -411,24 +415,30 @@ static void cached_identity(const avatar_identity_t *identity) {
 static bool cache_write(image_t *image, const avatar_identity_t *identity, unsigned generation) {
     if (cancelled(generation) || busy() || !muse_avatar_files_mount()) return false;
     avatar_cache_header_t h;
-    if (s_cache_slot < 0) {
+    int keep = s_cache_slot, drop = -1;
+    if (keep < 0) {
         /* Slots this boot hasn't read (the files were unavailable when it loaded): keep the one a boot would
-         * load and write the other, after every sequence there, so the next boot loads this picture, or that
-         * one if the write stops part way. */
-        uint32_t newest;
-        int slot = cache_loadable(&h, NULL, &newest);
-        if (slot == -2) return false;
-        if (slot >= 0) s_cache_slot = slot;
-        s_cache_sequence = newest;
+         * load and write the other, after every sequence there. With none loadable, write one that isn't
+         * there (else A) and remove the other once this one is whole: one that couldn't be read just now
+         * never outranks it. */
+        keep = cache_loadable(&h, NULL, &s_cache_newest);
+        if (keep == -2) return false;
+        if (keep >= 0) s_cache_slot = keep;
+        else {
+            struct stat st;
+            keep = drop = !stat(CACHE_A, &st) && stat(CACHE_B, &st) ? 0 : 1;
+        }
     }
     mkdir("/files/.muse-avatar-v1", 0700);
-    avatar_cache_header_init(&h, s_cache_sequence + 1, image->view.data.width,
+    uint32_t next = ((int32_t)(s_cache_newest - s_cache_sequence) > 0 ? s_cache_newest : s_cache_sequence) + 1;
+    avatar_cache_header_init(&h, next, image->view.data.width,
                              image->view.data.height, s_binding, identity, image->view.data.pixels);
-    int slot = s_cache_slot == 0 ? 1 : 0;
+    int slot = keep == 0 ? 1 : 0;
     bool ok = avatar_cache_write_while(slot ? CACHE_B : CACHE_A, &h, image->view.data.pixels, cache_proceed, &generation);
     if (ok && !cancelled(generation)) {
         remove(CACHE_META);   /* a checkpoint of an earlier slot never applies to this one */
-        s_cache_sequence = h.sequence; s_cache_slot = slot;
+        if (drop >= 0) remove(drop ? CACHE_B : CACHE_A);
+        s_cache_sequence = s_cache_newest = h.sequence; s_cache_slot = slot;
         cached_identity(identity); atomic_fetch_add(&s_cache_writes, 1); return true;
     }
     return false;
@@ -559,7 +569,7 @@ static void worker_task(void *arg) {
             if (!have || !s_have_binding || memcmp(current, s_binding, 32)) {
                 atomic_fetch_add(&s_content_epoch, 1);
                 publish(NULL); memset(&s_identity, 0, sizeof(s_identity)); loaded = false;
-                s_cache_slot = -1; s_cache_sequence = 0; next = 0; pending_streak = 0;
+                s_cache_slot = -1; s_cache_sequence = s_cache_newest = 0; next = 0; pending_streak = 0;
             }
             s_have_binding = have;
             if (have) memcpy(s_binding, current, 32);
