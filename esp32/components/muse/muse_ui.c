@@ -1793,19 +1793,26 @@ static void finish_volume_swipe(void)
     update_tileview_swipe();
 }
 
+/* A board's own volume control (a crown): the level waits here, plus one
+ * (0: none), for the frame tick, so the caller never waits for LVGL. */
+static atomic_int s_volume_hint_next;
+
 void muse_ui_show_volume_hint(int volume)
 {
-    if (!s_ready || !s_volume_hint) {
-        return;
-    }
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
-    /* Bounded: a busy frame skips this indicator, never the caller's buttons. */
-    if (!muse_board->display_lock(100)) {
+    atomic_store(&s_volume_hint_next, volume + 1);
+}
+
+/* LVGL's task, every frame: shows that level, then holds and fades as after a swipe. */
+static void volume_hint_sync(void)
+{
+    int next = atomic_exchange(&s_volume_hint_next, 0);
+    if (!next || !s_volume_hint) {
         return;
     }
-    show_volume_hint(volume);
-    lv_anim_t fade;   /* then holds and fades, as after a swipe */
+    show_volume_hint(next - 1);
+    lv_anim_t fade;
     lv_anim_init(&fade);
     lv_anim_set_var(&fade, s_volume_hint);
     lv_anim_set_exec_cb(&fade, volume_hint_opacity);
@@ -1814,7 +1821,6 @@ void muse_ui_show_volume_hint(int volume)
     lv_anim_set_duration(&fade, VOLUME_HINT_FADE_MS);
     lv_anim_set_completed_cb(&fade, volume_hint_faded);
     lv_anim_start(&fade);
-    muse_board->display_unlock();
 }
 
 static void on_volume_swipe(lv_event_t *e)
@@ -3773,6 +3779,7 @@ static void frame_tick_body(void)
     }
     image_sync();
     face_bg_sync();
+    volume_hint_sync();
     s_avatar_up = false;   /* until this frame gets to drawing Muse */
     float mode_t;
     muse_mode_t mode = muse_state_mode(&mode_t);
