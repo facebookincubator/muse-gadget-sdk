@@ -182,20 +182,18 @@ int main(int argc, char **argv) {
     assert(avatar_identity_piece_reply(202, 0, false, "", "") == AVATAR_PIECE_PENDING);
     assert(avatar_identity_piece_reply(202, 0, true, "", "") == AVATAR_PIECE_PENDING);
     assert(avatar_identity_piece_reply(202, 4096, false, "\"a\"", "\"a\"") == AVATAR_PIECE_FAIL);
-    /* After a 202: its Retry-After, clamped, three times in a row for one copy; then the regular
-     * backoff (0) while the 202s go on. Any other outcome, or another copy, starts over. */
+    /* After a 202: its Retry-After, clamped, three times in a row; then the regular backoff (0)
+     * while the 202s go on. Only another outcome starts over. */
     {
-        avatar_pending_t streak = {0};
-        assert(avatar_identity_pending_wait(&streak, true, 7, 5) == 5);
-        assert(avatar_identity_pending_wait(&streak, true, 7, 0) == 5);      /* none given */
-        assert(avatar_identity_pending_wait(&streak, true, 7, 1) == 2);      /* never sooner than 2 s */
-        assert(avatar_identity_pending_wait(&streak, true, 7, 5) == 0 && avatar_identity_pending_wait(&streak, true, 7, 5) == 0);
-        assert(avatar_identity_pending_wait(&streak, false, 7, 0) == 0);     /* a failure or success in between */
-        assert(avatar_identity_pending_wait(&streak, true, 7, 3600) == 60);  /* never later than 60 s */
-        assert(avatar_identity_pending_wait(&streak, true, 7, 10) == 10 && avatar_identity_pending_wait(&streak, true, 7, 5) == 5);
-        assert(avatar_identity_pending_wait(&streak, true, 7, 5) == 0);
-        assert(avatar_identity_pending_wait(&streak, true, 8, 5) == 5);      /* another copy */
-        assert(avatar_identity_pending_wait(&streak, false, 8, 5) == 0 && !streak.tries);
+        unsigned streak = 0;
+        assert(avatar_identity_pending_wait(&streak, true, 5) == 5);
+        assert(avatar_identity_pending_wait(&streak, true, 0) == 5);      /* none given */
+        assert(avatar_identity_pending_wait(&streak, true, 1) == 2);      /* never sooner than 2 s */
+        assert(avatar_identity_pending_wait(&streak, true, 5) == 0 && avatar_identity_pending_wait(&streak, true, 5) == 0);
+        assert(avatar_identity_pending_wait(&streak, false, 0) == 0 && !streak);   /* a failure or success in between */
+        assert(avatar_identity_pending_wait(&streak, true, 3600) == 60);  /* never later than 60 s */
+        assert(avatar_identity_pending_wait(&streak, true, 10) == 10 && avatar_identity_pending_wait(&streak, true, 5) == 5);
+        assert(avatar_identity_pending_wait(&streak, true, 5) == 0);
     }
 
     char *url = vm_file_request_path("/avatars/a b?x#y.webp");

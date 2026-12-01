@@ -122,7 +122,7 @@ Files are the URLs the identity hands out (the still with its copy's size and
 format), fetched with Range requests on the Gadget API over the existing Noise
 session. A `202` to the first piece means the VM is still making the copy: the
 worker tries again after its `Retry-After` (2 to 60 s, 5 without one), up to
-three times in a row for one copy, then falls back to the backoff above. Each range is at
+three times in a row, then falls back to the backoff above. Each range is at
 most 4 KiB and respects the board's response limit. Every piece has to carry
 the first piece's ETag: a still replaced mid-download fails that sync rather
 than mixing two images, and the next one starts over. (No `If-Range`: a miss

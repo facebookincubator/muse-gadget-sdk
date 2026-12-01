@@ -11,7 +11,6 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
 /* The VM's Gadget API: the identity, and the prefix of every avatar file URL
  * it hands out. Both are requested on ServiceType::Gadget. */
 #define AVATAR_IDENTITY_PATH "/api/gadget/identity"
@@ -55,10 +54,9 @@ typedef enum { AVATAR_PIECE_FAIL, AVATAR_PIECE_TAKE, AVATAR_PIECE_UNCHANGED, AVA
  * another one means the still changed mid-download. Anything else fails. */
 avatar_piece_t avatar_identity_piece_reply(int status, size_t offset, bool asked_unchanged,
                                            const char *first, const char *etag);
-/* 202s in a row for one copy (copy: an id of its URL). */
-typedef struct { unsigned tries; uint32_t copy; } avatar_pending_t;
 /* Seconds to wait after a sync whose first piece got a 202 (pending): its
  * Retry-After (0 when it had none: 5), clamped to 2..60, for up to 3 in a row.
  * 0 otherwise, for the regular backoff, so a copy that never comes falls back
- * to it. Any other outcome, or another copy, starts the streak over. */
-unsigned avatar_identity_pending_wait(avatar_pending_t *streak, bool pending, uint32_t copy, unsigned retry_after_s);
+ * to it. *streak counts the 202s in a row: only another outcome resets it, not
+ * a new URL or revision, which the VM could change every time. */
+unsigned avatar_identity_pending_wait(unsigned *streak, bool pending, unsigned retry_after_s);
