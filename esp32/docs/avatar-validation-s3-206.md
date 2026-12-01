@@ -48,7 +48,7 @@ With `CONFIG_MUSE_AVATAR_WHITE_MATTE`, a shown 466 × 466 matted still keeps abo
 | | Least free PSRAM for a replacement | At 3 MiB free |
 | --- | --- | --- |
 | Both stills side by side, all planes at once | about 4.15 MB | not replaced |
-| Shown still first, queue freed before the matted copy | about 2.67 MB | replaced through the built-in avatar, at least 1.37 MB free throughout |
+| Shown still first, queue freed before the matted copy | about 2.63 MB | replaced through the built-in avatar, at least 1.37 MB free throughout |
 | In place, queue freed before the matted copy (no built-in shown) | about 3.72 MB | |
 
 With less free than one matte needs, the new still shows unmatted and is matted once there's room. These are host measurements; the replacement has not been re-run on the board.

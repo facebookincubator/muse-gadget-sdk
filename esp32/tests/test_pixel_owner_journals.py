@@ -134,7 +134,7 @@ class PixelOwnerJournals(unittest.TestCase):
         backend = backend.replace('mkdir("/files/.muse-avatar-v1",0700);', '')
         (cls.stage / 'backend.c').write_text(backend)
         common = HARNESS[:HARNESS.index('int main(int argc,char **argv)')]
-        for sig in ('bool config_is_provisioned(', 'bool config_setup_complete(',
+        for sig in ('bool config_is_provisioned(', 'bool config_setup_complete(', 'bool config_setup_complete_or_unreadable(',
                     'config_key_lookup_t config_key_lookup(', 'bool config_get_str(', 'bool config_set_str('):
             common = common.replace(function(common, sig), '')
         # Existing private fake NVS machinery; production API/transaction code

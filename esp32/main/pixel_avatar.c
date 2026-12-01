@@ -108,6 +108,10 @@ static bool owner_journals_closed(void) {
 }
 static owner_result_t owner_key_read(uint8_t out[32]) {
     if(!owner_journals_closed())return OWNER_UNAVAILABLE;
+    /* A setup marker that can't be read now isn't a confirmed unpairing: try
+     * again rather than forget the known generation. */
+    if(config_is_provisioned() && !config_setup_complete() && config_setup_complete_or_unreadable())
+        return OWNER_UNAVAILABLE;
     if(!config_is_provisioned() || !config_setup_complete())
         return owner_journals_closed()?OWNER_INVALID:OWNER_UNAVAILABLE;
     char *value=heap_caps_calloc(1,OWNER_TEXT_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -271,9 +275,11 @@ static bool remove_cache_file(const char *path) {return !unlink(path) || errno==
 /* A single production iteration is also exercised by a fake scheduler in host
  * tests. It is not a test-only implementation or an alternate restore path. */
 static void worker_step(worker_state_t *state) {
-    /* Pixel style not shown (off, or the Built-in source): no owner reads until a
-     * job asks for one. Selecting it, an owner change and a clear all queue one. */
-    if(!atomic_load(&s_jobs) && (!atomic_load(&s_selected) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL))return;
+    /* Pixel style not shown (off, or the Built-in source) and the owner known: no
+     * owner reads until a job asks for one (selecting it, an owner change, a
+     * clear). An owner not known yet (a probe that failed) is probed again. */
+    portENTER_CRITICAL(&s_guard);bool settled=s_have_owner && !s_clear_pending;portEXIT_CRITICAL(&s_guard);
+    if(settled && !atomic_load(&s_jobs) && (!atomic_load(&s_selected) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL))return;
     portENTER_CRITICAL(&s_guard);
     unsigned jobs=atomic_exchange(&s_jobs,0),probe_epoch=s_epoch,clear_epoch=s_clear_epoch;
     portEXIT_CRITICAL(&s_guard);

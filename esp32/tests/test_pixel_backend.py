@@ -58,6 +58,7 @@ void vTaskDeleteWithCaps(TaskHandle_t task);
 int xTaskCreateWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,unsigned caps);
 bool config_is_provisioned(void);
 bool config_setup_complete(void);
+bool config_setup_complete_or_unreadable(void);
 typedef enum {CONFIG_KEY_LOOKUP_ERROR=-1,CONFIG_KEY_NOT_FOUND=0,CONFIG_KEY_FOUND=1} config_key_lookup_t;
 config_key_lookup_t config_key_lookup(const char *key);
 bool config_get_str(const char *key,char *out,size_t cap);
@@ -173,6 +174,8 @@ int xTaskCreateWithCaps(void (*fn)(void *),const char *name,unsigned stack,void 
 }
 bool config_is_provisioned(void) {return atomic_load(&paired);}
 bool config_setup_complete(void) {return atomic_load(&setup);}
+static atomic_bool setup_unreadable;
+bool config_setup_complete_or_unreadable(void) {return atomic_load(&setup) || atomic_load(&setup_unreadable);}
 config_key_lookup_t config_key_lookup(const char *key) {(void)key;return CONFIG_KEY_NOT_FOUND;}
 static atomic_bool test_offline;
 static atomic_uint test_flag_writes,owner_reads;
@@ -372,6 +375,19 @@ int main(int argc,char **argv) {
             assert(!s_identity_required && !s_have_identity && !muse_pixel_avatar_acquire());disk_is(asset_a);
             /* Back on the first VM it does. */
             atomic_store(&connected_vm,"");muse_pixel_avatar_invalidate();atomic_store(&clock_us,60000000);worker_step(&state);live_is(asset_a);
+        } else if(!strcmp(which,"unreadable_setup")) {
+            /* The setup marker can't be read for a moment: the known generation stays (stale A stays hidden). */
+            worker_state_t state={1,0};muse_pixel_avatar_identity(key_b);worker_step(&state);assert(!muse_pixel_avatar_acquire());
+            atomic_store(&setup,false);atomic_store(&setup_unreadable,true);muse_pixel_avatar_invalidate();worker_step(&state);
+            assert(s_have_identity && s_identity_required && !muse_pixel_avatar_acquire());
+            atomic_store(&setup,true);atomic_store(&setup_unreadable,false);atomic_store(&clock_us,60000000);worker_step(&state);
+            assert(s_have_identity && !memcmp(s_identity,key_b,32) && !muse_pixel_avatar_acquire());
+        } else if(!strcmp(which,"idle_unknown_owner")) {
+            /* Style off and the first owner probe fails: it's probed again, so an install with the style off works. */
+            assert(muse_pixel_avatar_console("pixel.off"));muse_pixel_avatar_invalidate();atomic_store(&fail_owner,1);
+            worker_state_t state={1,0};worker_step(&state);assert(!s_have_owner);
+            atomic_store(&clock_us,60000000);worker_step(&state);assert(s_have_owner);
+            upload(asset_b);assert(commit());disk_is(asset_b);
         } else if(!strcmp(which,"idle")) {
             /* Pixel style off: no owner reads until it's selected again. */
             worker_state_t state={1,0};assert(muse_pixel_avatar_console("pixel.off"));worker_step(&state);
@@ -511,6 +527,12 @@ class PixelBackend(unittest.TestCase):
 
     def test_a_boundary_that_changed_nothing_keeps_the_known_generation_and_another_vm_hides_the_pack(self):
         self.run_case('failed_switch')
+
+    def test_an_unreadable_setup_marker_keeps_the_known_generation(self):
+        self.run_case('unreadable_setup')
+
+    def test_an_owner_probe_that_failed_is_retried_with_the_style_off(self):
+        self.run_case('idle_unknown_owner')
 
     def test_no_owner_reads_while_pixel_style_is_not_shown(self):
         self.run_case('idle')

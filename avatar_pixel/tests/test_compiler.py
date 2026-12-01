@@ -116,6 +116,17 @@ class CompilerTests(unittest.TestCase):
             compile_image(data, colors=2, dither=True).pack,
         )
 
+    def test_dither_keeps_every_color_that_fits(self):
+        # Red levels 8 and 7 are two RGB565 values; with colors=2 both fit, so
+        # dithering must not fold one into the other.
+        with Image.new("RGB", (64, 64), (8, 0, 0)) as image:
+            image.putpixel((63, 63), (7, 0, 0))
+            data = encode(image)
+        dithered = compile_image(data, colors=2, dither=True)
+        palette, indices, _ = parts(dithered.pack)
+        self.assertEqual(len(set(indices)), 2)
+        self.assertEqual(dithered.pack, compile_image(data, colors=2).pack)
+
     def test_contain_fit_background_alpha_no_crop(self):
         with Image.new("RGBA", (32, 16), (248, 128, 16, 128)) as image:
             result = compile_image(encode(image), profile=64)

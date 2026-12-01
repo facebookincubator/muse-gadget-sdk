@@ -36,7 +36,8 @@ CLI input is a bounded regular local file. Output files are **new only** and
 created with mode 0600; existing files/symlinks are never overwritten. Failed
 multi-file writes roll back only files created by that invocation. Destination
 directories must already exist. Optional PNG/JSON files are explicit, private
-CLI exports.
+CLI exports. Mode 0600 is owner-only on Linux and macOS; on Windows, where the
+folder's ACL decides who can read a new file, write into a private folder.
 
 ```python
 from avatar_pixel import compile_image, validate_pack

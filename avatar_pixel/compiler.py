@@ -171,6 +171,10 @@ def _indices(pixels, palette, width, dither):
     exact = {color: i for i, color in enumerate(palette)}
     cache = {}
     indices = bytearray(len(pixels))
+    # When every visible RGB565 value has its own entry there is nothing to dither:
+    # map each exactly, so dithering never changes a color that fits.
+    if dither and all(_rgb565(pixel) in exact for pixel in pixels if pixel[3]):
+        dither = False
     if not dither:
         for offset, pixel in enumerate(pixels):
             if not pixel[3]:

@@ -722,6 +722,10 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
             /* Keep the image's own backdrop steady while its character bops,
              * including when the user explicitly selected the other UI mode. */
             uint32_t hint=muse_theme_hint();
+#if CONFIG_MUSE_PIXEL_AVATAR
+            /* A pack's transparent cells show the selected background, not the still's backdrop. */
+            if (s_strip_pixels[i]) hint = 0;
+#endif
             s_strip_background[i] = muse_theme_rgb565(hint&0x1000000u?hint:muse_theme_background());
 #endif
 #endif
