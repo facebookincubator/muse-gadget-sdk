@@ -104,8 +104,10 @@
 /* XMOS servicer protocol (esphome/components/satellite1/satellite1.h). */
 #define SAT1_CNTRL_ID 1
 #define SAT1_READ_BIT 0x80
+#define SAT1_RET_CMD_SUCCESS 0
 #define SAT1_RET_IGNORED 7
 #define SAT1_RET_PAYLOAD_AVAILABLE 23
+#define SAT1_CONTROL_GET_VERSION (0 | SAT1_READ_BIT)
 #define SAT1_RES_GPIO_IN_A 211
 #define SAT1_RES_GPIO_IN_B 212
 #define SAT1_RES_GPIO_OUT_A 221
@@ -217,7 +219,11 @@ static bool sat1_transfer_locked(uint8_t resource, uint8_t command, uint8_t *pay
     }
     if (buf[0] == SAT1_RET_IGNORED) return false;
     if (buf[0] + buf[1] + buf[2] == 0) return false;
-    if (buf[0] == SAT1_CNTRL_ID && buf[1] != SAT1_RET_PAYLOAD_AVAILABLE) {
+    /* A status-register report is [CNTRL_ID, CMD_SUCCESS, status...].
+     * Only copy it on CMD_SUCCESS: copying on any other reply (an error
+     * frame, a payload-available frame) fills the cache with garbage and
+     * the buttons/mute read back wrong. */
+    if (buf[0] == SAT1_CNTRL_ID && buf[1] == SAT1_RET_CMD_SUCCESS) {
         memcpy(s_status, &buf[2], SAT1_STATUS_LEN);
     }
     if (command & SAT1_READ_BIT) {
@@ -235,6 +241,15 @@ static bool sat1_transfer_locked(uint8_t resource, uint8_t command, uint8_t *pay
             if (attempt == SAT1_CONTROL_RETRIES) return false;
         }
         if (buf[0] == SAT1_RET_IGNORED) return false;
+        /* A read reply is [PAYLOAD_AVAILABLE, CMD_SUCCESS, payload...].
+         * Validate the frame before trusting the payload: without this,
+         * a status report or error frame is silently copied as data
+         * (the version read returned 2.1.7 for a 1.1.0-beta.2 XMOS). */
+        if (buf[0] != SAT1_RET_PAYLOAD_AVAILABLE || buf[1] != SAT1_RET_CMD_SUCCESS) {
+            ESP_LOGD(TAG, "SPI read unexpected frame: res=%u cmd=0x%02X rx=[0x%02X 0x%02X 0x%02X]",
+                     resource, command, buf[0], buf[1], buf[2]);
+            return false;
+        }
         if (payload_len && payload) memcpy(payload, &buf[2], payload_len);
     }
     return true;
@@ -249,11 +264,16 @@ static bool sat1_transfer(uint8_t resource, uint8_t command, uint8_t *payload, u
 }
 
 /* Refresh the cached status register, then read INPUT_A (the buttons).
- * Returns false when the XMOS does not answer; callers fail closed. */
+ * Returns false when the XMOS does not answer; callers fail closed.
+ * The refresh uses CONTROL_GET_VERSION, a real read command whose phase-1
+ * reply carries the status report. Resource 0 / command 0 is not a
+ * servicer command, so the XMOS ignores it and the cached status never
+ * updates, which left the buttons dead and the mute stuck. */
 static bool sat1_input_a(uint8_t *out) {
     if (!s_spi || !s_lock) return false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool ok = sat1_transfer_locked(0, 0, NULL, 0);
+    uint8_t ctrl_ver = 0;
+    bool ok = sat1_transfer_locked(0, SAT1_CONTROL_GET_VERSION, &ctrl_ver, 1);
     if (ok) *out = s_status[SAT1_STATUS_GPIO_IN_A];
     xSemaphoreGive(s_lock);
     return ok;
