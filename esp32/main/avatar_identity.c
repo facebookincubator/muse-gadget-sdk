@@ -37,6 +37,36 @@ const char *avatar_identity_pick_url(const cJSON *urls, size_t cap) {
     return NULL;
 }
 
+bool avatar_identity_etag_ok(const char *etag) {
+    size_t n = etag ? strlen(etag) : 0;
+    if (n < 2 || n >= sizeof(((avatar_identity_t *)0)->etag) || etag[0] != '"' || etag[n - 1] != '"') return false;
+    for (size_t i = 1; i + 1 < n; i++) {
+        unsigned char c = (unsigned char)etag[i];
+        if (c <= ' ' || c >= 0x7f || c == '"' || c == '\\') return false;
+    }
+    return true;
+}
+
+const char *avatar_identity_known_etag(const avatar_identity_t *shown, bool have_image, const char *path) {
+    return have_image && shown && path && !strcmp(shown->path, path) && avatar_identity_etag_ok(shown->etag)
+               ? shown->etag : "";
+}
+
+void avatar_identity_piece_headers(const char *range, size_t offset, const char *known, const char *out[5]) {
+    out[0] = "Range"; out[1] = range; out[2] = NULL; out[3] = NULL; out[4] = NULL;
+    if (!offset && avatar_identity_etag_ok(known)) { out[2] = "If-None-Match"; out[3] = known; }
+}
+
+avatar_piece_t avatar_identity_piece_reply(int status, size_t offset, bool asked_unchanged,
+                                           const char *first, const char *etag) {
+    if (!offset && status == 304) return asked_unchanged ? AVATAR_PIECE_UNCHANGED : AVATAR_PIECE_FAIL;
+    if (!offset) return status == 206 || status == 200 ? AVATAR_PIECE_TAKE : AVATAR_PIECE_FAIL;
+    if (status != 206) return AVATAR_PIECE_FAIL;
+    /* Each piece names the file it came from: all of them have to be the first's. */
+    const char *a = first ? first : "", *b = etag ? etag : "";
+    return !strcmp(a, b) ? AVATAR_PIECE_TAKE : AVATAR_PIECE_FAIL;
+}
+
 /* updated_ms as decimal digits, without floating-point printf. */
 static void revision_digits(const cJSON *updated, char *out, size_t cap) {
     double ms = updated ? updated->valuedouble : -1;

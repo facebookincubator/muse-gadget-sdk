@@ -99,16 +99,23 @@ off network failures from one minute to one hour with jitter. A voice or sleep
 interruption defers the check instead of losing a manual refresh. It never
 wakes the display or continues a download solely for polling.
 
-An unchanged path and nonempty revision skip the image download. Without a
-revision, the worker revalidates the bytes. A changed revision may require a
-validation download even if only animation assets or other identity fields,
-such as the name, changed. Identical decoded
-pixels avoid an image rewrite; a small metadata checkpoint preserves the newer
-reference across reboot.
+An unchanged path and nonempty revision skip the image download. Otherwise
+(a changed revision, which other identity fields such as the name also cause,
+or none) the worker asks for the still's first piece with `If-None-Match` and
+the shown image's ETag, when it has a strong one from the same URL: a `304`
+keeps that image and only records the new revision, so the identity read and
+one empty file reply replace the download. The ETag is saved with the cached
+image (cache format `MAVTR02`), so this holds across reboot. Slots saved before
+it (`MAVTR01`) still load, without an ETag, so the next change downloads once.
+Identical decoded pixels avoid an image rewrite; a small metadata checkpoint
+preserves the newer reference across reboot.
 
 Files are the URLs the identity hands out, fetched as given with Range
 requests on the Gadget API over the existing Noise session. Each range is at
-most 4 KiB and respects the board's response limit.
+most 4 KiB and respects the board's response limit. Every piece has to carry
+the first piece's ETag: a still replaced mid-download fails that sync rather
+than mixing two images, and the next one starts over. (No `If-Range`: a miss
+would send the whole file in reply to a piece.)
 The loader accepts static WebP, at most 512 KiB encoded and 2048 pixels on either
 source edge. It scales directly into bounded output rather than allocating a
 full source-sized RGBA image. Opaque output is at most 466 × 466 RGB565. Images

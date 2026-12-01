@@ -4859,7 +4859,14 @@ extern "C" int64_t noise_ctrl_req_open_hdr(const char *verb, const char *path,
 extern "C" int64_t noise_ctrl_req_open_gadget_api(const char *verb, const char *path,
                                                   const char *const *headers, bool end_body,
                                                   noise_ctrl_req_cb cb, void *ctx) {
-    return req_open_on(true, verb, path, headers, end_body, cb, nullptr, ctx);
+    return noise_ctrl_req_open_gadget_api_hdr(verb, path, headers, end_body, cb, nullptr, ctx);
+}
+
+extern "C" int64_t noise_ctrl_req_open_gadget_api_hdr(const char *verb, const char *path,
+                                                      const char *const *headers, bool end_body,
+                                                      noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb,
+                                                      void *ctx) {
+    return req_open_on(true, verb, path, headers, end_body, cb, hdr_cb, ctx);
 }
 
 static int64_t req_open_on(bool gadget_api, const char *verb, const char *path,
