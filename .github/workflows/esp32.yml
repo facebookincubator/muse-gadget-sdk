@@ -482,6 +482,9 @@ jobs:
           - board: muse-lilygo-t-embed-cc1101
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101"
+          - board: satellite1
+            target: esp32s3
+            overlays: ";devices/sdkconfig.satellite1"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)

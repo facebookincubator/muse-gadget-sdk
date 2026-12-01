@@ -72,6 +72,7 @@ typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en, intr
 #define GPIO_INTR_DISABLE 0
 #define portMAX_DELAY UINT32_MAX
 #define pdMS_TO_TICKS(ms) (ms)
+#define ESP_LOGD(tag, ...) ((void)(tag))
 #define ESP_LOGI(tag, ...) ((void)(tag))
 #define ESP_LOGW(tag, ...) ((void)(tag))
 #define ESP_LOGE(tag, ...) ((void)(tag))
@@ -85,6 +86,7 @@ esp_err_t spi_bus_add_device(spi_host_device_t, const spi_device_interface_confi
 esp_err_t spi_device_polling_transmit(spi_device_handle_t, spi_transaction_t *);
 esp_err_t gpio_config(const gpio_config_t *);
 esp_err_t gpio_set_level(int, int);
+void esp_rom_delay_us(uint32_t);
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *, i2c_master_bus_handle_t *);
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t, const i2c_device_config_t *, i2c_master_dev_handle_t *);
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t, const uint8_t *, size_t, int);
@@ -108,6 +110,8 @@ static int mutex_create_calls;
 static int spi_bus_calls, spi_bus_error, spi_add_calls, spi_add_error;
 static int gpio_config_calls, gpio_config_error, gpio_set_calls, gpio_level4;
 static int dummy_tx, spi_tx_calls;
+// Chip select (GPIO 10) is driven by the board, not the SPI driver.
+static int cs_config_calls, cs_level = -1, cs_delays;
 static uint8_t version_bytes[5] = {1, 0, 3, 0, 0};
 static int version_first_calls, version_second_calls;
 static int version_first_ignored, version_second_ignored, version_first_zero;
@@ -155,12 +159,15 @@ esp_err_t spi_bus_add_device(spi_host_device_t host, const spi_device_interface_
     spi_add_calls++;
     assert(host == SPI2_HOST);
     assert(cfg->clock_speed_hz == 8000000 && cfg->mode == 3);
-    assert(cfg->spics_io_num == 10 && cfg->queue_size == 1);
+    assert(cfg->spics_io_num == -1 && cfg->queue_size == 1);
+    // CS is a GPIO, configured and idle high before the device is added.
+    assert(cs_config_calls == 1 && cs_level == 1);
     *handle = &spi_dev;
     return spi_add_error;
 }
 esp_err_t spi_device_polling_transmit(void *handle, spi_transaction_t *trans) {
     assert(handle == &spi_dev);
+    assert(cs_level == 0);  // every transaction is framed by CS low
     spi_tx_calls++;
     const uint8_t *txb = trans->tx_buffer;
     uint8_t *rxb = trans->rx_buffer;
@@ -182,13 +189,16 @@ esp_err_t spi_device_polling_transmit(void *handle, spi_transaction_t *trans) {
         return ESP_OK;
     }
     if (trans->length == 64 && txb[0] == 0) {
-        // Version second phase: all-zero 8-byte command; payload at rx[1..5].
+        // Version second phase: all-zero 8-byte command; the reply is
+        // [PAYLOAD_AVAILABLE (23), CMD_SUCCESS (0), payload...] under
+        // control protocol 0x11.
         assert(pending_second);
         version_second_calls++;
         memset(rxb, 0, 8);
         if (version_second_calls <= version_second_ignored) { rxb[0] = 7; return ESP_OK; }
         pending_second = false;
-        memcpy(rxb + 1, version_bytes, 5);
+        rxb[0] = 23;
+        memcpy(rxb + 2, version_bytes, 5);
         return ESP_OK;
     }
     if (trans->length == 48 && txb[0] == 0) {
@@ -205,12 +215,26 @@ esp_err_t spi_device_polling_transmit(void *handle, spi_transaction_t *trans) {
     assert(false);
     return ESP_FAIL;
 }
+void esp_rom_delay_us(uint32_t us) {
+    // CS setup and hold both fall inside the CS-low window.
+    assert(us > 0 && cs_level == 0);
+    cs_delays++;
+}
 esp_err_t gpio_config(const gpio_config_t *cfg) {
+    if (cfg->pin_bit_mask == (1ULL << 10)) {
+        assert(cfg->mode == GPIO_MODE_OUTPUT);
+        cs_config_calls++;
+        return ESP_OK;
+    }
     gpio_config_calls++;
     assert(cfg->pin_bit_mask == (1ULL << 4) && cfg->mode == GPIO_MODE_OUTPUT);
     return gpio_config_error;
 }
 esp_err_t gpio_set_level(int gpio, int level) {
+    if (gpio == 10) {
+        cs_level = level;
+        return ESP_OK;
+    }
     assert(gpio == 4);
     gpio_set_calls++;
     gpio_level4 = level;
@@ -341,6 +365,8 @@ static void expect_init(void) {
     assert(voice_board_init() == ESP_OK);
     assert(mutex_create_calls == 1 && spi_bus_calls == 1 && spi_add_calls == 1);
     assert(dummy_tx == 1 && gpio_config_calls == 1 && gpio_set_calls == 0);
+    // CS ends released, and every transaction got its setup and hold delay.
+    assert(cs_level == 1 && cs_delays == 2 * spi_tx_calls);
     assert(version_first_calls >= 1 && version_second_calls >= 1);
     assert(boot_waits == 0 && reset_waits == 0 && !pending_second && !locked);
     assert(i2c_bus_calls == 1 && i2c_add_calls == 1);
@@ -637,6 +663,7 @@ class Satellite1AudioTests(unittest.TestCase):
         for name in (
             "esp_err.h",
             "esp_log.h",
+            "esp_rom_sys.h",
             "driver/gpio.h",
             "driver/i2c_master.h",
             "driver/i2s_std.h",

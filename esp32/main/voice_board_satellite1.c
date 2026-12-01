@@ -205,9 +205,9 @@ static esp_err_t sat1_spi_xmit(spi_transaction_t *trans) {
  * max(0, 4 - len - 1) dummy bytes so a status-register report has room to
  * come back. Retries while the device answers CONTROL_COMMAND_IGNORED (7).
  * A response whose first three bytes are all zero means the XMOS is not
- * answering at all. A response with byte 0 == CNTRL_ID (1) and byte 1 !=
- * PAYLOAD_AVAILABLE (23) is a status-register report: its four bytes land
- * in the cached status register. Reads take a second phase (command with
+ * answering at all. A response of [CNTRL_ID (1), CMD_SUCCESS (0), ...] is
+ * a status-register report: its four bytes land in the cached status
+ * register. Reads take a second phase (command with
  * 0x80 set): under control protocol 0x11 the response is
  * [PAYLOAD_AVAILABLE, CMD_SUCCESS, payload...], so the payload comes back
  * at buf[2..len+1]. Caller holds s_lock
