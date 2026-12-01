@@ -234,6 +234,21 @@ int main(int argc, char **argv) {
         assert(refresh() && !s_image_saved);
         offline_boot();
         assert(s_image->view.data.pixels[5] == 0x2222 && !strcmp(s_identity.revision, "10"));
+    } else if (!strcmp(s, "new_picture_retry")) {
+        /* A new picture's retries start over at 15 min, whatever the last picture's had grown to. */
+        files_ok = false;
+        now_us = 15 * MIN_US;
+        assert(refresh() && !s_image_saved && mounts == 2);   /* the first retry fails: the next would wait 30 min */
+        strcpy(vm_revision, "500"), vm_pixel = 0x7777;
+        now_us = 20 * MIN_US;
+        assert(refresh() && !s_image_saved && mounts == 3);   /* a new picture: tried at once, fails */
+        files_ok = true;
+        now_us = 34 * MIN_US;
+        assert(refresh() && !s_image_saved && mounts == 3);
+        now_us = 35 * MIN_US;
+        assert(refresh() && s_image_saved);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x7777 && !strcmp(s_identity.revision, "500"));
     } else if (!strcmp(s, "bounded")) {
         /* Files that stay unavailable: a refresh every minute for a day, a few attempts. */
         files_ok = false;
@@ -313,6 +328,9 @@ class AvatarSaveRetry(unittest.TestCase):
 
     def test_a_new_picture_saves_at_once(self):
         self.run_scenario("new_picture")
+
+    def test_a_new_picture_retries_from_15_min(self):
+        self.run_scenario("new_picture_retry")
 
     def test_retries_back_off(self):
         out = self.run_scenario("bounded")

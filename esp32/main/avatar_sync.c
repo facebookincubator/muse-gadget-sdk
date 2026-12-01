@@ -361,20 +361,24 @@ static void cache_clear(void) {
 /* The slot a boot loads: the newest whose pixels check. Its header in *h and, if pixels isn't NULL, its
  * pixels (the caller's to free); -1 if none, -2 if there was no memory to check. */
 static int cache_loadable(avatar_cache_header_t *h, uint16_t **pixels) {
-    avatar_cache_header_t a, b;
-    bool av = avatar_cache_read(CACHE_A, s_binding, &a, NULL, 0);
-    bool bv = avatar_cache_read(CACHE_B, s_binding, &b, NULL, 0);
-    for (int attempt = 0; attempt < 2 && (av || bv); attempt++) {
-        int slot = av && (!bv || (int32_t)(a.sequence - b.sequence) > 0) ? 0 : 1;
-        *h = slot ? b : a;
+    const char *path[2] = {CACHE_A, CACHE_B};
+    bool valid[2];
+    uint32_t sequence[2];
+    for (int i = 0; i < 2; i++) {
+        valid[i] = avatar_cache_read(path[i], s_binding, h, NULL, 0);
+        sequence[i] = h->sequence;
+    }
+    for (int attempt = 0; attempt < 2 && (valid[0] || valid[1]); attempt++) {
+        int slot = valid[0] && (!valid[1] || (int32_t)(sequence[0] - sequence[1]) > 0) ? 0 : 1;
+        valid[slot] = false;   /* tried */
+        if (!avatar_cache_read(path[slot], s_binding, h, NULL, 0)) continue;
         uint16_t *p = muse_webp_malloc(h->bytes);
         if (!p) return -2;
-        if (avatar_cache_read(slot ? CACHE_B : CACHE_A, s_binding, h, p, h->bytes)) {
+        if (avatar_cache_read(path[slot], s_binding, h, p, h->bytes)) {
             if (pixels) *pixels = p; else muse_webp_free(p);
             return slot;
         }
         muse_webp_free(p);
-        if (slot) bv = false; else av = false;
     }
     return -1;
 }
@@ -402,17 +406,16 @@ static void cached_identity(const avatar_identity_t *identity) {
 }
 static bool cache_write(image_t *image, const avatar_identity_t *identity, unsigned generation) {
     if (cancelled(generation) || busy() || !muse_avatar_files_mount()) return false;
+    avatar_cache_header_t h;
     if (s_cache_slot < 0) {
         /* Slots this boot hasn't read (the files were unavailable when it loaded): keep the one a boot would
          * load, and write the other after it, so the next boot loads this picture, or that one if the write
          * stops part way. */
-        avatar_cache_header_t h;
         int slot = cache_loadable(&h, NULL);
         if (slot == -2) return false;
         if (slot >= 0) { s_cache_slot = slot; s_cache_sequence = h.sequence; }
     }
     mkdir("/files/.muse-avatar-v1", 0700);
-    avatar_cache_header_t h;
     avatar_cache_header_init(&h, s_cache_sequence + 1, image->view.data.width,
                              image->view.data.height, s_binding, identity, image->view.data.pixels);
     int slot = s_cache_slot == 0 ? 1 : 0;
@@ -502,6 +505,7 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     if (!image) return false;
     bool same = s_image && image->crc == s_image->crc && decoded.width == s_image->view.data.width && decoded.height == s_image->view.data.height &&
                 !memcmp(image->view.data.pixels, s_image->view.data.pixels, (size_t)decoded.width * decoded.height * 2);
+    if (!same) s_save_retry_wait = 0;   /* a new picture: its own retries, the first 15 min after a failure */
     bool resaved = same && !s_image_saved && cache_retry(&identity, generation);   /* under this identity */
     bool saved = same ? s_image_saved : cache_save(image, &identity, generation);
     if (same && saved && !resaved && !busy() && !cancelled(generation) &&
