@@ -13,9 +13,9 @@
 # limitations under the License.
 
 # FutureProofHomes Satellite1, ESP32-S3, 16 MB flash and 8 MB octal PSRAM.
-# Load after sdkconfig.defaults. Experimental Link-only voice, with spoken
-# replies over the built-in 25 W speaker.
-# Requires Satellite1 XMOS firmware v1.0.3 (kept as-is; this port never
+# Load after sdkconfig.defaults. Experimental Link-only voice: push-to-talk
+# and the "Jarvis" wake word.
+# Requires Satellite1 XMOS firmware v1.1.0-beta.2 (kept as-is; this port never
 # reflashes it). Flashing this firmware REPLACES ESPHome on the ESP32-S3:
 # save a known-good ESPHome binary for the unit first, to flash back.
 # Sources: https://github.com/flashingcursor/Satellite1-ESPHome and

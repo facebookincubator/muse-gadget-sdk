@@ -17,10 +17,12 @@ limitations under the License.
 # FutureProofHomes Satellite1 (experimental)
 
 This Link-only profile turns a Satellite1 into a Muse voice gadget:
-push-to-talk voice notes, a hands-free wake word ("Jarvis"), spoken
-replies over the built-in 25 W speaker, and a 24-LED status ring. Hold
-the action button to record and release to send; Muse answers out loud.
-Or just say "Jarvis" and ask — no button needed. The mic is the XMOS
+push-to-talk voice notes, a hands-free wake word ("Jarvis"), and a
+24-LED status ring. Hold the action button to record and release to
+send, or just say "Jarvis" and ask — no button needed. Replies are text:
+the SDK asks Muse for text-only replies, so this screenless board does
+not speak them. The speaker path (TAS2780 amp, MP3 decode, playback) is
+in place and plays replies that carry audio. The mic is the XMOS
 XU316's processed channel, decimated from 48 kHz stereo to 16 kHz mono.
 
 Flashing this firmware **replaces ESPHome** on the ESP32-S3: the device
@@ -37,10 +39,12 @@ schematics, the latest in the hardware repo. **Confirm the unit's PCB
 revision from the silkscreen first** — if it is an older rev, re-check
 the pins against that rev's schematic before trusting this page.
 
-Requires Satellite1 XMOS firmware **v1.0.3**
-(`satellite1_firmware_fixed_delay.factory.bin`). The driver reads the
-version over the SPI servicer at boot, logs it, and warns if it is not
-v1.0.3, but only refuses to start when the XMOS does not answer at all.
+Requires Satellite1 XMOS firmware **v1.1.0-beta.2**, the version
+FutureProofHomes' ESPHome configuration currently installs
+(`xmos_fw_version` in its `config/satellite1.base.yaml`). The driver
+reads the version over the SPI servicer at boot (control protocol 0x11),
+logs it, and warns if it is not 1.1.0, but only refuses to start when
+the XMOS does not answer at all.
 Do not reflash the XMOS from this firmware: the ESPHome
 `memory_flasher` component (MD5-validated, auto-flash on version
 mismatch) is the recovery path, and it runs under ESPHome, not here.
@@ -54,7 +58,7 @@ FUSB302B USB-C PD IRQ GPIO1 (PD is not negotiated in v1 — see below).
 
 References: [ESPHome firmware](https://github.com/flashingcursor/Satellite1-ESPHome)
 (`config/common/core_board.yaml` for the pins and buses,
-`config/satellite1.base.yaml` for the SPI link and firmware v1.0.3,
+`config/satellite1.base.yaml` for the SPI link and XMOS firmware version,
 `esphome/components/satellite1/satellite1.cpp` for the SPI servicer
 protocol, `esphome/components/satellite1/microphone/sat1_microphone.cpp`
 for the 48 kHz to 16 kHz decimation, `esphome/components/tas2780/tas2780.cpp`
@@ -147,8 +151,8 @@ resumes it.
 To test: flash the full image, pair, and say "Jarvis, what time is
 it?" (or any question). The serial log should show
 `link.wake_word: wake word detected: "wn9_jarvis_tts"` and then the
-usual `link.voice: recorded ...` line, and the reply should play over
-the speaker. If it does not trigger, check the boot log for
+usual `link.voice: recorded ...` line, and the turn should be answered
+in the Muse app. If it does not trigger, check the boot log for
 `link.wake_word: wake word ready: "wn9_jarvis_tts"` — if that line is
 missing, the model partition did not flash (re-flash the full image).
 
@@ -163,22 +167,47 @@ Before flashing, save a known-good ESPHome binary for this exact unit:
 build it from
 [flashingcursor/Satellite1-ESPHome](https://github.com/flashingcursor/Satellite1-ESPHome)
 at the pinned version, or read back the running firmware with
-`esptool.py read_flash`. Also keep the XMOS v1.0.3 image
-(`satellite1_firmware_fixed_delay.factory.bin`); the Muse firmware does
+`esptool.py read_flash`. Note the XMOS firmware version too (both
+ESPHome's and this firmware's boot logs print it); the Muse firmware does
 not touch the XMOS, so the DSP survives a round-trip. Flashing ESPHome
 back restores the Home Assistant voice satellite; expect to re-pair the
 Muse gadget afterwards if you return to this firmware.
 
 ## Validation limits
 
-**Nothing on this page is hardware-verified yet.** The port builds and
-its host tests pass; the device has never run it. Host tests cover the
-SPI servicer framing, version policy, mic decimation and slot selection,
-speaker write-through, TAS2780 init/volume/mute, mute and volume-button
-edges, and failure behaviour. The checklist below is the bring-up order
-— do it in this order, because each step de-risks the next:
+Checked on one unit (PCB revision unconfirmed) running XMOS firmware
+v1.1.0-beta.2:
 
-1. Flash + boot log: `link.satellite1: Satellite1 XMOS firmware 1.0.3`
+- Boot: `link.satellite1: Satellite1 XMOS firmware 1.1.0`, with no
+  expected-version warning.
+- Pairing in the Muse app, and the LED ring's status colours.
+- Push-to-talk: turns on the default (left) mic slot are transcribed and
+  answered.
+- Wake word: "Jarvis" fires and the turn ends on silence.
+- Vol+ and Vol-: the volume steps and the ring shows it.
+- Speaker: given reply audio (from a text-to-speech client outside this
+  SDK), replies play audibly on a plain 5 V supply in power mode 0, and
+  the amp reports no faults.
+
+Not checked yet: the mute button, echo while the speaker plays (so
+`voice_board_echo_cancelled()` stays false), reply latency over long
+sessions, the PCM5122 line out and USB-C PD.
+
+The XMOS needs a GPIO chip select with a setup delay. With the SPI
+driver's hardware chip select the first clock edge comes too soon after
+CS falls, and the XMOS's software SPI slave drops the first byte of every
+transfer in both directions: the version reads back as garbage, and the
+buttons and mute never update. The driver drives GPIO10 itself, with
+10 µs of setup and 2 µs of hold, as ESPHome does. If the XMOS stops
+answering, check this before anything else.
+
+Host tests cover the SPI servicer framing and chip select, version
+policy, mic decimation and slot selection, speaker write-through,
+TAS2780 init/volume/mute, mute and volume-button edges, and failure
+behaviour. To bring up a new unit, work in this order, because each step
+de-risks the next:
+
+1. Flash + boot log: `link.satellite1: Satellite1 XMOS firmware 1.1.0`
    and `Satellite1 audio ready`, no panic or reboot loop. If the XMOS
    does not answer, check the SPI wiring (CS GPIO10, 8 MHz, MODE3) with
    a logic analyzer before anything else.
@@ -191,8 +220,9 @@ edges, and failure behaviour. The checklist below is the bring-up order
    Record which slot works.
 5. Wake word: "Jarvis, what time is it?" fires, no crash, turn ends on
    silence.
-6. Speaker: the reply plays over the built-in speaker at a usable
-   volume. Note the volume: mode 0 without PD may be quiet.
+6. Speaker: replies are text-only in this SDK, so this step needs
+   reply audio from elsewhere. Note the volume: mode 0 without PD may be
+   quiet.
 7. Mute button: mics stop (no turns start, wake word stops listening);
    unmute resumes.
 8. Vol+ / Vol-: volume steps by 5 per press, shown on the ring.
@@ -201,11 +231,6 @@ edges, and failure behaviour. The checklist below is the bring-up order
 10. Reply latency: the XVF3800 hit a ~60 s device-side reply timeout on
     its second turn; watch whether Satellite1 turns time out the same way.
 
-Open questions carried from the port (do not guess at them): the SPI
-clock/mode (YAML says MODE3 / 8 MHz, the C++ template defaults disagree);
-which I2S slot carries the processed mic (left by default, right as the
-flip); 48 kHz to 16 kHz decimation quality (plain 3:1 decimation, no
+Open questions carried from the port (do not guess at them): 48 kHz to 16 kHz decimation quality (plain 3:1 decimation, no
 anti-alias filter — a proper FIR/CIC decimator is the follow-up if
-intelligibility suffers); TAS2780 loudness without a PD contract;
-whether the XMOS "fixed delay" firmware name implies anything about echo
-timing; the unit's PCB revision (core rev5.1 / hat rev6.1 assumed).
+intelligibility suffers); TAS2780 loudness without a PD contract; the unit's PCB revision (core rev5.1 / hat rev6.1 assumed).

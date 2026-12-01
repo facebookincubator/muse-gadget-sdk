@@ -22,8 +22,8 @@ uses it through the commands it lists.
 ## What it can do
 
 - People talk to Muse from it: holding the action button records a voice
-  note, sent on release. Saying "Jarvis" starts a turn hands-free. Muse
-  answers out loud, over the built-in speaker.
+  note, sent on release. Saying "Jarvis" starts a turn hands-free. Muse's
+  replies are text: the gadget doesn't speak them.
 - The Vol+ and Vol- buttons set the speaker volume. If it lists
   voice.configure, the volume it sets is kept across restarts.
 - The hardware mute button turns the microphones off. While muted, the
