@@ -50,3 +50,21 @@ CONFIG_SPIRAM_MODE_QUAD=n
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# Setup tasks (BLE pairing scan/provision) run out of internal RAM on this
+# board: ~12 KB free at pairing time vs ~6.4 MB free in PSRAM, so the
+# phone's wifi_scan never starts ("failed to start wifi scan task") and the
+# app hangs on "Connecting...". Put their stacks in PSRAM via
+# main/helper_task.h; that needs code and rodata in PSRAM so the NVS/flash
+# writes during provisioning leave the cache on. Same trio as other
+# octal-PSRAM S3 boards (e.g. muse-crowpanel-advance-43, muse-m5stack-stopwatch).
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
+# xTaskCreateWithCaps() allocates the stack with heap_caps_malloc(...,
+# MALLOC_CAP_SPIRAM) and then runs it through xTaskCreateStaticPinnedToCore(),
+# which asserts portVALID_STACK_MEM() — that check only accepts an external
+# stack when this is on (components/freertos/heap_idf.c). It defaults to y
+# on the S3, but pin it here so the PSRAM-stack fix cannot silently break
+# if the default moves. (Renamed in IDF v6 from
+# CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY.)
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y

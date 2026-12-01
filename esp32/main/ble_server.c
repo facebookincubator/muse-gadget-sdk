@@ -275,7 +275,7 @@ static void provision_task(void *arg) {
 static void scan_task(void *arg) {
     if (s_cb.on_wifi_scan) s_cb.on_wifi_scan();
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 typedef struct {
@@ -293,7 +293,7 @@ static void ble_ota_task(void *arg) {
     secure_free_str(a->url);
     free(a);
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static const char *optional_ota_url(cJSON *root) {
@@ -343,20 +343,20 @@ static void copy_preferred_vm_id(cJSON *root, char out[DEVICE_KEY_VM_ID_MAX + 1]
 static void unpair_task(void *arg) {
     if (s_cb.on_unpair) s_cb.on_unpair();
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static void device_info_task(void *arg) {
     if (s_cb.on_get_device_info) s_cb.on_get_device_info();
     atomic_store(&s_device_info_pending, false);
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static void client_connected_task(void *arg) {
     if (s_cb.on_client_connected) s_cb.on_client_connected();
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static void pairing_client_finished_task(void *arg) {
@@ -365,7 +365,7 @@ static void pairing_client_finished_task(void *arg) {
         s_cb.on_pairing_client_finished(generation);
     }
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static void delayed_disconnect_task(void *arg) {
@@ -376,11 +376,11 @@ static void delayed_disconnect_task(void *arg) {
         ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
     }
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 void ble_server_delayed_disconnect(uint32_t ms) {
-    xTaskCreate(delayed_disconnect_task, "ble_dc",
+    helper_task_create(delayed_disconnect_task, "ble_dc",
                 2048, (void *)(uintptr_t)ms, 4, NULL);
 }
 
@@ -514,7 +514,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         uint32_t generation = is_exact_client_finished(root)
             ? link_pairing_handle_client_finished() : 0;
         if (generation) {
-            if (xTaskCreate(pairing_client_finished_task, "pair_confirm", 4096,
+            if (helper_task_create(pairing_client_finished_task, "pair_confirm", 4096,
                             (void *)(uintptr_t)generation, 5, NULL) != pdPASS) {
                 ESP_LOGE(TAG, "failed to dispatch pairing-confirm callback");
                 ble_server_send_pairing_status("error_pairing_unavailable", generation);
@@ -529,7 +529,9 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                && !link_pairing_session_confirmed()) {
         ble_server_send_status("error_pairing_confirm_required");
     } else if (decrypted && strcmp(act, "wifi_scan") == 0) {
-        if (xTaskCreate(scan_task, "scan", 4096, NULL, 5, NULL) != pdPASS) {
+        // The scan runs while internal RAM is nearly exhausted at pairing
+        // time; the helper routes the stack to PSRAM on opted-in boards.
+        if (helper_task_create(scan_task, "scan", 4096, NULL, 5, NULL) != pdPASS) {
             ble_server_send_status("error_operation_in_progress");
         }
     } else if (decrypted && strcmp(act, "device.ota") == 0) {
@@ -556,7 +558,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                 }
                 a->session_generation = link_pairing_mark_provisioning_active();
                 if (a->session_generation == 0
-                    || xTaskCreate(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
+                    || helper_task_create(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
                     uint32_t generation = a->session_generation;
                     secure_free_str(a->url);
                     free(a);
@@ -565,7 +567,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             }
         }
     } else if (decrypted && strcmp(act, "unpair") == 0) {
-        if (xTaskCreate(unpair_task, "unpair", 4096, NULL, 5, NULL) != pdPASS) {
+        if (helper_task_create(unpair_task, "unpair", 4096, NULL, 5, NULL) != pdPASS) {
             ble_server_send_status("error_operation_in_progress");
         }
     } else if (decrypted && strcmp(act, "provision_v2") != 0) {
@@ -730,7 +732,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         }
     } else if (strcmp(act, "get_device_info") == 0) {
         if (!atomic_exchange(&s_device_info_pending, true)) {
-            if (xTaskCreate(device_info_task, "devinfo", 4096, NULL, 5, NULL) != pdPASS) {
+            if (helper_task_create(device_info_task, "devinfo", 4096, NULL, 5, NULL) != pdPASS) {
                 atomic_store(&s_device_info_pending, false);
                 ble_server_send_status("error_operation_in_progress");
             }
@@ -1210,7 +1212,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
                 s_subscribed = event->subscribe.cur_notify;
                 ESP_LOGI(TAG, "subscribe notify=%d", s_subscribed);
                 if (s_subscribed) {
-                    xTaskCreate(client_connected_task, "ble_conn", 4096, NULL, 5, NULL);
+                    helper_task_create(client_connected_task, "ble_conn", 4096, NULL, 5, NULL);
                 }
             }
             break;
