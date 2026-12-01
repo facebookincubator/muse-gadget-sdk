@@ -443,6 +443,7 @@ class WsOrigin:
 def upgrade(tls_pair, monkeypatch, answer_api, answer_other=lambda path: (401, {})):
     """Run one LinkSession against a redirecting API origin; return its result and both servers."""
     monkeypatch.setattr(tls, "client_context", lambda: tls_pair.client)
+    monkeypatch.setenv("no_proxy", "*")     # websockets also reads wss_proxy and socks_proxy
 
     async def scenario():
         api, other = WsOrigin(None), WsOrigin(answer_other)

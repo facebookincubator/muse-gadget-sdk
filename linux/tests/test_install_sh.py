@@ -991,6 +991,23 @@ def test_a_later_proxy_replaces_the_saved_one(tmp_path):
     assert (tmp_path / "musegadget.service.d" / "proxy.env").read_text() == "https_proxy=http://other.example:8080\n"
 
 
+@pytest.mark.parametrize("openrc", [False, True])
+def test_a_failed_proxy_write_keeps_the_saved_one(tmp_path, openrc):
+    saved = tmp_path / ("conf.d-musegadget" if openrc else "musegadget.service.d/proxy.env")
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy', openrc=openrc)
+    assert result.returncode == 0, result.stderr
+    before = saved.read_bytes()
+    # run_proxy's install, except that writing from a pipe fails.
+    result = run_proxy(tmp_path, """
+eval "harness_$(declare -f install)"
+install() { case " $* " in *" /dev/stdin "*) return 1 ;; esac; harness_install "$@"; }
+PROXY="http://other.example:8080"; save_proxy; echo "carried on"
+""", openrc=openrc)
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert saved.read_bytes() == before and saved.stat().st_mode & 0o777 == 0o600
+    assert not list(saved.parent.glob(".*.new"))
+
+
 def test_a_run_without_proxy_keeps_the_saved_one(tmp_path):
     result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY=""; save_proxy')
     assert result.returncode == 0, result.stderr

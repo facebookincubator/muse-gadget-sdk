@@ -201,13 +201,19 @@ load_saved_proxy() {
     say "Using the saved proxy $(proxy_shown "$PROXY")"
 }
 
-# Writes stdin to DEST as root, replacing it. The old file goes first: the
-# uutils install in Ubuntu 26.04 can't replace a file from a pipe.
+# Writes stdin to DEST as root: to a new file beside it, renamed over DEST
+# once written, so a failed or interrupted run keeps the old one. (The uutils
+# install in Ubuntu 26.04 also can't replace a file from a pipe.)
 install_from_stdin() {  # install_from_stdin DEST [install options]
-    local dest=$1
+    local dest=$1 new
     shift
-    as_root rm -f -- "$dest"
-    as_root install "$@" /dev/stdin "$dest"
+    new="$(dirname -- "$dest")/.$(basename -- "$dest").new"
+    as_root rm -f -- "$new"
+    if ! as_root install "$@" /dev/stdin "$new"; then
+        as_root rm -f -- "$new"
+        return 1
+    fi
+    as_root mv -f -- "$new" "$dest"
 }
 
 # The OpenRC proxy file is the service's conf.d file; it is the installer's
