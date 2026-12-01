@@ -307,7 +307,7 @@ def host_check(src, gifs_dir=None):
 
 def build_log(key, root=ROOT):
     """board.sh's build log for `key` in the tree at `root`."""
-    return os.path.join(root, build_dir(key), BUILD_LOG)
+    return os.path.join(root, build_dir(key, root), BUILD_LOG)
 
 
 def keep_build_log(key, root):
@@ -344,7 +344,9 @@ def board_sh(*args, root=ROOT):
 
 
 def build(key, root=ROOT):
-    say(f"Building the {key} firmware (a few minutes; log in {rel(build_log(key, root))})")
+    # A candidate's tree goes after the build: a failed one's log is kept as LAST_BUILD_LOG.
+    where = f"; log in {rel(build_log(key, root))}" if root == ROOT else ""
+    say(f"Building the {key} firmware (a few minutes{where})")
     return board_sh("build", key, root=root)
 
 
@@ -668,9 +670,9 @@ def install(code, key, work):
         if not errors and key:
             ok, out, root = build_candidate(src, key, round_dir)
             if not ok:
+                log = keep_build_log(key, root)
                 errors = build_errors(key, root) if src else None
                 if not errors:
-                    log = keep_build_log(key, root)
                     raise Stop(out + "\n\nThe firmware build failed, but not in the avatar."
                                + (f" See {rel(log)}." if log else "") + " Your avatar is as it was.")
             else:

@@ -42,7 +42,7 @@ app_id=${APP_ID:-com.musegadgets.test}
 rm -rf "$out" && mkdir -p "$out/classes" "$out/dex"
 srcs=($(find "$here/src" -name '*.java'))
 javac -source 17 -target 17 -nowarn -Xlint:-options -classpath "$jar" -d "$out/classes" "${srcs[@]}"
-"$bt/d8" --min-api 33 --lib "$jar" --output "$out/dex" $(find "$out/classes" -name '*.class')
+(cd "$out/classes" && "$bt/d8" --min-api 33 --lib "$jar" --output "$out/dex" $(find . -name '*.class'))
 assets=()
 [ -d "$here/assets" ] && assets=(-A "$here/assets" -0 mp4 -0 264 -0 ivf)
 # The same package, versions and SDK levels as build.gradle.kts; debuggable

@@ -29,6 +29,7 @@
 # Needs tinyhost: ./build.sh here first.
 set -euo pipefail
 tag=$1; clip=$2; sz=$3; shift 3
+case $tag in ''|.|..|*/*) echo "TAG is a plain name (a directory under the output, which this clears)" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 loops=${LOOPS:-2}
 out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/livebench}/$tag   # yours alone, not a fixed name in a shared /tmp

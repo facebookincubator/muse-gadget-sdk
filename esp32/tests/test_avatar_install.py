@@ -359,6 +359,7 @@ class FirmwareBuild(unittest.TestCase):
         with self.assertRaises(avatar.Stop):
             avatar.make_avatar(None, "s3", fenced(GOOD_B))
         self.assertUntouched()
+        self.assertEqual(Path(avatar.LAST_BUILD_LOG).read_text(), self.log)   # the whole log outlives the copy
 
     def test_a_failed_rounds_tree_goes_at_once(self):
         self.result = (False, "failed")
@@ -378,6 +379,8 @@ class FirmwareBuild(unittest.TestCase):
 
     def test_firmware_build_errors_name_your_avatar_not_the_copy(self):
         root = os.path.join(self.tmp, "work", "esp32")
+        os.makedirs(os.path.join(root, "tools", "muse"))
+        shutil.copyfile(ROOT / "tools" / "muse" / "board.sh", os.path.join(root, "tools", "muse", "board.sh"))
         log = Path(avatar.build_log("s3", root))
         log.parent.mkdir(parents=True)
         log.write_text(f"{root}/components/muse/avatar/muse_pixel.c:12:5: error: oops\n  x\n  ^\n")
