@@ -2771,14 +2771,14 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
     /* A GATT write alone isn't an action: streams, the mic and calls
      * hold the link fast as busy, and starts are actions of their own. */
     mg_ch_t ch = (mg_ch_t)(uintptr_t)arg;
+    static uint8_t s_rx[MG_WRITE_MAX];   /* the host task is its only writer: Data and the commands in line with it */
     if (ch == MG_CH_DATA) {
         /*
          * Playback audio: straight into the ring, here on the host task, so
          * no write is ever lost to a full queue (the client's flow control
          * counts on every byte arriving) and none overtakes the Control
-         * command before it. The host task is the only writer of s_rx.
+         * command before it.
          */
-        static uint8_t s_rx[MG_WRITE_MAX];
         uint16_t n = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, s_rx, sizeof(s_rx), &n) == 0 && n) {
             mg_lock();
@@ -2812,16 +2812,16 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         return 0;
     }
 #endif
-    if (ch == MG_CH_CONTROL && len <= 16) {
+    uint8_t cmd[2];
+    uint16_t cn = len < 2 ? len : 2;   /* its first two bytes name it */
+    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_host_command(cmd, cn)) {
         /*
          * change_data_type picks which stream the Data writes after it
          * belong to (video and audio playback interleaved), so it must take
          * effect between them, here on the host task like the Data writes,
          * not later on the worker.
-         */
-        uint8_t small[16];
-        uint16_t sn = 0;
-        /* So must an A/V anchor: it names the first sample of the next Data write, so it is applied
+         *
+         * So must an A/V anchor: it names the first sample of the next Data write, so it is applied
          * between the Data writes around it. On the worker it would come after them (the iOS greeting's
          * anchor, written before its audio, would be applied after the first audio write had gone into the ring,
          * and only measured, not held). It sends nothing (an error at most). And a flush
@@ -2829,17 +2829,19 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
          * writes and dropped them (the reply started clipped); here it applies between them, and its
          * buffer_update goes from the worker (mg_proto.c flush_update_owed). So must a throughput test's start
          * and stop: on the worker, a receive test missed the Data written right after its start. The worker
-         * still sends a send test's packets and any reply the stack refused. (mg_proto_host_command) */
-        if (ble_hs_mbuf_to_flat(ctxt->om, small, sizeof(small), &sn) == 0 && sn && mg_proto_host_command(small, sn)) {
+         * still sends a send test's packets and any reply the stack refused. (mg_proto_host_command)
+         */
+        uint16_t n = 0;
+        if (ble_hs_mbuf_to_flat(ctxt->om, s_rx, sizeof(s_rx), &n) == 0 && n) {
             mg_lock();
-            mg_proto_write(&s_proto, ch, small, sn);
-            bool owed = s_proto.flush_update_owed || small[0] == mg_command_device_action;
+            mg_proto_write(&s_proto, ch, s_rx, n);
+            bool wake = s_proto.flush_update_owed || s_rx[0] == mg_command_device_action;
             mg_unlock();
-            if (owed) {
+            if (wake) {
                 kick();
             }
-            return 0;
         }
+        return 0;
     }
     uint8_t *buf = malloc(len);
     if (!buf) {

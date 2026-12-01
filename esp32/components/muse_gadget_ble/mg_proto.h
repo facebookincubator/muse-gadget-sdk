@@ -547,8 +547,10 @@ typedef struct {
  * outbox holds anything, a Control command that answers through it waits
  * here, in order, and runs once the outbox is empty, so one command's answer
  * (11 lines at most) always fits the outbox. A token proof and the device
- * session's messages never wait (their answers have their own outboxes). A
- * command that doesn't fit is run at once (counted, never expected). */
+ * session's messages never wait (their answers have their own outboxes), nor
+ * do the commands applied in line with the Data writes (mg_proto_host_command:
+ * a line at most). A command that doesn't fit is run at once (counted, never
+ * expected). */
 #define MG_CMDQ_BYTES 192
 typedef struct {
     uint8_t buf[MG_CMDQ_BYTES];  /* [len, command...] records, oldest first */

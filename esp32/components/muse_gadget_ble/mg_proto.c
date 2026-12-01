@@ -410,10 +410,12 @@ void mg_capture_meter_level(const mg_capture_meter_t *m, uint32_t rate_hz, mg_ca
 
 static void command(mg_proto_t *p, const uint8_t *d, size_t n);
 
-/* Commands whose answers don't go through the reply outbox: never held. */
-static bool cmd_never_held(uint8_t cmd)
+/* Never held: a token proof and the device session's messages answer through outboxes of their own; the commands
+ * applied in line with the Data writes (mg_proto_host_command) answer in a line at most, and waiting here while the
+ * Data after them goes ahead would undo them. */
+static bool cmd_never_held(const uint8_t *d, size_t n)
 {
-    return cmd == mg_command_token_proof || cmd == mg_command_session;
+    return d[0] == mg_command_token_proof || d[0] == mg_command_session || mg_proto_host_command(d, n);
 }
 
 static void cmdq_reset(mg_proto_t *p)
@@ -446,7 +448,7 @@ static void cmdq_run(mg_proto_t *p)
 static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     mg_cmdq_t *q = &p->cmdq;
-    if (!n || cmd_never_held(d[0]) || (!q->n && !p->ctlq.n)) {
+    if (!n || cmd_never_held(d, n) || (!q->n && !p->ctlq.n)) {
         command(p, d, n);
         return;
     }
