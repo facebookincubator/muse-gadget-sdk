@@ -241,6 +241,7 @@ int main(void) {
     /* Two requests before either task runs (an OTA's disconnect, a console's restart=0): each keeps its own. */
     assert(muse_restart_later(MUSE_RESTART_OTA, -1, 0) && muse_restart_later(MUSE_RESTART_CONSOLE, 0, 300));
     assert(!muse_restart_later(MUSE_RESTART_CONSOLE, -1, 7u * 24 * 3600 * 1000) && ntasks == 2);   /* refused, not cut short */
+    assert(!muse_restart_later((muse_restart_why_t)0, -1, 0) && !muse_restart_later(MUSE_RESTART_WHY_COUNT, -1, 0) && ntasks == 2);
     for (int i = 0; i < ntasks; i++) {
         printf("task core=%d stack=%u: ", tasks[i].core, tasks[i].stack);
         tasks[i].fn(tasks[i].arg);

@@ -102,7 +102,8 @@ static void motion_binding(const avatar_identity_t *id) {
 static bool s_have_binding;
 static uint32_t s_revision, s_cache_sequence;
 static int s_cache_slot = -1;
-/* The newest sequence a valid slot header carried, its pixels damaged or not: a new slot comes after it. */
+/* The newest sequence a valid slot header carried, its pixels damaged or not (at least the loaded
+ * slot's): a new slot comes after it. */
 static uint32_t s_cache_newest;
 static bool s_image_saved;
 /* A save that failed (the files busy or full) is tried again from RAM at a later
@@ -438,8 +439,7 @@ static bool cache_write(image_t *image, const avatar_identity_t *identity, unsig
         else return false;
     }
     mkdir("/files/.muse-avatar-v1", 0700);
-    uint32_t next = ((int32_t)(s_cache_newest - s_cache_sequence) > 0 ? s_cache_newest : s_cache_sequence) + 1;
-    avatar_cache_header_init(&h, next, image->view.data.width,
+    avatar_cache_header_init(&h, s_cache_newest + 1, image->view.data.width,
                              image->view.data.height, s_binding, identity, image->view.data.pixels);
     int slot = other == 0 ? 1 : 0;
     bool ok = avatar_cache_write_while(slot ? CACHE_B : CACHE_A, &h, image->view.data.pixels, cache_proceed, &generation);

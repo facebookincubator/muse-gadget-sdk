@@ -134,7 +134,7 @@ void muse_restart_set_pre(void (*fn)(void));
 
 /* The same from a task pinned to that core (-1: either), delay_ms later (a
  * caller that must return first, such as an RPC handler that answers). False
- * if it can't start, or for a delay over 6 days. */
+ * if it can't start, or for a delay over 6 days or a reason not listed above. */
 bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms);
 
 /* muse_restart() from any other stack: a timer callback (the esp_timer task),

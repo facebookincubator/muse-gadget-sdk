@@ -356,7 +356,7 @@ bool muse_restart_test_failure(bool panic, uint32_t delay_ms)
 
 bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms)
 {
-    if (delay_ms > UINT32_MAX >> 3 || (unsigned)why >= MUSE_RESTART_WHY_COUNT) {
+    if (delay_ms > UINT32_MAX >> 3 || why < MUSE_RESTART_OTHER || why >= MUSE_RESTART_WHY_COUNT) {
         return false;   /* over 6 days, or no such reason: not a restart request */
     }
     uintptr_t v = ((uintptr_t)delay_ms << 3) | (uintptr_t)why;
