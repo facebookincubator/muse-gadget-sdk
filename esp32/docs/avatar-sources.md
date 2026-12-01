@@ -160,7 +160,7 @@ Large allocations use PSRAM exclusively. The tracked image/decoder budget is
 1.5 MiB less encoded input and a 16 KiB allowance; prior live images remain
 counted. Admission also leaves 1 MiB of free PSRAM and requires at least 48 KiB
 of internal byte-addressable RAM, preserving the existing Noise DMA checks.
-A failed admission or decode keeps the last valid image.
+A failed admission or decode keeps the last valid image. With the white matte, a still that has no room beside the shown one replaces it through the built-in avatar instead (see [matting](avatar-background.md)).
 
 Selecting Built-in releases the personal pixel buffer once pending strip reads
 finish. The background worker then exits. It retains no polling timer or

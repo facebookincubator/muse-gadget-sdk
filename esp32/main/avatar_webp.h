@@ -36,4 +36,8 @@ void *muse_webp_malloc(size_t size);
 void *muse_webp_calloc(size_t n, size_t size);
 void muse_webp_free(void *ptr);
 size_t avatar_webp_live_bytes(void);
+/* The most live bytes since the last decode began (its output, buffers and what came after). */
+size_t avatar_webp_peak_bytes(void);
+/* The bytes an allocation from muse_webp_malloc counts as live (0 for NULL). */
+size_t muse_webp_size(const void *ptr);
 void avatar_webp_set_budget(size_t bytes);

@@ -21,6 +21,8 @@ typedef union { max_align_t alignment; size_t bytes; } allocation_t;
 static atomic_size_t s_live, s_peak;
 static size_t s_limit;
 size_t avatar_webp_live_bytes(void) { return atomic_load(&s_live); }
+size_t avatar_webp_peak_bytes(void) { return atomic_load(&s_peak); }
+size_t muse_webp_size(const void *p) { return p ? ((const allocation_t *)p - 1)->bytes : 0; }
 void avatar_webp_set_budget(size_t bytes) { s_limit = bytes; }
 
 void *muse_webp_malloc(size_t bytes) {

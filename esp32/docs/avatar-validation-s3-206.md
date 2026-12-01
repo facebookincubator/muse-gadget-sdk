@@ -16,7 +16,7 @@ limitations under the License.
 
 # S3 2.06 avatar fixes and validation
 
-Hardware validation on the Waveshare ESP32-S3-Touch-AMOLED-2.06 (32 MiB flash, 8 MiB PSRAM) exposed two memory limits that prevented reliable optional avatar operation. The fixes retain the existing pairing protocol, image formats, cache ownership and safety reserves. Avatar features and pixel style remain opt-in.
+Hardware validation on the Waveshare ESP32-S3-Touch-AMOLED-2.06 (32 MiB flash, 8 MiB PSRAM) exposed memory limits that prevented reliable optional avatar operation. The fixes retain the existing pairing protocol, image formats, cache ownership and safety reserves. Avatar features and pixel style remain opt-in.
 
 ## Internal/DMA headroom
 
@@ -37,13 +37,27 @@ The diagnostic profile originally had about 16 KiB internal memory free with a 4
 
 The old preflight required the entire 4 MiB image/matte maximum plus the 1 MiB reserve before downloading any still. Only about 3 MiB of PSRAM remained after code placement and connection setup, so even a small valid image was refused.
 
-Admission now derives an effective per-attempt ceiling from free PSRAM, retained image allocations, the encoded size and the existing workspace allowance. Decoder and matte buffers share that limit; cache and matte retries obtain fresh limits. The existing 4 MiB/1.5 MiB caps, 1 MiB reserve, 48 KiB/internal-DMA gates and dimensions are unchanged. Allocation pressure rejects the candidate rather than replacing valid display/cache content. Native regressions cover 3 MiB-free admission, reserve refusal, held-image accounting, concurrent release sampling and allocation/replacement recovery.
+Admission now derives an effective per-attempt ceiling from free PSRAM, retained image allocations, the encoded size and the existing workspace allowance. Decoder and matte buffers share that limit; cache and matte retries obtain fresh limits. The existing 4 MiB/1.5 MiB caps, 1 MiB reserve, 48 KiB/internal-DMA gates and dimensions are unchanged. Native regressions cover 3 MiB-free admission, reserve refusal, held-image accounting, concurrent release sampling and allocation/replacement recovery.
+
+## Replacing a matted still
+
+With `CONFIG_MUSE_AVATAR_WHITE_MATTE`, a shown 466 × 466 matted still keeps about 1.09 MB. Matting the next one beside it used to need about 1.95 MB more (raw, matted copy, A8 and the flood fill's queue), about 4.1 MB free with the reserve, so a new avatar never replaced a matted one on this board. Matting now frees the queue before making the matted copy, and when the new still doesn't fit beside the shown one, the shown one goes first: the built-in avatar shows while the new still decodes and is matted, and the shown still's slot on flash stays as it was until the new one is saved, so a failed replacement loads it back.
+
+`tests/test_avatar_budget.py` runs this against the production sync code, libwebp 1.6.0 and a counted heap with 3 MiB free beside the avatar's buffers, replacing one synthetic 512 px WebP still (the size of the VM's still copies) with another. Measured on that harness with stills of about 42 KB:
+
+| | Least free PSRAM for a replacement | At 3 MiB free |
+| --- | --- | --- |
+| Before (shown and new stills side by side) | about 4.15 MB | not replaced |
+| Now | about 2.67 MB | replaced through the built-in avatar, at least 1.37 MB free throughout |
+| Now, in place (no built-in shown) | about 3.72 MB | |
+
+With less free than one matte needs, the new still shows unmatted and is matted once there's room. These are host measurements; the replacement has not been re-run on the board.
 
 ## Hardware evidence
 
-The runtime run used commit `3c2e31e496c947547b598a2bdd90bff8c10b3680` with the four settings above, on ESP-IDF v6.0.3. That commit's exact-head verifier passed 2,422 tests with no failures, errors or skips. The board-specific release app was 2,560,000 bytes in a 4 MiB slot. Later documentation/configuration commits do not constitute another hardware run.
+The runtime run used an earlier revision of this change with the four settings above, on ESP-IDF v6.0.3. Its exact-head verifier passed 2,422 tests with no failures, errors or skips. The board-specific release app was 2,560,000 bytes in a 4 MiB slot. Later changes (the Gadget API avatar, the pixel pack's content key and the matted replacement above) have not had another hardware run.
 
-The personal still loaded at 466×466 with derived A8 transparency and was saved to its private cache. A complete USB export passed bounds, CRC and generation checks. The library and loopback API produced identical pixel packs; style-preserving installation, mode feedback and restoration of normal style passed. Interrupted/corrupt serial transfers were rejected, not padded. No personal images or generated packs accompany this public report.
+The personal still loaded at 466×466 with derived A8 transparency and was saved to its private cache. A complete USB export passed bounds, CRC and generation checks. A pack from the compiler library installed; style-preserving installation, mode feedback and restoration of normal style passed. Interrupted/corrupt serial transfers were rejected, not padded. No personal images or generated packs accompany this public report.
 
 Software H.264 playback was exercised through the real home-avatar decoder and UI using a synthetic 160×160, 12 fps constrained-baseline clip. Approximately 11.94 decoded/UI frames per second, changing frame CRC/revision and zero decoder errors were observed. Working-preview, voice-state suspension/resume and sleep/wake passed. The fixture was removed and the personal still restored. This verifies local software playback, not phone-animation parity or video alpha.
 

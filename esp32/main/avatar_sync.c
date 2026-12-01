@@ -70,10 +70,12 @@ static atomic_uint s_path_id, s_revision_id, s_cached_path_id, s_cached_revision
 static atomic_uint s_completions;
 static portMUX_TYPE s_image_guard = portMUX_INITIALIZER_UNLOCKED;
 #if CONFIG_MUSE_PIXEL_AVATAR
-typedef struct { muse_avatar_image_t view; unsigned refs; uint32_t crc, content_epoch; uint16_t *raw_pixels; uint8_t *alpha; bool matte_pending; uint8_t pixel_key[32]; bool pixel_key_valid; } image_t;
+typedef struct { muse_avatar_image_t view; unsigned refs; uint32_t crc, content_epoch; uint16_t *raw_pixels; uint8_t *alpha; const muse_avatar_image_t *base; bool matte_pending; uint8_t pixel_key[32]; bool pixel_key_valid; } image_t;
 #else
-typedef struct { muse_avatar_image_t view; unsigned refs; uint32_t crc, content_epoch; uint16_t *raw_pixels; uint8_t *alpha; bool matte_pending; } image_t;
+typedef struct { muse_avatar_image_t view; unsigned refs; uint32_t crc, content_epoch; uint16_t *raw_pixels; uint8_t *alpha; const muse_avatar_image_t *base; bool matte_pending; } image_t;
 #endif
+/* raw_pixels: the decoded still, which the cache saves; view.data.pixels is it, or its matted copy with
+ * alpha. base: an unmatted image whose raw_pixels this one shares (a matte made later), released with it. */
 static image_t *s_image;
 static avatar_identity_t s_identity;
 static uint8_t s_binding[32];
@@ -86,12 +88,17 @@ static uint8_t s_binding[32];
 static uint32_t s_pixel_authority_epoch;
 static uint8_t s_pixel_authority_key[32];
 static bool s_pixel_authority_valid;
+/* A pack's key is the still's content identity: the URL of the copy fetched (its size and format
+ * included) and that copy's strong ETag. The identity's revision (updated_ms) isn't in it, so a rename
+ * keeps the pack and only a new picture hides it. A still without a strong ETag has no key. */
 static bool pixel_identity_key(const avatar_identity_t *id,uint8_t key[32]) {
-    if(!id)return false;
+    if(!id || !avatar_identity_etag_ok(id->etag))return false;
+    static const char domain[]="muse-pixel-still-v1";
     mbedtls_md_context_t md;mbedtls_md_init(&md);
     bool ok=!mbedtls_md_setup(&md,mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),0) && !mbedtls_md_starts(&md) &&
+        !mbedtls_md_update(&md,(const uint8_t *)domain,sizeof(domain)) &&
         !mbedtls_md_update(&md,(const uint8_t *)id->path,strlen(id->path)+1) &&
-        !mbedtls_md_update(&md,(const uint8_t *)id->revision,strlen(id->revision)) && !mbedtls_md_finish(&md,key);
+        !mbedtls_md_update(&md,(const uint8_t *)id->etag,strlen(id->etag)) && !mbedtls_md_finish(&md,key);
     mbedtls_md_free(&md);return ok;
 }
 static void pixel_identity(const avatar_identity_t *id) {
@@ -333,8 +340,9 @@ void muse_avatar_release(const muse_avatar_image_t *view) {
     portEXIT_CRITICAL(&s_image_guard);
     if (last) {
         muse_webp_free(image->alpha);
-        if(view->data.pixels!=image->raw_pixels)muse_webp_free((void *)view->data.pixels);
-        muse_webp_free(image->raw_pixels);heap_caps_free(image);
+        if (view->data.pixels != image->raw_pixels) muse_webp_free((void *)view->data.pixels);
+        if (image->base) muse_avatar_release(image->base); else muse_webp_free(image->raw_pixels);
+        heap_caps_free(image);
     }
 }
 static void publish(image_t *image) {
@@ -364,26 +372,31 @@ static image_t *new_image(uint16_t *pixels, int w, int h, uint32_t content_epoch
     image->refs = 1;image->raw_pixels=pixels;
     image->content_epoch = content_epoch;
     image->crc = avatar_cache_crc(pixels, (size_t)w * h * 2);
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if(muse_avatar_white_candidate(pixels,w,h)) {
-        size_t count=(size_t)w*h;
-        uint16_t *display=muse_webp_malloc(count*2);
-        uint8_t *alpha=muse_webp_malloc(count);
-        uint32_t *queue=muse_webp_malloc(count*sizeof(*queue));
-        image->matte_pending=true;
-        muse_avatar_matte_stats_t stats;
-        if(display && alpha && queue && muse_avatar_white_mask(pixels,w,h,alpha,queue,count,&stats)) {
-            image->matte_pending=false;
-            if(stats.applied) {
-                memcpy(display,pixels,count*2);muse_avatar_matte_decontaminate(display,alpha,count);
-                image->view.data.pixels=display;image->alpha=alpha;display=NULL;alpha=NULL;
-            }
-        }
-        muse_webp_free(queue);muse_webp_free(display);muse_webp_free(alpha);
-    }
-#endif
     return image;
 }
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* Matte an image not published yet: its A8 mask, then the decontaminated copy it shows. The flood fill's
+ * queue goes before that copy is made, so the most it holds beside the raw still is the mask and the
+ * queue (7 bytes a pixel), not all three. No room: false, and it stays unmatted (matte_pending). */
+static bool matte_image(image_t *image) {
+    const uint16_t *raw = image->raw_pixels;
+    int w = image->view.data.width, h = image->view.data.height;
+    image->matte_pending = false;
+    if (!muse_avatar_white_candidate(raw, w, h)) return true;
+    size_t count = (size_t)w * h;
+    muse_avatar_matte_stats_t stats;
+    uint8_t *alpha = muse_webp_malloc(count);
+    uint32_t *queue = alpha ? muse_webp_malloc(count * sizeof(*queue)) : NULL;
+    bool masked = queue && muse_avatar_white_mask(raw, w, h, alpha, queue, count, &stats);
+    muse_webp_free(queue);
+    uint16_t *display = masked && stats.applied ? muse_webp_malloc(count * 2) : NULL;
+    if (!masked || (stats.applied && !display)) { muse_webp_free(alpha); image->matte_pending = true; return false; }
+    if (!stats.applied) { muse_webp_free(alpha); return true; }
+    memcpy(display, raw, count * 2); muse_avatar_matte_decontaminate(display, alpha, count);
+    image->view.data.pixels = display; image->alpha = alpha;
+    return true;
+}
+#endif
 static bool busy(void) {
     muse_mode_t mode = muse_state_mode(NULL);
 #if CONFIG_MUSE_VIDEO
@@ -557,8 +570,11 @@ static bool cache_load(void) {
     avatar_cache_identity_read(CACHE_META, &h);
     image_t *image = new_image(pixels, h.width, h.height, content_epoch);
     if (!image) return false;
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    matte_image(image);   /* no room: shown unmatted, and the worker mattes it later */
+#endif
 #if CONFIG_MUSE_PIXEL_AVATAR
-    if(!set_image_pixel_key(image,&h.identity)) {muse_avatar_release(&image->view);return false;}
+    set_image_pixel_key(image,&h.identity);   /* none (no strong ETag saved): no export, still shown */
     if(cancelled(generation) || content_epoch!=atomic_load(&s_content_epoch) || atomic_load(&s_binding_blocked)) {
         muse_avatar_release(&image->view);return false;
     }
@@ -633,6 +649,37 @@ static bool cache_retry(const avatar_identity_t *identity, unsigned generation) 
     }
     return s_image_saved;
 }
+/* Decode the still into a new image, and matte it where the build does. 1: *out is the image (unmatted,
+ * matte_pending, when the matte had no room); 0: no memory to decode it; -1: it doesn't decode. */
+static int decode_still(const uint8_t *bytes, size_t len, size_t budget, uint32_t content_epoch, image_t **out) {
+    avatar_webp_result_t decoded;
+    *out = NULL;
+    bool ok = avatar_webp_decode(bytes, len, AVATAR_WEBP_MAX_EDGE, budget, &decoded);
+    if (!ok) {
+        atomic_store(&s_last_peak, decoded.peak_bytes + len + AVATAR_WORKSPACE);
+        ESP_LOGW("link.avatar", "decode %s; peak=%u", decoded.error, (unsigned)decoded.peak_bytes);
+        return decoded.error && !strcmp(decoded.error, "no_memory") ? 0 : -1;
+    }
+    *out = new_image(decoded.pixels, decoded.width, decoded.height, content_epoch);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    if (*out) matte_image(*out);
+#endif
+    /* The decoder's peak, or the matte's when it's higher, with the encoded still and the workspace. */
+    atomic_store(&s_last_peak, avatar_webp_peak_bytes() + len + AVATAR_WORKSPACE);
+    return *out ? 1 : 0;
+}
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* A new still with no room beside the one shown: a matted 466 px still keeps about 1.1 MB, and matting
+ * the next one takes up to 1.5 MB more over the 1 MiB reserve, more than an S3 with 8 MiB of PSRAM has
+ * free. So the shown one goes first: the built-in avatar shows meanwhile, and this waits (up to 2 s) for
+ * the screen's readers to let it go, until only keep bytes (the new still's own) are live. Its slot on
+ * flash stays as it is, so if the new still fails, cache_load() brings it back. */
+static void make_room(size_t keep, unsigned generation) {
+    publish(NULL);
+    for (int i = 0; i < 100 && avatar_webp_live_bytes() > keep && !cancelled(generation); i++)
+        vTaskDelay(pdMS_TO_TICKS(20));
+}
+#endif
 static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after) {
     uint32_t content_epoch = atomic_load(&s_content_epoch);
     int64_t started = esp_timer_get_time();
@@ -647,14 +694,12 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
      * not prove that the person chose the built-in character. */
     if (available == 0) return false;
     if (available != 1) return false;
-#if CONFIG_MUSE_PIXEL_AVATAR
-    /* A known new generation invalidates a pixel pack even if downloading
-     * its still later fails. Keep the last good still as a separate fallback. */
-    pixel_authoritative_identity(&identity,content_epoch);
-#endif
     atomic_store(&s_path_id, avatar_cache_crc(identity.path, strlen(identity.path)));
     atomic_store(&s_revision_id, avatar_cache_crc(identity.revision, strlen(identity.revision)));
     if (s_image && identity.revision[0] && !strcmp(identity.path, s_identity.path) && !strcmp(identity.revision, s_identity.revision)) {
+#if CONFIG_MUSE_PIXEL_AVATAR
+        pixel_authoritative_identity(&s_identity,content_epoch);   /* the still shown is current */
+#endif
         bool saved = cache_retry(&s_identity, generation);
         atomic_store(&s_status, saved ? "Up to date" : "Up to date (not saved)"); return true;
     }
@@ -665,6 +710,9 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     if (unchanged) {
         /* A 304: the still shown is current. Keep it, and note the new revision. */
         memcpy(identity.etag, s_identity.etag, sizeof(identity.etag));
+#if CONFIG_MUSE_PIXEL_AVATAR
+        pixel_authoritative_identity(&identity,content_epoch);   /* the same key: a rename keeps its pack */
+#endif
         /* Path and ETag are the shown image's, so only a new revision needs the
          * checkpoint: an identity without one gets a 304 on every poll. One
          * not saved yet is saved whole, under this identity, when its retry is due. */
@@ -684,32 +732,50 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
         ESP_LOGI("link.avatar", "unchanged; ms=%d", atomic_load(&s_last_ms));
         return true;
     }
+#if CONFIG_MUSE_PIXEL_AVATAR
+    /* The first piece's ETag names the picture: a new one hides a pack made for the old one even if the
+     * rest of the download fails. A whole still without a strong ETag has no key, so packs stay hidden. */
+    if (bytes || identity.etag[0]) pixel_authoritative_identity(&identity,content_epoch);
+#endif
     if (!bytes) return false;
-    avatar_webp_result_t decoded;
-    bool ok = avatar_webp_decode(bytes, len, AVATAR_WEBP_MAX_EDGE, budget, &decoded);
+    image_t *image = NULL;
+    int decoded = decode_still(bytes, len, budget, content_epoch, &image);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    /* No room beside the shown still: let it go (its slot keeps it) and try again in its memory. One that
+     * isn't saved stays instead, and the new still shows unmatted until the worker can matte it. */
+    bool replaced = false;
+    if (s_image && s_image_saved && !cancelled(generation) && (decoded == 0 || (image && image->matte_pending))) {
+        if (image) { heap_caps_free(bytes); bytes = NULL; }
+        make_room(image ? muse_webp_size(image->raw_pixels) : 0, generation);
+        replaced = true;
+        if (image) {
+            allocation_budget(AVATAR_WORKSPACE);
+            matte_image(image);
+            atomic_store(&s_last_peak, avatar_webp_peak_bytes() + AVATAR_WORKSPACE);
+        } else if ((budget = allocation_budget(len + AVATAR_WORKSPACE))) {
+            decoded = decode_still(bytes, len, budget, content_epoch, &image);
+        }
+    }
+#else
+    (void)decoded;
+#endif
     heap_caps_free(bytes);
-    atomic_store(&s_last_peak, decoded.peak_bytes + len + 16 * 1024);
-    if (!ok) {
-        ESP_LOGW("link.avatar", "decode %s; peak=%u", decoded.error, (unsigned)decoded.peak_bytes);
+    if (!image) {
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        if (replaced && !cancelled(generation)) cache_load();   /* the shown still back, from its slot */
+#endif
         return false;
     }
-    if (cancelled(generation)) { muse_webp_free(decoded.pixels); return false; }
-    image_t *image = new_image(decoded.pixels, decoded.width, decoded.height, content_epoch);
-    if (!image) return false;
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    /* Cold boot may show an original still while its matte retries. A failed
-     * replacement must not discard a previous valid display/cache merely
-     * because this attempt could not allocate the derived planes/queue. */
-    if (image->matte_pending && s_image) { muse_avatar_release(&image->view); return false; }
-#endif
+    if (cancelled(generation)) { muse_avatar_release(&image->view); return false; }
 #if CONFIG_MUSE_PIXEL_AVATAR
-    if(!set_image_pixel_key(image,&identity)) {muse_avatar_release(&image->view);return false;}
+    set_image_pixel_key(image,&identity);   /* none without a strong ETag: no export */
 #endif
-    bool same = s_image && image->crc == s_image->crc && decoded.width == s_image->view.data.width && decoded.height == s_image->view.data.height &&
-                !memcmp(image->raw_pixels, s_image->raw_pixels, (size_t)decoded.width * decoded.height * 2);
+    int width = image->view.data.width, height = image->view.data.height;
+    bool same = s_image && image->crc == s_image->crc && width == s_image->view.data.width && height == s_image->view.data.height &&
+                !memcmp(image->raw_pixels, s_image->raw_pixels, (size_t)width * height * 2);
     bool same_display=same && (image->matte_pending ||
         ((!image->alpha)==(!s_image->alpha) && (!image->alpha ||
-         !memcmp(image->alpha,s_image->alpha,(size_t)decoded.width*decoded.height))));
+         !memcmp(image->alpha,s_image->alpha,(size_t)width*height))));
     if (!same) s_save_retry_wait = 0;   /* a new picture: its own retries, the first 15 min after a failure */
     bool resaved = same && !s_image_saved && cache_retry(&identity, generation);   /* under this identity */
     bool saved = same ? s_image_saved : cache_save(image, &identity, generation);
@@ -717,14 +783,15 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
         (strcmp(identity.path, s_identity.path) || strcmp(identity.revision, s_identity.revision) ||
          strcmp(identity.etag, s_identity.etag))) {
         avatar_cache_header_t h;
-        avatar_cache_header_init(&h, s_cache_sequence, decoded.width, decoded.height, s_binding, &identity, decoded.pixels);
+        avatar_cache_header_init(&h, s_cache_sequence, width, height, s_binding, &identity, image->raw_pixels);
         if (avatar_cache_identity_write(CACHE_META, CACHE_META_TMP, &h)) {
             cached_identity(&identity); atomic_fetch_add(&s_cache_writes, 1);
         }
     }
     if (cancelled(generation)) { muse_avatar_release(&image->view); return false; }
 #if CONFIG_MUSE_PIXEL_AVATAR
-    bool same_key=s_image && s_image->pixel_key_valid && !memcmp(s_image->pixel_key,image->pixel_key,32);
+    bool same_key=s_image && s_image->pixel_key_valid==image->pixel_key_valid &&
+        (!image->pixel_key_valid || !memcmp(s_image->pixel_key,image->pixel_key,32));
     if (same_display && same_key) muse_avatar_release(&image->view); else publish(image);
 #else
     if (same_display) muse_avatar_release(&image->view); else publish(image);
@@ -733,31 +800,34 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     s_identity = identity; motion_binding(&s_identity);
     atomic_store(&s_last_ms, (int)((esp_timer_get_time() - started) / 1000));
     atomic_store(&s_status, saved ? "Up to date" : "Up to date (not saved)");
-    ESP_LOGI("link.avatar", "ready %dx%d; ms=%d peak=%u saved=%d", decoded.width, decoded.height,
+    ESP_LOGI("link.avatar", "ready %dx%d; ms=%d peak=%u saved=%d", width, height,
              atomic_load(&s_last_ms), (unsigned)atomic_load(&s_last_peak), saved);
     return true;
 }
 
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* Matte the still shown unmatted. The new image shares its raw pixels (holding it as base), so this
+ * needs the mask, the queue and then the matted copy, never a second copy of the still. */
 static bool retry_matte(unsigned generation) {
-    const muse_avatar_image_t *held=muse_avatar_acquire();
-    if(!held)return false;
-    const image_t *old=(const image_t *)held;
-    if(!old->matte_pending) {muse_avatar_release(held);return true;}
-    if(!allocation_budget(AVATAR_WORKSPACE)) {muse_avatar_release(held);return false;}
-    size_t count=(size_t)held->data.width*held->data.height;
-    uint16_t *pixels=muse_webp_malloc(count*2);
-    if(!pixels) {muse_avatar_release(held);return false;}
-    memcpy(pixels,old->raw_pixels,count*2);
-    image_t *image=new_image(pixels,held->data.width,held->data.height,old->content_epoch);
-    if(!image) {muse_avatar_release(held);return false;}
+    image_t *old = s_image;   /* only this worker publishes */
+    if (!old || !old->matte_pending) return true;
+    if (!allocation_budget(AVATAR_WORKSPACE)) return false;
+    image_t *image = request_alloc(sizeof(*image));
+    if (!image) return false;
+    memset(image, 0, sizeof(*image));
+    image->view = (muse_avatar_image_t){.data = old->view.data, .revision = ++s_revision};
+    image->refs = 1; image->crc = old->crc; image->content_epoch = old->content_epoch;
+    image->raw_pixels = old->raw_pixels; image->view.data.pixels = old->raw_pixels;
 #if CONFIG_MUSE_PIXEL_AVATAR
     memcpy(image->pixel_key,old->pixel_key,32);image->pixel_key_valid=old->pixel_key_valid;
 #endif
-    bool ok=!image->matte_pending && !cancelled(generation) && s_image==old &&
-        old->content_epoch==atomic_load(&s_content_epoch) && !atomic_load(&s_binding_blocked);
-    if(ok)publish(image);else muse_avatar_release(&image->view);
-    muse_avatar_release(held);return ok;
+    portENTER_CRITICAL(&s_image_guard);
+    old->refs++; image->base = &old->view;
+    portEXIT_CRITICAL(&s_image_guard);
+    bool ok = matte_image(image) && !cancelled(generation) && s_image == old &&
+              old->content_epoch == atomic_load(&s_content_epoch) && !atomic_load(&s_binding_blocked);
+    if (ok) publish(image); else muse_avatar_release(&image->view);
+    return ok;
 }
 #endif
 static void worker_task(void *arg) {
@@ -841,6 +911,7 @@ static void worker_task(void *arg) {
                 next = esp_timer_get_time() + (int64_t)wait * 1000000;
             } else {
                 atomic_store(&s_status, s_image ? "Using saved avatar" : "Unavailable");
+                if (!s_image) loaded = false;   /* a replacement that failed: the saved still, when it loads */
                 if (cancelled(generation) || muse_state_asleep() || busy()) next = 0;
                 else {
                     next = esp_timer_get_time() + (int64_t)(retry_s + esp_random() % 15) * 1000000;

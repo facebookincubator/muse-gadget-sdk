@@ -15,7 +15,7 @@ All integers and RGB565 palette entries are little-endian. CRCs are IEEE CRC32 (
 | 16 | palette_count | u16 | 1..64 |
 | 18 | flags | u16 | 0; unknown flags rejected |
 | 20 | capabilities | u32 | 15: generic breathing, bob, tap and state feedback; no face rig |
-| 24 | source_key | 32 bytes | Opaque SHA-256 asset-generation key. Default compiler key is SHA-256 of input bytes; SDK installer uses the paired avatar's image-path/revision digest. Never credentials. |
+| 24 | source_key | 32 bytes | Opaque SHA-256 asset-generation key. Default compiler key is SHA-256 of input bytes; the SDK installer uses the paired still's content key, a SHA-256 over the URL of the still copy the device fetched and that copy's strong ETag (not the identity's revision, so an identity edit such as a rename keeps the pack). Never credentials. |
 | 56 | payload_crc | u32 | CRC32 of all bytes after offset 64 |
 | 60 | header_crc | u32 | CRC32 of bytes 0..59 |
 

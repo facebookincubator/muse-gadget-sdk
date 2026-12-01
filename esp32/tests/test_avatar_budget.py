@@ -3,23 +3,36 @@
 """Executable avatar refresh/cache/matte admission under a counted PSRAM heap.
 
 Owning sync functions are compiled from production, together with the real
-bounded libwebp decoder/allocator, request ownership, cache format and matte.
-Only transport, identity metadata, scheduler and the ESP heap are synthetic.
-No device, network request, private asset, or production files volume is used.
+bounded libwebp decoder/allocator, request ownership, Gadget API identity
+parser, cache format and matte. Only transport, scheduler and the ESP heap are
+synthetic. No device, network request, private asset, or production files
+volume is used.
+
+The S3 2.06 cases model that board's PSRAM as docs/avatar-validation-s3-206.md
+reports it: about 3 MiB free once code placement and the connection are set
+up, with the 1 MiB reserve kept. A matted 466 px still replaces another there
+by letting the shown one go first (the built-in avatar shows meanwhile), and a
+replacement that fails brings the shown one back from its slot.
 """
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from PIL import Image, ImageDraw
-from test_avatar_context import function
-from pixel_test_sanitizers import ASAN_OPTIONS
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from test_avatar_context import function  # noqa: E402
+from pixel_test_sanitizers import ASAN_OPTIONS  # noqa: E402
+from host_cjson import cjson_dir, require_cjson  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+MIB = 1024 * 1024
+S3_206_FREE = 3 * MIB   # docs/avatar-validation-s3-206.md: "about 3 MiB of PSRAM remained"
 
 HEAP_H = r'''
 #pragma once
@@ -39,6 +52,7 @@ PRELUDE = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "esp_heap_caps.h"
 #include "muse_avatar.h"
 #include "muse_avatar_matte.h"
@@ -67,28 +81,36 @@ static atomic_uint s_file_reads,s_identity_reads,s_bytes_received,s_cache_writes
 static atomic_uint s_path_id,s_revision_id,s_cached_path_id,s_cached_revision_id;
 static _Atomic(const char *) s_status="test";
 static unsigned s_revision,s_cache_sequence;
+static uint32_t s_cache_newest;
 static int s_cache_slot=-1;
 static bool s_image_saved;
 static uint8_t s_binding[32];
 static avatar_identity_t s_identity;
-static avatar_identity_t next_identity={"synthetic/avatar.webp","B"};
-static uint8_t *fixture;
+/* The VM: the identity's updated_ms, and the still it serves with its strong ETag. */
+#define STILL "/api/gadget/identity/avatar?variant=base&media=image&appearance=light"
+static unsigned vm_revision=1;
+static char vm_etag[32]="\"still-1\"";
+static const uint8_t *fixture;
 static size_t fixture_len;
-static size_t heap_total=8u*MIB,heap_used,heap_other,heap_peak;
+/* PSRAM: total, the avatar's own blocks, and everything else on the board. */
+static size_t heap_total=8u*MIB,heap_used,heap_other,heap_peak,min_free=SIZE_MAX;
 static unsigned heap_blocks,alloc_calls;
 static size_t fail_payload,owner_bytes;
-static bool fail_encoded,fail_queue_after_owner,post_pressure;
-static const muse_avatar_image_t *release_on_free;
+static unsigned fail_payload_count;
+static bool fail_encoded,fail_queue_after_owner,post_pressure,files_ok=true;
+static const muse_avatar_image_t *release_on_free,*release_on_delay;
+static unsigned nulls,delays,release_after_delays;
 typedef union { max_align_t align; size_t bytes; } heap_header_t;
 typedef union { max_align_t align; size_t bytes; } webp_header_t;
 void *heap_caps_malloc(size_t n,unsigned caps) {
     assert(caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));alloc_calls++;
     if(fail_encoded && n==fixture_len) {fail_encoded=false;return NULL;}
-    if(fail_payload && n==fail_payload+sizeof(webp_header_t)) {fail_payload=0;return NULL;}
+    if(fail_payload_count && n==fail_payload+sizeof(webp_header_t)) {if(!--fail_payload_count)fail_payload=0;return NULL;}
     if(n>heap_total-heap_used-heap_other)return NULL;
     heap_header_t *h=malloc(sizeof(*h)+n);assert(h);h->bytes=n;
     heap_used+=n;heap_blocks++;if(heap_used>heap_peak)heap_peak=heap_used;
-    if(fail_queue_after_owner && n==owner_bytes) {fail_queue_after_owner=false;fail_payload=1024;}
+    if(heap_total-heap_used-heap_other<min_free)min_free=heap_total-heap_used-heap_other;
+    if(fail_queue_after_owner && n==owner_bytes) {fail_queue_after_owner=false;fail_payload=1024;fail_payload_count=1;}
     if(post_pressure) {post_pressure=false;heap_other=heap_total-heap_used-AVATAR_WEBP_RESERVE_BYTES+1;}
     return h+1;
 }
@@ -110,6 +132,7 @@ size_t heap_caps_get_free_size(unsigned caps) {
     if(release_on_free) {const muse_avatar_image_t *held=release_on_free;release_on_free=NULL;muse_avatar_release(held);}
     return free;
 }
+/* n bytes free now, beside the avatar's own blocks. */
 static void free_psram(size_t n) {assert(n<=heap_total-heap_used);heap_other=heap_total-heap_used-n;}
 static muse_mode_t muse_state_mode(void *p) {(void)p;return 0;}
 static bool muse_voice_in_call(void) {return false;}
@@ -118,28 +141,57 @@ static bool noise_tx_has_dma_headroom(void *p) {(void)p;return true;}
 static bool noise_tx_has_contiguous_dma_headroom(void) {return true;}
 static bool muse_state_asleep(void) {return false;}
 static int64_t esp_timer_get_time(void) {return 1;}
-static void vTaskDelay(unsigned ms) {(void)ms;}
-static void motion_binding(const avatar_identity_t *p) {(void)p;}
-static char *vm_file_request_path(const char *p) {size_t n=strlen(p)+1;char *s=malloc(n);assert(s);memcpy(s,p,n);return s;}
+/* A screen reader that lets the shown still go a few frames after it was asked to. */
+static void vTaskDelay(unsigned ms) {
+    (void)ms;delays++;
+    if(release_on_delay && delays>=release_after_delays) {const muse_avatar_image_t *held=release_on_delay;release_on_delay=NULL;muse_avatar_release(held);}
+}
+static void motion_binding(const avatar_identity_t *p) {if(!p)nulls++;}   /* publish(NULL): the built-in shows */
 static size_t noise_ctrl_req_max_body(void) {return 4096;}
-static int64_t noise_ctrl_req_open(const char *method,const char *path,const char *const *headers,bool quiet,avatar_request_cb cb,void *ctx) {
-    assert(!strcmp(method,"GET") && quiet);
-    if(!strcmp(path,"/identity"))cb(ctx,200,(const uint8_t *)"identity",8,true);
-    else {
-        unsigned offset,end;assert(headers && !strcmp(headers[0],"Range"));
-        assert(sscanf(headers[1],"bytes=%u-%u",&offset,&end)==2 && offset<fixture_len);
-        size_t n=fixture_len-offset;if(n>(size_t)end-offset+1)n=(size_t)end-offset+1;
-        cb(ctx,206,fixture+offset,n,true);
+static int64_t noise_ctrl_req_open_gadget_api(const char *method,const char *path,const char *const *headers,bool quiet,avatar_request_cb cb,void *ctx) {
+    assert(!strcmp(method,"GET") && quiet && !headers && !strcmp(path,AVATAR_IDENTITY_PATH));
+    char body[512];
+    int n=snprintf(body,sizeof(body),"{\"ok\":true,\"result\":{\"updated_ms\":%u,\"avatar\":{\"image\":{\"light\":\"" STILL "\"},"
+                   "\"still_renditions\":{\"sizes\":[128,256,512],\"formats\":[\"webp\",\"jpeg\"]}}}}",vm_revision);
+    cb(ctx,200,(const uint8_t *)body,(size_t)n,true);
+    return 1;
+}
+static int64_t noise_ctrl_req_open_gadget_api_hdr(const char *method,const char *path,const char *const *headers,bool quiet,
+                                                  avatar_request_cb cb,avatar_request_hdr_cb hdr,void *ctx) {
+    if(!strcmp(path,AVATAR_IDENTITY_PATH))return noise_ctrl_req_open_gadget_api(method,path,headers,quiet,cb,ctx);
+    assert(!strcmp(method,"GET") && quiet && !strcmp(path,STILL "&size=512&format=webp"));
+    const char *range=NULL,*match=NULL;
+    for(unsigned i=0;headers[i];i+=2) {
+        if(!strcmp(headers[i],"Range"))range=headers[i+1];
+        else if(!strcmp(headers[i],"If-None-Match"))match=headers[i+1];
     }
+    unsigned offset,end;assert(range && sscanf(range,"bytes=%u-%u",&offset,&end)==2 && offset<fixture_len);
+    hdr(ctx,"ETag",4,vm_etag,strlen(vm_etag));
+    if(match && !strcmp(match,vm_etag)) {cb(ctx,304,NULL,0,true);return 1;}
+    size_t n=fixture_len-offset;if(n>(size_t)end-offset+1)n=(size_t)end-offset+1;
+    cb(ctx,206,fixture+offset,n,true);
     return 1;
 }
 static void noise_ctrl_req_cancel(int64_t id) {(void)id;assert(!"completed synthetic request was cancelled");}
-int avatar_identity_parse(const char *json,size_t n,avatar_identity_t *out) {assert(n==8 && !memcmp(json,"identity",8));*out=next_identity;return 1;}
-bool muse_avatar_files_mount(void) {return true;}
-static void cached_identity(const avatar_identity_t *id) {(void)id;}
+bool muse_avatar_files_mount(void) {return files_ok;}
 '''
 
 MAIN = r'''
+static uint8_t *small_fixture,*avatar_a,*avatar_b,*corrupt;
+static size_t small_len,avatar_a_len,avatar_b_len,corrupt_len;
+static uint8_t *read_file(const char *path,size_t *len) {
+    FILE *f=fopen(path,"rb");assert(f);assert(!fseek(f,0,SEEK_END));long n=ftell(f);rewind(f);
+    assert(n>12);uint8_t *p=malloc((size_t)n);assert(p);assert(fread(p,1,(size_t)n,f)==(size_t)n);fclose(f);
+    *len=(size_t)n;return p;
+}
+/* The VM's next still: its bytes, ETag and the identity's updated_ms. */
+static void serve(const uint8_t *bytes,size_t len,const char *etag) {
+    fixture=bytes;fixture_len=len;snprintf(vm_etag,sizeof(vm_etag),"%s",etag);vm_revision++;
+}
+static bool refresh(void) {
+    bool pending=false;unsigned retry_after=0;
+    return sync_once(atomic_load(&s_generation),&pending,&retry_after);
+}
 static uint16_t *raw(void) {
     uint16_t *p=muse_webp_malloc(512);assert(p);
     for(unsigned i=0;i<256;i++)p[i]=0xffff;
@@ -148,59 +200,105 @@ static uint16_t *raw(void) {
 }
 static image_t *seed(void) {
     avatar_webp_set_budget(AVATAR_PEAK);
-    image_t *image=new_image(raw(),16,16,1);assert(image);publish(image);
-    s_identity=(avatar_identity_t){"synthetic/avatar.webp","A"};
+    image_t *image=new_image(raw(),16,16,1);assert(image);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    assert(matte_image(image));
+#endif
+    publish(image);
+    s_identity=(avatar_identity_t){STILL "&size=512&format=webp","A","\"seed\""};
     assert(cache_save(image,&s_identity,1));s_image_saved=true;return image;
 }
-static void disk_matches(const uint16_t *raw) {
-    avatar_cache_header_t h;uint16_t bytes[256];
-    assert(avatar_cache_read(s_cache_slot?CACHE_B:CACHE_A,s_binding,&h,bytes,sizeof(bytes)));
-    assert(h.bytes==sizeof(bytes) && !memcmp(bytes,raw,sizeof(bytes)));
+static void disk_matches(const uint16_t *pixels,size_t bytes) {
+    avatar_cache_header_t h;uint16_t *read=malloc(bytes);assert(read);
+    assert(avatar_cache_read(s_cache_slot?CACHE_B:CACHE_A,s_binding,&h,read,bytes));
+    assert(h.bytes==bytes && !memcmp(read,pixels,bytes));free(read);
+}
+static size_t image_bytes(const image_t *image) {return (size_t)image->view.data.width*image->view.data.height*2;}
+/* S3 2.06: the shown still is A, matted and saved, with free_bytes of PSRAM free beside the avatar's own. */
+static image_t *s3_seed(size_t free_bytes) {
+    free_psram(free_bytes);serve(avatar_a,avatar_a_len,"\"avatar-a\"");
+    assert(refresh() && s_image && s_image_saved==files_ok && s_image->view.data.width==466 && s_image->view.data.height==466);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    assert(s_image->alpha && !s_image->matte_pending && s_image->alpha[0]==0);
+#endif
+    return s_image;
+}
+static void stats(const char *which,size_t old_live) {
+    printf("STATS %s old_live=%zu peak_used=%zu min_free=%zu nulls=%u last_peak=%zu\n",which,old_live,heap_peak,
+           min_free,nulls,(size_t)atomic_load(&s_last_peak));
 }
 int main(int argc,char **argv) {
-    assert(argc==3);owner_bytes=sizeof(image_t);
-    FILE *f=fopen(argv[2],"rb");assert(f);assert(!fseek(f,0,SEEK_END));long n=ftell(f);rewind(f);
-    assert(n>12);fixture_len=(size_t)n;fixture=malloc(fixture_len);assert(fixture);
-    assert(fread(fixture,1,fixture_len,f)==fixture_len);fclose(f);
+    assert(argc==7);owner_bytes=sizeof(image_t);
+    small_fixture=read_file(argv[2],&small_len);avatar_a=read_file(argv[3],&avatar_a_len);
+    avatar_b=read_file(argv[4],&avatar_b_len);corrupt=read_file(argv[5],&corrupt_len);
+    size_t free_bytes=strtoul(argv[6],NULL,10);
     const char *which=argv[1];
     if(!strcmp(which,"three_mib")) {
-        free_psram(3u*MIB);assert(sync_once(1));
+        free_psram(3u*MIB);serve(small_fixture,small_len,"\"small-1\"");assert(refresh());
         assert(s_image && s_image->view.data.width==16 && s_image->view.data.height==16);
+        assert(!strcmp(s_identity.etag,"\"small-1\""));
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
         assert(s_image->alpha && !s_image->matte_pending && s_image->raw_pixels[0]==0xffff && s_image->alpha[0]==0);
 #endif
-        assert(atomic_load(&s_bytes_received)==fixture_len && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=AVATAR_RESERVE);
-        assert(atomic_load(&s_last_peak)<=AVATAR_PEAK);disk_matches(s_image->raw_pixels);
+        assert(atomic_load(&s_bytes_received)==small_len && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=AVATAR_RESERVE);
+        assert(atomic_load(&s_last_peak)<=AVATAR_PEAK);disk_matches(s_image->raw_pixels,512);
+        /* A new revision of the same picture: a 304, no download. */
+        unsigned reads=atomic_load(&s_bytes_received);vm_revision++;image_t *shown=s_image;
+        assert(refresh() && s_image==shown && atomic_load(&s_bytes_received)==reads);
     } else if(!strcmp(which,"reserve")) {
         image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
-        free_psram(AVATAR_RESERVE+AVATAR_WORKSPACE);
-        size_t live=avatar_webp_live_bytes();assert(!sync_once(1) && s_image==old && avatar_webp_live_bytes()==live);
-        assert(!atomic_load(&s_bytes_received));disk_matches(old->raw_pixels);
+        free_psram(AVATAR_RESERVE+AVATAR_WORKSPACE);serve(small_fixture,small_len,"\"small-2\"");
+        size_t live=avatar_webp_live_bytes();assert(!refresh() && s_image==old && avatar_webp_live_bytes()==live);
+        assert(!atomic_load(&s_bytes_received) && !nulls);disk_matches(old->raw_pixels,512);
         free_psram(AVATAR_RESERVE);assert(!allocation_budget(0));assert(!muse_webp_malloc(1));
         muse_avatar_release(held);
     } else if(!strcmp(which,"held_cap")) {
         image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
         size_t live=avatar_webp_live_bytes();void *extra=muse_webp_malloc(AVATAR_PEAK-live-sizeof(webp_header_t)-64);assert(extra);
-        free_psram(3u*MIB);assert(!sync_once(1) && s_image==old && held->data.width==16);disk_matches(old->raw_pixels);
-        muse_webp_free(extra);free_psram(3u*MIB);assert(sync_once(1));assert(held->data.width==16);
+        free_psram(3u*MIB);serve(small_fixture,small_len,"\"small-2\"");
+        assert(!refresh() && s_image==old && held->data.width==16 && !nulls);disk_matches(old->raw_pixels,512);
+        muse_webp_free(extra);free_psram(3u*MIB);assert(refresh() && !nulls);assert(held->data.width==16);
         muse_avatar_release(held);
     } else if(!strcmp(which,"cache")) {
         image_t *old=seed();uint16_t original[256];memcpy(original,old->raw_pixels,512);publish(NULL);
         free_psram(AVATAR_RESERVE);assert(!cache_load() && !s_image && !avatar_webp_live_bytes());
-        free_psram(3u*MIB);assert(cache_load() && s_image && !memcmp(original,s_image->raw_pixels,512));disk_matches(original);
+        free_psram(3u*MIB);assert(cache_load() && s_image && !memcmp(original,s_image->raw_pixels,512));disk_matches(original,512);
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
         assert(s_image->alpha && !s_image->matte_pending);
 #endif
-    } else if(!strcmp(which,"heap_failure") || !strcmp(which,"decoder_failure")) {
+    } else if(!strcmp(which,"heap_failure")) {
         image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
-        size_t live=avatar_webp_live_bytes();free_psram(3u*MIB);
-        if(!strcmp(which,"heap_failure"))fail_encoded=true;else fail_payload=512;
-        assert(!sync_once(1) && s_image==old && avatar_webp_live_bytes()==live);disk_matches(old->raw_pixels);
-        assert(sync_once(1) && held->data.width==16);muse_avatar_release(held);
+        size_t live=avatar_webp_live_bytes();free_psram(3u*MIB);fail_encoded=true;serve(small_fixture,small_len,"\"small-2\"");
+        assert(!refresh() && s_image==old && avatar_webp_live_bytes()==live && !nulls);disk_matches(old->raw_pixels,512);
+        assert(refresh() && held->data.width==16);muse_avatar_release(held);
+    } else if(!strcmp(which,"decoder_failure")) {
+        image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
+        size_t live=avatar_webp_live_bytes();free_psram(3u*MIB);fail_payload=512;fail_payload_count=1;
+        serve(small_fixture,small_len,"\"small-2\"");
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        /* No memory to decode beside the shown still: it goes (the built-in shows), the reader still holds it, and
+         * the decode runs again once the wait is over. */
+        assert(refresh() && s_image!=old && nulls==1 && s_image->alpha && s_image_saved);(void)live;
+        disk_matches(s_image->raw_pixels,512);
+#else
+        assert(!refresh() && s_image==old && avatar_webp_live_bytes()==live);disk_matches(old->raw_pixels,512);
+        assert(refresh());
+#endif
+        assert(held->data.width==16 && held->data.pixels);muse_avatar_release(held);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    } else if(!strcmp(which,"decoder_failure_restores")) {
+        /* Neither decode finds memory: the shown still comes back from its slot, matted, as it was. */
+        image_t *old=seed();uint16_t original[256];memcpy(original,old->raw_pixels,512);uint32_t sequence=s_cache_sequence;
+        free_psram(3u*MIB);fail_payload=512;fail_payload_count=2;serve(small_fixture,small_len,"\"small-2\"");
+        assert(!refresh() && s_image && nulls==1 && s_image_saved && atomic_load(&s_cache_loads)==1);
+        assert(!memcmp(s_image->raw_pixels,original,512) && s_image->alpha && !s_image->matte_pending);
+        assert(s_cache_sequence==sequence && !strcmp(s_identity.etag,"\"seed\""));disk_matches(original,512);
+        assert(refresh() && !strcmp(s_identity.etag,"\"small-2\""));
+#endif
     } else if(!strcmp(which,"post_pressure")) {
         image_t *old=seed();size_t live=avatar_webp_live_bytes();free_psram(3u*MIB);
         assert(allocation_budget(AVATAR_WORKSPACE));post_pressure=true;
-        assert(!muse_webp_malloc(128) && avatar_webp_live_bytes()==live && s_image==old);disk_matches(old->raw_pixels);
+        assert(!muse_webp_malloc(128) && avatar_webp_live_bytes()==live && s_image==old);disk_matches(old->raw_pixels,512);
         free_psram(3u*MIB);post_pressure=true;assert(!request_alloc(128));free_psram(3u*MIB);
     } else if(!strcmp(which,"release_sampling")) {
         image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);publish(NULL);
@@ -212,22 +310,79 @@ int main(int argc,char **argv) {
         (void)old;
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
     } else if(!strcmp(which,"matte_retry")) {
-        avatar_webp_set_budget(AVATAR_PEAK);fail_payload=1024;
-        image_t *old=new_image(raw(),16,16,1);assert(old && old->matte_pending);publish(old);
+        avatar_webp_set_budget(AVATAR_PEAK);fail_payload=1024;fail_payload_count=1;
+        image_t *old=new_image(raw(),16,16,1);assert(old && !matte_image(old) && old->matte_pending);publish(old);
         const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
         free_psram(AVATAR_RESERVE);assert(!retry_matte(1) && s_image==old && old->raw_pixels[0]==0xffff);
-        free_psram(3u*MIB);assert(retry_matte(1) && s_image->alpha && !s_image->matte_pending);
+        free_psram(3u*MIB);size_t before=avatar_webp_live_bytes();
+        assert(retry_matte(1) && s_image->alpha && !s_image->matte_pending);
+        /* No second copy of the still: the matted image shares the unmatted one's pixels. */
+        assert(s_image->raw_pixels==old->raw_pixels && s_image->base==&old->view);
+        assert(avatar_webp_live_bytes()-before==muse_webp_size(s_image->alpha)+muse_webp_size(s_image->view.data.pixels));
         assert(held->data.pixels[0]==0xffff);muse_avatar_release(held);
-    } else if(!strcmp(which,"replacement_matte_failure")) {
-        image_t *old=seed();size_t live=avatar_webp_live_bytes();free_psram(3u*MIB);fail_queue_after_owner=true;
-        assert(!sync_once(1) && s_image==old && old->alpha && avatar_webp_live_bytes()==live);disk_matches(old->raw_pixels);
-        assert(sync_once(1));
+    } else if(!strcmp(which,"replacement_matte_swap")) {
+        image_t *old=seed();free_psram(3u*MIB);fail_queue_after_owner=true;serve(small_fixture,small_len,"\"small-2\"");
+        assert(refresh() && s_image!=old && nulls==1 && s_image->alpha && !s_image->matte_pending);
+        disk_matches(s_image->raw_pixels,512);
+    } else if(!strcmp(which,"s3_replace")) {
+        image_t *a=s3_seed(free_bytes);size_t old_live=avatar_webp_live_bytes();uint32_t crc_a=a->crc;
+        heap_peak=heap_used;min_free=SIZE_MAX;unsigned before=nulls;
+        serve(avatar_b,avatar_b_len,"\"avatar-b\"");assert(refresh());
+        assert(s_image && s_image->crc!=crc_a && s_image->alpha && !s_image->matte_pending && s_image_saved);
+        assert(!strcmp(s_identity.etag,"\"avatar-b\"") && avatar_webp_live_bytes()<=old_live+64);
+        disk_matches(s_image->raw_pixels,image_bytes(s_image));
+        assert(min_free>=AVATAR_RESERVE);
+        printf("SWAPPED %u\n",nulls-before);stats(which,old_live);
+    } else if(!strcmp(which,"s3_restore")) {
+        image_t *a=s3_seed(free_bytes);size_t bytes=image_bytes(a);uint16_t *original=malloc(bytes);assert(original);
+        memcpy(original,a->raw_pixels,bytes);uint32_t crc_a=a->crc;
+        fail_payload=bytes;fail_payload_count=2;serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+        assert(!refresh() && s_image && s_image->crc==crc_a && !memcmp(s_image->raw_pixels,original,bytes));
+        assert(s_image->alpha && !s_image->matte_pending && s_image_saved && nulls==1 && !strcmp(s_identity.etag,"\"avatar-a\""));
+        disk_matches(original,bytes);
+        assert(refresh() && s_image->crc!=crc_a && !strcmp(s_identity.etag,"\"avatar-b\"") && s_image->alpha);
+        free(original);
+    } else if(!strcmp(which,"s3_tight")) {
+        /* Less free than matting even one still needs: B shows unmatted (not A), and is matted once there's room. */
+        image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;
+        free_psram(heap_total-heap_used-heap_other-3*MIB/4);serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+        assert(refresh() && s_image->crc!=crc_a && s_image->matte_pending && !s_image->alpha && s_image_saved && nulls==1);
+        assert(!retry_matte(atomic_load(&s_generation)) && s_image->matte_pending);
+        free_psram(heap_total-heap_used-heap_other+3*MIB/4);
+        assert(retry_matte(atomic_load(&s_generation)) && s_image->alpha && !s_image->matte_pending);
+    } else if(!strcmp(which,"s3_unsaved")) {
+        /* A shown still that isn't saved stays until B is shown (unmatted), then B is matted. */
+        files_ok=false;image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;assert(!s_image_saved);
+        serve(avatar_b,avatar_b_len,"\"avatar-b\"");unsigned before=nulls;
+        assert(refresh() && s_image->crc!=crc_a && s_image->matte_pending && nulls==before);
+        assert(retry_matte(atomic_load(&s_generation)) && s_image->alpha && !s_image->matte_pending);
+    } else if(!strcmp(which,"s3_invalid")) {
+        image_t *a=s3_seed(free_bytes);unsigned before=nulls;serve(corrupt,corrupt_len,"\"corrupt\"");
+        assert(!refresh() && s_image==a && nulls==before && s_image->alpha);
+    } else if(!strcmp(which,"s3_held")) {
+        /* The screen reads the shown still for a few more frames: the swap waits for it. */
+        s3_seed(free_bytes);release_on_delay=muse_avatar_acquire();assert(release_on_delay);release_after_delays=3;
+        serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+        assert(refresh() && delays>=3 && !release_on_delay && nulls==1 && s_image->alpha && !s_image->matte_pending);
 #endif
     } else assert(!"unknown case");
-    publish(NULL);free(fixture);assert(!avatar_webp_live_bytes() && !heap_used && !heap_blocks);
+    publish(NULL);assert(!avatar_webp_live_bytes() && !heap_used && !heap_blocks);
+    free(small_fixture);free(avatar_a);free(avatar_b);free(corrupt);
     printf("PASS %s peak=%zu cap=%u\n",which,heap_peak,(unsigned)AVATAR_PEAK);
 }
 '''
+
+
+def avatar_still(path, hue):
+    """A synthetic 512 px still on white, as the VM's WebP copy is: a figure the matte keeps."""
+    image = Image.new('RGB', (512, 512), 'white')
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((156, 60, 356, 260), fill=hue, outline='black', width=6)
+    draw.rounded_rectangle((116, 250, 396, 470), 60, fill=hue, outline='black', width=6)
+    draw.ellipse((206, 130, 236, 160), fill='white')
+    draw.ellipse((276, 130, 306, 160), fill='white')
+    image.save(path, 'WEBP', quality=80, method=4)
+    image.close()
 
 
 class AvatarBudget(unittest.TestCase):
@@ -241,33 +396,53 @@ class AvatarBudget(unittest.TestCase):
         source = (ROOT / 'main/avatar_sync.c').read_text()
         budget = source[source.index('#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n#define AVATAR_PEAK'):
                         source.index('#if CONFIG_SPIRAM_FETCH_INSTRUCTIONS')]
+        retry = re.search(r'^#define SAVE_RETRY_MIN_US .*?^static int64_t s_save_retry_at, s_save_retry_wait;\n',
+                          source, re.S | re.M).group()
+        ops = re.search(r'^static const avatar_request_ops_t s_ops = \{.*?\};\n', source, re.S | re.M).group()
         image_type = re.findall(r'typedef struct \{ muse_avatar_image_t view;[^\n]+\} image_t;', source)[1]
         names = ('const muse_avatar_image_t *muse_avatar_acquire(', 'void muse_avatar_release(',
                  'static void publish(', 'static image_t *new_image(', 'static bool busy(',
                  'static bool cancelled(', 'static void *request_alloc(size_t n) {',
-                 'static bool request_stop(', 'static void request_yield(void) {', 'static avatar_response_t *get(',
-                 'static uint8_t *fetch_webp(', 'static bool cache_load(', 'static bool cache_proceed(',
-                 'static bool cache_save(', 'static bool sync_once(')
+                 'static bool request_stop(', 'static void request_yield(void) {')
         functions = '\n'.join(function(source, name) for name in names)
+        functions += '\n#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n' + function(source, 'static bool matte_image(') + '\n#endif\n'
+        functions += '\n' + ops + '\n'.join(function(source, name) for name in (
+            'static avatar_response_t *get(', 'static uint8_t *fetch_webp(', 'static int cache_loadable(',
+            'static bool cache_load(', 'static bool cache_proceed(', 'static void cached_identity(',
+            'static bool cache_there(', 'static bool cache_opens(', 'static bool cache_write(',
+            'static bool cache_save(', 'static bool cache_retry(', 'static int decode_still('))
+        functions += '\n#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n' + function(source, 'static void make_room(') + '\n#endif\n'
+        functions += '\n' + function(source, 'static bool sync_once(')
         functions += '\n#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n' + function(source, 'static bool retry_matte(') + '\n#endif\n'
         cache_defs = '\n'.join(f'#define CACHE_{name} "{cls.stage / file}"' for name, file in (
             ('A', 'a.dat'), ('B', 'b.dat'), ('META', 'metadata.dat'), ('META_TMP', 'metadata.tmp')))
-        code = PRELUDE + '\n' + budget + '\n' + cache_defs + '\n' + image_type + '\nstatic image_t *s_image;\n'
-        code += 'static void *request_alloc(size_t n);\n' + functions + MAIN
+        code = PRELUDE + '\n' + budget + '\n' + retry + '\n' + cache_defs + '\n' + image_type
+        code += '\nstatic image_t *s_image;\nstatic void *request_alloc(size_t n);\n' + functions + MAIN
         (cls.stage / 'budget.c').write_text(code)
         fixture = Image.new('RGB', (16, 16), 'white')
         ImageDraw.Draw(fixture).rectangle((4, 4, 11, 11), fill='blue', outline='black')
-        cls.fixture = cls.stage / 'synthetic.webp'
-        fixture.save(cls.fixture, 'WEBP', lossless=True)
+        cls.small = cls.stage / 'synthetic.webp'
+        fixture.save(cls.small, 'WEBP', lossless=True)
         fixture.close()
+        cls.avatar_a, cls.avatar_b = cls.stage / 'avatar-a.webp', cls.stage / 'avatar-b.webp'
+        avatar_still(cls.avatar_a, (40, 90, 200))
+        avatar_still(cls.avatar_b, (30, 160, 70))
+        data = bytearray(cls.avatar_a.read_bytes())
+        for i in range(len(data) // 2, len(data)):   # the RIFF header stays, the picture data doesn't decode
+            data[i] ^= 0x5a
+        cls.corrupt = cls.stage / 'corrupt.webp'
+        cls.corrupt.write_bytes(bytes(data))
+        cjson = require_cjson(cjson_dir())
         repo = str(ROOT).replace('\\', '/')
         cmake = f'''cmake_minimum_required(VERSION 3.24)
 project(avatar_budget_tests C)
 set(CMAKE_C_STANDARD 11)
 foreach(matte 0 1)
   add_executable(budget_${{matte}} budget.c "{repo}/main/avatar_webp.c" "{repo}/main/avatar_cache.c"
-                 "{repo}/main/avatar_request.c" "{repo}/components/muse/muse_avatar_matte.c")
-  target_include_directories(budget_${{matte}} PRIVATE "{cls.stage}" "{repo}/main" "{repo}/components/muse")
+                 "{repo}/main/avatar_request.c" "{repo}/main/avatar_identity.c" "{repo}/components/muse/muse_avatar_matte.c"
+                 "{str(cjson).replace(chr(92), '/')}/cJSON.c")
+  target_include_directories(budget_${{matte}} PRIVATE "{cls.stage}" "{repo}/main" "{repo}/components/muse"
+                             "{str(cjson).replace(chr(92), '/')}")
   target_compile_definitions(budget_${{matte}} PRIVATE ESP_PLATFORM=1 CONFIG_MUSE_AVATAR_WHITE_MATTE=${{matte}} _POSIX_C_SOURCE=200809L)
   target_compile_options(budget_${{matte}} PRIVATE -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-omit-frame-pointer)
   target_link_options(budget_${{matte}} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -289,13 +464,19 @@ endforeach()
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
 
-    def run_case(self, case, matte=1):
-        ran = subprocess.run([str(self.stage / 'build' / f'budget_{matte}'), case, str(self.fixture)],
-                             capture_output=True, text=True, timeout=30,
-                             env={**os.environ, 'ASAN_OPTIONS': ASAN_OPTIONS,
-                                  'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'})
+    @classmethod
+    def run_binary(cls, case, matte=1, free=S3_206_FREE):
+        return subprocess.run([str(cls.stage / 'build' / f'budget_{matte}'), case, str(cls.small), str(cls.avatar_a),
+                               str(cls.avatar_b), str(cls.corrupt), str(free)],
+                              capture_output=True, text=True, timeout=60,
+                              env={**os.environ, 'ASAN_OPTIONS': ASAN_OPTIONS,
+                                   'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'})
+
+    def run_case(self, case, matte=1, free=S3_206_FREE):
+        ran = self.run_binary(case, matte, free)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertIn('PASS ' + case, ran.stdout)
+        return ran.stdout
 
     def test_three_mib_free_accepts_real_small_webp_with_matte(self):
         self.run_case('three_mib')
@@ -315,8 +496,14 @@ endforeach()
     def test_real_encoded_allocation_failure_preserves_prior_image(self):
         self.run_case('heap_failure')
 
-    def test_real_decoder_allocation_failure_preserves_prior_image(self):
+    def test_real_decoder_allocation_failure_replaces_through_the_built_in(self):
         self.run_case('decoder_failure')
+
+    def test_feature_off_decoder_allocation_failure_preserves_prior_image(self):
+        self.run_case('decoder_failure', matte=0)
+
+    def test_a_replacement_that_cannot_decode_restores_the_saved_still(self):
+        self.run_case('decoder_failure_restores')
 
     def test_pressure_after_admission_rolls_back_allocations_without_taking_reserve(self):
         self.run_case('post_pressure')
@@ -324,8 +511,36 @@ endforeach()
     def test_live_release_during_sampling_is_not_double_counted(self):
         self.run_case('release_sampling')
 
-    def test_matte_retry_keeps_pinned_raw_until_success(self):
+    def test_matte_retry_shares_the_pinned_raw_until_success(self):
         self.run_case('matte_retry')
 
-    def test_failed_replacement_matte_retains_previous_mask_and_cache(self):
-        self.run_case('replacement_matte_failure')
+    def test_replacement_matte_without_room_lets_the_shown_still_go_first(self):
+        self.run_case('replacement_matte_swap')
+
+    def test_s3_206_replaces_a_matted_466_still(self):
+        out = self.run_case('s3_replace')
+        self.assertIn('SWAPPED 1\n', out)   # the built-in shows while the shown still makes room
+
+    def test_s3_206_failed_replacement_restores_the_shown_still_from_flash(self):
+        self.run_case('s3_restore')
+
+    def test_s3_206_with_too_little_for_any_matte_shows_the_new_still_unmatted(self):
+        self.run_case('s3_tight')
+
+    def test_s3_206_unsaved_still_is_not_let_go(self):
+        self.run_case('s3_unsaved')
+
+    def test_s3_206_invalid_replacement_keeps_the_shown_still(self):
+        self.run_case('s3_invalid')
+
+    def test_s3_206_swap_waits_for_the_screen_to_let_go(self):
+        self.run_case('s3_held')
+
+    def test_roomier_boards_replace_in_place(self):
+        # The 1.75C and the P4 have more PSRAM free: the old still stays until the new one is ready.
+        out = self.run_case('s3_replace', free=6 * MIB)
+        self.assertIn('SWAPPED 0\n', out)
+
+
+if __name__ == '__main__':
+    unittest.main()

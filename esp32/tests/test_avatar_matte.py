@@ -91,10 +91,11 @@ LIFETIME=r'''
 #define MALLOC_CAP_8BIT 2
 #define CACHE_A "synthetic-a"
 #define CACHE_B "synthetic-b"
+#define CACHE_META "synthetic-metadata"
 #define mkdir(path,mode) ((void)0)
 static atomic_uint s_source=MUSE_AVATAR_PERSONAL,s_generation=1,s_content_epoch=1,s_metadata_epoch,s_cache_writes;
 static atomic_bool s_binding_blocked;
-static bool s_image_saved;static unsigned s_revision,s_cache_sequence;static int s_cache_slot=-1;
+static bool s_image_saved;static unsigned s_revision,s_cache_sequence;static int s_cache_slot=0;static uint32_t s_cache_newest;
 static uint8_t s_binding[32];
 static unsigned calls,fail_at,invalidate_at,live,objects,frame_releases;
 static bool fail_object;
@@ -124,20 +125,26 @@ static bool avatar_cache_write_while(const char *path,const avatar_cache_header_
  assert(!strcmp(path,CACHE_A) || !strcmp(path,CACHE_B));assert(h->sequence && p==expected_raw && proceed(ctx));writes++;return true;
 }
 static void cached_identity(const avatar_identity_t *id) {(void)id;}
+/* The slots this boot read: cache_write writes the other one, never probing them. */
+static int cache_loadable(avatar_cache_header_t *h,uint16_t **p,uint32_t *newest) {(void)h;(void)p;(void)newest;assert(!"slots unread");return -1;}
+static bool cache_there(const char *path) {(void)path;assert(!"slots unread");return false;}
+static bool cache_opens(const char *path) {(void)path;assert(!"slots unread");return false;}
 '''
 LIFE_MAIN=r'''
 static image_t *fresh(void) {
  uint16_t *p=muse_webp_malloc(512);assert(p);
  for(unsigned i=0;i<256;i++)p[i]=0xffff;
  for(int y=4;y<12;y++)for(int x=4;x<12;x++)if(x==4 || x==11 || y==4 || y==11)p[y*16+x]=0;
- return new_image(p,16,16,atomic_load(&s_content_epoch));
+ image_t *image=new_image(p,16,16,atomic_load(&s_content_epoch));
+ if(image)matte_image(image);
+ return image;
 }
 static void frame_release(const muse_avatar_image_t *p) {(void)p;frame_releases++;}
 int main(void) {
  image_t *image=fresh();assert(image && image->alpha && !image->matte_pending);
  assert(image->raw_pixels[0]==0xffff && image->view.data.pixels[0]==0 && image->alpha[6*16+6]==255);
  expected_raw=image->raw_pixels;avatar_identity_t id={{0}};
- assert(cache_save(image,&id,atomic_load(&s_generation)) && writes==1 && atomic_load(&s_cache_writes)==1);
+ assert(cache_write(image,&id,atomic_load(&s_generation)) && writes==1 && atomic_load(&s_cache_writes)==1);
  publish(image);const muse_avatar_image_t *held=muse_avatar_acquire();assert(held && muse_avatar_image_alpha(held)[0]==0);
  publish(fresh());assert(muse_avatar_image_alpha(held)[6*16+6]==255);muse_avatar_release(held);publish(NULL);assert(!live && !objects);
  fail_object=true;assert(!fresh() && !live && !objects);
@@ -148,7 +155,7 @@ int main(void) {
   assert(s_image->pixel_key_valid && s_image->pixel_key[0]==0x23 && s_image->raw_pixels[0]==0xffff);
   publish(NULL);assert(!live && !objects);
  }
- for(unsigned failure=1;failure<=4;failure++) {
+ for(unsigned failure=1;failure<=3;failure++) {
   fail_at=calls+2;image=fresh();assert(image && image->matte_pending);publish(image);
   fail_at=calls+failure;assert(!retry_matte(atomic_load(&s_generation)) && s_image==image && image->matte_pending);
   fail_at=0;assert(retry_matte(atomic_load(&s_generation)));publish(NULL);assert(!live && !objects);
@@ -183,7 +190,8 @@ class AvatarMatte(unittest.TestCase):
         image_type=re.search(r'typedef struct \{ muse_avatar_image_t view;[^\n]+\} image_t;',source).group()
         names=('const muse_avatar_image_t *muse_avatar_acquire(', 'void muse_avatar_release(',
                'static void publish(', 'const uint8_t *muse_avatar_image_alpha(', 'static image_t *new_image(',
-               'static bool cancelled(', 'static bool cache_proceed(', 'static bool cache_save(', 'static bool retry_matte(')
+               'static bool matte_image(', 'static bool cancelled(', 'static bool cache_proceed(', 'static bool cache_write(',
+               'static bool retry_matte(')
         body='\n'.join(function(source,name) for name in names)
         self.compile_run(LIFETIME+image_type+'\nstatic image_t *s_image;\n'+body+LIFE_MAIN,
                          [MUSE/'muse_avatar_matte.c',MUSE/'muse_pixel_art.c'],
@@ -197,7 +205,7 @@ class AvatarMatte(unittest.TestCase):
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-static bool s_have_binding=true,loaded,working;static unsigned attempts,cache_retry=1,failures=2;
+static bool s_have_binding=true,loaded,working;static unsigned attempts,cache_wait=1,failures=2;
 static int64_t clock_us,next_cache;
 static bool busy(void) {return working;}
 static int64_t esp_timer_get_time(void) {return clock_us;}
@@ -211,8 +219,8 @@ int main(void) {
  clock_us=1000000;step();assert(attempts==2 && !loaded && next_cache==3000000);
  clock_us=3000000;step();assert(attempts==3 && loaded);
  step();assert(attempts==3);
- loaded=false;attempts=0;failures=1000;next_cache=clock_us=0;cache_retry=1;
- for(int i=0;i<20;i++){step();assert(!loaded && cache_retry<=60 && next_cache-clock_us<=60000000);clock_us=next_cache;}
+ loaded=false;attempts=0;failures=1000;next_cache=clock_us=0;cache_wait=1;
+ for(int i=0;i<20;i++){step();assert(!loaded && cache_wait<=60 && next_cache-clock_us<=60000000);clock_us=next_cache;}
  unsigned before=attempts;working=true;step();assert(attempts==before);working=false;s_have_binding=false;step();assert(attempts==before);
 }
 '''
