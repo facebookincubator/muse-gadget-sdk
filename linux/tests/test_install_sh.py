@@ -1012,6 +1012,29 @@ RUN_AS=alice; install_service; RUN_AS=bob; install_service
     text = unit.read_text()
     assert "bob" in text and "alice" not in text and "@RUN_AS@" not in text
     assert unit.stat().st_mode & 0o777 == (0o755 if openrc else 0o644)
+    assert text == (data / ("musegadget.openrc" if openrc else "musegadget.service")).read_text().replace("@RUN_AS@", "bob")
+    assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
+
+
+@pytest.mark.parametrize("problem", ["template missing", "unit masked"])
+def test_the_service_file_is_left_alone_when_it_cannot_be_replaced(tmp_path, problem):
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    unit = tmp_path / "musegadget.service"
+    if problem == "unit masked":
+        unit.symlink_to(os.devnull)
+    else:
+        unit.write_text("working unit\n")
+        data = tmp_path / "no-data"
+    result = run_proxy(tmp_path, f"""
+DATA_DIR="{data}" UNIT="{unit}"
+systemd_running() {{ false; }}
+RUN_AS=bob; install_service; echo "carried on"
+""")
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    if problem == "unit masked":
+        assert unit.is_symlink() and os.readlink(unit) == os.devnull
+    else:
+        assert unit.read_text() == "working unit\n"
     assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
 
 
