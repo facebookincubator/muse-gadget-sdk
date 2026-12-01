@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import enum
+import functools
 import json
 import logging
 import re
@@ -48,7 +49,7 @@ from typing import AsyncIterator, Callable, Sequence
 from urllib.parse import quote
 
 from musegadget import device_guide, tls
-from musegadget.muse_api import user_agent
+from musegadget.muse_api import same_origin, user_agent
 from musegadget.noise import Header, NoiseTransport, NoiseXXInitiator
 from musegadget.streaming import MAX_BUFFER_BYTES, MAX_BUFFER_CHUNKS, StreamingRequest
 
@@ -333,11 +334,10 @@ class LinkSession:
         headers = {"Authorization": f"Bearer {self._token}"}
         if connect is not None:
             return await connect(self._url, headers)
-        from websockets.asyncio.client import connect
         from websockets.exceptions import InvalidStatus
 
         try:
-            return await connect(
+            return await _connect_within_origin()(
                 self._url,
                 additional_headers=headers,
                 user_agent_header=user_agent(),
@@ -1110,6 +1110,28 @@ class _NoRequest:
 
 
 _NO_REQUEST = _NoRequest()
+
+
+@functools.lru_cache(maxsize=None)
+def _connect_within_origin():
+    """websockets' ``connect``, following a redirect only within the origin.
+
+    The upgrade carries the VM bearer, which websockets 15 sends on to
+    another wss origin. A refused redirect raises its ``InvalidStatus``: a
+    failed connection, not a rejected bearer.
+    """
+    from websockets.asyncio.client import connect
+
+    class Connect(connect):
+        def process_redirect(self, exc):
+            target = super().process_redirect(exc)
+            if isinstance(target, str) and not same_origin(self.uri, target):
+                log.warning("HTTP %d: not following a redirect to another origin",
+                            exc.response.status_code)
+                return exc
+            return target
+
+    return Connect
 
 
 class _UpgradeRejected(Exception):

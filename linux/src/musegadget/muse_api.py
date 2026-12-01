@@ -20,7 +20,9 @@ import http.client
 import json
 import logging
 import platform
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -32,6 +34,8 @@ API_BASE = "https://api.muse.ai"
 FETCH_PATH = "/fetch_vms"
 REFRESH_PATH = "/device_token/refresh"
 FETCH_TIMEOUT_S = 15   # the VM lookup's socket timeout (callers may bound the whole lookup by it)
+MAX_REDIRECTS = 5      # followed within the origin, as on the ESP32
+_DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 
 
 def api_root(api_url_v2: str = "") -> str:
@@ -44,6 +48,67 @@ def api_root(api_url_v2: str = "") -> str:
         log.warning("saved Muse API server not allowed; using the default")
         api_url_v2 = ""
     return (api_url_v2 or API_BASE).rstrip("/")
+
+
+def same_origin(url: str, target: str) -> bool:
+    """True when ``target`` has ``url``'s scheme, host and port.
+
+    Every request that carries a token follows a redirect only this far, as
+    the ESP32 does (``vm_api.c``): never to another host or port, nor from
+    https to http. A URL with a user name, or without a host, has no origin.
+    """
+    def origin(value: str) -> tuple[str, str, int] | None:
+        try:
+            parts = urllib.parse.urlsplit(value)
+            port = parts.port
+        except ValueError:
+            return None
+        scheme = parts.scheme.lower()
+        if scheme not in _DEFAULT_PORTS or not parts.hostname or parts.username is not None:
+            return None
+        return scheme, parts.hostname, port if port is not None else _DEFAULT_PORTS[scheme]
+
+    here = origin(url)
+    return here is not None and here == origin(target)
+
+
+class _RedirectWithinOrigin(urllib.request.HTTPRedirectHandler):
+    """Repeats a request at a redirect's target only within its origin.
+
+    A GET follows any redirect there, and a POST only a 307 or 308, which
+    repeat it with its body. Any other redirect ends as an ``HTTPError`` with
+    its 3xx status, before anything goes to the target: a failure worth
+    retrying, never a rejected token.
+    """
+    max_redirections = MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        method = req.get_method()
+        if not same_origin(req.full_url, newurl):
+            log.warning("HTTP %d: not following a redirect to another origin", code)
+            return None
+        if method != "GET" and code not in (307, 308):
+            log.warning("HTTP %d: not following a redirect of a %s", code, method)
+            return None
+        return urllib.request.Request(newurl, data=req.data, headers=req.headers, method=method,
+                                      origin_req_host=req.origin_req_host, unverifiable=True)
+
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302   # Python < 3.11 has none
+
+
+_opener: urllib.request.OpenerDirector | None = None
+_opener_lock = threading.Lock()
+
+
+def _open(req: urllib.request.Request, timeout: float):
+    """Send ``req`` through the one opener every API request uses: the shared
+    TLS context, and redirects only within the origin."""
+    global _opener
+    with _opener_lock:
+        if _opener is None:
+            _opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=tls.client_context()), _RedirectWithinOrigin())
+    return _opener.open(req, timeout=timeout)
 
 
 def user_agent() -> str:
@@ -76,7 +141,7 @@ def fetch_vms_with_status(
     req.add_header("X-API-Version", "1.0.0")
     req.add_header("User-Agent", user_agent())
     try:
-        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S, context=tls.client_context()) as resp:
+        with _open(req, FETCH_TIMEOUT_S) as resp:
             status = resp.getcode()
             data = json.loads(resp.read())
     except urllib.error.HTTPError as exc:
@@ -130,7 +195,7 @@ def _post_refresh(
     req.add_header("Authorization", auth_header)
     req.add_header("Content-Type", "application/json")
     req.add_header("User-Agent", user_agent())
-    with urllib.request.urlopen(req, timeout=15, context=tls.client_context()) as resp:
+    with _open(req, 15) as resp:
         data = json.loads(resp.read())
     if isinstance(data, dict) and isinstance(data.get("payload"), dict):
         data = data["payload"]
