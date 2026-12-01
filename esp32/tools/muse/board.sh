@@ -15,10 +15,11 @@
 
 # Build or flash Home Link for one board:
 #   tools/muse/board.sh build|flash <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|echoear|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35> [serial|port]
-# Build log: /tmp/muse_build_<board>.log. flash finds the board's port by its
-# USB device (tools/muse/ports.py); with several of a kind attached, pass the
-# one's USB serial number (the MAC on native USB) or its port. Flashing from a
-# sandboxed agent needs the sandbox disabled (serial port access).
+# Logs: muse_build.log and muse_flash.log in the build directory. flash finds
+# the board's port by its USB device (tools/muse/ports.py); with several of a
+# kind attached, pass the one's USB serial number (the MAC on native USB) or its
+# port. Flashing from a sandboxed agent needs the sandbox disabled (serial port
+# access).
 # MUSE_BENCH=1 adds devices/sdkconfig.muse-bench (screenshots) and builds and
 # flashes in build-muse-<profile>-bench/, so neither build's sdkconfig hides
 # the other's.
@@ -173,7 +174,10 @@ if [ -n "${MUSE_POWER_TEST:-}" ]; then
     [ -f "devices/sdkconfig.muse-$power_profile-power-test" ] || { echo "no power-test overlay for $board" >&2; exit 2; }
     B=$B-power-test; defaults="$defaults;devices/sdkconfig.muse-$power_profile-power-test"
 fi
-log=/tmp/muse_build_$board.log
+# In the build directory, which only you can write: a fixed name in a shared /tmp
+# could be a link someone planted, and the redirect would overwrite its target.
+log=$root/$B/muse_build.log
+flog=$root/$B/muse_flash.log
 # ESP-Mosaico: its Vibe Mode firmware installs an ESP-Iris System Update
 # bundle (the app and its partition table; never the bootloader or the
 # retained first 2 MB). Built with Espressif's tools, in a venv of their own.
@@ -208,9 +212,9 @@ mosaico_bundle() {
     rm -rf "$B/system-update"
     "$venv/bin/python" "$MOSAICO_UTILS/mosaico-tools/tools/prepare_system_update.py" \
         --partition-csv "$parts" --partition-table $B/partition_table/partition-table.bin \
-        --application $B/muse-gadget.bin --stage-dir $B/system-update --release "$(tr -d '[:space:]' < version.txt)" >> $log 2>&1 &&
+        --application $B/muse-gadget.bin --stage-dir $B/system-update --release "$(tr -d '[:space:]' < version.txt)" >> "$log" 2>&1 &&
     "$venv/bin/python" "$tools/esp_iris.py" bundle build $B/system-update/manifest.json \
-        --component-root $B/system-update --output $B/muse-gadget-system-update.irisfw >> $log 2>&1 || { tail -5 $log; return 1; }
+        --component-root $B/system-update --output $B/muse-gadget-system-update.irisfw >> "$log" 2>&1 || { tail -5 "$log"; return 1; }
     echo "System Update bundle: $B/muse-gadget-system-update.irisfw"
 }
 if [ "$cmd" = build ]; then
@@ -221,9 +225,10 @@ if [ "$cmd" = build ]; then
     # can recreate files mid-delete, so retry.
     clean() { for _ in 1 2 3; do rm -rf managed_components dependencies.lock 2>/dev/null && return; sleep 1; done; }
     clean
+    mkdir -p $B
     idf.py ${preview:-} -B $B -DIDF_TARGET=$target ${iris:-} -DSDKCONFIG=$B/sdkconfig \
         -DSDKCONFIG_DEFAULTS="$defaults" \
-        build > $log 2>&1; rc=$?
+        build > "$log" 2>&1; rc=$?
     [ $rc -eq 0 ] && [ -n "${iris:-}" ] && { mosaico_fits && mosaico_bundle || rc=1; }
     # BLE builds that take updates over BLE (MCUmgr SMP): the same image in an
     # MCUboot envelope, for the Muse app or tools/mg_ble_client.py dfu.
@@ -231,8 +236,9 @@ if [ "$cmd" = build ]; then
         python3 tools/muse/mcuboot_wrap.py $B/muse-gadget.bin || rc=1
     fi
     clean
-    grep -E "error:|undefined reference" $log | head -20
-    tail -3 $log
+    grep -E "error:|undefined reference" "$log" | head -20
+    tail -3 "$log"
+    [ $rc -eq 0 ] || echo "build log: $log"
     exit $rc
 fi
 if [ -n "${iris:-}" ]; then
@@ -254,7 +260,6 @@ esptool="-m esptool"
 # would boot a half-written image); every region must come back "Hash of data
 # verified" (esptool checks each one's MD5 on the chip) and esptool must exit
 # 0; only then reset, then expect a boot within 60 s. The whole log is kept.
-flog=$(dirname "$log")/muse_flash_$board.log
 regions=$(awk 'NR>1 && NF>=2 {n++} END {print n+0}' "$B/flash_args")
 cd $B && python $esptool --chip $target -p $port -b $baud --before default-reset --after no-reset write-flash "@flash_args" > "$flog" 2>&1
 rc=$?

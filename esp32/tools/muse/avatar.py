@@ -71,7 +71,8 @@ DEFAULT_SRC = make_gifs.DEFAULT_SRC
 LAST_REPLY = os.path.join(AVATAR_DIR, "last_reply.md")
 AVATAR_NAME = os.path.join("components", "muse", "avatar", "muse_pixel.c")   # as Muse and you see it
 FLASHED = "flashed"   # in AVATAR_DIR: what this tool has flashed, one line each
-BUILD_LOG = "/tmp/muse_build_{}.log"   # where board.sh build logs
+BUILD_LOG = "muse_build.log"   # board.sh's build log, in the board's build directory
+LAST_BUILD_LOG = os.path.join(AVATAR_DIR, "last_build.log")   # a failed candidate build's, kept after its copy goes
 LOCK = ".lock"
 TMP_SUFFIX = ".tmp"
 # What a copy of the tree for a firmware build leaves out: builds, downloads, and
@@ -309,11 +310,27 @@ def host_check(src, gifs_dir=None):
     return None, []
 
 
+def build_log(key, root=ROOT):
+    """board.sh's build log for `key` in the tree at `root`."""
+    return os.path.join(root, build_dir(key, root), BUILD_LOG)
+
+
+def keep_build_log(key, root):
+    """Keeps the build log of the tree at `root`, which goes, as LAST_BUILD_LOG (yours alone, as
+    board.sh's is). Returns its path, or None without one."""
+    try:
+        with open(build_log(key, root), encoding="utf-8", errors="replace") as f:
+            write_atomic(LAST_BUILD_LOG, f.read())
+    except OSError:
+        return None
+    return LAST_BUILD_LOG
+
+
 def build_errors(key, root=ROOT):
     """What in the firmware build log of the tree at `root` is about the avatar, or None if the
     failure is elsewhere."""
     try:
-        with open(BUILD_LOG.format(key), encoding="utf-8", errors="replace") as f:
+        with open(build_log(key, root), encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
     except OSError:
         return None
@@ -332,7 +349,9 @@ def board_sh(*args, root=ROOT):
 
 
 def build(key, root=ROOT):
-    say(f"Building the {key} firmware (a few minutes; log in {BUILD_LOG.format(key)})")
+    # A candidate's tree goes after the build: a failed one's log is kept as LAST_BUILD_LOG.
+    where = f"; log in {rel(build_log(key, root))}" if root == ROOT else ""
+    say(f"Building the {key} firmware (a few minutes{where})")
     return board_sh("build", key, root=root)
 
 
@@ -667,10 +686,11 @@ def install(code, key, work):
         if not errors and key:
             ok, out, root = build_candidate(src, key, round_dir)
             if not ok:
+                log = keep_build_log(key, root)
                 errors = build_errors(key, root) if src else None
                 if not errors:
-                    raise Stop(out + f"\n\nThe firmware build failed, but not in the avatar. See "
-                               f"{BUILD_LOG.format(key)}. Your avatar is as it was.")
+                    raise Stop(out + "\n\nThe firmware build failed, but not in the avatar."
+                               + (f" See {rel(log)}." if log else "") + " Your avatar is as it was.")
             else:
                 record = checked_build(root, key, meant)
                 if record is None:

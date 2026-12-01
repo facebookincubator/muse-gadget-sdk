@@ -1636,6 +1636,43 @@ static void test_throughput(void)
     mg_proto_disconnect(&p);
     CHECK(!mg_proto_transfer_active(&p));
 
+    /* Counted while throughput_test is the client's selection, whichever comes first: change_data_type is applied
+     * on the host task while the start waits for the worker, so the selector can land before the start. Another
+     * selection stops the count until throughput_test is selected again. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "08 14");
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 02 0000");
+    for (uint32_t s = 0; s < 6; s++) {
+        if (s == 3) {
+            write_hex(&p, MG_CH_CONTROL, "08 01");   /* SBC, with no stream open: this packet isn't counted */
+        } else if (s == 4) {
+            write_hex(&p, MG_CH_CONTROL, "08 14");
+        }
+        mg_tp_fill(pkt, sizeof(pkt), s);
+        mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
+        now += 3;
+    }
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 00");
+    rep = tp_report_note();
+    CHECK(rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 && le32(&rep->d[15]) == 1);
+    /* A new connection selects again: a start alone counts nothing. */
+    mg_proto_disconnect(&p);
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 02 0000");
+    mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 00");
+    rep = tp_report_note();
+    CHECK(rep && le32(&rep->d[7]) == 0);
+    mg_proto_disconnect(&p);
+
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps
      * feeding its watchdog), and the run ends MG_TP_STALL_MS after the last packet the link took. */
     mg_proto_connect(&p);
