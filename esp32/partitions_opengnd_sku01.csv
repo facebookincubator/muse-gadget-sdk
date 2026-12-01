@@ -1,17 +1,12 @@
-# OpenGND SKU-01 Factory-Aligned Dual-OTA Partition Table (16MB Flash)
+# OpenGND S1 (SKU-01) 16 MB partition table, aligned with the vendor's layout.
 #
-# CRITICAL: Partition Table Offset MUST be CONFIG_PARTITION_TABLE_OFFSET=0x10000
-#           (0x10000..0x11000 holds the 4KB compiled partition table binary).
-#
-# 100% Byte-for-Byte Aligned with OpenGND S1 Production Layout:
-#   - Preserves `fctry` (0x11000, 16KB) & `ft_state` (0x3B000, 16KB) UNTOUCHED
-#     so users can always flash back to stock firmware with zero loss of
-#     factory calibration or device identity!
-#   - Aligns `otadata` (0x35000), `ota_0` (0x40000, 7488KB), and `ota_1`
-#     (0x790000, 7488KB) identically so OpenGND `.bin` images (<= 7.31 MB) can
-#     be wirelessly OTA-flashed straight onto retail units without repartitioning!
-#   - Preserves `lang_pack` (0xEE0000, 128KB) & `emote_gen` (0xF00000, 1024KB)
-#     for hot-swappable UI/font packs and custom AI emote/skin asset packs!
+# The table sits at 0x10000 (CONFIG_PARTITION_TABLE_OFFSET=0x10000).
+#   - fctry (0x11000) and ft_state (0x3B000) hold the vendor's factory data;
+#     a normal flash leaves them in place (a full erase does not).
+#   - otadata (0x35000), ota_0 (0x40000) and ota_1 (0x790000) match the
+#     vendor's slots, so its own updater can install this image.
+#   - lang_pack (0xEE0000) and emote_gen (0xF00000) are the vendor's asset
+#     partitions; this firmware doesn't use them.
 #
 # Name,       Type, SubType,  Offset,   Size,     Flags
 fctry,        data, nvs,      0x11000,  0x4000,
