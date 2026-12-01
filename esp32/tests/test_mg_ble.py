@@ -559,7 +559,7 @@ class MgBleTest(unittest.TestCase):
         self.assertEqual(worker.count("atomic_fetch_sub(&s_ctl_queued, 1);"), 2)   # run, or dropped as stale
         proto = (MG / "mg_proto.c").read_text()
         order = proto[proto.index("static void command_in_order("):][:800]
-        self.assertIn("(!q->n && (!p->ctlq.n || mg_proto_host_command(d, n, 0)))", order)
+        self.assertIn("(!q->n && (!p->ctlq.n || (room && mg_proto_host_command(d, n, 0))))", order)
 
     def test_press_for_mic_window_and_sources(self) -> None:
         # The session vectors' mic_gate window is the firmware's; only the gadget's own talk presses count (its talk

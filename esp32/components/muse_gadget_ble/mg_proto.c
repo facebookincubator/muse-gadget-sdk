@@ -442,13 +442,18 @@ static void cmdq_run(mg_proto_t *p)
     q->running = false;
 }
 
+/* The longest answer a command applied in line with the Data gives: the throughput report (mg_tp_report). */
+#define MG_HOST_REPLY_MAX 19
+
 /* A client's Control command: now, or after the replies already waiting. */
 static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     mg_cmdq_t *q = &p->cmdq;
     /* The commands applied in line with the Data writes (mg_proto_host_command) answer in a line at most: they wait
-     * for no reply, only for a command held before them, so the Data after them doesn't go ahead. */
-    if (!n || cmd_never_held(d[0]) || (!q->n && (!p->ctlq.n || mg_proto_host_command(d, n, 0)))) {
+     * for no reply while the outbox has room for that line, only for a command held before them, so the Data after
+     * them doesn't go ahead. */
+    bool room = p->ctlq.n < MG_CTLQ_MAX && (size_t)p->ctlq.used + 2 + MG_HOST_REPLY_MAX <= sizeof(p->ctlq.buf);
+    if (!n || cmd_never_held(d[0]) || (!q->n && (!p->ctlq.n || (room && mg_proto_host_command(d, n, 0))))) {
         command(p, d, n);
         return;
     }

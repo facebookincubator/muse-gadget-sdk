@@ -1775,6 +1775,25 @@ static void test_throughput(void)
     CHECK(cdt >= 0 && first_data > cdt);
     ble_control_hex(&p, "1e 0b 00");
     mg_proto_disconnect(&p);
+    /* With no room left in the reply outbox, an in-line command waits for it like any other: the send start runs
+     * once the replies have gone, and its change_data_type goes out. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    notify_fails = true;
+    for (int i = 0; i < MG_CTLQ_MAX; i++) {
+        ble_control_hex(&p, "08");   /* invalid_length, waiting */
+    }
+    CHECK(p.ctlq.n == MG_CTLQ_MAX && p.cmdq.n == 0);
+    ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(!mg_proto_transfer_active(&p) && p.cmdq.n == 1);
+    notify_fails = false;
+    mg_proto_capture_pump(&p);
+    CHECK(mg_proto_transfer_active(&p) && note_is(nnotes - 1, MG_CH_CONTROL, "08 14"));
+    ble_control_hex(&p, "1e 0b 00");
+    mg_proto_disconnect(&p);
 
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps
      * feeding its watchdog), and the run ends MG_TP_STALL_MS after the last packet the link took. */
