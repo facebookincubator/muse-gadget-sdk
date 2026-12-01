@@ -20,7 +20,7 @@ limitations under the License.
 
 Full board support for the **M5Stack Stack-Chan** desktop robot, pairing the **M5Stack CoreS3** controller with the **Stack-Chan motorized pan/tilt base**.
 
-This port brings Muse's conversational AI presence into a physical robot with expressive physical pan/tilt head kinematics, dynamic RGB LED animations, interactive acoustic feedback, dynamic text sizing, and comprehensive battery/power-saving management.
+This port brings Muse's conversational AI presence into a physical robot with expressive physical pan/tilt head kinematics, dynamic RGB LED animations, interactive acoustic feedback, and comprehensive battery/power-saving management.
 
 ---
 
@@ -65,12 +65,7 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 - Melodic chimes on wakeup, thinking, speaking, and sleep.
 - Respects the software **Speaker Mute** switch in Settings.
 
-### 5. Dynamic Text Sizing & Live Preview
-- Full font scaling support for the 2.0-inch display (`8px`, `14px`, `16px`, `20px`, `28px`).
-- Real-time text preview in **Settings → Text Size**.
-- Adaptive caption band height that expands with larger fonts.
-
-### 6. Dual-Mode Input
+### 5. Dual-Mode Input
 - Touch-to-talk: tap or hold anywhere on the touchscreen.
 - Physical push-to-talk: press the lateral `PWR` button on the CoreS3.
 
