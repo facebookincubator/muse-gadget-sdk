@@ -1,0 +1,8 @@
+{"type": "event", "event": "message.user", "payload": {"session_id": "main", "role": "user", "text": "hi", "message_id": "u1"}}
+{"type": "event", "event": "delta.message_start", "payload": {"session_id": "main", "message_id": "r1"}}
+{"type": "event", "event": "delta.text_append", "payload": {"session_id": "main", "text": "Fo", "message_id": "r1", "parent_message_id": "r1"}}
+{"type": "event", "event": "message.user", "payload": {"session_id": "main", "role": "user", "message_id": "app-1"}}
+{"type": "event", "event": "delta.message_start", "payload": {"session_id": "main", "message_id": "app-answer"}}
+{"type": "event", "event": "delta.message_done", "payload": {"session_id": "main", "display_text": "For the app", "message_id": "app-answer"}}
+{"type": "event", "event": "delta.text_append", "payload": {"session_id": "main", "text": "ur.", "message_id": "r1", "parent_message_id": "r1"}}
+{"type": "event", "event": "delta.message_done", "payload": {"session_id": "main", "display_text": "Four.", "message_id": "r1"}}

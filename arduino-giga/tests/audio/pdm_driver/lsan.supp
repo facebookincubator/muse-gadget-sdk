@@ -1,0 +1,5 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates. Apache-2.0.
+# The stock PDMDoubleBuffer destructor (Mbed GIGA core 4.6.0, unchanged by the
+# patch) never frees its two buffers: the firmware's PDM object is a global
+# that lives for the whole program. The buffers harness makes short-lived ones.
+leak:PDMDoubleBuffer::reset

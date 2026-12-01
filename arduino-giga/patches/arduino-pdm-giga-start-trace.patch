@@ -1,0 +1,201 @@
+--- a/src/STM32H747_dfsdm/audio.h
++++ b/src/STM32H747_dfsdm/audio.h
+@@ -76,6 +76,12 @@
+ void py_audio_stop_streaming();
+ void py_audio_wipe(void);
+ extern volatile uint32_t g_pdm_aclk_hz, g_pdm_ckout_hz, g_pdm_hw_overruns;
++// Last begin() stage/result and register snapshot; retained across end().
++// No samples or device identifiers are included.
++extern volatile uint32_t g_pdm_start_stage, g_pdm_start_status, g_pdm_start_dma_cr;
++extern volatile uint32_t g_pdm_start_dma_ndtr, g_pdm_start_dma_par, g_pdm_start_filter_state;
++extern volatile uint32_t g_pdm_start_clock_hz, g_pdm_start_channel_cfg;
++void py_audio_start_diag(uint32_t stage, uint32_t status);
+ typedef struct {
+   uint32_t halves, errors, regular_overruns, injected_overruns, dma_transfer, dma_fifo, dma_direct_mode, other;
+   uint32_t first_dfsdm_error, first_dma_error, first_halves, first_ndtr, first_par, first_m0ar, buffer_address;
+--- a/src/STM32H747_dfsdm/audio.c
++++ b/src/STM32H747_dfsdm/audio.c
+@@ -47,6 +47,20 @@
+ volatile pdm_diag_t g_pdm_diag;            // per-session, reset by py_audio_init()
+ static volatile int msp_failed = 0;
+ static volatile int dfsdm_powered = 0;  // the DFSDM1 clock/pins were set up by this driver
++volatile uint32_t g_pdm_start_stage = 0, g_pdm_start_status = 0, g_pdm_start_dma_cr = 0;
++volatile uint32_t g_pdm_start_dma_ndtr = 0, g_pdm_start_dma_par = 0, g_pdm_start_filter_state = 0;
++volatile uint32_t g_pdm_start_clock_hz = 0, g_pdm_start_channel_cfg = 0;
++void py_audio_start_diag(uint32_t stage, uint32_t status)
++{
++    g_pdm_start_dma_cr = AUDIO_DFSDM1_DMA_STREAM->CR;
++    g_pdm_start_dma_ndtr = AUDIO_DFSDM1_DMA_STREAM->NDTR;
++    g_pdm_start_dma_par = AUDIO_DFSDM1_DMA_STREAM->PAR;
++    g_pdm_start_filter_state = hdfsdm1_filter.State;
++    g_pdm_start_channel_cfg = dfsdm_powered ? DFSDM1_Channel0->CHCFGR1 : 0;
++    g_pdm_start_clock_hz = HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_SAI1);
++    g_pdm_start_status = status;
++    g_pdm_start_stage = stage; // publish last; end() does not erase this evidence
++}
+ 
+ #define SaturaLH(N, L, H) (((N)<(L))?(L):(((N)>(H))?(H):(N)))
+ 
+@@ -161,9 +175,11 @@
+     hdma_dfsdm1_flt.Init.Priority = DMA_PRIORITY_LOW;
+     hdma_dfsdm1_flt.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+     HAL_DMA_DeInit(&hdma_dfsdm1_flt);
+-    if (HAL_DMA_Init(&hdma_dfsdm1_flt) != HAL_OK)
++    HAL_StatusTypeDef msp_rc = HAL_DMA_Init(&hdma_dfsdm1_flt);
++    if (msp_rc != HAL_OK)
+     {
+-      msp_failed = 1;  // stock code spun forever in Error_Handler(); fail closed instead
++      msp_failed = (int)msp_rc;
++      py_audio_start_diag(9, (uint32_t)msp_rc);
+     }
+ 
+     /* Several peripheral DMA handle pointers point to the same DMA handle.
+@@ -273,8 +289,11 @@
+     hdfsdm1_channel.Init.Awd.Oversampling         = 2000000/frequency; /* 2MHz/125 = 16kHz */
+     hdfsdm1_channel.Init.Offset                   = 0;
+     hdfsdm1_channel.Init.RightBitShift            = 0;
+-    if(HAL_OK != HAL_DFSDM_ChannelInit(&hdfsdm1_channel))
++    py_audio_start_diag(8, 0);
++    HAL_StatusTypeDef channel_rc = HAL_DFSDM_ChannelInit(&hdfsdm1_channel);
++    if(channel_rc != HAL_OK)
+     {
++        py_audio_start_diag(8, (uint32_t)channel_rc);
+         return 0;
+     }
+ 
+@@ -292,13 +311,20 @@
+     hdfsdm1_filter.Init.FilterParam.Oversampling     = 2000000/frequency; /* 2MHz/125 = 16kHz */
+     hdfsdm1_filter.Init.FilterParam.IntOversampling  = 1;
+     msp_failed = 0;
+-    if(HAL_OK != HAL_DFSDM_FilterInit(&hdfsdm1_filter) || msp_failed)
++    py_audio_start_diag(10, 0);
++    HAL_StatusTypeDef filter_rc = HAL_DFSDM_FilterInit(&hdfsdm1_filter);
++    if(filter_rc != HAL_OK || msp_failed)
+     {
+-        return 0;
+-    }
+-
+-    if(HAL_OK != HAL_DFSDM_FilterConfigRegChannel(&hdfsdm1_filter, AUDIO_DFSDM1_CHANNEL, DFSDM_CONTINUOUS_CONV_ON))
++        py_audio_start_diag(filter_rc != HAL_OK ? 10u : 9u,
++                            filter_rc != HAL_OK ? (uint32_t)filter_rc : (uint32_t)msp_failed);
++        return 0;
++    }
++
++    py_audio_start_diag(11, 0);
++    HAL_StatusTypeDef config_rc = HAL_DFSDM_FilterConfigRegChannel(&hdfsdm1_filter, AUDIO_DFSDM1_CHANNEL, DFSDM_CONTINUOUS_CONV_ON);
++    if(config_rc != HAL_OK)
+     {
++        py_audio_start_diag(11, (uint32_t)config_rc);
+         return 0;
+     }
+ 
+@@ -319,7 +345,10 @@
+ 
+     // Initialize the DMA stream
+     HAL_DMA_DeInit(&hdma_dfsdm1_flt);
+-    if (HAL_DMA_Init(&hdma_dfsdm1_flt) != HAL_OK) {
++    py_audio_start_diag(12, 0);
++    HAL_StatusTypeDef dma_rc = HAL_DMA_Init(&hdma_dfsdm1_flt);
++    if (dma_rc != HAL_OK) {
++        py_audio_start_diag(12, (uint32_t)dma_rc);
+         return 0;
+     }
+ 
+@@ -339,7 +368,9 @@
+     memset((void*)&g_pdm_diag, 0, sizeof(g_pdm_diag));
+     g_pdm_diag.buffer_address = (uint32_t)(uintptr_t)RecBuff;
+ 
++    py_audio_start_diag(4, 0);
+     if (channels != 1 || frequency == 0 || (2000000u % frequency) != 0) {
++        py_audio_start_diag(4, 1);
+         return 0;
+     }
+     // DMA1/DMA2 cannot reach the Cortex-M7 TCMs (ITCM 0x00000000-0x0000FFFF,
+@@ -347,10 +378,12 @@
+     // on the first request. Refuse instead.
+     if (g_pdm_diag.buffer_address < 0x00010000u ||
+         (g_pdm_diag.buffer_address >= 0x20000000u && g_pdm_diag.buffer_address < 0x20020000u)) {
++        py_audio_start_diag(4, 2);
+         return 0;
+     }
+     // Another driver already owns this DMA stream: refuse rather than share it.
+     if (AUDIO_DFSDM1_DMA_STREAM->CR & DMA_SxCR_EN) {
++        py_audio_start_diag(5, 2);
+         return 0;
+     }
+ 
+@@ -360,7 +393,12 @@
+     rcc_ex_clk_init_struct.PeriphClockSelection = RCC_PERIPHCLK_DFSDM1;
+     rcc_ex_clk_init_struct.Dfsdm1ClockSelection = RCC_DFSDM1CLKSOURCE_D2PCLK1;
+ 
+-    HAL_RCCEx_PeriphCLKConfig(&rcc_ex_clk_init_struct);
++    py_audio_start_diag(6, 0);
++    HAL_StatusTypeDef clock_rc = HAL_RCCEx_PeriphCLKConfig(&rcc_ex_clk_init_struct);
++    if (clock_rc != HAL_OK) {
++        py_audio_start_diag(6, (uint32_t)clock_rc);
++        return 0;
++    }
+ 
+     // CKOUT is taken from the DFSDM audio clock (OutputClock.Selection AUDIO),
+     // which is the SAI1 kernel clock, not the PCLK1 kernel clock set above.
+@@ -369,12 +407,15 @@
+     uint32_t aclk = HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_SAI1);
+     g_pdm_aclk_hz = aclk;
+     g_pdm_ckout_hz = 0;
++    py_audio_start_diag(7, 0);
+     uint32_t divider = (aclk + 1000000u) / 2000000u;  // nearest
+     if (aclk == 0 || divider < 2 || divider > 256) {
++        py_audio_start_diag(7, 1);
+         return 0;
+     }
+     uint32_t ckout = aclk / divider;
+     if (ckout < 1980000u || ckout > 2020000u) {
++        py_audio_start_diag(7, 2);
+         return 0;  // over 1 % from 2 MHz: the sample rate would be off as much
+     }
+     g_pdm_ckout_hz = ckout;
+@@ -558,10 +599,13 @@
+     xfer_status &= DMA_XFER_NONE;
+ 
+     // Start DMA transfer
+-    if (HAL_DFSDM_FilterRegularStart_DMA(&hdfsdm1_filter, (uint32_t*) RecBuff, PDM_BUFFER_SIZE) != HAL_OK) {
+-        return 0;
+-    }
+-
++    py_audio_start_diag(13, 0);
++    HAL_StatusTypeDef start_rc = HAL_DFSDM_FilterRegularStart_DMA(&hdfsdm1_filter, (uint32_t*) RecBuff, PDM_BUFFER_SIZE);
++    if (start_rc != HAL_OK) {
++        py_audio_start_diag(13, (uint32_t)start_rc);
++        return 0;
++    }
++    py_audio_start_diag(14, 0);
+     return 1;
+ }
+ 
+--- a/src/STM32H747_dfsdm/PDM.cpp
++++ b/src/STM32H747_dfsdm/PDM.cpp
+@@ -56,13 +56,16 @@
+ }
+ 
+ int PDMClass::begin(int channels, int sampleRate) {
++  py_audio_start_diag(1, 0);
+   if(_instance != this) {
++    py_audio_start_diag(1, 1);
+     return 0;
+   }
+   if (_init == 1) {
+     end();
+   }
+   if (channels != 1) {
++    py_audio_start_diag(2, 1);
+     return 0;  // the GIGA shield microphone is mono; audio.c supports one channel only
+   }
+ 
+@@ -85,6 +88,7 @@
+     _doubleBuffer.reset();
+   }
+   if (_doubleBuffer.getSize() < 2 * PUBLISH_UNIT || _doubleBuffer.data() == NULL) {
++    py_audio_start_diag(3, 1);
+     return 0;  // no memory: nothing started, no pointer handed to the ISR
+   }
+ 
