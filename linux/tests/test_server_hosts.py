@@ -300,7 +300,7 @@ def test_the_service_keeps_the_apps_hosts_and_defaults(monkeypatch, pairing, cus
 
 def test_voice_call_ignores_saved_hosts_it_does_not_allow(tmp_path, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic",
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-abcdef",
                                            "api_url_v2": "https://api.muse.ai.evil.example",
                                            "noise_host": "hatch.metaaivm.com.evil.com"})
     roots, urls = [], []

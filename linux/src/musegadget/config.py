@@ -39,6 +39,7 @@ DEFAULT_COMMANDS_DIR = Path("/etc/musegadget/commands.d")
 _SDK_TOKEN = re.compile(r"mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 # A node id as a pairing stores it (identity.py).
 NODE_ID_RE = re.compile(r"[a-z]+-[0-9a-f]{6}")
+NO_NODE_ID = "Saved pairing has no node id (it was made by an earlier version)."
 
 
 def custom_server_hosts() -> bool:
@@ -123,7 +124,7 @@ def pairing_problem(saved: object) -> str | None:
     # stored it (identity.py). One made before has tokens for another id.
     node_id = saved.get("node_id")
     if not isinstance(node_id, str) or not NODE_ID_RE.fullmatch(node_id):
-        return "Saved pairing has no node id (it was made by an earlier version)."
+        return NO_NODE_ID
     return None
 
 
