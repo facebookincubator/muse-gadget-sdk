@@ -3127,7 +3127,10 @@ For app authoring and the guide to send Muse, see
 - Planned restarts go through `muse_restart(why)` (`components/muse_restart`),
   never a bare `esp_restart()`: it marks them in RTC memory so the next boot
   reads as a software restart, and a watchdog reset without the mark stays a
-  real one (ESP-Iris counts those toward its crash loop). A reboot out of a
+  real one (ESP-Iris counts those toward its crash loop). It runs on its
+  caller's stack, so a caller on any stack not sized for it (a timer
+  callback, the BLE host, a console, key watch or UI task) uses
+  `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
   failure stays `esp_restart()`. Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF

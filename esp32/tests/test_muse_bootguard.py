@@ -332,7 +332,7 @@ class BootGuardTest(unittest.TestCase):
         core = (COMP / "muse_bootguard.c").read_text()
         enter = core[core.index("bool muse_bootguard_enter_safe(const char *why)"):]
         enter = enter[:enter.index("\n}\n")]
-        self.assertLess(enter.index("muse_bootguard_rec_button(&s_rec);"), enter.index("muse_restart(MUSE_RESTART_SAFE_ON);"))
+        self.assertLess(enter.index("muse_bootguard_rec_button(&s_rec);"), enter.index("muse_restart_soon(MUSE_RESTART_SAFE_ON);"))
         self.assertIn("s_why = out.mode == MUSE_BOOT_NORMAL ? MUSE_BOOT_WHY_NONE : out.why;", core)
         glue = (ROOT / "main" / "muse_glue.c").read_text()
         start = glue[glue.index("void muse_glue_start(void) {"):]
@@ -439,7 +439,7 @@ class WiringTest(unittest.TestCase):
         leave = core[core.index("bool muse_bootguard_leave_safe(const char *why)"):]
         leave = leave[:leave.index("\n}\n")]
         self.assertLess(leave.index("if (s_mode != MUSE_BOOT_SAFE) {\n        return false;"), leave.index("muse_bootguard_reenable();"))
-        self.assertIn("muse_restart(MUSE_RESTART_SAFE_OFF);", leave)
+        self.assertIn("muse_restart_soon(MUSE_RESTART_SAFE_OFF);", leave)
         watch = core[core.index("void muse_bootguard_safe_watch("):]
         self.assertIn("if (s_mode != MUSE_BOOT_SAFE || !key_down) {\n        return;", watch[:watch.index("\n}\n")])
         # Link's button: the same 5 s hold leaves SAFE there; outside SAFE it still resets setup.

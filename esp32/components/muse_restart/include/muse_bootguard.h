@@ -224,14 +224,14 @@ void muse_bootguard_safe_watch(bool (*key_down)(void), void (*cue)(void));
  * the request and restarts (MUSE_RESTART_SAFE_ON) into SAFE. Nothing in SAFE or without the guard. */
 void muse_bootguard_entry_watch(bool (*key_down)(void));
 /* The same hold's action for builds that read the key themselves (Link's button): true if it was taken (the
- * gadget restarts into SAFE; never returns), false outside the window or in SAFE. */
+ * restart into SAFE is on its way, muse_restart_soon), false outside the window or in SAFE. */
 bool muse_bootguard_enter_safe(const char *why);
 /* Whether a press beginning now is still in the SAFE entry window (Link's button: such a press doesn't run the
  * key's usual long press). */
 bool muse_bootguard_entry_open(void);
 /* The key hold's action, for builds that read the key themselves (Link's
- * button): re-enable and restart normally. Never returns in SAFE mode; false
- * (nothing done) outside it. */
+ * button): re-enable and restart normally. True in SAFE mode (the restart is
+ * on its way, muse_restart_soon); false (nothing done) outside it. */
 bool muse_bootguard_leave_safe(const char *why);
 
 #ifdef __cplusplus

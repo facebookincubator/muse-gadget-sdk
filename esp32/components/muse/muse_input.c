@@ -456,7 +456,7 @@ static void restart(void)
     muse_state_set_level(0);
     muse_state_set_caption("RESTARTING...");
     vTaskDelay(pdMS_TO_TICKS(GOODBYE_MS));
-    muse_restart(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one */
+    muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off the input task's stack */
 }
 
 static void set_asleep(bool asleep, const char *why)
@@ -2077,7 +2077,8 @@ static bool console_command(char *line, bool whole)
         printf("@restart\n");
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(100));
-        muse_restart(MUSE_RESTART_CONSOLE);   /* bench: a clean restart without the USB reset lines */
+        muse_restart_soon(MUSE_RESTART_CONSOLE);   /* bench: a clean restart without the USB reset lines */
+        return true;
     }
     if (!strcmp(line, "restart=0") || !strcmp(line, "restart=1")) {
         /* The same from a task on that core, 300 ms later (after an RPC's answer). */
@@ -3014,7 +3015,8 @@ static bool safe_console_line(const char *line)
     if (!strcmp(line, "restart")) {
         printf("@restart\n");
         fflush(stdout);
-        muse_restart(MUSE_RESTART_CONSOLE);
+        muse_restart_soon(MUSE_RESTART_CONSOLE);
+        return true;
     }
     if (s_safe_hook && s_safe_hook(line)) {
         return true;
