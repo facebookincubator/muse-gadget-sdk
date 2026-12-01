@@ -701,7 +701,7 @@ static void check_mdns_interleaved(void) {
     enum { HOSTS = 129 };
     static uint8_t hosts[HOSTS + 1][128];
     static mdns_packet_t many[HOSTS + 1];
-    char name[32], ip[16];
+    char name[32], ip[20];
     for (int i = 0; i < HOSTS; i++) {
         snprintf(name, sizeof(name), "host-%d.local", i);
         snprintf(ip, sizeof(ip), "10.1.3.%d", i + 1);
@@ -744,7 +744,7 @@ static cJSON *arp_find(cJSON *r, const char *ip) {
     return NULL;
 }
 static void expect_hints(cJSON *r, int last, const char *maker, bool silent, const char *batch) {
-    char ip[16]; snprintf(ip, sizeof(ip), "10.1.2.%d", last);
+    char ip[20]; snprintf(ip, sizeof(ip), "10.1.2.%d", last);
     cJSON *o = arp_find(r, ip);
     assert(maker ? field(o, "maker") && !strcmp(field(o, "maker"), maker) : !cJSON_GetObjectItem(o, "maker"));
     assert(silent == cJSON_IsTrue(cJSON_GetObjectItem(o, "silent")));
