@@ -4160,7 +4160,9 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
     }
     memset(&p->tp.c, 0, sizeof(p->tp.c));
     p->tp.mode = dir;
-    p->tp.armed = false;
+    /* The client's selection stands for the connection: a receive test counts at once when throughput_test is
+     * already selected (mg_ble applies change_data_type on the host task, so it can come in before this start). */
+    p->tp.armed = dir == mg_throughput_test_receive && p->rx_type == mg_data_type_throughput_test;
     p->tp.seq = 0;
     p->tp.start_ms = now_ms(p);
     p->tp.duration_ms = n >= 4 ? 1000u * (uint32_t)(a[2] | a[3] << 8) : 0;

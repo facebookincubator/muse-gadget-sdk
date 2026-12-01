@@ -1412,12 +1412,13 @@ Things a phone app or other client has to get right beyond the header:
 command on every build, listed with a typed list `[10 fe 1e 0b]`. Send has
 the worker pump numbered MTU - 3 byte Data notifications as fast as the
 stack takes them (up to 16 a round, every 5 ms) until the duration or stop;
-receive counts the client's Data writes after its `change_data_type
-throughput_test`, ending at the next one-second tick after the duration, or
-on stop. Either reports `[1e 0b 00, bytes, packets, ms, gaps]`. It's `busy`
-while audio is live, playing or claimed, start_mic is `busy` while it runs,
-push-to-talk ends a send test (reported), and a disconnect ends either
-unreported. `tools/mg_ble_client.py bench` drives it.
+receive counts the client's Data writes once its `change_data_type
+throughput_test` selects them, sent before or after the start (a selection
+stands for the connection), ending at the next one-second tick after the
+duration, or on stop. Either reports `[1e 0b 00, bytes, packets, ms, gaps]`.
+It's `busy` while audio is live, playing or claimed, start_mic is `busy`
+while it runs, push-to-talk ends a send test (reported), and a disconnect
+ends either unreported. `tools/mg_ble_client.py bench` drives it.
 
 ## Token proof
 
