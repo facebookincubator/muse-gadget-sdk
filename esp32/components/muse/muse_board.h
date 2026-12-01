@@ -78,6 +78,13 @@ extern "C" {
 /* With TALK_PRESS: reported once a hold passes its threshold (a finger held on
  * the face to talk), not at the press's own edge, so it never confirms pairing. */
 #define MUSE_BTN_TALK_HELD    (1u << 17)
+/* Independent capacitive pad edges, routed to PTT without key authority. */
+#define MUSE_BTN_PAD1_PRESS   (1u << 18)
+#define MUSE_BTN_PAD1_RELEASE (1u << 19)
+#define MUSE_BTN_PAD2_PRESS   (1u << 20)
+#define MUSE_BTN_PAD2_RELEASE (1u << 21)
+/* Input task's marker for a TALK_PRESS synthesized from pad edges. */
+#define MUSE_BTN_TALK_PAD     (1u << 22)
 
 /* Where a button's icon goes on screen: beside the button, inside the panel. */
 typedef struct {

@@ -280,11 +280,14 @@ static void long_reply(void) {
 #define MUSE_BTN_TALK_PRESS 1
 #define MUSE_BTN_TALK_RELEASE 2
 #define MUSE_BTN_TALK_HELD (1u << 17)
+#define MUSE_BTN_TALK_PAD (1u << 22)
 #define MUSE_BTN_REVIEW_PREV (1u << 15)
 #define MUSE_BTN_REVIEW_NEXT (1u << 16)
 #define portTICK_PERIOD_MS 1
 #define ESP_LOGI(...) ((void)0)
 static bool asleep, confirm, armed, locked;
+enum { MUSE_LINK_CONFIRM = 1 };
+static int muse_link_state(void) { return armed ? MUSE_LINK_CONFIRM : 0; }
 static uint32_t tick;
 static int talks, releases, cameras, confirmations;
 static int64_t post_at_us[8];   /* s_post_at_us as each talk press saw it */

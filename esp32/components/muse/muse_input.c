@@ -607,6 +607,19 @@ static void aux_key(bool pressed, bool edge, bool injected)
     }
 }
 
+/* Either pad can hold PTT. Moving from one pad to the other in the same
+ * poll keeps the turn open. Only the last release ends it. */
+static unsigned pad_talk(unsigned ev)
+{
+    static unsigned held;
+    const unsigned presses = MUSE_BTN_PAD1_PRESS | MUSE_BTN_PAD2_PRESS;
+    const unsigned prev = held;
+    held = (held | (ev & presses)) & ~((ev >> 1) & presses);
+    if (!prev && held) return MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_PAD;
+    if (prev && !held) return MUSE_BTN_TALK_RELEASE;
+    return 0;
+}
+
 /* Talk button: push-to-talk, or Select while the menu is open. Asleep, the
  * press wakes and is posted as a waking one: muse_voice records only if it's
  * still held once awake. A display-only board (no audio_init or mic_init)
@@ -630,8 +643,12 @@ static void talk_input(unsigned ev)
         released = false;
     }
     if (!talk_down && !swallow && (ev & MUSE_BTN_TALK_PRESS)) {
-        if (muse_link_confirm_press(s_talk_released_us, s_down_seq)) {
-            /* Confirmed a Muse app pairing (Link's setup button). */
+        /* A pad may wake a pending pairing prompt. Only its explicit
+         * Confirm control or a separate key can approve it. */
+        const bool pad = ev & MUSE_BTN_TALK_PAD;
+        if (pad ? muse_link_state() == MUSE_LINK_CONFIRM
+                : muse_link_confirm_press(s_talk_released_us, s_down_seq)) {
+            if (pad && muse_state_asleep()) set_asleep(false, muse_board->talk_button);
             muse_state_poke();
             swallow = true;
         } else if (muse_passcode_locked_at_press()) {
@@ -1522,6 +1539,9 @@ static void input_task(void *arg)
             s_down_seq = atomic_load(&s_touch_down_seq);
         }
         ev |= touch;
+        if (own & (MUSE_BTN_PAD1_PRESS | MUSE_BTN_PAD1_RELEASE | MUSE_BTN_PAD2_PRESS | MUSE_BTN_PAD2_RELEASE)) {
+            ev |= pad_talk(own);   /* after key-only confirmation and presence checks */
+        }
         {
             /* The console's key=: the press now, its release on the next poll. */
             static unsigned bench_release;

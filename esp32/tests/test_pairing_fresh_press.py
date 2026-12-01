@@ -332,6 +332,32 @@ static void dismiss_on_a_touch_board(void) {
     assert(confirms == 1 && dismisses == 1);
 }
 
+static void vocat_pads(void) {
+    reset();
+    talk_button(pad_talk(MUSE_BTN_PAD1_PRESS));
+    assert(downs == 1 && s_talk_down);
+    talk_button(pad_talk(MUSE_BTN_PAD1_RELEASE | MUSE_BTN_PAD2_PRESS));
+    assert(downs == 1 && !ups && s_talk_down);
+    talk_button(pad_talk(MUSE_BTN_PAD2_RELEASE));
+    assert(ups == 1 && !s_talk_down);
+
+    /* Neither pad can confirm setup, dismiss a re-setup, or start PTT while
+     * its prompt is up. The real BOOT/Enter path still confirms. */
+    for (int setup = 0; setup < 2; setup++) {
+        reset();
+        set_up = setup;
+        prompt(1000);
+        s_down_seq = prompt_seq;
+        const unsigned presses[] = {MUSE_BTN_PAD1_PRESS, MUSE_BTN_PAD2_PRESS};
+        for (int i = 0; i < 2; i++) {
+            talk_button(pad_talk(presses[i]));
+            talk_button(pad_talk(presses[i] << 1));
+            assert(pending && !confirms && !dismisses && !downs && !ups);
+        }
+        assert(muse_link_confirm_key_press() && confirms == 1);
+    }
+}
+
 /* The bench (>pair.confirm, the auto-confirm) presses as the key does, in
  * any build, a re-setup included. */
 static void bench(void) {
@@ -355,6 +381,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "resetup_talk")) resetup_talk_dismisses();
     else if (!strcmp(argv[1], "dismiss")) dismiss_on_a_touch_board();
     else if (!strcmp(argv[1], "bench")) bench();
+    else if (!strcmp(argv[1], "vocat_pads")) vocat_pads();
     else return 2;
     return 0;
 }
@@ -476,7 +503,9 @@ class PairingFreshPress(unittest.TestCase):
         board = (MUSE / "muse_board.c").read_text()
         source = (MUSE / "muse_input.c").read_text()
         link = (MUSE / "muse_link.c").read_text()
-        code = MUSE_HARNESS
+        buttons = (MUSE / "muse_board.h").read_text()
+        code = MUSE_HARNESS + block(buttons, "#define MUSE_BTN_PAD1_PRESS", "/* Where a button")
+        code += block(source, "static unsigned pad_talk(", "/* Talk button")
         code += block(board, "#define DEBOUNCE_SAMPLES", "#define DEBOUNCE_POLL_MS")
         code += block(board, "static bool raw_pressed(", "\nvoid muse_gpio_buttons_wait(")
         code += block(source, "/* Talk button: push-to-talk", "\n/* Keyboard menus")
@@ -536,6 +565,9 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_the_back_gesture_dismisses(self):
         self.run_case("dismiss")
+
+    def test_vocat_pads_are_independent_and_cannot_approve_pairing(self):
+        self.run_case("vocat_pads", "muse_rel")
 
     def test_the_bench_confirms_in_a_release_build_too(self):
         self.run_case("bench", "muse_rel")

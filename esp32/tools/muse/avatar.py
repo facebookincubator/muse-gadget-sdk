@@ -106,6 +106,7 @@ BOARDS = {
     "ALIENTEK ATK-DNESP32S3-BOX": "atk-box",
     "ALIENTEK ATK-DNESP32S3-BOX2": "atk-box2",
     "OSTB EchoEar-2ST": "echoear",
+    "Espressif ESP-VoCat v1.2": "vocat-1.2",
     "Waveshare ESP32-C6-Touch-AMOLED-1.8": "c6",
     "Waveshare ESP32-S3-Touch-AMOLED-1.8": "s3-18",
     "Waveshare ESP32-C6-Touch-AMOLED-2.06": "c6-206",
@@ -135,7 +136,9 @@ BOARDS = {
     "VIEWE SmartRing-Plus": "smartring-plus",
     "Waveshare ESP32-S3-Touch-LCD-3.5": "s3lcd35",
 }
-CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "xiao147", "cores3", "cores3lite", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35")
+# Keep the existing keys for saved avatar builds and flash history.
+BOARD_ALIASES = {"ostb-echoear-2st": "echoear", "esp-vocat-1.2": "vocat-1.2"}
+CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "xiao147", "cores3", "cores3lite", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "vocat-1.2", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35")
 
 
 class Stop(Exception):
@@ -850,7 +853,7 @@ def status():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", help="the board's serial port (found by itself when there's one board)")
-    ap.add_argument("--board", choices=sorted(set(BOARDS.values())),
+    ap.add_argument("--board", choices=sorted(set(BOARDS.values()) | BOARD_ALIASES.keys()),
                     help="the board, if it doesn't answer yet: flashes s3, s3-18, aipi, box3, sticks3, stopwatch, cores3, core2, rorolee or watcher firmware with serial "
                          "chat first, or with --reply or --restore, the firmware to build")
     ap.add_argument("--edit", metavar="CHANGE", help="ask Muse to change the avatar you have, not redraw it")
@@ -861,6 +864,7 @@ def main():
     ap.add_argument("--restore", choices=("previous", "default"),
                     help="go back to your previous avatar or to the default one, checked, built and flashed like a new one")
     args = ap.parse_args()
+    args.board = BOARD_ALIASES.get(args.board, args.board)
     if sum(map(bool, (args.status, args.restore, args.reply, args.edit))) > 1:
         raise Stop("Use one of --status, --restore, --reply and --edit at a time.", 2)
     with lock():   # status reads, and --edit checks, what a run beside it could be changing

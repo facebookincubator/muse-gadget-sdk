@@ -36,7 +36,7 @@ Project Contributors; it is not Apache-licensed.
 ## Hardware map
 
 Pins below are specific to the measured unit and the board driver
-[`board_ostb_echoear_2st.c`](../components/muse/boards/board_ostb_echoear_2st.c).
+[`board_echoear.c`](../components/muse/boards/board_echoear.c).
 I2C addresses are 7-bit.
 
 | Function | Wiring / configuration |
@@ -66,11 +66,12 @@ are unverified and are not enabled by this port.
 Activate **ESP-IDF v6.0.3** and run from `esp32/`:
 
 ```sh
-tools/muse/board.sh build echoear
+tools/muse/board.sh build ostb-echoear-2st
 ```
 
-The alias `echoear` selects profile `ostb-echoear-2st`, target `esp32s3`, and
-build directory `build-muse-ostb-echoear-2st`. It loads these files in order:
+Both `ostb-echoear-2st` and the legacy alias `echoear` select target
+`esp32s3` and build directory `build-muse-ostb-echoear-2st`. They load these
+files in order:
 
 1. `sdkconfig.defaults`
 2. `devices/sdkconfig.muse`
@@ -90,8 +91,8 @@ pairing. Boards share `managed_components/` and `dependencies.lock`; do not
 build different profiles concurrently.
 
 The USB ID is shared by other Espressif boards and cannot identify an EchoEar
-on its own. The Muse tools register `OSTB EchoEar-2ST` as alias `echoear` for
-port selection and avatar setup. Identify the actual target before flashing;
+on its own. Use `ostb-echoear-2st` for port selection and avatar setup.
+Identify the actual target before flashing;
 when several native USB boards are attached, pass the intended port explicitly.
 
 ## Controls
@@ -123,7 +124,7 @@ Verify the backup against the unchanged device before flashing. A full flash
 backup contains private device state; keep it and any checksums out of the
 contribution. To restore the original layout, use the full backup at offset
 zero rather than restoring only the app. For a Muse flash, use
-`tools/muse/board.sh flash echoear PORT`, which writes the build's bootloader,
+`tools/muse/board.sh flash ostb-echoear-2st PORT`, which writes the build's bootloader,
 partition table and app at their generated offsets.
 
 ## Validation

@@ -492,7 +492,10 @@ class SameConfiguration(unittest.TestCase):
                             ({"MUSE_BENCH": "0"}, ""), ({"MUSE_VIDEO": "1", "MUSE_BENCH": "0"}, "-video")):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
                 self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + suffix)
-                self.assertEqual(avatar.build_dir("echoear"), "build-muse-ostb-echoear-2st" + suffix)
+                self.assertEqual(avatar.build_dir("ostb-echoear-2st"), "build-muse-ostb-echoear-2st" + suffix)
+                self.assertEqual(avatar.build_dir("echoear"), avatar.build_dir("ostb-echoear-2st"))
+                self.assertEqual(avatar.build_dir("esp-vocat-1.2"), "build-muse-esp-vocat-1-2" + suffix)
+                self.assertEqual(avatar.build_dir("vocat-1.2"), avatar.build_dir("esp-vocat-1.2"))
 
     def test_profile_env_follows_board_sh(self):
         # board.sh's own build directory code, run in bash with every combination of the options it or avatar.py
