@@ -1449,8 +1449,9 @@ on GPIO48), and an integrated Li-ion battery behind a soft-power PMOS latch on
 
 The board driver (`board_opengnd_sku01.c`) latches `RTC_GPIO7` early in boot, runs a
 high-priority power supervisor (`ognd_pwr_sup`) with a 2-stage RTC watchdog (15 s
-system reset + 5 s RTC reset), 3.25 V low-battery UVLO cutoff, physical 0 V power-off
-(hold SW4 ≥ 4 s or SW4+SW3 ≥ 2 s), and hands-free USB download rescue (hold SW3 ≥ 7 s
-or hold SW3 ≥ 4 s at boot). It enumerates on native USB Serial/JTAG (`303a:1001`):
-`tools/muse/board.sh flash opengnd-sku01`. The factory partition table lives at
-`0x10000` (`partitions_opengnd_sku01.csv`) and preserves the `fctry` partition.
+system reset + 5 s RTC reset), physical 0 V power-off (hold SW4 ≥ 4 s or SW4+SW3
+≥ 2 s), soft reboot (hold SW3 3–7 s or SW3+IO14 ≥ 2.5 s), and uses Muse's shared
+low-battery shutdown at `battery_shutdown_mv = 3250`. It enumerates on native USB
+Serial/JTAG (`303a:1001`): `tools/muse/board.sh flash opengnd-sku01`. The factory
+partition table lives at `0x10000` (`partitions_opengnd_sku01.csv`) and preserves
+the `fctry` partition.

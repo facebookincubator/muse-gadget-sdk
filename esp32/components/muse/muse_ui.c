@@ -1847,16 +1847,19 @@ static void finish_volume_swipe(void)
     update_tileview_swipe();
 }
 
-static void show_volume_hint_async(void *arg)
+void muse_ui_show_volume_hint(int volume)
 {
-    if (!s_volume_hint) {
+    if (!s_ready || !s_volume_hint) {
         return;
     }
-    int volume = (int)(intptr_t)arg;
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
+    /* Bounded: a busy frame skips this indicator, never the caller's buttons. */
+    if (!muse_board->display_lock(100)) {
+        return;
+    }
     show_volume_hint(volume);
-    lv_anim_t fade;
+    lv_anim_t fade;   /* then holds and fades, as after a swipe */
     lv_anim_init(&fade);
     lv_anim_set_var(&fade, s_volume_hint);
     lv_anim_set_exec_cb(&fade, volume_hint_opacity);
@@ -1865,11 +1868,7 @@ static void show_volume_hint_async(void *arg)
     lv_anim_set_duration(&fade, VOLUME_HINT_FADE_MS);
     lv_anim_set_completed_cb(&fade, volume_hint_faded);
     lv_anim_start(&fade);
-}
-
-void muse_ui_show_volume_hint(int volume)
-{
-    lv_async_call(show_volume_hint_async, (void *)(intptr_t)volume);
+    muse_board->display_unlock();
 }
 
 static void on_volume_swipe(lv_event_t *e)
@@ -2734,7 +2733,7 @@ static void build_volume_hint(void)
     const lv_font_t *font = font_pick(&lv_font_montserrat_20, FONT_COMPACT);
     s_volume_hint = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_volume_hint);
-    lv_obj_set_size(s_volume_hint, s_small ? 60 : 72,
+    lv_obj_set_size(s_volume_hint, s_small ? 48 : 64,
                     bar_height + lv_font_get_line_height(font) + pad * 3);
     muse_theme_set_style_bg_color(s_volume_hint, lv_color_hex(0x201a35), 0);
     lv_obj_set_style_bg_opa(s_volume_hint, LV_OPA_COVER, 0);
@@ -2744,7 +2743,6 @@ static void build_volume_hint(void)
     lv_obj_remove_flag(s_volume_hint, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
     s_volume_percent = make_label(s_volume_hint, font, COLOR_LIT);
-    lv_label_set_long_mode(s_volume_percent, LV_LABEL_LONG_CLIP);
     lv_obj_align(s_volume_percent, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_remove_flag(s_volume_percent, LV_OBJ_FLAG_CLICKABLE);
     s_volume_bar = lv_bar_create(s_volume_hint);
