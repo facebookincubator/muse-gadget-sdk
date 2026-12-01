@@ -5,7 +5,10 @@
  */
 
 /*
- * OpenGND S1 (SKU-01) · Power Standard v1.2.0:
+ * OpenGND S1 (SKU-01) · Power Standard v1.2.0. Pins, the NV3031A init table,
+ * the CST226SE protocol and the power latch follow the vendor's Apache-2.0
+ * firmware (github.com/OpenGND/s1-firmware: firmware/muse-gadget-bsp/,
+ * components/opengnd_board_power/, components/opengnd_lcd_hil/).
  *   - Module: ESP32-S3-WROOM-1U-N16R8 (16 MB QIO Flash, 8 MB Octal PSRAM @ 80 MHz)
  *   - Soft-Power Latch & Watchdog (`v1.2.0`): PWR_Control (GPIO7 / RTC_GPIO7) ->
  *     Q3 (MMBT3904) -> Q1 (AO3401A). Locked with rtc_gpio_hold_en(GPIO_NUM_7) +
@@ -13,8 +16,10 @@
  *     High-priority `ognd_pwr_sup` (configMAX_PRIORITIES - 1) arms 2-stage silicon
  *     WDT_RWDT (15s RESET_SYSTEM -> +5s RESET_RTC), enforces a 150ms startup
  *     key-release gate, handles runtime chords (SW4>=4s / SW4+SW3>=2s Power-Off,
- *     SW3+IO14>=2.5s / SW3 3..6.99s Soft Reboot, SW3>=7s USB DL w/ 120s RWDT),
- *     and triggers 3-strike 3250 mV low-battery UVLO cutoff.
+ *     SW3+IO14>=2.5s / SW3 3..6.99s Soft Reboot). ROM download mode is left to
+ *     esptool over USB Serial/JTAG (and the boot guard): no key path writes the
+ *     ROM's download flag.
+ *     Low battery: Muse's shared shutdown at battery_shutdown_mv (3250 mV).
  *   - Display & Touch: NV3031A 320x240 IPS on SPI3_HOST @ 80 MHz (MOSI=13, SCLK=10,
  *     CS=12, DC=11, RST=9 shared, BL=8) + Hynitron CST226SE capacitive touch at 0x5A
  *     (INT=46, shared RST=9) on I2C_NUM_1 (SDA=2, SCL=1).
@@ -42,7 +47,6 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
-#include "esp_cpu.h"
 #include "esp_idf_version.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -82,7 +86,7 @@
 static const char *TAG = "board_sku01";
 
 /* --------------------------------------------------------------------------
- * Hardware Pin Map (aligned 1:1 with hardware/board_pins.h)
+ * Hardware Pin Map (the vendor firmware's)
  * -------------------------------------------------------------------------- */
 #define PWR_HOLD_GPIO       GPIO_NUM_7      /* RTC_GPIO7: Active-High Q3/Q1 latch */
 #define BATT_ADC_GPIO       GPIO_NUM_5      /* ADC1_CH4: 4:1 VBAT resistor divider */
@@ -128,7 +132,6 @@ static const char *TAG = "board_sku01";
 #define ENC_B_GPIO          GPIO_NUM_21     /* Quadrature Phase B */
 
 #define BSP_VERSION_STR         "1.2.0"
-#define RESCUE_USB_DL_HOLD_MS   4000
 #define SHUTDOWN_RELEASE_MS     8000
 #define SHUTDOWN_DEBOUNCE_MS    80
 #define SHUTDOWN_RAIL_WAIT_MS   600
@@ -136,16 +139,11 @@ static const char *TAG = "board_sku01";
 #define SUP_RELEASE_GATE_MS     150
 #define RWDT_STAGE0_MS          15000
 #define RWDT_STAGE1_MS          5000
-#define RWDT_USBDL_MS           120000
 #define GESTURE_OFF_SW4_MS      4000
 #define GESTURE_OFF_CHORD_MS    2000
 #define GESTURE_REBOOT_CHORD_MS 2500
 #define GESTURE_REBOOT_SW3_MS   3000
-#define GESTURE_USBDL_SW3_MS    7000
-#define UVLO_VALID_MIN_MV       2500
-#define UVLO_CUTOFF_MV          3250
-#define UVLO_RECOVERY_MV        3300
-#define UVLO_STREAK_LIMIT       3
+#define GESTURE_REBOOT_SW3_MAX_MS 7000
 #define ENC_COUNTS_PER_DETENT   4
 #define ENC_VOLUME_STEP_PCT     5
 
@@ -207,7 +205,6 @@ static adc_cali_handle_t s_cali;
 static TaskHandle_t s_sup_task = NULL;
 static volatile bool s_rwdt_armed = false;
 static volatile bool s_shutting_down = false;
-static uint8_t s_uvlo_streak = 0;
 static portMUX_TYPE s_pwr_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static esp_err_t power_off(void);
@@ -345,29 +342,11 @@ static void restore_native_usj_phy_with_se0_detach(void)
     USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
 }
 
-static _Noreturn void reboot_to_usb_download(void)
-{
-    ESP_LOGW(TAG, "Locking GPIO7, arming 120s RWDT RESET_RTC & entering ROM USB Download Mode");
-    latch_soft_power();
-    restore_native_usj_phy_with_se0_detach();
-#ifdef RTC_CNTL_FORCE_DOWNLOAD_BOOT
-    REG_SET_BIT(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
-#endif
-    esp_rom_delay_us(20000);
-    esp_cpu_intr_disable(0xFFFFFFFFU);
-    rwdt_arm(RWDT_USBDL_MS, 4 /* WDT_STAGE_ACTION_RESET_RTC */, 0U, 0 /* WDT_STAGE_ACTION_OFF */);
-    esp_rom_software_reset_system();
-    for (;;) {}
-}
-
 static _Noreturn void soft_reboot(void)
 {
     ESP_LOGW(TAG, "Soft rebooting with GPIO7 latch and native USB PHY restoration");
     latch_soft_power();
     rwdt_disarm();
-#ifdef RTC_CNTL_FORCE_DOWNLOAD_BOOT
-    REG_CLR_BIT(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
-#endif
     restore_native_usj_phy_with_se0_detach();
     esp_rom_delay_us(20000);
     esp_restart();
@@ -447,12 +426,9 @@ static void power_supervisor_task(void *arg)
 
         if (k48 && !k18 && !k14) {
             sw3_ms += SUP_POLL_MS;
-            if (sw3_ms >= GESTURE_USBDL_SW3_MS) {
-                reboot_to_usb_download();
-            }
         } else {
             if (!k48 && !k18 && !k14 &&
-                sw3_ms >= GESTURE_REBOOT_SW3_MS && sw3_ms < GESTURE_USBDL_SW3_MS) {
+                sw3_ms >= GESTURE_REBOOT_SW3_MS && sw3_ms < GESTURE_REBOOT_SW3_MAX_MS) {
                 soft_reboot();
             }
             sw3_ms = 0;
@@ -474,32 +450,6 @@ ESP_SYSTEM_INIT_FN(opengnd_sku01_power_hold_early, BIT(0), 120)
 {
     latch_soft_power();
     return ESP_OK;
-}
-
-static void check_boot_usb_download_rescue(void)
-{
-    const gpio_config_t ret_cfg = {
-        .pin_bit_mask = 1ULL << RETURN_GPIO,
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-    };
-    gpio_config(&ret_cfg);
-    esp_rom_delay_us(2000);
-
-    if (gpio_get_level(RETURN_GPIO) != 0) {
-        return;
-    }
-
-    ESP_LOGW(TAG, "SW3 (GPIO%d) held at boot: keep holding >=4s for hands-free USB Download Mode",
-             RETURN_GPIO);
-    for (int held_ms = 0; held_ms < RESCUE_USB_DL_HOLD_MS; held_ms += 20) {
-        if (gpio_get_level(RETURN_GPIO) != 0) {
-            return;
-        }
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
-
-    reboot_to_usb_download();
 }
 
 static esp_err_t init_rotary_encoder(void)
@@ -542,7 +492,6 @@ static esp_err_t init(void)
 {
     /* Lock Q1/Q3 soft-power latch first so battery & USB downloads never self-cut. */
     latch_soft_power();
-    check_boot_usb_download_rescue();
 
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = I2C_PORT,
@@ -593,9 +542,11 @@ static esp_err_t init(void)
         ESP_LOGW(TAG, "ADC curve calibration unavailable; using nominal scaling");
     }
 
-    if (s_sup_task == NULL) {
+    if (s_sup_task == NULL &&
         xTaskCreate(power_supervisor_task, "ognd_pwr_sup", 4096, NULL,
-                    configMAX_PRIORITIES - 1, &s_sup_task);
+                    configMAX_PRIORITIES - 1, &s_sup_task) != pdPASS) {
+        s_sup_task = NULL;
+        ESP_LOGE(TAG, "no power supervisor: key power-off, rescue and RTC watchdog are off");
     }
     return ESP_OK;
 }
@@ -934,6 +885,11 @@ static unsigned poll_buttons(void)
                 if (vol != muse_settings_volume()) {
                     muse_settings_set_volume(vol);
                 }
+                /* As the volume swipe: 0 mutes, turning up unmutes. */
+                bool on = muse_settings_speaker_on();
+                if ((vol == 0 && on) || (detents > 0 && !on)) {
+                    muse_settings_set_speaker_on(vol > 0);
+                }
                 muse_state_poke();
                 muse_ui_show_volume_hint(vol);
             }
@@ -980,24 +936,6 @@ static esp_err_t read_power(muse_power_t *out)
     bool charging = gpio_get_level(CHARGE_GPIO) == 0;
     out->charging = charging && out->battery_pct >= 0 && out->battery_pct < 100;
     out->usb = charging || usb_serial_jtag_is_connected();
-
-    bool trigger_uvlo = false;
-    portENTER_CRITICAL(&s_pwr_lock);
-    if (out->charging || out->usb || vbat_mv > UVLO_RECOVERY_MV) {
-        s_uvlo_streak = 0;
-    } else if (!s_shutting_down && vbat_mv >= UVLO_VALID_MIN_MV && vbat_mv <= UVLO_CUTOFF_MV) {
-        if (s_uvlo_streak < UINT8_MAX) {
-            s_uvlo_streak++;
-        }
-        if (s_uvlo_streak >= UVLO_STREAK_LIMIT) {
-            trigger_uvlo = true;
-        }
-    }
-    portEXIT_CRITICAL(&s_pwr_lock);
-    if (trigger_uvlo) {
-        ESP_LOGW(TAG, "Low-battery UVLO (%d mV <= 3250 mV x3) -> powering off!", vbat_mv);
-        (void)power_off();
-    }
     return ESP_OK;
 }
 
@@ -1073,12 +1011,12 @@ static esp_err_t power_off(void)
 }
 
 static const muse_board_t s_board = {
-    .name = "OpenGND Smart Clock (SKU-01)",
+    .name = "OpenGND S1",
     .width = LCD_H_RES,
     .height = LCD_V_RES,
     .round = false,
     .touch = true,
-    .diagonal_in = 2.4f,
+    .diagonal_in = 2.8f,
     .talk_button = "knob",
     .aux_button = "settings",
     .wake_button = "knob",
@@ -1099,6 +1037,7 @@ static const muse_board_t s_board = {
     .wait_buttons = wait_buttons,
     .read_power = read_power,
     .power_off = power_off,
+    .battery_shutdown_mv = 3250,   /* the vendor firmware's UVLO cut-off */
 };
 
 /* Home Link's app_main starts Muse with this board (main/main.c). */

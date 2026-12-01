@@ -6,10 +6,12 @@
 # 16 MB QIO flash, 8 MB octal PSRAM @ 80 MHz, 320x240 NV3031A IPS + CST226SE
 # capacitive touch, ES8311 DAC + ES7210 ADC, native USB Serial/JTAG (303a:1001).
 # Factory-aligned 0x10000 partition table preserves fctry (0x11000) & ft_state (0x3B000).
+# Pins and power: the vendor's firmware, github.com/OpenGND/s1-firmware
+# (firmware/muse-gadget-bsp/, components/opengnd_board_power/).
 # Load last, after sdkconfig.defaults and sdkconfig.muse.
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-opengnd-sku01"
-CONFIG_MUSE_DEVICE_MODEL_NAME="OpenGND Smart Clock (SKU-01)"
+CONFIG_MUSE_DEVICE_MODEL_NAME="OpenGND S1"
 CONFIG_MUSE_BOARD_OPENGND_SKU01=y
 CONFIG_MUSE_DEVICE_GUIDE="devices/guides/opengnd-sku01.md"
 CONFIG_HOMEHUB_BUTTON_GPIO=14
@@ -41,7 +43,3 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=n
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
-
-# Enable bidirectional Wi-Fi live voice calls (tap knob to start/end call, hold for voice note).
-CONFIG_MUSE_REALTIME_VOICE=y
-CONFIG_MUSE_REALTIME_VOICE_GREETING=y
