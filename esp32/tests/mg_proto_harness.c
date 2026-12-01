@@ -163,6 +163,36 @@ static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
     mg_proto_write(p, ch, b, n);
 }
 
+/* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_host_command names, go in as
+ * they arrive (the BLE host task); any other Control write waits for the worker (worker_run). */
+static struct {
+    uint8_t d[32];
+    size_t n;
+} worker_q[8];
+static int worker_n;
+
+static void ble_control_hex(mg_proto_t *p, const char *h)
+{
+    uint8_t b[32];
+    size_t n;
+    hex(h, b, &n);
+    if (mg_proto_host_command(b, n)) {
+        mg_proto_write(p, MG_CH_CONTROL, b, n);
+        return;
+    }
+    CHECK(worker_n < (int)(sizeof(worker_q) / sizeof(worker_q[0])));
+    memcpy(worker_q[worker_n].d, b, n);
+    worker_q[worker_n++].n = n;
+}
+
+static void worker_run(mg_proto_t *p)
+{
+    for (int i = 0; i < worker_n; i++) {
+        mg_proto_write(p, MG_CH_CONTROL, worker_q[i].d, worker_q[i].n);
+    }
+    worker_n = 0;
+}
+
 /* ---- RAM flash for the queue ---- */
 
 #define FLASH_SIZE (64 * 1024)
@@ -1636,9 +1666,8 @@ static void test_throughput(void)
     mg_proto_disconnect(&p);
     CHECK(!mg_proto_transfer_active(&p));
 
-    /* Counted while throughput_test is the client's selection, whichever comes first: change_data_type is applied
-     * on the host task while the start waits for the worker, so the selector can land before the start. Another
-     * selection stops the count until throughput_test is selected again. */
+    /* Counted while throughput_test is the client's selection, whichever comes first. Another selection stops the
+     * count until throughput_test is selected again. */
     mg_proto_connect(&p);
     mg_proto_set_mtu(&p, 247);
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
@@ -1671,6 +1700,32 @@ static void test_throughput(void)
     write_hex(&p, MG_CH_CONTROL, "1e 0b 00");
     rep = tp_report_note();
     CHECK(rep && le32(&rep->d[7]) == 0);
+    mg_proto_disconnect(&p);
+
+    /* In the transport's order: a receive start, its selector, Data and the stop, all before the worker runs
+     * anything (here a battery request waits for it): every packet counted, none after the stop. */
+    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b\x02\x00\x00", 5) &&
+          mg_proto_host_command((const uint8_t *)"\x1e\x0b\x00", 3) &&
+          mg_proto_host_command((const uint8_t *)"\x08\x14", 2) &&
+          !mg_proto_host_command((const uint8_t *)"\x1e\x01", 2) && !mg_proto_host_command((const uint8_t *)"\x1e", 1));
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    ble_control_hex(&p, "1e 01");
+    ble_control_hex(&p, "1e 0b 02 0000");
+    ble_control_hex(&p, "08 14");
+    for (uint32_t s = 0; s < 5; s++) {
+        mg_tp_fill(pkt, sizeof(pkt), s);
+        mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
+        now += 3;
+    }
+    ble_control_hex(&p, "1e 0b 00");
+    mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
+    rep = tp_report_note();
+    CHECK(worker_n == 1 && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 && le32(&rep->d[15]) == 0);
+    worker_run(&p);
     mg_proto_disconnect(&p);
 
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps

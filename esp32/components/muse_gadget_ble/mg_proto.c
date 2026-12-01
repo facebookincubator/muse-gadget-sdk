@@ -3176,8 +3176,8 @@ static void data_in(mg_proto_t *p, const uint8_t *d, size_t n)
         return;
     }
     if (p->tp.mode == mg_throughput_test_receive) {
-        /* Counted while the client's selection is throughput_test, whether it came before or after the start
-         * (mg_ble applies change_data_type on the host task, the start on the worker), as on Zephyr. */
+        /* Counted while the client's selection is throughput_test, whether it came before or after the start,
+         * as on Zephyr. */
         if (p->rx_type == mg_data_type_throughput_test && !tp_expired(p)) {
             mg_tp_account(&p->tp.c, d, n, now_ms(p));
         }
@@ -4840,6 +4840,16 @@ static void command(mg_proto_t *p, const uint8_t *d, size_t n)
         send_error(p, cmd, mg_error_code_unsupported);
         break;
     }
+}
+
+bool mg_proto_host_command(const uint8_t *d, size_t n)
+{
+    if (n && d[0] == mg_command_change_data_type) {
+        return true;
+    }
+    return n >= 2 && ((d[0] == mg_command_stream_audio &&
+                       (d[1] == mg_stream_audio_video_anchor || d[1] == mg_stream_audio_flush)) ||
+                      (d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test));
 }
 
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len)

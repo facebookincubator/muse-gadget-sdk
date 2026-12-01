@@ -2827,17 +2827,16 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
          * and only measured, not held). It sends nothing (an error at most). And a flush
          * (mg_stream_audio_flush, barge-in): queued to the worker it ran after the next reply's first Data
          * writes and dropped them (the reply started clipped); here it applies between them, and its
-         * buffer_update goes from the worker (mg_proto.c flush_update_owed). */
-        if (ble_hs_mbuf_to_flat(ctxt->om, small, sizeof(small), &sn) == 0 && sn &&
-            (small[0] == mg_command_change_data_type ||
-             (sn >= 2 && small[0] == mg_command_stream_audio &&
-              (small[1] == mg_stream_audio_video_anchor || small[1] == mg_stream_audio_flush)))) {
+         * buffer_update goes from the worker (mg_proto.c flush_update_owed). So must a throughput test's start
+         * and stop: on the worker, a receive test missed the Data written right after its start. The worker
+         * still sends a send test's packets and any reply the stack refused. (mg_proto_host_command) */
+        if (ble_hs_mbuf_to_flat(ctxt->om, small, sizeof(small), &sn) == 0 && sn && mg_proto_host_command(small, sn)) {
             mg_lock();
             mg_proto_write(&s_proto, ch, small, sn);
-            bool owed = s_proto.flush_update_owed;
+            bool owed = s_proto.flush_update_owed || small[0] == mg_command_device_action;
             mg_unlock();
             if (owed) {
-                kick();   /* the flush's buffer_update goes from the worker */
+                kick();
             }
             return 0;
         }

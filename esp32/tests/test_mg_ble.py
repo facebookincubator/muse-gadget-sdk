@@ -541,6 +541,15 @@ class MgBleTest(unittest.TestCase):
         for f in (MG / "mg_ble.c", MG / "mg_proto.h", MG / "mg_proto.c"):
             self.assertNotIn("tp_open", f.read_text(), f.name)
 
+    def test_commands_that_decide_the_data_apply_in_line_with_it(self) -> None:
+        # mg_ble runs what mg_proto_host_command names (the selector, an A/V anchor, a flush, a throughput test's
+        # start or stop) on the BLE host task as the Data writes arrive, not later on the worker
+        # (mg_proto_harness's throughput case in the transport's order).
+        ble = (MG / "mg_ble.c").read_text()
+        access = ble[ble.index("if (ch == MG_CH_DATA) {"):]
+        access = access[:access.index("xQueueSend(s_events, &ev, 0)")]
+        self.assertIn("mg_proto_host_command(small, sn)", access)
+
     def test_press_for_mic_window_and_sources(self) -> None:
         # The session vectors' mic_gate window is the firmware's; only the gadget's own talk presses count (its talk
         # key from the board's poll, a finger on a talk surface), and release builds turn the rule on.
