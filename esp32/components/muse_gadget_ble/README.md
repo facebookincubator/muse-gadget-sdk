@@ -1414,7 +1414,7 @@ the worker pump numbered MTU - 3 byte Data notifications as fast as the
 stack takes them (up to 16 a round, every 5 ms) until the duration or stop;
 receive counts the client's Data writes while `throughput_test` is its
 `change_data_type` selection, made before or after the start (a selection
-holds until another one, a stream's start or end, or a disconnect), ending at
+holds until another one, a stream's start, or a disconnect), ending at
 the next one-second tick after the duration, or on stop. Either reports
 `[1e 0b 00, bytes, packets, ms, gaps]`. It's `busy` while audio is live,
 playing or claimed, start_mic is `busy` while it runs, push-to-talk ends a
