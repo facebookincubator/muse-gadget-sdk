@@ -84,7 +84,8 @@ static void motion_binding(const avatar_identity_t *id) {
     if (id) {
         mbedtls_md_context_t ctx; mbedtls_md_init(&ctx);
         if (mbedtls_md_setup(&ctx,mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),0) ||
-            mbedtls_md_starts(&ctx) || mbedtls_md_update(&ctx,(const uint8_t *)id->path,strlen(id->path)+1) ||
+            mbedtls_md_starts(&ctx) || mbedtls_md_update(&ctx,(const uint8_t *)id->path,avatar_identity_source_len(id->path)) ||
+            mbedtls_md_update(&ctx,(const uint8_t *)"",1) ||
             mbedtls_md_update(&ctx,(const uint8_t *)id->revision,strlen(id->revision)) || mbedtls_md_finish(&ctx,key)) id=NULL;
         mbedtls_md_free(&ctx);
     }
@@ -260,11 +261,12 @@ static avatar_response_t *get(const char *path, const char *const *headers, size
 }
 /* path is the still's Gadget API URL, checked by avatar_identity_parse. known is
  * the ETag of the image shown, or "": a 304 to the first piece sets *unchanged
- * and returns NULL. etag gets the first piece's ETag when it's one to keep (or
+ * and returns NULL, and a 202 (a copy still being made) sets *pending and
+ * *retry_after. etag gets the first piece's ETag when it's one to keep (or
  * stays ""). Every later piece has to carry the first's: a still replaced
  * mid-download fails this round instead of mixing two images. */
 static uint8_t *fetch_webp(const char *path, const char *known, char etag[sizeof(s_identity.etag)],
-                           bool *unchanged, unsigned generation, size_t *len) {
+                           bool *unchanged, bool *pending, unsigned *retry_after, unsigned generation, size_t *len) {
     char first[sizeof(s_identity.etag)] = "";   /* as the first piece sent it, kept or not */
     if (!avatar_identity_url_ok(path, sizeof(s_identity.path))) return NULL;
     char *url = strdup(path);
@@ -284,6 +286,7 @@ static uint8_t *fetch_webp(const char *path, const char *known, char etag[sizeof
         if (!r) break;
         avatar_piece_t piece = avatar_identity_piece_reply(r->status, offset, asked_unchanged, first, r->etag);
         if (piece == AVATAR_PIECE_UNCHANGED) { *unchanged = true; avatar_request_release(r); break; }
+        if (piece == AVATAR_PIECE_PENDING) { *pending = true; *retry_after = r->retry_after_s; avatar_request_release(r); break; }
         if (offset == 0) {
             memcpy(first, r->etag, sizeof(first));
             if (avatar_identity_etag_ok(r->etag)) memcpy(etag, r->etag, strlen(r->etag) + 1);
@@ -395,7 +398,7 @@ static bool cache_save(image_t *image, const avatar_identity_t *identity, unsign
     }
     return false;
 }
-static bool sync_once(unsigned generation) {
+static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after) {
     uint32_t content_epoch = atomic_load(&s_content_epoch);
     int64_t started = esp_timer_get_time();
     atomic_fetch_add(&s_identity_reads, 1);
@@ -417,7 +420,7 @@ static bool sync_once(unsigned generation) {
     size_t len = 0;
     bool unchanged = false;
     const char *known = avatar_identity_known_etag(&s_identity, s_image != NULL, identity.path);
-    uint8_t *bytes = fetch_webp(identity.path, known, identity.etag, &unchanged, generation, &len);
+    uint8_t *bytes = fetch_webp(identity.path, known, identity.etag, &unchanged, pending, retry_after, generation, &len);
     if (unchanged) {
         /* A 304: the still shown is current. Keep it, and note the new revision. */
         memcpy(identity.etag, s_identity.etag, sizeof(identity.etag));
@@ -440,7 +443,7 @@ static bool sync_once(unsigned generation) {
     }
     if (!bytes) return false;
     avatar_webp_result_t decoded;
-    bool ok = avatar_webp_decode(bytes, len, 466, AVATAR_PEAK - len - 16 * 1024, &decoded);
+    bool ok = avatar_webp_decode(bytes, len, AVATAR_WEBP_MAX_EDGE, AVATAR_PEAK - len - 16 * 1024, &decoded);
     heap_caps_free(bytes);
     atomic_store(&s_last_peak, decoded.peak_bytes + len + 16 * 1024);
     if (!ok) {
@@ -477,6 +480,7 @@ static void worker_task(void *arg) {
     (void)arg;
     int64_t next = 0;
     unsigned retry_s = 60;
+    unsigned pending_streak = 0;
     bool loaded = false, connected = false;
     avatar_webp_set_budget(AVATAR_PEAK);
     for (;;) {
@@ -496,7 +500,7 @@ static void worker_task(void *arg) {
             if (!have || !s_have_binding || memcmp(current, s_binding, 32)) {
                 atomic_fetch_add(&s_content_epoch, 1);
                 publish(NULL); memset(&s_identity, 0, sizeof(s_identity)); loaded = false;
-                s_cache_slot = -1; s_cache_sequence = 0; next = 0;
+                s_cache_slot = -1; s_cache_sequence = 0; next = 0; pending_streak = 0;
             }
             s_have_binding = have;
             if (have) memcpy(s_binding, current, 32);
@@ -513,9 +517,15 @@ static void worker_task(void *arg) {
         if (s_have_binding && online && !muse_state_asleep() && !busy() &&
             (esp_timer_get_time() >= next || (jobs & JOB_REFRESH))) {
             atomic_store(&s_status, "Updating");
-            bool ok = sync_once(generation);
+            bool pending = false;
+            unsigned retry_after = 0;
+            bool ok = sync_once(generation, &pending, &retry_after);
+            unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);
             if (ok) { atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000; }
-            else {
+            else if (wait && !cancelled(generation) && !muse_state_asleep() && !busy()) {
+                /* The copy is being made: try again after its Retry-After. */
+                next = esp_timer_get_time() + (int64_t)wait * 1000000;
+            } else {
                 atomic_store(&s_status, s_image ? "Using saved avatar" : "Unavailable");
                 if (cancelled(generation) || muse_state_asleep() || busy()) next = 0;
                 else {

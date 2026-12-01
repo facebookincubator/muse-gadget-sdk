@@ -14,7 +14,8 @@
 #include <string.h>
 #include <stdio.h>
 enum { NORMAL, INLINE, REFUSED, OVERFLOW, RESET, NEGATIVE, CANCEL, TIMEOUT, ALLOC_FAIL, STOPPED, RANGE_EOF,
-       TAGGED, TAGGED_304, TAGGED_LONG, TAGGED_EMPTY };
+       TAGGED, TAGGED_304, TAGGED_LONG, TAGGED_EMPTY, PENDING };
+static const char *retry_after;   /* PENDING's Retry-After, or NULL for none */
 static int mode, tick, live, opens, cancels;
 static int64_t clock_us;
 static bool stop_now;
@@ -58,6 +59,12 @@ static void yield(void) {
     if(mode==RESET) {finish(-1,NULL,true);return;}
     if(mode==NEGATIVE) {finish(-5,"ab",false);return;}
     if(mode==OVERFLOW) {finish(200,"too many bytes",true);return;}
+    if(mode==PENDING) {
+        head("ETag","\"x\"");
+        if(retry_after) head("rEtRy-AfTeR",retry_after);
+        finish(202,"made",true);
+        return;
+    }
     if(mode==TAGGED||mode==TAGGED_304||mode==TAGGED_LONG||mode==TAGGED_EMPTY) {
         static char long_tag[200];
         memset(long_tag,'a',sizeof(long_tag)-1);long_tag[0]='"';long_tag[sizeof(long_tag)-2]='"';
@@ -125,7 +132,7 @@ int main(void) {
     /* With it, the reply keeps its ETag (any case of the name) and nothing else. */
     reset(TAGGED);
     avatar_response_t *tagged=tagged_request(false);
-    assert(tagged&&tagged->status==206&&tagged->len==4&&!strcmp(tagged->etag,"\"3ec90-1\""));
+    assert(tagged&&tagged->status==206&&tagged->len==4&&!strcmp(tagged->etag,"\"3ec90-1\"")&&!tagged->retry_after_s);
     avatar_request_release(tagged);
     /* A 304 has no body; only the status call sees it, ETag and all. */
     reset(TAGGED_304);assert(!tagged_request(false)&&!live);
@@ -141,6 +148,20 @@ int main(void) {
     reset(TAGGED_EMPTY);
     avatar_response_t *empty=tagged_request(false);
     assert(empty&&empty->status==206&&!empty->etag[0]);avatar_request_release(empty);
+    /* A 202 keeps its Retry-After in seconds (any case of the name), capped at an hour; another form, or
+     * none, is 0. Only the status call sees it. */
+    {
+        const struct { const char *value; unsigned seconds; } cases[] = {
+            {"5", 5}, {"0", 0}, {"120", 120}, {"3600", 3600}, {"3601", 3600}, {"99999999999999999999", 3600},
+            {"Wed, 21 Oct 2026 07:28:00 GMT", 0}, {"5s", 0}, {" 5", 0}, {"-1", 0}, {"", 0}, {NULL, 0}};
+        for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+            reset(PENDING);retry_after=cases[i].value;
+            avatar_response_t *made=tagged_request(true);
+            assert(made&&made->status==202&&made->retry_after_s==cases[i].seconds&&!strcmp(made->etag,"\"x\""));
+            avatar_request_release(made);
+        }
+        reset(PENDING);retry_after="5";assert(!tagged_request(false)&&!live);
+    }
     /* A header arriving after the request was given up (cancelled) is dropped like a late frame. */
     reset(CANCEL);
     {

@@ -57,11 +57,11 @@ bool avatar_webp_decode(const uint8_t *bytes, size_t len, int max_edge,
                         size_t budget, avatar_webp_result_t *out) {
     if (!out) return false;
     *out = (avatar_webp_result_t){.error = "invalid_image"};
-    if (!bytes || len < 12 || len > 512 * 1024 || max_edge < 1 || max_edge > 466) return false;
+    if (!bytes || len < 12 || len > 512 * 1024 || max_edge < 1 || max_edge > AVATAR_WEBP_MAX_EDGE) return false;
     WebPDecoderConfig cfg;
     if (!WebPInitDecoderConfig(&cfg) || WebPGetFeatures(bytes, len, &cfg.input) != VP8_STATUS_OK ||
         cfg.input.has_animation || cfg.input.width < 1 || cfg.input.height < 1 ||
-        cfg.input.width > 2048 || cfg.input.height > 2048) return false;
+        cfg.input.width > AVATAR_WEBP_MAX_SOURCE || cfg.input.height > AVATAR_WEBP_MAX_SOURCE) return false;
     /* Alpha uses RGBA while compositing, so cap it to the same steady budget. */
     if (cfg.input.has_alpha && max_edge > 320) max_edge = 320;
     int longest = cfg.input.width > cfg.input.height ? cfg.input.width : cfg.input.height;

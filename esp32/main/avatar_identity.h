@@ -19,8 +19,16 @@
  * changes whenever the identity or any avatar file does; etag: the still's
  * ETag from its download, "" when unknown (never from the identity). */
 typedef struct { char path[512]; char revision[128]; char etag[96]; } avatar_identity_t;
-/* 1: available; 0: explicitly absent; -1: invalid/unknown, retain last good. */
+/* 1: available; 0: explicitly absent; -1: invalid/unknown, retain last good.
+ * When the identity lists still_renditions with webp, path asks for that copy
+ * (&size=N&format=webp, N the smallest listed size covering the
+ * decoder's AVATAR_WEBP_MAX_EDGE, else the largest below it), so the ETag and cache
+ * follow the copy; otherwise, or when it doesn't fit, it's the URL as given. */
 int avatar_identity_parse(const char *json, size_t len, avatar_identity_t *out);
+/* The length of path without a trailing &size=N&format=webp, the only form
+ * parse adds (the VM's own URLs carry neither): the still's own URL, which the
+ * animation pack binding hashes. */
+size_t avatar_identity_source_len(const char *path);
 /* True for an avatar file URL from the Gadget API that fits in cap bytes. */
 bool avatar_identity_url_ok(const char *url, size_t cap);
 struct cJSON;
@@ -38,11 +46,17 @@ const char *avatar_identity_known_etag(const avatar_identity_t *shown, bool have
  * the first piece (offset 0) If-None-Match with known, when it's a good ETag.
  * out keeps pointers to the arguments. */
 void avatar_identity_piece_headers(const char *range, size_t offset, const char *known, const char *out[5]);
-typedef enum { AVATAR_PIECE_FAIL, AVATAR_PIECE_TAKE, AVATAR_PIECE_UNCHANGED } avatar_piece_t;
+typedef enum { AVATAR_PIECE_FAIL, AVATAR_PIECE_TAKE, AVATAR_PIECE_UNCHANGED, AVATAR_PIECE_PENDING } avatar_piece_t;
 /* What a piece's reply means. 206, or 200 to the first piece, carries bytes;
  * 304 to a first piece that asked If-None-Match means the image shown is
- * current. A later piece also has to carry the first piece's ETag (first,
- * "" when it had none): another one means the still changed mid-download.
- * Anything else fails. */
+ * current; 202 to the first piece means the copy is still being made. A later
+ * piece also has to carry the first piece's ETag (first, "" when it had none):
+ * another one means the still changed mid-download. Anything else fails. */
 avatar_piece_t avatar_identity_piece_reply(int status, size_t offset, bool asked_unchanged,
                                            const char *first, const char *etag);
+/* Seconds to wait after a sync whose first piece got a 202 (pending): its
+ * Retry-After (0 when it had none: 5), clamped to 2..60, for up to 3 in a row.
+ * 0 otherwise, for the regular backoff, so a copy that never comes falls back
+ * to it. *streak counts the 202s in a row: only another outcome resets it, not
+ * a new URL or revision, which the VM could change every time. */
+unsigned avatar_identity_pending_wait(unsigned *streak, bool pending, unsigned retry_after_s);

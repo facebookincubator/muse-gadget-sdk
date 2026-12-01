@@ -18,6 +18,28 @@
 #include <unistd.h>
 
 static int parse(const char *json, avatar_identity_t *id) { return avatar_identity_parse(json, strlen(json), id); }
+/* Structural nodes as the parser's pre-scan counts them (these documents have no escapes). */
+static unsigned nodes(const char *json) {
+    unsigned n = 0;
+    bool quoted = false;
+    for (; *json; json++) {
+        if (*json == '"') quoted = !quoted;
+        else if (!quoted && strchr("{[,:", *json)) n++;
+    }
+    return n;
+}
+/* An identity listing renditions, with a pad array of pad numbers and a name of name_len bytes. */
+static size_t budget_doc(char *doc, size_t cap, unsigned pad, size_t name_len) {
+    size_t n = (size_t)snprintf(doc, cap, "{\"ok\":true,\"result\":{\"name\":\"");
+    for (size_t i = 0; i < name_len && n + 1 < cap; i++) doc[n++] = 'a';
+    n += (size_t)snprintf(doc + n, cap - n, "\",\"pad\":[0");
+    for (unsigned i = 1; i < pad; i++) n += (size_t)snprintf(doc + n, cap - n, ",0");
+    n += (size_t)snprintf(doc + n, cap - n, "],\"updated_ms\":7,\"avatar\":{\"image\":{\"light\":\""
+                          "/api/gadget/identity/avatar?variant=base&media=image&appearance=light\"},"
+                          "\"still_renditions\":{\"sizes\":[128,256,512],\"formats\":[\"webp\",\"jpeg\"]}}}}");
+    assert(n < cap);
+    return n;
+}
 static bool stop(void *ctx) { return --*(int *)ctx > 0; }
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -54,6 +76,64 @@ int main(int argc, char **argv) {
     char many[1024]; memset(many, '[', 13); memset(many+13, ']', 13); many[26]=0;
     assert(parse(many,&id) == -1);
     assert(parse(valid,&id) == 1 && !id.etag[0]);   /* the identity names no ETag: the still's reply does */
+    /* A VM that lists still renditions serves a WebP copy at a listed size: avatar sync asks for the smallest
+     * that covers its 466 px decode, else the largest below it. A VM without the list gets the URL as given. */
+    assert(parse(valid, &id) == 1 && !strcmp(id.path, STILL "light"));
+#define RENDITIONS(sizes, formats) "{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{\"image\":{\"light\":\"" STILL "light\"}," \
+    "\"still_renditions\":{\"sizes\":" sizes ",\"formats\":" formats "}}}}"
+    assert(parse(RENDITIONS("[128,256,512]", "[\"webp\",\"jpeg\"]"), &id) == 1 &&
+           !strcmp(id.path, STILL "light&size=512&format=webp") && !strcmp(id.revision, "7") && !id.etag[0]);
+    assert(avatar_identity_url_ok(id.path, sizeof(id.path)));
+    assert(avatar_identity_source_len(id.path) == strlen(STILL "light"));   /* the still's own URL */
+    assert(parse(RENDITIONS("[512,256,128]", "[\"jpeg\",\"webp\"]"), &id) == 1 && !strcmp(id.path, STILL "light&size=512&format=webp"));
+    assert(parse(RENDITIONS("[128,256]", "[\"webp\"]"), &id) == 1 && !strcmp(id.path, STILL "light&size=256&format=webp"));
+    assert(parse(RENDITIONS("[128,2048,1024,768]", "[\"webp\"]"), &id) == 1 && !strcmp(id.path, STILL "light&size=768&format=webp"));
+    assert(parse(RENDITIONS("[466,4096]", "[\"webp\"]"), &id) == 1 && !strcmp(id.path, STILL "light&size=466&format=webp"));
+    const char *as_given[] = {
+        RENDITIONS("[128,256,512]", "[\"jpeg\"]"),   /* every avatar sync build has a WebP decoder, and only that */
+        RENDITIONS("[4096,0,-512,512.5,\"512\",null]", "[\"webp\"]"),
+        RENDITIONS("[]", "[\"webp\"]"), RENDITIONS("[512]", "[]"), RENDITIONS("[512]", "\"webp\""),
+        RENDITIONS("{\"512\":1}", "[\"webp\"]"), RENDITIONS("[512]", "[\"WEBP\",1]"),
+        "{\"ok\":true,\"result\":{\"avatar\":{\"image\":{\"light\":\"" STILL "light\"},\"still_renditions\":null}}}",
+        "{\"ok\":true,\"result\":{\"avatar\":{\"image\":{\"light\":\"" STILL "light\"},\"still_renditions\":\"512\"}}}",
+    };
+    for (size_t i = 0; i < sizeof(as_given) / sizeof(as_given[0]); i++)
+        assert(parse(as_given[i], &id) == 1 && !strcmp(id.path, STILL "light"));
+    /* The copy's URL has to fit: one byte over, and it's the URL as given. */
+    {
+        char base[sizeof(id.path)], doc[1024];
+        size_t fits = sizeof(id.path) - 1 - strlen("&size=512&format=webp");
+        for (int over = 0; over <= 1; over++) {
+            snprintf(base, sizeof(base), "%s", STILL "light&pad=");
+            while (strlen(base) < fits + (size_t)over) strcat(base, "a");
+            snprintf(doc, sizeof(doc), "{\"ok\":true,\"result\":{\"avatar\":{\"image\":{\"light\":\"%s\"},"
+                     "\"still_renditions\":{\"sizes\":[512],\"formats\":[\"webp\"]}}}}", base);
+            assert(parse(doc, &id) == 1 && !strncmp(id.path, base, strlen(base)));
+            assert(over ? !strcmp(id.path, base) : strlen(id.path) == sizeof(id.path) - 1 && !strcmp(id.path + strlen(base), "&size=512&format=webp"));
+        }
+    }
+    /* Only the size and format parse adds come off; anything else is the URL itself. */
+    assert(avatar_identity_source_len(STILL "light") == strlen(STILL "light") && avatar_identity_source_len(NULL) == 0);
+    assert(avatar_identity_source_len("&size=1&format=webp") == 0);
+    const char *kept[] = {STILL "light&format=webp", STILL "light&size=&format=webp", STILL "light&size=12345&format=webp",
+                          STILL "light&size=1a2&format=webp", STILL "light&size=512&format=jpeg", STILL "light?size=512&format=webp",
+                          STILL "light&size=512&format=webpx"};
+    for (size_t i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) assert(avatar_identity_source_len(kept[i]) == strlen(kept[i]));
+    /* The renditions add about ten nodes: the 8 KiB and 256-node bounds still hold, inclusive. */
+    {
+        static char doc[9000];
+        budget_doc(doc, sizeof(doc), 1, 0);
+        unsigned pad = 256 - nodes(doc) + 1;
+        size_t len = budget_doc(doc, sizeof(doc), pad, 0);
+        len = budget_doc(doc, sizeof(doc), pad, 8192 - len);
+        assert(len == 8192 && nodes(doc) == 256);
+        assert(avatar_identity_parse(doc, len, &id) == 1 && !strcmp(id.path, STILL "light&size=512&format=webp"));
+        len = budget_doc(doc, sizeof(doc), pad, 8193 - budget_doc(doc, sizeof(doc), pad, 0));
+        assert(len == 8193 && avatar_identity_parse(doc, len, &id) == -1);
+        len = budget_doc(doc, sizeof(doc), pad + 1, 0);
+        assert(nodes(doc) == 257 && avatar_identity_parse(doc, len, &id) == -1);
+    }
+    assert(parse(valid, &id) == 1);
     /* The still's ETag: a quoted strong validator of visible ASCII, short enough to keep. A weak
      * one can't tell two pictures apart byte for byte. */
     assert(avatar_identity_etag_ok("\"3ec90-18c2f\""));
@@ -98,6 +178,23 @@ int main(int argc, char **argv) {
     assert(avatar_identity_piece_reply(200, 4096, false, "\"a\"", "\"a\"") == AVATAR_PIECE_FAIL);
     assert(avatar_identity_piece_reply(304, 4096, true, "\"a\"", "\"a\"") == AVATAR_PIECE_FAIL);
     assert(avatar_identity_piece_reply(416, 0, false, "", "") == AVATAR_PIECE_FAIL && avatar_identity_piece_reply(404, 0, true, "", "") == AVATAR_PIECE_FAIL);
+    /* A 202 to the first piece: the copy is still being made. Later pieces have to be 206. */
+    assert(avatar_identity_piece_reply(202, 0, false, "", "") == AVATAR_PIECE_PENDING);
+    assert(avatar_identity_piece_reply(202, 0, true, "", "") == AVATAR_PIECE_PENDING);
+    assert(avatar_identity_piece_reply(202, 4096, false, "\"a\"", "\"a\"") == AVATAR_PIECE_FAIL);
+    /* After a 202: its Retry-After, clamped, three times in a row; then the regular backoff (0)
+     * while the 202s go on. Only another outcome starts over. */
+    {
+        unsigned streak = 0;
+        assert(avatar_identity_pending_wait(&streak, true, 5) == 5);
+        assert(avatar_identity_pending_wait(&streak, true, 0) == 5);      /* none given */
+        assert(avatar_identity_pending_wait(&streak, true, 1) == 2);      /* never sooner than 2 s */
+        assert(avatar_identity_pending_wait(&streak, true, 5) == 0 && avatar_identity_pending_wait(&streak, true, 5) == 0);
+        assert(avatar_identity_pending_wait(&streak, false, 0) == 0 && !streak);   /* a failure or success in between */
+        assert(avatar_identity_pending_wait(&streak, true, 3600) == 60);  /* never later than 60 s */
+        assert(avatar_identity_pending_wait(&streak, true, 10) == 10 && avatar_identity_pending_wait(&streak, true, 5) == 5);
+        assert(avatar_identity_pending_wait(&streak, true, 5) == 0);
+    }
 
     char *url = vm_file_request_path("/avatars/a b?x#y.webp");
     assert(!strcmp(url,"/fs/raw/avatars/a%20b%3Fx%23y.webp")); free(url);
@@ -199,5 +296,5 @@ int main(int argc, char **argv) {
     assert(truncate(candidate,sizeof(h)+8)==0);
     assert(!avatar_cache_read(candidate,binding,&read,out,sizeof(out)));
     assert(avatar_cache_read(path,binding,&read,out,sizeof(out)));
-    puts("avatar model: schema, bounded JSON, URL encoding, ETag validators and piece replies, cache integrity, pairing isolation, interrupted writes passed");
+    puts("avatar model: schema, bounded JSON, still renditions, URL encoding, ETag validators, piece replies and 202 waits, cache integrity, pairing isolation, interrupted writes passed");
 }
