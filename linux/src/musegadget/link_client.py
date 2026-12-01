@@ -49,7 +49,7 @@ from typing import AsyncIterator, Callable, Sequence
 from urllib.parse import quote
 
 from musegadget import device_guide, tls
-from musegadget.muse_api import same_origin, user_agent
+from musegadget.muse_api import MAX_REDIRECTS, same_origin, user_agent
 from musegadget.noise import Header, NoiseTransport, NoiseXXInitiator
 from musegadget.streaming import MAX_BUFFER_BYTES, MAX_BUFFER_CHUNKS, StreamingRequest
 
@@ -1122,13 +1122,24 @@ def _connect_within_origin():
     """
     from websockets.asyncio.client import connect
 
+    if not callable(getattr(connect, "process_redirect", None)):
+        raise RuntimeError("this websockets can't be kept from following redirects")
+
     class Connect(connect):
+        redirects_followed = 0
+
         def process_redirect(self, exc):
             target = super().process_redirect(exc)
-            if isinstance(target, str) and not same_origin(self.uri, target):
-                log.warning("HTTP %d: not following a redirect to another origin",
-                            exc.response.status_code)
+            if not isinstance(target, str):
+                return target
+            status = exc.response.status_code
+            if not same_origin(self.uri, target):
+                log.warning("HTTP %d: not following a redirect to another origin", status)
                 return exc
+            if self.redirects_followed >= MAX_REDIRECTS:
+                log.warning("HTTP %d: not following more than %d redirects", status, MAX_REDIRECTS)
+                return exc
+            self.redirects_followed += 1
             return target
 
     return Connect

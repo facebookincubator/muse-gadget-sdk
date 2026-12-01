@@ -76,24 +76,40 @@ class _RedirectWithinOrigin(urllib.request.HTTPRedirectHandler):
     """Repeats a request at a redirect's target only within its origin.
 
     A GET follows any redirect there, and a POST only a 307 or 308, which
-    repeat it with its body. Any other redirect ends as an ``HTTPError`` with
-    its 3xx status, before anything goes to the target: a failure worth
-    retrying, never a rejected token.
+    repeat it with its body, for at most five redirects in all. Any other
+    redirect, or one urllib can't parse, ends as an ``HTTPError`` with its
+    3xx status before anything goes to the target: a failure worth retrying,
+    never a rejected token.
     """
-    max_redirections = MAX_REDIRECTS
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        try:
+            return super().http_error_302(req, fp, code, msg, headers)
+        except ValueError:      # urllib parses Location before redirect_request
+            log.warning("HTTP %d: not following a redirect it can't parse", code)
+            return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         method = req.get_method()
+        followed = getattr(req, "redirects_followed", 0)
         if not same_origin(req.full_url, newurl):
             log.warning("HTTP %d: not following a redirect to another origin", code)
             return None
         if method != "GET" and code not in (307, 308):
             log.warning("HTTP %d: not following a redirect of a %s", code, method)
             return None
-        return urllib.request.Request(newurl, data=req.data, headers=req.headers, method=method,
-                                      origin_req_host=req.origin_req_host, unverifiable=True)
-
-    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302   # Python < 3.11 has none
+        if followed >= MAX_REDIRECTS:
+            log.warning("HTTP %d: not following more than %d redirects", code, MAX_REDIRECTS)
+            return None
+        # A proxy's credential belongs to the proxy: the proxy handler adds it
+        # again if the new request goes through one.
+        headers = {k: v for k, v in req.headers.items() if k.lower() != "proxy-authorization"}
+        new = urllib.request.Request(newurl, data=req.data, headers=headers, method=method,
+                                     origin_req_host=req.origin_req_host, unverifiable=True)
+        new.redirects_followed = followed + 1
+        return new
 
 
 _opener: urllib.request.OpenerDirector | None = None

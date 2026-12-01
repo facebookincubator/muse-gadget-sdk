@@ -25,6 +25,9 @@ import datetime
 import http.server
 import ipaddress
 import json
+import select
+import socket
+import socketserver
 import ssl
 import threading
 import time
@@ -115,6 +118,7 @@ class Origin:
                 origin.requests.append({
                     "method": self.command, "path": self.path, "host": self.headers.get("Host"),
                     "authorization": self.headers.get("Authorization"),
+                    "proxy_authorization": self.headers.get("Proxy-Authorization"),
                     "body": self.rfile.read(length) if length else b"",
                 })
                 status, headers, body = origin.routes.get(self.path, (401, {}, b""))
@@ -261,6 +265,93 @@ def test_a_redirect_chain_stops_after_five_hops(origins):
     assert [r["path"] for r in origins.api.requests] == ["/fetch_vms"] + [f"/hop{i}" for i in range(5)]
 
 
+@pytest.mark.parametrize("operation", ["fetch", "refresh"])
+def test_a_redirect_loop_sends_at_most_five_more_requests(origins, operation):
+    path = "/fetch_vms" if operation == "fetch" else "/device_token/refresh"
+    origins.api.answer(path, 307, Location="/a")
+    origins.api.answer("/a", 307, Location="/b")
+    origins.api.answer("/b", 307, Location="/a")
+    if operation == "fetch":
+        assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url()) == ([], 307)
+    else:
+        assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url()) == (None, 307)
+    assert [r["path"] for r in origins.api.requests] == [path, "/a", "/b", "/a", "/b", "/a"]
+
+
+@pytest.mark.parametrize("code", REDIRECTS)
+def test_a_redirect_urllib_cannot_parse_is_a_failure_to_retry(origins, code):
+    origins.api.answer("/fetch_vms", code, Location="https://[::1/fetch_vms")
+    origins.api.answer("/device_token/refresh", code, Location="https://[::1/device_token/refresh")
+    assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url()) == ([], code)
+    assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url()) == (None, code)
+    assert len(origins.api.requests) == 2
+
+
+class ConnectProxy(socketserver.ThreadingTCPServer):
+    """An HTTP CONNECT proxy on 127.0.0.1 that records each request's Proxy-Authorization."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self) -> None:
+        self.connects: list[tuple[str, str | None]] = []
+        proxy = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                head = self.rfile.readline().decode()
+                headers = {}
+                for line in iter(self.rfile.readline, b"\r\n"):
+                    name, _, value = line.decode().partition(":")
+                    headers[name.strip().lower()] = value.strip()
+                target = head.split()[1]
+                proxy.connects.append((target, headers.get("proxy-authorization")))
+                host, port = target.rsplit(":", 1)
+                with socket.create_connection((host, int(port))) as upstream:
+                    self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    self.wfile.flush()
+                    sockets = [self.connection, upstream]
+                    while True:
+                        ready, _, _ = select.select(sockets, [], [], 5)
+                        if not ready:
+                            return
+                        for sock in ready:
+                            data = sock.recv(65536)
+                            if not data:
+                                return
+                            (upstream if sock is self.connection else self.connection).sendall(data)
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.port = self.server_address[1]
+        threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True).start()
+
+    def close(self) -> None:
+        self.shutdown()
+        self.server_close()
+
+
+@pytest.mark.parametrize("operation", ["fetch", "refresh"])
+def test_a_redirect_never_hands_the_proxy_credential_to_the_api(origins, monkeypatch, operation):
+    """The first request goes through an authenticated proxy; the redirect's target, the same
+    origin spelt with a zero-padded port, is in no_proxy, so the follow-up goes direct."""
+    proxy = ConnectProxy()
+    try:
+        monkeypatch.setenv("https_proxy", f"http://u:p@127.0.0.1:{proxy.port}")
+        monkeypatch.setenv("no_proxy", f"127.0.0.1:0{origins.api.port}")
+        path = "/fetch_vms" if operation == "fetch" else "/device_token/refresh"
+        origins.api.answer(path, 307, Location=f"https://127.0.0.1:0{origins.api.port}/v2{path}")
+        origins.api.answer("/v2" + path, 200, VMS if operation == "fetch" else TOKENS)
+        if operation == "fetch":
+            assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url())[1] == 200
+        else:
+            assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url()) == (TOKENS, 200)
+        assert proxy.connects == [(f"127.0.0.1:{origins.api.port}", "Basic dTpw")]
+        assert [r["path"] for r in origins.api.requests] == [path, "/v2" + path]
+        assert [r["proxy_authorization"] for r in origins.api.requests] == [None, None]
+    finally:
+        proxy.close()
+
+
 def test_api_requests_share_one_opener_with_the_filtered_tls_context(origins, tls_pair):
     origins.api.answer("/fetch_vms", 200, VMS)
     origins.api.answer("/device_token/refresh", 200, TOKENS)
@@ -356,7 +447,7 @@ def upgrade(tls_pair, monkeypatch, answer_api, answer_other=lambda path: (401, {
     async def scenario():
         api, other = WsOrigin(None), WsOrigin(answer_other)
         await other.start(tls_pair.server)
-        api._answer = lambda path: answer_api(path, other.port)
+        api._answer = lambda path: answer_api(path, api.port, other.port)
         await api.start(tls_pair.server)
         session = LinkSession(
             noise_host=f"127.0.0.1:{api.port}", vm_id="vm-1", vm_auth_token="vm-token",
@@ -376,23 +467,36 @@ def upgrade(tls_pair, monkeypatch, answer_api, answer_other=lambda path: (401, {
     return asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+@pytest.mark.parametrize("kind", ["host", "port", "host and port"])
 @pytest.mark.parametrize("code", REDIRECTS)
-def test_the_noise_upgrade_sends_nothing_to_another_origin(tls_pair, monkeypatch, code, host):
+def test_the_noise_upgrade_sends_nothing_to_another_origin(tls_pair, monkeypatch, code, kind):
     from websockets.exceptions import InvalidStatus
 
-    def answer_api(path, other_port):
-        return code, {"Location": f"wss://{host}:{other_port}/v1/noise?vm_id=vm-1"}
+    def answer_api(path, api_port, other_port):
+        host = "127.0.0.1" if kind == "port" else "localhost"
+        port = api_port if kind == "host" else other_port   # "host": the same server, under another name
+        return code, {"Location": f"wss://{host}:{port}/v1/noise?vm_id=vm-1"}
 
     result, api, other = upgrade(tls_pair, monkeypatch, answer_api)
     assert isinstance(result, InvalidStatus) and result.response.status_code == code
     assert other.requests == []
-    assert [(r["path"], r["authorization"]) for r in api.requests] == [
-        ("/v1/noise?vm_id=vm-1", "Bearer vm-token")]
+    assert [(r["path"], r["host"], r["authorization"]) for r in api.requests] == [
+        ("/v1/noise?vm_id=vm-1", f"127.0.0.1:{api.port}", "Bearer vm-token")]
+
+
+def test_the_noise_upgrade_follows_at_most_five_redirects(tls_pair, monkeypatch):
+    from websockets.exceptions import InvalidStatus
+
+    def answer_api(path, api_port, other_port):
+        return 302, {"Location": "/v2/noise" if path.startswith("/v1/") else "/v1/noise"}
+
+    result, api, other = upgrade(tls_pair, monkeypatch, answer_api)
+    assert isinstance(result, InvalidStatus) and result.response.status_code == 302
+    assert len(api.requests) == 6
 
 
 def test_the_noise_upgrade_follows_a_redirect_within_the_origin(tls_pair, monkeypatch):
-    def answer_api(path, other_port):
+    def answer_api(path, api_port, other_port):
         if path.startswith("/v1/"):
             return 307, {"Location": "/v2/noise?vm_id=vm-1"}
         return 401, {}
