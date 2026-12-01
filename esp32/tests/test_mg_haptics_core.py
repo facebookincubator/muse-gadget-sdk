@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The vendored haptics core (components/muse_gadget_ble/haptics, the
-core unchanged) against the vectors in protocols/test-vectors, with the
+"""The vendored haptics core (components/muse_gadget_ble/haptics, its
+code unchanged) against the vectors in protocols/test-vectors, with the
 core's own test run on this copy as it stands, on its default paths
 (ASan/UBSan, every scenario byte for byte)."""
 

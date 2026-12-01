@@ -344,10 +344,11 @@ def copy_tree(dest):
     if missing:
         raise Stop(f"The firmware build needs {', '.join(d + '/' for d in missing)} beside esp32/ "
                    f"(in {sdk}), as in the SDK checkout.", 2)
-    ignore = lambda d, names: [   # noqa: E731
-        n for n in names if any(fnmatch.fnmatch(n, pat) for pat in COPY_IGNORE)
-        or os.path.join(d, n) in (AVATAR_DIR, os.path.join(ROOT, "components", "muse", "avatar"),
-                                  os.path.join(ROOT, "gifs"))]
+
+    def ignore(d, names):
+        return [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in COPY_IGNORE)
+                or os.path.join(d, n) in (AVATAR_DIR, os.path.join(ROOT, "components", "muse", "avatar"),
+                                          os.path.join(ROOT, "gifs"))]
     root = os.path.join(dest, "esp32")
     shutil.copytree(ROOT, root, symlinks=True, ignore=ignore)
     for d in SDK_DIRS:

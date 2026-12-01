@@ -636,12 +636,20 @@ class TreeCopy(unittest.TestCase):
         # copy at the same place, and each directory the copy brings is one the build names.
         refs = list(outside_references(ROOT))
         sdk = ROOT.parent
+
+        def files(top, rel):   # every file a GLOB or GLOB_RECURSE of rel can match under top, at any depth
+            return sorted(p.relative_to(top) for p in (top / rel.parent).rglob(rel.name))
+
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(avatar.copy_tree(tmp)).parent
             for f, path in refs:
                 with self.subTest(file=str(f.relative_to(ROOT)), path=str(path)):
                     rel = path.relative_to(sdk)   # inside the SDK checkout
-                    self.assertTrue(any(copy.glob(str(rel))) if "*" in rel.name else (copy / rel).exists())
+                    if "*" in rel.name:
+                        self.assertTrue(files(sdk, rel))
+                        self.assertEqual(files(copy, rel), files(sdk, rel))
+                    else:
+                        self.assertTrue((copy / rel).exists())
         self.assertEqual({p.relative_to(sdk).parts[0] for _, p in refs}, set(avatar.SDK_DIRS))
 
     @unittest.skipUnless(os.environ.get("IDF_PATH") and shutil.which("idf.py"),
@@ -650,7 +658,7 @@ class TreeCopy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = avatar.copy_tree(tmp)
             r = subprocess.run(["idf.py", "-B", "build", "-DSDKCONFIG=build/sdkconfig", "reconfigure"], cwd=root,
-                               capture_output=True, text=True, timeout=1500)
+                               capture_output=True, text=True, timeout=840)   # inside CI's 900 s cap
             self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-4000:])
 
 
