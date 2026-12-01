@@ -53,8 +53,13 @@ struct fake_esp_http_client {
     int status;
     const char *location;
     bool process_again;   // set_redirection was called
+    int redirect_counter; // ESP-IDF's: the redirects set on this client
     recorded_request_t request;
 };
+
+// ESP-IDF's ESP_ERR_HTTP_MAX_REDIRECT, and its limit when the config sets none.
+#define FAKE_ERR_HTTP_MAX_REDIRECT 0x7001
+#define FAKE_DEFAULT_MAX_REDIRECT 10
 
 static fake_response_t g_responses[MAX_FAKE_RESPONSES];
 static int g_response_count;
@@ -118,6 +123,7 @@ esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t client) {
     if (!strncmp(client->request.url, "https://", 8) && strncmp(to, "https://", 8)) return ESP_FAIL;
     copy_cstr(client->request.url, sizeof(client->request.url), to);
     client->process_again = true;
+    client->redirect_counter++;
     return ESP_OK;
 }
 
@@ -225,6 +231,11 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
             CHECK(client->config.event_handler(&event) == ESP_OK, "header handler failed");
         }
         if (response.location) {
+            // Past its own limit (counting the redirects set on this client)
+            // ESP-IDF fails the request instead of reporting the 3xx.
+            int limit = client->config.max_redirection_count ? client->config.max_redirection_count
+                                                             : FAKE_DEFAULT_MAX_REDIRECT;
+            if (client->redirect_counter >= limit) return FAKE_ERR_HTTP_MAX_REDIRECT;
             // With disable_auto_redirect ESP-IDF only reports the 3xx, ignoring
             // the handler's return value, then reads its body.
             CHECK(client->config.disable_auto_redirect, "automatic redirects aren't modelled");
@@ -455,7 +466,8 @@ static void test_redirect_within_the_origin_is_followed(void) {
     CHECK(!strcmp(g_requests[1].authorization, "Bearer access"), "the redirect should carry the header");
     vm_list_free(vms, count);
 
-    // Five hops at most, and the sixth 3xx isn't retried.
+    // Five hops at most, and the sixth 3xx isn't retried (nor ended by
+    // ESP-IDF's own limit, which would be retried as a failed request).
     fake_reset();
     for (int i = 0; i < 6; i++) fake_queue_redirect(307, "https://api.muse.ai/device_token/mint");
     CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "a redirect loop should fail");
