@@ -154,7 +154,10 @@ static void vTaskDelay(unsigned ms) {
     (void)ms;delays++;
     if(release_on_delay && delays>=release_after_delays) {const muse_avatar_image_t *held=release_on_delay;release_on_delay=NULL;muse_avatar_release(held);}
 }
-static void motion_binding(const avatar_identity_t *p) {if(!p)nulls++;}   /* publish(NULL): the built-in shows */
+static bool cancel_on_null;   /* the person picks Personal again while the built-in shows */
+static void motion_binding(const avatar_identity_t *p) {   /* publish(NULL): the built-in shows */
+    if(!p) {nulls++;if(cancel_on_null) {cancel_on_null=false;atomic_fetch_add(&s_generation,1);}}
+}
 static size_t noise_ctrl_req_max_body(void) {return 4096;}
 static int64_t noise_ctrl_req_open_gadget_api(const char *method,const char *path,const char *const *headers,bool quiet,avatar_request_cb cb,void *ctx) {
     assert(!strcmp(method,"GET") && quiet && !headers && !strcmp(path,AVATAR_IDENTITY_PATH));
@@ -262,6 +265,12 @@ int main(int argc,char **argv) {
         assert(!etag[0] && !unchanged && !pending);
         vm_status=0;uint8_t *bytes=fetch_webp(STILL "&size=512&format=webp","",etag,&unchanged,&pending,&retry,1,&len,&budget);
         assert(bytes && len==small_len && !strcmp(etag,"\"error-page\""));heap_caps_free(bytes);   /* the still's own reply does */
+    } else if(!strcmp(which,"held_budget")) {
+        /* Bytes already allocated (the encoded still) count against the peak, not against free PSRAM twice. */
+        free_psram(3u*MIB);size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        assert(allocation_budget_held(AVATAR_WORKSPACE,256u*1024u)==free-AVATAR_RESERVE-AVATAR_WORKSPACE);
+        assert(allocation_budget(AVATAR_WORKSPACE+256u*1024u)==free-AVATAR_RESERVE-AVATAR_WORKSPACE-256u*1024u);
+        assert(allocation_budget_held(0,AVATAR_PEAK)==0 && allocation_budget_held(SIZE_MAX,1)==0);
     } else if(!strcmp(which,"reserve")) {
         image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
         free_psram(AVATAR_RESERVE+AVATAR_WORKSPACE);serve(small_fixture,small_len,"\"small-2\"");
@@ -366,6 +375,12 @@ int main(int argc,char **argv) {
         fail_payload=bytes;fail_payload_count=2;files_ok=false;serve(avatar_b,avatar_b_len,"\"avatar-b\"");
         assert(!refresh() && !s_image && nulls==1 && s_reload);
         files_ok=true;assert(cache_load() && s_image && s_image->alpha);
+    } else if(!strcmp(which,"s3_cancelled")) {
+        /* The swap is cancelled (Personal picked again) after the shown still went: the worker reloads its slot. */
+        image_t *a=s3_seed(free_bytes);size_t bytes=image_bytes(a);fail_payload=bytes;fail_payload_count=1;
+        cancel_on_null=true;serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+        assert(!refresh() && !s_image && nulls==1 && s_reload);
+        assert(cache_load() && s_image && s_image->alpha);
     } else if(!strcmp(which,"s3_rescaler")) {
         /* The decoder's rescaler is refused beside the shown still: that's no memory, so the shown still goes. */
         image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;output_bytes=image_bytes(a);fail_after_output=2;
@@ -515,6 +530,12 @@ endforeach()
 
     def test_an_error_replys_etag_does_not_name_the_still(self):
         self.run_case('error_etag')
+
+    def test_held_bytes_count_against_the_peak_not_free_psram_twice(self):
+        self.run_case('held_budget')
+
+    def test_s3_206_cancelled_swap_reloads_the_saved_still(self):
+        self.run_case('s3_cancelled')
 
     def test_reserve_refusal_preserves_live_and_durable_image(self):
         self.run_case('reserve')

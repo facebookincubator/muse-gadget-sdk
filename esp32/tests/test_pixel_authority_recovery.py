@@ -68,6 +68,7 @@ static int s_cache_slot=-1;
 static bool s_image_saved;
 static int64_t s_save_retry_wait;
 static uint32_t s_pixel_authority_epoch;
+static bool s_key_checked;
 static uint8_t s_pixel_authority_key[32];
 static bool s_pixel_authority_valid;
 static int fail_digest,fail_alloc,fail_mount,downloads,cache_failures,key_a_calls,unavailable_calls,decodes;

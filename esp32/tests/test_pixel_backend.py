@@ -175,10 +175,12 @@ bool config_is_provisioned(void) {return atomic_load(&paired);}
 bool config_setup_complete(void) {return atomic_load(&setup);}
 config_key_lookup_t config_key_lookup(const char *key) {(void)key;return CONFIG_KEY_NOT_FOUND;}
 static atomic_bool test_offline;
-static atomic_uint test_flag_writes;
+static atomic_uint test_flag_writes,owner_reads;
+static _Atomic(const char *) connected_vm="";   /* avatar_vm: the VM last connected to */
 bool config_get_str(const char *key,char *out,size_t cap) {
     assert(!guard_depth);
-    const char *value=!strcmp(key,"refresh_token")?"synthetic-credential":!strcmp(key,"node_id")?"synthetic-node":!strcmp(key,"pixel_style")?(atomic_load(&style)?"1":"0"):!strcmp(key,"pix_test_off")?(atomic_load(&test_offline)?"1":"0"):"";
+    if(!strcmp(key,"refresh_token"))atomic_fetch_add(&owner_reads,1);
+    const char *value=!strcmp(key,"avatar_vm")?atomic_load(&connected_vm):!strcmp(key,"refresh_token")?"synthetic-credential":!strcmp(key,"node_id")?"synthetic-node":!strcmp(key,"pixel_style")?(atomic_load(&style)?"1":"0"):!strcmp(key,"pix_test_off")?(atomic_load(&test_offline)?"1":"0"):"";
     assert(strlen(value)<cap);strcpy(out,value);return true;
 }
 bool config_set_str(const char *key,const char *value) {
@@ -360,6 +362,25 @@ int main(int argc,char **argv) {
             atomic_store(&paired,false);muse_pixel_avatar_invalidate();unblock();assert(!pthread_join(t,NULL));assert(atomic_load(&export_headers)==1 && atomic_load(&export_chunks)==1 && !atomic_load(&export_ends));
         } else if(!strcmp(which,"export_good")) {
             atomic_store(&canonical,&image_a);export_image(NULL);assert(atomic_load(&export_headers)==1 && atomic_load(&export_ends)==1 && atomic_load(&export_chunks)>1);assert(strstr(last_header,"source_key"));
+        } else if(!strcmp(which,"failed_switch")) {
+            /* A boundary that changed nothing (a VM switch that failed) keeps the known generation: stale A stays hidden. */
+            worker_state_t state={1,0};muse_pixel_avatar_identity(key_b);worker_step(&state);assert(!muse_pixel_avatar_acquire());
+            muse_pixel_avatar_invalidate();worker_step(&state);
+            assert(!muse_pixel_avatar_acquire() && s_have_identity && s_identity_required && !memcmp(s_identity,key_b,32));
+            /* Another VM: a different owner, so the generation goes and A's pack (made on the first VM) doesn't show. */
+            atomic_store(&connected_vm,"vm-2");muse_pixel_avatar_invalidate();worker_step(&state);
+            assert(!s_identity_required && !s_have_identity && !muse_pixel_avatar_acquire());disk_is(asset_a);
+            /* Back on the first VM it does. */
+            atomic_store(&connected_vm,"");muse_pixel_avatar_invalidate();atomic_store(&clock_us,60000000);worker_step(&state);live_is(asset_a);
+        } else if(!strcmp(which,"idle")) {
+            /* Pixel style off: no owner reads until it's selected again. */
+            worker_state_t state={1,0};assert(muse_pixel_avatar_console("pixel.off"));worker_step(&state);
+            unsigned reads=atomic_load(&owner_reads);for(int i=0;i<5;i++)worker_step(&state);
+            assert(atomic_load(&owner_reads)==reads && !muse_pixel_avatar_acquire());
+            assert(muse_pixel_avatar_console("pixel.on"));worker_step(&state);assert(atomic_load(&owner_reads)>reads);live_is(asset_a);
+            atomic_store(&personal,false);muse_pixel_avatar_source_changed();worker_step(&state);reads=atomic_load(&owner_reads);
+            worker_step(&state);assert(atomic_load(&owner_reads)==reads);
+            atomic_store(&personal,true);muse_pixel_avatar_source_changed();worker_step(&state);live_is(asset_a);
         } else if(!strcmp(which,"mutex_retry")) {
             drop_and_select();SemaphoreHandle_t m=atomic_exchange(&s_cache_mutex,NULL);vSemaphoreDelete(m);atomic_store(&fail_mutex,1);worker_state_t state={1,0};worker_step(&state);assert(!s_model);worker_step(&state);live_is(asset_a);
         } else assert(!"unknown case");
@@ -487,6 +508,12 @@ class PixelBackend(unittest.TestCase):
 
     def test_export_matching_immutable_image_completes(self):
         self.run_case('export_good')
+
+    def test_a_boundary_that_changed_nothing_keeps_the_known_generation_and_another_vm_hides_the_pack(self):
+        self.run_case('failed_switch')
+
+    def test_no_owner_reads_while_pixel_style_is_not_shown(self):
+        self.run_case('idle')
 
     def test_cache_mutex_allocation_failure_is_retried(self):
         self.run_case('mutex_retry')

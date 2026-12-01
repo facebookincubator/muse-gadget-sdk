@@ -21,8 +21,9 @@ const muse_pixel_avatar_t *muse_pixel_avatar_acquire(void);
 void muse_pixel_avatar_release(const muse_pixel_avatar_t *model);
 void muse_pixel_avatar_start(void);
 /* Call periodically (at least once/second, independently of VM availability)
- * to retry a transient initial worker-allocation failure with bounded backoff. */
-void muse_pixel_avatar_poll(void);
+ * to retry a transient initial worker-allocation failure with bounded backoff.
+ * True while the worker has yet to start; once it runs, polling can stop. */
+bool muse_pixel_avatar_poll(void);
 /* Call after a real Built-in/My Muse transition, including a round trip back
  * to Personal. Revokes prior acquisitions/uploads immediately; no file I/O. */
 void muse_pixel_avatar_source_changed(void);
@@ -39,7 +40,8 @@ void muse_pixel_avatar_identity_unavailable(void);
 void muse_pixel_avatar_journal_changed(void);
 /* Call at committed stored pairing/explicit endpoint/VM owner boundaries.
  * Snapshots begun before this fence cannot revalidate the old owner. Fresh
- * probes use stored ownership only and do not require cloud success. */
+ * probes use stored ownership only and do not require cloud success. The known
+ * generation stays until a probe finds the owner actually changed. */
 void muse_pixel_avatar_invalidate(void);
 void muse_pixel_avatar_clear(void);
 #if CONFIG_LV_USE_SNAPSHOT

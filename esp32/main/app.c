@@ -3663,8 +3663,8 @@ static void muse_heartbeat_pause(void) {
 #if CONFIG_MUSE_PIXEL_AVATAR
     int remaining=s_muse_napping?60000:5000;
     while(remaining>0) {
-        muse_pixel_avatar_poll();
-        int slice=remaining>1000?1000:remaining;
+        /* Seconds only until the pixel worker has started: then the whole pause. */
+        int slice=muse_pixel_avatar_poll() && remaining>1000?1000:remaining;
         if(xSemaphoreTake(s_muse_joined,pdMS_TO_TICKS(slice))==pdTRUE)break;
         remaining-=slice;
     }

@@ -162,10 +162,9 @@ private new-only CLI exports.
 Test filesystem scratch is confined to new `.test-*` directories within this
 package and removed at test completion.
 
-Copy only `avatar_pixel/` into the SDK root to integrate. The converter is
-independent of the C reader/ESP32 backend and private paired-device test; it
-neither duplicates those components nor changes protocol/firmware files.
-Future style algorithms belong behind explicit versioned compiler options,
+The converter is independent of the ESP32 pack reader and installer
+(`esp32/main/pixel_avatar.c`, `esp32/tools/muse/pixel_avatar.py`), which use it
+through `compile_image`. Future style algorithms belong behind explicit versioned compiler options,
 with security bounds/determinism tests retained. Any future generative model,
 remote input, anatomy rig or background segmentation beyond the explicit
 conservative-white option would need a separate reviewed contract, not a silent

@@ -50,13 +50,15 @@ def _write_private(outputs):
                 target.flush()
                 os.fsync(target.fileno())
     except BaseException:  # Ctrl-C too: never leave part of the outputs behind
-        for path, _fd, info in opened:
+        for path, fd, info in opened:
+            os.close(fd)  # Windows can't remove a file that is still open
             try:
                 current = os.lstat(path)
                 if current.st_dev == info.st_dev and current.st_ino == info.st_ino:
                     os.unlink(path)
             except OSError:
                 pass
+        opened = []
         raise
     finally:
         for _path, fd, _info in opened:

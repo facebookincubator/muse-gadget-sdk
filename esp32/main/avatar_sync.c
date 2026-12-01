@@ -101,6 +101,9 @@ static bool pixel_identity_key(const avatar_identity_t *id,uint8_t key[32]) {
         !mbedtls_md_update(&md,(const uint8_t *)id->etag,strlen(id->etag)) && !mbedtls_md_finish(&md,key);
     mbedtls_md_free(&md);return ok;
 }
+/* The shown still was fetched, or confirmed by a 304, since it was loaded from
+ * flash: one that still has no key isn't asked for again on every poll. */
+static bool s_key_checked;
 static void pixel_identity(const avatar_identity_t *id) {
     if(!id)return; /* temporary still teardown never revokes known authority */
     uint32_t epoch=atomic_load(&s_content_epoch);
@@ -210,21 +213,25 @@ static bool s_reload;
  * WebP allocator. Keep their existing 16 KiB allowance for every attempt. */
 #define AVATAR_WORKSPACE (16u * 1024u)
 
-static size_t allocation_budget(size_t pending) {
+/* pending: bytes still to be allocated outside the WebP allocator; held: bytes
+ * already allocated outside it (the encoded still), which free PSRAM already
+ * leaves out. Both count against the peak. */
+static size_t allocation_budget_held(size_t pending, size_t held) {
     /* Only the worker allocates WebP/matte buffers; UI readers may free old
      * pinned images. Read free BEFORE live so a concurrent release cannot be
      * counted once as retained bytes and again as newly free PSRAM. */
     size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    size_t live = avatar_webp_live_bytes(), budget = 0;
-    if (pending < AVATAR_PEAK && live < AVATAR_PEAK - pending &&
+    size_t live = avatar_webp_live_bytes(), budget = 0, outside = pending + held;
+    if (outside >= pending && outside < AVATAR_PEAK && live < AVATAR_PEAK - outside &&
         free > AVATAR_RESERVE && pending < free - AVATAR_RESERVE) {
         size_t additional = free - AVATAR_RESERVE - pending;
-        size_t room = AVATAR_PEAK - pending - live;
+        size_t room = AVATAR_PEAK - outside - live;
         budget = live + (additional < room ? additional : room);
     }
     avatar_webp_set_budget(budget); /* zero fails closed, never an unlimited limit */
     return budget;
 }
+static size_t allocation_budget(size_t pending) { return allocation_budget_held(pending, 0); }
 #if CONFIG_SPIRAM_FETCH_INSTRUCTIONS && CONFIG_SPIRAM_RODATA && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
 #define AVATAR_TASK_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #else
@@ -578,6 +585,7 @@ static bool cache_load(void) {
 #endif
 #if CONFIG_MUSE_PIXEL_AVATAR
     set_image_pixel_key(image,&h.identity);   /* none (no strong ETag saved): no export, still shown */
+    s_key_checked = false;
     if(cancelled(generation) || content_epoch!=atomic_load(&s_content_epoch) || atomic_load(&s_binding_blocked)) {
         muse_avatar_release(&image->view);return false;
     }
@@ -703,7 +711,7 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
                    !strcmp(identity.revision, s_identity.revision);
 #if CONFIG_MUSE_PIXEL_AVATAR
     /* A still saved without a strong ETag (older firmware) has no pack key: ask for it again, once. */
-    current = current && s_image->pixel_key_valid;
+    current = current && (s_image->pixel_key_valid || s_key_checked);
 #endif
     if (current) {
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -739,6 +747,9 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
         atomic_store(&s_last_ms, (int)((esp_timer_get_time() - started) / 1000));
         atomic_store(&s_status, s_image_saved ? "Up to date" : "Up to date (not saved)");
         ESP_LOGI("link.avatar", "unchanged; ms=%d", atomic_load(&s_last_ms));
+#if CONFIG_MUSE_PIXEL_AVATAR
+        s_key_checked = true;
+#endif
         return true;
     }
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -761,7 +772,7 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
             allocation_budget(AVATAR_WORKSPACE);
             matte_image(image);
             atomic_store(&s_last_peak, avatar_webp_peak_bytes() + AVATAR_WORKSPACE);
-        } else if ((budget = allocation_budget(len + AVATAR_WORKSPACE))) {
+        } else if (!cancelled(generation) && (budget = allocation_budget_held(AVATAR_WORKSPACE, len))) {
             decoded = decode_still(bytes, len, budget, content_epoch, &image);
         }
     }
@@ -771,11 +782,18 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     heap_caps_free(bytes);
     if (!image) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        if (replaced && !cancelled(generation) && !cache_load()) s_reload = true;   /* the shown still back, from its slot */
+        /* The shown still back, from its slot; if that can't happen now, the worker tries again. */
+        if (replaced && (cancelled(generation) || !cache_load())) s_reload = true;
 #endif
         return false;
     }
-    if (cancelled(generation)) { muse_avatar_release(&image->view); return false; }
+    if (cancelled(generation)) {
+        muse_avatar_release(&image->view);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        if (replaced) s_reload = true;   /* the shown still went for this one */
+#endif
+        return false;
+    }
 #if CONFIG_MUSE_PIXEL_AVATAR
     set_image_pixel_key(image,&identity);   /* none without a strong ETag: no export */
 #endif
@@ -797,7 +815,13 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
             cached_identity(&identity); atomic_fetch_add(&s_cache_writes, 1);
         }
     }
-    if (cancelled(generation)) { muse_avatar_release(&image->view); return false; }
+    if (cancelled(generation)) {
+        muse_avatar_release(&image->view);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        if (replaced) s_reload = true;   /* the shown still went for this one */
+#endif
+        return false;
+    }
 #if CONFIG_MUSE_PIXEL_AVATAR
     bool same_key=s_image && s_image->pixel_key_valid==image->pixel_key_valid &&
         (!image->pixel_key_valid || !memcmp(s_image->pixel_key,image->pixel_key,32));
@@ -811,6 +835,9 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     atomic_store(&s_status, saved ? "Up to date" : "Up to date (not saved)");
     ESP_LOGI("link.avatar", "ready %dx%d; ms=%d peak=%u saved=%d", width, height,
              atomic_load(&s_last_ms), (unsigned)atomic_load(&s_last_peak), saved);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    s_key_checked = true;
+#endif
     return true;
 }
 

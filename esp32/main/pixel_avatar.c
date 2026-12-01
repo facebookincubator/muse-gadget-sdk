@@ -93,8 +93,10 @@ static bool cache_lock(void) {
     return xSemaphoreTake(mutex,pdMS_TO_TICKS(CACHE_WAIT_MS))==pdTRUE;
 }
 static void cache_unlock(void) {xSemaphoreGive(atomic_load(&s_cache_mutex));}
-/* Stored pairing and explicit endpoint/VM settings define ownership. No live
- * VM token, resolved VM state, or cloud request participates in this digest.
+/* Stored pairing, explicit endpoint/VM settings and the VM last connected to
+ * (avatar_vm, saved for offline use as the still cache's binding uses it) define
+ * ownership, so a pack shows only on the account and VM it was made for. No live
+ * VM token or cloud request participates in this digest.
  * Allocation/crypto failure is UNKNOWN, not proof that pairing was erased. */
 /* A journal's presence (including lookup failure) means the raw keys may be
  * provisional or only partly rolled back. Do not invoke the committed token
@@ -123,6 +125,10 @@ static owner_result_t owner_key_read(uint8_t out[32]) {
     if(ok) {muse_settings_hatch_host(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
     if(ok) {muse_settings_hatch_vm(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
     if(ok) {muse_settings_hatch_token(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
+    if(ok) {
+        value[0]=0;config_get_str("avatar_vm",value,OWNER_TEXT_MAX);
+        ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);
+    }
     if(ok)ok=!mbedtls_md_finish(&md,out);
     memset(value,0,OWNER_TEXT_MAX);heap_caps_free(value);mbedtls_md_free(&md);
     /* The worker also rejects an epoch change, so even a journal that opened
@@ -242,8 +248,12 @@ void muse_pixel_avatar_journal_changed(void) {
     atomic_fetch_or(&s_jobs,JOB_RELOAD);kick();
 }
 void muse_pixel_avatar_invalidate(void) {
+    /* Revoke now, but keep the known owner and generation: the worker forgets the
+     * generation only when the owner digest it reads next differs or pairing is
+     * gone, so a boundary that changed nothing (a VM switch that failed) can't
+     * reopen a pack already known to be stale. */
     portENTER_CRITICAL(&s_guard);
-    s_have_owner=false;s_owner_known=false;s_have_identity=false;s_identity_required=false;s_epoch++;model_t *old=replace_locked(NULL);
+    s_have_owner=false;s_epoch++;model_t *old=replace_locked(NULL);
     portEXIT_CRITICAL(&s_guard);release_model(old);
     atomic_fetch_or(&s_jobs,JOB_RELOAD);kick();
 }
@@ -261,6 +271,9 @@ static bool remove_cache_file(const char *path) {return !unlink(path) || errno==
 /* A single production iteration is also exercised by a fake scheduler in host
  * tests. It is not a test-only implementation or an alternate restore path. */
 static void worker_step(worker_state_t *state) {
+    /* Pixel style not shown (off, or the Built-in source): no owner reads until a
+     * job asks for one. Selecting it, an owner change and a clear all queue one. */
+    if(!atomic_load(&s_jobs) && (!atomic_load(&s_selected) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL))return;
     portENTER_CRITICAL(&s_guard);
     unsigned jobs=atomic_exchange(&s_jobs,0),probe_epoch=s_epoch,clear_epoch=s_clear_epoch;
     portEXIT_CRITICAL(&s_guard);
@@ -345,7 +358,7 @@ static void kick(void) {
         atomic_store(&s_running,false);atomic_store(&s_status,"No memory");
     } else {atomic_store(&s_start_delay,1);atomic_store(&s_start_after,0);}
 }
-void muse_pixel_avatar_poll(void) {kick();}
+bool muse_pixel_avatar_poll(void) {kick();return atomic_load(&s_ready) && !atomic_load(&s_running);}
 void muse_pixel_avatar_start(void) {
     char selected[8]={0};config_get_str("pixel_style",selected,sizeof(selected));
     atomic_store(&s_selected,!strcmp(selected,"1"));atomic_store(&s_ready,true);kick();
