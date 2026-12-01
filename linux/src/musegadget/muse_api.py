@@ -83,10 +83,12 @@ class _RedirectWithinOrigin(urllib.request.HTTPRedirectHandler):
     """
 
     def http_error_302(self, req, fp, code, msg, headers):
+        # urllib parses Location before redirect_request sees it. A ValueError
+        # there, or while following, is a redirect not followed, not a crash.
         try:
             return super().http_error_302(req, fp, code, msg, headers)
-        except ValueError:      # urllib parses Location before redirect_request
-            log.warning("HTTP %d: not following a redirect it can't parse", code)
+        except ValueError as exc:
+            log.warning("HTTP %d: couldn't follow the redirect: %s", code, type(exc).__name__)
             return None
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
@@ -118,7 +120,8 @@ _opener_lock = threading.Lock()
 
 def _open(req: urllib.request.Request, timeout: float):
     """Send ``req`` through the one opener every API request uses: the shared
-    TLS context, and redirects only within the origin."""
+    TLS context, and redirects only within the origin. It reads the proxy
+    settings once, when it is built."""
     global _opener
     with _opener_lock:
         if _opener is None:

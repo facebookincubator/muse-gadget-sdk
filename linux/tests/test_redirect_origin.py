@@ -301,7 +301,7 @@ class ConnectProxy(socketserver.ThreadingTCPServer):
             def handle(self):
                 head = self.rfile.readline().decode()
                 headers = {}
-                for line in iter(self.rfile.readline, b"\r\n"):
+                while (line := self.rfile.readline()) not in (b"\r\n", b"\n", b""):
                     name, _, value = line.decode().partition(":")
                     headers[name.strip().lower()] = value.strip()
                 target = head.split()[1]

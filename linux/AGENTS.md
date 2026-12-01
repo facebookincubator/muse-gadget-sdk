@@ -202,8 +202,8 @@ never has a command's parameters, output or error message.
 - `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
-  refresh only on a 307 or 308. Any other redirect fails with its 3xx status,
-  which the service retries and never takes for a rejected token.
+  refresh only on a 307 or 308. Any other redirect fails the request, which
+  the service retries and never takes for a rejected token.
 - After the Noise handshake, open `POST /api/gadget/control` on the VM's
   Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
   other request goes to the daemon (`SERVICE_DAEMON`). Both directions carry

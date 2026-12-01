@@ -1117,8 +1117,8 @@ def _connect_within_origin():
     """websockets' ``connect``, following a redirect only within the origin.
 
     The upgrade carries the VM bearer, which websockets 15 sends on to
-    another wss origin. A refused redirect raises its ``InvalidStatus``: a
-    failed connection, not a rejected bearer.
+    another wss origin. A refused redirect raises: a failed connection, not a
+    rejected bearer.
     """
     from websockets.asyncio.client import connect
 
@@ -1131,7 +1131,7 @@ def _connect_within_origin():
         def process_redirect(self, exc):
             target = super().process_redirect(exc)
             if not isinstance(target, str):
-                return target
+                return target if isinstance(target, Exception) else exc
             status = exc.response.status_code
             if not same_origin(self.uri, target):
                 log.warning("HTTP %d: not following a redirect to another origin", status)

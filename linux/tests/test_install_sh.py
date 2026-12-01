@@ -985,6 +985,12 @@ echo "loaded $PROXY"
     assert "loaded http://other.example:8080" in result.stdout
 
 
+def test_a_later_proxy_replaces_the_saved_one(tmp_path):
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="http://other.example:8080"; save_proxy')
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "musegadget.service.d" / "proxy.env").read_text() == "https_proxy=http://other.example:8080\n"
+
+
 def test_a_run_without_proxy_keeps_the_saved_one(tmp_path):
     result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY=""; save_proxy')
     assert result.returncode == 0, result.stderr
