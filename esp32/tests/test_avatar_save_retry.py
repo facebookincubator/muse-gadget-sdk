@@ -165,6 +165,7 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     const char *s = argv[1];
     bool earlier = !strcmp(s, "earlier_slots") || !strncmp(s, "spoiled_newer", 13);
+    if (!strcmp(s, "spoiled_newer_checkpoint")) vm_pixel = 0x1111;   /* the picture shown is the damaged slot's own */
     if (!strcmp(s, "earlier_slots")) {
         /* This boot couldn't read them (the files unavailable at its load): its picture must still win. */
         earlier_slot(CACHE_A, 1, 0x1111, "10");
@@ -172,6 +173,14 @@ int main(int argc, char **argv) {
     } else if (earlier) {
         /* The newer one's pixels are damaged: a boot loads the older, intact B. */
         earlier_slot(CACHE_A, 2, 0x1111, "20");
+        if (!strcmp(s, "spoiled_newer_checkpoint")) {   /* and a checkpoint of it under a later revision */
+            uint16_t pixels[16];
+            for (int i = 0; i < 16; i++) pixels[i] = 0x1111;
+            avatar_identity_t id = { .path = STILL, .revision = "25" };
+            avatar_cache_header_t h;
+            avatar_cache_header_init(&h, 2, 4, 4, s_binding, &id, pixels);
+            assert(avatar_cache_identity_write(CACHE_META, CACHE_META_TMP, &h));
+        }
         spoil_pixels(CACHE_A);
         earlier_slot(CACHE_B, 1, 0x2222, "10");
     }
@@ -227,6 +236,13 @@ int main(int argc, char **argv) {
         assert(refresh() && s_image_saved);
         offline_boot();
         assert(s_image->view.data.pixels[5] == 0x1234 && !strcmp(s_identity.revision, "100") && s_cache_slot == 0);
+    } else if (!strcmp(s, "spoiled_newer_checkpoint")) {
+        /* Written over the damaged slot with the same pixels: after its sequence, so its old checkpoint can't
+         * bring back the older revision. */
+        now_us = 16 * MIN_US;
+        assert(refresh() && s_image_saved && !exists(CACHE_META));
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x1111 && !strcmp(s_identity.revision, "100") && s_cache_sequence == 3);
     } else if (!strcmp(s, "spoiled_newer_interrupted")) {
         /* A retry stopped part way leaves the picture a boot loaded before. */
         interrupting = true;
@@ -322,6 +338,9 @@ class AvatarSaveRetry(unittest.TestCase):
 
     def test_a_damaged_newer_slot_is_the_one_written(self):
         self.run_scenario("spoiled_newer")
+
+    def test_an_old_checkpoint_never_applies_to_the_new_slot(self):
+        self.run_scenario("spoiled_newer_checkpoint")
 
     def test_an_interrupted_retry_keeps_the_loadable_slot(self):
         self.run_scenario("spoiled_newer_interrupted")

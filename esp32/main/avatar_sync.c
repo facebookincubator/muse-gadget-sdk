@@ -359,14 +359,18 @@ static void cache_clear(void) {
     s_cache_sequence = 0; s_cache_slot = -1;
 }
 /* The slot a boot loads: the newest whose pixels check. Its header in *h and, if pixels isn't NULL, its
- * pixels (the caller's to free); -1 if none, -2 if there was no memory to check. */
-static int cache_loadable(avatar_cache_header_t *h, uint16_t **pixels) {
+ * pixels (the caller's to free); -1 if none, -2 if there was no memory to check. *newest (if not NULL) gets
+ * the newest sequence any valid header carries, damaged pixels or not (0: none). */
+static int cache_loadable(avatar_cache_header_t *h, uint16_t **pixels, uint32_t *newest) {
     const char *path[2] = {CACHE_A, CACHE_B};
     bool valid[2];
-    uint32_t sequence[2];
+    uint32_t sequence[2] = {0, 0};
     for (int i = 0; i < 2; i++) {
         valid[i] = avatar_cache_read(path[i], s_binding, h, NULL, 0);
-        sequence[i] = h->sequence;
+        if (valid[i]) sequence[i] = h->sequence;
+    }
+    if (newest) {
+        *newest = valid[0] && (!valid[1] || (int32_t)(sequence[0] - sequence[1]) > 0) ? sequence[0] : sequence[1];
     }
     for (int attempt = 0; attempt < 2 && (valid[0] || valid[1]); attempt++) {
         int slot = valid[0] && (!valid[1] || (int32_t)(sequence[0] - sequence[1]) > 0) ? 0 : 1;
@@ -387,7 +391,7 @@ static bool cache_load(void) {
     if (!muse_avatar_files_mount()) return false;
     avatar_cache_header_t h;
     uint16_t *pixels;
-    int slot = cache_loadable(&h, &pixels);
+    int slot = cache_loadable(&h, &pixels, NULL);
     if (slot < 0) return false;
     avatar_cache_identity_read(CACHE_META, &h);
     image_t *image = new_image(pixels, h.width, h.height, content_epoch);
@@ -409,11 +413,13 @@ static bool cache_write(image_t *image, const avatar_identity_t *identity, unsig
     avatar_cache_header_t h;
     if (s_cache_slot < 0) {
         /* Slots this boot hasn't read (the files were unavailable when it loaded): keep the one a boot would
-         * load, and write the other after it, so the next boot loads this picture, or that one if the write
-         * stops part way. */
-        int slot = cache_loadable(&h, NULL);
+         * load and write the other, after every sequence there, so the next boot loads this picture, or that
+         * one if the write stops part way. */
+        uint32_t newest;
+        int slot = cache_loadable(&h, NULL, &newest);
         if (slot == -2) return false;
-        if (slot >= 0) { s_cache_slot = slot; s_cache_sequence = h.sequence; }
+        if (slot >= 0) s_cache_slot = slot;
+        s_cache_sequence = newest;
     }
     mkdir("/files/.muse-avatar-v1", 0700);
     avatar_cache_header_init(&h, s_cache_sequence + 1, image->view.data.width,
@@ -421,6 +427,7 @@ static bool cache_write(image_t *image, const avatar_identity_t *identity, unsig
     int slot = s_cache_slot == 0 ? 1 : 0;
     bool ok = avatar_cache_write_while(slot ? CACHE_B : CACHE_A, &h, image->view.data.pixels, cache_proceed, &generation);
     if (ok && !cancelled(generation)) {
+        remove(CACHE_META);   /* a checkpoint of an earlier slot never applies to this one */
         s_cache_sequence = h.sequence; s_cache_slot = slot;
         cached_identity(identity); atomic_fetch_add(&s_cache_writes, 1); return true;
     }
