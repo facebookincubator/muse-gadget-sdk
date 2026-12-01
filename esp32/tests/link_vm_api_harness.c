@@ -208,9 +208,6 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
         client->location = response.location;
         g_requests[g_request_count++] = client->request;
 
-        if (response.err != ESP_OK) {
-            return response.err;
-        }
         if (response.date && client->config.event_handler) {
             esp_http_client_event_t event = {
                 .event_id = HTTP_EVENT_ON_HEADER, .user_data = client->config.user_data,
@@ -227,6 +224,9 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
                 .user_data = client->config.user_data,
             };
             client->config.event_handler(&event);
+        }
+        if (response.err != ESP_OK) {   // after the headers, as a cut-short body
+            return response.err;
         }
         if (response.body) {
             size_t len = strlen(response.body);
@@ -445,6 +445,12 @@ static void test_redirect_within_the_origin_is_followed(void) {
     expect_url(&g_requests[1], "/v2/fetch_vms");
     CHECK(!strcmp(g_requests[1].authorization, "Bearer access"), "the redirect should carry the header");
     vm_list_free(vms, count);
+
+    // Five hops at most, and the sixth 3xx isn't retried.
+    fake_reset();
+    for (int i = 0; i < 6; i++) fake_queue_redirect(307, "https://api.muse.ai/device_token/mint");
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "a redirect loop should fail");
+    CHECK(g_request_count == 6, "request count=%d", g_request_count);
 }
 
 // A redirect to another origin is refused before anything goes there: not the
@@ -478,6 +484,13 @@ static void test_redirect_to_another_origin_is_refused(void) {
         CHECK(g_live_clients == 0, "%d clients not cleaned up", g_live_clients);
         expect_empty_tokens(&tokens);
     }
+
+    // A 3xx whose body is cut short is no different, and not retried either.
+    fake_reset();
+    fake_queue_redirect(303, targets[0]);
+    g_responses[0].err = ESP_FAIL;
+    CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED, "cut-short 303");
+    CHECK(g_request_count == 1, "cut-short 303: %d requests", g_request_count);
     vm_api_set_sdk_token(NULL);
 }
 

@@ -229,12 +229,14 @@ static int http_json(const char *url, esp_http_client_method_t method,
     // within the origin is followed here once the 3xx has been read; one to
     // another origin is refused, so neither the token nor the body goes there.
     esp_err_t err;
+    bool unfollowed = false;
     for (int hops = 0;; hops++) {
         err = esp_http_client_perform(client);
         *status_out = esp_http_client_get_status_code(client);
-        if (err != ESP_OK || !http_redirect(*status_out)) break;
-        if (hops == MAX_REDIRECTS || !redirect_within_origin(client)) {
-            ESP_LOGW(TAG, "not following the redirect");
+        if (!http_redirect(*status_out)) break;
+        // A 3xx whose body didn't all arrive is still a redirect: not followed.
+        if (err != ESP_OK || hops == MAX_REDIRECTS || !redirect_within_origin(client)) {
+            unfollowed = true;
             break;
         }
         resp->len = 0;   // the 3xx's own body
@@ -242,6 +244,11 @@ static int http_json(const char *url, esp_http_client_method_t method,
     }
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
+
+    if (unfollowed) {   // final: the 3xx status isn't retried
+        ESP_LOGW(TAG, "HTTP %d: not following the redirect", *status_out);
+        return VM_API_ERR_FAILED;
+    }
 
     // Check HTTP status first — esp_http_client_perform returns
     // ESP_ERR_NOT_SUPPORTED on 401 responses (authentication challenge),
