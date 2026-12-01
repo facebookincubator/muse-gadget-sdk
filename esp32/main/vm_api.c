@@ -51,7 +51,7 @@ typedef struct {
     size_t cap;
     const char *auth_header;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
-    bool auth_lost;   // a redirect went out without its Authorization header
+    bool auth_dropped;   // a redirect went out without the Authorization header
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -124,11 +124,12 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
         if (esp_http_client_set_redirection(evt->client) != ESP_OK) return ESP_FAIL;
         if (!have_origin || !http_origin(evt->client, after, sizeof(after))
             || strcasecmp(before, after) != 0) {
+            if (r->auth_header && *r->auth_header) r->auth_dropped = true;   // never to another origin
             r->auth_header = NULL;
         }
         if (r->auth_header && *r->auth_header
             && esp_http_client_set_header(evt->client, "Authorization", r->auth_header) != ESP_OK) {
-            r->auth_lost = true;   // the redirect still goes, without it
+            r->auth_dropped = true;   // the redirect still goes, without it
             return ESP_FAIL;
         }
         return ESP_OK;
@@ -218,7 +219,8 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) { if (transport) esp_transport_destroy(transport); return VM_API_ERR_FAILED; }
 
-    // Never send the request without it: a 401 on mint or refresh unpairs.
+    // A request without the header gets a 401, which on mint or refresh unpairs.
+    // (set_header reports a failed copy only when it adds the header.)
     if (auth_header && *auth_header
         && esp_http_client_set_header(client, "Authorization", auth_header) != ESP_OK) {
         ESP_LOGE(TAG, "couldn't set the Authorization header");
@@ -237,8 +239,9 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
 
-    if (resp->auth_lost) {
-        ESP_LOGE(TAG, "redirect lost the Authorization header");
+    // An answer to a request without the token says nothing about the token.
+    if (resp->auth_dropped) {
+        ESP_LOGW(TAG, "redirect went without the Authorization header");
         *status_out = 0;
         return VM_API_ERR_FAILED;
     }

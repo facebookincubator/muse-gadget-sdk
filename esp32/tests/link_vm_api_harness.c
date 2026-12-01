@@ -203,6 +203,7 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
     g_requests[g_request_count++] = client->request;
 
     if (g_redirect_url) {
+        g_redirect_scheduled = false;
         if (client->config.disable_auto_redirect) {
             esp_http_client_event_t event = {
                 .event_id = HTTP_EVENT_REDIRECT, .client = client,
@@ -420,9 +421,10 @@ static void test_authorization_header_failure_sends_nothing(void) {
     vm_device_tokens_free(&tokens);
 }
 
-// A same-origin redirect sets the header again, which can fail the same way.
-// ESP-IDF follows the redirect anyway, so its answer is not trusted.
-static void test_redirect_that_loses_authorization_is_not_revoked(void) {
+// A redirect that goes without the header, because it leaves the origin or
+// because setting the header again failed, is not trusted: ESP-IDF follows it
+// whatever the event handler returns.
+static void test_redirect_without_authorization_is_not_revoked(void) {
     vm_device_tokens_t tokens = {0};
     g_redirect_url = "https://api.muse.ai/device_token/mint";
     g_auth_fail_mask = 1u << 1;   // the first attempt's redirect
@@ -435,6 +437,17 @@ static void test_redirect_that_loses_authorization_is_not_revoked(void) {
     CHECK(!strcmp(g_requests[3].authorization, "Bearer token"), "the retry's redirect should carry it");
     expect_token_pair(&tokens, "a", "r");
     vm_device_tokens_free(&tokens);
+
+    fake_reset();
+    g_redirect_url = "https://elsewhere.example/device_token/mint";
+    for (int i = 0; i < 4; i++) fake_queue_response(401, "");
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED,
+          "another origin's 401 should not revoke");
+    CHECK(g_request_count == 8, "request count=%d", g_request_count);
+    for (int i = 1; i < 8; i += 2) {
+        CHECK(g_requests[i].authorization[0] == '\0', "the token went to another origin");
+    }
+    expect_empty_tokens(&tokens);
 }
 
 static void test_refresh_success_via_access_token(void) {
@@ -1050,7 +1063,7 @@ int main(void) {
     RUN_TEST(test_mint_rejects_malformed_or_partial_token_responses);
     RUN_TEST(test_mint_auth_failure_is_not_retried);
     RUN_TEST(test_authorization_header_failure_sends_nothing);
-    RUN_TEST(test_redirect_that_loses_authorization_is_not_revoked);
+    RUN_TEST(test_redirect_without_authorization_is_not_revoked);
     RUN_TEST(test_refresh_success_via_access_token);
     RUN_TEST(test_refresh_reads_expires_in);
     RUN_TEST(test_http_date);
