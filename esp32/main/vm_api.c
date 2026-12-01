@@ -44,14 +44,13 @@ static char s_sdk_token[64];
 // Backoff doubles between the four attempts: 500ms, 1s, 2s.
 #define MAX_FETCH_ATTEMPTS 4
 #define INITIAL_BACKOFF_MS 500
+#define MAX_REDIRECTS 5   // followed within the origin, per attempt
 
 typedef struct {
     char *buf;
     size_t len;
     size_t cap;
-    const char *auth_header;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
-    bool auth_lost;   // a redirect couldn't set its Authorization header again
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -110,29 +109,22 @@ static bool http_origin(esp_http_client_handle_t client, char *out, size_t cap) 
     return true;
 }
 
+static bool http_redirect(int status) {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+// Points the client at the 3xx's target, sending nothing, and says whether the
+// target is in the same origin. noinline keeps its buffers off the stack while
+// a request (TLS handshake included) runs.
+static __attribute__((noinline)) bool redirect_within_origin(esp_http_client_handle_t client) {
+    char before[384], after[384];
+    return http_origin(client, before, sizeof(before))
+           && esp_http_client_set_redirection(client) == ESP_OK
+           && http_origin(client, after, sizeof(after)) && strcasecmp(before, after) == 0;
+}
+
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
-    if (evt->event_id == HTTP_EVENT_REDIRECT && r) {
-        char before[384], after[384];
-        bool have_origin = http_origin(evt->client, before, sizeof(before));
-        // Remove first: set_redirection schedules the next request even if
-        // this event callback subsequently returns an error.
-        if (r->auth_header && *r->auth_header
-            && esp_http_client_delete_header(evt->client, "Authorization") != ESP_OK) {
-            return ESP_FAIL;
-        }
-        if (esp_http_client_set_redirection(evt->client) != ESP_OK) return ESP_FAIL;
-        if (!have_origin || !http_origin(evt->client, after, sizeof(after))
-            || strcasecmp(before, after) != 0) {
-            r->auth_header = NULL;
-        }
-        if (r->auth_header && *r->auth_header
-            && esp_http_client_set_header(evt->client, "Authorization", r->auth_header) != ESP_OK) {
-            r->auth_lost = true;   // the redirect still goes, without it
-            return ESP_FAIL;
-        }
-        return ESP_OK;
-    }
     if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key
         && strcasecmp(evt->header_key, "Date") == 0) {
         int64_t t = vm_api_parse_http_date(evt->header_value);
@@ -186,7 +178,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
                      const char *auth_header, const char *body,
                      resp_buf_t *resp, int *status_out) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
-    *resp = (resp_buf_t){ .auth_header = auth_header };
+    *resp = (resp_buf_t){0};
     *status_out = 0;
 
     esp_http_client_config_t cfg = {
@@ -233,17 +225,24 @@ static int http_json(const char *url, esp_http_client_method_t method,
         esp_http_client_set_post_field(client, body, (int)strlen(body));
     }
 
-    esp_err_t err = esp_http_client_perform(client);
-    *status_out = esp_http_client_get_status_code(client);
+    // esp_http_client follows no redirect itself (disable_auto_redirect). One
+    // within the origin is followed here once the 3xx has been read; one to
+    // another origin is refused, so neither the token nor the body goes there.
+    esp_err_t err;
+    for (int hops = 0;; hops++) {
+        err = esp_http_client_perform(client);
+        *status_out = esp_http_client_get_status_code(client);
+        if (err != ESP_OK || !http_redirect(*status_out)) break;
+        if (hops == MAX_REDIRECTS || !redirect_within_origin(client)) {
+            ESP_LOGW(TAG, "not following the redirect");
+            break;
+        }
+        resp->len = 0;   // the 3xx's own body
+        resp->date_s = 0;
+    }
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
 
-    // An answer to a request without the token says nothing about the token.
-    if (resp->auth_lost) {
-        ESP_LOGE(TAG, "redirect lost the Authorization header");
-        *status_out = 0;
-        return VM_API_ERR_FAILED;
-    }
     // Check HTTP status first — esp_http_client_perform returns
     // ESP_ERR_NOT_SUPPORTED on 401 responses (authentication challenge),
     // but we handle auth ourselves via bearer tokens.

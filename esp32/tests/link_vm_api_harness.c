@@ -35,6 +35,7 @@ typedef struct {
     const char *body;
     size_t split_at;
     const char *date;   // a Date header, or NULL
+    const char *location;   // a 3xx's Location, or NULL
 } fake_response_t;
 
 typedef struct {
@@ -49,6 +50,8 @@ typedef struct {
 struct fake_esp_http_client {
     esp_http_client_config_t config;
     int status;
+    const char *location;
+    bool process_again;   // set_redirection was called
     recorded_request_t request;
 };
 
@@ -57,8 +60,6 @@ static int g_response_count;
 static int g_response_index;
 static recorded_request_t g_requests[MAX_FAKE_REQUESTS];
 static int g_request_count;
-static const char *g_redirect_url;
-static bool g_redirect_scheduled;
 static unsigned g_auth_fail_mask;   // bit n: the nth Authorization set fails
 static unsigned g_auth_sets;
 static int g_live_clients;
@@ -98,8 +99,6 @@ static void fake_reset(void) {
     g_response_count = 0;
     g_response_index = 0;
     g_request_count = 0;
-    g_redirect_url = NULL;
-    g_redirect_scheduled = false;
     g_auth_fail_mask = 0;
     g_auth_sets = 0;
     g_live_clients = 0;
@@ -110,16 +109,14 @@ esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, in
     return ESP_OK;
 }
 
-esp_err_t esp_http_client_delete_header(esp_http_client_handle_t client, const char *key) {
-    CHECK(!strcmp(key, "Authorization"), "unexpected header deletion");
-    client->request.authorization[0] = 0;
-    return ESP_OK;
-}
-
+// Points the client at the last response's Location, as ESP-IDF does. From an
+// https URL it takes only an https:// one.
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t client) {
-    CHECK(g_redirect_url != NULL, "missing redirect target");
-    copy_cstr(client->request.url, sizeof(client->request.url), g_redirect_url);
-    g_redirect_scheduled = true;
+    const char *to = client->location;
+    if (!to) return ESP_FAIL;
+    if (!strncmp(client->request.url, "https://", 8) && strncmp(to, "https://", 8)) return ESP_FAIL;
+    copy_cstr(client->request.url, sizeof(client->request.url), to);
+    client->process_again = true;
     return ESP_OK;
 }
 
@@ -135,6 +132,11 @@ static void fake_queue_response_split(int status, const char *body, size_t split
 
 static void fake_queue_response(int status, const char *body) {
     fake_queue_response_split(status, body, 3);
+}
+
+static void fake_queue_redirect(int status, const char *location) {
+    fake_queue_response(status, "<html>Moved</html>");
+    g_responses[g_response_count - 1].location = location;
 }
 
 static void fake_queue_error(esp_err_t err, int status) {
@@ -193,50 +195,49 @@ esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t client,
     return ESP_OK;
 }
 
+// One request, then another for each redirect set while it runs (from the
+// REDIRECT event), as ESP-IDF's perform loop does.
 esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
     CHECK(client != NULL, "client is required");
-    CHECK(g_response_index < g_response_count, "unexpected HTTP request");
-    CHECK(g_request_count < MAX_FAKE_REQUESTS, "too many fake requests");
+    do {
+        CHECK(g_response_index < g_response_count, "unexpected HTTP request");
+        CHECK(g_request_count < MAX_FAKE_REQUESTS, "too many fake requests");
+        client->process_again = false;
+        fake_response_t response = g_responses[g_response_index++];
+        client->status = response.status;
+        client->location = response.location;
+        g_requests[g_request_count++] = client->request;
 
-    fake_response_t response = g_responses[g_response_index++];
-    client->status = response.status;
-    g_requests[g_request_count++] = client->request;
-
-    if (g_redirect_url) {
-        g_redirect_scheduled = false;
-        if (client->config.disable_auto_redirect) {
+        if (response.err != ESP_OK) {
+            return response.err;
+        }
+        if (response.date && client->config.event_handler) {
+            esp_http_client_event_t event = {
+                .event_id = HTTP_EVENT_ON_HEADER, .user_data = client->config.user_data,
+                .header_key = "Date", .header_value = response.date, .client = client,
+            };
+            CHECK(client->config.event_handler(&event) == ESP_OK, "header handler failed");
+        }
+        if (response.location) {
+            // With disable_auto_redirect ESP-IDF only reports the 3xx, ignoring
+            // the handler's return value, then reads its body.
+            CHECK(client->config.disable_auto_redirect, "automatic redirects aren't modelled");
             esp_http_client_event_t event = {
                 .event_id = HTTP_EVENT_REDIRECT, .client = client,
                 .user_data = client->config.user_data,
             };
-            // ESP-IDF ignores the callback return value for this event.
             client->config.event_handler(&event);
-        } else {
-            esp_http_client_set_redirection(client);
         }
-        if (g_redirect_scheduled) g_requests[g_request_count++] = client->request;
-    }
-
-    if (response.err != ESP_OK) {
-        return response.err;
-    }
-
-    if (response.date && client->config.event_handler) {
-        esp_http_client_event_t event = {
-            .event_id = HTTP_EVENT_ON_HEADER, .user_data = client->config.user_data,
-            .header_key = "Date", .header_value = response.date, .client = client,
-        };
-        CHECK(client->config.event_handler(&event) == ESP_OK, "header handler failed");
-    }
-    if (response.body) {
-        size_t len = strlen(response.body);
-        if (response.split_at > 0 && response.split_at < len) {
-            emit_body(client, response.body, 0, response.split_at);
-            emit_body(client, response.body, response.split_at, len - response.split_at);
-        } else {
-            emit_body(client, response.body, 0, len);
+        if (response.body) {
+            size_t len = strlen(response.body);
+            if (response.split_at > 0 && response.split_at < len) {
+                emit_body(client, response.body, 0, response.split_at);
+                emit_body(client, response.body, response.split_at, len - response.split_at);
+            } else {
+                emit_body(client, response.body, 0, len);
+            }
         }
-    }
+    } while (client->process_again);
     return ESP_OK;
 }
 
@@ -421,21 +422,63 @@ static void test_authorization_header_failure_sends_nothing(void) {
     vm_device_tokens_free(&tokens);
 }
 
-// A same-origin redirect sets the header again, which can fail the same way.
-// ESP-IDF follows the redirect anyway, so its answer is not trusted.
-static void test_redirect_that_loses_authorization_is_not_revoked(void) {
+// A redirect within the origin is followed with the header and the body, and
+// the 3xx's own body doesn't end up in front of the answer.
+static void test_redirect_within_the_origin_is_followed(void) {
     vm_device_tokens_t tokens = {0};
-    g_redirect_url = "https://api.muse.ai/device_token/mint";
-    g_auth_fail_mask = 1u << 1;   // the first attempt's redirect
-    fake_queue_response(401, "");
+    fake_queue_redirect(307, "https://api.muse.ai/device_token/mint/v2");
     fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
-
-    CHECK(vm_api_mint_device_token("token", "id", &tokens) == 0, "a lost header should be retried");
-    CHECK(g_request_count == 4, "request count=%d", g_request_count);
-    CHECK(g_requests[1].authorization[0] == '\0', "the first redirect went without the header");
-    CHECK(!strcmp(g_requests[3].authorization, "Bearer token"), "the retry's redirect should carry it");
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == 0, "the redirect should be followed");
+    CHECK(g_request_count == 2, "request count=%d", g_request_count);
+    expect_url(&g_requests[1], "/device_token/mint/v2");
+    CHECK(!strcmp(g_requests[1].authorization, "Bearer token") && !strcmp(g_requests[1].body, g_requests[0].body),
+          "the redirect should carry the header and the body");
     expect_token_pair(&tokens, "a", "r");
     vm_device_tokens_free(&tokens);
+
+    fake_reset();
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    fake_queue_redirect(308, "https://api.muse.ai/v2/fetch_vms");
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_request_count == 2, "count=%d requests=%d", count, g_request_count);
+    expect_url(&g_requests[1], "/v2/fetch_vms");
+    CHECK(!strcmp(g_requests[1].authorization, "Bearer access"), "the redirect should carry the header");
+    vm_list_free(vms, count);
+}
+
+// A redirect to another origin is refused before anything goes there: not the
+// token, the device id or the SDK token. Nothing reads as revoked and nothing
+// is retried.
+static void test_redirect_to_another_origin_is_refused(void) {
+    static const char *targets[] = {
+        "https://elsewhere.example/device_token/mint",
+        "https://api.muse.ai:8443/device_token/mint",
+        "http://api.muse.ai/device_token/mint",
+    };
+    vm_device_tokens_t tokens = {0};
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    muse_hatch_vm_t vm = {0};
+    vm_api_set_sdk_token("mgst_token");
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        fake_reset();
+        for (int j = 0; j < 5; j++) fake_queue_redirect(307, targets[i]);
+        CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "mint: %s", targets[i]);
+        CHECK(vm_api_refresh_device_token("a", "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
+              "refresh: %s", targets[i]);
+        CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
+              "refresh token leg: %s", targets[i]);
+        CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms: %s", targets[i]);
+        CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED,
+              "Muse account lookup: %s", targets[i]);
+        CHECK(g_request_count == 5, "%s: %d requests", targets[i], g_request_count);
+        for (int j = 0; j < g_request_count; j++) {
+            CHECK(!strncmp(g_requests[j].url, "https://api.muse.ai/", 20), "sent to %s", g_requests[j].url);
+        }
+        CHECK(g_live_clients == 0, "%d clients not cleaned up", g_live_clients);
+        expect_empty_tokens(&tokens);
+    }
+    vm_api_set_sdk_token(NULL);
 }
 
 static void test_refresh_success_via_access_token(void) {
@@ -1051,7 +1094,8 @@ int main(void) {
     RUN_TEST(test_mint_rejects_malformed_or_partial_token_responses);
     RUN_TEST(test_mint_auth_failure_is_not_retried);
     RUN_TEST(test_authorization_header_failure_sends_nothing);
-    RUN_TEST(test_redirect_that_loses_authorization_is_not_revoked);
+    RUN_TEST(test_redirect_within_the_origin_is_followed);
+    RUN_TEST(test_redirect_to_another_origin_is_refused);
     RUN_TEST(test_refresh_success_via_access_token);
     RUN_TEST(test_refresh_reads_expires_in);
     RUN_TEST(test_http_date);
