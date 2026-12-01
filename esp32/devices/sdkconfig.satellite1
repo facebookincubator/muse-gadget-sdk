@@ -80,3 +80,18 @@ CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 # 16 KiB (cmake/validate_config.cmake forbids larger ones off the C5), so
 # this changes only where the buffers live, not their size.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Pairing dies one stage past the TLS fix above: after the VM API call
+# succeeds, noise_ctrl_connect() cannot start the 12 KB noise_ctrl session
+# task ("failed to start noise control task") — no contiguous 12 KB
+# internal-RAM block is left by then, and the 12 KB block held from boot
+# (s_stack_reserve) is exactly stack-sized while task creation also needs a
+# TCB, so it never guaranteed the start. Put the long-lived app tasks'
+# stacks in PSRAM instead (muse_stack.h): the Noise session's 12 KB stack,
+# the keeper (6 KB), boot (8 KB), Wi-Fi scan and the tunnel's send task.
+# Their TCBs stay internal. None of them maps flash (tests/test_muse_stack.py
+# enforces it), sleeps the chip, or hands its stack to DMA; flash writes
+# leave the cache on here (SPIRAM_FETCH_INSTRUCTIONS + SPIRAM_RODATA above).
+# Needs FREERTOS_TASK_CREATE_ALLOW_EXT_MEM (set above) and the fetch/rodata
+# pair. The 64 KB DMA reserve (HOMEHUB_DMA_RESERVE_KB) is untouched — only
+# the 12 KB s_stack_reserve hold goes away.
+CONFIG_MUSE_STACKS_IN_PSRAM=y
