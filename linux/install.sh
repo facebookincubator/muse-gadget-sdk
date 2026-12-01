@@ -201,12 +201,22 @@ load_saved_proxy() {
     say "Using the saved proxy $(proxy_shown "$PROXY")"
 }
 
+# The OpenRC proxy file is the service's conf.d file; it is the installer's
+# own only while it carries the installer's header.
+proxy_confd_ours() { as_root grep -q '^# Written by the musegadget installer' "$PROXY_CONFD" 2>/dev/null; }
+
+# --proxy on OpenRC never replaces a conf.d file of the admin's own.
+check_proxy_confd() {
+    if [ -n "$PROXY" ] && openrc_running &&
+        { as_root test -e "$PROXY_CONFD" || as_root test -L "$PROXY_CONFD"; } && ! proxy_confd_ours; then
+        die "$PROXY_CONFD wasn't written by this installer, so --proxy won't replace it. Move it away and rerun, or set https_proxy (and no_proxy) in it yourself."
+    fi
+}
+
 remove_proxy() {
     as_root rm -f -- "$PROXY_DROPIN" "$PROXY_ENV"
     as_root rmdir -- "$PROXY_DIR" 2>/dev/null || true
-    # The OpenRC proxy file is the service's conf.d file; it is the
-    # installer's own only while it carries the installer's header.
-    if as_root grep -q '^# Written by the musegadget installer' "$PROXY_CONFD" 2>/dev/null; then
+    if proxy_confd_ours; then
         as_root rm -f -- "$PROXY_CONFD"
     fi
 }
@@ -217,7 +227,7 @@ remove_proxy() {
 # EnvironmentFile instead.
 save_proxy() {
     if [ "$REMOVE_PROXY" = 1 ]; then
-        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || as_root test -e "$PROXY_CONFD"; then
+        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || proxy_confd_ours; then
             remove_proxy
             say "Removed the saved proxy; musegadget connects directly."
         fi
@@ -225,6 +235,7 @@ save_proxy() {
     fi
     [ -n "$PROXY" ] || return 0
     if openrc_running; then
+        check_proxy_confd
         # openrc-run sources the service's conf.d file before starting it,
         # and the service script exports what it finds there. The file is
         # root-only: the URL can hold a password. It is shell, so the values
@@ -1043,6 +1054,7 @@ main() {
     if [ "$UNINSTALL" = 1 ]; then uninstall; return; fi
     if [ -d "$SOURCE" ]; then SOURCE="$(cd "$SOURCE" && pwd)"; fi
     load_saved_proxy
+    check_proxy_confd
 
     check_system
     prompt_sdk_token
