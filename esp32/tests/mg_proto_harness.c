@@ -164,8 +164,8 @@ static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
 }
 
 /* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_host_command names by their
- * first bytes, go in as they arrive (the BLE host task); any other Control write waits for the worker
- * (worker_run). */
+ * first two bytes, go in as they arrive (the BLE host task); any other Control write, and a throughput command
+ * behind one, waits for the worker (worker_run). */
 static struct {
     uint8_t d[32];
     size_t n;
@@ -177,7 +177,7 @@ static void ble_control_hex(mg_proto_t *p, const char *h)
     uint8_t b[32];
     size_t n;
     hex(h, b, &n);
-    if (mg_proto_host_command(b, n < MG_HOST_COMMAND_HEAD ? n : MG_HOST_COMMAND_HEAD)) {
+    if (mg_proto_host_command(b, n < 2 ? n : 2, (uint32_t)worker_n)) {
         mg_proto_write(p, MG_CH_CONTROL, b, n);
         return;
     }
@@ -1704,11 +1704,12 @@ static void test_throughput(void)
     mg_proto_disconnect(&p);
 
     /* In the transport's order: a receive start (with trailing bytes, which it ignores), its selector, Data and the
-     * stop, all before the worker runs anything (here a battery request waits for it): every packet counted, none
-     * after the stop. */
-    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b\x02", 3) && mg_proto_host_command((const uint8_t *)"\x1e\x0b\x00", 3) &&
-          mg_proto_host_command((const uint8_t *)"\x08", 1) && !mg_proto_host_command((const uint8_t *)"\x1e\x0b\x01", 3) &&
-          !mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2) && !mg_proto_host_command((const uint8_t *)"\x1e\x08", 2));
+     * stop, all before the worker runs anything: every packet counted, none after the stop. Then the same with
+     * replies waiting (the stack refusing notifications): the commands still apply in line; the report goes out
+     * after the waiting replies. */
+    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2, 0) && mg_proto_host_command((const uint8_t *)"\x08", 1, 3) &&
+          !mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2, 1) && !mg_proto_host_command((const uint8_t *)"\x1e\x08", 2, 0) &&
+          !mg_proto_host_command((const uint8_t *)"\x1e", 1, 0));
     for (int pending = 0; pending < 2; pending++) {
         mg_proto_connect(&p);
         mg_proto_set_mtu(&p, 247);
@@ -1716,13 +1717,10 @@ static void test_throughput(void)
         mg_proto_subscribe(&p, MG_CH_DATA, true);
         clear_notes();
         if (pending) {
-            /* ...and with replies waiting (the stack refusing notifications): the commands still apply in line; the
-             * report goes out after the waiting replies. */
             notify_fails = true;
             write_hex(&p, MG_CH_CONTROL, "0a");
             CHECK(p.ctlq.n > 0);
         }
-        ble_control_hex(&p, "1e 08");
         ble_control_hex(&p, "1e 0b 02 0000 000000000000000000000000");
         ble_control_hex(&p, "08 14");
         for (uint32_t s = 0; s < 5; s++) {
@@ -1735,21 +1733,32 @@ static void test_throughput(void)
         notify_fails = false;
         mg_proto_capture_pump(&p);   /* the worker's pump: the waiting replies, then the report */
         rep = tp_report_note();
-        CHECK(worker_n == 1 && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 && le32(&rep->d[15]) == 0);
-        worker_run(&p);
+        CHECK(worker_n == 0 && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 && le32(&rep->d[15]) == 0);
         mg_proto_disconnect(&p);
     }
-    /* A send start keeps its place among the other commands (the worker's), and its change_data_type, if the stack
-     * refuses it, goes out before any packet: the run sends the waiting replies first. */
+    /* Behind a Control write still waiting for the worker, throughput commands keep their places: a send start and
+     * its stop, both before the worker runs, end with no run left going. */
     mg_proto_connect(&p);
     mg_proto_set_mtu(&p, 247);
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
     mg_proto_subscribe(&p, MG_CH_DATA, true);
     clear_notes();
+    ble_control_hex(&p, "1e 08");
     ble_control_hex(&p, "1e 0b 01 0000");
-    CHECK(worker_n == 1 && !mg_proto_transfer_active(&p));
-    notify_fails = true;
+    ble_control_hex(&p, "1e 0b 00");
+    CHECK(worker_n == 3 && !mg_proto_transfer_active(&p));
     worker_run(&p);
+    CHECK(!mg_proto_transfer_active(&p) && tp_report_note());
+    mg_proto_disconnect(&p);
+    /* A send start's change_data_type, if the stack refuses it, goes out before any packet: the run sends the
+     * waiting replies first. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    notify_fails = true;
+    ble_control_hex(&p, "1e 0b 01 0000");
     CHECK(mg_proto_transfer_active(&p) && p.ctlq.n == 1);
     notify_fails = false;
     data_next = 0;

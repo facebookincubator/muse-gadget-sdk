@@ -410,12 +410,10 @@ void mg_capture_meter_level(const mg_capture_meter_t *m, uint32_t rate_hz, mg_ca
 
 static void command(mg_proto_t *p, const uint8_t *d, size_t n);
 
-/* Never held: a token proof and the device session's messages answer through outboxes of their own; the commands
- * applied in line with the Data writes (mg_proto_host_command) answer in a line at most, and waiting here while the
- * Data after them goes ahead would undo them. */
-static bool cmd_never_held(const uint8_t *d, size_t n)
+/* Commands whose answers don't go through the reply outbox: never held. */
+static bool cmd_never_held(uint8_t cmd)
 {
-    return d[0] == mg_command_token_proof || d[0] == mg_command_session || mg_proto_host_command(d, n);
+    return cmd == mg_command_token_proof || cmd == mg_command_session;
 }
 
 static void cmdq_reset(mg_proto_t *p)
@@ -448,7 +446,9 @@ static void cmdq_run(mg_proto_t *p)
 static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     mg_cmdq_t *q = &p->cmdq;
-    if (!n || cmd_never_held(d, n) || (!q->n && !p->ctlq.n)) {
+    /* The commands applied in line with the Data writes (mg_proto_host_command) answer in a line at most: they wait
+     * for no reply, only for a command held before them, so the Data after them doesn't go ahead. */
+    if (!n || cmd_never_held(d[0]) || (!q->n && (!p->ctlq.n || mg_proto_host_command(d, n, 0)))) {
         command(p, d, n);
         return;
     }
@@ -4845,17 +4845,19 @@ static void command(mg_proto_t *p, const uint8_t *d, size_t n)
     }
 }
 
-bool mg_proto_host_command(const uint8_t *d, size_t n)
+bool mg_proto_host_command(const uint8_t *d, size_t n, uint32_t queued)
 {
     if (n && d[0] == mg_command_change_data_type) {
         return true;
     }
-    if (n >= 2 && d[0] == mg_command_stream_audio) {
+    if (n < 2) {
+        return false;
+    }
+    if (d[0] == mg_command_stream_audio) {
         return d[1] == mg_stream_audio_video_anchor || d[1] == mg_stream_audio_flush;
     }
-    /* A send test's start keeps its place among the other commands: the client's Data has no part in it. */
-    return n >= 3 && d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test &&
-           (d[2] == mg_throughput_test_receive || d[2] == mg_throughput_test_stop);
+    /* A throughput test's start or stop changes what the commands before it see (busy): never ahead of them. */
+    return d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test && !queued;
 }
 
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len)

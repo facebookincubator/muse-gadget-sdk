@@ -547,10 +547,10 @@ typedef struct {
  * outbox holds anything, a Control command that answers through it waits
  * here, in order, and runs once the outbox is empty, so one command's answer
  * (11 lines at most) always fits the outbox. A token proof and the device
- * session's messages never wait (their answers have their own outboxes), nor
- * do the commands applied in line with the Data writes (mg_proto_host_command:
- * a line at most). A command that doesn't fit is run at once (counted, never
- * expected). */
+ * session's messages never wait (their answers have their own outboxes), and
+ * the commands applied in line with the Data writes (mg_proto_host_command: a
+ * line at most) wait only for a command held before them. A command that
+ * doesn't fit is run at once (counted, never expected). */
 #define MG_CMDQ_BYTES 192
 typedef struct {
     uint8_t buf[MG_CMDQ_BYTES];  /* [len, command...] records, oldest first */
@@ -817,11 +817,11 @@ uint16_t mg_proto_subtitle_words_max(const mg_proto_t *p);
 void mg_proto_subscribe(mg_proto_t *p, mg_ch_t ch, bool on);
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len);
 /* The Control commands a transport applies as they arrive, in order with the Data writes around them (mg_ble: on
- * the BLE host task, which writes the Data, not later on its worker): change_data_type, an A/V anchor and a flush,
- * which decide which stream the Data after them belongs to, and a receive throughput test's start and a stop, which
- * decide whether it counts. A write's first three bytes (MG_HOST_COMMAND_HEAD) name it. */
-#define MG_HOST_COMMAND_HEAD 3
-bool mg_proto_host_command(const uint8_t *d, size_t n);
+ * the BLE host task, which writes the Data, not later on its worker), named by a write's first two bytes:
+ * change_data_type, an A/V anchor and a flush, which decide which stream the Data after them belongs to, and a
+ * throughput test's start or stop, which decide whether it counts. queued: the Control writes the transport holds
+ * for later and hasn't run; a throughput command keeps its place behind them. */
+bool mg_proto_host_command(const uint8_t *d, size_t n, uint32_t queued);
 /* Timeouts (the throughput test). Call about once a second. */
 void mg_proto_tick(mg_proto_t *p);
 
