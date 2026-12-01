@@ -91,11 +91,25 @@ struct tx_needs_dma_reserve {
 };
 
 static std::string s_wire;   // plaintext of everything sent (TestCrypto seals as identity)
+struct sent_frame { ServiceType service; int64_t stream; ServiceFrameKind kind; };
+static std::vector<sent_frame> s_sent;   // each whole message, through the real decoders
+static void record_sent(const uint8_t *data, size_t len) {
+    DecodedTransportFrame transport;
+    if (len <= Transport::kTagSize ||
+        !DecodeTransportFrame(ConstByteSpan(data, len - Transport::kTagSize), transport).ok()) return;
+    DecodedServiceRequestEnvelope envelope;
+    HeaderView headers[8];
+    DecodedServiceFrame frame;
+    if (DecodeServiceRequestEnvelopeDetailed(transport.payload, envelope).ok() &&
+        DecodeServiceFrameDetailed(envelope.payload, Span<HeaderView>(headers, 8), frame).ok())
+        s_sent.push_back({envelope.service, frame.stream_id, frame.kind});
+}
 static bool flush_outbound(esp_tls_t *, ClientSession &session, uint8_t *buf) {
     while (session.HasOutboundWebSocketPayload()) {
         auto r = session.WriteNextOutboundWebSocketPayload(ByteSpan(buf, ClientSession::kMaxOutboundWebSocketPayloadSize));
         if (!r.ok()) return false;
         s_wire.append(reinterpret_cast<const char *>(buf), r.size());
+        record_sent(buf, r.size());
     }
     return true;
 }
@@ -114,6 +128,12 @@ struct event {
 static std::vector<event> s_events;
 static void on_event(void *ctx, int status, const uint8_t *data, size_t len, bool end) {
     s_events.push_back({ctx, status, std::string(reinterpret_cast<const char *>(data ? data : (const uint8_t *)""), len), end});
+}
+
+static std::vector<std::string> s_heads;   // "name=value", with how many events came before it
+static void on_header(void *ctx, const char *name, size_t nl, const char *value, size_t vl) {
+    (void)ctx;
+    s_heads.push_back(std::string(name, nl) + "=" + std::string(value, vl) + "@" + std::to_string(s_events.size()));
 }
 
 static void pump_all() {
@@ -153,6 +173,7 @@ static void reset_frame(int64_t id) {
 static void fresh() {
     reset_noise_session();
     s_wire.clear();
+    s_sent.clear();
     s_events.clear();
     s_connected = true;
     s_headroom = true;
@@ -294,6 +315,59 @@ int main() {
     int64_t z = noise_ctrl_req_open("GET", "/chat/history", nullptr, true, on_event, &a);
     pump_all();
     assert(z && s_events.size() == 1 && s_events[0].status == -1 && s_events[0].end);
+
+    // A Gadget API request names ServiceType::Gadget on its open, its body and
+    // its cancel's reset; a daemon request beside it keeps the daemon.
+    fresh();
+    int64_t g = noise_ctrl_req_open_gadget_api("GET", "/api/gadget/identity/events", nullptr, false, on_event, &a);
+    int64_t dmn = noise_ctrl_req_open("GET", "/chat/history", nullptr, true, on_event, &b);
+    assert(g >= REQ_STREAM_BASE && dmn > g);
+    assert(noise_ctrl_req_send(g, "{}", 2, false, 0));
+    pump_all();
+    noise_ctrl_req_cancel(g);
+    pump_all();
+    int gadget_frames = 0, daemon_frames = 0;
+    bool reset = false;
+    for (const sent_frame &f : s_sent) {
+        if (f.stream == g) {
+            assert(f.service == ServiceType::Gadget);
+            gadget_frames++;
+            reset = reset || f.kind == ServiceFrameKind::Reset;
+        } else if (f.stream == dmn) {
+            assert(f.service == ServiceType::Daemon);
+            daemon_frames++;
+        }
+    }
+    assert(gadget_frames == 3 && reset && daemon_frames == 1);
+
+    // noise_ctrl_req_open_gadget_api_hdr: on the Gadget API too, and the response head's
+    // headers reach hdr_cb, before cb gets its status (avatar sync's ETag).
+    fresh();
+    s_heads.clear();
+    const char *validators[] = {"Range", "bytes=0-4095", "If-None-Match", "\"3ec90-1\"", nullptr};
+    int64_t t = noise_ctrl_req_open_gadget_api_hdr("GET", "/api/gadget/identity/avatar?variant=base", validators, true,
+                                                   on_event, on_header, &a);
+    pump_all();
+    bool opened = false;
+    for (const sent_frame &f : s_sent) {
+        if (f.stream == t) {
+            assert(f.service == ServiceType::Gadget);
+            opened = true;
+        }
+    }
+    assert(opened);
+    {
+        HeaderView head[] = {{StringView("ETag"), StringView("\"3ec90-1\"")}, {StringView("Content-Length"), StringView("0")}};
+        DecodedServiceFrame f;
+        f.stream_id = t;
+        f.kind = ServiceFrameKind::Response;
+        f.response.status = 304;
+        f.response.headers = Span<const HeaderView>(head, 2);
+        f.response.end_body = true;
+        assert(req_on_frame(f));
+    }
+    assert(s_heads.size() == 2 && s_heads[0] == "ETag=\"3ec90-1\"@0" && s_heads[1] == "Content-Length=0@0");
+    assert(s_events.size() == 1 && s_events[0].status == 304 && s_events[0].end);
 
     printf("ok\n");
     return 0;

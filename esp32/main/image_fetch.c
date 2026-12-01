@@ -849,10 +849,26 @@ static void fetch_task(void *arg) {
     log_memory("image download start");
 
     char msg[64];
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool reserved = epd420_begin_image();
+    if (!reserved) {
+        result.code = "busy";
+        result.message = "the e-paper is refreshing; retry when it finishes";
+    }
+#endif
 #if IMAGE_FETCH_HTTP
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool opened = reserved && (f->vm ? vm_open(f, &result, msg, sizeof(msg)) :
+                                       http_open(f, &result, msg, sizeof(msg)));
+#else
     bool opened = f->vm ? vm_open(f, &result, msg, sizeof(msg)) : http_open(f, &result, msg, sizeof(msg));
+#endif
+#else
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool opened = reserved && vm_open(f, &result, msg, sizeof(msg));
 #else
     bool opened = vm_open(f, &result, msg, sizeof(msg));   // start() refuses a URL
+#endif
 #endif
     if (opened) {
         int n = fetch_read(f, f->peek, sizeof(f->peek));
@@ -881,8 +897,10 @@ static void fetch_task(void *arg) {
         } else
 #endif
         {
+#if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
             // Show what arrived, even if the download broke off.
             led_status_draw_done();
+#endif
         }
         if (fail && f->timed_out) fail = "download timed out";
         if (fail) {
@@ -901,6 +919,13 @@ static void fetch_task(void *arg) {
     if (f->http) esp_http_client_cleanup(f->http);
 #endif
     free(f->body);
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    if (reserved && !epd420_finish_image(result.ok) && result.ok) {
+        result.ok = false;
+        result.code = "display_failed";
+        result.message = "e-paper refresh failed";
+    }
+#endif
 
     result.bytes = f->bytes;
     result.ms = (int)((esp_timer_get_time() - start) / 1000);

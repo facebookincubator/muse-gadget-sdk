@@ -29,6 +29,7 @@ enum Mg {
     static let cmdSupportedFeatures: UInt8 = 16
     static let cmdError: UInt8 = 25
     static let cmdStreamAudio: UInt8 = 29
+    static let cmdDeviceAction: UInt8 = 30
     static let cmdStreamVideo: UInt8 = 0x84
     static let cmdStartMic: UInt8 = 1, cmdStopMic: UInt8 = 2, cmdGesture: UInt8 = 11
     static let cmdAssistantState: UInt8 = 0x83
@@ -130,6 +131,10 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
     private var creditAvail: Int64 = 0, creditRecv: Int64 = 0
     /* Bench (-vbuf N): treat the gadget's ring as N bytes (frame caps, credits), to try a small gadget's limits on a big one. */
     var bufferOverride: Int64 = 0
+    /* Bench (-bench SECS): the receive throughput test, run on each connection once it's ready, whether or not
+     * the gadget shows video (one without video never reports capabilities). */
+    var benchSecs = 0
+    private var benchOn = false, benchRefused = false   /* a test running; the gadget refused its start (under lock) */
     private var maxAhead: Int64 = 16384
     private var bufferSize: Int64 = 65536
     private var lastRecv: Int64 = -1, lastRecvMs: Int64 = 0
@@ -562,6 +567,9 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         sendControl(Data([Mg.cmdRequestStatus]))
         sendControl(Data([Mg.cmdStreamVideo, Mg.vRequestCapabilities]))
         listener?.onStatus("Connected to \(perName) over BLE")
+        if benchSecs > 0 {
+            benchReceive(benchSecs)
+        }
     }
 
     /* The gadget's GAP name read after connecting (it replaces iOS's cached one). */
@@ -735,6 +743,11 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         if cmd == Mg.cmdError {
             let forCmd = v.count > 1 ? Int(v[1]) : -1, code = TokenProof.errorCode(v)
             mlog("device error for command \(forCmd) code \(code)")
+            if forCmd == Int(Mg.cmdDeviceAction) {
+                lock.lock()
+                benchRefused = benchRefused || benchOn   /* busy; the bench is this app's only device_action */
+                lock.unlock()
+            }
             if forCmd == Int(Self.cmdSetSettings) {
                 askSpeakerVolume()   /* show what the gadget kept */
             }
@@ -1071,20 +1084,42 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         return out
     }
 
-    /* Bench: device_action throughput_test receive for secs; writes as fast as iOS takes them. */
+    /* Bench: device_action throughput_test receive for secs (1-65535) on this connection; writes as fast as iOS
+     * takes them. The gadget times the test from its start, so the clock starts once this thread has written it,
+     * just before the first test packet; the gadget reports when the time is up. */
     func benchReceive(_ secs: Int) {
+        lock.lock()
+        let ep = epoch
+        lock.unlock()
         Thread.detachNewThread { [self] in
-            sendControl(Data([30, 11, 2, UInt8(secs & 0xff), UInt8(secs >> 8)]))
-            sendControl(Data([Mg.cmdChangeDataType, 20]))
             Thread.sleep(forTimeInterval: 1.5)
             lock.lock()
-            let ep = epoch, per0 = per, data0 = data
+            let per0 = per, control0 = control, data0 = data, same = epoch == ep
+            if same {
+                benchOn = true
+                benchRefused = false
+            }
             lock.unlock()
-            guard let p = per0, let d = data0 else { return }
-            let n = min(writeMax, p.maximumWriteValueLength(for: .withoutResponse))
-            let end = nowMs() + Int64(secs) * 1000, t0 = nowMs()
+            guard same, let p = per0, let c = control0, let d = data0 else { return }
+            defer {
+                lock.lock()
+                benchOn = false
+                lock.unlock()
+            }
+            func refused() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return benchRefused
+            }
+            let n = max(4, min(writeMax, p.maximumWriteValueLength(for: .withoutResponse)))   /* the sequence number */
+            let start = Data([Mg.cmdDeviceAction, 11, 2, UInt8(secs & 0xff), UInt8((secs >> 8) & 0xff)])
+            guard writeData(p, c, start, epoch: ep), writeData(p, c, Data([Mg.cmdChangeDataType, 20]), epoch: ep) else {
+                mlog("bench: the start wasn't written")
+                return
+            }
+            let t0 = nowMs(), end = t0 + Int64(secs) * 1000
             var bytes = 0, seq = 0
-            while nowMs() < end {
+            while nowMs() < end && !refused() {
                 var b = Data(count: n)
                 for i in 0..<n {
                     b[i] = i < 4 ? UInt8((seq >> (8 * i)) & 0xff) : UInt8((seq + i - 4) & 0xff)
@@ -1096,8 +1131,8 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
                 seq += 1
             }
             let ms = nowMs() - t0
-            mlog("bench: phone wrote \(bytes) bytes in \(ms) ms = \(Int64(bytes) * 8 / max(1, ms)) kb/s")
-            sendControl(Data([30, 11, 0]))
+            mlog(refused() ? "bench: the gadget refused the test (busy)"
+                 : "bench: phone wrote \(bytes) bytes in \(ms) ms = \(Int64(bytes) * 8 / max(1, ms)) kb/s")
         }
     }
 

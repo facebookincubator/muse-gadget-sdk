@@ -1376,7 +1376,6 @@ static void reset_connection(mg_proto_t *p)
     /* A held live turn outlives the link, for the clip queue (asked before its format goes). */
     bool keep_held = p->capq.held_turn && MG_HELD_TURN_DROP_QUEUES && mg_proto_held_turn_queueable(p);
     p->tp.mode = 0;   /* a throughput test ends with the connection, unreported */
-    p->tp.armed = false;
     p->stops_owed = 0;
     proof_reset(p);
     mg_token_proof_wipe(&p->proof_out, sizeof(p->proof_out));
@@ -3177,7 +3176,9 @@ static void data_in(mg_proto_t *p, const uint8_t *d, size_t n)
         return;
     }
     if (p->tp.mode == mg_throughput_test_receive) {
-        if (p->tp.armed && !tp_expired(p)) {
+        /* Counted while the client's selection is throughput_test, whether it came before or after the start
+         * (mg_ble applies change_data_type on the host task, the start on the worker), as on Zephyr. */
+        if (p->rx_type == mg_data_type_throughput_test && !tp_expired(p)) {
             mg_tp_account(&p->tp.c, d, n, now_ms(p));
         }
         return;
@@ -3991,7 +3992,6 @@ static void tp_finish(mg_proto_t *p, bool report)
         p->tp.last = p->tp.mode;
     }
     p->tp.mode = 0;
-    p->tp.armed = false;
     if (report) {
         uint8_t m[19];
         send_control(p, m, mg_tp_report(&p->tp.c, m));
@@ -4160,7 +4160,6 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
     }
     memset(&p->tp.c, 0, sizeof(p->tp.c));
     p->tp.mode = dir;
-    p->tp.armed = false;
     p->tp.seq = 0;
     p->tp.start_ms = now_ms(p);
     p->tp.duration_ms = n >= 4 ? 1000u * (uint32_t)(a[2] | a[3] << 8) : 0;
@@ -4374,9 +4373,6 @@ static void cmd_change_data_type(mg_proto_t *p, const uint8_t *d, size_t n)
     uint8_t type = d[1];
     if (type == mg_data_type_framed && p->framed) {
         return;   /* already framed: a repeated selection is a no-op (mgcommands.h) */
-    }
-    if (type == mg_data_type_throughput_test && p->tp.mode == mg_throughput_test_receive) {
-        p->tp.armed = true;
     }
     if (p->rx_hold) {
         /* The episode after a device end is over: what it discarded, told once. */

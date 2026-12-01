@@ -399,7 +399,7 @@ bool muse_bootguard_enter_safe(const char *why)
     muse_bootguard_rec_button(&s_rec);
     ESP_LOGW(TAG, "%s: restarting into SAFE mode (the user's key hold)", why);
     vTaskDelay(pdMS_TO_TICKS(200));   /* the line reaches the log first */
-    muse_restart(MUSE_RESTART_SAFE_ON);
+    muse_restart_soon(MUSE_RESTART_SAFE_ON);
     return true;
 #else
     (void)why;
@@ -415,7 +415,7 @@ bool muse_bootguard_leave_safe(const char *why)
     muse_bootguard_reenable();
     ESP_LOGW(TAG, "leaving SAFE mode (%s): Muse on, restarting normally", why);
     vTaskDelay(pdMS_TO_TICKS(200));   /* the line reaches the log first */
-    muse_restart(MUSE_RESTART_SAFE_OFF);
+    muse_restart_soon(MUSE_RESTART_SAFE_OFF);   /* also from Link's button task */
     return true;
 }
 
@@ -482,7 +482,7 @@ void muse_bootguard_entry_watch(bool (*key_down)(void))
         return;   /* SAFE's own watch takes the entry hold there (muse_bootguard_keys_step) */
     }
     /* Internal stack, like the SAFE watch: it may restart the chip. */
-    if (xTaskCreate(entry_watch_task, "safe_entry", 2560, (void *)key_down, 2, NULL) != pdPASS) {
+    if (xTaskCreate(entry_watch_task, "safe_entry", MUSE_RESTART_TASK_STACK, (void *)key_down, 2, NULL) != pdPASS) {
         ESP_LOGE(TAG, "no SAFE entry watch");
     }
 #else
@@ -504,7 +504,7 @@ void muse_bootguard_safe_watch(bool (*key_down)(void), void (*cue)(void))
     w->key_down = key_down;
     w->cue = cue;
     /* Internal stack: it restarts the chip (muse_restart maps nothing, but stays out of PSRAM like the console). */
-    if (xTaskCreate(safe_watch_task, "safe_key", 2560, w, 2, NULL) != pdPASS) {
+    if (xTaskCreate(safe_watch_task, "safe_key", MUSE_RESTART_TASK_STACK, w, 2, NULL) != pdPASS) {
         free(w);
         ESP_LOGE(TAG, "SAFE mode: no key watch");
     }

@@ -215,7 +215,7 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
         mic = Extras.string("mic")
         airSet = Extras.has("air")
         air = Extras.int("air", air)
-        benchSecs = Extras.int("bench", 0)
+        benchSecs = max(0, min(65535, Extras.int("bench", 0)))   /* the test's uint16 seconds */
         l2cap = Extras.bool("l2cap", false)
         tone = Extras.bool("tone", false)
         toneCodec = Extras.string("tonecodec")
@@ -307,6 +307,7 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
             let g = GadgetLink(listener: self)
             g.airCap = Int64(air)
             g.bufferOverride = Int64(Extras.int("vbuf", 0))   /* bench: a small gadget's ring */
+            g.benchSecs = benchSecs   /* bench: the throughput test, once the link is ready */
             g.writeMax = wmax
             g.useL2cap = l2cap
             /* The token proof with the key pasted for the gadget (UI tab), every connection; only the
@@ -463,6 +464,10 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
 
     private func startStream() {
         guard !grant.closed else { return }   /* Disconnect: nothing starts until a gadget is picked */
+        if bleLink != nil && benchSecs > 0 {
+            mlog("bench: no stream on this connection")   /* the throughput test has the link to itself */
+            return
+        }
         if ui.active {
             let mine = userStart
             ui.setSource(.off)
@@ -944,15 +949,14 @@ final class MainViewController: UIViewController, VideoLinkListener, CameraSink,
             }
             wakeClipWorker()
             bleLink?.askSpeakerVolume()
+            if bleLink != nil && benchSecs > 0 {
+                return   /* a bench connection streams and plays nothing; its test started with the link */
+            }
             if let g = bleLink, tone, !g.audioOn() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     self.startMic()
                     self.toggleTone()
                 }
-            }
-            if let g = bleLink, benchSecs > 0 {
-                g.benchReceive(benchSecs)
-                return
             }
             if link is GadgetLink {
                 ui.gadgetChosen(address: link.connectedAddress(), name: link.gadgetName())

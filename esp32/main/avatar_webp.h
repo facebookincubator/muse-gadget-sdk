@@ -13,6 +13,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* The most avatar_webp_decode takes: output edge (opaque) and source edge. */
+#define AVATAR_WEBP_MAX_EDGE 466
+#define AVATAR_WEBP_MAX_SOURCE 2048
+
 typedef struct {
     uint16_t *pixels;
     int width, height;

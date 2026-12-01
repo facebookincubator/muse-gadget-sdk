@@ -220,7 +220,7 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
                 raise ConnectionError("temporary network failure")
             return device_ws
 
-        monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+        monkeypatch.setattr("musegadget.link_client._connect_within_origin", lambda: connect)
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             lamp = Lamp(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
             path = Path(tmp) / "mg.sock"

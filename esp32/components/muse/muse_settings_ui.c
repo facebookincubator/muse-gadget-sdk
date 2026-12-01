@@ -912,7 +912,7 @@ __attribute__((weak)) const char *muse_settings_ui_last_reset(void)
 
 __attribute__((weak)) void muse_settings_ui_restart(void)
 {
-    muse_restart(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one */
+    muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off LVGL's stack */
 }
 
 /* ---------- navigation ---------- */

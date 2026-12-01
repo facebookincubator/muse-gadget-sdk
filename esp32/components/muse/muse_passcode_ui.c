@@ -637,7 +637,9 @@ static void on_pad(lv_event_t *e)
     s_t_touch = now_ms();
     int ev[MUSE_PASS_EV_MAX];
     int n = 0;
-    int was = s_st.under;
+    /* Only a stroke in progress has a key under it: a cleared s_st (the keypad
+     * just opened, or a submit) reads under = 0, which would linger key 0. */
+    int was = s_st.down ? s_st.under : -1;
     if (code == LV_EVENT_PRESSED) {
         s_ignore_stroke = s_busy || s_wrong_phase == 1;
         if (s_ignore_stroke) return;

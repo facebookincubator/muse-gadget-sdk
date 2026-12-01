@@ -26,6 +26,11 @@ boot's reset reason can be trusted: a watchdog reset is a real one.
   restart is planned on the ESP-Mosaico, then restarts. A reboot out of a
   failure (a stuck panel, a BLE stack that won't stop) stays a plain
   `esp_restart()`, so a loop of them still counts as one.
+- It runs on its caller's stack (the pre step, a log line and the shutdown
+  handlers: about 2.8 KB on the S3), so only a task sized for it
+  (`MUSE_RESTART_TASK_STACK`) calls it. Every other caller (a timer callback,
+  the BLE host, a console, key watch or UI task) uses `muse_restart_soon(why)`:
+  the restart task runs it at once (`tests/test_restart_stack.py`).
 - `esp_reset_reason()` is wrapped (`-Wl,--wrap`) for the whole image: an RTC
   watchdog reset right after a marked restart reads as a software restart;
   any other watchdog reset, and task or interrupt watchdogs and panics always,

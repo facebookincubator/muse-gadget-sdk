@@ -229,7 +229,7 @@ struct stream_t {
     int status;
     int msg;                 /* K_TTS: index into the turn's messages */
     char *line;              /* NDJSON line / buffered body */
-    size_t cap;              /* line's size: NDJSON_LINE_MAX, grown for long event lines */
+    size_t cap;              /* line's size: NDJSON_LINE_MAX, grown for a long event line, then shrunk back */
     size_t len;
     bool overflow;
 };
@@ -703,8 +703,13 @@ static int ws_upgrade(esp_tls_t *tls, const char *vm_id, const char *token)
             break;
         }
     }
-    if (have >= 12 && !memcmp(hdr, "HTTP/", 5)) {
-        status = atoi(hdr + 9);
+    /* The status line's 3 digits, from the bytes read only: hdr has no NUL
+     * and a response can fill all of it (as Link's noise_upgrade_status_code,
+     * main/noise_upgrade.h). */
+    const char *code = hdr + 9;
+    if (have >= 12 && !memcmp(hdr, "HTTP/", 5) && code[0] >= '0' && code[0] <= '9' && code[1] >= '0' &&
+        code[1] <= '9' && code[2] >= '0' && code[2] <= '9') {
+        status = (code[0] - '0') * 100 + (code[1] - '0') * 10 + (code[2] - '0');
     }
     free(hdr);
     return status;
@@ -769,6 +774,21 @@ static stream_t *find_stream(int64_t id)
 static bool alive(const stream_t *s, int64_t id)
 {
     return s->kind != K_NONE && s->id == id;
+}
+
+/* A long event line doubles its buffer (feed_lines()); between lines it goes
+ * back to NDJSON_LINE_MAX, so one long reply doesn't hold PSRAM until reboot.
+ * Only when empty: a shrink that fails keeps the larger buffer. */
+static void shrink_line(stream_t *s)
+{
+    if (s->len || s->cap <= NDJSON_LINE_MAX) {
+        return;
+    }
+    char *small = static_cast<char *>(heap_caps_realloc(s->line, NDJSON_LINE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (small) {
+        s->line = small;
+        s->cap = NDJSON_LINE_MAX;
+    }
 }
 
 static void close_stream(stream_t *s)
@@ -840,6 +860,7 @@ static int64_t open_stream(kind_t kind, const char *verb, const char *path, cons
     slot->msg = -1;
     slot->len = 0;
     slot->overflow = false;
+    shrink_line(slot);   /* a stream ended inside a long line's handler kept its buffer */
     ESP_LOGI(TAG, "stream %lld: %s %s", (long long)id, verb, path);
     return id;
 }
@@ -881,6 +902,8 @@ static void disconnect(const char *why)
     s_conn = conn_t{};
     for (auto &s : s_streams) {
         s.kind = K_NONE;
+        s.len = 0;
+        shrink_line(&s);   /* not held while disconnected */
     }
     s_connected = false;
 #if CONFIG_MUSE_REALTIME_VOICE
@@ -2498,6 +2521,7 @@ static void feed_lines(stream_t *s, const uint8_t *data, size_t len, void (*fn)(
         }
         s->len = 0;
         s->overflow = false;
+        shrink_line(s);
     }
 }
 

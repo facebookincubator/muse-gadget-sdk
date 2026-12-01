@@ -456,7 +456,7 @@ static void restart(void)
     muse_state_set_level(0);
     muse_state_set_caption("RESTARTING...");
     vTaskDelay(pdMS_TO_TICKS(GOODBYE_MS));
-    muse_restart(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one */
+    muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off the input task's stack */
 }
 
 static void set_asleep(bool asleep, const char *why)
@@ -2077,7 +2077,8 @@ static bool console_command(char *line, bool whole)
         printf("@restart\n");
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(100));
-        muse_restart(MUSE_RESTART_CONSOLE);   /* bench: a clean restart without the USB reset lines */
+        muse_restart_soon(MUSE_RESTART_CONSOLE);   /* bench: a clean restart without the USB reset lines */
+        return true;
     }
     if (!strcmp(line, "restart=0") || !strcmp(line, "restart=1")) {
         /* The same from a task on that core, 300 ms later (after an RPC's answer). */
@@ -3014,7 +3015,8 @@ static bool safe_console_line(const char *line)
     if (!strcmp(line, "restart")) {
         printf("@restart\n");
         fflush(stdout);
-        muse_restart(MUSE_RESTART_CONSOLE);
+        muse_restart_soon(MUSE_RESTART_CONSOLE);
+        return true;
     }
     if (s_safe_hook && s_safe_hook(line)) {
         return true;
@@ -3045,7 +3047,9 @@ static void safe_serial_task(void *arg)
 esp_err_t muse_input_safe_console_start(void)
 {
     /* Internal stack, as the console's (muse_stack.h). */
-    return xTaskCreate(safe_serial_task, "muse_safe_con", 3072, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_FAIL;
+    return xTaskCreate(safe_serial_task, "muse_safe_con", MUSE_RESTART_TASK_STACK, NULL, 5, NULL) == pdPASS
+               ? ESP_OK
+               : ESP_FAIL;
 }
 
 bool muse_input_console_line(char *line)

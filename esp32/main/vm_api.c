@@ -44,13 +44,14 @@ static char s_sdk_token[64];
 // Backoff doubles between the four attempts: 500ms, 1s, 2s.
 #define MAX_FETCH_ATTEMPTS 4
 #define INITIAL_BACKOFF_MS 500
+#define MAX_REDIRECTS 5   // followed within the origin, per attempt
 
 typedef struct {
     char *buf;
     size_t len;
     size_t cap;
-    const char *auth_header;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
+    bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -109,25 +110,20 @@ static bool http_origin(esp_http_client_handle_t client, char *out, size_t cap) 
     return true;
 }
 
+// Points the client at the 3xx's target, sending nothing, and says whether the
+// target is in the same origin. noinline keeps its buffers off the stack while
+// a request (TLS handshake included) runs.
+static __attribute__((noinline)) bool redirect_within_origin(esp_http_client_handle_t client) {
+    char before[384], after[384];
+    return http_origin(client, before, sizeof(before))
+           && esp_http_client_set_redirection(client) == ESP_OK
+           && http_origin(client, after, sizeof(after)) && strcasecmp(before, after) == 0;
+}
+
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
     if (evt->event_id == HTTP_EVENT_REDIRECT && r) {
-        char before[384], after[384];
-        bool have_origin = http_origin(evt->client, before, sizeof(before));
-        // Remove first: set_redirection schedules the next request even if
-        // this event callback subsequently returns an error.
-        if (r->auth_header && *r->auth_header
-            && esp_http_client_delete_header(evt->client, "Authorization") != ESP_OK) {
-            return ESP_FAIL;
-        }
-        if (esp_http_client_set_redirection(evt->client) != ESP_OK) return ESP_FAIL;
-        if (!have_origin || !http_origin(evt->client, after, sizeof(after))
-            || strcasecmp(before, after) != 0) {
-            r->auth_header = NULL;
-        }
-        if (r->auth_header && *r->auth_header) {
-            return esp_http_client_set_header(evt->client, "Authorization", r->auth_header);
-        }
+        r->redirected = true;
         return ESP_OK;
     }
     if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key
@@ -183,7 +179,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
                      const char *auth_header, const char *body,
                      resp_buf_t *resp, int *status_out) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
-    *resp = (resp_buf_t){ .auth_header = auth_header };
+    *resp = (resp_buf_t){0};
     *status_out = 0;
 
     esp_http_client_config_t cfg = {
@@ -215,8 +211,14 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) { if (transport) esp_transport_destroy(transport); return VM_API_ERR_FAILED; }
 
-    if (auth_header && *auth_header) {
-        esp_http_client_set_header(client, "Authorization", auth_header);
+    // A request without the header gets a 401, which on mint or refresh unpairs.
+    // (set_header reports a failed copy only when it adds the header.)
+    if (auth_header && *auth_header
+        && esp_http_client_set_header(client, "Authorization", auth_header) != ESP_OK) {
+        ESP_LOGE(TAG, "couldn't set the Authorization header");
+        esp_http_client_cleanup(client);
+        if (transport) esp_transport_destroy(transport);
+        return VM_API_ERR_FAILED;
     }
     esp_http_client_set_header(client, "X-API-Version", "1.0.0");
     if (body) {
@@ -224,10 +226,33 @@ static int http_json(const char *url, esp_http_client_method_t method,
         esp_http_client_set_post_field(client, body, (int)strlen(body));
     }
 
-    esp_err_t err = esp_http_client_perform(client);
-    *status_out = esp_http_client_get_status_code(client);
+    // esp_http_client follows no redirect itself (disable_auto_redirect). One
+    // within the origin is followed here once the 3xx has been read; one to
+    // another origin is refused, so neither the token nor the body goes there.
+    esp_err_t err;
+    bool unfollowed = false;
+    for (int hops = 0;; hops++) {
+        // The status can be the last request's when this one fails early, so a
+        // redirect is told by ESP-IDF's event for this request.
+        resp->redirected = false;
+        err = esp_http_client_perform(client);
+        *status_out = esp_http_client_get_status_code(client);
+        if (!resp->redirected) break;
+        // A 3xx whose body didn't all arrive is still a redirect: not followed.
+        if (err != ESP_OK || hops == MAX_REDIRECTS || !redirect_within_origin(client)) {
+            unfollowed = true;
+            break;
+        }
+        resp->len = 0;   // the 3xx's own body
+        resp->date_s = 0;
+    }
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
+
+    if (unfollowed) {   // final: the 3xx status isn't retried
+        ESP_LOGW(TAG, "HTTP %d: not following the redirect", *status_out);
+        return VM_API_ERR_FAILED;
+    }
 
     // Check HTTP status first — esp_http_client_perform returns
     // ESP_ERR_NOT_SUPPORTED on 401 responses (authentication challenge),
@@ -314,38 +339,53 @@ static char *make_device_body(const char *device_id) {
     return body;
 }
 
-static int make_bearer(const char *token, char *out, size_t out_cap) {
-    if (!token || !*token || !out || out_cap == 0) return VM_API_ERR_FAILED;
-    int n = snprintf(out, out_cap, "Bearer %s", token);
-    if (n < 0 || n >= (int)out_cap) {
-        ESP_LOGE(TAG, "auth token too long");
-        return VM_API_ERR_FAILED;
+// The longest Authorization header sent, terminator included.
+#define AUTH_HEADER_MAX 2048
+
+// "<prefix><token>" on the heap, or NULL. The header stays live through the
+// whole request, TLS handshake and any proxy CONNECT included, so a 2 KB stack
+// buffer for it pushed main and muse_vm past their 8 KB stacks behind a proxy.
+static char *make_auth_header(const char *prefix, const char *token, const char *what) {
+    size_t prefix_len = strlen(prefix), token_len = strlen(token);
+    if (prefix_len + token_len + 1 > AUTH_HEADER_MAX) {
+        ESP_LOGE(TAG, "%s too long", what);
+        return NULL;
     }
-    return 0;
+    char *out = malloc(prefix_len + token_len + 1);
+    if (!out) {
+        ESP_LOGE(TAG, "auth header allocation failed");
+        return NULL;
+    }
+    memcpy(out, prefix, prefix_len);
+    memcpy(out + prefix_len, token, token_len + 1);
+    return out;
 }
 
-static int make_refresh_bearer(const char *refresh_token, char *out, size_t out_cap) {
-    if (!refresh_token || !*refresh_token || !out || out_cap == 0) {
-        return VM_API_ERR_FAILED;
-    }
+static void free_auth_header(char *header) {
+    if (!header) return;
+    volatile char *p = header;
+    while (*p) *p++ = 0;
+    free(header);
+}
+
+static char *make_bearer(const char *token) {
+    if (!token || !*token) return NULL;
+    return make_auth_header("Bearer ", token, "auth token");
+}
+
+static char *make_refresh_bearer(const char *refresh_token) {
+    if (!refresh_token || !*refresh_token) return NULL;
     const char *raw = strrchr(refresh_token, ':');
     raw = raw ? raw + 1 : refresh_token;
-    if (!*raw) return VM_API_ERR_FAILED;
-    int n = snprintf(out, out_cap, "Bearer hatch_refresh:%s", raw);
-    if (n < 0 || n >= (int)out_cap) {
-        ESP_LOGE(TAG, "refresh token too long");
-        return VM_API_ERR_FAILED;
-    }
-    return 0;
+    if (!*raw) return NULL;
+    return make_auth_header("Bearer hatch_refresh:", raw, "refresh token");
 }
 
 int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
     if (!access_token || !out || max <= 0) return VM_API_ERR_FAILED;
 
-    char auth_header[2048];
-    if (make_bearer(access_token, auth_header, sizeof(auth_header)) != 0) {
-        return VM_API_ERR_FAILED;
-    }
+    char *auth_header = make_bearer(access_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
 
     char url[320];
     make_api_url(url, sizeof(url), FETCH_PATH);
@@ -353,6 +393,7 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
     resp_buf_t resp = {0};
     int rc = http_json_with_retries(url, HTTP_METHOD_GET, auth_header, NULL,
                                     &resp, NULL);
+    free_auth_header(auth_header);
     if (rc != 0) return rc;
 
     cJSON *root = cJSON_ParseWithLength(resp.buf, resp.len);
@@ -479,13 +520,12 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
     }
     *out = (vm_device_tokens_t){0};
 
-    char auth_header[2048];
-    if (make_bearer(access_token, auth_header, sizeof(auth_header)) != 0) {
-        return VM_API_ERR_FAILED;
-    }
+    char *auth_header = make_bearer(access_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
     char *body = make_device_body(device_id);
     if (!body) {
         ESP_LOGE(TAG, "device_id body allocation failed");
+        free_auth_header(auth_header);
         return VM_API_ERR_FAILED;
     }
     char url[320];
@@ -495,6 +535,7 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
     int status = 0;
     int rc = http_json_with_retries(url, HTTP_METHOD_POST, auth_header, body,
                                     &resp, &status);
+    free_auth_header(auth_header);
     cJSON_free(body);
     if (rc != 0) return revoked_if_401(rc, status);
     rc = parse_token_pair(&resp, out);
@@ -533,7 +574,6 @@ int vm_api_refresh_device_token(const char *access_token,
     *out = (vm_device_tokens_t){0};
     if (method) *method = VM_TOKEN_REFRESH_NONE;
 
-    char auth_header[2048];
     int status = 0;
     // Treated as "the access leg already failed" when the caller skips it, so
     // the fall-through to the refresh leg below is the same code path either
@@ -542,10 +582,10 @@ int vm_api_refresh_device_token(const char *access_token,
     bool access_leg_401 = true;
 
     if (have_access) {
-        if (make_bearer(access_token, auth_header, sizeof(auth_header)) != 0) {
-            return VM_API_ERR_FAILED;
-        }
+        char *auth_header = make_bearer(access_token);
+        if (!auth_header) return VM_API_ERR_FAILED;
         rc = do_refresh(auth_header, device_id, out, &status);
+        free_auth_header(auth_header);
         if (rc == 0) {
             if (method) *method = VM_TOKEN_REFRESH_ACCESS_TOKEN;
             ESP_LOGI(TAG, "device token refreshed via access token");
@@ -562,10 +602,10 @@ int vm_api_refresh_device_token(const char *access_token,
     }
 
     ESP_LOGI(TAG, "access token rejected, trying refresh token");
-    if (make_refresh_bearer(refresh_token, auth_header, sizeof(auth_header)) != 0) {
-        return VM_API_ERR_FAILED;
-    }
+    char *auth_header = make_refresh_bearer(refresh_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
     rc = do_refresh(auth_header, device_id, out, &status);
+    free_auth_header(auth_header);
     if (rc == 0) {
         if (method) *method = VM_TOKEN_REFRESH_REFRESH_TOKEN;
         ESP_LOGI(TAG, "device token refreshed via refresh token");

@@ -222,6 +222,19 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #else
 #define WS_RX_BUF_SIZE (SMALL_CONTROL_SESSION ? 17 * 1024 : WS_BUF_SIZE)
 #endif
+// The Cardputer ADV decrypts each inbound frame in place in rx_buf rather than
+// into a tf_scratch of its own: without PSRAM, three 17 KB blocks beside Wi-Fi,
+// TLS and the display didn't fit ("session buffer alloc failed" after the
+// WebSocket upgrade), and 12 KB frames, as on the AtomS3, cut Muse's ~16 KB
+// reply frames ("REPLY TOO LONG"). The payload starts at rx_buf[0] and is
+// dispatched before the next read, and mbedtls's AES-GCM decrypts in place, as
+// it does TLS records. A frame that can't be decoded ends the session, so
+// nothing retries the payload it overwrote.
+#if SMALL_CONTROL_SESSION && CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+#define INBOUND_IN_PLACE 1
+#else
+#define INBOUND_IN_PLACE 0
+#endif
 
 static char s_node_id[64];
 // A frame too big for this board's buffers is ending the session.
@@ -289,6 +302,34 @@ static void release_stack(void) {
 static void reserve_stack(void) {}
 static void release_stack(void) {}
 #endif
+
+#if INBOUND_IN_PLACE
+extern "C" {
+#include "config_store.h"
+}
+// On the Cardputer ADV the session's buffers are taken once, from
+// noise_ctrl_init() on a set-up board's boot while internal RAM is still
+// whole, and kept for every session. Taken per session, they failed once the heap had fragmented: with
+// 84 KB free and no block over 31 KB, there were no two 17 KB blocks for
+// rx_buf and sr_scratch, and every reconnect failed (97 times in five minutes
+// on one unit). On PSRAM boards reserve_stack() holds the session task's
+// stack the same way.
+static uint8_t *s_keep_ws, *s_keep_rx, *s_keep_svc, *s_keep_env, *s_keep_sr;
+static bool keep_session_buffers(void) {
+    if (!s_keep_rx) s_keep_rx = static_cast<uint8_t *>(
+        heap_caps_malloc(WS_RX_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_sr) s_keep_sr = static_cast<uint8_t *>(
+        heap_caps_malloc(SVC_FRAME_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_ws) s_keep_ws = static_cast<uint8_t *>(heap_caps_aligned_alloc(
+        WS_HEADROOM, WS_HEADROOM + WS_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_svc) s_keep_svc = static_cast<uint8_t *>(
+        heap_caps_malloc(OUT_SVC_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_keep_env) s_keep_env = static_cast<uint8_t *>(
+        heap_caps_malloc(OUT_ENV_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    return s_keep_rx && s_keep_sr && s_keep_ws && s_keep_svc && s_keep_env;
+}
+#endif
+
 static SemaphoreHandle_t s_connect_mutex = nullptr;
 // Only the single Noise session task advances this nonzero generation.
 static noise_ctrl_session_generation_t s_session_generation_counter = 0;
@@ -1209,6 +1250,7 @@ struct req_op {
     int64_t opened_us;   // Open: when noise_ctrl_req_open() made it (the 10 s wait counts from there)
     bool resent;         // Open: re-sent after a session's unasked end (once only)
     noise_ctrl_req_hdr_cb hdr_cb;   // Open: the response head's headers (nullptr: not wanted)
+    bool gadget_api;     // Open: the request goes to the Gadget API, not the daemon
 };
 
 // The BLE device session keeps what a GET or HEAD request sent (its Open and
@@ -1233,7 +1275,16 @@ struct req_stream {
     bool resent;         // this is the re-send: a second unasked end fails it
     int64_t opened_us;
     noise_ctrl_req_hdr_cb hdr_cb;   // the response head's headers, before cb (nullptr: none)
+    bool gadget_api;     // every frame of the stream, a re-send's too, names the service its open did
 };
+
+static ServiceType req_service(bool gadget_api) {
+    return gadget_api ? ServiceType::Gadget : ServiceType::Daemon;
+}
+
+static int64_t req_open_on(bool gadget_api, const char *verb, const char *path,
+                           const char *const *headers, bool end_body,
+                           noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx);
 
 static QueueHandle_t s_req_q = nullptr;
 static std::atomic<uint32_t> s_req_next_id{REQ_STREAM_BASE};
@@ -1337,7 +1388,7 @@ static int req_streams_requeue(int64_t *oldest_us) {
         if (body_len) memcpy(body, s->replay + s->open_len, body_len);
         bool ok = true;
         if (body_len || (s->body_end && !s->open_end)) {
-            req_op b = {req_op_kind::Body, s->body_end, s->id, body, body_len, nullptr, nullptr, 0, false, nullptr};
+            req_op b = {req_op_kind::Body, s->body_end, s->id, body, body_len, nullptr, nullptr, 0, false, nullptr, false};
             s_req_queued_bytes += (int32_t)body_len;
             ok = xQueueSendToFront(s_req_q, &b, 0) == pdTRUE;
             if (!ok) {
@@ -1345,7 +1396,7 @@ static int req_streams_requeue(int64_t *oldest_us) {
                 free(body);
             }
         }
-        req_op o = {req_op_kind::Open, s->open_end, s->id, open, s->open_len, s->cb, s->ctx, s->opened_us, true, s->hdr_cb};
+        req_op o = {req_op_kind::Open, s->open_end, s->id, open, s->open_len, s->cb, s->ctx, s->opened_us, true, s->hdr_cb, s->gadget_api};
         s_req_queued_bytes += (int32_t)s->open_len;
         if (!ok || xQueueSendToFront(s_req_q, &o, 0) != pdTRUE) {
             s_req_queued_bytes -= (int32_t)s->open_len;
@@ -1387,7 +1438,7 @@ static bool req_open(esp_tls_t *tls, Session &session, req_op &op,
     req.headers = Span<const HeaderView>(hdrs, nh);
     req.end_body = op.end_body;
     auto sws = session.StartOutboundApplicationRequest(
-        ServiceType::Daemon, op.id, req,
+        req_service(op.gadget_api), op.id, req,
         ByteSpan(svc_scratch, OUT_SVC_SCRATCH),
         ByteSpan(env_scratch, OUT_ENV_SCRATCH));
     if (!sws.ok()) {
@@ -1402,6 +1453,7 @@ static bool req_open(esp_tls_t *tls, Session &session, req_op &op,
     slot->cb = op.cb;
     slot->ctx = op.ctx;
     slot->hdr_cb = op.hdr_cb;
+    slot->gadget_api = op.gadget_api;
     slot->resent = op.resent;
     slot->opened_us = op.opened_us;
     slot->open_end = op.end_body;
@@ -1446,7 +1498,7 @@ static bool req_pump_tx(esp_tls_t *tls, Session &session,
         chunk.data = ConstByteSpan(op.data, op.len);
         chunk.end_body = op.end_body;
         auto sws = session.StartOutboundBodyChunk(
-            ServiceType::Daemon, op.id, chunk,
+            req_service(s->gadget_api), op.id, chunk,
             ByteSpan(svc_scratch, OUT_SVC_SCRATCH),
             ByteSpan(env_scratch, OUT_ENV_SCRATCH));
         if (sws.ok()) {
@@ -1472,10 +1524,11 @@ static bool req_pump_tx(esp_tls_t *tls, Session &session,
             req_fail(s);
         }
     } else if (s) {
+        ServiceType service = req_service(s->gadget_api);
         req_clear(s);
         ResetView rv{ResetCode::Cancelled, StringView("cancelled")};
         auto sws = session.StartOutboundReset(
-            ServiceType::Daemon, op.id, rv,
+            service, op.id, rv,
             ByteSpan(svc_scratch, OUT_SVC_SCRATCH),
             ByteSpan(env_scratch, OUT_ENV_SCRATCH));
         if (sws.ok()) ok = flush_outbound(tls, session, ws_buf);
@@ -1799,8 +1852,8 @@ static char *build_register_json(void) {
                            "and the agent's name."
                          : "Clear the image and bring back the animation and "
                            "the agent's name.";
-        // 2 bits are four inks on the Waveshare 1.54G, four grays elsewhere.
-#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G
+        // These two panel families have four inks instead of four grays.
+#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G || CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
         bool inks4 = bits == 2;
 #else
         bool inks4 = false;
@@ -3025,6 +3078,16 @@ static session_result_t run_session(stack_monitor_t *stack) {
     // WS_HEADROOM in front of the payload for its frame header; the buffer is
     // cache-line aligned so the payload Noise seals in place is too.
     size_t ws_buf_size = WS_HEADROOM + WS_BUF_SIZE;
+#if INBOUND_IN_PLACE
+    if (keep_session_buffers()) {
+        ws_buf = s_keep_ws;
+        rx_buf = s_keep_rx;
+        svc_scratch = s_keep_svc;
+        env_scratch = s_keep_env;
+        tf_scratch = rx_buf;   // decrypted in place
+        sr_scratch = s_keep_sr;
+    }
+#else
     ws_buf = static_cast<uint8_t *>(heap_caps_aligned_alloc(
         WS_HEADROOM, ws_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!ws_buf) ws_buf = static_cast<uint8_t *>(heap_caps_aligned_alloc(
@@ -3050,6 +3113,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
     sr_scratch = static_cast<uint8_t *>(
         heap_caps_malloc(SVC_FRAME_SCRATCH, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!sr_scratch) sr_scratch = static_cast<uint8_t *>(malloc(SVC_FRAME_SCRATCH));
+#endif  // INBOUND_IN_PLACE
 
     if (!ws_buf || !rx_buf || !svc_scratch || !env_scratch
         || !tf_scratch || !sr_scratch) {
@@ -3217,7 +3281,13 @@ static session_result_t run_session(stack_monitor_t *stack) {
 
                 auto inbound = session.ProcessInboundWebSocketPayload(
                     ConstByteSpan(rx_buf, static_cast<size_t>(n)),
+#if INBOUND_IN_PLACE
+                    // The plaintext limit tf_scratch's size sets elsewhere.
+                    ByteSpan(tf_scratch, std::min(static_cast<size_t>(n),
+                                                  static_cast<size_t>(SVC_FRAME_SCRATCH))),
+#else
                     ByteSpan(tf_scratch, SVC_FRAME_SCRATCH),
+#endif
                     ByteSpan(sr_scratch, SVC_FRAME_SCRATCH),
                     Span<HeaderView>(hdr_storage, 16));
 
@@ -3437,6 +3507,16 @@ static session_result_t run_session(stack_monitor_t *stack) {
 cleanup:
     clear_pending_json_body(control_tx);
     drop_held_control_message();
+#if INBOUND_IN_PLACE
+    free(identity.body);
+    // Kept for the next session (keep_session_buffers); only the decrypted
+    // traffic they held is wiped.
+    if (rx_buf) memset(rx_buf, 0, WS_RX_BUF_SIZE);
+    if (sr_scratch) memset(sr_scratch, 0, SVC_FRAME_SCRATCH);
+    if (ws_buf) memset(ws_buf, 0, ws_buf_size);
+    if (svc_scratch) memset(svc_scratch, 0, OUT_SVC_SCRATCH);
+    if (env_scratch) memset(env_scratch, 0, OUT_ENV_SCRATCH);
+#else
     free(ws_buf);
     free(identity.body);
     free(rx_buf);
@@ -3444,6 +3524,7 @@ cleanup:
     free(env_scratch);
     free(tf_scratch);
     free(sr_scratch);
+#endif
     esp_tls_conn_destroy(tls);
 #if CONFIG_HOMEHUB_FAST_GCM
     fast_gcm_forget_all();   // this session's TLS and Noise keys
@@ -4621,6 +4702,13 @@ extern "C" void noise_ctrl_init(const char *node_id, const char *display_name,
     s_result_q = xQueueCreate(8, sizeof(pending_result));
     req_init();
     reserve_stack();
+#if INBOUND_IN_PLACE
+    // Not while unpaired: setup runs BLE beside Wi-Fi and a TLS connection,
+    // and the board restarts once it ends, before any session.
+    if (config_setup_complete() && !keep_session_buffers()) {
+        ESP_LOGW(TAG, "session buffers not reserved at boot; taking them at the first session");
+    }
+#endif
 }
 
 extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {
@@ -4765,6 +4853,25 @@ extern "C" int64_t noise_ctrl_req_open_hdr(const char *verb, const char *path,
                                            const char *const *headers, bool end_body,
                                            noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb,
                                            void *ctx) {
+    return req_open_on(false, verb, path, headers, end_body, cb, hdr_cb, ctx);
+}
+
+extern "C" int64_t noise_ctrl_req_open_gadget_api(const char *verb, const char *path,
+                                                  const char *const *headers, bool end_body,
+                                                  noise_ctrl_req_cb cb, void *ctx) {
+    return noise_ctrl_req_open_gadget_api_hdr(verb, path, headers, end_body, cb, nullptr, ctx);
+}
+
+extern "C" int64_t noise_ctrl_req_open_gadget_api_hdr(const char *verb, const char *path,
+                                                      const char *const *headers, bool end_body,
+                                                      noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb,
+                                                      void *ctx) {
+    return req_open_on(true, verb, path, headers, end_body, cb, hdr_cb, ctx);
+}
+
+static int64_t req_open_on(bool gadget_api, const char *verb, const char *path,
+                           const char *const *headers, bool end_body,
+                           noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx) {
     bool waits = false;
 #if CONFIG_MUSE_GADGET_BLE_SESSION
     // The BLE device session: a request made while it isn't ready (open, its
@@ -4796,7 +4903,7 @@ extern "C" int64_t noise_ctrl_req_open_hdr(const char *verb, const char *path,
     *p = '\0';
     int64_t id = s_req_next_id.fetch_add(1);
     req_op op = {req_op_kind::Open, end_body, id,
-                 reinterpret_cast<uint8_t *>(blob), len, cb, ctx, esp_timer_get_time(), false, hdr_cb};
+                 reinterpret_cast<uint8_t *>(blob), len, cb, ctx, esp_timer_get_time(), false, hdr_cb, gadget_api};
     if (!req_put(op, 0)) {
         free(blob);
         return 0;
@@ -4819,7 +4926,7 @@ extern "C" bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
     uint8_t *copy = static_cast<uint8_t *>(malloc(len ? len : 1));
     if (!copy) return false;
     if (len) memcpy(copy, data, len);
-    req_op op = {req_op_kind::Body, end_body, id, copy, len, nullptr, nullptr, 0, false, nullptr};
+    req_op op = {req_op_kind::Body, end_body, id, copy, len, nullptr, nullptr, 0, false, nullptr, false};
     int64_t deadline = esp_timer_get_time() + (int64_t)wait_ms * 1000;
     while (s_req_queued_bytes > 0
            && s_req_queued_bytes + (int32_t)len > REQ_QUEUE_BYTES) {
@@ -4840,7 +4947,7 @@ extern "C" bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
 
 extern "C" void noise_ctrl_req_cancel(int64_t id) {
     if (!s_req_q || id < REQ_STREAM_BASE) return;
-    req_op op = {req_op_kind::Cancel, false, id, nullptr, 0, nullptr, nullptr, 0, false, nullptr};
+    req_op op = {req_op_kind::Cancel, false, id, nullptr, 0, nullptr, nullptr, 0, false, nullptr, false};
     req_put(op, pdMS_TO_TICKS(100));
 }
 

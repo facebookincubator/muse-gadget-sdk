@@ -161,10 +161,12 @@ was turned on for), `-front YES`, `-fps`, `-kbps`, `-maxkbps`,
 `-adaptive NO`, `-size`, `-source camera|pattern|clip:<name>`, `-clip`,
 `-clipkbps`, `-playout`, `-codec h264|vp8`, `-sw hw|x264`, `-swpreset`,
 `-swparams`, `-pf 0`, `-live 0`, `-ahead`, `-behind`, `-latlog YES`,
-`-rateclip`, `-ratec`, `-tab gadget` (open on that tab). In Debug builds, `musegadgetstest://pick/<what>` (or the old `musegadgetscamera://`)
+`-rateclip`, `-ratec`, `-tab gadget` (open on that tab). In Debug builds with the bench marker
+(`Documents/bench`, below), `musegadgetstest://pick/<what>` (or the old `musegadgetscamera://`)
 does on the running app what tapping it does (`camera`, `pattern`, `clip:bunny`,
-`codec`, `stop`; for `xcrun devicectl device process launch --payload-url`);
-Release builds ignore it, since any app or web page can open a URL. The log
+`codec`, `stop`; for `xcrun devicectl device process launch --payload-url`), as
+Android's `--es pick` does with `files/bench`; without the marker, and in Release
+builds, it's ignored, since any app or web page can open a URL. The log
 (as Android's `MuseCam` tag) goes to Xcode's console, or to stdout with
 `xcrun devicectl device process launch --console ...`.
 
@@ -192,8 +194,9 @@ Audio tab (`Sources/BleTab.swift`) has the **Tone** (`-tone YES`,
 `-tonecodec lc3`: an SBC or LC3 loop played beside the video,
 interleaved with change_data_type), `-mic sbc|lc3` (the gadget's mic to
 `Documents/mic.<codec>`, also the Audio tab's Capture), the gadget's speaker
-volume, `-bench SECS`, `-l2cap YES`, `-air`, `-wmax`, `-vbuf BYTES` (treat
-the gadget's receive buffer as this small). Small gadgets get the same frame
+volume, `-bench SECS` (raw throughput, once the link is up, video or not;
+nothing streams or plays on that connection), `-l2cap YES`, `-air`, `-wmax`, `-vbuf BYTES` (treat the gadget's receive
+buffer as this small). Small gadgets get the same frame
 cap (half their buffer), x264 under 16 KB, clip frame rate and bitrate rules
 as on Android (its README, BLE).
 The tone loops in `Resources/` are copies of the Android app's assets (the

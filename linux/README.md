@@ -32,9 +32,9 @@ command.
 - **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5 or Zero 2 W. Other Linux
   computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
-  or later, Arch, [Fedora](docs/fedora.md), or openSUSE Tumbleweed or Leap 16,
-  already on your network. Debian/Ubuntu support 32-bit and 64-bit;
-  Arch/Fedora/openSUSE require x86_64 or aarch64.
+  or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
+  or Gentoo (with OpenRC), already on your network. Debian/Ubuntu support
+  32-bit and 64-bit; Arch/Fedora/openSUSE/Gentoo require x86_64 or aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
 - **An account with sudo** on the machine.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
@@ -68,11 +68,11 @@ bash install.sh --sdk-token mgst_… --proxy http://proxy.example:3128
 ```
 
 The installer uses the proxy for its own downloads and for pairing, and saves
-it for the service in `/etc/systemd/system/musegadget.service.d/`, in a file
-only root can read, since the URL can hold a password
-(`http://user:password@host:port`). Later runs reuse it. `--no-proxy HOSTS`
-lists hosts to reach directly, `--proxy none` removes the proxy, and
-`--uninstall` removes it too.
+it for the service in `/etc/systemd/system/musegadget.service.d/` (on
+OpenRC, `/etc/conf.d/musegadget`), in a file only root can read, since the
+URL can hold a password (`http://user:password@host:port`). Later runs reuse
+it. `--no-proxy HOSTS` lists hosts to reach directly, `--proxy none` removes
+the proxy, and `--uninstall` removes it too.
 
 Avoid a user name or password that needs percent-encoding in the URL, such
 as `p%40ss` for `p@ss`. websockets before 17.2, which the installer uses,
@@ -565,8 +565,11 @@ sudo musegadget pair                     # pair again
 bash install.sh --uninstall              # remove it (add --purge to forget the pairing)
 ```
 
-`doctor` checks saved pairing credentials, SDK token format, the systemd
-service, Bluetooth controller power, TCP connectivity to the default
+On OpenRC, use `sudo rc-service musegadget status` and
+`sudo tail -f /var/log/musegadget.log` instead.
+
+`doctor` checks saved pairing credentials, SDK token format, the systemd or
+OpenRC service, Bluetooth controller power, TCP connectivity to the default
 Muse API on port 443 (through the proxy, if one is set), and whether the
 system trust store is safe to use.
 Each check prints `OK`, `FAIL`, or `WARN` and a next step. It exits with code
