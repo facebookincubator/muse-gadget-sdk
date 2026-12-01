@@ -68,3 +68,15 @@ CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
 # if the default moves. (Renamed in IDF v6 from
 # CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY.)
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+# Pairing dies one stage past the setup tasks: after provision_v2, at stage
+# 'vm', the HTTPS request to Muse's VM fails with
+# mbedtls_ssl_setup -0x008D (PSA_ERROR_INSUFFICIENT_MEMORY), 'wifi:mem fail',
+# and the internal heap at 0K — same disease as the setup tasks, one stage
+# deeper. The TLS buffers themselves are already in PSRAM
+# (CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC in sdkconfig.defaults); what eats
+# internal RAM is the Wi-Fi driver's heap (dynamic RX/TX buffers) and lwIP's
+# pools/segments. Prefer PSRAM for both, falling back to internal RAM, the
+# same lever sdkconfig.defaults.esp32c5 uses for the C5. TCP windows stay
+# 16 KiB (cmake/validate_config.cmake forbids larger ones off the C5), so
+# this changes only where the buffers live, not their size.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

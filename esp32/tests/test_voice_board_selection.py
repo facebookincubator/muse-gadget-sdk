@@ -152,6 +152,15 @@ class VoiceBoardSelectionTests(unittest.TestCase):
         self.assertEqual(config_boards, set(PRODUCT_SOURCES) | {"UNSPECIFIED"})
         self.assertEqual(selector_boards, set(PRODUCT_SOURCES))
 
+    def test_satellite1_prefers_psram_for_wifi_and_lwip(self):
+        # Pairing died at stage 'vm': the HTTPS request to Muse's VM failed
+        # with mbedtls_ssl_setup -0x008D (out of memory) while the internal
+        # heap sat at 0K — the Wi-Fi driver's heap and lwIP's pools ate the
+        # last of it. The TLS buffers themselves are already in PSRAM, so
+        # the overlay has to move the Wi-Fi/lwIP heap there too.
+        text = (ROOT / "devices" / "sdkconfig.satellite1").read_text()
+        self.assertIn("CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y\n", text)
+
     def test_board_helper_syntax_usage_and_real_command_wiring(self):
         helper = ROOT / "tools" / "board.sh"
         subprocess.run(["bash", "-n", str(helper)], check=True, timeout=10)
