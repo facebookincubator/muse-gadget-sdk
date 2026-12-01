@@ -400,7 +400,6 @@ if(CONFIG_MUSE_BOARD_WXM_WG1200)
         "-Wl,--wrap=nvs_flash_erase"
         "-Wl,--wrap=nvs_open"
         "-Wl,--wrap=nvs_open_from_partition"
-        "-Wl,--wrap=esp_panic_handler"
     )
 endif()
 

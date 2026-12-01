@@ -35,6 +35,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/gpio_ll.h"
+#include "muse_crashrec.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "soc/gpio_sig_map.h"
@@ -133,15 +134,14 @@ void wxm_prepare_safe_restart_gpios(void)
     esp_rom_delay_us(100000);
 }
 
-void __real_esp_panic_handler(void *info);
-void IRAM_ATTR __wrap_esp_panic_handler(void *info)
+/* First in muse_restart's panic wrapper, the one the link allows. */
+void IRAM_ATTR muse_crashrec_board_panic(void)
 {
     esp_rom_gpio_connect_out_signal(GPIO_NUM_10, SIG_GPIO_OUT_IDX, false, false);
     gpio_ll_input_enable(&GPIO, GPIO_NUM_10);
     gpio_ll_output_enable(&GPIO, GPIO_NUM_10);
     gpio_ll_set_level(&GPIO, GPIO_NUM_10, 1);
     gpio_ll_hold_en(&GPIO, GPIO_NUM_10);
-    __real_esp_panic_handler(info);
 }
 
 void wxm_boot_guard_init(void)

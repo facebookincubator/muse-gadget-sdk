@@ -133,8 +133,13 @@ void __attribute__((weak)) muse_crashrec_panic_hook(panic_info_t *info)
 void muse_faultlog_on_panic(panic_info_t *info);   /* muse_faultlog.c */
 #endif
 
+void __attribute__((weak)) IRAM_ATTR muse_crashrec_board_panic(void)
+{
+}
+
 void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
 {
+    muse_crashrec_board_panic();
     /* The first panic of a boot only (a panic inside the panic handler keeps
      * the first one's record). */
     if (s_rtc.magic == MUSE_CRASHREC_MAGIC && s_rtc.check == muse_crashrec_sum(&s_rtc) && !s_rtc.fresh) {
