@@ -126,9 +126,9 @@ def test_the_pairing_remembers_the_sdk_token_it_presented(state, monkeypatch):
         access_token="a", refresh_token="r", username="u", noise_host="",
         api_url="https://api.example", api_url_v2="https://api.example")
 
-    pair_module._verify_and_save(credentials, lambda save: save(), "mgst_AbC1234token")
+    pair_module._verify_and_save(credentials, lambda save: save(), "gadget-abcdef", "mgst_AbC1234token")
     assert config.load_json(config.PAIRING_FILE)["sdk_token_hint"] == "mgst_AbC1234"
-    pair_module._verify_and_save(credentials, lambda save: save())
+    pair_module._verify_and_save(credentials, lambda save: save(), "gadget-abcdef")
     assert config.load_json(config.PAIRING_FILE)["sdk_token_hint"] == "none"
 
 
@@ -173,7 +173,7 @@ def test_pairing_again_replaces_a_homelink_node_id(state, monkeypatch, capsys):
     assert "node id:   homelink-abcdef\n" in capsys.readouterr().out
     monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",
                         lambda *args: ([{"vm_id": "vm"}], 200))
-    pair_module._verify_and_save(_credentials("new"), lambda save: save(), None, "gadget-abcdef")
+    pair_module._verify_and_save(_credentials("new"), lambda save: save(), "gadget-abcdef")
     assert config.load_json(config.PAIRING_FILE)["node_id"] == "gadget-abcdef"
     assert cli.main(["info"]) == 0
     assert "node id:   gadget-abcdef\n" in capsys.readouterr().out

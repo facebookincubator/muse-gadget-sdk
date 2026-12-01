@@ -207,7 +207,8 @@ def test_hosts_come_in_only_with_the_credentials_they_were_sent_with(
         def ended(save):
             return False    # the session ended before the write
 
-        pair_module._verify_and_save(credentials, ended if failure == "error_storage" else commit)
+        pair_module._verify_and_save(credentials, ended if failure == "error_storage" else commit,
+                                     "gadget-000001")
 
     h = Harness(provision=provision)
     h.pair()

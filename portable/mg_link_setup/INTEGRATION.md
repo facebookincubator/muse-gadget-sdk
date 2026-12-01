@@ -80,7 +80,7 @@ no CSR or other privileged instructions, no floating point.
 
 | Hook | Contract |
 |---|---|
-| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info, so it must never change under a stored set: earlier versions derived `homelink-`, so an update from one erases the set it stored and the gadget is set up again. |
+| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info, so it must never change under a stored set. Earlier versions derived `homelink-`, and the library stores no id: a firmware update from one, on a board that derives its id, must erase the set it stored (`mglss_erase()`, or your own store's) at its first boot, and the gadget is set up again. |
 | `firmware_version` | `device_info.version` and the transcript's `firmware_version` |
 | `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is always `"none"` |
 | `borrow(ctx, need)` / `release(ctx, ws)` | lend `need` (= `sizeof(mgls_workspace_t)`) bytes, 4-byte aligned, or NULL (the write is dropped; the phone times out). Called at the first setup write; the region comes back through `release()` already wiped (keys, tokens) once the session ends or the client disconnects (section 6) |

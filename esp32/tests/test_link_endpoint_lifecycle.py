@@ -69,6 +69,7 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 
         harness = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +92,7 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 typedef int esp_partition_t;
 typedef int esp_ota_img_states_t;
 static bool s_ota_pending_verify;
+static atomic_bool s_unpair_pending;   /* app.c's deferred unpair */
 static char stored[4][256];
 static bool complete, provisioned, booting, checked_setup;
 static const char *fail_key;

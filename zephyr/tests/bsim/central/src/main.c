@@ -786,10 +786,12 @@ static bool link_handshake(void)
 	snprintf(node_id, sizeof(node_id), "%s", mg_json_str(&o, "node_id"));
 	char want_node[32];
 
-	/* A new setup's node id is gadget-<6 hex>. */
-	snprintf(want_node, sizeof(want_node), "gadget-%c%c%c%c%c%c", peer_name[11] | 0x20,
-		 peer_name[12] | 0x20, peer_name[13] | 0x20, peer_name[14] | 0x20,
-		 peer_name[15] | 0x20, peer_name[16] | 0x20);
+	/* A new setup's node id is gadget- and the name's last six hex digits
+	 * (MuseGadget-1A2B3C, MuseGadget-XN54-1A2B3C). */
+	size_t name_len = strlen(peer_name);
+
+	CHECK_OR(false, name_len >= 6, "name %s", peer_name);
+	snprintf(want_node, sizeof(want_node), "gadget-%s", &peer_name[name_len - 6]);
 	for (char *p = want_node; *p; p++) {
 		if (*p >= 'A' && *p <= 'Z') {
 			*p += 32;

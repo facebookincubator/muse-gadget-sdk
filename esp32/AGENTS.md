@@ -586,8 +586,8 @@ node id, the name Muse knows it by, ends in the same six hex digits in
 lowercase: setup offers `gadget-XXXXXX` and stores it with the device tokens.
 A device keeps its stored id (`homelink-XXXXXX` from an earlier setup
 included) until it is set up again. One set up by earlier firmware that
-stored no id holds tokens for `homelink-XXXXXX`: it clears them at boot and
-must be set up again (`main/identity.h`,
+stored no id holds tokens for `homelink-XXXXXX`: it is unpaired at boot (an
+unpair's cleanup included, Wi-Fi kept) and must be set up again (`main/identity.h`,
 `tests/test_link_node_id.py`). Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead (`docs/product-integration.md`). It uses
 **community pairing v5**, so the phone app must support v5
@@ -1473,8 +1473,9 @@ its constants.
   the transcript, K and a setup's mint), a gadget set up earlier keeps its
   stored id (`homelink-XXXXXX` included) until a setup commits (a re-setup
   included; a failed or abandoned one keeps it), and one holding
-  credentials but no stored id (firmware before ids were stored) is cleared
-  at boot and set up again (`test_link_node_id`). Never rename a stored id.
+  credentials but no stored id (firmware before ids were stored) is unpaired
+  at boot and set up again, and its device session hands over no
+  credentials (`test_link_node_id`). Never rename a stored id.
   credentials_update (a flat object; unknown members ignored)
   replaces the pair and its `access_expires_at` in one commit through the
   re-provisioning journal (`config_set_token_pair()`, K and node_id kept),
@@ -1712,8 +1713,8 @@ its constants.
   boards, 25 KB on the C6, 5.7 KB on the ESP-Mosaico). Keep it that way: a
   new call into Wi-Fi, lwIP or TLS from code a BLE-only build runs needs the
   same `#if`, or the stack comes back. Link setup runs without Wi-Fi: until the
-  gadget is set up (the setup marker and the proof key; anything less is
-  wiped at boot) it advertises setup, taking turns with the musegadgets UUID
+  gadget is set up (the setup marker, the proof key and the node id; anything
+  less is wiped at boot) it advertises setup, taking turns with the musegadgets UUID
   from the same address, and accepts community pairing v5 (the talk button
   confirms), token-only `provision_v2`, `device_info` and `unpair`; set up,
   it advertises musegadgets only and is set up again on the same service. The

@@ -129,6 +129,10 @@ class NodeIdSourceTest(unittest.TestCase):
         snapshot = _function_body(app, "bool app_gadget_read_session_setup(")
         self.assertIn("config_get_node_id(node_id, node_size)", snapshot)
         self.assertIn('snprintf(c->node_id, sizeof(c->node_id), "%s", identity_node_id());', creds)
+        # ...but credentials stored without an id only where they're this build's.
+        fallback = creds[creds.index("if (!c->node_id[0]) {"):creds.index("snprintf(c->node_id")]
+        self.assertIn("if (!identity_unstored_id_usable()) {", fallback)
+        self.assertIn("return false;", fallback)
         self.assertNotIn("identity_setup_node_id", creds)
         store = (ROOT / "main/config_store.c").read_text()
         self.assertIn('config_get_str(config_reprovision_open() ? "rp_node" : "node_id", out, size)',
@@ -146,19 +150,30 @@ class NodeIdSourceTest(unittest.TestCase):
 
     def test_boot_clears_credentials_without_their_id(self) -> None:
         # Both boot paths: a set-up device whose node id is absent (not
-        # unreadable) starts over unless its credentials are usable here.
+        # unreadable) is unpaired unless its credentials are usable here,
+        # with the rest of an unpair (owner data, then a restart) handed to
+        # the loop's deferred unpair, and an update still to be verified kept
+        # rather than rolled back to an image whose pairing is gone.
         app = self.app
-        start = app.index('ESP_LOGW(TAG, "set up with no node id at boot; clearing for a fresh setup");')
+        start = app.index('ESP_LOGW(TAG, "set up with no node id at boot; unpairing for a fresh setup");')
         check = app[app.rindex("    if (", 0, start):start]
         for part in ("setup_complete", "provisioned", "!identity_unstored_id_usable()",
                      'config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND'):
             self.assertIn(part, check)
-        self.assertIn("(config_wifi_skipped() ? config_clear_setup() : config_unpair())",
-                      app[start:start + 400])
+        block = app[start:app.index("setup_complete = false;", start)]
+        self.assertIn("if (s_ota_pending_verify && esp_ota_mark_app_valid_cancel_rollback() == ESP_OK)", block)
+        self.assertIn("(config_wifi_skipped() ? config_clear_setup() : config_unpair())", block)
+        self.assertIn("atomic_store_explicit(&s_unpair_pending, true, memory_order_release);", block)
         standalone = _function_body(app, "static void __attribute__((noreturn)) run_ble_standalone(void)")
         self.assertIn('bool no_id = !identity_unstored_id_usable() && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;',
                       standalone)
         self.assertIn("? !have_key || no_id", standalone)
+        self.assertIn("if (setup_complete && have_key && no_id) atomic_store_explicit(&s_unpair_pending, true",
+                      standalone)
+        # The deferred unpair is the full one: owner data, then a restart.
+        for loop in ("bool unpair = atomic_exchange_explicit(&s_unpair_pending, false,",):
+            self.assertIn(loop, app)
+        self.assertIn('reset_setup_from_control("deferred unpair", SETUP_RESET_KEEP_WIFI);', app)
 
     def test_the_id_goes_with_the_tokens(self) -> None:
         store = (ROOT / "main/config_store.c").read_text()

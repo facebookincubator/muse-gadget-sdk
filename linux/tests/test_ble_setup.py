@@ -330,4 +330,3 @@ def test_provision_refusal_without_session_keys_does_not_deadlock():
     worker.join(2.0)
     assert not worker.is_alive(), "provision refusal deadlocked on the state lock"
     assert h.pairing.encrypt_status("probe") is None
-

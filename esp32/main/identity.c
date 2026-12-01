@@ -111,8 +111,8 @@ void identity_init(void) {
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "STA MAC unavailable (%s); using zeros", esp_err_to_name(err));
     }
-    snprintf(s_setup_node_id, sizeof(s_setup_node_id),
-             MUSE_NODE_ID_PREFIX "-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(s_setup_node_id, sizeof(s_setup_node_id), "%s-%02x%02x%02x",
+             MUSE_NODE_ID_PREFIX, mac[3], mac[4], mac[5]);
     identity_refresh_node_id();
     uint8_t tail[6];
     memcpy(tail, mac, sizeof(tail));

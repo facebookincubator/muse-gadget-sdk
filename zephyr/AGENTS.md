@@ -510,8 +510,10 @@ statuses, `link_pairing.c` session, `app.c` phases):
   Gadget catalog sets its model code (`CONFIG_MG_DEVICE_PRODUCT_CODE`, e.g.
   `XN54`): `MuseGadget-XN54-1A2B3C`, with the same node id. The XIAO's is
   `XN54` (its board `.conf`): it advertises `MuseGadget-XN54-1A2B3C`
-  (node id `gadget-1a2b3c`). The host and unit Link setup replays and host
-  `test_setup_crypto` use `community_gadget_v5` (node `gadget-000001`).
+  (node id `gadget-1a2b3c`). The host Link setup replays use
+  `community_gadget_v5` (node `gadget-000001`); `test_setup_crypto` checks
+  every community vector. `CONFIG_MG_NODE_ID_GADGET` is gone: drop it from
+  your own configs (Kconfig refuses an unknown symbol).
 - **provision_v2** is token-only: `access_token`, `refresh_token` and
   `token_type: "device"` are required (`error_missing_credentials`); a
   nonempty `ssid` or `password` gets `error_wifi_unsupported` and stores

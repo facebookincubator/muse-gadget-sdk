@@ -4044,6 +4044,8 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
         if (!config_clear_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
+        // A set-up gadget whose id is missing had an owner: the rest of an unpair is the loop's deferred one.
+        if (setup_complete && have_key && no_id) atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
         setup_complete = false;
         mg_glue_setup_changed();
     }
@@ -4428,14 +4430,23 @@ void app_run(void) {
     }
 
     // Credentials without the node id they were issued for (identity.h): set up before ids were stored, for
-    // homelink-XXXXXX. Unless that's this build's id, start over (Wi-Fi kept, as an unpair keeps it) rather
-    // than go by an id the tokens weren't issued for.
+    // homelink-XXXXXX. Unless that's this build's id, the device is unpaired (Wi-Fi kept, as an unpair keeps it)
+    // rather than go by an id the tokens weren't issued for.
     if (setup_complete && provisioned && !identity_unstored_id_usable()
         && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
-        ESP_LOGW(TAG, "set up with no node id at boot; clearing for a fresh setup");
+        ESP_LOGW(TAG, "set up with no node id at boot; unpairing for a fresh setup");
+        // An update still to be verified is kept: unpaired, it has no session to prove itself with, and rolling
+        // back would return the old image without its pairing.
+        if (s_ota_pending_verify && esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+            s_ota_pending_verify = false;
+            ota_verify_forget();
+        }
         if (!(config_wifi_skipped() ? config_clear_setup() : config_unpair())) {
             ESP_LOGE(TAG, "setup deletion could not be verified");
         }
+        // The rest of an unpair (the owner's apps and files, bonded phones, hand-set Muse server and passcode)
+        // is the loop's deferred unpair, which then restarts.
+        atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
         setup_complete = false;
         provisioned = config_is_provisioned();
     }

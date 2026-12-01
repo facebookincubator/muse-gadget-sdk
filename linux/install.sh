@@ -942,12 +942,18 @@ install_service() {
 }
 
 pair() {
+    local force=
     if as_root test -s "$STATE_DIR/pairing.json"; then
-        say "Already paired; the service will reconnect to your Muse."
-        return
+        # A pairing from before pairings named their node id isn't used.
+        if as_root grep -q '"node_id"' "$STATE_DIR/pairing.json"; then
+            say "Already paired; the service will reconnect to your Muse."
+            return
+        fi
+        say "The saved pairing is from an earlier version; pair again."
+        force=1
     fi
     if [ "$NO_PAIR" = 1 ]; then
-        say "Skipping pairing. Run 'sudo musegadget pair' when you're ready."
+        say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
         return
     fi
     cat <<EOF
@@ -958,7 +964,7 @@ Pair with your Muse:
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 
 EOF
-    as_root "$VENV/bin/musegadget" pair || warn "not paired. Run 'sudo musegadget pair' to try again."
+    as_root "$VENV/bin/musegadget" pair ${force:+--force} || warn "not paired. Run 'sudo musegadget pair' to try again."
 }
 
 summary() {
