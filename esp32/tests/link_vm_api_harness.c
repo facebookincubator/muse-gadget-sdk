@@ -315,6 +315,33 @@ static void test_oversized_authorization_does_not_send_http(void) {
     expect_empty_tokens(&tokens);
 }
 
+// The header is built on the heap now; the limit is still the old 2 KB buffer:
+// "Bearer " plus the token, terminator included.
+static void test_authorization_limit_is_unchanged(void) {
+    static const size_t prefix = sizeof("Bearer ") - 1;
+    char token[2048];
+    size_t longest = 2048 - 1 - prefix;
+    memset(token, 'a', longest);
+    token[longest] = '\0';
+    vm_device_tokens_t tokens = {0};
+
+    fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+    CHECK(vm_api_mint_device_token(token, "id", &tokens) == 0, "the longest token should be sent");
+    CHECK(g_request_count == 1, "request count=%d", g_request_count);
+    CHECK(strlen(g_requests[0].authorization) == 2047
+          && !strncmp(g_requests[0].authorization, "Bearer aaa", 10),
+          "unexpected Authorization length %zu", strlen(g_requests[0].authorization));
+    vm_device_tokens_free(&tokens);
+
+    fake_reset();
+    token[longest] = 'a';
+    token[longest + 1] = '\0';
+    CHECK(vm_api_mint_device_token(token, "id", &tokens) == VM_API_ERR_FAILED,
+          "one byte over the limit should fail");
+    CHECK(g_request_count == 0, "an over-long token should not send HTTP");
+    expect_empty_tokens(&tokens);
+}
+
 static void expect_mint_response_failure(const char *body) {
     fake_reset();
     fake_queue_response(200, body);
@@ -961,6 +988,7 @@ int main(void) {
     RUN_TEST(test_mint_success_uses_headers_and_escaped_body);
     RUN_TEST(test_mint_bad_inputs_do_not_send_http);
     RUN_TEST(test_oversized_authorization_does_not_send_http);
+    RUN_TEST(test_authorization_limit_is_unchanged);
     RUN_TEST(test_mint_rejects_malformed_or_partial_token_responses);
     RUN_TEST(test_mint_auth_failure_is_not_retried);
     RUN_TEST(test_refresh_success_via_access_token);

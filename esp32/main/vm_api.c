@@ -314,38 +314,53 @@ static char *make_device_body(const char *device_id) {
     return body;
 }
 
-static int make_bearer(const char *token, char *out, size_t out_cap) {
-    if (!token || !*token || !out || out_cap == 0) return VM_API_ERR_FAILED;
-    int n = snprintf(out, out_cap, "Bearer %s", token);
-    if (n < 0 || n >= (int)out_cap) {
-        ESP_LOGE(TAG, "auth token too long");
-        return VM_API_ERR_FAILED;
+// The longest Authorization header sent, terminator included.
+#define AUTH_HEADER_MAX 2048
+
+// "<prefix><token>" on the heap, or NULL. The header stays live through the
+// whole request, TLS handshake and any proxy CONNECT included, so a 2 KB stack
+// buffer for it pushed main and muse_vm past their 8 KB stacks behind a proxy.
+static char *make_auth_header(const char *prefix, const char *token, const char *what) {
+    size_t prefix_len = strlen(prefix), token_len = strlen(token);
+    if (prefix_len + token_len + 1 > AUTH_HEADER_MAX) {
+        ESP_LOGE(TAG, "%s too long", what);
+        return NULL;
     }
-    return 0;
+    char *out = malloc(prefix_len + token_len + 1);
+    if (!out) {
+        ESP_LOGE(TAG, "auth header allocation failed");
+        return NULL;
+    }
+    memcpy(out, prefix, prefix_len);
+    memcpy(out + prefix_len, token, token_len + 1);
+    return out;
 }
 
-static int make_refresh_bearer(const char *refresh_token, char *out, size_t out_cap) {
-    if (!refresh_token || !*refresh_token || !out || out_cap == 0) {
-        return VM_API_ERR_FAILED;
-    }
+static void free_auth_header(char *header) {
+    if (!header) return;
+    volatile char *p = header;
+    while (*p) *p++ = 0;
+    free(header);
+}
+
+static char *make_bearer(const char *token) {
+    if (!token || !*token) return NULL;
+    return make_auth_header("Bearer ", token, "auth token");
+}
+
+static char *make_refresh_bearer(const char *refresh_token) {
+    if (!refresh_token || !*refresh_token) return NULL;
     const char *raw = strrchr(refresh_token, ':');
     raw = raw ? raw + 1 : refresh_token;
-    if (!*raw) return VM_API_ERR_FAILED;
-    int n = snprintf(out, out_cap, "Bearer hatch_refresh:%s", raw);
-    if (n < 0 || n >= (int)out_cap) {
-        ESP_LOGE(TAG, "refresh token too long");
-        return VM_API_ERR_FAILED;
-    }
-    return 0;
+    if (!*raw) return NULL;
+    return make_auth_header("Bearer hatch_refresh:", raw, "refresh token");
 }
 
 int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
     if (!access_token || !out || max <= 0) return VM_API_ERR_FAILED;
 
-    char auth_header[2048];
-    if (make_bearer(access_token, auth_header, sizeof(auth_header)) != 0) {
-        return VM_API_ERR_FAILED;
-    }
+    char *auth_header = make_bearer(access_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
 
     char url[320];
     make_api_url(url, sizeof(url), FETCH_PATH);
@@ -353,6 +368,7 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
     resp_buf_t resp = {0};
     int rc = http_json_with_retries(url, HTTP_METHOD_GET, auth_header, NULL,
                                     &resp, NULL);
+    free_auth_header(auth_header);
     if (rc != 0) return rc;
 
     cJSON *root = cJSON_ParseWithLength(resp.buf, resp.len);
@@ -479,13 +495,12 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
     }
     *out = (vm_device_tokens_t){0};
 
-    char auth_header[2048];
-    if (make_bearer(access_token, auth_header, sizeof(auth_header)) != 0) {
-        return VM_API_ERR_FAILED;
-    }
+    char *auth_header = make_bearer(access_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
     char *body = make_device_body(device_id);
     if (!body) {
         ESP_LOGE(TAG, "device_id body allocation failed");
+        free_auth_header(auth_header);
         return VM_API_ERR_FAILED;
     }
     char url[320];
@@ -495,6 +510,7 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
     int status = 0;
     int rc = http_json_with_retries(url, HTTP_METHOD_POST, auth_header, body,
                                     &resp, &status);
+    free_auth_header(auth_header);
     cJSON_free(body);
     if (rc != 0) return revoked_if_401(rc, status);
     rc = parse_token_pair(&resp, out);
@@ -533,7 +549,6 @@ int vm_api_refresh_device_token(const char *access_token,
     *out = (vm_device_tokens_t){0};
     if (method) *method = VM_TOKEN_REFRESH_NONE;
 
-    char auth_header[2048];
     int status = 0;
     // Treated as "the access leg already failed" when the caller skips it, so
     // the fall-through to the refresh leg below is the same code path either
@@ -542,10 +557,10 @@ int vm_api_refresh_device_token(const char *access_token,
     bool access_leg_401 = true;
 
     if (have_access) {
-        if (make_bearer(access_token, auth_header, sizeof(auth_header)) != 0) {
-            return VM_API_ERR_FAILED;
-        }
+        char *auth_header = make_bearer(access_token);
+        if (!auth_header) return VM_API_ERR_FAILED;
         rc = do_refresh(auth_header, device_id, out, &status);
+        free_auth_header(auth_header);
         if (rc == 0) {
             if (method) *method = VM_TOKEN_REFRESH_ACCESS_TOKEN;
             ESP_LOGI(TAG, "device token refreshed via access token");
@@ -562,10 +577,10 @@ int vm_api_refresh_device_token(const char *access_token,
     }
 
     ESP_LOGI(TAG, "access token rejected, trying refresh token");
-    if (make_refresh_bearer(refresh_token, auth_header, sizeof(auth_header)) != 0) {
-        return VM_API_ERR_FAILED;
-    }
+    char *auth_header = make_refresh_bearer(refresh_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
     rc = do_refresh(auth_header, device_id, out, &status);
+    free_auth_header(auth_header);
     if (rc == 0) {
         if (method) *method = VM_TOKEN_REFRESH_REFRESH_TOKEN;
         ESP_LOGI(TAG, "device token refreshed via refresh token");
