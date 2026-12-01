@@ -23,7 +23,7 @@ Payload: `palette_count * 2` RGB565 palette bytes; `width * height` one-byte pal
 
 ## Compiler
 
-The first implementation is deterministic image processing, not a newly trained generative model. Input supports bounded single-frame PNG/JPEG/WebP only, at most 2 MiB encoded and 2048 pixels per edge / 4,194,304 source pixels. Reject animated/multipage files, decompression bombs and arbitrary URL fetches. Output profiles are 64x64 and 96x96 (contain-fit, no crop), 2..64 requested colors, default 24; optional palette dithering, no smoothing on enlargement. Preserve identity and alpha; do not invent missing limbs, faces or a background removal mask. Preserve the source background by default.
+The first implementation is deterministic image processing, not a newly trained generative model. Input supports bounded single-frame PNG/JPEG/WebP only, at most 2 MiB encoded and 2048 pixels per edge / 4,194,304 source pixels. Reject animated/multipage files, decompression bombs and arbitrary URL fetches. Output profiles are 64x64 and 96x96 (contain-fit, no crop), 2..64 requested colors, default 24; optional palette dithering, no smoothing on enlargement. Preserve identity and alpha; do not invent missing limbs or faces. Preserve the source background by default; only the opt-in `remove_white_background` removes a uniform white background connected to the border (see the converter's README).
 
 Library/CLI live in root `avatar_pixel/`. `python -m avatar_pixel compile --input INPUT --output OUTPUT [--profile 64|96] [--colors N] [--dither] [--remove-white-background] [--source-key HEX]` writes a private pack and optional private preview/manifest. No images, credentials or generated outputs are logged.
 

@@ -24,6 +24,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("ESP32S3", "ESP32P4", "ESP32S31", "ESP32C5", "ESP32C6", "ESP32")
+OPT_IN = ("ESP32S3", "ESP32S31", "ESP32P4")
 
 
 @unittest.skipIf(kconfiglib is None, "ESP-IDF's esp-idf-kconfig package is required")
@@ -57,27 +58,27 @@ class AvatarAnimationTargets(unittest.TestCase):
             return {name: config.syms[name].str_value
                     for name in ("MUSE_AVATAR_SYNC", "MUSE_AVATAR_ANIMATIONS")}
 
-    def test_s3_and_p4_can_opt_in(self):
-        for target in ("ESP32S3", "ESP32P4"):
+    def test_s3_s31_and_p4_can_opt_in(self):
+        for target in OPT_IN:
             with self.subTest(target=target):
                 self.assertEqual(self.configure(target)["MUSE_AVATAR_ANIMATIONS"], "y")
 
     def test_other_targets_remain_excluded(self):
         for target in TARGETS:
-            if target in ("ESP32S3", "ESP32P4"):
+            if target in OPT_IN:
                 continue
             with self.subTest(target=target):
                 self.assertEqual(self.configure(target)["MUSE_AVATAR_ANIMATIONS"], "n")
 
     def test_all_avatar_prerequisites_still_apply(self):
-        for target in ("ESP32S3", "ESP32P4"):
+        for target in OPT_IN:
             for override in ({"enabled": False}, {"psram": False}, {"daemon": False},
                              {"freeink": True}, {"sync": False}):
                 with self.subTest(target=target, override=override):
                     self.assertEqual(self.configure(target, **override)["MUSE_AVATAR_ANIMATIONS"], "n")
 
     def test_animation_remains_default_off(self):
-        for target in ("ESP32S3", "ESP32P4"):
+        for target in OPT_IN:
             with self.subTest(target=target):
                 values = self.configure(target, animations=False)
                 self.assertEqual(values["MUSE_AVATAR_SYNC"], "y")
