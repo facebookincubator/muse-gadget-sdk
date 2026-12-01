@@ -45,21 +45,33 @@ static void reply(void *ctx, int status, const uint8_t *data, size_t len, bool e
     }
     atomic_store(&s_slot[v % SLOTS].word, idle);
 }
+static bool named(const char *name, size_t len, const char *lower) {
+    if (len != strlen(lower)) return false;
+    for (size_t i = 0; i < len; i++)
+        if ((name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]) != lower[i]) return false;
+    return true;
+}
 /* The head's headers come just before its status, through the same handshake as
- * reply(): only the ETag is kept, whole or not at all. */
+ * reply(): only the ETag, whole or not at all, and Retry-After are kept. */
 static void header(void *ctx, const char *name, size_t name_len, const char *value, size_t value_len) {
     uintptr_t v = (uintptr_t)ctx;
     unsigned idle = (unsigned)(v >> 2) << 1;
     if (!atomic_compare_exchange_strong(&s_slot[v % SLOTS].word, &idle, idle | 1)) return;
     pending_t *p = atomic_load(&s_slot[v % SLOTS].p);
     avatar_response_t *r = &p->response;
-    bool etag = name_len == 4;
-    for (size_t i = 0; etag && i < 4; i++) etag = (name[i] | 0x20) == "etag"[i];
-    if (!atomic_load(&p->done) && etag) {
+    if (!atomic_load(&p->done) && named(name, name_len, "etag")) {
         /* An empty value can come with a NULL pointer. */
         bool fits = value_len < sizeof(r->etag) && (!value_len || !memchr(value, 0, value_len));
         if (fits && value_len) memcpy(r->etag, value, value_len);
         r->etag[fits ? value_len : 0] = 0;   /* whole, or none: also over an earlier one */
+    } else if (!atomic_load(&p->done) && named(name, name_len, "retry-after")) {
+        unsigned seconds = 0;
+        bool digits = value_len > 0;
+        for (size_t i = 0; digits && i < value_len; i++) {
+            digits = value[i] >= '0' && value[i] <= '9';
+            if (digits && seconds < 3600) seconds = seconds * 10 + (unsigned)(value[i] - '0');
+        }
+        r->retry_after_s = !digits ? 0 : seconds < 3600 ? seconds : 3600;
     }
     atomic_store(&s_slot[v % SLOTS].word, idle);
 }

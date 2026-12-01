@@ -15,12 +15,23 @@
  * it hands out. Both are requested on ServiceType::Gadget. */
 #define AVATAR_IDENTITY_PATH "/api/gadget/identity"
 #define AVATAR_IDENTITY_FILE_PREFIX "/api/gadget/identity/avatar?"
+/* Avatar sync decodes a still to at most this many pixels on a side, from a
+ * source of at most AVATAR_IDENTITY_SOURCE_EDGE. */
+#define AVATAR_IDENTITY_STILL_EDGE 466
+#define AVATAR_IDENTITY_SOURCE_EDGE 2048
 /* path: the still's Gadget API URL; revision: the identity's updated_ms, which
  * changes whenever the identity or any avatar file does; etag: the still's
  * ETag from its download, "" when unknown (never from the identity). */
 typedef struct { char path[512]; char revision[128]; char etag[96]; } avatar_identity_t;
-/* 1: available; 0: explicitly absent; -1: invalid/unknown, retain last good. */
+/* 1: available; 0: explicitly absent; -1: invalid/unknown, retain last good.
+ * When the identity lists still_renditions with webp, path asks for that copy
+ * (&size=N&format=webp, N the smallest listed size covering
+ * AVATAR_IDENTITY_STILL_EDGE, else the largest below it), so the ETag and cache
+ * follow the copy; otherwise, or when it doesn't fit, it's the URL as given. */
 int avatar_identity_parse(const char *json, size_t len, avatar_identity_t *out);
+/* The length of path without the size and format parse adds: the still's own
+ * URL, which the animation pack binding hashes. */
+size_t avatar_identity_source_len(const char *path);
 /* True for an avatar file URL from the Gadget API that fits in cap bytes. */
 bool avatar_identity_url_ok(const char *url, size_t cap);
 struct cJSON;
@@ -38,11 +49,15 @@ const char *avatar_identity_known_etag(const avatar_identity_t *shown, bool have
  * the first piece (offset 0) If-None-Match with known, when it's a good ETag.
  * out keeps pointers to the arguments. */
 void avatar_identity_piece_headers(const char *range, size_t offset, const char *known, const char *out[5]);
-typedef enum { AVATAR_PIECE_FAIL, AVATAR_PIECE_TAKE, AVATAR_PIECE_UNCHANGED } avatar_piece_t;
+typedef enum { AVATAR_PIECE_FAIL, AVATAR_PIECE_TAKE, AVATAR_PIECE_UNCHANGED, AVATAR_PIECE_PENDING } avatar_piece_t;
 /* What a piece's reply means. 206, or 200 to the first piece, carries bytes;
  * 304 to a first piece that asked If-None-Match means the image shown is
- * current. A later piece also has to carry the first piece's ETag (first,
- * "" when it had none): another one means the still changed mid-download.
- * Anything else fails. */
+ * current; 202 to the first piece means the copy is still being made. A later
+ * piece also has to carry the first piece's ETag (first, "" when it had none):
+ * another one means the still changed mid-download. Anything else fails. */
 avatar_piece_t avatar_identity_piece_reply(int status, size_t offset, bool asked_unchanged,
                                            const char *first, const char *etag);
+/* Seconds to wait after the tries'th 202 in a row (from 0): its Retry-After
+ * (0 when it had none: 5), clamped to 2..60. 0 after 3, so a copy that never
+ * comes falls back to the regular backoff. */
+unsigned avatar_identity_pending_wait(unsigned retry_after_s, unsigned tries);

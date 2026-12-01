@@ -86,7 +86,14 @@ Avatar sync reads the VM's Gadget API on `ServiceType::Gadget`
 (`noise_ctrl_req_open_gadget_api`): `GET /api/gadget/identity`, which needs
 the credential's `gadget.identity.read` scope. It uses `result.avatar.image` (the
 still's `light` URL, else its `dark` one) and `result.updated_ms`, which
-changes whenever the identity or any avatar file does, as the revision. The
+changes whenever the identity or any avatar file does, as the revision. When
+the identity also lists `result.avatar.still_renditions`, avatar sync asks for
+the still's WebP copy instead, adding `&size=N&format=webp` to its URL, with N
+the smallest listed size that covers its 466-pixel decode (512 today), else the
+largest below it. So a still in another format, such as a large progressive
+JPEG, still shows. Without the list (older VMs), or when the longer URL doesn't
+fit, the URL is fetched as given. Every avatar sync build has the WebP decoder,
+so it never asks for `jpeg`. The
 parser accepts unknown fields and bounds the body to 8 KiB and the URL to 511
 bytes, and takes only URLs under `/api/gadget/identity/avatar?`. Invalid
 metadata leaves the current image intact. No `avatar`, or no `image` in it, can
@@ -102,7 +109,8 @@ wakes the display or continues a download solely for polling.
 An unchanged path and nonempty revision skip the image download. Otherwise
 (a changed revision, which other identity fields such as the name also cause,
 or none) the worker asks for the still's first piece with `If-None-Match` and
-the shown image's ETag, when it has a strong one from the same URL: a `304`
+the shown image's ETag, when it has a strong one from the same URL (size and
+format included, so another copy downloads again): a `304`
 keeps that image and only records the new revision, so the identity read and
 one empty file reply replace the download. The ETag is saved with the cached
 image (cache format `MAVTR02`), so this holds across reboot. Slots saved before
@@ -110,8 +118,11 @@ it (`MAVTR01`) still load, without an ETag, so the next change downloads once.
 Identical decoded pixels avoid an image rewrite; a small metadata checkpoint
 preserves the newer reference across reboot.
 
-Files are the URLs the identity hands out, fetched as given with Range
-requests on the Gadget API over the existing Noise session. Each range is at
+Files are the URLs the identity hands out (the still with its copy's size and
+format), fetched with Range requests on the Gadget API over the existing Noise
+session. A `202` to the first piece means the VM is still making the copy: the
+worker tries again after its `Retry-After` (2 to 60 s, 5 without one), up to
+three times in a row, then falls back to the backoff above. Each range is at
 most 4 KiB and respects the board's response limit. Every piece has to carry
 the first piece's ETag: a still replaced mid-download fails that sync rather
 than mixing two images, and the next one starts over. (No `If-Range`: a miss
@@ -318,10 +329,10 @@ clips, 240 frames per clip, 32 KiB per access unit, and 1 MiB total. Dimensions
 are macroblock aligned and at most 240 pixels. The runtime separately limits
 H.264 dimensions and reference frames before picture allocation.
 
-A pack records the SHA-256 of the still's URL and the identity's
-`updated_ms`. Packs installed before avatar sync moved to the Gadget API, and
-any pack after an identity change such as a rename, report stale and need
-installing again. The cache adds the
+A pack records the SHA-256 of the still's URL (without a copy's size and
+format) and the identity's `updated_ms`. Packs installed before avatar sync
+moved to the Gadget API, and any pack after an identity change such as a
+rename, report stale and need installing again. The cache adds the
 paired-VM binding. All header, payload, clip, and frame lengths and checksums
 must validate before publication. A changed identity invalidates old animation
 content and falls back to the current personal still when available. A failed or

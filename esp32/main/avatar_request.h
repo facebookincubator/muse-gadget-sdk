@@ -28,8 +28,10 @@ typedef struct {
     int64_t (*open_hdr)(const char *, const char *, const char *const *, bool, avatar_request_cb,
                         avatar_request_hdr_cb, void *);
 } avatar_request_ops_t;
-/* etag: the reply's ETag, "" without open_hdr, without one, or one too long to keep. */
-typedef struct { uint8_t *body; size_t len; int status; bool overflow; char etag[96]; } avatar_response_t;
+/* etag: the reply's ETag, "" without open_hdr, without one, or one too long to keep.
+ * retry_after_s: its Retry-After in seconds (at most 3600), 0 without open_hdr,
+ * without one, or in another form. */
+typedef struct { uint8_t *body; size_t len; int status; bool overflow; char etag[96]; unsigned retry_after_s; } avatar_response_t;
 
 /* open returning zero must not retain/call its callback. The waiter owns the
  * buffer: a stop, the 10 s deadline or a negative status cancels the stream and

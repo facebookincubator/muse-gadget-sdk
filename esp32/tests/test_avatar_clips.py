@@ -211,6 +211,13 @@ int main(void) {
     assert(avatar_clip_refs_parse(good,strlen(good),&refs));
     assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
     assert(!refs.path[MUSE_CLIP_WAKING][0]);assert(!strcmp(refs.path[MUSE_CLIP_WORKING],AV "variant=working&media=video&appearance=dark"));
+    /* Renditions are for stills: clips stay as given, the identity asks for the still's WebP copy, and
+     * the pack binding hashes the still's own URL (avatar_identity_source_len), as avatar sync's does. */
+    const char *copies="{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{" STILL ",\"still_renditions\":{\"sizes\":[128,256,512],\"formats\":[\"webp\",\"jpeg\"]},\"video_variants\":{\"idle\":{\"light\":\"" AV "variant=idle&media=video&appearance=light\"}}}}}";
+    assert(avatar_clip_refs_parse(copies,strlen(copies),&refs));
+    assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
+    assert(!strcmp(refs.identity.path,AV "variant=base&media=image&appearance=light&size=512&format=webp"));
+    assert(avatar_identity_source_len(refs.identity.path)==strlen(AV "variant=base&media=image&appearance=light"));
     const char *missing="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":42}}}}";
     assert(!avatar_clip_refs_parse(missing,strlen(missing),&refs));
     const char *file="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"workspace/idle.mp4\"}}}}}";
