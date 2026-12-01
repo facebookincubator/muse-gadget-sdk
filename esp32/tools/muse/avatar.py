@@ -25,7 +25,8 @@
    through the board (tools/muse/chat.py), so this machine needs no token.
 3. Checks the C file Muse sends back before it touches the avatar you have: it
    builds and runs it here and renders one GIF per animation, then builds the
-   firmware for the board from a copy of this tree. Errors go back to Muse to
+   firmware for the board from a copy of this tree (and the SDK directories
+   beside it that the build reads). Errors go back to Muse to
    fix, twice at most. A reply cut off on the way is never used.
 4. Only once it all passes, saves it as components/muse/avatar/muse_pixel.c (the
    one it replaces becomes muse_pixel.c.prev), with its GIFs in
@@ -70,13 +71,18 @@ DEFAULT_SRC = make_gifs.DEFAULT_SRC
 LAST_REPLY = os.path.join(AVATAR_DIR, "last_reply.md")
 AVATAR_NAME = os.path.join("components", "muse", "avatar", "muse_pixel.c")   # as Muse and you see it
 FLASHED = "flashed"   # in AVATAR_DIR: what this tool has flashed, one line each
-BUILD_LOG = "/tmp/muse_build_{}.log"   # where board.sh build logs
+BUILD_LOG = "muse_build.log"   # board.sh's build log, in the board's build directory
+LAST_BUILD_LOG = os.path.join(AVATAR_DIR, "last_build.log")   # a failed candidate build's, kept after its copy goes
 LOCK = ".lock"
 TMP_SUFFIX = ".tmp"
 # What a copy of the tree for a firmware build leaves out: builds, downloads, and
 # your avatar (the candidate goes there instead).
 COPY_IGNORE = ("build", "build-*", "managed_components", "dependencies.lock", "sdkconfig", "sdkconfig.old",
                "__pycache__", ".git", "tmp", ".cache")
+# The directories beside esp32/ that its firmware build reads (mgcommands.h, the shared session and
+# setup code, the codecs and the video decoders), copied beside the copy. tests/test_avatar_install.py
+# checks that every path outside esp32/ the build files name is in one of them.
+SDK_DIRS = ("portable", "protocols", "xplat")
 PROMPT = os.path.join(HERE, "avatar_prompt.md")
 API = ("muse_pixel_accent", "muse_pixel_render", "muse_pixel_set_size", "muse_pixel_scale")
 FIX_ROUNDS = 2
@@ -110,8 +116,10 @@ BOARDS = {
     "M5Stack AtomS3 + Atomic Voice Base": "atoms3",
     "M5Stack StickC Plus2": "plus2",
     "M5Stack StopWatch": "stopwatch",
+    "M5Stack TriviaPOD": "triviapod",
     "Seeed XIAO ESP32-S3 1.47 Touch Display": "xiao147",
     "M5Stack CoreS3": "cores3",
+    "M5Stack CoreS3 Lite": "cores3lite",
     "M5Stack Core2": "core2",
     "Freenove FNK0104B": "fnk0104b",
     "Guition JC3248W535": "jc3248w535",
@@ -128,7 +136,7 @@ BOARDS = {
     "Waveshare ESP32-S3-Touch-LCD-3.5": "s3lcd35",
     "WeatherXM WG1200": "wg1200",
 }
-CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "xiao147", "cores3", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200")
+CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "xiao147", "cores3", "cores3lite", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200")
 
 
 class Stop(Exception):
@@ -170,11 +178,11 @@ def check_board(st):
     # Either reaches the Muse's VM, as muse_hatch_configured() says.
     if not hatch.get("token") and not dev.get("link", {}).get("paired"):
         raise Stop(f"Your {name} isn't connected to your Muse: it isn't paired in the Muse app and has "
-                   "no device token. Pair it in the Muse app, or set a device token from your phone "
-                   "(tools/muse/ble_setup.html), then run this again.", 3)
+                   "no device token. Pair it in the Muse app (or set a device token with the setup page on test "
+                   "builds), then run this again.", 3)
     if wifi.get("state") != "connected":
-        raise Stop(f"Your {name} isn't on Wi-Fi ({wifi.get('state', 'unknown')}). Set it up from your phone "
-                   "(tools/muse/ble_setup.html) or over USB with '>wifi.ssid=NAME', '>wifi.pass=PASSWORD' "
+        raise Stop(f"Your {name} isn't on Wi-Fi ({wifi.get('state', 'unknown')}). Set it up in the Muse app "
+                   "(or the setup page on test builds) or over USB with '>wifi.ssid=NAME', '>wifi.pass=PASSWORD' "
                    "and '>wifi.connect', then run this again.", 3)
 
 
@@ -224,7 +232,8 @@ def ask(board, text, what):
     except chat.BoardError as e:
         if "NOT SET UP" in str(e) or "CAN'T REACH" in str(e):   # older firmware too
             raise Stop(f"{e}. The board can't reach your Muse: check it's paired in the Muse app, or check "
-                       "its device token (and VM, if set) in tools/muse/ble_setup.html, then run this again.", 3)
+                       "its device token (and VM, if set) over USB (or the setup page on test builds), then "
+                       "run this again.", 3)
         raise
     finally:
         if got[0]:
@@ -302,11 +311,27 @@ def host_check(src, gifs_dir=None):
     return None, []
 
 
+def build_log(key, root=ROOT):
+    """board.sh's build log for `key` in the tree at `root`."""
+    return os.path.join(root, build_dir(key, root), BUILD_LOG)
+
+
+def keep_build_log(key, root):
+    """Keeps the build log of the tree at `root`, which goes, as LAST_BUILD_LOG (yours alone, as
+    board.sh's is). Returns its path, or None without one."""
+    try:
+        with open(build_log(key, root), encoding="utf-8", errors="replace") as f:
+            write_atomic(LAST_BUILD_LOG, f.read())
+    except OSError:
+        return None
+    return LAST_BUILD_LOG
+
+
 def build_errors(key, root=ROOT):
     """What in the firmware build log of the tree at `root` is about the avatar, or None if the
     failure is elsewhere."""
     try:
-        with open(BUILD_LOG.format(key), encoding="utf-8", errors="replace") as f:
+        with open(build_log(key, root), encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
     except OSError:
         return None
@@ -325,31 +350,53 @@ def board_sh(*args, root=ROOT):
 
 
 def build(key, root=ROOT):
-    say(f"Building the {key} firmware (a few minutes; log in {BUILD_LOG.format(key)})")
+    # A candidate's tree goes after the build: a failed one's log is kept as LAST_BUILD_LOG.
+    where = f"; log in {rel(build_log(key, root))}" if root == ROOT else ""
+    say(f"Building the {key} firmware (a few minutes{where})")
     return board_sh("build", key, root=root)
 
 
 def copy_tree(dest):
-    """This tree, without builds or your avatar, at `dest`: a candidate builds there, leaving yours alone."""
-    shutil.copytree(ROOT, dest, symlinks=True, ignore=lambda d, names: [
-        n for n in names if any(fnmatch.fnmatch(n, pat) for pat in COPY_IGNORE)
-        or os.path.join(d, n) in (AVATAR_DIR, os.path.join(ROOT, "components", "muse", "avatar"),
-                                  os.path.join(ROOT, "gifs"))])
-    return dest
+    """This tree, without builds or your avatar, at `dest`/esp32, with the SDK_DIRS beside it at
+    `dest`/<dir>, as in the SDK: a candidate builds there, leaving yours alone. Returns the esp32 copy."""
+    sdk = os.path.dirname(ROOT)
+    missing = [d for d in SDK_DIRS if not os.path.isdir(os.path.join(sdk, d))]
+    if missing:
+        raise Stop(f"The firmware build needs {', '.join(d + '/' for d in missing)} beside esp32/ "
+                   f"(in {sdk}), as in the SDK checkout.", 2)
+
+    def ignore(d, names):
+        return [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in COPY_IGNORE)
+                or os.path.join(d, n) in (AVATAR_DIR, os.path.join(ROOT, "components", "muse", "avatar"),
+                                          os.path.join(ROOT, "gifs"))]
+    root = os.path.join(dest, "esp32")
+    shutil.copytree(ROOT, root, symlinks=True, ignore=ignore)
+    for d in SDK_DIRS:
+        shutil.copytree(os.path.join(sdk, d), os.path.join(dest, d), symlinks=True, ignore=ignore)
+    return root
 
 
-# board.sh's build options, in the order it adds their build directory suffixes
-PROFILE_ENV = (("MUSE_VIDEO", "-video"), ("MUSE_MIRROR", "-mirror"), ("MUSE_BENCH", "-bench"))
+# board.sh's build options, in the order it adds their build directory suffixes. Keep it in step with
+# board.sh: test_profile_env_follows_board_sh runs board.sh's own code to check it.
+PROFILE_ENV = (("MUSE_VIDEO", "-video"), ("MUSE_CAMERA", "-camera"), ("MUSE_WAKEWORD", "-wakeword"),
+               ("MUSE_HID", "-hid"), ("MUSE_APPS", "-apps"), ("MUSE_MIRROR", "-mirror"),
+               ("MUSE_BENCH", "-bench"), ("MUSE_POWER_TEST", "-power-test"))
+
+
+def profile_on(var):
+    """Whether board.sh takes the build option `var`: MUSE_BENCH only at 1, the others when set and not empty."""
+    value = os.environ.get(var)
+    return value == "1" if var == "MUSE_BENCH" else bool(value)
 
 
 def build_dir(key, root=ROOT):
-    """board.sh's build directory for `key`: build-muse-PROFILE, then the enabled
-    -video, -mirror and -bench suffixes in that order."""
+    """board.sh's build directory for `key`: build-muse-PROFILE, then the suffix of
+    each enabled build option in PROFILE_ENV, in that order."""
     with open(os.path.join(root, "tools", "muse", "board.sh"), encoding="utf-8") as f:
         m = re.search(rf"^\s*{re.escape(key)}\)\s+profile=([\w.-]+);", f.read(), re.M)
     if not m:
         raise Stop(f"tools/muse/board.sh has no board {key}.", 2)
-    return f"build-muse-{m.group(1)}" + "".join(s for var, s in PROFILE_ENV if os.environ.get(var))
+    return f"build-muse-{m.group(1)}" + "".join(s for var, s in PROFILE_ENV if profile_on(var))
 
 
 def build_candidate(src, key, work):
@@ -361,7 +408,7 @@ def build_candidate(src, key, work):
     build of yours would be.
     Returns (ok, output, root): root is the copy, whose build is the one to flash.
     """
-    root = copy_tree(os.path.join(work, "esp32"))
+    root = copy_tree(work)
     b = build_dir(key)
     mine = os.path.join(ROOT, b, "sdkconfig")
     if os.path.exists(mine):
@@ -640,10 +687,11 @@ def install(code, key, work):
         if not errors and key:
             ok, out, root = build_candidate(src, key, round_dir)
             if not ok:
+                log = keep_build_log(key, root)
                 errors = build_errors(key, root) if src else None
                 if not errors:
-                    raise Stop(out + f"\n\nThe firmware build failed, but not in the avatar. See "
-                               f"{BUILD_LOG.format(key)}. Your avatar is as it was.")
+                    raise Stop(out + "\n\nThe firmware build failed, but not in the avatar."
+                               + (f" See {rel(log)}." if log else "") + " Your avatar is as it was.")
             else:
                 record = checked_build(root, key, meant)
                 if record is None:
@@ -826,6 +874,9 @@ def main():
 
 
 def run(args):
+    if profile_on("MUSE_POWER_TEST"):
+        raise Stop("MUSE_POWER_TEST builds the power diagnostic, which never starts the avatar. "
+                   "Unset it and run this again.", 2)
     board, key, port = None, args.board, args.port
     work = new_work()
     try:

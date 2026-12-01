@@ -1,4 +1,16 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
 """Host checks for AEC frame packing, reference delay, and fallback."""
 
@@ -13,6 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SoftwareAEC(unittest.TestCase):
+    def test_live_calls_leave_internal_memory_for_audio_dma(self):
+        kc = (ROOT / 'components/muse/Kconfig').read_text()
+        voice = kc[kc.index('config MUSE_REALTIME_VOICE'):]
+        voice = voice[:voice.index('\n    config ', 1)]
+        self.assertIn(
+            'select MUSE_STATIC_BUFFERS_IN_PSRAM if MUSE_ENABLED && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY',
+            voice,
+        )
+
     def test_frame_alignment_and_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / 'muse_aec_harness'

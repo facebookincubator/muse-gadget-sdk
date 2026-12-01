@@ -1,3 +1,19 @@
+<!--
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # Fonts
 
 `muse_font_cjk_16.c` is the CJK fallback for the caption font, built in only
@@ -20,6 +36,22 @@ built in only with `CONFIG_MUSE_UI_LANG_VI`. `muse_lang_montserrat()` makes
 each the fallback of LVGL's font of its size, for the menu and the pairing
 card. They come from the `Montserrat-Medium.ttf` LVGL generates its own from
 (`scripts/built_in_font/` in the lvgl component), with the same script.
+
+`type/muse_font_<role>_<S>.c` are the home, Settings and passcode screens'
+type at four panel sizes S (368, 412, 466 and 480 px), nine roles each, 4 bpp:
+Montserrat Medium from that same file, and Montserrat SemiBold for the titles.
+The time has its digits, `:` and `-`, the passcode keypad's digits only the
+digits, the titles printable ASCII and the ellipsis, the other roles printable
+ASCII plus the degree sign, middle dot, em dash, right single quote and
+ellipsis. `tools/muse/gen_ui_assets.py --fonts` regenerates them. A board
+builds only its own set, with `CONFIG_MUSE_UI_PANEL_TYPE` (off by default; on
+in the overlays of the Waveshare C6 1.8, StopWatch and ESP-Mosaico and the
+SenseCAP Watcher's gadget profile). A set takes about 105 KB of flash at
+368 px, 107 KB at 412, 120 KB at 466 and 134 KB at 480. Other boards draw the
+home's time in LVGL's Montserrat 28, from the sizes `devices/sdkconfig.muse`
+builds in; a board's own overlay may turn on `CONFIG_LV_FONT_MONTSERRAT_48`
+for a larger time, about 94 KB of flash (the apps overlay does).
+
 Montserrat is by Julieta Ulanovsky and the Montserrat Project Authors, under
 the SIL Open Font License, version 1.1.
 
@@ -49,3 +81,30 @@ fullwidth forms. It has no Hangul, so Korean shows as boxes with it.
 Noto Sans SC is by Adobe and Google (https://github.com/notofonts/noto-cjk),
 licensed under the SIL Open Font License, version 1.1. This file is a
 conversion of an unaltered subset of the font.
+
+`muse_font_emoji_16.c` is the caption font's colour emoji, built in only with
+`CONFIG_MUSE_EMOJI`: 190 of the emoji most common in chat replies, as 16x16
+RGB565A8 images, the height of unscii-16 and two of its cells wide, about
+150 KB of flash. `muse_font_emoji_16` is an LVGL font whose glyphs are those
+images. The caption font falls back to it last, and `muse_text.c` keeps in
+captions only the emoji in `muse_emoji.h`, its list, so the others still go
+rather than show as boxes. To change the set, edit `EMOJI` in
+`tools/muse/gen_emoji_font.py` and run it with Pillow installed:
+`python3 tools/muse/gen_emoji_font.py`. It downloads the pinned Twemoji
+release, checks its SHA-256 and writes both files; pass a checkout of the
+release instead to work offline.
+
+The emoji are Twemoji v16.0.1's 72x72 graphics (https://github.com/jdecked/twemoji),
+copyright Twitter, Inc and other contributors, and Jason Sofonia, Justine De
+Caires and other contributors, licensed under CC-BY 4.0
+(https://creativecommons.org/licenses/by/4.0/; the full text is in
+`LICENSE-twemoji.txt`). They are changed: scaled to 16x16 and converted to
+RGB565A8.
+`muse_font_ellipsis_20.c` and `muse_font_ellipsis_28.c` hold one glyph, the
+ellipsis (U+2026), as fallbacks for LVGL's `lv_font_montserrat_20` and `_28`,
+which stop at ASCII and their symbols: the Live call's "Calling…" and
+"Waiting for phone…" (`muse_call.c`). They're converted from
+the `Montserrat-Medium.ttf` LVGL ships for its own Montserrat builds, with the
+same options; `tools/muse/gen_ellipsis_font.sh` regenerates them. Montserrat
+is by Julieta Ulanovsky and contributors, under the SIL Open Font License,
+version 1.1, as LVGL's built-in Montserrat fonts are.

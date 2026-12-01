@@ -1,7 +1,18 @@
 /*
  * Copyright (c) Meta Platforms, Inc. and affiliates.
  * Copyright (c) 2026 Mihir Jadhav.
- * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  *
  * OSTB EchoEar-2ST, measured 16 MB flash / 8 MB octal PSRAM, native USB.
  * Variant-specific routes verified in running vendor firmware and its original
@@ -80,7 +91,7 @@ static unsigned poll_buttons(void)
 
 /* Pins and codec addresses recovered from original BoxAudioCodec constructor.
  * Stereo bus pattern reused from Muse BOX-3/StickS3 drivers.
- * ponytail: two-mic stereo capture; add the original four-slot TDM reference
+ * For now: two-mic stereo capture; add the original four-slot TDM reference
  * path if live capture requires it or acoustic echo cancellation is added.
  */
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
@@ -249,6 +260,12 @@ static void panel_sleep(bool sleep)
     esp_lcd_panel_disp_sleep(s_panel, sleep); /* SLPIN/SLPOUT; GRAM is kept */
 }
 
+/* SAFE mode (muse_board_t.safe_display_off): the backlight off (active high: its PWM's duty 0). */
+static void safe_display_off(void)
+{
+    muse_board_pin_hold((gpio_num_t)LCD_BL, 0);
+}
+
 static const muse_board_t s_board = {
     .name = "OSTB EchoEar-2ST",
     .width = 360,
@@ -265,6 +282,7 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness,
+    .safe_display_off = safe_display_off,
     .panel_sleep = panel_sleep,
     .audio_init = audio_init,
     .mic_slot = -1,

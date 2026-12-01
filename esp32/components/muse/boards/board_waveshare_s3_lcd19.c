@@ -21,7 +21,9 @@
  * battery gauge.
  *
  * Pins, the panel's init sequence and its 35 px column offset come from the
- * board's schematic and from the vendor firmware Waveshare ships for it. The
+ * board's schematic and from the vendor firmware Waveshare ships for it
+ * (waveshareteam/ESP32-S3-LCD-1.9: lcd_init_cmds in main/main.c of the
+ * 07_LVGL_Test and 08_FactoryProgram examples, plus 0x36 set to 0x00). The
  * offset is the part that isn't guessable: the SH8601 is a 240-column
  * controller driving a 170-column panel, so columns 35..204 are the visible
  * ones. `esp_lcd_panel_set_gap()` applies it, which is why the draw path here
@@ -56,6 +58,7 @@
 
 #include "muse_audio.h"   /* MUSE_AUDIO_RATE */
 #include "muse_board.h"
+#include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
 #include "muse_mem.h"     /* MUSE_UI_CORE, MUSE_UI_PRIORITY */
 
 static const char *TAG = "board";
@@ -308,9 +311,9 @@ static void set_brightness(int pct)
 static void display_pause(bool pause)
 {
     if (pause) {
-        esp_lv_adapter_pause(-1);
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, true);
     } else {
-        esp_lv_adapter_resume();
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, false);
     }
 }
 

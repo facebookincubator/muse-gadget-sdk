@@ -53,7 +53,7 @@ extern "C" {
 typedef struct {
     void *ctx;  // opaque, passed back to the callbacks below
 
-    // Open the POST /link-tunnel stream (StartOutboundApplicationRequest +
+    // Open the POST /api/gadget/tunnel stream (StartOutboundApplicationRequest +
     // flush). Returns true on success.
     bool (*open_stream)(void *ctx);
 
@@ -124,7 +124,7 @@ void noise_tunnel_on_session_down(void);
 // included; a longer `why` is cut.
 #define TUNNEL_FAILURE_MAX 72
 
-// The server reset the tunnel stream or refused POST /link-tunnel: mark the
+// The server reset the tunnel stream or refused POST /api/gadget/tunnel: mark the
 // tunnel down (control stays up) and record `why` in the connectivity history.
 void noise_tunnel_on_server_drop(const char *why);
 
@@ -144,7 +144,7 @@ int noise_tunnel_pump_tx(const noise_tunnel_emit_t *emit);
 // reconnects) if no inbound frame — pong or data — has arrived within the
 // keepalive timeout. This detects
 // the half-open case where the WS/Noise transport is alive but the VM-side
-// backend behind raw.sock has gone away. No-op if the tunnel is down.
+// tunnel backend has gone away. No-op if the tunnel is down.
 void noise_tunnel_tick(const noise_tunnel_emit_t *emit);
 
 // Send time of the oldest keepalive ping with no inbound tunnel frame since, or

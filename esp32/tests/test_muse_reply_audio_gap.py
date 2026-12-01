@@ -1,5 +1,17 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Run the production reply loop with audio gaps, resumption and interruption."""
 
 import os
@@ -15,7 +27,7 @@ class ReplyAudioGap(unittest.TestCase):
     def test_reply_loop(self):
         source = (ROOT / 'components/muse/muse_voice.c').read_text()
         start = source.index('static bool hatch_reply(')
-        reply = source[start:source.index('\nstatic void go_idle(', start)]
+        reply = source[start:source.index('\n}\n', start) + 3]   # hatch_reply() alone
         ui = (ROOT / 'components/muse/muse_ui.c').read_text()
         pose = ui[ui.index('    muse_pose_t pose = {'):]
         pose_mode = pose.split('.mode = ', 1)[1].split(',\n', 1)[0]
@@ -38,6 +50,7 @@ class ReplyAudioGap(unittest.TestCase):
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 static atomic_bool s_reply_waiting;
+static bool s_fail_caption, s_fail_away;
 static bool muse_voice_reply_waiting(void) { return atomic_load(&s_reply_waiting); }
 static int step, scenario, captions, silence_writes;
 static int64_t now;
@@ -90,6 +103,7 @@ size_t muse_hatch_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     return 0;
 }
 static float muse_audio_level(const int16_t *buf,size_t n) { (void)buf; (void)n; return 0; }
+static void muse_audio_write_end(void) {}   /* the speech chain's tail */
 static void muse_audio_write(const int16_t *buf,size_t n) {
     (void)buf; (void)n;
     if (step!=1 && step!=4) silence_writes++;
@@ -113,7 +127,7 @@ int main(void) {
     for (scenario=0;scenario<3;scenario++) {
         step=0; now=1000000; progress=0; captions=0; silence_writes=0;
         bool delivered=false;
-        bool interrupted=hatch_reply(&delivered,false);
+        bool interrupted=hatch_reply(&delivered,"SENDING VOICE NOTE");
         assert(interrupted==(scenario==1));
         assert(!atomic_load(&s_reply_waiting));
         assert(silence_writes>=2 && captions>0);

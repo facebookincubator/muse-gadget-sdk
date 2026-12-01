@@ -87,8 +87,14 @@ def check_sdk_token(directory: Path) -> CheckResult:
             "hint": "This does not check expiry or revocation online."}
 
 
+# OpenRC keeps this file while it runs the system; the installer checks it too.
+OPENRC_SOFTLEVEL = Path("/run/openrc/softlevel")
+
+
 def check_service() -> CheckResult:
-    """Inspect the installed systemd unit without starting or restarting it."""
+    """Inspect the installed service without starting or restarting it."""
+    if OPENRC_SOFTLEVEL.exists():
+        return check_openrc_service()
     executable: str | None = shutil.which("systemctl")
     if executable is None:
         return {"name": "Service", "status": "FAIL", "detail": "systemctl is unavailable.",
@@ -111,6 +117,32 @@ def check_service() -> CheckResult:
     return {"name": "Service", "status": "FAIL",
             "detail": f"musegadget.service is not active (systemctl exit {result.returncode}).",
             "hint": "Inspect sudo systemctl status musegadget and sudo journalctl -u musegadget -n 50."}
+
+
+def check_openrc_service() -> CheckResult:
+    """Inspect the installed OpenRC service without starting or restarting it."""
+    executable: str | None = shutil.which("rc-service")
+    if executable is None:
+        return {"name": "Service", "status": "FAIL", "detail": "rc-service is unavailable.",
+                "hint": "Check the OpenRC installation."}
+    try:
+        result: subprocess.CompletedProcess[str] = subprocess.run(
+            [executable, "musegadget", "status"],
+            capture_output=True, text=True, errors="replace", timeout=5, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"name": "Service", "status": "FAIL", "detail": "rc-service timed out after 5 seconds.",
+                "hint": "Inspect sudo rc-service musegadget status."}
+    except OSError as exc:
+        return {"name": "Service", "status": "FAIL",
+                "detail": f"Could not run rc-service (OS error {exc.errno}).",
+                "hint": "Inspect sudo rc-service musegadget status."}
+    if result.returncode == 0:
+        return {"name": "Service", "status": "OK", "detail": "The musegadget service is started.",
+                "hint": "An active process does not confirm a connected Muse session."}
+    return {"name": "Service", "status": "FAIL",
+            "detail": f"The musegadget service is not started (rc-service exit {result.returncode}).",
+            "hint": "Inspect sudo rc-service musegadget status and sudo tail -n 50 /var/log/musegadget.log."}
 
 
 def check_bluetooth() -> CheckResult:

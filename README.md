@@ -36,6 +36,7 @@ warranties, brownouts, or bankruptcies. Proceed at your own risk!
 |---|---|
 | [**ESP32 Device SDK**](esp32) | Connect your ESP32 board to Muse through our open source SDK. Throw in a screen to show images, add audio in and out, or wire up other sensors. |
 | [**Linux Device SDK**](linux) | Turn that spare Raspberry Pi or Linux box into a Muse gadget. Hack in your own commands to let Muse handle sysadmin chores or your Home Assistant setup. |
+| [**Zephyr Device SDK**](zephyr) | A push-to-talk Bluetooth gadget for the Seeed XIAO nRF54L15 Sense: hold the button and talk to Muse, even offline. Built for that board; other Zephyr boards with a button and a microphone need a port. |
 | [**Muse Gadgets Test**](android/musegadgetstest) ([iPhone](ios/musegadgetstest)) | Stream your phone's camera, or a clip, to an ESP32 gadget's screen over Wi-Fi: H.264 or VP8 decoded on the board, 30 fps on the round 466 px boards. [`protocols/VIDEO.md`](protocols/VIDEO.md) explains how. |
 
 Before you flash or pair a gadget, get an
@@ -50,10 +51,14 @@ in Chrome or Edge on a desktop computer.
 ESP32 and Linux gadgets pair with the Muse app on iOS and Android, via
 Settings > Devices. Turn on Developer mode there first, then look for devices
 prefixed with "MuseGadget".
-Each directory has a `README.md` to get started and an `AGENTS.md` for coding
+
+The Zephyr gadget, and ESP32 boards with musegadgets BLE audio turned on,
+talk to the Muse app over the BLE protocol in [`protocols/`](protocols).
+Each SDK directory has a `README.md` to get started and an `AGENTS.md` for coding
 agents like [Muse Code](https://developer.meta.com/ai/lp/muse-code/).
 [`protocols/DEVICE.md`](protocols/DEVICE.md) says how a gadget describes itself
-to Muse.
+to Muse, and [`protocols/ERROR_REPORT.md`](protocols/ERROR_REPORT.md) what it
+tells Muse after a crash.
 
 For battery-input power profiling, see the [porting recipe](esp32/docs/power/README.md).
 The opt-in diagnostic core is board-neutral; boards supply its hooks and state
@@ -77,25 +82,45 @@ upstream licenses:
 | Path | Upstream | License |
 |---|---|---|
 | [`esp32/components/minimp3/include/minimp3.h`](esp32/components/minimp3) | [lieff/minimp3](https://github.com/lieff/minimp3) | CC0-1.0, see [`LICENSE`](esp32/components/minimp3/LICENSE) |
+| [`esp32/components/muse/muse_icons_gen.h`](esp32/components/muse/muse_icons_gen.h) | [Material Icons](https://github.com/google/material-design-icons) (the Muse Gadgets standard icons) | Apache-2.0 |
 | [`esp32/components/muse/boards/ostb_echoear_display_init.h`](esp32/components/muse/boards/ostb_echoear_display_init.h) | [78/xiaozhi-esp32 ESP-VoCat panel sequence](https://github.com/78/xiaozhi-esp32/blob/0d576d3d4c049c6f55eaf879725dc23e516511b4/main/boards/espressif/esp-vocat/esp_vocat.cc) | MIT, retained in the file header |
 | ST7789 tuning table in [`board_atk_dnesp32s3_box2.c`](esp32/components/muse/boards/board_atk_dnesp32s3_box2.c) | [78/xiaozhi-esp32 ATK-DNESP32S3-BOX2 board](https://github.com/78/xiaozhi-esp32/blob/a78ca19d5bc9a12ee0853b9f509530276d36aa03/main/boards/alientek/atk-dnesp32s3-box2-wifi/atk_dnesp32s3_box2.cc) | MIT, see [`xiaozhi-esp32.txt`](esp32/devices/licenses/xiaozhi-esp32.txt) |
+| ST77916 initialization sequence in [`waveshare_s3_185c/st77916_init_185c.h`](esp32/components/muse/boards/waveshare_s3_185c/st77916_init_185c.h) | [78/xiaozhi-esp32 Waveshare ESP32-S3-Touch-LCD-1.85C board](https://github.com/78/xiaozhi-esp32/blob/d91d6824309d12df5fc3db5edf8145ee829135d7/main/boards/waveshare/esp32-s3-touch-lcd-1.85c/esp32-s3-touch-lcd-1.85c.cc) | MIT, see [`xiaozhi-esp32.txt`](esp32/devices/licenses/xiaozhi-esp32.txt) |
 | JD9853A initialization sequence in [`board_seeed_xiao_s3_147.c`](esp32/components/muse/boards/board_seeed_xiao_s3_147.c) | [Seeed-Studio/Seeed_GFX2](https://github.com/Seeed-Studio/Seeed_GFX2) | MIT, see [`Seeed_GFX2.txt`](esp32/devices/licenses/Seeed_GFX2.txt) |
 | GC9107 initialization sequence in [`board_m5stack_atoms3.c`](esp32/components/muse/boards/board_m5stack_atoms3.c) | [M5Stack M5GFX `Panel_GC9107`](https://github.com/m5stack/M5GFX/blob/df770af3a58327cd1d4736db610a3ed8906c0952/src/lgfx/v1/panel/Panel_GC9A01.hpp), from LovyanGFX | FreeBSD, see [`LovyanGFX.txt`](esp32/devices/licenses/LovyanGFX.txt) |
+| AXS15231B initialization sequence in [`board_guition_jc3248w535.c`](esp32/components/muse/boards/board_guition_jc3248w535.c) | [moononournation/Arduino_GFX](https://github.com/moononournation/Arduino_GFX/blob/3cc08c4e9ab6d85807e49b657d73fae10871616e/src/display/Arduino_AXS15231B.h) 1.4.9's `axs15231b_init_operations` | BSD-2-Clause, see [`Arduino_GFX.txt`](esp32/devices/licenses/Arduino_GFX.txt) |
 | [`esp32/components/esp_lcd_gc9107`](esp32/components/esp_lcd_gc9107) | Espressif's `espressif/esp_lcd_gc9107` 2.0.0 from the ESP Component Registry, changed to build on ESP-IDF 6 | Apache-2.0, Espressif's copyright, see [`license.txt`](esp32/components/esp_lcd_gc9107/license.txt) |
 | [`esp32/components/muse/boards/viewe_smartring_display_init.h`](esp32/components/muse/boards/viewe_smartring_display_init.h) | [VIEWESMART/smartring_plus](https://github.com/VIEWESMART/smartring_plus) panel sequence | Apache-2.0 under VIEWE's copyright, in the file header |
 | [`esp32/components/muse/boards/waveshare_s3_185b_init.h`](esp32/components/muse/boards/waveshare_s3_185b_init.h) | [waveshareteam/ESP32-S3-Touch-LCD-1.85B](https://github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B/tree/7232af4c501c64d34215b73e1d8319376dfd9c19/examples/esp-idf/05_bq27220/components/esp32_s3_touch_lcd_1_85B) panel sequences | Apache-2.0, in the file header |
+| CO5300 initialization sequence in [`board_esp_mosaico.c`](esp32/components/muse/boards/board_esp_mosaico.c) | [esp-mosaico/esp-mosaico-bsp](https://github.com/esp-mosaico/esp-mosaico-bsp/blob/b869aa354c3a7ca8b5391bac2b6943bd676dcc22/components/esp-mosaico-bsp/onboard/display.c) vendor init | Apache-2.0, Espressif's copyright, noted in the file header |
 | ExecuTorch runtime with its ESP-NN delegate, for the opt-in wake word (registry component, not vendored; see [`docs/executorch.md`](esp32/docs/executorch.md)) | [pytorch/executorch](https://github.com/pytorch/executorch), with [espressif/esp-nn](https://github.com/espressif/esp-nn) | BSD-3-Clause AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND NCSA AND MIT, see the component's `LICENSE`; bundled third-party notices in the component. esp-nn: Apache-2.0 |
 | TensorFlow Lite Micro's microfrontend, for the opt-in wake word (registry component, not vendored) | [esphome/esp-micro-speech-features](https://github.com/esphome-libs/esp-micro-speech-features) | Apache-2.0 (TensorFlow Authors, Kevin Ahrendt); its kissfft files BSD-3-Clause (Mark Borgerding) |
 | [`esp32/components/muse_wakeword/models/hey_muse.pte`](esp32/components/muse_wakeword/models) | Trained for this SDK on public-domain, CC0 and CC BY data | Training data credits, as CC BY requires, in [`ATTRIBUTION.md`](esp32/components/muse_wakeword/models/ATTRIBUTION.md) |
 | [`esp32/main/pixel_font.c`](esp32/main/pixel_font.c) | Adafruit GFX `glcdfont.c` | BSD-2-Clause, in the file header |
-| [`esp32/components/muse/fonts/`](esp32/components/muse/fonts) | GNU Unifont 16.0.04, Noto Sans SC, and Montserrat Medium via LVGL, subsets (see its README) | SIL Open Font License 1.1 (Unifont also GPL-2.0+ with the font embedding exception) |
+| [`esp32/components/muse/fonts/`](esp32/components/muse/fonts) | GNU Unifont 16.0.04, Noto Sans SC, Montserrat Medium via LVGL, and Montserrat SemiBold, subsets (see its README) | SIL Open Font License 1.1 (Unifont also GPL-2.0+ with the font embedding exception) |
+| [`card_font.h`](esp32/main/boards/olighker-esp32-aio-01-epd420-4c-muse/card_font.h) | Montserrat Regular, subset for the OLIGHKER status screen | SIL Open Font License 1.1, see [`montserrat-ofl.txt`](esp32/licenses/montserrat-ofl.txt) |
+| [`epd420_cjk.bin`](esp32/main/boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin) | Noto Sans SC, subset for the OLIGHKER status screen | SIL Open Font License 1.1, see [`LICENSE-noto-sans-sc.txt`](esp32/licenses/LICENSE-noto-sans-sc.txt) |
+| [`esp32/components/muse/fonts/muse_font_emoji_16.c`](esp32/components/muse/fonts/muse_font_emoji_16.c) | [Twemoji](https://github.com/jdecked/twemoji) v16.0.1 graphics, 190 of them scaled to 16 px (see [`README.md`](esp32/components/muse/fonts/README.md)) | CC-BY 4.0, see [`LICENSE-twemoji.txt`](esp32/components/muse/fonts/LICENSE-twemoji.txt) |
 | [`esp32/main/fonts/epaper_154g_caption_font.h`](esp32/main/fonts/epaper_154g_caption_font.h) | GNU Unifont 16.0.04, subset (see [`README.md`](esp32/main/fonts/README.md)) | SIL Open Font License 1.1, or GPL-2.0+ with the font embedding exception |
 | [`esp32/components/muse/eink/fonts/montserrat.ttf`](esp32/components/muse/eink/fonts) | Montserrat Medium, via LVGL v9.5.0 | SIL Open Font License 1.1 |
 | [`esp32/components/muse/eink/fonts/unscii.ttf`](esp32/components/muse/eink/fonts) | unscii-8 | Public domain |
 | [`esp32/components/muse/eink/fonts/symbols.ttf`](esp32/components/muse/eink/fonts) | Font Awesome 5 Free, via LVGL v9.5.0 | SIL Open Font License 1.1 (icons CC BY 4.0) |
 | [`esp32/main/epd_ssd1677.c`](esp32/main/epd_ssd1677.c) | Seeed-reTerminal-E10xx-Firmware's SSD1677 refresh sequence | MIT, retained in the file header |
-| [`esp32/components/tinyh264/src`](esp32/components/tinyh264) | the Android Open Source Project's H.264 decoder, via [udevbe/tinyh264](https://github.com/udevbe/tinyh264) | Apache-2.0, AOSP's copyright, see [`LICENSE`](esp32/components/tinyh264/LICENSE) |
-| [`esp32/components/libvpx_vp8/src`](esp32/components/libvpx_vp8) | [libvpx](https://chromium.googlesource.com/webm/libvpx) v1.16.0's VP8 decoder, trimmed | BSD-3-Clause, the WebM Project authors' copyright, see [`LICENSE`](esp32/components/libvpx_vp8/LICENSE), with Google's patent grant in [`PATENTS`](esp32/components/libvpx_vp8/PATENTS) |
+| [`esp32/main/uc8179_gray4_lut.h`](esp32/main/uc8179_gray4_lut.h) | Seeed_GFX2's UC8179 four-gray waveforms | MIT, retained in the file header |
+| [`esp32/main/epd_it8951.c`](esp32/main/epd_it8951.c) | Seeed_GFX2's IT8951 command framing and ED103TC2 one-bit and four-bit modes | MIT, retained in the file header |
+| SSD1681 initialization sequence and waveform LUT in [`esp32/main/epd_ssd1681.c`](esp32/main/epd_ssd1681.c) | [waveshareteam/ESP32-S3-ePaper-1.54](https://github.com/waveshareteam/ESP32-S3-ePaper-1.54/tree/7bde32a670379d815618cbee374332c2c1a42c6c/02_Example/XiaoZhi)'s XiaoZhi V2 source, 78/xiaozhi-esp32 with Waveshare's board | MIT, see [`xiaozhi-esp32.txt`](esp32/devices/licenses/xiaozhi-esp32.txt) |
+| [`xplat/tinyh264/src`](xplat/tinyh264) (built by `esp32/components/tinyh264`) | the Android Open Source Project's H.264 decoder, via [udevbe/tinyh264](https://github.com/udevbe/tinyh264) | Apache-2.0, AOSP's copyright, see [`LICENSE`](xplat/tinyh264/LICENSE) |
+| [`xplat/libvpx_vp8/src`](xplat/libvpx_vp8) (built by `esp32/components/libvpx_vp8`) | [libvpx](https://chromium.googlesource.com/webm/libvpx) v1.16.0's VP8 decoder, trimmed | BSD-3-Clause, the WebM Project authors' copyright, see [`LICENSE`](xplat/libvpx_vp8/LICENSE), with Google's patent grant in [`PATENTS`](xplat/libvpx_vp8/PATENTS) |
+| libwebp v1.6.0's WebP decoder, for the opt-in avatar sync (fetched at build time from a pinned archive, not vendored; see [`avatar_webp.cmake`](esp32/cmake/avatar_webp.cmake)) | [webmproject/libwebp](https://github.com/webmproject/libwebp) | BSD-3-Clause, Google's copyright, with Google's patent grant, see [`libwebp.txt`](esp32/licenses/libwebp.txt) |
+| [`esp32/tests/vectors/esp_lvgl_adapter/pause_0.6.4.c`](esp32/tests/vectors/esp_lvgl_adapter/pause_0.6.4.c) | `esp_lv_adapter_pause()` from [espressif/esp_lvgl_adapter](https://components.espressif.com/components/espressif/esp_lvgl_adapter) 0.6.4, a test input for its pause fix | Apache-2.0, Espressif's copyright, as its header says |
+| [`esp32/tests/vectors/h264/regress/`](esp32/tests/vectors/h264/regress) | tinyh264 regression corpus: frames of an x264 encode of [Big Buck Bunny](https://www.bigbuckbunny.org), (c) 2008 Blender Foundation | CC BY 3.0, credited in its [`README.md`](esp32/tests/vectors/h264/regress/README.md) |
+| [`zephyr/src/zephyr/smp.c`](zephyr/src/zephyr/smp.c) | [Zephyr](https://github.com/zephyrproject-rtos/zephyr) v4.4.2 `subsys/mgmt/mcumgr/transport/src/smp.c`, with three changes marked in the file | Apache-2.0, Runtime.io's and Nordic Semiconductor's copyright, in the file header |
+| [`xplat/libsbc`](xplat/libsbc) (built by `esp32/components/libsbc`; the ESP32 and Zephyr gadgets use it) | [google/libsbc](https://github.com/google/libsbc) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/libsbc/LICENSE) |
+| [`xplat/liblc3`](xplat/liblc3) (built by `esp32/components/liblc3`; the ESP32 and Zephyr gadgets use it) | [google/liblc3](https://github.com/google/liblc3) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/liblc3/LICENSE) |
+| [`xplat/lc3fx`](xplat/lc3fx) (built by `esp32/components/liblc3` for chips without an FPU; for the same BLE gadgets) | fixed-point port of [google/liblc3](https://github.com/google/liblc3) (the Muse Gadgets copy, see `VENDORED.md`) | Apache-2.0, a derivative of liblc3, see [`LICENSE`](xplat/lc3fx/LICENSE) |
+| [`android/lc3-kotlin`](android/lc3-kotlin) | Kotlin translation of [google/liblc3](https://github.com/google/liblc3) v1.1.3+5 (8e1e722c) | Apache-2.0, a derivative of liblc3 (Google's copyright), see [`LICENSE`](android/lc3-kotlin/LICENSE) and [`NOTICE`](android/lc3-kotlin/NOTICE) |
+| Gradle wrapper in [`android/lc3-kotlin`](android/lc3-kotlin) (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`) | [Gradle](https://github.com/gradle/gradle) 8.13; `gradle-wrapper.jar` SHA-256 `81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f`, Gradle's published checksum, and the wrapper checks the distribution's (`distributionSha256Sum`) | Apache-2.0, the Gradle authors' copyright, in the script headers |
+| [`portable/mg_link_setup/third_party/micro-ecc`](portable/mg_link_setup/third_party/micro-ecc) | [kmackay/micro-ecc](https://github.com/kmackay/micro-ecc) at `541b3a78`, P-256 files only (see its README) | BSD-2-Clause, Kenneth MacKay's copyright, see [`LICENSE.txt`](portable/mg_link_setup/third_party/micro-ecc/LICENSE.txt) |
 
 Dependencies fetched at build time are under their own licenses: ESP-IDF
 components (into `esp32/managed_components/`), and the simulator's LVGL and

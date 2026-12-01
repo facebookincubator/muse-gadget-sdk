@@ -194,9 +194,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
     import asyncio
     import signal
 
-    from musegadget import muse_api
+    from musegadget import muse_api, server_hosts
     from musegadget.link_client import DeviceDescription, LinkSession
-    from musegadget.service import DEFAULT_NOISE_HOST
     from musegadget.voice_audio import LiveAudio, WavAudio
     from musegadget.voice_call import TRANSPORT_READY_TIMEOUT_S, VoiceCall
     from musegadget.wakeword_input import WakeWordBacklogError
@@ -240,7 +239,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             raise ValueError("--vm-id must exactly match one leased VM")
         vm = matches[0]
         session = LinkSession(
-            noise_host=current_pairing.get("noise_host") or DEFAULT_NOISE_HOST,
+            noise_host=server_hosts.noise_host(current_pairing.get("noise_host")),
             vm_id=vm["vm_id"], vm_auth_token=vm["vm_auth_token"], app_id=args.app_id,
             register_device=False,
             device=DeviceDescription(ident.node_id, "Muse voice", __version__, {}),
@@ -436,9 +435,10 @@ def cmd_info(args: argparse.Namespace) -> int:
     ident = identity.load_or_create()
     pairing = config.load_json(config.PAIRING_FILE)
     try:
-        sdk_token = config.sdk_token_hint(config.sdk_token())
+        token = config.sdk_token()
+        sdk_token, hint = config.sdk_token_fingerprint(token), config.sdk_token_hint(token)
     except ValueError:
-        sdk_token = "not valid"
+        sdk_token = hint = "not valid"
     paired_with = (pairing or {}).get("sdk_token_hint")
     print(f"version:   {__version__}")
     print(f"node id:   {ident.node_id}{'' if pairing else ' (when paired)'}")
@@ -446,8 +446,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"SDK token: {sdk_token}")
     if pairing is None:
         print("paired:    no")
-    elif paired_with is not None and paired_with != sdk_token:
-        print(f"paired:    yes, with SDK token {paired_with}; run `musegadget pair --force` to use this one")
+    elif paired_with is not None and paired_with != hint:
+        print("paired:    yes, with another SDK token; run `musegadget pair --force` to use this one")
     else:
         print("paired:    yes")
     return 0

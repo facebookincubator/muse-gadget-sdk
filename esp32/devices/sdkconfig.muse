@@ -18,15 +18,16 @@
 # sdkconfig.muse-waveshare-c6-18, sdkconfig.muse-waveshare-s3-18,
 # sdkconfig.muse-sensecap-watcher,
 # sdkconfig.muse-espressif-box-3, sdkconfig.muse-m5stack-sticks3,
-# sdkconfig.muse-m5stack-stopwatch, sdkconfig.muse-m5stack-cores3,
+# sdkconfig.muse-m5stack-stopwatch, sdkconfig.muse-m5stack-triviapod,
+# sdkconfig.muse-m5stack-cores3,
 # sdkconfig.muse-m5stack-stickc-plus2, sdkconfig.muse-guition-jc3248w535 or
 # sdkconfig.muse-deotaland-rorolee.
 # Link owns Wi-Fi, BLE pairing, credentials and OTA; the display shows Link's
 # status instead of a status LED.
 CONFIG_HOMEHUB_LED_BACKEND_MUSE=y
 CONFIG_MUSE_DEVICE_GUIDE="devices/guides/muse.md"
-# These boards pair in community mode (no factory key). The Hatch app lists
-# community devices by this name, and only with hatch_link.community_devices on.
+# These boards pair in community mode (no factory key). The Muse app lists
+# community devices by this name.
 CONFIG_HOMEHUB_BLE_NAME_PREFIX="MuseGadget"
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse.csv"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
@@ -59,7 +60,10 @@ CONFIG_LV_LOG_LEVEL_WARN=y
 CONFIG_LV_LOG_PRINTF=y
 
 # NimBLE: Link's pairing service and Muse's phone setup service share one
-# connection. Bonds persist so the phone setup passkey is asked once.
+# connection. Bonds persist so the phone setup passkey is asked once. No
+# central role, except on musegadgets builds, where
+# CONFIG_MUSE_GADGET_BLE_PEER_NAME selects it with the GATT client to read the
+# connected phone's GAP name for the Status page.
 CONFIG_BT_NIMBLE_NVS_PERSIST=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
@@ -69,9 +73,6 @@ CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
 # the option; other chips ignore it.
 CONFIG_BT_CTRL_BLE_SCAN=n
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=256
-
-# Muse's Hatch client derives its Noise keys with HKDF.
-CONFIG_MBEDTLS_HKDF_C=y
 
 # The display, touch and audio drivers need DMA-capable internal RAM, which
 # Link's C5 tuning spends on Wi-Fi speed. Keep Wi-Fi/lwIP hot paths in flash
@@ -90,7 +91,7 @@ CONFIG_ESP_WIFI_TX_BA_WIN=16
 CONFIG_SPI_FLASH_SUPPORT_MXIC_OPI_CHIP=n
 
 # These boards carry no board-specific PHY calibration blob; use the embedded
-# default like the stock Muse firmware.
+# default.
 CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION=n
 
 # TLS in software AES: hardware AES bounces PSRAM records through DMA-capable

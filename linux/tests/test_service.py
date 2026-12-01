@@ -42,6 +42,7 @@ from test_link_client import FakeVm, Pipe, bounded_scenario
 
 class FakeSession:
     registered_at = 1.0
+    muse_name: str | None = None
 
     def __init__(self) -> None:
         self.sent: list[str] = []
@@ -149,6 +150,18 @@ def test_local_request_over_the_line_limit_gets_a_json_error():
     run_with_socket(check)
 
 
+def test_local_clients_can_ask_for_the_muses_name():
+    async def check(service, path):
+        assert await ask(path, b'{"op": "muse_name"}\n') == {
+            "ok": False, "error": "not connected to the Muse"}
+        service._current = FakeSession()
+        assert await ask(path, b'{"op": "muse_name"}\n') == {"ok": True, "muse_name": None}
+        service._current.muse_name = "Juniper"
+        assert await ask(path, b'{"op": "muse_name"}\n') == {"ok": True, "muse_name": "Juniper"}
+
+    run_with_socket(check)
+
+
 def test_local_message_fails_cleanly_when_not_connected():
     async def check(service, path):
         reply = await ask(path, b'{"message": "hi"}\n')
@@ -207,7 +220,7 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
                 raise ConnectionError("temporary network failure")
             return device_ws
 
-        monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+        monkeypatch.setattr("musegadget.link_client._connect_within_origin", lambda: connect)
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             lamp = Lamp(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
             path = Path(tmp) / "mg.sock"
@@ -243,6 +256,7 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
                     status=200, body=b'{"message_id":"user-1"}', end_body=True,
                 )))
                 assert await message == {"ok": True, "status": 200, "response": {"message_id": "user-1"}}
+                assert await ask(path, b'{"op": "muse_name"}\n') == {"ok": True, "muse_name": "Muse"}
                 lamp.stop()
 
             tasks = [asyncio.ensure_future(lamp.run()), asyncio.ensure_future(use_gadget())]
@@ -529,7 +543,7 @@ def warnings_for(sdk_token, pairing, caplog) -> list[str]:
 def test_a_token_changed_since_pairing_says_to_pair_again_once(caplog):
     pairing = {**fresh_pairing(), "sdk_token_hint": "mgst_AAAAAAA"}
     assert warnings_for("mgst_BBBBBBBtoken", pairing, caplog) == [
-        "paired with SDK token mgst_AAAAAAA, not this one; run `musegadget pair --force` to use it"]
+        "paired with another SDK token, not this one; run `musegadget pair --force` to use it"]
 
 
 def test_the_token_pairing_used_or_an_older_pairing_says_nothing(caplog):
@@ -538,9 +552,22 @@ def test_the_token_pairing_used_or_an_older_pairing_says_nothing(caplog):
     assert warnings_for("mgst_AAAAAAAtoken", fresh_pairing(), caplog) == []
 
 
-def test_api_root_uses_api_url_v2_or_the_muse_api():
-    assert muse_api.api_root("https://api.example/") == "https://api.example"
+def test_api_root_uses_api_url_v2_or_the_muse_api(monkeypatch):
+    monkeypatch.delenv(config.CUSTOM_SERVER_HOSTS_ENV, raising=False)
+    assert muse_api.api_root("https://hatch-api.meta.ai") == "https://hatch-api.meta.ai"
+    assert muse_api.api_root("https://api.example/") == "https://api.muse.ai"
     assert muse_api.api_root() == "https://api.muse.ai"
+    monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
+    assert muse_api.api_root("https://api.example/") == "https://api.example"
+
+
+def test_output_shows_no_sdk_token_characters():
+    # Its length and a SHA-256 prefix, as the ESP32 firmware logs it; never a prefix.
+    from musegadget import config
+    token = "mgst_FAKEfakeFAKEfake0123456789abcdefghijklmnopq"
+    shown = config.sdk_token_fingerprint(token)
+    assert shown.startswith("48 chars, sha256 ") and len(shown) == 25 and "mgst" not in shown
+    assert config.sdk_token_fingerprint(None) == "none"
 
 
 def test_reconnected_sessions_share_command_slots(monkeypatch):
@@ -728,6 +755,8 @@ def test_repeated_rejection_backoff_is_bounded_in_the_run_loop(tmp_path, monkeyp
     ({}, "homelink-000001"),                                # paired before ids were stored
 ])
 def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, stored, used):
+    # The stored id is never renamed: a refresh asks for it and the
+    # rotated pairing still holds it.
     calls = []
 
     def refresh(refresh_token, node_id, api, sdk_token):

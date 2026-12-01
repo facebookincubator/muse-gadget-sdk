@@ -20,6 +20,12 @@
  * mic and an AW8737A speaker amp, two buttons on the rim (yellow upper left,
  * blue upper right) and a power button wired to the power chip.
  *
+ * The M5Stack TriviaPOD (TP-01-A, CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD) runs
+ * this file too. M5Stack hasn't published its pin map; M5's docs list it next
+ * to the StopWatch, its I2C bus answers at the same six addresses, and it has
+ * 32 MB of flash (its overlay). Checked on one TriviaPOD: display, touch, the
+ * three buttons, mic, speaker and power off; not yet sleep, wake or battery.
+ *
  * Everything shares one I2C bus (GPIO 47/48). M5's power chip (M5PM1, 0x6E)
  * measures the battery and USB; its GPIO2 is the charger's CHG_STAT and its
  * GPIO1 the IRQ line to GPIO12 that wakes the paused input task on a red key
@@ -27,6 +33,8 @@
  * rail (codec and mic), IO4 touch reset, IO5 panel reset, IO8 the 3V3_L3B
  * rail (the OLED), IO9 the vibration motor, IO10 the amp. The BMI270 (0x68)
  * and RTC are on the always-on 3V3_L1; the IMU is put back in suspend at boot.
+ * For apps, the motor is the vibration device and the IMU the accel, gyro and
+ * steps devices (components/capabilities_registry), registered at the end of init().
  *
  * At rest on battery (display paused, codecs closed) both L3B rails are off,
  * with the lines into them parked low, and the chip light-sleeps until a rim
@@ -62,15 +70,25 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
+#include "muse_lvgl_hold.h"
 #include "esp_rom_gpio.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/timers.h"
 #include "sdkconfig.h"
 
 #include "muse_audio.h"
+#if CONFIG_CAPABILITIES_REGISTRY
+#include "bmi270_device.h"
+#endif
+#include "muse_audio_dma.h"
 #include "muse_board.h"
+#if CONFIG_CAPABILITIES_REGISTRY
+#include "capabilities_registry.h"
+#endif
+#include "muse_settings.h"
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
 #include "soc/spi_periph.h"
@@ -104,16 +122,11 @@ static const char *TAG = "board";
 #define CODEC_ARM_MS 30            /* M5Unified arms capture at +30/60/90 ms of running I2S clock */
 #define ES8311_REG_SYSTEM 0x0D     /* 0x01: analog circuitry powered up */
 
-/* With live calls (CONFIG_MUSE_REALTIME_VOICE), yellow is the talk button
- * (hold to talk or interrupt) and blue the speaker button, which also hangs
- * up during a call (muse_input.c). Otherwise blue talks, yellow mutes. */
-#if !CONFIG_MUSE_REALTIME_VOICE
-#define TALK_GPIO GPIO_NUM_1       /* KEYB / BtnB, blue, upper right: PTT */
-#define SPEAKER_GPIO GPIO_NUM_2    /* KEYA / BtnA, yellow, upper left: speaker */
-#else
+/* Yellow is the talk button in every build (matching its
+ * rim icons) and blue the speaker button, which also
+ * hangs up a Wi-Fi realtime call (muse_input.c). */
 #define TALK_GPIO GPIO_NUM_2       /* KEYA / BtnA, yellow, upper left: talk */
 #define SPEAKER_GPIO GPIO_NUM_1    /* KEYB / BtnB, blue, upper right: speaker, hang up */
-#endif
 
 #define TP_ADDR 0x15
 #define TP_REG_POINTS 0x02         /* finger count, then X and Y, 12 bits each */
@@ -145,6 +158,25 @@ static const char *TAG = "board";
 #define PMIC_LONG_DELAY_4S 0x18
 #define PMIC_SYS_CMD 0x0C
 #define PMIC_SHUTDOWN 0xA1
+/* What turned the PM1 on (M5PM1 user manual, WAKE_SRC 0x05; write 0 to
+ * clear). 5VIN is the USB-C port behind its OVP switch (schematic sheet 2:
+ * VUSB_IN -> AW32901 -> 5V_IN -> R14/R16 -> PM_5VIN_ADC); 5VINOUT is the
+ * Grove port, an input while the 5 V boost is off (init keeps it off). */
+#define PMIC_WAKE_SRC 0x05
+#define PMIC_WAKE_TIMER BIT(0)
+#define PMIC_WAKE_VIN BIT(1)
+#define PMIC_WAKE_PWRBTN BIT(2)
+#define PMIC_WAKE_RSTBTN BIT(3)
+#define PMIC_WAKE_5VINOUT BIT(6)
+/* The PM1's timer (user manual, System Timer): seconds in 0x38-0x3B, then
+ * TIM_CFG ARM + ACTION (011 power on), then 0xA5 to TIM_KEY to load it; as
+ * M5PM1 src/M5PM1.cpp timerSet()/timerClear(). Bench only (power_on_timer). */
+#define PMIC_TIM_CNT 0x38
+#define PMIC_TIM_CFG 0x3C
+#define PMIC_TIM_ARM BIT(3)
+#define PMIC_TIM_POWER_ON 0x03
+#define PMIC_TIM_KEY 0x3D
+#define PMIC_TIM_RELOAD 0xA5
 #define POWER_DEBOUNCE_US 30000
 #define POWER_HOLD_US 1500000
 /* The PM1's IRQ output, for wait_buttons(): its GPIO1 (G1_IRQout_ADC) is net
@@ -196,6 +228,7 @@ static const char *TAG = "board";
 #define IOE_OD 0x13                /* 1 = open drain */
 #define IOE_PWM1_DUTY 0x1B         /* the motor's PWM; bit 15 enables */
 #define IOE_I2C_CFG 0x23           /* 0: no I2C idle sleep */
+#define IOE_PWM_FREQ 0x25          /* 16 bits, Hz, shared by the PWM channels */
 #define IOE_PIN(n) ((uint16_t)BIT((n) - 1))
 #define IOE_AUDIO IOE_PIN(3)
 #define IOE_TP_RST IOE_PIN(4)
@@ -205,6 +238,10 @@ static const char *TAG = "board";
 #define IOE_SPK IOE_PIN(10)
 #define IOE_OUTPUTS (IOE_AUDIO | IOE_TP_RST | IOE_LCD_RST | IOE_L3B | IOE_MOTOR | IOE_SPK)
 #define SPK_PA_PIN 10              /* es8311's pa_pin, routed to the expander by s_ioe_gpio */
+#define MOTOR_PWM_HZ 5000          /* as M5's factory firmware sets it */
+#define MOTOR_DUTY (0x0FFF * 85 / 100)   /* 12 bits: the factory's strength 80 (25-100 %) */
+#define MOTOR_PWM_ON 0x8000
+#define MOTOR_RETRY_US 20000       /* a missed "off" goes again this soon */
 
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_pmic, s_ioe, s_tp;
@@ -234,12 +271,17 @@ static bool s_pmic_irq;                 /* the PM1's IRQ output is set up */
 static bool s_irq_stuck;                /* the line stayed low after clearing */
 static unsigned poll_power_button(void);
 
-/* Both chips are microcontrollers and now and then miss a transfer; retry. */
+/* Both chips are microcontrollers and now and then miss a transfer; retry,
+ * 10 ms apart: on a TriviaPOD after a USB reset the power chip refused a
+ * write three times in a row without the pause. */
 static esp_err_t reg_read(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t *buf, size_t n)
 {
     esp_err_t err = ESP_FAIL;
     for (int i = 0; i < 3 && err != ESP_OK; i++) {
         err = i2c_master_transmit_receive(dev, &reg, 1, buf, n, 50);
+        if (err != ESP_OK && i < 2) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
     return err;
 }
@@ -252,6 +294,9 @@ static esp_err_t reg_write(i2c_master_dev_handle_t dev, uint8_t reg, const uint8
     esp_err_t err = ESP_FAIL;
     for (int i = 0; i < 3 && err != ESP_OK; i++) {
         err = i2c_master_transmit(dev, buf, n + 1, 50);
+        if (err != ESP_OK && i < 2) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
     return err;
 }
@@ -283,13 +328,17 @@ static int pmic_mv(uint8_t reg)
     return reg_read(s_pmic, reg, b, sizeof(b)) == ESP_OK ? b[0] | b[1] << 8 : 0;
 }
 
-/* Writing 0 clears every status bit and lets the IRQ line go high again. */
-static esp_err_t pmic_irq_clear(void)
+/* Writing 0 clears every status bit and lets the IRQ line go high again.
+ * *key (if set) says whether STATUS3, the power key's, cleared. */
+static esp_err_t pmic_irq_clear(bool *key)
 {
     esp_err_t err = ESP_OK;
     for (uint8_t reg = PMIC_IRQ_STATUS1; reg <= PMIC_IRQ_STATUS3; reg++) {
         esp_err_t e = reg_write(s_pmic, reg, (uint8_t[]){ 0 }, 1);
         err = err == ESP_OK ? e : err;
+        if (key && reg == PMIC_IRQ_STATUS3) {
+            *key = e == ESP_OK;
+        }
     }
     return err;
 }
@@ -325,7 +374,7 @@ static esp_err_t pmic_irq_setup(void)
                                    PMIC_CLICK_DELAY_125MS | PMIC_DBL_DELAY_250MS), TAG, "click timing");
     ESP_RETURN_ON_ERROR(pmic_update(PMIC_GPIO_OD, PMIC_IRQ_PIN, PMIC_IRQ_PIN), TAG, "irq open drain");
     ESP_RETURN_ON_ERROR(pmic_update(PMIC_GPIO_FUNC0, PMIC_FUNC_GPIO1_MASK, PMIC_FUNC_GPIO1_IRQ), TAG, "gpio1 irq");
-    return pmic_irq_clear();
+    return pmic_irq_clear(NULL);
 }
 
 /*
@@ -346,9 +395,13 @@ static unsigned take_power_irq(void)
     }
     uint8_t st = 0;
     bool read = reg_read(s_pmic, PMIC_IRQ_STATUS3, &st, 1) == ESP_OK;
-    pmic_irq_clear();
+    /* A click whose status didn't clear is read again on the next poll:
+     * report it then, so it isn't counted twice. Only STATUS3 decides: if
+     * just another status fails to clear, the click is gone from the chip. */
+    bool cleared = false;
+    pmic_irq_clear(&cleared);
     s_irq_stuck = gpio_get_level(PMIC_IRQ_GPIO) == 0;
-    if (!read) {
+    if (!read || !cleared) {
         return 0;
     }
     return (st & PMIC_IRQ_BTN_CLICK ? 1 : 0) + (st & PMIC_IRQ_BTN_DOUBLE ? 2 : 0);
@@ -378,6 +431,69 @@ static esp_err_t ioe_update(uint8_t reg, uint16_t mask, uint16_t bits)
 static esp_err_t ioe_set(uint16_t pins, bool high)
 {
     return ioe_update(IOE_OUT, pins, high ? pins : 0);
+}
+
+/* The vibration motor (IO9, the expander's push-pull output; its PWM stays
+ * off): on for ms, then off from the timer task, so the caller (the voice
+ * task at the talk threshold) never waits on it. pct is
+ * ignored: the motor runs at full drive or not at all. */
+static TimerHandle_t s_buzz_timer;
+
+/* On the timer task, which must not block: a busy expander lock or a failed
+ * transfer isn't waited out or retried here; the timer fires again shortly
+ * until the motor is off. */
+static void buzz_off(TimerHandle_t t)
+{
+    esp_err_t err = ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(s_ioe_lock, 0) == pdTRUE) {
+        uint8_t reg = IOE_OUT, b[2] = { 0 };
+        err = i2c_master_transmit_receive(s_ioe, &reg, 1, b, sizeof(b), 50);
+        uint16_t v = b[0] | b[1] << 8;
+        if (err == ESP_OK && (v & IOE_MOTOR)) {
+            v &= ~IOE_MOTOR;
+            err = i2c_master_transmit(s_ioe, (uint8_t[]){ IOE_OUT, v & 0xFF, v >> 8 }, 3, 50);
+        }
+        xSemaphoreGive(s_ioe_lock);
+    }
+    if (err != ESP_OK) {
+        xTimerChangePeriod(t, pdMS_TO_TICKS(MOTOR_RETRY_US / 1000), 0);
+    }
+}
+
+static void buzz(int ms, int pct)
+{
+    (void)pct;
+    if (!s_ioe_lock) {
+        return;
+    }
+    if (ms <= 0) {
+        /* Off at once (the haptics core's off steps; muse_board.h). */
+        if (s_buzz_timer) {
+            xTimerStop(s_buzz_timer, pdMS_TO_TICKS(20));
+        }
+        if (ioe_set(IOE_MOTOR, false) != ESP_OK && s_buzz_timer) {
+            xTimerChangePeriod(s_buzz_timer, pdMS_TO_TICKS(MOTOR_RETRY_US / 1000), pdMS_TO_TICKS(20));
+        }
+        return;
+    }
+    if (!s_buzz_timer) {
+        s_buzz_timer = xTimerCreate("motor", 1, pdFALSE, NULL, buzz_off);
+        if (!s_buzz_timer) {
+            return;
+        }
+    }
+    if (ms > 500) {
+        ms = 500;   /* a buzz, never a stuck motor */
+    }
+    if (ioe_set(IOE_MOTOR, true) == ESP_OK &&
+        xTimerChangePeriod(s_buzz_timer, pdMS_TO_TICKS(ms) ? pdMS_TO_TICKS(ms) : 1, pdMS_TO_TICKS(20)) != pdPASS) {
+        /* No timer to turn it off: off now, trying until the write lands. */
+        esp_err_t err = ESP_FAIL;
+        for (int i = 0; i < 5 && err != ESP_OK; i++) {
+            err = ioe_set(IOE_MOTOR, false);
+        }
+        ESP_LOGW(TAG, "buzz: the motor timer didn't start%s", err == ESP_OK ? "" : "; motor off failed");
+    }
 }
 
 /* The codec driver switches the amp through this as the speaker opens and closes. */
@@ -451,10 +567,105 @@ static void imu_rest(void)
     i2c_master_bus_rm_device(imu);
 }
 
-static esp_err_t init(void)
+#if CONFIG_CAPABILITIES_REGISTRY
+/*
+ * The vibration motor, on the expander's IO9 as its PWM1 output. M5's factory
+ * firmware (main/hal/hal_ioe.cpp, Vibrator) sets the expander's PWM to 5 kHz
+ * and a buzz's duty to 25-100 %, then 0; the registers are M5Unified's
+ * (M5IOE1_Class.inl: PWM_FREQ, PWM1_DUTY with bit 15 enabling it). IO9 is
+ * already an output, low, from init(). A buzz only records when it ends and
+ * fires the timer: the I2C writes run on the esp_timer task, so the caller
+ * (an app) never waits for the bus. A new buzz replaces one running.
+ */
+static esp_timer_handle_t s_motor_timer;
+static portMUX_TYPE s_motor_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_motor_until;           /* under s_motor_lock: when the buzz ends */
+static bool s_motor_on, s_motor_pwm;    /* the esp_timer task's */
+
+static void motor_tick(void *arg)
 {
-    s_ioe_lock = xSemaphoreCreateMutex();
-    ESP_RETURN_ON_FALSE(s_ioe_lock, ESP_ERR_NO_MEM, TAG, "ioe lock");
+    (void)arg;
+    taskENTER_CRITICAL(&s_motor_lock);
+    int64_t left = s_motor_until - esp_timer_get_time();
+    taskEXIT_CRITICAL(&s_motor_lock);
+    bool on = left > 0;
+    if (on && !s_motor_pwm) {
+        s_motor_pwm = reg_write(s_ioe, IOE_PWM_FREQ, (uint8_t[]){ MOTOR_PWM_HZ & 0xFF, MOTOR_PWM_HZ >> 8 }, 2) == ESP_OK;
+    }
+    if (on != s_motor_on) {
+        uint16_t duty = on ? MOTOR_PWM_ON | MOTOR_DUTY : 0;
+        if (reg_write(s_ioe, IOE_PWM1_DUTY, (uint8_t[]){ duty & 0xFF, duty >> 8 }, 2) == ESP_OK) {
+            s_motor_on = on;
+        } else {
+            ESP_LOGW(TAG, "vibration motor %s failed", on ? "on" : "off");
+        }
+    }
+    if (on) {
+        esp_timer_start_once(s_motor_timer, left);
+    } else if (s_motor_on) {
+        esp_timer_start_once(s_motor_timer, MOTOR_RETRY_US);   /* still running: try "off" again */
+    }
+}
+
+static int motor_call(const capability_t *dev, int action, const float *params, int n_params, const char *text)
+{
+    (void)dev;
+    (void)text;
+    if (action != 0 || n_params < 1 || !(params[0] >= 1.0f && params[0] <= 1000.0f)) {
+        return -1;
+    }
+    taskENTER_CRITICAL(&s_motor_lock);
+    s_motor_until = esp_timer_get_time() + (int64_t)(params[0] * 1000.0f);
+    taskEXIT_CRITICAL(&s_motor_lock);
+    /* Now, whatever it was waiting for: the tick reads the new end. If the
+     * tick armed itself again meanwhile, stop that and start over. */
+    for (int i = 0; i < 3 && esp_timer_start_once(s_motor_timer, 0) == ESP_ERR_INVALID_STATE; i++) {
+        esp_timer_stop(s_motor_timer);
+    }
+    return 0;
+}
+
+/* The well-known vibration device, exactly as components/muse_apps/sdk/api/api.json has it. */
+static const capability_field_t s_buzz_params[] = {
+    { "ms", "ms", 1, 1000 },
+};
+static const capability_action_t s_motor_actions[] = {
+    { "buzz", "Buzzes; a new buzz replaces one still running.", s_buzz_params, 1, false },
+};
+static const capability_t s_motor = {
+    .name = "vibration",
+    .desc = "Vibration motor inside the watch.",
+    .actions = s_motor_actions,
+    .n_actions = 1,
+    .call = motor_call,
+};
+
+/* The BMI270's axes in the screen's frame (x right, y up, z out of the
+ * screen). M5's factory firmware (main/hal/hal_imu.cpp, read into accelY,
+ * accelX, accelZ) swaps the chip's x and y into display axes with y pointing
+ * down, which its fluid demo (app_fluidbox) uses unchanged: so screen x is
+ * chip y, screen up is chip -x, and z (out of the screen) is chip z. */
+static void register_devices(void)
+{
+    const esp_timer_create_args_t args = { .callback = motor_tick, .name = "vibration" };
+    if (esp_timer_create(&args, &s_motor_timer) == ESP_OK) {
+        capabilities_registry_register(&s_motor);
+    } else {
+        ESP_LOGW(TAG, "no timer for the vibration motor: no vibration device");
+    }
+    const bmi270_device_cfg_t imu = {
+        .bus = s_i2c,
+        .addr = IMU_ADDR,
+        .axis = { 1, 0, 2 },
+        .sign = { 1, -1, 1 },
+    };
+    bmi270_device_register(&imu);   /* logs and carries on without one */
+}
+#endif /* CONFIG_CAPABILITIES_REGISTRY */
+
+static esp_err_t pmic_open(void)
+{
+    if (s_pmic) return ESP_OK;
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = I2C_NUM_0,
         .sda_io_num = I2C_SDA,
@@ -464,7 +675,103 @@ static esp_err_t init(void)
         .flags.enable_internal_pullup = true,
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &s_i2c), TAG, "i2c");
-    ESP_RETURN_ON_ERROR(add_device(PMIC_ADDR, 100000, &s_pmic), TAG, "pmic");
+    return add_device(PMIC_ADDR, 100000, &s_pmic);
+}
+
+/* SAFE mode's key: the talk key (KEYA, GPIO2), read raw. */
+static bool safe_key(void)
+{
+    static bool set;
+    if (!set) {
+        set = true;
+        gpio_set_direction(TALK_GPIO, GPIO_MODE_INPUT);
+        gpio_pullup_en(TALK_GPIO);
+    }
+    return gpio_get_level(TALK_GPIO) == 0;
+}
+
+/* SAFE mode skips init: the power chip keeps its settings across ESP32
+ * resets, and M5's firmware may have left its watchdog or I2C sleep on, which
+ * would reset or cut a unit whose first boot with this image is SAFE. */
+static esp_err_t safe_init(void)
+{
+    ESP_RETURN_ON_ERROR(pmic_open(), TAG, "pmic");
+    ESP_RETURN_ON_ERROR(reg_write(s_pmic, PMIC_I2C_CFG, (uint8_t[]){ 0 }, 1), TAG, "pmic i2c sleep off");
+    ESP_RETURN_ON_ERROR(reg_write(s_pmic, PMIC_WDT, (uint8_t[]){ 0 }, 1), TAG, "pmic watchdog off");
+    return ESP_OK;
+}
+
+/*
+ * (muse_charge_dark.h): the PM1 turns the board on when 5VIN rises
+ * (USB plugged in; WAKE_SRC bit 1, no enable bit: it's always armed) and
+ * when its low-voltage standby sees 5VIN (user manual, BATT_LVP and Low
+ * Voltage Protection). The ESP32 then powers up and this reads why. The
+ * system runs from USB through the CH213K ideal diodes while the LGS4056
+ * charges the cell (schematic sheet 2), so a low cell can't brown it out.
+ * Called from app_main before init(); the bus and PM1 handle stay for it.
+ */
+static esp_err_t early_power(muse_cd_reading_t *out)
+{
+    static bool s_logged;
+    static uint8_t s_wake;
+    ESP_RETURN_ON_ERROR(pmic_open(), TAG, "pmic");
+    if (!s_logged) {
+        s_logged = true;
+        /* As safe_init: M5's firmware may have left the PM1's watchdog or I2C
+         * sleep on, which would cut or reset a gadget charging dark. */
+        reg_write(s_pmic, PMIC_I2C_CFG, (uint8_t[]){ 0 }, 1);
+        reg_write(s_pmic, PMIC_WDT, (uint8_t[]){ 0 }, 1);
+        if (reg_read(s_pmic, PMIC_WAKE_SRC, &s_wake, 1) == ESP_OK) {
+            ESP_LOGI(TAG, "power chip woke on 0x%02x%s%s%s%s%s", s_wake, s_wake & PMIC_WAKE_VIN ? " USB" : "",
+                     s_wake & PMIC_WAKE_5VINOUT ? " Grove 5V" : "", s_wake & PMIC_WAKE_PWRBTN ? " power key" : "",
+                     s_wake & PMIC_WAKE_RSTBTN ? " reset key" : "", s_wake & PMIC_WAKE_TIMER ? " timer" : "");
+            reg_write(s_pmic, PMIC_WAKE_SRC, (uint8_t[]){ 0 }, 1);
+        }
+        /* A bench power-on timer (power_on_timer) is spent once it has woken
+         * the board; any other boot drops it, so nothing turns the gadget on
+         * later by itself. */
+        reg_write(s_pmic, PMIC_TIM_CFG, (uint8_t[]){ 0 }, 1);
+        reg_write(s_pmic, PMIC_TIM_KEY, (uint8_t[]){ PMIC_TIM_RELOAD }, 1);
+    }
+    uint8_t b[2], btn;
+    ESP_RETURN_ON_ERROR(reg_read(s_pmic, PMIC_VIN_MV, b, sizeof(b)), TAG, "pmic vin");
+    out->usb = (b[0] | b[1] << 8) > 4000;
+    out->usb_on = s_wake & (PMIC_WAKE_VIN | PMIC_WAKE_5VINOUT);
+    out->by_key = (s_wake & (PMIC_WAKE_PWRBTN | PMIC_WAKE_RSTBTN)) ||
+                  (reg_read(s_pmic, PMIC_BTN_STATUS, &btn, 1) == ESP_OK && (btn & PMIC_BTN_PRESSED));
+    out->battery_mv = pmic_mv(PMIC_VBAT_MV);
+    return ESP_OK;
+}
+
+static esp_err_t early_power_off(void)
+{
+    ESP_RETURN_ON_ERROR(pmic_open(), TAG, "pmic");
+    reg_write(s_pmic, PMIC_WAKE_SRC, (uint8_t[]){ 0 }, 1);
+    ESP_RETURN_ON_ERROR(reg_write(s_pmic, PMIC_SYS_CMD, (uint8_t[]){ PMIC_SHUTDOWN }, 1), TAG, "pmic shutdown");
+    vTaskDelay(pdMS_TO_TICKS(500));
+    return ESP_FAIL;
+}
+
+/* Bench: the PM1 turns the board on in secs (TIM_CFG action 011), the way
+ * back from a power-off test with USB cut. early_power drops it at boot. */
+static esp_err_t power_on_timer(int secs)
+{
+    ESP_RETURN_ON_FALSE(secs > 0, ESP_ERR_INVALID_ARG, TAG, "secs");
+    ESP_RETURN_ON_ERROR(pmic_open(), TAG, "pmic");
+    uint8_t cnt[4] = { secs & 0xFF, (secs >> 8) & 0xFF, (secs >> 16) & 0xFF, (secs >> 24) & 0x7F };
+    for (int i = 0; i < 4; i++) {
+        ESP_RETURN_ON_ERROR(reg_write(s_pmic, PMIC_TIM_CNT + i, &cnt[i], 1), TAG, "timer count");
+    }
+    ESP_RETURN_ON_ERROR(reg_write(s_pmic, PMIC_TIM_CFG, (uint8_t[]){ PMIC_TIM_ARM | PMIC_TIM_POWER_ON }, 1), TAG,
+                        "timer action");
+    return reg_write(s_pmic, PMIC_TIM_KEY, (uint8_t[]){ PMIC_TIM_RELOAD }, 1);
+}
+
+static esp_err_t init(void)
+{
+    s_ioe_lock = xSemaphoreCreateMutex();
+    ESP_RETURN_ON_FALSE(s_ioe_lock, ESP_ERR_NO_MEM, TAG, "ioe lock");
+    ESP_RETURN_ON_ERROR(pmic_open(), TAG, "pmic");
     ESP_RETURN_ON_ERROR(add_device(IOE_ADDR, 100000, &s_ioe), TAG, "ioe");
     ESP_RETURN_ON_ERROR(add_device(TP_ADDR, 400000, &s_tp), TAG, "touch");
 
@@ -518,6 +825,9 @@ static esp_err_t init(void)
     if (!s_pmic_irq) {
         ESP_LOGW(TAG, "power key interrupt not set up: polling the power key at rest");
     }
+#if CONFIG_CAPABILITIES_REGISTRY
+    register_devices();
+#endif
     return ESP_OK;
 }
 
@@ -776,13 +1086,13 @@ static void lcd_power(bool on)
 static void display_pause(bool pause)
 {
     if (pause) {
-        esp_lv_adapter_pause(-1);
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, true);   /* shared with video */
         reg_write(s_tp, TP_REG_SLEEP, (uint8_t[]){ 0x03 }, 1);
         lcd_power(false);
     } else {
         lcd_power(true);
         tp_reset();
-        esp_lv_adapter_resume();
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, false);   /* runs again unless video holds it */
         if (esp_lv_adapter_lock(-1) == ESP_OK) {
             lv_obj_invalidate(lv_screen_active());
             esp_lv_adapter_unlock();
@@ -898,6 +1208,9 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     i2s_chan_handle_t tx, rx;
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+    /* Live reply audio: 30 ms of DMA each way, not ESP-IDF's 90 (muse_audio_dma.h). */
+    chan_cfg.dma_desc_num = MUSE_AUDIO_DMA_LIVE_DESC;
+    chan_cfg.dma_frame_num = MUSE_AUDIO_DMA_LIVE_FRAMES;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &tx, &rx), TAG, "i2s channel");
     const i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
@@ -912,6 +1225,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     };
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(tx, &std_cfg), TAG, "i2s tx");
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(rx, &std_cfg), TAG, "i2s rx");
+    muse_audio_attach_tx(tx);   /* a barge-in clears its DMA (muse_audio_tx.h); before enable, or ESP-IDF refuses */
     ESP_RETURN_ON_ERROR(i2s_channel_enable(tx), TAG, "i2s tx on");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(rx), TAG, "i2s rx on");
 
@@ -943,6 +1257,12 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 /* Read the live PMIC key: its IRQ click flag has no held state. A click
  * only stands in for a tap the poll missed (pmic_irq_setup). Failed
  * transfers never create edges or count towards a shutdown hold. */
+/* Held since boot: pressed, and not yet released once (s_power_armed). */
+static bool power_held_from_boot(void)
+{
+    return s_power_pressed && !s_power_armed;
+}
+
 static unsigned poll_power_button(void)
 {
     int64_t now = esp_timer_get_time();
@@ -1066,6 +1386,10 @@ static esp_err_t read_power(muse_power_t *out)
     ESP_RETURN_ON_ERROR(read_usb_power(&out->usb), TAG, "power LED");
     int v = pmic_mv(PMIC_VBAT_MV);
     out->charging = out->usb && !(in & PMIC_CHG_STAT);
+    /* The LGS4056 releases CHG_STAT once it terminates the charge;
+     * with USB in and a cell on it, released is charge done. The PM1 has no
+     * charge register of its own. */
+    out->charge_done = out->usb && v >= 2500 && (in & PMIC_CHG_STAT);
     out->battery_mv = v;
     if (v < 2500) {
         out->battery_pct = -1;
@@ -1082,6 +1406,8 @@ static esp_err_t read_power(muse_power_t *out)
 static esp_err_t power_off(void)
 {
     uint8_t cmd = PMIC_SHUTDOWN;
+    /* The next boot's WAKE_SRC then names only what turned it back on. */
+    reg_write(s_pmic, PMIC_WAKE_SRC, (uint8_t[]){ 0 }, 1);
     /* Don't turn off peripheral rails first: on a failed command the shared
      * input/UI must be able to display COULDN'T POWER OFF and remain usable. */
     ESP_RETURN_ON_ERROR(reg_write(s_pmic, PMIC_SYS_CMD, &cmd, 1), TAG, "pmic shutdown");
@@ -1089,47 +1415,98 @@ static esp_err_t power_off(void)
     return ESP_FAIL;   /* still running: the PMIC didn't cut power */
 }
 
+/* SAFE mode (muse_board_t.safe_display_off): the OLED dark: its reset held and its rail off, through the expander; a buzz as the cue. */
+static void safe_display_off(void)
+{
+    /* safe_init opened the bus and the PM1: the expander, then the OLED's
+     * reset low and its rail (L3B) off, as lcd_power(false); then a short
+     * buzz, the cue that this is SAFE. */
+    if (!s_ioe_lock) {
+        s_ioe_lock = xSemaphoreCreateMutex();
+    }
+    if (!s_ioe_lock || (!s_ioe && add_device(IOE_ADDR, 100000, &s_ioe) != ESP_OK)) {
+        return;
+    }
+    reg_write(s_ioe, IOE_I2C_CFG, (uint8_t[]){ 0 }, 1);
+    reg_write(s_ioe, IOE_PWM1_DUTY, (uint8_t[]){ 0, 0 }, 2);
+    ioe_update(IOE_OD, IOE_LCD_RST | IOE_L3B | IOE_MOTOR, 0);
+    ioe_update(IOE_OUT, IOE_LCD_RST | IOE_L3B | IOE_MOTOR, 0);
+    ioe_set(IOE_MOTOR, true);
+    vTaskDelay(pdMS_TO_TICKS(150));
+    ioe_set(IOE_MOTOR, false);
+}
+
 static const muse_board_t s_board = {
+#if CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD
+    .name = "M5Stack TriviaPOD",
+#else
     .name = "M5Stack StopWatch",
+#endif
     .width = LCD_RES,
     .height = LCD_RES,
     .round = true,
     .touch = true,
     .diagonal_in = 1.75f,
+    .panel_w_mm = 43.8,   /* the CO5300 1.75" panel's display area, 43.76 mm */
+    /* The ES8311 already runs +3.6 dB of digital gain at full volume (its
+     * driver's 3.3 V DAC into the 5 V amp) and the AW8737A's gain is set by
+     * pulses on its enable line, which sits behind the I2C expander: the
+     * extra +6 dB is digital, ahead of the codec, limited to -4 dBFS. */
+    .speaker_boost_db10 = 60,
     .power_button = "red bottom-left",
     .rim_controls = true,
     /* Physical positions with USB down: blue ~2 o'clock, yellow ~10,
      * red ~7:30. All hint corners fit inside the 223 px inner rim. */
-#if !CONFIG_MUSE_REALTIME_VOICE
-    .talk_button = "top-right",
-    .speaker_button = "top-left",
-    .talk_hint = { LV_ALIGN_CENTER, 144, -110 },
-    .speaker_hint = { LV_ALIGN_CENTER, -144, -110 },
-#else
-    .talk_button = "top-left",
-    .speaker_button = "top-right",
+    .talk_button = "yellow top-left",
+    .speaker_button = "blue top-right",
     .talk_hint = { LV_ALIGN_CENTER, -144, -110 },
     .speaker_hint = { LV_ALIGN_CENTER, 144, -110 },
-#endif
-    .power_hint = { LV_ALIGN_CENTER, -144, 110 },
+    /* At the red key, 7:30 at r 190: the home's lowered Speaker
+     * button would cover the old (-144, 110). */
+    .power_hint = { LV_ALIGN_CENTER, -134, 134 },
     .frame_ms = 40,
     .init = init,
+    .safe_init = safe_init,
+    .safe_key = safe_key,
+    .power_held_from_boot = power_held_from_boot,   /* the PM1's 4 s hold is download mode */
     .display_start = display_start,
     .display_lock = display_lock,
     .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness,
+    .safe_display_off = safe_display_off,
     .panel_sleep = panel_sleep,
     .display_pause = display_pause,
     .draw_frame = muse_lcd_bands_frame,
+    .draw_windows = muse_lcd_bands_windows,   /* only what changed of a streamed picture */
+    .panel_writes = muse_lcd_bands_writes,
+    .panel_stack_free = muse_lcd_bands_stack_free,
     .audio_init = audio_init,
+    /* set_mic_gain's 100 (ES8311): the tuned gain, 30 dB, until this board's
+     * 30 cm speech clip check is measured; then raised to the measured ceiling. */
+    .mic_gain_speech_max_db = MUSE_MIC_GAIN_TUNED,
+    .i2s_dma_desc = MUSE_AUDIO_DMA_LIVE_DESC,   /* the channels as audio_init makes them */
+    .i2s_dma_frames = MUSE_AUDIO_DMA_LIVE_FRAMES,
     .mic_slot = 0,              /* one mic, on the left slot */
     .audio_power = audio_power,
     .codec_power = codec_power,
+    .i2s_ready_at_init = true,   /* audio_init: 16-bit stereo, the DMA sizes above, as muse_audio opens */
     .poll_buttons = poll_buttons,
+    .buzz = buzz,
     /* Red POWER is on the PMIC: its click interrupt (GPIO12) wakes the wait. */
     .wait_buttons = wait_buttons,
     .read_power = read_power,
+    .charged = MUSE_CHARGED_DONE,   /* the LGS4056's CHG_STAT through the PM1 */
     .power_off = power_off,
+    /* Low-battery shutdown: 3.30 V, where the LiPo curve above reads
+     * 0 %, before the ESP32-S3's 3.3 V LDO drops out and the M5PM1 cuts the
+     * rail. Unmeasured on the bench: devices/README.md, Low battery. */
+    .battery_shutdown_mv = 3300,
+    /* Charge dark below the low-cell level above: a USB power-up on a
+     * low cell boots at battery_shutdown_mv + MUSE_CD_CHARGE_MARGIN_MV on
+     * charge (3.6 V). */
+    .early_power = early_power,
+    .early_power_off = early_power_off,
+    .power_on_timer = power_on_timer,
 };
 
 /* Home Link's app_main starts Muse with this board (main/main.c). */

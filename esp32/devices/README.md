@@ -33,14 +33,17 @@ session to Muse. The rest depends on the hardware.
 | **ESP32-C6 devkit without PSRAM** | ESP32-C6 | None (RGB status light) | 8 MB or more / none | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c6/esp32-c6-devkitc-1/user_guide.html) | — |
 | **Espressif ESP32-S3-DevKitC-1 (N8R8)** | ESP32-S3 | None (RGB status light) | 8 MB / 8 MB | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html) | — |
 | **ideaspark ESP32 with 1.9" display** | ESP32 | 1.9" 170×320 LCD | 16 MB / none | — | [Amazon](https://www.amazon.com/s?k=ideaspark+ESP32+1.9+inch+ST7789) |
+| **[OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](olighker-esp32-aio-01-epd420-4c-muse.md)** | ESP32 | 4.2″ 400×300 four-color e-paper | 4 MB / none | [Panel wiki](https://olighker.com/wiki/4.2_inch_E-Paper_4c_Display) | — |
 | **Waveshare ESP32-C6-LCD-1.47** | ESP32-C6 | 1.47" 172×320 LCD (ST7789) | 4 MB / none | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-C6-LCD-1.47) | [Waveshare](https://www.waveshare.com/esp32-c6-lcd-1.47.htm) |
 | **ESP32-2432S028 Cheap Yellow Display** (experimental) | ESP32 | 2.8" 240×320 LCD | 4 MB / none | — | [AliExpress](https://www.aliexpress.com/wholesale?SearchText=ESP32-2432S028) |
 | **ESP32-C3 with 0.42" OLED** | ESP32-C3 | 0.42" 72×40 OLED (SSD1306), text only | 4 MB / none | — | — |
+| **M5Stack CoreMatrix** | ESP32-C61 | 16×16 white TM1680 LED matrix | 16 MB / 8 MB | [M5 docs](https://docs.m5stack.com/en/core/CoreMatrix), [setup](m5stack-corematrix.md) | — |
 | **Seeed SenseCAP Indicator** | ESP32-S3 | 4" 480×480 LCD | 8 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/SenseCAP_Indicator_Get_Started/) | [Seeed Studio](https://www.seeedstudio.com/SenseCAP-Indicator-D1-p-5643.html) |
 | **Waveshare ESP32-S3-1.54inch-ePaper V2** | ESP32-S3 | 1.54" 200×200 black and white e-paper (SSD1681) | 8 MB / 8 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-1.54inch-ePaper) | [Waveshare](https://www.waveshare.com/esp32-s3-1.54inch-epaper.htm) |
 | **Waveshare ESP32-S3-ePaper-1.54G** | ESP32-S3 | 1.54" 200×200 four-colour e-paper | 8 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-ePaper-1.54G), [GitHub](https://github.com/waveshareteam/ESP32-S3-ePaper-1.54G) | [Waveshare](https://www.waveshare.com/esp32-s3-epaper-1.54g.htm) |
 | **Seeed reTerminal E1001** | ESP32-S3 | 7.5" 800×480 black and white e-paper | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/getting_started_with_reterminal_e1001/) | [Seeed Studio](https://www.seeedstudio.com/reTerminal-E1001-p-6534.html) |
 | **Seeed reTerminal E1002** | ESP32-S3 | 7.3" 800×480 six-colour e-paper (E Ink Spectra 6) | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/reterminal_e10xx_with_esphome/) | [Seeed Studio](https://www.seeedstudio.com/reTerminal-E1002-p-6533.html) |
+| **Seeed reTerminal E1003** | ESP32-S3 | 10.3" 1872×1404 e-paper (IT8951), black and white or 16 gray levels | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/getting_started_with_reterminal_e1003/) | — |
 | **Seeed reTerminal Sticky (experimental)** | ESP32-S3 | 3.97" SSD1677 e-paper (native 800×480; portrait 480×800, four gray levels for images/UI) | 32 MB / 8 MB | [Seeed hardware overview](https://www.seeedstudio.com/sticky/docs/en/device-guide/hardware-overview/) | [Seeed Studio](https://www.seeedstudio.com/reTerminal-Sticky-p-6861.html) |
 | **Home Assistant Voice Preview Edition** | ESP32-S3 | None (12-LED ring) | 16 MB / 8 MB | [ESPHome repo](https://github.com/esphome/home-assistant-voice-pe) | [Home Assistant](https://www.home-assistant.io/voice-pe/) |
 | **Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental)** | ESP32-S3 | None (single RGB LED) | 8 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/xiao_respeaker/) | — |
@@ -68,8 +71,10 @@ session to Muse. The rest depends on the hardware.
 | **M5Stack AtomS3 + Atomic Voice Base (experimental)** | ESP32-S3 | 0.85" 128×128 LCD, ES8311 mic/speaker | 8 MB / none | [AtomS3](https://docs.m5stack.com/en/core/AtomS3), [Atomic Voice Base](https://docs.m5stack.com/en/atom/Atomic_Voice_Base), [M5Unified](https://github.com/m5stack/M5Unified) | — |
 | **M5Stack StickS3** | ESP32-S3 | 1.14" 135×240 LCD | 8 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/StickS3), [M5Unified](https://github.com/m5stack/M5Unified) | [M5Stack](https://shop.m5stack.com/products/m5sticks3-esp32s3-mini-iot-dev-kit) |
 | **M5Stack StopWatch** | ESP32-S3 | 1.75" 466×466 round AMOLED, touch | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/StopWatch), [M5Unified](https://github.com/m5stack/M5Unified), [factory firmware](https://github.com/m5stack/M5StopWatch-UserDemo) | — |
+| **M5Stack TriviaPOD (experimental)** | ESP32-S3 | 1.75" 466×466 round AMOLED, touch | 32 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/TriviaPOD) | — |
 | **Seeed XIAO ESP32-S3 1.47 Touch Display** | ESP32-S3 (XIAO ESP32-S3 Plus) | 1.47" 172×320 IPS LCD (JD9853A), touch | 16 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/getting_started_1.47_inch_touch_display_esp32s3/), [setup](seeed-xiao-s3-147.md) | [Seeed Studio](https://www.seeedstudio.com/1-47-Inch-Touch-Display-Powered-by-XIAO-ESP32-S3-Plus-p-6996.html) |
 | **M5Stack CoreS3** | ESP32-S3 | 2" 320×240 LCD, touch | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/CoreS3), [Espressif BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/m5stack_core_s3) | — |
+| **M5Stack CoreS3 Lite** | ESP32-S3 | 2" 320×240 LCD, touch | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/CoreS3-Lite), [Espressif BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/m5stack_core_s3) | — |
 | **Guition JC3248W535** | ESP32-S3 | 3.5" 320×480 IPS LCD, touch | 16 MB / 8 MB | [JC3248W535C notes](https://github.com/sirisakG2/JC3248W535C), [JC3248W535-Driver](https://github.com/me-processware/JC3248W535-Driver) | — |
 | **Waveshare ESP32-S3-Touch-LCD-1.28** | ESP32-S3 | 1.28" 240×240 round LCD (GC9A01A), touch | 16 MB / 2 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-1.28) | — |
 | **SpotPear ESP32-AI-1.28 v1.0 (experimental)** | ESP32-S3 | 1.28" 240×240 round LCD (GC9A01), no touch | 16 MB / 8 MB octal | [Port notes](spotpear-esp32-ai-128.md) | — |
@@ -97,22 +102,93 @@ are documented separately; this is not a generic ESP-VoCat profile.
 The [Waveshare 1.85B port](waveshare-s3-185b.md) has its own pin map and
 BQ27220 gauge; the similarly named 1.85C profile is not interchangeable.
 
+Four boards are products in the Muse Gadgets catalog and advertise their model
+code: `MuseGadget-M5SW-XXXXXX` (M5Stack StopWatch),
+`MuseGadget-EMO1-XXXXXX` (ESP-Mosaico), `MuseGadget-SCW1-XXXXXX` (SenseCAP
+Watcher, its gadget profile `watcher-gadget`) and `MuseGadget-WC6-XXXXXX`
+(Waveshare C6 1.8, Wi-Fi and BLE-only `c6ble` builds alike). Each of those
+overlays sets `CONFIG_HOMEHUB_BLE_PRODUCT_CODE` and
+`CONFIG_HOMEHUB_BLE_NAME_TAIL_WIFI_MAC`, so XXXXXX stays the last three Wi-Fi
+MAC bytes, the digits these boards advertised before. The Waveshare S3
+1.75C's gadget profile (`s3-gadget`) advertises `MuseGadget-W175-XXXXXX`, its
+Bluetooth address tail. Other boards, and the 1.75C's and the Watcher's Wi-Fi
+builds, keep `MuseGadget-XXXXXX`.
+
+### Low battery
+
+Every board with a battery reading warns at 15 % (the battery icon) and 10 %
+(a "Battery low" toast once per discharge), and the catalog boards power off
+cleanly at a set voltage before they brown out, on battery only, never with
+USB power (`components/muse/muse_battery.h`). The
+voltage must hold for five readings in a row (10 s awake, 50 s resting), so a
+speaker or radio burst doesn't trip it. The next boot logs
+`muse_battery: boot: after a low-battery shutdown at N mV`.
+
+| Board | Battery reading | Shutdown at | Where the number comes from |
+|---|---|---|---|
+| M5Stack StopWatch | M5PM1: mV, % from M5's LiPo curve, charging | 3300 mV | the curve's 0 %; the S3's 3.3 V LDO drops out below it. Not yet measured on the bench |
+| ESP-Mosaico | BQ27220 gauge (80 mAh cell): mV, %, current, °C, capacities | 3410 mV | EDV1 of Espressif's 80 mAh profile (about 3 % left; EDV0 3000 mV = empty) |
+| SenseCAP Watcher | ADC divider: mV, % from Seeed's curve; charger bits | 3300 mV | the curve's 0 %. Not yet measured |
+| Waveshare C6 1.8 | AXP2101: mV, %, charging | 3300 mV | above the AXP2101's own 2.6 V VSYS cut-off. Not yet measured |
+| Waveshare S3 1.75C (and 1.75, experimental: the 1.75C's board file, not run on a 1.75) | AXP2101: mV, %, charging | 3300 mV | as the C6 1.8 (the same chip), above its 2.6 V VSYS cut-off. Not yet measured |
+
+Other boards leave `battery_shutdown_mv` 0: no automatic shutdown until their
+reading is checked against a meter.
+
+The shutdown voltage is the board's one low-cell level: the charge-dark
+hold (below) boots 300 mV above it, read while charging. On the AXP2101 boards
+`muse_pmu` turns the battery reading's parts back on at boot (battery
+detection, the voltage ADC, the gauge): they survive resets and power-offs, so
+earlier firmware can leave them off, and the board then reads no battery (a
+W175 reported `battery_mv` 0 and `battery_pct` -1 with a cell that
+kept it running). The boot log says when it had to (`... was off (left by
+earlier firmware): on`).
+
+### Plugging in turns it on
+
+Plugging USB into a gadget that is off (powered off by the user, by a low
+battery, or by anything else) turns it on. On a
+healthy cell it boots at once. On a low cell it charges dark: no display, no
+radio and no advert until the cell reads its low-cell level
+(`battery_shutdown_mv`, above) plus 300 mV on charge, then it boots by itself;
+unplugged before that, it powers off again
+(`components/muse/muse_charge_dark.h`, a hold in `app_main` after the boot
+guard, before any app code, Link or BLE; never in SAFE mode). During the hold
+the USB recovery tier answers and a key press boots at once; the BLE recovery
+tier is down (no advert), which is acceptable since USB and the keys
+remain. Powered off while on USB, a gadget stays off
+(dark, radio quiet, charging) until a key press or an unplug and replug: no
+watchdog or timed boot. Each boot logs what turned the power chip on.
+
+| Board | What turns it on | Charge dark | Powered off on USB |
+|---|---|---|---|
+| M5Stack StopWatch (TriviaPOD experimental: the same board file, not run on it) | M5PM1 5VIN insertion (`WAKE_SRC` bit 1, always armed; also out of its 2.5 V low-voltage standby). The system runs from USB through ideal diodes while the LGS4056 charges | boots at 3600 mV on charge (3300 + 300) | off until red is pressed or USB is plugged in again (5VIN must rise) |
+| Waveshare C6 1.8, S3 1.75C (S3 1.75 experimental: the 1.75C's board file, not run on it) | AXP2101 VBUS insertion, when its eFuse enables it (datasheet 6.5.4.2: not a register); `muse_pmu` logs `REG20` (bit 2 = VBUS) at boot | boots at 3600 mV on charge (3300 + 300) | off until PWR or a replug |
+| SenseCAP Watcher | VBUS powers the S3 past the system latch (schematic sheet 4, "VBAT & VUSB switch") | boots at 3600 mV on charge (3300 + 300) | deep sleep until the wheel; a charger or VBUS change goes back to sleep before any radio starts; unplugged, it's off |
+| ESP-Mosaico | Doesn't comply (hardware): the SAM8108 on/off controller gates VDD from VSYS and only its POWER button (or GPIO57 while on) toggles it; VBUS feeds VSYS and the charger but never that switch (CoreBoard V1.2.1 schematic, Power page; Espressif's user guide: "regardless of the power source, use the POWER button"). No firmware setting changes it | none | can't power off on USB (`power_off_battery_only`) |
+
+Bench (StopWatch): `>power.wake=N` on the USB console arms the M5PM1 to turn
+the board on in N s (10 to 3600), the way back from a power-off test with
+USB cut; any boot drops it. It isn't on the BLE console. To try the hold on a
+healthy cell, build with `CONFIG_MUSE_CHARGE_DARK_TEST_MV=4300` (bench only):
+a USB power-up then stays dark until a key, an unplug or the 2 h limit.
+
 ## Features
 
-|  | DevKitC-1 | C6 devkit | ideaspark | Waveshare C6 LCD 1.47 | CYD (experimental) | C3 OLED 0.42 | SenseCAP Indicator | Waveshare S3 ePaper 1.54 | Waveshare S3 ePaper 1.54G | reTerminal E1001 | reTerminal E1002 | reTerminal Sticky* | HA Voice PE | reSpeaker Lite (experimental) | reSpeaker XVF3800 (experimental) | Waveshare S3 1.75C | Waveshare S3 1.75 | Waveshare S3 1.85C | Waveshare S3 1.46 | Waveshare S3 1.43 | Waveshare S3 1.43C | Waveshare S3 2.16 | Waveshare S3 2.06 | AIPI Lite | Waveshare C6 1.8 | Waveshare S3 1.8 | Waveshare C6 2.06 | Watcher | StickS3 | StickC Plus2 | Cardputer ADV | AtomS3 (experimental) | BOX-3 | StopWatch | XIAO S3 1.47 | CoreS3 | Core2 | FNK0104B | S3 DevKitC-1 | JC3248W535 | VN S3 1.83-inch | Waveshare LCD7 | Waveshare LCD 1.28 | Waveshare LCD 3.49 | AI Passport | EchoEar-2ST* | ATK BOX | ATK BOX2 | Waveshare P4 3.5 | RoRoLee | Waveshare S3 1.9 | SpotPear v1.0 (experimental) | SmartRing-Plus | Waveshare S3 1.85B | Waveshare S3 LCD 3.5 | UNIHIKER K10 | LilyGO 1.75 AMOLED | WeatherXM WG1200 |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| Home-network tunnel | ✅ | — | — | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | ✅ | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | Enabled | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | ✅ | Enabled (unverified) | Enabled | ✅ | ✅ | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | ✅ |
-| Shows status on | Light | Light | Screen | Screen | Screen | Text | Screen | E-paper | E-paper | E-paper | E-paper | E-paper | Light ring | RGB LED | App/log prompts | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Light | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar |
-| Images from Muse | — | — | ✅ | ✅ | ✅ | — | ✅ | Black and white | Four colours | Black and white | Six colours | Four grays (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | Enabled (unverified) | — | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | Enabled | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | Unverified | Unverified | ✅ | ✅ | Enabled (unverified) | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | ✅ |
-| UI and settings | — | — | — | — | — | — | — | — | — | — | — | Basic navigation checked | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental, no touch/menu key | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental | ✅ | ✅ | ✅ | ✅ | ✅ | No touch/menu key | ✅ | Enabled | ✅ | ✅ | ✅ | ✅ |
-| Push-to-talk | — | — | — | — | — | — | — | — | BOOT | — | — | AI voice note checked; screen mic unverified | ✅ | XIAO BOOT | XIAO BOOT (unverified) | ✅ | ✅ | ✅ | ✅ | — | Unverified | ✅ | ✅ | ✅ | Text replies | ✅ | Text replies | ✅ | ✅ | ✅ | Text replies (experimental) | Text replies (experimental) | ✅ | ✅ | USR1 | ✅ | ✅ | ✅ | — | With an added PDM or I2S mic | ✅ | — | — | ✅ | Text replies (experimental) | Screen mic | ✅ | ✅ | ✅ | ✅ | ✅ | BOOT voice note checked | Screen mic (unverified) | BOOT (unverified) | ✅ | A (hold) | Text replies | Text replies |
-| Speaker and mic | — | — | — | — | — | — | — | — | ES8311 | — | — | PDM voice note checked, no speaker | ✅ | 16 kHz I2S | 16 kHz I2S (unverified) | ✅ | ✅ | ✅ | ✅ | — | ES8311, ES7210 (mics unverified) | ✅ | ✅ | ✅ | ✅ | Mic ✅, speaker unverified | ✅ | ✅ | ✅ | Buzzer and mic | ES8311 (experimental) | ES8311 mic (experimental) | ✅ | ✅ | PDM mic, no speaker | ✅ | ✅ | ES8311 | — | Speaker (NS4168), no mic | ES8311, ES7210 | — | — | ✅ | ES8311 (experimental) | ES8311 / ES7210 | ES8311, one mic | ES8389 | ES8311 | ES8311, ES7210 | MAX98357 amp, INMP441 mic | MAX98357A / NP0557 | ES8311, one mic | ES8311 / ES7210 (unverified) | ES8311 | NS4168 / ES7243E | — | Buzzer only |
-| Air sensors | — | — | — | — | — | — | D1S, D1Pro | — | Temperature, humidity | Temperature, humidity | Temperature, humidity | Temperature, humidity | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | BMP390 + SX1262 LoRa (WS1001/WS1300) |
-| Video from a phone (`MUSE_VIDEO=1`) | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | ✅ | Built, not run | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | Built, not run | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| Touch | — | — | — | — | — | — | — | — | — | — | — | GT911 (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Unverified | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | — | — | ✅ | — | ✅ | — | ✅ | CST816S | ✅ | — | ✅ | ✅ |
-| Battery status | — | — | — | — | — | — | — | — | — | Voltage, estimated percent (unverified) | Voltage, estimated percent | BQ27220 %/mV and charging checked | — | — | — | ✅ | ✅ | ✅ | Voltage, estimated percent (unverified) | Voltage only (unverified) | Unverified | ✅ | Unverified | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | — | ✅ | — | ✅ | ✅ | Voltage only | — | — | Percent only | — | Voltage only (unverified) | Voltage only | No charging state | Unverified | — | Unverified | ✅ | ✅ | — | — | Unverified | BQ27220 percent, mV, charging | ✅ | — | Voltage and charging (SY6970) | — |
-| Over-the-air updates | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | On (checked on one unit) | Off | Off | Off | On | On | On | On | On | On | On | On | On | On | On | On | On | On | On | Off | Off | On | On | Off | On | On | On | Off | On | On | On | On | On | Off | On | On | On | On | On | On | On (unverified) | On | On (unverified) | On | On | On | Off (dual-boot `ota_1`) |
-| Buttons | BOOT | BOOT | BOOT | BOOT | BOOT | BOOT | Top | BOOT | BOOT (talk/setup), PWR (tap: next page, hold: turn the screen) | Green | Green | AI (talk/setup); Up/Down wake | Centre (talk), dial | XIAO BOOT (talk/setup) | XIAO BOOT (talk/setup), hardware mute | PWR (talk), BOOT | BOOT (talk), PWR | Hold face (talk), BOOT | Hold face (talk), BOOT, PWR | BOOT | BOOT (talk), hold face (talk) | BOOT, PWR (talk), KEY (talk) on top | BOOT (talk), PWR | Two | BOOT (talk), PWR | BOOT (talk), PWR | BOOT (talk), PWR | Wheel (hold to talk, click to sleep/wake, turn to review) | Front (talk), side (menu), PWR | Front (talk), side (menu), PWR | GO/Space (talk), Esc/Enter/arrows (menu) | Front (talk/pairing) | BOOT/CONFIG (talk) | Blue top-right (talk), yellow top-left (speaker), red bottom-left (power) | USR1 (talk/setup), USR2 (screen) | PWR (talk), RST | Touch BtnB (talk), PWR | BOOT (talk) | BOOT | BOOT or on-screen mic (talk) | BOOT (talk), Vol+/Vol- (menu) | BOOT (flash only) | Screen only | BOOT (talk), PWR | OK (talk), UP/DOWN (menu) | Touch; bottom power button | K0 (talk), K1 (menu) | M (talk), R (menu), L (speaker), Q (power) | BOOT (talk), PWR | BOOT (talk), VOL- and VOL+ (menu) | BOOT (talk) | BOOT (talk/pairing) | Screen mic (talk); BOOT inside the case | BOOT (talk), PWR (hardware) | BOOT (talk) | A (talk), B (menu), BOOT (wake from power off) | BOOT (confirm/wake) | Top (sleep/BLE/5s reset/10s WeatherXM), BOOT |
+|  | DevKitC-1 | C6 devkit | ideaspark | Waveshare C6 LCD 1.47 | CYD (experimental) | C3 OLED 0.42 | CoreMatrix | SenseCAP Indicator | Waveshare S3 ePaper 1.54 | Waveshare S3 ePaper 1.54G | reTerminal E1001 | reTerminal E1002 | reTerminal E1003 | reTerminal Sticky* | HA Voice PE | reSpeaker Lite (experimental) | reSpeaker XVF3800 (experimental) | Waveshare S3 1.75C | Waveshare S3 1.75 | Waveshare S3 1.85C | Waveshare S3 1.46 | Waveshare S3 1.43 | Waveshare S3 1.43C | Waveshare S3 2.16 | Waveshare S3 2.06 | AIPI Lite | Waveshare C6 1.8 | Waveshare S3 1.8 | Waveshare C6 2.06 | Watcher | StickS3 | StickC Plus2 | Cardputer ADV | AtomS3 (experimental) | BOX-3 | StopWatch | TriviaPOD* | XIAO S3 1.47 | CoreS3 | CoreS3 Lite (experimental) | Core2 | FNK0104B | S3 DevKitC-1 | JC3248W535 | VN S3 1.83-inch | Waveshare LCD7 | Waveshare LCD 1.28 | Waveshare LCD 3.49 | AI Passport | EchoEar-2ST* | ATK BOX | ATK BOX2 | Waveshare P4 3.5 | RoRoLee | Waveshare S3 1.9 | SpotPear v1.0 (experimental) | SmartRing-Plus | Waveshare S3 1.85B | Waveshare S3 LCD 3.5 | UNIHIKER K10 | LilyGO 1.75 AMOLED | OLIGHKER 4.2 4C | WeatherXM WG1200 |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Home-network tunnel | ✅ | — | — | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | Enabled (unverified) | ✅ | ✅ | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | Enabled (unverified) | Enabled | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | ✅ | Enabled (unverified) | Enabled | ✅ | ✅ | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | — | ✅ |
+| Shows status on | Light | Light | Screen | Screen | Screen | Text | LED matrix | Screen | E-paper | E-paper | E-paper | E-paper | E-paper | E-paper | Light ring | RGB LED | App/log prompts | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Light | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | E-paper | Avatar |
+| Images from Muse | — | — | ✅ | ✅ | ✅ | — | 16×16, 1 bit | ✅ | Black and white | Four colours | Black and white | Six colours | Black and white | Four grays (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | Enabled (unverified) | — | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | Enabled (unverified) | Enabled | ✅ | ✅ (unverified) | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | Unverified | Unverified | ✅ | ✅ | Enabled (unverified) | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | Four colours | ✅ |
+| UI and settings | — | — | — | — | — | — | — | — | — | — | — | — | — | Basic navigation checked | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental, no touch/menu key | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (unverified) | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental | ✅ | ✅ | ✅ | ✅ | ✅ | No touch/menu key | ✅ | Enabled | ✅ | ✅ | ✅ | — | ✅ |
+| Push-to-talk | — | — | — | — | — | — | — | — | — | BOOT | — | — | — | AI voice note checked; screen mic unverified | ✅ | XIAO BOOT | XIAO BOOT (unverified) | ✅ | ✅ | ✅ | ✅ | — | Unverified | ✅ | ✅ | ✅ | Text replies | ✅ | Text replies | ✅ | ✅ | ✅ | Text replies (experimental) | Text replies (experimental) | ✅ | ✅ | ✅ | USR1 | ✅ | ✅ (unverified) | ✅ | ✅ | — | With an added PDM or I2S mic | ✅ | — | — | ✅ | Text replies (experimental) | Screen mic | ✅ | ✅ | ✅ | ✅ | ✅ | BOOT voice note checked | Screen mic (unverified) | BOOT (unverified) | ✅ | A (hold) | Text replies | — | Text replies |
+| Speaker and mic | — | — | — | — | — | — | — | — | — | ES8311 | — | — | — | PDM voice note checked, no speaker | ✅ | 16 kHz I2S | 16 kHz I2S (unverified) | ✅ | ✅ | ✅ | ✅ | — | ES8311, ES7210 (mics unverified) | ✅ | ✅ | ✅ | ✅ | Mic ✅, speaker unverified | ✅ | ✅ | ✅ | Buzzer and mic | ES8311 (experimental) | ES8311 mic (experimental) | ✅ | ✅ | ✅ | PDM mic, no speaker | ✅ | ✅ (unverified) | ✅ | ES8311 | — | Speaker (NS4168), no mic | ES8311, ES7210 | — | — | ✅ | ES8311 (experimental) | ES8311 / ES7210 | ES8311, one mic | ES8389 | ES8311 | ES8311, ES7210 | MAX98357 amp, INMP441 mic | MAX98357A / NP0557 | ES8311, one mic | ES8311 / ES7210 (unverified) | ES8311 | NS4168 / ES7243E | — | — | Buzzer only |
+| Air sensors | — | — | — | — | — | — | — | D1S, D1Pro | — | Temperature, humidity | Temperature, humidity | Temperature, humidity | — | Temperature, humidity | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | BMP390 + SX1262 LoRa (WS1001/WS1300) |
+| Video from a phone (`MUSE_VIDEO=1`) | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | ✅ | Built, not run | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | Built, not run | Not built | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| Touch | — | — | — | — | — | — | — | — | — | — | — | — | — | GT911 (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Unverified | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | — | — | ✅ | — | ✅ | — | ✅ | CST816S | ✅ | — | ✅ | — | ✅ |
+| Battery status | — | — | — | — | — | — | — | — | — | — | Voltage, estimated percent (unverified) | Voltage, estimated percent | Voltage, estimated percent (unverified) | BQ27220 %/mV and charging checked | — | — | — | ✅ | ✅ | ✅ | Voltage, estimated percent (unverified) | Voltage only (unverified) | Unverified | ✅ | Unverified | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | — | ✅ | Unverified | — | ✅ | ✅ | ✅ | Voltage only | — | — | Percent only | — | Voltage only (unverified) | Voltage only | No charging state | Unverified | — | Unverified | ✅ | ✅ | — | — | Unverified | BQ27220 percent, mV, charging | ✅ | — | Voltage and charging (SY6970) | — | — |
+| Over-the-air updates | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | On (checked on one unit) | Off | Off | Off | On | On | On | On | On | On | On | On | On | On | On | On | On | On | On | Off | Off | On | On | On | Off | On | On (unverified) | On | On | Off | On | On | On | On | On | Off | On | On | On | On | On | On | On (unverified) | On | On (unverified) | On | On | On | Off | Off (dual-boot `ota_1`) |
+| Buttons | BOOT | BOOT | BOOT | BOOT | BOOT | BOOT | BtnA | Top | BOOT | BOOT (talk/setup), PWR (tap: next page, hold: turn the screen) | Green | Green | Green | AI (talk/setup); Up/Down wake | Centre (talk), dial | XIAO BOOT (talk/setup) | XIAO BOOT (talk/setup), hardware mute | PWR (talk), BOOT | BOOT (talk), PWR | Hold face (talk), BOOT | Hold face (talk), BOOT, PWR | BOOT | BOOT (talk), hold face (talk) | BOOT, PWR (talk), KEY (talk) on top | BOOT (talk), PWR | Two | BOOT (talk), PWR | BOOT (talk), PWR | BOOT (talk), PWR | Wheel (hold to talk, click to sleep/wake, turn to review) | Front (talk), side (menu), PWR | Front (talk), side (menu), PWR | GO/Space (talk), Esc/Enter/arrows (menu) | Front (talk/pairing) | BOOT/CONFIG (talk) | Yellow top-left (talk), blue top-right (speaker), red bottom-left (power) | Top-left (talk), top-right (speaker), power | USR1 (talk/setup), USR2 (screen) | PWR (talk), RST | PWR (talk), RST | Touch BtnB (talk), PWR | BOOT (talk) | BOOT | BOOT or on-screen mic (talk) | BOOT (talk), Vol+/Vol- (menu) | BOOT (flash only) | Screen only | BOOT (talk), PWR | OK (talk), UP/DOWN (menu) | Touch; bottom power button | K0 (talk), K1 (menu) | M (talk), R (menu), L (speaker), Q (power) | BOOT (talk), PWR | BOOT (talk), VOL- and VOL+ (menu) | BOOT (talk) | BOOT (talk/pairing) | Screen mic (talk); BOOT inside the case | BOOT (talk), PWR (hardware) | BOOT (talk) | A (talk), B (menu), BOOT (wake from power off) | BOOT (confirm/wake) | BOOT | Top (sleep/BLE/5s reset/10s WeatherXM), BOOT |
 
 *Sticky entries describe an experimental Muse port, not Seeed's factory
 firmware. On one unit the display, touch, voice notes/CJK replies, SHT40,
@@ -124,6 +200,44 @@ provided; factory-equivalent low-power behaviour is not claimed.
 *EchoEar-2ST entries describe the one measured unit, tested on hardware for
 pairing, touch, recording and playback, sleep and wake, and reconnect. See
 [validation limits](ostb-echoear-2st.md#validation).
+
+*TriviaPOD entries describe one unit, running the StopWatch's board file
+and controls (M5Stack hasn't published a pin map). Display, touch, the three
+buttons, mic, speaker and power off were checked; sleep, wake and the
+battery weren't.
+
+Push-to-talk over BLE is the musegadgets BLE protocol
+([`components/muse_gadget_ble`](../components/muse_gadget_ble/README.md)): an
+app connected over BLE that turns on push-to-talk gets the talk button's audio
+as SBC or LC3, and otherwise it goes to Muse over Wi-Fi as before. It's on in
+the gadget profiles of the Waveshare S3 1.75C and the SenseCAP Watcher
+(`tools/muse/board.sh build s3-gadget` / `watcher-gadget`: the board's
+overlay, then `sdkconfig.muse-waveshare-s3-175c-gadget` /
+`sdkconfig.muse-sensecap-watcher-gadget`), the C6's BLE-only build and the BLE
+video builds (`sdkconfig.muse-video-ble`), where the Muse app's setup can skip
+Wi-Fi and the app checks the gadget's token with the token proof on each
+connection. The boards' own overlays alone are the Wi-Fi Muse builds the web
+flasher ships, without it. Other boards with a mic and PSRAM can opt in: copy
+the BLE gadget block of `sdkconfig.muse-waveshare-s3-175c-gadget` into their
+overlay
+(`CONFIG_MUSE_GADGET_BLE_AUDIO=y` with both watchdogs on, which the build
+checks, ATT MTU 247 and first-boot volume 50) to try it (of them, only the
+Voice PE has been built with it, and none run). Offline clips need
+`partitions_muse.csv`, so the StickS3, StickC Plus2 and Voice PE don't offer
+them. The Cardputer ADV has no PSRAM.
+
+The Waveshare C6 has no PSRAM, so it can't run BLE audio beside Wi-Fi and the
+Muse session. Its BLE-only build (`tools/muse/board.sh build c6ble`, the
+[`sdkconfig.muse-waveshare-c6-18-ble`](sdkconfig.muse-waveshare-c6-18-ble)
+overlay) leaves those off and runs as a musegadgets gadget alone: the screen
+says `READY` only while the app is connected with push-to-talk on
+(`DISCONNECTED`, `CONNECTING` or `APP CONNECTED` otherwise, and `OPEN MUSE
+APP` until it's set up), and the talk button's audio goes
+to the app as SBC, or to the offline queue (clips of up to about 8 s) while no
+app is connected. The Muse app sets it up over BLE without Wi-Fi: pick it,
+press the talk button when the pairing card asks, and the app stores the
+gadget's device tokens; holding reset (or the menu's reset) sets it up again.
+Build the normal `c6` profile to go back.
 
 The CrowPanel's BOOT button is push-to-talk; the GT911 touchscreen opens
 settings. Set the K1 switch to its `S1=0, S0=0` position for microphone and
@@ -169,11 +283,11 @@ in, and temperature and humidity come from the Grove AHT20 in the box (plug it
 in). Muse reads them all at once with `sensors.read`. This needs Seeed's stock
 RP2040 firmware.
 
-The reTerminal E1001's e-paper shows only black and white, 1 bit per pixel,
-and keeps its picture without power. It shows a still status screen (the
-agent's name, the character and a line of status text) that changes only when
-the status does, since each refresh takes a second or two. Images from Muse are dithered
-to black and white on the device and refresh once they are all in, with a
+The reTerminal E1001 uses black and white for its status screen and standard
+image commands. The panel keeps its picture without power. It shows a still
+status screen (the agent's name, the character and a line of status text) that
+changes only when the status does, since each refresh takes a second or two.
+Standard images are dithered to black and white and refresh once they are all in, with a
 brief black-and-white flash. `display.draw_url` tells Muse the bit depth.
 
 Both reTerminals report calibrated battery voltage (`battery_mv`) and an
@@ -183,12 +297,23 @@ of the SHT4x sensor setting. Charging and USB-power state remain unavailable
 The percentage is inferred from cell voltage and varies with load and charging;
 it is not a fuel-gauge measurement. This does not add sleep or power-saving behavior.
 
+For four gray levels on the E1001, use `display.draw_gray4_url`. It takes the
+same `url` and optional `row` as `display.draw_url` and refreshes the full panel.
+
 The reTerminal E1002 is the same board with a six-colour E Ink Spectra 6
 panel: black, white, yellow, red, blue and green, 4 bits per pixel. It shows
 the same status screen, with the character in colour. Images from Muse are
 dithered to those six inks on the device (grays to black and white only),
 and each refresh takes about 30 seconds and flashes. `display.draw_url` tells
 Muse the six exact colours, the resolution and how slow it is.
+
+The reTerminal E1003 uses an IT8951 controller and an ED103TC2 panel.
+Use `display.draw_gray16_url` for a full refresh with 16 gray levels. It also
+takes the same `url` and optional `row` as `display.draw_url`.
+Its status screen and standard image commands use full-screen monochrome
+refreshes at 1872×1404. Use the green button to confirm pairing. The CH340K USB bridge
+is used for flashing, and the battery voltage and estimated percentage
+are available through `device.health`.
 
 The Waveshare ESP32-S3-ePaper-1.54G has push-to-talk on BOOT once it is
 paired, through its ES8311 codec, microphone and speaker. Its green LED shows
@@ -279,11 +404,15 @@ starting starts a call, as a tap does on other boards.
 The SenseCAP Watcher keeps its factory data (the identity SenseCraft uses) in
 an `nvsfactory` partition at `0x9000`, where Muse puts its partition table and
 NVS. It's unique to each Watcher, so back it up before you flash Muse the first
-time. To return to Seeed's firmware, flash it and then write the backup back:
+time. To return to Seeed's firmware, flash it and then write the backup back.
+Like every flash backup or dump (it holds the device's identity, and once Muse
+has run, its tokens), keep it 0600 in a 0700 directory, never in a repo or an
+artifact; the commands here do that:
 
 ```sh
-tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin
-tools/muse/paced_esptool.py --chip esp32s3 -p PORT write-flash 0x9000 nvsfactory.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 "$BK/nvsfactory.bin")
+tools/muse/paced_esptool.py --chip esp32s3 -p PORT write-flash 0x9000 "$BK/nvsfactory.bin"
 ```
 
 The Watcher's CH342 USB bridge corrupts reads at 921600 baud and above, so
@@ -316,8 +445,8 @@ screen, speaker and codec and puts the ESP32-S3 in deep sleep; either button
 wakes it. Double-click the power button for a full power-off, and click it to
 turn back on. Muse turns off the power chip's green LED, which would otherwise
 stay lit. While Muse answers, the reply fills the screen in place of the
-avatar, as on the AIPI; **Text size** in the menu picks Small, Medium or
-Large. The IMU, IR and Grove port aren't used yet.
+avatar, as on the AIPI; **Text size** in the menu picks Extra small to
+Extra large. The IMU, IR and Grove port aren't used yet.
 [M5Unified](https://github.com/m5stack/M5Unified) is M5Stack's reference
 driver for the power chip and peripherals.
 
@@ -342,7 +471,8 @@ Anything that resets the stick now boots UiFlow2 again, so pass
 Muse:
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT --after no-reset read-flash 0 0x800000 sticks3.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT --after no-reset read-flash 0 0x800000 "$BK/sticks3.bin")
 tools/muse/board.sh flash sticks3 PORT
 ```
 
@@ -350,21 +480,26 @@ Muse keeps the USB serial port on, so later flashes need none of this. To go
 back to UiFlow2, write the backup:
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT write-flash 0 sticks3.bin
+BK=~/.local/share/muse-gadgets/backups
+python -m esptool --chip esp32s3 -p PORT write-flash 0 "$BK/sticks3.bin"
 ```
 
 The M5Stack StopWatch has the same CO5300 round AMOLED as the Waveshare S3
 1.75C, with a CST820 touch controller and the StickS3's ES8311 audio. With USB
-at the bottom, **blue top-right is PTT/pairing confirmation**, **yellow
-top-left toggles speaker on/off**, and **red bottom-left is POWER**. Builds with
-live calls (`CONFIG_MUSE_REALTIME_VOICE`) swap the two rim keys and their
-icons: yellow talks (and confirms pairing), and blue toggles the speaker and,
-during a call, hangs up. A short
+at the bottom, **yellow top-left is PTT/pairing confirmation**, **blue
+top-right toggles speaker on/off** (and hangs up a Wi-Fi realtime call), and
+**red bottom-left is POWER**, in every build. A short
 POWER press sleeps/wakes the screen; a 1.5 s hold while awake shows goodbye
 and shuts down the M5PM1 (click red to power back on). A waking press is
 consumed, not interpreted as another action. Hardware double-click power-off
 and download access remain available; Muse disables single-click reset, as
-the factory does, and extends the PMIC long delay to 4 s. Settings are one
+the factory does, and extends the PMIC long delay to 4 s. Holding red for
+4 s ("Let go: 4 s starts update mode") puts the S3 in the ROM's download mode
+for USB flashing. **On battery, with no USB host to flash or reset it, the
+way out is to double-click red (the M5PM1 powers the board off) and then
+press red once (it powers back on into Muse).** The M5PM1's own watchdog
+can't do this for you: it stops while the S3 is in download mode (M5PM1
+datasheet). Settings are one
 swipe left from Muse. Icon-only physical hints (microphone, speaker/mute and
 power) stay beside the rim on the face, reply and pairing views, but are hidden
 in settings so they don't cover controls. Speaker/mute follows the saved
@@ -422,6 +557,15 @@ chip's own USB serial port: `tools/muse/board.sh flash cores3`. If esptool
 can't connect, hold RST for 3 s, until the green LED lights, to enter the
 bootloader.
 
+The M5Stack CoreS3 Lite (K128-Lite) is the CoreS3 without the camera,
+proximity sensor, IMU, RTC and SD slot, with a 200 mAh battery in a slimmer
+case. It runs on the same BSP and board code with its own name and overlay:
+everything Muse uses is the same part on the same pins, and M5Unified drives
+it as a CoreS3 too. Units after M5Stack's 2026-08 product change carry the
+ILI9342E panel, which the BSP detects as board version 2. Boot, display,
+touch and the battery gauge were checked on one unit; the rest is inherited
+from the CoreS3 and unverified: `tools/muse/board.sh flash cores3lite`.
+
 The M5Stack StickC Plus2 runs the full UI on a classic ESP32, as does the Core2
 below. It has
 8 MB of flash and 2 MB of PSRAM, so it uses the 8 MB partition table too. The
@@ -443,10 +587,11 @@ M5Stack's factory firmware. Back up the flash before you flash Muse for the
 first time:
 
 ```sh
-python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x800000 plus2.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x800000 "$BK/plus2.bin")
 ```
 
-To go back, write the backup with `write-flash 0 plus2.bin`, using the same
+To go back, write the backup with `write-flash 0 "$BK/plus2.bin"`, using the same
 chip, port and baud.
 
 ## ESP32-S3-DevKitC-1
@@ -486,10 +631,11 @@ baud, which both take. Back up the flash before you flash Muse for the first
 time:
 
 ```sh
-python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x1000000 core2.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x1000000 "$BK/core2.bin")
 ```
 
-To go back, write the backup with `write-flash 0 core2.bin`, using the same
+To go back, write the backup with `write-flash 0 "$BK/core2.bin"`, using the same
 chip, port and baud.
 
 ## Guition JC3248W535
@@ -523,10 +669,11 @@ no battery gauge.
 
 It enumerates as the chip's own USB serial port. Back up the stock firmware
 before flashing Muse for the first time, and restore it with
-`write-flash 0 jc3248w535.bin`:
+`write-flash 0 "$BK/jc3248w535.bin"`:
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 jc3248w535.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/jc3248w535.bin")
 tools/muse/board.sh flash jc3248w535 PORT
 ```
 
@@ -590,11 +737,12 @@ chip's own USB serial port. Back up the stock 16 MB firmware before the
 first flash and keep it outside Git:
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 s3-lcd-35-backup.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/s3-lcd-35-backup.bin")
 tools/muse/board.sh flash s3lcd35 PORT
 ```
 
-Restore with `write-flash 0 s3-lcd-35-backup.bin`. Pins and the power-up
+Restore with `write-flash 0 "$BK/s3-lcd-35-backup.bin"`. Pins and the power-up
 sequence follow xiaozhi-esp32's esp32-s3-touch-lcd-3.5 board and Waveshare's
 schematic.
 
@@ -622,10 +770,11 @@ switch off, hold GO while connecting USB, then release GO.
 Back up the original 8 MB firmware before flashing; keep it outside Git:
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT read-flash 0 0x800000 cardputer-adv-backup.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x800000 "$BK/cardputer-adv-backup.bin")
 ```
 
-Restore with `write-flash 0 cardputer-adv-backup.bin`. Pair in Muse under
+Restore with `write-flash 0 "$BK/cardputer-adv-backup.bin"`. Pair in Muse under
 Settings > Devices > Developer mode > Add Device, then press Enter.
 
 ## Espressif ESP-Mosaico (experimental)
@@ -639,6 +788,17 @@ eFuse. Run on a v1.2 board: display, touch, buttons, audio, battery and
 installs through Vibe Mode. Muse's progress shows as a bar along the bottom
 edge (`no_ring`): the panel is square.
 
+- **PSRAM at 200 MHz** (`devices/sdkconfig.muse-esp-mosaico`), ESP-IDF's
+  S31 default, not the 250 MHz of Espressif's template. At 250 the board took
+  4 panics in 3 days that no code explains: load and store access faults
+  (mcause 5 and 7) at valid PSRAM addresses (XIP code's read-only data, the
+  video receive ring), 3 of them in the BLE host task, each with LVGL
+  mid-flush; before one, its USB stopped answering for half an hour. An
+  overnight A/B soak (4.6 h at each speed: a BLE UI stream and muted SBC
+  playback, over and over) saw none at either speed, so 200 is the cautious
+  choice, not a proven fix. A crash reboots as a panic (`muse_restart`'s S31
+  wrap) with ESP-Iris keeping the core dump: decode it before changing more
+  (PSRAM ECC, LVGL draw buffers in internal RAM are the next steps).
 - **ESP-IDF:** the S31 isn't in v6.0.3. Use the master revision Espressif
   pins for the board, `7b9cc1ac79f865983f59bb8ff3ff43eb74ff1dbe`, installed
   for `esp32s31`; `tools/muse/board.sh` looks for it in
@@ -662,7 +822,10 @@ edge (`no_ring`): the panel is square.
   `vibe_mode` (app/test) and installs into `main_app`:
   `partitions_mosaico_vibe2.csv`, whose header says which of its offsets Vibe
   Mode depends on. Never flash with esptool or
-  `idf.py flash`: they write the app over Vibe Mode.
+  `idf.py flash`: they write the app over Vibe Mode. ESP-IDF's size check also
+  measures the app against `factory` (1.75 MB) and warns when it doesn't fit;
+  Muse never writes that slot, so `board.sh` checks the app against `ota_0`
+  of the table the build used itself and stops only if it doesn't fit there.
 - **Install:** `tools/muse/board.sh build mosaico` also makes an ESP-Iris
   System Update bundle, and `tools/muse/board.sh flash mosaico` installs it
   with Espressif's `mosaico.py iris system-update` (from the esp-mosaico-vibe
@@ -690,6 +853,31 @@ edge (`no_ring`): the panel is square.
   that directory's `sdkconfig`. Run on a v1.2 board: it joins Wi-Fi beside BLE
   setup, announces `_musevideo._tcp`, and plays 480 px two-band H.264 at
   29-30 fps.
+- **Camera:** `MUSE_CAMERA=1 tools/muse/board.sh build|flash mosaico` builds
+  in `build-muse-esp-mosaico-camera/` (`-camera-vibe2/` for Vibe Mode 0.2)
+  with `devices/sdkconfig.muse-esp-mosaico-camera`, for Espressif's
+  [Camera Module](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s31/esp-mosaico/user_guide_camera.html)
+  in the left expansion slot (an OV3640 on module v1.2, an SC101IOT on
+  v1.4). `camera.capture` takes one frame, turns it upright and returns a
+  JPEG of at most 150 KB. While it does, the screen wakes and shows TAKING A
+  PHOTO. On an SC101IOT the module's flash fires when the
+  sensor's auto exposure value reaches 1300 (288 in a lit room and 1398
+  with the lens covered, on that module). The camera's D2 and flash
+  lines are the S31's USB Serial/JTAG pins, so that port on the expansion
+  header is off once the module is found. Run on a v1.2 board with a v1.4
+  (SC101IOT) module: a 720×1280 JPEG of 80 to 135 KB in about 1.7 s, 2.4 s
+  with the flash; text on a card in the frame reads in full. The OV3640 and
+  a v1.0 board were only built.
+- **Video and UI streams over BLE:** `tools/muse/board.sh build|flash
+  mosaico-video` (`devices/sdkconfig.muse-video-ble`): the phone's camera, and
+  UI streams (`../../protocols/UI.md`) at the panel's 480 px one to one with
+  lossless still patches (the S31 ROM's inflate). BOOT opens the stream's
+  menu; AI leaves the view. The square panel gets no fisheye, and its edge
+  "ring" for panning is the outer 10% along each edge.
+- **Bench console:** the console is the UART on the header, not the USB-C
+  port, so `tools/muse/iris_bench.py` sends console lines over ESP-Iris
+  (`line '>ui.menu'`) and reads a UI picture's dump (`uidump OUT.log`, for
+  `tools/muse/uidump.py`).
 
 ## Waveshare ESP32-S3-Touch-AMOLED-2.16
 
@@ -745,10 +933,11 @@ firmware won't start. Back up the original 8 MB firmware before that; keep it
 outside Git:
 
 ```sh
-python -m esptool --chip esp32c3 -p PORT read-flash 0 0x800000 ai-passport-backup.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32c3 -p PORT read-flash 0 0x800000 "$BK/ai-passport-backup.bin")
 ```
 
-Restore with `write-flash 0 ai-passport-backup.bin`. Pair in Muse under
+Restore with `write-flash 0 "$BK/ai-passport-backup.bin"`. Pair in Muse under
 Settings > Devices > Developer mode > Add Device, then press OK.
 
 ## ESP32-S3-BOX-3
@@ -823,26 +1012,31 @@ board's overlays, in order:
 | ESP32-S3-DevKitC-1 | `esp32s3` | [`devices/sdkconfig.espressif-s3-devkitc-1`](sdkconfig.espressif-s3-devkitc-1) | `tools/board.sh espressif-s3-devkitc-1 build` |
 | ideaspark ESP32 | `esp32` | [`devices/sdkconfig.ideaspark`](sdkconfig.ideaspark) | `tools/board.sh ideaspark build` |
 | Waveshare C6 LCD 1.47 | `esp32c6` | [`devices/sdkconfig.waveshare-c6-lcd-147`](sdkconfig.waveshare-c6-lcd-147) | `tools/board.sh waveshare-c6-lcd-147 build` |
+| [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](olighker-esp32-aio-01-epd420-4c-muse.md) | `esp32` | [`devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse`](sdkconfig.olighker-esp32-aio-01-epd420-4c-muse) | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |
 | ESP32-2432S028 CYD | `esp32` | [`devices/sdkconfig.esp32-2432s028`](sdkconfig.esp32-2432s028) | `tools/board.sh esp32-2432s028 build` |
 | ESP32-C3 with 0.42" OLED | `esp32c3` | [`devices/sdkconfig.c3-oled-042`](sdkconfig.c3-oled-042) | `tools/board.sh c3-oled-042 build` |
+| M5Stack CoreMatrix | `esp32c61` | [`devices/sdkconfig.m5stack-corematrix`](sdkconfig.m5stack-corematrix) | `tools/board.sh m5stack-corematrix build` |
 | Seeed SenseCAP Indicator | `esp32s3` | [`devices/sdkconfig.sensecap-indicator`](sdkconfig.sensecap-indicator) | `tools/board.sh sensecap-indicator build` |
 | Waveshare S3 ePaper 1.54 | `esp32s3` | [`devices/sdkconfig.waveshare-s3-epaper-154`](sdkconfig.waveshare-s3-epaper-154) | `tools/board.sh waveshare-s3-epaper-154 build` |
 | Waveshare S3 e-Paper 1.54G | `esp32s3` | [`devices/sdkconfig.waveshare-s3-epaper-154g`](sdkconfig.waveshare-s3-epaper-154g) | `tools/board.sh waveshare-s3-epaper-154g build` |
 | Seeed reTerminal E1001 | `esp32s3` | [`devices/sdkconfig.reterminal-e1001`](sdkconfig.reterminal-e1001) | `tools/board.sh reterminal-e1001 build` |
 | Seeed reTerminal E1002 | `esp32s3` | [`devices/sdkconfig.reterminal-e1002`](sdkconfig.reterminal-e1002) | `tools/board.sh reterminal-e1002 build` |
+| Seeed reTerminal E1003 | `esp32s3` | [`devices/sdkconfig.reterminal-e1003`](sdkconfig.reterminal-e1003) | `tools/board.sh reterminal-e1003 build` |
 | Seeed reTerminal Sticky (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.reterminal-sticky`](sdkconfig.reterminal-sticky) | `tools/board.sh reterminal-sticky build` |
 | Seeed reTerminal Sticky Link status (experimental) | `esp32s3` | [`devices/sdkconfig.reterminal-sticky-link`](sdkconfig.reterminal-sticky-link) | `tools/board.sh reterminal-sticky-link build` |
 | Home Assistant Voice PE | `esp32s3` | [`devices/sdkconfig.home-assistant-voice`](sdkconfig.home-assistant-voice) | `tools/board.sh home-assistant-voice build` |
 | Seeed reSpeaker Lite (experimental) | `esp32s3` | [`devices/sdkconfig.seeed-respeaker-lite`](sdkconfig.seeed-respeaker-lite) | `tools/board.sh seeed-respeaker-lite build` |
 | Seeed reSpeaker XVF3800 (experimental) | `esp32s3` | [`devices/sdkconfig.seeed-respeaker-xvf3800`](sdkconfig.seeed-respeaker-xvf3800) | `tools/board.sh seeed-respeaker-xvf3800 build` |
 | Waveshare S3 1.75C | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-175c`](sdkconfig.muse-waveshare-s3-175c) | by hand |
+| Waveshare S3 1.75C, Muse Gadget (W175) | `esp32s3` | the 1.75C's, then [`devices/sdkconfig.muse-waveshare-s3-175c-gadget`](sdkconfig.muse-waveshare-s3-175c-gadget) | `tools/muse/board.sh build s3-gadget` |
 | Waveshare S3 1.75 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-175`](sdkconfig.muse-waveshare-s3-175) | by hand |
 | Waveshare S3 1.85B | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-185b`](sdkconfig.muse-waveshare-s3-185b) | `tools/muse/board.sh build 185b` |
+| Waveshare S3 1.85C | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-185c`](sdkconfig.muse-waveshare-s3-185c) | `tools/muse/board.sh build 185c` |
 | Waveshare S3 2.16 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-216`](sdkconfig.muse-waveshare-s3-216) | `tools/muse/board.sh build s3-216` |
 | Waveshare S3 1.46 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-146`](sdkconfig.muse-waveshare-s3-146) | `tools/muse/board.sh build 146` |
 | Waveshare S3 1.43 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-143`](sdkconfig.muse-waveshare-s3-143) | `tools/muse/board.sh build 143` |
 | LilyGO 1.75 AMOLED | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-lilygo-s3-amoled-175`](sdkconfig.muse-lilygo-s3-amoled-175) | `tools/muse/board.sh build lilygo175` |
-| Espressif ESP-Mosaico (experimental) | `esp32s31` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-esp-mosaico`](sdkconfig.muse-esp-mosaico), [`devices/sdkconfig.muse-esp-mosaico-iris`](sdkconfig.muse-esp-mosaico-iris); video adds [`devices/sdkconfig.muse-video`](sdkconfig.muse-video) | `tools/muse/board.sh build mosaico`; video: `MUSE_VIDEO=1 tools/muse/board.sh build mosaico` |
+| Espressif ESP-Mosaico (experimental) | `esp32s31` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-esp-mosaico`](sdkconfig.muse-esp-mosaico), [`devices/sdkconfig.muse-esp-mosaico-iris`](sdkconfig.muse-esp-mosaico-iris); video adds [`devices/sdkconfig.muse-video`](sdkconfig.muse-video), the camera [`devices/sdkconfig.muse-esp-mosaico-camera`](sdkconfig.muse-esp-mosaico-camera) | `tools/muse/board.sh build mosaico`; video: `MUSE_VIDEO=1 tools/muse/board.sh build mosaico`; camera: `MUSE_CAMERA=1 tools/muse/board.sh build mosaico` |
 | Waveshare S3 2.06 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-206`](sdkconfig.muse-waveshare-s3-206) | `tools/muse/board.sh build s3-206` |
 | Waveshare S3 1.43C | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-143c`](sdkconfig.muse-waveshare-s3-143c) | `tools/muse/board.sh build 143c` |
 | OSTB EchoEar-2ST (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-ostb-echoear-2st`](sdkconfig.muse-ostb-echoear-2st) | `tools/muse/board.sh build echoear` |
@@ -853,21 +1047,26 @@ board's overlays, in order:
 | Waveshare C6 1.8 | `esp32c6` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-c6-18`](sdkconfig.muse-waveshare-c6-18) | by hand |
 | Waveshare S3 1.8 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-18`](sdkconfig.muse-waveshare-s3-18) | `tools/muse/board.sh build s3-18` |
 | Waveshare C6 2.06 | `esp32c6` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-c6-206`](sdkconfig.muse-waveshare-c6-206) | `tools/muse/board.sh build c6-206` |
+| Waveshare C6 1.8, BLE only | `esp32c6` | the C6's, then [`devices/sdkconfig.muse-waveshare-c6-18-ble`](sdkconfig.muse-waveshare-c6-18-ble) | `tools/muse/board.sh build c6ble` |
 | SenseCAP Watcher | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-sensecap-watcher`](sdkconfig.muse-sensecap-watcher) | by hand |
+| SenseCAP Watcher, Muse Gadget (SCW1) | `esp32s3` | the Watcher's, then [`devices/sdkconfig.muse-sensecap-watcher-gadget`](sdkconfig.muse-sensecap-watcher-gadget) | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-sticks3`](sdkconfig.muse-m5stack-sticks3) | by hand |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-crowpanel-advance-43`](sdkconfig.muse-crowpanel-advance-43) | `tools/muse/board.sh build crowpanel-43` |
 | M5Stack StopWatch | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-stopwatch`](sdkconfig.muse-m5stack-stopwatch) | by hand |
+| M5Stack TriviaPOD (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-triviapod`](sdkconfig.muse-m5stack-triviapod) | `tools/muse/board.sh build triviapod` |
 | Seeed XIAO ESP32-S3 1.47 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-seeed-xiao-s3-147`](sdkconfig.muse-seeed-xiao-s3-147) | `tools/muse/board.sh build xiao147` |
 | M5Stack CoreS3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-cores3`](sdkconfig.muse-m5stack-cores3) | `tools/muse/board.sh build cores3` |
+| M5Stack CoreS3 Lite | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-cores3lite`](sdkconfig.muse-m5stack-cores3lite) | `tools/muse/board.sh build cores3lite` |
 | Guition JC3248W535 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-guition-jc3248w535`](sdkconfig.muse-guition-jc3248w535) | `tools/muse/board.sh build jc3248w535` |
 | Waveshare ESP32-S3-Touch-LCD-7 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd7`](sdkconfig.muse-waveshare-s3-lcd7) | `tools/muse/board.sh build lcd7` |
 | Waveshare ESP32-S3-Touch-LCD-1.28 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd128`](sdkconfig.muse-waveshare-s3-lcd128) | `tools/muse/board.sh build lcd128` |
 | Waveshare ESP32-S3-Touch-LCD-3.49 V2 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd349`](sdkconfig.muse-waveshare-s3-lcd349) | `tools/muse/board.sh build lcd349` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `esp32p4` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-p4-lcd35`](sdkconfig.muse-waveshare-p4-lcd35) | `tools/muse/board.sh build p4lcd35` |
 | SpotPear ESP32-AI-1.28 v1.0 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-spotpear-esp32-ai-128`](sdkconfig.muse-spotpear-esp32-ai-128) | `tools/muse/board.sh build spotpear` |
-| Waveshare S3 LCD 3.5 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd-35`](sdkconfig.muse-waveshare-s3-lcd-35) | `tools/muse/board.sh build s3lcd35` |
+| Waveshare S3 LCD 3.5 status screen | `esp32s3` | [`devices/sdkconfig.waveshare-s3-lcd-35`](sdkconfig.waveshare-s3-lcd-35) | `tools/board.sh waveshare-s3-lcd-35 build` |
+| Waveshare S3 LCD 3.5 (UI) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd-35`](sdkconfig.muse-waveshare-s3-lcd-35) | `tools/muse/board.sh build s3lcd35` |
 | M5Stack StickC Plus2 | `esp32` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-stickc-plus2`](sdkconfig.muse-m5stack-stickc-plus2) | by hand |
 | M5Stack Core2 | `esp32` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-core2`](sdkconfig.muse-m5stack-core2) | `tools/muse/board.sh build core2` |
 | Freenove FNK0104B | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-fnk0104b`](sdkconfig.muse-fnk0104b) | `tools/muse/board.sh build fnk0104b` |
@@ -889,11 +1088,71 @@ idf.py -B build-muse-aipi -DIDF_TARGET=esp32s3 \
   -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-aipi" build
 ```
 
+For the optional My Muse avatar source (full-UI boards with PSRAM), add
+[`devices/sdkconfig.muse-avatar-sync`](sdkconfig.muse-avatar-sync) after the
+board's overlays, then
+[`devices/sdkconfig.muse-avatar-animations`](sdkconfig.muse-avatar-animations)
+for its experimental phone clips (ESP32-S3 and S31). See
+[avatar sources](../docs/avatar-sources.md).
+
 To flash, add `-p PORT flash` with the same arguments. Boards with the full UI need 16 MB
 of flash or more, except the StickS3, StickC Plus2, Cardputer ADV, AtomS3, AI Passport and Waveshare 1.43C, whose overlays switch
 to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv).
 [`AGENTS.md`](../AGENTS.md) covers flashing, monitoring, and what to do when a
 build picks up stale settings.
+
+## Waveshare ESP32-S3-Touch-AMOLED-1.75C motion controls
+
+The 1.75C overlay includes `CONFIG_MUSE_MOTION_GESTURES`. In Settings >
+Auto-sleep, **Lift to wake** and **Face-down quiet** are separate, saved
+opt-ins, both off initially. Lift to wake detects a tilt toward a viewing
+position from rest, confirmed by two fresh samples at least 40 ms apart
+(polling can add latency). It also works from a face-up resting pose;
+there is no required face-down or upright step. It wakes the screen without
+starting a recording. Tilting back toward a face-up resting position cancels
+the pending pickup. Normalized, filtered gravity supplies tilt direction;
+two samples of an upward starting impulse also wake a readable device.
+That upward motion's braking phase is not treated as a new put-down.
+Single-sample impacts do not establish an upward start. Replayed physical
+pickup, landing and repickup cycles cover the reported missed/late-wake cases.
+A downward starting impulse suppresses wake through landing. It re-arms after
+600 ms of stable acceleration and rebases to that resting orientation;
+contact or continued movement restarts that settling window.
+Face-down quiet temporarily silences playback after a settled face-down pose;
+turning it back restores the saved speaker preference. It does not cancel a
+call, recording or reply, or disconnect the microphone.
+
+The driver reuses the BSP's I2C bus and the QMI8658 at 0x6b, using the
+accelerometer at low-power 21 Hz with the gyroscope disabled. Sampling is
+20 Hz with Lift to wake enabled, including while asleep; quiet-only uses
+10 Hz awake and 4 Hz asleep. The higher polling rate favors responsiveness
+over standby battery life. This is not interrupt-only wake and does not work
+after Settings > Power off. An I2C
+failure or a second without fresh samples disables gestures and clears the
+temporary mute. Turn both controls off and back on to retry.
+
+The USB console command `>motion` reports activity, pose, screen sleep, wake
+count, pickup-to-detection time (`detect_ms`, excluding panel wake) and
+acceleration in milli-g. `>motion.lift=1` and `>motion.quiet=1` enable the saved settings;
+use `0` to disable them (these setup commands also work over BLE).
+The expected reading is about +1000 mg Z face up and -1000 mg face
+down. The register reference is the vendor's
+[SensorLib driver](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75C/blob/9b295b1/examples/arduino/libraries/SensorLib/src/SensorQMI8658.hpp).
+
+Validation: ESP-IDF 6.0.3 builds with the feature on and off, and 212 related
+host tests, including sanitized classifier, runtime, I2C driver and playback
+checks. On one physical 1.75C, flashing preserved pairing and Link reconnected;
+sensor activation/deactivation worked, and Lift to wake remained enabled
+after reflashing. A live pickup woke the screen with 51 ms of detector
+confirmation (excluding panel wake); the user confirmed the response felt
+prompt. Recorded physical pickup/put-down traces pass replay tests. In a
+subsequent live full-cycle trial, the screen stayed asleep during lowering
+and table contact, then woke promptly on the next pickup; its detector
+reported 51 ms confirmation. Repeated physical face-down/face-up transitions
+muted and resumed a local test clip while preserving the saved speaker and
+volume settings. Battery impact and longer-term false-trigger rates have
+not been measured.
+Other Waveshare models do not enable these controls.
 
 ## Waveshare ESP32-S3-Touch-AMOLED-1.43C
 
@@ -935,10 +1194,11 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 waveshare-s3-185c-backup.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/waveshare-s3-185c-backup.bin")
 ```
 
-Restore with `write-flash 0 waveshare-s3-185c-backup.bin`, using the same
+Restore with `write-flash 0 "$BK/waveshare-s3-185c-backup.bin"`, using the same
 chip, port and baud.
 
 ## Waveshare ESP32-S3-Touch-AMOLED-1.43
@@ -961,10 +1221,11 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 waveshare-s3-143-backup.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/waveshare-s3-143-backup.bin")
 ```
 
-Restore with `write-flash 0 waveshare-s3-143-backup.bin`, using the same
+Restore with `write-flash 0 "$BK/waveshare-s3-143-backup.bin"`, using the same
 chip, port and baud.
 
 ## LilyGO T-Display-S3 AMOLED 1.75
@@ -993,10 +1254,11 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 lilygo-s3-amoled-175-backup.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/lilygo-s3-amoled-175-backup.bin")
 ```
 
-Restore with `write-flash 0 lilygo-s3-amoled-175-backup.bin`, using the same
+Restore with `write-flash 0 "$BK/lilygo-s3-amoled-175-backup.bin"`, using the same
 chip, port and baud.
 
 ## Waveshare ESP32-S3-Touch-LCD-1.46
@@ -1024,10 +1286,11 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 waveshare-s3-146-backup.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/waveshare-s3-146-backup.bin")
 ```
 
-Restore with `write-flash 0 waveshare-s3-146-backup.bin`, using the same
+Restore with `write-flash 0 "$BK/waveshare-s3-146-backup.bin"`, using the same
 chip, port and baud.
 
 ## Add a board
@@ -1069,7 +1332,17 @@ Capture runs asynchronously and reports initialization, timeout, or busy errors.
 The camera uses the existing Himax firmware. It's powered only while a capture
 or the live view runs (a capture takes under a second, start-up included), and
 nothing polls it in between.
-Photo attachments to voice messages are not included.
+
+Camera builds also add **Photo with voice notes** to Settings > Sound
+(`CONFIG_MUSE_PHOTO_NOTES`), off until you turn it on. Then holding the wheel
+to talk also takes a photo (with the live view open, its frame, and the view
+closes): the screen shows TAKING A PHOTO, then PHOTO TAKEN (or NO PHOTO)
+beside the note's length, and the photo goes to Muse after the note's audio,
+in the same message, so you can ask about what the Watcher sees. Only your own
+hold takes one this way: not a wake word note, and not a note saved to send
+later, which goes without it. The photo isn't kept once it has gone up. If the
+camera isn't done within 3 s of letting go, the note goes without it, and a
+press while the photo uploads cancels the note, as during recording.
 
 ## reSpeaker Lite setup (experimental)
 
@@ -1079,7 +1352,7 @@ See [seeed-respeaker-lite.md](seeed-respeaker-lite.md) for the XMOS firmware req
 
 See the [XVF3800 guide](seeed-respeaker-xvf3800.md) for the XIAO-only SKU,
 exact 16 kHz I2S-slave firmware baseline, app-led setup and controls. It has
-no Muse status LED in this milestone.
+no Muse status LED.
 
 ## VN ESP32-S3 1.83-inch NV3023
 
@@ -1133,11 +1406,12 @@ before the first flash: Muse's NVS and `prod_data` partitions sit where that
 firmware keeps its own data.
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 rorolee.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/rorolee.bin")
 idf.py -p PORT erase-flash
 ```
 
-To go back, write the backup with `write-flash 0 rorolee.bin`.
+To go back, write the backup with `write-flash 0 "$BK/rorolee.bin"`.
 
 ## WeatherXM WG1200
 

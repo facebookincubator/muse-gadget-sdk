@@ -187,6 +187,58 @@ outages, which Muse reads with `device.health`. After a silent drop, the device
 checks the internet by opening a TCP connection to 1.1.1.1 (then 8.8.8.8) on
 port 443; it sends no data.
 
+## Per-network proxy
+
+For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Configure
+Proxy** beneath the saved network. Select **Off**, **Manual: HTTP CONNECT** or
+**Manual: SOCKS5**, enter the server and port, optionally enter a username and
+password, then tap **Save**. The device confirms the NVS write and reconnects
+when editing the active network. Other remembered networks keep their own
+settings. Proxy servers are host names or unbracketed IP literals (127 bytes
+maximum), with a port from 1 to 65535. Authentication fields accept up to 63
+bytes each; HTTP Basic user names cannot contain a colon.
+
+The serial equivalent works on headless boards too; send each command as one
+line followed by a newline, using the exact saved SSID:
+
+```text
+>wifi_proxy={"ssid":"Office","proxy":{"type":"http","host":"proxy.example","port":8080,"username":"user","password":"example"}}
+>wifi_proxy={"ssid":"Office"}
+>wifi_proxy={"ssid":"Office","proxy":{"type":"off"}}
+```
+
+Use `"type":"socks5"` for SOCKS5. The status command shows the protocol,
+server, port, authentication presence and whether a write is pending; credentials
+are omitted. Full UI boards answer `saving` and then `saved` (or a storage
+error) after the keeper writes and reads back the value. Headless boards answer
+`saved` after readback; the change applies to subsequent cloud connections.
+
+The encrypted BLE `provision_v2` object optionally accepts the same `proxy`
+object. An absent field preserves the saved setting for that SSID; an explicit
+`{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
+Wi-Fi or credentials change. The Muse phone app needs its own change to send
+this field. An `api_url`, `api_url_v2` or `noise_host` other than the Muse
+app's produces `error_invalid_host`, also before anything changes, unless the
+build sets `CONFIG_HOMEHUB_CUSTOM_SERVER_HOSTS` (development only).
+
+Link's WSS channel, the full UI's Noise channel and cloud API token/VM requests
+use the proxy. HTTP CONNECT and SOCKS5 negotiate a TCP tunnel before TLS;
+cloud hostname and certificate verification remain enabled. SOCKS5 resolves
+cloud hostnames at the proxy. A refused or unreachable proxy fails the
+connection. LAN tunnel/discovery traffic keeps its existing direct sockets;
+with `CONFIG_HOMEHUB_CUSTOM_SERVER_HOSTS`, cloud endpoint overrides using
+loopback/private IP literals, single-label names, `localhost` or `.local` names
+also connect directly.
+
+Proxy credentials share the remembered network's NVS storage and reset/forget
+lifecycle. Firmware predating proxy support ignores the added fields; rewriting
+a network on that firmware may discard its proxy settings, and once proxies
+make the saved-network list longer than it reads, it drops the other saved
+networks. Proxy authentication travels in plaintext to the selected proxy,
+while the cloud session remains protected by TLS. PAC/Automatic mode,
+TLS-to-proxy and app configuration UI are follow-ups. OTA, image downloads and
+diagnostic uploads keep their existing direct paths.
+
 ## USB settings in a browser
 
 The [web flasher](../web-flasher/README.md#device-settings)'s Device settings
@@ -195,6 +247,10 @@ brightness, screen sleep, speaker volume, speaker on/off and microphone gain.
 It works on boards with the full UI, using their existing console commands.
 
 ## Boards
+
+The experimental [My Muse avatar source](docs/avatar-sources.md) can sync the
+paired Muse's current still image on supported LVGL/PSRAM builds. It is off by
+default and adds a runtime choice between Built-in and My Muse in Settings.
 
 On LVGL touch-screen boards with speaker audio, drag up or down on the main
 avatar or its background to raise or lower volume. A temporary percentage
@@ -219,14 +275,17 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | ESP32-C6 devkit without PSRAM | Status light and button | `tools/board.sh c6-nopsram build` |
 | Espressif ESP32-S3-DevKitC-1 | Status light and button | `tools/board.sh espressif-s3-devkitc-1 build` |
 | ideaspark ESP32 with 1.9" display | Status on screen, images | `tools/board.sh ideaspark build` |
+| [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](devices/olighker-esp32-aio-01-epd420-4c-muse.md) | Four-color e-paper status and images | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |
 | Waveshare ESP32-C6-LCD-1.47 | Status on screen, images | `tools/board.sh waveshare-c6-lcd-147 build` |
 | ESP32-2432S028 Cheap Yellow Display (experimental) | Status on screen, images | `tools/board.sh esp32-2432s028 build` |
 | ESP32-C3 with 0.42" OLED | Status and agent name as text | `tools/board.sh c3-oled-042 build` |
+| M5Stack CoreMatrix | Status and 1-bit images on a 16×16 white LED matrix, and a button | `tools/board.sh m5stack-corematrix build` |
 | Seeed SenseCAP Indicator | Status on a 4" screen, images | `tools/board.sh sensecap-indicator build` |
 | Waveshare ESP32-S3-1.54inch-ePaper V2 | Status on a 1.54" e-paper, black and white | `tools/board.sh waveshare-s3-epaper-154 build` |
 | Waveshare ESP32-S3-ePaper-1.54G | Status on a 1.54" e-paper, four colours, push-to-talk | `tools/board.sh waveshare-s3-epaper-154g build` |
 | Seeed reTerminal E1001 | Status on a 7.5" e-paper, black and white images | `tools/board.sh reterminal-e1001 build` |
 | Seeed reTerminal E1002 | Status on a 7.3" e-paper, six-colour images | `tools/board.sh reterminal-e1002 build` |
+| Seeed reTerminal E1003 | Status on a 10.3" e-paper, black and white images | `tools/board.sh reterminal-e1003 build` |
 | Seeed reTerminal Sticky (experimental) | 3.97" portrait e-paper UI on FreeInk, touch, PDM voice notes, battery, SD and SHT40 | `tools/board.sh reterminal-sticky build` |
 | Seeed reTerminal Sticky Link status (experimental) | 3.97" e-paper status screen and SHT40 only; no Muse UI | `tools/board.sh reterminal-sticky-link build` |
 | Home Assistant Voice Preview Edition | Status on the LED ring, push-to-talk, volume dial | `tools/board.sh home-assistant-voice build` |
@@ -235,10 +294,12 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-LCD-1.85B | UI, touch, settings; push-to-talk and images (unverified) | `tools/muse/board.sh build 185b` |
+| Waveshare ESP32-S3-Touch-LCD-1.85C | UI, touch, push-to-talk, settings, images | `tools/muse/board.sh build 185c` |
 | Waveshare ESP32-S3-Touch-LCD-1.9 | UI, touch, push-to-talk, settings, images (unverified) | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-2.16 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-2.06 | UI, touch, push-to-talk, settings, images (unverified) | [S3 2.06 setup](devices/waveshare-s3-206.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.43C | UI, push-to-talk, settings, images (touch, mics and battery unverified) | [1.43C notes](devices/README.md#waveshare-esp32-s3-touch-amoled-143c) |
+| Espressif ESP-Mosaico (experimental) | UI, touch, AI-button push-to-talk, settings, battery; builds with ESP-IDF master and installs through Vibe Mode | [Setup](devices/README.md#espressif-esp-mosaico-experimental) |
 | OSTB EchoEar-2ST (experimental) | UI, touch microphone and pairing confirmation, local audio | [EchoEar setup](devices/ostb-echoear-2st.md) |
 | Espressif ESP32-S3-BOX-3 | UI, touch, push-to-talk, settings, images | [BOX-3 setup](devices/esp32-s3-box-3.md) |
 | ALIENTEK ATK-DNESP32S3-BOX V1.1 | UI, push-to-talk, two-key menu, images | `tools/muse/board.sh build atk-box`, see [setup](devices/atk-dnesp32s3-box.md) |
@@ -247,13 +308,16 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Waveshare ESP32-C6-Touch-AMOLED-1.8 | UI, push-to-talk with text replies | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.8 | UI, touch, push-to-talk, settings, images (unverified) | `tools/muse/board.sh build s3-18` |
 | Waveshare ESP32-C6-Touch-AMOLED-2.06 | UI, touch, push-to-talk with text replies | `tools/muse/board.sh build c6-206` |
+| Waveshare ESP32-C6-Touch-AMOLED-1.8, BLE only | UI, push-to-talk to the Muse app over BLE, no Wi-Fi | `tools/muse/board.sh build c6ble` |
 | Seeed SenseCAP Watcher | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Cardputer ADV (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-adv` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | UI, front-button push-to-talk, voice notes with text replies | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
+| M5Stack TriviaPOD (experimental) | UI, touch, push-to-talk, settings; sleep, wake and battery unverified | `tools/muse/board.sh build triviapod` |
 | [Seeed XIAO ESP32-S3 1.47 Touch Display](devices/seeed-xiao-s3-147.md) | UI, USR1 push-to-talk, touch, settings, images; PDM mic, no speaker | `tools/muse/board.sh build xiao147` |
 | M5Stack CoreS3 | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
+| M5Stack CoreS3 Lite | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Guition JC3248W535 | UI, touch, settings, images, speaker; push-to-talk with an added PDM or I2S mic | `tools/muse/board.sh build jc3248w535` |
 | Waveshare ESP32-S3-Touch-LCD-7 | UI, touch, settings, images; no built-in audio | `tools/muse/board.sh build lcd7` |
 | Waveshare ESP32-S3-Touch-LCD-1.28 | UI, touch, settings, images; no built-in audio | `tools/muse/board.sh build lcd128` |
@@ -344,12 +408,14 @@ VP8, the board decodes and draws it, 30 fps on the round 466 px boards. [`../pro
 
 [`../protocols/DEVICE.md`](../protocols/DEVICE.md) says how a gadget describes
 itself to Muse: its family, its model and its usage guide.
+[`../protocols/ERROR_REPORT.md`](../protocols/ERROR_REPORT.md) says what a
+board tells Muse after it crashed, and how to turn that off.
 
 To let Muse run a small app of its own on a board's screen,
 build it with `MUSE_APPS=1 tools/muse/board.sh build <board>`: Muse writes a
 WebAssembly app on its VM, and the board's `app.run` command loads it and runs
 it in place of the face, with LVGL widgets, the buttons and touch, the chat
-and the board's sensors (apps API 1.1, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md)).
+and the board's sensors (apps API 1.2, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md)).
 `app.install` keeps an app on the board, for its launcher (Apps, in Settings).
 [`components/muse_apps/sdk/README.md`](components/muse_apps/sdk/README.md) shows how to write one and how to ask Muse
 for one, and [`AGENTS.md`](AGENTS.md#webassembly-apps) how it works.
@@ -374,8 +440,19 @@ See [reply option selection](docs/reply-option-selection.md) for supported
 prompts, USB diagnostics, validation, and the current server limitation on
 synchronizing selected-button state with the phone.
 
-The on-device "Hey Muse" wake word (off by default; not enabled on any
-board yet) runs its model with the ExecuTorch runtime and ESP-NN delegate
+To start a voice note by saying "Hey Muse" instead of holding the talk
+button, build a board that has PSRAM and the LVGL UI (not e-paper) with
+`MUSE_WAKEWORD=1 tools/muse/board.sh build|flash <board>`; it has run on
+the SenseCAP Watcher and the ESP32-S3-BOX-3. Then turn listening on at the
+device: **Sound > Wake word** in Settings, the quick menu's **Wake word** row
+on button boards, or `>wake.on` over serial. The web flasher's images don't
+include it. While listening, the microphone stays powered when the screen
+sleeps, so battery life is much shorter.
+[`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
+has the details and costs.
+
+The wake word (off by default; no board overlay enables it) runs its model
+with the ExecuTorch runtime and ESP-NN delegate
 and TensorFlow Lite Micro's microfrontend, which come from the ESP
 Component Registry only into builds with `MUSE_WAKEWORD_ENABLE`;
 [`docs/executorch.md`](docs/executorch.md) says how the pins are updated,
@@ -385,17 +462,20 @@ describes the model.
 Replies from Muse are text: push-to-talk sends your voice note, Muse
 transcribes it and answers in writing, and boards with a screen show the
 answer as captions (Voice PE and reSpeaker Lite replies show up in the Muse app).
-On boards with the full UI other than the Watcher, voice notes require a
-600 ms button hold and at
-least 500 ms of audio captured during that hold before uploading starts.
-Pre-roll and the release tail are preserved in accepted notes but do not count
-toward either minimum. These checks measure duration, not whether speech is
-present; a shorter press shows "Hold longer to talk". A press that wakes the
-screen only wakes it unless it is held long enough for a note. With live calls,
-a tap released within 300 ms still starts a call on boards other than the
-StopWatch. The Watcher keeps its existing wheel click/hold gesture. Buffering
-the hold costs about 5 KB more internal RAM on boards without PSRAM, and about
-19 KB more PSRAM on the others.
+A talk press counts once it has been held 250 ms (the hold contract), timed
+from the press itself, on a lit screen or a dark one.
+From the key- or touch-down the mic records into a 400 ms pre-roll (360 ms on
+the Cardputer ADV and the AI Passport) with the red mic ring on, so the first
+words are kept, and boards with a vibration motor buzz once the press counts.
+A shorter press is a tap: nothing is sent, and the screen hints "Hold to talk"
+(a tap on the home screen's hold region plays the happy animation instead).
+The check measures duration, not whether speech is present. A press that
+interrupts a reply is judged by how long it was held before its release; with
+live voice calls, such a tap starts a call on boards other than the StopWatch.
+The SenseCAP Watcher's wheel posts a press only once it has been held 300 ms (a
+shorter click sleeps), already past the threshold. On boards without PSRAM the
+pre-roll goes up in short bursts between mic reads, so capture doesn't stall
+behind it.
 
 Two things you can change:
 
@@ -415,9 +495,8 @@ and builds without it don't change. With it on:
 
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
-  last syllable. Tap blue to hang up. With calls built in, yellow is the talk
-  button and blue the speaker button (mute outside a call), the other way round
-  from builds without them; red stays power. Use **Settings > Sound > Voice notes** for
+  last syllable. Tap blue to hang up. Yellow is the talk button and blue the
+  speaker button (mute outside a call) in every build; red stays power. Use **Settings > Sound > Voice notes** for
   the old note-and-text mode. Interrupting playback does not cancel detached
   background work, whose results may arrive later.
 - **Other boards:** tap the talk button to start a call, press again to hang up;
@@ -444,7 +523,7 @@ A few things worth knowing:
   revoke it on gadgets.muse.ai, generate a new one, and rebuild or send the
   new one over serial.
 - **We strongly recommend enabling NVS encryption** if your board supports it.
-  NVS stores Wi-Fi credentials and device tokens in flash; without encryption,
+  NVS stores Wi-Fi/proxy credentials and device tokens in flash; without encryption,
   anyone with physical access to the board can read them. Enable it with
   `CONFIG_HOMEHUB_NVS_ENCRYPTION` in `idf.py menuconfig` (under "ESP32 Device
   SDK"). The encryption key is derived from an HMAC key in eFuse, which is
@@ -458,6 +537,25 @@ A few things worth knowing:
   delete the build directory so the change takes effect.
 - Builds are signed with the included development key and never turn on
   Secure Boot, so you can reflash your board as often as you like.
+- **Talk over BLE instead of Wi-Fi.** With `CONFIG_MUSE_GADGET_BLE_AUDIO`
+  (on in the gadget profiles of the Waveshare S3 1.75C and the SenseCAP
+  Watcher, `tools/muse/board.sh build s3-gadget` / `watcher-gadget`, the C6's
+  BLE-only build and the BLE video builds; the web flasher's images of those
+  boards are Wi-Fi Muse builds without it), the device also speaks the musegadgets BLE
+  protocol in [`../protocols`](../protocols): an app that connects and turns on
+  push-to-talk gets your voice as SBC or LC3 audio, and the rest still goes to
+  Muse over Wi-Fi. The Muse app sets the gadget up with Link setup (a press
+  of the talk button confirms it), then proves on each connection that it
+  holds the gadget's token (the token proof); the BLE link itself isn't
+  encrypted. With
+  `CONFIG_MUSE_GADGET_BLE_STANDALONE` a board is a BLE gadget only, with Wi-Fi
+  off (the Waveshare C6 has a build for it), and `tools/mg_ble_client.py` tests
+  a gadget from your computer, setup included: on full-UI boards built for
+  the bench (`MUSE_BENCH=1`) `>pair.confirm` on the USB console presses the
+  button for it (`tools/mg_confirm.py`), so tests run unattended. A set-up
+  gadget can be set up again from the app without forgetting it first. The app can also play audio on a full-UI board's
+  speaker over BLE (`tools/mg_ble_client.py play` tries it). See
+  [`components/muse_gadget_ble`](components/muse_gadget_ble/README.md).
 
 ### Toggle voice-note recording
 
@@ -509,7 +607,17 @@ The tests run on your computer, with no board attached:
 python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
+To run each module in its own process under the freeze watchdog, as CI does, put
+`python3 tools/stuck_watch.py --` in front. A module that runs well past its usual
+time (1800 s until it has 5 passing runs on this computer) is stopped and
+reported as STUCK, with what it was waiting on, instead of hanging the run.
+
 Run `idf.py build` once first so the downloaded components are in place.
+The loopback proxy/TLS tests also use the OpenSSL CLI and development library
+(`openssl` with `pkg-config` on macOS; `openssl libssl-dev pkg-config` on Debian
+or Ubuntu). They compile the production transport with a host ESP-TLS substitute
+using real TLS, verify SNI/certificates, and exercise HTTP/SOCKS5 handshakes,
+authentication, refusals, timeouts and direct local connections.
 
 Two crypto tests are skipped unless the host has what they need. Install the
 host Mbed TLS library (`brew install mbedtls pkgconf` on macOS,
@@ -531,6 +639,9 @@ their upstream licenses:
 
 - [`components/minimp3/include/minimp3.h`](components/minimp3), the MP3
   decoder, is CC0-1.0. See [`components/minimp3/LICENSE`](components/minimp3/LICENSE).
+- [`components/muse/muse_icons_gen.h`](components/muse/muse_icons_gen.h), the
+  Muse Gadgets standard icons (Call, Speaker, mic and the rest), are Google's
+  Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
 - [`components/muse/boards/ostb_echoear_display_init.h`](components/muse/boards/ostb_echoear_display_init.h),
@@ -540,10 +651,24 @@ their upstream licenses:
   driver based on the Seeed-reTerminal-E10xx-Firmware refresh sequence (the
   Sticky's Link status profile), is MIT and retains the source's copyright and
   license notice.
+- [`main/uc8179_gray4_lut.h`](main/uc8179_gray4_lut.h) adapts the Seeed_GFX2
+  UC8179 four-gray waveforms and retains the MIT license and copyright notice.
+- [`main/epd_it8951.c`](main/epd_it8951.c), the reTerminal E1003 IT8951
+  driver with command framing and one-bit and four-bit modes adapted from Seeed_GFX2, is
+  MIT and retains the source's copyright and license notice.
+- The SSD1681 initialization sequence and waveform LUT in
+  [`main/epd_ssd1681.c`](main/epd_ssd1681.c), the Waveshare 1.54" V2
+  e-paper driver, are from Waveshare's XiaoZhi V2 source for the board
+  (78/xiaozhi-esp32 with Waveshare's board), which is MIT. See
+  [`devices/licenses/xiaozhi-esp32.txt`](devices/licenses/xiaozhi-esp32.txt).
 - The ST7789 tuning table in
   [`components/muse/boards/board_atk_dnesp32s3_box2.c`](components/muse/boards/board_atk_dnesp32s3_box2.c),
   from 78/xiaozhi-esp32's ATK-DNESP32S3-BOX2 board, is MIT. See
   [`devices/licenses/xiaozhi-esp32.txt`](devices/licenses/xiaozhi-esp32.txt).
+- The ST77916 initialization sequence in
+  [`components/muse/boards/waveshare_s3_185c/st77916_init_185c.h`](components/muse/boards/waveshare_s3_185c/st77916_init_185c.h),
+  from 78/xiaozhi-esp32's Waveshare ESP32-S3-Touch-LCD-1.85C board, is MIT.
+  See [`devices/licenses/xiaozhi-esp32.txt`](devices/licenses/xiaozhi-esp32.txt).
 - The JD9853A initialization sequence in
   [`components/muse/boards/board_seeed_xiao_s3_147.c`](components/muse/boards/board_seeed_xiao_s3_147.c),
   adapted from Seeed-Studio/Seeed_GFX2, is MIT. See
@@ -552,6 +677,10 @@ their upstream licenses:
   [`components/muse/boards/board_m5stack_atoms3.c`](components/muse/boards/board_m5stack_atoms3.c),
   from M5GFX's `Panel_GC9107` (LovyanGFX), is FreeBSD. See
   [`devices/licenses/LovyanGFX.txt`](devices/licenses/LovyanGFX.txt).
+- The AXS15231B initialization sequence in
+  [`components/muse/boards/board_guition_jc3248w535.c`](components/muse/boards/board_guition_jc3248w535.c),
+  Arduino_GFX 1.4.9's `axs15231b_init_operations`, is BSD-2-Clause. See
+  [`devices/licenses/Arduino_GFX.txt`](devices/licenses/Arduino_GFX.txt).
 - [`components/esp_lcd_gc9107`](components/esp_lcd_gc9107), Espressif's GC9107
   panel driver 2.0.0 from the ESP Component Registry with one change to build
   on ESP-IDF 6, is Apache-2.0 under Espressif's copyright. See
@@ -562,10 +691,20 @@ their upstream licenses:
 - [`components/muse/boards/waveshare_s3_185b_init.h`](components/muse/boards/waveshare_s3_185b_init.h),
   the Waveshare 1.85B panel initialization tables from Waveshare's BSP, is
   Apache-2.0, as its header says.
+- The CO5300 initialization sequence in
+  [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
+  the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
+  Espressif's copyright, as the file's header says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception), Noto Sans SC (SIL OFL 1.1) and Montserrat
-  Medium (SIL OFL 1.1); see its README.
+  Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat Medium
+  and SemiBold (SIL OFL 1.1); see its README.
+- [`components/muse/fonts/muse_font_emoji_16.c`](components/muse/fonts/muse_font_emoji_16.c),
+  the captions' emoji (`CONFIG_MUSE_EMOJI`), are 190 Twemoji v16.0.1 graphics
+  by Twitter, Inc, jdecked and other contributors, scaled to 16 px: CC-BY 4.0.
+  See [`components/muse/fonts/LICENSE-twemoji.txt`](components/muse/fonts/LICENSE-twemoji.txt)
+  and its README.
 - [`main/fonts/epaper_154g_caption_font.h`](main/fonts/epaper_154g_caption_font.h),
   the Waveshare 1.54G's reply font, is a subset of GNU Unifont 16.0.04 (SIL OFL
   1.1, or GPL-2.0+ with the font embedding exception); see
@@ -573,18 +712,51 @@ their upstream licenses:
 - [`components/muse/eink/fonts/`](components/muse/eink/fonts/), the e-ink UI's
   fonts, are subsets of Montserrat (SIL OFL 1.1), unscii (public domain) and
   Font Awesome 5 Free (SIL OFL 1.1); see its README.
-- [`components/tinyh264/src`](components/tinyh264), the H.264 decoder, is the
+- [`../xplat/tinyh264/src`](../xplat/tinyh264), the H.264 decoder built by
+  [`components/tinyh264`](components/tinyh264), is the
   Android Open Source Project's (via udevbe/tinyh264), Apache-2.0 under its
-  copyright. See [`components/tinyh264/LICENSE`](components/tinyh264/LICENSE).
-- [`components/libvpx_vp8/src`](components/libvpx_vp8), the VP8 decoder, is
+  copyright. See [`LICENSE`](../xplat/tinyh264/LICENSE).
+- [`../xplat/libvpx_vp8/src`](../xplat/libvpx_vp8), the VP8 decoder built by
+  [`components/libvpx_vp8`](components/libvpx_vp8), is
   libvpx v1.16.0's, trimmed: BSD-3-Clause under the WebM Project authors'
   copyright, with Google's patent grant. See
-  [`components/libvpx_vp8/LICENSE`](components/libvpx_vp8/LICENSE) and
-  [`PATENTS`](components/libvpx_vp8/PATENTS).
+  [`LICENSE`](../xplat/libvpx_vp8/LICENSE) and
+  [`PATENTS`](../xplat/libvpx_vp8/PATENTS).
+- libwebp v1.6.0's WebP decoder, built in with the opt-in avatar sync
+  (`CONFIG_MUSE_AVATAR_SYNC`) from a pinned archive fetched at build time
+  ([`cmake/avatar_webp.cmake`](cmake/avatar_webp.cmake)), is BSD-3-Clause
+  under Google's copyright, with Google's patent grant. See
+  [`licenses/libwebp.txt`](licenses/libwebp.txt).
 - [`components/muse_wakeword/models/hey_muse.pte`](components/muse_wakeword/models),
   the opt-in wake word model, was trained for this SDK on public-domain, CC0
   and CC BY data; [`ATTRIBUTION.md`](components/muse_wakeword/models/ATTRIBUTION.md)
   credits it as CC BY requires.
+- [`../xplat/libsbc`](../xplat/libsbc), the SBC codec built by
+  [`components/libsbc`](components/libsbc) for the BLE gadgets
+  (`components/muse_gadget_ble`), is Google's libsbc, Apache-2.0
+  under Google's copyright. See [`LICENSE`](../xplat/libsbc/LICENSE).
+- [`../xplat/liblc3`](../xplat/liblc3), the LC3 codec built by
+  [`components/liblc3`](components/liblc3) for the same BLE gadgets, is Google's liblc3, Apache-2.0
+  under Google's copyright. See [`LICENSE`](../xplat/liblc3/LICENSE).
+- [`../xplat/lc3fx`](../xplat/lc3fx), the fixed-point LC3 codec built by
+  [`components/liblc3`](components/liblc3) for chips without an FPU, is a
+  derivative of Google's liblc3, Apache-2.0. See
+  [`LICENSE`](../xplat/lc3fx/LICENSE).
+
+- [`tests/vectors/esp_lvgl_adapter/pause_0.6.4.c`](tests/vectors/esp_lvgl_adapter/pause_0.6.4.c),
+  `esp_lv_adapter_pause()` from espressif/esp_lvgl_adapter 0.6.4 (a test
+  input for its pause fix, `cmake/esp_lvgl_adapter_fix.cmake`), is Apache-2.0
+  under Espressif's copyright, as its header says.
+- [`tests/vectors/h264/regress/`](tests/vectors/h264/regress), the tinyh264
+  regression corpus, holds frames of an x264 encode of Big Buck Bunny
+  (c) 2008 Blender Foundation, CC BY 3.0; see its
+  [`README.md`](tests/vectors/h264/regress/README.md).
+
+- The OLIGHKER [`card_font.h`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/card_font.h)
+  and [`epd420_cjk.bin`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin)
+  are Montserrat Regular and Noto Sans SC subsets, respectively. Both use
+  the SIL Open Font License 1.1. See [Montserrat](licenses/montserrat-ofl.txt)
+  and [Noto Sans SC](licenses/LICENSE-noto-sans-sc.txt).
 
 ESP-IDF components fetched at build time (into `managed_components/`) are
 under their own licenses. For the opt-in wake word these are the ExecuTorch

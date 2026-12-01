@@ -37,21 +37,55 @@
 
 #include "esp_efuse.h"
 #include "esp_log.h"
-#include "esp_random.h"
+#include "secure_random.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
+#if CONFIG_SPIRAM
+#include "esp_heap_caps.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 #include "pairing_signer_policy.h"
 #include "pairing_transcript.h"
+#include "token_fp.h"
 
 static const char *TAG = "link.pairing";
+
+// Pairing's transient buffers (base64, the AES-GCM records: up to ~3 KB each,
+// under the always-internal threshold) go to PSRAM where there is some, so
+// they don't compete with setup's tasks for internal RAM. Freed with free();
+// zeroized by their callers as before.
+static void *lp_malloc(size_t n) {
+#if CONFIG_SPIRAM
+    void *p = heap_caps_malloc(n ? n : 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+#endif
+    return malloc(n);
+}
+
+static void *lp_calloc(size_t n) {
+    void *p = lp_malloc(n);
+    if (p) memset(p, 0, n);
+    return p;
+}
 
 #define PAIRING_RECORD_LABEL "hatch-link ble setup v1"
 #define PAIRING_TIMEOUT_US (120LL * 1000000LL)
 #define PAIRING_PROVISIONING_TIMEOUT_US (120LL * 1000000LL)
 #define PAIRING_CLIENT_FINISHED_TIMEOUT_US (60LL * 1000000LL)
 #define PAIRING_CONFIRM_TIMEOUT_US (PAIRING_CONFIRM_TIMEOUT_SECONDS * 1000000LL)
+// A Muse Gadget's setup confirm (protocols/README.md, The press) is one press
+// or tap while the prompt is up, a first setup and a re-setup alike: no timer
+// on the prompt (it stays until the press, a dismiss, or the phone giving up).
+// A press that went down before the prompt showed never reaches it (Muse's
+// input drops it: muse_link_prompt_seq, an order check). Home Link keeps its
+// press window.
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+#define CONFIRM_ONE_PRESS 1
+#else
+#define CONFIRM_ONE_PRESS 0
+#endif
 
 #define P256_POINT_BYTES 65
 #define NONCE_BYTES 16
@@ -75,6 +109,7 @@ static pairing_state_t s_state = PAIRING_IDLE;
 static uint32_t s_generation;
 static uint32_t s_crypto_generation;
 static bool s_confirmation_armed;
+static int64_t s_armed_us;   // when the prompt was armed: only a press after it confirms
 static bool s_initialized;
 static pairing_signer_t s_signer = PAIRING_SIGNER_UNRESOLVED;
 
@@ -85,6 +120,8 @@ static const char *s_sdk_token;
 static const char *s_device_id = "";
 static const char *s_mac = "";
 static const char *s_firmware_version = "";
+static link_wifi_mode_t s_wifi_mode = LINK_WIFI_REQUIRED;
+static bool s_mgcommands;
 
 static mbedtls_ecp_group s_group;
 static mbedtls_mpi s_device_priv;
@@ -111,9 +148,18 @@ static int64_t s_deadline_us;
 static uint64_t s_rx_counter;
 static uint64_t s_tx_counter;
 
+// Set when rng_cb() refused a draw (no radio on), so the hello answers
+// error_pairing_unavailable rather than blaming the phone's hello.
+static bool s_rng_refused;
+
+// mbedTLS's f_rng: the ephemeral key and the ECDH's blinding. A security draw:
+// secure_random() or nothing (components/secure_random), never a weaker source.
 static int rng_cb(void *ctx, unsigned char *out, size_t len) {
     (void)ctx;
-    esp_fill_random(out, len);
+    if (!secure_random(out, len)) {
+        s_rng_refused = true;
+        return MBEDTLS_ERR_ECP_RANDOM_FAILED;
+    }
     return 0;
 }
 
@@ -150,6 +196,7 @@ static void clear_session_locked(void) {
     s_tx_counter = 0;
     s_state = PAIRING_IDLE;
     s_confirmation_armed = false;
+    s_armed_us = 0;
 }
 
 static void advance_generation_locked(void) {
@@ -266,7 +313,7 @@ static bool hkdf_expand32(const uint8_t prk[KEY_BYTES],
 static bool base64url_encode(const uint8_t *data, size_t len, char *out, size_t out_cap) {
     size_t need = 0;
     mbedtls_base64_encode(NULL, 0, &need, data, len);
-    char *tmp = calloc(1, need + 1);
+    char *tmp = lp_calloc(need + 1);
     if (!tmp) return false;
     size_t olen = 0;
     int rc = mbedtls_base64_encode((uint8_t *)tmp, need + 1, &olen, data, len);
@@ -292,7 +339,7 @@ static bool base64url_decode(const char *in, uint8_t *out, size_t out_cap, size_
     size_t n = strlen(in);
     if (n == 0 || n > 4096 || (n % 4) == 1) return false;
     size_t padded = n + ((4 - (n % 4)) % 4);
-    char *tmp = malloc(padded + 1);
+    char *tmp = lp_malloc(padded + 1);
     if (!tmp) return false;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)in[i];
@@ -584,7 +631,7 @@ static bool aes_gcm_decrypt(const uint8_t *key, const uint8_t *cipher, size_t ci
 static char *make_envelope(const char *kind, uint64_t counter,
                            const uint8_t *cipher, size_t cipher_len,
                            const uint8_t tag[GCM_TAG_BYTES]) {
-    char *cipher_b64 = malloc(((cipher_len + 2) / 3) * 4 + 1);
+    char *cipher_b64 = lp_malloc(((cipher_len + 2) / 3) * 4 + 1);
     char tag_b64[32];
     if (!cipher_b64) return NULL;
     if (!base64url_encode(cipher, cipher_len, cipher_b64,
@@ -698,6 +745,19 @@ void link_pairing_init(const char *node_id, const char *device_id,
     lock_give();
 }
 
+void link_pairing_set_gadget(link_wifi_mode_t wifi, bool mgcommands) {
+    s_wifi_mode = wifi;
+    s_mgcommands = mgcommands;
+}
+
+link_wifi_mode_t link_pairing_wifi_mode(void) {
+    return s_wifi_mode;
+}
+
+bool link_pairing_mgcommands(void) {
+    return s_mgcommands;
+}
+
 void link_pairing_add_device_info(cJSON *root) {
     if (!root) return;
     cJSON_AddStringToObject(root, "device_id", s_device_id);
@@ -708,6 +768,15 @@ void link_pairing_add_device_info(cJSON *root) {
     cJSON_AddNumberToObject(root, "pairing_auth_epoch",
                             pairing_auth_epoch());
     cJSON_AddStringToObject(root, "pairing_policy", PAIRING_POLICY_BUTTON);
+    // The running image's version, as pairing_ready
+    // and DIS Firmware Revision report it.
+    cJSON_AddStringToObject(root, "firmware_version", s_firmware_version);
+    // Absent means "required": firmware without gadget support sends neither.
+    if (s_wifi_mode != LINK_WIFI_REQUIRED) {
+        cJSON_AddStringToObject(root, "wifi",
+                                s_wifi_mode == LINK_WIFI_NONE ? "none" : "optional");
+    }
+    if (s_mgcommands) cJSON_AddNumberToObject(root, "mgcommands", 1);
 }
 
 bool link_pairing_plaintext_setup_blocked(void) {
@@ -734,36 +803,45 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
 
     // Every v5 caller explicitly selects the advertised authentication mode.
     // Missing credentials or a failed proof never negotiate another mode.
+    // The signer and the hello's own key and nonce are checked before anything
+    // is wiped: a hello that fails them changes nothing (a prompt that is up
+    // stays its session's).
     lock_take();
-    reset_locked();
-
     if (pairing_signer() == PAIRING_SIGNER_UNAVAILABLE) {
         lock_give();
         return "error_pairing_unavailable";
     }
 
+    uint8_t mobile_pub[P256_POINT_BYTES], mobile_nonce[NONCE_BYTES];
     size_t len = 0;
-    if (!base64url_decode(mobile_pub_b64, s_mobile_pub, sizeof(s_mobile_pub), &len)
-        || len != P256_POINT_BYTES || s_mobile_pub[0] != 0x04
-        || !base64url_decode(mobile_nonce_b64, s_mobile_nonce, sizeof(s_mobile_nonce), &len)
-        || len != NONCE_BYTES) {
-        reset_locked();
+    int rc = -1;
+    if (base64url_decode(mobile_pub_b64, mobile_pub, sizeof(mobile_pub), &len)
+        && len == P256_POINT_BYTES && mobile_pub[0] == 0x04
+        && base64url_decode(mobile_nonce_b64, mobile_nonce, sizeof(mobile_nonce), &len)
+        && len == NONCE_BYTES) {
+        mbedtls_ecp_point peer;
+        mbedtls_ecp_point_init(&peer);
+        rc = mbedtls_ecp_point_read_binary(&s_group, &peer, mobile_pub, sizeof(mobile_pub));
+        if (rc == 0) rc = mbedtls_ecp_check_pubkey(&s_group, &peer);
+        mbedtls_ecp_point_free(&peer);
+    }
+    if (rc != 0) {
         lock_give();
         return "error_pairing_invalid_hello";
     }
 
-    mbedtls_ecp_point peer;
-    mbedtls_ecp_point_init(&peer);
-    int rc = mbedtls_ecp_point_read_binary(&s_group, &peer,
-                                           s_mobile_pub, sizeof(s_mobile_pub));
-    if (rc == 0) rc = mbedtls_ecp_check_pubkey(&s_group, &peer);
-    mbedtls_ecp_point_free(&peer);
-    if (rc != 0
-        || mbedtls_ecp_gen_keypair(&s_group, &s_device_priv,
-                                   &s_device_pub_point, rng_cb, NULL) != 0) {
+    reset_locked();
+    memcpy(s_mobile_pub, mobile_pub, sizeof(s_mobile_pub));
+    memcpy(s_mobile_nonce, mobile_nonce, sizeof(s_mobile_nonce));
+    // The ephemeral key and the device nonce are security draws: without a
+    // radio on (secure_random()) the hello is refused, nothing drawn.
+    s_rng_refused = false;
+    if (mbedtls_ecp_gen_keypair(&s_group, &s_device_priv,
+                                &s_device_pub_point, rng_cb, NULL) != 0) {
+        bool refused = s_rng_refused;
         reset_locked();
         lock_give();
-        return "error_pairing_invalid_hello";
+        return refused ? "error_pairing_unavailable" : "error_pairing_invalid_hello";
     }
 
     size_t pub_len = 0;
@@ -776,7 +854,11 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
         lock_give();
         return "error_pairing_invalid_hello";
     }
-    esp_fill_random(s_device_nonce, sizeof(s_device_nonce));
+    if (!secure_random(s_device_nonce, sizeof(s_device_nonce))) {
+        reset_locked();
+        lock_give();
+        return "error_pairing_unavailable";
+    }
 
     if (!base64url_encode(s_mobile_pub, sizeof(s_mobile_pub),
                           s_mobile_pub_b64, sizeof(s_mobile_pub_b64))
@@ -801,9 +883,10 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
         || !derive_session_keys()) {
         free(transcript);
         mbedtls_platform_zeroize(device_sig, sizeof(device_sig));
+        bool refused = s_rng_refused;   // the ECDH's blinding draw (rng_cb)
         reset_locked();
         lock_give();
-        return "error_pairing_invalid_hello";
+        return refused ? "error_pairing_unavailable" : "error_pairing_invalid_hello";
     }
     free(transcript);
 
@@ -887,8 +970,8 @@ const char *link_pairing_decrypt_command(cJSON *root, char **plaintext_json) {
     // so 3 KB): two fixed 8 KB buffers don't fit beside the UI on boards
     // without PSRAM.
     size_t cipher_cap = strlen(cipher_b64) / 4 * 3 + 3;
-    uint8_t *cipher = malloc(cipher_cap);
-    uint8_t *plain = malloc(cipher_cap + 1);
+    uint8_t *cipher = lp_malloc(cipher_cap);
+    uint8_t *plain = lp_malloc(cipher_cap + 1);
     if (!cipher || !plain) {
         ESP_LOGE(TAG, "no memory to decrypt a %u-byte command", (unsigned)cipher_cap);
     }
@@ -910,6 +993,10 @@ const char *link_pairing_decrypt_command(cJSON *root, char **plaintext_json) {
         reset_locked();
     }
     free(cipher);
+    if (plain) {
+        // A failed tag check leaves unauthenticated plaintext behind.
+        mbedtls_platform_zeroize(plain, cipher_cap + 1);
+    }
     free(plain);
     lock_give();
     return ok ? NULL : "error_pairing_decrypt";
@@ -923,7 +1010,7 @@ uint32_t link_pairing_handle_client_finished(void) {
     if (ok) {
         advance_generation_locked();
         s_state = PAIRING_CONFIRM_REQUIRED;
-        s_deadline_us = esp_timer_get_time() + PAIRING_CONFIRM_TIMEOUT_US;
+        s_deadline_us = CONFIRM_ONE_PRESS ? 0 : esp_timer_get_time() + PAIRING_CONFIRM_TIMEOUT_US;
     }
     uint32_t generation = ok ? s_generation : 0;
     lock_give();
@@ -943,16 +1030,23 @@ bool link_pairing_arm_confirmation(uint32_t generation) {
               && s_state == PAIRING_CONFIRM_REQUIRED;
     if (ok) {
         s_confirmation_armed = true;
-        s_deadline_us = esp_timer_get_time() + PAIRING_CONFIRM_TIMEOUT_US;
+        s_armed_us = esp_timer_get_time();
+        s_deadline_us = CONFIRM_ONE_PRESS ? 0 : s_armed_us + PAIRING_CONFIRM_TIMEOUT_US;
     }
     lock_give();
     return ok;
 }
 
-uint32_t link_pairing_confirm_active_session(void) {
+void link_pairing_disarm_confirmation(uint32_t generation) {
+    lock_take();
+    if (generation != 0 && generation == s_generation) s_confirmation_armed = false;
+    lock_give();
+}
+
+uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us) {
     lock_take();
     bool ok = !expired_locked() && s_state == PAIRING_CONFIRM_REQUIRED
-              && s_confirmation_armed;
+              && s_confirmation_armed && (CONFIRM_ONE_PRESS || pressed_after_us >= s_armed_us);
     if (ok) {
         advance_generation_locked();
         s_state = PAIRING_READY;
@@ -1022,7 +1116,7 @@ static char *encrypt_json_for_session(const char *plain_json, uint32_t generatio
     }
 
     size_t plain_len = strlen(plain_json);
-    uint8_t *cipher = malloc(plain_len);
+    uint8_t *cipher = lp_malloc(plain_len);
     uint8_t tag[GCM_TAG_BYTES];
     char *envelope = NULL;
     if (cipher && aes_gcm_encrypt(s_tx_key, (const uint8_t *)plain_json,
@@ -1055,7 +1149,8 @@ static char *status_plain_json(const char *status) {
         return NULL;
     }
     if (s_sdk_token && strcmp(status, "pairing_confirmed") == 0) {
-        ESP_LOGI(TAG, "pairing_confirmed carries SDK token %.12s", s_sdk_token);
+        char fp[TOKEN_FP_TEXT_LEN];
+        ESP_LOGI(TAG, "pairing_confirmed carries the SDK token (%s)", token_fp_text(s_sdk_token, fp));
     }
     char *plain_json = cJSON_PrintUnformatted(plain);
     cJSON_Delete(plain);

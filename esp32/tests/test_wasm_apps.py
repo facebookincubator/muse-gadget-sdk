@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APPS = ROOT / "components/muse_apps/sdk"
 COMPONENT = ROOT / "components/muse_apps"
 EXAMPLES = ["components/muse_apps/sdk/examples/hello.c", "components/muse_apps/sdk/examples/stopwatch.c", "components/muse_apps/sdk/examples/chat.c", "components/muse_apps/sdk/examples/dashboard.c",
-            "components/muse_apps/sdk/examples/canvas_effects.c"]
+            "components/muse_apps/sdk/examples/canvas_effects.c", "components/muse_apps/sdk/examples/timer.c"]
 COMMANDS = ["app.install", "app.list", "app.remove", "app.run", "app.stop", "app.status", "app.logs", "app.api",
             "files.put", "files.list", "files.remove"]
 
@@ -46,6 +46,20 @@ def read(path):
 def block(text, start, end="#endif"):
     i = text.index(start)
     return text[i:text.index(end, i)]
+
+
+def active_guards(source):
+    """Track enclosing branches, including nested conditionals and alternatives."""
+    guards = []
+    for match in re.finditer(r"^\s*#(if|ifdef|ifndef|elif|else|endif)\b([^\n]*)", source, re.M):
+        directive, condition = match.group(1), match.group(2).strip()
+        if directive in ("if", "ifdef", "ifndef"):
+            guards.append((directive, condition))
+        elif directive == "endif":
+            guards.pop()
+        else:
+            guards[-1] = (directive, condition)
+    return guards
 
 
 def function(text, signature):
@@ -99,7 +113,7 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("[component instructions](../../AGENTS.md)", read("components/muse_apps/sdk/api/README.md"))
 
     def test_examples_are_grouped_and_guide_hello_is_standalone(self):
-        for name in ("hello.c", "stopwatch.c", "chat.c", "dashboard.c", "canvas_effects.c"):
+        for name in ("hello.c", "stopwatch.c", "timer.c", "chat.c", "dashboard.c", "canvas_effects.c"):
             self.assertTrue((APPS / "examples" / name).is_file(), name)
             self.assertFalse((APPS / name).exists(), name)
         self.assertFalse((APPS / "api" / "examples").exists())
@@ -157,7 +171,17 @@ class WasmAppsTest(unittest.TestCase):
             source = read(path)
             self.assertIn(call, source)
             before = source[:source.index(call)]
-            self.assertGreater(before.rfind("#if CONFIG_MUSE_WASM_APPS"), before.rfind("#endif"), path)
+            self.assertIn(("if", "CONFIG_MUSE_WASM_APPS"), active_guards(before), path)
+
+    def test_optional_call_guard_tracks_nested_branches(self):
+        guarded = "#if CONFIG_MUSE_WASM_APPS\n#if CONFIG_GADGET_SDK_TOKEN_CONSOLE\n#endif\n"
+        wanted = ("if", "CONFIG_MUSE_WASM_APPS")
+        self.assertIn(wanted, active_guards(guarded))
+        for alternative in ("#endif\n", "#else\n", "#elif CONFIG_OTHER\n"):
+            with self.subTest(alternative=alternative):
+                self.assertNotIn(wanted, active_guards(guarded + alternative))
+        self.assertNotIn(wanted, active_guards("#ifndef CONFIG_MUSE_WASM_APPS\n"))
+        self.assertNotIn(wanted, active_guards("#if !CONFIG_MUSE_WASM_APPS\n"))
 
     def test_app_view_belongs_to_the_ui(self):
         muse = read("components/muse/CMakeLists.txt")
@@ -192,14 +216,18 @@ class WasmAppsTest(unittest.TestCase):
             self.assertIn(line, tool)
 
     def test_apps_are_installed_on_the_gadget(self):
-        # The partition comes last in the 16 MB table, so no offset moves.
-        rows = [line.split(",") for line in read("partitions_muse.csv").splitlines()
+        # apps and files sit where they always have (a board reflashed over USB
+        # keeps them); only the BLE offline clips' mg_queue follows, to 16 MB.
+        rows = [[c.strip() for c in line.split(",")] for line in read("partitions_muse.csv").splitlines()
                 if line.strip() and not line.startswith("#")]
-        self.assertEqual([[c.strip() for c in r[:3]] for r in rows[-2:]],
-                         [["apps", "data", "littlefs"], ["files", "data", "littlefs"]])
-        self.assertEqual(rows[-3][0], "prod_bak")
+        self.assertEqual([r[:5] for r in rows[-3:-1]],
+                         [["apps", "data", "littlefs", "0x830000", "2M"],
+                          ["files", "data", "littlefs", "0xA30000", "4M"]])
+        self.assertEqual(rows[-4][0], "prod_bak")
+        self.assertEqual(rows[-1][0], "mg_queue")
         offsets = [int(r[3], 16) for r in rows]
         self.assertEqual(offsets, sorted(offsets))
+        self.assertEqual(int(rows[-1][3], 16) + int(rows[-1][4], 16), 16 * 1024 * 1024)
         cmake = read("components/muse_apps/CMakeLists.txt")
         for module in ["store", "catalog", "launcher", "icons", "flash"]:
             self.assertRegex(cmake, r"foreach\(module [^)]*\b%s\b" % module)
@@ -524,12 +552,13 @@ class WasmAppsTest(unittest.TestCase):
 
     def test_a_control_message_held_for_dma_says_so(self):
         """Apps take internal RAM, and Link holds its registration and command
-        results back while DMA-capable RAM is under its reserve: in apps
-        builds that wait is logged, not silent."""
+        results back while DMA-capable RAM is under its reserve: that wait is
+        logged, not silent, in every build (apps or not)."""
         source = read("main/noise_control.cpp")
-        warn = block(source, "        // Apps builds run closest to the DMA reserve", "#endif")
-        before = source[:source.index("        // Apps builds run closest to the DMA reserve")]
-        self.assertTrue(before.endswith("#if CONFIG_MUSE_WASM_APPS\n"))
+        start = "        // A control message Link holds back while DMA-capable RAM"
+        warn = block(source, start, "#if CONFIG_HOMEHUB_DAEMON_REQUESTS")
+        before = source[:source.index(start)]
+        self.assertGreater(before.rfind("#endif"), before.rfind("#if CONFIG_MUSE_WASM_APPS"))
         for part in ["control_tx.json || uxQueueMessagesWaiting(s_result_q)", "!noise_tx_has_dma_headroom(&dma_free)",
                      "!noise_tx_has_contiguous_dma_headroom()", "ESP_LOGW(", '"link.register"', "5000000"]:
             self.assertIn(part, warn)
@@ -1123,7 +1152,7 @@ class WasmAppsTest(unittest.TestCase):
         dev_cmake = (ROOT / "components/capabilities_registry/CMakeLists.txt").read_text()
         self.assertRegex(dev_cmake, r'if\(CONFIG_CAPABILITIES_REGISTRY\)\s*list\(APPEND srcs "capabilities_registry.c"\)')
         cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
-        for src in ("board_capabilities.c",):
+        for src in ("board_capabilities.c", "boards/bmi270_device.c", "boards/imu_events.c"):
             i = cmake.index(src)
             guard = cmake.rfind("if(", 0, i)
             self.assertIn("CONFIG_CAPABILITIES_REGISTRY", cmake[guard:i], src + " is built without CONFIG_CAPABILITIES_REGISTRY")

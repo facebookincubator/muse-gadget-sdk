@@ -32,8 +32,9 @@ command.
 - **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5 or Zero 2 W. Other Linux
   computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
-  or later, Arch, or [Fedora](docs/fedora.md), already on your network.
-  Debian/Ubuntu support 32-bit and 64-bit; Arch/Fedora require x86_64 or aarch64.
+  or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
+  or Gentoo (with OpenRC), already on your network. Debian/Ubuntu support
+  32-bit and 64-bit; Arch/Fedora/openSUSE/Gentoo require x86_64 or aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
 - **An account with sudo** on the machine.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
@@ -67,11 +68,16 @@ bash install.sh --sdk-token mgst_… --proxy http://proxy.example:3128
 ```
 
 The installer uses the proxy for its own downloads and for pairing, and saves
-it for the service in `/etc/systemd/system/musegadget.service.d/`, in a file
-only root can read, since the URL can hold a password
-(`http://user:password@host:port`). Later runs reuse it. `--no-proxy HOSTS`
-lists hosts to reach directly, `--proxy none` removes the proxy, and
-`--uninstall` removes it too.
+it for the service in `/etc/systemd/system/musegadget.service.d/` (on
+OpenRC, `/etc/conf.d/musegadget`), in a file only root can read, since the
+URL can hold a password (`http://user:password@host:port`). Later runs reuse
+it. `--no-proxy HOSTS` lists hosts to reach directly, `--proxy none` removes
+the proxy, and `--uninstall` removes it too.
+
+Avoid a user name or password that needs percent-encoding in the URL, such
+as `p%40ss` for `p@ss`. websockets before 17.2, which the installer uses,
+sends it still encoded, so pairing works but the proxy refuses the Muse
+connection with a 407.
 
 `sudo` drops your shell's proxy settings, so when you run `musegadget pair`
 or `musegadget doctor` yourself, set `https_proxy` (and `no_proxy`) and keep
@@ -159,7 +165,7 @@ normal VM lookup. `--vm-id` never changes your account's default VM and never
 falls back to it. If lookup rejects an expired device token, let the normal
 `musegadget run` service refresh it first. Do not copy tokens into command-line
 arguments. The voice connection uses a **voice-only Noise transport**: it never
-opens `/link-control` or sends `link.register`, so it cannot replace the normal
+opens the control stream or sends `link.register`, so it cannot replace the normal
 run service's live transport for the same persistent device identity. That
 identity is used only for call attribution. Use `--thread-id` when targeting a
 particular conversation. Every invocation admits a fresh call; resume/session-ID
@@ -339,8 +345,8 @@ Startup needs the configured VM to be reachable.
 Operation-level server errors after readiness are advisory; they increment
 `VoiceCall.advisory_error_count` without logging the server's message or ending
 the call. Admission errors and explicit `session_dead` remain fatal. An active
-`hatch.voice.turn_started` pauses the idle timer during silent asynchronous work,
-including Companion work. Settlement must match a known submission ID and caller
+`hatch.voice.turn_started` pauses the idle timer during silent asynchronous work.
+Settlement must match a known submission ID and caller
 input item; stale or unidentified settlements cannot clear newer work. A matched
 settlement gives the idle timer a fresh window. The overall timeout always applies,
 and tracking is bounded to 64 active and 1,024 settled submissions. Settled
@@ -376,28 +382,24 @@ control channel. `send_chat()` still returns its buffered acknowledgment.
 ### History and user-VM files
 
 On servers that enable these device-token operations, the existing
-`LinkSession.request()` API can use `GET /chat/history?limit=1` and
-`POST /fs/read` / `POST /fs/write`. File paths follow the server's existing
-home-relative rules; they are not limited to `workspace/`. No list, stat,
-upload, or deletion API is implied by this access.
+`LinkSession.request()` API can use `GET /chat/history?limit=1`,
+`GET /fs/raw/<path>` and `POST /fs/upload`. File paths are relative to the
+server's file root (percent-encode them in `/fs/raw/`, except for slashes).
+No list, stat or deletion API is implied by this access, and `POST /fs/read` /
+`POST /fs/write` are owner-only: a device's credentials get 403 there.
 
-Send file requests with `Content-Type: application/json`. For example:
+- **Read:** `GET /fs/raw/gadget-data/example.txt` returns the file's raw bytes.
+  Send `Range: bytes=0-65535` (and so on) to read it in parts: the reply is a
+  `206` with that range, or a `200` with the whole file.
+- **Write:** `POST /fs/upload` with a `multipart/form-data` body: text fields
+  `path` (required), `overwrite` (`true` or `1` replaces an existing file) and
+  `create_parent` (missing folders are made unless it is `false` or `0`), then
+  the bytes in a `file` part. Each upload writes the whole file; there's no
+  append.
 
-```json
-{"path":"gadget-data/example.txt","offset":0,"len":4096}
-```
-
-```json
-{"path":"gadget-data/example.txt","text":"hello","overwrite":false,"append":false,"create_parent":true}
-```
-
-`read` returns `data_base64`, optional UTF-8 `text`, and `eof` under the
-existing `{ok,result}` response envelope. Read until `eof`, not a guessed file
-size. `write` accepts exactly one of `text` or `data_base64`; the three booleans
-are required. `append` supports chunked writes, but several requests are not one
-atomic upload. Buffered SDK replies are limited to 1 MiB, so use modest read
-lengths and history pages. Keep the acknowledgment from `send_chat()` when
-correlating history entries with your request.
+Buffered SDK replies are limited to 1 MiB, so use modest ranges and history
+pages. Keep the acknowledgment from `send_chat()` when correlating history
+entries with your request.
 
 ## Hack and extend it
 
@@ -563,8 +565,11 @@ sudo musegadget pair                     # pair again
 bash install.sh --uninstall              # remove it (add --purge to forget the pairing)
 ```
 
-`doctor` checks saved pairing credentials, SDK token format, the systemd
-service, Bluetooth controller power, TCP connectivity to the default
+On OpenRC, use `sudo rc-service musegadget status` and
+`sudo tail -f /var/log/musegadget.log` instead.
+
+`doctor` checks saved pairing credentials, SDK token format, the systemd or
+OpenRC service, Bluetooth controller power, TCP connectivity to the default
 Muse API on port 443 (through the proxy, if one is set), and whether the
 system trust store is safe to use.
 Each check prints `OK`, `FAIL`, or `WARN` and a next step. It exits with code
@@ -586,7 +591,10 @@ linked to eMudhra:
   musegadget won't start or connect (exit code 78), and `doctor` reports
   `FAIL`, while the store can't be read or still trusts either. Update the
   `ca-certificates` package, then restart musegadget. The installer updates
-  that package, and stops if the store still trusts one of these roots.
+  that package, and stops before it downloads uv or musegadget (exit code 78)
+  if the store still trusts one of these roots.
+  openSUSE's store still includes Comodo AAA Services root (for email), so
+  on openSUSE put it in the blocklist, as described below, before installing.
 - **Retired:** emSign Root CA - C1 and emSign ECC Root CA - C3, which Mozilla
   removed at eMudhra's request as it retires its dual-purpose roots, not
   because of a compromise. Some distros' `ca-certificates` packages still
@@ -607,8 +615,9 @@ sudo update-ca-certificates
 instead. On Fedora and Arch, put a copy of each certificate in the p11-kit
 blocklist (`/etc/pki/ca-trust/source/blocklist/` on Fedora,
 `/etc/ca-certificates/trust-source/blocklist/` on Arch), then run
-`sudo update-ca-trust`. The PEM block for each root, under its name, is in
-[`tests/vectors/distrusted_roots.pem`](tests/vectors/distrusted_roots.pem).
+`sudo update-ca-trust`. On openSUSE, put them in `/etc/pki/trust/blocklist/`
+and run `sudo update-ca-certificates`. The PEM block for each root, under its
+name, is in [`tests/vectors/distrusted_roots.pem`](tests/vectors/distrusted_roots.pem).
 
 ## Develop
 

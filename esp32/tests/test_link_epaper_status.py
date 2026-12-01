@@ -32,16 +32,23 @@ class LinkEpaperStatusTest(unittest.TestCase):
         source = (ROOT / "main/epaper_status.c").read_text()
         start = source.index("// ---- Pixels (host-tested)")
         (out / "epaper_pixels.inc").write_text(source[start:source.index("// ---- Panel", start)])
+        it8951 = (ROOT / "main/epd_it8951.c").read_text()
+        pack = it8951[it8951.index("static void pack_gray16_row("):
+                      it8951.index("static esp_err_t load_gray16(")]
+        (out / "it8951_pack.inc").write_text(pack)
+        dither = source[source.index("static void epd_dither("):
+                        source.index("// ---- Status screen")]
+        (out / "epaper_status_dither.inc").write_text(dither)
         cc = shlex.split(os.environ.get("CC", "cc"))
         cmd = [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(out),
-               str(ROOT / "tests/link_epaper_status_harness.c"), "-o", str(out / "epaper")]
+               str(ROOT / "tests/link_epaper_status_harness.c"), "-o", str(out / "epaper.exe")]
         compiled = subprocess.run(cmd, capture_output=True, text=True)
         if compiled.returncode:
             raise AssertionError(compiled.stdout + compiled.stderr)
         cls.out = out
 
     def test_pixels(self):
-        result = subprocess.run([str(self.out / "epaper")], capture_output=True, text=True)
+        result = subprocess.run([str(self.out / "epaper.exe")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_sticky_board_wiring(self):
@@ -406,8 +413,9 @@ int main(void) {
         start = noise.index("#if CONFIG_HOMEHUB_DISPLAY_COMMANDS")
         block = noise[start:noise.index('"display.show_animation"', start)]
         self.assertIn("bool epaper = bits == 1 || bits == 2 || bits == 4;", block)
-        # Four inks only on the 1.54G; elsewhere 2 bits stay four grays.
-        self.assertIn("#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G\n        bool inks4 = bits == 2;", block)
+        # Both four-ink panels use the same palette. Other 2-bit displays are gray.
+        self.assertIn("#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G || "
+                      "CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C\n        bool inks4 = bits == 2;", block)
         self.assertIn("four-level grayscale e-paper screen, 2 bits per pixel", block)
         self.assertIn('inks4 ? "four-colour e-paper screen, 2 bits per pixel"', block)
         start = block.index('inks4 ? " The screen has only four inks:')
@@ -444,6 +452,8 @@ int main(void) {
                                 r'list\(APPEND GADGET_SRCS "epaper_status.c" "epd_uc8179.c" "reterminal_battery.c"\)\s*'
                                 r'elseif\(CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_SPECTRA6\)\s*'
                                 r'list\(APPEND GADGET_SRCS "epaper_status.c" "epd_spectra6.c" "reterminal_battery.c"\)\s*'
+                                r'elseif\(CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951\)\s*'
+                                r'list\(APPEND GADGET_SRCS "epaper_status.c" "epd_it8951.c" "reterminal_battery.c"\)\s*'
                                 r'elseif\(CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677\)\s*'
                                 r'list\(APPEND GADGET_SRCS "epaper_status.c" "epd_ssd1677.c"\)\s*'
                                 r'elseif\(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_SSD1681\)\s*'

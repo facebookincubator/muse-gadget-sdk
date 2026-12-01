@@ -1,6 +1,17 @@
 /*
  * Copyright (c) Meta Platforms, Inc. and affiliates.
- * Licensed under the Apache License, Version 2.0.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  *
  * Waveshare ESP32-S3-Touch-LCD-7 (N16R8). Hardware facts and wiring come from
  * waveshareteam/ESP32-S3-Touch-LCD-7, examples/ESP-IDF/09_lvgl_v9_demo,
@@ -297,6 +308,12 @@ static esp_err_t power_off(void)
     return ESP_FAIL;
 }
 
+/* SAFE mode (muse_board_t.safe_display_off): the backlight off through the CH422G (the RGB panel shows nothing without its pixel clock). */
+static void safe_display_off(void)
+{
+    init();   /* the I2C bus and the CH422G only: EXP_IDLE leaves the backlight bit off */
+}
+
 static const muse_board_t s_board = {
     .name = "Waveshare ESP32-S3-Touch-LCD-7",
     .width = LCD_W,
@@ -312,6 +329,7 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = display_unlock,
     .set_brightness = set_brightness,
+    .safe_display_off = safe_display_off,
     .poll_buttons = poll_buttons,
     .power_off = power_off,
 };

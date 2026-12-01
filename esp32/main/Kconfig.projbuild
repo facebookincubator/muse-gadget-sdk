@@ -20,17 +20,21 @@ menu "ESP32 Device SDK"
         help
             The product name shown in boot banners, log messages, and
             diagnostic text. Does not affect protocol identifiers or
-            backend strings. Internal builds override this to match
-            the shipping product name.
+            backend strings. A product built on this SDK can override this
+            with its own name.
 
     config MUSE_DEVICE_MODEL_ID
         string "Device model id"
         default "muse-gadget"
         help
             The hardware model this device registers with Muse (model_id in
-            link.register): 1 to 64 lowercase letters, digits and hyphens.
-            Profiles of the same hardware share one id. Each board overlay in
-            devices/ sets its own. See protocols/DEVICE.md.
+            link.register), Home Link and Muse Gadget builds alike:
+            muse-gadget-<board>, the board's overlay id; 1 to 64 lowercase
+            letters, digits and hyphens. Profiles of the same hardware share
+            one id. Each board overlay in devices/ sets its own. See
+            protocols/DEVICE.md. Every image carries it in its board
+            description (components/muse_image_id), and updates refuse
+            another model's image.
 
     config MUSE_DEVICE_MODEL_NAME
         string "Device model name"
@@ -39,7 +43,8 @@ menu "ESP32 Device SDK"
             The hardware's name as people know it, sent to Muse as
             metadata.model_name in link.register: 1 to 128 printable ASCII
             characters, without " or \. Each board overlay in devices/ sets
-            its own.
+            its own. A board's short product name (HOMEHUB_MODEL_NAME), where
+            its overlay sets one, is sent instead.
 
     config MUSE_DEVICE_GUIDE
         string "Device guide (Markdown file)"
@@ -67,8 +72,20 @@ menu "ESP32 Device SDK"
         help
             Print a prominent warning during each build while
             CONFIG_GADGET_SDK_TOKEN is empty. The build still succeeds.
-            Internal builds that intentionally ship without an SDK token
-            turn this off.
+            Builds that intentionally ship without an SDK token turn this
+            off.
+
+    config GADGET_SDK_TOKEN_CONSOLE
+        bool "SDK token and Wi-Fi proxy provisioning over the console"
+        default y
+        help
+            Accept sdk_token= and wifi_proxy= setup commands over the serial
+            console. Boards without the Muse UI start UART/USB reader tasks;
+            Muse boards use their existing console. Disable this for products
+            that do not use serial provisioning, avoiding those tasks and
+            their driver buffers. Logging, saved Wi-Fi networks, proxy
+            transport, and token configuration through other paths are
+            unchanged.
 
     config HOMEHUB_WIFI_MIN_MODEM
         bool "Wi-Fi minimum modem power saving at startup"
@@ -98,6 +115,19 @@ menu "ESP32 Device SDK"
             Password for CONFIG_HOMEHUB_WIFI_SSID. Ignored when the SSID
             override is empty.
 
+    config HOMEHUB_CUSTOM_SERVER_HOSTS
+        bool "Accept any server host (development only)"
+        default n
+        help
+            Pairing names the hosts the device sends its account and VM
+            credentials to (api_url, api_url_v2 and noise_host), and so does
+            the Muse host setting on boards with the full UI. Without this
+            option the device takes only the Muse app's own
+            (components/muse/muse_server_hosts.h): it refuses another and
+            uses the default in place of another it has saved. Turn it on
+            only to point a development build at your own servers; never
+            ship it.
+
     config HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS
         int "Proactive device token refresh interval (days, 0 = disabled)"
         range 0 365
@@ -125,14 +155,15 @@ menu "ESP32 Device SDK"
             requests are skipped without downloading, even when force is
             requested.
             Optional OTA parameters in Wi-Fi setup are ignored so provisioning
-            can finish normally. Internal builds enable this explicitly.
+            can finish normally. Builds that ship updates enable this
+            explicitly.
 
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
         default n
         help
             Accept the private bug.report command over authenticated remote
-            control. Do not advertise it in generic node.register commands.
+            control. Do not advertise it in generic link.register commands.
             The report can contain restricted support PII from the bounded
             current-boot application log, but never credentials,
             keys, signed URL queries, or arbitrary response bodies.
@@ -142,11 +173,30 @@ menu "ESP32 Device SDK"
             profiles enable this explicitly; the Kconfig fallback remains off
             for custom builds that bypass the supported sdkconfig defaults.
 
+    config HOMEHUB_ERROR_REPORT
+        bool "Report abnormal resets to the VM automatically"
+        default n
+        # The fault is recorded by code in flash, which the stock panic handler
+        # makes reachable first; the IRAM handler can run with the cache off.
+        depends on !ESP_PANIC_HANDLER_IRAM
+        help
+            After a panic, watchdog, brownout, power-glitch, CPU-lockup or
+            eFuse reset, send one small link.error_report message once the
+            device has registered with its VM: the reset reason, the firmware
+            version that was running, how many abnormal resets happened in a
+            row and, for a panic once the firmware is up, the uptime, fault
+            address and cause. It carries no logs, network names, addresses or
+            device identifiers. The record lives in retained RAM, where an
+            unsent report waits across restarts (a factory reset drops it);
+            nothing is written to flash. Supported profiles
+            enable this explicitly; the Kconfig fallback remains off for
+            custom builds that bypass the supported sdkconfig defaults.
+
     config HOMEHUB_SHOW_AGENT_NAME
         bool "Show the agent's name on the display"
         default y if HOMEHUB_DISPLAY || HOMEHUB_LED_BACKEND_C3_SSD1306
         help
-            After the device registers, fetch GET /identity over the Noise
+            After the device registers, fetch GET /api/gadget/me over the Noise
             session and show the agent's name on the status display. Only
             display backends (and the C3's text OLED) can show it, so it is
             off for LED-only builds.
@@ -155,23 +205,62 @@ menu "ESP32 Device SDK"
         bool "Enable the home-network tunnel and network discovery"
         default y
         help
-            Open the /link-tunnel data-plane stream on the Noise session, bring
+            Open the /api/gadget/tunnel data-plane stream on the Noise session, bring
             up the NAPT tunnel netif, and accept device.discover. Together they
             need roughly 60 KB of internal RAM beyond the control session, plus
             up to 256 KB for discovery results, so boards without PSRAM (e.g.
             the classic ESP32) should disable this. The control API to the VM
             keeps working; the status turns green once the control session is up.
 
+    config HOMEHUB_TUNNEL_UDP_IDLE_S
+        int "Seconds an idle UDP flow keeps its NAPT mapping"
+        depends on HOMEHUB_TUNNEL
+        range 120 3600
+        default 120
+        help
+            How long lwIP's NAPT keeps a UDP mapping from the VM to the LAN
+            after its last datagram. lwIP's own default is 2 s, too short for
+            replies that come a few seconds later and for protocols that keep
+            a flow quiet between polls. Each mapping takes one of NAPT's 512
+            entries until it expires; when they're all taken, a new mapping
+            replaces the least recently used one, TCP included. Applied on
+            ESP-IDF v6.0.x with the NAPT input check, where it was checked;
+            otherwise the build warns and NAPT keeps 2 s.
+
+    config HOMEHUB_NET_FORWARD
+        bool "Let the VM open LAN ports to itself (net.forward)"
+        depends on HOMEHUB_TUNNEL
+        default y
+        help
+            Accept net.forward: the VM opens one of this device's LAN ports
+            (UDP or TCP, 1 to 49151) to itself for up to an hour per call, so
+            devices on the home network can connect to it. With this off, the
+            tunnel carries only connections the VM opens.
+    config MUSE_GATT_DBHASH
+        bool "GATT Database Hash and Client Supported Features"
+        depends on BT_NIMBLE_ENABLED && !BT_NIMBLE_GATT_CACHING && MUSE_GADGET_BLE_AUDIO && !MUSE_GADGET_BLE_HID
+        default y if !IDF_TARGET_ESP32 && !IDF_TARGET_ESP32S3 && !IDF_TARGET_ESP32C3
+        help
+            Serves the Generic Attribute service's Database Hash (0x2B2A) and
+            Client Supported Features (0x2B29) beside Service Changed
+            (main/gatt_dbhash.h), computed on the device from its own live
+            table. Android reads the hash only from a controller of LL 5.1
+            (0x0A) or later and then skips rediscovering the table on a
+            reconnect (about 1 s); the ESP32, S3 and C3 controllers report
+            0x09, so it's off there. Not with HID over GATT, whose service
+            appears and disappears (it keeps NimBLE's Generic Attribute
+            service and its Service Changed).
+
     config HOMEHUB_SETUP_TASKS_IN_PSRAM
         bool "Put the setup tasks' stacks in PSRAM"
         depends on SPIRAM && SPIRAM_FETCH_INSTRUCTIONS && SPIRAM_RODATA
         default n
         help
-            Starts the pairing timers, the Wi-Fi scan refresh and the
-            provisioning task (main/helper_task.h) with their stacks in PSRAM,
-            sparing about 16 KB of internal RAM while setup runs. For a board
-            whose overlay is short of internal RAM. It needs code and read-only
-            data in PSRAM: flash writes then leave the cache on, and
+            Starts the Wi-Fi scan refresh, the provisioning task and a
+            pairing timeout's task (main/helper_task.h) with their stacks in
+            PSRAM, sparing about 12 KB of internal RAM while setup runs. For a
+            board whose overlay is short of internal RAM. It needs code and
+            read-only data in PSRAM: flash writes then leave the cache on, and
             provisioning writes NVS, which asserts on a PSRAM stack otherwise.
 
     config HOMEHUB_BLE_PERSISTENT
@@ -217,7 +306,7 @@ menu "ESP32 Device SDK"
             a time. Measured on the C5 DevKitC-1 with BLE advertising, tunnel
             throughput rose from about 2.1 to 4.1 Mbit/s each way, and a
             connected central's reads kept working. Scanning still takes its
-            share. Main/ble_coex.h describes it; validated on the C5 only.
+            share. See main/ble_coex.h; validated on the C5 only.
 
     config HOMEHUB_BLE_COEX_WIFI_FIRST_CONNECTED
         bool "Also while a BLE peer is connected"
@@ -251,6 +340,25 @@ menu "ESP32 Device SDK"
             throughput beside Wi-Fi: writes without response are counted
             and dropped, and writing a 4-byte little-endian count to it makes
             the device notify that many bytes back. Bench builds only.
+
+    config HOMEHUB_DMA_RESERVE_KB
+        int "Internal RAM kept for DMA and internal-only allocations (KB)"
+        depends on SPIRAM_USE_MALLOC && !IDF_TARGET_ESP32
+        range 0 128
+        default 64
+        help
+            Set aside before app_main as a heap of its own (main/main.c).
+            malloc() never takes from it and falls back to other internal RAM
+            and PSRAM instead: only requests that name their caps (DMA,
+            internal, 8-bit or 32-bit) do, such as AES DMA buffers and task
+            stacks. This replaces ESP-IDF's
+            CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL, which must stay 0: from
+            ESP-IDF v6.0.3 that pool also serves malloc(), and
+            heap_caps_get_minimum_free_size() counts it as empty from boot.
+            The classic ESP32 keeps ESP-IDF's reserve instead
+            (sdkconfig.defaults.esp32): its startup stacks hold the top
+            128 KB of internal RAM until main_task starts, after this
+            reserve is taken.
 
     config HOMEHUB_FAST_GCM
         bool "Faster AES-GCM GHASH (chips without a GCM engine)"
@@ -361,12 +469,14 @@ menu "ESP32 Device SDK"
         help
             Lets firmware code open its own HTTP requests to the VM's
             daemon on Link's Noise session (noise_ctrl_req_open() and
-            friends in main/noise_control.h): reading the chat history,
+            friends in main/noise_control.h), or to its Gadget API
+            (noise_ctrl_req_open_gadget_api()): reading the chat history,
             or reading and writing files on the user's VM, say. Each
             request gets a stream of its own; a refused or reset one
             doesn't touch Link's control stream. Muse's own boards, and
             boards with display.draw_file, always have it. Costs a few KB
-            of flash and a small queue in RAM.
+            of flash and a small queue in RAM, and on boards with PSRAM
+            104 KB of it for the session's larger inbound buffers.
 
     config HOMEHUB_DEV_BUILD
         bool "Dev build (dev signing key + dev-only affordances)"
@@ -374,8 +484,11 @@ menu "ESP32 Device SDK"
         help
             Marks this as a development build. Default y, so a plain
             `idf.py build` is a dev build signed with the committed
-            dev_signing_key.pem. Internal release builds set this to n and
-            point signing at the secret release key.
+            dev_signing_key.pem; no private key of your own is needed. Someone
+            shipping their own product under their own key can set this to n
+            and point CONFIG_SECURE_BOOT_SIGNING_KEY at that key: with n the
+            build fails if the key is missing or is the repository's dev key
+            (cmake/signing_key.cmake).
             Firmware can branch on it with `#if CONFIG_HOMEHUB_DEV_BUILD`.
             Dev builds may log sensitive support details such as network
             identifiers and VM metadata. They must never log credentials,
@@ -386,11 +499,14 @@ menu "ESP32 Device SDK"
         bool "New setups offer gadget- node ids"
         default n
         help
-            On, a new setup offers node_id "gadget-XXXXXX" instead of
-            "homelink-XXXXXX". Off by default; turn it on for development
-            (bench builds, devices/sdkconfig.muse-bench, do). Either way
-            setup stores the id with the device tokens, and a device keeps
-            its stored id until it is set up again.
+            On, a Muse Gadget build (musegadgets BLE) offers node_id
+            "gadget-XXXXXX" to a new setup instead of "homelink-XXXXXX".
+            Off by default; bench builds turn it on
+            (devices/sdkconfig.muse-bench). Either way setup stores the id
+            with the device tokens (with K at a gadget setup's commit) and a
+            stored id is kept: a device set up with either prefix keeps it
+            until it is set up again. A plain Home Link build always offers
+            "homelink-XXXXXX".
 
     config HOMEHUB_BLE_NAME_PREFIX
         string "Visible BLE name prefix"
@@ -399,9 +515,60 @@ menu "ESP32 Device SDK"
             The device advertises as "<prefix><suffix>-XXXXXX", where XXXXXX
             is the last three Wi-Fi STA MAC octets. Keep prefix and suffix
             together at most 22 characters so the name fits the BLE scan
-            response. The backend node_id ("gadget-XXXXXX" with
-            MUSE_GADGET_NODE_ID_PREFIX, else "homelink-XXXXXX"; a set-up
-            device keeps its stored one) does not change.
+            response. The backend node_id ("gadget-XXXXXX" for a gadget's new
+            setup with MUSE_GADGET_NODE_ID_PREFIX, else "homelink-XXXXXX";
+            a set-up unit keeps its stored one) does not change.
+            A product in the Muse Gadget catalog keeps the prefix and sets
+            HOMEHUB_BLE_PRODUCT_CODE.
+
+    config HOMEHUB_BLE_PRODUCT_CODE
+        string "Muse Gadget catalog product code"
+        default ""
+        help
+            The product's model code in the Muse Gadget catalog (uppercase
+            letters and digits, e.g. M5SW). Set, the advertised name is
+            <prefix>-<PRODUCT>-XXXXXX (MuseGadget-M5SW-1A2B3C), XXXXXX the last
+            three bytes of the Bluetooth address, as the catalog names its
+            products (HOMEHUB_BLE_NAME_TAIL_WIFI_MAC keeps the Wi-Fi MAC's
+            instead). Empty (SDK boards): MuseGadget-XXXXXX as before.
+            Prefix, suffix, a hyphen and the code together take at most 22
+            characters. The node_id does not change. Codes in use: M5SW
+            (M5Stack StopWatch), EMO1 (ESP-Mosaico), SCW1 (SenseCAP Watcher),
+            WC6 (Waveshare C6 1.8).
+
+    config HOMEHUB_MODEL_NAME
+        string "Product name the gadget registers with (link.register)"
+        default ""
+        help
+            The board's short product name, as people call it: StopWatch,
+            Watcher, Mosaico, C6, W175. link.register sends it as
+            metadata.model_name (every gadget with a device session), so
+            Muse can name the gadget
+            in hand. Empty: MUSE_DEVICE_MODEL_NAME is sent instead.
+
+    config HOMEHUB_BLE_NAME_TAIL_WIFI_MAC
+        bool "Keep the Wi-Fi MAC tail with a product code"
+        default n
+        depends on !HOMEHUB_BLE_NAME_BT_ADDRESS
+        help
+            With a product code, XXXXXX in MuseGadget-<PRODUCT>-XXXXXX stays
+            the last three Wi-Fi STA MAC octets (the node_id's digits)
+            instead of the Bluetooth address's. ESP32 boards may use the
+            Wi-Fi MAC this way, and it
+            keeps a board's digits the same as before it took a code. The
+            ESP32 catalog boards (M5SW, EMO1, SCW1, WC6) set it.
+
+    config HOMEHUB_BLE_NAME_BT_ADDRESS
+        bool "Visible BLE name ends in the Bluetooth address without a product code"
+        default n
+        help
+            XXXXXX in the advertised name is the last three bytes of the
+            Bluetooth address (what a BLE scan shows), as the Muse Gadget
+            catalog names its products, instead of the Wi-Fi STA MAC's. A
+            product code (HOMEHUB_BLE_PRODUCT_CODE) brings this by itself;
+            the option asks for it without one. The node_id keeps the Wi-Fi
+            MAC's octets either way. Off with no product code: SDK boards
+            keep the names they have always advertised.
 
     config HOMEHUB_BLE_NAME_SUFFIX
         string "Visible BLE name suffix"
@@ -409,8 +576,7 @@ menu "ESP32 Device SDK"
         help
             Appended to HOMEHUB_BLE_NAME_PREFIX. Bench boards set one, such as
             "-Disp", so they are easy to tell apart while keeping the build's
-            prefix: MuseGadget-Disp in the open-source build, HomeLink-Disp in
-            the internal one.
+            prefix: MuseGadget-Disp with the default prefix.
 
     config HOMEHUB_BUTTON_GPIO
         int "Active-low setup/reset button GPIO"
@@ -446,12 +612,14 @@ menu "ESP32 Device SDK"
             along the top and bottom edges, with an animation in between. The
             Home Assistant Voice PE shows the status colour on its LED ring.
             Seeed reSpeaker Lite shows it on a single RGB LED.
-            The reTerminal E1001 and E1002 show a still status screen on
-            their e-paper instead (black and white on the E1001, six colours
-            on the E1002).
-            The Waveshare ESP32-S3-ePaper-1.54G does the same in four colours.
+            The reTerminal E1001, E1002 and E1003 show a still status screen on
+            their e-paper instead (black and white on the E1001 and E1003,
+            six colours on the E1002).
+            The Waveshare ESP32-S3-ePaper-1.54G and the OLIGHKER 4.2 inch
+            e-paper board do the same in four colours.
             The ESP32-C3 with a 0.42 inch OLED shows the status and the
-            agent's name as text.
+            agent's name as text. The M5Stack CoreMatrix shows it as a
+            picture on its 16x16 white LED matrix.
             Boards with the full UI have no status LED; their screen shows Link's pairing
             and connection state instead.
 
@@ -487,6 +655,10 @@ menu "ESP32 Device SDK"
             bool "reTerminal E1002 7.3 inch Spectra 6 colour e-paper (status screen)"
             depends on IDF_TARGET_ESP32S3 && SPIRAM
 
+        config HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
+            bool "reTerminal E1003 10.3 inch IT8951 e-paper (status screen)"
+            depends on IDF_TARGET_ESP32S3 && SPIRAM
+
         config HOMEHUB_LED_BACKEND_STICKY_SSD1677
             bool "reTerminal Sticky 3.97 inch SSD1677 e-paper (status screen)"
             depends on IDF_TARGET_ESP32S3 && SPIRAM
@@ -499,6 +671,10 @@ menu "ESP32 Device SDK"
             bool "Waveshare ESP32-S3-ePaper-1.54G four-colour e-paper (status screen)"
             depends on IDF_TARGET_ESP32S3 && SPIRAM
 
+        config HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+            bool "OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE four-ink e-paper"
+            depends on IDF_TARGET_ESP32
+
         config HOMEHUB_LED_BACKEND_VOICE_RING
             bool "Home Assistant Voice PE 12-LED ring"
             depends on IDF_TARGET_ESP32S3
@@ -510,6 +686,11 @@ menu "ESP32 Device SDK"
         config HOMEHUB_LED_BACKEND_MUSE
             bool "Muse display"
             depends on MUSE_ENABLED
+
+        config HOMEHUB_LED_BACKEND_M5_COREMATRIX
+            bool "M5Stack CoreMatrix (16x16 white LED matrix status)"
+            depends on IDF_TARGET_ESP32C61
+            select HOMEHUB_LED_MATRIX
 
         config HOMEHUB_LED_BACKEND_C3_SSD1306
             bool "ESP32-C3 0.42 inch SSD1306 OLED (72x40 text status)"
@@ -559,9 +740,11 @@ menu "ESP32 Device SDK"
         default y if HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796
         default y if HOMEHUB_LED_BACKEND_RETERMINAL_UC8179
         default y if HOMEHUB_LED_BACKEND_RETERMINAL_SPECTRA6
+        default y if HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
         default y if HOMEHUB_LED_BACKEND_STICKY_SSD1677
         default y if HOMEHUB_LED_BACKEND_WAVESHARE_SSD1681
         default y if HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G
+        default y if HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
         help
             Set for backends with a display: the status bars, animation and
             agent name (a still status screen on e-paper), and the display.*
@@ -663,15 +846,50 @@ menu "ESP32 Device SDK"
             tenths of a degree Celsius. Waveshare's own SHTC3 example for this
             board subtracts 4 C, hence -40.
 
+    config HOMEHUB_LED_MATRIX
+        bool
+        help
+            The status and images on a 16x16 one-bit LED matrix
+            (main/matrix_status.c), which the board supplies as an esp_lcd
+            panel. Selected by the boards that have one.
+
     config HOMEHUB_DISPLAY_COMMANDS
         bool
         default y if HOMEHUB_DISPLAY
+        default y if HOMEHUB_LED_MATRIX
         default y if HOMEHUB_LED_BACKEND_MUSE && SPIRAM && (ESP_ROM_HAS_JPEG_DECODE || SOC_JPEG_DECODE_SUPPORTED)
         select HOMEHUB_DAEMON_REQUESTS   # display.draw_file reads from the VM
         help
             Set when display.draw_url and display.draw_file can draw an
-            image: the display backends, and boards with the full UI, PSRAM
-            for the image and a JPEG decoder in ROM or hardware.
+            image: the display backends, the LED matrix, and boards with the
+            full UI, PSRAM for the image and a JPEG decoder in ROM or hardware.
+
+    config MUSE_AVATAR_FACE
+        bool "The avatar face: the user's Muse avatar as the home's background"
+        # Its decoder is the ROM's TJpgDec, which the ESP32-P4 doesn't have.
+        depends on HOMEHUB_LED_BACKEND_MUSE && HOMEHUB_DAEMON_REQUESTS && SPIRAM && !MUSE_UI_FREEINK && !IDF_TARGET_ESP32P4
+        default n
+        help
+            The gadget reads workspace/devices/<node_id>/face.jpg from the
+            user's VM over its own session to Muse (main/mg_face.h), at boot
+            and on face.set, stores it and draws the home over it with a
+            scrim; registers face.set. It never asks Muse to make the picture.
+            Boards with the full UI and PSRAM; the BLE gadget overlays turn
+            it on.
+
+    config MUSE_SESSION_IMAGE
+        bool "display.show_image and the Ask Muse for an image test"
+        depends on HOMEHUB_DISPLAY_COMMANDS && HOMEHUB_LED_BACKEND_MUSE && MUSE_GADGET_BLE_SESSION
+        default y
+        help
+            A use case taught to Muse through the device session alone
+            (main/session_image.h): the gadget registers display.show_image
+            (a picture from a file on the VM, shown for a few seconds, then
+            back) on its own link.register, and Settings > Developer > Tests
+            > Ask Muse for an image (the console's img.ask) asks Muse in
+            plain words, on the gadget's own session, to make a picture and
+            show it here. Neither the phone app nor the server knows about
+            it. BLE-only gadgets with the full UI.
 
     config HOMEHUB_PRE_DVT_GPIO
         bool "Use pre-DVT GPIO assignments"
@@ -725,5 +943,15 @@ menu "ESP32 Device SDK"
             EFUSE_BLK_KEY0=4, KEY1=5, KEY2=6, ... KEY5=9.
             Manufacturing provisions the pairing key in KEY2 before Secure Boot
             locks read protection. No shared software attestation key is used.
+
+config MUSE_GADGET_TEST_BUILD
+    bool "A test build: Muse's phone setup service takes Wi-Fi and account writes"
+    default n
+    help
+        Off in release builds: Muse's phone setup service (components/muse/muse_ble.c) answers its
+        wifi.* and hatch.* writes with "not in this build", and the Muse app sets Wi-Fi and the
+        account up through Link setup. A test build (MUSE_BENCH=1, devices/sdkconfig.muse-bench)
+        takes them in the setup window (tools/muse/ble_setup.html). The USB console takes them
+        in every build.
 
 endmenu

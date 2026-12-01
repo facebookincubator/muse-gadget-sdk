@@ -17,11 +17,32 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef void (*button_cb)(void);
 
 bool button_init(button_cb on_short_press, button_cb on_double_press,
                  button_cb on_long_press);
+
+// A Muse Gadget's setup prompt (app.c): at a press's down edge, confirm() says
+// whether the prompt took the press (it confirms, however long the press is
+// held). A taken press is no tap, double tap or long press (the 5 s setup
+// reset). Set before button_init().
+typedef bool (*button_claim_cb)(void);
+void button_set_confirm(button_claim_cb confirm);
+
+// From the short-press callback: a time (esp_timer's clock) the button was
+// last seen up before that press began.
+int64_t button_pressed_after_us(void);
+
+// For a setup button that isn't a GPIO (one read over I2C, say): set before
+// button_init(), which then reads it with `read` instead of
+// CONFIG_HOMEHUB_BUTTON_GPIO. `read` stores whether the button is down and
+// returns true, or returns false, leaving it alone, if it couldn't read it: a
+// failed read is neither a press nor a release.
+typedef bool (*button_read_cb)(bool *pressed);
+
+void button_set_reader(button_read_cb read);
 
 // Called from the button task on each press and release. Returning true from
 // a press claims it: it then counts as neither a tap nor a hold, and its
@@ -29,3 +50,8 @@ bool button_init(button_cb on_short_press, button_cb on_double_press,
 typedef bool (*button_press_cb)(bool pressed);
 
 void button_set_press_cb(button_press_cb cb);
+
+// The way into SAFE (muse_bootguard_entry_watch): call at the boot's start,
+// before button_init(). A press it watches (the boot's first 3 s) doesn't run
+// the 5 s long press.
+void button_safe_entry_watch(void);

@@ -41,7 +41,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             start = control.index("static char s_register_req_id[")
             end = control.index("static TaskHandle_t", start)
             registration_state = control[start:end]
-            start = control.index("static void process_inbound_body_chunk(")
+            start = control.index("// A control-stream message cut across BodyChunks")
             end = control.index("// The session loop's pause", start)
             (out / "control_inbound.inc").write_text(
                 registration_state + control[start:end])
@@ -75,8 +75,10 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             ws_end = control.index("#endif", ws_start) + len("#endif")
             constants += "\n" + control[ws_start:ws_end]
             (out / "control_sender.inc").write_text(constants + "\n" + control[start:end])
+            # The control-state cleanup at the top of the label, up to where
+            # the session's buffers are released (a free, or a board's #if).
             start = control.index("cleanup:\n") + len("cleanup:\n")
-            end = control.index("    free(ws_buf);", start)
+            end = re.compile(r"^(?:#|    free\()", re.M).search(control, start).start()
             (out / "control_cleanup.inc").write_text(control[start:end])
             start = control.index("    // Drain any stale results from previous sessions")
             end = control.index("    // 5. Queue link.register", start)

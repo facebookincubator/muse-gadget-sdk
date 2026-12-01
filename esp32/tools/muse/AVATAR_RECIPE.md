@@ -34,7 +34,8 @@ back to the default avatar, run `python3 tools/muse/avatar.py --restore default`
 
 ## The quick way
 
-Plug in the board (the S3 or AIPI Lite), then run:
+Plug in the board (one with the full UI that chats over USB: `CHAT_BOARDS` in
+`avatar.py` lists them), then run:
 
 ```sh
 cd esp32
@@ -64,7 +65,8 @@ What it does, step by step:
    used. It builds the file on your computer with warnings as errors, runs every
    animation with the address sanitizer, and renders one GIF per animation.
    Then it builds the firmware with the file, with `tools/muse/board.sh build`
-   in a copy of this tree, reusing your own build's configuration for that board
+   in a copy of this tree (with the `portable/`, `protocols/` and `xplat/` beside
+   it that the build reads), reusing your own build's configuration for that board
    (`build-muse-*/sdkconfig`), or the defaults if you have no build of it yet.
    If a check finds an error in the avatar, it sends the errors back to Muse
    and asks for a fixed file, twice at most. Any failure leaves your avatar as

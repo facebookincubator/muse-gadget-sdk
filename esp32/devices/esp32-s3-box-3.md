@@ -1,3 +1,19 @@
+<!--
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # Espressif ESP32-S3-BOX-3
 
 This profile runs Muse's avatar, touch settings, push-to-talk, spoken replies,
@@ -67,7 +83,11 @@ Replace `COM7` below with that port. To retain the factory firmware, make a
 full flash backup before the first Muse flash:
 
 ```powershell
-python -m esptool --chip esp32s3 -p COM7 read-flash 0 0x1000000 box3-factory.bin
+$BK = "$env:LOCALAPPDATA\muse-gadgets\backups"   # flash backups: a folder only you can read
+New-Item -ItemType Directory -Force $BK | Out-Null
+icacls $BK /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" | Out-Null
+python -m esptool --chip esp32s3 -p COM7 read-flash 0 0x1000000 "$BK\box3-factory.bin"
+if ($LASTEXITCODE -ne 0) { throw "The backup failed: don't flash yet." }
 idf.py @box3Args -p COM7 flash monitor
 ```
 

@@ -1,13 +1,19 @@
 /*
  * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
- * You may obtain a copy at http://www.apache.org/licenses/LICENSE-2.0
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and limitations.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
+
 #include "muse_eink_priv.h"
 #include <assert.h>
 #include <atomic>
@@ -111,7 +117,7 @@ static bool sdk_changed;
 static muse_hatch_status_t chat_state{};
 static muse_ble_status_t ble_state{};
 static muse_battery_t battery_state{};
-static muse_power_t power_state{-1, 0, false, false};
+static muse_power_t power_state{-1, 0, false, false, false, false, 0, false, 0, 0, 0};
 static int pairing_resets, phone_forgets, battery_resets;
 static bool muse_link_hatch_linked() { return true; }
 static bool muse_link_sdk_token_changed() { return sdk_changed; }
@@ -122,7 +128,8 @@ static const char *muse_hatch_state_name(muse_hatch_state_t) { return "Ready"; }
 static void muse_settings_hatch_host(char *out) { out[0] = 0; }
 static void muse_settings_hatch_vm(char *out) { out[0] = 0; }
 static size_t muse_settings_hatch_token_len() { return 0; }
-static const char *muse_link_sdk_token() { return nullptr; }
+#define MUSE_LINK_FP_HEX 9
+static bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX]) { *len = 0; hex[0] = '\0'; return false; }
 static void muse_ble_status(muse_ble_status_t *out) { *out = ble_state; }
 static bool muse_settings_ble_on() { return true; }
 static void muse_battery_read(muse_battery_t *out) { *out = battery_state; }
@@ -223,7 +230,7 @@ static void short_status() { wifi_state = {}; wifi_state.state = MUSE_WIFI_NO_NE
 static void tall_status() {
     wifi_state = {}; wifi_state.state = MUSE_WIFI_CONNECTING;
     strlcpy(wifi_state.ssid, "synthetic-long-network-name-ABCDE", sizeof(wifi_state.ssid));
-    strlcpy(wifi_state.detail, "Joining synthetic network while waiting for a local test response", sizeof(wifi_state.detail));
+    strlcpy(wifi_state.detail, "Waiting\none\ntwo\nthree\nfour\nfive\nsix", sizeof(wifi_state.detail));
 }
 static void assert_no_delete() {
     assert(forgotten.empty() && stored.size() == 2);

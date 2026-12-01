@@ -23,7 +23,9 @@
  * Pins: LCD and touch from me-processware/JC3248W535-Driver
  * (src/JC3248W535_Display.h, src/JC3248W535_Touch.h), audio from
  * sirisakG2/JC3248W535C. The panel's init sequence is Arduino_GFX 1.4.9's
- * axs15231b_init_operations, which is what runs this board under Arduino.
+ * axs15231b_init_operations (src/display/Arduino_AXS15231B.h), which is what
+ * runs this board under Arduino. Arduino_GFX is BSD-licensed; its notice is
+ * retained in devices/licenses/Arduino_GFX.txt.
  *
  * In QSPI mode the AXS15231B ignores the row address: a write lands at the
  * top of the screen (RAMWR, which esp_lcd_axs15231b sends when y is 0) or
@@ -480,6 +482,18 @@ static esp_err_t power_off(void)
     return ESP_FAIL;
 }
 
+/* SAFE mode (muse_board_t.safe_display_off): the backlight off (active high: its PWM's duty 0). */
+static void safe_display_off(void)
+{
+    muse_board_pin_hold(LCD_BL, 0);
+}
+
+/* The SAFE key (muse_board_t.safe_key: the way into and out of SAFE): BOOT (GPIO0, the talk key), read raw. */
+static bool safe_key(void)
+{
+    return muse_gpio_safe_key(TALK_GPIO, true);
+}
+
 static const muse_board_t s_board = {
     .name = "Guition JC3248W535",
     .width = LCD_W,
@@ -500,6 +514,7 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = display_unlock,
     .set_brightness = set_brightness,
+    .safe_display_off = safe_display_off,
     .audio_init = audio_init,
 #if CONFIG_MUSE_JC3248W535_MIC_PDM
     /* The PDM filter fills both slots from the one data line, and which one
@@ -511,6 +526,7 @@ static const muse_board_t s_board = {
     .set_mic_gain = set_mic_gain,
     .poll_buttons = poll_buttons,
     .power_off = power_off,
+    .safe_key = safe_key,
 };
 
 /* Home Link's app_main starts Muse with this board (main/main.c). */

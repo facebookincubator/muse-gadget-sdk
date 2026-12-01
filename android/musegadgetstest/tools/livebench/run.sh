@@ -29,12 +29,18 @@
 # Needs tinyhost: ./build.sh here first.
 set -euo pipefail
 tag=$1; clip=$2; sz=$3; shift 3
+case $tag in ''|.|..|*/*) echo "TAG is a plain name (a directory under the output, which this clears)" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 loops=${LOOPS:-2}
-out=${OUT:-/tmp/livebench}/$tag
+out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/livebench}/$tag   # yours alone, not a fixed name in a shared /tmp
 CLIPS=${CLIPS:?set CLIPS to the directory holding CLIP_640x480.yuv}
 pkg=com.musegadgets.test
 adb shell am force-stop $pkg
+# The launch extras below need files/bench; one this script creates goes again when it ends.
+if ! adb shell run-as $pkg ls files/bench >/dev/null 2>&1; then
+    adb shell run-as $pkg touch files/bench
+    trap 'adb shell run-as "$pkg" rm -f files/bench' EXIT
+fi
 adb logcat -c
 adb shell rm -rf /sdcard/Android/data/$pkg/files/bench
 adb shell am start -n $pkg/.MainActivity ${TARGET:+--es target "$TARGET"} --ez auto true --es source "file:$clip.yuv" \

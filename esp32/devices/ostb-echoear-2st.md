@@ -112,8 +112,9 @@ These commands access hardware; the first enters the ROM loader and resets
 the device. Replace `PORT` and use a private backup path:
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT --after no-reset read-flash 0 0x1000000 echoear-original.bin
-python -m esptool --chip esp32s3 -p PORT --before no-reset --after no-reset verify-flash 0 echoear-original.bin
+BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
+(umask 077; python -m esptool --chip esp32s3 -p PORT --after no-reset read-flash 0 0x1000000 "$BK/echoear-original.bin")
+python -m esptool --chip esp32s3 -p PORT --before no-reset --after no-reset verify-flash 0 "$BK/echoear-original.bin"
 ```
 
 Keep the device in the loader between reading and verifying: do not power-cycle,
@@ -138,7 +139,7 @@ simulator built with warnings treated as errors and passed its headless CTest.
 The focused host test exercises touch packet bounds, press/release/lost-touch
 callbacks, rapid taps, and pairing confirmation without recording.
 
-The final port was tested on the measured unit at `066f9a1`: it pairs with
+The final port was tested on the measured unit: it pairs with
 the Muse app (touch to confirm), touch lines up with the screen, recording
 and playback work, it sleeps and wakes on touch, and it reconnects. The
 home-network tunnel, image delivery and OTA are configured but weren't

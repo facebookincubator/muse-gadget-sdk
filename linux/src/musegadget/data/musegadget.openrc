@@ -1,0 +1,54 @@
+#!/sbin/openrc-run
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Keeps the device connected to its Muse. Runs as root (Bluetooth, device
+# credentials); commands run as MUSEGADGET_RUN_AS, which the installer sets
+# to the account that installed the device.
+
+description="Muse Home Link (Linux Device SDK)"
+
+command="/opt/musegadget/venv/bin/musegadget"
+command_args="run"
+command_background="yes"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+# Stop like systemd: kill the daemon if it hasn't exited after SIGTERM.
+retry="TERM/30/KILL/5"
+pidfile="/run/musegadget/musegadget.pid"
+output_log="/var/log/musegadget.log"
+error_log="/var/log/musegadget.log"
+
+depend() {
+    need net dbus
+    after bluetooth
+}
+
+start_pre() {
+    checkpath --directory --owner root:root --mode 0755 /run/musegadget || return 1
+    checkpath --directory --owner root:root --mode 0700 /var/lib/musegadget || return 1
+    export PYTHONUNBUFFERED=1
+    export MUSEGADGET_RUN_AS="@RUN_AS@"
+    # The installer saves a --proxy for this service in this file's conf.d
+    # namesake (/etc/conf.d/musegadget), which openrc-run has just sourced;
+    # export what it set so the daemon inherits it.
+    [ -n "${https_proxy:-}" ] && export https_proxy
+    [ -n "${no_proxy:-}" ] && export no_proxy
+    return 0
+}
+
+# Unlike the systemd unit, supervise-daemon restarts the daemon after any
+# exit, including exit 78 (the trust store needs fixing first): it retries
+# every respawn_delay seconds and connects on its own once the store is fixed.

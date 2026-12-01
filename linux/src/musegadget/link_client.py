@@ -16,8 +16,9 @@
 
 Opens a WebSocket to ``/v1/noise`` with the per-VM bearer in an Authorization
 header, runs the Noise XX handshake, then opens a long-lived ``POST
-/link-control`` stream. Both directions of that stream carry JSON messages,
-each prefixed with its length as a little-endian u32:
+/api/gadget/control`` stream on the VM's Gadget API service. Both directions
+of that stream carry JSON messages, each prefixed with its length as a
+little-endian u32:
 
 * device → VM: ``link.register`` (capabilities), then ``link.result`` for
   each invoke;
@@ -25,7 +26,8 @@ each prefixed with its length as a little-endian u32:
   as ``link.unpaired``.
 
 Messages the device sends to the Muse (:meth:`LinkSession.send_chat`) go as
-separate ``POST /chat/stream`` requests on the same session.
+separate ``POST /chat/stream`` requests on the same session, to the VM's
+daemon like every request other than the control stream.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import enum
+import functools
 import json
 import logging
 import re
@@ -46,15 +49,18 @@ from typing import AsyncIterator, Callable, Sequence
 from urllib.parse import quote
 
 from musegadget import device_guide, tls
-from musegadget.muse_api import user_agent
+from musegadget.muse_api import MAX_REDIRECTS, same_origin, user_agent
 from musegadget.noise import Header, NoiseTransport, NoiseXXInitiator
 from musegadget.streaming import MAX_BUFFER_BYTES, MAX_BUFFER_CHUNKS, StreamingRequest
 
 log = logging.getLogger(__name__)
 
 NOISE_PATH = "/v1/noise"
-CONTROL_PATH = "/link-control"
+CONTROL_PATH = "/api/gadget/control"
+CONTROL_SERVICE = "gadget"
 CHAT_PATH = "/chat/stream"
+# The Gadget API's discovery call, which carries the Muse's name.
+GADGET_ME_PATH = "/api/gadget/me"
 APP_ID = "musegadget"
 REQUEST_TIMEOUT_S = 60
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -246,6 +252,9 @@ class LinkSession:
         self._closed = False
         self._used = False
         self.registered_at: float | None = None
+        # The Muse's name, read once after the session registers. None until
+        # then, or when the VM doesn't answer with one.
+        self.muse_name: str | None = None
 
     async def run(self, stop: asyncio.Event) -> Outcome:
         if self._used:
@@ -325,11 +334,10 @@ class LinkSession:
         headers = {"Authorization": f"Bearer {self._token}"}
         if connect is not None:
             return await connect(self._url, headers)
-        from websockets.asyncio.client import connect
         from websockets.exceptions import InvalidStatus
 
         try:
-            return await connect(
+            return await _connect_within_origin()(
                 self._url,
                 additional_headers=headers,
                 user_agent_header=user_agent(),
@@ -363,7 +371,8 @@ class LinkSession:
 
     async def _open_control_stream(self) -> None:
         encrypted = await self._send_encrypted(
-            lambda: self._transport.start_stream_request("POST", CONTROL_PATH),
+            lambda: self._transport.start_stream_request(
+                "POST", CONTROL_PATH, service=CONTROL_SERVICE),
         )
         self._stream_id = encrypted.stream_id
         self._register_id = str(uuid.uuid4())
@@ -479,12 +488,42 @@ class LinkSession:
         )
 
     async def request(self, method: str, path: str, body: bytes = b"", *,
-                      headers=None, timeout: float = REQUEST_TIMEOUT_S) -> dict:
-        """Buffered request for small JSON replies, including call cleanup."""
-        return await self._request(method, path, body, headers=headers, timeout=timeout)
+                      headers=None, timeout: float = REQUEST_TIMEOUT_S,
+                      service: str = "daemon") -> dict:
+        """Buffered request for small JSON replies, including call cleanup.
+
+        ``service`` names the VM backend: ``"daemon"``, or ``"gadget"`` for the
+        Gadget API under ``/api/gadget/``.
+        """
+        return await self._request(method, path, body, headers=headers, timeout=timeout,
+                                   service=service)
+
+    async def _read_muse_name(self) -> None:
+        """Read the Muse's name from the Gadget API, once per session.
+
+        A refusal or a failure only leaves ``muse_name`` unset; it never ends
+        the session.
+        """
+        try:
+            reply = await self.request("GET", GADGET_ME_PATH, headers=self._http_headers(),
+                                       service="gadget")
+        except Exception as exc:
+            log.warning("could not read the Muse's name: %s", type(exc).__name__)
+            return
+        response = reply["response"]
+        result = response.get("result") if isinstance(response, dict) else None
+        name = result.get("muse_name") if isinstance(result, dict) else None
+        if not reply["ok"]:
+            log.warning("could not read the Muse's name: HTTP %d", reply["status"])
+        elif isinstance(name, str) and name.strip():
+            self.muse_name = name
+            log.info("the Muse is called %s", printable(name))
+        else:
+            log.warning("the VM's reply carried no name for the Muse")
 
     async def _request(self, method: str, path: str, body: bytes, *,
-                       headers, timeout: float, finish_sends: bool = False) -> dict:
+                       headers, timeout: float, finish_sends: bool = False,
+                       service: str = "daemon") -> dict:
         send = self._send_complete if finish_sends else self._send_encrypted
         upload_in_parts = len(body) > MAX_INLINE_REQUEST_BYTES
         request = _Request(asyncio.get_running_loop().create_future())
@@ -493,9 +532,11 @@ class LinkSession:
         def encrypt():
             nonlocal stream_id
             if upload_in_parts:
-                encrypted = self._transport.start_stream_request(method, path, headers=headers)
+                encrypted = self._transport.start_stream_request(
+                    method, path, service=service, headers=headers)
             else:
-                encrypted = self._transport.encrypt_http_request(method, path, body, headers=headers)
+                encrypted = self._transport.encrypt_http_request(
+                    method, path, body, service=service, headers=headers)
             stream_id = encrypted.stream_id
             self._requests[stream_id] = request
             return encrypted
@@ -507,7 +548,7 @@ class LinkSession:
                 for offset in range(0, len(body), REQUEST_CHUNK_BYTES):
                     part = body[offset:offset + REQUEST_CHUNK_BYTES]
                     await send(lambda: self._transport.encrypt_body_chunk(
-                        stream_id, part, end_body=offset + len(part) == len(body),
+                        stream_id, part, service=service, end_body=offset + len(part) == len(body),
                     ))
             status, response = await asyncio.wait_for(request.done, timeout)
             completed = True
@@ -521,7 +562,8 @@ class LinkSession:
             if not completed and stream_id is not None and not self._closed:
                 try:
                     await asyncio.wait_for(self._send_encrypted(
-                        lambda: self._transport.encrypt_reset(stream_id, reason="request ended"),
+                        lambda: self._transport.encrypt_reset(
+                            stream_id, service=service, reason="request ended"),
                     ), 1)
                 except Exception:
                     log.warning("could not reset abandoned request")
@@ -692,7 +734,7 @@ class LinkSession:
         if not self._register_device:
             raise ValueError("no device control stream on this session")
         await self._send_complete(lambda: self._transport.encrypt_body_chunk(
-            self._stream_id, encode_message(message),
+            self._stream_id, encode_message(message), service=CONTROL_SERVICE,
         ))
 
     async def _send_complete(self, encrypt):
@@ -788,7 +830,7 @@ class LinkSession:
                 return Outcome.CLOSED
             if frame.kind == "response":
                 if not 200 <= frame.value.status < 300:
-                    log.warning("/link-control refused: HTTP %d", frame.value.status)
+                    log.warning("%s refused: HTTP %d", CONTROL_PATH, frame.value.status)
                     return Outcome.FORBIDDEN if frame.value.status == 403 else Outcome.CLOSED
                 data, ended = frame.value.body, frame.value.end_body
             else:
@@ -809,9 +851,14 @@ class LinkSession:
                 log.error("link.register rejected")
                 return Outcome.FORBIDDEN
             else:
+                first = self.registered_at is None
                 self.registered_at = time.monotonic()
                 self.registered.set()
                 log.info("registered with the Muse")
+                if first:
+                    task = asyncio.ensure_future(self._read_muse_name())
+                    self._tasks.add(task)
+                    task.add_done_callback(self._tasks.discard)
             self._registration_changed.set()
             return None
         event = message.get("event")
@@ -1063,6 +1110,44 @@ class _NoRequest:
 
 
 _NO_REQUEST = _NoRequest()
+
+
+@functools.lru_cache(maxsize=None)
+def _connect_within_origin():
+    """websockets' ``connect``, following a redirect only within the origin.
+
+    The upgrade carries the VM bearer, which websockets 15 sends on to
+    another wss origin. A refused redirect raises: a failed connection, not a
+    rejected bearer.
+    """
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+
+    if not callable(getattr(connect, "process_redirect", None)):
+        raise RuntimeError("this websockets can't be kept from following redirects")
+
+    class Connect(connect):
+        redirects_followed = 0
+
+        def process_redirect(self, exc):
+            try:
+                target = super().process_redirect(exc)
+            except Exception:       # a Location websockets can't take
+                target = None
+            if target is exc:       # not a redirect
+                return exc
+            status = exc.response.status_code if isinstance(exc, InvalidStatus) else 0
+            # websockets' own refusals and parse errors name the target; raise the 3xx instead.
+            if not isinstance(target, str) or not same_origin(self.uri, target):
+                log.warning("HTTP %d: not following a redirect to another origin", status)
+                return exc
+            if self.redirects_followed >= MAX_REDIRECTS:
+                log.warning("HTTP %d: not following more than %d redirects", status, MAX_REDIRECTS)
+                return exc
+            self.redirects_followed += 1
+            return target
+
+    return Connect
 
 
 class _UpgradeRejected(Exception):
