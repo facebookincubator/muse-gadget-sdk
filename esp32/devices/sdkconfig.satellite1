@@ -80,6 +80,22 @@ CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 # 16 KiB (cmake/validate_config.cmake forbids larger ones off the C5), so
 # this changes only where the buffers live, not their size.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# The rebased build starves at the VM stage: internal heap hits 0K, Wi-Fi
+# floods "m f null" (no RX mbufs), DNS fails EAI_FAIL and pairing fails at
+# 'vm' — while the pre-rebase 0005 build held 15K DMA free here and its TLS
+# succeeded. The static RX buffers are allocated at esp_wifi_init and held
+# until deinit, ~1.6 KB each, so the SDK's 16 (the IDF default with
+# SPIRAM_TRY_ALLOCATE_WIFI_LWIP) pins ~26 KB of DMA RAM permanently. Cut
+# to the IDF default of 10, freeing ~10 KB; the 64 dynamic RX buffers
+# (sdkconfig.defaults) still absorb bursts. IDF requires the Block Ack
+# window to be at most twice the static count (wifi_init.c), so the BA
+# window comes down with it, 32 -> 20 — still above the IDF's PSRAM
+# minimum of 16, and a voice gadget's traffic is small and bursty. If
+# pairing still starves, try 8 static with a BA window of 16, and
+# consider disabling net.forward (CONFIG_HOMEHUB_NET_FORWARD=n), which
+# this Link-only board doesn't need.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_RX_BA_WIN=20
 # Pairing dies one stage past the TLS fix above: after the VM API call
 # succeeds, noise_ctrl_connect() cannot start the 12 KB noise_ctrl session
 # task ("failed to start noise control task") — no contiguous 12 KB
