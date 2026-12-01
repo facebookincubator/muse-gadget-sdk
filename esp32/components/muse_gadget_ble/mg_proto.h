@@ -686,7 +686,6 @@ typedef struct {
     struct {
         uint8_t mode;            /* mg_throughput_test_t: 0 none, 1 sending, 2 receiving */
         uint8_t last;            /* the direction of the last test, for a late stop */
-        bool armed;              /* receive: the client's change_data_type arrived */
         uint32_t start_ms, duration_ms;
         uint32_t seq;            /* send: next sequence number */
         uint32_t stalls;         /* send runs ended because the link took nothing for MG_TP_STALL_MS */
