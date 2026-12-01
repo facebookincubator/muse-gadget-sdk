@@ -78,8 +78,8 @@ static inline void muse_chat_reject(muse_chat_rejected_t *rejected, const char *
  * (the VM's chat API: a gadget's
  * chat turn carries device_id or node_id, and never chat_context, which the
  * VM refuses with 400). Provided by the app: Link's node id
- * ("gadget-xxxxxx"; a gadget set up by older firmware keeps "homelink-xxxxxx";
- * the one link.register sends), a RAM string, "" if
+ * ("gadget-xxxxxx", or the id stored at an earlier setup, such as
+ * "homelink-xxxxxx"; the one link.register sends), a RAM string, "" if
  * unknown. Called on the session task, whose stack may be in PSRAM: it must
  * not read flash.
  */

@@ -56,7 +56,7 @@ def test_backlog_after_a_wake_drains_in_order(half_duplex):
         sent = []
         try:
             async with connected(register_device=False) as (session, vm, unused):
-                call = VoiceCall(session, device_id="homelink-synthetic",
+                call = VoiceCall(session, device_id="gadget-synthetic",
                                  half_duplex=half_duplex, cleanup_timeout=0.2)
                 task = asyncio.create_task(call.run(listener, Output(), realtime_input=True))
                 media, start = await admit(vm)

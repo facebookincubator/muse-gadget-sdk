@@ -440,12 +440,15 @@ def cmd_info(args: argparse.Namespace) -> int:
     except ValueError:
         sdk_token = hint = "not valid"
     paired_with = (pairing or {}).get("sdk_token_hint")
+    problem = None if pairing is None else config.pairing_problem(pairing)
     print(f"version:   {__version__}")
-    print(f"node id:   {ident.node_id}{'' if pairing else ' (when paired)'}")
+    print(f"node id:   {ident.node_id}{'' if pairing and problem is None else ' (when paired)'}")
     print(f"BLE name:  {ident.ble_name}")
     print(f"SDK token: {sdk_token}")
     if pairing is None:
         print("paired:    no")
+    elif problem is not None:
+        print(f"paired:    no. {problem} Run `musegadget pair --force` to pair again.")
     elif paired_with is not None and paired_with != hint:
         print("paired:    yes, with another SDK token; run `musegadget pair --force` to use this one")
     else:

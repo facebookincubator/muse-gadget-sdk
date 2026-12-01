@@ -32,8 +32,9 @@
  *                        key id (16 bytes), when setup provisioned one
  *   mg/setup/vm, vm1     the vm_id the key is bound to, when setup sent one
  *   mg/setup/done        the commit record: magic, flags (setup complete,
- *                        Wi-Fi skipped, device key held, node id gadget-
- *                        for a new setup, else homelink-), which slot holds
+ *                        Wi-Fi skipped, device key held, node id gadget-:
+ *                        every new setup; without it homelink-, from an
+ *                        earlier setup), which slot holds
  *                        the set, its lengths and the key's vm_kind
  *
  * ZMS writes one entry atomically, not several, so "done" is the commit

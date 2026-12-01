@@ -138,18 +138,19 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   catalog product code appears only in the advertised name, never as the
   model id. The apps' re-pair and Forget rules and their Devices lists tell
   gadgets from Muse's own devices by this family, never by the id.
-- **Node ids.** Release firmware offers `node_id` `homelink-<id>` in
-  `device_info`, as a plain Home Link does. A build switch (ESP32
-  `CONFIG_MUSE_GADGET_NODE_ID_PREFIX`, on in bench builds; Linux
-  `MUSEGADGET_GADGET_NODE_ID=1`) makes a gadget's new setup offer
-  `gadget-<id>` instead (the same six lowercase hex digits). The id is
-  stored with K in the setup's commit, so a gadget set up earlier keeps its
-  `homelink-<id>` and keeps working until it is set up again; with the
-  switch on, the next `provision_v2` that commits, a re-provisioning
-  included, gives it `gadget-<id>`. A stored id is never renamed. Apps pass
-  the id through. A credentials-only gadget
-  registers no node. `device_info.model` stays `"hatch_link"`, Link
-  setup's literal.
+- **Node ids.** Every gadget built with this SDK (ESP32, Zephyr, the
+  portable setup library and the Linux client) offers `node_id`
+  `gadget-<id>` in `device_info` (six lowercase hex digits from its
+  address). Only firmware for Muse's own Home Link product, whose devices
+  hold the Home Link device token, offers `homelink-<id>`. The id is stored
+  with K in the setup's commit and is the one in use until the device is
+  set up again: a gadget set up earlier with `homelink-<id>` keeps it, and
+  its next `provision_v2` that commits, a re-provisioning included, gives it
+  `gadget-<id>`. A stored id is never renamed. Credentials from a setup that
+  stored no id (firmware before ids were stored) were issued for
+  `homelink-<id>`, so a gadget holding them clears them and is set up
+  again. Apps pass the id through. A credentials-only gadget registers no
+  node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new
   connection or the one the app already has (the app finds it by its

@@ -138,6 +138,8 @@ static bool config_is_provisioned(void) { return provisioned; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
 static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
 static bool config_wifi_skipped(void) { return skipped; }
+/* A community build (identity.h); config_key_lookup() finds node_id whenever provisioned. */
+static bool identity_unstored_id_usable(void) { return false; }
 static bool config_clear_setup(void) {
     memset(stored, 0, sizeof(stored));
     complete = provisioned = skipped = false;

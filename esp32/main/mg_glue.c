@@ -331,8 +331,7 @@ static bool session_credentials(mg_session_creds_t *c) {
     // The node id setup stored with K and the current pair, the committed
     // setup's while a setup again is under way
     // (never device_info's new offer before its commit), and K itself, in one
-    // snapshot; a gadget set up before the node id was stored uses its
-    // identity's id in use (homelink-).
+    // snapshot; with none stored, the identity's id in use.
     char hex[2 * MG_TOKEN_PROOF_KEY_LEN + 1] = {0};
     if (!app_gadget_read_session_setup(c->node_id, sizeof(c->node_id), c->access_token,
                                        sizeof(c->access_token), c->refresh_token,

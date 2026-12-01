@@ -1135,9 +1135,8 @@ static bool commit_setup(void) {
     }
     // The node id device_info offered, which K was derived with and the
     // tokens were issued for, in the same commit: what the device session's
-    // credentials and seal use, and the id in use from now on
-    // (gadget-XXXXXX for a new setup; an earlier setup's
-    // homelink- id stays until this commit replaces it).
+    // credentials and seal use, and the id in use from now on (an earlier
+    // setup's id, homelink- included, stays until this commit replaces it).
     if (!config_set_str("node_id", identity_setup_node_id())) return false;
     if (!config_mark_setup_complete()) return false;
     // Setting a set-up gadget up again: closing its journal is the commit
@@ -1151,7 +1150,7 @@ static bool commit_setup(void) {
         s_owner_wipe_retire = forgot && links;   // the mark goes once the cleanup is verified (owner_wipe_retire)
         owner_wipe_retire();
     }
-    // A gadget set up with a homelink- id takes its new one now.
+    // A gadget set up with another id takes this setup's now.
     if (identity_refresh_node_id()) {
         ESP_LOGI(TAG, "node id is now %s", identity_node_id());
         noise_ctrl_set_node_id(identity_node_id());
@@ -1416,8 +1415,8 @@ static bool accept_pairing_credentials(const char *access_token,
                                                    identity_setup_node_id(), NULL);
     }
     auth_lock_give();
-    // From here the device goes by the new setup's id (a device set up by
-    // earlier firmware leaves its homelink- id behind with its old tokens).
+    // From here the device goes by the new setup's id (one set up with
+    // another id leaves it behind with its old tokens).
     if (ok && identity_refresh_node_id()) {
         ESP_LOGI(TAG, "node id is now %s", identity_node_id());
         noise_ctrl_set_node_id(identity_node_id());
@@ -4028,18 +4027,20 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     esp_ota_mark_app_valid_cancel_rollback();
 #endif
 
-    // Set up means the setup marker and the proof key, both committed by
-    // token-only provisioning. Anything less (a power cut midway, or a setup
-    // from Wi-Fi firmware, which left no key) can't pass the token proof and
-    // would refuse setup again, so start over.
+    // Set up means the setup marker, the proof key and the node id, all
+    // committed by token-only provisioning. Anything less (a power cut
+    // midway, a setup from Wi-Fi firmware, which left no key, or one from
+    // before ids were stored, whose tokens are another id's: identity.h)
+    // can't pass the token proof or would go by the wrong id, so start over.
     bool setup_complete = config_setup_complete();
     bool have_key = config_key_lookup("mg_proof_k") == CONFIG_KEY_FOUND;
+    bool no_id = !identity_unstored_id_usable() && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
     bool partial = setup_complete
-        ? !have_key
+        ? !have_key || no_id
         : have_key || config_is_provisioned() || config_wifi_skipped();
     if (partial) {
-        ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d); clearing for a fresh setup",
-                 setup_complete, have_key);
+        ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d id=%d); clearing for a fresh setup",
+                 setup_complete, have_key, !no_id);
         if (!config_clear_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
@@ -4420,6 +4421,19 @@ void app_run(void) {
     if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
         ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
         if (!config_clear_setup()) {
+            ESP_LOGE(TAG, "setup deletion could not be verified");
+        }
+        setup_complete = false;
+        provisioned = config_is_provisioned();
+    }
+
+    // Credentials without the node id they were issued for (identity.h): set up before ids were stored, for
+    // homelink-XXXXXX. Unless that's this build's id, start over (Wi-Fi kept, as an unpair keeps it) rather
+    // than go by an id the tokens weren't issued for.
+    if (setup_complete && provisioned && !identity_unstored_id_usable()
+        && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
+        ESP_LOGW(TAG, "set up with no node id at boot; clearing for a fresh setup");
+        if (!(config_wifi_skipped() ? config_clear_setup() : config_unpair())) {
             ESP_LOGE(TAG, "setup deletion could not be verified");
         }
         setup_complete = false;

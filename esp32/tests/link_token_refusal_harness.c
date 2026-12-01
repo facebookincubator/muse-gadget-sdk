@@ -176,6 +176,8 @@ static const char *identity_node_id(void) { return "node"; }
 /* The id a new setup offers and stores with its tokens (identity.h). */
 static const char *identity_setup_node_id(void) { return "gadget-node"; }
 static bool identity_refresh_node_id(void) { return false; }
+/* A community build: credentials stored without a node id aren't its (identity.h). */
+static bool identity_unstored_id_usable(void) { return false; }
 static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
@@ -365,6 +367,7 @@ static void paired_device(void) {
     nvs_put("api_url_v2", "https://api.example");
     nvs_put("noise_host", "noise.example");
     nvs_put("username", "user");
+    nvs_put("node_id", "gadget-node");
     nvs_put("setup_complete", "1");
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
@@ -744,6 +747,17 @@ static void reboot_handles_each_state(void) {
     CHECK(!strcmp(s_base_url, "https://api.example") && !strcmp(s_noise_host, "noise.example"),
           "legacy pair lost its endpoints");
     expect_pairing_kept("legacy pair");
+
+    // Credentials without a stored node id (set up before ids were stored,
+    // for homelink-) aren't this build's: boot unpairs, keeps Wi-Fi and
+    // opens pairing.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    boot();
+    CHECK(!s_boot_setup_complete && !s_boot_provisioned && s_windows_opened == 1,
+          "credentials without their node id kept");
+    CHECK(!has("access_token") && !has("setup_complete"), "credentials without their node id kept");
+    expect_wifi_kept("credentials without a node id");
 
     // After an unpair: Wi-Fi only. Boot keeps it and opens pairing.
     paired_device();

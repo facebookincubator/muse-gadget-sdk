@@ -80,7 +80,7 @@ no CSR or other privileged instructions, no floating point.
 
 | Hook | Contract |
 |---|---|
-| `bd_addr` | the identity address, most significant byte first. `node_id` (`homelink-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info, so it must never change. |
+| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info, so it must never change under a stored set: earlier versions derived `homelink-`, so an update from one erases the set it stored and the gadget is set up again. |
 | `firmware_version` | `device_info.version` and the transcript's `firmware_version` |
 | `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is always `"none"` |
 | `borrow(ctx, need)` / `release(ctx, ws)` | lend `need` (= `sizeof(mgls_workspace_t)`) bytes, 4-byte aligned, or NULL (the write is dropped; the phone times out). Called at the first setup write; the region comes back through `release()` already wiped (keys, tokens) once the session ends or the client disconnects (section 6) |
@@ -140,7 +140,7 @@ Advertising (contract 2):
   takes 24 of the scan response's 31 bytes, leaving 7 (room for a 16-bit
   UUID list such as Battery, 4 bytes); the longest model that fits a legacy
   scan response is 11 chars (a 29-char name). The node id stays
-  `homelink-` + the same three bytes in lowercase.
+  `gadget-` + the same three bytes in lowercase.
 
 ## 5. The press and the UI (R3)
 

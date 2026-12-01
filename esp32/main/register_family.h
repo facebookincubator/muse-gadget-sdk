@@ -19,9 +19,8 @@
  *
  * Every build of this SDK registers as family "gadget" (BLE-only, Wi-Fi +
  * BLE and Wi-Fi only alike); other families are reserved for Muse's own
- * devices. A gadget's new setup takes a gadget-<id> node id
- * (CONFIG_MUSE_GADGET_NODE_ID_PREFIX), but one set up earlier keeps its
- * homelink-<id> (identity.h). model_id is the board's overlay id
+ * devices. A new setup takes a gadget-<id> node id, and a device set up
+ * earlier keeps the id stored with it (identity.h). model_id is the board's overlay id
  * (CONFIG_MUSE_DEVICE_MODEL_ID, muse-gadget-<board>) in either family; the
  * catalog code stays in the advertised name only.
  * Include after sdkconfig.h. */

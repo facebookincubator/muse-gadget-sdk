@@ -1645,9 +1645,9 @@ static void test_board_commands(void)
 	CHECK(j && strstr(j, "\"display_name\":\"MuseGadget-001A2B\",\"platform\":\"zephyr\","
 			     "\"version\":\"1.0.0\",\"device_family\":\"gadget\","
 			     "\"model_id\":\"muse-gadget-xiao-nrf54l15\"") != NULL);
-	/* The id stored with this setup's K (CONFIG_MG_NODE_ID_GADGET off here:
-	 * homelink-; test_handover_node_id has gadget-). */
-	CHECK(j && strstr(j, "\"node_id\":\"homelink-001a2b\"") != NULL);
+	/* The id stored with this setup's K (test_handover_node_id: a kept
+	 * homelink- one). */
+	CHECK(j && strstr(j, "\"node_id\":\"gadget-001a2b\"") != NULL);
 	CHECK(j && strstr(j, "\"device.health\":{\"description\":\"Report basic gadget health") !=
 			   NULL);
 	CHECK(j && strstr(j, "\"device.led\":{\"description\":\"Set the gadget's LED.") != NULL);
@@ -1729,7 +1729,6 @@ static void test_handover_node_id(void)
 	static const uint8_t addr[6] = {0x02, 0, 0, 0, 0x1a, 0x2b};
 
 	printf("  credentials name the stored node id: gadget-, or the kept homelink-\n");
-	mg_identity_set_offer_gadget(true); /* CONFIG_MG_NODE_ID_GADGET on */
 	mg_identity_init("MuseGadget-", "", addr);
 	mg_vm_link_test_clear();
 	CHECK(mg_vm_commands_init() == 0); /* the board's identity, as the firmware */
@@ -1750,7 +1749,6 @@ static void test_handover_node_id(void)
 	CHECK(notes_have("\"node_id\":\"homelink-001a2b\""));
 	CHECK(!notes_have("gadget-"));
 	mg_vm_link_test_clear();
-	mg_identity_set_offer_gadget(false);
 }
 
 /* ---- sealed credentials ---- */

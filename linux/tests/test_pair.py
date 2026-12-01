@@ -148,14 +148,11 @@ def _credentials(access: str = "a"):
         api_url="https://api.example", api_url_v2="https://api.example")
 
 
-@pytest.mark.parametrize("gadget_ids, offered", [("1", "gadget-abcdef"), (None, "homelink-abcdef")])
-def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch, gadget_ids, offered):
+def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch):
     # A new pairing offers gadget- + the identity's six hex digits in
     # get_device_info and the transcript, and stores it in the same write as
     # the tokens it was issued for.
-    # Off (the default), the offer is homelink- as before; stored either way.
-    if gadget_ids:
-        monkeypatch.setenv(config.GADGET_NODE_ID_ENV, gadget_ids)
+    offered = "gadget-abcdef"
     monkeypatch.setattr(pair_module, "SetupController", CapturingController)
     monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",
                         lambda *args: ([{"vm_id": "vm"}], 200))
@@ -168,14 +165,14 @@ def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch, gadget_
 
 
 def test_pairing_again_replaces_a_homelink_node_id(state, monkeypatch, capsys):
-    # A pairing made before ids were stored keeps homelink- until the device is
-    # paired again; the new pairing stores the gadget id with its tokens.
-    (state / config.PAIRING_FILE).write_text(json.dumps({"access_token": "old", "refresh_token": "r"}))
+    # A pairing stored with homelink- keeps it until the device is paired
+    # again; the new pairing stores the gadget id with its tokens.
+    (state / config.PAIRING_FILE).write_text(json.dumps(
+        {"access_token": "old", "refresh_token": "r", "node_id": "homelink-abcdef"}))
     assert cli.main(["info"]) == 0
     assert "node id:   homelink-abcdef\n" in capsys.readouterr().out
     monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",
                         lambda *args: ([{"vm_id": "vm"}], 200))
-    monkeypatch.setenv(config.GADGET_NODE_ID_ENV, "1")
     pair_module._verify_and_save(_credentials("new"), lambda save: save(), None, "gadget-abcdef")
     assert config.load_json(config.PAIRING_FILE)["node_id"] == "gadget-abcdef"
     assert cli.main(["info"]) == 0
@@ -184,3 +181,13 @@ def test_pairing_again_replaces_a_homelink_node_id(state, monkeypatch, capsys):
     capsys.readouterr()
     assert cli.main(["info"]) == 0
     assert "node id:   gadget-abcdef (when paired)\n" in capsys.readouterr().out
+
+
+def test_a_pairing_without_a_node_id_is_paired_again(state, capsys):
+    # Made before ids were stored: its tokens are another id's, so it isn't
+    # used, and info says to pair again.
+    (state / config.PAIRING_FILE).write_text(json.dumps({"access_token": "old", "refresh_token": "r"}))
+    assert cli.main(["info"]) == 0
+    out = capsys.readouterr().out
+    assert "node id:   gadget-abcdef (when paired)\n" in out
+    assert "paired:    no. Saved pairing has no node id" in out and "musegadget pair --force" in out

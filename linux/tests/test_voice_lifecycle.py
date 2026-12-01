@@ -36,7 +36,7 @@ def test_operation_errors_keep_media_and_input_open(caplog):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = voice.VoiceCall(session, device_id="homelink-synthetic", half_duplex=False)
+            call = voice.VoiceCall(session, device_id="gadget-synthetic", half_duplex=False)
             task = asyncio.create_task(call.run(source(TONE, TONE), output))
             media, start = await admit(vm)
             assert (await next_event(vm))["type"] == "input_audio_buffer.append"
@@ -58,7 +58,7 @@ def test_operation_errors_keep_media_and_input_open(caplog):
 def test_pre_readiness_errors_remain_fatal(error):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = voice.VoiceCall(session, device_id="homelink-synthetic")
+            call = voice.VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(source(TONE), Output()))
             media, start = await admit(vm, ready=False, extra=[{
                 "type": "error", "error": {**error, "message": "synthetic"}}])
@@ -82,7 +82,7 @@ def test_silent_work_survives_idle_and_old_settlement_cannot_clear_new_work(monk
 
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = voice.VoiceCall(session, device_id="homelink-synthetic", idle_timeout=45,
+            call = voice.VoiceCall(session, device_id="gadget-synthetic", idle_timeout=45,
                                    overall_timeout=300)
             task = asyncio.create_task(call.run(source(TONE), Output()))
             media, start = await admit(vm)
@@ -136,7 +136,7 @@ def test_active_work_cannot_bypass_overall_deadline(monkeypatch):
 
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = voice.VoiceCall(session, device_id="homelink-synthetic", overall_timeout=90)
+            call = voice.VoiceCall(session, device_id="gadget-synthetic", overall_timeout=90)
             task = asyncio.create_task(call.run(source(TONE), Output()))
             media, start = await admit(vm)
             await next_event(vm)
@@ -153,7 +153,7 @@ def test_active_work_cannot_bypass_overall_deadline(monkeypatch):
 def test_acknowledged_end_call_survives_slow_media_eof_by_reset():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = voice.VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=0.05)
+            call = voice.VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.05)
             task = asyncio.create_task(call.run(source(TONE), Output()))
             media, start = await admit(vm)
             await next_event(vm)
@@ -176,7 +176,7 @@ def test_acknowledged_end_call_survives_slow_media_eof_by_reset():
 def test_missing_end_call_ack_is_still_a_failure():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = voice.VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=0.05)
+            call = voice.VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.05)
             task = asyncio.create_task(call.run(source(TONE), Output()))
             media, start = await admit(vm)
             await next_event(vm)

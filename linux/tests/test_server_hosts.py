@@ -106,8 +106,6 @@ REFUSED_FIELDS = ([("api_url", v) for v in API_REFUSED] + [("api_url_v2", v) for
 
 @pytest.fixture(autouse=True)
 def release_hosts(monkeypatch):
-    # The pairing vectors Harness uses offer gadget- node ids.
-    monkeypatch.setenv(config.GADGET_NODE_ID_ENV, "1")
     monkeypatch.delenv(config.CUSTOM_SERVER_HOSTS_ENV, raising=False)
 
 
@@ -271,7 +269,7 @@ def test_the_service_ignores_saved_hosts_it_does_not_allow(monkeypatch, caplog, 
     custom_hosts(monkeypatch, custom)
     # Due a token refresh, so all three uses are seen.
     pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 0,
-               "api_url_v2": api, "noise_host": noise}
+               "node_id": "gadget-000001", "api_url_v2": api, "noise_host": noise}
     seen = run_service(monkeypatch, pairing)
     root = api if custom else "https://api.muse.ai"
     host = noise if custom else "hatch.metaaivm.com"
@@ -294,7 +292,8 @@ def test_the_service_ignores_saved_hosts_it_does_not_allow(monkeypatch, caplog, 
 def test_the_service_keeps_the_apps_hosts_and_defaults(monkeypatch, pairing, custom):
     custom_hosts(monkeypatch, custom)
     seen = run_service(monkeypatch, {"access_token": "a", "refresh_token": "r",
-                                     "access_token_saved_at": 0, **pairing})
+                                     "access_token_saved_at": 0, "node_id": "gadget-000001",
+                                     **pairing})
     assert seen == {"fetch": ["https://api.muse.ai"], "refresh": ["https://api.muse.ai"],
                     "url": ["wss://hatch.metaaivm.com/v1/noise?vm_id=vm"]}
 

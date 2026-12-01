@@ -25,19 +25,14 @@
 // device identifier (device-token mint/refresh, link.register, chat turns);
 // ble_name "MuseGadget-XXXXXX" (upper) is the advertised BLE name.
 //
-// Node ids: a new Link setup offers
-// "gadget-XXXXXX" on a Muse Gadget build (musegadgets BLE) with
-// CONFIG_MUSE_GADGET_NODE_ID_PREFIX (off by default; on in bench builds), else
-// "homelink-XXXXXX", as a plain Home Link build always does
-// (identity_setup_node_id()).
-// Setup stores the id it offered with the device tokens (and K, on a Muse
-// Gadget build; NVS "node_id"), and that stored id is the one in use
-// (identity_node_id()) until the next setup commits, so a device set up with
-// "homelink-XXXXXX" keeps it through reboots, updates and token refreshes. A
-// device set up before the id was stored (earlier firmware, or a gadget
-// setup without a proof key), still holding its credentials, uses
-// "homelink-XXXXXX", the id its tokens were issued for; one not set up uses
-// the setup id.
+// Node ids: a new Link setup offers "gadget-XXXXXX" on every build of this
+// SDK (identity_setup_node_id()); a product built for Muse's Home Link token
+// offers "homelink-XXXXXX" (MUSE_NODE_ID_PREFIX, identity.c). Setup stores
+// the id it offered with the device tokens (and K, on a Muse Gadget build;
+// NVS "node_id"), and that stored id is the one in use (identity_node_id())
+// until the next setup commits, so a device set up with "homelink-XXXXXX"
+// keeps it through reboots, updates and token refreshes. A device not set up
+// uses the setup id.
 void identity_init(void);
 const char *identity_node_id(void);
 const char *identity_setup_node_id(void);
@@ -45,6 +40,12 @@ const char *identity_setup_node_id(void);
 // setup has committed (stored new credentials) or been erased. Returns true
 // when the id in use changed.
 bool identity_refresh_node_id(void);
+// Credentials stored without a node id come from a setup that stored none
+// (firmware before ids were stored), which offered "homelink-XXXXXX" and had
+// tokens issued for it. They're usable only where that's the id this build
+// offers (the Home Link product); elsewhere boot clears them and the device
+// is set up again (app.c).
+bool identity_unstored_id_usable(void);
 const char *identity_ble_name(void);
 const char *identity_mac(void);
 const char *identity_device_id(void);
