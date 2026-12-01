@@ -744,7 +744,7 @@ static cJSON *arp_find(cJSON *r, const char *ip) {
     return NULL;
 }
 static void expect_hints(cJSON *r, int last, const char *maker, bool silent, const char *batch) {
-    char ip[16]; snprintf(ip, sizeof(ip), "10.1.2.%d", last);
+    char ip[20]; snprintf(ip, sizeof(ip), "10.1.2.%d", last);
     cJSON *o = arp_find(r, ip);
     assert(maker ? field(o, "maker") && !strcmp(field(o, "maker"), maker) : !cJSON_GetObjectItem(o, "maker"));
     assert(silent == cJSON_IsTrue(cJSON_GetObjectItem(o, "silent")));
