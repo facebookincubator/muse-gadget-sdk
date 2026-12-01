@@ -189,7 +189,9 @@ static bool s_vol_down_prev;
  * answering at all. A response with byte 0 == CNTRL_ID (1) and byte 1 !=
  * PAYLOAD_AVAILABLE (23) is a status-register report: its four bytes land
  * in the cached status register. Reads take a second phase (command with
- * 0x80 set) whose payload comes back at buf[1..len]. Caller holds s_lock
+ * 0x80 set): under control protocol 0x11 the response is
+ * [PAYLOAD_AVAILABLE, CMD_SUCCESS, payload...], so the payload comes back
+ * at buf[2..len+1]. Caller holds s_lock
  * for the status-register update + cache read to stay atomic. */
 static bool sat1_transfer_locked(uint8_t resource, uint8_t command, uint8_t *payload, uint8_t payload_len) {
     uint8_t buf[16];
@@ -233,7 +235,7 @@ static bool sat1_transfer_locked(uint8_t resource, uint8_t command, uint8_t *pay
             if (attempt == SAT1_CONTROL_RETRIES) return false;
         }
         if (buf[0] == SAT1_RET_IGNORED) return false;
-        if (payload_len && payload) memcpy(payload, &buf[1], payload_len);
+        if (payload_len && payload) memcpy(payload, &buf[2], payload_len);
     }
     return true;
 }
@@ -573,12 +575,12 @@ esp_err_t voice_board_init(void) {
         if (!answered && round == 0) sat1_xmos_reset();
     }
     if (!answered) {
-        ESP_LOGE(TAG, "XMOS not responding: requires Satellite1 XMOS firmware v1.0.3");
+        ESP_LOGE(TAG, "XMOS not responding: requires Satellite1 XMOS firmware v1.1.0-beta.2");
         return ESP_ERR_TIMEOUT;
     }
     ESP_LOGI(TAG, "Satellite1 XMOS firmware %u.%u.%u", version[0], version[1], version[2]);
-    if (version[0] != 1 || version[1] != 0 || version[2] != 3) {
-        ESP_LOGW(TAG, "expected XMOS firmware v1.0.3; servicer behavior may differ");
+    if (version[0] != 1 || version[1] != 1 || version[2] != 0) {
+        ESP_LOGW(TAG, "expected XMOS firmware v1.1.0-beta.2; servicer behavior may differ");
     }
 
     i2c_master_bus_config_t i2c_bus = {
