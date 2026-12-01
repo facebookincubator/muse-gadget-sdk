@@ -50,6 +50,7 @@ HARNESS = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "muse_avatar.h"
 #include "avatar_identity.h"
 #include "avatar_request.h"
@@ -198,9 +199,54 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(s, "unreadable_only_slot")) earlier_slot(CACHE_B, 42, 0x2222, "42");
+    if (!strcmp(s, "unreadable_intact_beside_junk")) {
+        earlier_slot(CACHE_A, 5, 0x2222, "5");
+        FILE *f = fopen(CACHE_B, "wb");   /* a slot cut short */
+        assert(f && fputs("MAVTR02", f) >= 0);
+        fclose(f);
+    }
+    if (!strcmp(s, "other_slot_stays")) {
+        FILE *f = fopen(CACHE_A, "wb");   /* junk */
+        assert(f && fputs("junk", f) >= 0);
+        fclose(f);
+        earlier_slot(CACHE_B, 42, 0x2222, "42");
+    }
     /* Downloaded and shown; the files unavailable, so not saved. */
     assert(refresh() && s_image && !s_image_saved && mounts == 1 && atomic_load(&s_cache_writes) == 0);
-    assert(!strcmp(atomic_load(&s_status), "Up to date (not saved)") && exists(CACHE_A) == earlier);
+    assert(!strcmp(atomic_load(&s_status), "Up to date (not saved)") && exists(CACHE_A) ==
+           (earlier || !strcmp(s, "unreadable_intact_beside_junk") || !strcmp(s, "other_slot_stays")));
+    if (!strcmp(s, "unreadable_intact_beside_junk")) {
+        /* The intact A can't be read just then (but can be written), B is junk, and the write stops part way:
+         * the write goes to the junk slot, so A still loads. */
+        files_ok = true;
+        chmod(CACHE_A, 0200);
+        interrupting = true;
+        now_us = 16 * MIN_US;
+        assert(refresh() && !s_image_saved);
+        chmod(CACHE_A, 0644);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x2222 && !strcmp(s_identity.revision, "5"));
+        publish(NULL);
+        return 0;
+    }
+    if (!strcmp(s, "other_slot_stays")) {
+        /* B couldn't be read just then and can't be removed after A is written: not saved yet, and the next
+         * retry writes after B's sequence. */
+        files_ok = true;
+        chmod(CACHE_B, 0200);
+        chmod(".", 0555);
+        now_us = 16 * MIN_US;
+        assert(refresh());
+        if (geteuid() != 0) assert(!s_image_saved);   /* (root removes and reads it anyway) */
+        chmod(".", 0755);
+        chmod(CACHE_B, 0644);
+        now_us = 46 * MIN_US;
+        assert(refresh() && s_image_saved);
+        offline_boot();
+        assert(s_image->view.data.pixels[5] == 0x1234 && !strcmp(s_identity.revision, "100"));
+        publish(NULL);
+        return 0;
+    }
     if (!strcmp(s, "unreadable_only_slot")) {
         /* The only slot can't be opened just as the retry runs (no file handle free, say): this picture
          * must still be the one the next boot loads, once that slot reads again. (As root the slot still
@@ -326,7 +372,8 @@ class AvatarSaveRetry(unittest.TestCase):
                           source, re.S | re.M).group()
         functions = "\n".join(function(source, signature) for signature in (
             "void muse_avatar_release(", "static void publish(", "static image_t *new_image(",
-            "static int cache_loadable(", "static bool cache_load(", "static bool cache_proceed(", "static void cached_identity(",
+            "static int cache_loadable(", "static bool cache_load(", "static bool cache_proceed(",
+            "static bool cache_there(", "static bool cache_opens(", "static void cached_identity(",
             "static bool cache_write(", "static bool cache_save(", "static bool cache_retry(",
             "static bool sync_once("))
         cjson = require_cjson(cjson_dir()) / "cJSON.c"
@@ -349,8 +396,13 @@ class AvatarSaveRetry(unittest.TestCase):
 
     def run_scenario(self, name):
         with tempfile.TemporaryDirectory() as slots:   # the slot files, relative to the cwd
-            return subprocess.run([self.exe, name], check=True, capture_output=True, text=True, cwd=slots,
-                                  env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"}).stdout
+            try:
+                return subprocess.run([self.exe, name], check=True, capture_output=True, text=True, cwd=slots,
+                                      env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"}).stdout
+            finally:   # a scenario that stopped part way may leave its permissions changed
+                os.chmod(slots, 0o755)
+                for f in os.listdir(slots):
+                    os.chmod(os.path.join(slots, f), 0o644)
 
     def test_saved_on_a_later_refresh_of_the_same_revision(self):
         self.run_scenario("same_revision")
@@ -375,6 +427,12 @@ class AvatarSaveRetry(unittest.TestCase):
 
     def test_a_slot_unreadable_just_then_never_outranks_the_save(self):
         self.run_scenario("unreadable_only_slot")
+
+    def test_a_slot_unreadable_just_then_is_not_the_one_written(self):
+        self.run_scenario("unreadable_intact_beside_junk")
+
+    def test_not_saved_while_an_older_slot_could_outrank(self):
+        self.run_scenario("other_slot_stays")
 
     def test_an_interrupted_retry_keeps_the_loadable_slot(self):
         self.run_scenario("spoiled_newer_interrupted")

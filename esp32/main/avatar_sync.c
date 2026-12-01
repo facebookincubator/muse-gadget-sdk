@@ -412,32 +412,41 @@ static void cached_identity(const avatar_identity_t *identity) {
     atomic_store(&s_cached_path_id, avatar_cache_crc(identity->path, strlen(identity->path)));
     atomic_store(&s_cached_revision_id, avatar_cache_crc(identity->revision, strlen(identity->revision)));
 }
+static bool cache_there(const char *path) { struct stat st; return !stat(path, &st); }
+static bool cache_opens(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
 static bool cache_write(image_t *image, const avatar_identity_t *identity, unsigned generation) {
     if (cancelled(generation) || busy() || !muse_avatar_files_mount()) return false;
     avatar_cache_header_t h;
-    int keep = s_cache_slot, drop = -1;
-    if (keep < 0) {
+    int other = s_cache_slot;   /* the slot not written */
+    bool drop = false;          /* other goes once this one is whole */
+    if (other < 0) {
         /* Slots this boot hasn't read (the files were unavailable when it loaded): keep the one a boot would
          * load and write the other, after every sequence there. With none loadable, write one that isn't
-         * there (else A) and remove the other once this one is whole: one that couldn't be read just now
-         * never outranks it. */
-        keep = cache_loadable(&h, NULL, &s_cache_newest);
-        if (keep == -2) return false;
-        if (keep >= 0) s_cache_slot = keep;
-        else {
-            struct stat st;
-            keep = drop = !stat(CACHE_A, &st) && stat(CACHE_B, &st) ? 0 : 1;
-        }
+         * there, else one that opens (so it's junk: one that didn't open may only have been unreadable just
+         * then), else not now; once this one is whole the other goes, so it never outranks it. */
+        other = cache_loadable(&h, NULL, &s_cache_newest);
+        if (other == -2) return false;
+        /* The loaded slot's own sequence stays 0 here: the next one comes from s_cache_newest, and nothing
+         * checkpoints a slot before this picture is saved. */
+        if (other >= 0) s_cache_slot = other;
+        else if (!cache_there(CACHE_A) || (cache_there(CACHE_B) && cache_opens(CACHE_A))) other = 1, drop = true;
+        else if (!cache_there(CACHE_B) || cache_opens(CACHE_B)) other = 0, drop = true;
+        else return false;
     }
     mkdir("/files/.muse-avatar-v1", 0700);
     uint32_t next = ((int32_t)(s_cache_newest - s_cache_sequence) > 0 ? s_cache_newest : s_cache_sequence) + 1;
     avatar_cache_header_init(&h, next, image->view.data.width,
                              image->view.data.height, s_binding, identity, image->view.data.pixels);
-    int slot = keep == 0 ? 1 : 0;
+    int slot = other == 0 ? 1 : 0;
     bool ok = avatar_cache_write_while(slot ? CACHE_B : CACHE_A, &h, image->view.data.pixels, cache_proceed, &generation);
     if (ok && !cancelled(generation)) {
         remove(CACHE_META);   /* a checkpoint of an earlier slot never applies to this one */
-        if (drop >= 0) remove(drop ? CACHE_B : CACHE_A);
+        const char *gone = other ? CACHE_B : CACHE_A;
+        if (drop && remove(gone) && cache_there(gone)) return false;   /* it could still outrank this one: later */
         s_cache_sequence = s_cache_newest = h.sequence; s_cache_slot = slot;
         cached_identity(identity); atomic_fetch_add(&s_cache_writes, 1); return true;
     }

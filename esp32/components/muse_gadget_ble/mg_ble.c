@@ -146,8 +146,9 @@ static mg_unlock_t s_unlock;
  * (LL terminate), so the phone sees the disconnect at once instead of after
  * its supervision timeout, then the restart follows the disconnect event
  * (300 ms at most). restart_after(ms, why) waits ms first. The restart itself
- * runs on the restart task (muse_restart_soon), never on the esp_timer task or
- * NimBLE's host, whose stacks are too small for it.
+ * runs on the restart task (muse_restart_soon), not on the esp_timer task or
+ * NimBLE's host, whose stacks are too small for it (unless that task can't
+ * start).
  */
 static esp_timer_handle_t s_restart_timer;
 static volatile int s_restart_why;
