@@ -136,6 +136,14 @@ void muse_restart_set_pre(void (*fn)(void));
  * return first, such as an RPC handler that answers). False if it can't start. */
 bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms);
 
+/* muse_restart() from any other stack: a timer callback (the esp_timer task),
+ * the BLE host's event handler, a console's or the UI's task. The restart task
+ * (muse_restart_later(why, -1, 0)) runs it at once and the caller returns;
+ * only if that task can't start does it run here. Once one is on its way,
+ * later calls return. Only a task sized for it calls muse_restart() itself
+ * (tests/test_restart_stack.py). */
+void muse_restart_soon(muse_restart_why_t why);
+
 /* Bench: a failure on purpose, delay_ms later from a task of its own (after a
  * console RPC answers): abort() (a panic, with its core dump) or a plain
  * esp_restart(), to check how the next boot reports them. */

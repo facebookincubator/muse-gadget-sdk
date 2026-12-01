@@ -17,6 +17,7 @@
 #include "muse_restart.h"
 #include "muse_crashrec.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -363,4 +364,15 @@ bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms)
     BaseType_t c = core >= 0 && core < portNUM_PROCESSORS ? core : tskNO_AFFINITY;
     return xTaskCreatePinnedToCore(later_task, "muse_restart", MUSE_RESTART_TASK_STACK, &l, configMAX_PRIORITIES - 2,
                                    NULL, c) == pdPASS;
+}
+
+void muse_restart_soon(muse_restart_why_t why)
+{
+    static atomic_bool s_soon;
+    if (atomic_exchange(&s_soon, true)) {
+        return;   /* one is on its way */
+    }
+    if (!muse_restart_later(why, -1, 0)) {
+        muse_restart(why);   /* no restart task: on this stack */
+    }
 }
