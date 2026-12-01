@@ -174,6 +174,9 @@ both features are compiled in. Avatar sync does not depend on WASM. A mount
 failure never formats existing data; the mount owner checks the complete
 partition for erased bytes before initializing a blank one. Missing or unsafe
 storage degrades to RAM-only operation and reports that the avatar was not saved.
+A later idle refresh (the same revision, a 304 or the same picture again) saves
+the picture on screen from RAM, 15 min after the failure and then at doubling
+waits up to 4 h, so a boot without the network shows it.
 
 The private `.muse-avatar-v1` directory contains two bounded image slots and a
 small metadata checkpoint. These files stay below 1 MiB in total. Apps' file

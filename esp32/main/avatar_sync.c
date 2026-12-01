@@ -103,6 +103,13 @@ static bool s_have_binding;
 static uint32_t s_revision, s_cache_sequence;
 static int s_cache_slot = -1;
 static bool s_image_saved;
+/* A save that failed (the files busy or full) is tried again from RAM at a later
+ * idle refresh, so an offline boot shows the avatar on screen: the first time
+ * after SAVE_RETRY_MIN_US, each later one after twice the wait, up to
+ * SAVE_RETRY_MAX_US, so a full filesystem never turns refreshes into flash writes. */
+#define SAVE_RETRY_MIN_US (15LL * 60 * 1000000)
+#define SAVE_RETRY_MAX_US (4LL * 60 * 60 * 1000000)
+static int64_t s_save_retry_at, s_save_retry_wait;
 #define JOB_REFRESH 1u
 #define JOB_CLEAR 2u
 #define JOB_BINDING 4u
@@ -384,7 +391,7 @@ static void cached_identity(const avatar_identity_t *identity) {
     atomic_store(&s_cached_path_id, avatar_cache_crc(identity->path, strlen(identity->path)));
     atomic_store(&s_cached_revision_id, avatar_cache_crc(identity->revision, strlen(identity->revision)));
 }
-static bool cache_save(image_t *image, const avatar_identity_t *identity, unsigned generation) {
+static bool cache_write(image_t *image, const avatar_identity_t *identity, unsigned generation) {
     if (cancelled(generation) || busy() || !muse_avatar_files_mount()) return false;
     mkdir("/files/.muse-avatar-v1", 0700);
     avatar_cache_header_t h;
@@ -397,6 +404,25 @@ static bool cache_save(image_t *image, const avatar_identity_t *identity, unsign
         cached_identity(identity); atomic_fetch_add(&s_cache_writes, 1); return true;
     }
     return false;
+}
+static bool cache_save(image_t *image, const avatar_identity_t *identity, unsigned generation) {
+    bool ok = cache_write(image, identity, generation);
+    if (ok) s_save_retry_wait = 0;
+    else {
+        s_save_retry_wait = !s_save_retry_wait ? SAVE_RETRY_MIN_US
+                          : s_save_retry_wait < SAVE_RETRY_MAX_US / 2 ? s_save_retry_wait * 2 : SAVE_RETRY_MAX_US;
+        s_save_retry_at = esp_timer_get_time() + s_save_retry_wait;
+    }
+    return ok;
+}
+/* The image shown, not saved yet: saved now under identity, if its retry is due. */
+static bool cache_retry(const avatar_identity_t *identity, unsigned generation) {
+    if (!s_image_saved && s_image && esp_timer_get_time() >= s_save_retry_at && !busy() && !cancelled(generation) &&
+        cache_save(s_image, identity, generation)) {
+        s_image_saved = true;
+        ESP_LOGI("link.avatar", "saved on a later refresh");
+    }
+    return s_image_saved;
 }
 static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after) {
     uint32_t content_epoch = atomic_load(&s_content_epoch);
@@ -415,7 +441,8 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     atomic_store(&s_path_id, avatar_cache_crc(identity.path, strlen(identity.path)));
     atomic_store(&s_revision_id, avatar_cache_crc(identity.revision, strlen(identity.revision)));
     if (s_image && identity.revision[0] && !strcmp(identity.path, s_identity.path) && !strcmp(identity.revision, s_identity.revision)) {
-        atomic_store(&s_status, "Up to date"); return true;
+        bool saved = cache_retry(&s_identity, generation);
+        atomic_store(&s_status, saved ? "Up to date" : "Up to date (not saved)"); return true;
     }
     size_t len = 0;
     bool unchanged = false;
@@ -425,8 +452,10 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
         /* A 304: the still shown is current. Keep it, and note the new revision. */
         memcpy(identity.etag, s_identity.etag, sizeof(identity.etag));
         /* Path and ETag are the shown image's, so only a new revision needs the
-         * checkpoint: an identity without one gets a 304 on every poll. */
-        if (s_image_saved && strcmp(identity.revision, s_identity.revision) && !busy() && !cancelled(generation)) {
+         * checkpoint: an identity without one gets a 304 on every poll. One
+         * not saved yet is saved whole, under this identity, when its retry is due. */
+        if (!s_image_saved) cache_retry(&identity, generation);
+        else if (strcmp(identity.revision, s_identity.revision) && !busy() && !cancelled(generation)) {
             avatar_cache_header_t h;
             avatar_cache_header_init(&h, s_cache_sequence, s_image->view.data.width, s_image->view.data.height,
                                      s_binding, &identity, s_image->view.data.pixels);
@@ -455,8 +484,9 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
     if (!image) return false;
     bool same = s_image && image->crc == s_image->crc && decoded.width == s_image->view.data.width && decoded.height == s_image->view.data.height &&
                 !memcmp(image->view.data.pixels, s_image->view.data.pixels, (size_t)decoded.width * decoded.height * 2);
+    bool resaved = same && !s_image_saved && cache_retry(&identity, generation);   /* under this identity */
     bool saved = same ? s_image_saved : cache_save(image, &identity, generation);
-    if (same && saved && !busy() && !cancelled(generation) &&
+    if (same && saved && !resaved && !busy() && !cancelled(generation) &&
         (strcmp(identity.path, s_identity.path) || strcmp(identity.revision, s_identity.revision) ||
          strcmp(identity.etag, s_identity.etag))) {
         avatar_cache_header_t h;
