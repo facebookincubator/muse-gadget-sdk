@@ -73,6 +73,19 @@ def name_of(p, roots):
     return p.name
 
 
+def names_of(files, roots):
+    """Each stream's name in the output; two streams with one name would
+    merge into one record set, so that stops the run."""
+    names, seen = [], {}
+    for p in files:
+        n = name_of(p, roots)
+        if n in seen:
+            sys.exit(f"two streams named {n}: {seen[n]} and {p}")
+        seen[n] = p
+        names.append(n)
+    return names
+
+
 def build(src, cflags, sanitize, tmp):
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = Path(tmp) / "h264_tool"
@@ -92,11 +105,11 @@ def cmd_hash(a):
     files = streams(a.inputs)
     if not files:
         sys.exit(f"no .264 or .au streams in {' '.join(a.inputs)}")
+    names = names_of(files, a.inputs)
     with tempfile.TemporaryDirectory() as tmp:
         exe = build(a.src, a.cflags, a.sanitize, tmp)
         lines, pics, errs, bad = [], 0, 0, 0
-        for p in files:
-            n = name_of(p, a.inputs)
+        for p, n in zip(files, names):
             try:
                 r = subprocess.run([str(exe), *(["--crop"] if a.crop else []), str(p)],
                                    capture_output=True, text=True, timeout=TIMEOUT)
@@ -121,8 +134,7 @@ def cmd_ffmpeg(a):
     if not files:
         sys.exit(f"no .264 or .au streams in {' '.join(a.inputs)}")
     lines, pics, bad = [], 0, 0
-    for p in files:
-        n = name_of(p, a.inputs)
+    for p, n in zip(files, names_of(files, a.inputs)):
         try:
             r = subprocess.run(["ffmpeg", "-v", "error", "-threads", "1", "-i", str(p), "-f", "framemd5",
                                 "-pix_fmt", "yuv420p", "-"], capture_output=True, text=True, timeout=TIMEOUT)
