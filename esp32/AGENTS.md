@@ -357,7 +357,7 @@ flash size and status backend.
 
    | Hint | Board |
    |---|---|
-   | `yellow top-left` (`top-right` or `yellow` on older firmware) | M5Stack StopWatch or TriviaPOD — tell them apart by the `muse: board:` line a reset logs |
+   | `yellow top-left` (with live calls and on the Muse Gadgets BLE builds) or `blue top-right` (the Wi-Fi build; `top-right` or `yellow` on older firmware) | M5Stack StopWatch or TriviaPOD — tell them apart by the `muse: board:` line a reset logs |
    | `USR1` | Seeed XIAO ESP32-S3 1.47 Touch Display |
    | `power` | M5Stack CoreS3, CoreS3 Lite |
    | `M`, `R`, `L` or `Q` | ALIENTEK ATK-DNESP32S3-BOX2 |
@@ -635,7 +635,7 @@ pairing as well, identifying its three physical controls.
 A held talk key talks from a dark panel too: the press wakes the screen and, still held 250 ms after the press (`HOLD_MS`, every path: a voice note, a BLE client's turn, push-to-talk in the StopWatch's realtime voice call), starts the turn as on a lit screen; a shorter press only wakes. The threshold counts from the press (`muse_input_event_t.at_us`), so resting codecs that take a while to open never eat it.
 
 Talking: on a board with a talk button and
-the home's hold region (StopWatch yellow, ESP-Mosaico AI, Watcher wheel
+the home's hold region (StopWatch talk key, ESP-Mosaico AI, Watcher wheel
 press, C6 BOOT), Settings > Talk defaults to Button only: a screen touch
 never opens the mic. A tap on the idle home, on Muse or anywhere but Speaker
 and Call, plays the happy bounce once (the avatar's hop and hearts,
@@ -734,9 +734,10 @@ own voice session: the full-UI boards with PSRAM and the Voice PE (and
 reSpeaker Lite) builds. On StopWatch (and the TriviaPOD, which shares its
 board file and controls), hold yellow to talk or interrupt, release
 to keep the call open, and tap blue to hang up; voice notes are an explicit
-Sound setting. The StopWatch's yellow key is its talk button and blue its
-speaker button in every build (`board_m5stack_stopwatch.c`): outside a
-call blue still mutes, and during one, or once a press that will start one is queued, its press hangs up (`muse_input.c`). A
+Sound setting. With live calls, and on the Muse Gadgets BLE builds, the
+StopWatch's yellow key is its talk button and blue its speaker button; the
+Wi-Fi build without live calls talks on blue and mutes on yellow
+(`board_m5stack_stopwatch.c`). With live calls, outside a call blue still mutes, and during one, or once a press that will start one is queued, its press hangs up (`muse_input.c`). A
 hang-up that can't be queued moves the input epoch, which ends the call. Other boards retain tap-to-call and hold-for-note. Link-only
 builds, the DevKitC-1 default included, don't have the option and don't change.
 
@@ -2482,9 +2483,10 @@ its constants.
   across the CPU reset and SAFE looked like a working home; the reTerminal
   Sticky's e-paper can't (it keeps its image unpowered). There is no UI in
   SAFE: each board reads its key without init (`muse_board_t.safe_key`: BOOT
-  on the Waveshare S3 1.75/1.75C and the C6 1.8, KEYA on the StopWatch, the
-  AI key on the ESP-Mosaico, the wheel on the Watcher through its expander;
-  a board without one logs that only the consoles leave SAFE). **Into SAFE
+  on the Waveshare S3 1.75/1.75C and the C6 1.8, KEYA (yellow) on the
+  StopWatch in every build, the AI key on the ESP-Mosaico, the wheel on the
+  Watcher through its expander; a board without one logs that only the
+  consoles leave SAFE). **Into SAFE
   with the key**: the board's SAFE key, seen up first, pressed within 3 s of
   boot (`MUSE_BOOTGUARD_ENTRY_WINDOW_MS`) and held 10 s
   (`MUSE_BOOTGUARD_ENTRY_HOLD_MS`) makes a planned restart (`MUSE_RESTART_SAFE_ON`)

@@ -118,6 +118,9 @@ typedef struct {
     /* 466 px round-panel layout: dedicated 26-36 px rim icons, safe header chord
      * and central read-reply column. Requires all three hint positions/names. */
     bool rim_controls;
+    /* rim_controls: the blue key talks and the yellow one is the speaker, so the
+     * mic icon is blue and the speaker icon yellow; else the other way round. */
+    bool rim_talk_blue;
     /* The menu turns a right-edge aux button's hint on end, which LVGL draws
      * through a ~14 KB layer; set this where that's too much RAM (the C3) and
      * the hint lies flat on the menu's bar, left of the talk button's. */

@@ -2713,8 +2713,11 @@ static void update_control_hints(muse_mode_t mode)
     lv_obj_set_flag(s_pwr_hint, LV_OBJ_FLAG_HIDDEN, settings);
     static int last_mode = -1;
     if ((int)mode != last_mode) {
-        /* Each rim icon in its key's color: yellow talks, blue is the speaker. */
-        set_control_icon(s_ptt_hint, MUSE_ICON_MIC, mode == MUSE_MODE_LISTENING ? 0xffe680 : 0xffd060);
+        /* Each rim icon in its key's color: yellow talks and blue is the speaker, or
+         * the other way round (rim_talk_blue). */
+        bool listening = mode == MUSE_MODE_LISTENING;
+        set_control_icon(s_ptt_hint, MUSE_ICON_MIC, muse_board->rim_talk_blue ? (listening ? 0x64d4ff : 0x80bfff)
+                                                                              : (listening ? 0xffe680 : 0xffd060));
         last_mode = (int)mode;
     }
     static int last_speaker = -1;
@@ -2722,7 +2725,8 @@ static void update_control_hints(muse_mode_t mode)
     if (speaker_on != last_speaker) {
         last_speaker = speaker_on;
         set_control_icon(s_spk_hint, speaker_on ? MUSE_ICON_VOLUME_UP : MUSE_ICON_VOLUME_OFF,
-                         speaker_on ? 0x80bfff : 0x8e2426);   /* muted */
+                         muse_board->rim_talk_blue ? (speaker_on ? 0xffd060 : 0x8b7845)
+                                                   : (speaker_on ? 0x80bfff : 0x8e2426));   /* off: muted */
     }
 }
 
