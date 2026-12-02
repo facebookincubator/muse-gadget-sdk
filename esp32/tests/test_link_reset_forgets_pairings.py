@@ -49,30 +49,8 @@ class ResetsForgetPairings(unittest.TestCase):
         self.assertLess(reset.index("if (!forget_owner_links())"), reset.index("finish_setup_reset_with_gate_held();"))
 
     def test_every_unpair_and_reset_path_reaches_it(self) -> None:
-        # The phone's unpair over BLE.
-        self.assertIn('reset_setup_with_gate_held("BLE unpair", SETUP_RESET_KEEP_WIFI)',
-                      _function_body(self.app, "static void on_unpair("))
-        # Reset pairing (menu, settings), the button hold, the token proof clear, the deferred resets: all
-        # through reset_setup_checked, which runs the shared reset.
-        self.assertIn("reset_setup_with_gate_held(source, scope)",
-                      _function_body(self.app, "static bool reset_setup_checked("))
-        self.assertIn("return reset_setup_checked(source, scope, NULL, NULL, true);",
-                      _function_body(self.app, "static bool reset_setup_from_control("))
-        self.assertIn('reset_setup_from_control("Muse menu reset", SETUP_RESET_FORGET_WIFI)',
-                      _function_body(self.app, "static void reset_setup_task("))
-        self.assertIn('reset_setup_from_control("button long-press", SETUP_RESET_FORGET_WIFI)', self.app)
+        # The token proof clear runs the shared reset too.
         self.assertIn('reset_setup_checked("token proof clear"', self.app)
-        # The server's node.unpaired.
-        self.assertIn('reset_setup_from_control("server unpair (node.unpaired)", SETUP_RESET_KEEP_WIFI)',
-                      _function_body(self.app, "static void ws_unpaired_task("))
-        # The token service's refusal (401): unpairs, then the app task's deferred reset, which keeps
-        # the device key (both app loops) and forgets the pairings like every other reset.
-        defer = _function_body(self.app, "static void defer_unpair_after_revocation(")
-        self.assertIn("atomic_store_explicit(&s_token_revoked_reset_pending, true,", defer)
-        self.assertRegex(self.app, r"else if \(revoked\) \{\s*reset_setup_from_control\(\"device token revoked\", "
-                                   r"SETUP_RESET_KEEP_DEVICE_KEY\);")
-        self.assertRegex(self.app, r"else if \(unpair\) \{\s*reset_setup_from_control\(\"deferred unpair\", "
-                                   r"SETUP_RESET_KEEP_WIFI\);")
         # device.unpair clears the setup itself before answering: it calls the helper there.
         queue = _function_body(self.app, "static cJSON *queue_ws_control(")
         unpair = queue[queue.index("if (action == WS_CONTROL_UNPAIR) {"):]

@@ -1436,8 +1436,7 @@ its constants.
   (`led_status_set_bench`).
   `tools/mg_ble_client.py --mic-bench {esp32,xn54}` sends
   that board's bench word on the Nordic UART right after connect, before
-  the first command, and `--bench-word CMD` (repeatable) any word
-  (`test_mg_ble_client`'s `test_mic_bench_words`). Both need a bench build
+  the first command, and `--bench-word CMD` (repeatable) any word. Both need a bench build
   (`MUSE_BENCH=1`) or a proven connection: a release build answers a
   state-changing word from an unproven one `locked`.
   Logged on `mg.ble` (`capture held for the token proof: proof matched, N
@@ -2932,8 +2931,8 @@ its constants.
   on the ESP32 catalog boards' overlays, the Wi-Fi MAC; the length check), `test_mg_codecs` (SBC, liblc3 and lc3fx round trips, lc3fx and liblc3
   decoding each other's streams, every lc3fx file but its README against VENDORED.md's hashes), `test_mg_play`
   (playback: resampler, ring, decoders), `test_mg_ble_client` (the bench
-  client's parsing and decoding, its settings and token proof
-  against the firmware's protocol code, and its Link setup crypto against
+  client's settings, token proof and sealed session against the firmware's
+  protocol code, its update and queue checks, and its Link setup crypto against
   `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
   with `--confirm-serial` against a console on a pty; `reprovision`'s checks
   against the firmware's token proof code), `test_mg_ui` (`hid_map`, the HID

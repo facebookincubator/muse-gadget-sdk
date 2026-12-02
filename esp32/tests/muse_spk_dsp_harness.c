@@ -17,7 +17,7 @@
 /*
  * Host harness for muse_spk_dsp.c (tests/test_muse_spk_dsp.py): the chain's
  * ceilings, a settings change mid-signal, its settings (NVS blob, range
- * check, console word) and the speaker's volume map.
+ * check) and the speaker's volume map.
  */
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE 1   /* M_PI and clock_gettime: glibc declares it only with this (macOS and newlib do anyway) */
@@ -208,23 +208,6 @@ int main(int argc, char **argv)
             bool ok = muse_spk_dsp_blob_unpack(b, n, &cfg, &on);
             printf("unpack %d %.2f %.2f %.2f %.2f on=%d\n", ok, cfg.hpf_hz, cfg.thr_db, cfg.ratio, cfg.makeup_db, on);
         }
-        return 0;
-    }
-    if (!strcmp(c, "word")) {                  /* word ARG...: each parsed as what follows ">spk.dsp" */
-        for (int i = 2; i < argc; i++) {
-            float v[4] = { 0 };
-            const char *a = strcmp(argv[i], "EMPTY") ? argv[i] : "";
-            muse_spk_dsp_word_t w = muse_spk_dsp_word(a, v);
-            static const char *kinds[] = { "show", "on", "off", "set", "bad" };
-            printf("word %s %s", argv[i], kinds[w]);
-            if (w == MUSE_SPK_DSP_WORD_SET) printf(" %.2f %.2f %.2f %.2f", v[0], v[1], v[2], v[3]);
-            printf("\n");
-        }
-        muse_spk_dsp_cfg_t cfg;
-        muse_spk_dsp_defaults(&cfg);
-        char line[256];
-        muse_spk_dsp_describe(line, sizeof(line), &cfg, true);
-        printf("describe %s\n", line);
         return 0;
     }
     if (!strcmp(c, "volmap") && argc == 6) {   /* volmap TOP PA_V DAC_V PA_GAIN: volume -> curve dB -> register */

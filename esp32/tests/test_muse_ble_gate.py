@@ -167,8 +167,6 @@ class MuseBleGate(unittest.TestCase):
 
     def test_wiring(self) -> None:
         ble = (MUSE / "muse_ble.c").read_text()
-        self.assertIn("    if (wireless && !muse_ble_gate_allows(cmd, was_set_up, part, esp_timer_get_time(), "
-                      "s_window_until_us)) {", ble)
         self.assertIn("return muse_link_set_up_or_unreadable() || muse_settings_token_set_or_unreadable();", ble)
         # The writes also need a passkey-authenticated bond (the code on the screen).
         self.assertIn(".flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,", ble)

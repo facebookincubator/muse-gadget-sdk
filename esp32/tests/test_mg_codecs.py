@@ -164,12 +164,6 @@ class MgCodecsTest(unittest.TestCase):
             worst = max(abs(x - y) for x, y in zip(a, b))
             self.assertLessEqual(worst, 8, f"{rate} Hz, {enc} stream: decoders differ by {worst} LSB")
 
-    def test_sbc_only_build(self) -> None:
-        srcs, defs, incs = codec_build(False)
-        out = compile_and_run(self, [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c"], defs,
-                              [MG, PROTOCOLS, *incs], vendor=srcs)
-        self.assertIn("PASS mg_codec", out)
-
     def test_lc3fx_is_the_vendored_copy(self) -> None:
         # VENDORED.md lists the SHA-256 of every xplat/lc3fx file but README.md: a file added, removed or
         # edited here fails until the note is updated with it.

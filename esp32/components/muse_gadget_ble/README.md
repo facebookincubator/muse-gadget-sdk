@@ -264,7 +264,7 @@ a *companion*. This is a second companion (`main/mg_glue.c` registers it):
     last sleep grant (`link.sleep 160-320/2/600 (link.sleep; 200.00-400.00
     ms, latency 2, 6000 ms timeout), last sleep grant 320/2/600 (400.00 ms,
     latency 2) 10 s ago`). Same consoles and switch as `link.wake`: setting
-    is automation, the question a diagnostic. `test_mg_linkpol` runs it.
+    is automation, the question a diagnostic.
   - Logged on `mg.ble` (on the Nordic UART mirror): each mode change with
     its reason (`link mode ready -> active (talk press)`), each request
     (`link: asked 12-12 x1.25 ms, latency 0, timeout 4000 ms (active: talk
@@ -554,7 +554,7 @@ them. `mg_ble_peer()` hands both to the page
 listed: `mg_ble_client <commit>` (`--no-identity` leaves it unset; no
 device name). `test_mg_ble` (`test_client_settings`),
 `test_muse_status_conn` and `test_mg_ble_client`
-(`test_identity_at_connect`) run them.
+(`test_proof_and_settings_against_the_firmware`) run them.
 
 ## A dead BLE host (link stall)
 

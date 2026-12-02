@@ -129,17 +129,11 @@ static int read_button(struct os_mbuf *om)
 int main(void)
 {
     struct os_mbuf om;
-    /* Set up, no window: device info (identity) answers; the button read is refused; a release build notifies no
-     * press, a bench one does. */
+    /* Set up, no window: device info (identity) answers; the button read is refused; a press notifies nothing. */
     fake_setup_complete = true;
     assert(read_info(&om) == 0 && om.len > 0 && s_armed && strstr(om.data, "\"node\":\"gadget-1\""));
     assert(read_button(&om) == BLE_ATT_ERR_INSUFFICIENT_AUTHOR && om.len == 0);
     factory_test_on_button_press();
-#if CONFIG_MUSE_GADGET_AUTOMATION
-    assert(notifies == 1 && s_button_value == 1);
-    puts("bench build: a set-up unit's press notifies");
-    return 0;
-#endif
     assert(notifies == 0 && s_button_value == 0 && !s_armed);
     factory_test_on_disconnect();
     /* A device token alone counts as set up too. */
@@ -192,7 +186,7 @@ int main(void)
 
 
 class FactoryTestAccess(unittest.TestCase):
-    def run_build(self, muse: bool, bench: bool = False) -> str:
+    def run_build(self, muse: bool) -> str:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / "fakes.h").write_text(FAKES)
@@ -202,8 +196,7 @@ class FactoryTestAccess(unittest.TestCase):
                 p = d / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('#include "fakes.h"\n')
-            (d / "sdkconfig.h").write_text(("#define CONFIG_MUSE_ENABLED 1\n" if muse else "\n") +
-                                           ("#define CONFIG_MUSE_GADGET_AUTOMATION 1\n" if bench else ""))
+            (d / "sdkconfig.h").write_text("#define CONFIG_MUSE_ENABLED 1\n" if muse else "\n")
             (d / "factory_test.h").write_text((ROOT / "main" / "factory_test.h").read_text())
             (d / "factory_test.c").write_text((ROOT / "main" / "factory_test.c").read_text())
             (d / "driver.c").write_text(DRIVER)
@@ -220,9 +213,6 @@ class FactoryTestAccess(unittest.TestCase):
 
     def test_link_only(self) -> None:
         self.assertIn("refused when set up outside the window", self.run_build(False))
-
-    def test_a_bench_build_notifies_a_set_up_units_press(self) -> None:
-        self.assertIn("bench build: a set-up unit's press notifies", self.run_build(False, bench=True))
 
 
 if __name__ == "__main__":

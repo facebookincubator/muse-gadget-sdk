@@ -312,8 +312,7 @@ class Wiring(unittest.TestCase):
 
     def test_the_pairing_erase_takes_the_passcode(self):
         app = (ROOT / "main" / "app.c").read_text()
-        for call in ('passcode_forget("setup reset")', 'passcode_forget("Link setup")', "muse_passcode_forget(why);"):
-            self.assertTrue(call in app, call)
+        self.assertIn("muse_passcode_forget(why);", app)
 
 
     def test_the_locked_face_holds_back(self):

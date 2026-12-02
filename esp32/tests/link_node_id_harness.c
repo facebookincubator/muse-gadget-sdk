@@ -526,17 +526,11 @@ int main(void) {
     test_reset_or_unpair_then_setup_takes_gadget_id();
     puts("node id harness (gadget): PASS");
 #else
-    // A plain Home Link offers homelink- with CONFIG_MUSE_GADGET_NODE_ID_PREFIX
-    // on too.
     test_off_offers_homelink();
     test_off_keeps_a_stored_gadget_id();
     test_off_credentials_without_stored_id_are_homelink();
     test_stored_id_never_renamed();
-#ifdef GADGET_IDS
-    puts("node id harness (Home Link, gadget ids on): PASS");
-#else
     puts("node id harness (Home Link): PASS");
-#endif
 #endif
     return 0;
 }
