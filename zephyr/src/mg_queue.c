@@ -140,15 +140,23 @@ static int recover_length(uint32_t data, uint32_t *len)
 	return 0;
 }
 
+/* scan() found the slot's start neither blank nor a clip (an image, or
+ * what was there before). */
+static bool head_foreign;
+
 static int scan(void)
 {
 	uint8_t h[HDR];
 	uint32_t off = 0;
 
 	nclips = 0;
+	head_foreign = false;
 	while (off + HDR <= cap) {
 		if (flash_area_read(fa, off, h, sizeof(h))) {
 			goto unread;
+		}
+		if (off == 0) {
+			head_foreign = !all_erased(h, HALF) && sys_get_le32(&h[0]) != MAGIC_OPEN;
 		}
 		if (all_erased(h, HALF)) {
 			break;
@@ -251,18 +259,11 @@ int mg_queue_init(void)
 	wiping = false;
 	err = scan();
 	if (IS_ENABLED(CONFIG_MG_QUEUE_IN_SLOT1) && nclips == 0 && err == 0) {
-		/* Not a queue and not blank: an image, or what was there before.
-		 * Never decided on a failed read: that slot stays full until a
-		 * clear (scan()), not reclaimed with clips it may hold. */
-		uint8_t h[HALF];
-
-		if (flash_area_read(fa, 0, h, sizeof(h)) != 0) {
-			LOG_WRN("queue: read failed at 0x0: full until cleared");
-			tail = cap;
-			err = -EIO;
-		} else {
-			foreign = !all_erased(h, sizeof(h)) && sys_get_le32(&h[0]) != MAGIC_OPEN;
-		}
+		/* Not a queue and not blank: an image, or what was there before,
+		 * from the header scan() read. Never decided on a failed read:
+		 * that slot stays full until a clear (scan()), not reclaimed with
+		 * clips it may hold. */
+		foreign = head_foreign;
 	}
 	k_mutex_unlock(&lock);
 	if (foreign) {
