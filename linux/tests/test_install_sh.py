@@ -490,12 +490,27 @@ def test_uv_target(arch, machine, target):
     assert result.stdout.strip() == target
 
 
+@pytest.mark.parametrize(
+    "arch, target",
+    [
+        ("x86_64", "x86_64-unknown-linux-musl"),
+        ("aarch64", "aarch64-unknown-linux-musl"),
+    ],
+)
+def test_uv_target_chimera_is_musl(arch, target):
+    script = f'source "{INSTALL_SH}"; DISTRO_FAMILY=chimera; ARCH={arch}; uv_target'
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert result.stdout.strip() == target
+
+
 def test_every_target_has_both_checksums():
     targets = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
         "armv7-unknown-linux-gnueabihf",
         "arm-unknown-linux-musleabihf",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
     ]
     for target in targets:
         script = (
@@ -917,19 +932,22 @@ def test_main_checks_the_trust_store_before_downloading():
 PROXY = "http://user:p%40ss@proxy.example:3128"
 
 
-def run_proxy(tmp_path, body, *, openrc=False):
+def run_proxy(tmp_path, body, *, openrc=False, dinit=False):
     """Run install.sh's proxy functions with the drop-in directory under tmp_path.
 
     as_root runs commands directly, and install drops -o/-g (recording them) so
     this needs no root. With ``openrc``, the proxy goes to the OpenRC conf.d
-    file, ``conf.d-musegadget`` under tmp_path.
+    file, ``conf.d-musegadget`` under tmp_path. With ``dinit``, it goes to the
+    dinit env file, ``etc-musegadget/proxy.env`` under tmp_path.
     """
     folder = tmp_path / "musegadget.service.d"
     script = f"""
 source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
 openrc_running() {{ {"true" if openrc else "false"}; }}
+dinit_running() {{ {"true" if dinit else "false"}; }}
 PROXY_CONFD="{tmp_path}/conf.d-musegadget"
+PROXY_DINIT_ENV="{tmp_path}/etc-musegadget/proxy.env"
 install() {{
     local args=()
     while [ $# -gt 0 ]; do
@@ -1060,6 +1078,39 @@ def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):
     assert "connects directly" in result.stdout
 
 
+# --- Proxy on dinit ------------------------------------------------------------
+
+def test_dinit_service_gets_the_proxy_exactly_as_given(tmp_path):
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}" NO_PROXY_HOSTS="localhost,.lan"; save_proxy', dinit=True)
+    assert result.returncode == 0, result.stderr
+    env_file = tmp_path / "etc-musegadget" / "proxy.env"
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert env_file.read_text() == f"https_proxy={PROXY}\nno_proxy=localhost,.lan\n"
+    assert not (tmp_path / "musegadget.service.d").exists()
+    assert not (tmp_path / "conf.d-musegadget").exists()
+
+
+def test_dinit_saved_proxy_is_read_back_exactly(tmp_path):
+    result = run_proxy(tmp_path, f"""
+PROXY="{PROXY}" NO_PROXY_HOSTS="localhost,.lan"; save_proxy
+PROXY="" NO_PROXY_HOSTS=""; load_saved_proxy
+echo "loaded $PROXY $NO_PROXY_HOSTS"
+""", dinit=True)
+    assert result.returncode == 0, result.stderr
+    assert f"loaded {PROXY} localhost,.lan" in result.stdout
+
+
+def test_dinit_proxy_none_empties_but_keeps_the_env_file(tmp_path):
+    # The service description names the env file; removing it would stop
+    # the service loading, so the removal leaves it empty instead.
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="" REMOVE_PROXY=1; save_proxy', dinit=True)
+    assert result.returncode == 0, result.stderr
+    env_file = tmp_path / "etc-musegadget" / "proxy.env"
+    assert env_file.exists()
+    assert env_file.read_text() == ""
+    assert "connects directly" in result.stdout
+
+
 # --- BlueZ on OpenRC ---------------------------------------------------------
 
 def turn_off_bluez_battery_openrc(tmp_path, text=None):
@@ -1102,6 +1153,73 @@ def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path, text):
     out, confd = turn_off_bluez_battery_openrc(tmp_path, text)
     assert confd.read_text() == text
     assert "rc-service" not in out
+
+
+# --- BlueZ on dinit ------------------------------------------------------------
+
+DINIT_BLUETOOTHD = """type = process
+command = /usr/lib/bluetooth/bluetoothd -n
+smooth-recovery = true
+logfile = /var/log/bluetoothd.log
+depends-on: dbus
+"""
+
+
+def turn_off_bluez_battery_dinit(tmp_path, system_text=None, own_text=None):
+    """Run disable_bluez_battery_dinit with the system description holding
+    ``system_text`` and any admin override holding ``own_text``."""
+    unit = tmp_path / "bluetoothd"
+    system = tmp_path / "bluetoothd.system"
+    if system_text is not None:
+        system.write_text(system_text)
+    if own_text is not None:
+        unit.write_text(own_text)
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+dinitctl() {{ echo "dinitctl $*"; }}
+BLUEZ_DINIT="{unit}"
+BLUEZ_DINIT_SYSTEM="{system}"
+disable_bluez_battery_dinit
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout, unit
+
+
+def test_dinit_bluez_battery_plugin_is_turned_off_keeping_the_description(tmp_path):
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, DINIT_BLUETOOTHD)
+    text = unit.read_text()
+    assert text.startswith("# Written by the musegadget installer")
+    assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=battery" in text
+    assert "depends-on: dbus" in text
+    assert "logfile = /var/log/bluetoothd.log" in text
+    assert "dinitctl restart bluetoothd" in out
+    out, unit = turn_off_bluez_battery_dinit(tmp_path)
+    assert "dinitctl" not in out  # already off, so BlueZ isn't restarted
+
+
+def test_dinit_bluez_battery_merges_with_other_noplugin_names(tmp_path):
+    system = DINIT_BLUETOOTHD.replace("bluetoothd -n", "bluetoothd -n --noplugin=sap")
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, system)
+    assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=sap,battery" in unit.read_text()
+    assert "dinitctl restart bluetoothd" in out
+
+
+def test_dinit_bluez_override_of_your_own_is_kept_for_uninstall(tmp_path):
+    own = DINIT_BLUETOOTHD.replace("logfile = /var/log/bluetoothd.log", "logfile = /var/log/my-bluetooth.log")
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, DINIT_BLUETOOTHD, own)
+    text = unit.read_text()
+    assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=battery" in text
+    assert "logfile = /var/log/my-bluetooth.log" in text
+    assert (tmp_path / "bluetoothd.pre-musegadget").read_text() == own
+
+
+def test_dinit_bluez_command_it_cannot_rewrite_is_left_alone(tmp_path):
+    quoted = DINIT_BLUETOOTHD.replace("/usr/lib/bluetooth/bluetoothd -n", '"/usr/lib/bluetooth/bluetoothd" -n')
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, quoted)
+    assert not unit.exists()
+    assert "dinitctl" not in out
 
 
 @pytest.mark.parametrize("url,valid", [
@@ -1157,6 +1275,46 @@ as_root sh -c 'echo "${{http_proxy-unset}}|${{https_proxy-unset}}|${{no_proxy-un
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
+    assert "p%40ss" not in result.stderr
+
+
+def test_root_commands_elevate_through_doas_without_a_proxy():
+    # The doas stand-in clears the environment, as doas does, and shows its
+    # command line on stderr.
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 1000; }}
+ELEVATE=doas
+doas() {{
+    echo "doas $*" >&2
+    env -i PATH="$PATH" "$@"
+}}
+export https_proxy=http://leaked.example:1 http_proxy=http://leaked.example:1
+PROXY="" NO_PROXY_HOSTS=""
+as_root sh -c 'echo "${{http_proxy-unset}}|${{https_proxy-unset}}|${{no_proxy-unset}}"'
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "unset|unset|unset"
+
+
+def test_a_proxy_is_refused_through_doas_rather_than_leaked():
+    # doas has no --preserve-env, and the only other way through is the
+    # command line, which ps and doas's own log can read; the URL can hold
+    # a password. So the installer refuses, and the password never appears.
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 1000; }}
+ELEVATE=doas
+doas() {{ echo "doas $*" >&2; "$@"; }}
+PROXY="{PROXY}" NO_PROXY_HOSTS="localhost"
+as_root true
+echo "not reached"
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert "not reached" not in result.stdout
+    assert "through doas" in result.stderr
     assert "p%40ss" not in result.stderr
 
 
