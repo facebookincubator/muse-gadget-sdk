@@ -5590,8 +5590,9 @@ static void test_inline_under_backpressure(void)
         mg_proto_disconnect(&tp);
     }
     /* In the transport's order, a selector right behind a second stream's start goes first (the start waits for
-     * the worker): the start keeps it. Audio after video, then video after audio. */
-    for (int second = 0; second < 2; second++) {
+     * the worker): the start keeps it. Audio after video, then video after audio, then both starts waiting with
+     * the selector behind them (each order). */
+    for (int second = 0; second < 4; second++) {
         static mg_proto_t p;
         full_proto(&p);
         proof_have_key = false;
@@ -5607,12 +5608,22 @@ static void test_inline_under_backpressure(void)
             mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
             CHECK(mg_play_active(p.cfg.play) && muse_vstream_received(p.cfg.vstream) == video0 &&
                   mg_play_received(p.cfg.play) - audio0 == 64);
-        } else {
+        } else if (second == 1) {
             write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
             ble_control_hex(&p, "84 02 03 01 18 02 e800 03 e800");
             ble_control_hex(&p, "08 18");
             worker_run(&p);
             CHECK(p.video.active && p.rx_type == 0x18);
+        } else {
+            ble_control_hex(&p, second == 2 ? "84 02 03 01 18 02 e800 03 e800" : "1d 02 02 01 06 02 803e0000");
+            ble_control_hex(&p, second == 2 ? "1d 02 02 01 06 02 803e0000" : "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "08 06");
+            CHECK(worker_n == 2);
+            worker_run(&p);
+            uint32_t video0 = muse_vstream_received(p.cfg.vstream), audio0 = mg_play_received(p.cfg.play);
+            mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+            CHECK(p.video.active && mg_play_active(p.cfg.play) && p.rx_type == 0x06 &&
+                  muse_vstream_received(p.cfg.vstream) == video0 && mg_play_received(p.cfg.play) - audio0 == 64);
         }
         mg_proto_disconnect(&p);
         mg_play_release(p.cfg.play);

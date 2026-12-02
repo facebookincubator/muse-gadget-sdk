@@ -552,7 +552,7 @@ typedef struct {
  * do the commands applied in line with the Data writes (mg_proto_host_command):
  * waiting while the Data after them went ahead would undo them. Their answers
  * are an error at most, and the throughput test's own (tp.cdt_owed,
- * tp.report_owed), kept until the outbox takes them. A command that doesn't
+ * tp.report_owed, tp.busy_owed), kept until the outbox takes them. A command that doesn't
  * fit is run at once (counted, never expected). */
 #define MG_CMDQ_BYTES 192
 typedef struct {

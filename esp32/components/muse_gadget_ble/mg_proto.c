@@ -244,6 +244,12 @@ static bool ctlq_flush(mg_proto_t *p)
     return true;
 }
 
+/* Room in the reply outbox for recs more replies of bytes in all (each also takes 2 bytes of length). */
+static bool ctlq_room(const mg_ctlq_t *q, unsigned recs, size_t bytes)
+{
+    return q->n + recs <= MG_CTLQ_MAX && (size_t)q->used + 2 * recs + bytes <= sizeof(q->buf);
+}
+
 static bool send_control(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     mg_ctlq_t *q = &p->ctlq;
@@ -254,7 +260,7 @@ static bool send_control(mg_proto_t *p, const uint8_t *d, size_t n)
     if (fits && ctlq_flush(p) && send_control_now(p, d, n)) {
         return true;
     }
-    if (q->n >= MG_CTLQ_MAX || (size_t)q->used + 2 + n > sizeof(q->buf)) {
+    if (!ctlq_room(q, 1, n)) {
         q->dropped++;   /* on the console's status line (never expected) */
         return false;
     }
@@ -2354,6 +2360,21 @@ static void stream_abort(mg_proto_t *p, bool notify)
     kick(p);
 }
 
+/* The client's selection names a stream that isn't on, the one starting or another: it selected ahead of
+ * that stream's start (sent right behind it, the selector applied in line with the Data while the start
+ * waited for the worker). A start keeps it. Every end moves Data off the stream it ends (rx_audio_ended,
+ * video_end), so it's never a stale one. */
+static bool rx_selected_ahead(const mg_proto_t *p, uint8_t codec)
+{
+    uint8_t t = p->rx_type, codecs[MG_PLAY_CODECS_MAX];
+    size_t nc = p->cfg.play ? mg_play_codecs(codecs, sizeof(codecs)) : 0;
+    bool stream = t == codec || t == mg_data_type_video_h264 || t == mg_data_type_video_vp8 ||
+                  (t && memchr(codecs, t, nc));
+    bool on = (p->cfg.play && mg_play_active(p->cfg.play) && p->cfg.play->params.codec == t) ||
+              (p->video.active && p->video.codec == t);
+    return !p->framed && !p->rx_hold && stream && !on;
+}
+
 static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
 {
     mg_play_params_t pp = { 0 };
@@ -2427,9 +2448,7 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
         return;
     }
     mg_play_t *pl = p->cfg.play;
-    /* A selection the client made for this stream before it was on stays (it sent the selector right behind
-     * the start, and the selector, applied in line with the Data, went first). */
-    bool chosen = !mg_play_active(pl) && p->rx_type == pp.codec;
+    bool chosen = rx_selected_ahead(p, pp.codec);
     if (mg_play_active(pl)) {
         /* A new stream replaces one still playing, or playing out after
          * stop_streaming keep: that one's stop goes first (keep if it had
@@ -2455,7 +2474,9 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
      * left Data held, a start with video on keeps it held (the writes in flight are the ended
      * stream's, never the video's); alone, the new stream takes it. */
     if (!p->framed && !(p->rx_hold && p->video.active)) {   /* framed stays framed across a new stream */
-        p->rx_type = p->video.active && !chosen ? p->video.codec : pp.codec;
+        if (!chosen) {
+            p->rx_type = p->video.active ? p->video.codec : pp.codec;
+        }
         p->rx_hold = false;
     }
     p->grant_limit = 0;   /* this stream's first buffer_update grants its credit */
@@ -2814,15 +2835,17 @@ static void video_start(mg_proto_t *p, const uint8_t *a, size_t n)
     }
     /* A new stream replaces one that's on. Audio playback goes on beside it:
      * the client picks which one its Data writes carry with change_data_type
-     * (a selection made for this stream before it was on stays, as for audio). */
-    bool chosen = !p->video.active && p->rx_type == vp.codec;
+     * (a selection made ahead of a start stays: rx_selected_ahead). */
+    bool chosen = rx_selected_ahead(p, vp.codec);
     video_end(p, false);
     /* The ring tells a frame from noise by the codec's own start. */
     p->cfg.vstream->codec = vp.codec == mg_data_type_video_vp8 ? MUSE_VIDEO_CODEC_VP8 : MUSE_VIDEO_CODEC_H264;
     muse_vstream_start(p->cfg.vstream);
     bool audio_on = p->cfg.play && mg_play_active(p->cfg.play);
     if (!p->framed && !(p->rx_hold && audio_on)) {   /* as an audio start does, after a device end */
-        p->rx_type = audio_on && !chosen ? p->cfg.play->params.codec : vp.codec;
+        if (!chosen) {
+            p->rx_type = audio_on ? p->cfg.play->params.codec : vp.codec;
+        }
         p->rx_hold = false;
     }
     p->video.codec = vp.codec;
@@ -4024,9 +4047,9 @@ static bool tp_answers_out(mg_proto_t *p)
         return true;
     }
     ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
-    size_t bytes = 2 * recs + (p->tp.cdt_owed ? sizeof(cdt) : 0) + (p->tp.report_owed ? MG_TP_REPORT_LEN : 0) +
+    size_t bytes = (p->tp.cdt_owed ? sizeof(cdt) : 0) + (p->tp.report_owed ? MG_TP_REPORT_LEN : 0) +
                    (p->tp.busy_owed ? MG_ERROR_LEN : 0);
-    if (p->connected && (!q->n || (q->n + recs <= MG_CTLQ_MAX && (size_t)q->used + bytes <= sizeof(q->buf)))) {
+    if (p->connected && (!q->n || ctlq_room(q, recs, bytes))) {
         if (p->tp.cdt_owed && send_control(p, cdt, sizeof(cdt))) {
             p->tp.cdt_owed = false;
         }
