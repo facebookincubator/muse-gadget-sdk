@@ -217,9 +217,9 @@ def builds_here(key):
 
 def running_board(st, asked=None):
     """board.sh's alias for the firmware the board runs, from its "@status": its hardware (BOARDS), whether
-    it's a BLE gadget profile ("replies", CONFIG_MUSE_GADGET_BLE_AUDIO) and, from Wi-Fi in any state but
-    off, that it isn't a BLE-only one (CONFIG_MUSE_GADGET_BLE_STANDALONE). Stops rather than switch
-    profiles, and asks for --board where more than one fits."""
+    it's a BLE gadget profile ("replies", CONFIG_MUSE_GADGET_BLE_AUDIO) and whether that's BLE-only
+    (CONFIG_MUSE_GADGET_BLE_STANDALONE, profile_fits). Stops rather than switch profiles, and asks for
+    --board where more than one fits."""
     name = st.get("board")
     if name not in BOARDS:
         if asked:
@@ -534,11 +534,11 @@ def build_dir(key, root=ROOT):
     return profiles[key][1] + "".join(s for var, s in PROFILE_ENV if profile_on(var))
 
 
-def check_config(key):
-    """Stops if your build of key here, whose configuration the candidate takes, has been configured into
-    another firmware than key's profile (its board, its BLE gadget options): running_board matched that
-    profile, not your configuration, to the board."""
-    path = os.path.join(ROOT, build_dir(key), "sdkconfig")
+def check_config(key, root=None):
+    """Stops if your build of key here (or the candidate's copy of it in root), whose configuration the
+    candidate takes, has been configured into another firmware than key's profile (its board, its BLE
+    gadget options): running_board matched that profile, not your configuration, to the board."""
+    path = os.path.join(root or ROOT, build_dir(key), "sdkconfig")
     if not os.path.exists(path):
         return
     # What the profiles differ in, and the power diagnostic, which never starts the avatar: off in every
@@ -584,6 +584,7 @@ def build_candidate(src, key, work):
     if os.path.exists(mine):
         os.makedirs(os.path.join(root, b), mode=0o700)
         shutil.copy2(mine, os.path.join(root, b, "sdkconfig"))   # never printed: it can hold your token
+        check_config(key, root)   # the copy this image is built from, checked again
         say(f"  with the configuration of your {b} build")
     else:
         say(f"  no {b} build here yet: configured from the defaults")

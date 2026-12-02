@@ -724,6 +724,20 @@ class SameConfiguration(unittest.TestCase):
                          "CONFIG_MUSE_GADGET_BLE_VIDEO=y\n")
         avatar.check_config("s3-video")
 
+    def test_the_configuration_the_image_is_built_from_is_checked(self):
+        # Your build's configuration can change while Muse draws: the candidate checks the copy it builds from.
+        self.copy_overlays()
+        cfg = self.root / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
+        cfg.parent.mkdir()
+        cfg.write_text("CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
+        copy = Path(tempfile.mkdtemp(dir=self.root))
+        built = []
+        with mock.patch.object(avatar, "copy_tree", lambda work: str(copy)), \
+                mock.patch.object(avatar, "build", lambda key, root=None: built.append(key) or (True, "")):
+            with self.assertRaises(avatar.Stop):
+                avatar.build_candidate(None, "s3-gadget", str(self.root))
+        self.assertEqual(built, [])
+
     def test_a_board_that_does_not_answer_gets_nothing_from_a_wrong_build(self):
         # Flashing firmware that chats onto a board that doesn't answer checks your build first.
         self.copy_overlays()
@@ -926,7 +940,7 @@ class KeptBuild(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         for name, value in (("open_board", self.no_answer), ("board_sh", self.board_sh),
-                            ("builds_here", lambda key: []), ("check_config", lambda key: None)):
+                            ("builds_here", lambda key: []), ("check_config", lambda key, root=None: None)):
             # (not your own builds in this tree)
             p = mock.patch.object(avatar, name, value)
             p.start()
