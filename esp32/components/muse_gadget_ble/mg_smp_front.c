@@ -358,9 +358,11 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
      * chunked string's chunks, 4 an array, 5 a map, 6 a tag; 0: the body itself, one item). */
     uint64_t left[MG_SMP_FRONT_MAX_DEPTH + 1];
     uint8_t kind[MG_SMP_FRONT_MAX_DEPTH + 1];
+    bool odd[MG_SMP_FRONT_MAX_DEPTH + 1];   /* an indefinite map holds a key without its value */
     int level = 0;
     left[0] = 1;
     kind[0] = 0;
+    odd[0] = false;
     /* Fails closed: anything it can't walk to the end is refused, so no decoder ever reads it (a length the 32-bit
      * target would truncate, #527's zcbor finding, included). */
     while (level > 0 || left[0] > 0) {
@@ -368,6 +370,9 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
             return false;   /* truncated: an item missing */
         }
         if (left[level] == UINT64_MAX && is_break(&c)) {
+            if (odd[level]) {
+                return false;   /* a map's break between a key and its value (the core refuses it too) */
+            }
             c.i++;
             level--;   /* the container ended (its own item was counted at its head) */
         } else {
@@ -388,6 +393,8 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
             }
             if (left[level] != UINT64_MAX) {
                 left[level]--;
+            } else if (kind[level] == 5) {
+                odd[level] = !odd[level];
             }
             if ((major == 2 || major == 3) && !indef) {
                 if (arg > c.n - c.i) {
@@ -405,6 +412,7 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
                 level++;
                 left[level] = items;
                 kind[level] = major;
+                odd[level] = false;
             }
         }
         while (level > 0 && left[level] == 0) {
