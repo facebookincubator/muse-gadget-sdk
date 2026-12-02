@@ -2492,6 +2492,9 @@ static void on_provision(const char *ssid, const char *password,
     vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone
     stack_monitor_record(NULL);
     muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
+    // The gate stays held until the restart, as after a setup reset: a reset
+    // started in the restart's wait would be cut short by it.
+    return;
 #endif
 #endif  // !CONFIG_MUSE_GADGET_BLE_STANDALONE
 
