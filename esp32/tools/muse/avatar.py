@@ -46,6 +46,7 @@ import collections
 import contextlib
 import fcntl
 import fnmatch
+import functools
 import glob
 import hashlib
 import json
@@ -144,7 +145,13 @@ def board_profiles(root=None):
     """board.sh's boards: alias -> (profile, build directory, overlays), as board.sh names them: the build
     directory before the build options (build-muse-PROFILE, -gadget with gadget=1, -ble with extra=...) and
     the sdkconfig files it loads, in order."""
-    with open(os.path.join(root or ROOT, "tools", "muse", "board.sh"), encoding="utf-8") as f:
+    path = os.path.join(root or ROOT, "tools", "muse", "board.sh")
+    return read_board_sh(path, os.stat(path).st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=None)
+def read_board_sh(path, mtime_ns):
+    with open(path, encoding="utf-8") as f:
         text = f.read()
     out = {}
     for alias, profile, rest in BOARD_LINE.findall(text):
@@ -524,23 +531,20 @@ def build_dir(key, root=ROOT):
     return profiles[key][1] + "".join(s for var, s in PROFILE_ENV if profile_on(var))
 
 
-def check_config(key, st=None):
+def check_config(key):
     """Stops if your build of key here, whose configuration the candidate takes, has been configured into
-    another firmware than key's profile (its board, its BLE gadget options), or than the board's "@status"
-    says it runs."""
+    another firmware than key's profile (its board, its BLE gadget options): running_board matched that
+    profile, not your configuration, to the board."""
     path = os.path.join(ROOT, build_dir(key), "sdkconfig")
     if not os.path.exists(path):
         return
     options = {"CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE"}
     for overlay in board_profiles()[key][2]:   # and the board's own: CONFIG_MUSE_BOARD_...=y
         options |= set(re.findall(r"^(CONFIG_MUSE_BOARD_\w+)=y", sdkconfig_text(os.path.join(ROOT, overlay)), re.M))
-    yours = {o: sdkconfig_value(path, o) for o in options}
-    if ({o: v == "y" for o, v in yours.items()} != {o: config(key, o) == "y" for o in options}
-            or st and not profile_fits(st, yours["CONFIG_MUSE_GADGET_BLE_AUDIO"],
-                                       yours["CONFIG_MUSE_GADGET_BLE_STANDALONE"])):
-        raise Stop(f"Your {build_dir(key)} build's configuration isn't {key}'s firmware"
-                   + (" or the one the board runs" if st else "") + " (its board or BLE gadget options differ), so "
-                   "it isn't built or flashed. Build and flash that board with tools/muse/board.sh first.", 2)
+    if {o: sdkconfig_value(path, o) == "y" for o in options} != {o: config(key, o) == "y" for o in options}:
+        raise Stop(f"Your {build_dir(key)} build's configuration isn't {key}'s firmware (its board or BLE gadget "
+                   "options differ), so it isn't built or flashed. Build and flash that board with "
+                   "tools/muse/board.sh first.", 2)
 
 
 def check_options(key):
@@ -1054,6 +1058,7 @@ def run(args):
                     st = None   # it gets flashed anyway; it needn't answer
                 elif args.board in CHAT_BOARDS and not args.no_flash:   # its Wi-Fi profile, which chats
                     check_options(args.board)
+                    check_config(args.board)
                     ok, out = build(args.board)
                     if not ok:
                         raise Stop(out + "\n\nThe firmware doesn't build.")
@@ -1069,7 +1074,7 @@ def run(args):
                     check_board(st)
         if key:
             check_options(key)
-            check_config(key, st)
+            check_config(key)
 
         if args.restore:
             made = restore(args.restore, key, work)

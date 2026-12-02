@@ -693,21 +693,36 @@ class SameConfiguration(unittest.TestCase):
 
     def test_your_build_configured_into_another_firmware_is_not_used(self):
         self.copy_overlays()
-        s3 = "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
         cfg = self.root / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
         cfg.parent.mkdir()
         board = "CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y\n"
-        for text, st in ((board + "# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n", self.status(s3, True)),
-                         # BLE-only: Wi-Fi off fits that too, but s3-gadget it isn't
-                         (board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n",
-                          self.status(s3, True, "off")),
-                         ("CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n", None)):
+        for text in (board + "# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n",             # BLE gadget code off
+                     board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n",   # BLE-only
+                     "CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n"):   # another board's
             cfg.write_text(text)
             with self.subTest(text=text), self.assertRaises(avatar.Stop):
-                avatar.check_config("s3-gadget", st)
+                avatar.check_config("s3-gadget")
         cfg.write_text(board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
-        avatar.check_config("s3-gadget", self.status(s3, True))
-        avatar.check_config("s3-gadget")   # a board that doesn't answer
+        avatar.check_config("s3-gadget")
+
+    def test_a_board_that_does_not_answer_gets_nothing_from_a_wrong_build(self):
+        # Flashing firmware that chats onto a board that doesn't answer checks your build first.
+        self.copy_overlays()
+        cfg = self.root / "build-muse-waveshare-s3-175c" / "sdkconfig"
+        cfg.parent.mkdir()
+        cfg.write_text("CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n")   # s3-gadget's
+        calls = []
+        for target, name, value in ((avatar, "need_sanitizers", lambda: None),
+                                    (avatar, "open_board", KeptBuild.no_answer),
+                                    (avatar, "board_sh", lambda *a, root=None: calls.append(a) or (True, "")),
+                                    (avatar.chat, "pick_port", lambda: "PORT0"),
+                                    (avatar.time, "sleep", lambda secs: None)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with self.assertRaises(avatar.Stop):
+            avatar.run(argparse.Namespace(port=None, board="s3", edit=None, reply=None, restore=None, no_flash=False))
+        self.assertEqual(calls, [])
 
     def test_a_build_with_other_options_is_not_dropped(self):
         self.mine("build-muse-waveshare-s3-175c-apps")
@@ -892,7 +907,7 @@ class KeptBuild(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         for name, value in (("open_board", self.no_answer), ("board_sh", self.board_sh),
-                            ("builds_here", lambda key: []), ("check_config", lambda key, st: None)):
+                            ("builds_here", lambda key: []), ("check_config", lambda key: None)):
             # (not your own builds in this tree)
             p = mock.patch.object(avatar, name, value)
             p.start()

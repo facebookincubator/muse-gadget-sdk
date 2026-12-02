@@ -510,7 +510,9 @@ bool muse_apps_vm_file_write(const char *path, const uint8_t *data, size_t len, 
     char ctype[MUSE_APPS_VM_UPLOAD_TYPE_CAP], boundary[MUSE_APPS_VM_BOUNDARY_CAP];
     muse_apps_vm_upload_type(ctype, sizeof(ctype), boundary, sizeof(boundary));
     size_t head_cap = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA;
-    char *reply = malloc(WRITE_REPLY), *head = malloc(head_cap), tail[MUSE_APPS_VM_BOUNDARY_CAP + 8];
+    char tail[MUSE_APPS_VM_BOUNDARY_CAP + 8];
+    char *reply = malloc(WRITE_REPLY);
+    char *head = malloc(head_cap);
     if (!reply || !head) {
         free(reply);
         free(head);
