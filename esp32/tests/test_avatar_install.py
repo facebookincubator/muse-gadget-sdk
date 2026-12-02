@@ -107,7 +107,21 @@ def render_once(src, out):
     return made
 
 
+SANITIZERS_CHECK, NEED_SANITIZERS = avatar.sanitizers_missing, avatar.need_sanitizers
+SANITIZERS_MISSING = SANITIZERS_CHECK()   # this computer's answer, before the tests patch anything
+
+
+def skip_without_sanitizers():
+    """avatar.py checks no renderer where AddressSanitizer and UBSan can't run (WithoutSanitizers tests that
+    everywhere): there, a test that gets as far as a renderer's check skips."""
+    raise unittest.SkipTest(f"no AddressSanitizer and UBSan here, so avatar.py checks no renderer: {SANITIZERS_MISSING}")
+
+
 def setUpModule():
+    if SANITIZERS_MISSING:
+        patcher = mock.patch.object(avatar, "need_sanitizers", skip_without_sanitizers)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
     for target, name, value in ((avatar, "subprocess", CheckedOnce()), (avatar.make_gifs, "render", render_once)):
         patcher = mock.patch.object(target, name, value)
         patcher.start()
@@ -310,6 +324,45 @@ class Installing(unittest.TestCase):
         with self.assertRaises(avatar.Stop):
             avatar.make_avatar(None, None, fenced(NO_BUILD))
         self.assertEqual([n for n in os.listdir(self.dir) if n.endswith(avatar.TMP_SUFFIX)], [])
+
+
+class WithoutSanitizers(unittest.TestCase):
+    """Where AddressSanitizer and UBSan can't run, out-of-bounds writes can't be looked for: no renderer is taken,
+    nothing goes to Muse to fix, and the tool says which runtime is missing."""
+
+    MISSING = "libasan_preinit.o is missing or doesn't run here (/usr/bin/ld: cannot find libasan_preinit.o)"
+
+    def setUp(self):
+        Installing.setUp(self)
+        for name, value in (("sanitizers_missing", lambda: self.MISSING), ("need_sanitizers", NEED_SANITIZERS)):
+            patcher = mock.patch.object(avatar, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    assertUntouched = Installing.assertUntouched
+    active_text = Installing.active_text
+
+    def test_a_good_renderer_is_not_taken(self):
+        board = FakeBoard()
+        with self.assertRaises(avatar.Stop) as stop:
+            avatar.make_avatar(board, None, fenced(GOOD_B))
+        self.assertIn("libasan_preinit.o", str(stop.exception))
+        self.assertEqual(board.sent, [])   # not Muse's to fix
+        self.assertUntouched()
+
+    def test_it_stops_before_asking_muse(self):
+        opened = mock.patch.object(avatar.chat, "pick_port", side_effect=AssertionError("asked the board"))
+        with opened, self.assertRaises(avatar.Stop) as stop:
+            avatar.run(argparse.Namespace(port=None, board=None, edit=None, reply=None, restore=None, no_flash=False))
+        self.assertIn("libasan_preinit.o", str(stop.exception))
+
+    def test_the_check_names_the_missing_runtime(self):
+        def run(cmd, *args, **kwargs):   # a linker without the runtime, as GCC's without libasan says it
+            return subprocess.CompletedProcess(cmd, 1, "", "/usr/bin/ld: cannot find libasan_preinit.o: No such "
+                                                           "file or directory\ncollect2: error: ld returned 1\n")
+        with mock.patch.object(avatar, "_sanitizers", []), mock.patch.object(avatar, "subprocess", mock.Mock(run=run)):
+            missing = SANITIZERS_CHECK()
+        self.assertIn("libasan_preinit.o", missing)
 
 
 class FirmwareBuild(unittest.TestCase):
@@ -549,9 +602,57 @@ class SameConfiguration(unittest.TestCase):
         self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_every_board_has_a_build_dir(self):
-        for key in sorted(set(avatar.BOARDS.values())):
+        for key in sorted({a for b in avatar.BOARDS.values() for a in avatar.family(b)}):
             with self.subTest(board=key):
                 self.assertTrue(avatar.build_dir(key).startswith("build-muse-"))
+
+    def test_every_profiles_build_dir_follows_board_sh(self):
+        # board.sh's own case lines and base directory code, run in bash for each of its boards: build_dir names
+        # the directory board.sh builds in, its BLE gadget profiles' (-gadget, -ble) too, and misses none of them.
+        board = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        start = board.index("case $board in")
+        cases = board[start:board.index("\nesac\n", start) + 6]
+        base = re.search(r'^if \[ -n "\$\{extra:-\}" \]; then\n.*?^fi\n', board, re.M | re.S).group(0)
+        usage = re.search(r"board=\$\{2:\?([^}]*)\}", board).group(1).split("|")
+        self.assertEqual(sorted(avatar.board_profiles()), sorted(usage))
+        script = "set -u\nwhile read -r board; do (gadget=; extra=\n" + cases + base + 'echo "$B"); done\n'
+        out = subprocess.run(["bash", "-c", script], input="\n".join(usage) + "\n", capture_output=True, text=True,
+                             env={"PATH": os.environ["PATH"]}, check=True).stdout.split()
+        self.assertEqual(out, [avatar.build_dir(b) for b in usage])
+        self.assertIn("build-muse-waveshare-s3-175c-gadget", out)
+        self.assertIn("build-muse-waveshare-s3-175c-ble", out)
+
+    @staticmethod
+    def status(name, ble):
+        """The board's "@status": a BLE gadget profile's has the reply queue's counts."""
+        return {"board": name, "chat": True, "device": {}, **({"replies": {"queued": 0}} if ble else {})}
+
+    def test_the_running_profile_is_kept(self):
+        s3 = "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
+        self.assertEqual(avatar.running_board(self.status(s3, False)), "s3")
+        self.assertEqual(avatar.running_board(self.status("Seeed SenseCAP Watcher", False)), "watcher")
+        self.assertEqual(avatar.running_board(self.status("M5Stack StopWatch", True)), "stopwatch-video")
+        self.assertEqual(avatar.running_board(self.status(s3, True), "s3-video"), "s3-video")
+        with self.assertRaises(avatar.Stop) as stop:   # two BLE profiles, no build of either here: it asks
+            avatar.running_board(self.status(s3, True))
+        self.assertIn("s3-gadget or s3-video", str(stop.exception))
+        self.mine("build-muse-waveshare-s3-175c-gadget")
+        self.assertEqual(avatar.running_board(self.status(s3, True)), "s3-gadget")   # the one you built
+        for st, asked in ((self.status(s3, True), "s3"), (self.status(s3, True), "aipi"),
+                          (self.status(s3, False), "s3-gadget")):   # never another profile, even asked
+            with self.subTest(asked=asked), self.assertRaises(avatar.Stop):
+                avatar.running_board(st, asked)
+
+    def test_a_build_with_other_options_is_not_dropped(self):
+        self.mine("build-muse-waveshare-s3-175c-apps")
+        with self.assertRaises(avatar.Stop) as stop:   # only your apps build here: the board may run apps
+            avatar.check_options("s3")
+        self.assertIn("MUSE_APPS=1", str(stop.exception))
+        with mock.patch.dict(os.environ, {"MUSE_APPS": "1"}):
+            avatar.check_options("s3")
+        self.mine("build-muse-waveshare-s3-175c")
+        avatar.check_options("s3")
+        avatar.check_options("s3-gadget")   # no build of it here: from the defaults, as a first build
 
     def test_the_flash_command_names_the_build_options(self):
         with mock.patch.dict(os.environ, {"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}):
@@ -722,7 +823,8 @@ class KeptBuild(unittest.TestCase):
             p = mock.patch.object(avatar.chat, name, value)
             p.start()
             self.addCleanup(p.stop)
-        for name, value in (("open_board", self.no_answer), ("board_sh", self.board_sh)):
+        for name, value in (("open_board", self.no_answer), ("board_sh", self.board_sh),
+                            ("builds_here", lambda key: [])):   # not your own builds in this tree
             p = mock.patch.object(avatar, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -833,6 +935,14 @@ class KeptBuild(unittest.TestCase):
         flashes = [(args, root) for args, root, _ in self.calls if args[0] == "flash"]
         self.assertEqual(flashes, [(("flash", "s3", "PORT0"), kept)])
         self.assertFalse(os.path.exists(kept))
+
+    def test_a_ble_gadget_gets_its_own_profile_back(self):
+        st = SameConfiguration.status("M5Stack StopWatch", True)
+        with mock.patch.object(avatar, "open_board", lambda port: (mock.Mock(), st)):
+            avatar.run(argparse.Namespace(port=None, board=None, edit=None, reply=self.reply, restore=None,
+                                          no_flash=False))
+        self.assertEqual([args for args, _, _ in self.calls], [("build", "stopwatch-video"),
+                                                                ("flash", "stopwatch-video", "PORT0")])
 
     def test_a_failed_flash_keeps_the_build_and_points_at_it(self):
         self.flash_result = (False, "port busy")

@@ -234,7 +234,8 @@ board-defined descriptors against well-known definitions.
 background task (PSRAM stack). It runs requests in order, using at most two
 of Link's three slots: a chat subscription plus another request. Requests
 carry `x-request-id` and `x-app-id`; refusals log status and the start of the
-body. State files are written whole in one request. Chat holds eight
+body. State files are written whole in one multipart `POST /fs/upload`, the
+gadget's write route (`/fs/write` is the owner's). Chat holds eight
 messages (about 70 KB of the budget), with one unread `CHAT_TEXT` at a time.
 
 Installed apps use the 2 MB `apps` LittleFS partition, up to 24 apps. Each
@@ -283,7 +284,8 @@ install, with `--id`, `--name`, `--icon`, `--color` overrides. `--run ID`,
 `--remove ID`, `--list`, `--launcher` and `--key` drive the remaining app
 controls. `--files`, `--file-put PATH`, `--file-upload FILE` (USB up to
 256 KB), `--file-remove NAME` drive files. `--put PATH APP` writes to the
-VM with gadget credentials. `--stop`, `--status`, `--logs`, `--api`
+VM with gadget credentials (`POST /fs/upload`), only in an app's folder
+(`workspace/gadgets/apps/<name>/`). `--stop`, `--status`, `--logs`, `--api`
 (`--out api.capabilities.json` for `build.py --capabilities`) and `--event TYPE,A,B` support
 bench checks. `include/muse_apps.h` lists console lines, including
 `app.press=talk|second,down|up` for simulated button edges.

@@ -17,9 +17,9 @@
 /*
  * The API's file_read and state_* groups: files on Muse's VM, through the VM
  * worker (muse_apps_vm.h). Reads are GET /fs/raw/ Range requests of at most a
- * frame each; a state file is written whole in one POST /fs/write, its body
- * sent in pieces, so a save replaces the last one or fails without leaving
- * half a file.
+ * frame each; a state file is written whole in one POST /fs/upload (the
+ * gadget's file write), its body sent in pieces, so a save replaces the last
+ * one or fails without leaving half a file.
  */
 
 #include <stdio.h>
@@ -28,7 +28,6 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "mbedtls/base64.h"
 #include "muse_apps_flash.h"
 #include "muse_apps_priv.h"
 #include "muse_apps_vm.h"
@@ -374,21 +373,22 @@ int32_t gadget_state_load(wasm_exec_env_t env, const char *name, void *buf, uint
     return start_read(env, j, buf);
 }
 
-/* ---- state_save: one POST /fs/write ---- */
+/* ---- state_save: one POST /fs/upload ---- */
 
 typedef struct {
     int32_t op;
     char name[NAME_CHARS + 1];
     uint32_t gen;               /* the app's, for its quota */
     size_t data_len, len;
-    char body[];                /* the request's JSON: the data is copied in, base64 */
+    char content_type[MUSE_APPS_VM_UPLOAD_TYPE_CAP];
+    char body[];                /* the request's multipart body, the data copied in */
 } save_job_t;
 
 static void save_run(void *arg)
 {
     save_job_t *j = arg;
-    muse_apps_fetch_t f = {.verb = "POST", .path = "/fs/write", .json = true, .body = j->body,
-                           .body_len = j->len, .timeout_ms = WRITE_TIMEOUT_MS};
+    muse_apps_fetch_t f = {.verb = "POST", .path = "/fs/upload", .json = true, .body = j->body,
+                           .body_len = j->len, .content_type = j->content_type, .timeout_ms = WRITE_TIMEOUT_MS};
     int status = muse_apps_vm_fetch(&f);
     bool ok = status >= 200 && status < 300;
     /* Every write's status, so a refusal's cause shows (the error body is in the log too). */
@@ -426,24 +426,20 @@ int32_t gadget_state_save(wasm_exec_env_t env, const char *name, const void *dat
     if (!muse_link_req_ready()) {
         return GADGET_ERR_OFFLINE;
     }
-    size_t b64 = 4 * ((data_len + 2) / 3) + 1;
-    size_t cap = 6 * strlen(path) + b64 + 128;
-    save_job_t *j = heap_caps_malloc(sizeof(*j) + cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t head = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA, tail = MUSE_APPS_VM_BOUNDARY_CAP + 8;
+    save_job_t *j = heap_caps_malloc(sizeof(*j) + head + data_len + tail, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!j) {
         return GADGET_ERR_NO_MEMORY;
     }
-    /* All three booleans, every time: the VM requires them. */
-    char *o = j->body;
-    o += sprintf(o, "{\"path\":\"");
-    o += muse_apps_vm_json_escape(o, path, strlen(path));
-    o += sprintf(o, "\",\"data_base64\":\"");
-    size_t olen = 0;
+    char boundary[MUSE_APPS_VM_BOUNDARY_CAP];
+    muse_apps_vm_upload_type(j->content_type, sizeof(j->content_type), boundary, sizeof(boundary));
+    size_t n = muse_apps_vm_upload_head(j->body, head, boundary, path);
     if (data_len) {
-        mbedtls_base64_encode((unsigned char *)o, b64, &olen, data, data_len);
+        memcpy(j->body + n, data, data_len);
     }
-    o += olen;
-    o += sprintf(o, "\",\"overwrite\":true,\"append\":false,\"create_parent\":true}");
-    j->len = (size_t)(o - j->body);
+    n += data_len;
+    n += muse_apps_vm_upload_tail(j->body + n, tail, boundary);
+    j->len = n;
     j->data_len = data_len;
     snprintf(j->name, sizeof(j->name), "%s", name);
     j->gen = s_sizes_gen;   /* moves only on this task */
