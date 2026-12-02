@@ -1246,6 +1246,33 @@ def test_freebsd_proxy_none_removes_the_saved_proxy(tmp_path):
     assert "connects directly" in result.stdout
 
 
+def run_as_root_with_proxy(tmp_path, uid, elevate="sudo"):
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ if [ "$1" = -u ]; then echo {uid}; else command id "$@"; fi; }}
+sudo() {{ shift; "$@"; }}   # --preserve-env=...: the kept variables reach the command
+ELEVATE={elevate}
+PROXY="{PROXY}" NO_PROXY_HOSTS="localhost"
+as_root sh -c 'echo "proxy=$https_proxy/$http_proxy no_proxy=$no_proxy"'
+"""
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                          env={k: v for k, v in os.environ.items() if "proxy" not in k.lower()})
+
+
+@pytest.mark.parametrize("uid", [0, 1000])
+def test_root_commands_get_the_proxy(tmp_path, uid):
+    # Run as root (sudo bash install.sh) as well as through sudo.
+    result = run_as_root_with_proxy(tmp_path, uid)
+    assert result.returncode == 0, result.stderr
+    assert f"proxy={PROXY}/{PROXY} no_proxy=localhost" in result.stdout
+
+
+def test_a_proxy_is_never_handed_to_doas(tmp_path):
+    result = run_as_root_with_proxy(tmp_path, 1000, elevate="doas")
+    assert result.returncode != 0
+    assert "proxy=" not in result.stdout and "doas" in result.stderr
+
+
 # --- BlueZ on OpenRC ---------------------------------------------------------
 
 def turn_off_bluez_battery_openrc(tmp_path, text=None):

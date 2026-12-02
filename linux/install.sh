@@ -154,17 +154,22 @@ pick_elevate() {
 # --preserve-env, and the command line is the only other way through, so a
 # proxied install under doas is refused rather than leaked.
 as_root() {
-    if [ "$(id -u)" -eq 0 ]; then "$@"; return; fi
-    pick_elevate
-    if [ -z "${PROXY:-}" ]; then "$ELEVATE" "$@"; return; fi
-    if [ "$ELEVATE" = doas ]; then
-        die "a proxy cannot be handed to root commands through doas. Run this installer as root, or install sudo, to use --proxy here."
+    if [ "$(id -u)" -ne 0 ]; then
+        pick_elevate
+        if [ -n "${PROXY:-}" ] && [ "$ELEVATE" = doas ]; then
+            die "a proxy cannot be handed to root commands through doas. Run this installer as root, or install sudo, to use --proxy here."
+        fi
     fi
+    if [ -z "${PROXY:-}" ]; then
+        if [ "$(id -u)" -eq 0 ]; then "$@"; else "$ELEVATE" "$@"; fi
+        return
+    fi
+    # Run as root, the installer still hands the proxy to what it runs.
     (
         keep=http_proxy,https_proxy
         export http_proxy="$PROXY" https_proxy="$PROXY"
         if [ -n "${NO_PROXY_HOSTS:-}" ]; then export no_proxy="$NO_PROXY_HOSTS"; keep+=,no_proxy; fi
-        sudo --preserve-env="$keep" "$@"
+        if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo --preserve-env="$keep" "$@"; fi
     )
 }
 
