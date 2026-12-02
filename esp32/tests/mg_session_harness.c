@@ -1231,6 +1231,21 @@ static void test_sealed_clear(void)
     write_bytes(f2, sizeof(f2));
     pump_all();
     CHECK(proof_clears == 1 && stores == before && !holds_token);
+    /* An abort drops a clear arriving (its counter used): an update then goes as ever. */
+    setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
+    proof_clears = 0;
+    encrypted = false;
+    prove();
+    s_hello(65536, 65536);
+    memset(cl, 0, sizeof(cl));
+    CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, cl, 1) == MGSEAL_OK);
+    memcpy(f1 + MG_SESSION_FIRST_HEADER, cl, 10);
+    write_bytes(f1, sizeof(f1));
+    uint8_t ab[2] = { mg_command_session, mg_session_abort };
+    write_bytes(ab, sizeof(ab));
+    before = stores;
+    s_update(PAIR, 247);
+    CHECK(stores == before + 1 && proof_clears == 0 && proto.session.hello);
     /* A clear refused (a wrong tag) starts no refusal: an update in the same session is stored. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;
@@ -1382,6 +1397,10 @@ static void test_sealed_clear_async(void)
         encrypted = false;
         prove();
         s_hello(65536, 65536);
+        if (erased) {
+            state(mg_session_state_open, 1);   /* an open session: its data below */
+            pump_all();
+        }
         nnotes = 0;
         s_clear(0, false);
         CHECK(async_starts == 1 && proof_clears == 0 && nnotes == 0 && proto.session.hello);
@@ -1389,6 +1408,15 @@ static void test_sealed_clear_async(void)
         write_bytes(st, sizeof(st));
         CHECK(nnotes == 1 && is_error(0, mg_error_code_invalid_value));
         nnotes = 0;
+        if (erased) {
+            /* Data from an open session while the erase runs: refused at its end, its credit back. */
+            static uint8_t msg[32];
+            memset(msg, 0x2a, sizeof(msg));
+            as_envelope(msg, sizeof(msg));
+            s_send(msg, sizeof(msg), 247);
+            CHECK(is_error(0, mg_error_code_invalid_value) && credit_in(0) == sizeof(msg) + MGSEAL_OVERHEAD);
+            nnotes = 0;
+        }
         /* Credit still counts while the erase runs (the answer may wait for it): no error, and it's added. */
         uint32_t credit_before = proto.session.send_credit;
         uint8_t cr[6] = { mg_command_session, mg_session_credit, 0, 0, 0x10, 0 };

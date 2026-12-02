@@ -1813,9 +1813,10 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     }
     const uint8_t *p = a + 1;
     size_t pn = n - 1;
-    if ((s->clearing || s->clr_erasing) && a[0] != mg_session_hello && a[0] != mg_session_credit) {
+    if ((s->clearing || s->clr_erasing) && a[0] != mg_session_hello && a[0] != mg_session_credit
+        && a[0] != mg_session_data) {
         /* The session ends once the clear's answer is out. Credit still counts: the answer, or the data message
-         * part way out before it, may be waiting for it. */
+         * part way out before it, may be waiting for it. Data is refused at its end, its credit back (on_data). */
         send_error(s, mg_error_code_invalid_value);
         mg_session_pump(s);
         return;
@@ -1843,6 +1844,9 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     case mg_session_abort:
         if (!s->hello) {
             send_error(s, mg_error_code_invalid_value);
+        } else if (!s->in_total && s->clr_in) {
+            s->clr_in = false;   /* a clear in fragments: dropped, its counter used (as layer 2) */
+            mg_token_proof_wipe(s->clr, sizeof(s->clr));
         } else {
             drop_in(s, 0);
         }
