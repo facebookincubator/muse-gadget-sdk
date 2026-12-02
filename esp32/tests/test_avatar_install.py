@@ -114,7 +114,8 @@ SANITIZERS_MISSING = SANITIZERS_CHECK()   # this computer's answer, before the t
 def skip_without_sanitizers():
     """avatar.py checks no renderer where AddressSanitizer and UBSan can't run (WithoutSanitizers tests that
     everywhere): there, a test that gets as far as a renderer's check skips."""
-    raise unittest.SkipTest(f"no AddressSanitizer and UBSan here, so avatar.py checks no renderer: {SANITIZERS_MISSING}")
+    raise unittest.SkipTest("no AddressSanitizer and UBSan here, so avatar.py checks no renderer: "
+                            + SANITIZERS_MISSING)
 
 
 def setUpModule():
@@ -622,12 +623,21 @@ class SameConfiguration(unittest.TestCase):
         base = re.search(r'^if \[ -n "\$\{extra:-\}" \]; then\n.*?^fi\n', board, re.M | re.S).group(0)
         usage = re.search(r"board=\$\{2:\?([^}]*)\}", board).group(1).split("|")
         self.assertEqual(sorted(avatar.board_profiles()), sorted(usage))
-        script = "set -u\nwhile read -r board; do (gadget=; extra=\n" + cases + base + 'echo "$B"); done\n'
+        lines = board.splitlines()   # and the overlays it loads, which config() reads
+        overlays = "\n".join(l for l in lines if l.startswith('defaults="sdkconfig.defaults;')
+                             or l.startswith('[ -n "${extra:-}" ] && [ -f "devices/sdkconfig.muse-$profile-$extra" ]'))
+        self.assertEqual(overlays.count("\n"), 1)
+        script = ("set -u\nwhile read -r board; do (gadget=; extra=\n" + cases + base + overlays
+                  + '\necho "$B $defaults"); done\n')
         out = subprocess.run(["bash", "-c", script], input="\n".join(usage) + "\n", capture_output=True, text=True,
-                             env={"PATH": os.environ["PATH"]}, check=True).stdout.split()
-        self.assertEqual(out, [avatar.build_dir(b) for b in usage])
-        self.assertIn("build-muse-waveshare-s3-175c-gadget", out)
-        self.assertIn("build-muse-waveshare-s3-175c-ble", out)
+                             cwd=ROOT, env={"PATH": os.environ["PATH"]}, check=True).stdout.splitlines()
+        self.assertEqual([line.split()[0] for line in out], [avatar.build_dir(b) for b in usage])
+        def here(files):   # board.sh loads an optional overlay only if it's there
+            return [f for f in files if (ROOT / f).exists()]
+        self.assertEqual([here(line.split()[1].split(";")) for line in out],
+                         [here(avatar.board_profiles()[b][2]) for b in usage])
+        self.assertIn("build-muse-waveshare-s3-175c-gadget", out[usage.index("s3-gadget")])
+        self.assertIn("devices/sdkconfig.muse-video-ble", out[usage.index("s3-video")])
 
     def copy_overlays(self):
         """The profiles' sdkconfig overlays, which say what each one builds, into this tree."""
@@ -686,14 +696,18 @@ class SameConfiguration(unittest.TestCase):
         s3 = "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
         cfg = self.root / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
         cfg.parent.mkdir()
-        cfg.write_text("# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n")   # switched off since the board was flashed
-        with self.assertRaises(avatar.Stop):
-            avatar.check_config("s3-gadget", self.status(s3, True))
-        cfg.write_text("CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n")
-        with self.assertRaises(avatar.Stop):   # BLE-only now: Wi-Fi off fits that too, but s3-gadget it isn't
-            avatar.check_config("s3-gadget", self.status(s3, True, "off"))
-        cfg.write_text("CONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
+        board = "CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y\n"
+        for text, st in ((board + "# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n", self.status(s3, True)),
+                         # BLE-only: Wi-Fi off fits that too, but s3-gadget it isn't
+                         (board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n",
+                          self.status(s3, True, "off")),
+                         ("CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n", None)):
+            cfg.write_text(text)
+            with self.subTest(text=text), self.assertRaises(avatar.Stop):
+                avatar.check_config("s3-gadget", st)
+        cfg.write_text(board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
         avatar.check_config("s3-gadget", self.status(s3, True))
+        avatar.check_config("s3-gadget")   # a board that doesn't answer
 
     def test_a_build_with_other_options_is_not_dropped(self):
         self.mine("build-muse-waveshare-s3-175c-apps")

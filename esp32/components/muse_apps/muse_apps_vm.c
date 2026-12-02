@@ -456,7 +456,7 @@ static int send_pieces(int64_t id, const uint8_t *data, size_t len, bool end, in
     return 1;
 }
 
-// POSTs a body of n parts, in pieces under the session's 8 KB, and waits for the reply, which goes
+// POSTs a body of n parts (send_pieces) and waits for the reply, which goes
 // in reply (NUL-terminated, cut short if longer): a refusal's body too. Returns the status as
 // get_range() does.
 static int post_parts(const char *route, const char *content_type, const uint8_t *const *parts, const size_t *lens,

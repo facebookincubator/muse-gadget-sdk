@@ -54,7 +54,7 @@ typedef struct {
     const char *range;            /* a Range header's value, or NULL */
     bool json;                    /* Accept: application/json (the routes that answer JSON) */
     bool ndjson;                  /* Accept: application/x-ndjson */
-    const void *body;             /* or NULL */
+    const void *body;             /* the request's body, or NULL */
     const char *content_type;     /* the body's, or NULL for JSON */
     size_t body_len;
     uint8_t *reply;

@@ -153,20 +153,25 @@ def board_profiles(root=None):
         overlays = ["sdkconfig.defaults", "devices/sdkconfig.muse", f"devices/sdkconfig.muse-{profile}"]
         overlays += [f"devices/sdkconfig.muse-{profile}-gadget"] if gadget else []
         if extra:
-            overlays += [f"devices/sdkconfig.muse-{extra.group(1)}", f"devices/sdkconfig.muse-{profile}-{extra.group(1)}"]
+            overlays += [f"devices/sdkconfig.muse-{extra.group(1)}",
+                         f"devices/sdkconfig.muse-{profile}-{extra.group(1)}"]
         out[alias] = (profile, f"build-muse-{profile}{'-ble' if extra else '-gadget' if gadget else ''}", overlays)
     return out
 
 
-def sdkconfig_value(path, name, value=None):
-    """The Kconfig option `name` as the sdkconfig (or overlay) at `path` sets it, else `value`."""
+def sdkconfig_text(path):
+    """The sdkconfig (or overlay) at `path`, or "" if there's none: board.sh skips an optional one."""
     try:
         with open(path, encoding="utf-8") as f:
-            for line in f:
-                m = re.match(rf"^{name}=(\S*)|^# {name} is not set", line)
-                value = (m.group(1) or "n") if m else value
+            return f.read()
     except OSError:
-        pass   # an optional overlay board.sh skips when it isn't there
+        return ""
+
+
+def sdkconfig_value(path, name, value=None):
+    """The Kconfig option `name` as the sdkconfig (or overlay) at `path` sets it, else `value`."""
+    for m in re.finditer(rf"^{name}=(\S*)|^# {name} is not set", sdkconfig_text(path), re.M):
+        value = m.group(1) or "n"
     return value
 
 
@@ -193,9 +198,9 @@ def family(key):
 
 def builds_here(key):
     """Your builds of board.sh's key here: build_dir's name for it under any build options, with an sdkconfig."""
-    base = board_profiles()[key][1]   # the power diagnostic's never shows the avatar: not one of yours here
+    base = board_profiles()[key][1]
     name = re.compile(re.escape(base) + "".join(f"(?:{re.escape(s)})?" for v, s in PROFILE_ENV
-                                                if v != "MUSE_POWER_TEST") + "$")
+                                                if v != "MUSE_POWER_TEST") + "$")   # never shows the avatar
     return sorted(d for d in os.listdir(ROOT) if name.match(d) and os.path.isfile(os.path.join(ROOT, d, "sdkconfig")))
 
 
@@ -208,7 +213,8 @@ def running_board(st, asked=None):
     if name not in BOARDS:
         if asked:
             raise Stop(f"The board says it's a {name}, which this tool doesn't build for, so {asked}'s firmware "
-                       "isn't flashed onto it. To only build that firmware, use --reply or --restore with --no-flash.", 2)
+                       "isn't flashed onto it. To only build that firmware, use --reply or --restore with "
+                       "--no-flash.", 2)
         return None
     ble = "replies" in st
     fits = [a for a in family(BOARDS[name]) if profile_fits(st, config(a, "CONFIG_MUSE_GADGET_BLE_AUDIO"),
@@ -518,18 +524,23 @@ def build_dir(key, root=ROOT):
     return profiles[key][1] + "".join(s for var, s in PROFILE_ENV if profile_on(var))
 
 
-def check_config(key, st):
+def check_config(key, st=None):
     """Stops if your build of key here, whose configuration the candidate takes, has been configured into
-    another firmware than key's profile, or than the board's "@status" says it runs (BLE gadget code
-    switched off, say)."""
+    another firmware than key's profile (its board, its BLE gadget options), or than the board's "@status"
+    says it runs."""
     path = os.path.join(ROOT, build_dir(key), "sdkconfig")
-    options = ("CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE")
-    yours = [sdkconfig_value(path, o) for o in options]
-    if os.path.exists(path) and ([v == "y" for v in yours] != [config(key, o) == "y" for o in options]
-                                 or not profile_fits(st, *yours)):
-        raise Stop(f"Your {build_dir(key)} build's configuration isn't the firmware the board runs (its BLE gadget "
-                   "options differ), so it isn't built or flashed. Build and flash that board with "
-                   "tools/muse/board.sh first.", 2)
+    if not os.path.exists(path):
+        return
+    options = {"CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE"}
+    for overlay in board_profiles()[key][2]:   # and the board's own: CONFIG_MUSE_BOARD_...=y
+        options |= set(re.findall(r"^(CONFIG_MUSE_BOARD_\w+)=y", sdkconfig_text(os.path.join(ROOT, overlay)), re.M))
+    yours = {o: sdkconfig_value(path, o) for o in options}
+    if ({o: v == "y" for o, v in yours.items()} != {o: config(key, o) == "y" for o in options}
+            or st and not profile_fits(st, yours["CONFIG_MUSE_GADGET_BLE_AUDIO"],
+                                       yours["CONFIG_MUSE_GADGET_BLE_STANDALONE"])):
+        raise Stop(f"Your {build_dir(key)} build's configuration isn't {key}'s firmware"
+                   + (" or the one the board runs" if st else "") + " (its board or BLE gadget options differ), so "
+                   "it isn't built or flashed. Build and flash that board with tools/muse/board.sh first.", 2)
 
 
 def check_options(key):
@@ -1003,7 +1014,8 @@ def main():
     ap.add_argument("--board", choices=sorted({a for b in BOARDS.values() for a in family(b)}),
                     help="the board, if it doesn't answer yet: flashes s3, s3-18, aipi, box3, sticks3, stopwatch, cores3, core2, rorolee or watcher firmware with serial "
                          "chat first, or with --reply or --restore, the firmware to build; for a board that "
-                         "answers, which of its firmware profiles it runs (s3-gadget or s3-video), when that can't be told")
+                         "answers, which of its firmware profiles it runs (s3-gadget or s3-video), when that "
+                         "can't be told")
     ap.add_argument("--edit", metavar="CHANGE", help="ask Muse to change the avatar you have, not redraw it")
     ap.add_argument("--reply", metavar="FILE", help="use this reply from Muse instead of asking through the board")
     ap.add_argument("--no-flash", action="store_true", help="stop after building the firmware, and keep the build to flash")
@@ -1057,8 +1069,7 @@ def run(args):
                     check_board(st)
         if key:
             check_options(key)
-            if st:
-                check_config(key, st)
+            check_config(key, st)
 
         if args.restore:
             made = restore(args.restore, key, work)

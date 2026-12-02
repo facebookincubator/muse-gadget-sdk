@@ -82,15 +82,14 @@ static state_size_t *size_entry(const char *name, bool make)
     return NULL;
 }
 
-/* Room for name at len bytes: 0, or GADGET_ERR_TOO_LARGE, ERR_LIMIT or
- * ERR_NO_MEMORY. It's counted as a save in flight (sizes_saved), and *prev
- * is the count it replaced (sizes_unsave). */
-static int32_t sizes_take(const char *name, size_t len, uint32_t *prev)
+/* The table, made by the app's first state save or load (on its task, so a load
+ * before any save counts too). False without memory. */
+static bool sizes_ready(void)
 {
     if (!s_sizes) {
         state_size_t *t = muse_apps_calloc(STATE_NAMES, sizeof(state_size_t));
         if (!t) {
-            return GADGET_ERR_NO_MEMORY;
+            return false;
         }
         taskENTER_CRITICAL(&s_sizes_mux);
         if (!s_sizes) {
@@ -99,6 +98,17 @@ static int32_t sizes_take(const char *name, size_t len, uint32_t *prev)
         }
         taskEXIT_CRITICAL(&s_sizes_mux);
         muse_apps_free(t);
+    }
+    return true;
+}
+
+/* Room for name at len bytes: 0, or GADGET_ERR_TOO_LARGE, ERR_LIMIT or
+ * ERR_NO_MEMORY. It's counted as a save in flight (sizes_saved), and *prev
+ * is the count it replaced (sizes_unsave). */
+static int32_t sizes_take(const char *name, size_t len, uint32_t *prev)
+{
+    if (!sizes_ready()) {
+        return GADGET_ERR_NO_MEMORY;
     }
     int32_t r = 0;
     taskENTER_CRITICAL(&s_sizes_mux);
@@ -353,6 +363,9 @@ int32_t gadget_state_load(wasm_exec_env_t env, const char *name, void *buf, uint
 {
     if (!valid_name(name) || !buf || !buf_size) {
         return GADGET_ERR_ARG;
+    }
+    if (!sizes_ready()) {   /* the loaded file's size counts against state_bytes */
+        return GADGET_ERR_NO_MEMORY;
     }
     read_job_t *j = heap_caps_calloc(1, sizeof(*j), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!j) {
