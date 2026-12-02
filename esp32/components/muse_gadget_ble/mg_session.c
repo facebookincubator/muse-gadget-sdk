@@ -1641,8 +1641,8 @@ static void on_credentials_update(mg_session_t *s, const uint8_t *p, size_t n)
             return;
         }
         uint32_t max = s->sealed ? MGSEAL_OVERHEAD + MG_SESSION_MAX_CREDENTIALS : MG_SESSION_MAX_CREDENTIALS;
-        if (s->cred_in || s->clr_in || total == 0 || total > max || (s->sealed && total <= MGSEAL_OVERHEAD)) {
-            drop_cred_in(s);   /* clr_in: none staged under a clear arriving (as layer 2) */
+        if (s->cred_in || total == 0 || total > max || (s->sealed && total <= MGSEAL_OVERHEAD)) {
+            drop_cred_in(s);
             send_error(s, mg_error_code_invalid_value);
             return;
         }
@@ -1778,6 +1778,7 @@ void mg_session_update_saved(mg_session_t *s, uint32_t gen, bool saved)
     }
     send_saved(s, saved, s->taken_pt);
     mgseal_wipe(s->taken_pt, sizeof(s->taken_pt));
+    clear_now(s);   /* a clear taken meanwhile erases now, whatever the stack takes */
     mg_session_pump(s);
 }
 
