@@ -90,11 +90,17 @@ def check_sdk_token(directory: Path) -> CheckResult:
 # OpenRC keeps this file while it runs the system; the installer checks it too.
 OPENRC_SOFTLEVEL = Path("/run/openrc/softlevel")
 
+# dinit's control socket, present while the system instance runs; the
+# installer checks for it too.
+DINIT_SOCKET = Path("/run/dinitctl")
+
 
 def check_service() -> CheckResult:
     """Inspect the installed service without starting or restarting it."""
     if OPENRC_SOFTLEVEL.exists():
         return check_openrc_service()
+    if DINIT_SOCKET.exists():
+        return check_dinit_service()
     executable: str | None = shutil.which("systemctl")
     if executable is None:
         return {"name": "Service", "status": "FAIL", "detail": "systemctl is unavailable.",
@@ -143,6 +149,40 @@ def check_openrc_service() -> CheckResult:
     return {"name": "Service", "status": "FAIL",
             "detail": f"The musegadget service is not started (rc-service exit {result.returncode}).",
             "hint": "Inspect sudo rc-service musegadget status and sudo tail -n 50 /var/log/musegadget.log."}
+
+
+def check_dinit_service() -> CheckResult:
+    """Inspect the installed dinit service without starting or restarting it."""
+    executable: str | None = shutil.which("dinitctl")
+    if executable is None:
+        return {"name": "Service", "status": "FAIL", "detail": "dinitctl is unavailable.",
+                "hint": "Check the dinit installation."}
+    if not os.access(DINIT_SOCKET, os.W_OK):
+        # The system instance's socket is root's; an unprivileged doctor
+        # cannot ask it anything, which says nothing about the service.
+        return {"name": "Service", "status": "WARN",
+                "detail": "Cannot query the system dinit as this account.",
+                "hint": "Run musegadget doctor as root to check the service."}
+    # dinitctl status exits 0 for any loaded service, stopped or failed
+    # included; is-started exits 0 only while it is started.
+    try:
+        result: subprocess.CompletedProcess[str] = subprocess.run(
+            [executable, "is-started", "musegadget"],
+            capture_output=True, text=True, errors="replace", timeout=5, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"name": "Service", "status": "FAIL", "detail": "dinitctl timed out after 5 seconds.",
+                "hint": "Inspect doas dinitctl status musegadget."}
+    except OSError as exc:
+        return {"name": "Service", "status": "FAIL",
+                "detail": f"Could not run dinitctl (OS error {exc.errno}).",
+                "hint": "Inspect doas dinitctl status musegadget."}
+    if result.returncode == 0:
+        return {"name": "Service", "status": "OK", "detail": "The musegadget service is started.",
+                "hint": "An active process does not confirm a connected Muse session."}
+    return {"name": "Service", "status": "FAIL",
+            "detail": f"The musegadget service is not started (dinitctl exit {result.returncode}).",
+            "hint": "Inspect doas dinitctl status musegadget and doas tail -n 50 /var/log/musegadget.log."}
 
 
 def check_bluetooth() -> CheckResult:
