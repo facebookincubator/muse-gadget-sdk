@@ -72,6 +72,7 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "vm_api.h"
 #include "diagnostic_log.h"
@@ -90,7 +91,7 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 #define xTaskCreate(...) ((void)0)
 typedef int esp_partition_t;
 typedef int esp_ota_img_states_t;
-static bool s_ota_pending_verify;
+static atomic_bool s_ota_pending_verify;
 static char stored[4][256];
 static bool complete, provisioned, booting, checked_setup;
 static const char *fail_key;

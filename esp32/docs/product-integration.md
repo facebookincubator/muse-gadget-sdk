@@ -17,7 +17,7 @@ limitations under the License.
 # Product integration
 
 An enclosing ESP-IDF project can add its own control commands without copying
-SDK application code. Set these **before** including
+any SDK application or updater code. Set these **before** including
 `esp32/cmake/project.cmake` and calling `project()`:
 
 ```cmake
@@ -35,6 +35,34 @@ it exports the include files through `INCLUDE_DIRS`. Neither file is discovered
 implicitly. A command-only component can use
 `idf_component_register(INCLUDE_DIRS "integration")` without any source files.
 Its implementation is compiled once, as part of the shared control session.
+
+## One shared OTA engine
+
+Every product compiles the SDK's `main/ota.c` and uses `main/ota.h`. Products must
+not copy or replace the updater. The private control extension only supplies
+its remote command's registration and dispatch, calling the shared OTA API.
+
+Adding control commands does not change public partitions, OTA enablement, BLE
+protocol or setup policy. Products select `CONFIG_HOMEHUB_OTA_ENABLED` through
+their own configuration; public profiles keep their existing defaults. BLE
+parsing, application callbacks, boot validation, rollback, verification records,
+and reports remain shared. In particular:
+
+- Direct BLE updates carry the originating confirmed pairing generation through
+  the queued worker and the application callback. The application rechecks it
+  after taking the setup/reset operation gate; stale work cannot start an update
+  or mutate a replacement client's UI.
+- Once an update starts, the shared callback owns that gate. Failure or skip
+  releases it, even if the phone has disconnected; success holds it until reboot.
+  The setup-time OTA path follows the same ownership transfer. Rollback cannot
+  run in the middle of an update or credential persistence.
+- `ota_start` copies its URL before returning and reports **exactly one terminal
+  callback**, including synchronous allocation/task-creation failure. The
+  callback is not for progress: no more installation work follows failure/skip.
+  It may release the caller's gate immediately.
+- The shared engine records the target-partition address + ELF SHA-256 before
+  changing the boot partition and retains the narrow ESP-Mosaico Vibe Mode
+  exception.
 
 ## Product control commands
 
@@ -63,11 +91,22 @@ function returns: asynchronous work must copy everything it keeps, including
 the request ID, and retain the original generation. `queue_result` owns the
 result tree; the shared sender drops results from stale sessions. Do not block
 the session task, duplicate core command names, or exceed the 8 KiB registration
-limit. The hook does not add authentication or serialize asynchronous work by
-itself; those remain the command implementation's responsibility.
+limit. Ordinary public SDK builds still do not advertise or dispatch remote
+`device.ota`; that is a product command, not a side effect of enabling BLE OTA.
 
 An extension only adds commands. It doesn't replace `main/ota.c` or change
 partitions, OTA defaults, the BLE protocol or setup.
+
+An updater command must call
+`app_start_remote_ota(url, force, callback, user)` from `app.h`, **not** `ota_start`
+directly. It reserves the same operation gate as BLE/setup/reset/rollback.
+False means busy: no callback, no ownership transfer; return a busy result and
+free the request context. True means admitted: the callback runs exactly once
+and may already have run inline and freed the context, so do not touch it again.
+The bridge forwards the callback while holding the gate (a reentrant update is
+busy), releases it after failure/skip, and retains it through reboot on success.
+There is no additional updater or private locking state machine. Authentication
+and generation-bound remote replies remain the product command's responsibility.
 
 ## Registration family
 
@@ -106,9 +145,12 @@ leaves the name unknown. Extra `noise_ctrl_req_*` requests target
 
 `test_product_hooks.py` checks complete control-component selection, the
 single shared updater source, and public/product registration and dispatch.
-`test_gadget_transport.py` runs the real session and codec on the three
-routes. The existing tunnel, daemon-request, pairing and OTA suites cover their
-separate traffic and behavior. `test_minimal_profile.py` covers console
+`test_ble_ota.py` exercises queued/stale requests,
+operation-gate contention and lifetime, synchronous failures, delayed results,
+and success-through-reboot; `test_link_ota.py` covers updater and boot
+verification records/Mosaico. `test_gadget_transport.py` runs the real session
+and codec on the three routes. The existing tunnel, daemon-request and pairing
+suites cover their separate traffic and behavior. `test_minimal_profile.py` covers console
 selection and service-frame bounds with daemon requests on and off. New compiled
 harnesses use ASan/UBSan by default (`HOST_SANITIZERS` can explicitly select or
 disable them).

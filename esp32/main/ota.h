@@ -34,8 +34,9 @@ typedef struct {
     const char *running_version; // currently running image version
 } ota_event_t;
 
-// Reports the outcome of an OTA attempt. May run synchronously when disabled or
-// unable to start, otherwise on the OTA task before reboot on success.
+// Reports exactly one terminal outcome per ota_start call when cb is non-NULL.
+// May run synchronously when disabled or unable to start, otherwise on the OTA
+// task before reboot on success. No more work/retries follow FAILED or SKIPPED.
 // `user` is the pointer passed to ota_start (caller-owned).
 typedef void (*ota_status_cb)(const ota_event_t *ev, void *user);
 
@@ -77,7 +78,7 @@ ota_owner_t ota_owner(void);
 // is set, the install is skipped when the image's version is not newer than the
 // running one. On success the image is verified (SHA-256 + signature, when
 // signing is enabled) and the device reboots. Runs on its own task; returns
-// immediately. `cb` may be NULL. When disabled, synchronously reports SKIPPED
+// immediately after copying url. `cb` may be NULL. When disabled, synchronously reports SKIPPED
 // without starting a download or task; force cannot override this setting.
 // A build that refuses Wi-Fi OTA (ota_wifi_refused) reports UNSUPPORTED the
 // same way, and logs it. With the same-board opt-in, the image's first bytes

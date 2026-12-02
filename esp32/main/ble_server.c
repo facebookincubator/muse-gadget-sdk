@@ -272,14 +272,16 @@ static void scan_task(void *arg) {
 typedef struct {
     char *url;
     bool force;
+    uint32_t session_generation;
 } ota_args_t;
 
 static void ble_ota_task(void *arg) {
     ota_args_t *a = (ota_args_t *)arg;
-    if (s_cb.on_ota) {
-        s_cb.on_ota(a->url ? a->url : "", a->force);
+    if (s_cb.on_ota
+        && link_pairing_provisioning_session_valid(a->session_generation)) {
+        s_cb.on_ota(a->url ? a->url : "", a->force, a->session_generation);
     }
-    free(a->url);
+    secure_free_str(a->url);
     free(a);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
@@ -529,10 +531,13 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                     delete_command_json(root, decrypted);
                     return;
                 }
-                if (xTaskCreate(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
-                    free(a->url);
+                a->session_generation = link_pairing_mark_provisioning_active();
+                if (a->session_generation == 0
+                    || xTaskCreate(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
+                    uint32_t generation = a->session_generation;
+                    secure_free_str(a->url);
                     free(a);
-                    ble_server_send_status("error_operation_in_progress");
+                    ble_server_send_pairing_status("error_operation_in_progress", generation);
                 }
             }
         }

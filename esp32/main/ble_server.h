@@ -33,7 +33,9 @@ typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *noise_host,
                                  const network_proxy_config_t *proxy,
                                  uint32_t session_generation);
-typedef void (*ble_ota_cb)(const char *url, bool force);
+// The worker must recheck this originating confirmed/provisioning generation
+// after taking the operation gate; never resolve it to the current BLE client.
+typedef void (*ble_ota_cb)(const char *url, bool force, uint32_t session_generation);
 typedef void (*ble_simple_cb)(void);
 
 typedef struct {

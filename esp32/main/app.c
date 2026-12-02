@@ -219,7 +219,9 @@ static atomic_bool s_gadget_clear_pending = ATOMIC_VAR_INIT(false);
 static atomic_uint s_gadget_clear_gen = ATOMIC_VAR_INIT(0);
 #endif
 static bool s_ble_started = false;
-static bool s_ota_pending_verify = false;
+// The running image is a fresh OTA image the bootloader will revert unless it
+// is marked valid (PENDING_VERIFY).
+static atomic_bool s_ota_pending_verify = ATOMIC_VAR_INIT(false);
 static uint32_t s_confirm_generation = 0;
 static uint32_t s_confirm_session_generation = 0;
 // The setup confirmation's two timeouts (the press window, then the confirmed
@@ -444,6 +446,33 @@ static bool operation_gate_take(TickType_t wait_ticks, const char *operation) {
 
 static void operation_gate_give(void) {
     if (s_operation_gate) xSemaphoreGive(s_operation_gate);
+}
+
+// Protected by the ownership-neutral operation gate for the whole attempt.
+// A single admitted remote update needs no heap-allocated callback bridge.
+static ota_status_cb s_remote_ota_cb;
+static void *s_remote_ota_user;
+
+static void remote_ota_status(const ota_event_t *ev, void *unused) {
+    (void)unused;
+    ota_status_cb cb = s_remote_ota_cb;
+    void *user = s_remote_ota_user;
+    bool rebooting = ev->result == OTA_RESULT_APPLIED;
+    s_remote_ota_cb = NULL;
+    s_remote_ota_user = NULL;
+    // Forward while still exclusive: a reentrant start/reset cannot acquire
+    // the gate. The caller may free user here, including on inline failure.
+    if (cb) cb(ev, user);
+    if (!rebooting) operation_gate_give();
+}
+
+bool app_start_remote_ota(const char *url, bool force, ota_status_cb cb, void *user) {
+    if (!operation_gate_take(0, "remote OTA")) return false;
+    s_remote_ota_cb = cb;
+    s_remote_ota_user = user;
+    ota_start(url, force, remote_ota_status, NULL);
+    // The callback may already have run; do not access its context again.
+    return true;
 }
 
 static bool restore_wifi_channel_hint(const char *ssid) {
@@ -1760,6 +1789,9 @@ static void schedule_vm_auth_refresh(void) {
 
 static void ble_ota_status(const ota_event_t *ev, void *user);
 
+// Caller owns the operation gate. False leaves it with the caller; true
+// consumes it, either releasing on refusal or transferring to ble_ota_status.
+// The transfer happens BEFORE ota_start, whose terminal callback may be inline.
 static bool start_wifi_join_ota_if_requested(const char *url, bool force,
                                              uint32_t session_generation) {
     // A client-supplied update must not interrupt setup when OTA is disabled,
@@ -1770,23 +1802,29 @@ static bool start_wifi_join_ota_if_requested(const char *url, bool force,
         return false;
     }
     if (!ota_is_enabled()) return false;
+    if (!session_generation
+        || !link_pairing_provisioning_session_valid(session_generation)) {
+        operation_gate_give();
+        return true;
+    }
     if (!wifi_mgr_is_connected()) {
-        if (session_generation != 0) {
-            ble_server_send_pairing_status("ota_wifi_required", session_generation);
-        } else {
-            ble_server_send_status("ota_wifi_required");
-        }
+        ble_server_send_pairing_status("ota_wifi_required", session_generation);
+        operation_gate_give();
         return true;
     }
 
     ESP_LOGI(TAG, "BLE WiFi-join OTA requested (force=%d)", force);
-    if (session_generation != 0) {
-        ble_server_send_pairing_status("ota_starting", session_generation);
-        if (!require_provisioning_pairing_session(session_generation)) return true;
-    } else {
-        ble_server_send_status("ota_starting");
+    ble_server_send_pairing_status("ota_starting", session_generation);
+    setup_window_lock_take();
+    bool current = link_pairing_provisioning_session_valid(session_generation);
+    if (current) ui_set_status("ota_starting");
+    setup_window_lock_give();
+    if (!current) {
+        operation_gate_give();
+        return true;
     }
-    ui_set_status("ota_starting");
+    // Keep setup, unpair/reset and rollback out for the entire asynchronous
+    // install. A disconnect may suppress replies, but cannot free this gate.
     ota_start(url, force, ble_ota_status, (void *)(uintptr_t)session_generation);
     return true;
 }
@@ -1980,11 +2018,11 @@ static void on_provision(const char *ssid, const char *password,
     // An update would restart the device with its journal open, undoing the
     // new setup: setting a set-up gadget up again ignores ota_url.
     if (!reprovisioning && start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)) {
-        goto done;
+        return;  // the update consumed the operation gate; do not give it twice
     }
 #else
     if (start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)) {
-        goto done;
+        return;  // the update consumed the operation gate; do not give it twice
     }
 #endif
 
@@ -2291,13 +2329,9 @@ static void ble_ota_status(const ota_event_t *ev, void *user) {
             status = "ota_failed";
             break;
     }
-    if (session_generation != 0) {
-        ble_server_send_pairing_status(status, session_generation);
-    } else {
-        ble_server_send_status(status);
-    }
+    ble_server_send_pairing_status(status, session_generation);
     setup_window_lock_take();
-    if (session_generation == 0 || link_pairing_session_is_current(session_generation)) {
+    if (link_pairing_session_is_current(session_generation)) {
         ui_set_status(status);
         if (ev->result != OTA_RESULT_APPLIED && ev->result != OTA_RESULT_SKIPPED
             && ev->result != OTA_RESULT_UNSUPPORTED) {
@@ -2305,32 +2339,38 @@ static void ble_ota_status(const ota_event_t *ev, void *user) {
         }
     }
     setup_window_lock_give();
+    // A successful install owns the gate through reboot. Otherwise release it
+    // even if the initiating BLE session has gone away. ota_start calls once.
+    if (ev->result != OTA_RESULT_APPLIED) operation_gate_give();
 }
 
-static void on_ble_ota(const char *url, bool force) {
+static void on_ble_ota(const char *url, bool force, uint32_t session_generation) {
+    if (!session_generation) return;
+    if (!operation_gate_take(0, "BLE OTA")) {
+        ble_server_send_pairing_status("error_operation_in_progress", session_generation);
+        return;
+    }
+    // A queued update cannot act for a replacement pairing or a completed
+    // reset. Unlike a partially written provision, stale direct OTA has no
+    // credentials to roll back: never use require_provisioning_* here.
+    if (!link_pairing_provisioning_session_valid(session_generation)) {
+        operation_gate_give();
+        return;
+    }
     if (ota_wifi_refused()) {   // a Muse Gadget updates over Bluetooth (ota.h)
         ota_log_refusal("Link's device.ota", url, NULL);
-        ble_server_send_status("ota_skipped");
-        ui_set_status("ota_skipped");
+    } else if (start_wifi_join_ota_if_requested(url, force, session_generation)) {
         return;
     }
-    if (!ota_is_enabled()) {
-        ble_server_send_status("ota_skipped");
-        ui_set_status("ota_skipped");
-        return;
-    }
-    if (!url || !*url) {
-        ble_server_send_status("error_missing_url");
-        return;
-    }
-    if (!wifi_mgr_is_connected()) {
-        ble_server_send_status("ota_wifi_required");
-        return;
-    }
-    ESP_LOGI(TAG, "BLE OTA requested (force=%d)", force);
-    ble_server_send_status("ota_starting");
-    ui_set_status("ota_starting");
-    ota_start(url, force, ble_ota_status, NULL);
+
+    // Disabled, refused (a Muse Gadget updates over Bluetooth: ota.h) or a
+    // missing URL: no asynchronous ownership transfer occurred.
+    const char *status = ota_wifi_refused() || !ota_is_enabled() ? "ota_skipped" : "error_missing_url";
+    ble_server_send_pairing_status(status, session_generation);
+    setup_window_lock_take();
+    if (link_pairing_session_is_current(session_generation)) ui_set_status(status);
+    setup_window_lock_give();
+    operation_gate_give();
 }
 
 #if CONFIG_HOMEHUB_TUNNEL
@@ -3964,6 +4004,7 @@ static void ota_verify_task(void *arg) {
     while (esp_timer_get_time() < deadline) {
         if (noise_ctrl_is_connected()) {
             if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+                atomic_store(&s_ota_pending_verify, false);
                 ESP_LOGI(TAG, "OTA image validated (control WS up)");
                 ota_verify_forget();
             } else {
@@ -3975,7 +4016,12 @@ static void ota_verify_task(void *arg) {
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-    if (s_ota_pending_verify) {
+    // BLE setup commits the image before it stores credentials, holding the
+    // operation gate; wait out a setup in progress so the rollback cannot
+    // land between the two.
+    bool gate = atomic_load(&s_ota_pending_verify)
+                && operation_gate_take(portMAX_DELAY, "OTA rollback");
+    if (atomic_load(&s_ota_pending_verify)) {
         ESP_LOGE(TAG, "OTA verify timed out; rolling back to previous firmware");
         ota_verify_forget();
         stack_monitor_record(NULL);
@@ -3983,8 +4029,9 @@ static void ota_verify_task(void *arg) {
         // Only returns when there is no valid partition to revert to.
         ESP_LOGE(TAG, "rollback failed: no valid partition to revert to");
     } else {
-        ESP_LOGW(TAG, "running image not validated (control WS never came up)");
+        ESP_LOGW(TAG, "control WS did not come up within the OTA verify window");
     }
+    if (gate) operation_gate_give();
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
 }
@@ -4347,17 +4394,18 @@ void app_run(void) {
             // session below, or BLE reachable without Wi-Fi: mg_glue.c), and
             // nothing here rolls it back; a boot that never gets there goes
             // back to the old image at its next reset, as any test boot does.
-            s_ota_pending_verify = ota_verify_recorded_for_running();
+            atomic_store(&s_ota_pending_verify, ota_verify_recorded_for_running());
 #else
-            s_ota_pending_verify = true;
+            atomic_store(&s_ota_pending_verify, true);
 #endif
             ESP_LOGW(TAG, "running a PENDING_VERIFY OTA image (%s); awaiting health check",
-                     s_ota_pending_verify ? "a Wi-Fi OTA" : "a Bluetooth update, kept at its own mark");
+                     atomic_load(&s_ota_pending_verify) ? "a Wi-Fi OTA"
+                                                        : "a Bluetooth update, kept at its own mark");
         } else if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
             ESP_LOGI(TAG, "PENDING_VERIFY image installed by Vibe Mode; marked valid");
         }
     }
-    if (!s_ota_pending_verify) {
+    if (!atomic_load(&s_ota_pending_verify)) {
         ota_verify_forget();   // an update that never booted
     }
     xTaskCreate(ota_verify_task, "ota_verify", 4096, NULL, 4, NULL);

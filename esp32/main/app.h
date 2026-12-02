@@ -20,7 +20,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sdkconfig.h"
+#include "ota.h"
+
 void app_run(void);
+
+// For authenticated remote commands: reserve the same operation gate as BLE
+// setup, reset and rollback before starting the shared updater. False means
+// busy/unavailable: no callback and no ownership transfer. True means admitted;
+// a non-NULL cb runs exactly once (possibly inline, before this function
+// returns), so the caller must not touch its context afterward. The gate stays
+// held while cb runs and until reboot on APPLIED; FAILED/SKIPPED release it
+// after cb returns.
+// A reentrant start from cb is therefore busy. cb may be NULL; url is copied
+// by ota_start before return. Authentication and stale replies are the caller's.
+bool app_start_remote_ota(const char *url, bool force, ota_status_cb cb, void *user);
 
 // How joining one of the saved Wi-Fi networks went.
 typedef enum {
