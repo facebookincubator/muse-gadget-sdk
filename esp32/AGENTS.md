@@ -577,7 +577,9 @@ Button (BOOT on the dev boards):
 Only a press that begins after the confirmation prompt confirms it, on every
 board: a press already under way (or held) when it appears doesn't count, so
 let go and press again (`link_pairing_confirm_active_session()`,
-`tests/test_pairing_fresh_press.py`).
+`tests/test_pairing_fresh_press.py`). Nor does one made while the prompt is
+covered or replaced (the pairing code on its card, the video, a dark screen):
+it confirms only once the prompt is back on show.
 
 EchoEar-2ST confirms pending pairing with an explicit screen press; hold the
 on-screen microphone to record and release it to send once paired. It has no
@@ -1257,7 +1259,8 @@ its constants.
   on boards without the full UI, taken at its down edge,
   `button_set_confirm()`): no hold and no minimum or maximum press time, but
   a key or touch that went down before the prompt showed (armed at its first
-  frame on a screen) never confirms it, not even at its release; the next
+  frame on a screen; on the reTerminal Sticky, after the last of the five
+  short pulses that draw it) never confirms it, not even at its release; the next
   press does (an order check with no timing, `muse_link_prompt_seq()`). A
   scripted or bench key press confirms as a real one does (on release builds
   the console words that change state stay refused over Bluetooth); on a

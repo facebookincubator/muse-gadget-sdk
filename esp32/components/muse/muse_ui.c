@@ -3033,6 +3033,7 @@ static bool update_sleep(void)
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
         s_dark = true;
+        muse_link_prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
     } else if (!asleep && s_dark) {
         s_dark = false;
         if (s_home) {
@@ -3419,6 +3420,8 @@ static void update_chrome(float now)
     atomic_store(&s_ask_shown, ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
     if (confirm && !upd && !let_go && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) {
         muse_link_prompt_shown();   /* the setup prompt is on show: it arms (a press from now on may confirm it) */
+    } else if (muse_link_state() == MUSE_LINK_CONFIRM) {
+        muse_link_prompt_hidden();  /* up but replaced or covered (the passkey, an update, the video): disarmed */
     }
 
     bool speaker = muse_settings_speaker_on();   /* also set from settings, the phone and serial */
@@ -4044,6 +4047,7 @@ static void frame_tick_body(void)
     if (muse_video_tick()) {
         muse_menu_close();
         atomic_store(&s_ask_shown, false);   /* the update card under it isn't on show: its presses don't count */
+        muse_link_prompt_hidden();   /* nor is a setup prompt: disarmed, it arms again once back on show */
         return;   /* video covers everything */
     }
 #endif

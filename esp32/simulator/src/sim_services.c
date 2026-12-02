@@ -152,6 +152,11 @@ void muse_link_prompt_shown(void)
     }
 }
 
+void muse_link_prompt_hidden(void)
+{
+    s_prompt_armed = false;
+}
+
 uint32_t muse_link_prompt_seq(void)
 {
     return s_prompt_seq;

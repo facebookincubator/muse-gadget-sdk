@@ -182,7 +182,8 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
  * never confirms a re-setup outside setup mode: its press dismisses the
  * prompt (no talk turn). Home Link counts only one that began after its
  * prompt. released_us is when the key was last let go (esp_timer's clock), or
- * 0 if the caller doesn't track it; muse_link_talk_press() passes 0. */
+ * 0 if the caller doesn't track it; muse_link_talk_press() passes 0. With a
+ * prompt up, a press on a sleeping screen (any of these) only wakes it. */
 bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq);
 bool muse_link_talk_press(void);
 /* The pairing prompt's showings, counted: bumped as each prompt arms, when it
@@ -193,10 +194,15 @@ bool muse_link_talk_press(void);
  * nothing else but wake a dark screen (ordering, not time). */
 uint32_t muse_link_prompt_seq(void);
 bool muse_link_prompt_armed(void);
-/* Once, before any prompt: a screen draws the prompt (muse_ui.c); each prompt
+/* Once, before any prompt: a screen draws the prompt (muse_ui.c, the e-paper UI); each prompt
  * then arms at its first showing, which the UI reports. */
 void muse_link_set_prompt_ui(void);
 void muse_link_prompt_shown(void);
+/* The prompt is up but not on show (the passkey replaced it on its card,
+ * another view covers it, the screen went dark): disarmed, so no press
+ * confirms it until it shows again, and a press that went down while it was
+ * hidden never does (it arms again with a new showing). */
+void muse_link_prompt_hidden(void);
 /* A confirm key's press (Enter, a second key) or a tap on the prompt's
  * Confirm disc, now: confirms a first setup or a re-setup. */
 bool muse_link_confirm_key_press(void);

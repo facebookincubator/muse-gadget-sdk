@@ -74,6 +74,11 @@ void muse_link_prompt_shown(void)
     }
 }
 
+void muse_link_prompt_hidden(void)
+{
+    atomic_store(&s_prompt_armed, false);   /* its next showing arms it again, as a new showing */
+}
+
 uint32_t muse_link_prompt_seq(void)
 {
     return atomic_load(&s_prompt_seq);
@@ -185,8 +190,10 @@ static bool press(int64_t released_us, bool talk_key, uint32_t down_seq)
     if (!s_ops || !s_ops->talk_press) {
         return false;
     }
-    if (muse_link_state() == MUSE_LINK_CONFIRM && (!muse_link_prompt_armed() || down_seq != muse_link_prompt_seq())) {
-        ESP_LOGI(TAG, "a press that went down before the pairing prompt showed: it confirms nothing");
+    /* Asleep first: a press that wakes the screen only wakes it, even with the prompt still armed. */
+    if (muse_link_state() == MUSE_LINK_CONFIRM &&
+        (muse_state_asleep() || !muse_link_prompt_armed() || down_seq != muse_link_prompt_seq())) {
+        ESP_LOGI(TAG, "a press while the pairing prompt wasn't on show: it confirms nothing");
         if (muse_state_asleep()) {
             muse_state_set_asleep(false);   /* a dark screen wakes to show it: the next press confirms */
         }
