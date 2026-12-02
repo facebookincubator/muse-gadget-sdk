@@ -233,6 +233,14 @@ static bool display_lock(int timeout_ms)
     return esp_lv_adapter_lock(timeout_ms) == ESP_OK;
 }
 
+static void audio_power(bool on)
+{
+    ESP_ERROR_CHECK_WITHOUT_ABORT(exp_update(OUT1, SPEAKER_ENABLE, on ? SPEAKER_ENABLE : 0));
+    if (on) {
+        vTaskDelay(pdMS_TO_TICKS(250));  /* amplifier settling time in the L2 variant */
+    }
+}
+
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
     /* The two codecs share one I2S clock domain, as on the Watcher. */
@@ -273,15 +281,11 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     ESP_RETURN_ON_FALSE(out.codec_if && in.codec_if, ESP_FAIL, TAG, "ES8311/ES7243E init");
     *spk = esp_codec_dev_new(&out);
     *mic = esp_codec_dev_new(&in);
-    return *spk && *mic ? ESP_OK : ESP_ERR_NO_MEM;
-}
-
-static void audio_power(bool on)
-{
-    ESP_ERROR_CHECK_WITHOUT_ABORT(exp_update(OUT1, SPEAKER_ENABLE, on ? SPEAKER_ENABLE : 0));
-    if (on) {
-        vTaskDelay(pdMS_TO_TICKS(250));  /* amplifier settling time in the L2 variant */
-    }
+    ESP_RETURN_ON_FALSE(*spk && *mic, ESP_ERR_NO_MEM, TAG, "codec devices");
+    /* Muse calls audio_power() only when the codecs reopen after a rest,
+     * which needs a battery reading this profile doesn't have. */
+    audio_power(true);
+    return ESP_OK;
 }
 
 static unsigned poll_buttons(void)
@@ -304,11 +308,6 @@ static unsigned poll_buttons(void)
     return edges;
 }
 
-static esp_err_t power_off(void)
-{
-    return ESP_ERR_NOT_SUPPORTED;  /* physical power switch */
-}
-
 static const muse_board_t s_board = {
     .name = "Seeed Wio Tracker L2", .width = LCD_W, .height = LCD_H, .diagonal_in = 3.2f,
     .touch = true, .talk_button = "U/B", .aux_button = "WAKE",
@@ -317,7 +316,7 @@ static const muse_board_t s_board = {
     .display_lock = display_lock, .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness, .poll_buttons = poll_buttons,
     .audio_init = audio_init, .audio_power = audio_power, .mic_slot = 1,
-    .power_off = power_off,
+    /* No power_off: the slide switch turns the board off (muse_board.h). */
 };
 
 const muse_board_t *muse_board_get(void)
