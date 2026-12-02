@@ -39,6 +39,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_attr.h"
+#include "bootloader_common.h"   // bootloader_common_ota_select_valid()
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_efuse.h"
@@ -57,6 +58,7 @@
 #if CONFIG_MUSE_PIXEL_AVATAR
 #include "muse_pixel_avatar.h"
 #endif
+#include "device_key.h"
 #include "wifi_mgr.h"
 #include "wifi_known.h"
 #include "network_proxy_tls.h"
@@ -73,6 +75,9 @@
 #include "vm_connect.h"
 #include "noise_control.h"
 #include "muse_server_hosts.h"
+#include "noise_device_key_attestation.h"
+#include "noise_device_key_auth.h"
+#include "noise_device_key_time.h"
 #include "image_fetch.h"
 #include "noise_tunnel.h"
 #include "led_status.h"
@@ -114,6 +119,7 @@
 #include "boards/mosaico_camera.h"
 #define camera_capture_base64 mosaico_camera_capture
 #endif
+#include "setup_boot.h"
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
 #include "muse_input.h"
@@ -159,6 +165,8 @@ static const char *HEARTBEAT_TAG = "link.heartbeat";
 #define TOKEN_BUF_BYTES         2048
 #define VM_AUTH_REFRESH_RETRY_INTERVAL_US (60LL * 1000000LL)
 #define VM_AUTH_REFRESH_MAX_INTERVAL_US   (30LL * 60LL * 1000000LL)
+#define BOUND_VM_RETRY_MIN_INTERVAL_US    (30LL * 1000000LL)
+#define BOUND_VM_RETRY_MAX_INTERVAL_US    (30LL * 60LL * 1000000LL)
 
 // Slow proactive refresh, on top of the reactive one. Guards against the
 // access token's real lifetime being shorter than the stated 365 days.
@@ -206,7 +214,8 @@ static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
 static bool s_vm_auth_refresh_pending = false;
-// Deferred to the app task: a factory reset forgets Wi-Fi, an unpair keeps it.
+// Deferred to the app task: a factory reset forgets Wi-Fi, an unpair keeps it,
+// and a revoked device token unpairs but keeps the device key.
 static atomic_bool s_setup_reset_pending = ATOMIC_VAR_INIT(false);
 static atomic_bool s_unpair_pending = ATOMIC_VAR_INIT(false);
 // Bumped whenever the pairing changes hands (passcode_forget): a Forget
@@ -218,6 +227,12 @@ static atomic_uint s_setup_gen = ATOMIC_VAR_INIT(0);
 static atomic_bool s_gadget_clear_pending = ATOMIC_VAR_INIT(false);
 static atomic_uint s_gadget_clear_gen = ATOMIC_VAR_INIT(0);
 #endif
+static atomic_bool s_token_revoked_reset_pending = ATOMIC_VAR_INIT(false);
+// When a keyed device next retries its bound VM after fetch_vms left it out;
+// 0 when no retry is pending. Both are touched only with the operation gate
+// held.
+static int64_t s_bound_vm_retry_at_us = 0;
+static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
 // The running image is a fresh OTA image the bootloader will revert unless it
 // is marked valid (PENDING_VERIFY).
@@ -735,9 +750,16 @@ static void endpoints_from_store(void) {
 // so the device can be paired again from the app alone. Only a factory reset
 // the user asks for on the device (the 5 s hold, or Reset pairing in the Muse
 // menu or Settings) forgets it, e.g. before giving the device away.
+//
+// The device key and its VM binding go with resets the owner started in person
+// (button, BLE unpair, a failed BLE setup) or over the device's own control
+// session. A revoked refresh token is an unauthenticated server signal, and
+// must leave them in place: SETUP_RESET_KEEP_DEVICE_KEY unpairs (keeping
+// Wi-Fi) without touching them.
 typedef enum {
     SETUP_RESET_KEEP_WIFI,
     SETUP_RESET_FORGET_WIFI,
+    SETUP_RESET_KEEP_DEVICE_KEY,
 } setup_reset_scope_t;
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -773,8 +795,21 @@ static bool clear_setup_credentials(setup_reset_scope_t scope) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
-    bool cleared = scope == SETUP_RESET_FORGET_WIFI ? config_clear_setup()
-                                                    : config_unpair();
+    s_bound_vm_retry_at_us = 0;
+    s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
+    bool cleared;
+    switch (scope) {
+        case SETUP_RESET_FORGET_WIFI:
+            cleared = config_clear_setup();   // the device key included
+            break;
+        case SETUP_RESET_KEEP_DEVICE_KEY:
+            cleared = config_unpair();
+            break;
+        case SETUP_RESET_KEEP_WIFI:
+        default:
+            cleared = config_unpair_owner();
+            break;
+    }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (cleared) s_session_tokens_held = true;
     session_tokens_lock_give();
@@ -968,12 +1003,31 @@ bool app_gadget_read_token_pair(char *access_token, size_t access_size, char *re
 bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access_token,
                                    size_t access_size, char *refresh_token, size_t refresh_size,
                                    uint64_t *access_expires_at, char *proof_k_hex,
-                                   size_t proof_k_size) {
+                                   size_t proof_k_size, app_session_binding_t *binding) {
     session_tokens_lock_take();
     // A re-setup's begin takes this lock and its commit runs before the
     // hold ends: none is part-way through what is read here.
     bool ok = !s_session_tokens_held
               && config_get_token_pair(access_token, access_size, refresh_token, refresh_size);
+    // The device key and its binding with the pair they go with, as setup
+    // stored them. A keyed setup whose binding can't be read whole gives no
+    // credential at all, never a keyless one. A build without device-key
+    // auth hands over no binding.
+#if !CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    mbedtls_platform_zeroize(binding, sizeof(*binding));
+#else
+    if (ok && config_get_device_key_text(binding->device_key, sizeof(binding->device_key),
+                                         binding->key_id, sizeof(binding->key_id),
+                                         binding->vm_id, sizeof(binding->vm_id),
+                                         binding->vm_kind, sizeof(binding->vm_kind))
+                  == CONFIG_DEVICE_KEY_UNUSABLE) {
+        ESP_LOGE(TAG, "device session credentials: the device key can't be read whole; none handed over");
+        mbedtls_platform_zeroize(access_token, access_size);
+        mbedtls_platform_zeroize(refresh_token, refresh_size);
+        ok = false;
+    }
+#endif
+    if (!ok) mbedtls_platform_zeroize(binding, sizeof(*binding));
     *access_expires_at = ok ? config_get_token_expires() : 0;
     if (!ok || !config_get_node_id(node_id, node_size)) node_id[0] = '\0';
     if (!ok || !config_get_proof_key_hex(proof_k_hex, proof_k_size)) proof_k_hex[0] = '\0';
@@ -1388,7 +1442,8 @@ static void defer_unpair_after_revocation(void) {
         return;
     }
     ESP_LOGW(TAG, "token revoked - deferring unpair to app task");
-    atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
+    atomic_store_explicit(&s_token_revoked_reset_pending, true,
+                          memory_order_release);
 }
 
 // node_id: the id the tokens are for, identity_node_id() except in setup,
@@ -1668,6 +1723,45 @@ static int fetch_vms_with_refresh_with_gate_held(vm_info_t *vms, int max) {
     return count;
 }
 
+// The stored device key's state as this build uses it: a build without
+// device-key auth (CONFIG_HOMEHUB_DEVICE_KEY_AUTH) never uses a key, even one
+// an earlier build stored.
+static config_device_key_state_t device_key_state(void) {
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    return config_device_key_state();
+#else
+    return CONFIG_DEVICE_KEY_ABSENT;
+#endif
+}
+
+// A keyed device connects only to the VM its key is bound to. PRESENT fills
+// bound_vm_id. UNUSABLE means keyed without a usable binding: connect nowhere
+// rather than fall back to the keyless path.
+static config_device_key_state_t load_vm_binding(char *bound_vm_id, size_t cap) {
+    config_device_key_state_t state = device_key_state();
+    if (state == CONFIG_DEVICE_KEY_PRESENT
+        && !config_get_bound_vm(bound_vm_id, cap, NULL, NULL)) {
+        state = CONFIG_DEVICE_KEY_UNUSABLE;
+    }
+    if (state != CONFIG_DEVICE_KEY_PRESENT) bound_vm_id[0] = '\0';
+    return state;
+}
+
+static void note_bound_vm_unavailable_with_gate_held(void) {
+    int64_t interval = s_bound_vm_retry_interval_us;
+    s_bound_vm_retry_at_us = esp_timer_get_time() + interval;
+    s_bound_vm_retry_interval_us = interval * 2 > BOUND_VM_RETRY_MAX_INTERVAL_US
+                                   ? BOUND_VM_RETRY_MAX_INTERVAL_US
+                                   : interval * 2;
+    ESP_LOGW(TAG, "bound VM unavailable; retrying in %llds",
+             (long long)(interval / 1000000));
+}
+
+static void note_bound_vm_connected_with_gate_held(void) {
+    s_bound_vm_retry_at_us = 0;
+    s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
+}
+
 static bool connect_vm_target(const vm_info_t *target) {
     // vm_connect_params() owns the whole admission decision: it refuses an
     // entry that cannot supply both an id and its own token, and there is no
@@ -1676,6 +1770,19 @@ static bool connect_vm_target(const vm_info_t *target) {
     const char *auth_token = NULL;
     if (!vm_connect_params(target, vm_id, sizeof(vm_id), &auth_token)) {
         ESP_LOGE(TAG, "no usable vm_id/token for VM entry");
+        return false;
+    }
+
+    // Whichever path chose the target, a keyed device never connects to a VM
+    // other than the one its key is bound to.
+    char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    config_device_key_state_t binding =
+        load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
+    if (binding == CONFIG_DEVICE_KEY_UNUSABLE
+        || (binding == CONFIG_DEVICE_KEY_PRESENT
+            && strcmp(vm_id, bound_vm_id) != 0)) {
+        ESP_LOGE(TAG, "refusing VM %s: device key binds this device to %s",
+                 vm_id, bound_vm_id[0] ? bound_vm_id : "no usable VM");
         return false;
     }
 
@@ -1692,6 +1799,15 @@ static bool connect_vm_target(const vm_info_t *target) {
 }
 
 static bool connect_preferred_vm_with_gate_held(uint32_t session_generation) {
+    char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    config_device_key_state_t binding =
+        load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
+    if (binding == CONFIG_DEVICE_KEY_UNUSABLE) {
+        ESP_LOGE(TAG, "stored device key is unusable; connecting to no VM");
+        note_bound_vm_unavailable_with_gate_held();
+        return false;
+    }
+
     vm_info_t vms[VM_API_MAX_VMS];
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
     if (count <= 0) return false;
@@ -1701,14 +1817,23 @@ static bool connect_preferred_vm_with_gate_held(uint32_t session_generation) {
         return false;
     }
 
-    char preferred[256] = {0};
-    config_get_str("vm_url", preferred, sizeof(preferred));
-
     const vm_info_t *target = NULL;
-    if (preferred[0]) {
-        target = vm_find_by_url(vms, count, preferred);
+    if (binding == CONFIG_DEVICE_KEY_PRESENT) {
+        // The bound VM or nothing: a missing entry is retried with backoff,
+        // never replaced by the preferred or default VM.
+        target = vm_find_bound(vms, count, bound_vm_id);
+        if (!target) {
+            ESP_LOGW(TAG, "bound VM %s is not in fetch_vms", bound_vm_id);
+            note_bound_vm_unavailable_with_gate_held();
+        }
+    } else {
+        char preferred[256] = {0};
+        config_get_str("vm_url", preferred, sizeof(preferred));
+        if (preferred[0]) {
+            target = vm_find_by_url(vms, count, preferred);
+        }
+        if (!target) target = vm_find_default(vms, count);
     }
-    if (!target) target = vm_find_default(vms, count);
     if (!target) {
         vm_list_free(vms, count);
         return false;
@@ -1719,7 +1844,32 @@ static bool connect_preferred_vm_with_gate_held(uint32_t session_generation) {
     ui_set_vm(name);
     bool ok = connect_vm_target(target);
     vm_list_free(vms, count);
+    if (ok && binding == CONFIG_DEVICE_KEY_PRESENT) {
+        note_bound_vm_connected_with_gate_held();
+    }
     return ok;
+}
+
+// Retries the bound VM once the backoff set by
+// note_bound_vm_unavailable_with_gate_held() has elapsed.
+static void retry_bound_vm_if_due_with_gate_held(void) {
+    if (s_bound_vm_retry_at_us == 0
+        || esp_timer_get_time() < s_bound_vm_retry_at_us
+        || !config_setup_complete()) {
+        return;
+    }
+    if (noise_ctrl_is_connected()) {
+        note_bound_vm_connected_with_gate_held();
+        return;
+    }
+    // Hold the next attempt off even if this one fails before it learns
+    // whether the bound VM is listed (fetch_vms down, say).
+    s_bound_vm_retry_at_us = esp_timer_get_time() + s_bound_vm_retry_interval_us;
+    ESP_LOGI(TAG, "retrying the bound VM");
+    if (connect_preferred_vm_with_gate_held(0)) {
+        ui_set_status("auth_ok");
+        led_status_set_state(LED_STATE_AUTH_OK);
+    }
 }
 
 static void finish_vm_auth_refresh_task(void) {
@@ -1848,6 +1998,92 @@ static bool save_setup_endpoints(const char *api_url, const char *api_url_v2,
     noise_ctrl_set_host(noise_host);
     return true;
 }
+// Whether the bootloader could still roll the running image back: a Wi-Fi
+// OTA's image awaiting its health check (s_ota_pending_verify), or one otadata
+// still holds PENDING_VERIFY that flag leaves alone (a Bluetooth update SMP
+// hasn't confirmed). Both otadata copies come from one plain read each, and
+// any read that fails is an error: "can't tell" never passes for "no".
+static esp_err_t running_image_rollback_pending(bool *pending) {
+    *pending = atomic_load(&s_ota_pending_verify);
+    if (*pending) return ESP_OK;
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running) return ESP_ERR_NOT_FOUND;
+    if (running->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MIN
+        || running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
+        return ESP_OK;   // a factory or test app: no OTA state, nothing to roll back to
+    }
+    const esp_partition_t *otadata =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    uint8_t slots = esp_ota_get_app_partition_count();
+    if (!otadata || slots == 0) return ESP_ERR_NOT_FOUND;
+    esp_ota_select_entry_t entry[2];
+    for (int i = 0; i < 2; i++) {
+        esp_err_t err = esp_partition_read(otadata, (size_t)i * otadata->erase_size, &entry[i], sizeof(entry[i]));
+        if (err != ESP_OK) return err;
+    }
+    int slot = running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
+    for (int i = 0; i < 2; i++) {
+        // An entry for this slot (blank otadata, as flashing leaves it, has none).
+        if (bootloader_common_ota_select_valid(&entry[i]) && (int)((entry[i].ota_seq - 1) % slots) == slot
+            && entry[i].ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+            *pending = true;
+        }
+    }
+    return ESP_OK;
+}
+
+// Commits the running image before a BLE setup stores credentials on it, if
+// the bootloader could still roll it back, and refuses the setup when that
+// can't be told or the commit doesn't hold. Booted and through a confirmed
+// pairing session, it has shown the path an unpaired device recovers by.
+// Rolling back after the credentials were written would hand them to the
+// previous image, which may predate device keys and would promote them to a
+// finished keyless setup.
+static bool commit_pending_image(const char *reason) {
+    bool pending = false;
+    esp_err_t err = running_image_rollback_pending(&pending);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "could not tell whether the running image can roll back (%s): %s",
+                 reason, esp_err_to_name(err));
+        return false;
+    }
+    if (!pending) return true;
+    if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
+        ESP_LOGE(TAG, "could not mark the OTA image valid (%s)", reason);
+        return false;
+    }
+    atomic_store(&s_ota_pending_verify, false);
+    // Read back: the running image itself, not only otadata's active entry.
+    err = running_image_rollback_pending(&pending);
+    if (err != ESP_OK || pending) {
+        ESP_LOGE(TAG, "the OTA image still reads as able to roll back (%s)", reason);
+        return false;
+    }
+    ESP_LOGI(TAG, "OTA image validated (%s)", reason);
+    return true;
+}
+
+// provision_v2 always replaces the binding. A device key binds this device to
+// one VM; setup without one leaves no binding behind from an earlier pairing.
+static bool store_device_key_binding(const device_key_binding_t *device_key) {
+    if (!device_key) {
+        if (!config_clear_device_key()) {
+            ESP_LOGE(TAG, "earlier device key could not be cleared");
+            return false;
+        }
+        return true;
+    }
+    if (!config_set_device_key(device_key)) {
+        ESP_LOGE(TAG, "device key could not be stored");
+        return false;
+    }
+    char hint[DEVICE_KEY_ID_HINT_LEN + 1];
+    device_key_id_hint(device_key->key_id, hint);
+    ESP_LOGI(TAG, "device key stored (key_id_hint=%s), bound to %s VM %s", hint,
+             device_key->vm_kind_name, device_key->vm_id);
+    return true;
+}
+
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 // Token-only provisioning on a gadget (no ssid): the token pair, the proof
 // key and both setup markers in one commit under this provisioning session,
@@ -1858,6 +2094,7 @@ static void provision_token_only_with_gate_held(const char *access_token,
                                                 const char *api_url,
                                                 const char *api_url_v2,
                                                 const char *noise_host,
+                                                const device_key_binding_t *device_key,
                                                 uint32_t session_generation) {
     setup_stage_set("auth");
     if (link_pairing_wifi_mode() != LINK_WIFI_NONE) {
@@ -1871,6 +2108,13 @@ static void provision_token_only_with_gate_held(const char *access_token,
         auth_lock_give();
     }
     if (!require_provisioning_pairing_session(session_generation)) return;
+    // As on the Wi-Fi path: the image committed and the binding replaced
+    // before this setup's tokens are stored. Setting a set-up gadget up again,
+    // the binding is inside the journal, so a failure puts the old one back.
+    if (!commit_pending_image("BLE setup") || !store_device_key_binding(device_key)) {
+        setup_fail_for_session("auth", "error_storage", session_generation);
+        return;
+    }
     bool again = config_reprovision_open();
     bool ok = gadget_commit_prepare(true, access_token, refresh_token)
               && link_pairing_commit_provisioning(session_generation, commit_setup);
@@ -1919,6 +2163,7 @@ static void on_provision(const char *ssid, const char *password,
                          const char *api_url_v2,
                          const char *noise_host,
                          const network_proxy_config_t *proxy,
+                         const device_key_binding_t *device_key,
                          uint32_t session_generation) {
     if (session_generation == 0) return;
     if (!operation_gate_take(0, "BLE provision")) {
@@ -1928,6 +2173,17 @@ static void on_provision(const char *ssid, const char *password,
     // A queued callback may be stale before it ever owned the operation gate.
     // It has no partial state to roll back and must not erase a later setup.
     if (!link_pairing_provisioning_session_valid(session_generation)) goto done;
+
+    // Refused before anything is touched: this build cannot check a VM's
+    // attestation (no verifier, or msg2 cannot fit), so the binding could
+    // never connect.
+    if (device_key && device_key->vm_kind == DEVICE_VM_KIND_ATTESTED
+        && !noise_ctrl_attestation_supported()) {
+        ESP_LOGW(TAG, "refusing a device key for a %s VM: this build cannot check its attestation",
+                 device_key->vm_kind_name);
+        ble_server_send_pairing_status("error_attestation_unsupported", session_generation);
+        goto done;
+    }
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // A set-up gadget being set up again (protocols/README.md, Gadget setup
@@ -1962,14 +2218,14 @@ static void on_provision(const char *ssid, const char *password,
     (void)ota_url;
     (void)ota_force;
     provision_token_only_with_gate_held(access_token, refresh_token, username,
-                                        api_url, api_url_v2, noise_host,
+                                        api_url, api_url_v2, noise_host, device_key,
                                         session_generation);
 #else
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // ble_server.c passes no ssid only for a gadget's token-only request.
     if (!*ssid && link_pairing_wifi_mode() != LINK_WIFI_REQUIRED) {
         provision_token_only_with_gate_held(access_token, refresh_token, username,
-                                            api_url, api_url_v2, noise_host,
+                                            api_url, api_url_v2, noise_host, device_key,
                                             session_generation);
         goto done;
     }
@@ -2000,20 +2256,12 @@ static void on_provision(const char *ssid, const char *password,
         network_proxy_set_active(proxy);
     }
     persist_connected_wifi_channel();
-    config_erase_key("vm_url");
 
-    if (!require_provisioning_pairing_session(session_generation)) goto done;
-    setup_stage_set("auth");
-    if (!accept_pairing_credentials(access_token, refresh_token, username)) {
-        setup_fail_for_session("auth", "auth_failed", session_generation);
-        goto done;
-    }
-    if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
-        setup_fail_for_session("storage", "error_storage", session_generation);
-        goto done;
-    }
-
-    if (!require_provisioning_pairing_session(session_generation)) goto done;
+    // A setup-time OTA round stops here, with only Wi-Fi saved. The phone
+    // pairs again on the new image, so nothing from this round (tokens, a
+    // device key, a cleared binding) may outlive it: tokens left without the
+    // setup_complete marker would be promoted to a finished keyless setup and
+    // close BLE pairing before that keyed round could run.
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // An update would restart the device with its journal open, undoing the
     // new setup: setting a set-up gadget up again ignores ota_url.
@@ -2026,16 +2274,54 @@ static void on_provision(const char *ssid, const char *password,
     }
 #endif
 
+    config_erase_key("vm_url");
+
+    if (!require_provisioning_pairing_session(session_generation)) goto done;
+    setup_stage_set("auth");
+    if (!commit_pending_image("BLE setup")) {
+        setup_fail_for_session("auth", "error_storage", session_generation);
+        goto done;
+    }
+    // Before the token pair: once Wi-Fi and tokens are in NVS, a reboot
+    // promotes them to a finished setup (the legacy-pair path in app_run), so
+    // the binding must already be there. That also puts it ahead of the VM
+    // step, which reconnects from NVS and selects the bound VM.
+    if (!store_device_key_binding(device_key)) {
+        setup_fail_for_session("auth", "error_storage", session_generation);
+        goto done;
+    }
+    if (!accept_pairing_credentials(access_token, refresh_token, username)) {
+        setup_fail_for_session("auth", "auth_failed", session_generation);
+        goto done;
+    }
+    // Endpoints only with this setup's stored credentials (see
+    // save_setup_endpoints); the binding and tokens are already in NVS.
+    if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
+        setup_fail_for_session("storage", "error_storage", session_generation);
+        goto done;
+    }
+
     if (!require_provisioning_pairing_session(session_generation)) goto done;
 #if !PAIR_THEN_RESTART
-    setup_stage_set("vm");
-    // The new tokens are for the id this setup offered: register with it.
-    // Until the commit it isn't the id in use; done: puts that back if the
-    // setup fails.
-    noise_ctrl_set_node_id(identity_setup_node_id());
-    if (!connect_preferred_vm_with_gate_held(session_generation)) {
-        setup_fail_for_session("vm", "auth_failed", session_generation);
-        goto done;
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    // A gadget set up again (its journal open): until the commit every reader
+    // takes the committed setup, its device key binding included
+    // (config_store.h), so no session could try the new one here. It commits
+    // unchecked, and its sessions start over on it once it has (below).
+    bool check_vm = !reprovisioning;
+#else
+    bool check_vm = true;
+#endif
+    if (check_vm) {
+        setup_stage_set("vm");
+        // The new tokens are for the id this setup offered: register with it.
+        // Until the commit it isn't the id in use; done: puts that back if the
+        // setup fails.
+        noise_ctrl_set_node_id(identity_setup_node_id());
+        if (!connect_preferred_vm_with_gate_held(session_generation)) {
+            setup_fail_for_session("vm", "auth_failed", session_generation);
+            goto done;
+        }
     }
 #endif
 
@@ -2055,6 +2341,11 @@ static void on_provision(const char *ssid, const char *password,
         goto done;
     }
     s_consumed_session = session_generation;
+#if !PAIR_THEN_RESTART
+    // Sessions that ran on the old setup (its tokens, its device key binding)
+    // end, and each starts again on the committed one.
+    if (reprovisioning) disconnect_vm_transports();
+#endif
     setup_stage_set("done");
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
@@ -2297,6 +2588,17 @@ static void on_get_device_info(void) {
     cJSON_AddStringToObject(root, "node_id", identity_setup_node_id());
     cJSON_AddStringToObject(root, "version", desc ? desc->version : "unknown");
     link_pairing_add_device_info(root);
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    // Device-key auth (Kconfig): the phone may bind a key at setup.
+    cJSON_AddNumberToObject(root, "device_key_auth", DEVICE_KEY_AUTH_VERSION);
+#if NOISE_DEVICE_KEY_ATTESTATION
+    // The verifier names the capability that tells the phone this build can
+    // bind to a VM that must attest.
+    cJSON_AddBoolToObject(root, noise_device_key_attestation_capability(),
+                          noise_ctrl_attestation_supported());
+#endif
+    cJSON_AddBoolToObject(root, "secure_storage", config_store_encrypted());
+#endif
     char build_sha[17] = {0};
     if (desc) {
         for (int i = 0; i < 8; i++) {
@@ -2758,6 +3060,9 @@ static cJSON *list_vms_command(void) {
 
     char current_url[256] = {0};
     config_get_str("vm_url", current_url, sizeof(current_url));
+    char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    config_device_key_state_t binding =
+        load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
 
     cJSON *result = cJSON_CreateObject();
     cJSON_AddBoolToObject(result, "ok", true);
@@ -2771,6 +3076,9 @@ static cJSON *list_vms_command(void) {
                           ? (vms[i].vm_url
                              && strcmp(current_url, vms[i].vm_url) == 0)
                           : vms[i].is_default;
+        if (binding != CONFIG_DEVICE_KEY_ABSENT) {
+            is_current = vm_entry_has_id(&vms[i], bound_vm_id);
+        }
         cJSON_AddBoolToObject(item, "is_current", is_current);
         cJSON_AddItemToArray(arr, item);
     }
@@ -2869,6 +3177,13 @@ static cJSON *net_forward_command(cJSON *params) {
 }
 #endif
 
+// A keyed device stays on the VM its key is bound to; an unreadable key counts
+// as bound.
+static cJSON *refuse_vm_change_if_bound(void) {
+    if (device_key_state() == CONFIG_DEVICE_KEY_ABSENT) return NULL;
+    return command_error("vm_bound", "device is bound to its VM");
+}
+
 #if CONFIG_HOMEHUB_BLE_COMMANDS
 // ---- BLE commands' hooks (main/ble_commands.c) ----
 
@@ -2938,6 +3253,8 @@ static cJSON *on_ws_command(
         return list_vms_command();
     }
     if (strcmp(command, "device.set_vm") == 0) {
+        cJSON *refused = refuse_vm_change_if_bound();
+        if (refused) return refused;
         char *url = json_strdup_string(params, "url");
         if (!url) return command_error("missing_param", "url is required");
         return queue_ws_control(WS_CONTROL_SET_VM, url);
@@ -3057,6 +3374,8 @@ static cJSON *on_ws_command(
 #endif
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
     if (strcmp(command, "device.reset_vm") == 0) {
+        cJSON *refused = refuse_vm_change_if_bound();
+        if (refused) return refused;
         return queue_ws_control(WS_CONTROL_RESET_VM, NULL);
     }
 #endif
@@ -3755,9 +4074,35 @@ typedef struct {
     char *vm_name;
     size_t name_cap;
     char *vm_token;
+    char *host;
+    size_t host_cap;
+    muse_device_auth_t *auth;
     bool ok;
     TaskHandle_t waiter;
 } hatch_vm_request_t;
+
+// Muse's sessions on the paired VM authenticate like the device's control session:
+// a keyed device hands over its device key so Muse runs the device-key
+// handshake, never the keyless one.
+static void load_muse_device_auth(config_device_key_state_t binding,
+                                  muse_device_auth_t *auth) {
+    *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
+    if (binding == CONFIG_DEVICE_KEY_ABSENT) return;
+    device_vm_kind_t kind = DEVICE_VM_KIND_NONE;
+    char vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    if (binding == CONFIG_DEVICE_KEY_PRESENT
+        && config_get_device_key(auth->key)
+        && config_get_device_key_id(auth->key_id)
+        && config_get_bound_vm(vm_id, sizeof(vm_id), &kind, NULL)
+        && (kind == DEVICE_VM_KIND_STANDARD
+            || (kind == DEVICE_VM_KIND_ATTESTED && noise_ctrl_attestation_supported()))) {
+        auth->mode = MUSE_DEVICE_AUTH_KEYED;
+        auth->attested = kind == DEVICE_VM_KIND_ATTESTED;
+        return;
+    }
+    device_key_wipe(auth, sizeof(*auth));
+    auth->mode = MUSE_DEVICE_AUTH_UNUSABLE;
+}
 
 static const vm_info_t *find_vm_by_id(const vm_info_t *vms, int count, const char *want) {
     for (int i = 0; i < count; i++) {
@@ -3778,20 +4123,40 @@ static void hatch_vm_task(void *arg) {
     hatch_vm_request_t *req = arg;
     if (config_is_provisioned() && operation_gate_take(pdMS_TO_TICKS(15000), "Muse VM lookup")) {
         vm_info_t vms[VM_API_MAX_VMS];
-        int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+        char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+        config_device_key_state_t binding =
+            load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
+        load_muse_device_auth(binding, req->auth);
+        if (req->auth->mode == MUSE_DEVICE_AUTH_UNUSABLE) {
+            binding = CONFIG_DEVICE_KEY_UNUSABLE;
+        }
+        int count = binding == CONFIG_DEVICE_KEY_UNUSABLE
+                    ? 0 : fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
         if (count > 0) {
             const vm_info_t *target = NULL;
-            if (req->want_vm && req->want_vm[0]) {
-                target = find_vm_by_id(vms, count, req->want_vm);
+            if (binding == CONFIG_DEVICE_KEY_PRESENT) {
+                // The bound VM only, and only when it is the one asked for.
+                target = vm_find_bound(vms, count, bound_vm_id);
+                if (target && req->want_vm && req->want_vm[0]
+                    && !vm_entry_has_id(target, req->want_vm)) {
+                    target = NULL;
+                }
+            } else {
+                if (req->want_vm && req->want_vm[0]) {
+                    target = find_vm_by_id(vms, count, req->want_vm);
+                }
+                char preferred[256] = {0};
+                if (!target && config_get_str("vm_url", preferred, sizeof(preferred))
+                    && preferred[0]) {
+                    target = vm_find_by_url(vms, count, preferred);
+                }
+                if (!target) target = vm_find_default(vms, count);
             }
-            char preferred[256] = {0};
-            if (!target && config_get_str("vm_url", preferred, sizeof(preferred))
-                && preferred[0]) {
-                target = vm_find_by_url(vms, count, preferred);
-            }
-            if (!target) target = vm_find_default(vms, count);
             const char *token = NULL;
-            if (target && vm_connect_params(target, req->vm_id, req->id_cap, &token)) {
+            // The host with the token, under the gate that provisioning holds
+            // while it changes the host.
+            if (target && noise_ctrl_get_host(req->host, req->host_cap)
+                && vm_connect_params(target, req->vm_id, req->id_cap, &token)) {
                 req->vm_token = strdup(token);
                 strlcpy(req->vm_name, target->vm_name ? target->vm_name : "", req->name_cap);
                 req->ok = req->vm_token != NULL;
@@ -3806,11 +4171,14 @@ static void hatch_vm_task(void *arg) {
 }
 
 bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
-                              char *vm_name, size_t name_cap, char **vm_token) {
+                              char *vm_name, size_t name_cap, char **vm_token,
+                              char *host, size_t host_cap, muse_device_auth_t *auth) {
+    *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
+    if (!config_is_provisioned()) return false;
     hatch_vm_request_t req = {
         .want_vm = want_vm, .vm_id = vm_id, .id_cap = id_cap,
-        .vm_name = vm_name, .name_cap = name_cap,
-        .waiter = xTaskGetCurrentTaskHandle(),
+        .vm_name = vm_name, .name_cap = name_cap, .host = host, .host_cap = host_cap,
+        .auth = auth, .waiter = xTaskGetCurrentTaskHandle(),
     };
     if (helper_task_create(hatch_vm_task, "muse_vm", 8192, &req, 4, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Muse VM lookup: no memory for its task");
@@ -3919,6 +4287,76 @@ static void gadget_clear_poll(void) {
 
 // ---- VM transport status forwarding ----------------------------------------
 
+static led_state_t led_state_for_device_auth(noise_device_key_auth_result_t result) {
+    switch (result) {
+        case NOISE_DEVICE_KEY_AUTH_KEY_UNKNOWN:
+        case NOISE_DEVICE_KEY_AUTH_KEY_REVOKED:
+        case NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE:
+            return LED_STATE_DEVICE_RELINK_NEEDED;
+        case NOISE_DEVICE_KEY_AUTH_STORE_LOCKED:
+            return LED_STATE_DEVICE_WAITING_UNLOCK;
+        case NOISE_DEVICE_KEY_AUTH_REJECTED:
+            return LED_STATE_DEVICE_REJECTED;
+        case NOISE_DEVICE_KEY_AUTH_UNAVAILABLE:
+            return LED_STATE_DEVICE_AUTH_UNAVAILABLE;
+        case NOISE_DEVICE_KEY_AUTH_VM_PROOF_MISMATCH:
+        case NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID:
+            return LED_STATE_VM_PROOF_MISMATCH;
+        case NOISE_DEVICE_KEY_AUTH_ATTESTATION_FAILED:
+            return LED_STATE_ATTESTATION_FAILED;
+        case NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED:
+            // Waiting for SNTP: still coming up.
+            return LED_STATE_AUTH_OK;
+        default:
+            return LED_STATE_ERROR;
+    }
+}
+
+// When the next 4403-driven VM credential refresh may run, and the gap after
+// it. A refresh restarts the session task at once, skipping its 4403 backoff,
+// and a fetch_vms that succeeds clears schedule_vm_auth_refresh()'s floor, so
+// without this pacing a VM that keeps refusing the device would be redialled
+// (and, if it attests, made to produce evidence) every few seconds. Session-task
+// status callbacks only.
+static int64_t s_device_rejected_refresh_at_us = 0;
+static int64_t s_device_rejected_refresh_gap_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+
+static void reset_device_rejected_refresh(void) {
+    s_device_rejected_refresh_at_us = 0;
+    s_device_rejected_refresh_gap_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+}
+
+// 4403 also covers a stale bearer, which fresh VM credentials fix: refresh on
+// the first refusal, then at most once per 1m/2m/4m/.../30m until a session
+// comes up.
+static void refresh_after_device_rejection(void) {
+    int64_t now = esp_timer_get_time();
+    if (s_device_rejected_refresh_at_us && now < s_device_rejected_refresh_at_us) {
+        ESP_LOGI(TAG, "device rejected again; next VM credential refresh in %llds",
+                 (long long)((s_device_rejected_refresh_at_us - now) / 1000000));
+        return;
+    }
+    s_device_rejected_refresh_at_us = now + s_device_rejected_refresh_gap_us;
+    s_device_rejected_refresh_gap_us =
+        s_device_rejected_refresh_gap_us >= VM_AUTH_REFRESH_MAX_INTERVAL_US / 2
+            ? VM_AUTH_REFRESH_MAX_INTERVAL_US
+            : s_device_rejected_refresh_gap_us * 2;
+    schedule_vm_auth_refresh();
+}
+
+// A device-key session failed. Close codes and msg2 are unauthenticated, so
+// this never erases the device key or its VM binding: the
+// session task retries with a per-result backoff and only the LED changes.
+static void on_device_auth_failure(noise_device_key_auth_result_t result) {
+    strcpy(s_ui_ws, "down");
+    strcpy(s_ui_raw, "down");
+    tunnel_netif_set_link(false);
+    led_status_set_state(led_state_for_device_auth(result));
+    ESP_LOGW(TAG, "device-key session failed: %s",
+             noise_device_key_auth_result_name(result));
+    if (result == NOISE_DEVICE_KEY_AUTH_REJECTED) refresh_after_device_rejection();
+}
+
 static void ws_unpaired_task(void *arg) {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(300));
@@ -3948,6 +4386,7 @@ static void on_ws_control_status(const char *status) {
     if (strcmp(status, "ws_connected") == 0) {
         strcpy(s_ui_ws, "up");
         ESP_LOGI(TAG, "control WebSocket connected");
+        reset_device_rejected_refresh();
 #if CONFIG_HOMEHUB_TUNNEL
         // Control is up, but the data-plane tunnel (multiplexed stream 2) opens
         // separately and can be reset/rejected independently — so DON'T claim
@@ -3988,6 +4427,9 @@ static void on_ws_control_status(const char *status) {
         tunnel_netif_set_link(false);
         ESP_LOGW(TAG, "control WebSocket needs fresh VM credentials: %s", status);
         schedule_vm_auth_refresh();
+    } else {
+        noise_device_key_auth_result_t device = noise_device_key_auth_from_ws_status(status);
+        if (device != NOISE_DEVICE_KEY_AUTH_OK) on_device_auth_failure(device);
     }
 }
 
@@ -4093,7 +4535,7 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     if (partial) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d); clearing for a fresh setup",
                  setup_complete, have_key);
-        if (!config_clear_setup()) {
+        if (!config_clear_unfinished_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
         setup_complete = false;
@@ -4159,13 +4601,17 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
 
     stack_monitor_t stack = STACK_MONITOR_INIT;
     for (unsigned tick = 0;; tick++) {
-        // A factory reset covers an unpair queued alongside it.
+        // A factory reset covers an unpair queued alongside it, and an unpair
+        // covers a revoked token's.
         bool factory_reset = atomic_exchange_explicit(&s_setup_reset_pending, false, memory_order_acq_rel);
         bool unpair = atomic_exchange_explicit(&s_unpair_pending, false, memory_order_acq_rel);
+        bool revoked = atomic_exchange_explicit(&s_token_revoked_reset_pending, false, memory_order_acq_rel);
         if (factory_reset) {
             reset_setup_from_control("deferred setup reset", SETUP_RESET_FORGET_WIFI);
         } else if (unpair) {
             reset_setup_from_control("deferred unpair", SETUP_RESET_KEEP_WIFI);
+        } else if (revoked) {
+            reset_setup_from_control("device token revoked", SETUP_RESET_KEEP_DEVICE_KEY);
         }
         gadget_clear_poll();
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -4284,6 +4730,14 @@ void app_run(void) {
     }
 
     config_store_init();
+    // Finish the owner's durable reset before anything can cache credentials or
+    // start radios (and before a re-provisioning journal could restore what it
+    // erases). Storage faults stay offline and retry without a reboot loop;
+    // an empty namespace is a normal first boot, not a reset/read failure.
+    while (!config_resume_owner_reset()) {
+        ESP_LOGE(TAG, "owner reset storage unavailable; keeping networking and setup stopped");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
     muse_boot_mark("nvs");
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // A re-provisioning cut short by a power loss left the old setup aside:
@@ -4361,6 +4815,10 @@ void app_run(void) {
 
     wifi_mgr_init();
     heap_snapshot("after wifi_mgr_init");
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    // SNTP plus the NVS time floor, for attestation checks.
+    noise_device_key_time_init();
+#endif
 
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);
     noise_ctrl_set_command_cb(on_ws_command);
@@ -4412,60 +4870,66 @@ void app_run(void) {
 
     bool setup_complete = config_setup_complete();
     bool provisioned = config_is_provisioned();
-
-    if (CONFIG_HOMEHUB_WIFI_SSID[0]) {
-        // Dev override supplies Wi-Fi from menuconfig and may run token-only in
-        // NVS, so don't treat that as a partial pair to wipe.
-        if (!setup_complete && provisioned) {
+    char probe_ssid[33] = {0};
+    bool have_wifi = config_get_str("ssid", probe_ssid, sizeof(probe_ssid)) && probe_ssid[0];
+    bool credentials_absent = setup_complete && !provisioned
+        && config_key_lookup("access_token") == CONFIG_KEY_NOT_FOUND
+        && config_key_lookup("auth_token") == CONFIG_KEY_NOT_FOUND;
+    // None of the cleanups below is an owner reset, so the device key stays
+    // until the next pairing replaces it, and saved Wi-Fi stays too (an unpair
+    // keeps it).
+    // A gadget's token-only setup skipped Wi-Fi on purpose (written before its
+    // tokens, so a partial one never looks like a Wi-Fi pair).
+    bool wifi_skipped = config_wifi_skipped();
+    switch (setup_boot_action(setup_complete, provisioned, have_wifi, credentials_absent,
+                              CONFIG_HOMEHUB_WIFI_SSID[0] != '\0', WIFI_WITHOUT_PAIRING,
+                              atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)) {
+        case SETUP_BOOT_MARK_COMPLETE:
             setup_complete = config_mark_setup_complete();
-        }
-    } else {
-        char probe_ssid[33] = {0};
-        bool have_wifi = config_get_str("ssid", probe_ssid, sizeof(probe_ssid))
-                         && probe_ssid[0];
-        // A gadget's token-only setup skipped Wi-Fi on purpose (written
-        // before its tokens, so a partial one never looks like a Wi-Fi pair).
-        bool wifi_skipped = config_wifi_skipped();
-        if (!setup_complete && provisioned && have_wifi && !wifi_skipped && !GADGET_PROOF) {
-            // Legacy pair from firmware predating the setup_complete marker. Not on a gadget: there the
-            // marker goes last, with the proof key (commit_setup), so a pair without it is a setup cut short
-            // (the tokens saved, the key not), cleared below as any partial one.
-            setup_complete = config_mark_setup_complete();
-        } else if (!setup_complete && (provisioned || wifi_skipped)) {
-            // Tokens without the marker (or a gadget's token-only setup that
-            // skipped Wi-Fi without it): a half-written pair. Clear it so we
-            // boot clean instead of auto-reconnecting half-paired. Saved Wi-Fi
-            // alone is an unpaired device (an unpair keeps it), not a partial
-            // pair: keep it. A token-only setup goes whole, its Wi-Fi skip
-            // included, as before.
-            ESP_LOGW(TAG, "partial setup at boot (wifi=%d token=%d skipped=%d); clearing for clean pair",
-                     have_wifi, provisioned, wifi_skipped);
-            if (!(wifi_skipped ? config_clear_setup() : config_clear_pairing())) {
+            break;
+        case SETUP_BOOT_CLEAR_OTA_ROUND:
+            ESP_LOGW(TAG, "new OTA image found a setup-time OTA round's tokens; "
+                          "clearing them for the pairing round");
+            if (!config_unpair()) {
+                ESP_LOGE(TAG, "OTA round setup deletion could not be verified");
+            }
+            provisioned = false;
+            break;
+        case SETUP_BOOT_CLEAR_UNFINISHED:
+            // A gadget's token-only setup (Wi-Fi skipped) cut short goes
+            // whole, its Wi-Fi skip included; the device key stays (as above).
+            ESP_LOGW(TAG, "partial token-only setup at boot (token=%d); clearing for a fresh setup",
+                     provisioned);
+            if (!config_clear_unfinished_setup()) {
                 ESP_LOGE(TAG, "partial setup deletion could not be verified");
             }
             provisioned = false;
-        } else if (setup_complete && !provisioned
-                   && config_key_lookup("access_token") == CONFIG_KEY_NOT_FOUND
-                   && config_key_lookup("auth_token") == CONFIG_KEY_NOT_FOUND) {
-            // The marker with no device credentials: an unpair cut short after
-            // erasing them (config_unpair() erases the marker last). Finish it
-            // so the device can pair again; Wi-Fi stays.
+            break;
+        case SETUP_BOOT_CLEAR_PARTIAL:
+            ESP_LOGW(TAG, "partial setup at boot (wifi=%d token=%d); clearing for clean pair",
+                     have_wifi, provisioned);
+            if (!config_clear_pairing()) {
+                ESP_LOGE(TAG, "partial setup deletion could not be verified");
+            }
+            provisioned = false;
+            break;
+        case SETUP_BOOT_FINISH_UNPAIR:
             ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
             if (!config_unpair()) {
                 ESP_LOGE(TAG, "setup deletion could not be verified");
             }
             setup_complete = false;
-        } else if (setup_complete && !have_wifi && WIFI_WITHOUT_PAIRING && !wifi_skipped) {
-            // Muse can forget the network after pairing. With no Wi-Fi and
-            // pairing refused once setup is done, the device would be stuck,
-            // so start over and let the app pair it again.
+            break;
+        case SETUP_BOOT_CLEAR_NO_WIFI:
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
             if (!config_unpair()) {
                 ESP_LOGE(TAG, "setup deletion could not be verified");
             }
             setup_complete = false;
             provisioned = false;
-        }
+            break;
+        case SETUP_BOOT_KEEP:
+            break;
     }
 
     // A gadget set up with no proof key has no owner the token proof can match (a pair kept from firmware
@@ -4473,7 +4937,7 @@ void app_run(void) {
     // run_ble_standalone() does for the BLE-only gadget).
     if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
         ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
-        if (!config_clear_setup()) {
+        if (!config_clear_unfinished_setup()) {
             ESP_LOGE(TAG, "setup deletion could not be verified");
         }
         setup_complete = false;
@@ -4724,15 +5188,20 @@ void app_run(void) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         owner_wipe_retire();   // a cleanup whose passcode save was still pending
 #endif
-        // A factory reset covers an unpair queued alongside it.
+        // A factory reset covers an unpair queued alongside it, and an unpair
+        // covers a revoked token's.
         bool factory_reset = atomic_exchange_explicit(&s_setup_reset_pending, false,
                                                       memory_order_acq_rel);
         bool unpair = atomic_exchange_explicit(&s_unpair_pending, false,
                                                memory_order_acq_rel);
+        bool revoked = atomic_exchange_explicit(&s_token_revoked_reset_pending, false,
+                                                memory_order_acq_rel);
         if (factory_reset) {
             reset_setup_from_control("deferred setup reset", SETUP_RESET_FORGET_WIFI);
         } else if (unpair) {
             reset_setup_from_control("deferred unpair", SETUP_RESET_KEEP_WIFI);
+        } else if (revoked) {
+            reset_setup_from_control("device token revoked", SETUP_RESET_KEEP_DEVICE_KEY);
         }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         gadget_clear_poll();
@@ -4757,7 +5226,7 @@ void app_run(void) {
         }
 #endif
 
-        // Runs on every heartbeat tick, and does two things.
+        // Runs on every heartbeat tick, and does three things.
         //
         // Retries the setup paths that need WiFi and may have been skipped at
         // boot with the radio down: legacy auth_token migration, and minting a
@@ -4768,9 +5237,13 @@ void app_run(void) {
         // nothing has rejected the token, so the refresh endpoint is contacted
         // only once CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS of uptime have
         // elapsed — but this poll is what makes that interval fire at all.
+        //
+        // It also retries a keyed device's bound VM once its backoff is due,
+        // after fetch_vms left that VM out.
         if (wifi_mgr_is_connected() && config_is_provisioned()
             && operation_gate_take(0, "device token maintenance")) {
             ensure_access_token_ready_with_gate_held(false, true);
+            retry_bound_vm_if_due_with_gate_held();
             operation_gate_give();
         }
 

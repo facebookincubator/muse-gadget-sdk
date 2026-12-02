@@ -95,7 +95,8 @@ class LinkPairingStateContractTest(unittest.TestCase):
         body = _function_body(APP_C.read_text(), "static void setup_fail_for_session(")
 
         self.assertIn('setup_stage_set("failed")', body)
-        # A failed (re-)pair keeps saved Wi-Fi.
+        # A failed (re-)pair keeps saved Wi-Fi, and rolls back the device key
+        # it delivered (SETUP_RESET_KEEP_WIFI clears it).
         self.assertIn("setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI)", body)
         self.assertIn("ble_server_send_status(reported_status)", body)
         self.assertIn('cleared ? status : "error_storage"', body)
@@ -162,41 +163,44 @@ class LinkPairingStateContractTest(unittest.TestCase):
 
     def test_boot_wipes_partial_state_but_exempts_dev_override(self) -> None:
         body = _function_body(APP_C.read_text(), "void app_run(")
+        decide = (ROOT / "main" / "setup_boot.h").read_text()
 
-        self.assertIn("if (CONFIG_HOMEHUB_WIFI_SSID[0]) {", body)
+        self.assertIn("CONFIG_HOMEHUB_WIFI_SSID[0] != '\\0', WIFI_WITHOUT_PAIRING,", body)
         self.assertIn("partial setup at boot", body)
 
-        # The boot-time partial-state wipe must live in the non-override branch:
-        # a token-only NVS is valid for the CONFIG_HOMEHUB_WIFI_SSID dev path
-        # (Wi-Fi comes from menuconfig), so it must not be wiped there.
-        override_branch = _function_body(body, "if (CONFIG_HOMEHUB_WIFI_SSID[0])")
-        self.assertNotIn("partial setup at boot", override_branch)
-        self.assertNotIn("config_clear_setup()", override_branch)
+        # A token-only NVS is valid for the CONFIG_HOMEHUB_WIFI_SSID dev path
+        # (Wi-Fi comes from menuconfig), so the override decides before the
+        # partial-state wipe. test_setup_ota_round runs every case.
+        override = decide.index("if (wifi_override) {")
+        self.assertLess(override, decide.index("SETUP_BOOT_CLEAR_PARTIAL;\n"))
+        self.assertNotIn("config_clear_setup()", body)
 
     def test_boot_migrates_tokens_with_wifi_and_clears_tokens_without(self) -> None:
         body = _function_body(APP_C.read_text(), "void app_run(")
+        decide = (ROOT / "main" / "setup_boot.h").read_text()
         # Legacy provisioned->setup_complete migration only fires when Wi-Fi
         # creds are also present. A token without Wi-Fi is a partial pair, and
         # only its pairing is cleared; saved Wi-Fi alone (an unpaired device)
         # is never wiped at boot. A gadget's token-only setup (Wi-Fi skipped)
         # is never taken for a legacy pair, nor is a gadget's pair without the
         # marker (GADGET_PROOF: the marker goes last there, with the key).
-        legacy = "if (!setup_complete && provisioned && have_wifi && !wifi_skipped && !GADGET_PROOF)"
-        self.assertIn(legacy, body)
-        kept = _function_body(body, legacy)
-        self.assertIn("config_mark_setup_complete()", kept)
-        start = body.index("} else if (!setup_complete && ", body.index(legacy))
-        self.assertIn("provisioned", body[start:body.index("{", start)])
-        partial = _function_body(body[start:], "} else if (!setup_complete && ")
-        self.assertIn("config_clear_pairing()", partial)
-        # Only a token-only setup (no Wi-Fi to keep) goes whole.
-        self.assertIn("wifi_skipped ? config_clear_setup() : config_clear_pairing()", partial)
-        # Besides it, only a gadget set up with no token proof key (nobody could prove it) clears the whole setup.
+        self.assertIn("return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;",
+                      decide)
+        self.assertLess(decide.index("if (wifi_skipped) return SETUP_BOOT_CLEAR_UNFINISHED;"),
+                        decide.index("if (!provisioned) return SETUP_BOOT_KEEP;"))
+        self.assertIn("switch (setup_boot_action(setup_complete, provisioned, have_wifi,", body)
+        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)", body)
+        partial = body[body.index("case SETUP_BOOT_CLEAR_PARTIAL:"):]
+        self.assertIn("config_clear_pairing()", partial[:partial.index("break;")])
+        # Only a token-only setup (no Wi-Fi to keep) goes whole, and besides it
+        # only a gadget set up with no token proof key (nobody could prove it).
+        # Neither is an owner reset: the device key stays for the next pairing.
+        unfinished = body[body.index("case SETUP_BOOT_CLEAR_UNFINISHED:"):]
+        self.assertIn("config_clear_unfinished_setup()", unfinished[:unfinished.index("break;")])
         nokey = _function_body(body, "if (GADGET_PROOF && setup_complete && config_key_lookup(\"mg_proof_k\") == CONFIG_KEY_NOT_FOUND)")
-        self.assertIn("config_clear_setup()", nokey)
-        self.assertNotIn("config_clear_setup()",
-                         body.replace("wifi_skipped ? config_clear_setup() : config_clear_pairing()", "")
-                         .replace(nokey, ""))
+        self.assertIn("config_clear_unfinished_setup()", nokey)
+        self.assertEqual(body.count("config_clear_unfinished_setup()"), 2)
+        self.assertNotIn("config_clear_setup()", body)
 
     def test_wifi_connect_polls_past_wifi_state(self) -> None:
         body = _function_body(WIFI_MGR_C.read_text(), "bool wifi_mgr_connect(")

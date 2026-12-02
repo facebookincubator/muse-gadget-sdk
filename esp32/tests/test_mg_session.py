@@ -768,6 +768,14 @@ class WholeGadgetTest(unittest.TestCase):
                                     "-c", str(s), "-o", str(obj)], text=True, capture_output=True, env=env)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 objs.append(str(obj))
+            # The device-key session results' retry policy (noise_control's link_policy).
+            device_auth = ROOT / "components/noise_device_key_auth"
+            obj = g / "device_auth.o"
+            r = subprocess.run([*cc, "-std=c11", "-O1", *san, "-Wall", "-Wextra", "-Werror",
+                                "-I", str(device_auth / "include"), "-c", str(device_auth / "noise_device_key_auth.c"),
+                                "-o", str(obj)], text=True, capture_output=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            objs.append(str(obj))
             core = ROOT / "components/noise_core"
             core_srcs = [core / "src" / f"{n}.cpp" for n in ("ClientSession", "InitiatorHandshake", "ServiceCodec",
                                                              "Status", "Transport", "TransportFrameCodec")]
@@ -775,7 +783,9 @@ class WholeGadgetTest(unittest.TestCase):
             r = subprocess.run([*cxx, "-std=c++17", "-O1", *san, "-Wall", "-Wextra", "-Werror",
                                 "-Wno-unused-function", "-Wno-unused-variable", "-Wno-missing-field-initializers", *common,
                                 "-I", str(CJSON), "-I", str(ROOT / "main"), "-I", str(ROOT / "tests"),
-                                "-I", str(core / "include"), str(ROOT / "tests/mg_session_gadget_harness.cpp"),
+                                "-I", str(core / "include"),
+                                "-I", str(ROOT / "components/noise_device_key_auth/include"),
+                                str(ROOT / "tests/mg_session_gadget_harness.cpp"),
                                 *map(str, core_srcs), *objs, "-lm", "-o", str(exe)],
                                text=True, capture_output=True, env=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

@@ -83,6 +83,19 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
         self.assertNotIn("diagnostic_event_t", header + source)
         self.assertNotIn("diagnostic_log_record", header + source)
 
+    def test_shared_device_auth_tags_match_support_allowlist(self) -> None:
+        component = ROOT / "components" / "noise_device_key_auth"
+        expected = {
+            "noise_device_key_time.c": "device_key.time",
+            "noise_device_key_handshake.cpp": "device_key.auth",
+            "noise_device_key_attestation_worker.cpp": "device_key.attest",
+        }
+        source = (ROOT / "main" / "diagnostic_log.c").read_text()
+        for filename, tag in expected.items():
+            with self.subTest(component=filename):
+                self.assertIn(f'TAG = "{tag}"', (component / filename).read_text())
+                self.assertIn(f'"{tag}:"', source)
+
     def test_capture_format_is_pinned_and_heartbeat_is_separate(self) -> None:
         defaults = (ROOT / "sdkconfig.defaults").read_text()
         app = (ROOT / "main" / "app.c").read_text()

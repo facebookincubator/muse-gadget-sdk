@@ -283,11 +283,15 @@ int main(void) {
         self.assertNotIn("noise_ctrl_disconnect", defer)
         self.assertNotIn("esp_restart", defer)
         setup_guard = defer.index('strcmp(s_setup_stage, "done") != 0')
-        pending = defer.index("atomic_store_explicit(&s_unpair_pending, true")
+        pending = defer.index(
+            "atomic_store_explicit(&s_token_revoked_reset_pending, true"
+        )
         self.assertLess(setup_guard, pending)
         self.assertIn("return;", defer[setup_guard:pending])
-        # A revoked token unpairs but keeps Wi-Fi: never the factory reset.
+        # A revoked token unpairs but keeps Wi-Fi and the device key: never the
+        # factory reset or an owner unpair.
         self.assertNotIn("s_setup_reset_pending", defer)
+        self.assertNotIn("s_unpair_pending", defer)
         self.assertIn("defer_unpair_after_revocation()", ensure)
         self.assertIn('operation_gate_take(portMAX_DELAY, "boot VM connect")',
                       app_run)
@@ -320,7 +324,7 @@ int main(void) {
 
     def test_wifi_channel_hint_follows_wifi_credentials(self) -> None:
         source = CONFIG_STORE_C.read_text()
-        self.assertIn('"wifi_channel"', _function_body(source, "bool config_clear_setup("))
+        self.assertIn('"wifi_channel"', _function_body(source, "static bool finish_owner_reset("))
         self.assertNotIn('"wifi_channel"', _function_body(source, "bool config_clear_pairing("))
         self.assertNotIn('"wifi_channel"', _function_body(source, "bool config_unpair("))
 
@@ -348,15 +352,21 @@ int main(void) {
             _function_body(self.app, "void app_reset_setup_async("),
         )
         clear = _function_body(self.app, "static bool clear_setup_credentials(")
-        # Besides the user's reset, only boot's cleanup of a gadget's
-        # token-only setup cut short (Wi-Fi skipped, no marker; and the
-        # BLE-only gadget's partial setup) clears the whole setup: that setup
-        # has no Wi-Fi of its own to keep. So does a gadget set up with no
-        # token proof key: nobody could prove it.
-        self.assertEqual(self.app.count("config_clear_setup()"), 4)
-        self.assertIn('ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");', self.app)
+        # Besides the user's reset (the durable owner reset), only boot's
+        # cleanup of a gadget's token-only setup cut short (Wi-Fi skipped, no
+        # marker; and the BLE-only gadget's partial setup) clears the whole
+        # setup: that setup has no Wi-Fi of its own to keep. So does a gadget
+        # set up with no token proof key: nobody could prove it. Those three
+        # aren't owner resets, so they keep the device key
+        # (config_clear_unfinished_setup()).
+        self.assertEqual(self.app.count("config_clear_setup()"), 1)
         self.assertIn("config_clear_setup()", clear)
-        self.assertIn("(wifi_skipped ? config_clear_setup() : config_clear_pairing())", self.app)
+        self.assertEqual(self.app.count("config_clear_unfinished_setup()"), 3)
+        self.assertIn('ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");', self.app)
+        unfinished = self.app[self.app.index("case SETUP_BOOT_CLEAR_UNFINISHED:"):]
+        self.assertIn("config_clear_unfinished_setup()", unfinished[:unfinished.index("break;")])
+        self.assertIn("if (wifi_skipped) return SETUP_BOOT_CLEAR_UNFINISHED;",
+                      (ROOT / "main" / "setup_boot.h").read_text())
         keep = re.findall(r'"([^"]+)", SETUP_RESET_KEEP_WIFI\)', self.app)
         self.assertEqual(
             sorted(keep),
@@ -366,11 +376,78 @@ int main(void) {
     def test_endpoint_urls_cleared_on_pairing_and_setup_reset(self) -> None:
         source = CONFIG_STORE_C.read_text()
         pairing = _function_body(source, "bool config_clear_pairing(")
-        setup = _function_body(source, "bool config_clear_setup(")
-        for body, label in [(pairing, "clear_pairing"), (setup, "clear_setup")]:
-            self.assertIn('"api_url"', body, f"{label} must clear api_url")
-            self.assertIn('"api_url_v2"', body, f"{label} must clear api_url_v2")
-            self.assertIn('"noise_host"', body, f"{label} must clear noise_host")
+        for key in ('"api_url"', '"api_url_v2"', '"noise_host"'):
+            self.assertIn(key, pairing)
+        self.assertIn("begin_owner_reset(OWNER_RESET_FORGET_WIFI)",
+                      _function_body(source, "bool config_clear_setup("))
+        self.assertIn("config_unpair()", _function_body(source, "static bool finish_owner_reset("))
+        self.assertIn("config_clear_pairing()", _function_body(source, "bool config_unpair("))
+
+    def test_device_key_follows_setup_clears_but_not_unauthenticated_ones(self) -> None:
+        source = CONFIG_STORE_C.read_text()
+        device_keys = {'"dev_key"', '"dev_key_id"', '"bound_vm_id"', '"bound_vm_kind"'}
+
+        def listed(signature: str) -> set[str]:
+            return set(re.findall(r'"[a-z_]+"', _function_body(source, signature)))
+
+        finish = _function_body(source, "static bool finish_owner_reset(")
+        pairing = listed("bool config_clear_pairing(")
+        self.assertIn("clear_and_verify(DEVICE_KEY_KEYS", finish)
+        self.assertLess(finish.index("!config_unpair()"),
+                        finish.index("!clear_and_verify(DEVICE_KEY_KEYS"))
+        self.assertLess(finish.index("!clear_and_verify(DEVICE_KEY_KEYS"),
+                        finish.index("!clear_and_verify(intent_keys"))
+        # A revoked refresh token is an unauthenticated server signal: it may
+        # drop the token pair (config_unpair() is config_clear_pairing() plus
+        # the marker), never the device key or its VM binding.
+        self.assertFalse(device_keys & pairing)
+        self.assertNotIn("config_clear_device_key", _function_body(source, "bool config_unpair("))
+        for signature in ("static bool finish_owner_reset(",
+                          "bool config_clear_device_key("):
+            self.assertIn("clear_and_verify(", _function_body(source, signature))
+        self.assertEqual(
+            set(re.findall(r'"[a-z_]+"', source[source.index("DEVICE_KEY_KEYS[] = {"):
+                                                source.index("DEVICE_KEY_KEY_COUNT")])),
+            device_keys,
+        )
+
+    def test_only_owner_resets_and_re_pairing_clear_the_device_key(self) -> None:
+        revoked = _function_body(self.app, "static void handle_device_token_revoked_unlocked(")
+        self.assertIn("config_unpair()", revoked)
+        self.assertNotIn("config_clear_setup", revoked)
+        self.assertNotIn("config_clear_device_key", revoked)
+
+        clear = _function_body(self.app, "static bool clear_setup_credentials(")
+        keep = clear[clear.index("case SETUP_RESET_KEEP_DEVICE_KEY:"):]
+        keep = keep[:keep.index("break;")]
+        self.assertIn("config_unpair()", keep)
+        self.assertNotIn("config_clear_device_key", keep)
+        self.assertIn("config_unpair_owner()", clear)
+        self.assertNotIn("config_clear_device_key()", clear)
+
+        app_run = _function_body(self.app, "void app_run(")
+        branch = app_run.index("atomic_exchange_explicit(&s_token_revoked_reset_pending, false")
+        call = app_run.index(
+            'reset_setup_from_control("device token revoked", SETUP_RESET_KEEP_DEVICE_KEY)')
+        self.assertLess(branch, call)
+        # Every other reset was started by the owner in person or over the
+        # device's own control session, and takes the device key with it.
+        # (The BLE-only loop defers the same three as the main one.)
+        self.assertEqual(self.app.count("SETUP_RESET_KEEP_DEVICE_KEY"), 5)
+        calls = re.findall(r"reset_setup_from_control\(\s*\"[^\"]+\",\s*(\w+)\)", self.app)
+        self.assertEqual(
+            sorted(calls),
+            sorted(["SETUP_RESET_KEEP_DEVICE_KEY"] * 2 + ["SETUP_RESET_KEEP_WIFI"] * 3
+                   + ["SETUP_RESET_FORGET_WIFI"] * 4))
+        self.assertIn('reset_setup_with_gate_held("BLE unpair", SETUP_RESET_KEEP_WIFI)',
+                      self.app)
+        self.assertIn("clear_setup_credentials(SETUP_RESET_KEEP_WIFI)",
+                      _function_body(self.app, "static cJSON *queue_ws_control("))
+        # Boot-time cleanup of a half-written or Wi-Fi-less setup, or of a
+        # setup-time OTA round's tokens, is local housekeeping, not an owner
+        # reset: it keeps the key for the next pairing to replace.
+        self.assertNotIn("config_clear_device_key", app_run)
+        self.assertNotIn("config_clear_setup()", app_run)
 
 
 if __name__ == "__main__":

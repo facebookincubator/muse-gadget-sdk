@@ -173,6 +173,9 @@ not apply to it. Use the display and its BOOT button for setup.
 | Yellow, blinking | Reconnecting |
 | Purple | Not paired |
 | Red, blinking | Something went wrong: check the log |
+| Purple, blinking | Pair the device again: its VM no longer accepts it |
+| Yellow, slow breathing | Unlock your VM in the app |
+| Red, slow blink, or two or three short flashes | The VM refused the device, or failed its security check |
 
 To reset the device and set it up again, hold the button for 5 seconds.
 

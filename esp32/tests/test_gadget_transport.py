@@ -108,6 +108,8 @@ class GadgetTransportTest(unittest.TestCase):
         self.assertIn("break;", loop[:200])
         # The route move keeps the baseline Noise session handshake unchanged.
         self.assertIn("noise_handshake(tls, session, ws_buf, ws_buf_size)", session)
+        # Device-key handshake selection is not changed by the route move.
+        self.assertIn("device_handshake(", session)
 
 
 if __name__ == "__main__":

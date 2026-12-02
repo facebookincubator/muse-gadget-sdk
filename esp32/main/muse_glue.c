@@ -480,14 +480,17 @@ static bool op_hatch_linked(void) {
 }
 
 static bool op_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
-                        char **vm_token) {
+                        char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth) {
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     // BLE only: its one caller, the Muse session's VM lookup, never runs (no
     // Wi-Fi), and the account API it would reach needs the network.
     (void)want_vm; (void)vm_id; (void)id_cap; (void)vm_name; (void)name_cap; (void)vm_token;
+    (void)host; (void)host_cap;
+    *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };   // set even on failure (muse_link.h)
     return false;
 #else
-    return s_linked && app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token);
+    return s_linked && app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token,
+                                                host, host_cap, auth);
 #endif
 }
 
@@ -1155,7 +1158,15 @@ void muse_glue_led_state(led_state_t state) {
             st = MUSE_LINK_OFFLINE;
             break;
         case LED_STATE_ERROR:
+        case LED_STATE_DEVICE_RELINK_NEEDED:
+        case LED_STATE_DEVICE_REJECTED:
+        case LED_STATE_VM_PROOF_MISMATCH:
+        case LED_STATE_ATTESTATION_FAILED:
             st = MUSE_LINK_ERROR;
+            break;
+        case LED_STATE_DEVICE_WAITING_UNLOCK:
+        case LED_STATE_DEVICE_AUTH_UNAVAILABLE:
+            st = MUSE_LINK_OFFLINE;
             break;
     }
     muse_link_set_state(st);

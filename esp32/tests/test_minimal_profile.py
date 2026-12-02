@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "components/noise_core"
-
+AUTH = ROOT / "components/noise_device_key_auth"
 
 
 def between(text, start, end):
@@ -157,7 +157,7 @@ int main(void) {
                          "-Werror", str(src), "-o", str(exe)])
             self.run_ok([str(exe)])
 
-    def test_service_scratch_policy_and_frame_round_trips(self):
+    def test_service_scratch_and_attested_receive_limits_are_independent(self):
         control = (ROOT / "main/noise_control.cpp").read_text()
         sizing = between(control, "#if (CONFIG_MUSE_ENABLED && !CONFIG_SPIRAM && !CONFIG_HOMEHUB_TUNNEL)",
                          "static char s_node_id[64];")
@@ -208,24 +208,38 @@ int main() {
                         if board:
                             config += f"#define CONFIG_{board} 1\n"
                         expected = daemon_size if daemon else 12288
-                        src.write_text(config + '''
+                        # A build with an attestation verifier; without one,
+                        # ATTESTATION_SUPPORTED is false whatever the buffers.
+                        src.write_text("#define NOISE_DEVICE_KEY_ATTESTATION 1\n" + config + '''
 #include <cassert>
 #include <cstring>
 #include <vector>
 #include <xplat/noise/core/ClientSession.h>
 #include <xplat/noise/core/InitiatorHandshake.h>
 #include <xplat/noise/core/ServiceCodec.h>
+#include "noise_device_key_auth.h"
 using namespace musegadgets::noise::core;
 ''' + sizing + f'''
 static_assert(SVC_FRAME_SCRATCH == {expected}, "service scratch policy");
+static_assert(ATTESTATION_SUPPORTED == {str(bool(spiram)).lower()}, "attestation support unchanged");
+static_assert(!ATTESTATION_SUPPORTED || WS_RX_BUF_SIZE >= ATTESTED_MSG2_WIRE_MAX, "largest attested msg2 fits receive buffer");
+static_assert(!ATTESTATION_SUPPORTED || WS_BUF_SIZE - InitiatorHandshake::kMinMessage2Size >= NOISE_DEVICE_KEY_MSG2_PAYLOAD_MAX, "separate handshake payload bound");
 #define TUN_MAX_MSG_BYTES {batch}
 ''' + (exercise if spiram and not muse else "int main() {}\n"))
                         self.run_ok([*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17",
                                      "-Wall", "-Wextra", "-Werror", "-I", str(CORE / "include"),
-                                     str(src),
+                                     "-I", str(AUTH / "include"), str(src),
                                      str(CORE / "src/ServiceCodec.cpp"), str(CORE / "src/TransportFrameCodec.cpp"),
                                      str(CORE / "src/Status.cpp"), "-o", str(exe)])
                         self.run_ok([str(exe)])
+        # Handshake storage must not be changed to service scratch at its call site.
+        handshake = between(control, "static noise_device_key_auth_result_t device_handshake(",
+                            "// ---- Session: send Noise-encrypted WS frames")
+        self.assertIn("params.msg_buf_cap = buf_len;", handshake)
+        self.assertIn("params.max_msg2_payload = buf_len - InitiatorHandshake::kMinMessage2Size;", handshake)
+        self.assertNotIn("SVC_FRAME_SCRATCH", handshake)
+        self.assertIn("size_t ws_buf_size = WS_HEADROOM + WS_BUF_SIZE;", control)
+        self.assertRegex(control, r"device_handshake\(\s*tls, crypto, session, auth,\s*ws_buf, ws_buf_size,")
 
 
 if __name__ == "__main__":

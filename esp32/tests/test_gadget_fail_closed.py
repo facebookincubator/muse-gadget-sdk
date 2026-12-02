@@ -55,14 +55,17 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
 
     def test_the_boot_never_keeps_set_up_with_no_key(self) -> None:
         self.assertIn("#if CONFIG_MUSE_GADGET_BLE_AUDIO\n#define GADGET_PROOF 1\n#else\n#define GADGET_PROOF 0", APP)
-        # The legacy pair (no marker) is promoted only where there's no proof key to have.
-        self.assertIn("if (!setup_complete && provisioned && have_wifi && !wifi_skipped && !GADGET_PROOF) {", APP)
+        # The legacy pair (no marker) is promoted only where there's no proof key to have (setup_boot.h).
+        decide = (ROOT / "main" / "setup_boot.h").read_text()
+        self.assertIn("return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;", decide)
+        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)", APP)
         boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n    bool setup_complete = config_setup_complete();"):]
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
         clear = boot.index('if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {')   # a read error never clears
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
         tail = boot[clear:]
-        self.assertLess(tail.index("config_clear_setup()"), tail.index("setup_complete = false;"))
+        # Not an owner reset: the device key stays for the next pairing.
+        self.assertLess(tail.index("config_clear_unfinished_setup()"), tail.index("setup_complete = false;"))
         # The commit stores the key before the marker, which goes last (commit_setup).
         commit = fn(APP, "static bool commit_setup(void) {")
         self.assertLess(commit.index('config_set_str("mg_proof_k", hex)'), commit.index("config_mark_setup_complete()"))

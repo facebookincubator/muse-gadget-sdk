@@ -162,8 +162,9 @@ class LinkSdkTokenPairingContractTest(unittest.TestCase):
 
     def test_unpairing_forgets_the_noted_token(self) -> None:
         source = (ROOT / "main" / "config_store.c").read_text()
-        for signature in ("bool config_clear_pairing(", "bool config_clear_setup("):
-            self.assertIn('"pair_sdk_hint"', _function_body(source, signature))
+        self.assertIn('"pair_sdk_hint"', _function_body(source, "bool config_clear_pairing("))
+        self.assertIn("config_unpair()", _function_body(source, "static bool finish_owner_reset("))
+        self.assertIn("config_clear_pairing()", _function_body(source, "bool config_unpair("))
 
 
 if __name__ == "__main__":

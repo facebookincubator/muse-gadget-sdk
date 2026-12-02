@@ -68,6 +68,7 @@ extern "C" {
 #include "mg_session_seal.h"
 #include "mg_token_proof.h"
 #include "noise_control.h"
+#include "noise_device_key_auth.h"   // the session results the device-key handshake maps to
 #include "ota.h"
 #include "mg_session_vectors.h"
 

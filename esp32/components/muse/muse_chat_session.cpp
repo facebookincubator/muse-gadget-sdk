@@ -94,7 +94,13 @@ extern "C" {
 #include "muse_resend.h"
 #endif
 
+#include "noise_device_key_attestation.h"
+#include "noise_device_key_auth.h"
+#include "noise_device_key_handshake.h"
+#include "noise_device_key_time.h"
+
 #include <xplat/noise/core/ClientSession.h>
+#include <xplat/noise/core/InitiatorHandshake.h>
 #include <xplat/noise/core/PsaCryptoBackend.h>
 #include <xplat/noise/core/ServiceCodec.h>
 
@@ -213,7 +219,14 @@ static conn_t s_conn;
 static bool s_connected;
 static muse_hatch_vm_t s_vm;       /* cached per-VM credentials */
 static bool s_vm_direct;           /* s_vm.vm_token is the device token itself */
-static char s_host[MUSE_HOST_MAX + 1];
+/* How to authenticate on s_vm: a keyed device's VM gets the device-key
+ * handshake (the same driver as the control session), never the keyless
+ * one. Holds the device key while s_vm is cached; forget_vm() wipes it. */
+static muse_device_auth_t s_vm_auth;
+static uint16_t s_close_code;      /* code of the last WebSocket close frame */
+/* Where s_vm's credential may go: the provisioned server for device credentials,
+ * the Muse setting only for a token entered in Muse. Set with s_vm. */
+static char s_host[(MUSE_DEVICE_HOST_MAX > MUSE_HOST_MAX ? MUSE_DEVICE_HOST_MAX : MUSE_HOST_MAX) + 1];
 /* When to connect without a turn asking: once Wi-Fi is up, again with backoff
  * if that fails or the connection drops, not after an idle close. */
 static int64_t s_auto_next_us;
@@ -530,7 +543,8 @@ static bool ws_send_ping(esp_tls_t *tls)
 /*
  * Reads one WebSocket frame. With `wait` false, returns -2 at once if nothing
  * is pending. Returns the payload length, -3 for a ping/pong (answered here),
- * 0 when the peer closed, -1 on error.
+ * 0 when the peer closed, NOISE_DEVICE_KEY_WS_RECV_CLOSED for a close frame (its code in
+ * s_close_code), -1 on error.
  */
 static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
 {
@@ -600,8 +614,9 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         }
     }
     if (opcode == 0x8) {
-        ESP_LOGW(TAG, "WS close frame");
-        return -1;
+        s_close_code = noise_device_key_ws_close_code(buf, plen);
+        ESP_LOGW(TAG, "WS close frame: code %u", (unsigned)s_close_code);
+        return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
     }
     if (opcode == 0x9) {
         uint8_t pong[6] = { 0x8A, (uint8_t)(0x80 | plen), 0, 0, 0, 0 };   /* mask key 0 */
@@ -742,6 +757,97 @@ static bool noise_handshake(conn_t *c)
         return false;
     }
     return c->session->isEstablished();
+}
+
+/* ---- Device-key handshake (shared with the control session) ---- */
+
+static bool device_ws_send(void *ctx, const uint8_t *data, size_t len)
+{
+    return ws_send_binary(static_cast<conn_t *>(ctx)->tls, data, len);
+}
+
+static int device_ws_recv(void *ctx, uint8_t *buf, size_t cap, uint16_t *close_code)
+{
+    ssize_t n = -3;
+    /* ws_recv() answers pings itself and reports them; keep waiting for msg2. */
+    for (int control = 0; n == -3 && control < 8; control++) {
+        n = ws_recv(static_cast<conn_t *>(ctx)->tls, buf, cap, true);
+    }
+    if (n > 0) {
+        return (int)n;
+    }
+    if (n == 0 || n == NOISE_DEVICE_KEY_WS_RECV_CLOSED) {
+        *close_code = n == 0 ? 0 : s_close_code;
+        return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
+    }
+    return NOISE_DEVICE_KEY_WS_RECV_FAILED;
+}
+
+static bool device_trusted_now(void *ctx, uint64_t *now_unix_s)
+{
+    (void)ctx;
+    return noise_device_key_time_trusted_now(now_unix_s) == NOISE_DEVICE_KEY_TIME_TRUSTED;
+}
+
+/* What the settings screen shows for a device-key failure (fits err[48]). */
+static const char *device_auth_error(noise_device_key_auth_result_t result)
+{
+    switch (result) {
+    case NOISE_DEVICE_KEY_AUTH_KEY_UNKNOWN:
+    case NOISE_DEVICE_KEY_AUTH_KEY_REVOKED:
+    case NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE:
+        return "Device needs pairing again";
+    case NOISE_DEVICE_KEY_AUTH_STORE_LOCKED:
+        return "VM locked: unlock it in the app";
+    case NOISE_DEVICE_KEY_AUTH_REJECTED:
+        return "VM refused this device";
+    case NOISE_DEVICE_KEY_AUTH_UNAVAILABLE:
+        return "VM device auth unavailable";
+    case NOISE_DEVICE_KEY_AUTH_VM_PROOF_MISMATCH:
+    case NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID:
+        return "VM failed the device-key check";
+    case NOISE_DEVICE_KEY_AUTH_ATTESTATION_FAILED:
+        return "VM attestation failed";
+    case NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED:
+        return "Waiting for network time";
+    case NOISE_DEVICE_KEY_AUTH_LOCAL_ERROR:
+        return "Device-side error, retrying";
+    default:
+        return "Noise handshake failed";
+    }
+}
+
+static noise_device_key_auth_result_t device_handshake(conn_t *c, noise_device_key_handshake_outcome_t *outcome)
+{
+    noise_device_key_io_t io = { c, device_ws_send, device_ws_recv };
+    noise_device_key_handshake_params_t params = {};
+    params.device_key = s_vm_auth.key;
+    params.key_id = s_vm_auth.key_id;
+#if CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION
+    params.require_attestation = false;
+    if (s_vm_auth.attested) {
+        ESP_LOGW(TAG, "dev build: SKIPPING attestation");
+    }
+#else
+    params.require_attestation = s_vm_auth.attested;
+#endif
+    params.trusted_now = device_trusted_now;
+#if NOISE_DEVICE_KEY_ATTESTATION
+    params.verify_attestation = noise_device_key_attestation_verify_on_worker;
+#endif
+    params.monotonic_us = now_us;
+    params.msg_buf = c->rx;
+    params.msg_buf_cap = SCRATCH;
+    params.max_msg2_payload = SCRATCH - InitiatorHandshake::kMinMessage2Size;
+    params.alloc = psram_alloc;
+    params.free = heap_caps_free;
+    noise_device_key_auth_result_t result = noise_device_key_handshake(*c->crypto, *c->session, io, params, outcome);
+    if (result == NOISE_DEVICE_KEY_AUTH_OK && outcome->authenticated_unix_s) {
+        noise_device_key_time_note_authenticated(outcome->authenticated_unix_s);
+    }
+    ESP_LOGI(TAG, "device-key handshake: %s (%s)", noise_device_key_auth_result_name(result),
+             outcome->detail ? outcome->detail : "");
+    return result;
 }
 
 static bool flush_outbound(conn_t *c)
@@ -916,6 +1022,8 @@ static void forget_vm(void)
     free(s_vm.vm_token);
     s_vm = muse_hatch_vm_t{};
     s_vm_direct = false;
+    memset(&s_vm_auth, 0, sizeof(s_vm_auth));
+    s_host[0] = '\0';
 }
 
 /* Fills s_vm from the account API (or the token itself). */
@@ -927,13 +1035,27 @@ static bool resolve_vm(char *err, size_t err_cap)
     char want[MUSE_VM_MAX + 1];
     muse_settings_hatch_vm(want);
     if (!muse_settings_hatch_token_len()) {
-        /* No token of our own: use Link's Muse account. */
-        if (muse_link_hatch_vm(want, s_vm.vm_id, sizeof(s_vm.vm_id), s_vm.vm_name, sizeof(s_vm.vm_name),
-                               &s_vm.vm_token)) {
-            ESP_LOGI(TAG, "VM %s (%s) via Link", s_vm.vm_id, s_vm.vm_name);
+        /* No token of our own: use the device's Muse account and device key,
+         * when it has one, on the server the device was provisioned with. The
+         * Muse server setting never receives the device's bearer. */
+        bool found = muse_link_hatch_vm(want, s_vm.vm_id, sizeof(s_vm.vm_id), s_vm.vm_name,
+                                        sizeof(s_vm.vm_name), &s_vm.vm_token, s_host,
+                                        sizeof(s_host), &s_vm_auth);
+        if (found && !s_host[0]) {
+            found = false;
+        }
+        if (found && s_vm_auth.mode != MUSE_DEVICE_AUTH_UNUSABLE) {
+            ESP_LOGI(TAG, "VM %s (%s) via device account, %s", s_vm.vm_id, s_vm.vm_name,
+                     s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED ? "device key" : "keyless");
             return true;
         }
-        strlcpy(err, muse_link_hatch_linked() ? "Can't reach Muse's server" : "Not paired", err_cap);
+        bool unusable = s_vm_auth.mode == MUSE_DEVICE_AUTH_UNUSABLE;
+        forget_vm();
+        if (unusable) {
+            strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE), err_cap);
+        } else {
+            strlcpy(err, muse_link_hatch_linked() ? "Can't reach Muse's server" : "Not paired", err_cap);
+        }
         return false;
     }
     char *token = static_cast<char *>(malloc(MUSE_TOKEN_MAX + 1));
@@ -941,6 +1063,10 @@ static bool resolve_vm(char *err, size_t err_cap)
         strlcpy(err, "Out of memory", err_cap);
         return false;
     }
+    /* Muse's own token goes to Muse's own server setting. */
+    char host[MUSE_HOST_MAX + 1];
+    muse_settings_hatch_host(host);
+    strlcpy(s_host, host[0] ? host : "hatch.metaaivm.com", sizeof(s_host));
     muse_settings_hatch_token(token);
     int rc = muse_hatch_api_find_vm(token, want, &s_vm);
     if (rc == 0) {
@@ -1021,6 +1147,19 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     if (kNoNet) {
         return false;
     }
+#if !CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION
+    /* As the control session does: without trusted time the attestation
+     * check would fail anyway, so don't make the VM produce one. */
+    if (s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED && s_vm_auth.attested
+        && noise_device_key_time_trusted_now(nullptr) != NOISE_DEVICE_KEY_TIME_TRUSTED) {
+        strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED), err_cap);
+        return false;
+    }
+#endif
+    if (!s_host[0]) {
+        strlcpy(err, "No Muse server", err_cap);
+        return false;
+    }
     conn_t &c = s_conn;
     c.tls = esp_tls_init();
     if (!c.tls) {
@@ -1071,7 +1210,17 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
         strlcpy(err, "Out of memory", err_cap);
         return false;
     }
-    if (!noise_handshake(&c)) {
+    if (s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED) {
+        noise_device_key_handshake_outcome_t outcome = {};
+        noise_device_key_auth_result_t result = device_handshake(&c, &outcome);
+        if (result != NOISE_DEVICE_KEY_AUTH_OK) {
+            strlcpy(err, device_auth_error(result), err_cap);
+            return false;
+        }
+    } else if (s_vm_auth.mode != MUSE_DEVICE_AUTH_KEYLESS) {
+        strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE), err_cap);
+        return false;
+    } else if (!noise_handshake(&c)) {
         strlcpy(err, "Noise handshake failed", err_cap);
         return false;
     }
@@ -1101,10 +1250,6 @@ static bool ensure_connected(void)
         return false;
     }
     muse_hatch_report(MUSE_HATCH_TESTING, "Connecting...");
-    muse_settings_hatch_host(s_host);
-    if (!s_host[0]) {
-        strlcpy(s_host, "hatch.metaaivm.com", sizeof(s_host));
-    }
     char err[48] = "";
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!resolve_vm(err, sizeof(err))) {
@@ -2671,6 +2816,10 @@ static bool on_frame(const DecodedServiceFrame &f)
     return true;
 }
 
+/* A device-auth close (4403/4410/4503...) that ended the connection; reported
+ * by drop_connection(). Never erases the device key. */
+static noise_device_key_auth_result_t s_device_close = NOISE_DEVICE_KEY_AUTH_OK;
+
 /* Handles whatever the server sent. Returns false if the connection failed. */
 static bool poll_socket(void)
 {
@@ -2688,6 +2837,13 @@ static bool poll_socket(void)
         ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false);
         if (n == -2) {
             return true;
+        }
+        if (n == NOISE_DEVICE_KEY_WS_RECV_CLOSED) {
+            if (s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED) {
+                s_device_close = noise_device_key_auth_result_for_close_code(s_close_code);
+            }
+            ESP_LOGW(TAG, "server closed the connection (code %u)", (unsigned)s_close_code);
+            return false;
         }
         if (n == 0 || n == -1) {
             ESP_LOGW(TAG, "%s", n ? "receive error" : "server closed the connection");
@@ -2720,10 +2876,20 @@ static bool poll_socket(void)
 static void drop_connection(const char *why)
 {
     bool in_turn = s_turn.phase != P_IDLE;
+    noise_device_key_auth_result_t device = s_device_close;
+    s_device_close = NOISE_DEVICE_KEY_AUTH_OK;
     disconnect(why);
     s_auto_next_us = now_us() + s_auto_backoff_us;
     if (in_turn) {
         turn_fail("LOST CONNECTION TO MUSE");
+    }
+    if (device != NOISE_DEVICE_KEY_AUTH_OK && device != NOISE_DEVICE_KEY_AUTH_CLOSED) {
+        /* 4403 also covers a stale bearer: fetch fresh credentials next time. */
+        if (device == NOISE_DEVICE_KEY_AUTH_REJECTED) {
+            forget_vm();
+        }
+        muse_hatch_report(MUSE_HATCH_UNREACHABLE, device_auth_error(device));
+        return;
     }
     muse_hatch_report(MUSE_HATCH_UNTESTED, "");
 }

@@ -72,7 +72,9 @@ class NodeIdHarnessTest(unittest.TestCase):
                  "-I", str(ROOT / "tests/identity_fakes"), "-I", str(ROOT / "tests/link_fakes"),
                  "-I", str(ROOT / "main"),
                  str(ROOT / "tests/link_node_id_harness.c"), str(ROOT / "main/identity.c"),
-                 str(ROOT / "main/config_store.c"), "-o", str(binary)],
+                 str(ROOT / "main/config_store.c"), str(ROOT / "main/device_key.c"),
+                 str(ROOT / "tests/link_fakes/cJSON.c"),
+                 "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -129,6 +131,11 @@ class NodeIdSourceTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
         snapshot = _function_body(app, "bool app_gadget_read_session_setup(")
         self.assertIn("config_get_node_id(node_id, node_size)", snapshot)
+        # The device key and its binding in the same snapshot, as setup stored
+        # them (journal-aware), and none handed over when they can't be read whole.
+        self.assertIn("config_get_device_key_text(binding->device_key", snapshot)
+        self.assertIn("== CONFIG_DEVICE_KEY_UNUSABLE", snapshot)
+        self.assertNotIn('config_get_str("device_key"', glue)
         self.assertIn('snprintf(c->node_id, sizeof(c->node_id), "%s", identity_node_id());', creds)
         self.assertNotIn("identity_setup_node_id", creds)
         store = (ROOT / "main/config_store.c").read_text()
@@ -148,8 +155,9 @@ class NodeIdSourceTest(unittest.TestCase):
 
     def test_the_id_goes_with_the_tokens(self) -> None:
         store = (ROOT / "main/config_store.c").read_text()
-        for clear in ("bool config_clear_pairing(void)", "bool config_clear_setup(void)"):
-            self.assertIn('"node_id"', _function_body(store, clear))
+        self.assertIn('"node_id"', _function_body(store, "bool config_clear_pairing(void)"))
+        self.assertIn("config_unpair()", _function_body(store, "static bool finish_owner_reset("))
+        self.assertIn("config_clear_pairing()", _function_body(store, "bool config_unpair("))
 
 
 if __name__ == "__main__":

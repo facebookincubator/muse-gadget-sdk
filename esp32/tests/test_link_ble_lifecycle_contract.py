@@ -174,6 +174,10 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
         self.assertNotIn("config_erase_key", refused)
         self.assertNotIn("config_unpair", refused)
         self.assertIn("count_vm_auth_refusal_unlocked()", refused)
+        # Neither erases the device key or its VM binding: the deferred reset
+        # after a 401 keeps them too (SETUP_RESET_KEEP_DEVICE_KEY).
+        for code in (revoked, refused, defer):
+            self.assertNotIn("config_clear_device_key", code)
 
     def test_long_press_resets_setup_and_reboots(self) -> None:
         source = APP_C.read_text()
@@ -185,16 +189,17 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
         wipe = _function_body(source, "static bool setup_wipe_to_clean(")
         disconnect = _function_body(source, "static void setup_disconnect_to_clean(")
         clear = _function_body(source, "static bool clear_setup_credentials(")
-        # The 5 s hold is the user's factory reset: it forgets Wi-Fi too.
+        # The 5 s hold is the user's factory reset: it forgets Wi-Fi and the
+        # device key too.
         self.assertIn(
             'reset_setup_from_control("button long-press", SETUP_RESET_FORGET_WIFI)', body
         )
         self.assertIn("setup_wipe_to_clean(scope)", reset)
         self.assertIn("clear_setup_credentials(scope)", wipe)
-        self.assertIn(
-            "scope == SETUP_RESET_FORGET_WIFI ? config_clear_setup()", clear
-        )
-        self.assertIn(": config_unpair()", clear)
+        forget = clear[clear.index("case SETUP_RESET_FORGET_WIFI:"):]
+        self.assertIn("config_clear_setup()", forget[:forget.index("break;")])
+        self.assertIn("config_unpair_owner()", clear)
+        self.assertNotIn("config_clear_device_key()", clear)
         self.assertIn("setup_disconnect_to_clean()", wipe)
         self.assertIn("disconnect_vm_transports()", disconnect)
         self.assertIn("wifi_mgr_disconnect()", disconnect)
@@ -530,7 +535,7 @@ int main(void) {
         self.assertIn("link_pairing_plaintext_setup_blocked()", dispatch)
         self.assertIn('ble_server_send_status("error_encryption_required")', dispatch)
 
-    def test_encrypted_provision_accepts_credentials_before_optional_ota_and_skips_vm_on_ota(self) -> None:
+    def test_encrypted_provision_stops_after_wifi_on_ota_and_skips_credentials(self) -> None:
         app = APP_C.read_text()
         ble = BLE_SERVER_C.read_text()
         header = (ROOT / "main" / "ble_server.h").read_text()
@@ -541,16 +546,16 @@ int main(void) {
 
         provision = _function_body(app, "static void on_provision(")
         self.assertIn("const char *ota_url", app)
-        # 565462d deliberately moved OTA after credential acceptance: persist
-        # tokens before the OTA reboot so the device auto-connects afterward
-        # without requiring a second BLE pairing.
+        # Storing the tokens before the OTA would let the new image auto-connect
+        # without a second pairing, but its boot then promotes them to a
+        # finished keyless setup and refuses the phone's keyed second round, so
+        # an OTA round stops after Wi-Fi (test_setup_ota_round runs it).
         credentials = "accept_pairing_credentials(access_token, refresh_token, username)"
         ota = "start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)"
-        self.assertLess(
-            provision.index('setup_stage_set("auth")'),
-            provision.index(credentials),
-        )
-        self.assertLess(provision.index(credentials), provision.index(ota))
+        self.assertLess(provision.index("remember_joined_wifi(ssid, password)"), provision.index(ota))
+        self.assertLess(provision.index(ota), provision.index('setup_stage_set("auth")'))
+        self.assertLess(provision.index(ota), provision.index(credentials))
+        self.assertLess(provision.index(ota), provision.index("store_device_key_binding("))
         # A started OTA short-circuits VM connection while it updates/reboots.
         self.assertLess(
             provision.index(ota),
@@ -559,7 +564,7 @@ int main(void) {
         self.assertRegex(
             provision,
             r"if \(start_wifi_join_ota_if_requested\(ota_url, ota_force, session_generation\)\)\s*"
-            r"\{\s*goto done;\s*\}",
+            r"\{\s*return;[^\n]*\n\s*\}",
         )
 
         dispatch = _function_body(ble, "static void dispatch_command_ex(")
@@ -573,12 +578,13 @@ int main(void) {
         self.assertNotIn("s_open_setup_window_after_reboot", app)
 
     def test_config_setup_reset_clears_wifi_and_marker(self) -> None:
-        body = _function_body(CONFIG_STORE_C.read_text(), "bool config_clear_setup(")
-
-        self.assertIn('"ssid"', body)
-        self.assertIn('"password"', body)
-        self.assertIn('"wifi_channel"', body)
-        self.assertIn('"setup_complete"', body)
+        source = CONFIG_STORE_C.read_text()
+        self.assertIn("OWNER_RESET_FORGET_WIFI", _function_body(source, "bool config_clear_setup("))
+        body = _function_body(source, "static bool finish_owner_reset(")
+        for key in ('"ssid"', '"password"', '"wifi_channel"'):
+            self.assertIn(key, body)
+        self.assertIn("config_unpair()", body)
+        self.assertIn("config_clear_setup_complete()", _function_body(source, "bool config_unpair("))
         self.assertIn("clear_and_verify", body)
 
 

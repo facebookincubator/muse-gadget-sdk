@@ -36,6 +36,43 @@ implicitly. A command-only component can use
 `idf_component_register(INCLUDE_DIRS "integration")` without any source files.
 Its implementation is compiled once, as part of the shared control session.
 
+## Device-key authentication
+
+`CONFIG_HOMEHUB_DEVICE_KEY_AUTH` (off by default) lets setup bind a key the VM
+issues and authenticates the control and Muse sessions with it; the build then
+advertises `device_key_auth` in `device_info` so the phone may send one. With it
+off the build advertises nothing, ignores device-key fields in setup, and its
+sessions use the device tokens alone. A product that uses device keys sets it
+in its `sdkconfig.defaults`.
+
+## Device-key attestation
+
+A device key can be bound to a VM that must attest (any `vm_kind` other than
+`svm`): the VM's msg2 then carries evidence that has to be checked before the
+device trusts the session. The SDK carries that evidence but has no verifier of
+its own. A product that supports such VMs names a verifier component:
+
+```cmake
+set(DEVICE_KEY_ATTESTATION_COMPONENT my_attestation)
+```
+
+The component implements two functions from
+`components/noise_device_key_auth/include/noise_device_key_attestation.h`:
+`noise_device_key_attestation_verify_until()`, which checks the evidence bound
+to the VM's static key and the handshake's client nonce at a trusted time,
+polling the deadline callback between expensive steps and failing closed; and
+`noise_device_key_attestation_capability()`, the name of the boolean setup
+capability that tells the phone this build can bind to such a VM. Firmware runs
+the verifier on a short-lived worker task (`NOISE_DEVICE_KEY_ATTESTATION_STACK`
+overrides its stack size). The component requires `noise_device_key_auth` for
+the header; the SDK compiles the worker and defines
+`NOISE_DEVICE_KEY_ATTESTATION=1` for every component that uses it.
+
+A verifier needs `CONFIG_HOMEHUB_DEVICE_KEY_AUTH=y`; the build fails otherwise.
+Without a verifier, a binding whose VM must attest fails closed: setup answers
+`error_attestation_unsupported` and a stored binding is never dialled. Device
+keys for standard VMs work the same either way.
+
 ## One shared OTA engine
 
 Every product compiles the SDK's `main/ota.c` and uses `main/ota.h`. Products must
@@ -48,6 +85,8 @@ their own configuration; public profiles keep their existing defaults. BLE
 parsing, application callbacks, boot validation, rollback, verification records,
 and reports remain shared. In particular:
 
+- A setup OTA round stores Wi-Fi only. Pairing again on the new image commits a
+  pending image before writing the device-key binding or tokens.
 - Direct BLE updates carry the originating confirmed pairing generation through
   the queued worker and the application callback. The application rechecks it
   after taking the setup/reset operation gate; stale work cannot start an update
@@ -130,7 +169,7 @@ to ESP-IDF, which reads the file. `-DPROJECT_VER=...` still overrides both.
 
 ## Transport compatibility
 
-Control, tunnel (including in-place batches/resets), and agent identity use
+Device control, tunnel (including in-place batches/resets), and agent identity use
 `ServiceType::Gadget`: `/api/gadget/control`, `/api/gadget/tunnel`, and
 `/api/gadget/me` (`result.muse_name`). There is no legacy daemon-route fallback
 over Wi-Fi; a BLE-only gadget's device session, through the phone's relay,
@@ -147,10 +186,11 @@ leaves the name unknown. Extra `noise_ctrl_req_*` requests target
 single shared updater source, and public/product registration and dispatch.
 `test_ble_ota.py` exercises queued/stale requests,
 operation-gate contention and lifetime, synchronous failures, delayed results,
-and success-through-reboot; `test_link_ota.py` covers updater and boot
+and success-through-reboot. `test_setup_ota_round.py` preserves the Wi-Fi-only
+and commit-before-credentials checks; `test_link_ota.py` covers updater and boot
 verification records/Mosaico. `test_gadget_transport.py` runs the real session
-and codec on the three routes. The existing tunnel, daemon-request and pairing
-suites cover their separate traffic and behavior. `test_minimal_profile.py` covers console
-selection and service-frame bounds with daemon requests on and off. New compiled
-harnesses use ASan/UBSan by default (`HOST_SANITIZERS` can explicitly select or
-disable them).
+and codec on the three routes; the existing tunnel and daemon-request suites
+cover their separate traffic and failure handling. `test_minimal_profile.py`
+covers console selection and service-frame bounds with daemon requests on and
+off. New compiled harnesses use ASan/UBSan by default (`HOST_SANITIZERS` can
+explicitly select or disable them).

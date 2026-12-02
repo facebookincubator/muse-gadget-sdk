@@ -449,6 +449,106 @@ class LinkEncryptedPairingContractTest(unittest.TestCase):
         self.assertNotIn("client_proof", unpair_block)
         self.assertIn('xTaskCreate(unpair_task, "unpair"', unpair_block)
 
+    def test_provision_v2_device_key_is_validated_before_setup_starts(self) -> None:
+        ble = BLE_SERVER_C.read_text()
+        dispatch = _function_body(ble, "static void dispatch_command_ex(")
+        worker = _function_body(ble, "static void provision_task(")
+        block = dispatch[
+            dispatch.index('decrypted && strcmp(act, "provision_v2") == 0') :
+            dispatch.index('} else if (strcmp(act, "get_device_info") == 0)')
+        ]
+
+        # device_key, device_key_id, vm_id and vm_kind are all-or-none; the
+        # parser and its malformed cases run in device_key_harness.c.
+        self.assertIn("device_key_parse_provision(root, &a->device_key)", block)
+        invalid = _function_body(block, "if (device_key_fields == DEVICE_KEY_FIELDS_INVALID)")
+        self.assertIn('ble_server_send_status("error_invalid_device_key")', invalid)
+        self.assertIn("return;", invalid)
+        self.assertLess(block.index("device_key_fields == DEVICE_KEY_FIELDS_INVALID"),
+                        block.index("link_pairing_mark_provisioning_active()"))
+        self.assertLess(block.index("device_key_fields == DEVICE_KEY_FIELDS_INVALID"),
+                        block.index("helper_task_create(provision_task"))
+        self.assertIn("a->has_device_key = device_key_fields == DEVICE_KEY_FIELDS_VALID",
+                      block)
+        # No copy of the key on the BLE host stack; the worker's copy is wiped
+        # on every exit, like the token strings.
+        self.assertNotIn("device_key_binding_t device_key;", block)
+        # The OTA URL copy failing, a token copy failing, and the task not starting.
+        self.assertEqual(
+            block.count("mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key))"), 3)
+        self.assertIn("a->has_device_key ? &a->device_key : NULL", worker)
+        self.assertIn("mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key))",
+                      worker)
+        self.assertNotIn("error_invalid_device_key",
+                         _function_body(ble, "static bool plaintext_status_allowed("))
+
+    def test_provision_stores_the_device_key_before_tokens_ota_and_vm(self) -> None:
+        app = APP_C.read_text()
+        provision = _function_body(app, "static void on_provision(")
+        store = _function_body(app, "static bool store_device_key_binding(")
+        app_run = _function_body(app, "void app_run(")
+
+        credentials = provision.index(
+            "accept_pairing_credentials(access_token, refresh_token, username)")
+        stored = provision.index("if (!store_device_key_binding(device_key))")
+        # Boot promotes saved Wi-Fi plus tokens to a finished setup. If the
+        # tokens landed first, a reboot between the two writes would finish a
+        # keyed setup keyless, or with an earlier pairing's binding.
+        self.assertIn("case SETUP_BOOT_MARK_COMPLETE:", app_run)
+        self.assertLess(stored, credentials)
+        # A setup-time OTA round stops before either; a pending OTA image is
+        # committed before either.
+        self.assertLess(provision.index("start_wifi_join_ota_if_requested("), stored)
+        self.assertLess(provision.index('if (!commit_pending_image("BLE setup")) {'), stored)
+        self.assertLess(stored, provision.index('setup_stage_set("vm")'))
+        failed = _function_body(provision, "if (!store_device_key_binding(device_key))")
+        self.assertIn('setup_fail_for_session("auth", "error_storage", session_generation)',
+                      failed)
+        # Keyless setup clears a binding left by an earlier pairing.
+        keyless = _function_body(store, "if (!device_key)")
+        self.assertIn("config_clear_device_key()", keyless)
+        self.assertIn("config_set_device_key(device_key)", store)
+        self.assertIn("device_key_id_hint(device_key->key_id, hint)", store)
+
+    def test_device_key_material_is_never_logged(self) -> None:
+        for path in (APP_C, BLE_SERVER_C, ROOT / "main" / "config_store.c",
+                     ROOT / "main" / "device_key.c"):
+            for call in re.findall(r"ESP_LOG[EWIDV]\((.*?)\);", path.read_text(), re.S):
+                self.assertIsNone(
+                    re.search(r"->key(_id)?\b|key(_id)?_b64|valuestring", call),
+                    msg=f"{path.name} logs key material: {call}",
+                )
+
+    def test_device_info_reports_device_key_auth_and_secure_storage(self) -> None:
+        app = APP_C.read_text()
+        info = _function_body(app, "static void on_get_device_info(")
+        store = (ROOT / "main" / "config_store.c").read_text()
+        init = _function_body(store, "void config_store_init(")
+
+        self.assertIn('cJSON_AddNumberToObject(root, "device_key_auth", DEVICE_KEY_AUTH_VERSION)',
+                      info)
+        self.assertIn('cJSON_AddBoolToObject(root, "secure_storage", config_store_encrypted())',
+                      info)
+        self.assertIn("cJSON_AddBoolToObject(root, noise_device_key_attestation_capability(),\n"
+                      "                          noise_ctrl_attestation_supported());", info)
+        self.assertIn("#define DEVICE_KEY_AUTH_VERSION 1",
+                      (ROOT / "main" / "device_key.h").read_text())
+        # Reported from what init actually brought up, not from build config.
+        self.assertIn("s_nvs_encrypted = encrypted && err == ESP_OK;", init)
+        self.assertLess(init.index("ESP_ERROR_CHECK(err)"), init.index("s_nvs_encrypted ="))
+
+    def test_provision_refuses_a_key_the_build_cannot_attest(self) -> None:
+        provision = _function_body(APP_C.read_text(), "static void on_provision(")
+        refuse = provision.index("if (device_key && device_key->vm_kind == DEVICE_VM_KIND_ATTESTED")
+        block = provision[refuse:provision.index("goto done;", refuse)]
+        self.assertIn("!noise_ctrl_attestation_supported()", block)
+        self.assertIn('ble_server_send_pairing_status("error_attestation_unsupported", session_generation)',
+                      block)
+        # Before Wi-Fi, the key or the tokens are touched.
+        for later in ("wifi_mgr_connect(", "store_device_key_binding(device_key)",
+                      "accept_pairing_credentials("):
+            self.assertLess(refuse, provision.index(later), later)
+
     def test_ble_set_vm_is_not_supported(self) -> None:
         ble = BLE_SERVER_C.read_text()
         header = (ROOT / "main" / "ble_server.h").read_text()
