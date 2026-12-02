@@ -3,6 +3,7 @@
 name: Pixel-avatar compiler
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "avatar_pixel/**"
