@@ -677,6 +677,10 @@ their upstream licenses:
   [`components/muse/boards/board_m5stack_atoms3.c`](components/muse/boards/board_m5stack_atoms3.c),
   from M5GFX's `Panel_GC9107` (LovyanGFX), is FreeBSD. See
   [`devices/licenses/LovyanGFX.txt`](devices/licenses/LovyanGFX.txt).
+- The NV3031B initialization sequence in
+  [`components/muse/boards/board_seeed_wio_tracker_l2.c`](components/muse/boards/board_seeed_wio_tracker_l2.c),
+  from LovyanGFX's `Panel_NV3031B`, is FreeBSD. See
+  [`devices/licenses/LovyanGFX.txt`](devices/licenses/LovyanGFX.txt).
 - The AXS15231B initialization sequence in
   [`components/muse/boards/board_guition_jc3248w535.c`](components/muse/boards/board_guition_jc3248w535.c),
   Arduino_GFX 1.4.9's `axs15231b_init_operations`, is BSD-2-Clause. See

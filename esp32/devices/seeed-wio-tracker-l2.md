@@ -74,8 +74,9 @@ the microphone slot.
 The firmware has been compiled for ESP32-S3. On-board checks are pending.
 To verify a unit, cold-boot it, check the avatar and all four touch corners,
 change brightness, confirm a BLE pairing request with U/B, then send a voice
-note over Wi-Fi and listen to the reply through the attached speaker. Repeat
-the audio check after letting the display sleep and waking it with WAKE.
+note over Wi-Fi. Voice-note replies are shown as text, so check the speaker
+with the chirp from the Settings → Sound volume slider. Repeat the speaker
+check after letting the display sleep and waking it with WAKE.
 
 The e-paper assembly requires a separate display driver. This profile does
 not expose the SX1262, GNSS, microSD or battery gauge to Muse.
