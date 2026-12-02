@@ -948,7 +948,8 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("sizes_saved(j->gen, j->name, ok, j->data_len);", function(files, "static void save_run("))
         # Rechecked on the worker, after the loads and saves queued before it have counted.
         run = function(files, "static void save_run(")
-        self.assertLess(run.index("if (!sizes_room(j->gen)) {"), run.index("muse_apps_vm_fetch(&f)"))
+        self.assertLess(run.index("if (!sizes_room(j->gen, j->name, j->data_len)) {"),
+                        run.index("muse_apps_vm_fetch(&f)"))
         self.assertIn("sizes_saved(j->gen, j->name, false, 0);", function(files, "static void save_drop("))
         self.assertIn("e->saved = ok ? (uint32_t)len : e->saved;", function(files, "static void sizes_saved("))
         self.assertIn("e->size = e->saved;", function(files, "static void sizes_settle("))

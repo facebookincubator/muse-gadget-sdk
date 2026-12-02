@@ -397,14 +397,16 @@ typedef struct {
     char body[];                /* the request's multipart body, the data copied in */
 } save_job_t;
 
-/* On the worker, in order: still room for this save, now that the loads and
- * saves queued before it have counted (sizes_take checked at queueing). */
-static bool sizes_room(uint32_t gen)
+/* On the worker, in order: still room for len bytes of name beside the other
+ * files as the VM has them now, the loads and saves queued before it done
+ * (sizes_take checked at queueing, with saves still to come counted). */
+static bool sizes_room(uint32_t gen, const char *name, size_t len)
 {
     taskENTER_CRITICAL(&s_sizes_mux);
-    size_t total = 0;
+    size_t total = len;
     for (int i = 0; gen == s_sizes_gen && s_sizes && i < STATE_NAMES; i++) {
-        total += s_sizes[i].name[0] ? s_sizes[i].size : 0;
+        bool other = s_sizes[i].name[0] && strcmp(s_sizes[i].name, name);
+        total += other && s_sizes[i].saved != NO_SIZE ? s_sizes[i].saved : 0;
     }
     taskEXIT_CRITICAL(&s_sizes_mux);
     return total <= STATE_MAX;
@@ -413,7 +415,7 @@ static bool sizes_room(uint32_t gen)
 static void save_run(void *arg)
 {
     save_job_t *j = arg;
-    if (!sizes_room(j->gen)) {
+    if (!sizes_room(j->gen, j->name, j->data_len)) {
         sizes_saved(j->gen, j->name, false, 0);
         muse_apps_op_finish(j->op, GADGET_ERR_TOO_LARGE, NULL, 0);
         heap_caps_free(j);
