@@ -689,6 +689,24 @@ def test_a_compromised_root_stops_the_installer_and_the_service(tmp_path, name, 
     assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
 
 
+def test_a_refused_trust_store_stops_the_freebsd_service(tmp_path):
+    unit = tmp_path / "rc.d-musegadget"
+    unit.write_text("#!/bin/sh\n")
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+systemd_running() {{ false; }}
+openrc_running() {{ false; }}
+freebsd_running() {{ true; }}
+service() {{ echo "service $*" >>"{tmp_path}/calls"; }}
+RCD_UNIT="{unit}"
+refuse_trust_store "the system trust store still trusts something"
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 78, result.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == ["service musegadget stop"]
+
+
 def test_a_compromised_root_in_a_ca_bundle_stops_only_the_installer(tmp_path):
     # Downloads could use that bundle; the service's own store is clean, so it keeps running.
     pem = published_roots()["emSign ECC Root CA - G3"]

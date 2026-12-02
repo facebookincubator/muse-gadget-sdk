@@ -94,6 +94,9 @@ refuse_trust_store() {
     if openrc_running && [ -e "$OPENRC_UNIT" ]; then
         as_root rc-service musegadget stop >/dev/null 2>&1 || true
     fi
+    if freebsd_running && [ -e "$RCD_UNIT" ]; then
+        as_root service musegadget stop >/dev/null 2>&1 || true
+    fi
     die_trust_store "$*"
 }
 

@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import socket
+import threading
+
 import pytest
 
 from musegadget import ble_server_freebsd
@@ -71,3 +74,20 @@ def test_setup_ending_with_a_phone_connected_disconnects_it() -> None:
     server.stop()
     server._teardown()
     assert hci.sent == [bytes([0x01, 0x06, 0x04, 0x03, 0x40, 0x00, 0x13])]  # HCI Disconnect
+
+
+def test_a_signal_ends_setup_while_a_connected_phone_is_silent() -> None:
+    server = ble_server_freebsd.BleServer("MuseGadgetABCDEF", on_write=lambda _: None,
+                                          on_disconnect=lambda: None)
+    server._sock = FakeSocket()
+    conn, phone = socket.socketpair()
+    try:
+        serving = threading.Thread(target=server._serve_conn, args=(conn,), daemon=True)
+        serving.start()
+        serving.join(0.3)
+        assert serving.is_alive()  # waiting on the phone
+        server._on_signal(15, None)  # SIGTERM only sets the flag
+        serving.join(2)
+        assert not serving.is_alive()
+    finally:
+        phone.close()

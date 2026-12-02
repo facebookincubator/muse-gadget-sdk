@@ -41,6 +41,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import select
 import signal
 import socket
 import struct
@@ -467,7 +468,13 @@ class BleServer:
         log.info("client connected")
         try:
             while not self._stopped:
+                # Wait in short steps, so a signal (which only sets the flag)
+                # ends setup even while a connected phone sends nothing. The
+                # socket itself stays blocking for sends.
                 try:
+                    readable, _, _ = select.select([conn], [], [], 0.5)
+                    if not readable:
+                        continue
                     pdu = conn.recv(512)
                 except OSError:
                     break

@@ -365,9 +365,9 @@ def test_freebsd_service_is_checked_with_service(
     )
 
 
-@pytest.mark.parametrize("code,output,status", [(0, "BD_ADDR: f4:c8:8a:3a:73:15\n", "OK"),
+@pytest.mark.parametrize("code,output,status", [(0, "BD_ADDR: 00:11:22:33:44:55\n", "OK"),
                                               (0, "\n", "WARN"),
-                                              (1, "BD_ADDR: f4:c8:8a:3a:73:15\n", "WARN")])
+                                              (1, "BD_ADDR: 00:11:22:33:44:55\n", "WARN")])
 def test_freebsd_bluetooth_asks_hccontrol(
     monkeypatch: pytest.MonkeyPatch, code: int, output: str, status: str,
 ) -> None:
