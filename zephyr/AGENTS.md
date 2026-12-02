@@ -2374,9 +2374,9 @@ Apple silicon included (above).
   re-setup's commit, Forget, a clip being recorded) and at the next boot
   after a power loss before the erase; the typed settings list with and without a
   vibration motor (the `slot1` configuration has none, like the XIAO), the
-  mic high-pass's primed start, the throughput test (packet format, gaps,
-  refusals), and the token proof through the engine with Zephyr's PSA Crypto
-  and ZMS (every vector frame by frame, clear, the commands that need it,
+  mic high-pass's primed start, the throughput test (refusals, a short
+  packet), and the token proof through the engine with Zephyr's PSA Crypto
+  and ZMS (the commands that need it,
   set_unix_time storing only when proven, output ending when the match is
   reset) (`test_proof.c`).
 - `tests/bsim`: the real firmware image (synthetic audio source, built
