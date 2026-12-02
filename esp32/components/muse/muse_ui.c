@@ -2953,6 +2953,26 @@ static void update_chrome(float now)
         }
     }
     s_idle_name = idle_name(w.state);
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    /*
+     * On Wi-Fi, Ready also needs Muse: a VM the gateway can't reach (a 502
+     * from a sleeping VM, say) says so instead. The retries' Connecting keep
+     * the last failure, so the label doesn't flicker back to Ready between them.
+     */
+    static bool s_vm_unreachable;
+    if (w.state == MUSE_WIFI_CONNECTED) {
+        muse_hatch_status_t h;
+        muse_hatch_status(&h);
+        if (h.state == MUSE_HATCH_UNREACHABLE) {
+            s_vm_unreachable = true;
+        } else if (h.state != MUSE_HATCH_TESTING) {
+            s_vm_unreachable = false;
+        }
+        if (s_vm_unreachable) s_idle_name = "Can't reach Muse";
+    } else {
+        s_vm_unreachable = false;
+    }
+#endif
     muse_ble_status_t b;
     muse_ble_status(&b);
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
