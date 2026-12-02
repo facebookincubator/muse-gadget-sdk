@@ -356,6 +356,13 @@ class WithoutSanitizers(unittest.TestCase):
             avatar.run(argparse.Namespace(port=None, board=None, edit=None, reply=None, restore=None, no_flash=False))
         self.assertIn("libasan_preinit.o", str(stop.exception))
 
+    def test_a_silent_compiler_failure_is_an_error(self):
+        def run(cmd, *args, **kwargs):
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        with mock.patch.object(avatar, "subprocess", mock.Mock(run=run)):
+            errors, _ = avatar.host_check(avatar.DEFAULT_SRC)
+        self.assertIn("status 1", errors)
+
     def test_the_check_names_the_missing_runtime(self):
         def run(cmd, *args, **kwargs):   # a linker without the runtime, as GCC's without libasan says it
             return subprocess.CompletedProcess(cmd, 1, "", "/usr/bin/ld: cannot find libasan_preinit.o: No such "
@@ -623,25 +630,46 @@ class SameConfiguration(unittest.TestCase):
         self.assertIn("build-muse-waveshare-s3-175c-ble", out)
 
     @staticmethod
-    def status(name, ble):
-        """The board's "@status": a BLE gadget profile's has the reply queue's counts."""
-        return {"board": name, "chat": True, "device": {}, **({"replies": {"queued": 0}} if ble else {})}
+    def status(name, ble, wifi="connected"):
+        """The board's "@status": a BLE gadget profile's has the reply queue's counts; a BLE-only one's Wi-Fi is off."""
+        return {"board": name, "chat": True, "device": {"wifi": {"state": wifi}},
+                **({"replies": {"queued": 0}} if ble else {})}
 
     def test_the_running_profile_is_kept(self):
+        (self.root / "devices").mkdir()   # the profiles' overlays, which say what each one builds
+        for f in [*ROOT.glob("sdkconfig.defaults*"), *(ROOT / "devices").glob("sdkconfig.*")]:
+            shutil.copyfile(f, self.root / f.relative_to(ROOT))
         s3 = "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
         self.assertEqual(avatar.running_board(self.status(s3, False)), "s3")
-        self.assertEqual(avatar.running_board(self.status("Seeed SenseCAP Watcher", False)), "watcher")
-        self.assertEqual(avatar.running_board(self.status("M5Stack StopWatch", True)), "stopwatch-video")
-        self.assertEqual(avatar.running_board(self.status(s3, True), "s3-video"), "s3-video")
-        with self.assertRaises(avatar.Stop) as stop:   # two BLE profiles, no build of either here: it asks
-            avatar.running_board(self.status(s3, True))
+        self.assertEqual(avatar.running_board(self.status("Seeed SenseCAP Watcher", False, "off")), "watcher")
+        self.assertEqual(avatar.running_board(self.status("M5Stack StopWatch", True, "off")), "stopwatch-video")
+        self.mine("build-muse-waveshare-s3-175c-ble")   # a build of the other BLE profile here doesn't decide it
+        self.assertEqual(avatar.running_board(self.status(s3, True)), "s3-gadget")   # on Wi-Fi: not BLE-only
+        with self.assertRaises(avatar.Stop) as stop:   # Wi-Fi off: either BLE profile, so it asks
+            avatar.running_board(self.status(s3, True, "off"))
         self.assertIn("s3-gadget or s3-video", str(stop.exception))
-        self.mine("build-muse-waveshare-s3-175c-gadget")
-        self.assertEqual(avatar.running_board(self.status(s3, True)), "s3-gadget")   # the one you built
+        self.assertEqual(avatar.running_board(self.status(s3, True, "off"), "s3-video"), "s3-video")
         for st, asked in ((self.status(s3, True), "s3"), (self.status(s3, True), "aipi"),
-                          (self.status(s3, False), "s3-gadget")):   # never another profile, even asked
-            with self.subTest(asked=asked), self.assertRaises(avatar.Stop):
+                          (self.status(s3, True), "s3-video"), (self.status(s3, False), "s3-gadget")):
+            with self.subTest(asked=asked), self.assertRaises(avatar.Stop):   # never another profile, even asked
                 avatar.running_board(st, asked)
+
+    def test_the_status_says_what_the_profiles_differ_in(self):
+        # running_board reads these from "@status": "replies" only with the BLE gadget code, and Wi-Fi "off"
+        # always in a BLE-only build. The profiles' overlays set the options it compares.
+        status = (ROOT / "components/muse/muse_input.c").read_text()
+        replies = status.index('\\"replies\\":%s}')
+        self.assertGreater(replies, status.rindex("#if CONFIG_MUSE_GADGET_BLE_AUDIO", 0, replies))
+        self.assertLess(replies, status.index("#else", replies))
+        wifi = (ROOT / "main/muse_glue.c").read_text()
+        wifi = wifi[wifi.index("static void op_wifi_status("):]
+        self.assertLess(wifi.index("#if CONFIG_MUSE_GADGET_BLE_STANDALONE"), wifi.index("out->state = MUSE_WIFI_OFF;"))
+        self.assertLess(wifi.index("out->state = MUSE_WIFI_OFF;"), wifi.index("#endif"))
+        self.assertIn('{ "off",', (ROOT / "components/muse/muse_ble.c").read_text())
+        with mock.patch.object(avatar, "ROOT", str(ROOT)):
+            self.assertEqual([(a, avatar.config(a, "CONFIG_MUSE_GADGET_BLE_AUDIO"),
+                               avatar.config(a, "CONFIG_MUSE_GADGET_BLE_STANDALONE")) for a in avatar.family("s3")],
+                             [("s3", None, None), ("s3-gadget", "y", None), ("s3-video", "y", "y")])
 
     def test_a_build_with_other_options_is_not_dropped(self):
         self.mine("build-muse-waveshare-s3-175c-apps")
@@ -937,12 +965,17 @@ class KeptBuild(unittest.TestCase):
         self.assertFalse(os.path.exists(kept))
 
     def test_a_ble_gadget_gets_its_own_profile_back(self):
-        st = SameConfiguration.status("M5Stack StopWatch", True)
+        st = SameConfiguration.status("M5Stack StopWatch", True, "off")
         with mock.patch.object(avatar, "open_board", lambda port: (mock.Mock(), st)):
             avatar.run(argparse.Namespace(port=None, board=None, edit=None, reply=self.reply, restore=None,
                                           no_flash=False))
         self.assertEqual([args for args, _, _ in self.calls], [("build", "stopwatch-video"),
                                                                 ("flash", "stopwatch-video", "PORT0")])
+
+    def test_no_flash_never_flashes_a_board_that_does_not_answer(self):
+        with self.assertRaises(avatar.Stop):
+            avatar.run(argparse.Namespace(port=None, board="s3", edit=None, reply=None, restore=None, no_flash=True))
+        self.assertEqual(self.calls, [])
 
     def test_a_failed_flash_keeps_the_build_and_points_at_it(self):
         self.flash_result = (False, "port busy")

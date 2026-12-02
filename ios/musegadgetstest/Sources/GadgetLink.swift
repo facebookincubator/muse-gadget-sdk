@@ -152,7 +152,8 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
      * the gadget shows video (one without video never reports capabilities). */
     var benchSecs = 0
     private var benchOn = false, benchRefused = false   /* a test running; the gadget refused its start (under lock) */
-    private var benchWaiting = false, benchGotReport: [Int64]? = nil   /* the bench takes the gadget's report (under lock) */
+    private var benchRuns = 0, benchRun = 0   /* bench runs started; the one taking the gadget's report, 0 none (under lock) */
+    private var benchGotReport: [Int64]? = nil   /* the gadget's report of that run (under lock) */
     private static let benchReportWaitMs: Int64 = 3000   /* after the phone's last write */
     private var maxAhead: Int64 = 16384
     private var bufferSize: Int64 = 65536
@@ -790,9 +791,10 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         }
         if let tp = Mg.benchReport(v) {
             lock.lock()
-            let waiting = benchWaiting
+            let waiting = benchRun != 0
             if waiting {
                 benchGotReport = tp
+                lock.broadcast()
             }
             lock.unlock()
             if !waiting {
@@ -1122,10 +1124,12 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
             Thread.sleep(forTimeInterval: 1.5)
             lock.lock()
             let per0 = per, control0 = control, data0 = data, same = epoch == ep
+            benchRuns += 1
+            let run = benchRuns
             if same {
                 benchOn = true
                 benchRefused = false
-                benchWaiting = true
+                benchRun = run
                 benchGotReport = nil
             }
             lock.unlock()
@@ -1133,7 +1137,9 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
             defer {
                 lock.lock()
                 benchOn = false
-                benchWaiting = false
+                if benchRun == run {   /* a later run on a new connection has its own */
+                    benchRun = 0
+                }
                 lock.unlock()
             }
             func refused() -> Bool {
@@ -1163,18 +1169,12 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
                 mlog("bench: the gadget refused the test (busy)")
                 return
             }
-            var got: [Int64]? = nil
-            let until = nowMs() + Self.benchReportWaitMs
-            while true {   /* the gadget reports once its own clock runs out */
-                lock.lock()
-                got = benchGotReport
-                let gone = epoch != ep
-                lock.unlock()
-                if got != nil || gone || nowMs() >= until {
-                    break
-                }
-                Thread.sleep(forTimeInterval: 0.05)
-            }
+            /* The gadget reports once its own clock runs out. */
+            let until = Date(timeIntervalSinceNow: Double(Self.benchReportWaitMs) / 1000)
+            lock.lock()
+            while benchGotReport == nil && benchRun == run && epoch == ep && lock.wait(until: until) {}
+            let got = benchRun == run ? benchGotReport : nil
+            lock.unlock()
             mlog("bench: phone wrote \(bytes) bytes in \(ms) ms = \(Int64(bytes) * 8 / max(1, ms)) kb/s; "
                  + (got.map(Self.benchGot) ?? "no report from the gadget"))
         }

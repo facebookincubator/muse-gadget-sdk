@@ -99,8 +99,6 @@ UPLOAD_HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define MUSE_APPS_VM_BOUNDARY_CAP 32
-#define MUSE_APPS_VM_UPLOAD_HEAD_EXTRA (4 * MUSE_APPS_VM_BOUNDARY_CAP + 320)
 %s
 /* argv: boundary, path; stdin: the file. stdout: the body; the head's room checked. */
 int main(int argc, char **argv)
@@ -132,7 +130,10 @@ class FileWrites(unittest.TestCase):
 
     def fields(self, boundary, path, data):
         vm = VM.read_text()
-        section = vm[vm.index(UPLOAD_START):vm.index(UPLOAD_END)]
+        header = (APPS / "muse_apps_vm.h").read_text()   # its buffer sizes, as the firmware has them
+        caps = "".join(m.group(0) + "\n" for m in re.finditer(r"^#define MUSE_APPS_VM_(?:BOUNDARY_CAP|UPLOAD_\w+) .*$",
+                                                                header, re.M))
+        section = caps + vm[vm.index(UPLOAD_START):vm.index(UPLOAD_END)]
         body = build_and_run(UPLOAD_HARNESS % section, [boundary, path], data)
         msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
             b"Content-Type: multipart/form-data; boundary=" + boundary.encode() + b"\r\n\r\n" + body)

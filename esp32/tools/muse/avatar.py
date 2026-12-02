@@ -141,28 +141,41 @@ BOARD_LINE = re.compile(r"^\s*([\w.-]+)\)\s+profile=([\w.-]+);([^\n]*?);;", re.M
 
 
 def board_profiles(root=ROOT):
-    """board.sh's boards: alias -> (profile, build directory), the directory as board.sh names it before
-    the build options: build-muse-PROFILE, with -gadget for a BLE gadget profile (gadget=1) or -ble for one
-    with an extra overlay (extra=...)."""
+    """board.sh's boards: alias -> (profile, build directory, overlays), as board.sh names them: the build
+    directory before the build options (build-muse-PROFILE, -gadget with gadget=1, -ble with extra=...) and
+    the sdkconfig files it loads, in order."""
     with open(os.path.join(root, "tools", "muse", "board.sh"), encoding="utf-8") as f:
         text = f.read()
     out = {}
     for alias, profile, rest in BOARD_LINE.findall(text):
-        ble = "-ble" if re.search(r"\bextra=", rest) else "-gadget" if re.search(r"\bgadget=1\b", rest) else ""
-        out[alias] = (profile, f"build-muse-{profile}{ble}")
+        extra = re.search(r"\bextra=([\w.-]+)", rest)
+        gadget = re.search(r"\bgadget=1\b", rest)
+        overlays = ["sdkconfig.defaults", "devices/sdkconfig.muse", f"devices/sdkconfig.muse-{profile}"]
+        overlays += [f"devices/sdkconfig.muse-{profile}-gadget"] if gadget else []
+        if extra:
+            overlays += [f"devices/sdkconfig.muse-{extra.group(1)}", f"devices/sdkconfig.muse-{profile}-{extra.group(1)}"]
+        out[alias] = (profile, f"build-muse-{profile}{'-ble' if extra else '-gadget' if gadget else ''}", overlays)
     return out
+
+
+def config(key, name):
+    """The value board.sh's overlays for `key` give the Kconfig option `name`, as the last one that sets it."""
+    value = None
+    for overlay in board_profiles()[key][2]:
+        try:
+            with open(os.path.join(ROOT, overlay), encoding="utf-8") as f:
+                for line in f:
+                    m = re.match(rf"^{name}=(\S*)|^# {name} is not set", line)
+                    value = (m.group(1) or "n") if m else value
+        except OSError:
+            pass   # an optional one board.sh skips when it isn't there
+    return value
 
 
 def family(key):
     """The board.sh aliases with key's profile (the same hardware): s3, s3-gadget and s3-video."""
     profiles = board_profiles()
-    return sorted(a for a, (p, _) in profiles.items() if p == profiles[key][0]) if key in profiles else []
-
-
-def is_ble(key):
-    """Whether board.sh builds key as a BLE gadget profile (CONFIG_MUSE_GADGET_BLE_AUDIO)."""
-    profile, base = board_profiles()[key]
-    return base != f"build-muse-{profile}"
+    return sorted(a for a, p in profiles.items() if p[0] == profiles[key][0]) if key in profiles else []
 
 
 def builds_here(key):
@@ -173,24 +186,24 @@ def builds_here(key):
 
 
 def running_board(st, asked=None):
-    """board.sh's alias for the firmware the board runs: its hardware from "@status" (BOARDS), and whether
-    it's a BLE gadget profile (its status has "replies"). Of several that fit (s3-gadget and s3-video), the one
-    asked for or the one built here. Stops rather than switch profiles, or when it can't tell."""
+    """board.sh's alias for the firmware the board runs, from its "@status": its hardware (BOARDS), whether
+    it's a BLE gadget profile ("replies", CONFIG_MUSE_GADGET_BLE_AUDIO) and, from Wi-Fi in any state but
+    off, that it isn't a BLE-only one (CONFIG_MUSE_GADGET_BLE_STANDALONE). Stops rather than switch
+    profiles, and asks for --board where more than one fits."""
     name = st.get("board")
     if name not in BOARDS:
         return asked
     ble = "replies" in st
-    fits = [a for a in family(BOARDS[name]) if is_ble(a) == ble]
+    wifi = st.get("device", {}).get("wifi", {}).get("state")
+    fits = [a for a in family(BOARDS[name]) if (config(a, "CONFIG_MUSE_GADGET_BLE_AUDIO") == "y") == ble
+            and not (wifi not in (None, "off") and config(a, "CONFIG_MUSE_GADGET_BLE_STANDALONE") == "y")]
     what = f"your {name}'s {'BLE gadget' if ble else 'Wi-Fi'} firmware"
-    if asked in fits:
-        return asked
+    if asked in fits or (not asked and len(fits) == 1):
+        return asked or fits[0]
     if asked or not fits:
         raise Stop(f"tools/muse/board.sh builds {what} as {' or '.join(fits) or 'none of its boards'}"
                    + (f"; --board {asked} would replace it with another profile" if asked else "")
                    + ". This doesn't change a board's firmware profile: flash that with tools/muse/board.sh.", 2)
-    built = [a for a in fits if builds_here(a)]
-    if len(fits) == 1 or len(built) == 1:
-        return fits[0] if len(fits) == 1 else built[0]
     raise Stop(f"tools/muse/board.sh builds {what} as {' or '.join(fits)}, and this can't tell which it runs. "
                "Run this again with --board and the one it runs.", 2)
 
@@ -381,13 +394,13 @@ def host_check(src, gifs_dir=None):
     cc = ["cc", "-O1", "-g", "-Wall", "-Werror", "-I", "components/muse", "tools/muse/anim.c", src, "-lm"]
     with tempfile.TemporaryDirectory() as tmp:
         exe = os.path.join(tmp, "anim")
-        p = subprocess.run(cc + ["-o", exe], cwd=ROOT, capture_output=True, text=True)
-        if p.returncode:
-            return clip(p.stdout + p.stderr, candidate=src), None
-        need_sanitizers()
-        p = subprocess.run(cc + SANITIZE + ["-o", exe], cwd=ROOT, capture_output=True, text=True)
-        if p.returncode:
-            return clip(p.stdout + p.stderr, candidate=src), None
+        for flags in ([], SANITIZE):
+            if flags:
+                need_sanitizers()
+            p = subprocess.run(cc + flags + ["-o", exe], cwd=ROOT, capture_output=True, text=True)
+            if p.returncode:
+                return (clip(p.stdout + p.stderr, candidate=src)
+                        or f"It doesn't build: the compiler exited with status {p.returncode}."), None
         os.makedirs(os.path.join(tmp, "frames"))
         p = subprocess.run([exe, os.path.join(tmp, "frames")], capture_output=True, text=True)
         if p.returncode:
@@ -997,7 +1010,8 @@ def run(args):
             except Stop:
                 if local and args.board:
                     st = None   # it gets flashed anyway; it needn't answer
-                elif set(family(args.board or "")) & set(CHAT_BOARDS):
+                elif args.board in CHAT_BOARDS and not args.no_flash:   # its Wi-Fi profile, which chats
+                    check_options(args.board)
                     ok, out = build(args.board)
                     if not ok:
                         raise Stop(out + "\n\nThe firmware doesn't build.")

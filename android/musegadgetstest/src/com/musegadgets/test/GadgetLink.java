@@ -177,8 +177,8 @@ final class GadgetLink extends VideoLink {
      * not the gadget shows video (one without video never reports capabilities). */
     volatile int benchSecs;
     private volatile boolean benchOn, benchRefused;   /* a test running; the gadget refused its start */
-    private boolean benchWaiting;   /* the bench takes the gadget's report (under lock) */
-    private long[] benchReport;     /* the gadget's report of the running test (Mg.benchReport), or null (under lock) */
+    private Object benchRun;        /* the bench run taking the gadget's report, or null (under lock) */
+    private long[] benchReport;     /* the gadget's report of that run (Mg.benchReport), or null (under lock) */
     private static final long BENCH_REPORT_WAIT_MS = 3000;   /* after the phone's last write */
     private final Object gattWrite = new Object();   /* one GATT write at a time: the sender and the bench share op */
     private Thread sender;
@@ -530,6 +530,7 @@ final class GadgetLink extends VideoLink {
                     controlQ.clear();
                     cur = null;
                     queuedBytes = 0;
+                    lock.notifyAll();   /* a bench waiting for this connection's report */
                 }
                 op.release();
                 l.onDisconnected(wasReady);
@@ -894,7 +895,7 @@ final class GadgetLink extends VideoLink {
         long[] tp = Mg.benchReport(v);
         if (tp != null) {
             synchronized (lock) {
-                if (benchWaiting) {
+                if (benchRun != null) {
                     benchReport = tp;
                     lock.notifyAll();
                     return;
@@ -1482,11 +1483,12 @@ final class GadgetLink extends VideoLink {
                             (byte) (secs >> 8)};
             byte[] select = {(byte) Mg.CMD_CHANGE_DATA_TYPE, (byte) Mg.DATA_TYPE_THROUGHPUT_TEST};
             int failures;
+            Object run = new Object();
             benchRefused = false;
             benchOn = true;
             try {
                 synchronized (lock) {
-                    benchWaiting = true;
+                    benchRun = run;
                     benchReport = null;
                     failures = controlFailures;
                     controlQ.add(start);
@@ -1520,22 +1522,24 @@ final class GadgetLink extends VideoLink {
                     Log.i(TAG, "bench: the gadget refused the test (busy)");
                     return;
                 }
-                long[] got = awaitBenchReport(SystemClock.elapsedRealtime() + BENCH_REPORT_WAIT_MS);
+                long[] got = awaitBenchReport(run, g, SystemClock.elapsedRealtime() + BENCH_REPORT_WAIT_MS);
                 Log.i(TAG, "bench: phone wrote " + bytes + " bytes in " + ms + " ms = " + (bytes * 8 / Math.max(1, ms))
                         + " kb/s; " + (got != null ? benchGot(got) : "no report from the gadget"));
             } finally {
                 synchronized (lock) {
-                    benchWaiting = false;
+                    if (benchRun == run) {   /* a later run on a new connection has its own */
+                        benchRun = null;
+                    }
                 }
                 benchOn = false;
             }
         }, "bench").start();
     }
 
-    /** The gadget's report of the running test, waited for until the given time; null if none came. */
-    private long[] awaitBenchReport(long until) {
+    /** The gadget's report of bench run `run` on connection g, waited for until the given time; null if none came. */
+    private long[] awaitBenchReport(Object run, BluetoothGatt g, long until) {
         synchronized (lock) {
-            while (benchReport == null && ready) {
+            while (benchReport == null && benchRun == run && gatt == g) {
                 long left = until - SystemClock.elapsedRealtime();
                 if (left <= 0) {
                     break;
@@ -1547,7 +1551,7 @@ final class GadgetLink extends VideoLink {
                     break;
                 }
             }
-            return benchReport;
+            return benchRun == run ? benchReport : null;
         }
     }
 

@@ -448,19 +448,24 @@ static int post_parts(const char *route, const char *content_type, const uint8_t
     xSemaphoreGive(s_r.lock);
 
     int64_t id = muse_link_req_open("POST", route, headers, false, on_frame, (void *)(uintptr_t)token);
-    bool sent = id != 0;
-    for (int i = 0; sent && i < n; i++) {
+    bool sent = id != 0, timed_out = false;
+    for (int i = 0; sent && !timed_out && i < n; i++) {
         size_t off = 0;
         if (!lens[i]) continue;  // the last part, the tail, never is empty
         do {  // an answer that comes first (a refusal) ends it
             size_t k = lens[i] - off < BODY_PIECE ? lens[i] - off : BODY_PIECE;
+            int64_t left_ms = (deadline_us - esp_timer_get_time()) / 1000;
             if (reply_done()) break;
-            sent = muse_link_req_send(id, parts[i] + off, k, i == n - 1 && off + k == lens[i], SEND_WAIT_MS);
+            if (left_ms <= 0) {
+                timed_out = true;
+                break;
+            }
+            sent = muse_link_req_send(id, parts[i] + off, k, i == n - 1 && off + k == lens[i],
+                                      left_ms < SEND_WAIT_MS ? (int)left_ms : SEND_WAIT_MS);
             off += k;
         } while (sent && off < lens[i]);
     }
-    bool timed_out = false;
-    while (sent && !reply_done()) {
+    while (sent && !timed_out && !reply_done()) {
         if (esp_timer_get_time() >= deadline_us) {
             timed_out = true;
             break;
@@ -480,7 +485,7 @@ static int post_parts(const char *route, const char *content_type, const uint8_t
     }
     xSemaphoreGive(s_r.lock);
     if (id && !complete) muse_link_req_cancel(id);
-    if (status > 0 && status != 200) {
+    if (status > 0 && (status < 200 || status >= 300)) {
         ESP_LOGW(TAG, "POST %s: HTTP %d%s%s", route, status, reply[0] ? ": " : "", reply);
     }
     if (!id) return 0;
@@ -684,19 +689,24 @@ int muse_apps_vm_fetch(muse_apps_fetch_t *f) {
     const char *content_type = f->body ? (f->content_type ? f->content_type : "application/json") : NULL;
     int64_t id = muse_link_req_open(f->verb, f->path, gadget_headers(&h, accept, content_type, f->range),
                                     f->body == NULL, w_frame, (void *)(uintptr_t)token);
-    bool sent = id != 0;
+    bool sent = id != 0, timed_out = false, aborted = false;
     if (sent && f->body) {
         const uint8_t *body = f->body;
         size_t off = 0;
         do {  // in pieces the session takes; an answer that comes first (a refusal) ends it
             size_t n = f->body_len - off < BODY_PIECE ? f->body_len - off : BODY_PIECE;
+            int64_t left_ms = (deadline - esp_timer_get_time()) / 1000;
             if (cancelled() || w_done()) break;
-            sent = muse_link_req_send(id, body + off, n, off + n == f->body_len, SEND_WAIT_MS);
+            if (left_ms <= 0) {
+                timed_out = true;
+                break;
+            }
+            sent = muse_link_req_send(id, body + off, n, off + n == f->body_len,
+                                      left_ms < SEND_WAIT_MS ? (int)left_ms : SEND_WAIT_MS);
             off += n;
         } while (sent && off < f->body_len);
     }
-    bool timed_out = false, aborted = false;
-    while (sent && !w_done()) {
+    while (sent && !timed_out && !w_done()) {
         if (cancelled()) {
             aborted = true;
             break;
