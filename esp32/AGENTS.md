@@ -3079,7 +3079,9 @@ For app authoring and the guide to send Muse, see
   changes, so no two images share a string. It's `PROJECT_VER`, so
   `esp_app_get_description()->version`, DIS Firmware Revision, Link
   `device_info` / `pairing_ready` (`firmware_version`), the boot log and
-  Settings all show it. `-DPROJECT_VER=...` still overrides it. Tags are made
+  Settings all show it. `-DPROJECT_VER=...` still overrides it, and a project
+  that includes the SDK with its own `version.txt` keeps that version
+  (`docs/product-integration.md`). Tags are made
   at release (never by a build): bump `version.txt`, commit, tag
   `<CODE>-vX.Y.Z` for each board released from that commit. The OTA gate
   compares the numbers; with equal numbers any other string counts as newer,

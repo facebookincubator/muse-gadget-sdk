@@ -82,6 +82,13 @@ target_compile_definitions(${COMPONENT_LIB} INTERFACE MUSE_DEVICE_FAMILY="<famil
 
 `model_id` stays the board's `CONFIG_MUSE_DEVICE_MODEL_ID` either way.
 
+## Firmware version
+
+The SDK's own builds take their version from `esp32/version.txt` and the SDK's
+commit (`cmake/version.cmake`). A product with a `version.txt` of its own beside
+its top-level `CMakeLists.txt` keeps that version: the SDK leaves `PROJECT_VER`
+to ESP-IDF, which reads the file. `-DPROJECT_VER=...` still overrides both.
+
 ## Transport compatibility
 
 Control, tunnel (including in-place batches/resets), and agent identity use
