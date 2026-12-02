@@ -80,7 +80,7 @@ Two local changes, until a release of the core carries them:
   `../mg_smp_front.c`).
 - `mg_smp.c` `parse_req`: an upload request repeating `off`, `len`, `sha` or `data`, carrying one of them in another
   type (`off`/`len` not an unsigned integer, `sha`/`data` not a definite byte string), or holding a chunked string
-  anywhere, is answered rc 3 (EINVAL) with nothing changed. smp-v11 took the last of a repeated key and skipped the
+  in any value, is answered rc 3 (EINVAL) with nothing changed (a chunked key stays undecodable: dropped). smp-v11 took the last of a repeated key and skipped the
   rest, while the front (`../mg_smp_front.c` `read_upload`) read such a request differently; the front now refuses the
   same requests (rc 11 on a link that needs the press), as Zephyr's gate does (`zephyr/src/mg_ota_policy.h`
   `mg_upd_parse`).

@@ -249,12 +249,18 @@ int mg_queue_init(void)
 	foreign = false;
 	wiping = false;
 	err = scan();
-	if (IS_ENABLED(CONFIG_MG_QUEUE_IN_SLOT1) && nclips == 0) {
-		/* Not a queue and not blank: an image, or what was there before. */
+	if (IS_ENABLED(CONFIG_MG_QUEUE_IN_SLOT1) && nclips == 0 && err == 0) {
+		/* Not a queue and not blank: an image, or what was there before.
+		 * Never decided on a failed read: that slot stays full until a
+		 * clear (scan()), not reclaimed with clips it may hold. */
 		uint8_t h[HALF];
 
-		foreign = flash_area_read(fa, 0, h, sizeof(h)) != 0 ||
-			  (!all_erased(h, sizeof(h)) && sys_get_le32(&h[0]) != MAGIC_OPEN);
+		if (flash_area_read(fa, 0, h, sizeof(h)) != 0) {
+			tail = cap;
+			err = -EIO;
+		} else {
+			foreign = !all_erased(h, sizeof(h)) && sys_get_le32(&h[0]) != MAGIC_OPEN;
+		}
 	}
 	k_mutex_unlock(&lock);
 	if (foreign) {

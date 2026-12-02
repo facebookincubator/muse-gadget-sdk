@@ -592,7 +592,6 @@ static void clear_result(mg_session_t *s, bool ok)
 static void clear_answer(mg_session_t *s, bool ok)
 {
     s->clr[4] = ok ? 1 : 0;
-    drop_unstarted(s);   /* it would never go: the answer takes its counter, the next one the client takes */
     if (!s->keys || s->out_spent || mgseal_seal(s->keys, MGSEAL_DIR_DEVICE, s->ctr_out, s->clr, 1) != MGSEAL_OK) {
         uint16_t mtu = s->mtu;
         mg_session_reset(s);   /* erased, no answer */
@@ -696,6 +695,7 @@ static void on_clear(mg_session_t *s, const uint8_t *p, size_t n)
         drop_cred_out(s);
         s->ctr_out = 0;
     }
+    drop_unstarted(s);   /* it would never go: what goes after the clear (an answer, the clear's) takes its counter */
     s->clr_pending = true;
     clear_now(s);
 }

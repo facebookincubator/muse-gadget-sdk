@@ -386,12 +386,13 @@ static uint32_t credit_in(int from)
  * update are the one-byte credentials_saved. */
 static mgseal_keys_t ckeys;
 static uint32_t cctr;
+static uint8_t s_hello_flags = mg_session_hello_flag_sealed;   /* | sealed_saved for the sealed answers */
 static void s_hello(uint32_t max_message, uint32_t window)
 {
     uint8_t m[12] = { mg_command_session, mg_session_hello, MG_SESSION_VERSION };
     put32(m + 3, max_message);
     put32(m + 7, window);
-    m[11] = mg_session_hello_flag_sealed;
+    m[11] = s_hello_flags;
     write_bytes(m, sizeof(m));
     CHECK(mgseal_keys(&ckeys, proof_k, cur_cn, device_nonce, node_id, strlen(node_id)) == MGSEAL_OK);
     csealed = true;
@@ -1267,34 +1268,50 @@ static void test_sealed_clear(void)
     }
     CHECK(refused2 && proof_clears == 1);
     /* A sealed data message whose first fragment the stack refused (sealed, not out) when the clear comes: it never
-     * goes, and the answer takes its counter, the next one the client takes. */
-    sealed_clear = true;
-    setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
-    proof_clears = 0;
-    encrypted = false;
-    prove();
-    s_hello(65536, 65536);
-    state(mg_session_state_open, 1);
-    pump_all();
-    static uint8_t one[64];
-    memset(one, 0x5c, sizeof(one));
-    as_envelope(one, sizeof(one));
-    notify_budget = 0;
-    CHECK(mg_proto_session_send(&proto, sid(), one, sizeof(one)));
-    (void)mg_proto_session_pump(&proto);
-    CHECK(proto.session.out_head && proto.session.out_off == 0);   /* sealed for its first fragment, refused */
-    nnotes = 0;
-    s_clear(0, false);
-    CHECK(proof_clears == 1);
-    notify_budget = -1;
-    pump_all();
-    int clr_count;
-    uint8_t ans[MG_SESSION_CLEAR_SEALED + 8];
-    CHECK(reassemble(0, mg_session_clear, ans, sizeof(ans), &clr_count) == MG_SESSION_CLEAR_SEALED);
-    CHECK(((uint32_t)ans[0] << 24 | (uint32_t)ans[1] << 16 | (uint32_t)ans[2] << 8 | ans[3]) == dc_next);
-    CHECK(is_clear_answer(0, 1) && !proto.session.hello);
-    for (int i = 0; i < nnotes; i++) {
-        CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_data));
+     * goes, and what goes after the clear takes its counter: the answer, or first a sealed credentials_saved for an
+     * update stored meanwhile. Every message on the next counter the client takes, none twice. */
+    for (int saved = 0; saved <= 1; saved++) {
+        sealed_clear = true;
+        setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
+        proof_clears = 0;
+        encrypted = false;
+        prove();
+        s_hello_flags = (uint8_t)(mg_session_hello_flag_sealed | (saved ? mg_session_hello_flag_sealed_saved : 0));
+        s_hello(65536, 65536);
+        s_hello_flags = mg_session_hello_flag_sealed;
+        state(mg_session_state_open, 1);
+        pump_all();
+        static uint8_t one[64];
+        memset(one, 0x5c, sizeof(one));
+        as_envelope(one, sizeof(one));
+        notify_budget = 0;
+        CHECK(mg_proto_session_send(&proto, sid(), one, sizeof(one)));
+        (void)mg_proto_session_pump(&proto);
+        CHECK(proto.session.out_head && proto.session.out_off == 0);   /* sealed for its first fragment, refused */
+        int stored = stores;
+        if (saved) {
+            s_update(PAIR, 247);
+            CHECK(stores == stored + 1 && proto.session.saved_count == 1);
+        }
+        nnotes = 0;
+        s_clear(0, false);
+        notify_budget = -1;
+        pump_all();
+        CHECK(proof_clears == 1 && !proto.session.hello);
+        int n_saved, n_clr;
+        uint8_t sv[MG_SESSION_SAVED_SEALED + 8], ans[MG_SESSION_CLEAR_SEALED + 8];
+        size_t svl = reassemble(0, mg_session_credentials_saved, sv, sizeof(sv), &n_saved);
+        CHECK(reassemble(0, mg_session_clear, ans, sizeof(ans), &n_clr) == MG_SESSION_CLEAR_SEALED);
+        if (saved) {
+            CHECK(svl == MG_SESSION_SAVED_SEALED
+                  && ((uint32_t)sv[0] << 24 | (uint32_t)sv[1] << 16 | (uint32_t)sv[2] << 8 | sv[3]) == dc_next);
+            dc_next++;
+        }
+        CHECK(((uint32_t)ans[0] << 24 | (uint32_t)ans[1] << 16 | (uint32_t)ans[2] << 8 | ans[3]) == dc_next);
+        CHECK(is_clear_answer(0, 1));
+        for (int i = 0; i < nnotes; i++) {
+            CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_data));
+        }
     }
 
     /* A release image (sealed_clear off): no cap bit, the token_proof clear as before; the sealed clear taken too. */
