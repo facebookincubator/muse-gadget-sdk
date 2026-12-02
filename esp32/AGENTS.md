@@ -1431,14 +1431,14 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, 192 B, in order) and runs once the outbox
   is empty, so one command's answer always fits; a token proof and the
-  device session's messages never wait, and the commands applied in line
+  device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V
-  anchor, a flush, a throughput start or stop) wait only for a command held
-  before them or for room for their one line. A live turn's own frames
-  (change_data_type, Data, stop_mic) pass queued replies, and button_down /
-  button_up go at once when no capture control is queued; 2 notification
-  slots stay free while capturing (data_room; the stack's own keep is 4
-  msys blocks). `test_ptt_ordering`: request_status bursts during talk
+  anchor, a flush, a throughput start or stop), whose answers are an error at
+  most and the throughput test's own, kept until the outbox has room. A live
+  turn's own frames (change_data_type, Data, stop_mic) pass queued replies,
+  and button_down / button_up go at once when no capture control is queued;
+  2 notification slots stay free while capturing (data_room; the stack's own
+  keep is 4 msys blocks). `test_ptt_ordering`: request_status bursts during talk
   holds on a ready link, a slow link (audio held at the release) and a
   4-buffer stack: every frame, every reply in order, the gestures at once.
 - **Security draws**: every key, nonce or passkey an

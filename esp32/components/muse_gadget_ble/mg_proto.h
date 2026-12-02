@@ -548,11 +548,12 @@ typedef struct {
  * outbox holds anything, a Control command that answers through it waits
  * here, in order, and runs once the outbox is empty, so one command's answer
  * (11 lines at most) always fits the outbox. A token proof and the device
- * session's messages never wait (their answers have their own outboxes), and
- * the commands applied in line with the Data writes (mg_proto_host_command: a
- * line at most) wait only for a command held before them, or for room for
- * that line. A command that doesn't fit is run at once (counted, never
- * expected). */
+ * session's messages never wait (their answers have their own outboxes), nor
+ * do the commands applied in line with the Data writes (mg_proto_host_command):
+ * waiting while the Data after them went ahead would undo them. Their answers
+ * are an error at most, and the throughput test's own (tp.cdt_owed,
+ * tp.report_owed), kept until the outbox takes them. A command that doesn't
+ * fit is run at once (counted, never expected). */
 #define MG_CMDQ_BYTES 192
 typedef struct {
     uint8_t buf[MG_CMDQ_BYTES];  /* [len, command...] records, oldest first */
@@ -694,6 +695,10 @@ typedef struct {
         uint32_t seq;            /* send: next sequence number */
         uint32_t stalls;         /* send runs ended because the link took nothing for MG_TP_STALL_MS */
         mg_tp_count_t c;
+        /* Its answers, kept until the reply outbox takes them (never dropped): a send run's change_data_type, which
+         * its packets wait for, then the report. */
+        bool cdt_owed, report_owed;
+        uint8_t report[MG_TP_REPORT_LEN];
     } tp;
 
     /* What the client's Data writes carry (mg_data_type_t): the stream that's
@@ -821,9 +826,9 @@ void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len);
 /* The Control commands a transport applies as they arrive, in order with the Data writes around them (mg_ble: on
  * the BLE host task, which writes the Data, not later on its worker), named by a write's first two bytes:
  * change_data_type, an A/V anchor and a flush, which decide which stream the Data after them belongs to, and a
- * throughput test's start or stop, which decide whether it counts. queued: the Control writes the transport holds
- * for later and hasn't run; a throughput command keeps its place behind them. */
-bool mg_proto_host_command(const uint8_t *d, size_t n, uint32_t queued);
+ * throughput test's start or stop, which decide whether it counts. mg_proto never holds them behind waiting
+ * replies (mg_cmdq_t). */
+bool mg_proto_host_command(const uint8_t *d, size_t n);
 /* Timeouts (the throughput test). Call about once a second. */
 void mg_proto_tick(mg_proto_t *p);
 

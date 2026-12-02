@@ -19,7 +19,6 @@
 #include "mg_smp_gate.h"
 
 #include <stdarg.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -719,7 +718,6 @@ static bool s_link_phy_asked;           /* 2M + DLE asked on this connection */
 static volatile bool s_call_on;         /* a live call: active */
 static uint16_t s_conn_itvl;            /* the interval in effect, 1.25 ms units */
 static uint32_t s_conn_gen;             /* connections so far: a queued write's */
-static atomic_uint s_ctl_queued;        /* Control writes queued for the worker, not yet run (mg_proto_host_command) */
 static uint16_t s_conn_latency;         /* the latency in effect */
 static esp_timer_handle_t s_lp_timer;   /* wakes the worker when the policy's next request is due */
 #if CONFIG_MUSE_GADGET_BLE_VIDEO
@@ -2816,8 +2814,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
 #endif
     uint8_t cmd[2];
     uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);   /* its first bytes name it */
-    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 &&
-        mg_proto_host_command(cmd, cn, atomic_load(&s_ctl_queued))) {
+    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_host_command(cmd, cn)) {
         /*
          * change_data_type picks which stream the Data writes after it
          * belong to (video and audio playback interleaved), so it must take
@@ -2831,9 +2828,9 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
          * (mg_stream_audio_flush, barge-in): queued to the worker it ran after the next reply's first Data
          * writes and dropped them (the reply started clipped); here it applies between them, and its
          * buffer_update goes from the worker (mg_proto.c flush_update_owed). So must a throughput test's start
-         * and stop: on the worker, a receive test missed the Data written right after its start. They still
-         * wait behind Control writes queued for the worker (s_ctl_queued), and the worker still sends a send
-         * test's packets and any reply the stack refused. (mg_proto_host_command)
+         * and stop: on the worker, a receive test missed the Data written right after its start. The worker
+         * still sends a send test's packets, its answers kept for room and any reply the stack refused.
+         * (mg_proto_host_command)
          */
         uint16_t n = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, s_rx, sizeof(s_rx), &n) == 0 && n) {
@@ -2857,14 +2854,8 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         return BLE_ATT_ERR_UNLIKELY;
     }
     ev_t ev = { .type = EV_WRITE, .ch = (uint8_t)(uintptr_t)arg, .len = n, .data = buf, .conn_gen = s_conn_gen };
-    if (ch == MG_CH_CONTROL) {
-        atomic_fetch_add(&s_ctl_queued, 1);
-    }
     if (xQueueSend(s_events, &ev, 0) != pdTRUE) {
         free(buf);   /* the worker is swamped; like a lost write-without-response */
-        if (ch == MG_CH_CONTROL) {
-            atomic_fetch_sub(&s_ctl_queued, 1);
-        }
     }
     return 0;
 }
@@ -5016,9 +5007,6 @@ static void worker(void *arg)
                     mg_unlock();
                     memset(ev.data, 0, ev.len);
                     free(ev.data);
-                    if (ev.ch == MG_CH_CONTROL) {
-                        atomic_fetch_sub(&s_ctl_queued, 1);
-                    }
                     break;
                 }
                 mg_proto_write(&s_proto, (mg_ch_t)ev.ch, ev.data, ev.len);
@@ -5031,9 +5019,6 @@ static void worker(void *arg)
                 mg_unlock();
                 memset(ev.data, 0, ev.len);
                 free(ev.data);
-                if (ev.ch == MG_CH_CONTROL) {
-                    atomic_fetch_sub(&s_ctl_queued, 1);   /* run: a throughput command may go in line again */
-                }
                 break;
             case EV_CLIP:
                 save_clip(ev.codec, ev.start_ms, ev.start_unix_ms, ev.data, ev.len);

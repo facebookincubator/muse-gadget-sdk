@@ -344,6 +344,9 @@ static void send_data_type(mg_proto_t *p)
     bool pre = !held && p->pre_set && !out_ok(p);
     uint8_t type = held ? p->gate_data_type : pre ? p->pre_data_type : p->data_type;
     const mg_audio_format_t *fmt = held ? &p->gate_data_fmt : pre ? &p->pre_data_fmt : &p->data_fmt;
+    if (p->tp.mode == mg_throughput_test_send) {
+        type = mg_data_type_throughput_test;   /* what a send run's packets carry, even if its start went first */
+    }
     size_t n = fmt->type && fmt->type == type ? mg_codec_label(fmt, m) : mg_codec_change_data_type(type, m);
     send_control(p, m, n);
 }
@@ -409,11 +412,13 @@ void mg_capture_meter_level(const mg_capture_meter_t *m, uint32_t rate_hz, mg_ca
 /* ---- client commands held while replies wait (mg_cmdq_t, mg_proto.h) ------ */
 
 static void command(mg_proto_t *p, const uint8_t *d, size_t n);
+static bool tp_answers_out(mg_proto_t *p);
 
-/* Commands whose answers don't go through the reply outbox: never held. */
-static bool cmd_never_held(uint8_t cmd)
+/* Never held: a token proof and the device session's messages answer through outboxes of their own, and the
+ * commands applied in line with the Data writes (mg_proto_host_command) mustn't wait while that Data goes ahead. */
+static bool cmd_never_held(const uint8_t *d, size_t n)
 {
-    return cmd == mg_command_token_proof || cmd == mg_command_session;
+    return d[0] == mg_command_token_proof || d[0] == mg_command_session || mg_proto_host_command(d, n);
 }
 
 static void cmdq_reset(mg_proto_t *p)
@@ -442,18 +447,11 @@ static void cmdq_run(mg_proto_t *p)
     q->running = false;
 }
 
-/* The longest answer a command applied in line with the Data gives: the throughput report. */
-#define MG_HOST_REPLY_MAX MG_TP_REPORT_LEN
-
 /* A client's Control command: now, or after the replies already waiting. */
 static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     mg_cmdq_t *q = &p->cmdq;
-    /* The commands applied in line with the Data writes (mg_proto_host_command) answer in a line at most: they wait
-     * for no reply while the outbox has room for that line, only for a command held before them, so the Data after
-     * them doesn't go ahead. */
-    bool room = p->ctlq.n < MG_CTLQ_MAX && (size_t)p->ctlq.used + 2 + MG_HOST_REPLY_MAX <= sizeof(p->ctlq.buf);
-    if (!n || cmd_never_held(d[0]) || (!q->n && (!p->ctlq.n || (room && mg_proto_host_command(d, n, 0))))) {
+    if (!n || cmd_never_held(d, n) || (!q->n && !p->ctlq.n)) {
         command(p, d, n);
         return;
     }
@@ -707,6 +705,9 @@ static bool capture_pump(mg_proto_t *p, bool worker)
         return true;   /* the token proof answer first; the capture waits behind it */
     }
     bool replies = !ctlq_flush(p);   /* replies the stack refused: in order, as it takes them */
+    if (!replies) {
+        replies = !tp_answers_out(p);   /* the throughput test's, kept for room (they never wait as commands) */
+    }
     if (!replies) {
         if (worker) {
             cmdq_run(p);             /* the commands that waited for them */
@@ -1383,6 +1384,7 @@ static void reset_connection(mg_proto_t *p)
     /* A held live turn outlives the link, for the clip queue (asked before its format goes). */
     bool keep_held = p->capq.held_turn && MG_HELD_TURN_DROP_QUEUES && mg_proto_held_turn_queueable(p);
     p->tp.mode = 0;   /* a throughput test ends with the connection, unreported */
+    p->tp.cdt_owed = p->tp.report_owed = false;
     p->stops_owed = 0;
     proof_reset(p);
     mg_token_proof_wipe(&p->proof_out, sizeof(p->proof_out));
@@ -3992,7 +3994,28 @@ size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN])
     return 19;
 }
 
-/* Ends the running test; with report, tells the client. */
+/* The throughput test's answers into the reply outbox, as it has room: a send run's change_data_type first (its
+ * packets wait for it), then the report. True when none is left. A start and a stop apply in line with the Data
+ * whatever is waiting (mg_proto_host_command), so an answer that finds no room waits here, not dropped. */
+static bool tp_answers_out(mg_proto_t *p)
+{
+    static const uint8_t cdt[2] = { mg_command_change_data_type, mg_data_type_throughput_test };
+    const mg_ctlq_t *q = &p->ctlq;
+    ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
+    bool room = !q->n || (q->n + 2 <= MG_CTLQ_MAX && (size_t)q->used + 4 + sizeof(cdt) + MG_TP_REPORT_LEN <= sizeof(q->buf));
+    if (!p->connected || !room) {
+        return !p->tp.cdt_owed && !p->tp.report_owed;
+    }
+    if (p->tp.cdt_owed && send_control(p, cdt, sizeof(cdt))) {
+        p->tp.cdt_owed = false;
+    }
+    if (!p->tp.cdt_owed && p->tp.report_owed && send_control(p, p->tp.report, sizeof(p->tp.report))) {
+        p->tp.report_owed = false;
+    }
+    return !p->tp.cdt_owed && !p->tp.report_owed;
+}
+
+/* Ends the running test; with report, tells the client (kept until the outbox has room). */
 static void tp_finish(mg_proto_t *p, bool report)
 {
     if (p->tp.mode) {
@@ -4000,8 +4023,9 @@ static void tp_finish(mg_proto_t *p, bool report)
     }
     p->tp.mode = 0;
     if (report) {
-        uint8_t m[MG_TP_REPORT_LEN];
-        send_control(p, m, mg_tp_report(&p->tp.c, m));
+        mg_tp_report(&p->tp.c, p->tp.report);   /* a stop while one waits: the same counters, one report */
+        p->tp.report_owed = true;
+        tp_answers_out(p);
     }
 }
 
@@ -4161,7 +4185,9 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
     /* Open on every build, set up or not, with no token proof (mgcommands.h, throughput_test). */
     mg_play_t *pl = p->cfg.play;
     bool playing = pl && (pl->state == MG_PLAY_PREBUFFER || pl->state == MG_PLAY_PLAYING);
-    if (p->tp.mode || p->live || mg_proto_capture_pending(p) || p->audio_claimed || p->turn || playing) {
+    /* (and busy until the last test's answers are in the outbox, so they stay in order) */
+    if (p->tp.mode || p->tp.cdt_owed || p->tp.report_owed || p->live || mg_proto_capture_pending(p) ||
+        p->audio_claimed || p->turn || playing) {
         send_error(p, mg_command_device_action, mg_error_code_busy);
         return;
     }
@@ -4172,8 +4198,8 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
     p->tp.duration_ms = n >= 4 ? 1000u * (uint32_t)(a[2] | a[3] << 8) : 0;
     if (dir == mg_throughput_test_send) {
         p->transfer = false;
-        uint8_t m[2] = { mg_command_change_data_type, mg_data_type_throughput_test };
-        send_control(p, m, sizeof(m));
+        p->tp.cdt_owed = true;   /* its packets go once this is out */
+        tp_answers_out(p);
         if (p->ops.play_kick) {
             p->ops.play_kick(p->ops.ctx);   /* wakes the worker to pump */
         }
@@ -4194,8 +4220,8 @@ static bool tp_pump(mg_proto_t *p)
             break;
         }
         mg_tp_fill(pkt, n, p->tp.seq);
-        /* The replies waiting go first: the change_data_type that names these packets can be among them. */
-        if (!ctlq_flush(p) || !send_data(p, pkt, n)) {
+        /* The change_data_type that names these packets, and the replies waiting before it, go first. */
+        if (!tp_answers_out(p) || !ctlq_flush(p) || !send_data(p, pkt, n)) {
             /* The stack is full: next time round, unless it has taken nothing for MG_TP_STALL_MS. */
             uint32_t since = p->tp.c.packets ? p->tp.c.last_ms : p->tp.start_ms;
             if (now_ms(p) - since >= MG_TP_STALL_MS) {
@@ -4850,7 +4876,7 @@ static void command(mg_proto_t *p, const uint8_t *d, size_t n)
     }
 }
 
-bool mg_proto_host_command(const uint8_t *d, size_t n, uint32_t queued)
+bool mg_proto_host_command(const uint8_t *d, size_t n)
 {
     if (n && d[0] == mg_command_change_data_type) {
         return true;
@@ -4861,8 +4887,7 @@ bool mg_proto_host_command(const uint8_t *d, size_t n, uint32_t queued)
     if (d[0] == mg_command_stream_audio) {
         return d[1] == mg_stream_audio_video_anchor || d[1] == mg_stream_audio_flush;
     }
-    /* A throughput test's start or stop changes what the commands before it see (busy): never ahead of them. */
-    return d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test && !queued;
+    return d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test;
 }
 
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len)

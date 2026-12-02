@@ -164,8 +164,8 @@ static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
 }
 
 /* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_host_command names by their
- * first two bytes, go in as they arrive (the BLE host task); any other Control write, and a throughput command
- * behind one, waits for the worker (worker_run). */
+ * first two bytes, go in as they arrive (the BLE host task); any other Control write waits for the worker
+ * (worker_run). */
 static struct {
     uint8_t d[32];
     size_t n;
@@ -177,7 +177,7 @@ static void ble_control_hex(mg_proto_t *p, const char *h)
     uint8_t b[32];
     size_t n;
     hex(h, b, &n);
-    if (mg_proto_host_command(b, n < 2 ? n : 2, (uint32_t)worker_n)) {
+    if (mg_proto_host_command(b, n < 2 ? n : 2)) {
         mg_proto_write(p, MG_CH_CONTROL, b, n);
         return;
     }
@@ -192,6 +192,22 @@ static void worker_run(mg_proto_t *p)
         mg_proto_write(p, MG_CH_CONTROL, worker_q[i].d, worker_q[i].n);
     }
     worker_n = 0;
+}
+
+/* Replies waiting behind a stack that refuses notifications: mode 1 with a command held behind them (mg_cmdq_t),
+ * mode 2 with the reply outbox full. */
+static void backpressure(mg_proto_t *p, int mode)
+{
+    notify_fails = true;
+    write_hex(p, MG_CH_CONTROL, "0a");   /* request_status: its lines wait */
+    if (mode == 1) {
+        write_hex(p, MG_CH_CONTROL, "0a");   /* held as a command behind them */
+        CHECK(p->cmdq.n == 1);
+    }
+    for (int i = 0; mode == 2 && i < 32 && p->ctlq.n < MG_CTLQ_MAX; i++) {
+        write_hex(p, MG_CH_CONTROL, "08");   /* change_data_type without its type: invalid_length, waiting */
+    }
+    CHECK(p->ctlq.n == (mode == 2 ? MG_CTLQ_MAX : p->ctlq.n) && p->ctlq.n > 0);
 }
 
 /* ---- RAM flash for the queue ---- */
@@ -1704,22 +1720,19 @@ static void test_throughput(void)
     mg_proto_disconnect(&p);
 
     /* In the transport's order: a receive start (with trailing bytes, which it ignores), its selector, Data and the
-     * stop, all before the worker runs anything: every packet counted, none after the stop. Then the same with
-     * replies waiting (the stack refusing notifications): the commands still apply in line; the report goes out
-     * after the waiting replies. */
-    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2, 0) && mg_proto_host_command((const uint8_t *)"\x08", 1, 3) &&
-          !mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2, 1) && !mg_proto_host_command((const uint8_t *)"\x1e\x08", 2, 0) &&
-          !mg_proto_host_command((const uint8_t *)"\x1e", 1, 0));
-    for (int pending = 0; pending < 2; pending++) {
+     * stop, all before the worker runs anything: every packet counted, none after the stop. The same with replies
+     * waiting and a command held behind them, and with the reply outbox full: the commands still apply in line,
+     * and the report waits for room, then goes. */
+    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2) && mg_proto_host_command((const uint8_t *)"\x08", 1) &&
+          !mg_proto_host_command((const uint8_t *)"\x1e\x08", 2) && !mg_proto_host_command((const uint8_t *)"\x1e", 1));
+    for (int mode = 0; mode < 3; mode++) {
         mg_proto_connect(&p);
         mg_proto_set_mtu(&p, 247);
         mg_proto_subscribe(&p, MG_CH_CONTROL, true);
         mg_proto_subscribe(&p, MG_CH_DATA, true);
         clear_notes();
-        if (pending) {
-            notify_fails = true;
-            write_hex(&p, MG_CH_CONTROL, "0a");
-            CHECK(p.ctlq.n > 0);
+        if (mode) {
+            backpressure(&p, mode);
         }
         ble_control_hex(&p, "1e 0b 02 0000 000000000000000000000000");
         ble_control_hex(&p, "08 14");
@@ -1730,14 +1743,16 @@ static void test_throughput(void)
         }
         ble_control_hex(&p, "1e 0b 00");
         mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
+        CHECK(p.tp.report_owed == (mode == 2));
         notify_fails = false;
         mg_proto_capture_pump(&p);   /* the worker's pump: the waiting replies, then the report */
         rep = tp_report_note();
-        CHECK(worker_n == 0 && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 && le32(&rep->d[15]) == 0);
+        CHECK(worker_n == 0 && !p.tp.report_owed && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 &&
+              le32(&rep->d[15]) == 0);
         mg_proto_disconnect(&p);
     }
-    /* Behind a Control write still waiting for the worker, throughput commands keep their places: a send start and
-     * its stop, both before the worker runs, end with no run left going. */
+    /* Behind a Control write still waiting for the worker, a send start and its stop keep their order with each
+     * other: no run is left going. */
     mg_proto_connect(&p);
     mg_proto_set_mtu(&p, 247);
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
@@ -1746,9 +1761,15 @@ static void test_throughput(void)
     ble_control_hex(&p, "1e 08");
     ble_control_hex(&p, "1e 0b 01 0000");
     ble_control_hex(&p, "1e 0b 00");
-    CHECK(worker_n == 3 && !mg_proto_transfer_active(&p));
+    CHECK(worker_n == 1 && !mg_proto_transfer_active(&p) && tp_report_note());
     worker_run(&p);
-    CHECK(!mg_proto_transfer_active(&p) && tp_report_note());
+    CHECK(!mg_proto_transfer_active(&p));
+    /* A request_status during a send run (its start may have gone ahead of it) names the run's packets. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    CHECK(note_is(0, MG_CH_CONTROL, "08 14"));
+    ble_control_hex(&p, "1e 0b 00");
     mg_proto_disconnect(&p);
     /* A send start's change_data_type, if the stack refuses it, goes out before any packet: the run sends the
      * waiting replies first. */
@@ -1775,24 +1796,41 @@ static void test_throughput(void)
     CHECK(cdt >= 0 && first_data > cdt);
     ble_control_hex(&p, "1e 0b 00");
     mg_proto_disconnect(&p);
-    /* With no room left in the reply outbox, an in-line command waits for it like any other: the send start runs
-     * once the replies have gone, and its change_data_type goes out. */
+    /* With the reply outbox full, a send start still applies at once: its change_data_type waits for room, and its
+     * packets for that. A stop's report waits for room the same way, and a start meanwhile is busy. */
     mg_proto_connect(&p);
     mg_proto_set_mtu(&p, 247);
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
     mg_proto_subscribe(&p, MG_CH_DATA, true);
     clear_notes();
-    notify_fails = true;
-    for (int i = 0; i < MG_CTLQ_MAX; i++) {
-        ble_control_hex(&p, "08");   /* invalid_length, waiting */
-    }
-    CHECK(p.ctlq.n == MG_CTLQ_MAX && p.cmdq.n == 0);
+    backpressure(&p, 2);
     ble_control_hex(&p, "1e 0b 01 0000");
-    CHECK(!mg_proto_transfer_active(&p) && p.cmdq.n == 1);
+    CHECK(mg_proto_transfer_active(&p) && p.tp.cdt_owed && p.cmdq.n == 0);
+    data_notes = 0;
+    CHECK(mg_proto_pump(&p) && data_notes == 0);   /* the stack still refusing: nothing goes */
     notify_fails = false;
-    mg_proto_capture_pump(&p);
-    CHECK(mg_proto_transfer_active(&p) && note_is(nnotes - 1, MG_CH_CONTROL, "08 14"));
+    data_next = 0;
+    CHECK(mg_proto_pump(&p) && !p.tp.cdt_owed);
+    cdt = first_data = -1;
+    for (int i = 0; i < nnotes; i++) {
+        if (cdt < 0 && note_is(i, MG_CH_CONTROL, "08 14")) {
+            cdt = i;
+        }
+        if (first_data < 0 && notes[i].ch == MG_CH_DATA) {
+            first_data = i;
+        }
+    }
+    CHECK(cdt >= 0 && first_data > cdt && data_bad == 0);
+    clear_notes();
+    backpressure(&p, 2);
     ble_control_hex(&p, "1e 0b 00");
+    CHECK(!mg_proto_transfer_active(&p) && p.tp.report_owed);
+    ble_control_hex(&p, "1e 0b 02 0000");
+    CHECK(!p.tp.mode);   /* busy while the last test's report waits */
+    notify_fails = false;
+    clear_notes();
+    mg_proto_capture_pump(&p);
+    CHECK(!p.tp.report_owed && tp_report_note());
     mg_proto_disconnect(&p);
 
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps
@@ -5495,6 +5533,57 @@ static void full_proto(mg_proto_t *p)
     mg_proto_init(p, &cfg, &ops, NULL);
 }
 
+/* The commands mg_ble applies in line with the Data writes (mg_proto_host_command) apply in order with them while
+ * replies wait, with a command held behind those replies (mode 1) or with the reply outbox full (mode 2): the
+ * selector, so audio goes to the playback and not the video ring; a flush, so it drops what came before it and
+ * not the next reply's first bytes; and a selector for a receive throughput test, so its Data counts. */
+static void test_inline_under_backpressure(void)
+{
+    int begins = video_begins, ends = video_ends;   /* the video tests count from where they were */
+    mg_video_params_t last = video_last;
+    uint8_t pcm[64];
+    memset(pcm, 0x11, sizeof(pcm));
+    for (int mode = 1; mode <= 2; mode++) {
+        static mg_proto_t p;
+        full_proto(&p);
+        proof_have_key = false;   /* not set up: streams need no proof */
+        notify_fails = false;
+        call_ready(&p);
+        write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");   /* a VP8 video stream */
+        write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");      /* and PCM playback */
+        CHECK(p.video.active && mg_play_active(p.cfg.play) && p.rx_type == 0x18);
+        uint32_t video0 = muse_vstream_received(p.cfg.vstream), audio0 = mg_play_received(p.cfg.play);
+        backpressure(&p, mode);
+        write_hex(&p, MG_CH_CONTROL, "08 06");   /* the next Data is the playback's */
+        mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+        CHECK(muse_vstream_received(p.cfg.vstream) == video0 && mg_play_received(p.cfg.play) - audio0 == 64);
+        write_hex(&p, MG_CH_CONTROL, "1d 06");   /* flush: what's buffered goes */
+        mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));   /* the next reply's first bytes */
+        CHECK(p.cfg.play->len == 64);
+        notify_fails = false;
+        mg_proto_capture_pump(&p);
+        CHECK(p.cfg.play->len == 64 && p.ctlq.n == 0 && p.cmdq.n == 0);
+        mg_proto_disconnect(&p);
+
+        static mg_proto_t tp;
+        mg_proto_config_t tcfg = { 0 };
+        mg_proto_ops_t tops = base_ops();
+        mg_proto_init(&tp, &tcfg, &tops, NULL);
+        call_ready(&tp);
+        write_hex(&tp, MG_CH_CONTROL, "1e 0b 02 0100");   /* receive for 1 s */
+        backpressure(&tp, mode);
+        write_hex(&tp, MG_CH_CONTROL, "08 14");
+        mg_proto_write(&tp, MG_CH_DATA, pcm, sizeof(pcm));
+        CHECK(tp.tp.c.bytes == 64);
+        notify_fails = false;
+        mg_proto_capture_pump(&tp);
+        mg_proto_disconnect(&tp);
+    }
+    video_begins = begins, video_ends = ends, video_last = last;
+    if (!failures) printf("PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data\n");
+}
+
+
 /* A stream_video capability's value length, from mgcommands.h's text (v: the value). */
 static size_t vcap_value_len(uint8_t id, const uint8_t *v, size_t left)
 {
@@ -8177,6 +8266,7 @@ int main(void)
     test_link();
     test_throughput();
     test_throughput_open();
+    test_inline_under_backpressure();
     test_clock();
     test_battery_power();
     test_destructive_needs_proof();
