@@ -19,11 +19,14 @@
 type = process
 command = /usr/bin/env PYTHONUNBUFFERED=1 MUSEGADGET_RUN_AS=@RUN_AS@ /opt/musegadget/venv/bin/musegadget run
 smooth-recovery = true
+restart-delay = 5
 logfile = /var/log/musegadget.log
 depends-on: dbus
 depends-on: network.target
 env-file = /etc/musegadget/proxy.env
 
 # Unlike the systemd unit, smooth-recovery also restarts the daemon after
-# exit 78 (the trust store needs fixing first): it retries with backoff and
-# connects on its own once the store is fixed, as the OpenRC service does.
+# exit 78 (the trust store needs fixing first): it retries every 5 seconds
+# and connects on its own once the store is fixed, as the OpenRC service
+# does. The 5-second delay also keeps it under dinit's default restart
+# limit (3 in 10 seconds), past which dinit would stop restarting it.

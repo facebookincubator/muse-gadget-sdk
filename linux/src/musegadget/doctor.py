@@ -163,9 +163,11 @@ def check_dinit_service() -> CheckResult:
         return {"name": "Service", "status": "WARN",
                 "detail": "Cannot query the system dinit as this account.",
                 "hint": "Run musegadget doctor as root to check the service."}
+    # dinitctl status exits 0 for any loaded service, stopped or failed
+    # included; is-started exits 0 only while it is started.
     try:
         result: subprocess.CompletedProcess[str] = subprocess.run(
-            [executable, "status", "musegadget"],
+            [executable, "is-started", "musegadget"],
             capture_output=True, text=True, errors="replace", timeout=5, check=False,
         )
     except subprocess.TimeoutExpired:

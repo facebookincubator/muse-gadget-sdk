@@ -1015,23 +1015,36 @@ PROXY="http://other.example:8080"; save_proxy; SDK_TOKEN=mgst_second; save_sdk_t
         assert "mgst_" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("openrc", [False, True])
-def test_a_rerun_replaces_the_service_file(tmp_path, openrc):
-    unit = tmp_path / ("init.d-musegadget" if openrc else "musegadget.service")
+@pytest.mark.parametrize("init", ["systemd", "openrc", "dinit"])
+def test_a_rerun_replaces_the_service_file(tmp_path, init):
+    unit, template, mode = {
+        "systemd": ("musegadget.service", "musegadget.service", 0o644),
+        "openrc": ("init.d-musegadget", "musegadget.openrc", 0o755),
+        "dinit": ("dinit.d-musegadget", "musegadget.dinit", 0o644),
+    }[init]
+    unit = tmp_path / unit
     data = INSTALL_SH.parent / "src" / "musegadget" / "data"
     result = run_proxy(tmp_path, f"""
 DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" OPENRC_UNIT="{tmp_path}/init.d-musegadget"
+DINIT_UNIT="{tmp_path}/dinit.d-musegadget"
 systemd_running() {{ false; }}
 rc-update() {{ :; }}
 rc-service() {{ :; }}
+dinitctl() {{ :; }}
 RUN_AS=alice; install_service; RUN_AS=bob; install_service
-""", openrc=openrc)
+""", openrc=init == "openrc", dinit=init == "dinit")
     assert result.returncode == 0, result.stderr
     text = unit.read_text()
     assert "bob" in text and "alice" not in text and "@RUN_AS@" not in text
-    assert unit.stat().st_mode & 0o777 == (0o755 if openrc else 0o644)
-    assert text == (data / ("musegadget.openrc" if openrc else "musegadget.service")).read_text().replace("@RUN_AS@", "bob")
+    assert unit.stat().st_mode & 0o777 == mode
+    assert text == (data / template).read_text().replace("@RUN_AS@", "bob")
     assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
+    if init == "dinit":
+        # The description names the env file, so it exists, empty and root-only.
+        env_file = tmp_path / "etc-musegadget" / "proxy.env"
+        assert env_file.read_text() == ""
+        assert env_file.stat().st_mode & 0o777 == 0o600
+        assert [p.name for p in env_file.parent.glob(".*") if p.is_file()] == []
 
 
 @pytest.mark.parametrize("problem", ["template missing", "unit masked"])

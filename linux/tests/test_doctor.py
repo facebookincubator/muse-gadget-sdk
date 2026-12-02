@@ -188,7 +188,7 @@ def test_dinit_service_is_checked_with_dinitctl(
     assert "systemctl" not in doctor.format_check(result)
     assert "secret" not in doctor.format_check(result)
     run.assert_called_once_with(
-        ["/sbin/dinitctl", "status", "musegadget"],
+        ["/sbin/dinitctl", "is-started", "musegadget"],
         capture_output=True, text=True, errors="replace", timeout=5, check=False,
     )
 

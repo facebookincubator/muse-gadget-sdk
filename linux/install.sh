@@ -1072,8 +1072,9 @@ for i, line in enumerate(lines):
 else:
     print("skipped"); sys.exit()
 if local_text:
-    # An admin's own description was the effective one; keep the original
-    # beside the override for the uninstall to restore.
+    # A description the admin wrote was the effective one; keep the
+    # original beside the override for the uninstall to restore. (No
+    # apostrophes in this heredoc: one stops bash 3.2 parsing the script.)
     shutil.copy2(path, path + ".pre-musegadget")
 os.makedirs(os.path.dirname(path), exist_ok=True)
 lines = [line for line in lines if line != header]
