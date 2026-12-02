@@ -44,11 +44,14 @@ the USB console as described in the [SDK build guide](../README.md#2-build).
 Seeed's [getting started guide][restore] links the Meshtastic flasher for
 returning to the mesh firmware.
 
-- Muse uses its standard BLE setup and Wi-Fi connection. Press U/B to
-  confirm a pending pairing request. During normal use, hold U/B to
-  record a voice note and release to send.
-- Use the touchscreen for settings. WAKE controls screen sleep and wake.
-  The physical slide switch controls power. RST restarts the board.
+- Muse uses its standard BLE setup and Wi-Fi connection. Tap Confirm on
+  the screen or press WAKE to confirm a pairing request; on first setup
+  U/B confirms too. Once the board is set up, U/B dismisses a new setup
+  request. During normal use, hold U/B to record a voice note and release
+  to send.
+- Use the touchscreen for settings. Outside a pairing request, WAKE
+  controls screen sleep and wake. The physical slide switch controls
+  power. RST restarts the board.
 
 ## Board wiring
 
