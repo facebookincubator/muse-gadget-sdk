@@ -123,6 +123,23 @@ static void save_str(const char *key, const char *v)
     nvs_commit(s_nvs);
 }
 
+/* A hand-set token, checked: an error means the store doesn't hold it. REMOVE_FAILED: NVS stored the new value;
+ * only removing the old record failed. */
+static esp_err_t token_store(const char *v)
+{
+    esp_err_t err = nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_TOKEN, v);
+    if (err == ESP_ERR_NVS_REMOVE_FAILED) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "token not saved: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
 static void notify(muse_setting_t what)
 {
     if (s_listener) {
@@ -224,7 +241,12 @@ esp_err_t muse_settings_init(void)
         strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
     }
     load_str(MUSE_SETTINGS_KEY_VM, s.vm, sizeof(s.vm));
-    load_str(MUSE_SETTINGS_KEY_TOKEN, s.token, sizeof(s.token));
+    /* A token that doesn't read back whole is none: no bytes of a failed read stay in use. */
+    size_t token_n = sizeof(s.token);
+    if (nvs_get_str(s_nvs, MUSE_SETTINGS_KEY_TOKEN, s.token, &token_n) != ESP_OK) {
+        memset(s.token, 0, sizeof(s.token));
+    }
+    s.token[MUSE_TOKEN_MAX] = '\0';
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
@@ -453,6 +475,26 @@ size_t muse_settings_hatch_token_len(void)
     return n;
 }
 
+/* Valid before muse_settings_init() and in a boot that never runs it: the store is read through a read-only
+ * handle of its own. Only the store saying there's nothing (no namespace yet, or no token) is "no token"; any
+ * other error counts as one. */
+bool muse_settings_token_set_or_unreadable(void)
+{
+    bool have = false;
+    if (s_lock) {
+        LOCKED(have = s.token[0] != '\0');
+    }
+    size_t n = 0;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_str(h, MUSE_SETTINGS_KEY_TOKEN, NULL, &n);
+        nvs_close(h);
+    }
+    /* n counts the terminator: 1 is an empty token. */
+    return have || (err == ESP_OK ? n > 1 : err != ESP_ERR_NVS_NOT_FOUND);
+}
+
 /* The bench volume (bench and
  * test mutes are RAM-only): vol=N sets the speaker in RAM, never in NVS, and
  * the saved values wait here until vol=saved or the next user or app change.
@@ -662,10 +704,20 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
         size_t add = strlen(token ? token : "");
         if (have + add > MUSE_TOKEN_MAX) {
             err = ESP_ERR_INVALID_SIZE;
-        } else {
+        } else if (append) {
             memcpy(s.token + have, token, add);
             s.token[have + add] = '\0';
-            save_str(MUSE_SETTINGS_KEY_TOKEN, s.token);
+            err = token_store(s.token);
+            if (err != ESP_OK) {
+                memset(s.token + have, 0, add + 1);   /* the token before this part */
+            }
+        } else {
+            err = token_store(token ? token : "");
+            if (err == ESP_OK) {
+                memset(s.token, 0, sizeof(s.token));   /* none of the old token stays past the new one */
+                memcpy(s.token, token, add);
+                s.token[add] = '\0';
+            }
         }
     });
     if (err == ESP_OK) {

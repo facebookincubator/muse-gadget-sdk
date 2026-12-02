@@ -354,7 +354,7 @@ static bool s_proxy_saving;
 /* Muse. */
 static char s_link_status[128], s_link_reset_lbl[24] = "Reset pairing", s_hatch_status[128];
 static char s_hatch_host[MUSE_HOST_MAX + 1], s_hatch_vm[MUSE_VM_MAX + 1], s_hatch_token[16], s_hatch_sdk[24];
-static int64_t s_link_reset_armed_us, s_sdk_token_bad_us, s_host_bad_us;
+static int64_t s_link_reset_armed_us, s_sdk_token_bad_us, s_host_bad_us, s_token_bad_us;
 
 /* Bluetooth. */
 static char s_ble_status[96];
@@ -522,7 +522,7 @@ static void on_hatch_vm_done(const char *text) { muse_settings_set_hatch_vm(text
 
 static void on_hatch_token_done(const char *text)
 {
-    if (text[0]) muse_settings_set_hatch_token(text, false);
+    if (text[0]) s_token_bad_us = muse_settings_set_hatch_token(text, false) == ESP_OK ? 0 : esp_timer_get_time();
 }
 
 static void on_hatch_sdk_token_done(const char *text)
@@ -866,7 +866,12 @@ static void tick_hatch(void)
     }
     SET(s_hatch_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
     /* The device token is a credential, so none of it shows. */
-    SET(s_hatch_token, muse_settings_hatch_token_len() ? "Set here" : muse_link_hatch_linked() ? "Set" : "Not set");
+    if (s_token_bad_us && esp_timer_get_time() - s_token_bad_us < 5000000) {
+        SET(s_hatch_token, "Not saved");   /* the store refused it */
+    } else {
+        s_token_bad_us = 0;
+        SET(s_hatch_token, muse_settings_hatch_token_len() ? "Set here" : muse_link_hatch_linked() ? "Set" : "Not set");
+    }
     /* None of the SDK token shows (a screenshot ends up in a transcript):
      * whether one is set, its length and the start of its SHA-256, as the
      * firmware logs it (main/token_fp.h; the LVGL Settings do the same). */

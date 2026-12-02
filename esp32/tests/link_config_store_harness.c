@@ -215,6 +215,10 @@ static void test_lookup_is_tri_state(void) {
     s_open_error = ESP_FAIL;
     CHECK(config_key_lookup("device_state") == CONFIG_KEY_LOOKUP_ERROR,
           "open failure must not collapse to NOT_FOUND");
+    s_open_error = ESP_ERR_NVS_NOT_FOUND;   /* a namespace never written: a factory unit */
+    CHECK(config_key_lookup("device_state") == CONFIG_KEY_NOT_FOUND,
+          "a namespace that doesn't exist yet holds no key");
+    s_open_error = ESP_OK;
 }
 
 static void test_erase_propagates_commit_failure(void) {
@@ -461,6 +465,8 @@ static void test_setup_marker_fails_closed(void) {
     s_get_error_key = NULL;
     s_open_error = ESP_FAIL;
     CHECK(config_setup_complete_or_unreadable(), "a namespace that can't be opened must read as set up");
+    s_open_error = ESP_ERR_NVS_NOT_FOUND;
+    CHECK(!config_setup_complete_or_unreadable(), "a factory unit (namespace never written) is not set up");
     s_open_error = ESP_OK;
 }
 

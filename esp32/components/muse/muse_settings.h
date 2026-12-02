@@ -147,6 +147,10 @@ void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]);
 void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]);
 void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]);
 size_t muse_settings_hatch_token_len(void);
+/* Whether a Muse token set by hand is there, read fresh and failing closed: any read error other than "not found"
+ * counts as a token. A record NVS erased after a checksum failure reads as none (a known limit; phone-setup writes
+ * still need the passkey bond). */
+bool muse_settings_token_set_or_unreadable(void);
 
 void muse_settings_set_volume(int pct);
 void muse_settings_set_speaker_on(bool on);

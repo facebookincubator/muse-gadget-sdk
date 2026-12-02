@@ -100,9 +100,11 @@ static inline void customer_product_info_get_region_text(char *o, size_t n) { sn
 static inline const char *identity_node_id(void) { return "gadget-1"; }
 static inline const char *link_pairing_sign_factory_test(void) { return "sig"; }
 extern bool fake_setup_complete, fake_provisioned, fake_window;
+extern size_t fake_hand_token_len;
 static inline bool config_setup_complete_or_unreadable(void) { return fake_setup_complete; }
 static inline bool config_is_provisioned(void) { return fake_provisioned; }
 static inline bool muse_ble_setup_window_open(void) { return fake_window; }
+static inline bool muse_settings_token_set_or_unreadable(void) { return fake_hand_token_len > 0; }
 """
 
 DRIVER = r"""
@@ -110,6 +112,7 @@ DRIVER = r"""
 #include "factory_test.c"
 int notifies;
 bool fake_setup_complete, fake_provisioned, fake_window;
+size_t fake_hand_token_len;
 
 static int read_info(struct os_mbuf *om)
 {
@@ -159,6 +162,16 @@ int main(void)
     factory_test_on_button_press();
     assert(notifies == 1 && !s_armed);
     factory_test_on_disconnect();
+    /* Set up only with a Muse token set by hand (no setup marker, no device token: a missing config namespace reads
+     * so): the button stays closed outside the window. */
+    fake_provisioned = false;
+    fake_hand_token_len = 40;
+    assert(read_button(&om) == BLE_ATT_ERR_INSUFFICIENT_AUTHOR && om.len == 0);
+    assert(read_info(&om) == 0 && s_armed);
+    factory_test_on_button_press();
+    assert(notifies == 1 && !s_armed);
+    factory_test_on_disconnect();
+    fake_hand_token_len = 0;
 #else
     fake_window = true;   /* no such window without the Muse UI */
     assert(read_button(&om) == BLE_ATT_ERR_INSUFFICIENT_AUTHOR);
@@ -186,7 +199,7 @@ class FactoryTestAccess(unittest.TestCase):
             (d / "fakes.h").write_text(FAKES)
             for name in ("esp_log.h", "esp_app_desc.h", "host/ble_hs.h", "host/ble_uuid.h", "host/ble_gatt.h",
                          "cJSON.h", "identity.h", "link_pairing.h", "customer_product_info.h", "config_store.h",
-                         "muse_ble.h"):
+                         "muse_ble.h", "muse_settings.h"):
                 p = d / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('#include "fakes.h"\n')
