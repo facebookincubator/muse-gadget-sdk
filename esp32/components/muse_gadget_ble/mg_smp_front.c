@@ -190,26 +190,26 @@ static bool read_upload(const uint8_t *body, size_t n, muse_update_req_t *r, con
         if (!head(&c, &vm, &v, &vi)) {
             return false;
         }
-        bool off = key_is(key, kl, "off"), len = key_is(key, kl, "len");
-        bool sha = key_is(key, kl, "sha"), dat = key_is(key, kl, "data");
-        if (off || len) {
-            bool *seen = off ? has_off : has_len;
+        bool is_off = key_is(key, kl, "off"), is_len = key_is(key, kl, "len");
+        bool is_sha = key_is(key, kl, "sha"), is_data = key_is(key, kl, "data");
+        if (is_off || is_len) {
+            bool *seen = is_off ? has_off : has_len;
             if (vm != 0 || *seen || v > UINT32_MAX) {
                 return false;
             }
             *seen = true;
-            if (off) {
+            if (is_off) {
                 r->off = (uint32_t)v;
             } else {
                 r->id.len = (uint32_t)v;
             }
-        } else if (sha || dat) {
-            bool *seen = sha ? &has_sha : has_data;
+        } else if (is_sha || is_data) {
+            bool *seen = is_sha ? &has_sha : has_data;
             if (vm != 2 || vi || *seen || v > c.n - c.i) {
                 return false;
             }
             *seen = true;
-            if (dat) {
+            if (is_data) {
                 *data = c.b + c.i;
                 r->n = (uint32_t)v;
             } else if (v == 32) {

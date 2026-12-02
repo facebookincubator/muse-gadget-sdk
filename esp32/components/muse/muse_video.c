@@ -3570,8 +3570,6 @@ static bool start_tasks_locked(void)
         const esp_timer_create_args_t wa = { .callback = stuck_check, .name = "video_watch" };
         if (esp_timer_create(&wa, &watch) == ESP_OK) {
             esp_timer_start_periodic(watch, 1000000);
-        } else {
-            watch = NULL;
         }
     }
     if (!s_frames) {
