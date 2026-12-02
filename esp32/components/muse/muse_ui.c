@@ -594,7 +594,7 @@ static const char *s_shown_name;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
 static const char *s_idle_name = "Open Muse app";   /* idle's label: set by the BLE client's state */
 #else
-static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi state */
+static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi and Muse connection states */
 #endif
 static int s_shown_lit = -1;
 static uint32_t s_shown_accent;
@@ -2989,6 +2989,26 @@ static void update_chrome(float now)
         }
     }
     s_idle_name = idle_name(w.state);
+    muse_hatch_status_t h;
+    muse_hatch_status(&h);
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    /*
+     * On Wi-Fi, Ready also needs Muse: a VM the gateway can't reach (a 502
+     * from a sleeping VM, say) says so instead. The retries' Connecting keeps
+     * the last failure, so the label doesn't flicker back to Ready between them.
+     */
+    static bool s_vm_unreachable;
+    if (w.state == MUSE_WIFI_CONNECTED) {
+        if (h.state == MUSE_HATCH_UNREACHABLE) {
+            s_vm_unreachable = true;
+        } else if (h.state != MUSE_HATCH_TESTING) {
+            s_vm_unreachable = false;
+        }
+        if (s_vm_unreachable) s_idle_name = "Can't reach Muse";
+    } else {
+        s_vm_unreachable = false;
+    }
+#endif
     muse_ble_status_t b;
     muse_ble_status(&b);
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -3034,8 +3054,6 @@ static void update_chrome(float now)
 
     /* Paired, the name has done its job (picking this one out in the Muse
      * app) and the speaker button has replies to mute. */
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
     bool paired = h.state != MUSE_HATCH_NOT_SET;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     /* A BLE-only gadget never pairs with Muse itself: a client's session stands in. */
@@ -3392,7 +3410,15 @@ static void update_status(muse_mode_t mode, float now)
     if (name != s_shown_name) {
         const char *shown = muse_lang_status(name);
         /* The state in the UI font (Montserrat 20), the compact layout in its 8 px cell. */
-        lv_obj_set_style_text_font(s_state_lbl, muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20), 0);
+        const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
+        lv_obj_set_style_text_font(s_state_lbl, font, 0);
+        if (s_small) {
+            /* The compact cell's 1 px letter gap, unless it would make the
+             * label wider than the screen ("Can't reach Muse" on 135 px). */
+            lv_point_t sz;
+            lv_text_get_size(&sz, shown, font, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_set_style_text_letter_space(s_state_lbl, sz.x <= s_w ? 1 : 0, 0);
+        }
         lv_label_set_text(s_state_lbl, shown);
         s_shown_name = name;
     }
