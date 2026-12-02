@@ -37,7 +37,9 @@ command.
   network. Debian/Ubuntu support 32-bit and 64-bit;
   Arch/Fedora/openSUSE/Gentoo/Chimera require x86_64 or aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
-- **An account with sudo** on the machine (doas on Chimera).
+- **An account with sudo** on the machine (doas on Chimera). Chimera
+  doesn't ship bash, which runs the installer: install it first with
+  `doas apk add bash`.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
   (Account > SDK tokens). Every gadget needs one to pair, including ones you
   build for yourself. Read the [Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms)

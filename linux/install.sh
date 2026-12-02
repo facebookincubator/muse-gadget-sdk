@@ -151,17 +151,22 @@ pick_elevate() {
 # --preserve-env, and the command line is the only other way through, so a
 # proxied install under doas is refused rather than leaked.
 as_root() {
-    if [ "$(id -u)" -eq 0 ]; then "$@"; return; fi
-    pick_elevate
-    if [ -z "${PROXY:-}" ]; then "$ELEVATE" "$@"; return; fi
-    if [ "$ELEVATE" = doas ]; then
-        die "a proxy cannot be handed to root commands through doas. Run this installer as root, or install sudo, to use --proxy here."
+    if [ "$(id -u)" -ne 0 ]; then
+        pick_elevate
+        if [ -n "${PROXY:-}" ] && [ "$ELEVATE" = doas ]; then
+            die "a proxy cannot be handed to root commands through doas. Run this installer as root, or install sudo, to use --proxy here."
+        fi
     fi
+    if [ -z "${PROXY:-}" ]; then
+        if [ "$(id -u)" -eq 0 ]; then "$@"; else "$ELEVATE" "$@"; fi
+        return
+    fi
+    # Run as root, the installer still hands the proxy to what it runs.
     (
         keep=http_proxy,https_proxy
         export http_proxy="$PROXY" https_proxy="$PROXY"
         if [ -n "${NO_PROXY_HOSTS:-}" ]; then export no_proxy="$NO_PROXY_HOSTS"; keep+=,no_proxy; fi
-        sudo --preserve-env="$keep" "$@"
+        if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo --preserve-env="$keep" "$@"; fi
     )
 }
 
@@ -189,6 +194,13 @@ write_root_file() (
 systemd_running() { [ -d /run/systemd/system ]; }
 openrc_running() { [ -f /run/openrc/softlevel ]; }
 dinit_running() { [ -S /run/dinitctl ]; }
+# dinit keeps a loaded service's description (its command, environment and
+# env file) until it is reloaded: a restart alone runs the old one again.
+dinit_reload() {
+    if as_root dinitctl status "$1" >/dev/null 2>&1; then
+        as_root dinitctl reload "$1"
+    fi
+}
 
 # --- Proxy -------------------------------------------------------------------
 
@@ -224,6 +236,10 @@ load_saved_proxy() {
     if openrc_running; then env_file="$PROXY_CONFD"; fi
     if dinit_running; then env_file="$PROXY_DINIT_ENV"; fi
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ] || ! as_root test -f "$env_file"; then
+        return 0
+    fi
+    # The dinit env file stays, empty, while there is no proxy.
+    if [ "$env_file" = "$PROXY_DINIT_ENV" ] && ! as_root test -s "$env_file"; then
         return 0
     fi
     # On OpenRC, only the installer's own conf.d file holds a saved proxy.
@@ -1086,6 +1102,7 @@ EOF
     case "$result" in
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DINIT)"
+            dinit_reload bluetoothd || die "couldn't reload the bluetoothd service in dinit."
             as_root dinitctl restart bluetoothd
             ;;
         skipped) say "Left BlueZ plugins as they are: could not rewrite bluetoothd's command line safely." ;;
@@ -1131,6 +1148,7 @@ install_service() {
             as_root install -d -o 0 -g 0 -m 0755 "$(dirname "$PROXY_DINIT_ENV")"
             write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null
         fi
+        dinit_reload musegadget || die "couldn't reload the musegadget service in dinit."
         as_root dinitctl enable musegadget || true
         as_root dinitctl restart musegadget || as_root dinitctl start musegadget
         return
@@ -1246,7 +1264,9 @@ uninstall() {
         if [ -f "$BLUEZ_DINIT.pre-musegadget" ]; then
             as_root mv "$BLUEZ_DINIT.pre-musegadget" "$BLUEZ_DINIT"
         fi
-        if dinit_running; then as_root dinitctl restart bluetoothd >/dev/null 2>&1 || true; fi
+        if dinit_running; then
+            { dinit_reload bluetoothd && as_root dinitctl restart bluetoothd; } >/dev/null 2>&1 || true
+        fi
         say "Turned BlueZ's battery plugin back on."
     fi
 }

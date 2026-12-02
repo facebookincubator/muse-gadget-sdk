@@ -153,6 +153,7 @@ ARCH=amd64 UV_TMP="" CA_FILE=/checked/ca-bundle.crt
 uv_release() {{ UV_ARCHIVE_SHA256={env["archive_sha"]}; UV_BINARY_SHA256={env["binary_sha"]}; }}
 as_other() {{ setpriv --reuid={OTHER_UID} --regid={OTHER_UID} --clear-groups "$@"; }}
 openrc_running() {{ false; }}  # never the host's own OpenRC services
+dinit_running() {{ false; }}  # nor its dinit services
 show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
 # A helper planted by the other account: it answers --version like uv, and
 # records any other run.
@@ -530,7 +531,7 @@ def check_trust_store_in_installer(tmp_path, problem, warning, family="debian", 
     python.chmod(0o755)
     script = (
         f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; systemd_running() {{ false; }}; '
-        f'openrc_running() {{ false; }}; '
+        f'openrc_running() {{ false; }}; dinit_running() {{ false; }}; '
         f'VENV="{tmp_path / "venv"}"; DISTRO_FAMILY={family}; check_trust_store; echo "carried on"'
     )
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
@@ -651,7 +652,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
     (tmp_path / "prefix").mkdir(exist_ok=True)
     script = (
         f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; systemd_running() {{ true; }}; '
-        f'openrc_running() {{ false; }}; '
+        f'openrc_running() {{ false; }}; dinit_running() {{ false; }}; '
         f'DISTRO_FAMILY={family}; SYSTEM_PYTHON={shlex.quote(str(python))}; '
         f'UNIT={shlex.quote(str(unit_path))}; PREFIX={shlex.quote(str(tmp_path / "prefix"))}; '
         f'CA_BUNDLES=({" ".join(shlex.quote(str(path)) for path in bundles)}); '
@@ -1030,7 +1031,7 @@ DINIT_UNIT="{tmp_path}/dinit.d-musegadget"
 systemd_running() {{ false; }}
 rc-update() {{ :; }}
 rc-service() {{ :; }}
-dinitctl() {{ :; }}
+dinitctl() {{ echo "$*" >>"{tmp_path}/dinitctl"; }}
 RUN_AS=alice; install_service; RUN_AS=bob; install_service
 """, openrc=init == "openrc", dinit=init == "dinit")
     assert result.returncode == 0, result.stderr
@@ -1045,6 +1046,11 @@ RUN_AS=alice; install_service; RUN_AS=bob; install_service
         assert env_file.read_text() == ""
         assert env_file.stat().st_mode & 0o777 == 0o600
         assert [p.name for p in env_file.parent.glob(".*") if p.is_file()] == []
+        # The loaded description is reloaded before the restart, so a new
+        # account (or proxy) takes effect now, not at the next boot.
+        calls = (tmp_path / "dinitctl").read_text().splitlines()
+        assert calls[-4:] == ["status musegadget", "reload musegadget", "enable musegadget",
+                              "restart musegadget"]
 
 
 @pytest.mark.parametrize("problem", ["template missing", "unit masked"])
@@ -1264,6 +1270,44 @@ def test_dinit_proxy_none_empties_but_keeps_the_env_file(tmp_path):
     assert "connects directly" in result.stdout
 
 
+def test_dinit_empty_env_file_is_no_saved_proxy(tmp_path):
+    # The env file stays, empty, while there is no proxy: a later run
+    # without --proxy connects directly instead of stopping.
+    env_dir = tmp_path / "etc-musegadget"
+    env_dir.mkdir()
+    (env_dir / "proxy.env").write_text("")
+    result = run_proxy(tmp_path, 'load_saved_proxy; echo "carried on [$PROXY]"', dinit=True)
+    assert result.returncode == 0, result.stderr
+    assert "carried on []" in result.stdout
+
+
+def run_as_root_with_proxy(tmp_path, uid, elevate="sudo"):
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ if [ "$1" = -u ]; then echo {uid}; else command id "$@"; fi; }}
+sudo() {{ shift; "$@"; }}   # --preserve-env=...: the kept variables reach the command
+ELEVATE={elevate}
+PROXY="{PROXY}" NO_PROXY_HOSTS="localhost"
+as_root sh -c 'echo "proxy=$https_proxy/$http_proxy no_proxy=$no_proxy"'
+"""
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                          env={k: v for k, v in os.environ.items() if "proxy" not in k.lower()})
+
+
+@pytest.mark.parametrize("uid", [0, 1000])
+def test_root_commands_get_the_proxy(tmp_path, uid):
+    # Run as root (sudo bash install.sh) as well as through sudo.
+    result = run_as_root_with_proxy(tmp_path, uid)
+    assert result.returncode == 0, result.stderr
+    assert f"proxy={PROXY}/{PROXY} no_proxy=localhost" in result.stdout
+
+
+def test_a_proxy_is_never_handed_to_doas(tmp_path):
+    result = run_as_root_with_proxy(tmp_path, 1000, elevate="doas")
+    assert result.returncode != 0
+    assert "proxy=" not in result.stdout and "doas" in result.stderr
+
+
 # --- BlueZ on OpenRC ---------------------------------------------------------
 
 def turn_off_bluez_battery_openrc(tmp_path, text=None):
@@ -1347,7 +1391,8 @@ def test_dinit_bluez_battery_plugin_is_turned_off_keeping_the_description(tmp_pa
     assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=battery" in text
     assert "depends-on: dbus" in text
     assert "logfile = /var/log/bluetoothd.log" in text
-    assert "dinitctl restart bluetoothd" in out
+    # A restart alone would run the description dinit already loaded.
+    assert "dinitctl reload bluetoothd\ndinitctl restart bluetoothd" in out
     out, unit = turn_off_bluez_battery_dinit(tmp_path)
     assert "dinitctl" not in out  # already off, so BlueZ isn't restarted
 
@@ -1356,7 +1401,8 @@ def test_dinit_bluez_battery_merges_with_other_noplugin_names(tmp_path):
     system = DINIT_BLUETOOTHD.replace("bluetoothd -n", "bluetoothd -n --noplugin=sap")
     out, unit = turn_off_bluez_battery_dinit(tmp_path, system)
     assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=sap,battery" in unit.read_text()
-    assert "dinitctl restart bluetoothd" in out
+    # A restart alone would run the description dinit already loaded.
+    assert "dinitctl reload bluetoothd\ndinitctl restart bluetoothd" in out
 
 
 def test_dinit_bluez_override_of_your_own_is_kept_for_uninstall(tmp_path):
