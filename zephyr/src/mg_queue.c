@@ -121,20 +121,28 @@ static void blank_next_header(uint32_t off)
 }
 
 /* A clip whose second half never got written: its data runs up to the first
- * fully erased alignment block. */
-static uint32_t recover_length(uint32_t data)
+ * fully erased alignment block. -EIO if a read failed (its end unknown). */
+static int recover_length(uint32_t data, uint32_t *len)
 {
 	uint8_t b[64];
 	uint32_t off = data;
 	size_t step = MIN((size_t)align, sizeof(b));
 	while (off + step <= cap) {
-		if (flash_area_read(fa, off, b, step) || all_erased(b, step)) {
+		if (flash_area_read(fa, off, b, step)) {
+			return -EIO;
+		}
+		if (all_erased(b, step)) {
 			break;
 		}
 		off += step;
 	}
-	return off - data;
+	*len = off - data;
+	return 0;
 }
+
+/* scan() found the slot's start neither blank nor a clip (an image, or
+ * what was there before). */
+static bool head_foreign;
 
 static int scan(void)
 {
@@ -142,9 +150,13 @@ static int scan(void)
 	uint32_t off = 0;
 
 	nclips = 0;
+	head_foreign = false;
 	while (off + HDR <= cap) {
 		if (flash_area_read(fa, off, h, sizeof(h))) {
-			return -EIO;
+			goto unread;
+		}
+		if (off == 0) {
+			head_foreign = !all_erased(h, HALF) && sys_get_le32(&h[0]) != MAGIC_OPEN;
 		}
 		if (all_erased(h, HALF)) {
 			break;
@@ -173,8 +185,11 @@ static int scan(void)
 		} else if (magic == MAGIC_PARTIAL || all_erased(&h[HALF], HALF)) {
 			/* Interrupted by a reset: the length saved so far on RRAM, or
 			 * up to the first erased block on flash. */
-			c.bytes = magic == MAGIC_PARTIAL ? sys_get_le32(&h[HALF])
-							 : recover_length(off + HDR);
+			if (magic == MAGIC_PARTIAL) {
+				c.bytes = sys_get_le32(&h[HALF]);
+			} else if (recover_length(off + HDR, &c.bytes)) {
+				goto unread;
+			}
 			if (c.frame_bytes) {
 				/* Whole frames only: a reset can cut the last one. */
 				c.bytes -= c.bytes % c.frame_bytes;
@@ -203,6 +218,12 @@ static int scan(void)
 	}
 	tail = off;
 	return 0;
+unread:
+	/* Not proven blank, nor a clip's end: full until a clear, so nothing
+	 * is written over what may lie here. */
+	LOG_WRN("queue: read failed at 0x%x: full until cleared", off);
+	tail = cap;
+	return -EIO;
 }
 
 int mg_queue_init(void)
@@ -237,12 +258,12 @@ int mg_queue_init(void)
 	foreign = false;
 	wiping = false;
 	err = scan();
-	if (IS_ENABLED(CONFIG_MG_QUEUE_IN_SLOT1) && nclips == 0) {
-		/* Not a queue and not blank: an image, or what was there before. */
-		uint8_t h[HALF];
-
-		foreign = flash_area_read(fa, 0, h, sizeof(h)) != 0 ||
-			  (!all_erased(h, sizeof(h)) && sys_get_le32(&h[0]) != MAGIC_OPEN);
+	if (IS_ENABLED(CONFIG_MG_QUEUE_IN_SLOT1) && nclips == 0 && err == 0) {
+		/* Not a queue and not blank: an image, or what was there before,
+		 * from the header scan() read. Never decided on a failed read:
+		 * that slot stays full until a clear (scan()), not reclaimed with
+		 * clips it may hold. */
+		foreign = head_foreign;
 	}
 	k_mutex_unlock(&lock);
 	if (foreign) {

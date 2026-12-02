@@ -15,6 +15,7 @@
 name: Web flasher tests
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]

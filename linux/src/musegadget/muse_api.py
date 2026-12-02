@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import logging
 import platform
+import re
 import threading
 import urllib.error
 import urllib.parse
@@ -50,26 +52,47 @@ def api_root(api_url_v2: str = "") -> str:
     return (api_url_v2 or API_BASE).rstrip("/")
 
 
+# A URL's host and port as written: an IPv6 literal in brackets, or a name with
+# no brackets, colons or user name; then an optional port.
+_NETLOC = re.compile(r"(?:\[([^\[\]@]*)\]|([^\[\]:@]+))(?::[0-9]*)?")
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """``url``'s scheme, host and port, normalized, or None if it has no origin.
+
+    The host is read from the URL itself, not from ``urlsplit``'s ``hostname``:
+    Pythons before the bracketed-host check take ``api.muse.ai`` as the host
+    of ``https://[api.muse.ai].evil.example``. Brackets hold only an IPv6
+    address. A URL with a user name, or without a host, has no origin.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    m = _NETLOC.fullmatch(parts.netloc)
+    if scheme not in _DEFAULT_PORTS or not m:
+        return None
+    if m.group(1) is not None:
+        try:
+            host = ipaddress.IPv6Address(m.group(1)).compressed
+        except ValueError:
+            return None
+    else:
+        host = m.group(2).lower()
+    return scheme, host, port if port is not None else _DEFAULT_PORTS[scheme]
+
+
 def same_origin(url: str, target: str) -> bool:
     """True when ``target`` has ``url``'s scheme, host and port.
 
     Every request that carries a token follows a redirect only this far, as
     the ESP32 does (``vm_api.c``): never to another host or port, nor from
-    https to http. A URL with a user name, or without a host, has no origin.
+    https to http.
     """
-    def origin(value: str) -> tuple[str, str, int] | None:
-        try:
-            parts = urllib.parse.urlsplit(value)
-            port = parts.port
-        except ValueError:
-            return None
-        scheme = parts.scheme.lower()
-        if scheme not in _DEFAULT_PORTS or not parts.hostname or parts.username is not None:
-            return None
-        return scheme, parts.hostname, port if port is not None else _DEFAULT_PORTS[scheme]
-
-    here = origin(url)
-    return here is not None and here == origin(target)
+    here = _origin(url)
+    return here is not None and here == _origin(target)
 
 
 class _RedirectWithinOrigin(urllib.request.HTTPRedirectHandler):

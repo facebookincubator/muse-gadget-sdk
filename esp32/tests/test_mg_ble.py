@@ -319,7 +319,8 @@ class MgBleTest(unittest.TestCase):
                              # The mute switch discards a turn still waiting on the proof.
                              "PASS mute: a turn not kept and still held for the proof is discarded, nothing of it sent after the proof",
                              "PASS throughput test: a stalled link ends a run in 2 s",
-                             "PASS throughput test open unproven on a set-up gadget, release and bench"):
+                             "PASS throughput test open unproven on a set-up gadget, release and bench",
+                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data"):
                     self.assertIn(line, out)
                 # The held live turn: a press in the connect
                 # burst is held, SBC 16 kHz, and goes live once proven and ready; not by +3 s it's a valid
@@ -540,6 +541,21 @@ class MgBleTest(unittest.TestCase):
         self.assertNotIn("MG_PROOF_MATCHED", tp)
         for f in (MG / "mg_ble.c", MG / "mg_proto.h", MG / "mg_proto.c"):
             self.assertNotIn("tp_open", f.read_text(), f.name)
+
+    def test_commands_that_decide_the_data_apply_in_line_with_it(self) -> None:
+        # mg_ble runs what mg_proto_host_command names by its first two bytes (the selector, an A/V anchor, a
+        # flush, a throughput test's start or stop) on the BLE host task as the Data writes arrive, whatever its
+        # length, not later on the worker; mg_proto never holds them behind waiting replies (mg_proto_harness's
+        # test_inline_under_backpressure and its throughput cases in the transport's order).
+        ble = (MG / "mg_ble.c").read_text()
+        access = ble[ble.index("if (ch == MG_CH_DATA) {"):]
+        access = access[:access.index("\n}\n")]
+        self.assertIn("uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);", access)
+        self.assertIn("mg_proto_host_command(cmd, cn)", access)
+        self.assertNotIn("len <= 16", access)
+        proto = (MG / "mg_proto.c").read_text()
+        held = proto[proto.index("static bool cmd_never_held("):][:300]
+        self.assertIn("mg_proto_host_command(d, n)", held)
 
     def test_press_for_mic_window_and_sources(self) -> None:
         # The session vectors' mic_gate window is the firmware's; only the gadget's own talk presses count (its talk

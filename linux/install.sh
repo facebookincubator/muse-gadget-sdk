@@ -35,7 +35,13 @@ STATE_DIR="/var/lib/musegadget"
 BLUEZ_CONF="/etc/bluetooth/main.conf"
 BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
+BLUEZ_DINIT="/etc/dinit.d/bluetoothd"
+BLUEZ_DINIT_SYSTEM="/usr/lib/dinit.d/bluetoothd"
 OPENRC_UNIT="/etc/init.d/musegadget"
+DINIT_UNIT="/etc/dinit.d/musegadget"
+# On dinit there are no drop-ins either: the service description reads this
+# env file, which the installer keeps (empty while there is no proxy).
+PROXY_DINIT_ENV="/etc/musegadget/proxy.env"
 PROXY_DIR="/etc/systemd/system/musegadget.service.d"
 PROXY_DROPIN="$PROXY_DIR/proxy.conf"
 PROXY_ENV="$PROXY_DIR/proxy.env"
@@ -51,6 +57,9 @@ FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography
 # CAs are in ca-certificates-mozilla, only a recommendation of ca-certificates.
 SUSE_PACKAGES=(bluez python3 python3-dbus-python python3-gobject python3-cryptography curl ca-certificates ca-certificates-mozilla)
 GENTOO_PACKAGES=(net-wireless/bluez dev-lang/python dev-python/dbus-python dev-python/pygobject dev-python/cryptography net-misc/curl app-misc/ca-certificates)
+# bash is a runtime need, not just this script's interpreter: the service's
+# system.run executes /bin/bash, which Chimera does not ship by default.
+CHIMERA_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates bash)
 # The root CAs musegadget won't run with, as COMPROMISED_ROOTS in
 # src/musegadget/tls.py has them (tests/test_install_sh.py checks): the
 # certificate's SHA-256, its SubjectPublicKeyInfo's SHA-256, then its name.
@@ -82,6 +91,9 @@ refuse_trust_store() {
     fi
     if openrc_running && [ -e "$OPENRC_UNIT" ]; then
         as_root rc-service musegadget stop >/dev/null 2>&1 || true
+    fi
+    if dinit_running && [ -e "$DINIT_UNIT" ]; then
+        as_root dinitctl stop musegadget >/dev/null 2>&1 || true
     fi
     die_trust_store "$*"
 }
@@ -121,15 +133,35 @@ ask() {
     case "$answer" in ""|y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
+# How root commands are run when the installer is not root: sudo, or doas
+# on Chimera, which does not ship sudo. Preset ELEVATE to choose; the tests
+# do, and so does a caller who has both.
+ELEVATE=""
+pick_elevate() {
+    if [ -n "$ELEVATE" ]; then return; fi
+    if command -v sudo >/dev/null 2>&1; then ELEVATE=sudo;
+    elif command -v doas >/dev/null 2>&1; then ELEVATE=doas;
+    else ELEVATE=sudo; fi
+}
+
 # sudo drops the caller's environment, so with a proxy every root command
 # gets it explicitly: the package manager, curl, uv, git and musegadget pair.
 # It goes through the environment, not the command line, which other accounts
-# can read (ps, sudo's log) and the URL can hold a password.
+# can read (ps, sudo's log) and the URL can hold a password. doas has no
+# --preserve-env, and the command line is the only other way through, so a
+# proxied install under doas is refused rather than leaked.
 as_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        pick_elevate
+        if [ -n "${PROXY:-}" ] && [ "$ELEVATE" = doas ]; then
+            die "a proxy cannot be handed to root commands through doas. Run this installer as root, or install sudo, to use --proxy here."
+        fi
+    fi
     if [ -z "${PROXY:-}" ]; then
-        if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
+        if [ "$(id -u)" -eq 0 ]; then "$@"; else "$ELEVATE" "$@"; fi
         return
     fi
+    # Run as root, the installer still hands the proxy to what it runs.
     (
         keep=http_proxy,https_proxy
         export http_proxy="$PROXY" https_proxy="$PROXY"
@@ -138,8 +170,37 @@ as_root() {
     )
 }
 
+# Writes its input to the root-owned file $2 with mode $1, replacing any file
+# there (uutils' install, Ubuntu 26.04's coreutils, can't copy /dev/stdin over
+# an existing file): first into a new file beside it that only root can read,
+# then renamed over it. The input may be a secret: it never reaches a command
+# line or a file another account can read, and only tee reads it. A directory
+# or a symbolic link there (a masked systemd unit links to /dev/null) is left
+# alone and stops the installer. A subshell, so its cleanup trap never replaces
+# the caller's.
+write_root_file() (
+    mode="$1" dest="$2" tmp=""
+    trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp" </dev/null; fi' EXIT
+    if as_root test -d "$dest" </dev/null || as_root test -L "$dest" </dev/null; then
+        die "couldn't write $dest: it is a directory or a symbolic link. Move it away and rerun."
+    fi
+    tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX" </dev/null)" || die "couldn't write $dest."
+    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 "$tmp" </dev/null &&
+        as_root chmod "$mode" "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
+        die "couldn't write $dest."
+    tmp=""
+)
+
 systemd_running() { [ -d /run/systemd/system ]; }
 openrc_running() { [ -f /run/openrc/softlevel ]; }
+dinit_running() { [ -S /run/dinitctl ]; }
+# dinit keeps a loaded service's description (its command, environment and
+# env file) until it is reloaded: a restart alone runs the old one again.
+dinit_reload() {
+    if as_root dinitctl status "$1" >/dev/null 2>&1; then
+        as_root dinitctl reload "$1"
+    fi
+}
 
 # --- Proxy -------------------------------------------------------------------
 
@@ -173,7 +234,12 @@ proxy_shown() { local rest="${1#http://}"; printf 'http://%s' "${rest##*@}"; }
 load_saved_proxy() {
     local saved line env_file="$PROXY_ENV"
     if openrc_running; then env_file="$PROXY_CONFD"; fi
+    if dinit_running; then env_file="$PROXY_DINIT_ENV"; fi
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ] || ! as_root test -f "$env_file"; then
+        return 0
+    fi
+    # The dinit env file stays, empty, while there is no proxy.
+    if [ "$env_file" = "$PROXY_DINIT_ENV" ] && ! as_root test -s "$env_file"; then
         return 0
     fi
     # On OpenRC, only the installer's own conf.d file holds a saved proxy.
@@ -222,6 +288,11 @@ remove_proxy() {
     if proxy_confd_ours; then
         as_root rm -f -- "$PROXY_CONFD"
     fi
+    # The dinit service description names its env file, so empty it rather
+    # than remove it; a missing env file would stop the service loading.
+    if dinit_running; then
+        write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null 2>/dev/null || true
+    fi
 }
 
 # The service reads the proxy from a drop-in, so reinstalling the unit keeps
@@ -230,7 +301,8 @@ remove_proxy() {
 # EnvironmentFile instead.
 save_proxy() {
     if [ "$REMOVE_PROXY" = 1 ]; then
-        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || proxy_confd_ours; then
+        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || proxy_confd_ours ||
+            as_root test -s "$PROXY_DINIT_ENV"; then
             remove_proxy
             say "Removed the saved proxy; musegadget connects directly."
         fi
@@ -246,16 +318,27 @@ save_proxy() {
         { printf '%s\n' "$PROXY_CONFD_HEADER"
           printf "https_proxy='%s'\n" "$PROXY"
           if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
-        } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_CONFD"
+        } | write_root_file 0600 "$PROXY_CONFD"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
+        return 0
+    fi
+    if dinit_running; then
+        # The service description reads this env file. Root-only, as the
+        # systemd env file is: the URL can hold a password. The values are
+        # unquoted there, which plain_value has already made safe.
+        as_root install -d -o 0 -g 0 -m 0755 "$(dirname "$PROXY_DINIT_ENV")"
+        { printf 'https_proxy=%s\n' "$PROXY"
+          if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
+        } | write_root_file 0600 "$PROXY_DINIT_ENV"
+        say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DINIT_ENV)"
         return 0
     fi
     as_root install -d -o 0 -g 0 -m 0755 "$PROXY_DIR"
     { printf 'https_proxy=%s\n' "$PROXY"
       if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-    } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_ENV"
+    } | write_root_file 0600 "$PROXY_ENV"
     printf '# Written by the musegadget installer (--proxy).\n[Service]\nEnvironmentFile=%s\n' "$PROXY_ENV" |
-        as_root install -o 0 -g 0 -m 0644 /dev/stdin "$PROXY_DROPIN"
+        write_root_file 0644 "$PROXY_DROPIN"
     say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DROPIN)"
 }
 
@@ -281,6 +364,8 @@ check_system() {
             DISTRO_FAMILY=arch ;;
         gentoo)
             DISTRO_FAMILY=gentoo ;;
+        chimera)
+            DISTRO_FAMILY=chimera ;;
         fedora)
             DISTRO_FAMILY=fedora ;;
         opensuse-tumbleweed)
@@ -303,7 +388,7 @@ check_system() {
                 *" suse "*|*" opensuse "*)
                     DISTRO_FAMILY=suse
                     warn "$PRETTY_NAME is untested; continuing because it is SUSE-based." ;;
-                *) die "$PRETTY_NAME is not supported. This installer needs Debian/Ubuntu, Arch, Fedora, SUSE or Gentoo Linux." ;;
+                *) die "$PRETTY_NAME is not supported. This installer needs Debian/Ubuntu, Arch, Fedora, SUSE, Gentoo or Chimera Linux." ;;
             esac ;;
     esac
     if [ "$DISTRO_FAMILY" = fedora ]; then
@@ -322,6 +407,10 @@ check_system() {
         command -v emerge >/dev/null || die "emerge not found."
         ARCH="$(uname -m)"
         case "$ARCH" in x86_64|aarch64) ;; *) die "unsupported Gentoo architecture: $ARCH" ;; esac
+    elif [ "$DISTRO_FAMILY" = chimera ]; then
+        command -v apk >/dev/null || die "apk not found."
+        ARCH="$(uname -m)"
+        case "$ARCH" in x86_64|aarch64) ;; *) die "unsupported Chimera architecture: $ARCH" ;; esac
     else
         command -v apt-get >/dev/null || die "apt-get not found."
         # Many 32-bit Raspberry Pi installs run a 64-bit kernel, so ask dpkg,
@@ -329,8 +418,8 @@ check_system() {
         ARCH="$(dpkg --print-architecture)"
         case "$ARCH" in armhf|arm64|amd64) ;; *) die "unsupported architecture: $ARCH" ;; esac
     fi
-    if ! systemd_running && ! openrc_running; then
-        warn "systemd is not running; the service will be installed but not started."
+    if ! systemd_running && ! openrc_running && ! dinit_running; then
+        warn "no supported init is running; the service will be installed but not started."
     fi
     if [ -z "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
         warn "no Bluetooth adapter found. You can install, but pairing with the Muse app needs Bluetooth LE."
@@ -347,7 +436,17 @@ choose_account() {
     id "$RUN_AS" >/dev/null 2>&1 || die "account '$RUN_AS' does not exist."
 
     local admin=""
-    if as_root sudo -n -l -U "$RUN_AS" 2>/dev/null | grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL'; then
+    pick_elevate
+    if [ "$ELEVATE" = doas ]; then
+        # doas has no list mode; its config names who may elevate, by
+        # account or by :wheel, and Chimera's stock config permits wheel.
+        if grep -qE '^[[:space:]]*permit[[:space:]]' /etc/doas.conf 2>/dev/null &&
+            { grep -qE '^[[:space:]]*permit[[:space:]][^#]*\b'"$RUN_AS"'\b' /etc/doas.conf 2>/dev/null ||
+              { id -nG "$RUN_AS" | tr ' ' '\n' | grep -qx wheel &&
+                grep -qE '^[[:space:]]*permit[[:space:]][^#]*:wheel\b' /etc/doas.conf 2>/dev/null; }; }; then
+            admin=" This account has administrator (doas) rights, so your Muse will be able to do anything on this machine, including reading the device's own credentials."
+        fi
+    elif as_root sudo -n -l -U "$RUN_AS" 2>/dev/null | grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL'; then
         admin=" This account has administrator (sudo) rights, so your Muse will be able to do anything on this machine, including reading the device's own credentials."
     fi
     say "Your Muse will be able to run any command on this machine as '$RUN_AS', with that account's permissions.$admin"
@@ -374,6 +473,10 @@ install_packages() {
         for pkg in "${GENTOO_PACKAGES[@]}"; do
             portageq has_version / "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
         done
+    elif [ "$DISTRO_FAMILY" = chimera ]; then
+        for pkg in "${CHIMERA_PACKAGES[@]}"; do
+            apk info -e "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+        done
     else
         for pkg in "${APT_PACKAGES[@]}"; do
             dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
@@ -395,6 +498,8 @@ install_packages() {
         as_root zypper --non-interactive install "${missing[@]}"
     elif [ "$DISTRO_FAMILY" = gentoo ]; then
         as_root emerge --noreplace "${missing[@]}"
+    elif [ "$DISTRO_FAMILY" = chimera ]; then
+        as_root apk add --no-cache "${missing[@]}"
     else
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
         as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
@@ -417,6 +522,9 @@ update_ca_certificates() {
             >/dev/null 2>&1 && updated=1
     elif [ "$DISTRO_FAMILY" = gentoo ]; then
         as_root emerge --update --oneshot app-misc/ca-certificates >/dev/null 2>&1 && updated=1
+    elif [ "$DISTRO_FAMILY" = chimera ]; then
+        as_root apk update >/dev/null 2>&1 &&
+            as_root apk upgrade --no-cache ca-certificates >/dev/null 2>&1 && updated=1
     else
         # Upgrading one package without the rest is a partial upgrade on Arch.
         say "ca-certificates: left to pacman -Syu, which keeps it current on Arch."
@@ -431,7 +539,9 @@ update_ca_certificates() {
 
 # How to fix the trust store on this distro, as a sentence.
 trust_store_fix() {
-    if [ "$DISTRO_FAMILY" = suse ]; then
+    if [ "$DISTRO_FAMILY" = chimera ]; then
+        echo "Update ca-certificates, or put '!' in front of its line in /etc/ca-certificates.conf and run 'doas update-ca-certificates', then run this installer again."
+    elif [ "$DISTRO_FAMILY" = suse ]; then
         echo "Update ca-certificates-mozilla, or put the root in /etc/pki/trust/blocklist/ and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
     else
         echo "Update your ca-certificates package, then run this installer again."
@@ -593,6 +703,16 @@ check_prefix() {
 }
 
 uv_target() {
+    # Chimera is musl on every architecture; uv's musl builds are the ones
+    # that run there.
+    if [ "${DISTRO_FAMILY:-}" = chimera ]; then
+        case "$ARCH" in
+            x86_64) echo x86_64-unknown-linux-musl ;;
+            aarch64) echo aarch64-unknown-linux-musl ;;
+            *) die "no uv build for $ARCH." ;;
+        esac
+        return
+    fi
     case "$ARCH" in
         amd64|x86_64) echo x86_64-unknown-linux-gnu ;;
         arm64|aarch64) echo aarch64-unknown-linux-gnu ;;
@@ -621,6 +741,12 @@ uv_release() {
         arm-unknown-linux-musleabihf)
             UV_ARCHIVE_SHA256=0ac0dc5e822e8acc9bcd53d3854ebbeef80c806d5722ee8666b8fa49582c8ff3
             UV_BINARY_SHA256=9fde3996869c31d753441ee2e7d7cb2cb2b78dd2a7e3e1661970a40c722763fc ;;
+        x86_64-unknown-linux-musl)
+            UV_ARCHIVE_SHA256=b0e4530c1fed09720d7eb703703047f097fe23d6b266945a98422f0a0e5c74b4
+            UV_BINARY_SHA256=02e944e96528342e3042dd64b7abecc5eb057c49a0ea39fda2fc1d8566b8dcd2 ;;
+        aarch64-unknown-linux-musl)
+            UV_ARCHIVE_SHA256=84675e9f81c7ec45b11761db4e1f047c64e772d96a7d99201507a10279f7f835
+            UV_BINARY_SHA256=9264ea233b049dc2e214277c949ec1ce2af4184c359f7e6eeee909ed89337079 ;;
         *) die "no uv build for $1." ;;
     esac
 }
@@ -664,7 +790,11 @@ install_uv() {
 }
 
 enable_bluez() {
-    if [ "$DISTRO_FAMILY" = gentoo ] && openrc_running; then
+    if dinit_running; then
+        say "Enabling the BlueZ service"
+        as_root dinitctl enable bluetoothd || true
+        as_root dinitctl start bluetoothd || true
+    elif [ "$DISTRO_FAMILY" = gentoo ] && openrc_running; then
         say "Enabling the BlueZ service"
         as_root rc-update add bluetooth default || true
         if ! rc-service bluetooth status >/dev/null 2>&1; then
@@ -738,6 +868,8 @@ warn_retired_roots() {  # $1 = tls.trust_store_warning(), or empty
     [ -n "$1" ] || return 0
     if [ "$DISTRO_FAMILY" = debian ]; then
         warn "$1. musegadget still connects. To stop trusting a retired root, put '!' in front of its line in /etc/ca-certificates.conf (mozilla/emSign_Root_CA_-_C1.crt or mozilla/emSign_ECC_Root_CA_-_C3.crt), then run 'sudo update-ca-certificates'."
+    elif [ "$DISTRO_FAMILY" = chimera ]; then
+        warn "$1. musegadget still connects. To stop trusting a retired root, put '!' in front of its line in /etc/ca-certificates.conf (mozilla/emSign_Root_CA_-_C1.crt or mozilla/emSign_ECC_Root_CA_-_C3.crt), then run 'doas update-ca-certificates'."
     else
         warn "$1. musegadget still connects. To stop trusting a retired root, deselect it in the system trust store (see \"Root CAs\" in the musegadget README)."
     fi
@@ -781,6 +913,8 @@ EOF
             as_root systemctl restart bluetooth
         elif openrc_running; then
             as_root rc-service bluetooth restart
+        elif dinit_running; then
+            as_root dinitctl restart bluetoothd
         fi
     fi
     disable_bluez_battery
@@ -790,6 +924,10 @@ EOF
 # answer that only over a bonded link, so BlueZ then asks the phone to bond,
 # which this device refuses, and iOS pairing can drop. Gadgets never bond.
 disable_bluez_battery() {
+    if dinit_running; then
+        disable_bluez_battery_dinit
+        return
+    fi
     if openrc_running; then
         disable_bluez_battery_openrc
         return
@@ -899,6 +1037,78 @@ EOF
     esac
 }
 
+# dinit has no drop-ins either: a service description in /etc/dinit.d
+# replaces the one in /usr/lib/dinit.d whole. So the override is the
+# distro's own description with bluetoothd's command line rewritten the
+# way the systemd arm rewrites its unit, and nothing else touched. An
+# /etc/dinit.d/bluetoothd of the admin's own is kept at .pre-musegadget.
+disable_bluez_battery_dinit() {
+    local result
+    result="$(as_root python3 -I - "$BLUEZ_DINIT" "$BLUEZ_DINIT_SYSTEM" <<'EOF'
+import os, re, shutil, sys
+path, system_path = sys.argv[1], sys.argv[2]
+header = "# Written by the musegadget installer: never ask phones to bond."
+try:
+    text = open(path).read()
+    own = text.startswith(header)
+except FileNotFoundError:
+    text, own = "", False
+local_text = text if (text and not own) else ""
+if not text:
+    try:
+        text = open(system_path).read()
+    except FileNotFoundError:
+        print("skipped"); sys.exit()
+lines = text.splitlines()
+for i, line in enumerate(lines):
+    m = re.match(r"^\s*command\s*=\s*(.*)$", line)
+    if not m:
+        continue
+    command = m.group(1).strip()
+    # Leave anything quoted alone rather than risk rewriting it.
+    if not command or any(c in command for c in "\"'\\$%;"):
+        print("skipped"); sys.exit()
+    args = command.split()
+    for j, arg in enumerate(args):
+        inline = arg.startswith("--noplugin=")
+        if inline or (arg in ("-P", "--noplugin") and j + 1 < len(args)):
+            names = arg.split("=", 1)[1] if inline else args[j + 1]
+            if "battery" in names.split(","):
+                print("unchanged"); sys.exit()
+            names = names + ",battery" if names else "battery"
+            if inline:
+                args[j] = "--noplugin=" + names
+            else:
+                args[j + 1] = names
+            break
+    else:
+        args.append("--noplugin=battery")
+    lines[i] = "command = " + " ".join(args)
+    break
+else:
+    print("skipped"); sys.exit()
+if local_text:
+    # A description the admin wrote was the effective one; keep the
+    # original beside the override for the uninstall to restore. (No
+    # apostrophes in this heredoc: one stops bash 3.2 parsing the script.)
+    shutil.copy2(path, path + ".pre-musegadget")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+lines = [line for line in lines if line != header]
+with open(path, "w") as f:
+    f.write(header + "\n" + "\n".join(lines) + "\n")
+print("changed")
+EOF
+)"
+    case "$result" in
+        changed)
+            say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DINIT)"
+            dinit_reload bluetoothd || die "couldn't reload the bluetoothd service in dinit."
+            as_root dinitctl restart bluetoothd
+            ;;
+        skipped) say "Left BlueZ plugins as they are: could not rewrite bluetoothd's command line safely." ;;
+    esac
+}
+
 save_sdk_token() {
     if [ -z "$SDK_TOKEN" ]; then
         if ! as_root test -s "$STATE_DIR/sdk_token"; then
@@ -908,7 +1118,7 @@ save_sdk_token() {
     fi
     say "Saving your SDK token"
     as_root install -d -m 0700 "$STATE_DIR"
-    printf '%s\n' "$SDK_TOKEN" | as_root install -m 0600 /dev/stdin "$STATE_DIR/sdk_token"
+    printf '%s\n' "$SDK_TOKEN" | write_root_file 0600 "$STATE_DIR/sdk_token"
 }
 
 prompt_sdk_token() {
@@ -925,15 +1135,34 @@ prompt_sdk_token() {
 }
 
 install_service() {
+    local text
     say "Installing the musegadget service"
+    if dinit_running; then
+        # Rendered first: a template that can't be read never replaces the installed description.
+        text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.dinit")" || die "couldn't read the dinit service template."
+        printf '%s\n' "$text" | write_root_file 0644 "$DINIT_UNIT"
+        # The description names this env file; it must exist (possibly
+        # empty) before the service can load, with the proxy save_proxy
+        # wrote, if any.
+        if ! as_root test -e "$PROXY_DINIT_ENV"; then
+            as_root install -d -o 0 -g 0 -m 0755 "$(dirname "$PROXY_DINIT_ENV")"
+            write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null
+        fi
+        dinit_reload musegadget || die "couldn't reload the musegadget service in dinit."
+        as_root dinitctl enable musegadget || true
+        as_root dinitctl restart musegadget || as_root dinitctl start musegadget
+        return
+    fi
     if openrc_running; then
-        sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc" | as_root tee "$OPENRC_UNIT" >/dev/null
-        as_root chmod 755 "$OPENRC_UNIT"
+        # Rendered first: a template that can't be read never replaces the installed script.
+        text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc")" || die "couldn't read the OpenRC script template."
+        printf '%s\n' "$text" | write_root_file 0755 "$OPENRC_UNIT"
         as_root rc-update add musegadget default || true
         as_root rc-service musegadget restart || as_root rc-service musegadget start
         return
     fi
-    sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service" | as_root tee "$UNIT" >/dev/null
+    text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service")" || die "couldn't read the service template."
+    printf '%s\n' "$text" | write_root_file 0644 "$UNIT"
     if systemd_running; then
         as_root systemctl daemon-reload
         as_root systemctl enable --now musegadget.service >/dev/null 2>&1
@@ -964,6 +1193,15 @@ EOF
 summary() {
     echo
     as_root "$VENV/bin/musegadget" info
+    if dinit_running; then
+        cat <<EOF
+
+Service:   doas dinitctl status musegadget
+Logs:      doas tail -f /var/log/musegadget.log
+Remove:    bash install.sh --uninstall
+EOF
+        return
+    fi
     if openrc_running; then
         cat <<EOF
 
@@ -992,8 +1230,13 @@ uninstall() {
         as_root rc-service musegadget stop >/dev/null 2>&1 || true
         as_root rc-update delete musegadget default >/dev/null 2>&1 || true
     fi
-    as_root rm -f "$UNIT" "$OPENRC_UNIT" /usr/local/bin/musegadget
+    if dinit_running && [ -f "$DINIT_UNIT" ]; then
+        as_root dinitctl stop musegadget >/dev/null 2>&1 || true
+        as_root dinitctl disable musegadget >/dev/null 2>&1 || true
+    fi
+    as_root rm -f "$UNIT" "$OPENRC_UNIT" "$DINIT_UNIT" /usr/local/bin/musegadget
     remove_proxy
+    as_root rm -f "$PROXY_DINIT_ENV"
     if systemd_running; then as_root systemctl daemon-reload; fi
     as_root rm -rf "$PREFIX"
     if [ "$PURGE" = 1 ]; then
@@ -1015,6 +1258,16 @@ uninstall() {
     fi
     if [ -f "$BLUEZ_CONFD.pre-musegadget" ]; then
         say "BLUETOOTH_OPTS in $BLUEZ_CONFD was left as it is; the original is at $BLUEZ_CONFD.pre-musegadget."
+    fi
+    if [ -f "$BLUEZ_DINIT" ] && grep -q '^# Written by the musegadget installer' "$BLUEZ_DINIT"; then
+        as_root rm -f "$BLUEZ_DINIT"
+        if [ -f "$BLUEZ_DINIT.pre-musegadget" ]; then
+            as_root mv "$BLUEZ_DINIT.pre-musegadget" "$BLUEZ_DINIT"
+        fi
+        if dinit_running; then
+            { dinit_reload bluetoothd && as_root dinitctl restart bluetoothd; } >/dev/null 2>&1 || true
+        fi
+        say "Turned BlueZ's battery plugin back on."
     fi
 }
 
@@ -1051,8 +1304,11 @@ main() {
         die "--no-proxy needs a comma-separated host list without spaces or quotes."
     fi
     if [ "$(id -u)" -ne 0 ]; then
-        command -v sudo >/dev/null || die "run this as root, or install sudo."
-        sudo true || die "this installer needs sudo."
+        pick_elevate
+        if ! command -v sudo >/dev/null && ! command -v doas >/dev/null; then
+            die "run this as root, or install sudo or doas."
+        fi
+        as_root true || die "this installer needs $ELEVATE."
     fi
     if [ "$UNINSTALL" = 1 ]; then uninstall; return; fi
     if [ -d "$SOURCE" ]; then SOURCE="$(cd "$SOURCE" && pwd)"; fi
