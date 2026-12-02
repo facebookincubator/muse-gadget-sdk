@@ -33,10 +33,21 @@ command.
   computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
   or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
-  or Gentoo (with OpenRC), already on your network. Debian/Ubuntu support
-  32-bit and 64-bit; Arch/Fedora/openSUSE/Gentoo require x86_64 or aarch64.
+  or Gentoo (with OpenRC), already on your network. FreeBSD 14 or later
+  works too, with its own Bluetooth stack instead of BlueZ.
+  Debian/Ubuntu support 32-bit and 64-bit; Arch/Fedora/openSUSE/Gentoo
+  require x86_64 or aarch64, and FreeBSD requires amd64 or arm64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
-- **An account with sudo** on the machine.
+- **An account with sudo** on the machine (on FreeBSD, doas works too).
+  FreeBSD also needs bash installed before the installer can run:
+  `pkg install bash doas`.
+- **On FreeBSD, a kernel with LE peripheral support** for pairing: the
+  stock Bluetooth stack cannot deliver an LE peripheral connection to a
+  userland socket, so pairing requires a small out-of-tree patch to
+  ng_l2cap/ng_btsocket (L2CAP fixed-channel support). `musegadget doctor`
+  reports this as "LE peripheral kernel support". An already-paired
+  gadget keeps working on a stock kernel — its sessions run over the
+  network — but pairing and re-pairing need the patch.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
   (Account > SDK tokens). Every gadget needs one to pair, including ones you
   build for yourself. Read the [Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms)
@@ -566,10 +577,11 @@ bash install.sh --uninstall              # remove it (add --purge to forget the 
 ```
 
 On OpenRC, use `sudo rc-service musegadget status` and
-`sudo tail -f /var/log/musegadget.log` instead.
+`sudo tail -f /var/log/musegadget.log` instead. On FreeBSD, use
+`service musegadget status` and the same log file.
 
-`doctor` checks saved pairing credentials, SDK token format, the systemd or
-OpenRC service, Bluetooth controller power, TCP connectivity to the default
+`doctor` checks saved pairing credentials, SDK token format, the systemd,
+OpenRC or rc.d service, Bluetooth controller power, TCP connectivity to the default
 Muse API on port 443 (through the proxy, if one is set), and whether the
 system trust store is safe to use.
 Each check prints `OK`, `FAIL`, or `WARN` and a next step. It exits with code

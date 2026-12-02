@@ -929,6 +929,7 @@ def run_proxy(tmp_path, body, *, openrc=False):
 source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
 openrc_running() {{ {"true" if openrc else "false"}; }}
+freebsd_running() {{ false; }}
 PROXY_CONFD="{tmp_path}/conf.d-musegadget"
 install() {{
     local args=()

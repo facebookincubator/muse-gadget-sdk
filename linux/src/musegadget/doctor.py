@@ -93,6 +93,8 @@ OPENRC_SOFTLEVEL = Path("/run/openrc/softlevel")
 
 def check_service() -> CheckResult:
     """Inspect the installed service without starting or restarting it."""
+    if platform.system() == "FreeBSD":
+        return check_rcd_service()
     if OPENRC_SOFTLEVEL.exists():
         return check_openrc_service()
     executable: str | None = shutil.which("systemctl")
@@ -145,8 +147,36 @@ def check_openrc_service() -> CheckResult:
             "hint": "Inspect sudo rc-service musegadget status and sudo tail -n 50 /var/log/musegadget.log."}
 
 
+def check_rcd_service() -> CheckResult:
+    """Inspect the installed rc.d service without starting or restarting it."""
+    executable: str | None = shutil.which("service")
+    if executable is None:
+        return {"name": "Service", "status": "FAIL", "detail": "service is unavailable.",
+                "hint": "Check the FreeBSD rc.d installation."}
+    try:
+        result: subprocess.CompletedProcess[str] = subprocess.run(
+            [executable, "musegadget", "status"],
+            capture_output=True, text=True, errors="replace", timeout=5, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"name": "Service", "status": "FAIL", "detail": "service timed out after 5 seconds.",
+                "hint": "Inspect service musegadget status."}
+    except OSError as exc:
+        return {"name": "Service", "status": "FAIL",
+                "detail": f"Could not run service (OS error {exc.errno}).",
+                "hint": "Inspect service musegadget status."}
+    if result.returncode == 0:
+        return {"name": "Service", "status": "OK", "detail": "The musegadget service is running.",
+                "hint": "A running process does not confirm a connected Muse session."}
+    return {"name": "Service", "status": "FAIL",
+            "detail": f"The musegadget service is not running (service exit {result.returncode}).",
+            "hint": "Inspect service musegadget status and tail -n 50 /var/log/musegadget.log."}
+
+
 def check_bluetooth() -> CheckResult:
-    """Check BlueZ's default controller; Bluetooth is needed for pairing, not normal operation."""
+    """Check the default controller; Bluetooth is needed for pairing, not normal operation."""
+    if platform.system() == "FreeBSD":
+        return check_bluetooth_freebsd()
     executable: str | None = shutil.which("bluetoothctl")
     if executable is None:
         return {"name": "Bluetooth", "status": "WARN", "detail": "bluetoothctl is unavailable.",
@@ -171,6 +201,54 @@ def check_bluetooth() -> CheckResult:
     return {"name": "Bluetooth", "status": "WARN",
             "detail": f"No powered default controller found (bluetoothctl exit {result.returncode}).",
             "hint": "Check bluetoothctl show and rfkill list before pairing; existing sessions use the network."}
+
+
+def check_bluetooth_freebsd() -> CheckResult:
+    """Ask the first netgraph Bluetooth controller for its address."""
+    executable: str | None = shutil.which("hccontrol")
+    if executable is None:
+        return {"name": "Bluetooth", "status": "WARN", "detail": "hccontrol is unavailable.",
+                "hint": "Check the FreeBSD Bluetooth stack before pairing. An already-paired gadget can still connect."}
+    try:
+        result: subprocess.CompletedProcess[str] = subprocess.run(
+            [executable, "-n", "ubt0hci", "read_bd_addr"],
+            capture_output=True, text=True, errors="replace", timeout=5, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"name": "Bluetooth", "status": "WARN",
+                "detail": "hccontrol timed out after 5 seconds.",
+                "hint": "Check service bluetooth status before pairing."}
+    except OSError as exc:
+        return {"name": "Bluetooth", "status": "WARN",
+                "detail": f"Could not run hccontrol (OS error {exc.errno}).",
+                "hint": "Check the FreeBSD Bluetooth stack before pairing."}
+    if result.returncode == 0 and "BD_ADDR" in result.stdout:
+        return {"name": "Bluetooth", "status": "OK", "detail": "Controller ubt0hci answers.",
+                "hint": "Discovery is only open while musegadget pair is running."}
+    return {"name": "Bluetooth", "status": "WARN",
+            "detail": f"No answering Bluetooth controller found (hccontrol exit {result.returncode}).",
+            "hint": "Check that a Bluetooth adapter is present and the stack is started before pairing; existing sessions use the network."}
+
+
+def check_kernel_le_peripheral(directory: Path) -> CheckResult | None:
+    """FreeBSD pairing needs the kernel's L2CA fixed-channel indication.
+
+    There is no userland probe for it: the ATT listener binds fine on a
+    stock kernel and connections are simply never delivered. A gadget
+    that has already paired is the proof; an unpaired one gets the
+    warning, because silence during pairing is the symptom.
+    """
+    if platform.system() != "FreeBSD":
+        return None
+    try:
+        json.loads((directory / config.PAIRING_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"name": "LE peripheral kernel support", "status": "WARN",
+                "detail": "Pairing requires the out-of-tree ng_l2cap/ng_btsocket fixed-channel patch; it cannot be probed from userland.",
+                "hint": "If musegadget pair advertises but no client ever connects, the running kernel lacks the patch."}
+    return {"name": "LE peripheral kernel support", "status": "OK",
+            "detail": "This gadget has paired, so the running kernel delivers LE connections.",
+            "hint": "A kernel update without the patch will silently break re-pairing; normal operation uses the network."}
 
 
 def check_network() -> CheckResult:
@@ -226,12 +304,17 @@ def check_trust_store() -> CheckResult:
 
 def run_checks() -> tuple[CheckResult, ...]:
     """Collect independent checks, leaving device files and services unchanged."""
-    if platform.system() != "Linux":
-        return ({"name": "Platform", "status": "FAIL", "detail": "Doctor requires Linux.",
-                 "hint": "Run sudo musegadget doctor on the Linux gadget itself."},)
+    if platform.system() not in ("Linux", "FreeBSD"):
+        return ({"name": "Platform", "status": "FAIL", "detail": "Doctor requires Linux or FreeBSD.",
+                 "hint": "Run sudo musegadget doctor on the gadget itself."},)
     directory: Path = config.state_dir()
-    return (check_pairing(directory), check_sdk_token(directory), check_service(),
-            check_bluetooth(), check_network(), check_trust_store())
+    results: tuple[CheckResult, ...] = (check_pairing(directory), check_sdk_token(directory),
+                                        check_service(), check_bluetooth(), check_network(),
+                                        check_trust_store())
+    kernel_le: CheckResult | None = check_kernel_le_peripheral(directory)
+    if kernel_le is not None:
+        results += (kernel_le,)
+    return results
 
 
 def format_check(result: CheckResult) -> str:

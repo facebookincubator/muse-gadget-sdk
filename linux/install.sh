@@ -21,7 +21,8 @@
 #   bash install.sh --uninstall [--purge]
 #
 # Installs system packages (bringing ca-certificates up to date), a pinned and
-# checksum-verified uv, and musegadget into /opt/musegadget;
+# checksum-verified uv (on FreeBSD, which uv publishes no build for, the
+# signed uv package instead), and musegadget into /opt/musegadget;
 # sets BlueZ's GATT MTU for the Android app; installs and starts the
 # musegadget service; then opens Bluetooth pairing for the Muse app.
 
@@ -36,12 +37,17 @@ BLUEZ_CONF="/etc/bluetooth/main.conf"
 BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
 OPENRC_UNIT="/etc/init.d/musegadget"
+RCD_UNIT="/usr/local/etc/rc.d/musegadget"
 PROXY_DIR="/etc/systemd/system/musegadget.service.d"
 PROXY_DROPIN="$PROXY_DIR/proxy.conf"
 PROXY_ENV="$PROXY_DIR/proxy.env"
 # On OpenRC there are no drop-ins: the service's own conf.d file, which
 # openrc-run sources before starting it, holds the proxy instead.
 PROXY_CONFD="/etc/conf.d/musegadget"
+# On FreeBSD the rc.d script sources this env file before starting the
+# daemon; it is root-only for the same reason.
+PROXY_RCD_DIR="/usr/local/etc/musegadget"
+PROXY_RCD_ENV="$PROXY_RCD_DIR/proxy.env"
 DEFAULT_SOURCE="git+https://github.com/facebookincubator/muse-gadget-sdk@main#subdirectory=linux"
 APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography curl ca-certificates)
 ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates)
@@ -51,6 +57,11 @@ FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography
 # CAs are in ca-certificates-mozilla, only a recommendation of ca-certificates.
 SUSE_PACKAGES=(bluez python3 python3-dbus-python python3-gobject python3-cryptography curl ca-certificates ca-certificates-mozilla)
 GENTOO_PACKAGES=(net-wireless/bluez dev-lang/python dev-python/dbus-python dev-python/pygobject dev-python/cryptography net-misc/curl app-misc/ca-certificates)
+# py312-cryptography follows FreeBSD's default Python (3.12 today), as the
+# python3-* packages do on Linux. The root CAs are in ca_root_nss, which
+# certctl turns into the system trust store. bash is here for musegadget's
+# own command execution; FreeBSD's base shell is not bash.
+FREEBSD_PACKAGES=(python3 py312-cryptography curl ca_root_nss bash uv)
 # The root CAs musegadget won't run with, as COMPROMISED_ROOTS in
 # src/musegadget/tls.py has them (tests/test_install_sh.py checks): the
 # certificate's SHA-256, its SubjectPublicKeyInfo's SHA-256, then its name.
@@ -125,21 +136,41 @@ ask() {
 # gets it explicitly: the package manager, curl, uv, git and musegadget pair.
 # It goes through the environment, not the command line, which other accounts
 # can read (ps, sudo's log) and the URL can hold a password.
+# How root commands are run when the installer is not root: sudo, or doas
+# on systems that do not ship sudo (FreeBSD, Chimera). Preset ELEVATE to
+# choose; the tests do, and so does a caller who has both.
+ELEVATE=""
+pick_elevate() {
+    if [ -n "$ELEVATE" ]; then return; fi
+    if command -v sudo >/dev/null 2>&1; then ELEVATE=sudo;
+    elif command -v doas >/dev/null 2>&1; then ELEVATE=doas;
+    else ELEVATE=sudo; fi
+}
+
+# sudo drops the caller's environment, so with a proxy every root command
+# gets it explicitly: the package manager, curl, uv, git and musegadget pair.
+# It goes through the environment, not the command line, which other accounts
+# can read (ps, sudo's log) and the URL can hold a password. doas has no
+# --preserve-env, and the command line is the only other way through, so a
+# proxied install under doas is refused rather than leaked.
 as_root() {
-    if [ -z "${PROXY:-}" ]; then
-        if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
-        return
+    if [ "$(id -u)" -eq 0 ]; then "$@"; return; fi
+    pick_elevate
+    if [ -z "${PROXY:-}" ]; then "$ELEVATE" "$@"; return; fi
+    if [ "$ELEVATE" = doas ]; then
+        die "a proxy cannot be handed to root commands through doas. Run this installer as root, or install sudo, to use --proxy here."
     fi
     (
         keep=http_proxy,https_proxy
         export http_proxy="$PROXY" https_proxy="$PROXY"
         if [ -n "${NO_PROXY_HOSTS:-}" ]; then export no_proxy="$NO_PROXY_HOSTS"; keep+=,no_proxy; fi
-        if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo --preserve-env="$keep" "$@"; fi
+        sudo --preserve-env="$keep" "$@"
     )
 }
 
 systemd_running() { [ -d /run/systemd/system ]; }
 openrc_running() { [ -f /run/openrc/softlevel ]; }
+freebsd_running() { [ "$(uname -s)" = FreeBSD ]; }
 
 # --- Proxy -------------------------------------------------------------------
 
@@ -169,10 +200,26 @@ valid_proxy() {
 # The proxy URL without credentials, for messages.
 proxy_shown() { local rest="${1#http://}"; printf 'http://%s' "${rest##*@}"; }
 
+# Install standard input as a root-only file. install(1) on a BSD-style
+# userland refuses a pipe as its source ("/dev/stdin: not a regular file"),
+# so the contents are staged in a scratch file and installed from there.
+install_stdin() {
+    local mode="$1" dest="$2" scratch
+    scratch="$(mktemp)"
+    cat >"$scratch"
+    if as_root install -o 0 -g 0 -m "$mode" "$scratch" "$dest"; then
+        rm -f "$scratch"
+    else
+        rm -f "$scratch"
+        return 1
+    fi
+}
+
 # A later run without --proxy keeps using the saved proxy.
 load_saved_proxy() {
     local saved line env_file="$PROXY_ENV"
     if openrc_running; then env_file="$PROXY_CONFD"; fi
+    if freebsd_running; then env_file="$PROXY_RCD_ENV"; fi
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ] || ! as_root test -f "$env_file"; then
         return 0
     fi
@@ -219,6 +266,10 @@ check_proxy_confd() {
 remove_proxy() {
     as_root rm -f -- "$PROXY_DROPIN" "$PROXY_ENV"
     as_root rmdir -- "$PROXY_DIR" 2>/dev/null || true
+    if freebsd_running; then
+        as_root rm -f -- "$PROXY_RCD_ENV"
+        as_root rmdir -- "$PROXY_RCD_DIR" 2>/dev/null || true
+    fi
     if proxy_confd_ours; then
         as_root rm -f -- "$PROXY_CONFD"
     fi
@@ -230,7 +281,7 @@ remove_proxy() {
 # EnvironmentFile instead.
 save_proxy() {
     if [ "$REMOVE_PROXY" = 1 ]; then
-        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || proxy_confd_ours; then
+        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || as_root test -e "$PROXY_RCD_ENV" || proxy_confd_ours; then
             remove_proxy
             say "Removed the saved proxy; musegadget connects directly."
         fi
@@ -246,23 +297,53 @@ save_proxy() {
         { printf '%s\n' "$PROXY_CONFD_HEADER"
           printf "https_proxy='%s'\n" "$PROXY"
           if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
-        } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_CONFD"
+        } | install_stdin 0600 "$PROXY_CONFD"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
+        return 0
+    fi
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
+        # The rc.d script sources this env file before starting the
+        # daemon, and exports what it finds there. The file is root-only:
+        # the URL can hold a password.
+        as_root install -d -o 0 -g 0 -m 0755 "$PROXY_RCD_DIR"
+        { printf 'https_proxy=%s\n' "$PROXY"
+          if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
+        } | install_stdin 0600 "$PROXY_RCD_ENV"
+        say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_RCD_ENV)"
         return 0
     fi
     as_root install -d -o 0 -g 0 -m 0755 "$PROXY_DIR"
     { printf 'https_proxy=%s\n' "$PROXY"
       if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-    } | as_root install -o 0 -g 0 -m 0600 /dev/stdin "$PROXY_ENV"
+    } | install_stdin 0600 "$PROXY_ENV"
     printf '# Written by the musegadget installer (--proxy).\n[Service]\nEnvironmentFile=%s\n' "$PROXY_ENV" |
-        as_root install -o 0 -g 0 -m 0644 /dev/stdin "$PROXY_DROPIN"
+        install_stdin 0644 "$PROXY_DROPIN"
     say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DROPIN)"
 }
 
 # --- Checks ------------------------------------------------------------------
 
 check_system() {
-    [ "$(uname -s)" = Linux ] || die "The Linux Device SDK runs on Linux."
+    if [ "$(uname -s)" = FreeBSD ]; then
+        DISTRO_FAMILY=freebsd
+        local release major
+        release="$(uname -r)"
+        major="${release%%.*}"
+        [ "${major:-0}" -ge 14 ] 2>/dev/null ||
+            die "FreeBSD $release is too old. Upgrade to FreeBSD 14 or later."
+        command -v pkg >/dev/null || die "pkg not found."
+        ARCH="$(uname -m)"
+        case "$ARCH" in amd64|arm64) ;; *) die "unsupported FreeBSD architecture: $ARCH" ;; esac
+        SYSTEM_PYTHON=/usr/local/bin/python3
+        # certctl's bundle, alongside the Linux bundles the download check
+        # looks for.
+        CA_BUNDLES+=(/etc/ssl/cert.pem)
+        if ! ngctl list 2>/dev/null | grep -q 'ubt[0-9]hci'; then
+            warn "no Bluetooth controller found. You can install, but pairing with the Muse app needs Bluetooth LE."
+        fi
+        return
+    fi
+    [ "$(uname -s)" = Linux ] || die "The Linux Device SDK runs on Linux or FreeBSD."
     [ -r /etc/os-release ] || die "cannot identify this Linux distribution (/etc/os-release missing)."
     # shellcheck disable=SC1091
     . /etc/os-release
@@ -350,6 +431,23 @@ choose_account() {
     if as_root sudo -n -l -U "$RUN_AS" 2>/dev/null | grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL'; then
         admin=" This account has administrator (sudo) rights, so your Muse will be able to do anything on this machine, including reading the device's own credentials."
     fi
+    if [ -z "$admin" ]; then
+        pick_elevate
+        if [ "$ELEVATE" = doas ]; then
+            # doas has no list mode; its config names who may elevate, by
+            # account or by the wheel group, in /usr/local/etc/doas.conf on
+            # FreeBSD and /etc/doas.conf on Chimera.
+            local doas_conf=""
+            if [ -r /usr/local/etc/doas.conf ]; then doas_conf=/usr/local/etc/doas.conf;
+            elif [ -r /etc/doas.conf ]; then doas_conf=/etc/doas.conf; fi
+            if [ -n "$doas_conf" ] &&
+                grep -qE '^[[:space:]]*permit[[:space:]]' "$doas_conf" 2>/dev/null &&
+                { grep -qE '^[[:space:]]*permit[[:space:]][^#]*\b'"$RUN_AS"'\b' "$doas_conf" 2>/dev/null ||
+                  grep -qE '^[[:space:]]*permit[[:space:]][^#]*:wheel\b' "$doas_conf" 2>/dev/null; }; then
+                admin=" This account has administrator (doas) rights, so your Muse will be able to do anything on this machine, including reading the device's own credentials."
+            fi
+        fi
+    fi
     say "Your Muse will be able to run any command on this machine as '$RUN_AS', with that account's permissions.$admin"
     ask "Continue?" || die "cancelled. Rerun with --run-as to choose a different account."
 }
@@ -374,6 +472,12 @@ install_packages() {
         for pkg in "${GENTOO_PACKAGES[@]}"; do
             portageq has_version / "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
         done
+    elif [ "$DISTRO_FAMILY" = freebsd ]; then
+        # The loop variable is called pkg, so the package tool needs its
+        # full path here.
+        for pkg in "${FREEBSD_PACKAGES[@]}"; do
+            /usr/sbin/pkg info -q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+        done
     else
         for pkg in "${APT_PACKAGES[@]}"; do
             dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
@@ -395,6 +499,8 @@ install_packages() {
         as_root zypper --non-interactive install "${missing[@]}"
     elif [ "$DISTRO_FAMILY" = gentoo ]; then
         as_root emerge --noreplace "${missing[@]}"
+    elif [ "$DISTRO_FAMILY" = freebsd ]; then
+        as_root /usr/sbin/pkg install -y "${missing[@]}"
     else
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
         as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
@@ -417,6 +523,11 @@ update_ca_certificates() {
             >/dev/null 2>&1 && updated=1
     elif [ "$DISTRO_FAMILY" = gentoo ]; then
         as_root emerge --update --oneshot app-misc/ca-certificates >/dev/null 2>&1 && updated=1
+    elif [ "$DISTRO_FAMILY" = freebsd ]; then
+        # ca_root_nss feeds certctl, which rebuilds the store musegadget
+        # reads (/etc/ssl/cert.pem and /etc/ssl/certs).
+        as_root /usr/sbin/pkg upgrade -y ca_root_nss >/dev/null 2>&1 &&
+            as_root certctl rehash >/dev/null 2>&1 && updated=1
     else
         # Upgrading one package without the rest is a partial upgrade on Arch.
         say "ca-certificates: left to pacman -Syu, which keeps it current on Arch."
@@ -431,7 +542,9 @@ update_ca_certificates() {
 
 # How to fix the trust store on this distro, as a sentence.
 trust_store_fix() {
-    if [ "$DISTRO_FAMILY" = suse ]; then
+    if [ "$DISTRO_FAMILY" = freebsd ]; then
+        echo "Update ca_root_nss (pkg upgrade ca_root_nss) and run 'certctl rehash', then run this installer again."
+    elif [ "$DISTRO_FAMILY" = suse ]; then
         echo "Update ca-certificates-mozilla, or put the root in /etc/pki/trust/blocklist/ and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
     else
         echo "Update your ca-certificates package, then run this installer again."
@@ -559,6 +672,12 @@ EOF
 # writable by group or others.
 root_only_dir() {
     local uid mode kind
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
+        # BSD stat spells the format differently and capitalizes the kind.
+        read -r uid mode kind <<<"$(as_root env LC_ALL=C stat -f '%u %Lp %HT' -- "$1" 2>/dev/null)"
+        [ "$kind" = Directory ] && [ "$uid" = 0 ] && (( (8#$mode & 8#022) == 0 ))
+        return
+    fi
     read -r uid mode kind <<<"$(as_root env LC_ALL=C stat -c '%u %a %F' -- "$1" 2>/dev/null)"
     [ "$kind" = directory ] && [ "$uid" = 0 ] && (( (8#$mode & 8#022) == 0 ))
 }
@@ -625,15 +744,53 @@ uv_release() {
     esac
 }
 
-sha256_of() { as_root sha256sum -- "$1" | awk '{print $1}'; }
+sha256_of() {
+    # FreeBSD has sha256(1) instead of sha256sum; it prints only the hash.
+    if command -v sha256sum >/dev/null 2>&1; then
+        as_root sha256sum -- "$1" | awk '{print $1}'
+    else
+        as_root sha256 -q "$1"
+    fi
+}
 
 remove_uv_tmp() { if [ -n "${UV_TMP:-}" ]; then as_root rm -rf -- "$UV_TMP"; UV_TMP=""; fi; }
+
+# uv publishes no FreeBSD build, so there is no pinned archive whose
+# checksum could anchor trust. FreeBSD's own uv package is the anchor
+# instead: pkg installs it as root from a signed repository. As with a
+# downloaded uv, the packaged binary is never run from where it lies and
+# never through the caller's PATH: the root-owned file at its packaged
+# path is copied into a directory only root can read, and only the copy
+# under $PREFIX is run, once, to report its version.
+install_uv_freebsd() {
+    local bin="$PREFIX/bin/uv" version v vmaj vmin
+    if ! as_root test -f /usr/local/bin/uv || as_root test -L /usr/local/bin/uv; then
+        die "no packaged uv at /usr/local/bin/uv. It should have been installed with the system packages."
+    fi
+    [ "$(as_root stat -f '%u' /usr/local/bin/uv)" = 0 ] ||
+        die "/usr/local/bin/uv is not owned by root, so it cannot be trusted."
+    UV_TMP="$(as_root mktemp -d "$PREFIX/.uv.XXXXXX")"
+    trap remove_uv_tmp EXIT
+    as_root cp -- /usr/local/bin/uv "$UV_TMP/uv"
+    as_root install -o 0 -g 0 -m 0755 "$UV_TMP/uv" "$bin"
+    remove_uv_tmp
+    version="$(as_root "$bin" --version)" || die "the packaged uv does not run."
+    v="${version#uv }"; v="${v%% *}"; vmaj="${v%%.*}"; vmin="${v#*.}"; vmin="${vmin%%.*}"
+    if [ "$vmaj" -eq 0 ] && [ "$vmin" -lt 5 ] 2>/dev/null; then
+        die "uv $v is too old; this installer needs uv 0.5 or later (pkg upgrade uv)."
+    fi
+    say "Using $version from the FreeBSD package; uv publishes no FreeBSD build to pin."
+}
 
 # Installs the pinned uv as a new root-owned file. An existing uv is never
 # run: it is copied into a directory only root can read, and the copy is kept
 # only if it is exactly the pinned binary. Otherwise uv comes from its GitHub
 # release, checked before it is unpacked.
 install_uv() {
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
+        install_uv_freebsd
+        return
+    fi
     local target bin="$PREFIX/bin/uv"
     target="$(uv_target)"
     uv_release "$target"
@@ -710,7 +867,13 @@ install_musegadget() {
     run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
         -r "$(data_dir "$new")/requirements.lock"
     as_root rm -rf -- "$VENV"
-    as_root mv -T -- "$new" "$VENV"
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
+        # BSD mv has no -T; $VENV was just removed, so a plain rename is
+        # the same operation.
+        as_root mv -- "$new" "$VENV"
+    else
+        as_root mv -T -- "$new" "$VENV"
+    fi
     as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget
     DATA_DIR="$(data_dir "$VENV")"
 }
@@ -744,6 +907,9 @@ warn_retired_roots() {  # $1 = tls.trust_store_warning(), or empty
 }
 
 configure_bluez() {
+    # FreeBSD has no BlueZ to configure; the FreeBSD backend caps its own
+    # ATT payload the same way.
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then return 0; fi
     # The Muse Android app writes (MTU - 3)-byte packets and fails above 512,
     # so keep the negotiated MTU at 256, as the ESP32 firmware does.
     local result
@@ -908,7 +1074,7 @@ save_sdk_token() {
     fi
     say "Saving your SDK token"
     as_root install -d -m 0700 "$STATE_DIR"
-    printf '%s\n' "$SDK_TOKEN" | as_root install -m 0600 /dev/stdin "$STATE_DIR/sdk_token"
+    printf '%s\n' "$SDK_TOKEN" | install_stdin 0600 "$STATE_DIR/sdk_token"
 }
 
 prompt_sdk_token() {
@@ -926,6 +1092,13 @@ prompt_sdk_token() {
 
 install_service() {
     say "Installing the musegadget service"
+    if [ "$DISTRO_FAMILY" = freebsd ]; then
+        sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.rcd" | as_root tee "$RCD_UNIT" >/dev/null
+        as_root chmod 555 "$RCD_UNIT"
+        as_root sysrc musegadget_enable="YES" >/dev/null
+        as_root service musegadget restart || as_root service musegadget start
+        return
+    fi
     if openrc_running; then
         sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc" | as_root tee "$OPENRC_UNIT" >/dev/null
         as_root chmod 755 "$OPENRC_UNIT"
@@ -964,6 +1137,15 @@ EOF
 summary() {
     echo
     as_root "$VENV/bin/musegadget" info
+    if [ "$DISTRO_FAMILY" = freebsd ]; then
+        cat <<EOF
+
+Service:   sudo service musegadget status
+Logs:      sudo tail -f /var/log/musegadget.log
+Remove:    bash install.sh --uninstall
+EOF
+        return
+    fi
     if openrc_running; then
         cat <<EOF
 
@@ -992,7 +1174,11 @@ uninstall() {
         as_root rc-service musegadget stop >/dev/null 2>&1 || true
         as_root rc-update delete musegadget default >/dev/null 2>&1 || true
     fi
-    as_root rm -f "$UNIT" "$OPENRC_UNIT" /usr/local/bin/musegadget
+    if freebsd_running && [ -f "$RCD_UNIT" ]; then
+        as_root service musegadget stop >/dev/null 2>&1 || true
+        as_root sysrc -x musegadget_enable >/dev/null 2>&1 || true
+    fi
+    as_root rm -f "$UNIT" "$OPENRC_UNIT" "$RCD_UNIT" /usr/local/bin/musegadget
     remove_proxy
     if systemd_running; then as_root systemctl daemon-reload; fi
     as_root rm -rf "$PREFIX"
@@ -1051,8 +1237,14 @@ main() {
         die "--no-proxy needs a comma-separated host list without spaces or quotes."
     fi
     if [ "$(id -u)" -ne 0 ]; then
-        command -v sudo >/dev/null || die "run this as root, or install sudo."
-        sudo true || die "this installer needs sudo."
+        pick_elevate
+        if ! command -v "$ELEVATE" >/dev/null; then
+            if [ "$(uname -s)" = FreeBSD ]; then
+                die "run this as root, or install doas or sudo (pkg install doas)."
+            fi
+            die "run this as root, or install sudo."
+        fi
+        as_root true || die "this installer needs $ELEVATE."
     fi
     if [ "$UNINSTALL" = 1 ]; then uninstall; return; fi
     if [ -d "$SOURCE" ]; then SOURCE="$(cd "$SOURCE" && pwd)"; fi

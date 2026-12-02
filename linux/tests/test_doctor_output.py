@@ -13,6 +13,7 @@
 
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -24,6 +25,9 @@ from musegadget import doctor
     (doctor.check_bluetooth, b"Controller name: \xff\n\tPowered: yes\n"),
 ])
 def test_diagnostic_tolerates_undecodable_tool_output(monkeypatch, check, output):
+    # These outputs are the Linux tools' (systemctl, bluetoothctl); the
+    # FreeBSD checks have their own cases in test_doctor.py.
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Linux"))
     original = subprocess.run
 
     def local_output(args, **options):

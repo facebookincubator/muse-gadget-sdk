@@ -34,7 +34,9 @@ pairing and control protocols, so the same app pairs either.
 | `pairing.py` | Community pairing v5: P-256 ECDH, HKDF-SHA256, AES-256-GCM, `confirm_app` |
 | `ble_framing.py` | Chunked BLE framing (`0xFE`, index, total, payload) |
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
-| `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
+| `ble_server.py` | Platform dispatch for the setup peripheral: `BleServer` from the backend for this OS |
+| `ble_server_bluez.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
+| `ble_server_freebsd.py` | FreeBSD GATT peripheral (no BlueZ): raw HCI socket for controller setup and advertising, kernel L2CAP socket on the ATT fixed channel for the connection |
 | `identity.py` | Persistent identity: the pairing's node id (`homelink-xxxxxx`, or `gadget-xxxxxx` with `MUSEGADGET_GADGET_NODE_ID=1`), `MuseGadgetXXXXXX` BLE name |
 | `muse_api.py` | `fetch_vms` and device token refresh |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
@@ -55,7 +57,7 @@ pairing and control protocols, so the same app pairs either.
 | `config.py` | Device state: the state directory, its JSON files and the SDK token |
 | `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the OpenRC service script, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd unit, the OpenRC service script, the FreeBSD rc.d service script, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 
