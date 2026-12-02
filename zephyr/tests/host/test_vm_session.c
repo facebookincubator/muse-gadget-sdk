@@ -2865,7 +2865,7 @@ static void test_sealed_first_fragment(void)
 
 	memcpy(&sb[4], m, n);
 	CHECK(mgseal_seal(&hs_keys, MGSEAL_DIR_CLIENT, hs_cctr++, sb, n) == MGSEAL_OK);
-	CHECK(total > first && total - first <= host_mtu - 3 - MG_SESSION_DATA_HEADER);
+	CHECK(total > first && total - first <= (size_t)(host_mtu - 3 - MG_SESSION_DATA_HEADER));
 	f[0] = mg_command_session;
 	f[1] = mg_session_data;
 	f[2] = mg_session_flag_first | mg_session_flag_sealed;
