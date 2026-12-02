@@ -1,0 +1,58 @@
+#!/bin/sh
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# PROVIDE: musegadget
+# REQUIRE: NETWORKING bluetooth
+# KEYWORD: shutdown
+
+# Keeps the device connected to its Muse. Runs as root (Bluetooth, device
+# credentials); commands run as MUSEGADGET_RUN_AS, which the installer sets
+# to the account that installed the device.
+#
+# FreeBSD has no service manager that restarts a daemon the way systemd or
+# supervise-daemon does, so daemon(8) supervises it: -r restarts it after
+# any exit, including exit 78 (the trust store needs fixing first), every
+# five seconds; it connects on its own once the store is fixed.
+
+. /etc/rc.subr
+
+name="musegadget"
+rcvar="musegadget_enable"
+desc="Muse Home Link (Linux Device SDK)"
+
+load_rc_config $name
+
+: ${musegadget_enable:="NO"}
+
+pidfile="/var/run/musegadget.pid"
+musegadget_env="PYTHONUNBUFFERED=1 MUSEGADGET_RUN_AS=@RUN_AS@"
+command="/usr/sbin/daemon"
+command_args="-P $pidfile -r -R 5 -o /var/log/musegadget.log /opt/musegadget/venv/bin/musegadget run"
+start_precmd="musegadget_precmd"
+
+musegadget_precmd() {
+    install -d -o root -g wheel -m 0700 /var/lib/musegadget || return 1
+    # The installer saves a --proxy for this service in this file, which is
+    # root-only because the URL can hold a password; export what it sets so
+    # the daemon inherits it.
+    if [ -f /usr/local/etc/musegadget/proxy.env ]; then
+        set -a
+        . /usr/local/etc/musegadget/proxy.env
+        set +a
+    fi
+    return 0
+}
+
+run_rc_command "$1"

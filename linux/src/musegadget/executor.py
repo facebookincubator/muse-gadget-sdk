@@ -213,9 +213,10 @@ class Executor:
         cwd = params.get("cwd") or self.account.home
         log.info("system.run as %s (timeout %ss)", self.account.name, timeout_s)
         started = time.monotonic()
+        shell = shutil.which("bash", path=SAFE_PATH) or "/bin/bash"
         try:
             stdout, stderr, exit_code, timed_out = self._run_child(
-                ["/bin/bash", "-c", command], cwd, timeout_s)
+                [shell, "-c", command], cwd, timeout_s)
         except OSError as exc:
             return error(f"could not start command: {exc}")
         out, out_cut = _clip(stdout)

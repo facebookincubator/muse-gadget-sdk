@@ -140,6 +140,7 @@ def test_sdk_token_read_errors_are_not_treated_as_absent(
 def test_service_checks_both_state_and_exit_code(
     monkeypatch: pytest.MonkeyPatch, code: int, output: str, status: str,
 ) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Linux"))
     monkeypatch.setattr(doctor.shutil, "which", Mock(return_value="/usr/bin/systemctl"))
     run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, output, "secret"))
     monkeypatch.setattr(doctor.subprocess, "run", run)
@@ -158,6 +159,7 @@ def test_openrc_service_is_checked_with_rc_service(
 ) -> None:
     softlevel: Path = tmp_path / "softlevel"
     softlevel.write_text("default\n", encoding="utf-8")
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Linux"))
     monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", softlevel)
     monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
     run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, " * status: x\n", "secret"))
@@ -173,6 +175,7 @@ def test_openrc_service_is_checked_with_rc_service(
 
 
 def test_missing_systemctl_has_actionable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Linux"))
     monkeypatch.setattr(doctor.shutil, "which", Mock(return_value=None))
     result: doctor.CheckResult = doctor.check_service()
     assert result["status"] == "FAIL"
@@ -198,6 +201,7 @@ def test_service_execution_errors_are_reported(
 def test_bluetooth_checks_default_controller_power(
     monkeypatch: pytest.MonkeyPatch, code: int, output: str, status: str,
 ) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Linux"))
     monkeypatch.setattr(doctor.shutil, "which", Mock(return_value="/usr/bin/bluetoothctl"))
     run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, output, "secret"))
     monkeypatch.setattr(doctor.subprocess, "run", run)
@@ -342,3 +346,63 @@ def test_doctor_continues_after_failures_without_changing_saved_files(
     results: tuple[doctor.CheckResult, ...] = doctor.run_checks()
     assert [result["status"] for result in results] == ["FAIL", "OK", "FAIL", "WARN", "OK", "OK"]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("code,status", [(0, "OK"), (1, "FAIL"), (3, "FAIL")])
+def test_freebsd_service_is_checked_with_service(
+    monkeypatch: pytest.MonkeyPatch, code: int, status: str,
+) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="FreeBSD"))
+    monkeypatch.setattr(doctor.shutil, "which", Mock(return_value="/usr/sbin/service"))
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, "musegadget is running\n", "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_service()
+    assert result["status"] == status
+    assert "secret" not in doctor.format_check(result)
+    run.assert_called_once_with(
+        ["/usr/sbin/service", "musegadget", "status"],
+        capture_output=True, text=True, errors="replace", timeout=5, check=False,
+    )
+
+
+@pytest.mark.parametrize("code,output,status", [(0, "BD_ADDR: 00:11:22:33:44:55\n", "OK"),
+                                              (0, "\n", "WARN"),
+                                              (1, "BD_ADDR: 00:11:22:33:44:55\n", "WARN")])
+def test_freebsd_bluetooth_asks_hccontrol(
+    monkeypatch: pytest.MonkeyPatch, code: int, output: str, status: str,
+) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="FreeBSD"))
+    monkeypatch.setattr(doctor.shutil, "which", Mock(return_value="/usr/sbin/hccontrol"))
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, output, "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_bluetooth()
+    assert result["status"] == status
+    assert "secret" not in doctor.format_check(result)
+    run.assert_called_once_with(
+        ["/usr/sbin/hccontrol", "-n", "ubt0hci", "read_bd_addr"],
+        capture_output=True, text=True, errors="replace", timeout=5, check=False,
+    )
+
+
+def test_freebsd_missing_hccontrol_is_only_a_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="FreeBSD"))
+    monkeypatch.setattr(doctor.shutil, "which", Mock(return_value=None))
+    assert doctor.check_bluetooth()["status"] == "WARN"
+
+
+def test_kernel_le_peripheral_warns_until_paired(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="FreeBSD"))
+    result = doctor.check_kernel_le_peripheral(tmp_path)
+    assert result is not None and result["status"] == "WARN"
+    (tmp_path / config.PAIRING_FILE).write_text("{}", encoding="utf-8")
+    result = doctor.check_kernel_le_peripheral(tmp_path)
+    assert result is not None and result["status"] == "OK"
+
+
+def test_kernel_le_peripheral_is_freebsd_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Linux"))
+    assert doctor.check_kernel_le_peripheral(tmp_path) is None
