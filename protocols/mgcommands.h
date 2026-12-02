@@ -541,7 +541,8 @@
  *   error: a client reads an error naming change_data_type as its stream
  *   refused), never handed to another stream. With one stream on, its writes need no
  *   change_data_type; when a second starts, the client sends one before
- *   writing it (until then Data stays with the first). When the client ends
+ *   writing it (until then Data stays with the first; one it sent right after
+ *   the start, before the start took effect, counts). When the client ends
  *   either, Data selected for it goes to the other. When the device ends one
  *   (its own stop_streaming notification), Data selected for it is discarded
  *   until the client's next change_data_type, since writes already in flight

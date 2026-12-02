@@ -2427,6 +2427,9 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
         return;
     }
     mg_play_t *pl = p->cfg.play;
+    /* A selection the client made for this stream before it was on stays (it sent the selector right behind
+     * the start, and the selector, applied in line with the Data, went first). */
+    bool chosen = !mg_play_active(pl) && p->rx_type == pp.codec;
     if (mg_play_active(pl)) {
         /* A new stream replaces one still playing, or playing out after
          * stop_streaming keep: that one's stop goes first (keep if it had
@@ -2452,7 +2455,7 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
      * left Data held, a start with video on keeps it held (the writes in flight are the ended
      * stream's, never the video's); alone, the new stream takes it. */
     if (!p->framed && !(p->rx_hold && p->video.active)) {   /* framed stays framed across a new stream */
-        p->rx_type = p->video.active ? p->video.codec : pp.codec;
+        p->rx_type = p->video.active && !chosen ? p->video.codec : pp.codec;
         p->rx_hold = false;
     }
     p->grant_limit = 0;   /* this stream's first buffer_update grants its credit */
@@ -2810,14 +2813,16 @@ static void video_start(mg_proto_t *p, const uint8_t *a, size_t n)
         return;
     }
     /* A new stream replaces one that's on. Audio playback goes on beside it:
-     * the client picks which one its Data writes carry with change_data_type. */
+     * the client picks which one its Data writes carry with change_data_type
+     * (a selection made for this stream before it was on stays, as for audio). */
+    bool chosen = !p->video.active && p->rx_type == vp.codec;
     video_end(p, false);
     /* The ring tells a frame from noise by the codec's own start. */
     p->cfg.vstream->codec = vp.codec == mg_data_type_video_vp8 ? MUSE_VIDEO_CODEC_VP8 : MUSE_VIDEO_CODEC_H264;
     muse_vstream_start(p->cfg.vstream);
     bool audio_on = p->cfg.play && mg_play_active(p->cfg.play);
     if (!p->framed && !(p->rx_hold && audio_on)) {   /* as an audio start does, after a device end */
-        p->rx_type = audio_on ? p->cfg.play->params.codec : vp.codec;
+        p->rx_type = audio_on && !chosen ? p->cfg.play->params.codec : vp.codec;
         p->rx_hold = false;
     }
     p->video.codec = vp.codec;
