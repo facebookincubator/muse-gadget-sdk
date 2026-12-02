@@ -847,6 +847,9 @@ void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len);
 /* The same, from a transport that numbers its Control writes as they arrive (seq from 1, increasing) and applies
  * some later than others (in_seq). */
 void mg_proto_write_at(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len, uint32_t seq);
+/* A Control write numbered seq arrived and waits to be applied later (mg_proto_write_at): what ends by itself
+ * meanwhile (a timed throughput test) ended after it. */
+void mg_proto_arrived(mg_proto_t *p, uint32_t seq);
 /* The Control commands a transport applies as they arrive, in order with the Data writes around them (mg_ble: on
  * the BLE host task, which writes the Data, not later on its worker), named by a write's first two bytes:
  * change_data_type, an A/V anchor and a flush, which decide which stream the Data after them belongs to, and a

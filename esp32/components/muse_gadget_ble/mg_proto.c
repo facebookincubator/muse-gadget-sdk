@@ -250,10 +250,12 @@ static bool ctlq_room(const mg_ctlq_t *q, unsigned recs, size_t bytes)
     return q->n + recs <= MG_CTLQ_MAX && (size_t)q->used + 2 * recs + bytes <= sizeof(q->buf);
 }
 
-/* An in-line command's answer (p->inl) the outbox can't take now: kept, in order (inlq). */
+/* An in-line command's answer (p->inl) the outbox can't take now: kept, in order (inlq). The last place is
+ * for a throughput report, the answer a client waits for. */
 static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
 {
-    if (p->inlq.n >= MG_INLQ_MAX || n > MG_INLQ_MSG) {
+    bool report = n == MG_TP_REPORT_LEN && d[0] == mg_command_device_action;
+    if (p->inlq.n >= MG_INLQ_MAX - !report || n > MG_INLQ_MSG) {
         p->inlq.dropped++;   /* never expected */
         return false;
     }
@@ -311,7 +313,7 @@ void mg_proto_reply_stats(const mg_proto_t *p, mg_reply_stats_t *out)
         .capture_lost = p->capq.ctl_lost,
         .session_dropped = p->session.ctl_dropped,
         .touch_dropped = p->touch_dropped,
-        .waiting = p->ctlq.n,
+        .waiting = p->ctlq.n + p->inlq.n,
         .most = p->ctlq.most,
     };
 }
@@ -4111,7 +4113,8 @@ static bool tp_ran_at_arrival(const mg_proto_t *p, bool send)
 static void tp_finish(mg_proto_t *p, bool report)
 {
     if (p->tp.mode) {
-        p->tp.runs[p->tp.run].to = arrival(p);
+        /* A stop: what arrived before it ran under the test. An end of its own (expiry, stall): all that arrived. */
+        p->tp.runs[p->tp.run].to = p->in_seq ? p->in_seq : p->seq_hi + 1;
     }
     if (p->tp.mode) {
         p->tp.last = p->tp.mode;
@@ -4286,7 +4289,7 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
         send_error(p, mg_command_device_action, mg_error_code_busy);
         return;
     }
-    if (dir == mg_throughput_test_send && p->inlq.n >= MG_INLQ_MAX) {
+    if (dir == mg_throughput_test_send && p->inlq.n >= MG_INLQ_MAX - 1) {
         send_error(p, mg_command_device_action, mg_error_code_busy);   /* no room even to keep its label */
         return;
     }
@@ -4995,6 +4998,13 @@ bool mg_proto_host_command(const uint8_t *d, size_t n)
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len)
 {
     mg_proto_write_at(p, ch, data, len, 0);
+}
+
+void mg_proto_arrived(mg_proto_t *p, uint32_t seq)
+{
+    if (seq > p->seq_hi) {
+        p->seq_hi = seq;
+    }
 }
 
 void mg_proto_write_at(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len, uint32_t seq)

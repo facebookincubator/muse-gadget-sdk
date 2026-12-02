@@ -186,6 +186,7 @@ static void ble_control_hex(mg_proto_t *p, const char *h)
         return;
     }
     CHECK(worker_n < (int)(sizeof(worker_q) / sizeof(worker_q[0])));
+    mg_proto_arrived(p, seq);
     memcpy(worker_q[worker_n].d, b, n);
     worker_q[worker_n].seq = seq;
     worker_q[worker_n++].n = n;
@@ -672,6 +673,17 @@ static void test_plain(void)
     write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
     ble_control_hex(&p, "4c 05 0000");
     ble_control_hex(&p, "1e 0b 00");
+    CHECK(!p.tp.mode && worker_n == 1);
+    worker_run(&p);
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
+    /* ...and the last thing to arrive before a timed run ended by itself. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0100");   /* send for 1 s */
+    ble_control_hex(&p, "4c 05 0000");
+    now += 1100;
+    mg_proto_tick(&p);
+    while (mg_proto_pump(&p)) {
+        now += 5;
+    }
     CHECK(!p.tp.mode && worker_n == 1);
     worker_run(&p);
     CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
@@ -1874,12 +1886,14 @@ static void test_throughput(void)
     mg_proto_capture_pump(&p);
     backpressure(&p, 2);
     for (int i = 0; i < MG_INLQ_MAX; i++) {
-        ble_control_hex(&p, "08");   /* invalid_length, kept */
+        ble_control_hex(&p, "08");   /* invalid_length, kept (but the last place: a report's) */
     }
-    CHECK(p.inlq.n == MG_INLQ_MAX);
+    CHECK(p.inlq.n == MG_INLQ_MAX - 1);
     uint32_t inl_dropped = p.inlq.dropped;
     ble_control_hex(&p, "1e 0b 01 0000");
     CHECK(!p.tp.mode && p.inlq.dropped == inl_dropped + 1);
+    ble_control_hex(&p, "1e 0b 00");   /* a stop's report still has its place */
+    CHECK(p.inlq.n == MG_INLQ_MAX);
     notify_fails = false;
     mg_proto_capture_pump(&p);
     CHECK(!p.inlq.n);
