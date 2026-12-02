@@ -274,7 +274,7 @@ static muse_vc_turns_t s_turns;
 static int mode_admission(const char *id, const char *dev, int greeting)
 {
     char out[MUSE_VC_ADMISSION_MAX];
-    if (!muse_vc_admission(id, dev, greeting, out, sizeof(out))) {
+    if (!muse_vc_admission(id, dev, greeting, true, out, sizeof(out))) {
         printf("!toolong\n");
         return 0;
     }

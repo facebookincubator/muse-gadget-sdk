@@ -364,17 +364,21 @@ class VoiceCallSession(unittest.TestCase):
         build([
             [*CC, '-std=c11', *SANITIZE, *WARN, *inc, '-c', str(MUSE / 'muse_voice_call_core.c'), '-o',
              str(out / 'core.o')],
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *inc, '-include', str(TESTS / 'host_compat.h'),
-             '-include', str(FAKES / 'wall_clock.h'), '-c',
-             str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / 'call.o')],
             [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *inc, '-c', str(TESTS / 'muse_voice_call_harness.cpp'), '-o',
              str(out / 'harness.o')],
-            [*CXX, *SANITIZE, str(out / 'core.o'), str(out / 'call.o'), str(out / 'harness.o'), '-lm', '-o',
-             str(cls.binary)],
         ])
+        cls.echoear_binary = out / 'echoear-call'
+        for binary, flags in [(cls.binary, []), (cls.echoear_binary, ['-DCONFIG_MUSE_BOARD_OSTB_ECHOEAR_2ST=1'])]:
+            build([
+                [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *inc, *flags, '-include', str(TESTS / 'host_compat.h'),
+                 '-include', str(FAKES / 'wall_clock.h'), '-c', str(MUSE / 'muse_voice_call.cpp'), '-o',
+                 str(out / 'call.o')],
+                [*CXX, *SANITIZE, str(out / 'core.o'), str(out / 'call.o'), str(out / 'harness.o'), '-lm', '-o',
+                 str(binary)],
+            ])
 
-    def run_case(self, name):
-        result = subprocess.run([str(self.binary), str(self.CASES.index(name))], capture_output=True, text=True,
+    def run_case(self, name, binary=None):
+        result = subprocess.run([str(binary or self.binary), str(self.CASES.index(name))], capture_output=True, text=True,
                                 env=ENV)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         return [json.loads(line) for line in result.stdout.splitlines()]
@@ -516,6 +520,14 @@ class VoiceCallSession(unittest.TestCase):
         # A fresh process whose first act is a push-to-talk start: the reply
         # gate is read at that press, before any call has begun.
         self.run_case('ptt_startup')
+
+    def test_echoear_call_omits_wearable_hint(self):
+        media = self.run_case('happy', self.echoear_binary)[0]
+        admission, offer = map(json.loads, media['body'].splitlines())
+        self.assertEqual(admission, {
+            'type': 'hatch.voice.call.start', 'call_id': media['path'].split('=', 1)[1],
+            'call_media_type': 'audio', 'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': False})
+        self.assertEqual(offer, {'type': 'hatch.voice.capability.offer', 'end_call_stop': 1})
 
     def test_happy_path_and_hang_up(self):
         ops = self.run_case('happy')
