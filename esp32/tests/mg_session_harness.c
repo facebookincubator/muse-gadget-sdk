@@ -1258,40 +1258,6 @@ static void test_sealed_clear(void)
             CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_credentials_saved));
         }
     }
-    /* An abort drops a clear arriving (its counter used): an update then goes as ever. */
-    setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
-    proof_clears = 0;
-    encrypted = false;
-    prove();
-    s_hello(65536, 65536);
-    memset(cl, 0, sizeof(cl));
-    CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, cl, 1) == MGSEAL_OK);
-    memcpy(f1 + MG_SESSION_FIRST_HEADER, cl, 10);
-    write_bytes(f1, sizeof(f1));
-    uint8_t ab[2] = { mg_command_session, mg_session_abort };
-    write_bytes(ab, sizeof(ab));
-    before = stores;
-    s_update(PAIR, 247);
-    CHECK(stores == before + 1 && proof_clears == 0 && proto.session.hello);
-    /* An abort drops an update arriving in fragments too (its counter used): a clear then goes, not busy. */
-    setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
-    proof_clears = 0;
-    encrypted = false;
-    prove();
-    s_hello(65536, 65536);
-    static uint8_t usb[MG_SESSION_MAX_CREDENTIALS + MGSEAL_OVERHEAD];
-    size_t ul = strlen(PAIR);
-    memcpy(usb + 4, PAIR, ul);
-    CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, usb, ul) == MGSEAL_OK);
-    uint8_t g1[MG_SESSION_FIRST_HEADER + 10] = { mg_command_session, mg_session_credentials_update,
-                                                 mg_session_flag_first | mg_session_flag_sealed };
-    put32(g1 + 3, (uint32_t)(ul + MGSEAL_OVERHEAD));
-    memcpy(g1 + MG_SESSION_FIRST_HEADER, usb, 10);
-    write_bytes(g1, sizeof(g1));
-    write_bytes(ab, sizeof(ab));
-    nnotes = 0;
-    s_clear(0, false);
-    CHECK(proof_clears == 1 && !holds_token);
     /* A clear refused (a wrong tag) starts no refusal: an update in the same session is stored. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;

@@ -1847,11 +1847,6 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     case mg_session_abort:
         if (!s->hello) {
             send_error(s, mg_error_code_invalid_value);
-        } else if (!s->in_total && s->cred_in) {
-            drop_cred_in(s);   /* an update in fragments: dropped, its counter used (as layer 2) */
-        } else if (!s->in_total && s->clr_in) {
-            s->clr_in = false;   /* a clear in fragments: likewise */
-            mg_token_proof_wipe(s->clr, sizeof(s->clr));
         } else {
             drop_in(s, 0);
         }
