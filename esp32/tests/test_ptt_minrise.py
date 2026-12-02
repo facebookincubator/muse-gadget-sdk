@@ -75,7 +75,7 @@ class ATurnNotKeptSendsNothingMore(unittest.TestCase):
         # turn ends with its stop_mic and nothing after it.
         src = (MG / "mg_voice.c").read_text()
         end = src[src.index("void mg_voice_end(bool keep)\n{"):]
-        end = end[:end.index("\n}\n")]
+        end = end[:end.index("\n}\n", end.index("static void end_live("))]   # with the live end it calls
         nk = end[end.index("    if (!keep) {"):]
         nk = nk[:nk.index("\n        return;\n    }\n")]
         self.assertLess(nk.index("(void)mg_encoder_flush(s_enc, s_out, sizeof(s_out));   /* the residue, discarded */"),

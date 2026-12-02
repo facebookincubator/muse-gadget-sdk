@@ -16,7 +16,8 @@
 
 A gadget's BLE host can wedge with its ATT path dead both ways while the controller's own procedures still run:
 centrals connect and exchange MTU, but no service discovery is answered and our own read of the central's GAP name
-never comes back. Three such links in a row restart the gadget, at most once per boot past 10 min up."""
+never comes back. Three such links in a row restart the gadget, at most once per boot past 10 min up, doubled for
+each link-stall restart in a row before it, up to 4 h."""
 
 import os
 import shlex
@@ -63,6 +64,10 @@ class LinkAnswerCore(unittest.TestCase):
 
     def test_one_ask_per_link(self):
         self.assertIn("PASS one ask per link, and a new link keeps the run", self.out)
+
+    def test_backoff_across_restarts(self):
+        self.assertIn("PASS the backoff doubles the floor per restart in a row, up to its cap; a power-on or a proven "
+                      "answer resets it", self.out)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "sdkconfig.h"
 
@@ -557,6 +558,57 @@ static bool smp_keep_mark(void) {
 #endif
 #endif
 
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+#if CONFIG_MUSE_ENABLED
+// Saved voice notes live only in PSRAM, so a restart drops them. They go over
+// Wi-Fi, which a dead BLE host doesn't stop: a link-stall restart waits for
+// them, but at most 30 minutes from when it first waited (the voice task's own
+// window for saved notes, HELD_KEEP_US); then recovery wins and the restart
+// drops what's left, logged. A gap in the asking (the restart went off, a
+// link came up) starts the wait over. Worker task only.
+#define NOTES_HOLD_MAX_US (30LL * 60 * 1000000)
+#define NOTES_HOLD_GAP_US (5LL * 1000000)   // the worker asks at least every second while it's due
+static int64_t s_notes_hold_since, s_notes_hold_last;
+static bool s_notes_hold_spent;
+
+static bool notes_hold(void) {
+    int64_t now = esp_timer_get_time();
+    bool fresh = now - s_notes_hold_last > NOTES_HOLD_GAP_US;
+    s_notes_hold_last = now;
+    if (muse_voice_notes_saved() <= 0) {   // every saved note, not only the oldest's half hour
+        s_notes_hold_since = 0;
+        s_notes_hold_spent = false;
+        return false;
+    }
+    if (fresh || !s_notes_hold_since) {
+        s_notes_hold_since = now;
+        s_notes_hold_spent = false;
+    }
+    if (now - s_notes_hold_since < NOTES_HOLD_MAX_US) return true;
+    if (!s_notes_hold_spent) {
+        s_notes_hold_spent = true;
+        ESP_LOGW("link.mg", "saved voice notes waited 30 min for Muse: the link-stall restart drops %d of them",
+                 muse_voice_notes_saved());
+    }
+    return false;
+}
+#endif
+
+// What a link-stall restart waits for on the Wi-Fi side (mg_ble.h): a Wi-Fi
+// update writing the other slot, a voice note or call over Wi-Fi, or saved
+// voice notes still to go (bounded, above).
+static const char *link_stall_hold(void) {
+    if (ota_owner() == OTA_OWNER_WIFI) return "a Wi-Fi update";
+#if CONFIG_MUSE_ENABLED
+    if (muse_voice_wifi_busy()) return "a voice turn over Wi-Fi";
+    if (notes_hold()) return "saved voice notes to go to Muse";
+#elif CONFIG_HOMEHUB_VOICE
+    if (voice_wifi_busy()) return "a voice turn over Wi-Fi";
+#endif
+    return NULL;
+}
+#endif
+
 // Link setup under way (a pairing session): the link stays active for its
 // whole duration (link modes).
 static bool setup_active(void) {
@@ -714,6 +766,9 @@ void mg_glue_start(void) {
         .session_credentials = session_credentials,
         .session_store_tokens = app_gadget_store_session_tokens,
         .session_busy = app_gadget_session_busy,   // a re-setup committing
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+        .link_stall_hold = link_stall_hold,   // a Wi-Fi update or voice turn
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_GADGET_BLE_STANDALONE
         .client_refreshes = holds_no_wifi,   // per connection
 #endif

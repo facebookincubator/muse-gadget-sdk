@@ -570,7 +570,28 @@ error back. Scanners, links that end sooner and a read that never started are
 not evidence either way; any answer, an ATT error included, starts the run
 over. Three unanswered links in a row (`MG_LINK_UNANSWERED_LINKS`) on a boot
 up at least 10 minutes (`MG_LINK_UNANSWERED_UP_MS`) restart the gadget
-(`MUSE_RESTART_LINK_STALL`, "link stall" in the boot log). Without
+(`MUSE_RESTART_LINK_STALL`, "link stall" in the boot log), once no link is
+up. It is the one failure restart that is marked (`muse_restart_soon()`,
+`muse_restart.h`): the marker is how the next boot knows it began with a
+link-stall restart, so the backoff below carries on, and that backoff bounds
+a loop of them. The restart waits while a firmware update is under way (an
+upload, its confirm press, or an updated image not yet confirmed, which a
+restart would roll back) or a recording is (an utterance open, an offline
+clip not yet saved, a held turn, a capture still to go out), and on a
+Wi-Fi + BLE build while a Wi-Fi update or a voice note or call over Wi-Fi is
+(`mg_ble_platform_t.link_stall_hold`), and goes when that ends if it's
+still due. On Muse boards it also waits for saved voice notes (kept only in
+PSRAM) to go over Wi-Fi, for at most 30 minutes from when it first waits;
+then it goes and logs how many it dropped. The last check comes at the restart itself, 300 ms after it's
+decided: a link, an update or a recording that began in between calls it off
+until it's due and free again. The floor backs off,
+so a central that never answers the read can't restart the gadget every few
+minutes: each link-stall restart in a row doubles it for the next boot (20,
+40, 80 minutes...), up to 4 hours (`MG_LINK_UNANSWERED_UP_MAX_MS`). The count
+is kept in RTC no-init memory (`mg_link_stall_t`) and starts over at any boot
+that didn't begin with a link-stall restart (a power-on, a crash, any other
+restart) and at an answered link whose central passed its token proof (an
+answer from a central that never proves leaves it). Without
 `CONFIG_MUSE_GADGET_BLE_PEER_NAME` there is no read and the check does
 nothing. `test_mg_link_answer` runs the core (`mg_link_answer.c`) on the
 host.

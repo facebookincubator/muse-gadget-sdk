@@ -271,6 +271,13 @@ typedef struct {
      * from the worker; must be cheap.
      */
     bool (*boot_healthy)(void);
+    /*
+     * What the board has under way beyond this component that a link-stall
+     * restart waits for (a Wi-Fi update, a voice turn over Wi-Fi): a static
+     * string for the log, NULL for nothing. Polled from the worker; must be
+     * cheap. NULL: nothing.
+     */
+    const char *(*link_stall_hold)(void);
     /* SAFE on the public address: the musegadgets service refuses
      * every write (a phone's saved record reconnecting by address finds no
      * Muse to talk to). NULL: never. */

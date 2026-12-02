@@ -364,11 +364,13 @@ static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
 static atomic_bool s_shutdown;
 static atomic_bool s_reply_waiting;
+static atomic_bool s_wifi_turn;   /* the voice task runs a turn over Wi-Fi (muse_voice_wifi_busy) */
 
 bool muse_voice_reply_waiting(void) { return atomic_load(&s_reply_waiting); }
 
 muse_voice_view_t muse_voice_call_view(void) { return atomic_load(&s_call_view); }
 bool muse_voice_in_call(void) { return muse_voice_call_view() != MUSE_VOICE_VIEW_NONE; }
+bool muse_voice_wifi_busy(void) { return atomic_load(&s_wifi_turn) || muse_voice_in_call(); }
 
 bool muse_voice_reply_holds_panel(void)
 {
@@ -2567,6 +2569,7 @@ static void voice_task(void *arg)
     for (;;) {
         bool wake = false;
         AT("loop top");
+        atomic_store(&s_wifi_turn, false);   /* each Wi-Fi turn below sets it until it's done */
         barge_resume();   /* a press decided without a turn (a tap, no route, a waking tap): the reply resumes */
         /* This press came from the wake word glue. One that interrupted a
          * reply (pending_down) keeps that: it is a voice note, not a call. */
@@ -2602,6 +2605,7 @@ static void voice_task(void *arg)
                 set_resting(false);   /* full power while it goes, even asleep */
                 muse_wifi_power(MUSE_WIFI_FULL);
                 claim_audio(true);
+                atomic_store(&s_wifi_turn, true);
                 AT("sending a saved note");
                 pending_down = send_held(asleep);
                 pre_reset();
@@ -2678,6 +2682,7 @@ static void voice_task(void *arg)
                 muse_state_set_asleep(false);
                 muse_wifi_power(MUSE_WIFI_FULL);
                 claim_audio(true);
+                atomic_store(&s_wifi_turn, true);
                 AT("a late reply");
                 pending_down = hatch_reply(&delivered, "Muse has an answer");   /* a late reply: no note to send */
                 pre_reset();
@@ -2860,6 +2865,7 @@ static void voice_task(void *arg)
 #if NOTE_TOGGLE
         if (toggle) {
             note_toggled(true);
+            atomic_store(&s_wifi_turn, true);
             AT("toggled note");
             toggle_t t = toggle_gate(pending_down);
             if (t != TOGGLE_RECORD) {
@@ -2877,6 +2883,7 @@ static void voice_task(void *arg)
 #endif
         size_t held;
         char why[96];
+        atomic_store(&s_wifi_turn, true);
         AT("talk turn (Wi-Fi)");
         /* A toggled note's opening is in the ring already (a reply's tail skipped). */
         muse_wakeword_set_ptt_turn(!synthetic);   /* a real turn pauses the runner */
@@ -3005,6 +3012,11 @@ bool muse_voice_resting(void)
 bool muse_voice_notes_waiting(void)
 {
     return s_waiting;
+}
+
+int muse_voice_notes_saved(void)
+{
+    return __atomic_load_n(&s_held_count, __ATOMIC_RELAXED);
 }
 
 /* The redirects above are this file's own: nothing after it (a host test that

@@ -106,5 +106,63 @@ int main(void)
     mg_link_answer_start(&a);
     CHECK(!a.client && !a.asked && !a.answered && a.in_a_row == 1);
     pass(f, "one ask per link, and a new link keeps the run");
+
+    /* The backoff across link-stall restarts in a row: each doubles the floor, up to the cap; the record is valid only
+     * after such a restart, read once, and an answered link starts the count over. */
+    f = failures;
+    const uint32_t min = 60u * 1000u;
+    CHECK(mg_link_answer_floor_ms(0) == 10 * min && mg_link_answer_floor_ms(1) == 20 * min);
+    CHECK(mg_link_answer_floor_ms(4) == 160 * min && mg_link_answer_floor_ms(5) == MG_LINK_UNANSWERED_UP_MAX_MS);
+    CHECK(mg_link_answer_floor_ms(UINT32_MAX) == MG_LINK_UNANSWERED_UP_MAX_MS);
+    mg_link_stall_t rec = { 0 };
+    a = (mg_link_answer_t){ 0 };
+    mg_link_stall_boot(&rec, false, &a);   /* a power-on: nothing there */
+    CHECK(a.restarts == 0);
+    for (int i = 0; i < 3; i++) link(&a, true, true, false, 20000);
+    CHECK(mg_link_answer_restart_due(&a, 10 * min));
+    mg_link_stall_restarting(&rec, &a);
+    a = (mg_link_answer_t){ 0 };   /* the restart: RAM starts over, the record stays */
+    mg_link_stall_boot(&rec, true, &a);
+    CHECK(a.restarts == 1 && rec.magic == 0);
+    for (int i = 0; i < 3; i++) link(&a, true, true, false, 20000);
+    CHECK(a.restarts == 1 && a.in_a_row == 3);   /* unanswered links keep the count */
+    CHECK(!mg_link_answer_restart_due(&a, 20 * min - 1) && mg_link_answer_restart_due(&a, 20 * min));
+    mg_link_stall_restarting(&rec, &a);
+    mg_link_answer_t b = { 0 };
+    mg_link_stall_boot(&rec, false, &b);   /* a crash or a power-on after it: the count starts over */
+    CHECK(b.restarts == 0);
+    mg_link_stall_restarting(&rec, &a);
+    b = (mg_link_answer_t){ 0 };
+    mg_link_stall_boot(&rec, true, &b);
+    CHECK(b.restarts == 2);
+    b = (mg_link_answer_t){ 0 };
+    mg_link_stall_boot(&rec, true, &b);   /* read once: a second boot without a new restart gets nothing */
+    CHECK(b.restarts == 0);
+    mg_link_stall_restarting(&rec, &a);
+    rec.restarts ^= 4;   /* what a power-on leaves: the check doesn't hold */
+    b = (mg_link_answer_t){ 0 };
+    mg_link_stall_boot(&rec, true, &b);
+    CHECK(b.restarts == 0);
+    a.restarts = MG_LINK_STALL_MAX;
+    mg_link_stall_restarting(&rec, &a);   /* saturates */
+    CHECK(rec.restarts == MG_LINK_STALL_MAX);
+    b = (mg_link_answer_t){ 0 };
+    mg_link_stall_boot(&rec, true, &b);
+    CHECK(b.restarts == MG_LINK_STALL_MAX && !mg_link_answer_restart_due(&b, MG_LINK_UNANSWERED_UP_MAX_MS));
+    for (int i = 0; i < 3; i++) link(&b, true, true, false, 20000);
+    CHECK(!mg_link_answer_restart_due(&b, MG_LINK_UNANSWERED_UP_MAX_MS - 1) &&
+          mg_link_answer_restart_due(&b, MG_LINK_UNANSWERED_UP_MAX_MS));
+    /* An answer from a central that never passed its token proof (a stranger that could fake the wedge) starts only
+     * the run over; a proven central's answer resets the count too, and the proof ends with its link. */
+    CHECK(!link(&b, true, true, true, 20000) && b.in_a_row == 0 && b.restarts == MG_LINK_STALL_MAX);
+    mg_link_answer_start(&b);
+    mg_link_answer_mtu(&b);
+    mg_link_answer_asked(&b, t);
+    mg_link_answer_answered(&b);
+    mg_link_answer_proven(&b);
+    CHECK(!mg_link_answer_end(&b, t + 20000000) && b.in_a_row == 0 && b.restarts == 0);
+    mg_link_answer_start(&b);
+    CHECK(!b.proven);
+    pass(f, "the backoff doubles the floor per restart in a row, up to its cap; a power-on or a proven answer resets it");
     return failures ? 1 : 0;
 }

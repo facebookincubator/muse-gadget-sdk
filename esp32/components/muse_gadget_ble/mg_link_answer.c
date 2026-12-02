@@ -19,9 +19,10 @@
 
 void mg_link_answer_start(mg_link_answer_t *a)
 {
-    uint32_t run = a->in_a_row;
+    uint32_t run = a->in_a_row, restarts = a->restarts;
     memset(a, 0, sizeof(*a));
     a->in_a_row = run;
+    a->restarts = restarts;
 }
 
 void mg_link_answer_mtu(mg_link_answer_t *a)
@@ -42,10 +43,18 @@ void mg_link_answer_answered(mg_link_answer_t *a)
     a->answered = true;
 }
 
+void mg_link_answer_proven(mg_link_answer_t *a)
+{
+    a->proven = true;
+}
+
 bool mg_link_answer_end(mg_link_answer_t *a, int64_t now_us)
 {
     if (a->answered) {
         a->in_a_row = 0;
+        if (a->proven) {
+            a->restarts = 0;   /* the host answers its owner: the backoff starts over too */
+        }
         return false;
     }
     bool waited = a->asked && now_us - a->asked_us >= (int64_t)MG_LINK_ANSWER_WAIT_MS * 1000;
@@ -58,7 +67,36 @@ bool mg_link_answer_end(mg_link_answer_t *a, int64_t now_us)
     return true;
 }
 
+uint32_t mg_link_answer_floor_ms(uint32_t restarts)
+{
+    uint32_t ms = MG_LINK_UNANSWERED_UP_MS;
+    for (uint32_t i = 0; i < restarts && ms < MG_LINK_UNANSWERED_UP_MAX_MS; i++) {
+        ms *= 2;
+    }
+    return ms < MG_LINK_UNANSWERED_UP_MAX_MS ? ms : MG_LINK_UNANSWERED_UP_MAX_MS;
+}
+
 bool mg_link_answer_restart_due(const mg_link_answer_t *a, uint32_t up_ms)
 {
-    return a->in_a_row >= MG_LINK_UNANSWERED_LINKS && up_ms >= MG_LINK_UNANSWERED_UP_MS;
+    return a->in_a_row >= MG_LINK_UNANSWERED_LINKS && up_ms >= mg_link_answer_floor_ms(a->restarts);
+}
+
+static uint32_t stall_check(const mg_link_stall_t *rec)
+{
+    return ~(rec->magic ^ rec->restarts);
+}
+
+void mg_link_stall_boot(mg_link_stall_t *rec, bool from_stall, mg_link_answer_t *a)
+{
+    bool valid = rec->magic == MG_LINK_STALL_MAGIC && rec->check == stall_check(rec) &&
+                 rec->restarts >= 1 && rec->restarts <= MG_LINK_STALL_MAX;
+    a->restarts = from_stall && valid ? rec->restarts : 0;
+    memset(rec, 0, sizeof(*rec));
+}
+
+void mg_link_stall_restarting(mg_link_stall_t *rec, const mg_link_answer_t *a)
+{
+    rec->magic = MG_LINK_STALL_MAGIC;
+    rec->restarts = a->restarts < MG_LINK_STALL_MAX ? a->restarts + 1 : MG_LINK_STALL_MAX;
+    rec->check = stall_check(rec);
 }

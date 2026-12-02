@@ -78,8 +78,11 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
             The same read is the only evidence the gadget has of a BLE host
             whose ATT path is dead: three links in a row that exchanged MTU
             and left the read unanswered for 5 s restart the gadget ("link
-            stall", mg_link_answer.h; README, A dead BLE host). Off, there
-            is no read to watch and that recovery never runs.
+            stall", mg_link_answer.h; README, A dead BLE host), on a boot up
+            at least 10 minutes, doubled for each link-stall restart in a
+            row up to 4 hours, and never during a firmware update or a
+            recording. Off, there is no read to watch and that recovery
+            never runs.
 
     config MUSE_GADGET_BLE_STANDALONE
         bool "BLE-only gadget: no Wi-Fi, no Muse session"
