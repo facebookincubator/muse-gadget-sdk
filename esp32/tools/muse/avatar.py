@@ -140,11 +140,11 @@ CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", 
 BOARD_LINE = re.compile(r"^\s*([\w.-]+)\)\s+profile=([\w.-]+);([^\n]*?);;", re.M)
 
 
-def board_profiles(root=ROOT):
+def board_profiles(root=None):
     """board.sh's boards: alias -> (profile, build directory, overlays), as board.sh names them: the build
     directory before the build options (build-muse-PROFILE, -gadget with gadget=1, -ble with extra=...) and
     the sdkconfig files it loads, in order."""
-    with open(os.path.join(root, "tools", "muse", "board.sh"), encoding="utf-8") as f:
+    with open(os.path.join(root or ROOT, "tools", "muse", "board.sh"), encoding="utf-8") as f:
         text = f.read()
     out = {}
     for alias, profile, rest in BOARD_LINE.findall(text):
@@ -520,10 +520,13 @@ def build_dir(key, root=ROOT):
 
 def check_config(key, st):
     """Stops if your build of key here, whose configuration the candidate takes, has been configured into
-    another firmware than the board's "@status" says it runs (BLE gadget code switched off, say)."""
+    another firmware than key's profile, or than the board's "@status" says it runs (BLE gadget code
+    switched off, say)."""
     path = os.path.join(ROOT, build_dir(key), "sdkconfig")
-    if os.path.exists(path) and not profile_fits(st, sdkconfig_value(path, "CONFIG_MUSE_GADGET_BLE_AUDIO"),
-                                                 sdkconfig_value(path, "CONFIG_MUSE_GADGET_BLE_STANDALONE")):
+    options = ("CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE")
+    yours = [sdkconfig_value(path, o) for o in options]
+    if os.path.exists(path) and ([v == "y" for v in yours] != [config(key, o) == "y" for o in options]
+                                 or not profile_fits(st, *yours)):
         raise Stop(f"Your {build_dir(key)} build's configuration isn't the firmware the board runs (its BLE gadget "
                    "options differ), so it isn't built or flashed. Build and flash that board with "
                    "tools/muse/board.sh first.", 2)

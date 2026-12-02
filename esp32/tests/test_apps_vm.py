@@ -235,7 +235,13 @@ class Requests(unittest.TestCase):
 
     def test_bounds(self):
         vm = VM.read_text()
-        self.assertIn("#define BODY_PIECE 6144", vm)          # under the session's 8 KB a piece
+        # A body piece and its framing fit the smallest message any session takes (a device session over BLE).
+        piece = int(re.search(r"#define BODY_PIECE (\d+)", vm).group(1))
+        framing = int(re.search(r"#define BLE_CHUNK_OVERHEAD (\d+)",
+                                (ROOT / "main/noise_control.cpp").read_text()).group(1))
+        smallest = int(re.search(r"#define MG_SESSION_MIN_MESSAGE +(\d+)u",
+                                 (ROOT.parent / "protocols/mgcommands.h").read_text()).group(1))
+        self.assertLessEqual(piece + framing, smallest)
         files = FILES.read_text()
         self.assertIn("muse_link_req_max_body()", function(files, "static void read_run("))
         self.assertIn('"Range"', vm)

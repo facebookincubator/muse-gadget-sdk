@@ -130,7 +130,7 @@ void muse_apps_vm_upload_type(char *content_type, size_t cap, char *boundary, si
 #define PATH_PREFIX "/fs/raw/"
 #define WRITE_REPLY 1024
 #define SEND_WAIT_MS 5000
-#define BODY_PIECE 6144         /* of a body, under the session's 8 KB */
+#define BODY_PIECE 4032         /* of a body: with its framing, under the smallest session's message (4 KB, BLE) */
 
 // The reply to the one request in flight, written on the Noise session task.
 // Frames of an earlier request (cancelled, or timed out) carry an older
@@ -435,6 +435,27 @@ bool muse_apps_vm_file_stream(const char *path, size_t max_bytes, int timeout_ms
     return ok;
 }
 
+// Sends len bytes of a request's body in BODY_PIECE pieces, each waited for no longer than the deadline
+// leaves; end ends the body with the last one. Stops early once stop() says so (an answer came first).
+// 1 sent (or stopped), 0 a send failed, -1 the deadline passed.
+static int send_pieces(int64_t id, const uint8_t *data, size_t len, bool end, int64_t deadline_us,
+                       bool (*stop)(void)) {
+    if (!len && !end) return 1;
+    size_t off = 0;
+    do {  // an empty body that ends still goes, as its end
+        size_t k = len - off < BODY_PIECE ? len - off : BODY_PIECE;
+        int64_t left_ms = (deadline_us - esp_timer_get_time()) / 1000;
+        if (stop()) return 1;
+        if (left_ms <= 0) return -1;
+        if (!muse_link_req_send(id, data + off, k, end && off + k == len,
+                                left_ms < SEND_WAIT_MS ? (int)left_ms : SEND_WAIT_MS)) {
+            return 0;
+        }
+        off += k;
+    } while (off < len);
+    return 1;
+}
+
 // POSTs a body of n parts, in pieces under the session's 8 KB, and waits for the reply, which goes
 // in reply (NUL-terminated, cut short if longer): a refusal's body too. Returns the status as
 // get_range() does.
@@ -449,21 +470,10 @@ static int post_parts(const char *route, const char *content_type, const uint8_t
 
     int64_t id = muse_link_req_open("POST", route, headers, false, on_frame, (void *)(uintptr_t)token);
     bool sent = id != 0, timed_out = false;
-    for (int i = 0; sent && !timed_out && i < n; i++) {
-        size_t off = 0;
-        if (!lens[i]) continue;  // the last part, the tail, never is empty
-        do {  // an answer that comes first (a refusal) ends it
-            size_t k = lens[i] - off < BODY_PIECE ? lens[i] - off : BODY_PIECE;
-            int64_t left_ms = (deadline_us - esp_timer_get_time()) / 1000;
-            if (reply_done()) break;
-            if (left_ms <= 0) {
-                timed_out = true;
-                break;
-            }
-            sent = muse_link_req_send(id, parts[i] + off, k, i == n - 1 && off + k == lens[i],
-                                      left_ms < SEND_WAIT_MS ? (int)left_ms : SEND_WAIT_MS);
-            off += k;
-        } while (sent && off < lens[i]);
+    for (int i = 0; sent && !timed_out && i < n; i++) {  // the last part, the tail, is never empty
+        int r = send_pieces(id, parts[i], lens[i], i == n - 1, deadline_us, reply_done);
+        sent = r != 0;
+        timed_out = r < 0;
     }
     while (sent && !timed_out && !reply_done()) {
         if (esp_timer_get_time() >= deadline_us) {
@@ -657,6 +667,10 @@ static bool w_done(void) {
     return done;
 }
 
+static bool w_stop(void) {
+    return cancelled() || w_done();
+}
+
 static const char *describe(int status, char *buf, size_t cap) {
     switch (status) {
     case MUSE_APPS_VM_NOT_SENT: return "not sent: the session is down or busy";
@@ -693,21 +707,10 @@ int muse_apps_vm_fetch(muse_apps_fetch_t *f) {
     int64_t id = muse_link_req_open(f->verb, f->path, gadget_headers(&h, accept, content_type, f->range),
                                     f->body == NULL, w_frame, (void *)(uintptr_t)token);
     bool sent = id != 0, timed_out = false, aborted = false;
-    if (sent && f->body) {
-        const uint8_t *body = f->body;
-        size_t off = 0;
-        do {  // in pieces the session takes; an answer that comes first (a refusal) ends it
-            size_t n = f->body_len - off < BODY_PIECE ? f->body_len - off : BODY_PIECE;
-            int64_t left_ms = (deadline - esp_timer_get_time()) / 1000;
-            if (cancelled() || w_done()) break;
-            if (left_ms <= 0) {
-                timed_out = true;
-                break;
-            }
-            sent = muse_link_req_send(id, body + off, n, off + n == f->body_len,
-                                      left_ms < SEND_WAIT_MS ? (int)left_ms : SEND_WAIT_MS);
-            off += n;
-        } while (sent && off < f->body_len);
+    if (sent && f->body) {  // an answer that comes first (a refusal) ends it
+        int r = send_pieces(id, f->body, f->body_len, true, deadline, w_stop);
+        sent = r != 0;
+        timed_out = r < 0;
     }
     while (sent && !timed_out && !w_done()) {
         if (cancelled()) {

@@ -184,7 +184,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
     ap.add_argument("--vm", metavar="PATH", help="an app's folder or a .wasm file on the VM, as app.run takes it")
-    ap.add_argument("--put", metavar="PATH", help="write APP to PATH on the VM instead of running it")
+    ap.add_argument("--put", metavar="PATH",
+                    help="write APP to PATH on the VM, in an app's folder (workspace/gadgets/apps/NAME), instead of running it")
     ap.add_argument("--install", metavar="PATH", help="install an app from the VM (its folder or a .wasm file)")
     ap.add_argument("--install-file", metavar="APP", help="install an app from this machine, over USB")
     ap.add_argument("--id", help="with --install or --install-file: its id (else its manifest's name)")

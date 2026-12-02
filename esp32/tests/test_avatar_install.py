@@ -609,7 +609,7 @@ class SameConfiguration(unittest.TestCase):
         self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_every_board_has_a_build_dir(self):
-        for key in sorted({a for b in avatar.BOARDS.values() for a in avatar.family(b)}):
+        for key in sorted(set(avatar.BOARDS.values()) | {a for b in avatar.BOARDS.values() for a in avatar.family(b)}):
             with self.subTest(board=key):
                 self.assertTrue(avatar.build_dir(key).startswith("build-muse-"))
 
@@ -629,6 +629,12 @@ class SameConfiguration(unittest.TestCase):
         self.assertIn("build-muse-waveshare-s3-175c-gadget", out)
         self.assertIn("build-muse-waveshare-s3-175c-ble", out)
 
+    def copy_overlays(self):
+        """The profiles' sdkconfig overlays, which say what each one builds, into this tree."""
+        (self.root / "devices").mkdir()
+        for f in [*ROOT.glob("sdkconfig.defaults*"), *(ROOT / "devices").glob("sdkconfig.*")]:
+            shutil.copyfile(f, self.root / f.relative_to(ROOT))
+
     @staticmethod
     def status(name, ble, wifi="connected"):
         """The board's "@status": a BLE gadget profile's has the reply queue's counts; a BLE-only one's Wi-Fi is off."""
@@ -636,9 +642,7 @@ class SameConfiguration(unittest.TestCase):
                 **({"replies": {"queued": 0}} if ble else {})}
 
     def test_the_running_profile_is_kept(self):
-        (self.root / "devices").mkdir()   # the profiles' overlays, which say what each one builds
-        for f in [*ROOT.glob("sdkconfig.defaults*"), *(ROOT / "devices").glob("sdkconfig.*")]:
-            shutil.copyfile(f, self.root / f.relative_to(ROOT))
+        self.copy_overlays()
         s3 = "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
         self.assertEqual(avatar.running_board(self.status(s3, False)), "s3")
         self.assertEqual(avatar.running_board(self.status("Seeed SenseCAP Watcher", False, "off")), "watcher")
@@ -678,12 +682,16 @@ class SameConfiguration(unittest.TestCase):
             avatar.running_board(st, "s3")
 
     def test_your_build_configured_into_another_firmware_is_not_used(self):
+        self.copy_overlays()
         s3 = "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
         cfg = self.root / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
         cfg.parent.mkdir()
         cfg.write_text("# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n")   # switched off since the board was flashed
         with self.assertRaises(avatar.Stop):
             avatar.check_config("s3-gadget", self.status(s3, True))
+        cfg.write_text("CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n")
+        with self.assertRaises(avatar.Stop):   # BLE-only now: Wi-Fi off fits that too, but s3-gadget it isn't
+            avatar.check_config("s3-gadget", self.status(s3, True, "off"))
         cfg.write_text("CONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
         avatar.check_config("s3-gadget", self.status(s3, True))
 
@@ -870,7 +878,8 @@ class KeptBuild(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         for name, value in (("open_board", self.no_answer), ("board_sh", self.board_sh),
-                            ("builds_here", lambda key: [])):   # not your own builds in this tree
+                            ("builds_here", lambda key: []), ("check_config", lambda key, st: None)):
+            # (not your own builds in this tree)
             p = mock.patch.object(avatar, name, value)
             p.start()
             self.addCleanup(p.stop)
