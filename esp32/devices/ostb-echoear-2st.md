@@ -103,7 +103,6 @@ when several native USB boards are attached, pass the intended port explicitly.
   For native Wi-Fi realtime voice (`CONFIG_MUSE_REALTIME_VOICE=y`), tap the
   on-screen microphone once when the board is awake and the session is ready.
   Once connected, speak hands-free and tap the microphone again to hang up.
-  EchoEar uses the default call profile for tabletop use.
   Settings use the touch screen. There is no physical talk or menu button.
 - Use the physical bottom button for power. There's no software power-off,
   so Settings has no Power off option.
