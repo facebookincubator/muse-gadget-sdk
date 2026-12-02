@@ -917,7 +917,7 @@ def test_main_checks_the_trust_store_before_downloading():
 PROXY = "http://user:p%40ss@proxy.example:3128"
 
 
-def run_proxy(tmp_path, body, *, openrc=False, fail=None):
+def run_proxy(tmp_path, body, *, openrc=False, freebsd=False, fail=None):
     """Run install.sh's proxy and SDK token functions with their files under tmp_path.
 
     as_root runs commands directly, so this needs no root: install drops -o/-g
@@ -925,7 +925,8 @@ def run_proxy(tmp_path, body, *, openrc=False, fail=None):
     tee notes the mode of the file it writes, before writing, in ``modes``.
     install can't copy /dev/stdin over an existing file, like uutils' (Ubuntu
     26.04). With ``openrc``, the proxy goes to the OpenRC conf.d file,
-    ``conf.d-musegadget`` under tmp_path; the SDK token goes to ``state``.
+    ``conf.d-musegadget`` under tmp_path; with ``freebsd``, to the rc.d env
+    file, ``rcd-musegadget/proxy.env``; the SDK token goes to ``state``.
     ``fail`` names a command that fails.
     """
     folder = tmp_path / "musegadget.service.d"
@@ -933,8 +934,10 @@ def run_proxy(tmp_path, body, *, openrc=False, fail=None):
 source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
 openrc_running() {{ {"true" if openrc else "false"}; }}
-freebsd_running() {{ false; }}
+freebsd_running() {{ {"true" if freebsd else "false"}; }}
+{"DISTRO_FAMILY=freebsd" if freebsd else ""}
 PROXY_CONFD="{tmp_path}/conf.d-musegadget" STATE_DIR="{tmp_path}/state"
+PROXY_RCD_DIR="{tmp_path}/rcd-musegadget" PROXY_RCD_ENV="{tmp_path}/rcd-musegadget/proxy.env"
 install() {{
     local args=()
     while [ $# -gt 0 ]; do
@@ -998,22 +1001,30 @@ PROXY="http://other.example:8080"; save_proxy; SDK_TOKEN=mgst_second; save_sdk_t
         assert "mgst_" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("openrc", [False, True])
-def test_a_rerun_replaces_the_service_file(tmp_path, openrc):
-    unit = tmp_path / ("init.d-musegadget" if openrc else "musegadget.service")
+@pytest.mark.parametrize("init", ["systemd", "openrc", "freebsd"])
+def test_a_rerun_replaces_the_service_file(tmp_path, init):
+    unit, template, mode = {
+        "systemd": ("musegadget.service", "musegadget.service", 0o644),
+        "openrc": ("init.d-musegadget", "musegadget.openrc", 0o755),
+        "freebsd": ("rc.d-musegadget", "musegadget.rcd", 0o555),
+    }[init]
+    unit = tmp_path / unit
     data = INSTALL_SH.parent / "src" / "musegadget" / "data"
     result = run_proxy(tmp_path, f"""
 DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" OPENRC_UNIT="{tmp_path}/init.d-musegadget"
+RCD_UNIT="{tmp_path}/rc.d-musegadget"
 systemd_running() {{ false; }}
 rc-update() {{ :; }}
 rc-service() {{ :; }}
+sysrc() {{ :; }}
+service() {{ :; }}
 RUN_AS=alice; install_service; RUN_AS=bob; install_service
-""", openrc=openrc)
+""", openrc=init == "openrc", freebsd=init == "freebsd")
     assert result.returncode == 0, result.stderr
     text = unit.read_text()
     assert "bob" in text and "alice" not in text and "@RUN_AS@" not in text
-    assert unit.stat().st_mode & 0o777 == (0o755 if openrc else 0o644)
-    assert text == (data / ("musegadget.openrc" if openrc else "musegadget.service")).read_text().replace("@RUN_AS@", "bob")
+    assert unit.stat().st_mode & 0o777 == mode
+    assert text == (data / template).read_text().replace("@RUN_AS@", "bob")
     assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
 
 
@@ -1198,6 +1209,40 @@ def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):
     result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="" REMOVE_PROXY=1; save_proxy', openrc=True)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / "conf.d-musegadget").exists()
+    assert "connects directly" in result.stdout
+
+
+# --- Proxy on FreeBSD ----------------------------------------------------------
+
+def test_freebsd_service_gets_the_proxy_exactly_as_given(tmp_path):
+    # The rc.d script sources the env file as root, so a password with
+    # & ; ( ) and a no_proxy list with ; and > must stay data.
+    ran = tmp_path / "ran"
+    no_proxy = f"localhost;:>{ran}"
+    result = run_proxy(tmp_path, f"PROXY='{OPENRC_PROXY}' NO_PROXY_HOSTS='{no_proxy}'; save_proxy", freebsd=True)
+    assert result.returncode == 0, result.stderr
+    env_file = tmp_path / "rcd-musegadget" / "proxy.env"
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert sourced(env_file, "https_proxy", "no_proxy") == [OPENRC_PROXY, no_proxy]
+    assert not ran.exists()
+    assert not (tmp_path / "musegadget.service.d").exists()
+    assert [p.name for p in env_file.parent.glob(".*") if p.is_file()] == []
+
+
+def test_freebsd_saved_proxy_is_read_back_exactly(tmp_path):
+    result = run_proxy(tmp_path, f"""
+PROXY='{OPENRC_PROXY}' NO_PROXY_HOSTS="localhost,.lan"; save_proxy
+PROXY="" NO_PROXY_HOSTS=""; load_saved_proxy
+echo "loaded $PROXY $NO_PROXY_HOSTS"
+""", freebsd=True)
+    assert result.returncode == 0, result.stderr
+    assert f"loaded {OPENRC_PROXY} localhost,.lan" in result.stdout
+
+
+def test_freebsd_proxy_none_removes_the_saved_proxy(tmp_path):
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="" REMOVE_PROXY=1; save_proxy', freebsd=True)
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "rcd-musegadget" / "proxy.env").exists()
     assert "connects directly" in result.stdout
 
 

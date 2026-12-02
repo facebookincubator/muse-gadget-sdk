@@ -196,8 +196,8 @@ freebsd_running() { [ "$(uname -s)" = FreeBSD ]; }
 # --- Proxy -------------------------------------------------------------------
 
 # Values go into systemd's EnvironmentFile= and onto command lines unquoted,
-# and single-quoted into OpenRC's conf.d file, so refuse anything that would
-# need quoting there.
+# and single-quoted into OpenRC's conf.d file and the FreeBSD rc.d env file,
+# so refuse anything that would need quoting there.
 plain_value() {
     [ -n "$1" ] || return 1
     case "$1" in *[[:space:]]*) return 1 ;; esac
@@ -240,8 +240,9 @@ load_saved_proxy() {
             no_proxy=*) NO_PROXY_HOSTS="${line#no_proxy=}" ;;
         esac
     done <<<"$saved"
-    if [ "$env_file" = "$PROXY_CONFD" ]; then
-        # The OpenRC file single-quotes its values for the shell that sources it.
+    if [ "$env_file" = "$PROXY_CONFD" ] || [ "$env_file" = "$PROXY_RCD_ENV" ]; then
+        # The OpenRC and rc.d files single-quote their values for the shell
+        # that sources them.
         PROXY="${PROXY#\'}"; PROXY="${PROXY%\'}"
         NO_PROXY_HOSTS="${NO_PROXY_HOSTS#\'}"; NO_PROXY_HOSTS="${NO_PROXY_HOSTS%\'}"
         if [ -n "$NO_PROXY_HOSTS" ] && ! plain_value "$NO_PROXY_HOSTS"; then
@@ -310,10 +311,13 @@ save_proxy() {
     if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
         # The rc.d script sources this env file before starting the
         # daemon, and exports what it finds there. The file is root-only:
-        # the URL can hold a password.
+        # the URL can hold a password. It is shell, as OpenRC's conf.d file
+        # is, so the values are single-quoted: a password with & or ; must
+        # stay data.
         as_root install -d -o 0 -g 0 -m 0755 "$PROXY_RCD_DIR"
-        { printf 'https_proxy=%s\n' "$PROXY"
-          if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
+        { printf '%s\n' "$PROXY_CONFD_HEADER"
+          printf "https_proxy='%s'\n" "$PROXY"
+          if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
         } | write_root_file 0600 "$PROXY_RCD_ENV"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_RCD_ENV)"
         return 0
@@ -478,7 +482,7 @@ install_packages() {
         for pkg in "${GENTOO_PACKAGES[@]}"; do
             portageq has_version / "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
         done
-    elif [ "$DISTRO_FAMILY" = freebsd ]; then
+    elif [ "${DISTRO_FAMILY:-}" = freebsd ]; then
         # The loop variable is called pkg, so the package tool needs its
         # full path here.
         for pkg in "${FREEBSD_PACKAGES[@]}"; do
@@ -505,7 +509,7 @@ install_packages() {
         as_root zypper --non-interactive install "${missing[@]}"
     elif [ "$DISTRO_FAMILY" = gentoo ]; then
         as_root emerge --noreplace "${missing[@]}"
-    elif [ "$DISTRO_FAMILY" = freebsd ]; then
+    elif [ "${DISTRO_FAMILY:-}" = freebsd ]; then
         as_root /usr/sbin/pkg install -y "${missing[@]}"
     else
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
@@ -529,7 +533,7 @@ update_ca_certificates() {
             >/dev/null 2>&1 && updated=1
     elif [ "$DISTRO_FAMILY" = gentoo ]; then
         as_root emerge --update --oneshot app-misc/ca-certificates >/dev/null 2>&1 && updated=1
-    elif [ "$DISTRO_FAMILY" = freebsd ]; then
+    elif [ "${DISTRO_FAMILY:-}" = freebsd ]; then
         # ca_root_nss feeds certctl, which rebuilds the store musegadget
         # reads (/etc/ssl/cert.pem and /etc/ssl/certs).
         as_root /usr/sbin/pkg upgrade -y ca_root_nss >/dev/null 2>&1 &&
@@ -548,7 +552,7 @@ update_ca_certificates() {
 
 # How to fix the trust store on this distro, as a sentence.
 trust_store_fix() {
-    if [ "$DISTRO_FAMILY" = freebsd ]; then
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
         echo "Update ca_root_nss (pkg upgrade ca_root_nss) and run 'certctl rehash', then run this installer again."
     elif [ "$DISTRO_FAMILY" = suse ]; then
         echo "Update ca-certificates-mozilla, or put the root in /etc/pki/trust/blocklist/ and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
@@ -1099,7 +1103,7 @@ prompt_sdk_token() {
 install_service() {
     local text
     say "Installing the musegadget service"
-    if [ "$DISTRO_FAMILY" = freebsd ]; then
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
         # Rendered first: a template that can't be read never replaces the installed script.
         text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.rcd")" || die "couldn't read the rc.d script template."
         printf '%s\n' "$text" | write_root_file 0555 "$RCD_UNIT"
@@ -1147,7 +1151,7 @@ EOF
 summary() {
     echo
     as_root "$VENV/bin/musegadget" info
-    if [ "$DISTRO_FAMILY" = freebsd ]; then
+    if [ "${DISTRO_FAMILY:-}" = freebsd ]; then
         cat <<EOF
 
 Service:   sudo service musegadget status
