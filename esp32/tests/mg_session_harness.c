@@ -1171,10 +1171,10 @@ static void test_sealed_clear(void)
     CHECK(is_hello(0) && s_open(1, mg_session_credentials, creds, sizeof(creds), &count) == 0);
     CHECK(!proto.session.hello && nnotes == 2 && notes[1].d[1] == mg_session_clear && is_clear_answer(1, 1));
     CHECK(notes[1].len > 10 && !notes[1].d[7] && !notes[1].d[8] && !notes[1].d[9] && !notes[1].d[10]);   /* counter 0 */
-    /* Forget's [1] holds: a credentials_update after the clear is taken, while its erase
+    /* Forget's [1] holds: a credentials_update after the clear is taken, while its answer
      * waits for what's going out, is refused (invalid_value) and stores nothing; only the held message and the
-     * clear's [1] go out, no credentials_saved. (The credentials part way out at ATT MTU 100: the erase waits
-     * for them.) */
+     * clear's [1] go out, no credentials_saved. (The credentials part way out at ATT MTU 100: the erase runs at
+     * once, the answer waits for them.) */
     sealed_clear = true;
     setup(100, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;
@@ -1185,7 +1185,7 @@ static void test_sealed_clear(void)
     CHECK(proto.session.cred_out && proto.session.cred_out_off > 0);
     notify_budget = 0;
     s_clear(0, false);
-    CHECK(proto.session.clr_pending && proof_clears == 0);
+    CHECK(proto.session.clr_due && proof_clears == 1 && !holds_token);
     int before = stores;
     s_update(PAIR, 100);
     notify_budget = -1;
@@ -1220,8 +1220,8 @@ static void test_sealed_clear(void)
     before = stores;
     s_update(PAIR, 247);
     CHECK(stores == before + 1 && !proto.session.clr_pending);
-    /* A link that goes after the clear's tag checked, its erase waiting behind the credentials part way out:
-     * still erased. */
+    /* A link that goes after the clear's tag checked, its answer waiting behind the credentials part way out:
+     * erased already. */
     sealed_clear = true;
     setup(100, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;
@@ -1232,7 +1232,7 @@ static void test_sealed_clear(void)
     CHECK(proto.session.cred_out && proto.session.cred_out_off > 0);
     notify_budget = 0;
     s_clear(0, false);
-    CHECK(proof_clears == 0 && proto.session.clr_pending);
+    CHECK(proof_clears == 1 && proto.session.clr_due);
     notify_budget = -1;
     mg_proto_disconnect(&proto);
     CHECK(proof_clears == 1 && !holds_token);
@@ -1268,16 +1268,16 @@ static void test_sealed_clear(void)
     }
     CHECK(refused2 && proof_clears == 1);
     /* A sealed data message whose first fragment the stack refused (sealed, not out) when the clear comes: it never
-     * goes, nor does a sealed credentials_saved not yet out for an update stored meanwhile (mgcommands.h: what hasn't
-     * started never goes). The erase runs at once, with the stack still full, and the answer takes the data's
-     * counter, the next one the client takes. */
-    for (int saved = 0; saved <= 1; saved++) {
+     * goes, nor does a credentials_saved not yet out for an update stored meanwhile, sealed (1) or the one-byte
+     * answer (2) (mgcommands.h: what hasn't started never goes). The erase runs at once, with the stack still full,
+     * and the answer takes the data's counter, the next one the client takes. */
+    for (int saved = 0; saved <= 2; saved++) {
         sealed_clear = true;
         setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
         proof_clears = 0;
         encrypted = false;
         prove();
-        s_hello_flags = (uint8_t)(mg_session_hello_flag_sealed | (saved ? mg_session_hello_flag_sealed_saved : 0));
+        s_hello_flags = (uint8_t)(mg_session_hello_flag_sealed | (saved == 1 ? mg_session_hello_flag_sealed_saved : 0));
         s_hello(65536, 65536);
         s_hello_flags = mg_session_hello_flag_sealed;
         state(mg_session_state_open, 1);
@@ -1292,7 +1292,7 @@ static void test_sealed_clear(void)
         int stored = stores;
         if (saved) {
             s_update(PAIR, 247);
-            CHECK(stores == stored + 1 && proto.session.saved_count == 1);
+            CHECK(stores == stored + 1 && proto.session.saved_count == (saved == 1));
         }
         nnotes = 0;
         s_clear(0, false);
