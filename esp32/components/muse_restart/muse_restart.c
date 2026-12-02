@@ -17,6 +17,7 @@
 #include "muse_restart.h"
 #include "muse_crashrec.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -258,16 +259,14 @@ void IRAM_ATTR __attribute__((noreturn)) __wrap_esp_restart_noos(void)
 }
 #endif
 
-typedef struct {
-    muse_restart_why_t why;
-    uint32_t delay_ms;
-} later_t;
+/* Its why and delay come in its argument, delay_ms << 3 | why: each task its own, never a shared copy. */
+_Static_assert(MUSE_RESTART_WHY_COUNT <= 8, "why fits in 3 bits");
 
 static void later_task(void *arg)
 {
-    later_t l = *(later_t *)arg;
-    vTaskDelay(pdMS_TO_TICKS(l.delay_ms));
-    muse_restart(l.why);
+    uintptr_t v = (uintptr_t)arg;
+    vTaskDelay(pdMS_TO_TICKS((uint32_t)(v >> 3)));
+    muse_restart((muse_restart_why_t)(v & 7));
 }
 
 static void failure_task(void *arg)
@@ -357,10 +356,22 @@ bool muse_restart_test_failure(bool panic, uint32_t delay_ms)
 
 bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms)
 {
-    static later_t l;
-    l.why = why;
-    l.delay_ms = delay_ms;
+    if (delay_ms > UINT32_MAX >> 3 || why < MUSE_RESTART_OTHER || why >= MUSE_RESTART_WHY_COUNT) {
+        return false;   /* over 6 days, or no such reason: not a restart request */
+    }
+    uintptr_t v = ((uintptr_t)delay_ms << 3) | (uintptr_t)why;
     BaseType_t c = core >= 0 && core < portNUM_PROCESSORS ? core : tskNO_AFFINITY;
-    return xTaskCreatePinnedToCore(later_task, "muse_restart", MUSE_RESTART_TASK_STACK, &l, configMAX_PRIORITIES - 2,
-                                   NULL, c) == pdPASS;
+    return xTaskCreatePinnedToCore(later_task, "muse_restart", MUSE_RESTART_TASK_STACK, (void *)v,
+                                   configMAX_PRIORITIES - 2, NULL, c) == pdPASS;
+}
+
+void muse_restart_soon(muse_restart_why_t why)
+{
+    static atomic_bool s_soon;
+    if (atomic_exchange(&s_soon, true)) {
+        return;   /* one is on its way */
+    }
+    if (!muse_restart_later(why, -1, 0)) {
+        muse_restart(why);   /* no restart task: on this stack */
+    }
 }

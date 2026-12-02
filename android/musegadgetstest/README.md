@@ -259,9 +259,10 @@ starts one, for that connection.
 BLE-only bench options: `--es device <address>`, `--ez tone true` (an SBC
 loop played beside the video, `--es tonecodec lc3`; the Tone button),
 `--es mic sbc|lc3` (the gadget's mic captured to `files/mic.<codec>`),
-`--ei bench SECS` (raw throughput), `--ez l2cap true`, `--ei air BYTES`,
-`--ei wmax BYTES`, `--ei vbuf BYTES` (treat the gadget's receive buffer as
-this small, to try a tiny gadget's limits on a big one).
+`--ei bench SECS` (raw throughput over GATT, once the link is up, video or
+not; nothing streams or plays on that connection), `--ez l2cap true`,
+`--ei air BYTES`, `--ei wmax BYTES`, `--ei vbuf BYTES` (treat the gadget's
+receive buffer as this small, to try a tiny gadget's limits on a big one).
 The tone loops (`assets/tone.sbc`, `assets/tone.lc3`) hold a synthetic
 C major arpeggio of sine tones (C5, E5, G5, C6, half a second each, four
 times over, about -12 dBFS; no recorded audio), 16 kHz mono, as SBC (16

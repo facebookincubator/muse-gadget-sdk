@@ -145,7 +145,10 @@ static mg_unlock_t s_unlock;
  * Planned restarts (fast start): the link is closed cleanly first
  * (LL terminate), so the phone sees the disconnect at once instead of after
  * its supervision timeout, then the restart follows the disconnect event
- * (300 ms at most). restart_after(ms, why) waits ms first.
+ * (300 ms at most). restart_after(ms, why) waits ms first. The restart itself
+ * runs on the restart task (muse_restart_soon), not on the esp_timer task or
+ * NimBLE's host, whose stacks are too small for it (unless that task can't
+ * start).
  */
 static esp_timer_handle_t s_restart_timer;
 static volatile int s_restart_why;
@@ -166,7 +169,8 @@ static void restart_after(uint32_t ms, int why)
     if (!s_restart_timer) {
         const esp_timer_create_args_t a = { .callback = restart_fire, .name = "mg_restart" };
         if (esp_timer_create(&a, &s_restart_timer) != ESP_OK) {
-            muse_restart((muse_restart_why_t)why);
+            muse_restart_soon((muse_restart_why_t)why);
+            return;
         }
     }
     s_restart_why = why;
@@ -4166,7 +4170,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     case BLE_GAP_EVENT_DISCONNECT:
         host_close_check(ev->disconnect.reason);
         if (s_restart_on_disc) {
-            muse_restart((muse_restart_why_t)s_restart_why);   /* the planned restart, the link closed */
+            muse_restart_soon((muse_restart_why_t)s_restart_why);   /* the planned restart, the link closed */
         }
 #if CONFIG_MUSE_GADGET_BLE_SMP
         s_smp_gen++;   /* the worker drops this link's partial request; an upload resumes at its offset */
@@ -4443,7 +4447,7 @@ static void restart_fire(void *arg)
         esp_timer_start_once(s_restart_timer, 300 * 1000);
         return;
     }
-    muse_restart((muse_restart_why_t)s_restart_why);
+    muse_restart_soon((muse_restart_why_t)s_restart_why);
 }
 
 /* Every other planned restart (setup done or reset, Settings > Restart):

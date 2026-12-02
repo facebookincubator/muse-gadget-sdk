@@ -36,6 +36,7 @@ final class Mg {
     static final int CMD_ERROR = 25;
     static final int ERROR_PROOF_REQUIRED = 6;
     static final int CMD_STREAM_AUDIO = 29;
+    static final int CMD_DEVICE_ACTION = 30;
     static final int CMD_STREAM_VIDEO = 0x84;
     static final int CMD_UI_INPUT = 0x86;
     static final int SUB_FEATURE = 0xFE;

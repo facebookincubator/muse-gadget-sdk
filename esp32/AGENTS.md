@@ -49,6 +49,7 @@ before adding a feature to one.
 | ESP32-C6 devkit without PSRAM | `esp32c6` | `devices/sdkconfig.c6-nopsram` | `tools/board.sh c6-nopsram` |
 | Espressif ESP32-S3-DevKitC-1 v1.1 (N8R8) | `esp32s3` | `devices/sdkconfig.espressif-s3-devkitc-1` | `tools/board.sh espressif-s3-devkitc-1` |
 | ideaspark ESP32 + 1.9" ST7789 | `esp32` | `devices/sdkconfig.ideaspark` | `tools/board.sh ideaspark` |
+| OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE | `esp32` | `devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse` | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse` |
 | Waveshare ESP32-C6-LCD-1.47 | `esp32c6` | `devices/sdkconfig.waveshare-c6-lcd-147` | `tools/board.sh waveshare-c6-lcd-147` |
 | ESP32-2432S028 Cheap Yellow Display (experimental) | `esp32` | `devices/sdkconfig.esp32-2432s028` | `tools/board.sh esp32-2432s028` |
 | ESP32-C3 with 0.42" OLED | `esp32c3` | `devices/sdkconfig.c3-oled-042` | `tools/board.sh c3-oled-042` |
@@ -198,8 +199,8 @@ controls and unverified hardware behavior.
 ### Boards with the full UI, by hand
 
 `tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|echoear|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10> [SERIAL|PORT]`
-builds one board in `build-muse-<profile>/`, logs to
-`/tmp/muse_build_<board>.log`, and clears `managed_components/` before and
+builds one board in `build-muse-<profile>/`, logs to `muse_build.log` there
+(an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
 board's port with `tools/muse/ports.py`, by the USB device behind it rather
 than the port name, which changes when boards are re-cabled. With several
@@ -477,7 +478,8 @@ python3 tools/muse/avatar.py --status           # host selection, checked builds
 ```
 
 It checks the board, asks their Muse for the renderer through the board,
-checks it on the host and builds the firmware with it in a copy of the tree,
+checks it on the host and builds the firmware with it in a copy of the tree
+(with the `portable/`, `protocols/` and `xplat/` beside it that the build reads),
 and only then saves it to `components/muse/avatar/muse_pixel.c` (gitignored)
 and flashes. It doesn't rebuild their own `build-muse-*/`: flashing that with
 `tools/muse/board.sh` before a `board.sh build` puts the previous avatar back.
@@ -761,9 +763,10 @@ Link's control stream, tunnel and agent-name fetch use the VM's Gadget API
 (`ServiceType::Gadget`: `/api/gadget/control`, `/api/gadget/tunnel` and
 `/api/gadget/me`), and avatar sync and its clip export read
 `/api/gadget/identity` and its avatar files through
-`noise_ctrl_req_open_gadget_api()`. The device session over BLE (BLE-only
-gadgets, through the phone's relay) keeps its control stream on the daemon's
-`POST /link-control`. The requests below go to the VM's daemon.
+`noise_ctrl_req_open_gadget_api()`, or `noise_ctrl_req_open_gadget_api_hdr()`
+for the reply's headers (the still's ETag and Retry-After). The device session
+over BLE (BLE-only gadgets, through the phone's relay) keeps its control stream
+on the daemon's `POST /link-control`. The requests below go to the VM's daemon.
 
 `CONFIG_HOMEHUB_DAEMON_REQUESTS` (on by default, on every board, Link-only
 builds included) lets firmware open its own HTTP requests to the VM's daemon
@@ -3124,7 +3127,10 @@ For app authoring and the guide to send Muse, see
 - Planned restarts go through `muse_restart(why)` (`components/muse_restart`),
   never a bare `esp_restart()`: it marks them in RTC memory so the next boot
   reads as a software restart, and a watchdog reset without the mark stays a
-  real one (ESP-Iris counts those toward its crash loop). A reboot out of a
+  real one (ESP-Iris counts those toward its crash loop). It runs on its
+  caller's stack, so a caller on any stack not sized for it (a timer
+  callback, the BLE host, a console, key watch or UI task) uses
+  `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
   failure stays `esp_restart()`. Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF

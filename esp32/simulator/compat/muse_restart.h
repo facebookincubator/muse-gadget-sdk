@@ -17,3 +17,4 @@
 /* The simulator never restarts. */
 typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE } muse_restart_why_t;
 static inline void muse_restart(muse_restart_why_t why) { (void)why; }
+static inline void muse_restart_soon(muse_restart_why_t why) { (void)why; }

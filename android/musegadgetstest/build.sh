@@ -20,6 +20,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+sdk=$(cd "$sdk" && pwd)   # absolute: d8 runs from the classes directory
 bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
 jar=$(ls -d "$sdk"/platforms/android-* | sort -V | tail -1)/android.jar
 if ! javac -version >/dev/null 2>&1; then   # macOS has a javac stub without a JDK
@@ -36,12 +37,14 @@ if [ -f "$x264so" ]; then
         }
     done
 fi
-out=${OUT:-/tmp/musegadgetstest-build}
+# Yours alone: a fixed name in a shared /tmp could be someone else's directory or link.
+out=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/musegadgetstest-build}
 app_id=${APP_ID:-com.musegadgets.test}
 rm -rf "$out" && mkdir -p "$out/classes" "$out/dex"
+out=$(cd "$out" && pwd)
 srcs=($(find "$here/src" -name '*.java'))
 javac -source 17 -target 17 -nowarn -Xlint:-options -classpath "$jar" -d "$out/classes" "${srcs[@]}"
-"$bt/d8" --min-api 33 --lib "$jar" --output "$out/dex" $(find "$out/classes" -name '*.class')
+(cd "$out/classes" && "$bt/d8" --min-api 33 --lib "$jar" --output "$out/dex" $(find . -name '*.class'))
 assets=()
 [ -d "$here/assets" ] && assets=(-A "$here/assets" -0 mp4 -0 264 -0 ivf)
 # The same package, versions and SDK levels as build.gradle.kts; debuggable

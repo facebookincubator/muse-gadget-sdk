@@ -16,18 +16,18 @@ limitations under the License.
 
 # Vendored: the haptics core
 
-`mg_haptics.c`, `mg_haptics.h`, `tests/test_mg_haptics.py` and
-`tests/mg-haptic-v1.json` are the Muse Gadgets haptics core (mgcommands.h,
-Haptics: `haptic_play` / `haptic_stop` / setting 15), vendored whole:
-change them only together, with the vectors and the core's own suite
-passing. `mg_haptics.c` and `mg_haptics.h` carry this repo's license
-header. The build points `MGH_MGCOMMANDS_H` at this repo's
-`protocols/mgcommands.h`.
+`mg_haptics.c`, `mg_haptics.h` and `tests/test_mg_haptics.py` are the
+Muse Gadgets haptics core (mgcommands.h, Haptics: `haptic_play` /
+`haptic_stop` / setting 15), vendored whole: change them only together,
+with the vectors (`protocols/test-vectors/mg-haptic-v1.json`, the one
+copy) and the core's own suite passing. `mg_haptics.c` and `mg_haptics.h`
+carry this repo's license header, and the header's and the suite's
+default paths are this repo's `protocols/`. The build points
+`MGH_MGCOMMANDS_H` at this repo's `protocols/mgcommands.h`.
 
-`tests/test_mg_haptics.py` (the core's own suite) and
-`tests/mg-haptic-v1.json` (the core's test vectors) replay every vector
+`tests/test_mg_haptics.py` (the core's own suite) replays every vector
 scenario through this copy under ASan/UBSan;
-`esp32/tests/test_mg_haptics_core.py` runs them with this repo's paths.
+`esp32/tests/test_mg_haptics_core.py` runs it.
 The board backend (the motor, the gate states, the timer) is in `mg_ble.c`.
 
 `mg_haptic_test.c` and `mg_haptic_test_core.h` beside them are this repo's,

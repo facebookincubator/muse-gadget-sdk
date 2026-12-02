@@ -1841,7 +1841,7 @@ static esp_timer_handle_t s_safeid_timer;
 static void safeid_back(void *arg) {
     (void)arg;
     ESP_LOGW(TAG, "bench: SAFE identity boot over: restarting as the gadget");
-    muse_restart(MUSE_RESTART_CONSOLE);
+    muse_restart_soon(MUSE_RESTART_CONSOLE);   // the esp_timer task: too small a stack for the restart
 }
 
 void ble_server_bench_safe_identity(void) {

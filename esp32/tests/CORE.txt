@@ -39,6 +39,7 @@ test_mg_att_confirm
 test_muse_bootguard
 test_watchdogs
 test_muse_restart
+test_restart_stack
 test_muse_stack
 
 # Pairing, setup, setting up again, and identity

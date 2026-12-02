@@ -40,11 +40,12 @@ static bool stop(uintptr_t unused) {
         mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_THINKING;
 }
 static void yield(void) {vTaskDelay(pdMS_TO_TICKS(20));}
-static const avatar_request_ops_t ops={noise_ctrl_req_open_gadget_api,noise_ctrl_req_cancel,alloc,heap_caps_free,esp_timer_get_time,yield,stop};
+static const avatar_request_ops_t ops={noise_ctrl_req_open_gadget_api,noise_ctrl_req_cancel,alloc,heap_caps_free,esp_timer_get_time,yield,stop,NULL};
 static bool source_key(const avatar_identity_t *id,uint8_t key[32]) {
     mbedtls_md_context_t ctx;mbedtls_md_init(&ctx);
     bool ok=!mbedtls_md_setup(&ctx,mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),0) && !mbedtls_md_starts(&ctx) &&
-        !mbedtls_md_update(&ctx,(const uint8_t *)id->path,strlen(id->path)+1) &&
+        !mbedtls_md_update(&ctx,(const uint8_t *)id->path,avatar_identity_source_len(id->path)) &&
+        !mbedtls_md_update(&ctx,(const uint8_t *)"",1) &&
         !mbedtls_md_update(&ctx,(const uint8_t *)id->revision,strlen(id->revision)) && !mbedtls_md_finish(&ctx,key);
     mbedtls_md_free(&ctx);return ok;
 }

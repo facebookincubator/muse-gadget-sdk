@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The vendored haptics core (components/muse_gadget_ble/haptics, the
-core unchanged) against the core's vectors, with the core's own
-test run on this copy (ASan/UBSan, every scenario byte for byte)."""
+"""The vendored haptics core (components/muse_gadget_ble/haptics, its
+code unchanged) against the vectors in protocols/test-vectors, with the
+core's own test run on this copy as it stands, on its default paths
+(ASan/UBSan, every scenario byte for byte)."""
 
 import subprocess
 import sys
@@ -28,8 +29,8 @@ MGC = ROOT.parent / "protocols" / "mgcommands.h"
 
 class VendoredCore(unittest.TestCase):
     def test_vectors(self):
-        r = subprocess.run([sys.executable, str(CORE / "tests" / "test_mg_haptics.py"), str(CORE), str(MGC),
-                            str(CORE / "tests" / "mg-haptic-v1.json")], capture_output=True, text=True, timeout=600)
+        r = subprocess.run([sys.executable, str(CORE / "tests" / "test_mg_haptics.py")], capture_output=True, text=True,
+                           timeout=600)
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
         self.assertIn("OK", r.stderr)
 
