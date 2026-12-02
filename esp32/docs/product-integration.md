@@ -69,6 +69,19 @@ itself; those remain the command implementation's responsibility.
 An extension only adds commands. It doesn't replace `main/ota.c` or change
 partitions, OTA defaults, the BLE protocol or setup.
 
+## Registration family
+
+The SDK registers `device_family` `"gadget"` in `link.register`. A product
+that embeds it and registers as another family (one reserved for Muse's own
+devices, `../../protocols/README.md` Node family) defines `MUSE_DEVICE_FAMILY`
+for `main`, for example from a component `main` requires:
+
+```cmake
+target_compile_definitions(${COMPONENT_LIB} INTERFACE MUSE_DEVICE_FAMILY="<family>")
+```
+
+`model_id` stays the board's `CONFIG_MUSE_DEVICE_MODEL_ID` either way.
+
 ## Transport compatibility
 
 Control, tunnel (including in-place batches/resets), and agent identity use

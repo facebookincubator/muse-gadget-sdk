@@ -131,8 +131,10 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   `device_family: "gadget"` (link.register), and so does the Linux client:
   every ESP32 build, the Home Link builds without BLE gadget audio, the
   Wi-Fi-only builds and the C5 DevKitC-1 build included. Only firmware Muse
-  ships for its own Home Link products, which isn't built from this SDK (no
-  capability bit 1, not a `MuseGadget-*` device), registers `"link"`. A set-up device keeps its node id (Node ids,
+  ships for its own Home Link products (no capability bit 1, not a
+  `MuseGadget-*` device) registers `"link"`; built on this SDK, it names
+  that family with `MUSE_DEVICE_FAMILY` (ESP32
+  `docs/product-integration.md`), which no build of the SDK itself sets. A set-up device keeps its node id (Node ids,
   below). `model_id` is the board's own lowercase id on every build (ESP32
   `CONFIG_MUSE_DEVICE_MODEL_ID` from the board's overlay; `DEVICE.md`). A
   catalog product code appears only in the advertised name, never as the

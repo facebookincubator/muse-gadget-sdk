@@ -1528,7 +1528,8 @@ its constants.
 - **link.register's family** (`main/register_family.h`,
   `../protocols/README.md` Node family): every build of this SDK
   registers `device_family` `"gadget"` (BLE-only, Wi-Fi + BLE and Wi-Fi
-  only). `model_id` is the board's overlay id, `CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-<board>"` on the
+  only); a product that embeds the SDK can name its own with
+  `MUSE_DEVICE_FAMILY` (`docs/product-integration.md`). `model_id` is the board's overlay id, `CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-<board>"` on the
   line after the overlay's target (profiles of one board share it; the
   overlay-less C5 DevKitC-1 keeps `muse-gadget`); the catalog code (`SCW1`,
   `M5SW`, `EMO1`, `WC6`, `W175`) stays in the advertised name only

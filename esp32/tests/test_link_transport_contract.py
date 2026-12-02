@@ -136,8 +136,8 @@ class LinkTransportContractTest(unittest.TestCase):
         upgrade = _function_body(source, "static noise_upgrade_result_t ws_upgrade(")
 
         self.assertIn('"link.register"', register)
-        # register_family.h: "gadget" for every build, with the board's
-        # model id.
+        # register_family.h: "gadget" unless the product names its family,
+        # with the board's model id.
         self.assertIn('"device_family", register_device_family()', register)
         self.assertIn('"model_id", register_model_id()', register)
         self.assertIn('"model_name"', register)
