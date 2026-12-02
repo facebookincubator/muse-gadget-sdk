@@ -1207,6 +1207,30 @@ static void test_sealed_clear(void)
     s_update(PAIR, 247);
     CHECK(stores == before + 1);
     for (int i = 0; i < nnotes; i++) CHECK(!is_error(i, mg_error_code_invalid_value));
+    /* An update can't be staged under a clear arriving (as layer 2): refused, nothing stored, and the clear's last
+     * fragment still completes it. */
+    setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
+    proof_clears = 0;
+    encrypted = false;
+    prove();
+    s_hello(65536, 65536);
+    uint8_t cl[MG_SESSION_CLEAR_SEALED] = { 0 };
+    CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, cl, 1) == MGSEAL_OK);
+    uint8_t f1[MG_SESSION_FIRST_HEADER + 10] = { mg_command_session, mg_session_clear,
+                                                 mg_session_flag_first | mg_session_flag_sealed };
+    put32(f1 + 3, MG_SESSION_CLEAR_SEALED);
+    memcpy(f1 + MG_SESSION_FIRST_HEADER, cl, 10);
+    write_bytes(f1, sizeof(f1));
+    before = stores;
+    nnotes = 0;
+    s_update(PAIR, 247);
+    CHECK(stores == before && nnotes >= 1 && is_error(0, mg_error_code_invalid_value) && proof_clears == 0);
+    uint8_t f2[MG_SESSION_DATA_HEADER + MG_SESSION_CLEAR_SEALED - 10] = { mg_command_session, mg_session_clear,
+                                                                           mg_session_flag_last | mg_session_flag_sealed };
+    memcpy(f2 + MG_SESSION_DATA_HEADER, cl + 10, MG_SESSION_CLEAR_SEALED - 10);
+    write_bytes(f2, sizeof(f2));
+    pump_all();
+    CHECK(proof_clears == 1 && stores == before && !holds_token);
     /* A clear refused (a wrong tag) starts no refusal: an update in the same session is stored. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;

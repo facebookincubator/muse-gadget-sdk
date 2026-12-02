@@ -213,6 +213,7 @@ static int scan(void)
 unread:
 	/* Not proven blank, nor a clip's end: full until a clear, so nothing
 	 * is written over what may lie here. */
+	LOG_WRN("queue: read failed at 0x%x: full until cleared", off);
 	tail = cap;
 	return -EIO;
 }
@@ -256,6 +257,7 @@ int mg_queue_init(void)
 		uint8_t h[HALF];
 
 		if (flash_area_read(fa, 0, h, sizeof(h)) != 0) {
+			LOG_WRN("queue: read failed at 0x0: full until cleared");
 			tail = cap;
 			err = -EIO;
 		} else {

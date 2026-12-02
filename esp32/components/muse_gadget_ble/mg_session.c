@@ -147,8 +147,12 @@ static void send_error(mg_session_t *s, uint16_t code)
  * the bench app) gets the legacy one byte [result], which takes no
  * counter: exactly as before 5.7.
  */
+static inline bool clear_taken(const mg_session_t *s);
 static void send_saved(mg_session_t *s, bool saved, const uint8_t *pt)
 {
+    if (clear_taken(s)) {
+        return;   /* a clear taken: nothing more goes before its answer */
+    }
     if (!s->saved_sealed) {
         /* A sealed client without sealed_saved: the one-byte answer. */
         uint8_t m[3] = { mg_command_session, mg_session_credentials_saved, saved ? 1 : 0 };
@@ -1637,8 +1641,8 @@ static void on_credentials_update(mg_session_t *s, const uint8_t *p, size_t n)
             return;
         }
         uint32_t max = s->sealed ? MGSEAL_OVERHEAD + MG_SESSION_MAX_CREDENTIALS : MG_SESSION_MAX_CREDENTIALS;
-        if (s->cred_in || total == 0 || total > max || (s->sealed && total <= MGSEAL_OVERHEAD)) {
-            drop_cred_in(s);
+        if (s->cred_in || s->clr_in || total == 0 || total > max || (s->sealed && total <= MGSEAL_OVERHEAD)) {
+            drop_cred_in(s);   /* clr_in: none staged under a clear arriving (as layer 2) */
             send_error(s, mg_error_code_invalid_value);
             return;
         }

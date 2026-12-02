@@ -334,8 +334,9 @@ void mg_session_reask_marks(const mg_session_t *s, uint32_t *hellos, uint32_t *s
  * larger than mg_session_client_max(), the queue has no room for it, or
  * sealing failed. */
 bool mg_session_send(mg_session_t *s, const uint8_t *msg, size_t len);
-/* Bytes mg_session_send() takes now (0 while not open; less the seal's 20
- * on a sealed session, whose queue holds sealed bytes). */
+/* Bytes mg_session_send() takes now (0 while not open or once a sealed clear
+ * is taken; less the seal's 20 on a sealed session, whose queue holds sealed
+ * bytes). */
 size_t mg_session_room(const mg_session_t *s);
 /* The largest message mg_session_send() takes: the client's max_message (0
  * before hello), less the seal's 20 bytes on a sealed session. */
