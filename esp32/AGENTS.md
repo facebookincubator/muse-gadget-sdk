@@ -1541,7 +1541,8 @@ its constants.
 - **link.register's family** (`main/register_family.h`,
   `../protocols/README.md` Node family): every build of this SDK
   registers `device_family` `"gadget"` (BLE-only, Wi-Fi + BLE and Wi-Fi
-  only). `model_id` is the board's overlay id, `CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-<board>"` on the
+  only); a product that embeds the SDK can name its own with
+  `MUSE_DEVICE_FAMILY` (`docs/product-integration.md`). `model_id` is the board's overlay id, `CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-<board>"` on the
   line after the overlay's target (profiles of one board share it; the
   overlay-less C5 DevKitC-1 keeps `muse-gadget`); the catalog code (`SCW1`,
   `M5SW`, `EMO1`, `WC6`, `W175`) stays in the advertised name only
@@ -3091,7 +3092,9 @@ For app authoring and the guide to send Muse, see
   changes, so no two images share a string. It's `PROJECT_VER`, so
   `esp_app_get_description()->version`, DIS Firmware Revision, Link
   `device_info` / `pairing_ready` (`firmware_version`), the boot log and
-  Settings all show it. `-DPROJECT_VER=...` still overrides it. Tags are made
+  Settings all show it. `-DPROJECT_VER=...` still overrides it, and a project
+  that includes the SDK with its own `version.txt` keeps that version
+  (`docs/product-integration.md`). Tags are made
   at release (never by a build): bump `version.txt`, commit, tag
   `<CODE>-vX.Y.Z` for each board released from that commit. The OTA gate
   compares the numbers; with equal numbers any other string counts as newer,

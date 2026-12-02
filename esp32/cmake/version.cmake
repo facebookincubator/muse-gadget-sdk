@@ -20,7 +20,9 @@
 # the commit: X.Y.Z+g<8 hex>, and .dirty with uncommitted changes to tracked
 # files (X.Y.Z+nogit outside a git checkout). The string becomes PROJECT_VER,
 # so esp_app_get_description()->version, DIS Firmware Revision, Link
-# device_info and Settings all carry it. -DPROJECT_VER=... still wins.
+# device_info and Settings all carry it. -DPROJECT_VER=... still wins, and a
+# project that includes the SDK with a version.txt of its own keeps that
+# version (ESP-IDF reads it, as for any project).
 #
 # Tags are made at release, never by a build. tests/test_version.py runs this
 # file in CMake script mode (muse_version_compute()).
@@ -103,9 +105,14 @@ function(muse_version_compute out src code)
 endfunction()
 
 # In a project build: set PROJECT_VER (unless given) and reconfigure when the
-# commit or the index changes, so a new commit gets a new string.
+# commit or the index changes, so a new commit gets a new string. A project
+# that includes the SDK and has its own version.txt is left to ESP-IDF, which
+# takes the version from that file.
 macro(muse_version_setup)
-    if(NOT DEFINED PROJECT_VER)
+    if(NOT DEFINED PROJECT_VER AND NOT CMAKE_SOURCE_DIR STREQUAL GADGET_SOURCE_DIR
+       AND EXISTS "${CMAKE_SOURCE_DIR}/version.txt")
+        message(STATUS "Firmware version from ${CMAKE_SOURCE_DIR}/version.txt")
+    elseif(NOT DEFINED PROJECT_VER)
         muse_version_product_code(_muse_code "${SDKCONFIG}" "${SDKCONFIG_DEFAULTS}")
         muse_version_compute(PROJECT_VER "${GADGET_SOURCE_DIR}" "${_muse_code}")
         message(STATUS "Firmware version ${PROJECT_VER} (product code '${_muse_code}')")
