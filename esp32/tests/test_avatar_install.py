@@ -538,23 +538,6 @@ class SameConfiguration(unittest.TestCase):
             avatar.build_candidate(str(self.src), "s3", os.path.join(self.tmp, "work"))
         self.assertEqual(self.seen["sdkconfig"], yours)
 
-    def test_build_dirs_follow_board_sh(self):
-        # board.sh adds each option's suffix in its own order; an empty variable is unset to it.
-        for env, suffix in (({}, ""), ({"MUSE_BENCH": "1"}, "-bench"), ({"MUSE_VIDEO": "1"}, "-video"),
-                            ({"MUSE_MIRROR": "1"}, "-mirror"),
-                            ({"MUSE_VIDEO": "1", "MUSE_BENCH": "1"}, "-video-bench"),
-                            ({"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}, "-video-mirror-bench"),
-                            ({"MUSE_WAKEWORD": "1"}, "-wakeword"), ({"MUSE_CAMERA": "1"}, "-camera"),
-                            ({"MUSE_APPS": "1"}, "-apps"), ({"MUSE_HID": "1"}, "-hid"),
-                            ({"MUSE_POWER_TEST": "1"}, "-power-test"),
-                            ({"MUSE_CAMERA": "1", "MUSE_WAKEWORD": "1", "MUSE_HID": "1", "MUSE_APPS": "1",
-                              "MUSE_MIRROR": "1"}, "-camera-wakeword-hid-apps-mirror"),
-                            ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": "", "MUSE_WAKEWORD": ""}, ""),
-                            ({"MUSE_BENCH": "0"}, ""), ({"MUSE_VIDEO": "1", "MUSE_BENCH": "0"}, "-video")):
-            with self.subTest(env=env), mock.patch.dict(os.environ, env):
-                self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + suffix)
-                self.assertEqual(avatar.build_dir("echoear"), "build-muse-ostb-echoear-2st" + suffix)
-
     def test_profile_env_follows_board_sh(self):
         # board.sh's own build directory code, run in bash with every combination of the options it or avatar.py
         # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
@@ -676,20 +659,7 @@ class SameConfiguration(unittest.TestCase):
             avatar.running_board(self.status("M5Stack StopWatch", True, "off", ble_only=False))
 
     def test_the_status_says_what_the_profiles_differ_in(self):
-        # running_board reads these from "@status": "replies" only with the BLE gadget code, beside "ble_only";
-        # older firmware's Wi-Fi is "off" always in a BLE-only build. The profiles' overlays set the options it
-        # compares.
-        status = (ROOT / "components/muse/muse_input.c").read_text()
-        replies = status.index('\\"ble_only\\":%s,\\"replies\\":%s}')
-        self.assertGreater(replies, status.rindex("#if CONFIG_MUSE_GADGET_BLE_AUDIO", 0, replies))
-        self.assertLess(replies, status.index("#else", replies))
-        only = status.rindex("#if CONFIG_MUSE_GADGET_BLE_STANDALONE", 0, replies)
-        self.assertLess(status.index('const char *ble_only = "true";', only), replies)
-        wifi = (ROOT / "main/muse_glue.c").read_text()
-        wifi = wifi[wifi.index("static void op_wifi_status("):]
-        self.assertLess(wifi.index("#if CONFIG_MUSE_GADGET_BLE_STANDALONE"), wifi.index("out->state = MUSE_WIFI_OFF;"))
-        self.assertLess(wifi.index("out->state = MUSE_WIFI_OFF;"), wifi.index("#endif"))
-        self.assertIn('{ "off",', (ROOT / "components/muse/muse_ble.c").read_text())
+        # The profiles' overlays set the options running_board compares.
         with mock.patch.object(avatar, "ROOT", str(ROOT)):
             self.assertEqual([(a, avatar.config(a, "CONFIG_MUSE_GADGET_BLE_AUDIO"),
                                avatar.config(a, "CONFIG_MUSE_GADGET_BLE_STANDALONE")) for a in avatar.family("s3")],

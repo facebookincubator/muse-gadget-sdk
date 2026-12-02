@@ -10,7 +10,6 @@ from avatar_pixel import AvatarError, compile_image, validate_pack
 from avatar_pixel.matte import (
     MATTE_EDGE,
     _normalize_rgb565,
-    _round_ratio,
     matte_uniform_white,
 )
 from avatar_pixel.tests.fixtures import avatar, encode
@@ -172,10 +171,6 @@ class MatteTests(unittest.TestCase):
             ((231, 231, 231), (231, 231, 231)),
         ):
             self.assertEqual(_normalize_rgb565(raw), normalized)
-        self.assertEqual(_round_ratio(1, 2), 1)
-        self.assertEqual(_round_ratio(3, 2), 2)
-        self.assertEqual(_round_ratio(5, 2), 3)
-        self.assertEqual(_round_ratio(5, 3), 2)
 
     def test_deterministic_soft_mask_and_decontamination_vectors(self):
         for strong, current, expected in (

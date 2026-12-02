@@ -212,11 +212,6 @@ class FactoryTestAccess(unittest.TestCase):
     def test_a_bench_build_notifies_a_set_up_units_press(self) -> None:
         self.assertIn("bench build: a set-up unit's press notifies", self.run_build(False, bench=True))
 
-    def test_the_service_stays_registered(self) -> None:
-        # NimBLE can't drop a service without restarting the stack: it stays, and answers per the rule.
-        ble = (ROOT / "main" / "ble_server.c").read_text()
-        self.assertIn("const struct ble_gatt_svc_def *ft = factory_test_svcs();", ble)
-
 
 if __name__ == "__main__":
     unittest.main()

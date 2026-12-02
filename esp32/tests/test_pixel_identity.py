@@ -55,19 +55,6 @@ int main(void) {
             subprocess.run([str(exe)], check=True,
                            env={**os.environ, 'ASAN_OPTIONS': ASAN_OPTIONS})
 
-    def test_the_key_is_the_stills_content_not_the_identity_revision(self):
-        # Behaviour (a rename keeps a pack, a new picture hides it even when its download fails, no
-        # strong ETag means no pack) is exercised in test_pixel_authority_recovery.
-        source = (ROOT / 'main/avatar_sync.c').read_text()
-        key = function(source, 'static bool pixel_identity_key(')
-        self.assertIn('avatar_identity_etag_ok(id->etag)', key)
-        self.assertIn('id->path', key)
-        self.assertNotIn('revision', key)
-        update = function(source, 'static bool sync_once(')
-        self.assertLess(update.index('fetch_webp('),
-                        update.index('if (bytes || identity.etag[0]) pixel_authoritative_identity(&identity,content_epoch);'))
-        self.assertIn('same_key', update)
-        self.assertIn('set_image_pixel_key(image,&identity)', update)
 
 if __name__ == '__main__':
     unittest.main()

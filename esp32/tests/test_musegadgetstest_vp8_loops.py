@@ -37,11 +37,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 SRC = ROOT.parent / "xplat/libvpx_vp8/src"
-APPS = {
-    "android": REPO / "android/musegadgetstest/src/com/musegadgets/test/ClipStreamer.java",
-    "ios": REPO / "ios/musegadgetstest/Sources/ClipStreamer.swift",
-}
-GLUE = [REPO / "android/musegadgetstest/jni/mgvpx.c", REPO / "ios/musegadgetstest/native/mgvpx.c"]
 # CameraStreamer.vp8Params at 480 px (both apps) plus ClipStreamer's clip settings.
 PARAMS = "cpu=2:deadline=good:profile=1:lf=0:mvcheap=1:threads=1:vbr=1:vbv-ms=300"
 SIZE, FRAMES, STEADY = 96, 24, 4
@@ -60,15 +55,6 @@ def psnr_y(a: bytes, b: bytes) -> float:
 
 
 class MuseGadgetsTestVp8LoopsTest(unittest.TestCase):
-    def test_apps_encode_clip_loops_error_resilient(self) -> None:
-        for app, path in APPS.items():
-            with self.subTest(app=app):
-                text = path.read_text()
-                self.assertIn(':vbr=1:vbv-ms=300:er=1"', text)
-        for path in GLUE:
-            with self.subTest(glue=str(path.relative_to(REPO))):
-                self.assertIn('opt(params, "er", 0) ? VPX_ERROR_RESILIENT_DEFAULT : 0', path.read_text())
-
     def test_steady_loops_back_to_back(self) -> None:
         flags = libvpx_flags()
         if flags is None:

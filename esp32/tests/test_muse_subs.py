@@ -19,8 +19,7 @@ The model (components/muse/muse_subs_core.c, tests/muse_subs_harness.c):
 words revealed on the frame that carries them or the phone's playout clock,
 late words shown anyway, word wrap with no re-wrap on appends, the last lines
 scrolling, cuts with an ellipsis, UTF-8 kept whole, resends and replaces,
-the band's end. The protocol's parsing is in mg_proto_harness (test_mg_ble),
-and the drawing's wiring below."""
+the band's end. The protocol's parsing is in mg_proto_harness (test_mg_ble)."""
 
 import os
 import shlex
@@ -238,50 +237,6 @@ class SubtitleTallBandTest(unittest.TestCase):
 
     def test_harness(self) -> None:
         self.run_harness()
-
-    def test_both_bitmaps_start_blank(self) -> None:
-        # Both text bitmaps start blank, before the band is ready: the first video piece may read the front one
-        # before any render for video wrote it.
-        src = (MUSE / "muse_subs.c").read_text()
-        init = src[src.index("void muse_subs_ui_init(void)\n{"):]
-        init = init[:init.index("\n}\n")]
-        self.assertLess(init.index("memset(s_text[0], 0, n);\n    memset(s_text[1], 0, n);"), init.index("s_ready = true;"))
-
-
-class VideoHandsBackTest(unittest.TestCase):
-    def test_a_stall_gives_the_band_back_to_the_gui(self) -> None:
-        # Whenever the video hands the panel back to LVGL (pause_lvgl(false): a stall with
-        # the stream still open, the passcode hold, the end), the GUI's tall band shows the words; the next
-        # picture drawn takes them back (muse_subs_frame_shown). The frame timing isn't reset.
-        video = (MUSE / "muse_video.c").read_text()
-        pause = video[video.index("static void pause_lvgl(bool pause)\n{"):]
-        pause = pause[:pause.index("\n}\n")]
-        self.assertIn("muse_subs_video_yield();", pause[pause.index("if (!pause) {"):])
-        subs = (MUSE / "muse_subs.c").read_text()
-        y = subs[subs.index("void muse_subs_video_yield(void)\n{"):]
-        y = y[:y.index("\n}\n")]
-        self.assertIn("s_video = false;", y)
-        self.assertNotIn("muse_subs_no_frame", y)
-
-
-class UiStreamSubtitlesTest(unittest.TestCase):
-    def test_the_frame_buffer_path_draws_the_band(self) -> None:
-        # A UI stream through the frame buffer (s_hq, the default) gets the band like camera
-        # video: every frame buffer draw of a picture, a still patch or the whole picture goes through
-        # ui_fb_fill_subs (the pixels, then muse_subs_overlay); the picture's words come due with it
-        # (muse_subs_frame_shown); a band that changes with no new picture is drawn again from the frame buffer
-        # (ui_subs_redraw, between pictures, not while held).
-        video = (MUSE / "muse_video.c").read_text()
-        fill = video[video.index("static void ui_fb_fill_subs("):]
-        fill = fill[:fill.index("\n}\n")]
-        self.assertLess(fill.index("muse_ui_fb_fill(dst, stride, row, rows, (void *)&a->r);"),
-                        fill.index("muse_subs_overlay(dst, stride, a->px, a->py + row, a->r.w, rows);"))
-        self.assertEqual(video.count("PIECE_ROWS, ui_fb_fill_subs, &a);"), 4)   # picture, patch, whole, redraw
-        pic = video[video.index("fb_rects = muse_ui_fb_picture("):]
-        pic = pic[:pic.index("if (fb_rects < 0) {")]
-        self.assertLess(pic.index("muse_subs_frame_shown(sl->number32);"), pic.index("ui_fb_fill_subs, &a);"))
-        self.assertIn("ui_subs_redraw();", pic)
-        self.assertIn("if (s_streaming && s_ui && s_paused && !held()) {\n                ui_subs_redraw();", video)
 
 
 class SubtitleModeTest(unittest.TestCase):

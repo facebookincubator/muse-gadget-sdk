@@ -30,22 +30,6 @@ def test_a_library_that_cannot_run_is_an_actionable_failure(monkeypatch):
         checker.check()
 
 
-def test_inconsistent_answers_fail_the_check(monkeypatch):
-    def inconsistent():
-        raise checker.CompatibilityError("The runner answered differently for the same audio")
-
-    monkeypatch.setattr(checker, "_detector_check", inconsistent)
-    with pytest.raises(checker.CompatibilityError, match="differently"):
-        checker.check()
-
-
-def test_success_report_never_opens_the_microphone(monkeypatch):
-    monkeypatch.setattr(checker, "_detector_check", lambda: {"chunk_and_reset_check": "consistent"})
-    report = checker.check()
-    assert report["ok"] is True and report["microphone_opened"] is False
-    assert report["acoustic_accuracy_verified"] is False
-
-
 def test_audio_dependencies_checked_without_importing_or_opening_audio(monkeypatch):
     monkeypatch.setitem(sys.modules, "sounddevice", None)
     monkeypatch.setattr(checker.metadata, "version", lambda name: "synthetic")

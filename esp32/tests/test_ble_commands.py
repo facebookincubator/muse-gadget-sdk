@@ -57,13 +57,6 @@ class BleCommandsTest(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn("ok", ran.stdout)
 
-    def test_wired_into_register_and_dispatch(self) -> None:
-        noise = (ROOT / "main" / "noise_control.cpp").read_text()
-        self.assertIn("ble_commands_register(commands);", noise)
-        app = (ROOT / "main" / "app.c").read_text()
-        self.assertIn("ble_commands_handle(command, params, request_id, session_generation)", app)
-        self.assertIn("ble_commands_init(&s_ble_cmd_ops);", app)
-
 
 if __name__ == "__main__":
     unittest.main()

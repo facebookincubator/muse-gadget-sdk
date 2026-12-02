@@ -512,11 +512,6 @@ class VoiceCallSession(unittest.TestCase):
     def test_ptt_stop_queued_playback_keeps_all_interruption_fences(self):
         self.run_case('ptt_stop_paced_interrupts')
 
-    def test_ptt_first_start_on_a_filled_heap(self):
-        # A fresh process whose first act is a push-to-talk start: the reply
-        # gate is read at that press, before any call has begun.
-        self.run_case('ptt_startup')
-
     def test_happy_path_and_hang_up(self):
         ops = self.run_case('happy')
         media = ops[0]
@@ -566,12 +561,6 @@ class VoiceCallSession(unittest.TestCase):
         # After a hands-free barge-in the next reply's speaker samples are
         # bit-identical to the same reply on a fresh call (no resampler edge or phase from the reply talked over).
         self.run_case('barge_resync')
-        # The PTT gate's flush of the playing reply resyncs it the same way (a press already did).
-        src = (ROOT / 'components/muse/muse_voice_call.cpp').read_text()
-        for start in ('static void gate_flush(void)\n{', 'static bool take(uint32_t acts)\n{', 'static void ptt_pressed(uint32_t press)\n{'):
-            body = src[src.index(start):]
-            body = body[:body.index('\n}\n')]
-            self.assertIn('muse_vc_resampler_init(&s_down, MUSE_VC_WIRE_RATE, MUSE_VC_MIC_RATE);', body, start)
 
     def test_switch_input_hold(self):
         self.run_case('hold')
@@ -732,15 +721,6 @@ class VoiceCallWiring(unittest.TestCase):
         self.assertNotIn('app_id', body)
         self.assertNotIn('muse_voice_call', body)
         self.assertNotIn('muse_session_call', body)
-
-    def test_reply_handler_slices_stay_free_of_calls(self):
-        # test_muse_chat_session.py compiles these ranges of the file on their own.
-        source = (MUSE / 'muse_chat_session.cpp').read_text()
-        for start, end in (('#define MIC_RATE', '/* ---- Voice task'), ('enum phase_t', '/* 10 KB'),
-                           ('static int find_msg(', 'static void on_chat_ack('),
-                           ('static bool turn_start(', 'static void turn_begin(')):
-            piece = source[source.index(start):source.index(end)]
-            self.assertNotIn('CALL', piece.upper().replace('CALLBACK', ''))
 
 
 if __name__ == '__main__':

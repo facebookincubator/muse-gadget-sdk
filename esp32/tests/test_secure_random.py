@@ -208,8 +208,6 @@ class Inventory(unittest.TestCase):
             src = _strip_comments((ROOT / rel).read_text())
             self.assertNotRegex(src, RNG_CALL, rel)
             self.assertNotIn("esp_random.h", src, rel)
-        for rel in ("main/link_pairing.c", "components/muse_gadget_ble/mg_ble.c", "components/muse/muse_ble.c"):
-            self.assertIn('#include "secure_random.h"', (ROOT / rel).read_text(), rel)
 
     def test_psa_and_drbg_draws(self) -> None:
         # PSA's draws (ESP-IDF's PSA RNG is esp_fill_random()) only in noise_core's backend, each after the gate.

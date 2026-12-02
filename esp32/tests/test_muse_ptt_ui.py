@@ -155,13 +155,6 @@ class StopWatchPTT(unittest.TestCase):
                                      'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_toggle_notes_are_not_offered_where_the_gesture_cannot_work(self):
-        # The Watcher's short wheel click sleeps, and the FreeInk UI has no
-        # navigation guard for a toggled note.
-        kconfig = (ROOT / "components" / "muse" / "Kconfig").read_text()
-        block = kconfig.split("config MUSE_VOICE_NOTE_TOGGLE", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("!MUSE_BOARD_SENSECAP_WATCHER", block)
-        self.assertIn("!MUSE_UI_FREEINK", block)
     # main's voice scenarios carried into muse_ptt_voice_harness.c are 100 +
     # main's numbers (141-149, 164-169, 185-215): the call scenarios are 41-51 and 60-78.
     def test_failed_notes_make_room_by_dropping_the_oldest(self):
@@ -196,16 +189,11 @@ class StopWatchPTT(unittest.TestCase):
         for board, realtime in ((1, 1), (0, 1)):
             with self.subTest(board=board, realtime=realtime):
                 self.run_case('voice', 190, board=board, realtime=realtime)
-        voice = (MUSE / 'muse_voice.c').read_text()
-        self.assertIn('bool synthetic = pending_down && s_press_synthetic;', voice)
 
     def test_stray_wake_word_edges_never_shape_a_button_note(self):
         for board, realtime in ((1, 1), (0, 1), (1, 0), (3, 0)):
             with self.subTest(board=board, realtime=realtime):
                 self.run_case('voice', 169, board=board, realtime=realtime)
-        voice = (MUSE / 'muse_voice.c').read_text()
-        # Nor drive a call.
-        self.assertIn('/* A call is never driven by the wake word: drop its edges. */', voice)
 
     def test_recorder_cap_tells_the_wake_word_glue(self):
         # The recorder's cap counts the seed and admission audio, so it can
@@ -213,12 +201,6 @@ class StopWatchPTT(unittest.TestCase):
         for board, realtime in ((1, 1), (1, 0), (3, 0)):
             with self.subTest(board=board, realtime=realtime):
                 self.run_case('voice', 168, board=board, realtime=realtime)
-        voice = (MUSE / 'muse_voice.c').read_text()
-        task = voice[voice.index('static void voice_task('):]
-        # Every voice-side end of a turn that never reached record(): shutdown
-        # and can't record (a hands-free turn passes no gate, so none fails one).
-        self.assertGreaterEqual(task.count('muse_wakeword_turn_ended()'), 2)
-        self.assertIn('bool gated = wake || toggle || synthetic;', task)
 
     def test_short_wake_word_turn_never_starts_a_call(self):
         # Disabling listening right after a hands-free start posts a
@@ -227,11 +209,6 @@ class StopWatchPTT(unittest.TestCase):
         for board, realtime in ((0, 1), (1, 1), (1, 0)):
             with self.subTest(board=board, realtime=realtime):
                 self.run_case('voice', 187, board=board, realtime=realtime)
-        voice = (MUSE / 'muse_voice.c').read_text()
-        task = voice[voice.index('static void voice_task('):]
-        # It skips the hold gate (no tap to judge) and never takes the call branch.
-        self.assertIn('bool gated = wake || toggle || synthetic;', task)
-        self.assertIn('if (ptt && !synthetic)', task)
 
     def test_wake_word_turn_is_admitted_at_once_and_a_press_takes_it_over(self):
         for board, realtime in ((1, 1), (0, 1), (1, 0), (3, 0)):

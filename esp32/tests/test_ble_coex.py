@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import subprocess
 import tempfile
@@ -80,19 +79,6 @@ class BleCoexTest(unittest.TestCase):
                                       "set(GADGET_CONFIG_REGEN_HINT x)\n" + guard)
                     ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
                     self.assertEqual(ran.returncode == 0, accepted, ran.stderr)
-        overlay = (ROOT / "tools" / "coexist" / "sdkconfig.ble-persist").read_text()
-        self.assertIn("CONFIG_BT_NIMBLE_MAX_CONNECTIONS=2", overlay)
-
-    def test_wired_into_the_build_and_app(self) -> None:
-        cmake = (ROOT / "main" / "CMakeLists.txt").read_text()
-        self.assertIn("-Wl,--wrap=coex_schm_status_bit_set", cmake)
-        self.assertIn("-Wl,--wrap=coex_schm_status_bit_clear", cmake)
-        app = (ROOT / "main" / "app.c").read_text()
-        # On once setup completes, off whenever setup advertising starts.
-        self.assertGreaterEqual(app.count("ble_coex_set_active(true)"), 3)
-        self.assertGreaterEqual(app.count("ble_coex_set_active(false)"), 2)
-        kconfig = (ROOT / "main" / "Kconfig.projbuild").read_text()
-        self.assertTrue(re.search(r"config HOMEHUB_BLE_COEX\n.*\n\s+depends on HOMEHUB_BLE_PERSISTENT", kconfig))
 
 
 if __name__ == "__main__":

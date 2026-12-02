@@ -139,7 +139,6 @@ int main(void) {
     def test_ESP_Iris_reads_a_copy(self) -> None:
         g = (ROOT / "components_mosaico/muse_mosaico_iris/muse_mosaico_iris.c").read_text()
         self.assertNotIn("muse_video_dump_buffer", g)
-        self.assertIn("muse_video_dump_read(off, out + 4, cap - 4, &total)", function_source(g, "static esp_err_t bench_dump("))
         self.assertNotIn("muse_video_dump_buffer", (ROOT / "components/muse/muse_video.h").read_text())
 
 

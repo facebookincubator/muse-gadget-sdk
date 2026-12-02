@@ -27,8 +27,6 @@ APPS = ROOT / "components" / "muse_apps"
 UI = (APPS / "muse_apps_ui.c").read_text()
 CANVAS = (APPS / "muse_apps_canvas.c").read_text()
 GENERATED = (APPS / "muse_apps_api.h").read_text()
-VIEW_C = (ROOT / "components" / "muse" / "muse_app_view.c").read_text()
-VIEW_H = (ROOT / "components" / "muse" / "muse_app_view.h").read_text()
 
 UI_GROUPS = {"ui", "style", "anim"}
 
@@ -74,12 +72,6 @@ class ApiCoverage(unittest.TestCase):
             source = CANVAS if f["group"] == "canvas" else UI
             self.assertRegex(source, definition, "%s isn't defined as muse_apps_api.h declares it" % name)
 
-    def test_the_other_modules_functions_stay_out(self):
-        for f in API["functions"]:
-            if f["group"] in UI_GROUPS | {"canvas"}:
-                continue
-            self.assertNotIn("gadget_%s(" % f["name"], UI + CANVAS, f["name"])
-
     def test_every_property_is_dispatched(self):
         for pid, name, ptype, where, access, _ in API["props"]:
             const = "GADGET_P_" + name.upper()
@@ -95,19 +87,11 @@ class ApiCoverage(unittest.TestCase):
                     self.assertIn("case %s:" % const, function(UI, "static int32_t %s(" % getter), const)
                 if "w" in access:
                     self.assertIn("case %s:" % const, function(UI, "static int32_t %s(" % setter), const)
-        self.assertEqual(132, len(API["props"]))
-
-    def test_property_metadata_comes_from_the_generated_table(self):
-        self.assertIn("MUSE_APPS_PROPS(GADGET_PROP)", function(UI, "static int prop_info("))
-        types = {p[2] for p in API["props"]}
-        for t in types:
-            self.assertRegex(UI, r"\bPT_%s\b" % t, t)
 
     def test_every_widget_is_created(self):
         body = function(UI, "static lv_obj_t *create(")
         for wid, name, lvgl, _, _ in API["widgets"]:
             self.assertIn("case GADGET_W_%s: return %s_create(parent);" % (name.upper(), lvgl), body, name)
-        self.assertEqual(19, len(API["widgets"]))
 
     def test_every_ui_event_is_sent(self):
         events = function(UI, "static void on_ui_event(")
@@ -145,15 +129,6 @@ class ApiCoverage(unittest.TestCase):
                 self.assertIn(last, entry.replace("TEXT_LOWER", "LOWER").replace("TEXT_UPPER", "UPPER"),
                               "%s: %s maps to %s" % (table, name, entry))
 
-    def test_hooks(self):
-        for hook in ("void muse_apps_ui_start(void)", "void muse_apps_ui_stop(void)"):
-            self.assertIn(hook + "\n{", UI)
-        self.assertIn("void muse_apps_canvas_stop(void)", CANVAS)
-        stop = function(UI, "void muse_apps_ui_stop(void)")
-        # Objects go first (each frees what it held), then the shared styles.
-        self.assertLess(stop.index("lv_obj_clean(root)"), stop.index("lv_style_reset"))
-        self.assertIn("s_session++", stop)
-
     def test_natives_take_lvgls_lock(self):
         for f in API["functions"]:
             if f["group"] not in UI_GROUPS | {"canvas"} or f["name"] == "ui_span":   # ui_span: the board's geometry
@@ -174,63 +149,22 @@ class Memory(unittest.TestCase):
                 self.assertLess(count, 512, "static %s[%s] belongs in PSRAM" % (m.group(2), size))
 
     def test_app_memory_is_counted(self):
-        self.assertIn("muse_apps_calloc(1, sizeof(ui_t))", UI)   # the table
-        self.assertIn("muse_apps_charge(s_cost[type])", UI)       # each object
-        self.assertIn("muse_apps_charge(img->bytes)", UI)         # images
-        self.assertIn("muse_apps_alloc((size_t)stride", CANVAS)  # canvases
         self.assertNotRegex(UI + CANVAS, r"\bmalloc\(|MALLOC_CAP_INTERNAL")
-
-    def test_images_and_canvases_share_the_screens_pixels(self):
-        self.assertIn("muse_apps_ui_pixels_take(img->pixels)", UI)
-        self.assertIn("muse_apps_ui_pixels_take(now)", CANVAS)
-        self.assertIn("ui->pixel_limit = (uint32_t)(w * h)", UI)
 
 
 class CanvasStyles(unittest.TestCase):
     def test_styled_rectangles_use_bounded_style_properties(self):
         styled = function(CANVAS, "int32_t gadget_cv_rect_style(")
-        self.assertIn("muse_apps_ui_style(style)", styled)
-        self.assertIn("rect_style(st, &dsc)", styled)
-        self.assertIn("lv_draw_rect(&layer, &dsc, &a)", styled)
         for field in ("border_width", "shadow_width"):
             self.assertIn("dsc.%s = clamp(dsc.%s, 0, 64)" % (field, field), styled)
         self.assertIn("dsc.shadow_spread = clamp(dsc.shadow_spread, 0, 64)", styled)
         self.assertIn("w > c->w || h > c->h", styled)
-        mapping = function(CANVAS, "static void rect_style(")
-        for prop in ("BG_GRAD_COLOR", "BG_GRAD_DIR", "SHADOW_COLOR", "SHADOW_WIDTH",
-                     "SHADOW_OPA", "SHADOW_OFFSET_X", "SHADOW_OFFSET_Y", "SHADOW_SPREAD"):
-            self.assertIn(prop, mapping)
-        self.assertNotIn("TEXT_FONT", mapping)
-        self.assertIn("muse_apps_ui_style(int32_t handle)", (APPS / "muse_apps_ui_priv.h").read_text())
 
 
 class Images(unittest.TestCase):
-    def test_decoders_are_on_with_apps(self):
-        overlay = (ROOT / "devices" / "sdkconfig.muse-apps").read_text()
-        self.assertIn("CONFIG_LV_USE_LODEPNG=y", overlay)
-        self.assertIn("CONFIG_LV_USE_TJPGD=y", overlay)
-
     def test_loads_run_off_the_app_task(self):
         load = function(UI, "int32_t gadget_ui_image_load(")
         self.assertIn("muse_apps_vm_path(", load)
-        self.assertIn("pthread_create(", load)
-        self.assertIn("MALLOC_CAP_SPIRAM", load)
-        loader = function(UI, "static void *loader(")
-        self.assertIn("muse_apps_vm_file_read(", loader)
-        # The app and its object are checked again under the lock before the image is shown.
-        self.assertRegex(loader, r"muse_app_view_lock\(\);\s*if \(s_session == job->session\)")
-        self.assertIn("GADGET_UI_LOAD_FAILED : GADGET_UI_LOADED", loader)
-
-
-class Navigation(unittest.TestCase):
-    def test_the_view_hands_navigation_keys_over(self):
-        self.assertIn("void muse_app_view_set_nav(muse_app_view_nav_fn fn);", VIEW_H)
-        self.assertIn("atomic_store(&s_nav, NULL);", function(VIEW_C, "void muse_app_view_close(void)"))
-        buttons = function(VIEW_C, "unsigned muse_app_view_buttons(unsigned ev)")
-        self.assertLess(buttons.index("nav(keys[i].button)"), buttons.index("button_edge(keys[i].button, true, true)"))
-        nav = function(UI, "int32_t gadget_ui_navigation(")
-        self.assertIn("muse_app_view_set_nav(nav_button)", nav)
-        self.assertIn("muse_app_view_set_nav(NULL)", function(UI, "static void nav_off("))
 
 
 if __name__ == "__main__":

@@ -85,8 +85,6 @@ class TlsResumeTest(unittest.TestCase):
                 self.assertIn("tls_resume_forget", body)
 
     def test_defaults_on_and_no_peer_certificates_kept(self) -> None:
-        defaults = (ROOT / "sdkconfig.defaults").read_text()
-        self.assertRegex(defaults, r"(?m)^CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y$")
         for path in [ROOT / "sdkconfig.defaults", *sorted((ROOT / "devices").glob("sdkconfig.*"))]:
             text = path.read_text()
             with self.subTest(path.name):

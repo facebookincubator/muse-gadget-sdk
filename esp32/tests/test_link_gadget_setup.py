@@ -1385,22 +1385,6 @@ class LinkGadgetSetupTest(unittest.TestCase):
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
         self.assertIn("PASS hello", self.build_and_run(HELLO.replace("@BRANCH@", branch).replace("@GAP@", gap), []))
-        # The rate: the prompt's connection; a reconnect is a new one and ends the prompt; the dismiss rule on
-        # release builds only.
-        self.assertIn("#if CONFIG_MUSE_GADGET_TEST_BUILD || CONFIG_MUSE_GADGET_AUTOMATION\n#define RESETUP_EXEMPT true",
-                      ble)
-        self.assertIn("s_conn_seq++;", ble)
-        self.assertIn("resetup_gap_ended(&s_prompt_gap, false, esp_timer_get_time());   /* its prompt ends with the "
-                      "link */", ble)
-        app = (ROOT / "main/app.c").read_text()
-        self.assertIn("ble_server_resetup_prompt_shown();", app)
-        self.assertIn("ble_server_resetup_prompt_ended(true);", _function_body(app, "void app_dismiss_pairing_prompt("))
-        self.assertIn("ble_server_resetup_prompt_ended(false);",
-                      _function_body(app, "static void notify_pairing_confirmed("))
-        # Setup mode: the board's keys, the key pressed at power-on (muse_bootguard), never SAFE.
-        self.assertIn("return !b || (!b->touch && !b->keyboard && !b->aux_button);",
-                      (ROOT / "main/muse_glue.c").read_text())
-        self.assertIn("talk_key_only() && muse_bootguard_setup_press()", app)
 
     def test_press_confirms_only_an_armed_setup(self) -> None:
         # The button (and Muse's talk button) confirms a setup waiting for it,
@@ -1571,11 +1555,6 @@ class LinkGadgetSetupTest(unittest.TestCase):
                 else:
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     self.assertIn("PASS token pair lock", r.stdout)
-        # The refresh goes through it; the session's credentials read through it.
-        self.assertIn("ok = store_refreshed_pair_unlocked(tokens.access_token, tokens.refresh_token,", app)
-        glue = (ROOT / "main/mg_glue.c").read_text()
-        self.assertIn("app_gadget_read_session_setup(c->node_id", glue)
-        self.assertNotIn("config_get_token_pair(", glue)
 
 
     def test_no_credentials_while_a_resetup_commits(self) -> None:

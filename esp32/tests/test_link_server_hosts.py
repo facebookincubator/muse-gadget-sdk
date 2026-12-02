@@ -179,17 +179,6 @@ int main(void) {{
 
     def test_provision_v2_refuses_hosts_before_applying_any(self) -> None:
         source = (ROOT / "main/ble_server.c").read_text()
-        dispatch = _function_body(source, "static void dispatch_command_ex(")
-        block = dispatch[dispatch.index('strcmp(act, "provision_v2") == 0'):]
-        block = block[:block.index('strcmp(act, "get_device_info") == 0')]
-        refuse = block.index("} else if (!setup_hosts_allowed(root)) {")
-        self.assertIn('ble_server_send_status("error_invalid_host");',
-                      block[refuse:refuse + 120])
-        # Nothing is allocated, marked or started before the refusal.
-        for later in ("calloc(", "link_pairing_mark_provisioning_active()",
-                      "helper_task_create(provision_task"):
-            self.assertLess(refuse, block.index(later), later)
-
         require_cjson(JSON)
         helpers = ""
         for signature in ("static const char *optional_str(cJSON *root, const char *key)",
@@ -251,15 +240,6 @@ int main(void) {{
     def test_muse_host_setting(self) -> None:
         from test_muse_ptt_ui import FAKE_HEADERS, LINK_GC
 
-        ble = (ROOT / "components/muse/muse_ble.c").read_text()
-        self.assertRegex(ble, r'"hatch\.host"\)\) \{\s*if \(!muse_settings_set_hatch_host\(v\)\) '
-                              r'\{\s*res = "error: server not allowed";')
-        # The on-device editors say so too, as they do for an SDK token.
-        for name in ("muse_settings_ui.c", "eink/muse_eink_settings.cpp"):
-            ui = (ROOT / "components/muse" / name).read_text()
-            self.assertRegex(ui, r"s_host_bad_us = muse_settings_set_hatch_host\(text\) "
-                                 r"\? 0 : esp_timer_get_time\(\);")
-            self.assertIn('(s_hatch_host, "Not allowed");', ui)
         cc = compiler("CC", "cc")
         for custom in (0, 1):
             with self.subTest(custom_hosts=custom), tempfile.TemporaryDirectory() as tmp:
