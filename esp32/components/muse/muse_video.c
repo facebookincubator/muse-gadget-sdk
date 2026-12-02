@@ -3564,15 +3564,24 @@ static bool start_tasks_locked(void)
     if (s_dec_task && s_show_task) {
         return true;
     }
-    if (!s_frames) {
-        static esp_timer_handle_t watch;
+    /* Each piece on its own: one that failed is tried again at the next start, the rest kept. */
+    static esp_timer_handle_t watch;
+    if (!watch) {
         const esp_timer_create_args_t wa = { .callback = stuck_check, .name = "video_watch" };
         if (esp_timer_create(&wa, &watch) == ESP_OK) {
             esp_timer_start_periodic(watch, 1000000);
+        } else {
+            watch = NULL;
         }
+    }
+    if (!s_frames) {
         s_frames = xQueueCreate(5, sizeof(int));   /* two pictures, a still patch and a mic ring repaint */
-        s_slots = xSemaphoreCreateCounting(2, 2);
         muse_mic_ring_set_listener(on_ring);
+    }
+    if (!s_slots) {
+        s_slots = xSemaphoreCreateCounting(2, 2);
+    }
+    if (!s_au) {
         s_au = heap_caps_malloc(AU_MAX, BIG_CAPS);
     }
     if (!s_frames || !s_slots || !s_au) {

@@ -629,8 +629,7 @@ static void on_clear(mg_session_t *s, const uint8_t *p, size_t n)
             send_error(s, mg_error_code_invalid_length);   /* not the whole counter */
             return;
         }
-        if (total != MG_SESSION_CLEAR_SEALED || s->clr_pending || s->clr_erasing || s->clearing
-            || !counter_ok(s, rd_be32(rest))) {
+        if (total != MG_SESSION_CLEAR_SEALED || clear_taken(s) || !counter_ok(s, rd_be32(rest))) {
             send_error(s, mg_error_code_invalid_value);
             return;
         }
@@ -1774,9 +1773,9 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     }
     const uint8_t *p = a + 1;
     size_t pn = n - 1;
-    if ((s->clearing || s->clr_erasing) && a[0] != mg_session_hello && a[0] != mg_session_credit) {
+    if (clear_taken(s) && a[0] != mg_session_hello && a[0] != mg_session_credit && a[0] != mg_session_data) {
         /* The session ends once the clear's answer is out. Credit still counts: the answer, or the data message
-         * part way out before it, may be waiting for it. */
+         * part way out before it, may be waiting for it. Data is refused at its end, its credit back (on_data). */
         send_error(s, mg_error_code_invalid_value);
         mg_session_pump(s);
         return;
@@ -1930,7 +1929,7 @@ typedef struct {
     const char *p, *end;
     int depth;
     uint64_t expires;   /* the update's access_expires_at (0: none) */
-    bool expires_seen;
+    bool expires_seen, access_seen, refresh_seen;
 } jr_t;
 
 static const char EXP_KEY[] = "access_expires_at";
@@ -2181,9 +2180,12 @@ static bool jr_members(jr_t *r, bool object, char *access, char *refresh, size_t
             jr_ws(r);
         }
         if (into) {
-            /* The last of a repeated key wins, as in most readers. */
             bool fits = false;
-            *got = false;
+            bool *seen = into == access ? &r->access_seen : &r->refresh_seen;
+            if (*seen) {
+                return false;   /* a duplicate: invalid_value, as layer 2 */
+            }
+            *seen = true;
             if (r->p < r->end && *r->p == '"') {
                 if (!jr_string(r, into, cap, &fits)) {
                     return false;
@@ -2244,7 +2246,7 @@ static bool jr_value(jr_t *r)
 bool mg_session_parse_update(const char *json, size_t len, char *access, char *refresh, size_t cap,
                              uint64_t *expires)
 {
-    jr_t r = { json, json + len, 0, 0, false };
+    jr_t r = { json, json + len, 0, 0, false, false, false };
     bool got_a = false, got_r = false;
     access[0] = refresh[0] = '\0';
     if (expires) {

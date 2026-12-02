@@ -1016,7 +1016,10 @@ static void on_session_clear(const uint8_t *p, size_t len)
 
 		p += 4;
 		len -= 4;
-		if (s.clr_open || total != sizeof(s.clr_in)) {
+		if (s.clr_open || s.clr_erased || total != sizeof(s.clr_in)) {
+			/* One clear per session: a second, even while the first's
+			 * answer waits or goes out, is refused (its counter
+			 * untouched), so no answer is sealed twice. */
 			s.clr_open = false;
 			error(mg_error_code_invalid_value);
 			return;
@@ -1465,8 +1468,10 @@ static void on_data(const uint8_t *p, size_t len)
 		drop_in(len);
 		return;
 	}
+	/* Every fragment of a sealed message carries the flag (mgcommands.h). */
 	if (len == 0 || s.in_got + len > s.in_total ||
-	    !!(flags & mg_session_flag_last) != (s.in_got + len == s.in_total)) {
+	    !!(flags & mg_session_flag_last) != (s.in_got + len == s.in_total) ||
+	    (s.sealed && !(flags & mg_session_flag_sealed))) {
 		error(mg_error_code_invalid_value);
 		drop_in(len);
 		return;
@@ -1620,8 +1625,8 @@ int mg_vm_session_sendv(const struct mg_vm_iov *iov, size_t n)
 	for (size_t i = 0; i < n; i++) {
 		total += iov[i].n;
 	}
-	if (!s.open || s.clr_out_len) {
-		return -ENOTCONN;
+	if (!s.open || s.clr_erased) {
+		return -ENOTCONN; /* a sealed clear ends the session: its answer's counter is the last */
 	}
 	/* Sealed: sealed whole when queued, in the order
 	 * sent, under the next device counter (shared with the credentials);

@@ -1479,6 +1479,46 @@ class PastTheLength(EspServerBase):
                 self.servers.remove(srv)
 
 
+class UploadKeys(EspServerBase):
+    """An upload request that repeats off, len, sha or data, or carries one of them in another type, is refused by the
+    front and the core alike, as Zephyr's gate refuses it (smp/VENDORED.md; zephyr/src/mg_ota_policy.h): rc 3 from the
+    core on a proven link, rc 11 from the front on a link that needs the press, nothing started either way. Before,
+    each took its own reading of such a request (the core the last of a repeated key, the front the first SHA-256 or
+    a sticky bad one), so the upload the core took was not the one the front checked. The well-formed request then
+    goes."""
+
+    @staticmethod
+    def body(*pairs) -> bytes:
+        return bytes([0xa0 + len(pairs)]) + b"".join(sl.cbor_encode(k) + sl.cbor_encode(v) for k, v in pairs)
+
+    def test_refused_by_front_and_core(self) -> None:
+        env = envelope("6.0.0", 3000, seed=61)
+        sha, n, d = hashlib.sha256(env).digest(), len(env), env[:200]
+        bad = {
+            "sha twice, a bad one first": [("off", 0), ("len", n), ("sha", b"\0"), ("sha", sha), ("data", d)],
+            "sha twice, a bad one last": [("off", 0), ("len", n), ("sha", sha), ("sha", b"\0"), ("data", d)],
+            "sha as text": [("off", 0), ("len", n), ("sha", "x" * 32), ("data", d)],
+            "off twice": [("off", 0), ("off", 0), ("len", n), ("sha", sha), ("data", d)],
+            "len twice": [("off", 0), ("len", n), ("len", n), ("sha", sha), ("data", d)],
+            "data twice": [("off", 0), ("len", n), ("sha", sha), ("data", d), ("data", d)],
+            "len as bytes": [("off", 0), ("len", b"\0\0"), ("sha", sha), ("data", d)],
+        }
+        for mode, rc in (("proven", 3), ("gate", 11)):
+            with self.subTest(mode=mode):
+                srv = self.server("--auth", "proven") if mode == "proven" else self.server("--gate")
+                lk = srv.link(247)
+                for name, pairs in bad.items():
+                    rsp = NestingDepth.ask(self, srv, lk, NestingDepth.request(2, 1, 1, self.body(*pairs)))
+                    self.assertEqual(rsp, {"rc": rc}, name)
+                    st = lk.status()
+                    self.assertFalse(st["ota_open"] or st["claimed"], name)
+                if mode == "proven":
+                    good = self.body(("off", 0), ("len", n), ("sha", sha), ("data", d))
+                    self.assertEqual(NestingDepth.ask(self, srv, lk, NestingDepth.request(2, 1, 1, good)).get("off"), 200)
+                srv.stop()
+                self.servers.remove(srv)
+
+
 class NoRollbackBootloader(EspServerBase):
     """A unit whose bootloader was built without rollback: proven on its first
     test boot, then every commit says permanent."""

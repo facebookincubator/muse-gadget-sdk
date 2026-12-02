@@ -157,14 +157,15 @@ static bool key_is(const uint8_t *k, size_t kn, const char *name)
     return kn == strlen(name) && !memcmp(k, name, kn);
 }
 
-/* An upload's body: off, len, sha and data (the rest skipped). */
+/* An upload's body: off, len, sha and data (the rest skipped). False for one the core refuses too (smp/mg_smp.c
+ * parse_req): off or len not an unsigned integer, sha or data not a byte string, or any of them twice. */
 static bool read_upload(const uint8_t *body, size_t n, muse_update_req_t *r, const uint8_t **data, bool *has_off,
                         bool *has_len, bool *has_data, bool *sha_bad)
 {
     cbor_t c = { body, n, 0 };
     uint8_t major;
     uint64_t arg;
-    bool indef;
+    bool indef, has_sha = false;
     if (!head(&c, &major, &arg, &indef) || major != 5) {
         return false;
     }
@@ -188,25 +189,28 @@ static bool read_upload(const uint8_t *body, size_t n, muse_update_req_t *r, con
         if (!head(&c, &vm, &v, &vi)) {
             return false;
         }
-        if ((key_is(key, kl, "off") || key_is(key, kl, "len")) && vm == 0) {
-            if (v > UINT32_MAX) {
+        bool off = key_is(key, kl, "off"), len = key_is(key, kl, "len");
+        bool sha = key_is(key, kl, "sha"), dat = key_is(key, kl, "data");
+        if (off || len) {
+            bool *seen = off ? has_off : has_len;
+            if (vm != 0 || *seen || v > UINT32_MAX) {
                 return false;
             }
-            if (key_is(key, kl, "off")) {
+            *seen = true;
+            if (off) {
                 r->off = (uint32_t)v;
-                *has_off = true;
             } else {
                 r->id.len = (uint32_t)v;
-                *has_len = true;
             }
-        } else if ((key_is(key, kl, "sha") || key_is(key, kl, "data")) && vm == 2 && !vi) {
-            if (v > c.n - c.i) {
+        } else if (sha || dat) {
+            bool *seen = sha ? &has_sha : has_data;
+            if (vm != 2 || vi || *seen || v > c.n - c.i) {
                 return false;
             }
-            if (key_is(key, kl, "data")) {
+            *seen = true;
+            if (dat) {
                 *data = c.b + c.i;
                 r->n = (uint32_t)v;
-                *has_data = true;
             } else if (v == 32) {
                 memcpy(r->id.sha, c.b + c.i, 32);
                 r->id.has_sha = true;

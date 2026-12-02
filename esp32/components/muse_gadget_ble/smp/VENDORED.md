@@ -70,7 +70,7 @@ this note and the hashes below. `tests/test_mg_smp.py` runs the ESP32 configurat
 
 ## Local changes
 
-One local change, until a release of the core carries it:
+Two local changes, until a release of the core carries them:
 
 - `mg_smp.c` `h_upload`: a request the `may_change`/`may_upload` hooks allowed marks the transfer as this
   connection's (`F_XAUTH`, after which its chunks, the state write and the reset ask no hook) only once the core
@@ -78,6 +78,11 @@ One local change, until a release of the core carries it:
   core then refused (a missing field, a short len, a committed upload) still left the mark. Found with a
   request-smuggling report (the front now never forwards the bytes of a request it can't hold, see
   `../mg_smp_front.c`).
+- `mg_smp.c` `parse_req`: a request repeating `off`, `len`, `sha` or `data`, or carrying one of them in another type
+  (`off`/`len` not an unsigned integer, `sha`/`data` not a definite byte string), is answered rc 3 (EINVAL) with
+  nothing changed; smp-v11 took the last of a repeated key and skipped one of another type, while the front read the
+  same request differently. On a link that needs the press the front (`../mg_smp_front.c` `read_upload`) refuses them
+  first (rc 11), as Zephyr's gate does (`zephyr/src/mg_ota_policy.h` `mg_upd_parse`).
 
 The smuggling fix here is a local change until the smp-v12.1 re-vendor: the core's smp-v12.1 release fixes
 the same reports in the core itself (it carries only the upload an allowed request starts, and never parses the rest
@@ -86,7 +91,7 @@ unasked state write names the carried upload", waits for the re-vendor). Until t
 v12.1's "carry only the upload an allowed request starts" on links the press opened (`../mg_smp_front.c`
 `mg_smp_front_gate`).
 
-The `mg_smp.c` line below is smp-v11's: this copy's code differs from it by that change.
+The `mg_smp.c` line below is smp-v11's: this copy's code differs from it by those changes.
 
 ## Code hashes
 

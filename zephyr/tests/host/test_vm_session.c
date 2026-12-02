@@ -2850,6 +2850,34 @@ static void test_sealed_first_fragment(void)
 	host_notes_clear();
 	vm_send_json("{\"method\":\"link.heartbeat\"}");
 	CHECK(!had_error(mg_error_code_invalid_value) && !had_error(mg_error_code_insecure));
+
+	/* A later fragment of a sealed message without the flag: the message
+	 * is dropped (invalid_value, its bytes given back), as every fragment
+	 * of a sealed message carries it. */
+	static uint8_t c[600], m[700], sb[800];
+	static char j[400];
+	uint8_t f[260];
+	size_t first = host_mtu - 3 - MG_SESSION_FIRST_HEADER;
+
+	memset(sb, 'a', 300);
+	snprintf(j, sizeof(j), "{\"method\":\"link.heartbeat\",\"p\":\"%.300s\"}", (const char *)sb);
+	size_t n = vm_chunk(1, c, control(j, c), m, sizeof(m)), total = n + MGSEAL_OVERHEAD;
+
+	memcpy(&sb[4], m, n);
+	CHECK(mgseal_seal(&hs_keys, MGSEAL_DIR_CLIENT, hs_cctr++, sb, n) == MGSEAL_OK);
+	CHECK(total > first && total - first <= host_mtu - 3 - MG_SESSION_DATA_HEADER);
+	f[0] = mg_command_session;
+	f[1] = mg_session_data;
+	f[2] = mg_session_flag_first | mg_session_flag_sealed;
+	put32((uint32_t)total, &f[3]);
+	memcpy(&f[MG_SESSION_FIRST_HEADER], sb, first);
+	write(f, MG_SESSION_FIRST_HEADER + first);
+	host_notes_clear();
+	f[2] = mg_session_flag_last;
+	memcpy(&f[MG_SESSION_DATA_HEADER], &sb[first], total - first);
+	write(f, MG_SESSION_DATA_HEADER + total - first);
+	CHECK(had_error(mg_error_code_invalid_value));
+	CHECK(credit_given() == total);
 }
 
 #if defined(CONFIG_MG_SESSION_SEALED_CLEAR)
@@ -2954,6 +2982,14 @@ static void test_sealed_clear(void)
 	host_notes_clear();
 	sealed_clear(0, hs_cctr++, false);
 	CHECK(!mg_setup_store_complete() && clear_answer(&ctr) == -1);
+	/* A second clear while the answer waits: refused, its counter
+	 * untouched, nothing erased or sealed again (an erase failing now
+	 * would answer [0]). */
+	host_notes_clear();
+	host_settings_fail_delete(1);
+	sealed_clear(0, hs_cctr, false);
+	host_settings_fail_delete(0);
+	CHECK(last_error(mg_error_code_invalid_value) && clear_answer(&ctr) == -1);
 	credit(4096);
 	host_advance(0);
 	CHECK(clear_answer(&ctr) == 1 && ctr == 2); /* 0 credentials, 1 the POST */
@@ -2961,6 +2997,21 @@ static void test_sealed_clear(void)
 	credit(4096);
 	host_advance(0);
 	CHECK(host_nnotes == 0 || last_error(mg_error_code_invalid_value)); /* ended */
+
+	/* The answer out on the next device counter, the session's end still
+	 * queued: nothing else is sealed (on that counter or any other). */
+	connect_fresh(247, true, true, true);
+	hello(65536, 65536);
+	state(mg_session_state_open, 1);
+	host_advance(0);
+	host_notes_clear();
+	sealed_clear(0, hs_cctr++, false);
+	CHECK(clear_answer(&ctr) == 1);
+	static const uint8_t one[1] = {1};
+	struct mg_vm_iov iov = {one, sizeof(one)};
+
+	CHECK(mg_vm_session_sendv(&iov, 1) == -ENOTCONN);
+	host_advance(0);
 
 	/* A clear whose first fragment arrives mid credentials_update: busy,
 	 * its counter used; the next one, on the next counter, goes. */

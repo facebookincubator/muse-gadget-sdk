@@ -456,6 +456,18 @@ static void test_queue(void)
         CHECK(mg_queue_mount(&e, &store) && e.count == 3 && !e.dirty && e.end == w.end);
         CHECK(mg_queue_read(&e, 1, 0, b2, sizeof(b2)) && memcmp(b2, clip, sizeof(b2)) == 0);
         printf("queue mount read error: the clips before it kept, none written over the unread rest\n");
+
+        /* A damaged length that would wrap 32 bits to just past its own header: the log ends before that clip (no
+         * clip of it, nothing written over it until a clear). */
+        uint32_t at = mg_queue_clip(&e, 1)->offset;
+        uint8_t saved[4];
+        memcpy(saved, &flash[at + 4], 4);
+        uint32_t wrap = 4u - MG_QUEUE_HEADER2_SIZE;   /* at + 24 + wrap == at + 4 (mod 2^32) */
+        for (int i = 0; i < 4; i++) {
+            flash[at + 4 + i] = (uint8_t)(wrap >> (8 * i));
+        }
+        CHECK(mg_queue_mount(&e, &store) && e.count == 1 && e.end == at && e.dirty && !mg_queue_fits(&e, 10));
+        memcpy(&flash[at + 4], saved, 4);
     }
 }
 

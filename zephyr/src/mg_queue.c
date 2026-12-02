@@ -144,6 +144,10 @@ static int scan(void)
 	nclips = 0;
 	while (off + HDR <= cap) {
 		if (flash_area_read(fa, off, h, sizeof(h))) {
+			/* Unread, not proven blank: full until a clear (which
+			 * then erases all of it), so no clip is written over
+			 * what may lie past here. */
+			tail = cap;
 			return -EIO;
 		}
 		if (all_erased(h, HALF)) {

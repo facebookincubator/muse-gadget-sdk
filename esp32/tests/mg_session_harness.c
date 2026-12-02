@@ -1254,10 +1254,18 @@ static void test_sealed_clear(void)
     notify_budget = 0;
     s_clear(0, false);
     CHECK(proof_clears == 1 && proto.session.clr_due && proto.session.hello);   /* erased; the answer waits */
-    notify_budget = -1;
+    /* A second clear while the answer waits: refused, nothing erased again, one answer on one counter. */
     nnotes = 0;
+    s_clear(0, false);
+    CHECK(proof_clears == 1 && proto.session.clr_due);
+    notify_budget = -1;
     pump_all();
     CHECK(!proto.session.hello && !proto.session.clr_due && is_clear_answer(0, 1));
+    bool refused2 = false;
+    for (int i = 0; i < nnotes; i++) {
+        refused2 = refused2 || is_error(i, mg_error_code_invalid_value);
+    }
+    CHECK(refused2 && proof_clears == 1);
 
     /* A release image (sealed_clear off): no cap bit, the token_proof clear as before; the sealed clear taken too. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
