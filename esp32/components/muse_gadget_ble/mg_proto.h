@@ -61,6 +61,11 @@ bool mg_tp_account(mg_tp_count_t *c, const uint8_t *buf, size_t len, uint32_t no
 /* [device_action, throughput_test, 0, bytes, packets, ms, gaps]: 19 bytes. */
 #define MG_TP_REPORT_LEN 19
 #define MG_INLQ_MAX 8                   /* in-line answers kept for room (inlq) */
+#define MG_TP_RUNS 4                    /* throughput runs remembered by arrival (tp.runs) */
+typedef struct {
+    uint32_t from, to;                  /* the arrivals of its start and its end (UINT32_MAX: running) */
+    uint8_t dir;                        /* mg_throughput_test_t; 0: none */
+} mg_tp_run_t;
 #define MG_INLQ_MSG MG_TP_REPORT_LEN    /* the longest: the throughput report */
 size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN]);
 
@@ -696,7 +701,8 @@ typedef struct {
         uint32_t seq;            /* send: next sequence number */
         uint32_t stalls;         /* send runs ended because the link took nothing for MG_TP_STALL_MS */
         mg_tp_count_t c;
-        uint32_t send_from, send_to; /* the arrivals (in_seq) of the last send run's start and end */
+        mg_tp_run_t runs[MG_TP_RUNS]; /* the last runs, by the arrivals (in_seq) of their start and end */
+        uint8_t run;             /* runs[run]: the latest */
     } tp;
 
     /* The answers of commands applied in line with the Data (mg_proto_host_command) that found the reply outbox

@@ -155,12 +155,14 @@ static bool note_is(int i, mg_ch_t ch, const char *h)
     return ok;
 }
 
+static uint32_t ctl_seq;   /* each Control write numbered as it arrives, as mg_ble does */
+
 static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
 {
     uint8_t b[300];
     size_t n;
     hex(h, b, &n);
-    mg_proto_write(p, ch, b, n);
+    mg_proto_write_at(p, ch, b, n, ch == MG_CH_CONTROL ? ++ctl_seq : 0);
 }
 
 /* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_host_command names by their
@@ -172,7 +174,6 @@ static struct {
     uint32_t seq;
 } worker_q[8];
 static int worker_n;
-static uint32_t ctl_seq;   /* each Control write numbered as it arrives, as mg_ble does */
 
 static void ble_control_hex(mg_proto_t *p, const char *h)
 {
@@ -672,6 +673,14 @@ static void test_plain(void)
     ble_control_hex(&p, "4c 05 0000");
     ble_control_hex(&p, "1e 0b 00");
     CHECK(!p.tp.mode && worker_n == 1);
+    worker_run(&p);
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
+    /* ...even with another run started and stopped after it. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    ble_control_hex(&p, "4c 05 0000");
+    ble_control_hex(&p, "1e 0b 00");
+    ble_control_hex(&p, "1e 0b 01 0000");
+    ble_control_hex(&p, "1e 0b 00");
     worker_run(&p);
     CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
     /* Every clip arrives whole, byte for byte, whatever the chunk boundaries
@@ -1642,6 +1651,25 @@ static void test_throughput(void)
     CHECK(note_is(1, MG_CH_CONTROL, "19 1e 01 0400"));
     write_hex(&p, MG_CH_CONTROL, "01");               /* start_mic: busy too */
     CHECK(note_is(2, MG_CH_CONTROL, "19 01 01 0400"));
+    /* ...as it arrived: a start_mic waiting for the worker behind the test's stop (applied in line) is busy. */
+    {
+        static mg_proto_t q;
+        mg_proto_config_t qcfg = { 0 };
+        mg_proto_ops_t qops = base_ops();
+        mg_proto_init(&q, &qcfg, &qops, NULL);
+        mg_proto_connect(&q);
+        mg_proto_set_mtu(&q, 247);
+        mg_proto_subscribe(&q, MG_CH_CONTROL, true);
+        mg_proto_subscribe(&q, MG_CH_DATA, true);
+        ble_control_hex(&q, "1e 0b 02 0000");
+        ble_control_hex(&q, "01");
+        ble_control_hex(&q, "1e 0b 00");
+        CHECK(!q.tp.mode && worker_n == 1);
+        int before = nnotes;
+        worker_run(&q);
+        CHECK(nnotes == before + 1 && note_is(-1, MG_CH_CONTROL, "19 01 01 0400"));
+        mg_proto_disconnect(&q);
+    }
     for (int tick = 0; tick < 300 && mg_proto_transfer_active(&p); tick++) {
         notify_budget = 4;    /* the stack takes four per round, like a connection event */
         mg_proto_pump(&p);
@@ -1840,6 +1868,23 @@ static void test_throughput(void)
         }
     }
     CHECK(cdt >= 0 && first_data > cdt && data_bad == 0);
+    /* A send start with no room even to keep its change_data_type is busy (counted, never expected). */
+    ble_control_hex(&p, "1e 0b 00");
+    notify_fails = false;
+    mg_proto_capture_pump(&p);
+    backpressure(&p, 2);
+    for (int i = 0; i < MG_INLQ_MAX; i++) {
+        ble_control_hex(&p, "08");   /* invalid_length, kept */
+    }
+    CHECK(p.inlq.n == MG_INLQ_MAX);
+    uint32_t inl_dropped = p.inlq.dropped;
+    ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(!p.tp.mode && p.inlq.dropped == inl_dropped + 1);
+    notify_fails = false;
+    mg_proto_capture_pump(&p);
+    CHECK(!p.inlq.n);
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    CHECK(mg_proto_transfer_active(&p));
     /* Then every answer waits, in arrival order: the stop's report, nothing for a receive start, a busy for each
      * start after it. */
     clear_notes();
@@ -5608,8 +5653,9 @@ static void test_inline_under_backpressure(void)
     /* In the transport's order, a selector right behind a second stream's start goes first (the start waits for
      * the worker): the start keeps it. Audio after video, then video after audio, then both starts waiting with
      * the selector behind them (each order), then a video replaced (same codec) beside audio. And a video start
-     * the display refused leaves audio alone to take Data. */
-    for (int second = 0; second < 6; second++) {
+     * the display refused leaves audio alone to take Data; a stream replaced alone keeps Data; a framed selection
+     * made again behind queued stops and starts stays. */
+    for (int second = 0; second < 9; second++) {
         static mg_proto_t p;
         full_proto(&p);
         proof_have_key = false;
@@ -5639,6 +5685,28 @@ static void test_inline_under_backpressure(void)
             ble_control_hex(&p, "08 18");
             worker_run(&p);
             CHECK(p.video.active && mg_play_active(p.cfg.play) && p.rx_type == 0x18);
+        } else if (second == 6 || second == 7) {
+            const char *start = second == 6 ? "1d 02 02 01 06 02 803e0000" : "84 02 03 01 18 02 e800 03 e800";
+            write_hex(&p, MG_CH_CONTROL, start);
+            write_hex(&p, MG_CH_CONTROL, start);   /* replaces it */
+            CHECK(p.rx_type == (second == 6 ? 0x06 : 0x18));
+            if (second == 6) {
+                uint32_t audio0 = mg_play_received(p.cfg.play);
+                mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+                CHECK(mg_play_received(p.cfg.play) - audio0 == 64);
+            }
+        } else if (second == 8) {
+            write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");
+            write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+            write_hex(&p, MG_CH_CONTROL, "08 1e");
+            CHECK(p.framed);
+            ble_control_hex(&p, "1d 03 01");
+            ble_control_hex(&p, "84 03 01");
+            ble_control_hex(&p, "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "1d 02 02 01 06 02 803e0000");
+            ble_control_hex(&p, "08 1e");
+            worker_run(&p);
+            CHECK(p.framed && p.video.active && mg_play_active(p.cfg.play));
         } else if (second == 5) {
             video_refuse = true;
             write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");

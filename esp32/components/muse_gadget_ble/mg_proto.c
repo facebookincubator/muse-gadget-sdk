@@ -304,7 +304,7 @@ static bool send_control(mg_proto_t *p, const uint8_t *d, size_t n)
 void mg_proto_reply_stats(const mg_proto_t *p, mg_reply_stats_t *out)
 {
     *out = (mg_reply_stats_t){
-        .dropped = p->ctlq.dropped,
+        .dropped = p->ctlq.dropped + p->inlq.dropped,
         .held_mtu = p->ctlq.held_mtu,
         .link_refused = p->link_refused,
         .cmd_direct = p->cmdq.direct,
@@ -465,6 +465,7 @@ void mg_capture_meter_level(const mg_capture_meter_t *m, uint32_t rate_hz, mg_ca
 /* ---- client commands held while replies wait (mg_cmdq_t, mg_proto.h) ------ */
 
 static void command(mg_proto_t *p, const uint8_t *d, size_t n);
+static bool tp_ran_at_arrival(const mg_proto_t *p, bool send);
 
 /* Never held: a token proof and the device session's messages answer through outboxes of their own, and the
  * commands applied in line with the Data writes (mg_proto_host_command) mustn't wait while that Data goes ahead. */
@@ -1455,7 +1456,7 @@ static void reset_connection(mg_proto_t *p)
     /* A held live turn outlives the link, for the clip queue (asked before its format goes). */
     bool keep_held = p->capq.held_turn && MG_HELD_TURN_DROP_QUEUES && mg_proto_held_turn_queueable(p);
     p->tp.mode = 0;   /* a throughput test ends with the connection, unreported */
-    p->tp.send_from = p->tp.send_to = 0;
+    memset(p->tp.runs, 0, sizeof(p->tp.runs));
     p->inlq.n = p->inlq.head = 0;
     p->in_seq = p->seq_hi = p->rx_seq = 0;
     p->inl = false;
@@ -2421,7 +2422,7 @@ static void stream_abort(mg_proto_t *p, bool notify)
  * choice, a selector sent right behind it say, alone. */
 static bool rx_mine(const mg_proto_t *p)
 {
-    return !p->in_seq || p->in_seq > p->rx_seq;
+    return !p->in_seq || p->in_seq >= p->rx_seq;   /* (equal: this command's own earlier step) */
 }
 
 static void rx_route(mg_proto_t *p, uint8_t type)
@@ -4011,9 +4012,7 @@ static void cmd_audio_queue(mg_proto_t *p, const uint8_t *a, size_t n)
             send_error(p, mg_command_audio_queue, mg_error_code_proof_required);
             return;
         }
-        bool sending = p->tp.mode == mg_throughput_test_send ||
-                       (p->in_seq && p->in_seq > p->tp.send_from && p->in_seq < p->tp.send_to);
-        if (p->live || mg_proto_capture_pending(p) || sending) {
+        if (p->live || mg_proto_capture_pending(p) || tp_ran_at_arrival(p, true)) {
             /* Live push-to-talk (and what it still holds) wins over a download; a send test running as it
              * arrived has Data (its stop, applied in line, may have gone first). */
             send_error(p, mg_command_audio_queue, mg_error_code_busy);
@@ -4087,11 +4086,32 @@ size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN])
     return 19;
 }
 
+static uint32_t arrival(const mg_proto_t *p)
+{
+    return p->in_seq ? p->in_seq : p->seq_hi;
+}
+
+/* A throughput test (a send test, with send) was running as the command being handled arrived: now, or by the
+ * arrivals of the last runs' starts and ends (a stop applied in line can go before a command the worker runs). */
+static bool tp_ran_at_arrival(const mg_proto_t *p, bool send)
+{
+    if (p->tp.mode && (!send || p->tp.mode == mg_throughput_test_send)) {
+        return true;
+    }
+    for (unsigned i = 0; p->in_seq && i < MG_TP_RUNS; i++) {
+        const mg_tp_run_t *r = &p->tp.runs[i];
+        if (r->dir && (!send || r->dir == mg_throughput_test_send) && p->in_seq > r->from && p->in_seq < r->to) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Ends the running test; with report, tells the client (kept until the outbox has room, as for a stop). */
 static void tp_finish(mg_proto_t *p, bool report)
 {
-    if (p->tp.mode == mg_throughput_test_send) {
-        p->tp.send_to = p->in_seq ? p->in_seq : p->seq_hi;
+    if (p->tp.mode) {
+        p->tp.runs[p->tp.run].to = arrival(p);
     }
     if (p->tp.mode) {
         p->tp.last = p->tp.mode;
@@ -4266,15 +4286,19 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
         send_error(p, mg_command_device_action, mg_error_code_busy);
         return;
     }
+    if (dir == mg_throughput_test_send && p->inlq.n >= MG_INLQ_MAX) {
+        send_error(p, mg_command_device_action, mg_error_code_busy);   /* no room even to keep its label */
+        return;
+    }
     memset(&p->tp.c, 0, sizeof(p->tp.c));
     p->tp.mode = dir;
     p->tp.seq = 0;
     p->tp.start_ms = now_ms(p);
     p->tp.duration_ms = n >= 4 ? 1000u * (uint32_t)(a[2] | a[3] << 8) : 0;
+    p->tp.run = (uint8_t)((p->tp.run + 1) % MG_TP_RUNS);
+    p->tp.runs[p->tp.run] = (mg_tp_run_t){ .from = arrival(p), .to = UINT32_MAX, .dir = dir };
     if (dir == mg_throughput_test_send) {
         p->transfer = false;
-        p->tp.send_from = p->in_seq ? p->in_seq : p->seq_hi;
-        p->tp.send_to = UINT32_MAX;
         uint8_t m[2] = { mg_command_change_data_type, mg_data_type_throughput_test };
         send_control(p, m, sizeof(m));   /* its packets go once this is out (inlq) */
         if (p->ops.play_kick) {
@@ -4433,8 +4457,8 @@ static void cmd_start_mic(mg_proto_t *p, const uint8_t *a, size_t n)
      * format is what the device can do nearest to it, never refused. */
     mg_audio_format_t fmt;
     mg_proto_mic_format(p, codec, n >= 3 ? le16(a + 1) : 0, n >= 5 ? le16(a + 3) : 0, &fmt);
-    if (p->tp.mode) {
-        send_error(p, mg_command_start_mic, mg_error_code_busy);
+    if (tp_ran_at_arrival(p, false)) {
+        send_error(p, mg_command_start_mic, mg_error_code_busy);   /* (as it arrived: a stop may have gone first) */
         return;
     }
     if (!out_ok(p) && (!have_key(p) || p->proof.state != MG_PROOF_RESPONDED)) {
@@ -4483,7 +4507,8 @@ static void cmd_change_data_type(mg_proto_t *p, const uint8_t *d, size_t n)
      * is on. Data for a type no open stream takes is dropped (data_in). */
     uint8_t type = d[1];
     if (type == mg_data_type_framed && p->framed) {
-        return;   /* already framed: a repeated selection is a no-op (mgcommands.h) */
+        rx_route(p, p->rx_type);   /* already framed: a no-op (mgcommands.h), but chosen as it arrived */
+        return;
     }
     if (p->rx_hold) {
         /* The episode after a device end is over: what it discarded, told once. */
