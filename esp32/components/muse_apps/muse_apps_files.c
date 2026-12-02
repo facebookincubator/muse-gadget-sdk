@@ -170,8 +170,9 @@ static void sizes_unsave(const char *name, uint32_t prev)
     taskEXIT_CRITICAL(&s_sizes_mux);
 }
 
-/* A loaded file's size: any task. */
-static void sizes_note(uint32_t gen, const char *name, size_t len)
+/* A loaded file's size: any task. False if there's no room left to count it
+ * (STATE_NAMES names), or the app has stopped. */
+static bool sizes_note(uint32_t gen, const char *name, size_t len)
 {
     taskENTER_CRITICAL(&s_sizes_mux);
     state_size_t *e = gen == s_sizes_gen ? size_entry(name, true) : NULL;
@@ -180,6 +181,7 @@ static void sizes_note(uint32_t gen, const char *name, size_t len)
         e->size = e->saving ? e->size : (uint32_t)len;
     }
     taskEXIT_CRITICAL(&s_sizes_mux);
+    return e != NULL;
 }
 
 void muse_apps_files_stop(void)
@@ -277,11 +279,11 @@ static void read_run(void *arg)
     if (!result && j->state && have > j->want) {
         result = GADGET_ERR_TOO_LARGE;
     }
+    if (!result && j->state && !sizes_note(j->gen, j->name, have)) {
+        result = GADGET_ERR_LIMIT;   /* uncounted, it could take the app past state_bytes */
+    }
     if (!result) {
         result = (int32_t)have;
-        if (j->state) {
-            sizes_note(j->gen, j->name, have);
-        }
     } else if (status != MUSE_APPS_VM_CANCELLED && !(j->state && result == GADGET_ERR_NOT_FOUND)) {
         muse_apps_log("%s %s: %s %d", j->state ? "state_load" : "file_read", j->state ? j->name : j->path,
                       status > 0 ? "HTTP" : "status", status);

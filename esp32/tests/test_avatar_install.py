@@ -646,10 +646,12 @@ class SameConfiguration(unittest.TestCase):
             shutil.copyfile(f, self.root / f.relative_to(ROOT))
 
     @staticmethod
-    def status(name, ble, wifi="connected"):
-        """The board's "@status": a BLE gadget profile's has the reply queue's counts; a BLE-only one's Wi-Fi is off."""
+    def status(name, ble, wifi="connected", ble_only=None):
+        """The board's "@status": a BLE gadget profile's has the reply queue's counts, and with current firmware
+        whether it's BLE-only; a BLE-only one's Wi-Fi is off."""
         return {"board": name, "chat": True, "device": {"wifi": {"state": wifi}},
-                **({"replies": {"queued": 0}} if ble else {})}
+                **({"replies": {"queued": 0}} if ble else {}),
+                **({"ble_only": ble_only} if ble_only is not None else {})}
 
     def test_the_running_profile_is_kept(self):
         self.copy_overlays()
@@ -667,14 +669,22 @@ class SameConfiguration(unittest.TestCase):
                           (self.status(s3, True), "s3-video"), (self.status(s3, False), "s3-gadget")):
             with self.subTest(asked=asked), self.assertRaises(avatar.Stop):   # never another profile, even asked
                 avatar.running_board(st, asked)
+        # Firmware that says whether it's BLE-only tells them apart with Wi-Fi off too.
+        self.assertEqual(avatar.running_board(self.status(s3, True, "off", ble_only=False)), "s3-gadget")
+        self.assertEqual(avatar.running_board(self.status(s3, True, "off", ble_only=True)), "s3-video")
+        with self.assertRaises(avatar.Stop):   # a StopWatch BLE build with Wi-Fi switched off: none board.sh makes
+            avatar.running_board(self.status("M5Stack StopWatch", True, "off", ble_only=False))
 
     def test_the_status_says_what_the_profiles_differ_in(self):
-        # running_board reads these from "@status": "replies" only with the BLE gadget code, and Wi-Fi "off"
-        # always in a BLE-only build. The profiles' overlays set the options it compares.
+        # running_board reads these from "@status": "replies" only with the BLE gadget code, beside "ble_only";
+        # older firmware's Wi-Fi is "off" always in a BLE-only build. The profiles' overlays set the options it
+        # compares.
         status = (ROOT / "components/muse/muse_input.c").read_text()
-        replies = status.index('\\"replies\\":%s}')
+        replies = status.index('\\"ble_only\\":%s,\\"replies\\":%s}')
         self.assertGreater(replies, status.rindex("#if CONFIG_MUSE_GADGET_BLE_AUDIO", 0, replies))
         self.assertLess(replies, status.index("#else", replies))
+        only = status.rindex("#if CONFIG_MUSE_GADGET_BLE_STANDALONE", 0, replies)
+        self.assertLess(status.index('const char *ble_only = "true";', only), replies)
         wifi = (ROOT / "main/muse_glue.c").read_text()
         wifi = wifi[wifi.index("static void op_wifi_status("):]
         self.assertLess(wifi.index("#if CONFIG_MUSE_GADGET_BLE_STANDALONE"), wifi.index("out->state = MUSE_WIFI_OFF;"))
@@ -705,6 +715,14 @@ class SameConfiguration(unittest.TestCase):
                 avatar.check_config("s3-gadget")
         cfg.write_text(board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
         avatar.check_config("s3-gadget")
+        video = self.root / "build-muse-waveshare-s3-175c-ble" / "sdkconfig"   # s3-video's, video off
+        video.parent.mkdir()
+        video.write_text(board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n")
+        with self.assertRaises(avatar.Stop):
+            avatar.check_config("s3-video")
+        video.write_text(board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n"
+                         "CONFIG_MUSE_GADGET_BLE_VIDEO=y\n")
+        avatar.check_config("s3-video")
 
     def test_a_board_that_does_not_answer_gets_nothing_from_a_wrong_build(self):
         # Flashing firmware that chats onto a board that doesn't answer checks your build first.

@@ -192,9 +192,13 @@ def config(key, name):
 
 def profile_fits(st, ble_audio, standalone):
     """Whether a firmware with these BLE options ("y" or not) is one the board's "@status" could come from: BLE
-    gadget code reports "replies"; a BLE-only build reports Wi-Fi off."""
-    wifi = st.get("device", {}).get("wifi", {}).get("state")
-    return (ble_audio == "y") == ("replies" in st) and not (standalone == "y" and wifi not in (None, "off"))
+    gadget code reports "replies" and whether it's BLE-only ("ble_only"); older firmware doesn't say, but a
+    BLE-only build's Wi-Fi is always off."""
+    if (ble_audio == "y") != ("replies" in st):
+        return False
+    if "ble_only" in st:
+        return (standalone == "y") == st["ble_only"]
+    return standalone != "y" or st.get("device", {}).get("wifi", {}).get("state") in (None, "off")
 
 
 def family(key):
@@ -537,13 +541,15 @@ def check_config(key):
     path = os.path.join(ROOT, build_dir(key), "sdkconfig")
     if not os.path.exists(path):
         return
-    # The power diagnostic never starts the avatar: off in every profile (MUSE_POWER_TEST is refused).
-    options = {"CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE", "CONFIG_MUSE_POWER_TEST"}
+    # What the profiles differ in, and the power diagnostic, which never starts the avatar: off in every
+    # profile (MUSE_POWER_TEST is refused).
+    options = {"CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE", "CONFIG_MUSE_GADGET_BLE_VIDEO",
+               "CONFIG_MUSE_POWER_TEST"}
     for overlay in board_profiles()[key][2]:   # and the board's own: CONFIG_MUSE_BOARD_...=y
         options |= set(re.findall(r"^(CONFIG_MUSE_BOARD_\w+)=y", sdkconfig_text(os.path.join(ROOT, overlay)), re.M))
     if {o: sdkconfig_value(path, o) == "y" for o in options} != {o: config(key, o) == "y" for o in options}:
-        raise Stop(f"Your {build_dir(key)} build's configuration isn't {key}'s firmware (its board, BLE gadget "
-                   "or power diagnostic options differ), so it isn't built or flashed. Build and flash that board with "
+        raise Stop(f"Your {build_dir(key)} build's configuration isn't {key}'s firmware (its board, BLE gadget, "
+                   "BLE video or power diagnostic options differ), so it isn't built or flashed. Build and flash that board with "
                    "tools/muse/board.sh first.", 2)
 
 

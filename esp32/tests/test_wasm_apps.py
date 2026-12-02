@@ -963,7 +963,7 @@ class WasmAppsTest(unittest.TestCase):
         self.assertNotIn("sizes_saved(", save)
         # A stopped app's saves and loads still out don't count for the next one.
         self.assertIn("s_sizes_gen++;", function(files, "void muse_apps_files_stop("))
-        for f in ("static void sizes_saved(", "static void sizes_note("):
+        for f in ("static void sizes_saved(", "static bool sizes_note("):
             self.assertIn("gen == s_sizes_gen ?", function(files, f))
 
     def test_one_button_doing_both_is_one_button(self):
