@@ -11,15 +11,25 @@ extern "C" {
 bool giga_pairing_begin();
 void giga_pairing_poll(uint32_t now);
 bool giga_pairing_ready();
+// Long draws on the main thread call this between steps: BLE.poll() (at
+// most every 2 ms, so the 16 KB HCI receive ring never fills mid-draw), then
+// one musegadgets protocol pass for what it brought (giga_gadget_service).
+void giga_pairing_service();
 bool giga_pairing_active();
 bool giga_pairing_pending();
 void giga_pairing_confirm_touch();
 const char *giga_pairing_status();
+// The connected central's link ends (the musegadgets protocol's disconnect).
+void giga_pairing_disconnect();
+// The owner's Forget (mgcommands.h token proof clear): erase the pairing.
+void giga_pairing_forget();
 const char *giga_node_id();
 const char *giga_device_id();
 // A deliberate on-screen request advertises the Link setup service for 60 s,
-// including recovery while paired but offline. Normal paired operation stays
-// silent and never serves a second Bluetooth gadget. Active setup/confirmation
+// including recovery while paired but offline. With the musegadgets service
+// (MG_GIGA_BLE_GADGET, the default) a set-up board otherwise advertises
+// musegadgets for its phone's call link; without it, paired operation stays
+// silent. Active setup/confirmation
 // and a pending auth_ok are not interrupted. It changes no credentials or
 // identity and confirms nothing; the green confirmation remains a fresh
 // physical gesture after the secure handshake. False while a setup/prompt is

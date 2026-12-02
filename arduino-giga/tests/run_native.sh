@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (c) Meta Platforms, Inc. and affiliates. Apache-2.0.
 # Complete host-only gate (Linux/GNU linker and 32-bit runtime required).
-# Covers runtime, Link/account/avatar/voice, capture/PDM, setup, touch, storage,
+# Covers runtime, Link/account/avatar/voice, live call, capture/PDM, setup, touch, storage,
 # allocator/logging, pinned dependency reproduction and packaging. Synthetic
 # data only; no device, network or real credentials.
 #   arduino-giga/tests/run_native.sh [--sanitize]
@@ -61,6 +61,9 @@ echo "== UI controls (blue Pair and physical green confirmation bounds)"
 "$CXX" -std=c++17 -O1 -g -Wall -Wextra ${SAN[@]+"${SAN[@]}"} -I"$GIGA/src" "$HERE/test_ui_logic.cpp" \
   -o "$OUT/giga_ui_logic_tests"
 "$OUT/giga_ui_logic_tests"
+
+echo "== live call (CALL/PAIR/HOLD TO TALK, call phases, jack ring and upsampler, H.264 picture path)"
+GIGA_TEST_OUT="$OUT/live_call" bash "$HERE/live_call/run_tests.sh" ${SAN[@]+--sanitize}
 
 echo "== caption scrolling (bounds, scrollbar, streaming follow, real input isolation)"
 GIGA_TEST_OUT="$OUT/caption_scroll" bash "$HERE/caption_scroll/run_tests.sh" ${SAN[@]+--sanitize}

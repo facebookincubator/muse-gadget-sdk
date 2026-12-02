@@ -54,9 +54,13 @@ void test_queue() {
 void test_advertising_contract() {
     assert((mgls_adv_flags(false)&MGLS_ADV_FLAG_GADGET)!=0);
     assert((mgls_adv_flags(true)&MGLS_ADV_FLAG_GADGET)!=0);
-    assert(mg_giga::community_setup_flags(mgls_adv_flags(false),MGLS_ADV_FLAG_GADGET)==0);
-    assert(mg_giga::community_setup_flags(mgls_adv_flags(true),MGLS_ADV_FLAG_GADGET)==MGLS_ADV_FLAG_SET_UP);
-    puts("PASS Wi-Fi community flags: no BLE-gadget bit, setup-complete preserved");
+    // The Wi-Fi-only profile (MG_GIGA_BLE_GADGET=0): no BLE-gadget bit.
+    assert(mg_giga::community_setup_flags(mgls_adv_flags(false),MGLS_ADV_FLAG_GADGET,false)==0);
+    assert(mg_giga::community_setup_flags(mgls_adv_flags(true),MGLS_ADV_FLAG_GADGET,false)==MGLS_ADV_FLAG_SET_UP);
+    // The live-call build: a Muse Gadget over Bluetooth (0x02 / 0x03, Gadget setup v2).
+    assert(mg_giga::community_setup_flags(mgls_adv_flags(false),MGLS_ADV_FLAG_GADGET)==MGLS_ADV_FLAG_GADGET);
+    assert(mg_giga::community_setup_flags(mgls_adv_flags(true),MGLS_ADV_FLAG_GADGET)==(MGLS_ADV_FLAG_GADGET|MGLS_ADV_FLAG_SET_UP));
+    puts("PASS advertising flags: Wi-Fi-only clears the gadget bit; the live-call gadget keeps it; setup-complete preserved");
 }
 
 void test_mtu_and_cut() {
@@ -253,7 +257,7 @@ std::vector<uint8_t> hciWrite(uint8_t idx,uint8_t total,size_t value) {   // H4 
     return p;
 }
 void test_receive_ring_capacity() {
-    static_assert(GIGA_BLE_HEADER_RING==8192,"the isolated header must carry the 8192 setting");
+    static_assert(GIGA_BLE_HEADER_RING==16384,"the isolated header must carry the 16384 setting");
     // RingBufferN<N> counts elements: it holds exactly N bytes (no empty slot).
     {Transport<256> t;assert(t.rx.availableForStore()==256);for(int i=0;i<256;i++)t.rx.store_char(1);
      assert(t.rx.isFull() && t.rx.availableForStore()==0 && t.rx.available()==256);}
@@ -269,7 +273,11 @@ void test_receive_ring_capacity() {
      assert(t.dropped==0 && (size_t)t.rx.available()==sent);
      std::vector<uint8_t> out;while(t.rx.available())out.push_back((uint8_t)t.rx.read_char());
      for(size_t i=0;i<out.size();i+=a.size()+nocp.size())assert(!memcmp(out.data()+i,a.data(),a.size()));}
-    puts("PASS receive ring: RingBufferN<N> holds N; 256 drops the 2nd write, the isolated 8192 keeps a 3.6 KB burst");
+    // A call's video burst: 150 ms at ~110 KB/s of full-MTU writes fits.
+    {Transport<GIGA_BLE_HEADER_RING> t;size_t sent=0;
+     while(sent+a.size()<=16000) {t.handleRxData(a.data(),(uint8_t)a.size());sent+=a.size();}
+     assert(t.dropped==0 && (size_t)t.rx.available()==sent);}
+    puts("PASS receive ring: RingBufferN<N> holds N; 256 drops the 2nd write, the isolated 16384 keeps a 3.6 KB setup burst and 16 KB of video");
 }
 
 void test_activity_clock_consistency() {

@@ -1,0 +1,19 @@
+--- a/src/local/BLELocalCharacteristic.cpp
++++ b/src/local/BLELocalCharacteristic.cpp
+@@ -221,7 +221,15 @@
+ {
+   _written = true;
+ 
+-  writeValue(value, length);
++  // Muse GIGA target: a central's write is stored and BLEWritten fires; it is
++  // never sent back. Stock called the public writeValue(), which notifies or
++  // indicates every subscriber: each write the phone made came straight back
++  // to it as a notification of the same characteristic.
++  _valueLength = min(length, _valueSize);
++  memcpy(_value, value, _valueLength);
++  if (_fixedLength) {
++    _valueLength = _valueSize;
++  }
+ 
+   if (_eventHandlers[BLEWritten]) {
+     _eventHandlers[BLEWritten](device, BLECharacteristic(this));

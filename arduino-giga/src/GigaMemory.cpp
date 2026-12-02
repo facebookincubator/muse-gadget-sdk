@@ -39,3 +39,6 @@ bool giga_memory_admit(size_t n,size_t reserve) {
     guard.lock();size_t free=mg_giga_arena_free_bytes(&arena),largest=mg_giga_arena_largest(&arena);
     bool ok=n<=largest && n<=free && reserve<=free-n;guard.unlock();return ok;
 }
+// The SDRAM arena for C units of the SDK (the playback ring: shared/sdk_mg_play.c).
+extern "C" void *giga_sdram_alloc(size_t n) {return giga_alloc(n?n:1);}
+extern "C" void giga_sdram_free(void *p) {giga_free(p);}

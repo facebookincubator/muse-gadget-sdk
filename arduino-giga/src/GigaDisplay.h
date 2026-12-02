@@ -5,6 +5,13 @@
 bool giga_display_begin();
 bool giga_display_ready();
 void giga_display_tick(uint32_t milliseconds);
+// Whether a tick should draw now: the call view (its picture as it comes),
+// else every 80 ms.
+bool giga_display_due(uint32_t milliseconds);
+// The call's state changed (the CALL button): redraw its controls at once.
+void giga_display_call_changed();
+// The longest call-view side-panel repaint so far (microseconds; diagnostics).
+uint32_t giga_display_sides_us_max();
 void giga_display_mode(muse_mode_t mode, float level=0);
 const char *giga_display_mode_name();
 void giga_display_happy();

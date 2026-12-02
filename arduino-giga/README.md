@@ -23,8 +23,12 @@ reference for hardware, architecture/dataflow, source delta, measured memory and
 The implemented feature set includes:
 - the SDK's own RGB565/A8 avatar renderer. The normal avatar is the default and pixel style is
   opt-in.
-- BLE Link setup with on-screen physical confirmation; no separate persistent
-  Bluetooth gadget after pairing. See [BLUETOOTH_PRESENTATION.md](BLUETOOTH_PRESENTATION.md).
+- BLE Link setup with on-screen physical confirmation.
+- the Muse app's live avatar call over Bluetooth (CALL): the phone's avatar video
+  decoded on the board, the call's subtitles, the reply audio on the 3.5 mm jack
+  and push-to-talk into the call. See [LIVE_CALL.md](LIVE_CALL.md) for what this
+  adds on top of PR #568 and how the data moves. `GIGA_BLE_GADGET=0` builds the
+  earlier setup-only profile; see [BLUETOOTH_PRESENTATION.md](BLUETOOTH_PRESENTATION.md).
 - Wi-Fi, the account API, verified TLS to `/v1/noise`, the Noise XX Link session, and
   `link.register` / heartbeat / invoke.
 - avatar sync over the Gadget API, kept in RAM only.
@@ -117,9 +121,14 @@ Arduino_GigaDisplayTouch 1.1.2, Adafruit GFX 2.0.0 and Adafruit BusIO 1.17.4.
 
 ArduinoBLE 2.1.1 is used from an isolated, patched copy that `tools/setup_ble.py` makes from the
 pinned official archive (SHA-256 `069e2d42…19f026f23`), never from the sketchbook.
-The RX-ring patch sets `MG_GIGA_BLE_RX_RING` to 8192 for phone MTU bursts; the
-second patch records numeric HCI disconnect reasons before the existing callback.
-Neither changes the original installed library.
+It applies four patches (LIVE_CALL.md §3):
+- the RX-ring size becomes a build setting (`build.sh` passes 16384);
+- numeric HCI disconnect diagnostics, plus re-entrant HCI dispatch and in-flight
+  packet accounting;
+- receive-drop counters;
+- a central's writes are no longer notified back to it.
+
+None of them changes the original installed library.
 
 ```sh
 python3 arduino-giga/tools/setup_ble.py --archive <downloads>/libraries/ArduinoBLE-2.1.1.zip \
@@ -160,8 +169,8 @@ GIGA_BENCH_CONSOLE=1 GIGA_PDM_LIBRARY=<new-pdm-dir>/PDM GIGA_BLE_LIBRARY=<new-bl
 
 ## Device notes
 
-See [UI_CONTROLS.md](UI_CONTROLS.md) for IDLE/THINK/HAPPY and the disabled grey
-PAIRED indicator used while the saved pairing is connected to Muse.
+See [UI_CONTROLS.md](UI_CONTROLS.md) for CALL / PAIR / HOLD TO TALK and the
+disabled grey PAIRED indicator used while the saved pairing is connected to Muse.
 
 - The network stays dormant until a real pairing is committed. Pairing needs a tap on the
   display to confirm.
@@ -175,9 +184,10 @@ PAIRED indicator used while the saved pairing is connected to Muse.
   external allocation and frees it immediately. This is separate from the
   avatar allocator's 1 MiB reserve **inside** the arena.
 - Unsupported media features are not advertised as implemented. This target
-  provides pairing, Link, health/guide commands, avatar poses/refresh and
-  shield-microphone voice notes with text output. Speaker playback, camera,
-  wakeword, OTA and video extras remain out of scope.
+  provides pairing, Link, health/guide commands, avatar poses/refresh,
+  shield-microphone voice notes with text output, and live calls (video,
+  subtitles, jack audio, push-to-talk). A built-in speaker, camera, wakeword and
+  OTA remain out of scope.
 
 ## Release serial diagnostics
 
@@ -190,7 +200,11 @@ The release serial console exposes diagnostics:
 - `avatar.refresh` requests a normal authenticated sync. An unchanged identity does not
   re-download or republish the avatar;
 - `link.reconnect` closes only the local Link transport and reconnects with the saved
-  pairing. It does not unpair, provision, or rewrite credentials.
+  pairing. It does not unpair, provision, or rewrite credentials;
+- `call` / `call=0` press CALL to start / end a call, and `call?` prints its phase;
+- `jack.tone` plays a 1.5 s test tone on the jack, `jack.line=1` / `jack.line=0` turn
+  line mode (the DAC output buffer) on or off until the next boot, and `volume=N`
+  sets the reply level (0–100, as the phone's speaker volume).
 
 Diagnostic output is queued as bounded complete lines and sent through the public USB
 non-blocking API. A host that stops reading cannot block the display loop. Queue drops,

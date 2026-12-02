@@ -7,6 +7,7 @@
 #include "GigaMbedIO.h"
 #include "audio/giga_pdm_capture_logic.h"
 #include "voice/giga_voice.h"
+#include "GigaGadget.h"
 #include <PDM.h>
 #include <mbed.h>
 #include <atomic>
@@ -84,6 +85,7 @@ void run() {
             rtos::ThisThread::flags_wait_any(Wake);continue;
         }
         seen=press;uint32_t cancelled=cancelSeq.load(std::memory_order_acquire);
+        const GigaVoiceSink &sink=giga_capture_sink();  // one destination for the whole capture
         uint32_t generation=giga_config_generation(),frames=0,blocks=0,measured=0;
         uint32_t firstUs=0,dropStart=dropped.load(std::memory_order_acquire),hwStart=g_pdm_hw_overruns;
         bool stream=false,signal=false,failure=false,cancelVoice=true;unsigned signalBlocks=0;
@@ -107,7 +109,7 @@ void run() {
             if(cancelSeq.load(std::memory_order_acquire)!=cancelled || giga_config_generation()!=generation ||
                !giga_config_provisioned() || giga_config_unknown()) {failure=true;error="capture_cancelled";break;}
             if((uint32_t)(now-began)>=MaxMs || frames>=Rate*MaxMs/1000u)break;
-            if(stream && !giga_voice_accepting_audio()) {failure=true;cancelVoice=false;error="voice_ended";break;}
+            if(stream && !sink.accepting()) {failure=true;cancelVoice=false;error="voice_ended";break;}
             if(dropped.load(std::memory_order_acquire)!=dropStart || PDM.overruns() || g_pdm_hw_overruns!=hwStart) {
                 {mbed::ScopedLock<rtos::Mutex> lock(statusMutex);++status.overruns;}
                 failure=true;error="pdm_overrun";break;
@@ -134,13 +136,13 @@ void run() {
             if(!stream) {
                 preroll.append(pcm,PdmFrames);
                 if(blocks>=8 && signalBlocks>=2) {
-                    if(!giga_voice_press()) {failure=true;error="voice_not_ready";break;}
+                    if(!sink.press()) {failure=true;error="voice_not_ready";break;}
                     stream=true;size_t count=0;const int16_t *part=preroll.first(count);
-                    if(count && !giga_voice_audio(part,count)) {failure=true;cancelVoice=false;error="voice_backlog";}
-                    if(!failure) {part=preroll.second(count);if(count && !giga_voice_audio(part,count)) {failure=true;cancelVoice=false;error="voice_backlog";}}
+                    if(count && !sink.audio(part,count)) {failure=true;cancelVoice=false;error="voice_backlog";}
+                    if(!failure) {part=preroll.second(count);if(count && !sink.audio(part,count)) {failure=true;cancelVoice=false;error="voice_backlog";}}
                     preroll.clear();
                 }
-            } else if(!giga_voice_audio(pcm,PdmFrames)) {failure=true;cancelVoice=false;error="voice_backlog";}
+            } else if(!sink.audio(pcm,PdmFrames)) {failure=true;cancelVoice=false;error="voice_backlog";}
             wipe(pcm,sizeof(pcm));publish(true,stream,frames,blocks,measured,metrics,error);
             if(failure)break;
         }
@@ -161,7 +163,7 @@ void run() {
                 }
                 memcpy(pcm,tail->pcm,sizeof(pcm));wipe(tail->pcm,sizeof(tail->pcm));fifo.read_done();
                 metrics=converter.process_signed(pcm,pcm,PdmFrames);frames+=PdmFrames;++blocks;
-                if(!giga_voice_audio(pcm,PdmFrames)) {failure=true;cancelVoice=false;error="voice_backlog";break;}
+                if(!sink.audio(pcm,PdmFrames)) {failure=true;cancelVoice=false;error="voice_backlog";break;}
                 wipe(pcm,sizeof(pcm));
             }
         }
@@ -169,7 +171,7 @@ void run() {
         if(!failure && !frames) {failure=true;error="no_audio_samples";}
         else if(!failure && signal && frames<Rate*MinMs/1000u) {failure=true;error="too_short";}
         else if(!failure && (!stream || !signal)) {failure=true;error="no_audio_signal";}
-        if(stream) {if(failure && cancelVoice)giga_voice_cancel();else if(!failure)giga_voice_release();}
+        if(stream) {if(failure && cancelVoice)sink.cancel();else if(!failure)sink.release();}
         {mbed::ScopedLock<rtos::Mutex> lock(statusMutex);if(failure)++status.discarded;else ++status.submitted;}
         publish(false,false,frames,blocks,measured,metrics,error);
     }

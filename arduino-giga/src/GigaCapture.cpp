@@ -7,6 +7,7 @@
 #include "GigaMbedIO.h"
 #include "audio/giga_capture_logic.h"
 #include "voice/giga_voice.h"
+#include "GigaGadget.h"
 #include <Arduino_AdvancedAnalog.h>
 #include <mbed.h>
 #include <atomic>
@@ -39,6 +40,7 @@ void run() {
             rtos::ThisThread::flags_wait_any(Wake);continue;
         }
         seen=press;
+        const GigaVoiceSink &sink=giga_capture_sink();  // one destination for the whole capture
         uint32_t cancelled=cancelSeq.load(std::memory_order_acquire);
         uint32_t generation=giga_config_generation();
         uint32_t frames=0,preNext=0,preCount=0,lastBlock=0;
@@ -66,7 +68,7 @@ void run() {
                 failure=true;error="capture_cancelled";break;
             }
             if((uint32_t)(now-began)>=MaxMs || frames>=Rate*MaxMs/1000u)break;
-            if(stream && !giga_voice_accepting_audio()) {failure=true;cancelVoice=false;error="voice_ended";break;}
+            if(stream && !sink.accepting()) {failure=true;cancelVoice=false;error="voice_ended";break;}
             if(!adc.available()) {
                 if((uint32_t)(now-lastBlock)>350u) {failure=true;error="adc_stalled";break;}
                 rtos::ThisThread::flags_wait_any_for(Wake,std::chrono::milliseconds(2));continue;
@@ -86,15 +88,15 @@ void run() {
                 // Keep 100 ms before the first usable signal. Never submit
                 // an un-biased/silent jack or an always-on background stream.
                 if(preCount==PreBlocks && metrics.biasOk && metrics.signalOk) {
-                    if(!giga_voice_press()) {failure=true;error="voice_not_ready";break;}
+                    if(!sink.press()) {failure=true;error="voice_not_ready";break;}
                     stream=true;
                     for(size_t i=0;i<PreBlocks;++i) {
                         size_t block=(preNext+i)%PreBlocks;
-                        if(!giga_voice_audio(preroll+block*Block,Block)) {failure=true;cancelVoice=false;error="voice_backlog";break;}
+                        if(!sink.audio(preroll+block*Block,Block)) {failure=true;cancelVoice=false;error="voice_backlog";break;}
                     }
                     wipe(preroll,PreFrames*sizeof(int16_t));
                 }
-            } else if(!giga_voice_audio(pcm,Block)) {failure=true;cancelVoice=false;error="voice_backlog";}
+            } else if(!sink.audio(pcm,Block)) {failure=true;cancelVoice=false;error="voice_backlog";}
             wipe(pcm,sizeof(pcm));
             publish(true,stream,frames,metrics,error);
             if(failure)break;
@@ -108,8 +110,8 @@ void run() {
             failure=true;error=metrics.biasOk?"no_audio_signal":"input_needs_bias";
         }
         if(stream) {
-            if(failure && cancelVoice)giga_voice_cancel();
-            else if(!failure)giga_voice_release();
+            if(failure && cancelVoice)sink.cancel();
+            else if(!failure)sink.release();
         }
         {mbed::ScopedLock<rtos::Mutex> lock(statusMutex);
          if(failure)++status.discarded;else ++status.submitted;}

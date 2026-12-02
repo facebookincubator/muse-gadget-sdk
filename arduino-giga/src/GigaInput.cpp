@@ -5,6 +5,8 @@
 #include "GigaUiLogic.h"
 #include "GigaCapture.h"
 #include "voice/giga_voice.h"
+#include "GigaGadget.h"
+#include "GigaConfig.h"
 #include <Arduino_GigaDisplayTouch.h>
 static Arduino_GigaDisplayTouch detector;
 static bool ready=false,held=false;
@@ -63,16 +65,21 @@ void giga_input_poll(uint32_t now) {
     if(held)giga_display_caption_move(x,y,now); // a contact never changes its original action
     if(!held) {
         using mg_giga::UiAction;
-        switch(mg_giga::ui_action(x,y,prompt,giga_display_has_caption(),giga_display_pair_disabled())) {
+        bool callDisabled=!giga_gadget_enabled() || giga_config_unknown() || !giga_config_provisioned();
+        switch(mg_giga::ui_action(x,y,prompt,giga_display_has_caption(),giga_display_pair_disabled(),callDisabled)) {
         case UiAction::Confirm:giga_pairing_confirm_touch();break;
-        case UiAction::Idle:giga_display_mode(MUSE_MODE_IDLE);break;
-        case UiAction::Thinking:giga_display_mode(MUSE_MODE_THINKING);break;
-        case UiAction::Happy:giga_display_happy();break;
+        case UiAction::Call:
+            // A call starts (pending until the phone answers) or ends; a
+            // voice note being recorded or sent is not part of it.
+            if(!giga_gadget_call().active()) {cancel_talk();giga_capture_cancel();giga_voice_cancel();}
+            giga_gadget_call_tap(now);giga_display_call_changed();break;
+        case UiAction::Happy:if(!giga_gadget_call().active())giga_display_happy();break;
         case UiAction::Talk: {
             // Phase only: lock-free, no 2.4 KB view copy on this stack.
             using Phase=giga::voice::Phase;
             const Phase phase=giga_voice_phase();
-            if(phase==Phase::Talking || phase==Phase::Sending || phase==Phase::Waiting || phase==Phase::Replying) {
+            if(!giga_gadget_call_route() &&
+               (phase==Phase::Talking || phase==Phase::Sending || phase==Phase::Waiting || phase==Phase::Replying)) {
                 // A tap on a busy turn abandons it explicitly (the capture's own
                 // cancel no longer clears voice); continuing the hold starts a new turn.
                 giga_capture_cancel();giga_voice_cancel();

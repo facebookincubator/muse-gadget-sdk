@@ -1,6 +1,186 @@
 --- a/src/utility/HCI.cpp
 +++ b/src/utility/HCI.cpp
-@@ -886,6 +886,15 @@
+@@ -127,6 +127,53 @@
+   poll(0);
+ }
+ 
++// Muse GIGA target: queue an ACL packet a nested poll took (see poll()), in
++// a byte ring ([len LE16, packet]): a 27-byte LL fragment takes 34 bytes, so
++// 8 KB hold about a second of this link's traffic.
++void HCIClass::deferAcl(const uint8_t* pdata, int len)
++{
++  if (len <= 0 || len > (int)sizeof(_recvBuffer) || _deferUsed + 2u + (uint32_t)len > sizeof(_deferRing)) {
++    _deferDrops++;
++    return;
++  }
++  uint32_t at = (_deferHead + _deferUsed) % sizeof(_deferRing);
++  _deferRing[at] = (uint8_t)len;
++  at = (at + 1) % sizeof(_deferRing);
++  _deferRing[at] = (uint8_t)(len >> 8);
++  at = (at + 1) % sizeof(_deferRing);
++  for (int i = 0; i < len; i++) {
++    _deferRing[at] = pdata[i];
++    at = (at + 1) % sizeof(_deferRing);
++  }
++  _deferUsed += 2u + (uint32_t)len;
++  _deferTotal++;
++  if (_deferUsed > _deferMost) {
++    _deferMost = _deferUsed;
++  }
++}
++
++// Muse GIGA target: the queued ACL packets, in order, outside any dispatch.
++void HCIClass::runDeferredAcl()
++{
++  while (_deferUsed && _dispatchDepth == 0) {
++    uint8_t pkt[sizeof(_recvBuffer)];
++    uint32_t at = _deferHead;
++    int len = _deferRing[at];
++    at = (at + 1) % sizeof(_deferRing);
++    len |= _deferRing[at] << 8;
++    at = (at + 1) % sizeof(_deferRing);
++    for (int i = 0; i < len; i++) {
++      pkt[i] = _deferRing[at];
++      at = (at + 1) % sizeof(_deferRing);
++    }
++    _deferHead = at;
++    _deferUsed -= 2u + (uint32_t)len;
++    _dispatchDepth++;
++    handleAclDataPkt((uint8_t)len, pkt);
++    _dispatchDepth--;
++  }
++}
++
+ void HCIClass::poll(unsigned long timeout)
+ {
+ #ifdef ARDUINO_AVR_UNO_WIFI_REV2
+@@ -164,7 +211,26 @@
+         int pktLen = _recvIndex - 1;
+         _recvIndex = 0;
+ 
+-        handleAclDataPkt(pktLen, &_recvBuffer[1]);
++        if (_dispatchDepth > 0) {
++          // Muse GIGA target: a poll nested in a dispatch (a handler's send
++          // waiting for a controller buffer, or a command for its completion)
++          // queues ACL data instead of dispatching it, so nesting never grows
++          // with the traffic (unbounded, it overflowed the main stack).
++          // Events still go at once (a buffer's release ends the wait); the
++          // outermost poll runs the queue, in order, once its dispatch returns.
++          deferAcl(&_recvBuffer[1], pktLen);
++        } else {
++          // Muse GIGA target: dispatched from a copy (a nested poll refills
++          // _recvBuffer under the packet in use).
++          uint8_t pkt[sizeof(_recvBuffer)];
++          memcpy(pkt, _recvBuffer, pktLen + 1);
++          if (++_dispatchDepth > _dispatchDepthMax) {
++            _dispatchDepthMax = _dispatchDepth;
++          }
++          handleAclDataPkt(pktLen, &pkt[1]);
++          _dispatchDepth--;
++          runDeferredAcl();
++        }
+ 
+ #ifdef ARDUINO_AVR_UNO_WIFI_REV2
+         digitalWrite(NINA_RTS, LOW);
+@@ -184,7 +250,17 @@
+         int pktLen = _recvIndex - 1;
+         _recvIndex = 0;
+ 
+-        handleEventPkt(pktLen, &_recvBuffer[1]);
++        // Muse GIGA target: dispatched from a copy (see the ACL packet above).
++        uint8_t pkt[sizeof(_recvBuffer)];
++        memcpy(pkt, _recvBuffer, pktLen + 1);
++        if (++_dispatchDepth > _dispatchDepthMax) {
++          _dispatchDepthMax = _dispatchDepth;
++        }
++        handleEventPkt(pktLen, &pkt[1]);
++        _dispatchDepth--;
++        if (_dispatchDepth == 0) {
++          runDeferredAcl();
++        }
+ 
+ #ifdef ARDUINO_AVR_UNO_WIFI_REV2
+         digitalWrite(NINA_RTS, LOW);
+@@ -635,8 +711,19 @@
+ 
+ int HCIClass::sendAclPkt(uint16_t handle, uint8_t cid, uint8_t plen, void* data)
+ {
+-  while (_pendingPkt >= _maxPkt) {
+-    poll();
++  if (_pendingPkt >= _maxPkt) {
++    // Muse GIGA target: wait for a controller buffer without spinning
++    // (poll(1) blocks up to 1 ms on the transport, so the thread that brings
++    // Number Of Completed Packets runs), and time the wait.
++    unsigned long start = millis();
++    while (_pendingPkt >= _maxPkt) {
++      poll(1);
++    }
++    unsigned long waited = millis() - start;
++    if (waited > _aclWaitMaxMs) {
++      _aclWaitMaxMs = waited;
++    }
++    _aclWaits++;
+   }
+ 
+   struct __attribute__ ((packed)) HCIACLHdr {
+@@ -764,6 +851,19 @@
+     Serial.print(_l2CapPduBufferSize, DEC);
+     Serial.println(" bytes in buffer)");
+ #endif
++    // Muse GIGA target: counted; a fragment with no PDU begun (its start
++    // lost) or one past the buffer is dropped with what was gathered,
++    // never written beyond _l2CapPduBuffer.
++    _aclFragments++;
++    if (_l2CapPduBufferSize == 0) {
++      _aclOrphans++;
++      return;
++    }
++    if ((size_t)_l2CapPduBufferSize + aclHeader->dlen > sizeof(_l2CapPduBuffer)) {
++      _aclOverflows++;
++      _l2CapPduBufferSize = 0;
++      return;
++    }
+     // If we receive a fragment, we always need to append it to the L2CAP PDU buffer
+     memcpy(&_l2CapPduBuffer[_l2CapPduBufferSize], aclSdu, aclHeader->dlen);
+     _l2CapPduBufferSize += aclHeader->dlen;
+@@ -810,6 +910,9 @@
+       }
+ #endif
+ 
++      if (_l2CapPduBufferSize != 0) {
++        _aclStale++;   // Muse GIGA target: a PDU begun and never finished, replaced
++      }
+       memcpy(_l2CapPduBuffer, l2CapPdu, l2CapPduSize);
+       _l2CapPduBufferSize = l2CapPduSize;
+     }
+@@ -822,6 +925,16 @@
+     Serial.println("L2CAP SDU complete");
+ #endif
+ 
++  // Muse GIGA target: the complete PDU leaves the reassembly buffer before
++  // dispatch, since a handler's send may poll again and a nested packet may
++  // begin the next PDU there. Upstream reset the buffer after dispatch,
++  // dropping the start of a PDU a nested poll had stored.
++  uint8_t pdu[sizeof(_l2CapPduBuffer)];
++  memcpy(pdu, l2CapPdu, l2CapPduSize);
++  _l2CapPduBufferSize = 0;
++  l2CapPdu = pdu;
++  l2CapHeader = (HCIL2CapHdr*)l2CapPdu;
++
+   if (l2CapHeader->cid == ATT_CID) {
+ #ifdef _BLE_TRACE_
+     Serial.println("CID: ATT");
+@@ -854,8 +967,7 @@
+     sendAclPkt(connectionHandle, 0x0005, sizeof(l2capRejectCid), &l2capRejectCid);
+   }
+ 
+-  // We have processed everything in the buffer. Discard the contents.
+-  _l2CapPduBufferSize = 0;
++  // Muse GIGA target: the buffer was released before dispatch (above).
+ }
+ 
+ void HCIClass::handleNumCompPkts(uint16_t /*handle*/, uint16_t numPkts)
+@@ -886,6 +998,27 @@
        uint8_t reason;
      } *disconnComplete = (DisconnComplete*)&pdata[sizeof(HCIEventHdr)];
  
@@ -13,9 +193,178 @@
 +      _disconnectMalformed++;
 +    }
 +
++    // Muse GIGA target: a closed link's ACL packets still in the controller
++    // are flushed without a Number Of Completed Packets event (HCI flow
++    // control: after Disconnection Complete the Host treats that handle's
++    // buffers as free), so the count of packets in flight is cleared here. Else each disconnect with packets pending leaks
++    // them for good, and once the leak reaches the controller's buffer count
++    // sendAclPkt() waits forever (the sketch hangs inside a notification).
++    // The GIGA target holds one connection at a time.
++    if (_pendingPkt) {
++      _pendingFlushed += _pendingPkt;
++      _pendingPkt = 0;
++    }
++
      ATT.removeConnection(disconnComplete->handle, disconnComplete->reason);
      L2CAPSignaling.removeConnection(disconnComplete->handle, disconnComplete->reason);
  
+@@ -996,8 +1129,12 @@
+ #endif
+     _cmdCompleteOpcode = cmdCompleteHeader->opcode;
+     _cmdCompleteStatus = cmdCompleteHeader->status;
+-    _cmdResponseLen = pdata[1] - sizeof(CmdComplete);
+-    _cmdResponse = &pdata[sizeof(HCIEventHdr) + sizeof(CmdComplete)];
++    // Muse GIGA target: the return parameters are kept in the class. pdata
++    // is poll()'s dispatch copy, on its stack, gone by the time sendCommand()
++    // returns and its caller reads _cmdResponse.
++    _cmdResponseLen = pdata[1] >= sizeof(CmdComplete) ? pdata[1] - sizeof(CmdComplete) : 0;
++    memcpy(_cmdResponseBuf, &pdata[sizeof(HCIEventHdr) + sizeof(CmdComplete)], _cmdResponseLen);
++    _cmdResponse = _cmdResponseBuf;
+ 
+   }
+   else if (eventHdr->evt == EVT_CMD_STATUS)
+@@ -1059,6 +1196,20 @@
+     Serial.println(leMetaHeader->subevent,HEX);
+ #endif
+     switch((LE_META_EVENT)leMetaHeader->subevent){
++      case CONN_UPDATE_COMPLETE:{
++        // Muse GIGA target: status, handle, interval, latency, supervision timeout.
++        if (pdata[1] >= 10) {
++          const uint8_t *e = &pdata[sizeof(HCIEventHdr) + 1];
++          _connUpdateStatus = e[0];
++          if (e[0] == 0) {
++            _connInterval = (uint16_t)(e[3] | (e[4] << 8));
++            _connLatency = (uint16_t)(e[5] | (e[6] << 8));
++            _connTimeout = (uint16_t)(e[7] | (e[8] << 8));
++          }
++          _connUpdates++;
++        }
++        break;
++      }
+       case ENHANCED_CONN_COMPLETE:{
+         struct __attribute__ ((packed)) EvtLeConnectionComplete {
+           uint8_t status;
+@@ -1075,6 +1226,10 @@
+         } *leConnectionComplete = (EvtLeConnectionComplete*)&pdata[sizeof(HCIEventHdr) + sizeof(LeMetaEventHeader)];
+ 
+         if (leConnectionComplete->status == 0x00) {
++          // Muse GIGA target: the new connection's parameters.
++          _connInterval = leConnectionComplete->interval;
++          _connLatency = leConnectionComplete->latency;
++          _connTimeout = leConnectionComplete->supervisionTimeout;
+           ATT.addConnection(leConnectionComplete->handle,
+                             leConnectionComplete->role,
+                             leConnectionComplete->peerBdaddrType,
+@@ -1124,6 +1279,10 @@
+         } *leConnectionComplete = (EvtLeConnectionComplete*)&pdata[sizeof(HCIEventHdr) + sizeof(LeMetaEventHeader)];
+ 
+         if (leConnectionComplete->status == 0x00) {
++          // Muse GIGA target: the new connection's parameters.
++          _connInterval = leConnectionComplete->interval;
++          _connLatency = leConnectionComplete->latency;
++          _connTimeout = leConnectionComplete->supervisionTimeout;
+           ATT.addConnection(leConnectionComplete->handle,
+                             leConnectionComplete->role,
+                             leConnectionComplete->peerBdaddrType,
+--- a/src/utility/HCI.h
++++ b/src/utility/HCI.h
+@@ -24,6 +24,7 @@
+ #include "bitDescriptions.h"
+ 
+ #include "L2CAPSignaling.h"
++#include "HCIDisconnectDiag.h"
+ 
+ #define OGF_LINK_CTL           0x01
+ #define OGF_HOST_CTL           0x03
+@@ -48,6 +49,8 @@
+   READ_LOCAL_P256_COMPLETE  = 0x08,
+   GENERATE_DH_KEY_COMPLETE  = 0x09,
+   ENHANCED_CONN_COMPLETE    = 0x0A,
++  // Muse GIGA target: recorded (numbers only), no handler of its own.
++  CONN_UPDATE_COMPLETE      = 0x03,
+ };
+ String metaEventToString(LE_META_EVENT event);
+ String commandToString(LE_COMMAND command);
+@@ -97,6 +100,23 @@
+   virtual int leEncrypt(uint8_t* Key, uint8_t* plaintext, uint8_t* status, uint8_t* ciphertext);
+   // Generate a 64 bit random number
+   virtual int leRand(uint8_t rand[]);
++  // Muse GIGA target: ACL reassembly and dispatch counters (numbers only):
++  // continuation fragments, orphans (no start), PDUs begun and replaced,
++  // overflows, and the deepest nesting of packet dispatch (a handler's send
++  // polling again).
++  uint32_t aclFragments() const { return _aclFragments; }
++  uint32_t aclOrphans() const { return _aclOrphans; }
++  uint32_t aclStale() const { return _aclStale; }
++  uint32_t aclOverflows() const { return _aclOverflows; }
++  uint8_t dispatchDepthMax() const { return _dispatchDepthMax; }
++  // Muse GIGA target: the connection's parameters as the controller reports
++  // them (Connection Complete, then LE Connection Update Complete): interval
++  // in 1.25 ms units, latency in events, supervision timeout in 10 ms.
++  uint16_t connInterval() const { return _connInterval; }
++  uint16_t connLatency() const { return _connLatency; }
++  uint16_t connTimeout() const { return _connTimeout; }
++  uint32_t connUpdates() const { return _connUpdates; }
++  uint8_t connUpdateStatus() const { return _connUpdateStatus; }
+   virtual AuthReq localAuthreq();
+   virtual uint8_t localIOCap();
+ 
+@@ -138,6 +158,28 @@
+   void (*_displayCode)(uint32_t confirmationCode) = 0;
+   bool (*_binaryConfirmPairing)() = 0;
+ 
++  // Muse GIGA target (arduino-giga/patches/arduinoble-2.1.1-disconnect-diagnostics.patch):
++  // the last HCI Disconnection Complete event, recorded before the library's own
++  // handlers and the sketch's BLEDisconnected handler (which runs inside them) see
++  // it, so that handler may read it. Numbers only; disconnectCount() 0: none yet.
++  uint32_t disconnectCount() const { return _disconnectCount; }
++  // Muse GIGA target: ACL packets in the controller now, and those a
++  // disconnect flushed (HCI.cpp, Disconnection Complete).
++  uint8_t pendingPackets() const { return _pendingPkt; }
++  uint8_t maxPackets() const { return _maxPkt; }   // the controller's ACL buffers (LE Read Buffer Size)
++  // Muse GIGA target: ACL packets nested polls queued, those with no room,
++  // the most bytes queued at once; waits for a controller buffer, the longest.
++  uint32_t aclDeferred() const { return _deferTotal; }
++  uint32_t aclDeferDrops() const { return _deferDrops; }
++  uint32_t aclDeferMost() const { return _deferMost; }
++  uint32_t aclWaits() const { return _aclWaits; }
++  uint32_t aclWaitMaxMs() const { return _aclWaitMaxMs; }
++  uint32_t pendingFlushed() const { return _pendingFlushed; }
++  uint32_t disconnectMalformed() const { return _disconnectMalformed; }
++  uint8_t lastDisconnectStatus() const { return _lastDisconnect.status; }
++  uint8_t lastDisconnectReason() const { return _lastDisconnect.reason; }
++  uint16_t lastDisconnectHandle() const { return _lastDisconnect.handle; }
++
+ private:
+ 
+   virtual void handleAclDataPkt(uint8_t plen, uint8_t pdata[]);
+@@ -161,6 +203,26 @@
+ 
+   uint8_t _l2CapPduBuffer[255];
+   uint8_t _l2CapPduBufferSize;
++  uint32_t _aclFragments = 0, _aclOrphans = 0, _aclStale = 0, _aclOverflows = 0;
++  uint8_t _dispatchDepth = 0, _dispatchDepthMax = 0;
++  // Muse GIGA target: ACL packets a nested poll queued (HCI.cpp poll()).
++#define MG_HCI_DEFER_BYTES 8192
++  uint8_t _deferRing[MG_HCI_DEFER_BYTES];
++  uint32_t _deferHead = 0, _deferUsed = 0, _deferMost = 0, _deferTotal = 0, _deferDrops = 0;
++  uint32_t _aclWaits = 0, _aclWaitMaxMs = 0;
++  void deferAcl(const uint8_t* pdata, int len);
++  void runDeferredAcl();
++  // Muse GIGA target: the last Command Complete's return parameters
++  // (_cmdResponse points here; see HCI.cpp handleEventPkt).
++  uint8_t _cmdResponseBuf[255];
++  uint16_t _connInterval = 0, _connLatency = 0, _connTimeout = 0;
++  uint32_t _connUpdates = 0;
++  uint8_t _connUpdateStatus = 0;
++
++  HCIDisconnectRecord _lastDisconnect = {0, 0, 0};
++  uint32_t _disconnectCount = 0;
++  uint32_t _pendingFlushed = 0;
++  uint32_t _disconnectMalformed = 0;
+ };
+ 
+ extern HCIClass& HCI;
 --- /dev/null
 +++ b/src/utility/HCIDisconnectDiag.h
 @@ -0,0 +1,37 @@
@@ -56,41 +405,3 @@
 +}
 +
 +#endif
---- a/src/utility/HCI.h
-+++ b/src/utility/HCI.h
-@@ -24,6 +24,7 @@
- #include "bitDescriptions.h"
- 
- #include "L2CAPSignaling.h"
-+#include "HCIDisconnectDiag.h"
- 
- #define OGF_LINK_CTL           0x01
- #define OGF_HOST_CTL           0x03
-@@ -138,6 +139,16 @@
-   void (*_displayCode)(uint32_t confirmationCode) = 0;
-   bool (*_binaryConfirmPairing)() = 0;
- 
-+  // Muse GIGA target (arduino-giga/patches/arduinoble-2.1.1-disconnect-diagnostics.patch):
-+  // the last HCI Disconnection Complete event, recorded before the library's own
-+  // handlers and the sketch's BLEDisconnected handler (which runs inside them) see
-+  // it, so that handler may read it. Numbers only; disconnectCount() 0: none yet.
-+  uint32_t disconnectCount() const { return _disconnectCount; }
-+  uint32_t disconnectMalformed() const { return _disconnectMalformed; }
-+  uint8_t lastDisconnectStatus() const { return _lastDisconnect.status; }
-+  uint8_t lastDisconnectReason() const { return _lastDisconnect.reason; }
-+  uint16_t lastDisconnectHandle() const { return _lastDisconnect.handle; }
-+
- private:
- 
-   virtual void handleAclDataPkt(uint8_t plen, uint8_t pdata[]);
-@@ -161,6 +172,10 @@
- 
-   uint8_t _l2CapPduBuffer[255];
-   uint8_t _l2CapPduBufferSize;
-+
-+  HCIDisconnectRecord _lastDisconnect = {0, 0, 0};
-+  uint32_t _disconnectCount = 0;
-+  uint32_t _disconnectMalformed = 0;
- };
- 
- extern HCIClass& HCI;

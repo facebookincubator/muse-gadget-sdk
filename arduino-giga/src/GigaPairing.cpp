@@ -12,36 +12,38 @@ static_assert(MGLS_GIGA_TARGET_EXTENSION==1,"GIGA must use its target-local Wi-F
 #include "GigaMemory.h"
 #include "GigaCrypto.h"
 #include "GigaAvatar.h"
+#include "GigaGadget.h"
 #include <ArduinoBLE.h>
 #include <utility/ATT.h>
 #include <utility/HCI.h>
 #include <utility/HCICordioTransport.h>
 // The isolated ArduinoBLE (tools/setup_ble.py) makes the HCI receive ring a
-// build setting; this target needs it large (tools/build.sh sets 8192).
-#if !defined(MG_GIGA_BLE_RX_RING) || MG_GIGA_BLE_RX_RING < 4096
-#error "Build with the isolated ArduinoBLE (tools/setup_ble.py) and MG_GIGA_BLE_RX_RING=8192 (tools/build.sh)"
+// build setting; this target needs it large (tools/build.sh sets 16384: a
+// call's video bursts, between two polls of a busy main loop).
+#if !defined(MG_GIGA_BLE_RX_RING) || MG_GIGA_BLE_RX_RING < 16384
+#error "Build with the isolated ArduinoBLE (tools/setup_ble.py) and MG_GIGA_BLE_RX_RING=16384 (tools/build.sh)"
 #endif
 #include <mg_link_setup.h>
 #include <mg_token_proof.h>
 #include <mgcommands.h>
 #include <stdio.h>
 #include <string.h>
-static BLEService setupService(MGLS_SERVICE_UUID),gadgetService(MG_SERVICE_UUID);
+static BLEService setupService(MGLS_SERVICE_UUID);
 static BLECharacteristic setupRx(MGLS_RX_UUID,BLEWrite|BLEWriteWithoutResponse,512);
 static BLECharacteristic setupTx(MGLS_TX_UUID,BLERead|BLENotify,512);
-static BLECharacteristic control(MG_CONTROL_UUID,BLEWriteWithoutResponse|BLENotify,512);
-static BLECharacteristic dataChannel(MG_DATA_UUID,BLEWriteWithoutResponse|BLENotify,512);
-static BLEService informationService("180A"),consoleService(MG_NUS_SERVICE_UUID),batteryService("180F");
-static BLECharacteristic batteryLevel("2A19",BLERead|BLENotify,1);
+// musegadgets, Battery and the Nordic UART are GigaGadget.cpp's (MG_GIGA_BLE_GADGET).
+static BLEService informationService("180A");
 static BLEStringCharacteristic manufacturer("2A29",BLERead,16),model("2A24",BLERead,32),revision("2A26",BLERead,16);
-static BLECharacteristic consoleRx(MG_NUS_RX_UUID,BLEWrite|BLEWriteWithoutResponse,128),consoleTx(MG_NUS_TX_UUID,BLENotify,128);
 static mgls_t setupState={};static mgls_config_t setupConfig={};
-static mgtp_t proof={};static mgtp_platform_t proofConfig={};
 static BLEDevice peer;
 static uint8_t address[6]={};static char name[30]={},nodeId[33]={},deviceId[33]={};
 static GigaConfig *configView=nullptr;
-static bool ready=false,advertisingEnabled=false,rotateNeeded=false,statusRequested=false;
+static bool ready=false,advertisingEnabled=false,advertisingGadget=false,rotateNeeded=false;
 static bool quietConnection=false,closeRequested=false;
+// The musegadgets service is up (MG_GIGA_BLE_GADGET and giga_gadget_begin):
+// every profile decision follows it, so a board whose gadget could not start
+// stays the consistent Wi-Fi-only community device.
+static bool gadgetOn=false;
 static mg_giga::SetupCloseTimer closeTimer;
 static uint32_t lastAdvertisement=0,discoveryStart=0,fastAdvertisementSince=0;static bool discovery=false;
 static uint16_t advertisingInterval=160;
@@ -53,8 +55,9 @@ static mg_giga::SetupTrace trace;
 static uint32_t lastSetupActivity=0;  // connect, setup RX write or TX notification
 
 static uint8_t eventBytes[mg_giga::BleEventQueue::kMax];
-static int coreDepth=0;  // >0 while an mgls_*/mgtp_* call runs (handlers then only queue)
+static int coreDepth=0;  // >0 while an mgls_* call runs (handlers then only queue)
 struct CoreCall { CoreCall() {++coreDepth;} ~CoreCall() {--coreDepth;} };
+static bool polling=false;  // BLE.poll() is running (giga_pairing_poll or giga_pairing_service)
 static bool parseAddress(const String &s,uint8_t out[6],bool reverse) {
     unsigned b[6];if(sscanf(s.c_str(),"%2x:%2x:%2x:%2x:%2x:%2x",b,b+1,b+2,b+3,b+4,b+5)!=6)return false;
     for(int i=0;i<6;i++)out[reverse?5-i:i]=static_cast<uint8_t>(b[i]);
@@ -72,11 +75,6 @@ static int notifySetup(void *,const uint8_t *bytes,size_t n) {
     trace.tx_notify(bytes,n);lastSetupActivity=millis();
     ++diag.tx_ok;diag.tx_bytes+=n;if(n>diag.tx_max)diag.tx_max=n;
     return MGLS_OK;
-}
-static int notifyControl(void *,const uint8_t *bytes,size_t n) {
-    uint16_t capacity=mtu()>3?mtu()-3:0;if(capacity>512)capacity=512;
-    if(!peer || !peer.connected() || !control.subscribed() || n>capacity)return -1;
-    return control.writeValue(bytes,n)?0:-1;
 }
 static void *borrow(void *,size_t n) {
     void *p=giga_alloc(n);
@@ -107,15 +105,11 @@ static int erasePair(void *) {return giga_config_unpair()?0:-1;}
 static bool isSetUp(void *) {return giga_config_provisioned();}
 static bool mayPrompt(void *,uint32_t age) {return age>=MGLS_RESETUP_PROMPT_MS;}
 static const char *sdkToken(void *,size_t *n) {giga_config_copy(*configView);*n=strlen(configView->sdkToken);return *n?configView->sdkToken:nullptr;}
-static int getProofKey(void *,uint8_t out[32]) {
-    giga_config_copy(*configView);if(giga_config_unknown())return -1;
-    if(!(configView->setupFlags&1))return MGTP_NO_TOKEN;
-    memcpy(out,configView->proofKey,32);
-    return 0;
-}
-static int clearProof(void *) {
-    if(!giga_config_unpair())return -1;
-    muse_avatar_pairing_changed();rotateNeeded=true;return 0;
+static void forgetPairing() {
+    // The owner's Forget over musegadgets (the token proof's clear after a
+    // match): the stored set goes and the board advertises Link setup again.
+    if(!giga_config_unpair())return;
+    muse_avatar_pairing_changed();rotateNeeded=true;giga_gadget_setup_changed();
 }
 static void event(void *,enum mgls_event value) {
     switch(value) {
@@ -126,10 +120,10 @@ static void event(void *,enum mgls_event value) {
     case MGLS_EV_STORAGE_FAILED:state="Credential storage failed";++diag.ev_storage_failed;diag.last_event="storage_failed";break;
     case MGLS_EV_PROVISIONED:
         state="Paired";discovery=false;++diag.ev_provisioned;diag.last_event="provisioned";
-        mgtp_reset(&proof);muse_avatar_pairing_changed();rotateNeeded=true;break;
+        giga_gadget_setup_changed();muse_avatar_pairing_changed();rotateNeeded=true;break;
     case MGLS_EV_UNPAIRED:
         state="Unpaired";++diag.ev_unpaired;diag.last_event="unpaired";
-        mgtp_reset(&proof);muse_avatar_pairing_changed();rotateNeeded=true;break;
+        giga_gadget_setup_changed();muse_avatar_pairing_changed();rotateNeeded=true;break;
     case MGLS_EV_CONFIRM_TIMEOUT:
         ++diag.ev_timeout;diag.last_event="confirm_timeout";
         state=giga_config_provisioned()?"Paired":"Ready to pair";break;
@@ -147,7 +141,7 @@ static void queueEvent(mg_giga::BleEventQueue::Kind kind,const uint8_t *data,siz
 }
 static void onConnect(BLEDevice central) {
     if(peer && peer.connected() && central!=peer) {central.disconnect();return;}
-    peer=central;quietConnection=!mg_giga::setup_connection_allowed(giga_config_provisioned(),discovery);
+    peer=central;quietConnection=!mg_giga::setup_connection_allowed(giga_config_provisioned(),discovery,gadgetOn);
     closeRequested=false;closeTimer.cancel();uint8_t raw[6];attHandle=0xffff;
     if(parseAddress(central.address(),raw,true)) {
         attHandle=ATT.connectionHandle(0,raw);if(attHandle==0xffff)attHandle=ATT.connectionHandle(1,raw);
@@ -156,6 +150,7 @@ static void onConnect(BLEDevice central) {
     // never re-enter the setup core or erase its durable pairing here.
     const uint8_t blocked=quietConnection?1:0;
     queueEvent(mg_giga::BleEventQueue::Connect,&blocked,1);
+    if(!quietConnection)giga_gadget_link_up(attHandle);   // the musegadgets client, if it is one
 }
 static void onDisconnect(BLEDevice central) {
     if(central!=peer)return;
@@ -163,16 +158,12 @@ static void onDisconnect(BLEDevice central) {
     diag.hci_disconnects=HCI.disconnectCount();diag.hci_malformed_disconnects=HCI.disconnectMalformed();
     peer=BLEDevice();attHandle=0xffff;rotateNeeded=true;fastAdvertisementSince=millis();
     queueEvent(mg_giga::BleEventQueue::Disconnect,nullptr,0);
+    giga_gadget_link_down();
 }
 static void onSetupWrite(BLEDevice, BLECharacteristic characteristic) {
     if(quietConnection)return; // no setup outside the explicit window
     uint8_t bytes[512];int n=characteristic.readValue(bytes,sizeof(bytes));
     if(n>0)queueEvent(mg_giga::BleEventQueue::SetupRx,bytes,(size_t)n);
-    memset(bytes,0,sizeof(bytes));
-}
-static void onControlWrite(BLEDevice, BLECharacteristic characteristic) {
-    uint8_t bytes[512];int n=characteristic.readValue(bytes,sizeof(bytes));
-    if(n>0)queueEvent(mg_giga::BleEventQueue::ControlRx,bytes,(size_t)n);
     memset(bytes,0,sizeof(bytes));
 }
 static void onTxSubscribed(BLEDevice, BLECharacteristic) {++diag.subscribes;}
@@ -187,30 +178,21 @@ static void onLinkUp() {
     char status[64];size_t n=mgls_read_status(&setupState,status,sizeof(status));
     if(!setupTx.subscribed() && n<=sizeof(status))setupTx.writeValue(reinterpret_cast<const uint8_t *>(status),n);
 }
-static void handleControl(const uint8_t *bytes,size_t n) {
-    ++diag.control_writes;
-    if(bytes[0]==mg_command_request_status)statusRequested=true;
-    else if(bytes[0]==mg_command_token_proof) {CoreCall c;mgtp_rx(&proof,bytes+1,n-1);}
-    else {
-        const uint8_t unsupported[]={mg_command_error,bytes[0],1,mg_error_code_unsupported};
-        (void)notifyControl(nullptr,unsupported,sizeof(unsupported));
-    }
-}
 // Delivers queued BLE events to the core, in order, outside every core call.
 static void drainEvents(uint32_t now) {
     mg_giga::BleEventQueue::Kind kind;size_t n=0;
     while(bleEvents.pop(kind,eventBytes,sizeof(eventBytes),n)) {
         switch(kind) {
         case mg_giga::BleEventQueue::Connect:
-            ++diag.connects;statusRequested=false;
+            ++diag.connects;
             trace.link_reset();lastSetupActivity=now;
             quietConnection=n==1 && eventBytes[0]!=0;
             if(quietConnection) {++diag.blocked_connections;diag.last_event="setup_only_reconnect_blocked";break;}
-            {CoreCall c;mgtp_reset(&proof);mgls_connected(&setupState,now);}
+            {CoreCall c;mgls_connected(&setupState,now);}
             onLinkUp();break;
         case mg_giga::BleEventQueue::Disconnect:
-            ++diag.disconnects;statusRequested=false;trace.link_reset();
-            {CoreCall c;mgls_disconnected(&setupState);mgtp_reset(&proof);}
+            ++diag.disconnects;trace.link_reset();
+            {CoreCall c;mgls_disconnected(&setupState);}
             quietConnection=false;closeRequested=false;closeTimer.cancel();
             break;
         case mg_giga::BleEventQueue::SetupRx:
@@ -225,9 +207,6 @@ static void drainEvents(uint32_t now) {
             // each write before the next one is delivered.
             {CoreCall c;mgls_rx(&setupState,eventBytes,n);mgls_poll(&setupState,now);}
             break;
-        case mg_giga::BleEventQueue::ControlRx:
-            if(n)handleControl(eventBytes,n);
-            break;
         default:break;
         }
         memset(eventBytes,0,n);
@@ -240,20 +219,25 @@ static void drainEvents(uint32_t now) {
     }
 }
 static uint8_t advertisedFlags=0;
-static void advertise(uint32_t now,bool enabled) {
-    BLE.stopAdvertise();advertisingEnabled=false;
+static void advertise(uint32_t now,bool enabled,bool gadget) {
+    BLE.stopAdvertise();advertisingEnabled=false;advertisingGadget=gadget;
     lastAdvertisement=now;rotateNeeded=false;
     if(!enabled) {diag.advertise_rc=0;diag.advertise_config_ok=true;return;}
-    advertisedFlags=mg_giga::community_setup_flags(mgls_adv_flags(giga_config_provisioned()),MGLS_ADV_FLAG_GADGET);
+    advertisedFlags=mg_giga::community_setup_flags(mgls_adv_flags(giga_config_provisioned()),MGLS_ADV_FLAG_GADGET,gadgetOn);
     BLE.setAdvertisingInterval(advertisingInterval);
-    bool configured=BLE.setManufacturerData(0xffff,&advertisedFlags,1);
-    configured=BLE.setLocalName(name) && configured;
-    configured=BLE.setAdvertisedService(setupService) && configured;
+    // Each payload whole (never one's fields left in the other's): Link
+    // setup is its service and FF FF <flags>; musegadgets is its service
+    // alone (protocols/mgcommands.h, Advertising). The name in the scan response.
+    BLEAdvertisingData adv,scan;
+    bool configured=gadget?adv.setAdvertisedServiceUuid(MG_SERVICE_UUID):
+        (adv.setManufacturerData(0xffff,&advertisedFlags,1) && adv.setAdvertisedService(setupService));
+    configured=scan.setLocalName(name) && configured;
+    BLE.setAdvertisingData(adv);BLE.setScanResponseData(scan);
     diag.advertise_config_ok=configured;
     diag.advertise_rc=configured?BLE.advertise():0;
     advertisingEnabled=diag.advertise_rc!=0;
     if(diag.advertise_rc)++diag.adv_ok;else ++diag.adv_fail;
-    ++diag.adv_setup;
+    if(gadget)++diag.adv_gadget;else ++diag.adv_setup;
 }
 bool giga_pairing_begin() {
     if(ready)return true;
@@ -275,12 +259,16 @@ bool giga_pairing_begin() {
         ATT.setMaxMtu(diag.att_max_mtu);
     }
     bleEvents.clear();
+    // The musegadgets services first, so setup's device_info and the
+    // advertising flags describe what is really served.
+    gadgetOn=mg_giga::kBleGadgetService && giga_gadget_begin();
+    if(mg_giga::kBleGadgetService && !gadgetOn)giga_log().println("MG_GIGA ERROR gadget_service: Wi-Fi-only profile");
     if(!parseAddress(BLE.address(),address,false) || !giga_config_address(address))return fail("Stable identity storage failed");
     snprintf(nodeId,sizeof(nodeId),"homelink-%02x%02x%02x",address[3],address[4],address[5]);
     snprintf(deviceId,sizeof(deviceId),"hatch-link:%02x:%02x:%02x:%02x:%02x:%02x",address[0],address[1],address[2],address[3],address[4],address[5]);
     if(!mgls_format_name(name,sizeof(name),"GIGA",address))return fail("Pairing name failed");
     setupConfig.bd_addr=address;setupConfig.node_id=nodeId;setupConfig.device_id=deviceId;
-    setupConfig.firmware_version=MG_GIGA_FIRMWARE_VERSION;setupConfig.mgcommands=mg_giga::kBleGadgetService?1:0;
+    setupConfig.firmware_version=MG_GIGA_FIRMWARE_VERSION;setupConfig.mgcommands=gadgetOn?1:0;
     setupConfig.wifi_mode=MGLS_WIFI_OPTIONAL;setupConfig.build_sha=MG_GIGA_BUILD_SHA;
     setupConfig.wifi_validate=validateWifi;setupConfig.wifi_join=joinWifi;
     setupConfig.wifi_scan=scanWifi;setupConfig.wifi_cancel=cancelWifi;
@@ -288,44 +276,30 @@ bool giga_pairing_begin() {
     setupConfig.random=giga_secure_random;setupConfig.commit=commitPair;setupConfig.erase=erasePair;
     setupConfig.sdk_token=sdkToken;setupConfig.event=event;setupConfig.set_up=isSetUp;setupConfig.may_prompt=mayPrompt;
     if(mgls_init(&setupState,&setupConfig)!=MGLS_OK)return fail("Pairing hook configuration failed");
-    proofConfig.get_k=getProofKey;proofConfig.random=giga_secure_random;proofConfig.send=notifyControl;proofConfig.clear=clearProof;
-    mgtp_init(&proof,&proofConfig);
     setupService.addCharacteristic(setupRx);setupService.addCharacteristic(setupTx);
     informationService.addCharacteristic(manufacturer);informationService.addCharacteristic(model);informationService.addCharacteristic(revision);
     manufacturer.writeValue("Arduino");model.writeValue("GIGA R1 WiFi");revision.writeValue(MG_GIGA_FIRMWARE_VERSION);
     BLE.addService(setupService);BLE.addService(informationService);
-    // No MG Control/Data, Battery or Nordic UART service in the Wi-Fi-only
-    // profile: merely hiding its advertising would still expose a cached
-    // Bluetooth accessory when a phone reconnects directly.
-    if(mg_giga::kBleGadgetService) {
-        gadgetService.addCharacteristic(control);gadgetService.addCharacteristic(dataChannel);
-        batteryService.addCharacteristic(batteryLevel);const uint8_t poweredLevel=100;
-        batteryLevel.writeValue(&poweredLevel,1);
-        consoleService.addCharacteristic(consoleRx);consoleService.addCharacteristic(consoleTx);
-        BLE.addService(gadgetService);BLE.addService(consoleService);BLE.addService(batteryService);
-        control.setEventHandler(BLEWritten,onControlWrite);
-    }
+    // The Wi-Fi-only profile (MG_GIGA_BLE_GADGET=0) serves no MG Control/Data,
+    // Battery or Nordic UART: merely hiding its advertising would still expose
+    // a cached Bluetooth accessory when a phone reconnects directly.
     setupTx.setEventHandler(BLESubscribed,onTxSubscribed);setupTx.setEventHandler(BLEUnsubscribed,onTxUnsubscribed);
     setupRx.setEventHandler(BLEWritten,onSetupWrite);
     BLE.setEventHandler(BLEConnected,onConnect);BLE.setEventHandler(BLEDisconnected,onDisconnect);
     BLE.setDeviceName(name);ready=true;
     state=giga_config_provisioned()?"Paired":"Ready to pair";
     uint32_t now=millis();fastAdvertisementSince=now;
-    auto plan=mg_giga::advertising_plan(giga_config_provisioned(),discovery,now,fastAdvertisementSince);
-    advertisingInterval=plan.interval;advertise(now,plan.enabled);return true;
+    auto plan=mg_giga::advertising_plan(giga_config_provisioned(),discovery,now,fastAdvertisementSince,gadgetOn);
+    advertisingInterval=plan.interval;advertise(now,plan.enabled,plan.gadget);return true;
 }
 void giga_pairing_poll(uint32_t now) {
     if(!ready)return;
-    BLE.poll();
+    polling=true;BLE.poll();polling=false;
     drainEvents(now);
     diag.mtu=mtu();
     {CoreCall c;mgls_mtu_changed(&setupState,diag.mtu);mgls_poll(&setupState,now);}
     drainEvents(now);
-    if(statusRequested && control.subscribed() && dataChannel.subscribed()) {
-        const uint8_t type[]={mg_command_change_data_type,mg_data_type_unknown};
-        const uint8_t features[]={mg_command_supported_features,mg_command_request_status,mg_command_token_proof};
-        if(notifyControl(nullptr,type,sizeof(type))==0 && notifyControl(nullptr,features,sizeof(features))==0)statusRequested=false;
-    }
+    giga_gadget_poll(millis());   // the musegadgets protocol: its own queue, after the link events
     // Notifications above update activity with millis(); the loop's entry
     // timestamp may now be older. Re-sample before every idle/deadline guard.
     now=millis();
@@ -341,19 +315,31 @@ void giga_pairing_poll(uint32_t now) {
     }
     if(discovery && (uint32_t)(now-discoveryStart)>=kDiscoveryMs)discovery=false;
     bool quiescent=mg_giga::setup_link_quiescent(giga_config_provisioned(),discovery,
-        mgls_session_active(&setupState),mgls_confirm_armed(&setupState),mgls_idle(&setupState));
+        mgls_session_active(&setupState),mgls_confirm_armed(&setupState),mgls_idle(&setupState),gadgetOn);
     bool closeDue=closeTimer.due(quiescent,now);
     if(peer && peer.connected() && !closeRequested && (quietConnection || closeDue)) {
         closeRequested=true;++diag.setup_only_disconnects;diag.last_event="setup_only_closed";
         peer.disconnect(); // credential/identity/cloud registration are untouched
     }
-    auto plan=mg_giga::advertising_plan(giga_config_provisioned(),discovery,now,fastAdvertisementSince);
-    if(!plan.enabled && advertisingEnabled)advertise(now,false);
-    else if(plan.enabled && !BLE.connected() && (rotateNeeded || !advertisingEnabled || advertisingInterval!=plan.interval)) {
-        advertisingInterval=plan.interval;advertise(now,true);
+    auto plan=mg_giga::advertising_plan(giga_config_provisioned(),discovery,now,fastAdvertisementSince,
+        gadgetOn,giga_gadget_wants_fast_advertising());
+    if(!plan.enabled && advertisingEnabled)advertise(now,false,false);
+    else if(plan.enabled && !BLE.connected() && (rotateNeeded || !advertisingEnabled || advertisingInterval!=plan.interval ||
+                                                 advertisingGadget!=plan.gadget)) {
+        advertisingInterval=plan.interval;advertise(now,true,plan.gadget);
     }
 }
 bool giga_pairing_ready() {return ready;}
+// Between the steps of a long draw (the main loop's own thread): the radio's
+// receive ring drained into the handlers' queues, nothing else. Handlers
+// only queue, so nothing here runs the setup core or the protocol.
+void giga_pairing_service() {
+    if(!ready || polling || coreDepth>0)return;
+    static uint32_t last=0;uint32_t now=micros();
+    if(static_cast<uint32_t>(now-last)<2000u)return;
+    last=now;polling=true;BLE.poll();polling=false;
+    giga_gadget_service();   // and what the radio brought: answered now, not after the draw
+}
 bool giga_pairing_active() {return ready && mgls_session_active(&setupState);}
 bool giga_pairing_pending() {return ready && mgls_confirm_armed(&setupState);}
 void giga_pairing_confirm_touch() {if(giga_pairing_pending()) {CoreCall c;(void)mgls_confirm_gesture(&setupState);}}
@@ -371,7 +357,7 @@ bool giga_pairing_request_discovery(uint32_t now) {
         lastSetupActivity=now;peer.disconnect();
     }
     ++diag.discovery_requests;discovery=true;discoveryStart=now;fastAdvertisementSince=now;
-    if(!BLE.connected()) {advertisingInterval=160;advertise(now,true);}
+    if(!BLE.connected()) {advertisingInterval=mg_giga::kAdvSetup;advertise(now,true,false);}
     return true;
 }
 void giga_pairing_print_diagnostics() {
@@ -402,11 +388,26 @@ void giga_pairing_print_diagnostics() {
     giga_log().print(" adv_rc=");giga_log().print(d.advertise_rc);giga_log().print(" adv_config=");giga_log().print(d.advertise_config_ok?1:0);
     giga_log().print(" adv_ok=");giga_log().print(d.adv_ok);giga_log().print(" adv_fail=");giga_log().print(d.adv_fail);
     giga_log().print(" ble_rx_ring=");giga_log().print(d.ble_rx_ring);
+    giga_log().print(" hci_pending=");giga_log().print(HCI.pendingPackets());
+    giga_log().print(" hci_flushed=");giga_log().print(HCI.pendingFlushed());
+    giga_log().print(" hci_frag=");giga_log().print(HCI.aclFragments());
+    giga_log().print(" hci_orphan=");giga_log().print(HCI.aclOrphans());
+    giga_log().print(" hci_stale=");giga_log().print(HCI.aclStale());
+    giga_log().print(" hci_overflow=");giga_log().print(HCI.aclOverflows());
+    giga_log().print(" hci_nest=");giga_log().print(HCI.dispatchDepthMax());
+    giga_log().print(" hci_deferred=");giga_log().print(HCI.aclDeferred());
+    giga_log().print(" hci_defer_drops=");giga_log().print(HCI.aclDeferDrops());
+    giga_log().print(" hci_defer_most=");giga_log().print(HCI.aclDeferMost());
+    giga_log().print(" hci_waits=");giga_log().print(HCI.aclWaits());
+    giga_log().print(" hci_wait_max_ms=");giga_log().print(HCI.aclWaitMaxMs());
+    giga_log().print(" hci_rx_drops=");giga_log().print(mg_giga_hci_rx_drops());
+    giga_log().print(" hci_rx_drop_bytes=");giga_log().print(mg_giga_hci_rx_drop_bytes());
+    giga_log().print(" hci_rx_peak=");giga_log().print(mg_giga_hci_rx_peak());
     giga_log().print(" adv_interval_units=");giga_log().print(advertisingInterval);
-    giga_log().print(" adv_service=");giga_log().print(advertisingEnabled?"setup":"off");
+    giga_log().print(" adv_service=");giga_log().print(!advertisingEnabled?"off":advertisingGadget?"gadget":"setup");
     giga_log().print(" adv_enabled=");giga_log().print(advertisingEnabled?1:0);
     giga_log().print(" adv_flags=");giga_log().print(advertisedFlags);
-    giga_log().print(" ble_gadget=");giga_log().print(mg_giga::kBleGadgetService?1:0);
+    giga_log().print(" ble_gadget=");giga_log().print(gadgetOn?1:0);
     giga_log().print(" setup_closed=");giga_log().print(d.setup_only_disconnects);
     giga_log().print(" blocked_conn=");giga_log().print(d.blocked_connections);
     giga_log().print(" rx_framed=");giga_log().print(d.rx_framed);giga_log().print(" rx_unframed=");giga_log().print(d.rx_unframed);
@@ -454,5 +455,7 @@ void giga_pairing_diagnostics(GigaPairingDiag &out) {
     out.confirm_armed=ready && mgls_confirm_armed(&setupState);
 }
 const char *giga_pairing_status() {return state;}
+void giga_pairing_disconnect() {if(peer)peer.disconnect();}
+void giga_pairing_forget() {forgetPairing();}
 const char *giga_node_id() {return nodeId;}
 const char *giga_device_id() {return deviceId;}

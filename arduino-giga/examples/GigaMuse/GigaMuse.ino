@@ -1,8 +1,10 @@
 /* Copyright (c) Meta Platforms, Inc. and affiliates. Apache-2.0. */
 // Muse Gadget SDK runtime for the Arduino GIGA R1 WiFi + GIGA Display Shield:
-// SDK renderer (normal avatar default), physical-confirm BLE pairing, and the
+// SDK renderer (normal avatar default), physical-confirm BLE pairing, the
 // network runtime (Wi-Fi, account API, verified TLS /v1/noise, Noise XX Link,
-// link.register / heartbeat / invoke). The network stays dormant until a real
+// link.register / heartbeat / invoke), and the Muse app's live call over BLE
+// (CALL: the phone's live avatar video decoded here, its subtitles, and
+// push-to-talk into the call). The network stays dormant until a real
 // pairing is committed and Wi-Fi settings exist. The serial console prints
 // status only: never credentials or the SSID.
 #include <GigaDisplay.h>
@@ -43,7 +45,8 @@ void loop() {
   giga_network_main_poll();  // applies a queued avatar.pose on this (display) thread
   bool prompt = giga_pairing_pending();
   giga_display_pair_prompt(prompt);
-  if (!loading && (prompt != wasPrompt || (!giga_pairing_active() && (uint32_t)(now - lastFrame) >= 80))) {
+  // The idle screen redraws every 80 ms; a call's view as its pictures come.
+  if (!loading && (prompt != wasPrompt || (!giga_pairing_active() && giga_display_due(now)))) {
     lastFrame = now;
     giga_display_tick(now);
     wasPrompt = prompt;

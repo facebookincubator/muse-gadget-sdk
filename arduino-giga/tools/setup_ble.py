@@ -8,11 +8,34 @@ with a strict zip extractor into a NEW directory, and patched with, in order:
 
 - patches/arduinoble-2.1.1-rx-ring.patch: only makes the HCI receive ring's
   size a build setting (MG_GIGA_BLE_RX_RING, default 256 as upstream;
-  tools/build.sh passes 8192);
+  tools/build.sh passes 16384);
 - patches/arduinoble-2.1.1-disconnect-diagnostics.patch: records the last HCI
   Disconnection Complete event (status, reason, handle; numbers only) before
   the library's handlers and the sketch's BLEDisconnected handler run, behind
-  HCIClass getters (HCI.disconnectCount(), lastDisconnectReason(), ...).
+  HCIClass getters (HCI.disconnectCount(), lastDisconnectReason(), ...); and
+  there clears the count of ACL packets in flight (the controller flushes a
+  closed link's packets without reporting them; upstream leaked them, and once
+  the leak reached the controller's buffer count sendAclPkt() waited forever),
+  with HCI.pendingPackets() / pendingFlushed(); and makes packet dispatch
+  re-entrant (a handler's send polls again while the controller's buffers
+  are full: packets are dispatched from a copy, a complete L2CAP PDU leaves
+  the reassembly buffer before dispatch, fragments are bounded), with
+  counters (HCI.aclFragments(), aclOrphans(), aclStale(), aclOverflows(),
+  dispatchDepthMax()); a poll nested in a dispatch queues ACL data (an 8 KB
+  byte ring) for the outermost poll instead of dispatching it, so nesting is
+  bounded (HCI.aclDeferred(), aclDeferDrops(), aclDeferMost()); and a wait
+  for a controller buffer polls with a 1 ms transport wait instead of
+  spinning, timed (HCI.aclWaits(), aclWaitMaxMs()); keeps a Command
+  Complete's return parameters in the class (the dispatch copy they arrive in
+  is gone when sendCommand()'s caller reads them); and records the link's
+  connection parameters from Connection Complete and LE Connection Update
+  Complete (HCI.connInterval(), connLatency(), connTimeout(), connUpdates());
+- patches/arduinoble-2.1.1-rx-drop-count.patch: counts the chunks that ring had
+  no room for (dropped, as upstream), their bytes and its peak fill, behind
+  mg_giga_hci_rx_drops() / _drop_bytes() / _peak() (numbers only);
+- patches/arduinoble-2.1.1-no-write-echo.patch: a central's write is stored and
+  fires BLEWritten but is never notified back (stock notified every subscriber,
+  so each write the phone made came straight back to it).
 
 Every patched file is checked against its pinned SHA-256, so a run reproduces
 the library byte for byte. Pass the printed library path to build.sh as
@@ -30,13 +53,16 @@ import zipfile
 PINNED_SHA256 = "069e2d42f2c15ebf24462efe72633d66210a753e65efa5f808d7e1c19f026f23"
 TOP = "ArduinoBLE-2.1.1"
 PATCHES = [Path(__file__).resolve().parents[1] / "patches" / name for name in
-           ("arduinoble-2.1.1-rx-ring.patch", "arduinoble-2.1.1-disconnect-diagnostics.patch")]
+           ("arduinoble-2.1.1-rx-ring.patch", "arduinoble-2.1.1-disconnect-diagnostics.patch",
+            "arduinoble-2.1.1-rx-drop-count.patch", "arduinoble-2.1.1-no-write-echo.patch")]
 PATCH = PATCHES[0]  # kept for callers of the first version
 # The files the patches change or add, as they must come out (sha256).
 PATCHED_SHA256 = {
-    "src/utility/HCICordioTransport.h": "5d3f69f1a57072fd27c727f650fb099a422803582cbc0f6864b1635521c08962",
-    "src/utility/HCI.cpp": "0a39ce99b0f35c4eea6f7ef2aab233cdebcefa4d4754e72880e640c93e2df7a1",
-    "src/utility/HCI.h": "7309f0426718cb8384d78412796323da8557d9a6f0244987313788ff44cf1112",
+    "src/utility/HCICordioTransport.h": "c3b20ae55cc6d16faeee28ce61fc2906ccb1f0034b0cdc9d8584a61717e77978",
+    "src/utility/HCICordioTransport.cpp": "008921e5c5003a6bfd0803deb4739000e7615dd772829c326501e399f6348e72",
+    "src/utility/HCI.cpp": "4b5089afbb6cbfec9ac786b5408226f8b43138d28fe8cf3d3c0eba21f4eae7ab",
+    "src/utility/HCI.h": "99a33df2eac6264847043ef1df33ab200880091efe627ae81e0c4c8defe2e740",
+    "src/local/BLELocalCharacteristic.cpp": "609fd562ddb70ab46582fe823a7b26fa5afa20a52e550dff51aae97e1a032f91",
     "src/utility/HCIDisconnectDiag.h": "9eadb632664c42177d522cac36e685f25ca874317f0788e1c9b9c9fa5959a78d",
 }
 MAX_ENTRIES = 2000
@@ -107,12 +133,24 @@ def tree_sha256(root):
     return h.hexdigest()
 
 
+def hci_cpp_text(lib):
+    return (Path(lib) / "src/utility/HCI.cpp").read_text()
+
+
 def check_patched(lib, expected=None):
     """The markers each patch leaves, then every patched file's pinned hash."""
     lib = Path(lib)
     transport = (lib / "src/utility/HCICordioTransport.h").read_text()
     if "RingBufferN<MG_GIGA_BLE_RX_RING> _rxBuf;" not in transport or "RingBufferN<256>" in transport:
         raise RuntimeError("Receive ring patch did not apply")
+    if "uint32_t mg_giga_hci_rx_drops();" not in transport or "_rxDrops++;" not in (lib / "src/utility/HCICordioTransport.cpp").read_text():
+        raise RuntimeError("Receive drop count patch did not apply")
+    if "never sent back" not in (lib / "src/local/BLELocalCharacteristic.cpp").read_text():
+        raise RuntimeError("No-write-echo patch did not apply")
+    if "_pendingFlushed += _pendingPkt;" not in hci_cpp_text(lib) or "pendingPackets()" not in (lib / "src/utility/HCI.h").read_text():
+        raise RuntimeError("Disconnect diagnostics patch did not apply (in-flight packets cleared)")
+    if "uint8_t pdu[sizeof(_l2CapPduBuffer)];" not in hci_cpp_text(lib) or "deferAcl(&_recvBuffer[1], pktLen);" not in hci_cpp_text(lib):
+        raise RuntimeError("Disconnect diagnostics patch did not apply (re-entrant dispatch)")
     hci_h = (lib / "src/utility/HCI.h").read_text()
     hci_cpp = (lib / "src/utility/HCI.cpp").read_text()
     if "uint8_t lastDisconnectReason() const" not in hci_h or '#include "HCIDisconnectDiag.h"' not in hci_h:

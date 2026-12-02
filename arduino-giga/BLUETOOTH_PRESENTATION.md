@@ -1,4 +1,28 @@
-# One Wi-Fi community device; BLE setup only (0.4.6)
+# Bluetooth presentation
+
+## 0.6.0: a Bluetooth gadget for live calls (the default)
+
+The Muse app's live call needs the musegadgets service, so `GIGA_BLE_GADGET=1`
+(the default since 0.5.0) makes the board a Bluetooth gadget as well as the
+Wi-Fi community device:
+
+- Setup declares `mgcommands`, and the Link setup flags keep the BLE-gadget bit.
+- The board serves MG Control/Data, Battery (a fixed 100 %: USB powered, no
+  gauge) and the Nordic UART (present, inert).
+- Once set up, it advertises musegadgets, fast (30 ms) for 30 s after boot or a
+  disconnect and while a call waits for the phone, then every 417.5 ms. It keeps
+  the phone's link; setup never closes it.
+- A Pair window on a set-up board alternates Link setup and musegadgets
+  advertising every 1.5 s from the same address, so either flow finds it.
+
+A board set up under 0.4.x had to be forgotten on the phone and set up again
+before the phone used it as a gadget. The stored
+pairing, identities and Wi-Fi settings are not migrated or regenerated.
+[LIVE_CALL.md](LIVE_CALL.md) describes the call itself.
+
+`GIGA_BLE_GADGET=0` builds the 0.4.6 profile below unchanged.
+
+## `GIGA_BLE_GADGET=0`: one Wi-Fi community device, BLE setup only (0.4.6)
 
 The manufacturer-data BLE-gadget bit is also cleared. The portable SDK helper
 always sets that bit, independently of `mgcommands`; using it unchanged in 0.4.5

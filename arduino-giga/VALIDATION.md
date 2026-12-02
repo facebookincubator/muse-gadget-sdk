@@ -1,5 +1,41 @@
 # GIGA validation evidence — current and historical
 
+## 0.6.0: live calls (on top of PR #568)
+
+**Hardware, December 1 2026: the owner's board and phone, 0.6.0.** Image: app
+SHA-256 `4fec2faa79704bcbb2e36a1ca0fa216cf9c1d40b2b5fbe287970eaa862e1fb08`,
+build `src-6571e876f65a`; a clean rebuild reproduces it byte for byte.
+
+- The owner forgot the board in the Muse app; the board erased its pairing.
+- Fresh setup with the green confirmation brought it back online, with its
+  token proof matched.
+- A 47.8 s call: 604 frames received and decoded, 575 shown (12.0/s), 0
+  damaged, no backlog; reply audio on the jack with 0 bad frames and no
+  clipping (8 brief underruns, concealed); two push-to-talk turns sent whole.
+- The main loop's longest protocol gap was 70 ms, with 0 controller-buffer
+  waits and no crash record.
+- The owner reported that the call went perfectly.
+
+The earlier 0.5.21 call (same pipeline) showed 425 of 442 frames shown and 0
+underruns. Only the application region was flashed (`0x08040000`, read back
+first).
+
+**Host gates.** The complete Linux gate (`tests/run_native.sh --sanitize`,
+ASan/UBSan, 32-bit and thread variants, now including `tests/live_call`) passed
+all 38 sections. That includes:
+
+- the PDM capture worker with the call sink;
+- pairing with both Bluetooth profiles;
+- the ArduinoBLE reproduction gate with the official archive;
+- the split-unit check (74 translation units in `src/shared`).
+
+The portable suites also pass on macOS with clang ASan/UBSan. There, the PDM
+worker's 20 s wall-clock case times out on the loaded Mac. The Linux machine
+lacked the system sanitizer runtimes; the gate used the distribution's own
+matching libasan/libubsan/libtsan 11.5.0 extracted to a temporary directory.
+
+Earlier sections describe the 0.4.7 evidence.
+
 The bench-verified runtime is 0.4.7, commit
 `f88b997d72e00fb3ded0c6579072803f70656782`, on PR #539
 `ae7869d53db45a860c6761396badafea0423f388`. Its application SHA-256 is
@@ -65,8 +101,9 @@ real controller timing or a hardware root cause.
 
 This is a verified development port, not production qualification. Long radio
 soaks, cold power/brownout/battery tests, acoustic-quality measurements and
-exhaustive hardware owner-change scenarios remain separate. Speaker playback,
-camera, wakeword, OTA, video and the full LVGL Settings UI are not implemented.
+exhaustive hardware owner-change scenarios remain separate. A built-in speaker,
+camera, wakeword, OTA and the full LVGL Settings UI are not implemented;
+live-call limits are in LIVE_CALL.md §5.
 The original desktop checkout and all other SDK targets are preserved. No
 public push or PR submission has occurred; the owner reviews the engineering
 Markdown before submission.

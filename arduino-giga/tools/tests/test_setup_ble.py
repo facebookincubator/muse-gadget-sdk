@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) Meta Platforms, Inc. and affiliates. Apache-2.0.
-"""tools/setup_ble.py: both ArduinoBLE patches, pinning, reproducibility and an untouched original.
+"""tools/setup_ble.py: the ArduinoBLE patches, pinning, reproducibility and an untouched original.
 
 Synthetic archives are made from the patches' own preimages (no network). With GIGA_BLE_ARCHIVE set
 to the official ArduinoBLE-2.1.1.zip, the real archive is also checked against the pinned results.
@@ -70,7 +70,8 @@ class Tests(unittest.TestCase):
 
     def synthetic(self, root):
         stock = preimages(setup_ble.PATCHES)
-        self.assertEqual(sorted(stock), ["src/utility/HCI.cpp", "src/utility/HCI.h", "src/utility/HCICordioTransport.h"])
+        self.assertEqual(sorted(stock), ["src/local/BLELocalCharacteristic.cpp", "src/utility/HCI.cpp", "src/utility/HCI.h",
+                                         "src/utility/HCICordioTransport.cpp", "src/utility/HCICordioTransport.h"])
         archive = root / "lib.zip"
         make_archive(archive, stock)
         return archive, stock

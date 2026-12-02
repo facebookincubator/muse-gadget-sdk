@@ -12,6 +12,8 @@
 #include "GigaVersion.h"
 #include "GigaTime.h"
 #include "GigaCapture.h"
+#include "GigaGadget.h"
+#include "GigaJack.h"
 #include "voice/giga_voice.h"
 #include <mbed.h>
 #include <Arduino.h>
@@ -199,6 +201,7 @@ void giga_console_status() {
     pdm_start_diagnostics_line();
     voice_diagnostics_line();
     giga_pairing_print_diagnostics();
+    giga_gadget_print_diagnostics();
 }
 #if GIGA_ENABLE_BENCH_CONSOLE
 static int hexDigit(char c) {
@@ -276,6 +279,40 @@ static void command() {
         giga_log().print(" heap_free=");giga_log().print(net.heap_free);giga_log().print(" heap_reserved=");giga_log().print(net.heap_reserved);
         giga_log().print(" heap_peak=");giga_log().print(net.heap_peak);giga_log().print(" refused=");giga_log().print(net.tls_budget_refusals);
         giga_log().print(" worker_stack_peak=");giga_log().println(net.worker_stack_max);
+    }
+    else if(!strcmp(line,"call") || !strcmp(line,"call=0")) {
+        // The CALL button's own request (a USB console needs the board in hand).
+        bool end=line[4]=='=';
+        bool active=giga_gadget_call().active();
+        if(end==active)giga_gadget_call_tap(millis());
+        giga_log().print("MG_GIGA CALL requested=");giga_log().print(end?"end":"start");
+        giga_log().print(" phase=");giga_log().println(static_cast<int>(giga_gadget_call().phase()));
+    }
+    else if(!strcmp(line,"call?")) {
+        const mg_giga::CallModel &c=giga_gadget_call();
+        giga_log().print("MG_GIGA CALL phase=");giga_log().print(static_cast<int>(c.phase()));
+        giga_log().print(" live_s=");giga_log().print(c.live_ms(millis())/1000u);
+        giga_log().print(" picture=");giga_log().print(c.has_picture()?1:0);
+        giga_log().print(" client_ready=");giga_log().println(giga_gadget_client_ready()?1:0);
+    }
+    else if(!strcmp(line,"jack.line=1") || !strcmp(line,"jack.line=0")) {
+        // Line mode: the DAC's output buffer, for amplified speakers or a
+        // line input only (GigaJack.h). RAM only: every boot starts safe.
+        giga_jack_set_line(line[10]=='1');
+        giga_log().print("MG_GIGA JACK_LINE on=");giga_log().println(giga_jack_line()?1:0);
+    }
+    else if(!strncmp(line,"volume=",7) && line[7]>='0' && line[7]<='9') {
+        int v=atoi(line+7);
+        giga_gadget_set_volume(static_cast<uint8_t>(v<0?0:v>100?100:v));
+        giga_log().print("MG_GIGA VOLUME ");giga_log().println(giga_gadget_volume());
+    }
+    else if(!strcmp(line,"jack.tone")) {
+        bool ok=giga_gadget_jack_tone();
+        giga_log().print("MG_GIGA JACK_TONE queued=");giga_log().println(ok?1:0);
+    }
+    else if(!strcmp(line,"bench.out=1") || !strcmp(line,"bench.out=0")) {
+        bool ok=giga_gadget_set_bench(line[10]=='1');
+        giga_log().println(ok?"MG_GIGA BENCH_OUT ok=1":"MG_GIGA ERROR bench_only");
     }
     else if(!strcmp(line,"frame.golden")) {
         giga_display_validation_frame();giga_log().print("MG_GIGA GOLDEN native_crc=");giga_log().println(giga_display_avatar_crc());

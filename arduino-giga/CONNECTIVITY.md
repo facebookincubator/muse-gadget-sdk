@@ -1,9 +1,10 @@
 # GIGA connectivity and setup
 
 This separate target is rooted at public SDK PR #539
-(`ae7869d53db45a860c6761396badafea0423f388`). The current 0.4.7 runtime includes
+(`ae7869d53db45a860c6761396badafea0423f388`). The 0.4.7 runtime (PR #568) includes
 the setup-only BLE profile, optional Wi-Fi setup, RTC/SNTP bootstrap and bounded
-avatar/voice clients. Hardware measurements and historical fixes are qualified
+avatar/voice clients. 0.6.0 adds the Muse app's live call over Bluetooth
+([LIVE_CALL.md](LIVE_CALL.md)); `GIGA_BLE_GADGET=0` keeps the setup-only profile. Hardware measurements and historical fixes are qualified
 in the engineering handoff; no exact reconstruction of an older host checkout
 is implied. All changes remain under `arduino-giga/`. No other platform or
 phone UI is edited.
@@ -57,13 +58,16 @@ network merely because it still has an IP. The association timeout is 15 s.
 ## Identity, metadata and BLE
 
 Controller-derived address, `homelink-<suffix>` node ID, full-address
-`hatch-link:<mac>` device ID and persisted pairing remain unchanged. The runtime
-is a Wi-Fi community gadget, not a second Bluetooth gadget. It advertises only
-Link setup while unpaired or in a deliberate Pair window. The MG Control/Data,
-Battery and Nordic UART services are not registered in this profile; normal
-paired operation is BLE-silent. The public helper's BLE-gadget manufacturer bit
-is cleared to match that GATT/metadata profile (0x00 unpaired, 0x01 paired setup).
-See [BLUETOOTH_PRESENTATION.md](BLUETOOTH_PRESENTATION.md).
+`hatch-link:<mac>` device ID and persisted pairing remain unchanged. In the
+default gadget profile the runtime is also a Bluetooth gadget for the Muse
+app's live call. It serves MG Control/Data, Battery and Nordic UART, keeps the
+BLE-gadget manufacturer bit, and advertises musegadgets once set up. With
+`GIGA_BLE_GADGET=0` it is a Wi-Fi community gadget only. It then advertises only
+Link setup while unpaired or in a deliberate Pair window, does not register the
+MG, Battery and Nordic UART services, and stays BLE-silent in normal paired
+operation. The public helper's BLE-gadget manufacturer bit is then cleared to
+match (0x00 unpaired, 0x01 paired setup). See
+[BLUETOOTH_PRESENTATION.md](BLUETOOTH_PRESENTATION.md).
 
 The owner verified fresh physical pairing and a single community entry. A
 firmware trace does not establish every phone-side caching or OS alert policy;
@@ -73,11 +77,14 @@ The current firmware version feeds setup, Device Information, cloud registration
 and serial status from `GigaVersion.h`. `build_sha` is a source-tree hash, not a
 pretend upstream commit. See each build's source manifest and configuration.
 
-The isolated ArduinoBLE applies the unchanged 8 KiB RX-ring patch plus a minimal
-HCI disconnect-diagnostics patch. Its cached reason/status is recorded before
-ArduinoBLE dispatches the disconnect callback; numeric telemetry can distinguish
-peer termination (0x13), supervision timeout (0x08) and local termination (0x16).
-It does not retrospectively explain earlier events or app/iOS alert policy.
+The isolated ArduinoBLE applies the RX-ring patch (16 KiB in this build) and the
+HCI disconnect-diagnostics patch. In 0.6.0 that patch also makes dispatch
+re-entrant and accounts for in-flight packets; two further patches count
+receive drops and stop the library echoing a central's writes (LIVE_CALL.md §3).
+The disconnect's cached reason/status is recorded before ArduinoBLE dispatches
+the disconnect callback. Numeric telemetry can distinguish peer termination
+(0x13), supervision timeout (0x08) and local termination (0x16). It does not
+retrospectively explain earlier events or app/iOS alert policy.
 
 An active secure session, confirmation prompt or pending auth_ok blocks setup
 shutdown. After quiescence, a 1.5-second delivery grace precedes link closure.

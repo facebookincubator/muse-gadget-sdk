@@ -8,7 +8,7 @@
 | MCU | STM32H747XIH6: Cortex-M7 up to 480 MHz, Cortex-M4 up to 240 MHz; FPU/DSP; M7 16 KiB instruction and data caches | M7 application; M4 not used as an application worker |
 | Internal memory | 2 MiB Flash; approximately 1 MiB distributed SRAM | Application in internal Flash; primary heap/static data in 512 KiB AXI SRAM |
 | External memory | 8 MiB SDRAM; 16 MiB QSPI NOR | Display buffers and SDK arena; existing user partition for configuration |
-| Radio | Murata 1DX/CYW4343W; 2.4 GHz 802.11b/g/n and Bluetooth/BLE; external U.FL antenna | Wi-Fi station; BLE setup only |
+| Radio | Murata 1DX/CYW4343W; 2.4 GHz 802.11b/g/n and Bluetooth/BLE; external U.FL antenna | Wi-Fi station; BLE setup and the musegadgets live-call link (no DLE, no 2M PHY: 27-byte LL packets) |
 | GIGA R1 WiFi | ABX00063; 76 digital I/O, 13 PWM, two DAC outputs; UART/I2C/SPI/CAN; USB-C peripheral and USB-A host | USB-C programming/diagnostics; CAN requires an external transceiver |
 | Display Shield | ASX00039; 3.97-inch 480 × 800 TFT, five-point capacitive touch, backlight | 800 × 480 landscape; RGB565; 480 × 480 avatar canvas; single-contact input |
 | Shield peripherals | MP34DT06JTR PDM microphone, BMI270 IMU, RGB LED/driver | Microphone enabled; IMU/RGB features not integrated |
@@ -23,7 +23,10 @@ GT911 coordinates map to landscape as `x = rawY`, `y = 479 − rawX`.
 The BOOT0 button is readable as PC13/D100 but is reserved for recovery in this
 port. RST restarts the application. PH3 is SDRAM chip-select and must not be
 repurposed. The 3.5 mm jack exposes DAC0/DAC1/A7; optional A7 microphone input
-requires an externally amplified, biased 0–3.3 V signal.
+requires an externally amplified, biased 0–3.3 V signal. A call's reply audio
+plays on DAC0/DAC1 (the DAC1 peripheral in dual mode, DMA1 stream 4, TIM4 at
+48 kHz). The jack has no amplifier, so the DAC output buffer stays off unless
+`jack.line=1` selects line mode.
 
 ## 2. Platform, abstractions and dataflow
 
@@ -81,17 +84,29 @@ Muse app → BLE setup + physical confirmation → durable configuration
 Wi-Fi → RTC/SNTP → account HTTPS → TLS/WebSocket/Noise → registration
                                                         ├→ Gadget avatar → display
 Shield PDM → capture FIFO → PCM ring → Daemon voice note ─┴→ reply → captions
+
+Muse app ⇄ BLE musegadgets (live call, LIVE_CALL.md)
+   H.264 video → muse_vstream → decoder worker → display
+   reply LC3 → mg_play → player → 16→48 kHz → DAC → jack
+   Shield PDM → call PCM ring → LC3 → push-to-talk turn → phone
 ```
 
-BLE is provisioning transport; normal avatar and voice traffic use Wi-Fi.
+BLE carries setup and, in the default gadget profile, the Muse app's live call;
+avatar sync and voice notes use Wi-Fi. [LIVE_CALL.md](LIVE_CALL.md) describes the
+call's pipelines, threads, ArduinoBLE patches and limits.
 Setup v5 uses P-256 ECDH, transcript binding, HKDF-SHA256 and AES-GCM, with a
 fresh green-circle touch before encrypted provisioning. Optional Wi-Fi setup
 commits pairing/settings after a successful join and before `auth_ok`; VM
 registration follows. Token-only setup can retain saved Wi-Fi.
 
-Paired operation is BLE-silent. Unpaired devices or explicit 60-second PAIR
-windows advertise only Link setup, with manufacturer flags 0x00/0x01 and no
-BLE-gadget bit. MG Control/Data, Battery and Nordic UART services are absent.
+`GIGA_BLE_GADGET=1` (the default) makes the board a Bluetooth gadget too. Setup
+declares `mgcommands`, the manufacturer flags keep the BLE-gadget bit, and MG
+Control/Data, Battery and Nordic UART are served. Once set up, the board
+advertises musegadgets (30 ms fast, then 417.5 ms) and keeps the phone's link.
+With `GIGA_BLE_GADGET=0` (#568's profile), paired operation is BLE-silent.
+Unpaired devices or explicit 60-second PAIR windows then advertise only Link
+setup, with manufacturer flags 0x00/0x01 and no BLE-gadget bit, and the MG
+services are absent.
 Active sessions, confirmation and pending `auth_ok` block closure; quiescent
 setup receives a 1.5-second delivery grace. Controller-derived node/device IDs
 and pairing records remain stable across updates.
@@ -100,7 +115,8 @@ and pairing records remain stable across updates.
 
 All additions are confined to `arduino-giga/`; existing SDK and phone trees are
 unchanged. Baseline: PR #539,
-`ae7869d53db45a860c6761396badafea0423f388`.
+`ae7869d53db45a860c6761396badafea0423f388`. Live calls (0.6.0) build on PR #568
+(`4523311`); see [LIVE_CALL.md](LIVE_CALL.md).
 
 ```text
 examples/GigaMuse/                   boot/main-loop orchestration
@@ -108,6 +124,9 @@ src/GigaDisplay*, GigaInput*         renderer, touch and controls
 src/GigaMemory*, GigaArena*          allocation/admission
 src/GigaStorage*, GigaConfig*        protected layout, two-slot records
 src/GigaPairing*, GigaBlePolicy*     BLE setup adapter/policy
+src/GigaGadget*, GigaCallLogic.h     musegadgets protocol glue, call model
+src/GigaVideo*, GigaJack*            call video decode, reply audio on the jack
+src/GigaCrash*                       fatal-error record in backup SRAM
 src/GigaTime*, GigaCrypto*           clock and crypto adapters
 src/GigaNetwork*, GigaMbedIO*        network worker and verified I/O
 src/GigaMuse*, core/, account/       portable runtime/Link/account clients
@@ -119,8 +138,11 @@ tests/, tools/                      synthetic gates and preparation helpers
 
 | Subsystem | Implementation contract |
 |---|---|
-| Scheduling | Main thread owns display/touch/BLE; one network worker owns TLS/Link; above-normal capture worker owns recording; separate non-blocking USB logger |
-| BLE | Callbacks enqueue events instead of re-entering setup; controller-derived MTU bounds and 8 KiB RX ring; overflow closes explicitly |
+| Scheduling | Main thread owns display/touch/BLE and the musegadgets protocol; one network worker owns TLS/Link; above-normal capture worker owns recording; above-normal reply player; normal-priority video decoder; separate non-blocking USB logger |
+| BLE | Callbacks enqueue events instead of re-entering setup or the protocol; controller-derived MTU bounds and 16 KiB RX ring; notifications never wait for controller buffers; overflow closes explicitly |
+| Call video | 128 KiB stream ring with a 4 KiB credit window; every frame decoded; the newest picture shown; a stalled decoder skips to a keyframe |
+| Reply audio | 16 KiB playback ring; LC3/SBC decode; volume and peak limiter; 16 → 48 kHz FIR; 160 ms DMA ring, 40 ms ahead |
+| Push-to-talk | A capture's sink is chosen at the press: in a call, a 4 s PCM ring, LC3-encoded on the main thread into numbered turns |
 | Credentials | Two 3,344-byte slots; sequence/CRC, temporary write, fsync/readback/rename; generation and expected-token checks fence late operations |
 | TLS/time | Chain/name verification and SNI; no redirects; missing valid time blocks account operations; SNTP is not authenticated time |
 | Avatar | Allowed Gadget URLs, bounded ranges or once-only full GET after 416; exact length/RIFF validation; refcounted publication; failed replacement retains the prior image |
@@ -144,6 +166,7 @@ voice uses outgoing Daemon requests. Health does not invent battery measurements
 | Avatar/connectivity | Authenticated 466 × 466 WebP decode/display; verified TLS/Noise/registration; saved pairing, warm restart, refresh and reconnect |
 | Voice | Three 0.4.7 captures submitted/completed, including microphone restart; zero discarded captures, voice failures or PCM loss |
 | UI | Native scrolling/input tests, physical scroll interactions and connected PAIRED-state readback |
+| Live call (0.6.0) | Owner's phone and board: Forget and fresh setup, then a call with live avatar video decoded on the board (12–13 pictures/s shown, none damaged), subtitles, reply audio on the jack and push-to-talk turns; see LIVE_CALL.md §4 |
 | Software gates | Complete Linux ASan/UBSan/thread/required-32-bit gate; OpenSSL reference suites; Cortex-M7 build and package checks |
 
 Reference suites passed 63 Link/core, 46 account, 31 avatar and five avatar
@@ -160,7 +183,13 @@ reproduced by the successful 0.4.7 restart test; its cause remains unproven.
 ## 5. Memory map
 
 Measured image: firmware 0.4.7, commit
-`f88b997d72e00fb3ded0c6579072803f70656782`, build `src-c81855f959a3`.
+`f88b997d72e00fb3ded0c6579072803f70656782`, build `src-c81855f959a3`. The 0.6.0
+call path adds, from the SDK SDRAM arena, a 32 KiB BLE record ring, a 128 KiB
+video ring, a 125 KiB push-to-talk ring, a 16 KiB playback ring, the H.264
+decoder's pictures (admitted against 665,856 bytes at 240 × 240) and an 8 KiB
+player stack. DTCM holds the RGB565 picture (115,200 B), the decoder's hot
+blocks (6,656 B) and its 8 KiB stack. Those additions are not in this
+measurement.
 Snapshot: `2026-12-01T05:58:19Z` (November 30, 9:58 PM Pacific), after voice use.
 Application SHA-256:
 `c10f332a6625c50aae91f84082bce225ba959e206e5bb68edd11382b1b88586c`.
@@ -263,15 +292,18 @@ belong in source or packages.
 
 | Control/interface | Behavior |
 |---|---|
-| Grey microphone circle | Hold until prompted; release to send; a fresh hold can cancel a busy turn |
+| CALL / CALLING / HANG UP | Starts a live call (amber CALLING until the phone answers; a tap cancels); red HANG UP with a hang-up icon ends it; grey and inert until set up |
+| HOLD TO TALK | Hold until prompted; release to send. In a call it talks into the call; otherwise it records a Wi-Fi voice note, and a fresh hold can cancel a busy one |
 | Caption window | Swipe or drag scrollbar; scrolling does not start/cancel recording |
 | PAIR / PAIRED | PAIR opens setup when offline; grey PAIRED is inert while pairing and registered Link are valid |
-| IDLE / THINK / HAPPY | Local still-image scale/bounce controls; no separate THINK animation or cloud expression fetch |
+| Avatar tap | HAPPY bounce of the still image (outside a call) |
 | `status` | Numeric connectivity, image, memory, capture and voice diagnostics |
 | `clock.set` / `tls.trust` | Wired time seed / heap-gated trust parsing; no credential provisioning |
 | `memory.spare` | Allocate/free 256 KiB outside the SDK arena |
 | `avatar.refresh` / `link.reconnect` | Authenticated refresh / local reconnect without unpairing |
 | `PDMSTART` | Retained begin/init/start stage and result; stage 14/result 0 means start accepted |
+| `call` / `call=0` / `call?` | The CALL button's start / end, and the call's phase |
+| `jack.tone` / `jack.line=1\|0` / `volume=N` | A 1.5 s test tone; line mode (RAM only); the reply level 0–100 (100 = +6 dB) |
 
 Key safeguards include queued BLE callbacks, future-safe/latched deadlines,
 commit-generation fencing, explicit chrono timed waits, bounded full-note
@@ -282,8 +314,9 @@ checks.
 
 ## 7. Limitations
 
-- No speaker playback/live calls, wakeword/AEC, camera, OTA/SMP, tunnel, video,
-  WebAssembly apps or full LVGL Settings UI.
+- No built-in speaker (a call's audio is the jack's line-level output),
+  wakeword/AEC, camera, OTA/SMP, tunnel, WebAssembly apps or full LVGL Settings
+  UI. Live-call limits are listed in LIVE_CALL.md §5.
 - Personal avatars are still images with limited transforms. Captions are
   ASCII-normalized; visible replies are limited to 2,047 bytes. Scrolling cannot
   recover clipped text.
@@ -353,8 +386,9 @@ expanded into the count.
 - [ASX00039 manual](https://docs.arduino.cc/resources/datasheets/ASX00039-datasheet.pdf?pdf=979238.2417592498)
 - [STM32H747/757 family](https://www.st.com/en/microcontrollers-microprocessors/stm32h747-757.html?icmp=tt19900_gl_pron_feb2021)
 - [SDK PR #539](https://github.com/facebookincubator/muse-gadget-sdk/pull/539)
+- [SDK PR #568](https://github.com/facebookincubator/muse-gadget-sdk/pull/568)
 
-Implementation references: `README.md`, `CONNECTIVITY.md`,
+Implementation references: `README.md`, `LIVE_CALL.md`, `CONNECTIVITY.md`,
 `BLUETOOTH_PRESENTATION.md`, `CAPTION_SCROLL.md`, `PDM_START_DIAGNOSIS.md`, module
 headers and dependency provenance. Memory values derive from the identified
 ELF/linker map and timestamped numeric telemetry.

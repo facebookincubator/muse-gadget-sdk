@@ -15,6 +15,19 @@ struct GigaCaptureStatus {
     const char *error="none"; // static text only, never PCM or user content
 };
 bool giga_capture_begin();
+// Where one capture's audio goes, chosen at its start: a Wi-Fi voice note
+// (voice/giga_voice.h), or the live call's push-to-talk over BLE
+// (GigaGadget.h) while a call is connecting or live. Same contract both ways:
+// press once the audio is ready, audio in order, then release or cancel.
+struct GigaVoiceSink {
+    bool (*press)();
+    bool (*audio)(const int16_t *pcm,size_t frames);
+    bool (*accepting)();
+    void (*release)();
+    void (*cancel)();
+    const char *name;
+};
+const GigaVoiceSink &giga_capture_sink();
 // Only a real on-screen hold requests acquisition. The capture worker owns all
 // voice press/audio/release calls; no audio is sampled outside a hold.
 void giga_capture_hold(bool down);

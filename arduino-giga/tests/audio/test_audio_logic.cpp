@@ -19,7 +19,8 @@ int main() {
     CHECK(ui_action(TalkX,TalkY,true)==UiAction::None);
     CHECK(ui_action(400,460,false,true)==UiAction::Caption);
     CHECK(ui_action(400,460,true,true)==UiAction::None);
-    CHECK(ui_action(700,335,false,true)==UiAction::Pair);
+    CHECK(ui_action(720,190,false,true)==UiAction::Pair);
+    CHECK(ui_action(720,80,false,true)==UiAction::Call);
     PttHold hold;using Edge=PttHold::Edge;
     hold.down(100);CHECK(hold.tick(349)==Edge::None);CHECK(hold.fill(225)==0.5f);
     CHECK(hold.tick(350)==Edge::Begin);CHECK(hold.tick(351)==Edge::None);

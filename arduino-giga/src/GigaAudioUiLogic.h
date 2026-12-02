@@ -3,7 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 namespace mg_giga {
-constexpr int TalkX=720,TalkY=422,TalkRadius=40;
+// The grey HOLD TO TALK circle, the lowest control in the right-hand column
+// (below CALL and PAIR, GigaUiLogic.h); its label sits under it.
+constexpr int TalkX=720,TalkY=334,TalkRadius=56;
 inline bool talk_hit(int x,int y) {
     if(x<0 || x>=800 || y<0 || y>=480)return false;
     int dx=x-TalkX,dy=y-TalkY;

@@ -31,6 +31,15 @@ bool giga_voice_audio(const int16_t *p,size_t n){assert(p && n);if(!voiceHeld ||
 bool giga_voice_accepting_audio(){return voiceHeld && allowed;}
 void giga_voice_release(){if(voiceHeld.exchange(false))++released;}
 void giga_voice_cancel(){voiceHeld=false;++cancelled;}
+// The live call's sink (GigaGadget.h): a hold while a call is on talks into it.
+static std::atomic<bool> callRoute{false},callHeld{false};
+static std::atomic<uint32_t> callPressed{0},callReleased{0},callCancelled{0},callFrames{0};
+bool giga_gadget_call_route(){return callRoute;}
+bool giga_gadget_ptt_press(){if(!callRoute)return false;callHeld=true;++callPressed;return true;}
+bool giga_gadget_ptt_audio(const int16_t *p,size_t n){assert(p && n);if(!callHeld)return false;callFrames+=(uint32_t)n;return true;}
+bool giga_gadget_ptt_accepting(){return callHeld && callRoute;}
+void giga_gadget_ptt_release(){if(callHeld.exchange(false))++callReleased;}
+void giga_gadget_ptt_cancel(){callHeld=false;++callCancelled;}
 static GigaCaptureStatus snapshot(){GigaCaptureStatus s;giga_capture_status(s);return s;}
 template<class P> static void await(P p,unsigned timeout=2000) {
     auto end=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout);

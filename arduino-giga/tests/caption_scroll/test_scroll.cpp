@@ -45,9 +45,9 @@ int main() {
     CHECK(s.down(633,390,570));s.move(644,450,586);CHECK(s.dragging());
     s.move(644,479,590);s.up();CHECK(s.first()==s.max_first() && s.following());
     // Leaving the text rectangle cancels; it does not transfer to the mic or Pair.
-    CHECK(s.down(400,430,600));s.move(720,422,616);CHECK(!s.dragging());
-    CHECK(!s.down(720,422,650));CHECK(!s.down(700,335,650));
-    CHECK(mg_giga::ui_action(720,422,false,true)==mg_giga::UiAction::Talk);
+    CHECK(s.down(400,430,600));s.move(mg_giga::TalkX,mg_giga::TalkY,616);CHECK(!s.dragging());
+    CHECK(!s.down(mg_giga::TalkX,mg_giga::TalkY,650));CHECK(!s.down(720,190,650));
+    CHECK(mg_giga::ui_action(mg_giga::TalkX,mg_giga::TalkY,false,true)==mg_giga::UiAction::Talk);
     CHECK(mg_giga::ui_action(634,420,false,true)==mg_giga::UiAction::Caption);
     CHECK(mg_giga::ui_action(400,420,true,true)==mg_giga::UiAction::None);
     CHECK(!Scroll::hit(640,420) && Scroll::hit(639,479) && !Scroll::hit(160,480));
