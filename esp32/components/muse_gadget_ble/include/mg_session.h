@@ -198,12 +198,12 @@ typedef struct {
     bool nudge;              /* a credit goes even with none owed (mg_session_nudge) */
     int8_t open_request;     /* open_request to send: -1 none, else its value */
     /* A sealed clear (mg_session_clear): its 21 bytes arriving (clr_got of them), then taken and waiting
-     * behind what goes out before it (clr_pending), then its sealed answer going out (clearing, clr_off sent). */
+     * for an update being stored (clr_pending), then its sealed answer going out (clearing, clr_off sent). */
     uint8_t clr[MG_SESSION_CLEAR_SEALED];
     uint8_t clr_got, clr_off;
     bool clr_in, clr_pending, clearing;
     bool clr_erasing;        /* the erase is running elsewhere: its result (mg_session_clear_done()) is the answer */
-    bool clr_due, clr_ok;    /* erased (clr_ok its result): the answer waits for the data message part way out */
+    bool clr_due, clr_ok;    /* erased (clr_ok its result): the answer waits for the message part way out */
     bool upd_taken;          /* a pair handed out by mg_session_take_update(), its answer not yet queued */
 
     /* Sealed: this hello asked for sealed credentials, so every message with

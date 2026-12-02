@@ -1144,7 +1144,8 @@ static void on_credentials_update(const uint8_t *p, size_t len)
 
 		p += 4;
 		len -= 4;
-		if (s.cred_open || total == 0 ||
+		/* clr_open: none staged under a clear arriving (as layer 2). */
+		if (s.cred_open || s.clr_open || total == 0 ||
 		    total > (s.sealed ? MGSEAL_OVERHEAD + CREDS_MAX : CREDS_MAX) ||
 		    (s.sealed && total <= MGSEAL_OVERHEAD)) {
 			s.cred_open = false;
@@ -1570,9 +1571,18 @@ static void on_abort(void)
 		error(mg_error_code_invalid_value);
 		return;
 	}
-	/* A sealed message aborted after its first fragment has used its
-	 * counter (taken at that fragment). */
-	drop_in(0);
+	/* The message the client was sending goes: data, else an update or a
+	 * clear arriving (as layer 2). A sealed one aborted after its first
+	 * fragment has used its counter (taken at that fragment). */
+	if (!s.in_open && s.cred_open) {
+		s.cred_open = false;
+		mg_psa_wipe(cred_in, sizeof(cred_in));
+	} else if (!s.in_open && s.clr_open) {
+		s.clr_open = false;
+		mg_psa_wipe(s.clr_in, sizeof(s.clr_in));
+	} else {
+		drop_in(0);
+	}
 }
 
 void mg_vm_session_rx(const uint8_t *p, size_t len)

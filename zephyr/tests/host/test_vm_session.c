@@ -3037,6 +3037,51 @@ static void test_sealed_clear(void)
 	sealed_clear(0, hs_cctr++, false);
 	CHECK(clear_answer(&ctr) == 1 && !mg_setup_store_complete());
 
+	/* An update can't start under a clear arriving, and an abort drops
+	 * the clear arriving (its last fragment then refused, nothing erased);
+	 * an abort drops an update arriving too, and a clear then goes. */
+	connect_fresh(247, true, true, true);
+	hello(65536, 65536);
+	{
+		uint8_t b[MGSEAL_OVERHEAD + 1] = {0}, c[40], g[80];
+		size_t jn = strlen(j) + MGSEAL_OVERHEAD;
+
+		CHECK(mgseal_seal(&hs_keys, MGSEAL_DIR_CLIENT, hs_cctr++, b, 1) == MGSEAL_OK);
+		c[0] = mg_command_session;
+		c[1] = mg_session_clear;
+		c[2] = mg_session_flag_first | mg_session_flag_sealed;
+		put32(sizeof(b), &c[3]);
+		memcpy(&c[7], b, 10);
+		write(c, 17);
+		memcpy(&u[4], j, strlen(j));
+		CHECK(mgseal_seal(&hs_keys, MGSEAL_DIR_CLIENT, hs_cctr, u, strlen(j)) == MGSEAL_OK);
+		g[0] = mg_command_session;
+		g[1] = mg_session_credentials_update;
+		g[2] = mg_session_flag_first | mg_session_flag_last | mg_session_flag_sealed;
+		put32((uint32_t)jn, &g[3]);
+		memcpy(&g[7], u, jn);
+		host_notes_clear();
+		write(g, 7 + jn);
+		CHECK(last_error(mg_error_code_invalid_value) && mg_setup_store_complete());
+		write((const uint8_t[]){mg_command_session, mg_session_abort}, 2);
+		c[2] = mg_session_flag_last | mg_session_flag_sealed;
+		memcpy(&c[3], &b[10], sizeof(b) - 10);
+		host_notes_clear();
+		write(c, 3 + sizeof(b) - 10);
+		CHECK(last_error(mg_error_code_invalid_value) && mg_setup_store_complete());
+
+		connect_fresh(247, true, true, true);
+		hello(65536, 65536);
+		CHECK(mgseal_seal(&hs_keys, MGSEAL_DIR_CLIENT, hs_cctr++, u, strlen(j)) == MGSEAL_OK);
+		g[2] = mg_session_flag_first | mg_session_flag_sealed;
+		memcpy(&g[7], u, 5);
+		write(g, 12);
+		write((const uint8_t[]){mg_command_session, mg_session_abort}, 2);
+		host_notes_clear();
+		sealed_clear(0, hs_cctr++, false);
+		CHECK(clear_answer(&ctr) == 1 && !mg_setup_store_complete());
+	}
+
 	/* The erase fails: answered [0], still sealed. */
 	connect_fresh(247, true, true, true);
 	hello(65536, 65536);

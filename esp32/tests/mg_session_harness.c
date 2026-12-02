@@ -1056,6 +1056,17 @@ static bool is_proof_error(int i, uint16_t code)
            && notes[i].d[1] == mg_command_token_proof && notes[i].d[3] == (uint8_t)code;
 }
 
+/* The counter the sealed clear's answer in notes[from...] carries (UINT32_MAX: none, or not one answer). */
+static uint32_t clear_answer_counter(int from)
+{
+    int count;
+    uint8_t b[MG_SESSION_CLEAR_SEALED + 8];
+    if (reassemble(from, mg_session_clear, b, sizeof(b), &count) != MG_SESSION_CLEAR_SEALED) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+}
+
 /* The sealed clear's answer in notes[from...]: sealed [v] under device counter dc_next. */
 static bool is_clear_answer(int from, uint8_t v)
 {
@@ -1246,6 +1257,25 @@ static void test_sealed_clear(void)
     before = stores;
     s_update(PAIR, 247);
     CHECK(stores == before + 1 && proof_clears == 0 && proto.session.hello);
+    /* An abort drops an update arriving in fragments too (its counter used): a clear then goes, not busy. */
+    setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
+    proof_clears = 0;
+    encrypted = false;
+    prove();
+    s_hello(65536, 65536);
+    static uint8_t usb[MG_SESSION_MAX_CREDENTIALS + MGSEAL_OVERHEAD];
+    size_t ul = strlen(PAIR);
+    memcpy(usb + 4, PAIR, ul);
+    CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, usb, ul) == MGSEAL_OK);
+    uint8_t g1[MG_SESSION_FIRST_HEADER + 10] = { mg_command_session, mg_session_credentials_update,
+                                                 mg_session_flag_first | mg_session_flag_sealed };
+    put32(g1 + 3, (uint32_t)(ul + MGSEAL_OVERHEAD));
+    memcpy(g1 + MG_SESSION_FIRST_HEADER, usb, 10);
+    write_bytes(g1, sizeof(g1));
+    write_bytes(ab, sizeof(ab));
+    nnotes = 0;
+    s_clear(0, false);
+    CHECK(proof_clears == 1 && !holds_token);
     /* A clear refused (a wrong tag) starts no refusal: an update in the same session is stored. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;
@@ -1301,6 +1331,7 @@ static void test_sealed_clear(void)
     notify_budget = -1;
     pump_all();
     CHECK(!proto.session.hello && !proto.session.clr_due && is_clear_answer(0, 1));
+    CHECK(clear_answer_counter(0) == dc_next + 1);   /* the next after the data message part way out */
     bool refused2 = false;
     for (int i = 0; i < nnotes; i++) {
         refused2 = refused2 || is_error(i, mg_error_code_invalid_value);
@@ -1339,11 +1370,7 @@ static void test_sealed_clear(void)
         notify_budget = -1;
         pump_all();
         CHECK(!proto.session.hello);
-        int n_clr;
-        uint8_t ans[MG_SESSION_CLEAR_SEALED + 8];
-        CHECK(reassemble(0, mg_session_clear, ans, sizeof(ans), &n_clr) == MG_SESSION_CLEAR_SEALED);
-        CHECK(((uint32_t)ans[0] << 24 | (uint32_t)ans[1] << 16 | (uint32_t)ans[2] << 8 | ans[3]) == dc_next);
-        CHECK(is_clear_answer(0, 1));
+        CHECK(clear_answer_counter(0) == dc_next && is_clear_answer(0, 1));
         for (int i = 0; i < nnotes; i++) {
             CHECK(!(notes[i].d[0] == mg_command_session
                     && (notes[i].d[1] == mg_session_data || notes[i].d[1] == mg_session_credentials_saved)));
