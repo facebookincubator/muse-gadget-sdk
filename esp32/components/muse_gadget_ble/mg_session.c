@@ -1739,6 +1739,7 @@ bool mg_session_take_update(mg_session_t *s, char **access, char **refresh, uint
             break;
         }
         if (!s->upd_prev) {
+            clear_now(s);         /* nothing to store: a clear taken meanwhile erases now */
             mg_session_pump(s);   /* its refusal */
             return false;
         }

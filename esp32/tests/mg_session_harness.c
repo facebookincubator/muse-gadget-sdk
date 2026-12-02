@@ -1219,14 +1219,14 @@ static void test_sealed_clear(void)
     CHECK(stores == before + 1);
     for (int i = 0; i < nnotes; i++) CHECK(!is_error(i, mg_error_code_invalid_value));
     /* An update completed while a clear arrives is stored, then the clear's last fragment erases it, at once or
-     * (stored later, by the worker) once the store ends, the stack full either way; its credentials_saved, not yet
-     * out, never goes. */
+     * (stored later, by the worker) once the store ends, or once the worker refuses it (2: a repeated token), the
+     * stack full each way; its credentials_saved, not yet out, never goes. */
     uint8_t cl[MG_SESSION_CLEAR_SEALED];
     uint8_t f1[MG_SESSION_FIRST_HEADER + 10] = { mg_command_session, mg_session_clear,
                                                  mg_session_flag_first | mg_session_flag_sealed };
     put32(f1 + 3, MG_SESSION_CLEAR_SEALED);
-    for (int later = 0; later <= 1; later++) {
-        store_later = later;
+    for (int later = 0; later <= 2; later++) {
+        store_later = later != 0;
         setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
         proof_clears = 0;
         encrypted = false;
@@ -1238,15 +1238,18 @@ static void test_sealed_clear(void)
         write_bytes(f1, sizeof(f1));
         before = stores;
         notify_budget = 0;
-        s_update(PAIR, 247);
+        s_update(later == 2 ? "{\"access_token\":\"A\",\"access_token\":\"B\",\"refresh_token\":\"R\"}" : PAIR,
+                 247);
         uint8_t f2[MG_SESSION_DATA_HEADER + MG_SESSION_CLEAR_SEALED - 10] = {
             mg_command_session, mg_session_clear, mg_session_flag_last | mg_session_flag_sealed };
         memcpy(f2 + MG_SESSION_DATA_HEADER, cl + 10, MG_SESSION_CLEAR_SEALED - 10);
         write_bytes(f2, sizeof(f2));
         if (later) {
-            CHECK(proof_clears == 0 && stores == before && mg_proto_session_commit(&proto));
+            CHECK(proof_clears == 0 && stores == before);
+            bool took = mg_proto_session_commit(&proto);
+            CHECK(later == 2 || took);
         }
-        CHECK(stores == before + 1 && proof_clears == 1 && !holds_token);   /* erased with the stack still full */
+        CHECK(stores == before + (later != 2) && proof_clears == 1 && !holds_token);   /* erased, the stack full */
         notify_budget = -1;
         nnotes = 0;
         pump_all();
