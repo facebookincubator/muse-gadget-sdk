@@ -24,6 +24,10 @@ typedef struct {
     const char *error;
 } avatar_webp_result_t;
 
+/* Internal avatar allocation reserve, shared by admission and the ESP-IDF
+ * allocator's checks. Not a new setting or an increase to the peak cap. */
+#define AVATAR_WEBP_RESERVE_BYTES (1024u * 1024u)
+
 /* One decoder at a time. Live outputs continue to count against the budget.
  * Large allocations use PSRAM exclusively on ESP-IDF. */
 bool avatar_webp_decode(const uint8_t *bytes, size_t len, int max_edge,
@@ -32,4 +36,8 @@ void *muse_webp_malloc(size_t size);
 void *muse_webp_calloc(size_t n, size_t size);
 void muse_webp_free(void *ptr);
 size_t avatar_webp_live_bytes(void);
+/* The most live bytes since the last decode began (its output, buffers and what came after). */
+size_t avatar_webp_peak_bytes(void);
+/* The bytes an allocation from muse_webp_malloc counts as live (0 for NULL). */
+size_t muse_webp_size(const void *ptr);
 void avatar_webp_set_budget(size_t bytes);

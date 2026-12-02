@@ -192,6 +192,10 @@ static int http_json(const char *url, esp_http_client_method_t method,
         .user_data = resp,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .disable_auto_redirect = true,
+        // ESP-IDF counts the redirects followed below too, and past its own
+        // limit fails the request before reporting the 3xx: one more than
+        // ours, so the limit that ends a chain is always ours.
+        .max_redirection_count = MAX_REDIRECTS + 1,
     };
     network_proxy_config_t proxy;
     network_proxy_get_active(&proxy);
@@ -303,8 +307,7 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
             resp->buf = NULL;
             return VM_API_ERR_AUTH;
         }
-        if (!http_status_retryable(status)) {
-            ESP_LOGW(TAG, "HTTP %d is not retryable", status);
+        if (!http_status_retryable(status)) {   // http_json logged why
             free(resp->buf);
             resp->buf = NULL;
             return VM_API_ERR_FAILED;
@@ -344,7 +347,8 @@ static char *make_device_body(const char *device_id) {
 
 // "<prefix><token>" on the heap, or NULL. The header stays live through the
 // whole request, TLS handshake and any proxy CONNECT included, so a 2 KB stack
-// buffer for it pushed main and muse_vm past their 8 KB stacks behind a proxy.
+// buffer for it overflowed main's 8 KB stack behind a proxy (muse_vm's had
+// 320 bytes left).
 static char *make_auth_header(const char *prefix, const char *token, const char *what) {
     size_t prefix_len = strlen(prefix), token_len = strlen(token);
     if (prefix_len + token_len + 1 > AUTH_HEADER_MAX) {

@@ -384,8 +384,8 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
   them with the room left, `files.remove {name}` removes one. They stay until
   removed, and unpairing the gadget removes them all.
 - **State:** `state_save(name, data, len)` and `state_load` keep small files
-  (64 KB for all of an app's) on your VM in the gadget's folder, for the next
-  run.
+  on your VM in the gadget's folder, for the next run. A save is refused once
+  the files the app saved or loaded since it started would pass 64 KB.
 
 ## Limits
 

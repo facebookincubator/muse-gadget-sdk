@@ -165,6 +165,27 @@ as_root() {
     )
 }
 
+# Writes its input to the root-owned file $2 with mode $1, replacing any file
+# there (uutils' install, Ubuntu 26.04's coreutils, can't copy /dev/stdin over
+# an existing file): first into a new file beside it that only root can read,
+# then renamed over it. The input may be a secret: it never reaches a command
+# line or a file another account can read, and only tee reads it. A directory
+# or a symbolic link there (a masked systemd unit links to /dev/null) is left
+# alone and stops the installer. A subshell, so its cleanup trap never replaces
+# the caller's.
+write_root_file() (
+    mode="$1" dest="$2" tmp=""
+    trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp" </dev/null; fi' EXIT
+    if as_root test -d "$dest" </dev/null || as_root test -L "$dest" </dev/null; then
+        die "couldn't write $dest: it is a directory or a symbolic link. Move it away and rerun."
+    fi
+    tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX" </dev/null)" || die "couldn't write $dest."
+    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 "$tmp" </dev/null &&
+        as_root chmod "$mode" "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
+        die "couldn't write $dest."
+    tmp=""
+)
+
 systemd_running() { [ -d /run/systemd/system ]; }
 openrc_running() { [ -f /run/openrc/softlevel ]; }
 dinit_running() { [ -S /run/dinitctl ]; }
@@ -196,21 +217,6 @@ valid_proxy() {
 
 # The proxy URL without credentials, for messages.
 proxy_shown() { local rest="${1#http://}"; printf 'http://%s' "${rest##*@}"; }
-
-# Install standard input as a root-only file. install(1) on a BSD-style
-# userland refuses a pipe as its source ("/dev/stdin: not a regular file"),
-# so the contents are staged in a scratch file and installed from there.
-install_stdin() {
-    local mode="$1" dest="$2" scratch
-    scratch="$(mktemp)"
-    cat >"$scratch"
-    if as_root install -o 0 -g 0 -m "$mode" "$scratch" "$dest"; then
-        rm -f "$scratch"
-    else
-        rm -f "$scratch"
-        return 1
-    fi
-}
 
 # A later run without --proxy keeps using the saved proxy.
 load_saved_proxy() {
@@ -269,7 +275,7 @@ remove_proxy() {
     # The dinit service description names its env file, so empty it rather
     # than remove it; a missing env file would stop the service loading.
     if dinit_running; then
-        install_stdin 0600 "$PROXY_DINIT_ENV" </dev/null 2>/dev/null || true
+        write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null 2>/dev/null || true
     fi
 }
 
@@ -296,7 +302,7 @@ save_proxy() {
         { printf '%s\n' "$PROXY_CONFD_HEADER"
           printf "https_proxy='%s'\n" "$PROXY"
           if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
-        } | install_stdin 0600 "$PROXY_CONFD"
+        } | write_root_file 0600 "$PROXY_CONFD"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
         return 0
     fi
@@ -307,16 +313,16 @@ save_proxy() {
         as_root install -d -o 0 -g 0 -m 0755 "$(dirname "$PROXY_DINIT_ENV")"
         { printf 'https_proxy=%s\n' "$PROXY"
           if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-        } | install_stdin 0600 "$PROXY_DINIT_ENV"
+        } | write_root_file 0600 "$PROXY_DINIT_ENV"
         say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DINIT_ENV)"
         return 0
     fi
     as_root install -d -o 0 -g 0 -m 0755 "$PROXY_DIR"
     { printf 'https_proxy=%s\n' "$PROXY"
       if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-    } | install_stdin 0600 "$PROXY_ENV"
+    } | write_root_file 0600 "$PROXY_ENV"
     printf '# Written by the musegadget installer (--proxy).\n[Service]\nEnvironmentFile=%s\n' "$PROXY_ENV" |
-        install_stdin 0644 "$PROXY_DROPIN"
+        write_root_file 0644 "$PROXY_DROPIN"
     say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DROPIN)"
 }
 
@@ -1094,7 +1100,7 @@ save_sdk_token() {
     fi
     say "Saving your SDK token"
     as_root install -d -m 0700 "$STATE_DIR"
-    printf '%s\n' "$SDK_TOKEN" | install_stdin 0600 "$STATE_DIR/sdk_token"
+    printf '%s\n' "$SDK_TOKEN" | write_root_file 0600 "$STATE_DIR/sdk_token"
 }
 
 prompt_sdk_token() {
@@ -1111,29 +1117,33 @@ prompt_sdk_token() {
 }
 
 install_service() {
+    local text
     say "Installing the musegadget service"
     if dinit_running; then
-        sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.dinit" | as_root tee "$DINIT_UNIT" >/dev/null
-        as_root chmod 644 "$DINIT_UNIT"
+        # Rendered first: a template that can't be read never replaces the installed description.
+        text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.dinit")" || die "couldn't read the dinit service template."
+        printf '%s\n' "$text" | write_root_file 0644 "$DINIT_UNIT"
         # The description names this env file; it must exist (possibly
         # empty) before the service can load, with the proxy save_proxy
         # wrote, if any.
         if ! as_root test -e "$PROXY_DINIT_ENV"; then
             as_root install -d -o 0 -g 0 -m 0755 "$(dirname "$PROXY_DINIT_ENV")"
-            as_root install -o 0 -g 0 -m 0600 /dev/null "$PROXY_DINIT_ENV"
+            write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null
         fi
         as_root dinitctl enable musegadget || true
         as_root dinitctl restart musegadget || as_root dinitctl start musegadget
         return
     fi
     if openrc_running; then
-        sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc" | as_root tee "$OPENRC_UNIT" >/dev/null
-        as_root chmod 755 "$OPENRC_UNIT"
+        # Rendered first: a template that can't be read never replaces the installed script.
+        text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc")" || die "couldn't read the OpenRC script template."
+        printf '%s\n' "$text" | write_root_file 0755 "$OPENRC_UNIT"
         as_root rc-update add musegadget default || true
         as_root rc-service musegadget restart || as_root rc-service musegadget start
         return
     fi
-    sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service" | as_root tee "$UNIT" >/dev/null
+    text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service")" || die "couldn't read the service template."
+    printf '%s\n' "$text" | write_root_file 0644 "$UNIT"
     if systemd_running; then
         as_root systemctl daemon-reload
         as_root systemctl enable --now musegadget.service >/dev/null 2>&1

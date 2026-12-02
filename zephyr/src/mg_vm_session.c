@@ -1016,7 +1016,10 @@ static void on_session_clear(const uint8_t *p, size_t len)
 
 		p += 4;
 		len -= 4;
-		if (s.clr_open || total != sizeof(s.clr_in)) {
+		if (s.clr_open || s.clr_erased || total != sizeof(s.clr_in)) {
+			/* One clear per session: a second, even while the first's
+			 * answer waits or goes out, is refused (its counter
+			 * untouched), so no answer is sealed twice. */
 			s.clr_open = false;
 			error(mg_error_code_invalid_value);
 			return;
@@ -1141,7 +1144,8 @@ static void on_credentials_update(const uint8_t *p, size_t len)
 
 		p += 4;
 		len -= 4;
-		if (s.cred_open || total == 0 ||
+		/* clr_open: none staged under a clear arriving (as layer 2). */
+		if (s.cred_open || s.clr_open || total == 0 ||
 		    total > (s.sealed ? MGSEAL_OVERHEAD + CREDS_MAX : CREDS_MAX) ||
 		    (s.sealed && total <= MGSEAL_OVERHEAD)) {
 			s.cred_open = false;
@@ -1465,8 +1469,10 @@ static void on_data(const uint8_t *p, size_t len)
 		drop_in(len);
 		return;
 	}
+	/* Every fragment of a sealed message carries the flag (mgcommands.h). */
 	if (len == 0 || s.in_got + len > s.in_total ||
-	    !!(flags & mg_session_flag_last) != (s.in_got + len == s.in_total)) {
+	    !!(flags & mg_session_flag_last) != (s.in_got + len == s.in_total) ||
+	    (s.sealed && !(flags & mg_session_flag_sealed))) {
 		error(mg_error_code_invalid_value);
 		drop_in(len);
 		return;
@@ -1565,9 +1571,18 @@ static void on_abort(void)
 		error(mg_error_code_invalid_value);
 		return;
 	}
-	/* A sealed message aborted after its first fragment has used its
-	 * counter (taken at that fragment). */
-	drop_in(0);
+	/* The message the client was sending goes: data, else an update or a
+	 * clear arriving (as layer 2). A sealed one aborted after its first
+	 * fragment has used its counter (taken at that fragment). */
+	if (!s.in_open && s.cred_open) {
+		s.cred_open = false;
+		mg_psa_wipe(cred_in, sizeof(cred_in));
+	} else if (!s.in_open && s.clr_open) {
+		s.clr_open = false;
+		mg_psa_wipe(s.clr_in, sizeof(s.clr_in));
+	} else {
+		drop_in(0);
+	}
 }
 
 void mg_vm_session_rx(const uint8_t *p, size_t len)
@@ -1620,8 +1635,8 @@ int mg_vm_session_sendv(const struct mg_vm_iov *iov, size_t n)
 	for (size_t i = 0; i < n; i++) {
 		total += iov[i].n;
 	}
-	if (!s.open || s.clr_out_len) {
-		return -ENOTCONN;
+	if (!s.open || s.clr_erased) {
+		return -ENOTCONN; /* a sealed clear ends the session: its answer's counter is the last */
 	}
 	/* Sealed: sealed whole when queued, in the order
 	 * sent, under the next device counter (shared with the credentials);
@@ -1669,7 +1684,7 @@ size_t mg_vm_session_tx_room(void)
 
 	size_t over = s.sealed ? MGSEAL_OVERHEAD : 0;
 
-	return s.open && room > 4 + over && s.client_max > over
+	return s.open && !s.clr_erased && room > 4 + over && s.client_max > over
 		       ? MIN(room - 4 - over, s.client_max - over)
 		       : 0;
 }

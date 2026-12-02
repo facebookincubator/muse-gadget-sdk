@@ -64,13 +64,13 @@ byte-identical to imgtool) and `conformance/smplink.py`, but for comments:
 this copy words some comments and docstrings differently (in `mg_smp_backend.h`,
 `mg_smp.h`, `mg_smp.c` and `pack.py` it doesn't name the vendor SDKs the release's
 backends were written for, which this SDK doesn't support); their code is the
-release's but for the one local change listed below. Never patch them here
+release's but for the local changes listed below. Never patch them here
 otherwise: take a new release whole, word those comments again, and update
 this note and the hashes below. `tests/test_mg_smp.py` runs the ESP32 configuration against it.
 
 ## Local changes
 
-One local change, until a release of the core carries it:
+Two local changes, until a release of the core carries them:
 
 - `mg_smp.c` `h_upload`: a request the `may_change`/`may_upload` hooks allowed marks the transfer as this
   connection's (`F_XAUTH`, after which its chunks, the state write and the reset ask no hook) only once the core
@@ -78,6 +78,13 @@ One local change, until a release of the core carries it:
   core then refused (a missing field, a short len, a committed upload) still left the mark. Found with a
   request-smuggling report (the front now never forwards the bytes of a request it can't hold, see
   `../mg_smp_front.c`).
+- `mg_smp.c` `parse_req`: an upload request repeating `off`, `len`, `sha` or `data`, carrying one of them in another
+  type (`off`/`len` not an unsigned integer, `sha`/`data` not a definite byte string), or holding a chunked string
+  in any value, is answered rc 3 (EINVAL) with nothing changed (a chunked key stays undecodable: dropped). smp-v11
+  took the last of a repeated key and skipped the rest, while the front (`../mg_smp_front.c` `read_upload`) read
+  such a request differently; the front now refuses the same requests (rc 11 on a link that needs the press), as
+  Zephyr's gate does (`zephyr/src/mg_ota_policy.h` `mg_upd_parse`). Carry this into the smp-v12.1 re-vendor unless
+  that release refuses the same requests.
 
 The smuggling fix here is a local change until the smp-v12.1 re-vendor: the core's smp-v12.1 release fixes
 the same reports in the core itself (it carries only the upload an allowed request starts, and never parses the rest
@@ -86,7 +93,7 @@ unasked state write names the carried upload", waits for the re-vendor). Until t
 v12.1's "carry only the upload an allowed request starts" on links the press opened (`../mg_smp_front.c`
 `mg_smp_front_gate`).
 
-The `mg_smp.c` line below is smp-v11's: this copy's code differs from it by that change.
+The `mg_smp.c` line below is smp-v11's: this copy's code differs from it by those changes.
 
 ## Code hashes
 

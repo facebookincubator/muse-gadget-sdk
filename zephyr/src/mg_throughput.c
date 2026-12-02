@@ -118,6 +118,11 @@ bool mg_tp_running(void)
 	return atomic_get(&t.mode) != IDLE;
 }
 
+bool mg_tp_sending(void)
+{
+	return atomic_get(&t.mode) == SENDING;
+}
+
 /* Ends the current test; with report, tells the client. */
 static void finish(bool with_report)
 {

@@ -58,6 +58,7 @@
 #include "muse_vdirty.h"
 #include "muse_mic_ring.h"
 #include "muse_turn_dot.h"
+#include "muse_restart.h"
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
 #include "mg_lct.h"   /* a live call's start, timed (its video steps) */
 #define LCT_MARK(pt) mg_lct_mark(pt)
@@ -3531,10 +3532,11 @@ static void stuck_check(void *arg)
 #endif
     }
     /* A panel that hasn't taken a frame in 10 s won't: start over rather
-     * than leave the gadget dark and deaf (the phone reconnects). */
+     * than leave the gadget dark and deaf (the phone reconnects). A failure,
+     * so unmarked; off the esp_timer task's stack, with the link closed. */
     if (stage >= 1 && stage <= 3 && now - s_stage_t > 10000000) {
         ESP_LOGE(TAG, "the panel has been stuck for 10 s (stage %d): restarting", stage);
-        esp_restart();
+        muse_restart_failure_soon();
     }
 }
 
@@ -3564,15 +3566,22 @@ static bool start_tasks_locked(void)
     if (s_dec_task && s_show_task) {
         return true;
     }
-    if (!s_frames) {
-        static esp_timer_handle_t watch;
+    /* Each piece on its own: one that failed is tried again at the next start, the rest kept. */
+    static esp_timer_handle_t watch;
+    if (!watch) {
         const esp_timer_create_args_t wa = { .callback = stuck_check, .name = "video_watch" };
         if (esp_timer_create(&wa, &watch) == ESP_OK) {
             esp_timer_start_periodic(watch, 1000000);
         }
+    }
+    if (!s_frames) {
         s_frames = xQueueCreate(5, sizeof(int));   /* two pictures, a still patch and a mic ring repaint */
-        s_slots = xSemaphoreCreateCounting(2, 2);
         muse_mic_ring_set_listener(on_ring);
+    }
+    if (!s_slots) {
+        s_slots = xSemaphoreCreateCounting(2, 2);
+    }
+    if (!s_au) {
         s_au = heap_caps_malloc(AU_MAX, BIG_CAPS);
     }
     if (!s_frames || !s_slots || !s_au) {

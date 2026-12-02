@@ -1,0 +1,3 @@
+# Runtime only; no network/package installation is performed by the converter.
+# Pin the Pillow version/build for byte-for-byte reproducible packs.
+Pillow>=12.1,<14

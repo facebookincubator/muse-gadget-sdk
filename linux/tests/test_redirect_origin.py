@@ -31,6 +31,7 @@ import socketserver
 import ssl
 import threading
 import time
+import urllib.parse
 from types import SimpleNamespace
 
 import pytest
@@ -196,9 +197,37 @@ def only_the_first_request_was_sent(origins, path):
     ("https://api.muse.ai", "ftp://api.muse.ai", False),
     ("https://api.muse.ai", "/relative", False),
     ("wss://hatch.metaaivm.com", "https://hatch.metaaivm.com", False),
+    ("https://api.muse.ai", "https://[api.muse.ai].evil.example", False),
+    ("https://api.muse.ai", "https://[api.muse.ai]", False),
+    ("https://api.muse.ai", "https://api.muse.ai]", False),
+    ("https://[::1]:8443/a", "https://[0:0:0:0:0:0:0:1]:8443/b", True),
+    ("https://[::1]", "https://[::1].evil.example", False),
+    ("https://[::1]", "https://[::2]", False),
 ])
 def test_same_origin_means_the_same_scheme_host_and_port(url, target, same):
     assert muse_api.same_origin(url, target) is same
+
+
+def test_a_bracketed_name_is_never_the_host(monkeypatch):
+    # Pythons before urlsplit's bracketed-host checks read api.muse.ai as the
+    # host of https://[api.muse.ai].evil.example; with the checks turned off,
+    # this one does too.
+    for check in ("_check_bracketed_netloc", "_check_bracketed_host"):
+        monkeypatch.setattr(urllib.parse, check, lambda value: None, raising=False)
+    cache_clear = getattr(urllib.parse.urlsplit, "cache_clear", lambda: None)   # cached since 3.11
+    cache_clear()
+    try:
+        target = "https://[api.muse.ai].evil.example/fetch_vms"
+        try:
+            old_parse = urllib.parse.urlsplit(target).hostname == "api.muse.ai"
+        except ValueError:
+            old_parse = False
+        if not old_parse:
+            pytest.skip("this Python's urlsplit can't be made to parse as the older ones do")
+        assert not muse_api.same_origin("https://api.muse.ai/fetch_vms", target)
+        assert not muse_api.same_origin("https://api.muse.ai/x", "https://[api.muse.ai]:443/x")
+    finally:
+        cache_clear()
 
 
 # --- fetch_vms and the token refresh -------------------------------------------

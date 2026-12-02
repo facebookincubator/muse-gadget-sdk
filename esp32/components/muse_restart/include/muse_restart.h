@@ -122,8 +122,10 @@ const char *muse_restart_why_name(muse_restart_why_t why);
 /* Leaves the marker (and tells ESP-Iris it's planned, on boards with it), then
  * esp_restart() (on the S31, its shutdown and a whole-system reset: see
  * muse_restart.c). Only for restarts that are the plan: a reboot to get out of a
- * failure (a stuck panel, a BLE stack that won't stop) stays a plain
- * esp_restart(), so a loop of them still counts as one. */
+ * failure (a stuck panel, a BLE stack that won't stop) stays unmarked (a plain
+ * esp_restart(), or muse_restart_failure_soon() off a small stack), so a loop of
+ * them still counts as one. tests/test_restart_stack.py lists where a plain
+ * esp_restart() stays. */
 void muse_restart(muse_restart_why_t why) __attribute__((noreturn));
 /* The stack of a task that may call muse_restart(): the pre step, a log line
  * and esp_restart()'s shutdown handlers (the radios) all run on it. */
@@ -144,6 +146,16 @@ bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms);
  * later calls return. Only a task sized for it calls muse_restart() itself
  * (tests/test_restart_stack.py). */
 void muse_restart_soon(muse_restart_why_t why);
+/* The same, delay_ms later (answers that must go out first): the restart task
+ * waits; only if it can't start does the restart run here, at once. */
+void muse_restart_soon_after(muse_restart_why_t why, uint32_t delay_ms);
+
+/* A restart out of a failure (a panel that stopped taking frames) from a stack
+ * not sized for a restart (a timer callback): the restart task closes the
+ * links (the pre step) and restarts unmarked, so a loop of them still counts;
+ * only if it can't start does it restart here, unmarked and without the pre
+ * step. Once one is on its way, later calls return. */
+void muse_restart_failure_soon(void);
 
 /* Bench: a failure on purpose, delay_ms later from a task of its own (after a
  * console RPC answers): abort() (a panic, with its core dump) or a plain
