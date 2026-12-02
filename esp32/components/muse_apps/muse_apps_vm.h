@@ -54,7 +54,8 @@ typedef struct {
     const char *range;            /* a Range header's value, or NULL */
     bool json;                    /* Accept: application/json (the routes that answer JSON) */
     bool ndjson;                  /* Accept: application/x-ndjson */
-    const void *body;             /* JSON, or NULL */
+    const void *body;             /* the request's body, or NULL */
+    const char *content_type;     /* the body's, or NULL for JSON */
     size_t body_len;
     uint8_t *reply;
     size_t reply_cap;
@@ -76,6 +77,18 @@ int64_t muse_apps_vm_open(const char *verb, const char *path, const char *accept
 
 /* A status that isn't 2xx as the GADGET_ERR_ an operation ends with. */
 int32_t muse_apps_vm_error(int status);
+
+/* POST /fs/upload, the gadget's file write (AGENTS.md, Requests to Muse's VM): a file written whole,
+ * replaced if there, its folders made. muse_apps_vm_upload_type() picks a boundary and gives the request's
+ * Content-Type; the body is upload_head() (the fields, the path one of them: home-relative, characters a
+ * multipart field takes as they are), the file's bytes, then upload_tail(). Each writes at most cap bytes and
+ * returns its length, 0 if it didn't fit. head needs strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA bytes. */
+#define MUSE_APPS_VM_BOUNDARY_CAP 32
+#define MUSE_APPS_VM_UPLOAD_TYPE_CAP (MUSE_APPS_VM_BOUNDARY_CAP + 32)
+#define MUSE_APPS_VM_UPLOAD_HEAD_EXTRA (4 * MUSE_APPS_VM_BOUNDARY_CAP + 320)
+void muse_apps_vm_upload_type(char *content_type, size_t cap, char *boundary, size_t boundary_cap);
+size_t muse_apps_vm_upload_head(char *out, size_t cap, const char *boundary, const char *path);
+size_t muse_apps_vm_upload_tail(char *out, size_t cap, const char *boundary);
 
 /* "/fs/raw/" and a home-relative path, percent-encoded but for its slashes:
  * malloc'd, or NULL. */

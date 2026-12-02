@@ -17,9 +17,9 @@
 /*
  * The API's file_read and state_* groups: files on Muse's VM, through the VM
  * worker (muse_apps_vm.h). Reads are GET /fs/raw/ Range requests of at most a
- * frame each; a state file is written whole in one POST /fs/write, its body
- * sent in pieces, so a save replaces the last one or fails without leaving
- * half a file.
+ * frame each; a state file is written whole in one POST /fs/upload (the
+ * gadget's file write), its body sent in pieces, so a save replaces the last
+ * one or fails without leaving half a file.
  */
 
 #include <stdio.h>
@@ -28,7 +28,6 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "mbedtls/base64.h"
 #include "muse_apps_flash.h"
 #include "muse_apps_priv.h"
 #include "muse_apps_vm.h"
@@ -83,15 +82,14 @@ static state_size_t *size_entry(const char *name, bool make)
     return NULL;
 }
 
-/* Room for name at len bytes: 0, or GADGET_ERR_TOO_LARGE, ERR_LIMIT or
- * ERR_NO_MEMORY. It's counted as a save in flight (sizes_saved), and *prev
- * is the count it replaced (sizes_unsave). */
-static int32_t sizes_take(const char *name, size_t len, uint32_t *prev)
+/* The table, made by the app's first state save or load (on its task, so a load
+ * before any save counts too). False without memory. */
+static bool sizes_ready(void)
 {
     if (!s_sizes) {
         state_size_t *t = muse_apps_calloc(STATE_NAMES, sizeof(state_size_t));
         if (!t) {
-            return GADGET_ERR_NO_MEMORY;
+            return false;
         }
         taskENTER_CRITICAL(&s_sizes_mux);
         if (!s_sizes) {
@@ -100,6 +98,17 @@ static int32_t sizes_take(const char *name, size_t len, uint32_t *prev)
         }
         taskEXIT_CRITICAL(&s_sizes_mux);
         muse_apps_free(t);
+    }
+    return true;
+}
+
+/* Room for name at len bytes: 0, or GADGET_ERR_TOO_LARGE, ERR_LIMIT or
+ * ERR_NO_MEMORY. It's counted as a save in flight (sizes_saved), and *prev
+ * is the count it replaced (sizes_unsave). */
+static int32_t sizes_take(const char *name, size_t len, uint32_t *prev)
+{
+    if (!sizes_ready()) {
+        return GADGET_ERR_NO_MEMORY;
     }
     int32_t r = 0;
     taskENTER_CRITICAL(&s_sizes_mux);
@@ -161,8 +170,9 @@ static void sizes_unsave(const char *name, uint32_t prev)
     taskEXIT_CRITICAL(&s_sizes_mux);
 }
 
-/* A loaded file's size: any task. */
-static void sizes_note(uint32_t gen, const char *name, size_t len)
+/* A loaded file's size: any task. False if there's no room left to count it
+ * (STATE_NAMES names), or the app has stopped. */
+static bool sizes_note(uint32_t gen, const char *name, size_t len)
 {
     taskENTER_CRITICAL(&s_sizes_mux);
     state_size_t *e = gen == s_sizes_gen ? size_entry(name, true) : NULL;
@@ -171,6 +181,7 @@ static void sizes_note(uint32_t gen, const char *name, size_t len)
         e->size = e->saving ? e->size : (uint32_t)len;
     }
     taskEXIT_CRITICAL(&s_sizes_mux);
+    return e != NULL;
 }
 
 void muse_apps_files_stop(void)
@@ -268,11 +279,11 @@ static void read_run(void *arg)
     if (!result && j->state && have > j->want) {
         result = GADGET_ERR_TOO_LARGE;
     }
+    if (!result && j->state && !sizes_note(j->gen, j->name, have)) {
+        result = GADGET_ERR_LIMIT;   /* uncounted, it could take the app past state_bytes */
+    }
     if (!result) {
         result = (int32_t)have;
-        if (j->state) {
-            sizes_note(j->gen, j->name, have);
-        }
     } else if (status != MUSE_APPS_VM_CANCELLED && !(j->state && result == GADGET_ERR_NOT_FOUND)) {
         muse_apps_log("%s %s: %s %d", j->state ? "state_load" : "file_read", j->state ? j->name : j->path,
                       status > 0 ? "HTTP" : "status", status);
@@ -355,6 +366,9 @@ int32_t gadget_state_load(wasm_exec_env_t env, const char *name, void *buf, uint
     if (!valid_name(name) || !buf || !buf_size) {
         return GADGET_ERR_ARG;
     }
+    if (!sizes_ready()) {   /* the loaded file's size counts against state_bytes */
+        return GADGET_ERR_NO_MEMORY;
+    }
     read_job_t *j = heap_caps_calloc(1, sizeof(*j), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!j) {
         return GADGET_ERR_NO_MEMORY;
@@ -374,21 +388,43 @@ int32_t gadget_state_load(wasm_exec_env_t env, const char *name, void *buf, uint
     return start_read(env, j, buf);
 }
 
-/* ---- state_save: one POST /fs/write ---- */
+/* ---- state_save: one POST /fs/upload ---- */
 
 typedef struct {
     int32_t op;
     char name[NAME_CHARS + 1];
     uint32_t gen;               /* the app's, for its quota */
     size_t data_len, len;
-    char body[];                /* the request's JSON: the data is copied in, base64 */
+    char content_type[MUSE_APPS_VM_UPLOAD_TYPE_CAP];
+    char body[];                /* the request's multipart body, the data copied in */
 } save_job_t;
+
+/* On the worker, in order: still room for len bytes of name beside the other
+ * files as the VM has them now, the loads and saves queued before it done
+ * (sizes_take checked at queueing, with saves still to come counted). */
+static bool sizes_room(uint32_t gen, const char *name, size_t len)
+{
+    taskENTER_CRITICAL(&s_sizes_mux);
+    size_t total = len;
+    for (int i = 0; gen == s_sizes_gen && s_sizes && i < STATE_NAMES; i++) {
+        bool other = s_sizes[i].name[0] && strcmp(s_sizes[i].name, name);
+        total += other && s_sizes[i].saved != NO_SIZE ? s_sizes[i].saved : 0;
+    }
+    taskEXIT_CRITICAL(&s_sizes_mux);
+    return total <= STATE_MAX;
+}
 
 static void save_run(void *arg)
 {
     save_job_t *j = arg;
-    muse_apps_fetch_t f = {.verb = "POST", .path = "/fs/write", .json = true, .body = j->body,
-                           .body_len = j->len, .timeout_ms = WRITE_TIMEOUT_MS};
+    if (!sizes_room(j->gen, j->name, j->data_len)) {
+        sizes_saved(j->gen, j->name, false, 0);
+        muse_apps_op_finish(j->op, GADGET_ERR_TOO_LARGE, NULL, 0);
+        heap_caps_free(j);
+        return;
+    }
+    muse_apps_fetch_t f = {.verb = "POST", .path = "/fs/upload", .json = true, .body = j->body,
+                           .body_len = j->len, .content_type = j->content_type, .timeout_ms = WRITE_TIMEOUT_MS};
     int status = muse_apps_vm_fetch(&f);
     bool ok = status >= 200 && status < 300;
     /* Every write's status, so a refusal's cause shows (the error body is in the log too). */
@@ -426,24 +462,20 @@ int32_t gadget_state_save(wasm_exec_env_t env, const char *name, const void *dat
     if (!muse_link_req_ready()) {
         return GADGET_ERR_OFFLINE;
     }
-    size_t b64 = 4 * ((data_len + 2) / 3) + 1;
-    size_t cap = 6 * strlen(path) + b64 + 128;
-    save_job_t *j = heap_caps_malloc(sizeof(*j) + cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t head = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA, tail = MUSE_APPS_VM_BOUNDARY_CAP + 8;
+    save_job_t *j = heap_caps_malloc(sizeof(*j) + head + data_len + tail, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!j) {
         return GADGET_ERR_NO_MEMORY;
     }
-    /* All three booleans, every time: the VM requires them. */
-    char *o = j->body;
-    o += sprintf(o, "{\"path\":\"");
-    o += muse_apps_vm_json_escape(o, path, strlen(path));
-    o += sprintf(o, "\",\"data_base64\":\"");
-    size_t olen = 0;
+    char boundary[MUSE_APPS_VM_BOUNDARY_CAP];
+    muse_apps_vm_upload_type(j->content_type, sizeof(j->content_type), boundary, sizeof(boundary));
+    size_t n = muse_apps_vm_upload_head(j->body, head, boundary, path);
     if (data_len) {
-        mbedtls_base64_encode((unsigned char *)o, b64, &olen, data, data_len);
+        memcpy(j->body + n, data, data_len);
     }
-    o += olen;
-    o += sprintf(o, "\",\"overwrite\":true,\"append\":false,\"create_parent\":true}");
-    j->len = (size_t)(o - j->body);
+    n += data_len;
+    n += muse_apps_vm_upload_tail(j->body + n, tail, boundary);
+    j->len = n;
     j->data_len = data_len;
     snprintf(j->name, sizeof(j->name), "%s", name);
     j->gen = s_sizes_gen;   /* moves only on this task */

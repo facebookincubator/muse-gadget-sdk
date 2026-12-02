@@ -36,7 +36,7 @@ The same on every gadget that runs apps.
 | `chat_text_bytes` | 4,096 | Text kept per chat message; longer messages are cut and marked. |
 | `text_bytes` | 4,096 | A text property or string argument. |
 | `read_bytes` | 65,536 | One file_read or state_load. |
-| `state_bytes` | 65,536 | All of one app's state files on the VM. |
+| `state_bytes` | 65,536 | A save is refused past this: one app's state files it saved or loaded since it started. |
 | `name_chars` | 32 | A state name: a-z, 0-9, '-', '_' and '.'. |
 | `log_line_bytes` | 200 | One sys_log line; longer ones are cut. |
 | `image_pixels` | 0 | Decoded images and canvases together: no more pixels than the screen has (0 here means the screen's own count). |

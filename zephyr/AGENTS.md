@@ -138,15 +138,17 @@ The firmware hands it to the app in Link setup's `pairing_confirmed`.
   directory outside the source tree.
 - **Never store or check it in anywhere unprotected**: not in a tracked file,
   a committed or generated config/header inside the repo (gitignored is not
-  protected), a test fixture, a commit message, a diff, a log, a paste, an
-  artifact, chat, or a world-readable path such as `/tmp` or a shared folder.
+  protected), a test fixture, a commit message, a diff, a log, a CI or build
+  artifact, a paste or file-sharing site, chat, or a world-readable path such
+  as `/tmp` or a shared folder.
 - **Never print any of it**: not even a prefix. Its length and a SHA-256
   prefix (`48 chars, sha256 1a2b3c4d`) are enough to tell tokens apart, in a
   log, a tool's output or a report alike.
-- **An image with the token compiled in is a secret too**: don't upload it to
-  artifacts, GitHub/GHE releases, pastes or shared storage. Release images
-  that are published either carry no token (the token is written on the
-  device, e.g. over a console or the web flasher) or are built without one.
+- **An image with the token compiled in is a secret too**: don't upload it as
+  a CI or build artifact, or to a release page, a paste or file-sharing site
+  or shared storage. Release images that are published either carry no token
+  (the token is written on the device, e.g. over a console or the web
+  flasher) or are built without one.
 - If a token is ever committed, uploaded or printed, stop and tell the owner
   at once so it can be revoked; don't try to hide it with a new commit.
 

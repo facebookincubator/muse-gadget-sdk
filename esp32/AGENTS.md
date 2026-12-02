@@ -484,27 +484,34 @@ and only then saves it to `components/muse/avatar/muse_pixel.c` (gitignored)
 and flashes. It doesn't rebuild their own `build-muse-*/`: flashing that with
 `tools/muse/board.sh` before a `board.sh build` puts the previous avatar back.
 `--restore` rechecks the selected source and builds it before changing the
-selection. A previous default is remembered too. With `--no-flash`, only the
-host selection changes; the checked build is retained and the device stays as
-it was. `--status` needs no board and reports this computer's selection and
-this tool's flash history; it cannot identify what the attached board runs.
-Progress and errors go to stderr. Relay the line that starts with `Muse drew:`
-and the GIF paths. On failure, pass the message on. The exit status says what
-kind of failure it was:
+selection. A previous default is remembered too. It keeps the board's firmware
+profile: a BLE gadget build (`s3-gadget`, `watcher-video`) gets its own
+profile back, never the Wi-Fi one, and it asks for `--board` when it can't
+tell which. The renderer check needs the AddressSanitizer and UBSan runtimes
+here (libasan and libubsan with GCC, compiler-rt with Clang). With
+`--no-flash`, only the host selection changes; the checked build is retained
+and the device stays as it was. `--status` needs no board and reports this
+computer's selection and this tool's flash history; it cannot identify what
+the attached board runs. Progress and errors go to stderr. Relay the line that
+starts with `Muse drew:` and the GIF paths. On failure, pass the message on.
+The exit status says what kind of failure it was:
 
 - **2**: no board, or it can't do this (or another `avatar.py` is still
-  running: let it finish). If it says the board doesn't answer,
-  rerun with `--board s3` or `--board aipi` (from the board's name, or ask) to
-  flash firmware that can. On the C6 boards, follow the manual steps in
+  running: let it finish). If it can't tell the board's firmware profile or
+  build options, ask the person which the board runs, then rerun with that
+  `--board` or those options. If it says the board doesn't answer, rerun with
+  `--board s3` or `--board aipi` (from the board's name, or ask) to flash
+  firmware that can. On the C6 boards, follow the manual steps in
   `tools/muse/AVATAR_RECIPE.md`.
 - **3**: the board isn't on Wi-Fi, or it isn't paired in the Muse app and has
   no device token, so their Muse isn't connected. Tell them, and point them to
   the Muse app (or the setup page on test builds).
-- **1**: Muse's file still fails after two fix rounds, or the build or flash
-  failed. A file that fails a check or the build isn't saved: their avatar is
-  as it was. If only the flash failed, the new avatar is saved (the one before
-  is `muse_pixel.c.prev`) and its checked build stays in
-  `components/muse/avatar/firmware-BOARD/`; the error says how to flash it.
+- **1**: Muse's file still fails after two fix rounds, the build or flash
+  failed, or the sanitizers can't run here. A file that fails a check or the
+  build isn't saved: their avatar is as it was. If only the flash failed, the
+  new avatar is saved (the one before is `muse_pixel.c.prev`) and its checked
+  build stays in `components/muse/avatar/firmware-BOARD/`; the error says how
+  to flash it.
 
 Don't commit anything in `components/muse/avatar/`. To see what the board
 says, run `python3 tools/muse/chat.py --status`. To ask their Muse something,
