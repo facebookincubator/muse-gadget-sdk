@@ -2038,8 +2038,8 @@ its constants.
   every image carries (`components/muse_image_id`: product code and board
   profile, the device model when both carry one, in ESP-IDF's custom app
   description section, BLE updates kept).
-  Another chip's or board's image, or one built before the description, is
-  refused there (rc 3, EINVAL) with nothing written (esp_ota_begin erases
+  Another chip's, board's or model's image, or one built before the
+  description, is refused there (rc 3, EINVAL) with nothing written (esp_ota_begin erases
   nothing with sequential writes), so the other slot keeps what it held;
   install such a build over USB. MCUmgr's test-boot revert and image-state
   writes to a slot that already holds an image aren't checked (no upload), so
@@ -2422,9 +2422,12 @@ its constants.
   menus, Status, Settings, reply text and drawn files
   stay off the screen; the Link setup prompt, low battery and power screens
   show as usual. Wrong codes: 5 free, then 30 s, 1, 2, 4, 5 min, kept across
-  reboots; never a wipe. Only NVS saying there's no `passcode` blob means
-  no passcode: a blob that can't be read (any other NVS error, or one of no
-  known size or format) boots locked with no code right
+  reboots; never a wipe. Only NVS saying there's no `passcode` blob and no
+  `passcode_set` marker means no passcode (NVS answers a blob whose CRC
+  fails as no key and erases it; the marker, set while a passcode is on,
+  is what tells the two apart): a blob that can't be read (any other NVS
+  error, one of no known size or format, or a marker without its blob)
+  boots locked with no code right
   (`muse_pass_init_unreadable()`; wrong codes still reach the wait, counted
   in RAM, nothing written over it), and Forgot passcode's Reset pairing (or
   the console's `pass clear`) erases it. The pairing's erase takes it (`passcode_forget()`

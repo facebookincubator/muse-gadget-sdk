@@ -1329,7 +1329,8 @@ MCUmgr SMP core in `smp/` (vendored, don't edit it here) under
 (`MUSE_IMAGE_HEAD_BYTES`) in its scratch and writes nothing until
 `muse_image_check()` (`../muse_image_id`) says the image is this board's:
 the header's chip id, then the board description's product code and board
-profile, and BLE updates kept (the BLE recovery tier). Anything else,
+profile, the device model when both carry one, and BLE updates kept (the
+BLE recovery tier). Anything else,
 including an image built before the description, is refused with
 `MG_SMP_EINVAL` (rc 3, the core's "wrong board in the payload") and logged
 on `mg.smp` (`update refused before writing: ...`); the other slot keeps
