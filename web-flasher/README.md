@@ -20,7 +20,7 @@ A page on GitHub Pages that flashes Muse Gadget firmware from Chrome or Edge
 over Web Serial, using [ESP Web Tools](https://esphome.github.io/esp-web-tools/).
 The ESP32 CI (`.github/workflows/esp32.yml`) packages the boards listed in
 `boards.json` from its own builds, assembles the site on every run, and deploys
-it on pushes to `main`.
+it when it runs on `main` (each push, or a run started by hand).
 
 The M5Stack AtomS3 + Atomic Voice Base profile is experimental. It uses the
 AtomS3's 8 MB flash and has no PSRAM; replies are shown as text on its display.

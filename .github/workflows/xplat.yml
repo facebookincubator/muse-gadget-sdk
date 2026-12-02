@@ -15,6 +15,7 @@
 name: xplat codecs
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "xplat/**"
