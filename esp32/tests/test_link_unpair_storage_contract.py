@@ -352,9 +352,11 @@ int main(void) {
         # token-only setup cut short (Wi-Fi skipped, no marker; and the
         # BLE-only gadget's partial setup) clears the whole setup: that setup
         # has no Wi-Fi of its own to keep. So does a gadget set up with no
-        # token proof key: nobody could prove it.
-        self.assertEqual(self.app.count("config_clear_setup()"), 4)
+        # token proof key: nobody could prove it; and a token-only setup
+        # whose credentials have no node id (test_link_node_id).
+        self.assertEqual(self.app.count("config_clear_setup()"), 5)
         self.assertIn('ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");', self.app)
+        self.assertIn("(config_wifi_skipped() ? config_clear_setup() : config_unpair())", self.app)
         self.assertIn("config_clear_setup()", clear)
         self.assertIn("(wifi_skipped ? config_clear_setup() : config_clear_pairing())", self.app)
         keep = re.findall(r'"([^"]+)", SETUP_RESET_KEEP_WIFI\)', self.app)

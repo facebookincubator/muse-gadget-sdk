@@ -69,6 +69,26 @@ itself; those remain the command implementation's responsibility.
 An extension only adds commands. It doesn't replace `main/ota.c` or change
 partitions, OTA defaults, the BLE protocol or setup.
 
+## Node id prefix
+
+Every build of the SDK offers node ids `gadget-XXXXXX` at setup
+(`main/identity.c`). Firmware for a product whose devices hold Muse's Home
+Link device token offers `homelink-XXXXXX` instead: it defines
+`MUSE_NODE_ID_PREFIX` for `main`, from a component `main` requires (its
+product control component, or its own `product_info`):
+
+```cmake
+target_compile_definitions(${COMPONENT_LIB} INTERFACE MUSE_NODE_ID_PREFIX="homelink")
+```
+
+It is a product identity, not a setting: community builds never set it.
+Setup stores the id it offered with the device tokens, and a device keeps a
+stored id until it is set up again. Credentials stored without one (firmware
+before ids were stored, which offered `homelink-XXXXXX`) are kept only by a
+build whose prefix is `homelink`; any other build clears them at boot and
+the device is set up again (`identity_unstored_id_usable()`).
+`test_link_node_id.py` checks both.
+
 ## Transport compatibility
 
 Control, tunnel (including in-place batches/resets), and agent identity use

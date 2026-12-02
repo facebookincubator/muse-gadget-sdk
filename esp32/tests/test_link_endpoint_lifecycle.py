@@ -91,6 +91,7 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 typedef int esp_partition_t;
 typedef int esp_ota_img_states_t;
 static bool s_ota_pending_verify;
+static void forget_owner_at_boot(const char *why) { (void)why; }   /* app.c: an unpair's owner cleanup */
 static char stored[4][256];
 static bool complete, provisioned, booting, checked_setup;
 static const char *fail_key;
@@ -138,6 +139,8 @@ static bool config_is_provisioned(void) { return provisioned; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
 static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
 static bool config_wifi_skipped(void) { return skipped; }
+/* A community build (identity.h); config_key_lookup() finds node_id whenever provisioned. */
+static bool identity_unstored_id_usable(void) { return false; }
 static bool config_clear_setup(void) {
     memset(stored, 0, sizeof(stored));
     complete = provisioned = skipped = false;

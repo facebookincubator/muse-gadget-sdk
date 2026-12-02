@@ -191,11 +191,13 @@ class LinkPairingStateContractTest(unittest.TestCase):
         self.assertIn("config_clear_pairing()", partial)
         # Only a token-only setup (no Wi-Fi to keep) goes whole.
         self.assertIn("wifi_skipped ? config_clear_setup() : config_clear_pairing()", partial)
-        # Besides it, only a gadget set up with no token proof key (nobody could prove it) clears the whole setup.
+        # Besides it, only a gadget set up with no token proof key (nobody could prove it) clears the whole
+        # setup, and a token-only setup whose credentials have no node id (test_link_node_id).
         nokey = _function_body(body, "if (GADGET_PROOF && setup_complete && config_key_lookup(\"mg_proof_k\") == CONFIG_KEY_NOT_FOUND)")
         self.assertIn("config_clear_setup()", nokey)
         self.assertNotIn("config_clear_setup()",
                          body.replace("wifi_skipped ? config_clear_setup() : config_clear_pairing()", "")
+                         .replace("config_wifi_skipped() ? config_clear_setup() : config_unpair()", "")
                          .replace(nokey, ""))
 
     def test_wifi_connect_polls_past_wifi_state(self) -> None:

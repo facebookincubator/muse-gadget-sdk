@@ -282,6 +282,10 @@ static const char *identity_setup_node_id(void) { return "@NODE@"; }
 static int refreshes, noise_node_sets;
 static bool identity_refresh_node_id(void) { refreshes++; return true; }
 static const char *identity_node_id(void) { return get("node_id") ? get("node_id") : "@NODE@"; }
+/* A community build: credentials stored without a node id aren't this build's (identity.h). */
+static bool identity_unstored_id_usable(void) { return false; }
+static int s_owner_forgets;   /* app.c's forget_owner_at_boot(), before the erase */
+static void forget_owner_at_boot(const char *why) { (void)why; if (find("access_token") >= 0) s_owner_forgets++; }
 static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, identity_node_id())); noise_node_sets++; }
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }
@@ -433,16 +437,30 @@ int main(void) {
     run();
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed") && count() == 0 && !stops);
 
-    /* A BLE-only gadget's boot: set up means the marker and the key. */
+    /* A BLE-only gadget's boot: set up means the marker, the key and the node id. */
     reset();
     config_set_str("setup_complete", "1");
     config_set_str("mg_proof_k", "@K@");
+    config_set_str("node_id", "@NODE@");
     config_set_str("access_token", "a");
-    assert(standalone_boot() && count() == 3);
+    assert(standalone_boot() && count() == 4);
     reset();
-    config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
+    config_set_str("setup_complete", "1");       /* no node id: set up before ids were stored */
+    config_set_str("mg_proof_k", "@K@");
     config_set_str("access_token", "a");
     assert(!standalone_boot() && count() == 0);
+    assert(s_owner_forgets == 1);                /* an unpair's owner cleanup, before the erase */
+    s_owner_forgets = 0;
+    reset();
+    config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
+    config_set_str("node_id", "gadget-000001");
+    config_set_str("access_token", "a");
+    assert(!standalone_boot() && count() == 0 && s_owner_forgets == 0);
+    reset();
+    config_set_str("setup_complete", "1");       /* nor an id: set up before ids were stored */
+    config_set_str("access_token", "a");
+    assert(!standalone_boot() && count() == 0 && s_owner_forgets == 1);
+    s_owner_forgets = 0;
     reset();
     config_set_str("setup_wifi", "skipped");     /* cut off midway */
     config_set_str("access_token", "a");

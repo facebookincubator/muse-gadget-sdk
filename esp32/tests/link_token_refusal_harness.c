@@ -176,6 +176,21 @@ static const char *identity_node_id(void) { return "node"; }
 /* The id a new setup offers and stores with its tokens (identity.h). */
 static const char *identity_setup_node_id(void) { return "gadget-node"; }
 static bool identity_refresh_node_id(void) { return false; }
+/* A community build: credentials stored without a node id aren't its (identity.h). */
+static bool s_unstored_usable;   /* a Home Link build (MUSE_NODE_ID_PREFIX "homelink") */
+static bool identity_unstored_id_usable(void) { return s_unstored_usable; }
+/* The boot's update to verify (none here, but for the scenario that sets one). */
+static bool s_ota_pending_verify;
+static int s_ota_kept;
+static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) { s_ota_kept++; return ESP_OK; }
+static void ota_verify_forget(void) {}
+/* An unpair's owner cleanup, done before the pairing's erase (app.c). */
+static int s_owner_forgets, s_owner_forgets_paired;
+static void forget_owner_at_boot(const char *why) {
+    (void)why;
+    s_owner_forgets++;
+    if (has("access_token")) s_owner_forgets_paired++;
+}
 static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
@@ -365,6 +380,7 @@ static void paired_device(void) {
     nvs_put("api_url_v2", "https://api.example");
     nvs_put("noise_host", "noise.example");
     nvs_put("username", "user");
+    nvs_put("node_id", "gadget-node");
     nvs_put("setup_complete", "1");
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
@@ -744,6 +760,38 @@ static void reboot_handles_each_state(void) {
     CHECK(!strcmp(s_base_url, "https://api.example") && !strcmp(s_noise_host, "noise.example"),
           "legacy pair lost its endpoints");
     expect_pairing_kept("legacy pair");
+
+    // Credentials without a stored node id (set up before ids were stored,
+    // for homelink-) aren't this build's: boot unpairs, keeps Wi-Fi and
+    // opens pairing.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    boot();
+    CHECK(!s_boot_setup_complete && !s_boot_provisioned && s_windows_opened == 1,
+          "credentials without their node id kept");
+    CHECK(!has("access_token") && !has("setup_complete"), "credentials without their node id kept");
+    expect_wifi_kept("credentials without a node id");
+    // An unpair's owner cleanup, before the erase (a power cut between them redoes it), and no restart.
+    CHECK(s_owner_forgets == 1 && s_owner_forgets_paired == 1 && s_ota_kept == 0, "owner cleanup");
+    CHECK(!atomic_load(&s_unpair_pending) && s_restarts == 0, "unpair deferred");
+    s_owner_forgets = s_owner_forgets_paired = 0;
+    // An update still to be verified is kept: unpaired, nothing could verify it.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    s_ota_pending_verify = true;
+    boot();
+    CHECK(!s_ota_pending_verify && s_ota_kept == 1 && !s_boot_setup_complete, "unverifiable update rolled back");
+    s_ota_kept = 0;
+    s_owner_forgets = s_owner_forgets_paired = 0;
+    // A Home Link build keeps them: they were issued for its homelink- id.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    s_unstored_usable = true;
+    boot();
+    s_unstored_usable = false;
+    CHECK(s_boot_setup_complete && s_boot_provisioned && has("access_token") && s_owner_forgets == 0,
+          "a Home Link build dropped its credentials");
+    expect_pairing_kept("Home Link credentials without a node id");
 
     // After an unpair: Wi-Fi only. Boot keeps it and opens pairing.
     paired_device();

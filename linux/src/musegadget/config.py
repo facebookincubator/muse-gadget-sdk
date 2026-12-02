@@ -30,9 +30,6 @@ IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
 SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"
 SDK_TOKEN_FILE = "sdk_token"
-# "1": new pairings offer gadget- node ids (identity.py). Off by default; turn
-# it on for development.
-GADGET_NODE_ID_ENV = "MUSEGADGET_GADGET_NODE_ID"
 # "1": pairing and the saved pairing take any server host (server_hosts.py).
 # Off by default; turn it on only for development.
 CUSTOM_SERVER_HOSTS_ENV = "MUSEGADGET_CUSTOM_SERVER_HOSTS"
@@ -40,11 +37,9 @@ COMMANDS_DIR_ENV = "MUSEGADGET_COMMANDS_DIR"
 DEFAULT_COMMANDS_DIR = Path("/etc/musegadget/commands.d")
 # mgst_ plus 43 canonical base64url characters, as issued by gadgets.muse.ai.
 _SDK_TOKEN = re.compile(r"mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
-
-
-def gadget_node_ids() -> bool:
-    """Whether a new pairing offers a gadget- node id (GADGET_NODE_ID_ENV)."""
-    return os.environ.get(GADGET_NODE_ID_ENV) == "1"
+# A node id as a pairing stores it (identity.py).
+NODE_ID_RE = re.compile(r"[a-z]+-[0-9a-f]{6}")
+NO_NODE_ID = "Saved pairing has no node id (it was made by an earlier version)."
 
 
 def custom_server_hosts() -> bool:
@@ -125,6 +120,11 @@ def pairing_problem(saved: object) -> str | None:
     stamp = saved.get("access_token_saved_at", 0)
     if type(stamp) not in (int, float) or not 0 <= stamp < float("inf"):
         return "Saved pairing has an invalid token timestamp."
+    # The id its tokens were issued for, stored with them since pairings
+    # stored it (identity.py). One made before has tokens for another id.
+    node_id = saved.get("node_id")
+    if not isinstance(node_id, str) or not NODE_ID_RE.fullmatch(node_id):
+        return NO_NODE_ID
     return None
 
 

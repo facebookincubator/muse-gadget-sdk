@@ -23,4 +23,4 @@ config MG_TEST_BOARD_HOOKS
 	  Builds tests/board_hooks.c into the app: every board hook
 	  (mg_app.h) defined as a board would, logging when it's called, and
 	  with CONFIG_MG_AUDIO_SRC_BOARD the synthetic source as the board's
-	  own. tests/run_all.sh's BabbleSim gadget-homelink build turns it on.
+	  own. tests/run_all.sh's BabbleSim gadget-hooks build turns it on.

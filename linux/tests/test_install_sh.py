@@ -387,6 +387,15 @@ install -o {OTHER_UID} -m 0644 /dev/null /opt/musegadget/venv/planted.pth
 """
 
 
+def test_every_python_the_installer_runs_is_isolated():
+    """Each Python the installer runs as root ignores the current directory
+    and the environment (-I), so a module planted there never runs as root."""
+    text = INSTALL_SH.read_text()
+    calls = re.findall(r'(?:(?<!--python )"\$(?:VENV|1)/bin/python"|(?<!--python )"\$SYSTEM_PYTHON"|as_root python3)[ \t]+(\S+)',
+                       text)
+    assert len(calls) >= 7 and all(arg == "-I" for arg in calls), calls
+
+
 @needs_namespace
 def test_venv_is_rebuilt_and_uv_and_python_ignore_the_current_directory(env):
     """install_musegadget swaps in a new venv, and root's uv and python ignore

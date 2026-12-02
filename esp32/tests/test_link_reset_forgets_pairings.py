@@ -85,7 +85,11 @@ class ResetsForgetPairings(unittest.TestCase):
     def test_a_failed_setup_keeps_them(self) -> None:
         # A failed setup's own clean-up isn't an unpair: the phone retrying keeps its bond.
         self.assertNotIn("forget_owner_links", _function_body(self.app, "static bool clear_setup_credentials("))
-        self.assertEqual(len(re.findall(r"if \(!forget_owner_links\(\)\)", self.app)), 2)
+        # The unpairs' (reset_setup_with_gate_held, the server's device.unpair) and boot's unpair of
+        # credentials without their node id.
+        self.assertEqual(len(re.findall(r"if \(!forget_owner_links\(\)\)", self.app)), 3)
+        self.assertIn("if (!forget_owner_links())",
+                      _function_body(self.app, "static void forget_owner_at_boot(const char *why)"))
 
     def test_the_muse_settings_go_back_to_their_defaults(self) -> None:
         muse = ROOT / "components" / "muse"

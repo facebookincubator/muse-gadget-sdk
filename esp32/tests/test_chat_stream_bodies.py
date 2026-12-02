@@ -32,7 +32,7 @@ MAIN = ROOT / "main"
 MUSE = ROOT / "components/muse"
 FAKES = ROOT / "tests/link_fakes"
 
-NODE = "homelink-0a1b2c"
+NODE = "gadget-0a1b2c"
 
 
 HARNESS = r"""
