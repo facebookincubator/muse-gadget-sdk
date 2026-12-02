@@ -380,3 +380,32 @@ void muse_restart_soon(muse_restart_why_t why)
 {
     muse_restart_soon_after(why, 0);
 }
+
+/* Out of a failure, on a stack sized for it: the links closed first, then unmarked. */
+static void restart_failure(void)
+{
+    if (s_pre && !s_pre_ran) {
+        s_pre_ran = true;
+        s_pre();
+    }
+    ESP_LOGW(TAG, "restarting out of a failure");
+    esp_restart();   /* unmarked on purpose: a loop of them still counts */
+}
+
+static void failure_restart_task(void *arg)
+{
+    (void)arg;
+    restart_failure();
+}
+
+void muse_restart_failure_soon(void)
+{
+    static atomic_bool s_once;
+    if (atomic_exchange(&s_once, true)) {
+        return;   /* one is on its way */
+    }
+    if (xTaskCreatePinnedToCore(failure_restart_task, "muse_restart", MUSE_RESTART_TASK_STACK, NULL,
+                                configMAX_PRIORITIES - 2, NULL, tskNO_AFFINITY) != pdPASS) {
+        esp_restart();   /* no restart task: here, unmarked, without the pre step */
+    }
+}

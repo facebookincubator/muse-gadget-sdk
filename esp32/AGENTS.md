@@ -3134,7 +3134,8 @@ For app authoring and the guide to send Muse, see
   caller's stack, so a caller on any stack not sized for it (a timer
   callback, the BLE host, a console, key watch or UI task) uses
   `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
-  failure stays `esp_restart()`. Each boot logs how it began (`link.main:
+  failure stays unmarked: `esp_restart()` where the test allows it, or
+  `muse_restart_failure_soon()` off a small stack. Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF
   master, so there `muse_restart()` ends in the ROM's system reset (the
