@@ -226,7 +226,10 @@ class BleServer:
 
     def stop(self) -> None:
         self._stopped = True
-        for attr in ("_att_sock", "_listener", "_sock"):
+        # The HCI socket stays open for run()'s teardown, which turns
+        # advertising off through it; the event pump sees the flag within
+        # its 0.5 s receive timeout.
+        for attr in ("_att_sock", "_listener"):
             sock = getattr(self, attr)
             setattr(self, attr, None)
             if sock is not None:
@@ -347,7 +350,8 @@ class BleServer:
         sock = self._sock
         if sock is None:
             return
-        self._sock = None
+        # Sent before the socket is let go: _send_cmd sends through
+        # self._sock, so setup never leaves the controller advertising.
         try:
             if self._conn_handle is not None:
                 self._send_cmd(0x0406, _u16(self._conn_handle) + b"\x13")
@@ -355,6 +359,7 @@ class BleServer:
                 self._send_cmd(0x200A, b"\x00")
         except OSError:
             pass
+        self._sock = None
         try:
             sock.close()
         except OSError:
