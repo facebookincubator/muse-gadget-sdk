@@ -47,6 +47,7 @@ that the app and the gadget hold the same one.
 | `mg_ui.c` | UI input with no BLE stack in it: touch samples to down / move / up events, the square-to-disc warp and its inverse, `hid_map`, the HID report map and reports, the relative pointer's park-and-step moves | `test_mg_ui`, `test_mg_ble` |
 | `mg_hogp.c` | HID over GATT (`CONFIG_MUSE_GADGET_BLE_HID`): the HID service, bonding, the host's subscriptions | built only |
 | `mg_resample.c` | Rational polyphase resampler (8, 32, 44.1 and 48 kHz to 16 kHz), integer arithmetic | `test_mg_play` |
+| `mg_link_answer.c` | Whether each link answered our own GATT request, and the run of unanswered links that means a dead BLE host (`mg_link_answer.h`) | `test_mg_link_answer` |
 | `mg_ble.c` | NimBLE: the GATT services, GAP events, a worker task, NVS (settings), the Nordic UART log mirror, Battery and Device Information | built only |
 | `mg_voice.c` | The voice transport layer the push-to-talk loops call (`include/mg_voice.h`) | built only |
 | `mg_smp_esp.c` | The ESP-IDF backend under the vendored MCUmgr SMP core (`smp/`): the other OTA slot, the board check on the app's first bytes before any write, the image state, the rollback verdict | `test_mg_smp` |
@@ -554,6 +555,25 @@ listed: `mg_ble_client <commit>` (`--no-identity` leaves it unset; no
 device name). `test_mg_ble` (`test_client_settings`),
 `test_muse_status_conn` and `test_mg_ble_client`
 (`test_identity_at_connect`) run them.
+
+## A dead BLE host (link stall)
+
+The BLE host can wedge with its ATT path dead in both directions while the
+controller's own procedures keep running: centrals connect, exchange MTU and
+have their parameters updated, but nothing a central asks over GATT is
+answered. The msys pools stay full, so no pool-based check sees it. NimBLE
+doesn't show the firmware the ATT responses it sends, so the evidence is the
+GAP Device Name read above (`CONFIG_MUSE_GADGET_BLE_PEER_NAME`): a link is
+unanswered when the peer exchanged MTU, the read went out, and the link stayed
+up 5 s past it (`MG_LINK_ANSWER_WAIT_MS`) with neither a value nor an ATT
+error back. Scanners, links that end sooner and a read that never started are
+not evidence either way; any answer, an ATT error included, starts the run
+over. Three unanswered links in a row (`MG_LINK_UNANSWERED_LINKS`) on a boot
+up at least 10 minutes (`MG_LINK_UNANSWERED_UP_MS`) restart the gadget
+(`MUSE_RESTART_LINK_STALL`, "link stall" in the boot log). Without
+`CONFIG_MUSE_GADGET_BLE_PEER_NAME` there is no read and the check does
+nothing. `test_mg_link_answer` runs the core (`mg_link_answer.c`) on the
+host.
 
 ## The face (assistant_state)
 

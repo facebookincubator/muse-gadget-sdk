@@ -47,6 +47,7 @@
 #include "muse_local_press.h"
 #endif
 #include "host/ble_gap.h"
+#include "mg_link_answer.h"
 #include "mg_link_close.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
@@ -184,6 +185,7 @@ static volatile bool s_smp_forgot;   /* Forget erased the token: no proof opens 
 #endif
 static mg_capture_req_t s_capture;
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
+static mg_link_answer_t s_answer;   /* whether our own GATT request is answered, link by link; mg_lock */
 static uint16_t s_handle[MG_CH_COUNT];
 static uint16_t s_bas_handle, s_nus_tx_handle;
 /* The log mirror's owner gate (nus_owner_refresh): a release build of a set-up gadget mirrors only to the
@@ -3931,6 +3933,9 @@ static int gap_name_read_cb(uint16_t conn, const struct ble_gatt_error *err, str
         }
         bool ok = n && mg_proto_utf8_text_ok(b, n);
         mg_lock();
+        if (gen == s_gap_name_conn_gen) {
+            mg_link_answer_answered(&s_answer);   /* the peer answered our request */
+        }
         if (gen == s_gap_name_conn_gen && s_gap_name_state == GAP_NAME_ASKED) {
             s_gap_name_state = GAP_NAME_SETTLED;
             if (ok) {
@@ -3947,6 +3952,12 @@ static int gap_name_read_cb(uint16_t conn, const struct ble_gatt_error *err, str
     }
     mg_lock();
     bool mine = gen == s_gap_name_conn_gen && s_gap_name_state == GAP_NAME_ASKED;
+    /* The end of the read or an ATT error is an answer; the link going (ENOTCONN), the GATT timeout and
+     * the host's own failures aren't. */
+    if (gen == s_gap_name_conn_gen &&
+        (status == BLE_HS_EDONE || (status >= BLE_HS_ERR_ATT_BASE && status < BLE_HS_ERR_ATT_BASE + 0x100))) {
+        mg_link_answer_answered(&s_answer);
+    }
     if (mine) {
         s_gap_name_state = GAP_NAME_SETTLED;   /* done with none, or an ATT error: not asked again */
         s_gap_name_fails++;
@@ -3976,6 +3987,11 @@ static void gap_name_tick(void)
     int rc = ble_gattc_read_by_uuid(conn, 1, 0xFFFF, BLE_UUID16_DECLARE(GAP_NAME_UUID16), gap_name_read_cb,
                                     (void *)(uintptr_t)gen);
     if (rc == 0) {
+        mg_lock();
+        if (gen == s_gap_name_conn_gen) {
+            mg_link_answer_asked(&s_answer, esp_timer_get_time());   /* our request is out */
+        }
+        mg_unlock();
         return;
     }
     mg_lock();
@@ -4026,6 +4042,22 @@ void mg_ble_peer(mg_ble_peer_t *out)
 #endif
     }
     mg_unlock();
+}
+
+/* A link ended with our own GATT request unanswered (mg_link_answer.h): restart once enough came in a row on a
+ * boot up long enough. Host task. */
+static void link_unanswered(uint32_t in_a_row)
+{
+    ESP_LOGW(TAG, "link: our GATT request went unanswered for %u s or more (%u link%s in a row)",
+             (unsigned)(MG_LINK_ANSWER_WAIT_MS / 1000), (unsigned)in_a_row, in_a_row == 1 ? "" : "s");
+    mg_lock();
+    bool due = mg_link_answer_restart_due(&s_answer, (uint32_t)(esp_timer_get_time() / 1000));
+    mg_unlock();
+    if (due) {
+        ESP_LOGE(TAG, "link: %u links in a row unanswered: the BLE host is dead, restarting",
+                 (unsigned)in_a_row);
+        restart_after(300, MUSE_RESTART_LINK_STALL);
+    }
 }
 
 /* A disconnect with reason 0x216 (local host) that our code didn't ask for (no ble_gap_terminate() within
@@ -4177,6 +4209,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             s_nus_owner = !NUS_MIRROR_RELEASE || !s_set_up;   /* a new link waits for its own proof */
             nus_ring_reset();   /* nothing queued for an earlier link goes to this one */
             gap_name_connect();   /* the central's GAP name, read 1.5 s on */
+            mg_link_answer_start(&s_answer);
             mg_unlock();
             bench_mark_sync();   /* the USB console's switch, kept across connections, shows again */
         }
@@ -4200,6 +4233,8 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
                      (unsigned)s_conn);
         }
         mg_proto_disconnect(&s_proto);   /* ends the Nordic UART's bench switch with its connection */
+        bool unanswered = mg_link_answer_end(&s_answer, esp_timer_get_time());
+        uint32_t unanswered_run = s_answer.in_a_row;
         gap_name_disconnect();
         s_capture.requested = false;
         s_conn = BLE_HS_CONN_HANDLE_NONE;
@@ -4215,6 +4250,9 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
         }
         link_wake_sync();             /* a listening window ends with the link: no override left */
         link_wake_link_changed(true);
+        if (unanswered) {
+            link_unanswered(unanswered_run);
+        }
         break;
     case BLE_GAP_EVENT_SUBSCRIBE: {
         uint16_t h = ev->subscribe.attr_handle;
@@ -4243,6 +4281,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     case BLE_GAP_EVENT_MTU:
         mg_lock();
         mg_proto_set_mtu(&s_proto, ev->mtu.value);
+        mg_link_answer_mtu(&s_answer);   /* the peer is a GATT client */
         mg_unlock();
         break;
     case BLE_GAP_EVENT_CONN_UPDATE: {

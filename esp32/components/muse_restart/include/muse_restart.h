@@ -46,6 +46,8 @@ typedef enum {
     MUSE_RESTART_SETUP,      /* pairing done, setup reset, a new SDK token */
     MUSE_RESTART_SAFE_OFF,   /* out of SAFE mode by the user's key hold (muse_bootguard.h) */
     MUSE_RESTART_SAFE_ON,    /* into SAFE mode by the user's key hold after boot (muse_bootguard.h) */
+    MUSE_RESTART_LINK_STALL, /* the BLE host's ATT path was dead: links whose own GATT request went unanswered
+                              * (mg_link_answer.h) */
     MUSE_RESTART_WHY_COUNT,
 } muse_restart_why_t;
 
