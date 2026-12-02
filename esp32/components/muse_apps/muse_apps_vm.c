@@ -510,13 +510,16 @@ bool muse_apps_vm_file_write(const char *path, const uint8_t *data, size_t len, 
     const uint8_t *parts[] = {(const uint8_t *)head, data, (const uint8_t *)tail};
     size_t lens[] = {muse_apps_vm_upload_head(head, head_cap, boundary, path), len,
                      muse_apps_vm_upload_tail(tail, sizeof(tail), boundary)};
-    xSemaphoreTake(s_one, portMAX_DELAY);
+    // The wait for another transfer (a long files.put) counts against the timeout too.
     int64_t start = esp_timer_get_time();
-    int status = post_parts("/fs/upload", ctype, parts, lens, 3, reply, WRITE_REPLY,
-                            start + (int64_t)timeout_ms * 1000);
-    xSemaphoreGive(s_one);
+    bool busy = xSemaphoreTake(s_one, pdMS_TO_TICKS(timeout_ms)) != pdTRUE;
+    int status = busy ? 0 : post_parts("/fs/upload", ctype, parts, lens, 3, reply, WRITE_REPLY,
+                                       start + (int64_t)timeout_ms * 1000);
+    if (!busy) xSemaphoreGive(s_one);
     bool ok = status >= 200 && status < 300;
-    if (status == 0) {
+    if (busy) {
+        snprintf(err, err_len, "busy with another transfer");
+    } else if (status == 0) {
         snprintf(err, err_len, "not connected to the VM");
     } else if (status == -3) {
         snprintf(err, err_len, "timed out");

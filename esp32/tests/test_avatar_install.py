@@ -671,6 +671,22 @@ class SameConfiguration(unittest.TestCase):
                                avatar.config(a, "CONFIG_MUSE_GADGET_BLE_STANDALONE")) for a in avatar.family("s3")],
                              [("s3", None, None), ("s3-gadget", "y", None), ("s3-video", "y", "y")])
 
+    def test_a_board_this_tool_does_not_know_gets_nothing_flashed(self):
+        st = self.status("Seeed reTerminal Sticky", False)
+        self.assertIsNone(avatar.running_board(st))   # checked here only
+        with self.assertRaises(avatar.Stop):
+            avatar.running_board(st, "s3")
+
+    def test_your_build_configured_into_another_firmware_is_not_used(self):
+        s3 = "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
+        cfg = self.root / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
+        cfg.parent.mkdir()
+        cfg.write_text("# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n")   # switched off since the board was flashed
+        with self.assertRaises(avatar.Stop):
+            avatar.check_config("s3-gadget", self.status(s3, True))
+        cfg.write_text("CONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
+        avatar.check_config("s3-gadget", self.status(s3, True))
+
     def test_a_build_with_other_options_is_not_dropped(self):
         self.mine("build-muse-waveshare-s3-175c-apps")
         with self.assertRaises(avatar.Stop) as stop:   # only your apps build here: the board may run apps
@@ -681,6 +697,8 @@ class SameConfiguration(unittest.TestCase):
         self.mine("build-muse-waveshare-s3-175c")
         avatar.check_options("s3")
         avatar.check_options("s3-gadget")   # no build of it here: from the defaults, as a first build
+        self.mine("build-muse-waveshare-s3-175c-gadget-power-test")   # the diagnostic never shows an avatar
+        avatar.check_options("s3-gadget")
 
     def test_the_flash_command_names_the_build_options(self):
         with mock.patch.dict(os.environ, {"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}):

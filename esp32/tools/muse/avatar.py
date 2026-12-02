@@ -158,18 +158,31 @@ def board_profiles(root=ROOT):
     return out
 
 
+def sdkconfig_value(path, name, value=None):
+    """The Kconfig option `name` as the sdkconfig (or overlay) at `path` sets it, else `value`."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(rf"^{name}=(\S*)|^# {name} is not set", line)
+                value = (m.group(1) or "n") if m else value
+    except OSError:
+        pass   # an optional overlay board.sh skips when it isn't there
+    return value
+
+
 def config(key, name):
     """The value board.sh's overlays for `key` give the Kconfig option `name`, as the last one that sets it."""
     value = None
     for overlay in board_profiles()[key][2]:
-        try:
-            with open(os.path.join(ROOT, overlay), encoding="utf-8") as f:
-                for line in f:
-                    m = re.match(rf"^{name}=(\S*)|^# {name} is not set", line)
-                    value = (m.group(1) or "n") if m else value
-        except OSError:
-            pass   # an optional one board.sh skips when it isn't there
+        value = sdkconfig_value(os.path.join(ROOT, overlay), name, value)
     return value
+
+
+def profile_fits(st, ble_audio, standalone):
+    """Whether a firmware with these BLE options ("y" or not) is one the board's "@status" could come from: BLE
+    gadget code reports "replies"; a BLE-only build reports Wi-Fi off."""
+    wifi = st.get("device", {}).get("wifi", {}).get("state")
+    return (ble_audio == "y") == ("replies" in st) and not (standalone == "y" and wifi not in (None, "off"))
 
 
 def family(key):
@@ -180,8 +193,9 @@ def family(key):
 
 def builds_here(key):
     """Your builds of board.sh's key here: build_dir's name for it under any build options, with an sdkconfig."""
-    base = board_profiles()[key][1]
-    name = re.compile(re.escape(base) + "".join(f"(?:{re.escape(s)})?" for _, s in PROFILE_ENV) + "$")
+    base = board_profiles()[key][1]   # the power diagnostic's never shows the avatar: not one of yours here
+    name = re.compile(re.escape(base) + "".join(f"(?:{re.escape(s)})?" for v, s in PROFILE_ENV
+                                                if v != "MUSE_POWER_TEST") + "$")
     return sorted(d for d in os.listdir(ROOT) if name.match(d) and os.path.isfile(os.path.join(ROOT, d, "sdkconfig")))
 
 
@@ -192,11 +206,13 @@ def running_board(st, asked=None):
     profiles, and asks for --board where more than one fits."""
     name = st.get("board")
     if name not in BOARDS:
-        return asked
+        if asked:
+            raise Stop(f"The board says it's a {name}, which this tool doesn't build for, so {asked}'s firmware "
+                       "isn't flashed onto it. To only build that firmware, use --reply or --restore with --no-flash.", 2)
+        return None
     ble = "replies" in st
-    wifi = st.get("device", {}).get("wifi", {}).get("state")
-    fits = [a for a in family(BOARDS[name]) if (config(a, "CONFIG_MUSE_GADGET_BLE_AUDIO") == "y") == ble
-            and not (wifi not in (None, "off") and config(a, "CONFIG_MUSE_GADGET_BLE_STANDALONE") == "y")]
+    fits = [a for a in family(BOARDS[name]) if profile_fits(st, config(a, "CONFIG_MUSE_GADGET_BLE_AUDIO"),
+                                                            config(a, "CONFIG_MUSE_GADGET_BLE_STANDALONE"))]
     what = f"your {name}'s {'BLE gadget' if ble else 'Wi-Fi'} firmware"
     if asked in fits or (not asked and len(fits) == 1):
         return asked or fits[0]
@@ -500,6 +516,17 @@ def build_dir(key, root=ROOT):
     if key not in profiles:
         raise Stop(f"tools/muse/board.sh has no board {key}.", 2)
     return profiles[key][1] + "".join(s for var, s in PROFILE_ENV if profile_on(var))
+
+
+def check_config(key, st):
+    """Stops if your build of key here, whose configuration the candidate takes, has been configured into
+    another firmware than the board's "@status" says it runs (BLE gadget code switched off, say)."""
+    path = os.path.join(ROOT, build_dir(key), "sdkconfig")
+    if os.path.exists(path) and not profile_fits(st, sdkconfig_value(path, "CONFIG_MUSE_GADGET_BLE_AUDIO"),
+                                                 sdkconfig_value(path, "CONFIG_MUSE_GADGET_BLE_STANDALONE")):
+        raise Stop(f"Your {build_dir(key)} build's configuration isn't the firmware the board runs (its BLE gadget "
+                   "options differ), so it isn't built or flashed. Build and flash that board with "
+                   "tools/muse/board.sh first.", 2)
 
 
 def check_options(key):
@@ -998,7 +1025,7 @@ def run(args):
         raise Stop("MUSE_POWER_TEST builds the power diagnostic, which never starts the avatar. "
                    "Unset it and run this again.", 2)
     need_sanitizers()   # before asking Muse: no avatar passes here without them
-    board, key, port = None, args.board, args.port
+    board, key, port, st = None, args.board, args.port, None
     work = new_work()
     try:
         local = args.reply or args.restore   # the avatar comes from this computer, not from Muse
@@ -1027,6 +1054,8 @@ def run(args):
                     check_board(st)
         if key:
             check_options(key)
+            if st:
+                check_config(key, st)
 
         if args.restore:
             made = restore(args.restore, key, work)

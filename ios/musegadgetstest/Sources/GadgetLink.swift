@@ -1123,7 +1123,8 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         Thread.detachNewThread { [self] in
             Thread.sleep(forTimeInterval: 1.5)
             lock.lock()
-            let per0 = per, control0 = control, data0 = data, same = epoch == ep
+            let per0 = per, control0 = control, data0 = data
+            let same = epoch == ep && per0 != nil && control0 != nil && data0 != nil
             benchRuns += 1
             let run = benchRuns
             if same {
