@@ -696,8 +696,8 @@ typedef struct {
         uint32_t stalls;         /* send runs ended because the link took nothing for MG_TP_STALL_MS */
         mg_tp_count_t c;
         /* Its answers, kept until the reply outbox takes them (never dropped): a send run's change_data_type, which
-         * its packets wait for, then the report. */
-        bool cdt_owed, report_owed;
+         * its packets wait for, the report, and the busy for a start while those waited. */
+        bool cdt_owed, report_owed, busy_owed;
         uint8_t report[MG_TP_REPORT_LEN];
     } tp;
 

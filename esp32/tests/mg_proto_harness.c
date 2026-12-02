@@ -655,6 +655,13 @@ static void test_plain(void)
     write_hex(&p, MG_CH_CONTROL, "4c 05 0000");
     CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400"));
     mg_proto_live_end(&p, false);
+    /* So does a send throughput test, which has Data: a download meanwhile is busy, the selector unchanged. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    CHECK(p.tp.mode == mg_throughput_test_send);
+    write_hex(&p, MG_CH_CONTROL, "4c 05 0000");
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer && p.data_type != mg_data_type_audio_queue);
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 00");
+    CHECK(!p.tp.mode);
     /* Every clip arrives whole, byte for byte, whatever the chunk boundaries
      * and with the stack refusing sends now and then (on a gadget a resume
      * cursor that skipped a half-read record lost every clip's tail). The
@@ -1826,11 +1833,13 @@ static void test_throughput(void)
     ble_control_hex(&p, "1e 0b 00");
     CHECK(!mg_proto_transfer_active(&p) && p.tp.report_owed);
     ble_control_hex(&p, "1e 0b 02 0000");
-    CHECK(!p.tp.mode);   /* busy while the last test's report waits */
+    CHECK(!p.tp.mode && p.tp.busy_owed);   /* busy while the last test's report waits, and kept too */
     notify_fails = false;
     clear_notes();
     mg_proto_capture_pump(&p);
-    CHECK(!p.tp.report_owed && tp_report_note());
+    rep = tp_report_note();
+    CHECK(!p.tp.report_owed && !p.tp.busy_owed && rep && note_is(nnotes - 1, MG_CH_CONTROL, "19 1e 01 0400") &&
+          rep < &notes[nnotes - 1]);
     mg_proto_disconnect(&p);
 
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps
@@ -5564,6 +5573,7 @@ static void test_inline_under_backpressure(void)
         mg_proto_capture_pump(&p);
         CHECK(p.cfg.play->len == 64 && p.ctlq.n == 0 && p.cmdq.n == 0);
         mg_proto_disconnect(&p);
+        mg_play_release(p.cfg.play);
 
         static mg_proto_t tp;
         mg_proto_config_t tcfg = { 0 };

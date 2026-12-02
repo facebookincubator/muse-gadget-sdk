@@ -383,7 +383,8 @@ class RestartStack(unittest.TestCase):
 
     def test_failure_restart_leaves_the_callers_stack(self):
         restart = (ROOT / "components/muse_restart/muse_restart.c").read_text()
-        sources = "\n".join([function(restart, "restart_failure"), function(restart, "failure_restart_task"),
+        sources = "\n".join([function(restart, "run_pre"), function(restart, "restart_failure"),
+                             function(restart, "failure_restart_task"),
                              function(restart, "muse_restart_failure_soon")])
         harness = r"""
 #include <assert.h>

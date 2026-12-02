@@ -1088,7 +1088,8 @@
  *     notifications as fast as the link takes them, each MTU-3 bytes: a
  *     uint32 sequence number from 0, then the pattern byte (sequence + i) &
  *     0xFF for byte i of the rest. It stops after duration_s seconds (0:
- *     until stop) and notifies the report below on its own.
+ *     until stop) and notifies the report below on its own. Meanwhile it
+ *     refuses read_clip with mg_error_code_busy: the test has Data.
  *   - [device_action, throughput_test, 2, duration_s (uint16)]: receive. The
  *     client writes change_data_type throughput_test on Control, then Data
  *     frames in the same format with Write Without Response, honouring its

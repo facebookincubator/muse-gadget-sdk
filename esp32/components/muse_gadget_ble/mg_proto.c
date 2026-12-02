@@ -1384,7 +1384,7 @@ static void reset_connection(mg_proto_t *p)
     /* A held live turn outlives the link, for the clip queue (asked before its format goes). */
     bool keep_held = p->capq.held_turn && MG_HELD_TURN_DROP_QUEUES && mg_proto_held_turn_queueable(p);
     p->tp.mode = 0;   /* a throughput test ends with the connection, unreported */
-    p->tp.cdt_owed = p->tp.report_owed = false;
+    p->tp.cdt_owed = p->tp.report_owed = p->tp.busy_owed = false;
     p->stops_owed = 0;
     proof_reset(p);
     mg_token_proof_wipe(&p->proof_out, sizeof(p->proof_out));
@@ -3921,8 +3921,8 @@ static void cmd_audio_queue(mg_proto_t *p, const uint8_t *a, size_t n)
             send_error(p, mg_command_audio_queue, mg_error_code_proof_required);
             return;
         }
-        if (p->live || mg_proto_capture_pending(p)) {
-            /* Live push-to-talk (and what it still holds) wins over a download. */
+        if (p->live || mg_proto_capture_pending(p) || p->tp.mode == mg_throughput_test_send) {
+            /* Live push-to-talk (and what it still holds) wins over a download; a send test has Data. */
             send_error(p, mg_command_audio_queue, mg_error_code_busy);
             return;
         }
@@ -3995,24 +3995,30 @@ size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN])
 }
 
 /* The throughput test's answers into the reply outbox, as it has room: a send run's change_data_type first (its
- * packets wait for it), then the report. True when none is left. A start and a stop apply in line with the Data
- * whatever is waiting (mg_proto_host_command), so an answer that finds no room waits here, not dropped. */
+ * packets wait for it), then the report, then the busy for a start that came while they waited. True when none is
+ * left. A start and a stop apply in line with the Data whatever is waiting (mg_proto_host_command), so an answer
+ * that finds no room waits here, not dropped. */
 static bool tp_answers_out(mg_proto_t *p)
 {
     static const uint8_t cdt[2] = { mg_command_change_data_type, mg_data_type_throughput_test };
+    static const uint8_t busy[5] = { mg_command_error, mg_command_device_action, mg_error_data_code,
+                                     (uint8_t)mg_error_code_busy, (uint8_t)(mg_error_code_busy >> 8) };
     const mg_ctlq_t *q = &p->ctlq;
     ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
-    bool room = !q->n || (q->n + 2 <= MG_CTLQ_MAX && (size_t)q->used + 4 + sizeof(cdt) + MG_TP_REPORT_LEN <= sizeof(q->buf));
-    if (!p->connected || !room) {
-        return !p->tp.cdt_owed && !p->tp.report_owed;
+    bool room = !q->n || (q->n + 3 <= MG_CTLQ_MAX &&
+                          (size_t)q->used + 6 + sizeof(cdt) + MG_TP_REPORT_LEN + sizeof(busy) <= sizeof(q->buf));
+    if (p->connected && room) {
+        if (p->tp.cdt_owed && send_control(p, cdt, sizeof(cdt))) {
+            p->tp.cdt_owed = false;
+        }
+        if (!p->tp.cdt_owed && p->tp.report_owed && send_control(p, p->tp.report, sizeof(p->tp.report))) {
+            p->tp.report_owed = false;
+        }
+        if (!p->tp.cdt_owed && !p->tp.report_owed && p->tp.busy_owed && send_control(p, busy, sizeof(busy))) {
+            p->tp.busy_owed = false;
+        }
     }
-    if (p->tp.cdt_owed && send_control(p, cdt, sizeof(cdt))) {
-        p->tp.cdt_owed = false;
-    }
-    if (!p->tp.cdt_owed && p->tp.report_owed && send_control(p, p->tp.report, sizeof(p->tp.report))) {
-        p->tp.report_owed = false;
-    }
-    return !p->tp.cdt_owed && !p->tp.report_owed;
+    return !p->tp.cdt_owed && !p->tp.report_owed && !p->tp.busy_owed;
 }
 
 /* Ends the running test; with report, tells the client (kept until the outbox has room). */
@@ -4185,9 +4191,12 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
     /* Open on every build, set up or not, with no token proof (mgcommands.h, throughput_test). */
     mg_play_t *pl = p->cfg.play;
     bool playing = pl && (pl->state == MG_PLAY_PREBUFFER || pl->state == MG_PLAY_PLAYING);
-    /* (and busy until the last test's answers are in the outbox, so they stay in order) */
-    if (p->tp.mode || p->tp.cdt_owed || p->tp.report_owed || p->live || mg_proto_capture_pending(p) ||
-        p->audio_claimed || p->turn || playing) {
+    if (p->tp.cdt_owed || p->tp.report_owed || p->tp.busy_owed) {
+        p->tp.busy_owed = true;   /* busy until the last test's answers are out: this one after them */
+        tp_answers_out(p);
+        return;
+    }
+    if (p->tp.mode || p->live || mg_proto_capture_pending(p) || p->audio_claimed || p->turn || playing) {
         send_error(p, mg_command_device_action, mg_error_code_busy);
         return;
     }

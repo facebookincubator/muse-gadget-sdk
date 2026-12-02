@@ -196,12 +196,17 @@ void muse_boot_marks_log(const char *tag)
     ESP_LOGI(tag, "boot marks (ms since reset): %s", line);
 }
 
-void muse_restart(muse_restart_why_t why)
+static void run_pre(void)
 {
     if (s_pre && !s_pre_ran) {
         s_pre_ran = true;
         s_pre();   /* close links cleanly first */
     }
+}
+
+void muse_restart(muse_restart_why_t why)
+{
+    run_pre();
     if (esp_iris_mark_planned_restart) {
         (void)esp_iris_mark_planned_restart();   /* ESP-Iris's own record (ESP-Mosaico) */
     }
@@ -371,6 +376,9 @@ void muse_restart_soon_after(muse_restart_why_t why, uint32_t delay_ms)
     if (atomic_exchange(&s_soon, true)) {
         return;   /* one is on its way */
     }
+    if (delay_ms > UINT32_MAX >> 3) {
+        delay_ms = UINT32_MAX >> 3;   /* muse_restart_later's longest (6 days): never at once for being long */
+    }
     if (!muse_restart_later(why, -1, delay_ms)) {
         muse_restart(why);   /* no restart task: on this stack, at once */
     }
@@ -384,10 +392,7 @@ void muse_restart_soon(muse_restart_why_t why)
 /* Out of a failure, on a stack sized for it: the links closed first, then unmarked. */
 static void restart_failure(void)
 {
-    if (s_pre && !s_pre_ran) {
-        s_pre_ran = true;
-        s_pre();
-    }
+    run_pre();
     ESP_LOGW(TAG, "restarting out of a failure");
     esp_restart();   /* unmarked on purpose: a loop of them still counts */
 }
