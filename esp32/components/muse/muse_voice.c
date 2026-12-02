@@ -487,11 +487,15 @@ typedef struct {
     size_t frames;
     int64_t at_us;   /* when it was recorded */
     int tries;
+    unsigned owner;  /* s_notes_owner when its recording began */
 } held_note_t;
 
 static int s_held_count;
+/* Advanced by an owner change (muse_voice_notes_forget): a saved note of an earlier one never goes. */
+static atomic_uint s_notes_owner;
 static volatile bool s_waiting;        /* muse_voice_notes_waiting() */
 #if HOLD_NOTES
+static unsigned s_rec_owner;   /* s_notes_owner when the note in s_rec began: one recorded across a change is the last owner's */
 static held_note_t s_held[HELD_MAX];   /* oldest first */
 static int64_t s_next_send_us;
 static int64_t s_send_backoff_us = RETRY_MIN_US;
@@ -1517,6 +1521,7 @@ static void drop_oldest(void)
     if (!s_held_count) {
         s_next_send_us = 0;
         s_send_backoff_us = RETRY_MIN_US;
+        s_waiting = false;   /* nothing left to keep Wi-Fi up for (muse_voice_notes_waiting) */
     }
 }
 
@@ -1582,6 +1587,7 @@ static void hold_rec(bool tried)
         .frames = s_rec_n,
         .at_us = esp_timer_get_time(),
         .tries = tried,
+        .owner = s_rec_owner,
     };
     s_rec = NULL;
     if (tried) {
@@ -1770,6 +1776,21 @@ static bool send_held(bool quiet)
 }
 #endif
 
+/* Drops the saved notes of an earlier owner (muse_voice_notes_forget): the oldest first, so they're the front of
+ * the queue. */
+static void drop_earlier_owners(void)
+{
+    unsigned owner = atomic_load(&s_notes_owner);
+    int dropped = 0;
+    while (s_held_count && s_held[0].owner != owner) {
+        drop_oldest();
+        dropped++;
+    }
+    if (dropped) {
+        ESP_LOGW(TAG, "dropped %d saved note%s: the gadget changed hands", dropped, dropped == 1 ? "" : "s");
+    }
+}
+
 /*
  * Whether to send a saved note now: Muse within reach and the backoff over.
  * Coming within reach starts the backoff over. Keeps s_waiting too.
@@ -1777,6 +1798,7 @@ static bool send_held(bool quiet)
 static bool held_due(void)
 {
     static bool was_ready = true;
+    drop_earlier_owners();
     if (!s_held_count) {
         was_ready = true;
         s_waiting = false;
@@ -1861,6 +1883,7 @@ static bool can_record(void)
     }
     bool ready = muse_hatch_ready();
 #if HOLD_NOTES
+    drop_earlier_owners();   /* a press right after an owner change goes live, not behind the last owner's notes */
     muse_hatch_status_t st;
     muse_hatch_status(&st);
     if (st.state == MUSE_HATCH_NOT_SET) {
@@ -1876,6 +1899,7 @@ static bool can_record(void)
     if (ready && s_held_count) {
         s_next_send_us = 0;   /* the saved ones go first, right after */
     }
+    s_rec_owner = atomic_load(&s_notes_owner);   /* the owner this recording is for */
     s_rec = heap_caps_malloc(MAX_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_rec) {
         ESP_LOGE(TAG, "no memory to keep a note");
@@ -3017,6 +3041,12 @@ bool muse_voice_notes_waiting(void)
 int muse_voice_notes_saved(void)
 {
     return __atomic_load_n(&s_held_count, __ATOMIC_RELAXED);
+}
+
+void muse_voice_notes_forget(void)
+{
+    atomic_fetch_add(&s_notes_owner, 1);
+    muse_state_nudge();   /* a resting voice task drops them now (held_due), not at its next look */
 }
 
 /* The redirects above are this file's own: nothing after it (a host test that

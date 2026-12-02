@@ -312,11 +312,19 @@ static bool proof_key(uint8_t k[MG_TOKEN_PROOF_KEY_LEN]) {
     return ok;
 }
 
-// mg_ble's set_up: Link setup's marker, or a marker or key that can't be read.
+// mg_ble's set_up: Link setup's marker, a Muse token set by hand (Settings,
+// the console or phone setup), or a marker, key or token that can't be read.
+// A gadget with only a hand-set token has an owner but no proof key, so no
+// central is the owner over BLE (mg_proto's owner_ok).
 static bool set_up_or_unreadable(void) {
     if (config_setup_complete_or_unreadable()) {
         return true;
     }
+#if CONFIG_MUSE_ENABLED
+    if (muse_settings_token_set_or_unreadable()) {   // fresh, and valid before muse_settings_init (SAFE)
+        return true;
+    }
+#endif
     uint8_t k[MG_TOKEN_PROOF_KEY_LEN];
     bool have = proof_key(k);
     mg_token_proof_wipe(k, sizeof(k));
@@ -672,6 +680,17 @@ static uint8_t safe_reason(muse_boot_why_t why) {
     }
 }
 
+// The hand-set Muse token's observer: a stored token is a new owner's, so a proof made before it stops counting
+// (mg_ble_setup_changed); a cleared one only changes whether the gadget is set up, and a proven connection keeps its
+// proof and session (a sealed clear's answer still goes out).
+static void hand_token_changed(bool stored) {
+    if (stored) {
+        mg_ble_setup_changed();
+    } else {
+        mg_ble_set_up_refresh();
+    }
+}
+
 static void start_safe(void) {
     static mg_ble_platform_t platform = {
         .proof_key = proof_key,
@@ -704,6 +723,7 @@ static void start_safe(void) {
     platform.recovery_reason = safe_reason(muse_bootguard_safe_why());
     register_companion();
     mg_ble_init(&platform);
+    muse_settings_set_token_observer(hand_token_changed);   // a reset's erase of the hand-set token
 }
 #endif
 
@@ -844,6 +864,7 @@ void mg_glue_start(void) {
     mg_ble_init(&platform);
 #if CONFIG_MUSE_ENABLED
     muse_settings_set_observer(speaker_observer);   // a level changed on the device reaches the client
+    muse_settings_set_token_observer(hand_token_changed);   // the hand-set token stored, replaced or cleared
 #endif
 #if CONFIG_MUSE_ENABLED && CONFIG_MUSE_GADGET_BLE_VIDEO
     s_ble_video.ring = mg_ble_vstream();   // allocated by mg_ble_init when video is offered

@@ -333,6 +333,11 @@ void mg_ble_init(const mg_ble_platform_t *platform);
  * gadget is set up, and drops a token proof made with the old key. */
 void mg_ble_setup_changed(void);
 
+/* The hand-set Muse token was cleared (a reset, an unpair, Settings): re-reads
+ * whether the gadget is set up, and nothing else. A connection's proof and
+ * session stay, so a sealed clear's pending answer still goes out. */
+void mg_ble_set_up_refresh(void);
+
 /* Erases the settings kept on the device (7, 13, 14, the buzz, the queue):
  * defaults from the next boot (a factory reset; the caller restarts). */
 void mg_ble_settings_reset(void);

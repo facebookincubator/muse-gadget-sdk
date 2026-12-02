@@ -18,16 +18,14 @@
 
 /*
  * Muse's phone setup service (muse_ble.c, Wi-Fi builds): which writes it
- * takes. Its writes already need a passkey-authenticated bond (the code on
- * the screen). The ones that change the gadget's Wi-Fi or Muse account
- * (Wi-Fi credentials, the Muse host, VM and token) aren't in a release build
- * at all: the Muse app sets Wi-Fi and the account up through Link setup. A
- * test build (CONFIG_MUSE_GADGET_TEST_BUILD) takes them only while the
- * gadget isn't set up (no device token, no Muse token set by hand), or
- * within MUSE_BLE_SETUP_WINDOW_US after the user turns Phone setup on in
- * Settings. Once set up, they're refused until Reset pairing (as setup v2's
- * own rules). Only the BLE write is gated; the USB console's lines run in
- * every build with no window (muse_ble.c). Pure, for the host tests.
+ * takes. Every write needs a passkey-authenticated LE Secure Connections
+ * bond (the code on the screen). The ones that change the gadget's Wi-Fi or
+ * Muse account (Wi-Fi credentials, the Muse host, VM and token) are taken
+ * only while the gadget isn't set up (no device token, no Muse token set by
+ * hand), or within MUSE_BLE_SETUP_WINDOW_US after the user turns Phone setup
+ * on in Settings. Once set up, they're refused until Reset pairing (as setup
+ * v2's own rules). Only the BLE write is gated; the USB console's lines run
+ * with no window (muse_ble.c). Pure, for the host tests.
  */
 
 #include <stdbool.h>
@@ -39,16 +37,22 @@
 bool muse_ble_gate_is_provisioning(const char *cmd);
 
 /* Whether cmd may run: set_up = a device token (or a hand-set Muse token) is
- * stored; window_until_us = the end of the user's setup window (0: none). */
-bool muse_ble_gate_allows(const char *cmd, bool set_up, int64_t now_us, int64_t window_until_us);
-
-/* Whether cmd is in this build at all: a release build (test_build false)
- * takes none of the provisioning writes over the air; the other commands and
- * the status read stay. */
-bool muse_ble_gate_in_build(const char *cmd, bool test_build);
+ * stored; token_parts = a token's earlier parts are kept in RAM, in order on
+ * this connection; window_until_us = the end of the user's setup window (0:
+ * none). A hatch.token+ only continues such a token: one whose earlier parts
+ * were dropped or lost is refused, set up or not, so no fragment is ever
+ * stored. */
+bool muse_ble_gate_allows(const char *cmd, bool set_up, bool token_parts, int64_t now_us, int64_t window_until_us);
 
 /* Whether a write may come over this link at all: encrypted with a bond
  * made with the passkey (authenticated) over LE Secure Connections. Keys
  * from a legacy pairing never count, whatever the build's security manager
  * options allow for other BLE roles. */
 bool muse_ble_gate_link_ok(bool encrypted, bool authenticated, bool secure_connections);
+
+/* Whether the phone-owned secrets (pending Wi-Fi credentials, a token's
+ * parts) kept for connection generation from (0: not a phone's) belong to a
+ * link that's gone: conn_gen is the latest connection's generation, ended_gen
+ * the last one that ended (equal while no link is up). Any link but the live
+ * one, so two links ending back to back both lose theirs. */
+bool muse_ble_gate_secrets_stale(unsigned from, unsigned conn_gen, unsigned ended_gen);

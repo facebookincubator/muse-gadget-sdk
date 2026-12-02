@@ -1804,11 +1804,7 @@ static void build_ble_page(lv_obj_t *tile)
     /* Reset the Muse app pairing on the device, two taps within 3 s. */
     button(list, "Reset pairing", COLOR_DANGER, on_link_reset, &s_link_reset_lbl);
     button(list, "Forget paired phones", COLOR_DANGER, on_ble_forget, NULL);
-#if CONFIG_MUSE_GADGET_TEST_BUILD
-    note(list, "When on, Muse is visible to phones nearby. Open tools/muse/ble_setup.html in Chrome, connect, and enter the code Muse shows to pair. Once set up, it takes Wi-Fi changes for 10 min after you turn it on.");
-#else
-    note(list, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app.");
-#endif
+    note(list, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app, or open tools/muse/ble_setup.html in Chrome, connect, and enter the code Muse shows to pair. Once set up, it takes Wi-Fi and account changes for 10 min after you turn it on.");
 }
 
 static void tick_ble(void)

@@ -101,8 +101,7 @@ static inline const char *identity_node_id(void) { return "gadget-1"; }
 static inline const char *link_pairing_sign_factory_test(void) { return "sig"; }
 extern bool fake_setup_complete, fake_provisioned, fake_window;
 extern size_t fake_hand_token_len;
-static inline bool config_setup_complete_or_unreadable(void) { return fake_setup_complete; }
-static inline bool config_is_provisioned(void) { return fake_provisioned; }
+static inline bool config_set_up_or_unreadable(void) { return fake_setup_complete || fake_provisioned; }
 static inline bool muse_ble_setup_window_open(void) { return fake_window; }
 static inline bool muse_settings_token_set_or_unreadable(void) { return fake_hand_token_len > 0; }
 """

@@ -656,21 +656,42 @@ press past it is no tap.
 Muse's own phone setup service (`components/muse/muse_ble.c`, the Wi-Fi
 builds with the full UI; Settings > Bluetooth > Phone setup) needs a
 passkey-authenticated LE Secure Connections bond (the code on the screen)
-for every write. A
-release build answers the writes that change the gadget's Wi-Fi or Muse
-account (`wifi.*`, `hatch.host`, `hatch.vm`, `hatch.token`) with "not in
-this build". A test build (`CONFIG_MUSE_GADGET_TEST_BUILD`, on with
-`MUSE_BENCH=1`) takes them, for `tools/muse/ble_setup.html`, only while it
-isn't set up (no device token, no Muse token set by hand) or for 10 minutes
-after the user turns Phone setup on; once set up they're refused until Reset
-pairing (`muse_ble_gate.c`, `tests/test_muse_ble_gate.py`). The USB console
-(the one wired origin, `muse_line_origin.h`) takes them in every build with
-no window, set up or not: the wired console is fully open, so an automated
+for every write. It takes
+the writes that change the gadget's Wi-Fi or Muse account (`wifi.*`,
+`hatch.host`, `hatch.vm`, `hatch.token`), for `tools/muse/ble_setup.html`,
+only while the gadget isn't set up (no Link setup or device token, no Muse
+token set by hand; a store it can't read counts as set up,
+`config_set_up_or_unreadable()`, `muse_settings_token_set_or_unreadable()`) or for 10 minutes after the user turns
+Phone setup on (turning it off by any path, the Wi-Fi keeper's included, closes
+the window); once set up they're
+refused until Reset pairing (`muse_ble_gate.c`, `tests/test_muse_ble_gate.py`).
+Every token sent over the air in parts (on an unset gadget or in the window) is
+kept in RAM and saved only at an empty `hatch.token+`; anything else first, a
+write the link didn't take or a refused part drops it, and a later
+`hatch.token+` is refused until a new `hatch.token` (the tool runs its status
+reads in the same queue as its writes, one GATT operation at a time, ignores
+the notification each status read also fires, and stops a save's server, VM
+and token parts, and a Wi-Fi join
+before `wifi.connect`, at the first write not taken or answered with an error,
+and sends nothing asked of one connection once it has ended).
+The pending Wi-Fi credentials and token parts go when the link ends, another
+connection or origin writes, or a write is refused, busy, dropped or not taken
+by the link (so `wifi.connect` then asks for `wifi.ssid` again), and each
+write's buffer is wiped after use. Each
+one runs off the NimBLE host, on a task that lasts while the link does, under
+the setup operation gate, with the link, bond, window and set-up state read
+again once it's held: one sent while a Wi-Fi join or Reset pairing holds the
+gate waits, and answers busy after 30 s. The saved networks are written later,
+under the same gate, and changes made before the pairing changed hands (a reset,
+an unpair, a new setup) are dropped (`main/muse_glue.c`). The USB console (the one wired origin,
+`muse_line_origin.h`) takes them in every build with no window, set up or
+not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
-and the Muse server, VM and device token set by hand
-(`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
-files, offline clips and NVS records on every build, with or without the UI,
-apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
+and the Muse server, VM and device token set by hand, and answers
+`error_storage` if either erase fails (`tests/test_link_reset_forgets_pairings.py`),
+and wipes the owner's apps, files, offline clips and NVS records on every build,
+with or without the UI, apps, the avatar or the queue (`main/owner_data.c`,
+`tests/test_owner_data.py`).
 The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
 and token, a WG1200's card prompt, station fix and rain) are erased and read
 back. The partitions are marked in NVS before the pairing's erase (no reset
@@ -680,7 +701,19 @@ time in the background, and finished by the next boot of whichever image if cut
 short. On avatar builds without apps the files close to the avatar until the
 next boot (erased at once unless it has them mounted, else at that boot before
 it mounts them), and a BLE unpair restarts before a new owner can set the
-gadget up. The factory-test service
+gadget up. A first Link setup on a Muse build forgets all of this too, keeping
+the setting-up phone's bond: on a gadget before its setup marker, on
+the Wi-Fi build before the setup stores its Wi-Fi or tokens, so a setup on the
+Wi-Fi build that fails after joining Wi-Fi has already forgotten them (set the
+hand-set account again by phone setup or the console)
+(`tests/test_link_gadget_setup.py`, `tests/test_link_token_refusal.py`). A
+token-only setup whose owner change closed the avatar's files (avatar builds
+without apps) restarts once `auth_ok` is out, the setup gate held until then,
+and every owner change drops the Wi-Fi voice notes saved to send later, one
+being recorded included (`components/muse/muse_voice.c`,
+`tests/test_muse_ptt_ui.py`). Every
+build without BLE gadget audio, Home Link boards included, sends `auth_ok` only
+once its setup is committed. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
@@ -1319,8 +1352,11 @@ its constants.
   answered `proof_required` and nothing in it applies, unless this
   connection's proof matched; per-connection settings (push-to-talk, haptics,
   link mode, client app) and reads stay open. A gadget that isn't set up is
-  open; a set-up one (its setup marker set or unreadable) whose K is missing
-  or unreadable has no owner: no proof can match, so these stay refused.
+  open; a set-up one (its setup marker set or unreadable, or a Muse token set
+  by hand, `muse_settings_token_set_or_unreadable()`, read again whenever that
+  token is stored or cleared) whose K is missing
+  or unreadable has no owner: no proof can match, so these stay refused
+  (`tests/test_mg_hand_token_owner.py`).
   `set_unix_time` sets the time from any connection, but a time before
   2024-01-01T00:00:00Z (`MG_CLOCK_FLOOR_MS`) is refused with `invalid_value`
   and the clock keeps its time; its UTC offset and 12/24-hour flag reach NVS

@@ -91,6 +91,7 @@ static int s_text_default = MUSE_TEXT_SMALL;
 static atomic_uint s_avatar_source;
 #endif
 static muse_setting_cb_t s_observer;   /* a second listener: the musegadgets client's reports */
+static void (*s_token_observer)(bool stored);   /* the hand-set token was stored (true) or cleared */
 
 #define LOCKED(body) do { xSemaphoreTake(s_lock, portMAX_DELAY); body; xSemaphoreGive(s_lock); } while (0)
 
@@ -313,6 +314,18 @@ void muse_settings_set_observer(muse_setting_cb_t cb)
     s_observer = cb;
 }
 
+void muse_settings_set_token_observer(void (*cb)(bool stored))
+{
+    s_token_observer = cb;
+}
+
+static void token_changed(bool stored)
+{
+    if (s_token_observer) {
+        s_token_observer(stored);
+    }
+}
+
 int muse_settings_volume(void) { return s.volume; }
 bool muse_settings_speaker_on(void) { return s.speaker_on; }
 int muse_settings_mic_gain(void) { return s.mic_gain; }
@@ -398,6 +411,7 @@ bool muse_settings_forget_server(void)
     if (s_lock) {
         notify(MUSE_SETTING_HATCH);
     }
+    token_changed(false);   /* after a failed erase too: what's set up is read from the store */
     return ok;
 }
 int muse_settings_text_size(void) { return s.text_size == TEXT_SIZE_UNSET ? s_text_default : s.text_size; }
@@ -699,6 +713,7 @@ void muse_settings_set_hatch_vm(const char *vm)
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
 {
     esp_err_t err = ESP_OK;
+    bool cleared = false;
     LOCKED({
         size_t have = append ? strlen(s.token) : 0;
         size_t add = strlen(token ? token : "");
@@ -719,9 +734,14 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
                 s.token[add] = '\0';
             }
         }
+        cleared = err == ESP_OK && s.token[0] == '\0';
     });
     if (err == ESP_OK) {
         notify(MUSE_SETTING_HATCH);
+    }
+    if (err != ESP_ERR_INVALID_SIZE) {
+        /* Stored or replaced, or a write the store may have half taken: a token that may be new. Cleared: none. */
+        token_changed(!cleared);
     }
     return err;
 }

@@ -1803,12 +1803,8 @@ bool ble_server_is_started(void) {
     return s_started && !s_shutting_down;
 }
 
-void ble_server_forget_bonds(void) {
-    if (ble_server_is_started()) {
-        int rc = ble_store_clear();
-        ESP_LOGI(TAG, "forgot all bonded phones (rc=%d)", rc);
-        return;
-    }
+/* The bonds NimBLE keeps in NVS, all of them, checked. */
+static bool forget_bonds_nvs(void) {
 #if CONFIG_BT_NIMBLE_NVS_PERSIST
     nvs_handle_t h;
     esp_err_t err = nvs_open("nimble_bond", NVS_READWRITE, &h);
@@ -1817,12 +1813,34 @@ void ble_server_forget_bonds(void) {
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
-    } else {
+    if (err != ESP_OK) {
         ESP_LOGE(TAG, "couldn't forget bonded phones: %s", esp_err_to_name(err));
+        return false;
     }
 #endif
+    return true;
+}
+
+bool ble_server_forget_bonds(void) {
+    if (ble_server_is_started()) {
+        int rc = ble_store_clear();
+        if (rc != 0) {
+            ESP_LOGE(TAG, "couldn't forget bonded phones (rc=%d)", rc);
+            return false;
+        }
+        /* NimBLE drops a bond from RAM before its NVS delete, so an earlier delete that failed can leave one in
+         * flash that an empty RAM store no longer shows: erase the namespace too (RAM is empty, so they agree). */
+        if (!forget_bonds_nvs()) {
+            return false;
+        }
+        ESP_LOGI(TAG, "forgot all bonded phones");
+        return true;
+    }
+    if (!forget_bonds_nvs()) {
+        return false;
+    }
+    ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
+    return true;
 }
 
 bool ble_server_forget_bonds_but_connected(void) {

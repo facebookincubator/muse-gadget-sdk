@@ -195,8 +195,9 @@ void ble_server_full_shutdown(void);
 
 // Forgets every bonded phone: the stack's store when it's up, else where
 // NimBLE keeps the bonds (CONFIG_BT_NIMBLE_NVS_PERSIST), so they don't come
-// back when it starts. Every unpair and reset calls it.
-void ble_server_forget_bonds(void);
+// back when it starts. Every unpair and reset calls it. False: the store
+// didn't take the erase, so a bond may remain.
+bool ble_server_forget_bonds(void);
 // Forgets every bonded phone but the one connected now (by its identity
 // address): an owner change's new phone keeps its bond. False: the stack
 // isn't up, no phone is connected, or a bond couldn't be erased; the caller

@@ -63,8 +63,8 @@ bool factory_test_allowed(bool set_up, bool window_open) {
 }
 
 static bool allowed_now(void) {
-    // An unreadable store counts as set up: never "unset" on an NVS error.
-    bool set_up = config_setup_complete_or_unreadable() || config_is_provisioned();
+    // Link setup's marker or device token, an unreadable one included: never "unset" on an NVS error.
+    bool set_up = config_set_up_or_unreadable();
 #if CONFIG_MUSE_ENABLED
     bool window_open = muse_ble_setup_window_open();
     set_up = set_up || muse_settings_token_set_or_unreadable();   // a Muse token set by hand, as Muse's phone setup counts it

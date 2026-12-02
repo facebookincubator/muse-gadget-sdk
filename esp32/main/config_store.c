@@ -884,6 +884,13 @@ bool config_setup_complete_or_unreadable(void) {
     }
 }
 
+bool config_set_up_or_unreadable(void) {
+    if (config_setup_complete_or_unreadable() || config_is_provisioned()) return true;
+    // A device token that's there but can't be read is no proof the gadget is unset.
+    return config_key_lookup("access_token") == CONFIG_KEY_LOOKUP_ERROR
+           || config_key_lookup("auth_token") == CONFIG_KEY_LOOKUP_ERROR;
+}
+
 bool config_mark_setup_complete(void) {
     return config_set_str(SETUP_COMPLETE_KEY, "1");
 }

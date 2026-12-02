@@ -5724,6 +5724,20 @@ void mg_ble_setup_changed(void)
     }
 }
 
+void mg_ble_set_up_refresh(void)
+{
+    uint8_t k[MG_TOKEN_PROOF_KEY_LEN];
+    s_set_up = (s_platform.proof_key && s_platform.proof_key(k)) || (s_platform.set_up && s_platform.set_up());
+    mg_token_proof_wipe(k, sizeof(k));
+    if (s_ready) {
+        xSemaphoreTake(s_store_lock, portMAX_DELAY);   /* as mg_ble_setup_changed, without its proof reset */
+        mg_lock();
+        link_check();
+        mg_unlock();
+        xSemaphoreGive(s_store_lock);
+    }
+}
+
 /* The wipe's durable mark: how far the last owner's clips reached, written before the first erase and cleared only
  * once every sector is erased, by queue and no-queue images alike, so a boot that finds it (a power cut, a setup
  * reset's own restart) begins again whichever image it runs. */

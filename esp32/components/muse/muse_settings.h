@@ -100,6 +100,14 @@ esp_err_t muse_settings_set_theme(muse_theme_mode_t mode);
 #endif
 /* A second listener, called after the first (the BLE client's setting reports). */
 void muse_settings_set_observer(muse_setting_cb_t cb);
+/* Called on the writer's task each time the hand-set token is written or erased
+ * (muse_settings_set_hatch_token, muse_settings_forget_server), whether or not
+ * the store took it: the musegadgets glue reads set up again, so a gadget with
+ * only a hand-set token is set up there too. stored: a token was stored or
+ * replaced, or a write may have been half taken (a new owner's token: proofs
+ * made before it stop counting, mg_ble_setup_changed); false: it was cleared
+ * (only the set-up state is read again, mg_ble_set_up_refresh). */
+void muse_settings_set_token_observer(void (*cb)(bool stored));
 
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */

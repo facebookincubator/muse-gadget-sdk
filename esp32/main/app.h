@@ -83,6 +83,15 @@ int64_t app_wifi_none_nearby_at(void);
 // Drops the VM session and leaves Wi-Fi, so the radio can sleep;
 // app_wifi_join_saved() brings both back. Returns false when busy.
 bool app_wifi_nap(void);
+// The setup operation gate, for Muse's phone setup writes (muse_ble.c): held
+// while one runs, so none lands during or after Reset pairing's erase. Take
+// waits up to wait_ms (never from the NimBLE host); true once held.
+bool app_setup_gate_take(int wait_ms);
+bool app_setup_gate_try(void);
+void app_setup_gate_give(void);
+// Changes whenever the pairing changes hands (a setup, a reset, an unpair), under that gate: work queued under an
+// earlier setup can tell, and is dropped.
+unsigned app_setup_generation(void);
 // Starts the BLE server if needed and keeps it advertising (or not) for Muse's
 // phone-setup service once setup is complete.
 void app_ble_companion_set(bool advertise);

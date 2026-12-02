@@ -122,6 +122,23 @@ bool muse_link_token_stored(void)
     return s_stored;
 }
 
+bool muse_link_set_up_or_unreadable(void)
+{
+    return !s_ops || !s_ops->set_up_or_unreadable || s_ops->set_up_or_unreadable();
+}
+
+bool muse_link_setup_gate_take(int wait_ms)
+{
+    return !s_ops || !s_ops->setup_gate_take || s_ops->setup_gate_take(wait_ms);
+}
+
+void muse_link_setup_gate_give(void)
+{
+    if (s_ops && s_ops->setup_gate_give) {
+        s_ops->setup_gate_give();
+    }
+}
+
 const char *muse_link_sdk_token(void)
 {
     return s_ops && s_ops->sdk_token ? s_ops->sdk_token() : NULL;

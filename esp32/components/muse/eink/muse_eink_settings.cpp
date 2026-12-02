@@ -660,7 +660,7 @@ static void on_action(const ActionEvent &e, void *)
                   on_hatch_sdk_token_done, HATCH);
         break;
     case ACT_HATCH_TEST: muse_hatch_test(); break;
-    case ACT_BLE_SW: muse_settings_set_ble_on(!muse_settings_ble_on()); break;
+    case ACT_BLE_SW: muse_ble_phone_setup(!muse_settings_ble_on()); break;   /* on: the setup window too */
     case ACT_BLE_FORGET: muse_ble_forget_all(); break;
     case ACT_SPK_SW: muse_settings_set_speaker_on(!muse_settings_speaker_on()); break;
     case ACT_VOLUME:
@@ -1105,12 +1105,8 @@ static void page_ble(Column &c)
     switch_row(c, "Phone setup", s_ble_on, ACT_BLE_SW);
     note(c, s_ble_status);
     button(c, "Forget paired phones", ACT_BLE_FORGET);
-#if CONFIG_MUSE_GADGET_TEST_BUILD
-    note(c, "When on, Muse is visible to phones nearby. Open tools/muse/ble_setup.html in Chrome, "
-            "connect, and enter the code Muse shows to pair.");
-#else
-    note(c, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app.");
-#endif
+    note(c, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app, "
+            "or open tools/muse/ble_setup.html in Chrome, connect, and enter the code Muse shows to pair.");
 }
 
 static void page_sound(Column &c)

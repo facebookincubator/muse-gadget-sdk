@@ -82,6 +82,12 @@ typedef struct {
     bool (*ble_started)(void);
     bool (*hatch_linked)(void);                   /* paired to a Muse account */
     bool (*token_stored)(void);                   /* a device token is stored (set up), read fresh */
+    /* Set up, read fresh and failing closed (Link setup's marker or device token, or either unreadable): what
+     * Muse's phone setup gates its Wi-Fi and account writes on. */
+    bool (*set_up_or_unreadable)(void);
+    /* The app's setup-operation gate (Link setup, Reset pairing and the joins take it): waits up to wait_ms. */
+    bool (*setup_gate_take)(int wait_ms);
+    void (*setup_gate_give)(void);
     const char *(*sdk_token)(void);               /* the maker's SDK token, or NULL */
     bool (*sdk_token_set)(const char *token);     /* stores it and restarts; false if invalid */
     bool (*sdk_token_changed)(void);              /* paired with another token: pair again to use this one */
@@ -152,6 +158,14 @@ bool muse_link_hatch_linked(void);
 /* A device token is stored: the gadget has been set up with the Muse app
  * (cached, refreshed at most every 2 s; else the home says "Not set up"). */
 bool muse_link_token_stored(void);
+/* Set up, for an ownership gate: read fresh, and a store that can't be read
+ * counts as set up (no Link: set up). */
+bool muse_link_set_up_or_unreadable(void);
+/* The app's setup-operation gate, from a task that may wait (never the
+ * NimBLE host): true once held, for up to wait_ms; with no Link, nothing to
+ * take. Each take that returned true is given back. */
+bool muse_link_setup_gate_take(int wait_ms);
+void muse_link_setup_gate_give(void);
 const char *muse_link_sdk_token(void);
 bool muse_link_sdk_token_set(const char *token);
 bool muse_link_sdk_token_changed(void);
