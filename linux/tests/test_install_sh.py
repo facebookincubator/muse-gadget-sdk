@@ -917,26 +917,37 @@ def test_main_checks_the_trust_store_before_downloading():
 PROXY = "http://user:p%40ss@proxy.example:3128"
 
 
-def run_proxy(tmp_path, body, *, openrc=False):
-    """Run install.sh's proxy functions with the drop-in directory under tmp_path.
+def run_proxy(tmp_path, body, *, openrc=False, fail=None):
+    """Run install.sh's proxy and SDK token functions with their files under tmp_path.
 
-    as_root runs commands directly, and install drops -o/-g (recording them) so
-    this needs no root. With ``openrc``, the proxy goes to the OpenRC conf.d
-    file, ``conf.d-musegadget`` under tmp_path.
+    as_root runs commands directly, so this needs no root: install drops -o/-g
+    and chown does nothing, each noting what it was asked in ``owners``, and
+    tee notes the mode of the file it writes, before writing, in ``modes``.
+    install can't copy /dev/stdin over an existing file, like uutils' (Ubuntu
+    26.04). With ``openrc``, the proxy goes to the OpenRC conf.d file,
+    ``conf.d-musegadget`` under tmp_path; the SDK token goes to ``state``.
+    ``fail`` names a command that fails.
     """
     folder = tmp_path / "musegadget.service.d"
     script = f"""
 source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
 openrc_running() {{ {"true" if openrc else "false"}; }}
-PROXY_CONFD="{tmp_path}/conf.d-musegadget"
+PROXY_CONFD="{tmp_path}/conf.d-musegadget" STATE_DIR="{tmp_path}/state"
 install() {{
     local args=()
     while [ $# -gt 0 ]; do
         case "$1" in -o|-g) echo "install $1 $2" >>"{tmp_path}/owners"; shift 2 ;; *) args+=("$1"); shift ;; esac
     done
+    if [ "${{args[${{#args[@]}}-2]}}" = /dev/stdin ] && [ -e "${{args[${{#args[@]}}-1]}}" ]; then
+        echo "install: cannot stat '/dev/stdin': No such file or directory" >&2
+        return 1
+    fi
     command install "${{args[@]}}"
 }}
+chown() {{ echo "chown $1 ${{2##*/}}" >>"{tmp_path}/owners"; }}
+tee() {{ ls -ln -- "$2" | cut -c1-10 >>"{tmp_path}/modes"; command tee "$@"; }}
+{f'{fail}() {{ return 1; }}' if fail else ''}
 PROXY_DIR="{folder}" PROXY_DROPIN="{folder}/proxy.conf" PROXY_ENV="{folder}/proxy.env"
 PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0
 {body}
@@ -954,9 +965,98 @@ def test_proxy_is_saved_for_the_service_in_a_root_only_file(tmp_path):
                                   f"[Service]\nEnvironmentFile={env_file}\n")
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert dropin.stat().st_mode & 0o777 == 0o644
-    assert (tmp_path / "owners").read_text().count("install -o 0") == 3
+    owners = (tmp_path / "owners").read_text().splitlines()
+    assert owners[:2] == ["install -o 0", "install -g 0"]   # the folder
+    assert [line.rsplit(".", 1)[0] for line in owners[2:]] == ["chown 0:0 .proxy.env", "chown 0:0 .proxy.conf"]
     assert "http://proxy.example:3128" in result.stdout
     assert "p%40ss" not in result.stdout + result.stderr
+
+
+def test_a_rerun_replaces_the_saved_proxy_and_sdk_token(tmp_path):
+    # Each file is written to a new file beside it, readable only by its owner
+    # until it's complete, then renamed over the old one: no /dev/stdin copy
+    # (uutils' install refuses one over an existing file), nothing left behind.
+    for openrc in (False, True):
+        result = run_proxy(tmp_path, f"""
+PROXY="{PROXY}"; save_proxy; SDK_TOKEN=mgst_first; save_sdk_token
+PROXY="http://other.example:8080"; save_proxy; SDK_TOKEN=mgst_second; save_sdk_token
+""", openrc=openrc)
+        assert result.returncode == 0, result.stderr
+        token = tmp_path / "state" / "sdk_token"
+        assert token.read_text() == "mgst_second\n" and token.stat().st_mode & 0o777 == 0o600
+        if openrc:
+            confd = tmp_path / "conf.d-musegadget"
+            assert sourced(confd, "https_proxy") == ["http://other.example:8080"]
+            assert confd.stat().st_mode & 0o777 == 0o600
+        else:
+            env_file = tmp_path / "musegadget.service.d" / "proxy.env"
+            assert env_file.read_text() == "https_proxy=http://other.example:8080\n"
+        assert set((tmp_path / "modes").read_text().split()) == {"-rw-------"}
+        leftovers = [p.name for p in tmp_path.rglob(".*") if p.is_file()]
+        assert leftovers == []
+        assert "mgst_" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("openrc", [False, True])
+def test_a_rerun_replaces_the_service_file(tmp_path, openrc):
+    unit = tmp_path / ("init.d-musegadget" if openrc else "musegadget.service")
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    result = run_proxy(tmp_path, f"""
+DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" OPENRC_UNIT="{tmp_path}/init.d-musegadget"
+systemd_running() {{ false; }}
+rc-update() {{ :; }}
+rc-service() {{ :; }}
+RUN_AS=alice; install_service; RUN_AS=bob; install_service
+""", openrc=openrc)
+    assert result.returncode == 0, result.stderr
+    text = unit.read_text()
+    assert "bob" in text and "alice" not in text and "@RUN_AS@" not in text
+    assert unit.stat().st_mode & 0o777 == (0o755 if openrc else 0o644)
+    assert text == (data / ("musegadget.openrc" if openrc else "musegadget.service")).read_text().replace("@RUN_AS@", "bob")
+    assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
+
+
+@pytest.mark.parametrize("problem", ["template missing", "unit masked"])
+def test_the_service_file_is_left_alone_when_it_cannot_be_replaced(tmp_path, problem):
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    unit = tmp_path / "musegadget.service"
+    if problem == "unit masked":
+        unit.symlink_to(os.devnull)
+    else:
+        unit.write_text("working unit\n")
+        data = tmp_path / "no-data"
+    result = run_proxy(tmp_path, f"""
+DATA_DIR="{data}" UNIT="{unit}"
+systemd_running() {{ false; }}
+RUN_AS=bob; install_service; echo "carried on"
+""")
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    if problem == "unit masked":
+        assert unit.is_symlink() and os.readlink(unit) == os.devnull
+    else:
+        assert unit.read_text() == "working unit\n"
+    assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
+
+
+def test_a_directory_in_the_files_place_is_refused(tmp_path):
+    (tmp_path / "state" / "sdk_token").mkdir(parents=True)
+    result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"')
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert "it is a directory" in result.stderr
+    assert sorted(p.name for p in (tmp_path / "state").rglob("*")) == ["sdk_token"]
+
+
+@pytest.mark.parametrize("fail", ["tee", "chmod", "mv"])
+def test_a_failed_write_keeps_the_old_file_and_leaves_nothing(tmp_path, fail):
+    token = tmp_path / "state" / "sdk_token"
+    token.parent.mkdir()
+    token.write_text("mgst_old\n")
+    result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"', fail=fail)
+    assert result.returncode != 0
+    assert "carried on" not in result.stdout
+    assert f"couldn't write {token}" in result.stderr
+    assert token.read_text() == "mgst_old\n"
+    assert sorted(p.name for p in token.parent.iterdir()) == ["sdk_token"]
 
 
 def test_no_proxy_line_is_left_out_without_hosts(tmp_path):

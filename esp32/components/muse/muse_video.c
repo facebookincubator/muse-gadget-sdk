@@ -58,6 +58,7 @@
 #include "muse_vdirty.h"
 #include "muse_mic_ring.h"
 #include "muse_turn_dot.h"
+#include "muse_restart.h"
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
 #include "mg_lct.h"   /* a live call's start, timed (its video steps) */
 #define LCT_MARK(pt) mg_lct_mark(pt)
@@ -3531,10 +3532,11 @@ static void stuck_check(void *arg)
 #endif
     }
     /* A panel that hasn't taken a frame in 10 s won't: start over rather
-     * than leave the gadget dark and deaf (the phone reconnects). */
+     * than leave the gadget dark and deaf (the phone reconnects). A failure,
+     * so unmarked; off the esp_timer task's stack, with the link closed. */
     if (stage >= 1 && stage <= 3 && now - s_stage_t > 10000000) {
         ESP_LOGE(TAG, "the panel has been stuck for 10 s (stage %d): restarting", stage);
-        esp_restart();
+        muse_restart_failure_soon();
     }
 }
 

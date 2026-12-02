@@ -59,7 +59,15 @@ void mg_tp_fill(uint8_t *buf, size_t len, uint32_t seq);
 /* Counts one packet; false if it is too short to carry a sequence number. */
 bool mg_tp_account(mg_tp_count_t *c, const uint8_t *buf, size_t len, uint32_t now_ms);
 /* [device_action, throughput_test, 0, bytes, packets, ms, gaps]: 19 bytes. */
-size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[19]);
+#define MG_TP_REPORT_LEN 19
+#define MG_INLQ_MAX 8                   /* in-line answers kept for room (inlq) */
+#define MG_TP_RUNS 4                    /* throughput runs remembered by arrival (tp.runs) */
+typedef struct {
+    uint32_t from, to;                  /* the arrivals of its start and its end (UINT32_MAX: running) */
+    uint8_t dir;                        /* mg_throughput_test_t; 0: none */
+} mg_tp_run_t;
+#define MG_INLQ_MSG MG_TP_REPORT_LEN    /* the longest: the throughput report */
+size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN]);
 
 /* The settings the device keeps across restarts. */
 typedef struct {
@@ -547,11 +555,14 @@ typedef struct {
  * outbox holds anything, a Control command that answers through it waits
  * here, in order, and runs once the outbox is empty, so one command's answer
  * (11 lines at most) always fits the outbox. A token proof and the device
- * session's messages never wait (their answers have their own outboxes). A
- * command that doesn't fit is run at once (counted, never expected). */
+ * session's messages never wait (their answers have their own outboxes), nor
+ * do the commands applied in line with the Data writes (mg_proto_host_command):
+ * waiting while the Data after them went ahead would undo them. Their answers
+ * wait in order in inlq when the outbox is full. A command that doesn't fit
+ * is run at once (counted, never expected). */
 #define MG_CMDQ_BYTES 192
 typedef struct {
-    uint8_t buf[MG_CMDQ_BYTES];  /* [len, command...] records, oldest first */
+    uint8_t buf[MG_CMDQ_BYTES];  /* [len, arrival (in_seq, 4 bytes), command...] records, oldest first */
     uint16_t used;
     uint8_t n, most;             /* commands waiting; the most ever (a bench line) */
     uint32_t direct;             /* commands that didn't fit and ran at once (never expected) */
@@ -690,7 +701,19 @@ typedef struct {
         uint32_t seq;            /* send: next sequence number */
         uint32_t stalls;         /* send runs ended because the link took nothing for MG_TP_STALL_MS */
         mg_tp_count_t c;
+        mg_tp_run_t runs[MG_TP_RUNS]; /* the last runs, by the arrivals (in_seq) of their start and end */
+        uint8_t run;             /* runs[run]: the latest */
     } tp;
+
+    /* The answers of commands applied in line with the Data (mg_proto_host_command) that found the reply outbox
+     * full or these waiting: kept in order until it has room (such a command can't wait in mg_cmdq_t). A send
+     * run's packets wait for them (its change_data_type is one). */
+    struct {
+        uint8_t n, head;
+        uint8_t len[MG_INLQ_MAX];
+        uint8_t msg[MG_INLQ_MAX][MG_INLQ_MSG];
+        uint32_t dropped;        /* more than MG_INLQ_MAX waiting (never expected) */
+    } inlq;
 
     /* What the client's Data writes carry (mg_data_type_t): the stream that's
      * on, or with video and audio playback both on, the type the client's
@@ -710,6 +733,13 @@ typedef struct {
      * client's next change_data_type (rx_hold_bytes of it so far). */
     bool rx_hold;
     uint32_t rx_hold_bytes;
+    /* Arrival order (mg_proto_write_at): a transport that applies some Control writes in line with the Data and
+     * others later (mg_ble's worker) numbers each as it arrives. Data's route follows arrival order: a command
+     * that arrived before whatever last chose it (a selector sent right behind a start, say) leaves it. */
+    uint32_t in_seq;             /* the Control write being handled; 0: as it comes */
+    uint32_t seq_hi;             /* the latest arrival */
+    uint32_t rx_seq;             /* the arrival of the client command that last set rx_type */
+    bool inl;                    /* handling a command applied in line with the Data: its answers may wait (inlq) */
 
     /* mg_command_stream_video (mgcommands.h, Video streaming). */
     struct {
@@ -814,6 +844,18 @@ void mg_proto_set_mtu(mg_proto_t *p, uint16_t mtu);
 uint16_t mg_proto_subtitle_words_max(const mg_proto_t *p);
 void mg_proto_subscribe(mg_proto_t *p, mg_ch_t ch, bool on);
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len);
+/* The same, from a transport that numbers its Control writes as they arrive (seq from 1, increasing) and applies
+ * some later than others (in_seq). */
+void mg_proto_write_at(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len, uint32_t seq);
+/* A Control write numbered seq arrived and waits to be applied later (mg_proto_write_at): what ends by itself
+ * meanwhile (a timed throughput test) ended after it. */
+void mg_proto_arrived(mg_proto_t *p, uint32_t seq);
+/* The Control commands a transport applies as they arrive, in order with the Data writes around them (mg_ble: on
+ * the BLE host task, which writes the Data, not later on its worker), named by a write's first two bytes:
+ * change_data_type, an A/V anchor and a flush, which decide which stream the Data after them belongs to, and a
+ * throughput test's start or stop, which decide whether it counts. mg_proto never holds them behind waiting
+ * replies (mg_cmdq_t). */
+bool mg_proto_host_command(const uint8_t *d, size_t n);
 /* Timeouts (the throughput test). Call about once a second. */
 void mg_proto_tick(mg_proto_t *p);
 

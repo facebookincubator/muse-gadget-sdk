@@ -1431,11 +1431,17 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, 192 B, in order) and runs once the outbox
   is empty, so one command's answer always fits; a token proof and the
-  device session's messages never wait. A live turn's own frames
-  (change_data_type, Data, stop_mic) pass queued replies, and button_down /
-  button_up go at once when no capture control is queued; 2 notification
-  slots stay free while capturing (data_room; the stack's own keep is 4
-  msys blocks). `test_ptt_ordering`: request_status bursts during talk
+  device session's messages never wait, nor do the commands applied in line
+  with the Data writes (`mg_proto_host_command`: the selector, an A/V
+  anchor, a flush, a throughput start or stop), whose answers wait in order
+  for room (`inlq`). Each Control write carries its arrival
+  (`mg_proto_write_at`): a stream start the worker runs later leaves a
+  selector sent after it alone, and a `read_clip` that arrived during a send
+  test is busy even if the test's stop went first. A live
+  turn's own frames (change_data_type, Data, stop_mic) pass queued replies,
+  and button_down / button_up go at once when no capture control is queued;
+  2 notification slots stay free while capturing (data_room; the stack's own
+  keep is 4 msys blocks). `test_ptt_ordering`: request_status bursts during talk
   holds on a ready link, a slow link (audio held at the release) and a
   4-buffer stack: every frame, every reply in order, the gestures at once.
 - **Security draws**: every key, nonce or passkey an
@@ -3131,7 +3137,8 @@ For app authoring and the guide to send Muse, see
   caller's stack, so a caller on any stack not sized for it (a timer
   callback, the BLE host, a console, key watch or UI task) uses
   `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
-  failure stays `esp_restart()`. Each boot logs how it began (`link.main:
+  failure stays unmarked: `esp_restart()` where the test allows it, or
+  `muse_restart_failure_soon()` off a small stack. Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF
   master, so there `muse_restart()` ends in the ROM's system reset (the

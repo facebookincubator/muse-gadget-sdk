@@ -938,6 +938,10 @@ static void on_audio_queue(const uint8_t *p, size_t len)
 			mg_core_send_error(mg_command_audio_queue, mg_error_code_busy, "live audio");
 			return;
 		}
+		if (mg_tp_sending()) {
+			mg_core_send_error(mg_command_audio_queue, mg_error_code_busy, "throughput test");
+			return;
+		}
 		if (mg_audio_read_clip(idx)) {
 			mg_core_send_error(mg_command_audio_queue, mg_error_code_busy, NULL);
 		}
