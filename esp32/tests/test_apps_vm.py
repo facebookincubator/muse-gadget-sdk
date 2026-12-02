@@ -49,6 +49,30 @@ def function(source, signature):
     raise AssertionError("unterminated " + signature)
 
 
+def build_and_run(source, args=(), stdin=None, files=None):
+    """Compiles one C file, beside `files` (name -> text) it may include, with the sanitizers when the compiler
+    has them, and runs it; its stdout as bytes."""
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text in {"t.c": source, **(files or {})}.items():
+            (Path(tmp) / name).write_text(text)
+        binary = Path(tmp) / "t"
+        base = [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-I", tmp, "-I", str(APPS),
+                str(Path(tmp) / "t.c"), "-o", str(binary)]
+        built = subprocess.run(base[:1] + ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] + base[1:],
+                               capture_output=True, text=True)
+        if built.returncode:  # a compiler without the sanitizers
+            built = subprocess.run(base, capture_output=True, text=True)
+        if built.returncode:
+            raise AssertionError(built.stdout + built.stderr)
+        env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1",
+               "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
+        ran = subprocess.run([str(binary), *args], input=stdin, capture_output=True, env=env, timeout=120)
+        if ran.returncode:
+            raise AssertionError(ran.stdout.decode(errors="replace") + ran.stderr.decode(errors="replace"))
+        return ran.stdout
+
+
 class ChatParserAndStore(unittest.TestCase):
     def test_on_the_host(self):
         source = CHAT.read_text()
@@ -56,42 +80,7 @@ class ChatParserAndStore(unittest.TestCase):
         self.assertNotIn("#include", section)
         for idf in ("muse_apps_", "esp_", "xSemaphore", "heap_caps", "ESP_LOG"):
             self.assertNotIn(idf, section, "the host-tested part is plain C")
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "chat_section.inc").write_text(section)
-            binary = Path(tmp) / "chat"
-            base = [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-I", tmp, "-I", str(APPS),
-                    str(ROOT / "tests/apps_vm_chat_harness.c"), "-o", str(binary)]
-            sanitize = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
-            built = subprocess.run(base[:1] + sanitize + base[1:], capture_output=True, text=True)
-            if built.returncode:  # a compiler without the sanitizers
-                built = subprocess.run(base, capture_output=True, text=True)
-            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1",
-                   "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
-            ran = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=120)
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-
-
-def build_and_run(source, args=(), stdin=None):
-    """Compiles one C file (with the sanitizers when the compiler has them) and runs it; its stdout as bytes."""
-    cc = shlex.split(os.environ.get("CC", "cc"))
-    with tempfile.TemporaryDirectory() as tmp:
-        (Path(tmp) / "t.c").write_text(source)
-        binary = Path(tmp) / "t"
-        base = [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-I", str(APPS), str(Path(tmp) / "t.c"),
-                "-o", str(binary)]
-        built = subprocess.run(base[:1] + ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] + base[1:],
-                               capture_output=True, text=True)
-        if built.returncode:  # a compiler without the sanitizers
-            built = subprocess.run(base, capture_output=True, text=True)
-        if built.returncode:
-            raise AssertionError(built.stdout + built.stderr)
-        env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"}
-        ran = subprocess.run([str(binary), *args], input=stdin, capture_output=True, env=env, timeout=60)
-        if ran.returncode:
-            raise AssertionError(ran.stdout.decode(errors="replace") + ran.stderr.decode(errors="replace"))
-        return ran.stdout
+        build_and_run((ROOT / "tests/apps_vm_chat_harness.c").read_text(), files={"chat_section.inc": section})
 
 
 UPLOAD_HARNESS = r"""

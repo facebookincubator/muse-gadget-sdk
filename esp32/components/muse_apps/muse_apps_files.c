@@ -397,9 +397,28 @@ typedef struct {
     char body[];                /* the request's multipart body, the data copied in */
 } save_job_t;
 
+/* On the worker, in order: still room for this save, now that the loads and
+ * saves queued before it have counted (sizes_take checked at queueing). */
+static bool sizes_room(uint32_t gen)
+{
+    taskENTER_CRITICAL(&s_sizes_mux);
+    size_t total = 0;
+    for (int i = 0; gen == s_sizes_gen && s_sizes && i < STATE_NAMES; i++) {
+        total += s_sizes[i].name[0] ? s_sizes[i].size : 0;
+    }
+    taskEXIT_CRITICAL(&s_sizes_mux);
+    return total <= STATE_MAX;
+}
+
 static void save_run(void *arg)
 {
     save_job_t *j = arg;
+    if (!sizes_room(j->gen)) {
+        sizes_saved(j->gen, j->name, false, 0);
+        muse_apps_op_finish(j->op, GADGET_ERR_TOO_LARGE, NULL, 0);
+        heap_caps_free(j);
+        return;
+    }
     muse_apps_fetch_t f = {.verb = "POST", .path = "/fs/upload", .json = true, .body = j->body,
                            .body_len = j->len, .content_type = j->content_type, .timeout_ms = WRITE_TIMEOUT_MS};
     int status = muse_apps_vm_fetch(&f);

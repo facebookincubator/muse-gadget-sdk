@@ -231,7 +231,7 @@ def running_board(st, asked=None):
         return asked or fits[0]
     if asked or not fits:
         raise Stop(f"tools/muse/board.sh builds {what} as {' or '.join(fits) or 'none of its boards'}"
-                   + (f"; --board {asked} would replace it with another profile" if asked else "")
+                   + (f"; --board {asked} would replace it with other firmware" if asked else "")
                    + ". This doesn't change a board's firmware profile: flash that with tools/muse/board.sh.", 2)
     raise Stop(f"tools/muse/board.sh builds {what} as {' or '.join(fits)}, and this can't tell which it runs. "
                "Run this again with --board and the one it runs.", 2)
@@ -381,26 +381,25 @@ def clip(out, n=ERROR_LINES, candidate=None):
 
 # Out-of-bounds writes corrupt memory on the board rather than crash, so host_check runs the renderer under these.
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
-_sanitizers = []   # sanitizers_missing()'s answer, once
 
 
+@functools.lru_cache(maxsize=None)
 def sanitizers_missing():
     """None if this computer builds and runs C under AddressSanitizer and UBSan, else why not, naming the
     missing runtime where the compiler does. Checked once."""
-    if not _sanitizers:
-        with tempfile.TemporaryDirectory() as tmp:
-            src, exe = os.path.join(tmp, "probe.c"), os.path.join(tmp, "probe")
-            with open(src, "w", encoding="utf-8") as f:
-                f.write("int main(void) { volatile char b[4] = {0}; return b[1]; }\n")
-            p = subprocess.run(["cc", *SANITIZE, src, "-o", exe], capture_output=True, text=True)
-            if p.returncode == 0:
-                p = subprocess.run([exe], capture_output=True, text=True)
-            out = p.stdout + p.stderr
-            lib = re.search(r"lib\w*(?:asan|ubsan)[\w.]*|clang_rt\.\w*(?:asan|ubsan)\w*", out)
-            _sanitizers.append(None if p.returncode == 0 else
-                               f"{lib.group(0) if lib else 'the AddressSanitizer or UBSan runtime'} is missing or "
-                               f"doesn't run here ({'; '.join(clip(out, 3).splitlines()) or f'status {p.returncode}'})")
-    return _sanitizers[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        src, exe = os.path.join(tmp, "probe.c"), os.path.join(tmp, "probe")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("int main(void) { volatile char b[4] = {0}; return b[1]; }\n")
+        p = subprocess.run(["cc", *SANITIZE, src, "-o", exe], capture_output=True, text=True)
+        if p.returncode == 0:
+            p = subprocess.run([exe], capture_output=True, text=True)
+    if p.returncode == 0:
+        return None
+    out = p.stdout + p.stderr
+    lib = re.search(r"lib\w*(?:asan|ubsan)[\w.]*|clang_rt\.\w*(?:asan|ubsan)\w*", out)
+    return (f"{lib.group(0) if lib else 'the AddressSanitizer or UBSan runtime'} is missing or doesn't run here "
+            f"({'; '.join(clip(out, 3).splitlines()) or f'status {p.returncode}'})")
 
 
 def need_sanitizers():
@@ -538,12 +537,13 @@ def check_config(key):
     path = os.path.join(ROOT, build_dir(key), "sdkconfig")
     if not os.path.exists(path):
         return
-    options = {"CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE"}
+    # The power diagnostic never starts the avatar: off in every profile (MUSE_POWER_TEST is refused).
+    options = {"CONFIG_MUSE_GADGET_BLE_AUDIO", "CONFIG_MUSE_GADGET_BLE_STANDALONE", "CONFIG_MUSE_POWER_TEST"}
     for overlay in board_profiles()[key][2]:   # and the board's own: CONFIG_MUSE_BOARD_...=y
         options |= set(re.findall(r"^(CONFIG_MUSE_BOARD_\w+)=y", sdkconfig_text(os.path.join(ROOT, overlay)), re.M))
     if {o: sdkconfig_value(path, o) == "y" for o in options} != {o: config(key, o) == "y" for o in options}:
-        raise Stop(f"Your {build_dir(key)} build's configuration isn't {key}'s firmware (its board or BLE gadget "
-                   "options differ), so it isn't built or flashed. Build and flash that board with "
+        raise Stop(f"Your {build_dir(key)} build's configuration isn't {key}'s firmware (its board, BLE gadget "
+                   "or power diagnostic options differ), so it isn't built or flashed. Build and flash that board with "
                    "tools/muse/board.sh first.", 2)
 
 

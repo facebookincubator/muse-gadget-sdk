@@ -368,8 +368,8 @@ class WithoutSanitizers(unittest.TestCase):
         def run(cmd, *args, **kwargs):   # a linker without the runtime, as GCC's without libasan says it
             return subprocess.CompletedProcess(cmd, 1, "", "/usr/bin/ld: cannot find libasan_preinit.o: No such "
                                                            "file or directory\ncollect2: error: ld returned 1\n")
-        with mock.patch.object(avatar, "_sanitizers", []), mock.patch.object(avatar, "subprocess", mock.Mock(run=run)):
-            missing = SANITIZERS_CHECK()
+        with mock.patch.object(avatar, "subprocess", mock.Mock(run=run)):
+            missing = SANITIZERS_CHECK.__wrapped__()   # not this computer's answer, kept from the first call
         self.assertIn("libasan_preinit.o", missing)
 
 
@@ -698,7 +698,8 @@ class SameConfiguration(unittest.TestCase):
         board = "CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y\n"
         for text in (board + "# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n",             # BLE gadget code off
                      board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n",   # BLE-only
-                     "CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n"):   # another board's
+                     "CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n",   # another board's
+                     board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_POWER_TEST=y\n"):   # the power diagnostic
             cfg.write_text(text)
             with self.subTest(text=text), self.assertRaises(avatar.Stop):
                 avatar.check_config("s3-gadget")

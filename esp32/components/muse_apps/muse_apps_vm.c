@@ -449,7 +449,7 @@ static int send_pieces(int64_t id, const uint8_t *data, size_t len, bool end, in
         if (left_ms <= 0) return -1;
         if (!muse_link_req_send(id, data + off, k, end && off + k == len,
                                 left_ms < SEND_WAIT_MS ? (int)left_ms : SEND_WAIT_MS)) {
-            return 0;
+            return esp_timer_get_time() >= deadline_us ? -1 : 0;  // its wait used up the time left
         }
         off += k;
     } while (off < len);
