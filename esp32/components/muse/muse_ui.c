@@ -591,7 +591,7 @@ static const char *s_shown_name;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
 static const char *s_idle_name = "Open Muse app";   /* idle's label: set by the BLE client's state */
 #else
-static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi state */
+static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi and Muse connection states */
 #endif
 static int s_shown_lit = -1;
 static uint32_t s_shown_accent;
@@ -2953,16 +2953,16 @@ static void update_chrome(float now)
         }
     }
     s_idle_name = idle_name(w.state);
+    muse_hatch_status_t h;
+    muse_hatch_status(&h);
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
     /*
      * On Wi-Fi, Ready also needs Muse: a VM the gateway can't reach (a 502
-     * from a sleeping VM, say) says so instead. The retries' Connecting keep
+     * from a sleeping VM, say) says so instead. The retries' Connecting keeps
      * the last failure, so the label doesn't flicker back to Ready between them.
      */
     static bool s_vm_unreachable;
     if (w.state == MUSE_WIFI_CONNECTED) {
-        muse_hatch_status_t h;
-        muse_hatch_status(&h);
         if (h.state == MUSE_HATCH_UNREACHABLE) {
             s_vm_unreachable = true;
         } else if (h.state != MUSE_HATCH_TESTING) {
@@ -3018,8 +3018,6 @@ static void update_chrome(float now)
 
     /* Paired, the name has done its job (picking this one out in the Muse
      * app) and the speaker button has replies to mute. */
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
     bool paired = h.state != MUSE_HATCH_NOT_SET;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     /* A BLE-only gadget never pairs with Muse itself: a client's session stands in. */
