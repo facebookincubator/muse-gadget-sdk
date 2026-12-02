@@ -738,7 +738,7 @@ typedef struct {
      * that arrived before whatever last chose it (a selector sent right behind a start, say) leaves it. */
     uint32_t in_seq;             /* the Control write being handled; 0: as it comes */
     uint32_t seq_hi;             /* the latest arrival */
-    uint32_t rx_seq;             /* the arrival of what last set rx_type */
+    uint32_t rx_seq;             /* the arrival of the client command that last set rx_type */
     bool inl;                    /* handling a command applied in line with the Data: its answers may wait (inlq) */
 
     /* mg_command_stream_video (mgcommands.h, Video streaming). */

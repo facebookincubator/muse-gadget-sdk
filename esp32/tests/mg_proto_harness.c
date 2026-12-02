@@ -5669,7 +5669,7 @@ static void test_inline_under_backpressure(void)
      * the selector behind them (each order), then a video replaced (same codec) beside audio. And a video start
      * the display refused leaves audio alone to take Data; a stream replaced alone keeps Data; a framed selection
      * made again behind queued stops and starts stays. */
-    for (int second = 0; second < 9; second++) {
+    for (int second = 0; second < 10; second++) {
         static mg_proto_t p;
         full_proto(&p);
         proof_have_key = false;
@@ -5721,6 +5721,28 @@ static void test_inline_under_backpressure(void)
             ble_control_hex(&p, "08 1e");
             worker_run(&p);
             CHECK(p.framed && p.video.active && mg_play_active(p.cfg.play));
+        } else if (second == 9) {
+            /* One stream: a reply's start waits for the worker behind an in-line write (its anchor) while the
+             * last reply ends on its own (or the device stops it): the start still takes Data. */
+            for (int abort = 0; abort < 2; abort++) {
+                write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+                ble_control_hex(&p, "1d 03 00");   /* stop, keep: it plays out */
+                worker_run(&p);
+                ble_control_hex(&p, "1d 02 02 01 06 02 803e0000");
+                ble_control_hex(&p, "1d 08 00000000");   /* an A/V anchor, in line */
+                if (abort) {
+                    mg_proto_claim_audio(&p, true);   /* the device's own sound stops it */
+                    mg_proto_claim_audio(&p, false);
+                } else {
+                    mg_proto_stream_finished(&p);   /* it played out */
+                }
+                CHECK(!mg_play_active(p.cfg.play) && worker_n == 1);
+                worker_run(&p);
+                uint32_t audio0 = mg_play_received(p.cfg.play);
+                mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+                CHECK(mg_play_active(p.cfg.play) && p.rx_type == 0x06 && mg_play_received(p.cfg.play) - audio0 == 64);
+                write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+            }
         } else if (second == 5) {
             video_refuse = true;
             write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");

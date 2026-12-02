@@ -2861,12 +2861,13 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
     }
     ev_t ev = { .type = EV_WRITE, .ch = (uint8_t)(uintptr_t)arg, .len = n, .data = buf, .conn_gen = s_conn_gen,
                 .seq = seq };
+    if (seq) {
+        mg_lock();
+        mg_proto_arrived(&s_proto, seq);   /* before the worker can see it */
+        mg_unlock();
+    }
     if (xQueueSend(s_events, &ev, 0) != pdTRUE) {
         free(buf);   /* the worker is swamped; like a lost write-without-response */
-    } else if (seq) {
-        mg_lock();
-        mg_proto_arrived(&s_proto, seq);
-        mg_unlock();
     }
     return 0;
 }

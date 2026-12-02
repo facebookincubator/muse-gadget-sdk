@@ -313,7 +313,7 @@ void mg_proto_reply_stats(const mg_proto_t *p, mg_reply_stats_t *out)
         .capture_lost = p->capq.ctl_lost,
         .session_dropped = p->session.ctl_dropped,
         .touch_dropped = p->touch_dropped,
-        .waiting = p->ctlq.n + p->inlq.n,
+        .waiting = p->ctlq.n,
         .most = p->ctlq.most,
     };
 }
@@ -2427,10 +2427,14 @@ static bool rx_mine(const mg_proto_t *p)
     return !p->in_seq || p->in_seq >= p->rx_seq;   /* (equal: this command's own earlier step) */
 }
 
+/* A client command's route is its choice as it arrived; the device's own (an end, a hold) is no client's
+ * choice and leaves the last one's arrival, so a start still waiting for the worker routes as it would have. */
 static void rx_route(mg_proto_t *p, uint8_t type)
 {
     p->rx_type = type;
-    p->rx_seq = p->in_seq ? p->in_seq : p->seq_hi;
+    if (p->in_seq) {
+        p->rx_seq = p->in_seq;
+    }
 }
 
 static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
