@@ -68,7 +68,8 @@ cJSON *muse_apps_command(const char *command, cJSON *params, const char *request
 
 /* The console's app lines (tools/muse/app.py): "app.begin", then "app+=B64"
  * pieces of a .wasm file and "app=B64" (the last piece, then run it) or
- * "app.put=PATH" (write it to the VM) or "app.install.upload=[ID[:ICON:COLOR]
+ * "app.put=PATH" (write it to the VM, in an app's folder:
+ * workspace/gadgets/apps/NAME/...) or "app.install.upload=[ID[:ICON:COLOR]
  * [NAME]]" (install it). "app.install=PATH", or "app.install=ID[:ICON:COLOR]
  * PATH [NAME]" (ID "-" for the manifest's), installs one from the VM;
  * "app.run=ID" runs an installed app and "app.run=PATH" one from the VM (a

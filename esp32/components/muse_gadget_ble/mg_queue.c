@@ -63,9 +63,9 @@ bool mg_queue_mount(mg_queue_t *q, const mg_store_t *store)
             break;
         }
         uint32_t bytes = le32(h + 4);
-        uint32_t next = align4(off + hs + bytes);
-        if (bytes == 0xFFFFFFFFu || next > q->store.size || next <= off) {
-            break;   /* a header cut off before its length was written */
+        uint64_t next = ((uint64_t)off + hs + bytes + 3u) & ~(uint64_t)3u;   /* 64-bit: a damaged length can't wrap */
+        if (bytes == 0xFFFFFFFFu || next > q->store.size) {
+            break;   /* a header cut off before its length was written, or a length past the store */
         }
         if (h[13] == 0x00 && q->count < MG_QUEUE_MAX_CLIPS) {
             q->clips[q->count++] = (mg_clip_t){
@@ -73,7 +73,7 @@ bool mg_queue_mount(mg_queue_t *q, const mg_store_t *store)
                 .header = (uint8_t)hs,
             };
         }
-        off = next;
+        off = (uint32_t)next;
     }
     q->end = off;
     /*

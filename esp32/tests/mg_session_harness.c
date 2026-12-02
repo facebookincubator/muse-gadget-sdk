@@ -386,12 +386,13 @@ static uint32_t credit_in(int from)
  * update are the one-byte credentials_saved. */
 static mgseal_keys_t ckeys;
 static uint32_t cctr;
+static uint8_t s_hello_flags = mg_session_hello_flag_sealed;   /* | sealed_saved for the sealed answers */
 static void s_hello(uint32_t max_message, uint32_t window)
 {
     uint8_t m[12] = { mg_command_session, mg_session_hello, MG_SESSION_VERSION };
     put32(m + 3, max_message);
     put32(m + 7, window);
-    m[11] = mg_session_hello_flag_sealed;
+    m[11] = s_hello_flags;
     write_bytes(m, sizeof(m));
     CHECK(mgseal_keys(&ckeys, proof_k, cur_cn, device_nonce, node_id, strlen(node_id)) == MGSEAL_OK);
     csealed = true;
@@ -1055,6 +1056,17 @@ static bool is_proof_error(int i, uint16_t code)
            && notes[i].d[1] == mg_command_token_proof && notes[i].d[3] == (uint8_t)code;
 }
 
+/* The counter the sealed clear's answer in notes[from...] carries (UINT32_MAX: none, or not one answer). */
+static uint32_t clear_answer_counter(int from)
+{
+    int count;
+    uint8_t b[MG_SESSION_CLEAR_SEALED + 8];
+    if (reassemble(from, mg_session_clear, b, sizeof(b), &count) != MG_SESSION_CLEAR_SEALED) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+}
+
 /* The sealed clear's answer in notes[from...]: sealed [v] under device counter dc_next. */
 static bool is_clear_answer(int from, uint8_t v)
 {
@@ -1170,10 +1182,10 @@ static void test_sealed_clear(void)
     CHECK(is_hello(0) && s_open(1, mg_session_credentials, creds, sizeof(creds), &count) == 0);
     CHECK(!proto.session.hello && nnotes == 2 && notes[1].d[1] == mg_session_clear && is_clear_answer(1, 1));
     CHECK(notes[1].len > 10 && !notes[1].d[7] && !notes[1].d[8] && !notes[1].d[9] && !notes[1].d[10]);   /* counter 0 */
-    /* Forget's [1] holds: a credentials_update after the clear is taken, while its erase
+    /* Forget's [1] holds: a credentials_update after the clear is taken, while its answer
      * waits for what's going out, is refused (invalid_value) and stores nothing; only the held message and the
-     * clear's [1] go out, no credentials_saved. (The credentials part way out at ATT MTU 100: the erase waits
-     * for them.) */
+     * clear's [1] go out, no credentials_saved. (The credentials part way out at ATT MTU 100: the erase runs at
+     * once, the answer waits for them.) */
     sealed_clear = true;
     setup(100, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;
@@ -1184,7 +1196,7 @@ static void test_sealed_clear(void)
     CHECK(proto.session.cred_out && proto.session.cred_out_off > 0);
     notify_budget = 0;
     s_clear(0, false);
-    CHECK(proto.session.clr_pending && proof_clears == 0);
+    CHECK(proto.session.clr_due && proof_clears == 1 && !holds_token);
     int before = stores;
     s_update(PAIR, 100);
     notify_budget = -1;
@@ -1206,6 +1218,46 @@ static void test_sealed_clear(void)
     s_update(PAIR, 247);
     CHECK(stores == before + 1);
     for (int i = 0; i < nnotes; i++) CHECK(!is_error(i, mg_error_code_invalid_value));
+    /* An update completed while a clear arrives is stored, then the clear's last fragment erases it, at once or
+     * (stored later, by the worker) once the store ends, or once the worker refuses it (2: a repeated token), the
+     * stack full each way; its credentials_saved, not yet out, never goes. */
+    uint8_t cl[MG_SESSION_CLEAR_SEALED];
+    uint8_t f1[MG_SESSION_FIRST_HEADER + 10] = { mg_command_session, mg_session_clear,
+                                                 mg_session_flag_first | mg_session_flag_sealed };
+    put32(f1 + 3, MG_SESSION_CLEAR_SEALED);
+    for (int later = 0; later <= 2; later++) {
+        store_later = later != 0;
+        setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
+        proof_clears = 0;
+        encrypted = false;
+        prove();
+        s_hello(65536, 65536);
+        memset(cl, 0, sizeof(cl));
+        CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, cl, 1) == MGSEAL_OK);
+        memcpy(f1 + MG_SESSION_FIRST_HEADER, cl, 10);
+        write_bytes(f1, sizeof(f1));
+        before = stores;
+        notify_budget = 0;
+        s_update(later == 2 ? "{\"access_token\":\"A\",\"access_token\":\"B\",\"refresh_token\":\"R\"}" : PAIR,
+                 247);
+        uint8_t f2[MG_SESSION_DATA_HEADER + MG_SESSION_CLEAR_SEALED - 10] = {
+            mg_command_session, mg_session_clear, mg_session_flag_last | mg_session_flag_sealed };
+        memcpy(f2 + MG_SESSION_DATA_HEADER, cl + 10, MG_SESSION_CLEAR_SEALED - 10);
+        write_bytes(f2, sizeof(f2));
+        if (later) {
+            CHECK(proof_clears == 0 && stores == before);
+            bool took = mg_proto_session_commit(&proto);
+            CHECK(later == 2 || took);
+        }
+        CHECK(stores == before + (later != 2) && proof_clears == 1 && !holds_token);   /* erased, the stack full */
+        notify_budget = -1;
+        nnotes = 0;
+        pump_all();
+        CHECK(is_clear_answer(0, 1));
+        for (int i = 0; i < nnotes; i++) {
+            CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_credentials_saved));
+        }
+    }
     /* A clear refused (a wrong tag) starts no refusal: an update in the same session is stored. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;
@@ -1219,8 +1271,8 @@ static void test_sealed_clear(void)
     before = stores;
     s_update(PAIR, 247);
     CHECK(stores == before + 1 && !proto.session.clr_pending);
-    /* A link that goes after the clear's tag checked, its erase waiting behind the credentials part way out:
-     * still erased. */
+    /* A link that goes after the clear's tag checked, its answer waiting behind the credentials part way out:
+     * erased already. */
     sealed_clear = true;
     setup(100, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
     proof_clears = 0;
@@ -1231,7 +1283,7 @@ static void test_sealed_clear(void)
     CHECK(proto.session.cred_out && proto.session.cred_out_off > 0);
     notify_budget = 0;
     s_clear(0, false);
-    CHECK(proof_clears == 0 && proto.session.clr_pending);
+    CHECK(proof_clears == 1 && proto.session.clr_due);
     notify_budget = -1;
     mg_proto_disconnect(&proto);
     CHECK(proof_clears == 1 && !holds_token);
@@ -1254,10 +1306,58 @@ static void test_sealed_clear(void)
     notify_budget = 0;
     s_clear(0, false);
     CHECK(proof_clears == 1 && proto.session.clr_due && proto.session.hello);   /* erased; the answer waits */
-    notify_budget = -1;
+    /* A second clear while the answer waits: refused, nothing erased again, one answer on one counter. */
     nnotes = 0;
+    s_clear(0, false);
+    CHECK(proof_clears == 1 && proto.session.clr_due);
+    notify_budget = -1;
     pump_all();
     CHECK(!proto.session.hello && !proto.session.clr_due && is_clear_answer(0, 1));
+    CHECK(clear_answer_counter(0) == dc_next + 1);   /* the next after the data message part way out */
+    bool refused2 = false;
+    for (int i = 0; i < nnotes; i++) {
+        refused2 = refused2 || is_error(i, mg_error_code_invalid_value);
+    }
+    CHECK(refused2 && proof_clears == 1);
+    /* A sealed data message whose first fragment the stack refused (sealed, not out) when the clear comes: it never
+     * goes, nor does a credentials_saved not yet out for an update stored meanwhile, sealed (1) or the one-byte
+     * answer (2) (mgcommands.h: what hasn't started never goes). The erase runs at once, with the stack still full,
+     * and the answer takes the data's counter, the next one the client takes. */
+    for (int saved = 0; saved <= 2; saved++) {
+        sealed_clear = true;
+        setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
+        proof_clears = 0;
+        encrypted = false;
+        prove();
+        s_hello_flags = (uint8_t)(mg_session_hello_flag_sealed | (saved == 1 ? mg_session_hello_flag_sealed_saved : 0));
+        s_hello(65536, 65536);
+        s_hello_flags = mg_session_hello_flag_sealed;
+        state(mg_session_state_open, 1);
+        pump_all();
+        static uint8_t one[64];
+        memset(one, 0x5c, sizeof(one));
+        as_envelope(one, sizeof(one));
+        notify_budget = 0;
+        CHECK(mg_proto_session_send(&proto, sid(), one, sizeof(one)));
+        (void)mg_proto_session_pump(&proto);
+        CHECK(proto.session.out_head && proto.session.out_off == 0);   /* sealed for its first fragment, refused */
+        int stored = stores;
+        if (saved) {
+            s_update(PAIR, 247);
+            CHECK(stores == stored + 1 && proto.session.saved_count == (saved == 1));
+        }
+        nnotes = 0;
+        s_clear(0, false);
+        CHECK(proof_clears == 1);   /* erased with nothing out yet */
+        notify_budget = -1;
+        pump_all();
+        CHECK(!proto.session.hello);
+        CHECK(clear_answer_counter(0) == dc_next && is_clear_answer(0, 1));
+        for (int i = 0; i < nnotes; i++) {
+            CHECK(!(notes[i].d[0] == mg_command_session
+                    && (notes[i].d[1] == mg_session_data || notes[i].d[1] == mg_session_credentials_saved)));
+        }
+    }
 
     /* A release image (sealed_clear off): no cap bit, the token_proof clear as before; the sealed clear taken too. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
@@ -1306,6 +1406,10 @@ static void test_sealed_clear_async(void)
         encrypted = false;
         prove();
         s_hello(65536, 65536);
+        if (erased) {
+            state(mg_session_state_open, 1);   /* an open session: its data below */
+            pump_all();
+        }
         nnotes = 0;
         s_clear(0, false);
         CHECK(async_starts == 1 && proof_clears == 0 && nnotes == 0 && proto.session.hello);
@@ -1313,6 +1417,15 @@ static void test_sealed_clear_async(void)
         write_bytes(st, sizeof(st));
         CHECK(nnotes == 1 && is_error(0, mg_error_code_invalid_value));
         nnotes = 0;
+        if (erased) {
+            /* Data from an open session while the erase runs: refused at its end, its credit back. */
+            static uint8_t msg[32];
+            memset(msg, 0x2a, sizeof(msg));
+            as_envelope(msg, sizeof(msg));
+            s_send(msg, sizeof(msg), 247);
+            CHECK(is_error(0, mg_error_code_invalid_value) && credit_in(0) == sizeof(msg) + MGSEAL_OVERHEAD);
+            nnotes = 0;
+        }
         /* Credit still counts while the erase runs (the answer may wait for it): no error, and it's added. */
         uint32_t credit_before = proto.session.send_credit;
         uint8_t cr[6] = { mg_command_session, mg_session_credit, 0, 0, 0x10, 0 };

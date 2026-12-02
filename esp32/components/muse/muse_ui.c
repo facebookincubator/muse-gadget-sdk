@@ -86,6 +86,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_avatar_theme.h"
 #include "muse_theme_lvgl.h"
 #endif
+#if CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
+#endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
 #include "muse_avatar_motion.h"
 #endif
@@ -591,7 +594,7 @@ static const char *s_shown_name;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
 static const char *s_idle_name = "Open Muse app";   /* idle's label: set by the BLE client's state */
 #else
-static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi state */
+static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi and Muse connection states */
 #endif
 static int s_shown_lit = -1;
 static uint32_t s_shown_accent;
@@ -667,6 +670,13 @@ static lv_draw_buf_t *s_strips[STRIPS];
 static bool s_strip_busy[STRIPS];
 #if CONFIG_MUSE_AVATAR_SYNC
 static const muse_avatar_image_t *s_strip_images[STRIPS];
+#if CONFIG_MUSE_PIXEL_AVATAR
+static const muse_pixel_avatar_t *s_strip_pixels[STRIPS];
+static muse_pixel_pose_t s_strip_pixel_pose[STRIPS],s_pixel_pose;
+static muse_pixel_geometry_t s_pixel_geometry;
+static uint32_t s_pixel_revision;
+static bool s_pixel_visible;
+#endif
 static muse_avatar_transform_t s_strip_transform[STRIPS];
 static uint16_t s_strip_background[STRIPS];
 static muse_avatar_transform_t s_avatar_transform={1000,1000,0,MUSE_AVATAR_BILINEAR};
@@ -697,6 +707,10 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
         if (!s_strip_busy[i]) {
             s_strip_busy[i] = true;
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_PIXEL_AVATAR
+            s_strip_pixels[i] = muse_pixel_avatar_acquire();
+            s_strip_pixel_pose[i] = s_pixel_pose;
+#endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
             s_strip_images[i] = muse_avatar_motion_acquire();
             if (!s_strip_images[i])
@@ -708,6 +722,10 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
             /* Keep the image's own backdrop steady while its character bops,
              * including when the user explicitly selected the other UI mode. */
             uint32_t hint=muse_theme_hint();
+#if CONFIG_MUSE_PIXEL_AVATAR
+            /* A pack's transparent cells show the selected background, not the still's backdrop. */
+            if (s_strip_pixels[i]) hint = 0;
+#endif
             s_strip_background[i] = muse_theme_rgb565(hint&0x1000000u?hint:muse_theme_background());
 #endif
 #endif
@@ -735,10 +753,24 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #if CONFIG_MUSE_AVATAR_SYNC
     bool personal = false;
     for (int i = 0; i < STRIPS; i++) {
+#if CONFIG_MUSE_PIXEL_AVATAR
+        if (s_strips[i] == dsc->user_data && s_strip_pixels[i]) {
+            personal = muse_pixel_art_blit(&s_strip_pixels[i]->pack,dsc->header.w,
+                &s_strip_pixel_pose[i],s_strip_background[i],(uint16_t *)buf->data,
+                buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+            break;
+        }
+#endif
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+            personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,muse_avatar_image_alpha(s_strip_images[i]),dsc->header.w,
+                                        &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
+                                        buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+#else
             personal = muse_avatar_blit_transform(&s_strip_images[i]->data,dsc->header.w,
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+#endif
             break;
         }
     }
@@ -759,6 +791,10 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
     for (int i = 0; i < STRIPS; i++) {
         if (s_strips[i] == dsc->user_data) {
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_PIXEL_AVATAR
+            muse_pixel_avatar_release(s_strip_pixels[i]);
+            s_strip_pixels[i] = NULL;
+#endif
             muse_avatar_release(s_strip_images[i]);
             s_strip_images[i] = NULL;
 #endif
@@ -2953,6 +2989,26 @@ static void update_chrome(float now)
         }
     }
     s_idle_name = idle_name(w.state);
+    muse_hatch_status_t h;
+    muse_hatch_status(&h);
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    /*
+     * On Wi-Fi, Ready also needs Muse: a VM the gateway can't reach (a 502
+     * from a sleeping VM, say) says so instead. The retries' Connecting keeps
+     * the last failure, so the label doesn't flicker back to Ready between them.
+     */
+    static bool s_vm_unreachable;
+    if (w.state == MUSE_WIFI_CONNECTED) {
+        if (h.state == MUSE_HATCH_UNREACHABLE) {
+            s_vm_unreachable = true;
+        } else if (h.state != MUSE_HATCH_TESTING) {
+            s_vm_unreachable = false;
+        }
+        if (s_vm_unreachable) s_idle_name = "Can't reach Muse";
+    } else {
+        s_vm_unreachable = false;
+    }
+#endif
     muse_ble_status_t b;
     muse_ble_status(&b);
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -2998,8 +3054,6 @@ static void update_chrome(float now)
 
     /* Paired, the name has done its job (picking this one out in the Muse
      * app) and the speaker button has replies to mute. */
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
     bool paired = h.state != MUSE_HATCH_NOT_SET;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     /* A BLE-only gadget never pairs with Muse itself: a client's session stands in. */
@@ -3356,7 +3410,15 @@ static void update_status(muse_mode_t mode, float now)
     if (name != s_shown_name) {
         const char *shown = muse_lang_status(name);
         /* The state in the UI font (Montserrat 20), the compact layout in its 8 px cell. */
-        lv_obj_set_style_text_font(s_state_lbl, muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20), 0);
+        const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
+        lv_obj_set_style_text_font(s_state_lbl, font, 0);
+        if (s_small) {
+            /* The compact cell's 1 px letter gap, unless it would make the
+             * label wider than the screen ("Can't reach Muse" on 135 px). */
+            lv_point_t sz;
+            lv_text_get_size(&sz, shown, font, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_set_style_text_letter_space(s_state_lbl, sz.x <= s_w ? 1 : 0, 0);
+        }
         lv_label_set_text(s_state_lbl, shown);
         s_shown_name = name;
     }
@@ -3721,6 +3783,9 @@ static void volume_watch(void)
 
 static void frame_tick_body(void)
 {
+#if CONFIG_MUSE_PIXEL_AVATAR
+    muse_pixel_avatar_poll(); /* bounded retry; independent of cloud success */
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_UI_THEME
     muse_avatar_theme_tick();
 #endif
@@ -3844,6 +3909,35 @@ static void frame_tick_body(void)
         .working = muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING ? 1.0f : 0,
     };
     bool render_builtin = true;
+#if CONFIG_MUSE_PIXEL_AVATAR
+    bool pixel_drawn=false;
+    const muse_pixel_avatar_t *pixel=muse_pixel_avatar_acquire();
+    if(pixel) {
+        muse_pixel_pose_t p={
+            .time_ms=(uint32_t)(esp_timer_get_time()/1000),
+            .happy=(uint16_t)(pose.happy<0?0:pose.happy>1?1000:pose.happy*1000),
+            .level=(uint16_t)(pose.level<0?0:pose.level>1?1000:pose.level*1000),
+            .mode=(uint8_t)pose.mode,
+            .working=pose.working>0,
+            .reply_has_audio=muse_voice_in_call(),
+        };
+        muse_pixel_geometry_t g;
+        if(muse_pixel_geometry(&pixel->pack,s_muse_src.header.w,&p,&g)) {
+            if(!s_pixel_visible || pixel->revision!=s_pixel_revision ||
+               g.width!=s_pixel_geometry.width || g.height!=s_pixel_geometry.height ||
+               g.left!=s_pixel_geometry.left || g.top!=s_pixel_geometry.top ||
+               g.tint!=s_pixel_geometry.tint || g.tint_amount!=s_pixel_geometry.tint_amount) {
+                s_pixel_pose=p;s_pixel_geometry=g;s_pixel_revision=pixel->revision;
+                lv_obj_invalidate(s_canvas);
+            }
+            s_pixel_visible=true;pixel_drawn=true;render_builtin=false;
+        }
+        muse_pixel_avatar_release(pixel);
+    } else if(s_pixel_visible) {
+        s_pixel_visible=false;s_avatar_visible=false;s_cells_valid=false;lv_obj_invalidate(s_canvas);
+    }
+    if(!pixel_drawn) {
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_tick(&pose);
@@ -3889,6 +3983,9 @@ static void frame_tick_body(void)
         s_avatar_visible = false;
         s_cells_valid = false;
         lv_obj_invalidate(s_canvas);
+    }
+#endif
+#if CONFIG_MUSE_PIXEL_AVATAR
     }
 #endif
     if (render_builtin && (!muse_board->epaper || mode != s_last_epaper_pose)) {

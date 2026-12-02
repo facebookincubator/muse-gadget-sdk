@@ -20,9 +20,10 @@
     python3 tools/muse/app.py [--port PORT] --vm PATH      run an app from the VM, over Noise, as
                                                            app.run does: its folder
                                                            (workspace/gadgets/apps/clock) or a .wasm file
-    python3 tools/muse/app.py [--port PORT] --put PATH APP write APP to PATH on the VM through the board;
-                                                           a PATH not ending in .wasm is an app's
-                                                           folder, and APP goes in as PATH/app.wasm
+    python3 tools/muse/app.py [--port PORT] --put PATH APP write APP to PATH on the VM through the board,
+                                                           in an app's folder (workspace/gadgets/apps/NAME);
+                                                           a PATH not ending in .wasm is that folder, and
+                                                           APP goes in as PATH/app.wasm
     python3 tools/muse/app.py [--port PORT] --install PATH [--id ID] [--name NAME] [--icon GLYPH] [--color COLOUR]
                                                            install an app from the VM, as app.install does:
                                                            what isn't given comes from its manifest
@@ -57,7 +58,7 @@ Prints the board's answer as JSON: {"ok": true, "payload": {...}}, or
 {"ok": false, "error": {...}}. The console lines behind it are in muse_apps.h:
 the upload goes in base64 pieces of "app+=" lines, each acknowledged before the
 next. --vm and --put need the board paired and connected to its VM: --put
-writes with the gadget's own credentials (POST /fs/write), so Muse can then run
+writes with the gadget's own credentials (POST /fs/upload), so Muse can then run
 the app with app.run. A VM that doesn't let gadgets write answers HTTP 403.
 Build apps with components/muse_apps/sdk/build.py. Needs pyserial.
 """
@@ -183,7 +184,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
     ap.add_argument("--vm", metavar="PATH", help="an app's folder or a .wasm file on the VM, as app.run takes it")
-    ap.add_argument("--put", metavar="PATH", help="write APP to PATH on the VM instead of running it")
+    ap.add_argument("--put", metavar="PATH",
+                    help="write APP to PATH on the VM, in an app's folder (workspace/gadgets/apps/NAME), instead of running it")
     ap.add_argument("--install", metavar="PATH", help="install an app from the VM (its folder or a .wasm file)")
     ap.add_argument("--install-file", metavar="APP", help="install an app from this machine, over USB")
     ap.add_argument("--id", help="with --install or --install-file: its id (else its manifest's name)")

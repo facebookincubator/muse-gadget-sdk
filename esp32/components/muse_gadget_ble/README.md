@@ -1415,7 +1415,12 @@ stack takes them (up to 16 a round, every 5 ms) until the duration or stop;
 receive counts the client's Data writes while `throughput_test` is its
 `change_data_type` selection, made before or after the start (a selection
 holds until another one, a stream's start, or a disconnect), ending at
-the next one-second tick after the duration, or on stop. Either reports
+the next one-second tick after the duration, or on stop. The start and the
+stop apply in line with the Data writes, even with replies waiting, so a
+write right after the start counts and one after the stop doesn't. Their
+answers (the send run's `change_data_type`, the report, a `busy`) wait in
+order for room in the reply outbox, and the run's packets wait for its
+`change_data_type`. Either reports
 `[1e 0b 00, bytes, packets, ms, gaps]`. It's `busy` while audio is live,
 playing or claimed, start_mic is `busy` while it runs, push-to-talk ends a
 send test (reported), and a disconnect ends either unreported.
