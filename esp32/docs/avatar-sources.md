@@ -22,9 +22,9 @@ by default. The default user setting remains Built-in, including after an
 upgrade. Initial hardware validation covers the Waveshare 1.75C.
 
 Avatar updates are data. A daily scheduled avatar change requires no firmware
-rebuild and no change to the scheduled prompt. This implementation uses the
-paired daemon directly; it does not send chat messages to discover or convert
-an avatar.
+rebuild and no change to the scheduled prompt. This implementation reads the
+paired Muse's Gadget API directly; it does not send chat messages to discover
+or convert an avatar.
 
 ## Select an avatar source
 
@@ -82,12 +82,23 @@ without the encoder, tools, or worker threads. See the
 
 ## Data and refresh behavior
 
-The verified daemon response uses
-`result.avatar.image_exists`, `image_path`, and `assets_revision`. The parser
-accepts unknown fields and bounds the body to 8 KiB, the path to 511 bytes, and
-the revision to 127 bytes. Invalid or missing metadata leaves the current image
-intact. `image_exists: false` can describe a pending asset; it does not establish
-that the person chose the gadget's Built-in source.
+Avatar sync reads the VM's Gadget API on `ServiceType::Gadget`
+(`noise_ctrl_req_open_gadget_api`): `GET /api/gadget/identity`, which needs
+the credential's `gadget.identity.read` scope. It uses `result.avatar.image` (the
+still's `light` URL, else its `dark` one) and `result.updated_ms`, which
+changes whenever the identity or any avatar file does, as the revision. When
+the identity also lists `result.avatar.still_renditions`, avatar sync asks for
+the still's WebP copy instead, adding `&size=N&format=webp` to its URL, with N
+the smallest listed size that covers its 466-pixel decode (512 today), else the
+largest below it. So a still in another format, such as a large progressive
+JPEG, still shows. Without the list (older VMs), or when the longer URL doesn't
+fit, the URL is fetched as given. Every avatar sync build has the WebP decoder,
+so it never asks for `jpeg`. The
+parser accepts unknown fields and bounds the body to 8 KiB and the URL to 511
+bytes, and takes only URLs under `/api/gadget/identity/avatar?`. Invalid
+metadata leaves the current image intact. No `avatar`, or no `image` in it, can
+describe a pending asset; it does not establish that the person chose the
+gadget's Built-in source.
 
 The worker refreshes after connection, when a wake finds the previous check
 stale, and every 15 minutes while awake. It coalesces manual requests and backs
@@ -95,14 +106,27 @@ off network failures from one minute to one hour with jitter. A voice or sleep
 interruption defers the check instead of losing a manual refresh. It never
 wakes the display or continues a download solely for polling.
 
-An unchanged path and nonempty revision skip the image download. Without a
-revision, the worker revalidates the bytes. A changed revision may require a
-validation download even if only animation assets changed. Identical decoded
-pixels avoid an image rewrite; a small metadata checkpoint preserves the newer
-reference across reboot.
+An unchanged path and nonempty revision skip the image download. Otherwise
+(a changed revision, which other identity fields such as the name also cause,
+or none) the worker asks for the still's first piece with `If-None-Match` and
+the shown image's ETag, when it has a strong one from the same URL (size and
+format included, so another copy downloads again): a `304`
+keeps that image and only records the new revision, so the identity read and
+one empty file reply replace the download. The ETag is saved with the cached
+image (cache format `MAVTR02`), so this holds across reboot. Slots saved before
+it (`MAVTR01`) still load, without an ETag, so the next change downloads once.
+Identical decoded pixels avoid an image rewrite; a small metadata checkpoint
+preserves the newer reference across reboot.
 
-Files use authenticated `/fs/raw/` Range requests over the existing Noise
-session. Each range is at most 4 KiB and respects the board's response limit.
+Files are the URLs the identity hands out (the still with its copy's size and
+format), fetched with Range requests on the Gadget API over the existing Noise
+session. A `202` to the first piece means the VM is still making the copy: the
+worker tries again after its `Retry-After` (2 to 60 s, 5 without one), up to
+three times in a row, then falls back to the backoff above. Each range is at
+most 4 KiB and respects the board's response limit. Every piece has to carry
+the first piece's ETag: a still replaced mid-download fails that sync rather
+than mixing two images, and the next one starts over. (No `If-Range`: a miss
+would send the whole file in reply to a piece.)
 The loader accepts static WebP, at most 512 KiB encoded and 2048 pixels on either
 source edge. It scales directly into bounded output rather than allocating a
 full source-sized RGBA image. Opaque output is at most 466 × 466 RGB565. Images
@@ -150,6 +174,9 @@ both features are compiled in. Avatar sync does not depend on WASM. A mount
 failure never formats existing data; the mount owner checks the complete
 partition for erased bytes before initializing a blank one. Missing or unsafe
 storage degrades to RAM-only operation and reports that the avatar was not saved.
+A later idle refresh (the same revision, a 304 or the same picture again) saves
+the picture on screen from RAM, 15 min after the failure and then at doubling
+waits up to 4 h, so a boot without the network shows it.
 
 The private `.muse-avatar-v1` directory contains two bounded image slots and a
 small metadata checkpoint. These files stay below 1 MiB in total. Apps' file
@@ -239,7 +266,7 @@ standard CTest run includes the avatar UI and settings tests. Follow
 ## Phone animation development preview
 
 `CONFIG_MUSE_AVATAR_ANIMATIONS` is a separate, default-off build option. It
-requires avatar sync and the ESP32-S3. It reuses the bounded H.264 decoder,
+requires avatar sync and the ESP32-S3 or ESP32-S31. It reuses the bounded H.264 decoder,
 without enabling Phone camera, its full-screen view, a TCP listener, mDNS, or
 VP8. The preview renders decoded RGB565 frames through the existing home
 canvas and strip ownership protocol.
@@ -247,7 +274,8 @@ canvas and strip ownership protocol.
 **This is not full My Muse interaction parity.** The observed identity API
 supplies idle and work-family MP4s. The phone's internal manifest names more
 behaviors, but those names do not supply rigs, geometry, or corresponding
-video assets through `/identity`.
+video assets through `/api/gadget/identity`, whose `video_variants` name each
+clip's `light` and `dark` URLs.
 
 | Home state | Preview behavior |
 | --- | --- |
@@ -304,7 +332,10 @@ clips, 240 frames per clip, 32 KiB per access unit, and 1 MiB total. Dimensions
 are macroblock aligned and at most 240 pixels. The runtime separately limits
 H.264 dimensions and reference frames before picture allocation.
 
-A pack records its exact image-path/asset-revision SHA-256. The cache adds the
+A pack records the SHA-256 of the still's URL (without a copy's size and
+format) and the identity's `updated_ms`. Packs installed before avatar sync
+moved to the Gadget API, and any pack after an identity change such as a
+rename, report stale and need installing again. The cache adds the
 paired-VM binding. All header, payload, clip, and frame lengths and checksums
 must validate before publication. A changed identity invalidates old animation
 content and falls back to the current personal still when available. A failed or
@@ -318,6 +349,32 @@ sync remains automatic and does not depend on the computer. Automatic daily
 animation derivation on the Muse VM is **not implemented**. It needs a defined
 conversion/manifest contract and separate validation; do not modify the daily
 avatar prompt merely to hide this limitation.
+
+### Boards without a USB console or files partition
+
+The ESP-Mosaico has neither: its USB-C port carries ESP-Iris, whose bench
+console takes UI and settings lines but not the avatar tools' commands, and
+its Vibe Mode 0.2 layout has no files partition. There, convert MP4s you already have
+without an export manifest, and build the pack into the app:
+
+```sh
+python3 tools/muse/avatar_clips.py convert --unbound --directory /tmp/muse-clips --output /tmp/muse-preview.mav --edge 240 --fps 16 --clips idle waking working
+```
+
+with `idle.mp4`, `waking.mp4` and so on in that directory, then in the build
+directory's `sdkconfig`:
+
+```text
+CONFIG_MUSE_AVATAR_ANIMATIONS_PACK="/tmp/muse-preview.mav"
+```
+
+The built-in pack has no paired-VM binding and plays whatever the current
+avatar is, so rebuild after a daily avatar change. Clearing the avatar,
+unpairing or a factory reset doesn't remove it: the image carries your avatar,
+so don't give anyone a build with it. Each pack is still
+validated in full (every length and CRC) before decoding. On an ESP-Mosaico
+v1.2, a 240 px, 16 fps pack decoded in about 27 ms a frame at idle, keeping
+the clip's pace.
 
 ### Runtime and diagnostics
 

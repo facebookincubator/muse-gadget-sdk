@@ -37,6 +37,11 @@ set(GADGET_SRCS
     "bug_report.c"
     "ota.c"
     "image_fetch.c"
+    "session_image.c"
+    "mg_face.c"
+    "mg_face_core.c"
+    "mg_face_jpeg.c"
+    "session_image_core.c"
     "../avatar/happy_anim.c"
     "pixel_font.c"
     "button.c"
@@ -58,6 +63,8 @@ endif()
 set(GADGET_REQUIRES
     nvs_flash
     network_proxy
+    muse_restart
+    secure_random
     esp_wifi
     esp_event
     esp_netif
@@ -84,6 +91,8 @@ set(GADGET_REQUIRES
     mbedtls
     efuse
     muse
+    muse_gadget_ble
+    muse_image_id
     # WebAssembly apps (CONFIG_MUSE_WASM_APPS); without them it builds nothing.
     muse_apps
     # The M5Stack CoreMatrix's board support; it builds nothing on other boards.
@@ -119,6 +128,9 @@ endif()
 # the board supplies as an esp_lcd panel.
 if(CONFIG_HOMEHUB_LED_MATRIX)
     list(APPEND GADGET_SRCS "matrix_status.c")
+elseif(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
+    list(APPEND GADGET_SRCS "boards/olighker-esp32-aio-01-epd420-4c-muse/status.c"
+                           "boards/olighker-esp32-aio-01-epd420-4c-muse/jd79668.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_uc8179.c" "reterminal_battery.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_SPECTRA6)
@@ -141,6 +153,14 @@ endif()
 
 if(CONFIG_HOMEHUB_ERROR_REPORT)
     list(APPEND GADGET_SRCS "error_report.c")
+endif()
+
+if(CONFIG_MUSE_GADGET_BLE_AUDIO)
+    list(APPEND GADGET_SRCS "mg_glue.c")
+endif()
+
+if(CONFIG_MUSE_GATT_DBHASH)
+    list(APPEND GADGET_SRCS "gatt_dbhash.c" "gatt_dbhash_core.c")
 endif()
 
 # image_fetch.c: the P4 has no JPEG decoder in ROM, so it uses the peripheral.
@@ -199,6 +219,10 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/device_guide.cmake")
 idf_build_get_property(gadget_project_dir PROJECT_DIR)
 muse_device_guide_assemble("${CMAKE_CURRENT_BINARY_DIR}/muse_device_guide.md" "${gadget_project_dir}")
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/muse_device_guide.md" TEXT)
+if(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
+    target_add_binary_data(${COMPONENT_LIB}
+        "boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin" BINARY)
+endif()
 
 # Two of lwIP's compile-time defaults and an input check, for the tunnel.
 # ESP-IDF has no option for these, so they're compiled into its lwIP; that
@@ -287,9 +311,10 @@ endif()
 # error_report.c records the fault in retained RAM before ESP-IDF's panic
 # handler prints and resets.
 if(CONFIG_HOMEHUB_ERROR_REPORT)
-    target_link_libraries(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=esp_panic_handler"
-        "-Wl,-u,__wrap_esp_panic_handler")
+    # error_report.c notes the fault from muse_restart's panic wrapper
+    # (muse_crashrec_panic_hook): a second --wrap=esp_panic_handler would
+    # define the wrapper twice.
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,-u,muse_crashrec_panic_hook")
 endif()
 
 # ble_coex.c sits between the BLE controller and the coexistence scheduler

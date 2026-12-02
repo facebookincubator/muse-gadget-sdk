@@ -413,8 +413,9 @@ int main(void) {
         start = noise.index("#if CONFIG_HOMEHUB_DISPLAY_COMMANDS")
         block = noise[start:noise.index('"display.show_animation"', start)]
         self.assertIn("bool epaper = bits == 1 || bits == 2 || bits == 4;", block)
-        # Four inks only on the 1.54G; elsewhere 2 bits stay four grays.
-        self.assertIn("#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G\n        bool inks4 = bits == 2;", block)
+        # Both four-ink panels use the same palette. Other 2-bit displays are gray.
+        self.assertIn("#if CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G || "
+                      "CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C\n        bool inks4 = bits == 2;", block)
         self.assertIn("four-level grayscale e-paper screen, 2 bits per pixel", block)
         self.assertIn('inks4 ? "four-colour e-paper screen, 2 bits per pixel"', block)
         start = block.index('inks4 ? " The screen has only four inks:')

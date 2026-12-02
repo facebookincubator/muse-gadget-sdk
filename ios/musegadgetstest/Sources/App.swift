@@ -46,6 +46,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
+    /* The gadget's link only in the foreground (MainViewController.appBackground). */
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        main.appBackground()
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        main.appForeground()
+    }
+
     /* musegadgetstest://pick/<what> (or the old musegadgetscamera://) does what tapping
      * it does, as Android's --es pick
      * (xcrun devicectl device process launch --payload-url ...). */
@@ -55,12 +64,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
-    /* Debug builds only: any app or web page can open a URL, and a pick can
-     * start streaming the camera. */
+    /* Debug builds with the bench marker only (Extras.pick): any app or web page can open a URL,
+     * and a pick can start streaming the camera. */
     private func open(_ url: URL) {
         #if DEBUG
-        if url.host == "pick", url.pathComponents.count > 1 {
-            let what = url.pathComponents[1]
+        if let what = Extras.pick(from: url) {
             DispatchQueue.main.async { self.main.pick(what) }
         }
         #endif

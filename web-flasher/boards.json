@@ -108,6 +108,10 @@
     ]
   },
   {
+    "board": "olighker-esp32-aio-01-epd420-4c-muse",
+    "name": "OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE"
+  },
+  {
     "board": "home-assistant-voice",
     "name": "Home Assistant Voice Preview Edition",
     "usb": [

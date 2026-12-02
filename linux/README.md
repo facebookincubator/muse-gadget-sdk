@@ -32,9 +32,9 @@ command.
 - **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5 or Zero 2 W. Other Linux
   computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
-  or later, Arch, [Fedora](docs/fedora.md), or openSUSE Tumbleweed or Leap 16,
-  already on your network. Debian/Ubuntu support 32-bit and 64-bit;
-  Arch/Fedora/openSUSE require x86_64 or aarch64.
+  or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
+  or Gentoo (with OpenRC), already on your network. Debian/Ubuntu support
+  32-bit and 64-bit; Arch/Fedora/openSUSE/Gentoo require x86_64 or aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
 - **An account with sudo** on the machine.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
@@ -68,11 +68,11 @@ bash install.sh --sdk-token mgst_… --proxy http://proxy.example:3128
 ```
 
 The installer uses the proxy for its own downloads and for pairing, and saves
-it for the service in `/etc/systemd/system/musegadget.service.d/`, in a file
-only root can read, since the URL can hold a password
-(`http://user:password@host:port`). Later runs reuse it. `--no-proxy HOSTS`
-lists hosts to reach directly, `--proxy none` removes the proxy, and
-`--uninstall` removes it too.
+it for the service in `/etc/systemd/system/musegadget.service.d/` (on
+OpenRC, `/etc/conf.d/musegadget`), in a file only root can read, since the
+URL can hold a password (`http://user:password@host:port`). Later runs reuse
+it. `--no-proxy HOSTS` lists hosts to reach directly, `--proxy none` removes
+the proxy, and `--uninstall` removes it too.
 
 Avoid a user name or password that needs percent-encoding in the URL, such
 as `p%40ss` for `p@ss`. websockets before 17.2, which the installer uses,
@@ -382,28 +382,24 @@ control channel. `send_chat()` still returns its buffered acknowledgment.
 ### History and user-VM files
 
 On servers that enable these device-token operations, the existing
-`LinkSession.request()` API can use `GET /chat/history?limit=1` and
-`POST /fs/read` / `POST /fs/write`. File paths follow the server's existing
-home-relative rules; they are not limited to `workspace/`. No list, stat,
-upload, or deletion API is implied by this access.
+`LinkSession.request()` API can use `GET /chat/history?limit=1`,
+`GET /fs/raw/<path>` and `POST /fs/upload`. File paths are relative to the
+server's file root (percent-encode them in `/fs/raw/`, except for slashes).
+No list, stat or deletion API is implied by this access, and `POST /fs/read` /
+`POST /fs/write` are owner-only: a device's credentials get 403 there.
 
-Send file requests with `Content-Type: application/json`. For example:
+- **Read:** `GET /fs/raw/gadget-data/example.txt` returns the file's raw bytes.
+  Send `Range: bytes=0-65535` (and so on) to read it in parts: the reply is a
+  `206` with that range, or a `200` with the whole file.
+- **Write:** `POST /fs/upload` with a `multipart/form-data` body: text fields
+  `path` (required), `overwrite` (`true` or `1` replaces an existing file) and
+  `create_parent` (missing folders are made unless it is `false` or `0`), then
+  the bytes in a `file` part. Each upload writes the whole file; there's no
+  append.
 
-```json
-{"path":"gadget-data/example.txt","offset":0,"len":4096}
-```
-
-```json
-{"path":"gadget-data/example.txt","text":"hello","overwrite":false,"append":false,"create_parent":true}
-```
-
-`read` returns `data_base64`, optional UTF-8 `text`, and `eof` under the
-existing `{ok,result}` response envelope. Read until `eof`, not a guessed file
-size. `write` accepts exactly one of `text` or `data_base64`; the three booleans
-are required. `append` supports chunked writes, but several requests are not one
-atomic upload. Buffered SDK replies are limited to 1 MiB, so use modest read
-lengths and history pages. Keep the acknowledgment from `send_chat()` when
-correlating history entries with your request.
+Buffered SDK replies are limited to 1 MiB, so use modest ranges and history
+pages. Keep the acknowledgment from `send_chat()` when correlating history
+entries with your request.
 
 ## Hack and extend it
 
@@ -569,8 +565,11 @@ sudo musegadget pair                     # pair again
 bash install.sh --uninstall              # remove it (add --purge to forget the pairing)
 ```
 
-`doctor` checks saved pairing credentials, SDK token format, the systemd
-service, Bluetooth controller power, TCP connectivity to the default
+On OpenRC, use `sudo rc-service musegadget status` and
+`sudo tail -f /var/log/musegadget.log` instead.
+
+`doctor` checks saved pairing credentials, SDK token format, the systemd or
+OpenRC service, Bluetooth controller power, TCP connectivity to the default
 Muse API on port 443 (through the proxy, if one is set), and whether the
 system trust store is safe to use.
 Each check prints `OK`, `FAIL`, or `WARN` and a next step. It exits with code

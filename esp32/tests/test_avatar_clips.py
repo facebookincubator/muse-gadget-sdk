@@ -24,6 +24,9 @@ import subprocess
 import tempfile
 import unittest
 import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_cjson import cjson_dir, require_cjson  # noqa: E402
 ROOT=Path(__file__).resolve().parents[1]
 MUSE=ROOT/'components/muse'
 spec=importlib.util.spec_from_file_location('avatar_clips',ROOT/'tools/muse/avatar_clips.py')
@@ -117,10 +120,10 @@ class AvatarClips(unittest.TestCase):
     def compile(self,tmp,source,decoder=False):
         src=Path(tmp)/'harness.c';src.write_text(source);exe=Path(tmp)/'harness'
         command=[*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer',
-            '-I',str(MUSE),'-I',str(ROOT/'components/muse_vstream/include'),'-I',str(ROOT/'components/tinyh264/src')]
+            '-I',str(MUSE),'-I',str(ROOT/'components/muse_vstream/include'),'-I',str(ROOT.parent/'xplat/tinyh264/src')]
         if decoder:
             (Path(tmp)/'sdkconfig.h').write_text('#define CONFIG_MUSE_VIDEO_VP8 0\n')
-            command+=['-I',tmp,'-w','-fno-sanitize=shift-base',str(MUSE/'muse_vdec.c')]+[str(p) for p in sorted((ROOT/'components/tinyh264/src').glob('*.c'))]
+            command+=['-I',tmp,'-w','-fno-sanitize=shift-base',str(MUSE/'muse_vdec.c'),str(MUSE/'muse_vdec_same.c')]+[str(p) for p in sorted((ROOT.parent/'xplat/tinyh264/src').glob('*.c'))]
         else:command+=['-Wall','-Wextra','-Werror']
         subprocess.run(command+[str(src),str(MUSE/'muse_avatar_pack.c'),'-o',str(exe)],check=True,capture_output=True)
         return exe
@@ -144,6 +147,19 @@ class AvatarClips(unittest.TestCase):
             self.assertEqual(len(units),16)
             path=Path(tmp)/'real.mav';path.write_bytes(clips.make_pack(bytes(32),{'idle':units,'working':units}))
             self.run_harness(self.compile(tmp,DECODE,True),path)
+    def test_unbound_conversion_for_a_built_in_pack(self):
+        if not shutil.which('ffmpeg'):self.skipTest('ffmpeg required for actual conversion integration')
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','testsrc2=size=480x480:rate=24',
+                '-t','1','-an','-c:v','libx264','-profile:v','high','-pix_fmt','yuv420p',str(directory/'idle.mp4')],check=True,capture_output=True)
+            # No manifest, and a clip that isn't there is left out.
+            clips.convert(directory,directory/'built-in.mav',['idle','working'],240,16,'ffmpeg',unbound=True)
+            data=(directory/'built-in.mav').read_bytes()
+            self.assertEqual(data[:8],b'MAVPK01\0')
+            self.assertEqual(data[28:60],bytes(32))
+            self.assertEqual(int.from_bytes(data[20:24],'little'),1)
+            self.run_harness(self.compile(tmp,DECODE,True),directory/'built-in.mav')
     def test_usb_export_busy_retry_and_exact_range_eof(self):
         data=bytes(range(256))*32
         class Board:
@@ -181,8 +197,7 @@ class AvatarClips(unittest.TestCase):
                 clips.convert(directory,directory/'output.mav',['idle'],240,16,'ffmpeg')
 
     def test_bounded_identity_variant_fields(self):
-        cjson=ROOT/'managed_components/espressif__cjson/cJSON'
-        if not (cjson/'cJSON.c').exists():self.skipTest('Configure IDF to fetch pinned cJSON')
+        cjson=require_cjson(cjson_dir())
         harness=r"""
 #include "avatar_clip_refs.h"
 #include <assert.h>
@@ -190,14 +205,25 @@ class AvatarClips(unittest.TestCase):
 #include <string.h>
 int main(void) {
     avatar_clip_refs_t refs;
-    const char *good="{\"ok\":true,\"result\":{\"avatar\":{\"image_exists\":true,\"image_path\":\"workspace/a.webp\",\"assets_revision\":\"r1\",\"video_variants\":{\"idle\":\"workspace/idle.mp4\",\"working\":\"workspace/work.mp4\",\"secret\":\"ignored\"}}}}";
+#define AV "/api/gadget/identity/avatar?"
+#define STILL "\"image\":{\"light\":\"" AV "variant=base&media=image&appearance=light\"}"
+    const char *good="{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"" AV "variant=idle&media=video&appearance=light\",\"dark\":\"" AV "variant=idle&media=video&appearance=dark\"},\"working\":{\"dark\":\"" AV "variant=working&media=video&appearance=dark\"},\"secret\":\"ignored\"}}}}";
     assert(avatar_clip_refs_parse(good,strlen(good),&refs));
-    assert(!strcmp(refs.path[MUSE_CLIP_IDLE],"workspace/idle.mp4"));
-    assert(!refs.path[MUSE_CLIP_WAKING][0]);assert(!strcmp(refs.path[MUSE_CLIP_WORKING],"workspace/work.mp4"));
-    const char *missing="{\"ok\":true,\"result\":{\"avatar\":{\"image_exists\":true,\"image_path\":\"a.webp\",\"video_variants\":{\"idle\":42}}}}";
+    assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
+    assert(!refs.path[MUSE_CLIP_WAKING][0]);assert(!strcmp(refs.path[MUSE_CLIP_WORKING],AV "variant=working&media=video&appearance=dark"));
+    /* Renditions are for stills: clips stay as given, the identity asks for the still's WebP copy, and
+     * the pack binding hashes the still's own URL (avatar_identity_source_len), as avatar sync's does. */
+    const char *copies="{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{" STILL ",\"still_renditions\":{\"sizes\":[128,256,512],\"formats\":[\"webp\",\"jpeg\"]},\"video_variants\":{\"idle\":{\"light\":\"" AV "variant=idle&media=video&appearance=light\"}}}}}";
+    assert(avatar_clip_refs_parse(copies,strlen(copies),&refs));
+    assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
+    assert(!strcmp(refs.identity.path,AV "variant=base&media=image&appearance=light&size=512&format=webp"));
+    assert(avatar_identity_source_len(refs.identity.path)==strlen(AV "variant=base&media=image&appearance=light"));
+    const char *missing="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":42}}}}";
     assert(!avatar_clip_refs_parse(missing,strlen(missing),&refs));
+    const char *file="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"workspace/idle.mp4\"}}}}}";
+    assert(!avatar_clip_refs_parse(file,strlen(file),&refs));
     char large[1024],path[514];memset(path,'a',512);path[512]=0;
-    snprintf(large,sizeof(large),"{\"ok\":true,\"result\":{\"avatar\":{\"image_exists\":true,\"image_path\":\"a.webp\",\"video_variants\":{\"idle\":\"%s\"}}}}",path);
+    snprintf(large,sizeof(large),"{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"" AV "%s\"}}}}}",path);
     assert(!avatar_clip_refs_parse(large,strlen(large),&refs));
     assert(!avatar_clip_refs_parse("{}[]",4,&refs));
     puts("PASS bounded identity animation references and missing variants");

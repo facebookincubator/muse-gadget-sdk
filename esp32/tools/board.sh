@@ -26,6 +26,8 @@
 #              M5Stack CoreMatrix (ESP32-C61) with a 16x16 LED matrix status
 #   esp32-2432s028
 #              ESP32-2432S028 Cheap Yellow Display with a 240x320 status screen
+#   olighker-esp32-aio-01-epd420-4c-muse
+#              OLIGHKER display-only ESP32 with a 400x300 four-ink e-paper
 #   sensecap-indicator
 #              Seeed SenseCAP Indicator (ESP32-S3) with a 4 inch display
 #   home-assistant-voice
@@ -60,7 +62,7 @@
 # matching serial port, if there is exactly one.
 set -euo pipefail
 
-usage() { sed -n '16,60p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '16,62p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage ;; esac
@@ -100,7 +102,7 @@ case "$BOARD" in
     # The C61's own USB-Serial-JTAG.
     PORTS="/dev/cu.usbmodem* /dev/ttyACM*"
     ;;
-  esp32-2432s028)
+  esp32-2432s028|olighker-esp32-aio-01-epd420-4c-muse)
     TARGET=esp32
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     # CH340 bridge.

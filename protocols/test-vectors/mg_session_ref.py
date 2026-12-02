@@ -2651,7 +2651,7 @@ class ProofGateDevice(GatedDevice):
         if what == "press" and self.update_prompt() == "confirm":
             self.updates.event("press")   # the update's own prompt takes the press: that upload, nothing else
             return []
-        if what == "injected_press":   # a console or Nordic UART word, or a scripted tap: it confirms nothing
+        if what == "injected_press":   # a Nordic UART word or a scripted tap: it confirms nothing
             if self.updates:
                 self.updates.event("injected_press")
             return []
@@ -2992,20 +2992,15 @@ def resetup_bad_takeover_exchange(encrypted: bool = False, drops_link: bool = Fa
     return r.ex
 
 
-def update_press_no_window_exchange() -> dict:
-    u = update_ref()
-    r = ProofGateRecorder("an update press opens no window", "On a set-up gadget's release build the owner's press on "
-                          "an unproven link's update prompt confirms that prompt's upload and nothing else: it opens "
-                          "no window, so an injected tap from that link confirms nothing, and a re-setup prompt it "
-                          "raises stays unconfirmed.", proof=False, talk_key_only=False)
-    r.smp(u.UPLOAD_0, "an unproven link's image upload: rc 10, the update prompt shows")
-    r.event("press", "the owner's physical press: confirms that upload")
-    r.smp(u.UPLOAD_0, "the retry: rc 0, the confirmed upload")
-    r.smp(u.UPLOAD_OTHER_0, "another image's upload: rc 10, not covered (no prompt yet: the last showed under 10 s "
-          "ago)")
-    r.event("injected_press", "an injected confirm tap from that link: nothing")
-    r.event("resetup_request", "the same link raises a re-setup prompt (hello 1): it shows")
-    r.event("injected_press", "an injected tap: the re-setup prompt stays, unconfirmed")
+def resetup_injected_press_exchange() -> dict:
+    r = ProofGateRecorder("an injected tap never confirms a re-setup", "On a set-up gadget's release build a Nordic "
+                          "UART word or a scripted tap confirms nothing while a re-setup prompt is up: the prompt "
+                          "stays, and the owner's physical press then confirms it. (The wired console is physical "
+                          "access: its key press isn't injected.)")
+    r.event("resetup_request", "a re-setup hello (1): the prompt shows")
+    r.event("injected_press", "an injected tap: nothing, the prompt stays")
+    r.event("injected_press", "another: still nothing")
+    r.event("press", "a physical press: confirms hello 1")
     return r.ex
 
 
@@ -3064,8 +3059,9 @@ def proof_gate_section() -> dict:
                        "way round; an exchange without the flag holds for both. An smp step is an SMP v1 request to "
                        "the update gate of mg-update-v2.json (mg_update_ref.py's model) with the rc it answers and "
                        "update_prompt after it (none or confirm); a press while the update prompt shows answers only "
-                       "that prompt's upload. Event injected_press is a console or Nordic UART word or a scripted "
-                       "tap: it confirms neither prompt.",
+                       "that prompt's upload. Event injected_press is a Nordic UART word or a scripted tap: it "
+                       "confirms neither prompt (the wired console is physical access, so its key press isn't "
+                       "injected).",
         "resetup_prompt_ms": RESETUP_PROMPT_MS,
         "setup_mode_ms": SETUP_MODE_MS,
         "exchanges": [gate_hid_key_exchange(), gate_skills_exchange(), gate_haptics_exchange(), gate_open_exchange(),
@@ -3073,7 +3069,7 @@ def proof_gate_section() -> dict:
                       resetup_prompt_dismiss_drops_link_exchange(), resetup_prompt_two_connections_exchange(),
                       resetup_bad_takeover_exchange(), resetup_bad_takeover_exchange(encrypted=True),
                       resetup_bad_takeover_exchange(drops_link=True),
-                      resetup_bad_takeover_exchange(encrypted=True, drops_link=True), update_press_no_window_exchange(),
+                      resetup_bad_takeover_exchange(encrypted=True, drops_link=True), resetup_injected_press_exchange(),
                       resetup_prompt_exempt_exchange(), resetup_talk_key_exchange(),
                       resetup_talk_key_only_exchange(),
                       setup_mode_ends_exchange(), first_setup_talk_key_exchange(),
@@ -3211,18 +3207,13 @@ class LatchesPressAfterBadTakeover(ProofGateDevice):
         return super().event(what, ms, source, conn, key, invalid)
 
 
-class UpdatePressOpensWindow(ProofGateDevice):
-    """Lets the update-confirm press open the link's other words, so an injected tap then counts as a press: must
-    fail the section."""
-
-    window = False
+class InjectedPressConfirmsResetup(ProofGateDevice):
+    """Takes an injected press as a physical one while a re-setup prompt is up: must fail the section."""
 
     def event(self, what: str, ms: int = 0, source: str = None, conn: int = 1, key: str = None,
               invalid: bool = False) -> list:
-        if what == "press" and self.update_prompt() == "confirm":
-            self.window = True
-        elif what == "injected_press" and self.window:
-            what, key = "press", None
+        if what == "injected_press" and self.prompt is not None:
+            what = "press"
         return super().event(what, ms, source, conn, key, invalid)
 
 
@@ -3237,7 +3228,7 @@ def check_proof_gates(section: dict) -> list:
     bad = replay_proof_gates(section)
     for mutant in (UngatedDevice, UnlimitedPromptDevice, RefusesWhilePromptUp, TakeoverAcrossConnections,
                    PromptsDuringOthersSetup, TalkKeyConfirmsResetup, ResetupOutsideSetupMode, SetupModeNeverEnds,
-                   LatchesPressAfterBadTakeover, UpdatePressOpensWindow):
+                   LatchesPressAfterBadTakeover, InjectedPressConfirmsResetup):
         if not replay_proof_gates(section, mutant):
             bad.append(f"{mutant.__name__} passes proof_gates")
     return bad

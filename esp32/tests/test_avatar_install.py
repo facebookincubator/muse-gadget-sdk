@@ -18,9 +18,12 @@ have (and the one before it) as they were. Runs the real host checks on small
 test renderers (flat squares, not anyone's avatar), with a fake board."""
 
 import argparse
+import fnmatch
 import hashlib
+import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +39,84 @@ sys.path.insert(0, str(ROOT / "tools" / "muse"))
 
 import avatar  # noqa: E402
 import chat  # noqa: E402
+
+
+class CheckedOnce:
+    """avatar's subprocess module in these tests, except that a renderer's host check isn't repeated: its two builds
+    (plain and under the sanitizers) and its run through every animation, about 2,100 frames, which takes seconds
+    under ASan. The tests check a handful of renderers over and over, and the same code gives the same answer, so
+    each distinct renderer is built and run once, for real; a later check of it gets those results, with their
+    messages naming that check's files.
+
+    What a key assumes: a build's result depends only on its command (less the source and output names), its
+    working directory, the bytes of its .c sources and its other arguments to run, so a header a check changes
+    without changing a .c file isn't seen (avatar.host_check builds in esp32/ against the tree's own headers, which
+    no test changes); a run's result depends only on the build it runs and its arguments. A test that needs a
+    fresh build or run must use another renderer, or bypass the cache (avatar.subprocess = subprocess)."""
+
+    def __init__(self):
+        self.seen = {}   # key -> (the result, the files it named)
+        self.exes = {}   # a build's output -> (its key, its sources)
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    def run(self, cmd, *args, **kwargs):
+        if "-o" in cmd:   # a build of a renderer
+            cwd = Path(kwargs.get("cwd") or ".")
+            exe = cmd[cmd.index("-o") + 1]
+            srcs = [c for c in cmd if c.endswith(".c")]
+            digest = hashlib.sha256(b"".join((cwd / c).read_bytes() + b"\0" for c in srcs)).hexdigest()
+            how = tuple(sorted((k, repr(v)) for k, v in kwargs.items() if k != "cwd"))
+            key = ("build", str(cwd.resolve()), tuple(c for c in cmd if c not in srcs and c != exe), digest, how)
+            self.exes[exe] = (key, srcs)
+            names = srcs + [exe]
+        else:             # a build's run through the animations
+            built = self.exes.get(cmd[0]) if cmd else None
+            if built is None:
+                return subprocess.run(cmd, *args, **kwargs)
+            how = tuple(sorted((k, repr(v)) for k, v in kwargs.items()))
+            key, srcs = ("run",) + built[0][1:] + (how,), built[1]
+            names = srcs + [cmd[0]]
+        if key not in self.seen:
+            self.seen[key] = (subprocess.run(cmd, *args, **kwargs), names)
+        p, was = self.seen[key]
+        out, err = p.stdout, p.stderr
+        for old, new in zip(was, names):   # its messages name this check's files
+            for a, b in {(old, new), (os.path.realpath(old), os.path.realpath(new))}:
+                out = out.replace(a, b) if isinstance(out, str) else out
+                err = err.replace(a, b) if isinstance(err, str) else err
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+REAL_RENDER = avatar.make_gifs.render
+PREVIEWS = {}   # renderer -> its previews: (name, bytes, frames)
+
+
+def render_once(src, out):
+    """make_gifs.render, made once per renderer (with Pillow it builds and runs the animations again)."""
+    key = Path(src).read_bytes()
+    if key not in PREVIEWS:
+        with tempfile.TemporaryDirectory() as d:
+            PREVIEWS[key] = [(os.path.basename(p), Path(p).read_bytes(), n) for p, n in REAL_RENDER(src, d)]
+    os.makedirs(out, exist_ok=True)
+    made = []
+    for name, data, n in PREVIEWS[key]:
+        Path(out, name).write_bytes(data)
+        made.append((os.path.join(out, name), n))
+    return made
+
+
+def setUpModule():
+    for target, name, value in ((avatar, "subprocess", CheckedOnce()), (avatar.make_gifs, "render", render_once)):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+    env = mock.patch.dict(os.environ)   # a build option left set in your shell doesn't reach the tests
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+    for var, _ in avatar.PROFILE_ENV:
+        os.environ.pop(var, None)
 
 
 def renderer(colour, body=""):
@@ -127,7 +208,7 @@ class Installing(unittest.TestCase):
         self.active = os.path.join(self.dir, "muse_pixel.c")
         for name, value in (("AVATAR_DIR", self.dir), ("AVATAR_SRC", self.active),
                             ("LAST_REPLY", os.path.join(self.dir, "last_reply.md")),
-                            ("BUILD_LOG", os.path.join(self.tmp, "build_{}.log")),   # not your real log
+                            ("LAST_BUILD_LOG", os.path.join(self.dir, "last_build.log")),
                             ("DEFAULT_SRC", os.path.join(self.tmp, "default_muse_pixel.c"))):
             patcher = mock.patch.object(avatar, name, value)
             patcher.start()
@@ -248,7 +329,9 @@ class FirmwareBuild(unittest.TestCase):
         built = Path(avatar_c).read_text() if os.path.exists(avatar_c) else None
         self.calls.append((args, root, built))
         if args[0] == "build":
-            Path(avatar.BUILD_LOG.format(args[1])).write_text(self.log)
+            log = Path(avatar.build_log(args[1], root))   # in the copy's build directory, as board.sh writes it
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(self.log)
             if self.result[0] and self.image:
                 b = os.path.join(root, avatar.build_dir(args[1], root))
                 os.makedirs(b, exist_ok=True)
@@ -277,6 +360,7 @@ class FirmwareBuild(unittest.TestCase):
         with self.assertRaises(avatar.Stop):
             avatar.make_avatar(None, "s3", fenced(GOOD_B))
         self.assertUntouched()
+        self.assertEqual(Path(avatar.LAST_BUILD_LOG).read_text(), self.log)   # the whole log outlives the copy
 
     def test_a_failed_rounds_tree_goes_at_once(self):
         self.result = (False, "failed")
@@ -296,8 +380,11 @@ class FirmwareBuild(unittest.TestCase):
 
     def test_firmware_build_errors_name_your_avatar_not_the_copy(self):
         root = os.path.join(self.tmp, "work", "esp32")
-        Path(avatar.BUILD_LOG.format("s3")).write_text(
-            f"{root}/components/muse/avatar/muse_pixel.c:12:5: error: oops\n  x\n  ^\n")
+        os.makedirs(os.path.join(root, "tools", "muse"))
+        shutil.copyfile(ROOT / "tools" / "muse" / "board.sh", os.path.join(root, "tools", "muse", "board.sh"))
+        log = Path(avatar.build_log("s3", root))
+        log.parent.mkdir(parents=True)
+        log.write_text(f"{root}/components/muse/avatar/muse_pixel.c:12:5: error: oops\n  x\n  ^\n")
         self.assertEqual(avatar.build_errors("s3", root).splitlines()[0],
                          "components/muse/avatar/muse_pixel.c:12:5: error: oops")
 
@@ -326,9 +413,13 @@ class FirmwareBuild(unittest.TestCase):
     def test_a_firmware_build_error_elsewhere_leaves_yours(self):
         self.result = (False, "failed")
         self.log = "main/app.c:1:1: error: unrelated\n"
-        with self.assertRaises(avatar.Stop):
+        with self.assertRaises(avatar.Stop) as stop:
             avatar.make_avatar(None, "s3", fenced(GOOD_B))
         self.assertUntouched()
+        # The copy that built is gone; its log stays, yours alone, and the message names it.
+        self.assertIn(f"See {avatar.rel(avatar.LAST_BUILD_LOG)}.", str(stop.exception))
+        self.assertEqual(Path(avatar.LAST_BUILD_LOG).read_text(), self.log)
+        self.assertEqual(os.stat(avatar.LAST_BUILD_LOG).st_mode & 0o777, 0o600)
 
 
 class SameConfiguration(unittest.TestCase):
@@ -342,6 +433,8 @@ class SameConfiguration(unittest.TestCase):
         (self.root / "tools/muse").mkdir(parents=True)
         shutil.copyfile(ROOT / "tools/muse/board.sh", self.root / "tools/muse/board.sh")
         (self.root / "components/muse").mkdir(parents=True)
+        for d in avatar.SDK_DIRS:
+            Path(self.tmp, d).mkdir()
         self.src = Path(self.tmp, "muse_pixel.c")
         self.src.write_text(GOOD_B)
         self.seen = {}
@@ -385,18 +478,67 @@ class SameConfiguration(unittest.TestCase):
         self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_build_dirs_follow_board_sh(self):
-        # board.sh adds -video, -mirror, then -bench; an empty variable is unset to it.
+        # board.sh adds each option's suffix in its own order; an empty variable is unset to it.
         for env, suffix in (({}, ""), ({"MUSE_BENCH": "1"}, "-bench"), ({"MUSE_VIDEO": "1"}, "-video"),
                             ({"MUSE_MIRROR": "1"}, "-mirror"),
                             ({"MUSE_VIDEO": "1", "MUSE_BENCH": "1"}, "-video-bench"),
                             ({"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}, "-video-mirror-bench"),
-                            ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": ""}, "")):
+                            ({"MUSE_WAKEWORD": "1"}, "-wakeword"), ({"MUSE_CAMERA": "1"}, "-camera"),
+                            ({"MUSE_APPS": "1"}, "-apps"), ({"MUSE_HID": "1"}, "-hid"),
+                            ({"MUSE_POWER_TEST": "1"}, "-power-test"),
+                            ({"MUSE_CAMERA": "1", "MUSE_WAKEWORD": "1", "MUSE_HID": "1", "MUSE_APPS": "1",
+                              "MUSE_MIRROR": "1"}, "-camera-wakeword-hid-apps-mirror"),
+                            ({"MUSE_VIDEO": "", "MUSE_MIRROR": "", "MUSE_BENCH": "", "MUSE_WAKEWORD": ""}, ""),
+                            ({"MUSE_BENCH": "0"}, ""), ({"MUSE_VIDEO": "1", "MUSE_BENCH": "0"}, "-video")):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
-                for var in ("MUSE_VIDEO", "MUSE_MIRROR", "MUSE_BENCH"):
-                    if var not in env:
-                        os.environ.pop(var, None)
                 self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + suffix)
                 self.assertEqual(avatar.build_dir("echoear"), "build-muse-ostb-echoear-2st" + suffix)
+
+    def test_profile_env_follows_board_sh(self):
+        # board.sh's own build directory code, run in bash with every combination of the options it or avatar.py
+        # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
+        # A new or dropped option, or a change in a suffix, its order or what turns it on, fails here.
+        board = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        start = board.index('defaults="sdkconfig.defaults;')
+        code = board[start:re.compile(r"^log=", re.M).search(board, start).start()]
+        names = sorted(set(re.findall(r"\$\{(MUSE_\w+)", code)) | {var for var, _ in avatar.PROFILE_ENV})
+        (self.root / "devices").mkdir()
+        for overlay in set(re.findall(r"sdkconfig\.muse-\$(?:power_)?profile-([\w-]+)", code)):
+            (self.root / "devices" / f"sdkconfig.muse-x-{overlay}").touch()   # board x has every overlay
+        cases = [{n: "1" for n, on in zip(names, bits) if on} for bits in itertools.product((0, 1), repeat=len(names))]
+        cases += [{n: v} for n in names for v in ("0", "")]
+        script = ("set -u\nb() {\nB=build-muse-x; profile=x; board=x\n" + code + 'echo "$B"\n}\n'
+                  f"while read -r line; do (unset {' '.join(names)}; for a in $line; do export \"$a\"; done; b) "
+                  "2>/dev/null || echo -; done\n")
+        lines = "".join(" ".join(f"{k}={v}" for k, v in env.items()) + "\n" for env in cases)
+        out = subprocess.run(["bash", "-c", script], input=lines, cwd=self.root, env={"PATH": os.environ["PATH"]},
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(len(out), len(cases))
+        for env, b in zip(cases, out):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                if b == "-":   # board.sh refuses it (power-test with video, say): there's no build to find
+                    self.assertGreater(len(env), 1, "board.sh refuses an option on its own")
+                    continue
+                self.assertEqual(avatar.build_dir("s3"), "build-muse-waveshare-s3-175c" + b[len("build-muse-x"):])
+
+    def test_only_muse_bench_1_is_the_bench_build(self):
+        # board.sh itself: MUSE_BENCH=0 (or empty) adds no bench overlay or -bench directory; 1 does. Its bench block
+        # and the power-test check, run in bash.
+        board = (ROOT / "tools" / "muse" / "board.sh").read_text()
+        block = re.search(r"^if [^\n]*MUSE_BENCH[^\n]*then[^\n]*\n[^\n]*-bench[^\n]*\nfi\n", board, re.M).group(0)
+        power = next(line for line in board.splitlines() if "power-test cannot be combined" in line)
+        script = 'B=build-muse-x; defaults=base\n' + block + 'echo "$B;$defaults"\n' + \
+                 '( ' + power.strip().replace("exit 2", "exit 7") + ' ) >/dev/null 2>&1; echo "power $?"\n'
+        for value, bench in ((None, False), ("", False), ("0", False), ("1", True)):
+            env = {k: v for k, v in os.environ.items() if k not in ("MUSE_BENCH", "MUSE_VIDEO")}
+            if value is not None:
+                env["MUSE_BENCH"] = value
+            with self.subTest(MUSE_BENCH=value):
+                out = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
+                lines = out.stdout.splitlines()
+                self.assertEqual(lines[0], "build-muse-x-bench;base;devices/sdkconfig.muse-bench" if bench
+                                 else "build-muse-x;base")
+                self.assertEqual(lines[1], "power 7" if bench else "power 0")
 
     def test_the_mirror_build_has_its_own(self):
         self.expect_dir = "build-muse-waveshare-s3-175c-mirror"
@@ -414,11 +556,9 @@ class SameConfiguration(unittest.TestCase):
     def test_the_flash_command_names_the_build_options(self):
         with mock.patch.dict(os.environ, {"MUSE_VIDEO": "1", "MUSE_MIRROR": "1", "MUSE_BENCH": "1"}):
             self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_VIDEO=1 MUSE_MIRROR=1 MUSE_BENCH=1 "))
-        with mock.patch.dict(os.environ, {}):
-            os.environ.pop("MUSE_VIDEO", None)
-            os.environ.pop("MUSE_MIRROR", None)
-            os.environ.pop("MUSE_BENCH", None)
-            self.assertNotIn("MUSE_", avatar.flash_command("s3", "PORT0"))
+        with mock.patch.dict(os.environ, {"MUSE_WAKEWORD": "1"}):
+            self.assertTrue(avatar.flash_command("s3", "PORT0").startswith("MUSE_WAKEWORD=1 "))
+        self.assertNotIn("MUSE_", avatar.flash_command("s3", "PORT0"))
 
     def test_without_a_build_of_yours_it_starts_from_the_defaults(self):
         self.expect_dir = "build-muse-waveshare-s3-175c"
@@ -430,20 +570,107 @@ class SameConfiguration(unittest.TestCase):
             avatar.build_dir("not-a-board")
 
 
+CMAKE_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|#[^\n]*|[^\s()"#]+')   # a string, a comment or a bare word
+INCLUDE = re.compile(r'^\s*#\s*include\s*"(\.\./[^"]+)"', re.M)
+MANIFEST_PATH = re.compile(r'^\s*(?:override_)?path:\s*["\']?(\.\./[^"\'\s]*)', re.M)
+KCONFIG_SOURCE = re.compile(r'^\s*o?r?source\s+"(\.\./[^"]+)"', re.M)
+
+
+def outside_references(root):
+    """(file, path) for every path outside `root` (esp32/) that its build files name, resolved as CMake,
+    the component manager, Kconfig and the compiler resolve them: CMake files, idf_component.yml paths,
+    Kconfig sources and C/C++ includes that climb with ../. Only the parts of the tree a copy keeps are
+    read. A CMake ${VAR} set in the same file is followed; a path through any other variable (a foreach loop's,
+    say) is left out, though the directory it is built on is checked."""
+    root = Path(root)
+
+    def outside(d, rel):
+        path = Path(os.path.normpath(os.path.join(d, rel)))
+        return [] if path == root or root in path.parents else [path]
+
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [n for n in dirs if not any(fnmatch.fnmatch(n, p) for p in avatar.COPY_IGNORE)
+                   and Path(d, n) not in (root / "components" / "muse" / "avatar", root / "gifs")]
+        for name in files:
+            path = Path(d, name)
+            if name == "CMakeLists.txt" or name.endswith(".cmake"):
+                here = {v: d for v in ("CMAKE_CURRENT_LIST_DIR", "CMAKE_CURRENT_SOURCE_DIR", "COMPONENT_DIR")}
+                words = [t[1:-1] if t.startswith('"') else t for t in CMAKE_TOKEN.findall(path.read_text())
+                         if not t.startswith("#")]
+                for i, raw in enumerate(words):
+                    word = re.sub(r"\$\{(\w+)\}", lambda m: here.get(m.group(1), m.group(0)), raw)
+                    if i >= 2 and words[i - 2] in ("set", "get_filename_component") and "$" not in word:
+                        here[words[i - 1]] = word
+                    if (raw.startswith("../") or raw.startswith("${")) and "$" not in word \
+                            and (word.startswith("../") or os.path.isabs(word)):
+                        yield from ((path, p) for p in outside(d, word))
+                continue
+            pattern = (MANIFEST_PATH if name == "idf_component.yml" else KCONFIG_SOURCE if name.startswith("Kconfig")
+                       else INCLUDE if path.suffix in (".c", ".h", ".cc", ".cpp", ".hpp", ".S", ".inc") else None)
+            for m in pattern.finditer(path.read_text(errors="replace")) if pattern else ():
+                yield from ((path, p) for p in outside(d, m.group(1)))
+
+
 class TreeCopy(unittest.TestCase):
     def test_the_copy_leaves_out_builds_downloads_and_your_avatar(self):
         with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp, "esp32")
+            src = Path(tmp, "sdk", "esp32")
             for rel in ("main/app.c", "components/muse/muse_ui.c", "build-muse-x/app.bin", "managed_components/c/x",
                         "dependencies.lock", "components/muse/avatar/muse_pixel.c",
-                        "components/muse/avatar/muse_pixel.c.prev", "tmp/x", ".cache/clangd/x", "gifs/idle.gif"):
+                        "components/muse/avatar/muse_pixel.c.prev", "tmp/x", ".cache/clangd/x", "gifs/idle.gif",
+                        "../protocols/mgcommands.h", "../portable/s/src/s.c", "../xplat/tinyh264/src/h.c",
+                        "../xplat/tests/build/h.o", "../protocols/__pycache__/x.pyc", "../linux/src/x.py"):
                 Path(src, rel).parent.mkdir(parents=True, exist_ok=True)
                 Path(src, rel).write_text(rel)
             with mock.patch.object(avatar, "ROOT", str(src)), \
                     mock.patch.object(avatar, "AVATAR_DIR", os.path.join(tmp, "elsewhere")):
                 dest = avatar.copy_tree(os.path.join(tmp, "copy"))
-            got = sorted(str(p.relative_to(dest)) for p in Path(dest).rglob("*") if p.is_file())
-            self.assertEqual(got, ["components/muse/muse_ui.c", "main/app.c"])
+            out = Path(tmp, "copy")
+            self.assertEqual(dest, str(out / "esp32"))
+            got = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
+            self.assertEqual(got, ["esp32/components/muse/muse_ui.c", "esp32/main/app.c", "portable/s/src/s.c",
+                                   "protocols/mgcommands.h", "xplat/tinyh264/src/h.c"])
+
+    def test_a_tree_without_the_sdk_beside_it_stops_before_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "esp32")
+            Path(src, "main").mkdir(parents=True)
+            Path(tmp, "protocols").mkdir()
+            with mock.patch.object(avatar, "ROOT", str(src)), self.assertRaises(avatar.Stop) as stop:
+                avatar.copy_tree(os.path.join(tmp, "copy"))
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("portable/, xplat/", str(stop.exception))
+            self.assertFalse(Path(tmp, "copy").exists())
+
+    def test_the_copy_has_every_path_outside_esp32_the_build_names(self):
+        # The firmware's build files, read as the build reads them: each path they name outside esp32/ is in a
+        # copy at the same place, and each directory the copy brings is one the build names.
+        refs = list(outside_references(ROOT))
+        sdk = ROOT.parent
+
+        def files(top, rel):   # every file a GLOB or GLOB_RECURSE of rel can match under top, at any depth
+            return sorted(p.relative_to(top) for p in (top / rel.parent).rglob(rel.name))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(avatar.copy_tree(tmp)).parent
+            for f, path in refs:
+                with self.subTest(file=str(f.relative_to(ROOT)), path=str(path)):
+                    rel = path.relative_to(sdk)   # inside the SDK checkout
+                    if "*" in rel.name:
+                        self.assertTrue(files(sdk, rel))
+                        self.assertEqual(files(copy, rel), files(sdk, rel))
+                    else:
+                        self.assertTrue((copy / rel).exists())
+        self.assertEqual({p.relative_to(sdk).parts[0] for _, p in refs}, set(avatar.SDK_DIRS))
+
+    @unittest.skipUnless(os.environ.get("IDF_PATH") and shutil.which("idf.py"),
+                         "configuring a copy needs ESP-IDF (IDF_PATH, idf.py)")
+    def test_a_copy_configures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = avatar.copy_tree(tmp)
+            r = subprocess.run(["idf.py", "-B", "build", "-DSDKCONFIG=build/sdkconfig", "reconfigure"], cwd=root,
+                               capture_output=True, text=True, timeout=840)   # inside CI's 900 s cap
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-4000:])
 
 
 DRIVER = textwrap.dedent("""
@@ -523,6 +750,16 @@ class KeptBuild(unittest.TestCase):
         for a in argv:
             setattr(ap, a, True)
         avatar.run(ap)
+
+    def test_the_power_diagnostic_is_refused(self):
+        # Its firmware never starts the avatar: nothing is built or flashed, and your avatar stays.
+        with mock.patch.dict(os.environ, {"MUSE_POWER_TEST": "1"}), self.assertRaises(avatar.Stop) as stop:
+            self.run_tool()
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("MUSE_POWER_TEST", str(stop.exception))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.active_text(), GOOD_A)
+        self.assertFalse(os.path.exists(avatar.kept_dir("s3")))
 
     def test_no_flash_keeps_the_checked_build_and_says_how_to_flash_it(self):
         self.run_tool("no_flash")

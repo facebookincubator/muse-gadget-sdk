@@ -1456,9 +1456,7 @@ def test_acknowledgement_requires_a_response_object(response):
 
 
 def test_the_websocket_upgrade_uses_the_filtered_tls_context(monkeypatch):
-    import websockets.asyncio.client
-
-    from musegadget import tls
+    from musegadget import link_client, tls
 
     context, seen = object(), {}
 
@@ -1467,7 +1465,7 @@ def test_the_websocket_upgrade_uses_the_filtered_tls_context(monkeypatch):
         return "ws"
 
     monkeypatch.setattr(tls, "client_context", lambda: context)
-    monkeypatch.setattr(websockets.asyncio.client, "connect", connect)
+    monkeypatch.setattr(link_client, "_connect_within_origin", lambda: connect)
 
     async def scenario():
         session = LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="tok",

@@ -33,7 +33,7 @@ place.
 | [`test-vectors/mg-skills-v2.json`](test-vectors/mg-skills-v2.json) | Legacy skills exchanges byte for byte, from [`test-vectors/mg_skills_ref.py`](test-vectors/mg_skills_ref.py). |
 | [`test-vectors/mg-haptic-v1.json`](test-vectors/mg-haptic-v1.json) | Haptics scenarios: device_action packets and local events against the device's answers and its motor (mgcommands.h, Haptics). |
 | [`test-vectors/mg-framed-v1.json`](test-vectors/mg-framed-v1.json) | Framed Data exchanges (a video stream and audio playback sharing the Data characteristic), from [`test-vectors/mg_framed_ref.py`](test-vectors/mg_framed_ref.py). |
-| [`test-vectors/mg-update-v2.json`](test-vectors/mg-update-v2.json) | Bluetooth firmware update exchanges over SMP (the confirm press on a release build), from [`test-vectors/mg_update_ref.py`](test-vectors/mg_update_ref.py). |
+| [`test-vectors/mg-update-v2.json`](test-vectors/mg-update-v2.json) | Bluetooth firmware updates over SMP: the one confirm press a link without the token proof needs on a release gadget, set up or not (rc 10 while the gadget asks, rc 0 after the press, rc 11 on a timeout or cancel) and the cases that need no press, from [`test-vectors/mg_update_ref.py`](test-vectors/mg_update_ref.py) (standard library only; run it to check the file). |
 
 Each reference checks its vectors when run with no argument
 (`python3 protocols/test-vectors/mg_session_ref.py`) and regenerates them
@@ -180,10 +180,12 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   touch gadgets one tap on the on-screen Confirm disc ("Pair with Muse",
   "Tap to pair"), whose hit area is generous (the disc, its ring and a
   margin of 10 % of the screen's size around them); a tap elsewhere does
-  nothing. No hold, no minimum or maximum press time, no check of when the
-  press began, and no timer on the gadget's prompt: it stays up until the
-  press, a dismiss, or the phone gives up (`pairing_ready`'s
-  `confirm_timeout_seconds` is the phone's give-up time).
+  nothing. No hold, no minimum or maximum press time, and no timer on the
+  prompt: it stays up until the press, a dismiss, or the phone gives up
+  (`pairing_ready`'s `confirm_timeout_seconds` is the phone's give-up time).
+  A key or touch that went down before the setup, re-setup or update prompt
+  showed never confirms it, not even at its release; the next press does.
+  It's an order check with no timing.
   `pairing_confirmed` goes out only after that press, which counts only once
   the encrypted `confirm_required` went out; a press with nothing armed
   confirms nothing (it's the gadget's normal input then), set up or not.
@@ -279,7 +281,9 @@ Known limits:
   it, so the owner can only dismiss it.
 - Firmware updates: on a release build, a Bluetooth update from a link
   without a matched proof takes one physical confirm press on the gadget,
-  set up or not (after Forget too). The press binds to the upload that
+  set up or not (after Forget too). A key or touch that went down before
+  the update prompt showed never confirms it, not even at its release; the
+  next press does. It's an order check with no timing. The press binds to the upload that
   asked for it (its length and whole-image SHA-256) for 600 s, across link
   drops; a cancel answers rc 11 once and binds nothing; the prompt shows at
   most once per 10 s per connection. On a
