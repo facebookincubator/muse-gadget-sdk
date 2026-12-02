@@ -250,17 +250,37 @@ static bool ctlq_room(const mg_ctlq_t *q, unsigned recs, size_t bytes)
     return q->n + recs <= MG_CTLQ_MAX && (size_t)q->used + 2 * recs + bytes <= sizeof(q->buf);
 }
 
+/* An in-line command's answer (p->inl) the outbox can't take now: kept, in order (inlq). */
+static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
+{
+    if (p->inlq.n >= MG_INLQ_MAX || n > MG_INLQ_MSG) {
+        p->inlq.dropped++;   /* never expected */
+        return false;
+    }
+    unsigned i = (p->inlq.head + p->inlq.n) % MG_INLQ_MAX;
+    memcpy(p->inlq.msg[i], d, n);
+    p->inlq.len[i] = (uint8_t)n;
+    p->inlq.n++;
+    return true;
+}
+
 static bool send_control(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     mg_ctlq_t *q = &p->ctlq;
     if (!p->connected) {
         return false;
     }
+    if (p->inl && p->inlq.n) {
+        return inl_keep(p, d, n);   /* behind the in-line answers already kept */
+    }
     bool fits = n <= link_max(p);
     if (fits && ctlq_flush(p) && send_control_now(p, d, n)) {
         return true;
     }
     if (!ctlq_room(q, 1, n)) {
+        if (p->inl) {
+            return inl_keep(p, d, n);   /* it can't wait as a command: its answer waits instead */
+        }
         q->dropped++;   /* on the console's status line (never expected) */
         return false;
     }
@@ -320,6 +340,21 @@ void mg_proto_control_sent(mg_proto_t *p)
 static bool send_data(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     return raw(p, MG_CH_DATA, d, n);
+}
+
+/* The kept in-line answers into the outbox, in order, as it has room. True when none is left. */
+static bool inlq_out(mg_proto_t *p)
+{
+    ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
+    while (p->inlq.n && p->connected && ctlq_room(&p->ctlq, 1, p->inlq.len[p->inlq.head])) {
+        bool inl = p->inl;
+        p->inl = false;
+        send_control(p, p->inlq.msg[p->inlq.head], p->inlq.len[p->inlq.head]);
+        p->inl = inl;
+        p->inlq.head = (uint8_t)((p->inlq.head + 1) % MG_INLQ_MAX);
+        p->inlq.n--;
+    }
+    return !p->inlq.n;
 }
 
 #define MG_ERROR_LEN 5
@@ -430,7 +465,6 @@ void mg_capture_meter_level(const mg_capture_meter_t *m, uint32_t rate_hz, mg_ca
 /* ---- client commands held while replies wait (mg_cmdq_t, mg_proto.h) ------ */
 
 static void command(mg_proto_t *p, const uint8_t *d, size_t n);
-static bool tp_answers_out(mg_proto_t *p);
 
 /* Never held: a token proof and the device session's messages answer through outboxes of their own, and the
  * commands applied in line with the Data writes (mg_proto_host_command) mustn't wait while that Data goes ahead. */
@@ -456,31 +490,50 @@ static void cmdq_run(mg_proto_t *p)
     while (q->n && !p->ctlq.n && p->connected) {
         uint8_t m[MG_CMDQ_BYTES];
         size_t len = q->buf[0];
-        memcpy(m, q->buf + 1, len);
-        q->used = (uint16_t)(q->used - (1 + len));
-        memmove(q->buf, q->buf + 1 + len, q->used);
+        uint32_t seq;
+        memcpy(&seq, q->buf + 1, 4);
+        memcpy(m, q->buf + 5, len);
+        q->used = (uint16_t)(q->used - (5 + len));
+        memmove(q->buf, q->buf + 5 + len, q->used);
         q->n--;
+        uint32_t was = p->in_seq;
+        p->in_seq = seq;   /* as it arrived */
         command(p, m, len);
+        p->in_seq = was;
     }
     q->running = false;
 }
 
+/* Runs a client's Control command, seq its arrival, inl if it applies in line with the Data. */
+static void command_now(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t seq, bool inl)
+{
+    uint32_t was = p->in_seq;
+    bool was_inl = p->inl;
+    p->in_seq = seq;
+    p->inl = inl;
+    command(p, d, n);
+    p->in_seq = was;
+    p->inl = was_inl;
+}
+
 /* A client's Control command: now, or after the replies already waiting. */
-static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n)
+static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t seq)
 {
     mg_cmdq_t *q = &p->cmdq;
+    bool inl = n && mg_proto_host_command(d, n);
     if (!n || cmd_never_held(d, n) || (!q->n && !p->ctlq.n)) {
-        command(p, d, n);
+        command_now(p, d, n, seq, inl);
         return;
     }
-    if (n > 0xFF || q->used + 1 + n > sizeof(q->buf)) {
+    if (n > 0xFF || q->used + 5 + n > sizeof(q->buf)) {
         q->direct++;
-        command(p, d, n);   /* best effort: never expected */
+        command_now(p, d, n, seq, false);   /* best effort: never expected */
         return;
     }
     q->buf[q->used] = (uint8_t)n;
-    memcpy(q->buf + q->used + 1, d, n);
-    q->used = (uint16_t)(q->used + 1 + n);
+    memcpy(q->buf + q->used + 1, &seq, 4);
+    memcpy(q->buf + q->used + 5, d, n);
+    q->used = (uint16_t)(q->used + 5 + n);
     q->n++;
     if (q->n > q->most) {
         q->most = q->n;
@@ -724,7 +777,7 @@ static bool capture_pump(mg_proto_t *p, bool worker)
     }
     bool replies = !ctlq_flush(p);   /* replies the stack refused: in order, as it takes them */
     if (!replies) {
-        replies = !tp_answers_out(p);   /* the throughput test's, kept for room (they never wait as commands) */
+        replies = !inlq_out(p);   /* the in-line commands' answers, kept for room (they never wait as commands) */
     }
     if (!replies) {
         if (worker) {
@@ -1402,7 +1455,10 @@ static void reset_connection(mg_proto_t *p)
     /* A held live turn outlives the link, for the clip queue (asked before its format goes). */
     bool keep_held = p->capq.held_turn && MG_HELD_TURN_DROP_QUEUES && mg_proto_held_turn_queueable(p);
     p->tp.mode = 0;   /* a throughput test ends with the connection, unreported */
-    p->tp.cdt_owed = p->tp.report_owed = p->tp.busy_owed = false;
+    p->tp.send_from = p->tp.send_to = 0;
+    p->inlq.n = p->inlq.head = 0;
+    p->in_seq = p->seq_hi = p->rx_seq = 0;
+    p->inl = false;
     p->stops_owed = 0;
     proof_reset(p);
     mg_token_proof_wipe(&p->proof_out, sizeof(p->proof_out));
@@ -2360,19 +2416,18 @@ static void stream_abort(mg_proto_t *p, bool notify)
     kick(p);
 }
 
-/* The client's selection names a stream that isn't on, the one starting or another: it selected ahead of
- * that stream's start (sent right behind it, the selector applied in line with the Data while the start
- * waited for the worker). A start keeps it. Every end moves Data off the stream it ends (rx_audio_ended,
- * video_end), so it's never a stale one. */
-static bool rx_selected_ahead(const mg_proto_t *p, uint8_t codec)
+/* The Control command being handled arrived after whatever last chose Data's route: its own rule may route
+ * Data. One that arrived earlier and ran later (it waited for the worker or behind replies) leaves a later
+ * choice, a selector sent right behind it say, alone. */
+static bool rx_mine(const mg_proto_t *p)
 {
-    uint8_t t = p->rx_type, codecs[MG_PLAY_CODECS_MAX];
-    size_t nc = p->cfg.play ? mg_play_codecs(codecs, sizeof(codecs)) : 0;
-    bool stream = t == codec || t == mg_data_type_video_h264 || t == mg_data_type_video_vp8 ||
-                  (t && memchr(codecs, t, nc));
-    bool on = (p->cfg.play && mg_play_active(p->cfg.play) && p->cfg.play->params.codec == t) ||
-              (p->video.active && p->video.codec == t);
-    return !p->framed && !p->rx_hold && stream && !on;
+    return !p->in_seq || p->in_seq > p->rx_seq;
+}
+
+static void rx_route(mg_proto_t *p, uint8_t type)
+{
+    p->rx_type = type;
+    p->rx_seq = p->in_seq ? p->in_seq : p->seq_hi;
 }
 
 static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
@@ -2448,7 +2503,6 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
         return;
     }
     mg_play_t *pl = p->cfg.play;
-    bool chosen = rx_selected_ahead(p, pp.codec);
     if (mg_play_active(pl)) {
         /* A new stream replaces one still playing, or playing out after
          * stop_streaming keep: that one's stop goes first (keep if it had
@@ -2473,10 +2527,8 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
     /* A second stream: Data stays with the first until change_data_type. After a device end that
      * left Data held, a start with video on keeps it held (the writes in flight are the ended
      * stream's, never the video's); alone, the new stream takes it. */
-    if (!p->framed && !(p->rx_hold && p->video.active)) {   /* framed stays framed across a new stream */
-        if (!chosen) {
-            p->rx_type = p->video.active ? p->video.codec : pp.codec;
-        }
+    if (!p->framed && !(p->rx_hold && p->video.active) && rx_mine(p)) {   /* framed stays framed across a new stream */
+        rx_route(p, p->video.active ? p->video.codec : pp.codec);
         p->rx_hold = false;
     }
     p->grant_limit = 0;   /* this stream's first buffer_update grants its credit */
@@ -2623,15 +2675,16 @@ static void video_send_stop(mg_proto_t *p)
 static void framed_check_end(mg_proto_t *p, bool audio_ending)
 {
     /* audio_ending: called as the playback ends, before its stop (mg_play_active is still true then). */
-    if (p->framed && !p->video.active && (audio_ending || !(p->cfg.play && mg_play_active(p->cfg.play)))) {
+    if (p->framed && !p->video.active && (audio_ending || !(p->cfg.play && mg_play_active(p->cfg.play))) &&
+        rx_mine(p)) {
         p->framed = false;
-        p->rx_type = mg_data_type_unknown;
+        rx_route(p, mg_data_type_unknown);
     }
 }
 
 static void rx_hold_start(mg_proto_t *p)
 {
-    p->rx_type = mg_data_type_unknown;
+    rx_route(p, mg_data_type_unknown);
     p->rx_hold = true;
     p->rx_hold_bytes = 0;
 }
@@ -2647,11 +2700,11 @@ static void video_end(mg_proto_t *p, bool device)
     if (p->cfg.play) {
         mg_play_anchor_drop(p->cfg.play);   /* the video stopping drops a pending anchor */
     }
-    if (p->rx_type == p->video.codec) {
+    if (p->rx_type == p->video.codec && rx_mine(p)) {
         if (device) {
             rx_hold_start(p);
         } else {
-            p->rx_type = p->cfg.play && mg_play_active(p->cfg.play) ? p->cfg.play->params.codec : 0;
+            rx_route(p, p->cfg.play && mg_play_active(p->cfg.play) ? p->cfg.play->params.codec : 0);
         }
     }
     muse_vstream_stop(p->cfg.vstream);
@@ -2835,17 +2888,14 @@ static void video_start(mg_proto_t *p, const uint8_t *a, size_t n)
     }
     /* A new stream replaces one that's on. Audio playback goes on beside it:
      * the client picks which one its Data writes carry with change_data_type
-     * (a selection made ahead of a start stays: rx_selected_ahead). */
-    bool chosen = rx_selected_ahead(p, vp.codec);
+     * (one it sent right behind this start, applied first, stays: rx_mine). */
     video_end(p, false);
     /* The ring tells a frame from noise by the codec's own start. */
     p->cfg.vstream->codec = vp.codec == mg_data_type_video_vp8 ? MUSE_VIDEO_CODEC_VP8 : MUSE_VIDEO_CODEC_H264;
     muse_vstream_start(p->cfg.vstream);
     bool audio_on = p->cfg.play && mg_play_active(p->cfg.play);
-    if (!p->framed && !(p->rx_hold && audio_on)) {   /* as an audio start does, after a device end */
-        if (!chosen) {
-            p->rx_type = audio_on ? p->cfg.play->params.codec : vp.codec;
-        }
+    if (!p->framed && !(p->rx_hold && audio_on) && rx_mine(p)) {   /* as an audio start does, after a device end */
+        rx_route(p, audio_on ? p->cfg.play->params.codec : vp.codec);
         p->rx_hold = false;
     }
     p->video.codec = vp.codec;
@@ -3255,11 +3305,11 @@ uint32_t mg_proto_rx_discarded(const mg_proto_t *p)
 static void rx_audio_ended(mg_proto_t *p, bool device)
 {
     mg_play_t *pl = p->cfg.play;
-    if (pl && p->rx_type == pl->params.codec) {
+    if (pl && p->rx_type == pl->params.codec && rx_mine(p)) {
         if (device) {
             rx_hold_start(p);
         } else {
-            p->rx_type = p->video.active ? p->video.codec : mg_data_type_unknown;
+            rx_route(p, p->video.active ? p->video.codec : mg_data_type_unknown);
         }
     }
     framed_check_end(p, true);
@@ -3961,8 +4011,11 @@ static void cmd_audio_queue(mg_proto_t *p, const uint8_t *a, size_t n)
             send_error(p, mg_command_audio_queue, mg_error_code_proof_required);
             return;
         }
-        if (p->live || mg_proto_capture_pending(p) || p->tp.mode == mg_throughput_test_send) {
-            /* Live push-to-talk (and what it still holds) wins over a download; a send test has Data. */
+        bool sending = p->tp.mode == mg_throughput_test_send ||
+                       (p->in_seq && p->in_seq > p->tp.send_from && p->in_seq < p->tp.send_to);
+        if (p->live || mg_proto_capture_pending(p) || sending) {
+            /* Live push-to-talk (and what it still holds) wins over a download; a send test running as it
+             * arrived has Data (its stop, applied in line, may have gone first). */
             send_error(p, mg_command_audio_queue, mg_error_code_busy);
             return;
         }
@@ -4034,48 +4087,22 @@ size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN])
     return 19;
 }
 
-/* The throughput test's answers into the reply outbox, as it has room: a send run's change_data_type first (its
- * packets wait for it), then the report, then the busy for a start that came while they waited. True when none is
- * left. A start and a stop apply in line with the Data whatever is waiting (mg_proto_host_command), so an answer
- * that finds no room waits here, not dropped. */
-static bool tp_answers_out(mg_proto_t *p)
-{
-    static const uint8_t cdt[2] = { mg_command_change_data_type, mg_data_type_throughput_test };
-    const mg_ctlq_t *q = &p->ctlq;
-    unsigned recs = p->tp.cdt_owed + p->tp.report_owed + p->tp.busy_owed;
-    if (!recs) {
-        return true;
-    }
-    ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
-    size_t bytes = (p->tp.cdt_owed ? sizeof(cdt) : 0) + (p->tp.report_owed ? MG_TP_REPORT_LEN : 0) +
-                   (p->tp.busy_owed ? MG_ERROR_LEN : 0);
-    if (p->connected && (!q->n || ctlq_room(q, recs, bytes))) {
-        if (p->tp.cdt_owed && send_control(p, cdt, sizeof(cdt))) {
-            p->tp.cdt_owed = false;
-        }
-        if (!p->tp.cdt_owed && p->tp.report_owed && send_control(p, p->tp.report, sizeof(p->tp.report))) {
-            p->tp.report_owed = false;
-        }
-        uint8_t busy[MG_ERROR_LEN];
-        error_msg(busy, mg_command_device_action, mg_error_code_busy);
-        if (!p->tp.cdt_owed && !p->tp.report_owed && p->tp.busy_owed && send_control(p, busy, sizeof(busy))) {
-            p->tp.busy_owed = false;
-        }
-    }
-    return !p->tp.cdt_owed && !p->tp.report_owed && !p->tp.busy_owed;
-}
-
-/* Ends the running test; with report, tells the client (kept until the outbox has room). */
+/* Ends the running test; with report, tells the client (kept until the outbox has room, as for a stop). */
 static void tp_finish(mg_proto_t *p, bool report)
 {
+    if (p->tp.mode == mg_throughput_test_send) {
+        p->tp.send_to = p->in_seq ? p->in_seq : p->seq_hi;
+    }
     if (p->tp.mode) {
         p->tp.last = p->tp.mode;
     }
     p->tp.mode = 0;
     if (report) {
-        mg_tp_report(&p->tp.c, p->tp.report);   /* a stop while one waits: the same counters, one report */
-        p->tp.report_owed = true;
-        tp_answers_out(p);
+        uint8_t m[MG_TP_REPORT_LEN];
+        bool inl = p->inl;
+        p->inl = true;
+        send_control(p, m, mg_tp_report(&p->tp.c, m));
+        p->inl = inl;
     }
 }
 
@@ -4235,11 +4262,6 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
     /* Open on every build, set up or not, with no token proof (mgcommands.h, throughput_test). */
     mg_play_t *pl = p->cfg.play;
     bool playing = pl && (pl->state == MG_PLAY_PREBUFFER || pl->state == MG_PLAY_PLAYING);
-    if (p->tp.cdt_owed || p->tp.report_owed || p->tp.busy_owed) {
-        p->tp.busy_owed = true;   /* busy until the last test's answers are out: this one after them */
-        tp_answers_out(p);
-        return;
-    }
     if (p->tp.mode || p->live || mg_proto_capture_pending(p) || p->audio_claimed || p->turn || playing) {
         send_error(p, mg_command_device_action, mg_error_code_busy);
         return;
@@ -4251,8 +4273,10 @@ static void cmd_device_action(mg_proto_t *p, const uint8_t *a, size_t n)
     p->tp.duration_ms = n >= 4 ? 1000u * (uint32_t)(a[2] | a[3] << 8) : 0;
     if (dir == mg_throughput_test_send) {
         p->transfer = false;
-        p->tp.cdt_owed = true;   /* its packets go once this is out */
-        tp_answers_out(p);
+        p->tp.send_from = p->in_seq ? p->in_seq : p->seq_hi;
+        p->tp.send_to = UINT32_MAX;
+        uint8_t m[2] = { mg_command_change_data_type, mg_data_type_throughput_test };
+        send_control(p, m, sizeof(m));   /* its packets go once this is out (inlq) */
         if (p->ops.play_kick) {
             p->ops.play_kick(p->ops.ctx);   /* wakes the worker to pump */
         }
@@ -4274,7 +4298,7 @@ static bool tp_pump(mg_proto_t *p)
         }
         mg_tp_fill(pkt, n, p->tp.seq);
         /* The change_data_type that names these packets, and the replies waiting before it, go first. */
-        if (!tp_answers_out(p) || !ctlq_flush(p) || !send_data(p, pkt, n)) {
+        if (!inlq_out(p) || !ctlq_flush(p) || !send_data(p, pkt, n)) {
             /* The stack is full: next time round, unless it has taken nothing for MG_TP_STALL_MS. */
             uint32_t since = p->tp.c.packets ? p->tp.c.last_ms : p->tp.start_ms;
             if (now_ms(p) - since >= MG_TP_STALL_MS) {
@@ -4473,7 +4497,7 @@ static void cmd_change_data_type(mg_proto_t *p, const uint8_t *d, size_t n)
     p->framed = type == mg_data_type_framed;
     p->framed_selects += p->framed;
     p->rx_switches += !p->framed;
-    p->rx_type = type;
+    rx_route(p, type);
 }
 
 /* ---- Live call subtitles (mg_command_subtitle) ---- */
@@ -4945,12 +4969,20 @@ bool mg_proto_host_command(const uint8_t *d, size_t n)
 
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len)
 {
+    mg_proto_write_at(p, ch, data, len, 0);
+}
+
+void mg_proto_write_at(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len, uint32_t seq)
+{
     if (!p->connected) {
         return;
     }
+    if (seq > p->seq_hi) {
+        p->seq_hi = seq;
+    }
     switch (ch) {
     case MG_CH_CONTROL:
-        command_in_order(p, data, len);   /* after the replies already waiting (mg_cmdq_t) */
+        command_in_order(p, data, len, seq);   /* after the replies already waiting (mg_cmdq_t) */
         break;
     case MG_CH_DATA:
         data_in(p, data, len);   /* stream audio, or throughput test data */

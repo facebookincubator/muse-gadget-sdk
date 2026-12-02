@@ -1433,8 +1433,11 @@ its constants.
   is empty, so one command's answer always fits; a token proof and the
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V
-  anchor, a flush, a throughput start or stop), whose answers are an error at
-  most and the throughput test's own, kept until the outbox has room. A live
+  anchor, a flush, a throughput start or stop), whose answers wait in order
+  for room (`inlq`). Each Control write carries its arrival
+  (`mg_proto_write_at`): a stream start the worker runs later leaves a
+  selector sent after it alone, and a `read_clip` that arrived during a send
+  test is busy even if the test's stop went first. A live
   turn's own frames (change_data_type, Data, stop_mic) pass queued replies,
   and button_down / button_up go at once when no capture control is queued;
   2 notification slots stay free while capturing (data_room; the stack's own

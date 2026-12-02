@@ -240,6 +240,7 @@ typedef struct {
     union {
         uint64_t start_unix_ms;
         void (*run)(void *arg);   /* EV_RUN: called with data, which it owns */
+        uint32_t seq;             /* EV_WRITE on Control: its arrival (mg_proto_write_at) */
     };
     uint8_t *data;
 } ev_t;
@@ -2772,6 +2773,10 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
      * hold the link fast as busy, and starts are actions of their own. */
     mg_ch_t ch = (mg_ch_t)(uintptr_t)arg;
     static uint8_t s_rx[MG_WRITE_MAX];   /* the host task is its only writer: Data and the commands in line with it */
+    /* Control writes numbered as they arrive: those run later on the worker leave Data's route to any chosen
+     * after them (mg_proto_write_at). The host task is its only writer. */
+    static uint32_t s_ctl_seq;
+    uint32_t seq = ch == MG_CH_CONTROL ? ++s_ctl_seq : 0;
     if (ch == MG_CH_DATA) {
         /*
          * Playback audio: straight into the ring, here on the host task, so
@@ -2803,7 +2808,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         uint16_t n = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, s_ctl, sizeof(s_ctl), &n) == 0 && n) {
             mg_lock();
-            mg_proto_write(&s_proto, ch, s_ctl, n);
+            mg_proto_write_at(&s_proto, ch, s_ctl, n, seq);
             mg_unlock();
             if (head[1] == mg_session_credentials_update) {
                 kick();   /* a whole pair is stored on the worker */
@@ -2829,14 +2834,15 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
          * writes and dropped them (the reply started clipped); here it applies between them, and its
          * buffer_update goes from the worker (mg_proto.c flush_update_owed). So must a throughput test's start
          * and stop: on the worker, a receive test missed the Data written right after its start. The worker
-         * still sends a send test's packets, its answers kept for room and any reply the stack refused.
-         * (mg_proto_host_command)
+         * still sends a send test's packets, the answers kept for room (inlq) and any reply the stack refused.
+         * Every Control write carries its arrival (seq): a start the worker runs later leaves a selector sent
+         * after it alone. (mg_proto_host_command)
          */
         uint16_t n = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, s_rx, sizeof(s_rx), &n) == 0 && n) {
             mg_lock();
-            mg_proto_write(&s_proto, ch, s_rx, n);
-            bool wake = s_proto.flush_update_owed || s_rx[0] == mg_command_device_action;
+            mg_proto_write_at(&s_proto, ch, s_rx, n, seq);
+            bool wake = s_proto.flush_update_owed || s_rx[0] == mg_command_device_action || s_proto.inlq.n;
             mg_unlock();
             if (wake) {
                 kick();
@@ -2853,7 +2859,8 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         free(buf);
         return BLE_ATT_ERR_UNLIKELY;
     }
-    ev_t ev = { .type = EV_WRITE, .ch = (uint8_t)(uintptr_t)arg, .len = n, .data = buf, .conn_gen = s_conn_gen };
+    ev_t ev = { .type = EV_WRITE, .ch = (uint8_t)(uintptr_t)arg, .len = n, .data = buf, .conn_gen = s_conn_gen,
+                .seq = seq };
     if (xQueueSend(s_events, &ev, 0) != pdTRUE) {
         free(buf);   /* the worker is swamped; like a lost write-without-response */
     }
@@ -5009,7 +5016,7 @@ static void worker(void *arg)
                     free(ev.data);
                     break;
                 }
-                mg_proto_write(&s_proto, (mg_ch_t)ev.ch, ev.data, ev.len);
+                mg_proto_write_at(&s_proto, (mg_ch_t)ev.ch, ev.data, ev.len, ev.seq);
                 if (mg_proto_take_ptt_cleared(&s_proto)) {
                     ESP_LOGI(TAG, "push-to-talk off: a new token proof (presses are gesture-only until it's valid "
                                   "and the client enables push-to-talk again)");

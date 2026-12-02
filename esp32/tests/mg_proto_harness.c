@@ -169,27 +169,31 @@ static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
 static struct {
     uint8_t d[32];
     size_t n;
+    uint32_t seq;
 } worker_q[8];
 static int worker_n;
+static uint32_t ctl_seq;   /* each Control write numbered as it arrives, as mg_ble does */
 
 static void ble_control_hex(mg_proto_t *p, const char *h)
 {
     uint8_t b[32];
     size_t n;
     hex(h, b, &n);
+    uint32_t seq = ++ctl_seq;
     if (mg_proto_host_command(b, n < 2 ? n : 2)) {
-        mg_proto_write(p, MG_CH_CONTROL, b, n);
+        mg_proto_write_at(p, MG_CH_CONTROL, b, n, seq);
         return;
     }
     CHECK(worker_n < (int)(sizeof(worker_q) / sizeof(worker_q[0])));
     memcpy(worker_q[worker_n].d, b, n);
+    worker_q[worker_n].seq = seq;
     worker_q[worker_n++].n = n;
 }
 
 static void worker_run(mg_proto_t *p)
 {
     for (int i = 0; i < worker_n; i++) {
-        mg_proto_write(p, MG_CH_CONTROL, worker_q[i].d, worker_q[i].n);
+        mg_proto_write_at(p, MG_CH_CONTROL, worker_q[i].d, worker_q[i].n, worker_q[i].seq);
     }
     worker_n = 0;
 }
@@ -662,6 +666,14 @@ static void test_plain(void)
     CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer && p.data_type != mg_data_type_audio_queue);
     write_hex(&p, MG_CH_CONTROL, "1e 0b 00");
     CHECK(!p.tp.mode);
+    /* As it arrived: in the transport's order the run's stop (in line) goes before a read_clip waiting for the
+     * worker, and the read is busy still. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    ble_control_hex(&p, "4c 05 0000");
+    ble_control_hex(&p, "1e 0b 00");
+    CHECK(!p.tp.mode && worker_n == 1);
+    worker_run(&p);
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
     /* Every clip arrives whole, byte for byte, whatever the chunk boundaries
      * and with the stack refusing sends now and then (on a gadget a resume
      * cursor that skipped a half-read record lost every clip's tail). The
@@ -1750,11 +1762,11 @@ static void test_throughput(void)
         }
         ble_control_hex(&p, "1e 0b 00");
         mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
-        CHECK(p.tp.report_owed == (mode == 2));
+        CHECK((p.inlq.n == 1) == (mode == 2));   /* the report, kept for room */
         notify_fails = false;
         mg_proto_capture_pump(&p);   /* the worker's pump: the waiting replies, then the report */
         rep = tp_report_note();
-        CHECK(worker_n == 0 && !p.tp.report_owed && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 &&
+        CHECK(worker_n == 0 && !p.inlq.n && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 &&
               le32(&rep->d[15]) == 0);
         mg_proto_disconnect(&p);
     }
@@ -1812,12 +1824,12 @@ static void test_throughput(void)
     clear_notes();
     backpressure(&p, 2);
     ble_control_hex(&p, "1e 0b 01 0000");
-    CHECK(mg_proto_transfer_active(&p) && p.tp.cdt_owed && p.cmdq.n == 0);
+    CHECK(mg_proto_transfer_active(&p) && p.inlq.n == 1 && p.cmdq.n == 0);   /* its change_data_type, kept */
     data_notes = 0;
     CHECK(mg_proto_pump(&p) && data_notes == 0);   /* the stack still refusing: nothing goes */
     notify_fails = false;
     data_next = 0;
-    CHECK(mg_proto_pump(&p) && !p.tp.cdt_owed);
+    CHECK(mg_proto_pump(&p) && !p.inlq.n);
     cdt = first_data = -1;
     for (int i = 0; i < nnotes; i++) {
         if (cdt < 0 && note_is(i, MG_CH_CONTROL, "08 14")) {
@@ -1828,18 +1840,22 @@ static void test_throughput(void)
         }
     }
     CHECK(cdt >= 0 && first_data > cdt && data_bad == 0);
+    /* Then every answer waits, in arrival order: the stop's report, nothing for a receive start, a busy for each
+     * start after it. */
     clear_notes();
     backpressure(&p, 2);
     ble_control_hex(&p, "1e 0b 00");
-    CHECK(!mg_proto_transfer_active(&p) && p.tp.report_owed);
     ble_control_hex(&p, "1e 0b 02 0000");
-    CHECK(!p.tp.mode && p.tp.busy_owed);   /* busy while the last test's report waits, and kept too */
+    ble_control_hex(&p, "1e 0b 02 0000");
+    ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(p.tp.mode == mg_throughput_test_receive && p.inlq.n == 3);
     notify_fails = false;
     clear_notes();
     mg_proto_capture_pump(&p);
     rep = tp_report_note();
-    CHECK(!p.tp.report_owed && !p.tp.busy_owed && rep && note_is(nnotes - 1, MG_CH_CONTROL, "19 1e 01 0400") &&
-          rep < &notes[nnotes - 1]);
+    CHECK(!p.inlq.n && rep && nnotes >= 3 && rep == &notes[nnotes - 3] &&
+          note_is(nnotes - 2, MG_CH_CONTROL, "19 1e 01 0400") && note_is(nnotes - 1, MG_CH_CONTROL, "19 1e 01 0400"));
+    ble_control_hex(&p, "1e 0b 00");
     mg_proto_disconnect(&p);
 
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps
@@ -5591,8 +5607,9 @@ static void test_inline_under_backpressure(void)
     }
     /* In the transport's order, a selector right behind a second stream's start goes first (the start waits for
      * the worker): the start keeps it. Audio after video, then video after audio, then both starts waiting with
-     * the selector behind them (each order). */
-    for (int second = 0; second < 4; second++) {
+     * the selector behind them (each order), then a video replaced (same codec) beside audio. And a video start
+     * the display refused leaves audio alone to take Data. */
+    for (int second = 0; second < 6; second++) {
         static mg_proto_t p;
         full_proto(&p);
         proof_have_key = false;
@@ -5614,6 +5631,23 @@ static void test_inline_under_backpressure(void)
             ble_control_hex(&p, "08 18");
             worker_run(&p);
             CHECK(p.video.active && p.rx_type == 0x18);
+        } else if (second == 4) {
+            write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");
+            write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+            write_hex(&p, MG_CH_CONTROL, "08 06");
+            ble_control_hex(&p, "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "08 18");
+            worker_run(&p);
+            CHECK(p.video.active && mg_play_active(p.cfg.play) && p.rx_type == 0x18);
+        } else if (second == 5) {
+            video_refuse = true;
+            write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");
+            video_refuse = false;
+            CHECK(!p.video.active);
+            write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+            uint32_t audio0 = mg_play_received(p.cfg.play);
+            mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+            CHECK(mg_play_received(p.cfg.play) - audio0 == 64);
         } else {
             ble_control_hex(&p, second == 2 ? "84 02 03 01 18 02 e800 03 e800" : "1d 02 02 01 06 02 803e0000");
             ble_control_hex(&p, second == 2 ? "1d 02 02 01 06 02 803e0000" : "84 02 03 01 18 02 e800 03 e800");
