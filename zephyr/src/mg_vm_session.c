@@ -1674,7 +1674,7 @@ size_t mg_vm_session_tx_room(void)
 
 	size_t over = s.sealed ? MGSEAL_OVERHEAD : 0;
 
-	return s.open && room > 4 + over && s.client_max > over
+	return s.open && !s.clr_erased && room > 4 + over && s.client_max > over
 		       ? MIN(room - 4 - over, s.client_max - over)
 		       : 0;
 }

@@ -3010,7 +3010,7 @@ static void test_sealed_clear(void)
 	static const uint8_t one[1] = {1};
 	struct mg_vm_iov iov = {one, sizeof(one)};
 
-	CHECK(mg_vm_session_sendv(&iov, 1) == -ENOTCONN);
+	CHECK(mg_vm_session_sendv(&iov, 1) == -ENOTCONN && mg_vm_session_tx_room() == 0);
 	host_advance(0);
 
 	/* A clear whose first fragment arrives mid credentials_update: busy,

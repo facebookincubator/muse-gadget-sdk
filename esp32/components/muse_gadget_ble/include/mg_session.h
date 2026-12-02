@@ -400,7 +400,7 @@ void mg_session_clear_done(mg_session_t *s, bool erased);
 size_t mg_session_creds_json(const mg_session_creds_t *c, char *out, size_t cap);
 /* A credentials_update: a flat JSON object with non-empty string
  * access_token and refresh_token. False if it's anything else (or a token
- * doesn't fit, or access_expires_at comes twice). *expires (may be NULL):
+ * doesn't fit, or a token or access_expires_at comes twice). *expires (may be NULL):
  * its access_expires_at, as portable layer 2 reads it: an unsigned decimal
  * integer that fits 64 bits, else (absent, any other form) 0, none. */
 bool mg_session_parse_update(const char *json, size_t len, char *access, char *refresh, size_t cap,

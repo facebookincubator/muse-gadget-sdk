@@ -540,22 +540,21 @@ static bool pump_clear(mg_session_t *s)
     return true;
 }
 
-/* A taken sealed clear, once what goes out before it is out (the credentials, a credentials_saved, an update
- * waiting to be stored): erase, then the sealed answer [1] ([0] if the erase failed) on the next device -> client
- * counter, from the erase's own result (now, or when a board's erase running elsewhere ends), once a data message
+/* A taken sealed clear, once what goes out before it is out (the credentials, an update waiting to be stored):
+ * erase, then the sealed answer [1] ([0] if the erase failed) on the next device -> client counter, from the erase's
+ * own result (now, or when a board's erase running elsewhere ends), once a data message or credentials_saved
  * part-way is out. */
 static void clear_now(mg_session_t *s)
 {
-    if (s->clr_due && s->out_off == 0) {
-        s->clr_due = false;   /* the data message part way out is out: the answer goes now */
+    if (s->clr_due && s->out_off == 0 && s->saved_off == 0) {
+        s->clr_due = false;   /* the message part way out is out: the answer goes now */
         clear_answer(s, s->clr_ok);
         return;
     }
-    /* The erase itself waits only for what it would undo or what needs the stored pair (the credentials, a
-     * credentials_saved, an update waiting to be stored); never for a data message part way out, which is sealed
-     * whole already: only the answer waits for that. */
-    if (!s->clr_pending || !s->keys || s->cred_out || s->saved_count || s->upd_sealed || s->upd_access
-        || s->upd_taken) {
+    /* The erase itself waits only for what it would undo or what needs the stored pair (the credentials, an update
+     * waiting to be stored); never for a data message or credentials_saved part way out, sealed whole already: only
+     * the answer waits for those. */
+    if (!s->clr_pending || !s->keys || s->cred_out || s->upd_sealed || s->upd_access || s->upd_taken) {
         return;
     }
     s->clr_pending = false;
@@ -577,10 +576,10 @@ void mg_session_clear_done(mg_session_t *s, bool erased)
     mg_session_pump(s);
 }
 
-/* The erase's result: its answer now, or once the data message part way out is out (clear_now()). */
+/* The erase's result: its answer now, or once the message part way out is out (clear_now()). */
 static void clear_result(mg_session_t *s, bool ok)
 {
-    if (s->out_off != 0) {
+    if (s->out_off != 0 || s->saved_off != 0) {
         s->clr_due = true;
         s->clr_ok = ok;
         return;
@@ -695,7 +694,13 @@ static void on_clear(mg_session_t *s, const uint8_t *p, size_t n)
         drop_cred_out(s);
         s->ctr_out = 0;
     }
-    drop_unstarted(s);   /* it would never go: what goes after the clear (an answer, the clear's) takes its counter */
+    /* What hasn't started never goes (mgcommands.h): a sealed data message the stack refused gives its counter to
+     * the answer, and credentials_saved answers not yet out go, but for one part way out. */
+    drop_unstarted(s);
+    while (s->saved_count > (s->saved_off ? 1 : 0)) {
+        s->saved_count--;
+        mgseal_wipe(s->saved_q[(s->saved_head + s->saved_count) % MG_SESSION_SAVED_HELD], MG_SESSION_SAVED_PT);
+    }
     s->clr_pending = true;
     clear_now(s);
 }

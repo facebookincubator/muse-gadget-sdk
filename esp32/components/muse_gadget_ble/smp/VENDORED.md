@@ -80,10 +80,11 @@ Two local changes, until a release of the core carries them:
   `../mg_smp_front.c`).
 - `mg_smp.c` `parse_req`: an upload request repeating `off`, `len`, `sha` or `data`, carrying one of them in another
   type (`off`/`len` not an unsigned integer, `sha`/`data` not a definite byte string), or holding a chunked string
-  in any value, is answered rc 3 (EINVAL) with nothing changed (a chunked key stays undecodable: dropped). smp-v11 took the last of a repeated key and skipped the
-  rest, while the front (`../mg_smp_front.c` `read_upload`) read such a request differently; the front now refuses the
-  same requests (rc 11 on a link that needs the press), as Zephyr's gate does (`zephyr/src/mg_ota_policy.h`
-  `mg_upd_parse`).
+  in any value, is answered rc 3 (EINVAL) with nothing changed (a chunked key stays undecodable: dropped). smp-v11
+  took the last of a repeated key and skipped the rest, while the front (`../mg_smp_front.c` `read_upload`) read
+  such a request differently; the front now refuses the same requests (rc 11 on a link that needs the press), as
+  Zephyr's gate does (`zephyr/src/mg_ota_policy.h` `mg_upd_parse`). Carry this into the smp-v12.1 re-vendor unless
+  that release refuses the same requests.
 
 The smuggling fix here is a local change until the smp-v12.1 re-vendor: the core's smp-v12.1 release fixes
 the same reports in the core itself (it carries only the upload an allowed request starts, and never parses the rest

@@ -1268,8 +1268,9 @@ static void test_sealed_clear(void)
     }
     CHECK(refused2 && proof_clears == 1);
     /* A sealed data message whose first fragment the stack refused (sealed, not out) when the clear comes: it never
-     * goes, and what goes after the clear takes its counter: the answer, or first a sealed credentials_saved for an
-     * update stored meanwhile. Every message on the next counter the client takes, none twice. */
+     * goes, nor does a sealed credentials_saved not yet out for an update stored meanwhile (mgcommands.h: what hasn't
+     * started never goes). The erase runs at once, with the stack still full, and the answer takes the data's
+     * counter, the next one the client takes. */
     for (int saved = 0; saved <= 1; saved++) {
         sealed_clear = true;
         setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
@@ -1295,22 +1296,18 @@ static void test_sealed_clear(void)
         }
         nnotes = 0;
         s_clear(0, false);
+        CHECK(proof_clears == 1);   /* erased with nothing out yet */
         notify_budget = -1;
         pump_all();
-        CHECK(proof_clears == 1 && !proto.session.hello);
-        int n_saved, n_clr;
-        uint8_t sv[MG_SESSION_SAVED_SEALED + 8], ans[MG_SESSION_CLEAR_SEALED + 8];
-        size_t svl = reassemble(0, mg_session_credentials_saved, sv, sizeof(sv), &n_saved);
+        CHECK(!proto.session.hello);
+        int n_clr;
+        uint8_t ans[MG_SESSION_CLEAR_SEALED + 8];
         CHECK(reassemble(0, mg_session_clear, ans, sizeof(ans), &n_clr) == MG_SESSION_CLEAR_SEALED);
-        if (saved) {
-            CHECK(svl == MG_SESSION_SAVED_SEALED
-                  && ((uint32_t)sv[0] << 24 | (uint32_t)sv[1] << 16 | (uint32_t)sv[2] << 8 | sv[3]) == dc_next);
-            dc_next++;
-        }
         CHECK(((uint32_t)ans[0] << 24 | (uint32_t)ans[1] << 16 | (uint32_t)ans[2] << 8 | ans[3]) == dc_next);
         CHECK(is_clear_answer(0, 1));
         for (int i = 0; i < nnotes; i++) {
-            CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_data));
+            CHECK(!(notes[i].d[0] == mg_command_session
+                    && (notes[i].d[1] == mg_session_data || notes[i].d[1] == mg_session_credentials_saved)));
         }
     }
 
