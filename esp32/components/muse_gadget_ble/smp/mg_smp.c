@@ -322,6 +322,7 @@ static void cw_ktrue(cw_t *w, const char *k)
 typedef struct {
     const uint8_t *p;
     uint16_t n, i;
+    bool chunked;   /* local change (VENDORED.md): a chunked string was skipped */
 } cr_t;
 
 /* One head. *ai = additional info; indefinite returns ai 31 with v 0. */
@@ -373,6 +374,7 @@ static bool cr_skip_body(cr_t *r, uint8_t major, uint8_t ai, uint64_t v, int dep
     case 2:
     case 3:
         if (ai == 31) {
+            r->chunked = true;
             while (!cr_break(r)) {
                 uint8_t m2, a2;
                 uint64_t v2;
@@ -432,7 +434,7 @@ typedef struct {
     const uint8_t *echo;
     uint16_t data_len, hash_len, sha_len, echo_len;
     uint8_t has;   /* Q_* */
-    bool bad;      /* local change (VENDORED.md): an upload key repeated or of another type, answered EINVAL */
+    bool bad;      /* local change (VENDORED.md) */
 } req_t;
 
 enum { Q_OFF = 1, Q_LEN = 2, Q_DATA = 4, Q_HASH = 8, Q_SHA = 16, Q_CONFIRM = 32, Q_CONFIRM_TRUE = 64, Q_ECHO = 128 };
@@ -449,7 +451,7 @@ static NOINLINE bool parse_req(const uint8_t *p, uint16_t n, req_t *q)
     if (!n) {
         return true;   /* an empty body reads as an empty map */
     }
-    cr_t r = { p, n, 0 };
+    cr_t r = { p, n, 0, false };
     uint8_t major, ai;
     uint64_t count;
     if (!cr_head(&r, &major, &ai, &count) || major != 5) {
@@ -470,20 +472,21 @@ static NOINLINE bool parse_req(const uint8_t *p, uint16_t n, req_t *q)
         if (!cr_head(&r, &major, &ai, &v)) {
             return false;
         }
+        /* Local change (VENDORED.md): an upload key repeated or of another type makes the request bad. */
         bool num = key_is(key, klen, "off") || key_is(key, klen, "len");
         if ((num || key_is(key, klen, "sha") || key_is(key, klen, "data")) && (ai == 31 || major != (num ? 0 : 2))) {
-            q->bad = true;   /* local change (VENDORED.md): an upload key of another type */
-            return true;
+            q->bad = true;
+            if (!cr_skip_body(&r, major, ai, v, 0)) {
+                return false;
+            }
+            continue;
         }
         if (num) {
             uint8_t bit = key[0] == 'o' ? Q_OFF : Q_LEN;
             if (v > 0xffffffffu) {
                 return false;
             }
-            if (q->has & bit) {
-                q->bad = true;   /* repeated */
-                return true;
-            }
+            q->bad = q->bad || (q->has & bit);
             q->has |= bit;
             if (bit == Q_OFF) {
                 q->off = (uint32_t)v;
@@ -503,10 +506,7 @@ static NOINLINE bool parse_req(const uint8_t *p, uint16_t n, req_t *q)
                 q->echo = val;
                 q->echo_len = vl;
             } else if (major == 2 && klen == 4 && key[0] == 'd') {
-                if (q->has & Q_DATA) {
-                    q->bad = true;   /* repeated */
-                    return true;
-                }
+                q->bad = q->bad || (q->has & Q_DATA);
                 q->has |= Q_DATA;
                 q->data = val;
                 q->data_len = vl;
@@ -515,10 +515,7 @@ static NOINLINE bool parse_req(const uint8_t *p, uint16_t n, req_t *q)
                 q->hash = val;
                 q->hash_len = vl;
             } else if (major == 2 && key[0] == 's') {
-                if (q->has & Q_SHA) {
-                    q->bad = true;   /* repeated */
-                    return true;
-                }
+                q->bad = q->bad || (q->has & Q_SHA);
                 q->has |= Q_SHA;
                 q->sha = val;
                 q->sha_len = vl;
@@ -530,6 +527,7 @@ static NOINLINE bool parse_req(const uint8_t *p, uint16_t n, req_t *q)
             return false;   /* "image", "upgrade", "force", null hash, ... skipped */
         }
     }
+    q->bad = q->bad || r.chunked;   /* local change (VENDORED.md): the front refuses a chunked string too */
     return true;
 }
 
@@ -1338,7 +1336,7 @@ static NOINLINE int handle(mg_smp_t *s)
         s->rx_drop++;   /* undecodable: a lost fragment; the client's timeout recovers */
         return H_DROP;
     }
-    if (q.bad) {
+    if (q.bad && group == GRP_IMG && id == IMG_UPLOAD && op == OP_WRITE) {
         return -(MG_SMP_EINVAL);   /* local change (VENDORED.md) */
     }
     if (group == GRP_OS && id == OS_PARAMS && op == OP_READ) {

@@ -1480,16 +1480,17 @@ class PastTheLength(EspServerBase):
 
 
 class UploadKeys(EspServerBase):
-    """An upload request that repeats off, len, sha or data, or carries one of them in another type, is refused by the
-    front and the core alike, as Zephyr's gate refuses it (smp/VENDORED.md; zephyr/src/mg_ota_policy.h): rc 3 from the
+    """An upload request that repeats off, len, sha or data, carries one of them in another type, or holds a chunked
+    string, is refused by the front and the core alike, as Zephyr's gate refuses it (smp/VENDORED.md; zephyr/src/mg_ota_policy.h): rc 3 from the
     core on a proven link, rc 11 from the front on a link that needs the press, nothing started either way. Before,
     each took its own reading of such a request (the core the last of a repeated key, the front the first SHA-256 or
     a sticky bad one), so the upload the core took was not the one the front checked. The well-formed request then
     goes."""
 
     @staticmethod
-    def body(*pairs) -> bytes:
-        return bytes([0xa0 + len(pairs)]) + b"".join(sl.cbor_encode(k) + sl.cbor_encode(v) for k, v in pairs)
+    def body(*pairs) -> bytes:   # a value of type memoryview goes in as raw CBOR
+        enc = lambda v: bytes(v) if isinstance(v, memoryview) else sl.cbor_encode(v)   # noqa: E731
+        return bytes([0xa0 + len(pairs)]) + b"".join(sl.cbor_encode(k) + enc(v) for k, v in pairs)
 
     def test_refused_by_front_and_core(self) -> None:
         env = envelope("6.0.0", 3000, seed=61)
@@ -1502,6 +1503,10 @@ class UploadKeys(EspServerBase):
             "len twice": [("off", 0), ("len", n), ("len", n), ("sha", sha), ("data", d)],
             "data twice": [("off", 0), ("len", n), ("sha", sha), ("data", d), ("data", d)],
             "len as bytes": [("off", 0), ("len", b"\0\0"), ("sha", sha), ("data", d)],
+            "a chunked string in another key": [("off", 0), ("len", n), ("sha", sha), ("data", d),
+                                                ("x", memoryview(b"\x5f\x41a\xff"))],
+            "a chunked string nested": [("off", 0), ("len", n), ("sha", sha), ("data", d),
+                                        ("x", memoryview(b"\x81\x7f\x61a\xff"))],
         }
         for mode, rc in (("proven", 3), ("gate", 11)):
             with self.subTest(mode=mode):

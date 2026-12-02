@@ -64,7 +64,7 @@ byte-identical to imgtool) and `conformance/smplink.py`, but for comments:
 this copy words some comments and docstrings differently (in `mg_smp_backend.h`,
 `mg_smp.h`, `mg_smp.c` and `pack.py` it doesn't name the vendor SDKs the release's
 backends were written for, which this SDK doesn't support); their code is the
-release's but for the one local change listed below. Never patch them here
+release's but for the local changes listed below. Never patch them here
 otherwise: take a new release whole, word those comments again, and update
 this note and the hashes below. `tests/test_mg_smp.py` runs the ESP32 configuration against it.
 
@@ -78,11 +78,12 @@ Two local changes, until a release of the core carries them:
   core then refused (a missing field, a short len, a committed upload) still left the mark. Found with a
   request-smuggling report (the front now never forwards the bytes of a request it can't hold, see
   `../mg_smp_front.c`).
-- `mg_smp.c` `parse_req`: a request repeating `off`, `len`, `sha` or `data`, or carrying one of them in another type
-  (`off`/`len` not an unsigned integer, `sha`/`data` not a definite byte string), is answered rc 3 (EINVAL) with
-  nothing changed; smp-v11 took the last of a repeated key and skipped one of another type, while the front read the
-  same request differently. On a link that needs the press the front (`../mg_smp_front.c` `read_upload`) refuses them
-  first (rc 11), as Zephyr's gate does (`zephyr/src/mg_ota_policy.h` `mg_upd_parse`).
+- `mg_smp.c` `parse_req`: an upload request repeating `off`, `len`, `sha` or `data`, carrying one of them in another
+  type (`off`/`len` not an unsigned integer, `sha`/`data` not a definite byte string), or holding a chunked string
+  anywhere, is answered rc 3 (EINVAL) with nothing changed. smp-v11 took the last of a repeated key and skipped the
+  rest, while the front (`../mg_smp_front.c` `read_upload`) read such a request differently; the front now refuses the
+  same requests (rc 11 on a link that needs the press), as Zephyr's gate does (`zephyr/src/mg_ota_policy.h`
+  `mg_upd_parse`).
 
 The smuggling fix here is a local change until the smp-v12.1 re-vendor: the core's smp-v12.1 release fixes
 the same reports in the core itself (it carries only the upload an allowed request starts, and never parses the rest

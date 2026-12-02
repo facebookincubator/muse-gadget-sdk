@@ -1266,6 +1266,36 @@ static void test_sealed_clear(void)
         refused2 = refused2 || is_error(i, mg_error_code_invalid_value);
     }
     CHECK(refused2 && proof_clears == 1);
+    /* A sealed data message whose first fragment the stack refused (sealed, not out) when the clear comes: it never
+     * goes, and the answer takes its counter, the next one the client takes. */
+    sealed_clear = true;
+    setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);
+    proof_clears = 0;
+    encrypted = false;
+    prove();
+    s_hello(65536, 65536);
+    state(mg_session_state_open, 1);
+    pump_all();
+    static uint8_t one[64];
+    memset(one, 0x5c, sizeof(one));
+    as_envelope(one, sizeof(one));
+    notify_budget = 0;
+    CHECK(mg_proto_session_send(&proto, sid(), one, sizeof(one)));
+    (void)mg_proto_session_pump(&proto);
+    CHECK(proto.session.out_head && proto.session.out_off == 0);   /* sealed for its first fragment, refused */
+    nnotes = 0;
+    s_clear(0, false);
+    CHECK(proof_clears == 1);
+    notify_budget = -1;
+    pump_all();
+    int clr_count;
+    uint8_t ans[MG_SESSION_CLEAR_SEALED + 8];
+    CHECK(reassemble(0, mg_session_clear, ans, sizeof(ans), &clr_count) == MG_SESSION_CLEAR_SEALED);
+    CHECK(((uint32_t)ans[0] << 24 | (uint32_t)ans[1] << 16 | (uint32_t)ans[2] << 8 | ans[3]) == dc_next);
+    CHECK(is_clear_answer(0, 1) && !proto.session.hello);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_data));
+    }
 
     /* A release image (sealed_clear off): no cap bit, the token_proof clear as before; the sealed clear taken too. */
     setup(247, true, SV_MAX_MESSAGE, SV_WINDOW, 1u << 20);

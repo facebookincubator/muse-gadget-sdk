@@ -121,19 +121,23 @@ static void blank_next_header(uint32_t off)
 }
 
 /* A clip whose second half never got written: its data runs up to the first
- * fully erased alignment block. */
-static uint32_t recover_length(uint32_t data)
+ * fully erased alignment block. -EIO if a read failed (its end unknown). */
+static int recover_length(uint32_t data, uint32_t *len)
 {
 	uint8_t b[64];
 	uint32_t off = data;
 	size_t step = MIN((size_t)align, sizeof(b));
 	while (off + step <= cap) {
-		if (flash_area_read(fa, off, b, step) || all_erased(b, step)) {
+		if (flash_area_read(fa, off, b, step)) {
+			return -EIO;
+		}
+		if (all_erased(b, step)) {
 			break;
 		}
 		off += step;
 	}
-	return off - data;
+	*len = off - data;
+	return 0;
 }
 
 static int scan(void)
@@ -144,11 +148,7 @@ static int scan(void)
 	nclips = 0;
 	while (off + HDR <= cap) {
 		if (flash_area_read(fa, off, h, sizeof(h))) {
-			/* Unread, not proven blank: full until a clear (which
-			 * then erases all of it), so no clip is written over
-			 * what may lie past here. */
-			tail = cap;
-			return -EIO;
+			goto unread;
 		}
 		if (all_erased(h, HALF)) {
 			break;
@@ -177,8 +177,11 @@ static int scan(void)
 		} else if (magic == MAGIC_PARTIAL || all_erased(&h[HALF], HALF)) {
 			/* Interrupted by a reset: the length saved so far on RRAM, or
 			 * up to the first erased block on flash. */
-			c.bytes = magic == MAGIC_PARTIAL ? sys_get_le32(&h[HALF])
-							 : recover_length(off + HDR);
+			if (magic == MAGIC_PARTIAL) {
+				c.bytes = sys_get_le32(&h[HALF]);
+			} else if (recover_length(off + HDR, &c.bytes)) {
+				goto unread;
+			}
 			if (c.frame_bytes) {
 				/* Whole frames only: a reset can cut the last one. */
 				c.bytes -= c.bytes % c.frame_bytes;
@@ -207,6 +210,11 @@ static int scan(void)
 	}
 	tail = off;
 	return 0;
+unread:
+	/* Not proven blank, nor a clip's end: full until a clear, so nothing
+	 * is written over what may lie here. */
+	tail = cap;
+	return -EIO;
 }
 
 int mg_queue_init(void)

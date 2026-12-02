@@ -158,7 +158,8 @@ static bool key_is(const uint8_t *k, size_t kn, const char *name)
 }
 
 /* An upload's body: off, len, sha and data (the rest skipped). False for one the core refuses too (smp/mg_smp.c
- * parse_req): off or len not an unsigned integer, sha or data not a byte string, or any of them twice. */
+ * parse_req): off or len not an unsigned integer, sha or data not a byte string, any of them twice, or a chunked
+ * string anywhere. */
 static bool read_upload(const uint8_t *body, size_t n, muse_update_req_t *r, const uint8_t **data, bool *has_off,
                         bool *has_len, bool *has_data, bool *sha_bad)
 {

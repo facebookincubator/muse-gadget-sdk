@@ -234,6 +234,29 @@ static void drop_cred_out(mg_session_t *s)
     s->cred_out_len = s->cred_out_off = s->cred_out_cap = 0;
 }
 
+/* A sealed message whose first fragment the stack refused never goes out: dropped with its counter given back, so
+ * the next sealed message (or a clear's answer) takes it and the client sees no gap. Only the head can be sealed
+ * and not started. */
+static void drop_unstarted(mg_session_t *s)
+{
+    mg_session_out_t *m = s->out_head;
+    if (!s->sealed || !m || s->out_off != 0 || m->seal_pending) {
+        return;
+    }
+    if (s->out_spent) {
+        s->out_spent = false;   /* it held the last one */
+    } else {
+        s->ctr_out--;
+    }
+    s->out_head = m->next;
+    if (!s->out_head) {
+        s->out_tail = NULL;
+    }
+    s->out_bytes -= m->len;
+    mgseal_wipe(m->data, m->len);
+    m_free(s, m);
+}
+
 /*
  * The session's end (a state other than open, a new hello, the connection):
  * every message either way and every partial one goes, and credit is the
@@ -257,16 +280,7 @@ static void end_session(mg_session_t *s, bool tell)
     } else if (s->ring) {
         memset(s->ring + s->cfg.max_message, 0, (s->cfg.max_message + 7) / 8);
     }
-    if (s->sealed && s->out_head && s->out_off == 0 && !s->out_head->seal_pending) {
-        /* Sealed, its first fragment refused by the stack, never out: dropped with its counter given back, as at a
-         * clear, so the next sealed message takes it and the client sees no gap. Only the
-         * head can be sealed and not started. */
-        if (s->out_spent) {
-            s->out_spent = false;   /* it held the last one */
-        } else {
-            s->ctr_out--;
-        }
-    }
+    drop_unstarted(s);
     while (s->out_head) {
         mg_session_out_t *m = s->out_head;
         s->out_head = m->next;
@@ -578,6 +592,7 @@ static void clear_result(mg_session_t *s, bool ok)
 static void clear_answer(mg_session_t *s, bool ok)
 {
     s->clr[4] = ok ? 1 : 0;
+    drop_unstarted(s);   /* it would never go: the answer takes its counter, the next one the client takes */
     if (!s->keys || s->out_spent || mgseal_seal(s->keys, MGSEAL_DIR_DEVICE, s->ctr_out, s->clr, 1) != MGSEAL_OK) {
         uint16_t mtu = s->mtu;
         mg_session_reset(s);   /* erased, no answer */
@@ -1773,9 +1788,9 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     }
     const uint8_t *p = a + 1;
     size_t pn = n - 1;
-    if (clear_taken(s) && a[0] != mg_session_hello && a[0] != mg_session_credit && a[0] != mg_session_data) {
+    if ((s->clearing || s->clr_erasing) && a[0] != mg_session_hello && a[0] != mg_session_credit) {
         /* The session ends once the clear's answer is out. Credit still counts: the answer, or the data message
-         * part way out before it, may be waiting for it. Data is refused at its end, its credit back (on_data). */
+         * part way out before it, may be waiting for it. */
         send_error(s, mg_error_code_invalid_value);
         mg_session_pump(s);
         return;
