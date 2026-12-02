@@ -1119,7 +1119,8 @@ Raw link throughput: `device_action throughput_test` (mgcommands.h,
 Throughput test; `src/mg_throughput.c`). It runs for any central on every
 build, proof or not (mgcommands.h, Token proof: the display and test
 commands stay open; unit `test_privileged_need_proof`). Send streams numbered MTU-3 byte
-notifications from a thread of its own, the notification queue kept full;
+notifications from a thread of its own, the notification queue kept full
+(a read_clip meanwhile is busy: unit `test_audio_queue_commands`);
 receive counts the client's Data writes with latency off for as long as
 they come. Each logs `mg.ble: throughput send|receive: … B in … packets, …
 ms (… B/s), … gaps` and reports it to the client. `python3

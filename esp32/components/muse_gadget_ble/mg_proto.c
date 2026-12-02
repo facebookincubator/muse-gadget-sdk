@@ -316,10 +316,22 @@ static bool send_data(mg_proto_t *p, const uint8_t *d, size_t n)
     return raw(p, MG_CH_DATA, d, n);
 }
 
+#define MG_ERROR_LEN 5
+
+static void error_msg(uint8_t m[MG_ERROR_LEN], uint8_t cmd, uint16_t code)
+{
+    _Static_assert(MG_ERROR_LEN <= 20, "an error fits even before the MTU exchange (ATT_MTU 23)");
+    m[0] = mg_command_error;
+    m[1] = cmd;
+    m[2] = mg_error_data_code;
+    m[3] = (uint8_t)code;
+    m[4] = (uint8_t)(code >> 8);
+}
+
 static void send_error(mg_proto_t *p, uint8_t cmd, uint16_t code)
 {
-    uint8_t m[5] = { mg_command_error, cmd, mg_error_data_code, (uint8_t)code, (uint8_t)(code >> 8) };
-    _Static_assert(sizeof(m) <= 20, "an error fits even before the MTU exchange (ATT_MTU 23)");
+    uint8_t m[MG_ERROR_LEN];
+    error_msg(m, cmd, code);
     send_control(p, m, sizeof(m));
 }
 
@@ -4001,19 +4013,23 @@ size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN])
 static bool tp_answers_out(mg_proto_t *p)
 {
     static const uint8_t cdt[2] = { mg_command_change_data_type, mg_data_type_throughput_test };
-    static const uint8_t busy[5] = { mg_command_error, mg_command_device_action, mg_error_data_code,
-                                     (uint8_t)mg_error_code_busy, (uint8_t)(mg_error_code_busy >> 8) };
     const mg_ctlq_t *q = &p->ctlq;
+    unsigned recs = p->tp.cdt_owed + p->tp.report_owed + p->tp.busy_owed;
+    if (!recs) {
+        return true;
+    }
     ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
-    bool room = !q->n || (q->n + 3 <= MG_CTLQ_MAX &&
-                          (size_t)q->used + 6 + sizeof(cdt) + MG_TP_REPORT_LEN + sizeof(busy) <= sizeof(q->buf));
-    if (p->connected && room) {
+    size_t bytes = 2 * recs + (p->tp.cdt_owed ? sizeof(cdt) : 0) + (p->tp.report_owed ? MG_TP_REPORT_LEN : 0) +
+                   (p->tp.busy_owed ? MG_ERROR_LEN : 0);
+    if (p->connected && (!q->n || (q->n + recs <= MG_CTLQ_MAX && (size_t)q->used + bytes <= sizeof(q->buf)))) {
         if (p->tp.cdt_owed && send_control(p, cdt, sizeof(cdt))) {
             p->tp.cdt_owed = false;
         }
         if (!p->tp.cdt_owed && p->tp.report_owed && send_control(p, p->tp.report, sizeof(p->tp.report))) {
             p->tp.report_owed = false;
         }
+        uint8_t busy[MG_ERROR_LEN];
+        error_msg(busy, mg_command_device_action, mg_error_code_busy);
         if (!p->tp.cdt_owed && !p->tp.report_owed && p->tp.busy_owed && send_control(p, busy, sizeof(busy))) {
             p->tp.busy_owed = false;
         }
