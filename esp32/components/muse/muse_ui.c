@@ -3376,7 +3376,15 @@ static void update_status(muse_mode_t mode, float now)
     if (name != s_shown_name) {
         const char *shown = muse_lang_status(name);
         /* The state in the UI font (Montserrat 20), the compact layout in its 8 px cell. */
-        lv_obj_set_style_text_font(s_state_lbl, muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20), 0);
+        const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
+        lv_obj_set_style_text_font(s_state_lbl, font, 0);
+        if (s_small) {
+            /* The compact cell's 1 px letter gap, unless it would make the
+             * label wider than the screen ("Can't reach Muse" on 135 px). */
+            lv_point_t sz;
+            lv_text_get_size(&sz, shown, font, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_set_style_text_letter_space(s_state_lbl, sz.x <= s_w ? 1 : 0, 0);
+        }
         lv_label_set_text(s_state_lbl, shown);
         s_shown_name = name;
     }
