@@ -122,6 +122,7 @@ class MgUiTest(unittest.TestCase):
         ble = (MG / "mg_ble.c").read_text()
         touch = ble[ble.index("void mg_ble_touch(bool pressed, uint16_t x, uint16_t y)"):]
         touch = touch[:touch.index("\n}\n")]
+        self.assertIn("bool held = s_platform.touch_private && s_platform.touch_private();", touch)
         self.assertIn("mg_touch_feed_held(&s_touch, held, pressed, x, y, now, &ev)", touch)
         self.assertNotIn("mg_touch_feed(&s_touch", touch)
         glue = (ROOT / "main" / "mg_glue.c").read_text()

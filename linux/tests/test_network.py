@@ -164,4 +164,3 @@ def test_wireless_interfaces_is_empty_without_sysfs(monkeypatch):
 def test_current_connection_entry_uses_the_label_without_an_ssid(monkeypatch):
     monkeypatch.setattr(network, "active_wifi_ssid", lambda: None)
     assert network.current_connection_entry()["ssid"] == network.CURRENT_CONNECTION_LABEL
-

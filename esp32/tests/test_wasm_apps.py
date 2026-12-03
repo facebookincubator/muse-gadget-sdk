@@ -104,9 +104,22 @@ class WasmAppsTest(unittest.TestCase):
         # (CVE-2026-54912, CVE-2025-64713).
         wamr = block(manifest, "  wasm-micro-runtime:", "rules:")
         self.assertIn("git: https://github.com/bytecodealliance/wasm-micro-runtime.git", wamr)
+        self.assertIn("version: 25bd7eb63e828e4bd242cc9b38d260b4b31c6605", wamr)
         self.assertNotIn("espressif/wasm-micro-runtime", manifest)
 
     def test_apps_are_installed_on_the_gadget(self):
+        # apps and files sit where they always have (a board reflashed over USB
+        # keeps them); only the BLE offline clips' mg_queue follows, to 16 MB.
+        rows = [[c.strip() for c in line.split(",")] for line in read("partitions_muse.csv").splitlines()
+                if line.strip() and not line.startswith("#")]
+        self.assertEqual([r[:5] for r in rows[-3:-1]],
+                         [["apps", "data", "littlefs", "0x830000", "2M"],
+                          ["files", "data", "littlefs", "0xA30000", "4M"]])
+        self.assertEqual(rows[-4][0], "prod_bak")
+        self.assertEqual(rows[-1][0], "mg_queue")
+        offsets = [int(r[3], 16) for r in rows]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertEqual(int(rows[-1][3], 16) + int(rows[-1][4], 16), 16 * 1024 * 1024)
         # Unpairing removes the apps, and an install still downloading doesn't land after it.
         store = read("components/muse_apps/muse_apps_store.c")
         install = function(store, "static void install(")
@@ -220,7 +233,7 @@ class WasmAppsTest(unittest.TestCase):
                     r = build(path, "-o", out)
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertNotIn("warning", r.stderr)
-                    imports, exports, customs = read_module(out.read_bytes())
+                    imports, _, customs = read_module(out.read_bytes())
                     manifest = json.loads(customs["gadget.manifest"].rstrip(b"\0"))
                     required_api = tuple(map(int, manifest["api"].split(".")))
                     served_api = tuple(map(int, capabilities()["api"].split(".")))
@@ -573,6 +586,16 @@ class WasmAppsTest(unittest.TestCase):
         console = function(read("components/muse_apps/muse_apps.c"), "bool muse_apps_console(")
         remove = console[console.index('} else if (!strncmp(line, "files.remove=", 13)) {'):]
         self.assertLess(remove.index("if (strlen(line + 13) >= sizeof(name)) {"), remove.index("snprintf(name"))
+
+    def test_app_downloads_are_ranged_and_bounded(self):
+        vm = read("components/muse_apps/muse_apps_vm.c")
+        self.assertIn('#define PATH_PREFIX "/fs/raw/"', vm)
+        self.assertIn("muse_link_req_max_body()", vm)
+        self.assertIn('"Range"', vm)
+        self.assertIn("max_bytes + 1 - have", vm)   # one byte past the limit tells a file that's too large
+        self.assertIn(".req_max_body = noise_ctrl_req_max_body", read("main/muse_glue.c"))
+        self.assertIn("#define APP_MAX_BYTES (256 * 1024)", read("components/muse_apps/muse_apps.c"))
+        self.assertEqual(capabilities()["limits"]["module_bytes"], 256 * 1024)
 
     def test_muse_guide_is_current_and_fits_one_message(self):
         check = subprocess.run([sys.executable, str(APPS / "muse_brief.py"), "--check"],

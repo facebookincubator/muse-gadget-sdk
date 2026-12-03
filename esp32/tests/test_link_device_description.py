@@ -275,6 +275,10 @@ int main(void) {{
                     self.assertIn("device.guide", params["commands_v2"])
                     commands = params["commands_v2"]
                     self.assertIn("ble.subscribe", commands)
+                    # A board with a sensor offers sensors.read; one without doesn't.
+                    sensors = {"CONFIG_HOMEHUB_SENSECAP_SENSORS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X",
+                               "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3"}
+                    self.assertEqual("sensors.read" in commands, bool(sensors & set(options)))
                     for board, name in (
                         ("reTerminal E1001", "display.draw_gray4_url"),
                         ("reTerminal E1003", "display.draw_gray16_url"),
@@ -289,7 +293,10 @@ int main(void) {{
                 self.assertLessEqual(size + 5, REGISTER_LIMIT)
 
     def test_register_fits_with_webassembly_apps(self) -> None:
-        # Apps add their app.* commands.
+        # Apps add their app.* commands; Kconfig keeps them apart from the
+        # BLE commands, which together wouldn't fit.
+        kconfig = (ROOT / "components/muse_apps/Kconfig").read_text()
+        self.assertIn("depends on !HOMEHUB_BLE_COMMANDS", kconfig)
         model_id, model_name = "z" * 64, "~" * 128
         common = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1",
                   "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1",

@@ -226,6 +226,8 @@ int main(void)
     on_event(EV_UI, reset_hint, UI_CLICKED);
     assert(picker_seconds() == 5); /* Header icon is an indicator only. */
     click(); clock_ms = 500;
+    assert(props[tap_surface][P_WIDTH] >= sys_info(INFO_SCREEN_WIDTH) &&
+           props[tap_surface][P_HEIGHT] >= sys_info(INFO_SCREEN_HEIGHT));   /* tap anywhere */
     assert(props[tap_surface][P_CLICKABLE] && !props[tap_surface][P_SCROLLABLE]);
     assert(!props[tap_surface][P_HIDDEN] && props[close_button][P_HIDDEN]);
     /* A native click generates one action, not one for each press/release. */

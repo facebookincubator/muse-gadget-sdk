@@ -227,6 +227,18 @@ class CallLock(unittest.TestCase):
                              str(d / "word")], check=True)
         r = subprocess.run([str(d / "word")], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (0, "call word ok\n"))
+        # Guard: "the owner's call?" is the proven word, everywhere it's asked (an unproven central's call never holds
+        # off the lock or takes the call controls).
+        call = (MUSE / "muse_call.c").read_text()
+        self.assertIn("return muse_call_word_owner(atomic_load(&s_call));", function(call, "bool muse_call_owner_active(void)\n{"))
+        # The gadget's own start is the owner's call, whatever mark a refused unproven state left with no call on.
+        start = function(call, "static void start_call(const char *why, const char *by, const char *detail)\n{")
+        self.assertLess(start.index("call_store_unproven(false);"), start.index("set_phase(MUSE_CALL_ASKED);"))
+        # The readers that ask "the owner's call?" ask it in one call.
+        ui = (MUSE / "muse_ui.c").read_text()
+        self.assertIn("call = call || muse_call_owner_active();", function(ui, "static bool passcode_busy(void)\n{"))
+        for src in (ui, (MUSE / "muse_input.c").read_text()):
+            self.assertNotIn("muse_call_active() && !muse_call_unproven()", src)
 
     def test_no_touch_coordinates_on_the_mirrored_call_tags(self) -> None:
         # mg.* is on the Nordic UART log mirror, which any central reads with no pairing (release too): the call

@@ -552,12 +552,23 @@ def test_api_root_uses_api_url_v2_or_the_muse_api(monkeypatch):
     assert muse_api.api_root("https://api.example/") == "https://api.example"
 
 
-def test_output_shows_no_sdk_token_characters():
-    # Its length and a SHA-256 prefix, as the ESP32 firmware logs it; never a prefix.
-    from musegadget import config
-    token = "mgst_FAKEfakeFAKEfake0123456789abcdefghijklmnopq"
-    shown = config.sdk_token_fingerprint(token)
-    assert "mgst" not in shown
+def test_output_shows_no_sdk_token_characters(tmp_path, monkeypatch, capsys):
+    # `musegadget info` shows the token's length and a SHA-256 prefix, as the
+    # ESP32 firmware logs it; never any run of the token's own characters.
+    import hashlib
+
+    from musegadget import cli
+    secret = "FAKEfakeFAKEfake0123456789abcdefghijklmnopA"
+    token = "mgst_" + secret
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    monkeypatch.setenv(config.SDK_TOKEN_ENV, token)
+    (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
+    assert cli.main(["info"]) == 0
+    captured = capsys.readouterr()
+    shown = captured.out + captured.err
+    digest = hashlib.sha256(token.encode()).hexdigest()[:8]
+    assert f"SDK token: {len(token)} chars, sha256 {digest}\n" in shown
+    assert not [secret[i:i + 8] for i in range(len(secret) - 7) if secret[i:i + 8] in shown]
     assert config.sdk_token_fingerprint(None) == "none"
 
 

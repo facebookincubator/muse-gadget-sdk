@@ -163,6 +163,15 @@ static void check_init(void) {
     s_oled_status = NULL;
     reset_tx();
     assert(led_hw_init() && s_oled == &g_dev && g_buses == 1 && g_devs == 1);
+    /* The setup leaves the panel on: display-on (0xAF) after any display-off (0xAE),
+       sent as commands before the first frame. */
+    assert(g_tx_len[0] > 1 && g_tx[0][0] == 0x00);
+    int on = -1, off = -1;
+    for (size_t i = 1; i < g_tx_len[0]; i++) {
+        if (g_tx[0][i] == 0xAF) on = (int)i;
+        if (g_tx[0][i] == 0xAE) off = (int)i;
+    }
+    assert(on > off);
     check_frame(1);
     for (int p = 0; p < OLED_XFER_PAGES; p++) {
         for (int x = 0; x < OLED_WIDTH; x++) assert(g_tx[2 + p][1 + x] == 0);

@@ -451,9 +451,12 @@ class AvatarSaveRetry(unittest.TestCase):
     def test_retries_back_off(self):
         out = self.run_scenario("bounded")
         attempts = [int(m) for m in re.findall(r"attempt (\d+) min", out)]
-        # A few a day, not one a minute (the harness checks each wait is at least the last).
-        self.assertGreater(len(attempts), 2)
+        # Backed off (a few a day, gaps never shrink), but never more than 4 h apart (docs/avatar-sources.md).
+        gaps = [b - a for a, b in zip(attempts, attempts[1:])]
+        self.assertGreater(len(gaps), 2)
         self.assertLess(len(attempts), 24)
+        self.assertEqual(gaps, sorted(gaps))
+        self.assertLessEqual(max(gaps), 4 * 60)
 
 
 if __name__ == "__main__":

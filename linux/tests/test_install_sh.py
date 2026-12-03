@@ -1522,3 +1522,13 @@ def test_bad_proxy_options_stop_before_anything_runs(args, message):
     assert result.returncode != 0
     assert message in result.stderr
 
+
+def test_main_saves_the_proxy_before_the_service_starts():
+    text = INSTALL_SH.read_text()
+    main = text.split("\nmain() {", 1)[1]
+    steps = ("load_saved_proxy", "check_system", "install_packages", "install_uv",
+             "save_proxy", "install_service", "pair")
+    order = [main.index(f"\n    {step}\n") for step in steps]
+    assert order == sorted(order)
+    uninstall = text.split("\nuninstall() {", 1)[1].split("\n}\n", 1)[0]
+    assert "\n    remove_proxy\n" in uninstall

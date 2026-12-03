@@ -114,13 +114,14 @@ int main(int argc, char **argv) {
     assert(!reterminal_battery_read(NULL,&pct));
     assert(!reterminal_battery_read(&mv,NULL));
     assert(reterminal_battery_read(&mv,&pct));
-    assert(mv==3800 && samples==8);
+    assert(mv==3800 && pct==60 && samples==8);  // a calibration point
     int prev=-1;
     for(pin_mv=1250;pin_mv<=2200;pin_mv++) {
         assert(reterminal_battery_read(&mv,&pct));
         assert(mv==pin_mv*2 && pct>=prev && pct>=0 && pct<=100);
         prev=pct;
     }
+    pin_mv=1888; assert(reterminal_battery_read(&mv,&pct)); assert(pct==55);  // between 3750 (50) and 3800 (60)
     pin_mv=1200; mv=pct=-42;
     assert(!reterminal_battery_read(&mv,&pct)); assert(mv==-42 && pct==-42);
     return 0;

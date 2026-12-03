@@ -25,7 +25,6 @@ from power_test_fixture import prepare_board_matrix  # noqa: E402
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "components/muse/muse_power_test.c"
 
 
 def arm(**changes):

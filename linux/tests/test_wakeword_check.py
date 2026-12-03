@@ -30,6 +30,41 @@ def test_a_library_that_cannot_run_is_an_actionable_failure(monkeypatch):
         checker.check()
 
 
+class SyntheticDetector:
+    """Stands in for the native detector: answers by how the audio was chunked."""
+
+    def __init__(self, fires_on_bytes=None):
+        self.fires_on_bytes = fires_on_bytes
+        self.closed = False
+
+    def reset(self):
+        pass
+
+    def feed(self, pcm):
+        return len(pcm) == self.fires_on_bytes
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("fires_on_bytes", [None, 1023], ids=["consistent", "chunking_changes_answer"])
+def test_check_runs_the_detector_and_passes_only_a_consistent_one(monkeypatch, fires_on_bytes):
+    made = []
+
+    def detector():
+        made.append(SyntheticDetector(fires_on_bytes))
+        return made[-1]
+
+    monkeypatch.setitem(sys.modules, "musegadget.wakeword", SimpleNamespace(
+        ResearchWakeWordWarning=UserWarning, WakeWordDetector=detector))
+    if fires_on_bytes is None:
+        assert checker.check()["ok"] is True
+    else:
+        with pytest.raises(checker.CompatibilityError, match="differently"):
+            checker.check()
+    assert len(made) == 1 and made[0].closed
+
+
 def test_audio_dependencies_checked_without_importing_or_opening_audio(monkeypatch):
     monkeypatch.setitem(sys.modules, "sounddevice", None)
     monkeypatch.setattr(checker.metadata, "version", lambda name: "synthetic")

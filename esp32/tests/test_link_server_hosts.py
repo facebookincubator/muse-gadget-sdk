@@ -179,6 +179,17 @@ int main(void) {{
 
     def test_provision_v2_refuses_hosts_before_applying_any(self) -> None:
         source = (ROOT / "main/ble_server.c").read_text()
+        dispatch = _function_body(source, "static void dispatch_command_ex(")
+        block = dispatch[dispatch.index('strcmp(act, "provision_v2") == 0'):]
+        block = block[:block.index('strcmp(act, "get_device_info") == 0')]
+        refuse = block.index("} else if (!setup_hosts_allowed(root)) {")
+        self.assertIn('ble_server_send_status("error_invalid_host");',
+                      block[refuse:refuse + 120])
+        # Nothing is allocated, marked or started before the refusal.
+        for later in ("calloc(", "link_pairing_mark_provisioning_active()",
+                      "helper_task_create(provision_task"):
+            self.assertLess(refuse, block.index(later), later)
+
         require_cjson(JSON)
         helpers = ""
         for signature in ("static const char *optional_str(cJSON *root, const char *key)",

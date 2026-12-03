@@ -384,6 +384,30 @@ class WiringTest(unittest.TestCase):
             for absent in ("muse_gpio_button_poll", "lv_", "s_tp"):
                 self.assertNotIn(absent, k, f.name)
 
+    def test_safe_keeps_the_recovery_tiers(self) -> None:
+        # Guard: SAFE on a build without musegadgets keeps Link quiet (SAFE_LINK_QUIET): register offers only
+        # device.health, every other Link command is refused with safe_mode except the VM management ones (back to
+        # setup), and the status LED shows the error state.
+        app = (ROOT / "main" / "app.c").read_text()
+        noise = (ROOT / "main" / "noise_control.cpp").read_text()
+        reg = noise[noise.index("static char *build_register_json(void) {"):]
+        reg = reg[:reg.index('cJSON_AddItemToObject(params, "commands_v2", commands);')]
+        q = reg[reg.index("#if CONFIG_MUSE_BOOTGUARD_SAFE_LINK_QUIET"):]
+        self.assertIn("if (muse_bootguard_mode() == MUSE_BOOT_SAFE) {", q)
+        self.assertIn('strcmp(c->string, "device.health") != 0', q)
+        ws = app[app.index("static cJSON *on_ws_command("):]
+        ws = ws[:ws.index("#if CONFIG_HOMEHUB_BLE_COMMANDS")]
+        self.assertIn("if (safe_mode_refuses(command)) {", ws)
+        self.assertIn('return command_error("safe_mode",', ws)
+        refuse = app[app.index("static bool safe_mode_refuses(const char *command) {"):]
+        refuse = refuse[:refuse.index("\n}\n")]
+        self.assertIn('{ "device.list_vms", "device.set_vm", "device.reset_vm", "device.unpair" }', refuse)
+        self.assertIn("if (muse_bootguard_mode() != MUSE_BOOT_SAFE) return false;", refuse)
+        for f in ("main/led_status.c", "main/epaper_status.c"):
+            src = (ROOT / f).read_text()
+            st = src[src.index("void led_status_set_state(led_state_t state) {"):]
+            self.assertIn("if (muse_bootguard_mode() == MUSE_BOOT_SAFE) state = LED_STATE_ERROR;", st[:st.index("\n}\n")], f)
+
     def test_an_unproven_safe_off_leaves_safe_but_keeps_the_loss_count(self) -> None:
         # The Nordic UART's safe.off / safe=0 in SAFE (no token proof runs there) still leaves SAFE, the keep-off
         # record erased, but the running-loss count stays; the key hold (muse_bootguard_leave_safe), a proven word

@@ -463,9 +463,11 @@ static void check_entry(void)
     } else {
         lv_area_t field = area(s_text_ta), title = area(s_text_title);
         if (muse_board->diagonal_in < 2.0f) {
-            /* Round: the title and the field on screen. */
+            /* Round: the title, the field and the back control on screen; the field above the keypad. */
             inside(s_text_title);
             inside(s_text_ta);
+            inside(back);
+            assert(s_text_kp && field.y2 < area(s_text_kp).y1);
         } else if (text_compact()) {
             /* Short or narrow flat panels: arrow and title in one row, then
              * the field, then the keyboard, all on screen and apart. */

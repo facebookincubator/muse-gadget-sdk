@@ -227,4 +227,3 @@ class WaveshareTouchHold(unittest.TestCase):
 
     def test_146_pwr_key_is_the_power_button(self):
         self.run_case("3", boards=("board_waveshare_s3_146.c",))
-

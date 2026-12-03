@@ -177,6 +177,8 @@ class MatteTests(unittest.TestCase):
             ((0, 0, 0), (231, 231, 231), (0, 0, 0, 24)),
             ((0, 0, 0), (232, 232, 232), (51, 0, 51, 20)),
             ((200, 200, 200), (232, 232, 232), (213, 203, 213, 98)),
+            # dC * 255 / dF = 28 * 255 / 40 = 178.5: half ties round up (179, not 178).
+            ((216, 212, 216), (232, 224, 232), (232, 215, 232, 179)),
         ):
             with self.subTest(strong=strong, current=current):
                 with soft_vector(strong, current) as image:
