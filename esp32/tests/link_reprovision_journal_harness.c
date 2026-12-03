@@ -334,6 +334,9 @@ static void test_resets_erase_the_journal_first(void) {
     CHECK(config_reprovision_begin(), "begin");
     overwrite();
     CHECK(config_clear_setup(), "clear setup");
+    // A setup reset is the owner's durable one: writes wait for the restart
+    // that follows it, and boot finishes the reset before the journal.
+    CHECK(config_resume_owner_reset(), "boot after the reset");
     CHECK(!config_reprovision_open() && !get("rp_at") && !get("access_token") && !get("setup_complete"),
           "all gone");
     CHECK(!get("node_id") && !get("rp_node") && !get("mg_proof_k"), "node id and K gone with the rest");

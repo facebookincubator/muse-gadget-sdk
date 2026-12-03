@@ -106,6 +106,7 @@ static void fake_reset(void) {
     memset(s_entries, 0, sizeof(s_entries));
     s_pending_set = s_pending_erase = false;
     s_writes = 0;
+    CHECK(config_resume_owner_reset(), "fresh device boot");
 }
 
 esp_err_t nvs_flash_init(void) {
@@ -435,6 +436,7 @@ static void test_proxy_follows_its_network(void) {
     CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_OFF,
           "older firmware moving the first network cannot attach its predecessor's proxy");
     CHECK(config_clear_setup() && !fake_get("wifi_proxy"), "full setup reset erases proxy");
+    CHECK(config_resume_owner_reset(), "reboot after full reset");
     remember("Office", "wifi1", 0);
     fake_put("wifi_proxy", "{bad json");
     CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_INVALID, "corrupt primary proxy fails closed");

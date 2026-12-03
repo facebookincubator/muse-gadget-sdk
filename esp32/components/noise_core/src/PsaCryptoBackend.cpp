@@ -134,14 +134,16 @@ class PsaKey {
   psa_key_id_t key_{PSA_KEY_ID_NULL};
 };
 
+// Some PSA implementations and drivers reject a NULL buffer even with a zero
+// length, so empty spans map to a valid address that is never accessed.
 const uint8_t* PsaData(ConstByteSpan bytes) noexcept {
   static constexpr uint8_t kEmptyData = 0;
   return bytes.empty() ? &kEmptyData : bytes.data();
 }
 
 uint8_t* PsaData(ByteSpan bytes) noexcept {
-  static uint8_t kEmptyData = 0;
-  return bytes.empty() ? &kEmptyData : bytes.data();
+  static uint8_t emptyOutput = 0;
+  return bytes.empty() ? &emptyOutput : bytes.data();
 }
 
 bool IsAllZero(ConstByteSpan bytes) noexcept {
@@ -249,11 +251,9 @@ Status ImportHmacKey(ConstByteSpan bytes, PsaKey& key) noexcept {
   return PsaStatusToStatus(status);
 }
 
-Status HmacSha256(
+Status HmacSha256WithKey(
     psa_key_id_t key,
-    ConstByteSpan first,
-    ConstByteSpan second,
-    ConstByteSpan third,
+    Span<const ConstByteSpan> inputs,
     ByteSpan digest32) noexcept {
   if (!HasExactOutputSize(digest32, CryptoBackend::kSha256DigestSize)) {
     return Status::InvalidArgument();
@@ -267,17 +267,11 @@ Status HmacSha256(
   }
 
   Status result = OkStatus();
-  if (!first.empty()) {
-    result = PsaStatusToStatus(
-        psa_mac_update(&operation, first.data(), first.size()));
-  }
-  if (result.ok() && !second.empty()) {
-    result = PsaStatusToStatus(
-        psa_mac_update(&operation, second.data(), second.size()));
-  }
-  if (result.ok() && !third.empty()) {
-    result = PsaStatusToStatus(
-        psa_mac_update(&operation, third.data(), third.size()));
+  for (size_t i = 0; result.ok() && i < inputs.size(); ++i) {
+    if (!inputs[i].empty()) {
+      result = PsaStatusToStatus(
+          psa_mac_update(&operation, inputs[i].data(), inputs[i].size()));
+    }
   }
 
   size_t macLen = 0;
@@ -311,7 +305,7 @@ Status PsaCryptoBackend::Random(ByteSpan out) noexcept {
 #endif
   Status status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
   return PsaStatusToStatus(psa_generate_random(out.data(), out.size()));
 }
@@ -325,7 +319,7 @@ Status PsaCryptoBackend::X25519GenerateKeypair(
   }
   Status status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
 #if NOISE_CORE_SECURE_RANDOM
@@ -362,7 +356,7 @@ Status PsaCryptoBackend::X25519GenerateKeypair(
   status = PsaStatusToStatus(psa_generate_key(&attributes, key.Out()));
   psa_reset_key_attributes(&attributes);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   std::array<uint8_t, kX25519KeySize> privateKey{};
@@ -397,7 +391,7 @@ Status PsaCryptoBackend::X25519PublicFromPrivate(
   }
   Status status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 #if NOISE_CORE_X25519_HACL
   noise_core_x25519_hacl(
@@ -408,7 +402,7 @@ Status PsaCryptoBackend::X25519PublicFromPrivate(
   status = ImportX25519PrivateKey(
       privateKey32, PSA_KEY_USAGE_DERIVE | PSA_KEY_USAGE_EXPORT, key);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   size_t publicKeyLen = 0;
@@ -416,7 +410,7 @@ Status PsaCryptoBackend::X25519PublicFromPrivate(
       key.get(), publicKey32.data(), publicKey32.size(), &publicKeyLen));
   if (!status.ok()) {
     SecureZeroize(publicKey32);
-    return status;
+    return Status(status.code());
   }
   if (publicKeyLen != kX25519KeySize) {
     SecureZeroize(publicKey32);
@@ -437,7 +431,7 @@ Status PsaCryptoBackend::X25519Dh(
   }
   Status status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   std::array<uint8_t, kX25519KeySize> shared{};
@@ -455,7 +449,7 @@ Status PsaCryptoBackend::X25519Dh(
   PsaKey key;
   status = ImportX25519PrivateKey(privateKey32, PSA_KEY_USAGE_DERIVE, key);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   size_t sharedLen = 0;
@@ -477,7 +471,7 @@ Status PsaCryptoBackend::X25519Dh(
     std::copy(shared.begin(), shared.end(), sharedSecret32.data());
   }
   SecureZeroize(shared);
-  return status;
+  return Status(status.code());
 #endif
 }
 
@@ -489,7 +483,7 @@ Status PsaCryptoBackend::Sha256(
   }
   Status status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   size_t digestLen = 0;
@@ -517,7 +511,7 @@ Status PsaCryptoBackend::Sha256Concat(
   }
   Status status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   psa_hash_operation_t operation = PSA_HASH_OPERATION_INIT;
@@ -543,7 +537,34 @@ Status PsaCryptoBackend::Sha256Concat(
     psa_hash_abort(&operation);
     SecureZeroize(digest32);
   }
-  return status;
+  return Status(status.code());
+}
+
+Status PsaCryptoBackend::HmacSha256(
+    ConstByteSpan key,
+    Span<const ConstByteSpan> inputs,
+    ByteSpan digest32) noexcept {
+  if (!IsValidInput(key) || key.empty() ||
+      (inputs.data() == nullptr && !inputs.empty()) ||
+      !HasExactOutputSize(digest32, kSha256DigestSize)) {
+    return Status::InvalidArgument();
+  }
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    if (!IsValidInput(inputs[i])) {
+      return Status::InvalidArgument();
+    }
+  }
+
+  Status status = EnsureInitialized();
+  if (!status.ok()) {
+    return Status(status.code());
+  }
+  PsaKey hmacKey;
+  status = ImportHmacKey(key, hmacKey);
+  if (!status.ok()) {
+    return Status(status.code());
+  }
+  return HmacSha256WithKey(hmacKey.get(), inputs, digest32);
 }
 
 Status PsaCryptoBackend::HkdfSha256(
@@ -564,7 +585,7 @@ Status PsaCryptoBackend::HkdfSha256(
 
   Status status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   std::array<uint8_t, kSha256DigestSize> zeroSalt{};
@@ -572,22 +593,23 @@ Status PsaCryptoBackend::HkdfSha256(
   PsaKey saltKey;
   status = ImportHmacKey(hmacSalt, saltKey);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   std::array<uint8_t, kSha256DigestSize> prk{};
-  status = HmacSha256(
-      saltKey.get(), ikm, ConstByteSpan(), ConstByteSpan(), ByteSpan(prk));
+  const std::array<ConstByteSpan, 1> extractInputs = {{ikm}};
+  status = HmacSha256WithKey(
+      saltKey.get(), Span<const ConstByteSpan>(extractInputs), ByteSpan(prk));
   if (!status.ok()) {
     SecureZeroize(prk);
-    return status;
+    return Status(status.code());
   }
 
   PsaKey prkKey;
   status = ImportHmacKey(ConstByteSpan(prk), prkKey);
   SecureZeroize(prk);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   std::array<uint8_t, kSha256DigestSize * kMaxHkdfSha256Outputs> okm{};
@@ -598,17 +620,17 @@ Status PsaCryptoBackend::HkdfSha256(
         ? ConstByteSpan()
         : ConstByteSpan(
               okm.data() + ((i - 1) * kSha256DigestSize), kSha256DigestSize);
-    status = HmacSha256(
+    const std::array<ConstByteSpan, 3> expandInputs = {
+        {previous, info, ConstByteSpan(counter)}};
+    status = HmacSha256WithKey(
         prkKey.get(),
-        previous,
-        info,
-        ConstByteSpan(counter),
+        Span<const ConstByteSpan>(expandInputs),
         ByteSpan(okm.data() + (i * kSha256DigestSize), kSha256DigestSize));
   }
 
   if (!status.ok()) {
     SecureZeroize(okm);
-    return status;
+    return Status(status.code());
   }
 
   for (size_t i = 0; i < outputs.size(); ++i) {
@@ -629,7 +651,7 @@ Status PsaCryptoBackend::Aes256GcmSeal(
     ByteSpan ciphertextAndTagOut) noexcept {
   Status status = ValidateAesInputs(key32, nonce12, aad);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
   if (!IsValidInput(plaintext) ||
       ciphertextAndTagOut.size() != plaintext.size() + kAes256GcmTagSize ||
@@ -647,12 +669,12 @@ Status PsaCryptoBackend::Aes256GcmSeal(
 
   status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
   PsaKey key;
   status = ImportAesKey(key32, PSA_KEY_USAGE_ENCRYPT, key);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   size_t outputLen = 0;
@@ -683,7 +705,7 @@ Status PsaCryptoBackend::Aes256GcmOpen(
     ByteSpan plaintextOut) noexcept {
   Status status = ValidateAesInputs(key32, nonce12, aad);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
   if (!IsValidInput(ciphertextAndTag) ||
       ciphertextAndTag.size() < kAes256GcmTagSize) {
@@ -696,12 +718,12 @@ Status PsaCryptoBackend::Aes256GcmOpen(
 
   status = EnsureInitialized();
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
   PsaKey key;
   status = ImportAesKey(key32, PSA_KEY_USAGE_DECRYPT, key);
   if (!status.ok()) {
-    return status;
+    return Status(status.code());
   }
 
   size_t outputLen = 0;

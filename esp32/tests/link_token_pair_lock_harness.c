@@ -82,6 +82,7 @@ static int give_lock(pthread_mutex_t *m) {
 #define TAG "app"
 #define TOKEN_BUF_BYTES 2048   /* app.c's */
 #define ESP_LOGW(tag, ...) ((void)0)
+#define ESP_LOGE(tag, ...) ((void)0)
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
 /* app.c calls it under its auth lock; the harness writers hold none. */
 static atomic_int s_fresh;
@@ -188,6 +189,17 @@ static int fake_gettimeofday(struct timeval *tv, void *tz) {
 
 /* ---- app.c's code under test ---------------------------------------------- */
 
+/* app.h's device-session binding, which app_gadget_read_session_setup() reads
+ * with the pair (config_get_device_key_text()). */
+typedef struct {
+    char device_key[48];
+    char key_id[28];
+    char vm_id[65];
+    char vm_kind[4];
+} app_session_binding_t;
+#ifndef mbedtls_platform_zeroize
+#define mbedtls_platform_zeroize(p, n) memset((p), 0, (n))
+#endif
 #include "token_pair_lock.inc"
 
 static pthread_mutex_t s_lock_storage = PTHREAD_MUTEX_INITIALIZER;

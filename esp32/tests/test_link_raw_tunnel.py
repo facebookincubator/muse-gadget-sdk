@@ -94,6 +94,16 @@ class LinkNoiseTransportHarnessTest(unittest.TestCase):
             end = source.index("\n    }", start) + len("\n    }")
             (tmp / "noise_upgrade_result.inc").write_text(source[start:end])
             sanitizer_flags = _sanitizer_flags(cc, tmp)
+            device_auth = ROOT / "components" / "noise_device_key_auth"
+            device_auth_obj = tmp / "noise_device_key_auth.o"
+            c_compiler = shlex.split(os.environ.get("CC", "cc"))
+            built = subprocess.run(
+                [*c_compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-O1",
+                 *sanitizer_flags, "-I", str(device_auth / "include"),
+                 "-c", str(device_auth / "noise_device_key_auth.c"), "-o", str(device_auth_obj)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(built.returncode, 0, msg=built.stdout + built.stderr)
             compile_cmd = [
                 *cc,
                 "-std=c++17",
@@ -107,7 +117,10 @@ class LinkNoiseTransportHarnessTest(unittest.TestCase):
                 str(ROOT / "tests" / "link_fakes"),
                 "-I",
                 str(ROOT / "main"),
+                "-I",
+                str(device_auth / "include"),
                 str(ROOT / "tests" / "link_noise_transport_harness.cpp"),
+                str(device_auth_obj),
                 "-I",
                 str(tmp),
                 "-o",

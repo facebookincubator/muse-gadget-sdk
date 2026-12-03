@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -257,11 +258,15 @@ int main(void) {
         self.assertNotIn("noise_ctrl_disconnect", defer)
         self.assertNotIn("esp_restart", defer)
         setup_guard = defer.index('strcmp(s_setup_stage, "done") != 0')
-        pending = defer.index("atomic_store_explicit(&s_unpair_pending, true")
+        pending = defer.index(
+            "atomic_store_explicit(&s_token_revoked_reset_pending, true"
+        )
         self.assertLess(setup_guard, pending)
         self.assertIn("return;", defer[setup_guard:pending])
-        # A revoked token unpairs but keeps Wi-Fi: never the factory reset.
+        # A revoked token unpairs but keeps Wi-Fi and the device key: never the
+        # factory reset or an owner unpair.
         self.assertNotIn("s_setup_reset_pending", defer)
+        self.assertNotIn("s_unpair_pending", defer)
         self.assertIn("defer_unpair_after_revocation()", ensure)
         self.assertIn('operation_gate_take(portMAX_DELAY, "boot VM connect")',
                       app_run)
@@ -279,6 +284,34 @@ int main(void) {
         body = _function_body(source, "bool config_clear_setup(")
         self.assertNotIn("nvs_flash_erase", source)
         self.assertNotIn("lock_wipe", self.app)
+
+    def test_device_key_follows_setup_clears_but_not_unauthenticated_ones(self) -> None:
+        source = CONFIG_STORE_C.read_text()
+        device_keys = {'"dev_key"', '"dev_key_id"', '"bound_vm_id"', '"bound_vm_kind"'}
+
+        def listed(signature: str) -> set[str]:
+            return set(re.findall(r'"[a-z_]+"', _function_body(source, signature)))
+
+        finish = _function_body(source, "static bool finish_owner_reset(")
+        pairing = listed("bool config_clear_pairing(")
+        self.assertIn("clear_and_verify(DEVICE_KEY_KEYS", finish)
+        self.assertLess(finish.index("!config_unpair()"),
+                        finish.index("!clear_and_verify(DEVICE_KEY_KEYS"))
+        self.assertLess(finish.index("!clear_and_verify(DEVICE_KEY_KEYS"),
+                        finish.index("!clear_and_verify(intent_keys"))
+        # A revoked refresh token is an unauthenticated server signal: it may
+        # drop the token pair (config_unpair() is config_clear_pairing() plus
+        # the marker), never the device key or its VM binding.
+        self.assertFalse(device_keys & pairing)
+        self.assertNotIn("config_clear_device_key", _function_body(source, "bool config_unpair("))
+        for signature in ("static bool finish_owner_reset(",
+                          "bool config_clear_device_key("):
+            self.assertIn("clear_and_verify(", _function_body(source, signature))
+        self.assertEqual(
+            set(re.findall(r'"[a-z_]+"', source[source.index("DEVICE_KEY_KEYS[] = {"):
+                                                source.index("DEVICE_KEY_KEY_COUNT")])),
+            device_keys,
+        )
 
 
 if __name__ == "__main__":

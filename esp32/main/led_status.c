@@ -617,6 +617,12 @@ static const char *const OLED_LABELS[] = {
     [LED_STATE_WS_DISCONNECTED]          = "Reconnecting",
     [LED_STATE_UNPAIRED]                 = "Not paired",
     [LED_STATE_ERROR]                    = "Error",
+    [LED_STATE_DEVICE_RELINK_NEEDED]     = "Pair again",
+    [LED_STATE_DEVICE_WAITING_UNLOCK]    = "Unlock VM in the app",
+    [LED_STATE_DEVICE_REJECTED]          = "VM refused this device",
+    [LED_STATE_DEVICE_AUTH_UNAVAILABLE]  = "Reconnecting",
+    [LED_STATE_VM_PROOF_MISMATCH]        = "VM check failed",
+    [LED_STATE_ATTESTATION_FAILED]       = "VM check failed",
 };
 
 // Called by the LED task every frame: the status as words, since an OLED has
@@ -1589,6 +1595,30 @@ static void led_task(void *arg) {
                 break;
             case LED_STATE_ERROR:
                 blink(COLOR_RED, 200, 200);
+                break;
+            case LED_STATE_DEVICE_RELINK_NEEDED:
+                // Purple, the unpaired colour, blinking: pair it again.
+                blink(COLOR_PURPLE, 500, 500);
+                break;
+            case LED_STATE_DEVICE_WAITING_UNLOCK:
+                breathe(COLOR_YELLOW, 3000);
+                break;
+            case LED_STATE_DEVICE_REJECTED:
+                blink(COLOR_RED, 1000, 1000);
+                break;
+            case LED_STATE_DEVICE_AUTH_UNAVAILABLE:
+                blink(COLOR_YELLOW, 150, 850);
+                break;
+            case LED_STATE_VM_PROOF_MISMATCH:
+                // Two red flashes, then a pause.
+                blink(COLOR_RED, 150, 150);
+                blink(COLOR_RED, 150, 850);
+                break;
+            case LED_STATE_ATTESTATION_FAILED:
+                // Three red flashes, then a pause.
+                blink(COLOR_RED, 150, 150);
+                blink(COLOR_RED, 150, 150);
+                blink(COLOR_RED, 150, 850);
                 break;
         }
     }

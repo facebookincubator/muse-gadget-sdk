@@ -48,8 +48,15 @@ static bool should_capture_record(const char *record) {
     if (!tag) return false;
     tag++;
     if (*tag == ' ') tag++;
-    return strncmp(tag, "link.", 5) == 0
-           && strncmp(tag, "link.heartbeat:", 15) != 0;
+    if (strncmp(tag, "link.", 5) == 0) {
+        return strncmp(tag, "link.heartbeat:", 15) != 0;
+    }
+    // These shared device-auth components used link.* tags before the SDK
+    // split. Keep their operational failures in support reports without
+    // admitting arbitrary library logs (which may contain credentials/URLs).
+    return strncmp(tag, "device_key.time:", sizeof("device_key.time:") - 1) == 0
+           || strncmp(tag, "device_key.auth:", sizeof("device_key.auth:") - 1) == 0
+           || strncmp(tag, "device_key.attest:", sizeof("device_key.attest:") - 1) == 0;
 }
 
 static size_t normalize_record(char record[DIAGNOSTIC_LOG_RECORD_BYTES],

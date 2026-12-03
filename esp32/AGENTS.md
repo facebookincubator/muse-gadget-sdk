@@ -553,6 +553,16 @@ The status LED (or the edge bars or avatar on display boards) shows the state:
 | yellow, blinking | VM switching or connection lost |
 | purple | unpaired |
 | red, blinking | error |
+| purple, blinking | the VM no longer knows this device's key, or this board can't use it: pair again |
+| yellow, slow breathing | the VM is locked; unlock it from the owner's phone |
+| red, slow blink | the VM refused this device's session |
+| yellow, short flashes | the VM's device sign-in service is unavailable |
+| red, two flashes | the VM could not prove it holds the device key |
+| red, three flashes | the VM's attestation did not verify |
+
+The last six apply only to a device paired with a device key (a build with
+`CONFIG_HOMEHUB_DEVICE_KEY_AUTH`, off by default); it keeps retrying in every
+one of them.
 
 Button (BOOT on the dev boards):
 

@@ -137,9 +137,10 @@ int main(void) {
 }
 """)
             binary = tmp / "rejoin"
+            (tmp / "sdkconfig.h").write_text("#pragma once\n")  # app.h includes it
             built = subprocess.run(
                 [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "main"), str(source), "-o", str(binary)],
+                 "-I", str(tmp), "-I", str(ROOT / "main"), str(source), "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True)

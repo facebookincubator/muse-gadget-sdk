@@ -334,27 +334,29 @@ static bool session_credentials(mg_session_creds_t *c) {
     // snapshot; a gadget set up before the node id was stored uses its
     // identity's id in use (homelink-).
     char hex[2 * MG_TOKEN_PROOF_KEY_LEN + 1] = {0};
+    // The device key and its binding come in the same snapshot, exactly as
+    // setup stored them; a keyed setup whose binding can't be read whole
+    // hands over nothing (the client would open a token-only session).
+    app_session_binding_t binding;
+    _Static_assert(sizeof(binding.device_key) == sizeof(c->device_key) && sizeof(binding.key_id) == sizeof(c->key_id)
+                   && sizeof(binding.vm_id) == sizeof(c->vm_id) && sizeof(binding.vm_kind) == sizeof(c->vm_kind),
+                   "the device session's binding fields");
     if (!app_gadget_read_session_setup(c->node_id, sizeof(c->node_id), c->access_token,
                                        sizeof(c->access_token), c->refresh_token,
                                        sizeof(c->refresh_token), &c->access_expires_at, hex,
-                                       sizeof(hex))) {
+                                       sizeof(hex), &binding)) {
         mg_token_proof_wipe(hex, sizeof(hex));
         return false;
     }
+    memcpy(c->device_key, binding.device_key, sizeof(c->device_key));
+    memcpy(c->key_id, binding.key_id, sizeof(c->key_id));
+    memcpy(c->vm_id, binding.vm_id, sizeof(c->vm_id));
+    memcpy(c->vm_kind, binding.vm_kind, sizeof(c->vm_kind));
+    mg_token_proof_wipe(&binding, sizeof(binding));
     _Static_assert(sizeof(c->proof_k) == MG_TOKEN_PROOF_KEY_LEN, "K");
     c->proof_k_set = proof_key_from_hex(hex, sizeof(hex), c->proof_k);
     if (!c->node_id[0]) {
         snprintf(c->node_id, sizeof(c->node_id), "%s", identity_node_id());
-    }
-    if (!config_get_str("device_key", c->device_key, sizeof(c->device_key))
-        || !config_get_str("device_key_id", c->key_id, sizeof(c->key_id))) {
-        c->device_key[0] = c->key_id[0] = '\0';
-    }
-    if (!c->device_key[0] || !config_get_str("vm_id", c->vm_id, sizeof(c->vm_id))) {
-        c->vm_id[0] = '\0';
-    }
-    if (!c->device_key[0] || !config_get_str("vm_kind", c->vm_kind, sizeof(c->vm_kind))) {
-        c->vm_kind[0] = '\0';
     }
     return true;
 }

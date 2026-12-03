@@ -1,0 +1,88 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+/*
+ * What app_run() does at boot with the setup state it finds in NVS. Pure, so
+ * the host tests can cover every combination.
+ */
+
+#include <stdbool.h>
+
+typedef enum {
+    SETUP_BOOT_KEEP = 0,
+    /* Wi-Fi and tokens without the setup_complete marker: firmware that
+     * predates the marker (or the dev Wi-Fi override running on tokens
+     * alone). Mark setup complete. */
+    SETUP_BOOT_MARK_COMPLETE,
+    /* Tokens without the marker on the first boot of a new OTA image: what a
+     * setup-time OTA round of older firmware leaves behind. Not a finished
+     * setup: unpair (keeping Wi-Fi), so the phone pairs again on this image
+     * (with a device key when it has one) instead of the round running
+     * keyless. */
+    SETUP_BOOT_CLEAR_OTA_ROUND,
+    /* A gadget's token-only setup (Wi-Fi skipped) without the marker: cut
+     * short. It goes whole, its Wi-Fi skip included
+     * (config_clear_unfinished_setup()). */
+    SETUP_BOOT_CLEAR_UNFINISHED,
+    /* Tokens without Wi-Fi or the marker (or, on a gadget, without the
+     * marker, which goes last there with the proof key): a half-written pair.
+     * Clear the pairing. Saved Wi-Fi alone is an unpaired device (an unpair
+     * keeps it), not a partial pair. */
+    SETUP_BOOT_CLEAR_PARTIAL,
+    /* The marker with no device credentials: an unpair cut short after
+     * erasing them (config_unpair() erases the marker last). Finish it. */
+    SETUP_BOOT_FINISH_UNPAIR,
+    /* Muse forgot its network after pairing, and pairing is refused once
+     * setup is done: start over. */
+    SETUP_BOOT_CLEAR_NO_WIFI,
+} setup_boot_action_t;
+
+/* `credentials_absent`: neither device token key is in NVS (as opposed to
+ * present but unreadable). `wifi_override`: the dev build supplies Wi-Fi from
+ * menuconfig and may run on tokens alone. `wifi_without_pairing`: Muse joins
+ * Wi-Fi before (or without) pairing. `ota_pending_verify`: the running image
+ * is a freshly installed OTA image that has not been validated yet.
+ * `wifi_skipped`: a gadget's token-only setup recorded that it skips Wi-Fi.
+ * `gadget_proof`: a gadget whose setup ends with its token proof key. */
+static inline setup_boot_action_t setup_boot_action(bool setup_complete, bool provisioned,
+                                                    bool have_wifi, bool credentials_absent,
+                                                    bool wifi_override,
+                                                    bool wifi_without_pairing,
+                                                    bool ota_pending_verify,
+                                                    bool wifi_skipped,
+                                                    bool gadget_proof) {
+    /* A setup that runs on this image commits the image before it stores
+     * tokens (app.c), so tokens without the marker here came from the
+     * previous image. A token-only setup never runs an OTA round. */
+    if (!setup_complete && provisioned && ota_pending_verify && !wifi_skipped) {
+        return SETUP_BOOT_CLEAR_OTA_ROUND;
+    }
+    if (wifi_override) {
+        return !setup_complete && provisioned ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_KEEP;
+    }
+    if (!setup_complete) {
+        if (wifi_skipped) return SETUP_BOOT_CLEAR_UNFINISHED;
+        if (!provisioned) return SETUP_BOOT_KEEP;
+        /* Not on a gadget: there the marker goes last, with the proof key, so
+         * a pair without it is a setup cut short, not a legacy pair. */
+        return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;
+    }
+    if (!provisioned && credentials_absent) return SETUP_BOOT_FINISH_UNPAIR;
+    if (!have_wifi && wifi_without_pairing && !wifi_skipped) return SETUP_BOOT_CLEAR_NO_WIFI;
+    return SETUP_BOOT_KEEP;
+}

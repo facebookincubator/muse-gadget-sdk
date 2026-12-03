@@ -89,13 +89,27 @@ bool ClientSession::HasOutboundWebSocketPayload() const noexcept {
   return framer_.HasOutboundMessage();
 }
 
+ConstByteSpan ClientSession::peerStaticPublicKey() const noexcept {
+  if (stage_ != Stage::ReadMessage2 && stage_ != Stage::Established) {
+    return ConstByteSpan();
+  }
+  return handshake_.peerStaticPublicKey();
+}
+
 StatusWithSize ClientSession::WriteHandshakeMessage1(
+    ByteSpan websocketPayloadOut) noexcept {
+  return WriteHandshakeMessage1(ConstByteSpan(), websocketPayloadOut);
+}
+
+StatusWithSize ClientSession::WriteHandshakeMessage1(
+    ConstByteSpan payload,
     ByteSpan websocketPayloadOut) noexcept {
   if (stage_ != Stage::Init) {
     return StatusWithSize(Status::FailedPrecondition(), 0);
   }
 
-  StatusWithSize result = handshake_.WriteMessage1(websocketPayloadOut);
+  StatusWithSize result =
+      handshake_.WriteMessage1(payload, websocketPayloadOut);
   if (result.ok()) {
     stage_ = Stage::WroteMessage1;
   } else if (!result.status().IsResourceExhausted()) {
@@ -112,15 +126,27 @@ Status ClientSession::ReadHandshakeMessage2(
   if (stage_ != Stage::WroteMessage1) {
     return Status::FailedPrecondition();
   }
+  if (!InitiatorHandshake::IsSupportedMessage2Output(
+          websocketPayload, peerExtraScratchOut)) {
+    return Status::InvalidArgument();
+  }
+  if (websocketPayload.size() >= InitiatorHandshake::kMinMessage2Size &&
+      websocketPayload.size() <= InitiatorHandshake::kMaxMessageSize &&
+      peerExtraScratchOut.size() <
+          websocketPayload.size() - InitiatorHandshake::kMinMessage2Size) {
+    return Status::ResourceExhausted();
+  }
 
   Status status = handshake_.ReadMessage2(
       websocketPayload, peerExtraScratchOut, peerExtraWritten);
   if (status.ok()) {
     stage_ = Stage::ReadMessage2;
-  } else if (!status.IsResourceExhausted()) {
-    stage_ = Stage::Failed;
+    return status;
   }
-  return status;
+  // The scratch fits, so `ResourceExhausted` here came from the crypto backend
+  // (e.g. PSA out of memory) after the handshake was poisoned.
+  stage_ = Stage::Failed;
+  return status.IsResourceExhausted() ? Status::Internal() : status;
 }
 
 StatusWithSize ClientSession::WriteHandshakeMessage3(
@@ -252,18 +278,18 @@ StatusWithSize ClientSession::WriteNextOutboundWebSocketPayload(
   if (!IsValidOutput(websocketPayloadScratchAndOut)) {
     return StatusWithSize(Status::InvalidArgument(), 0);
   }
-  // A buffer smaller than kMaxOutboundWebSocketPayloadSize is fine as long as
-  // the next frame fits; EncodeNextOutboundFrame reports ResourceExhausted
-  // otherwise and leaves the framer state unchanged.
   if (websocketPayloadScratchAndOut.size() <= Transport::kTagSize) {
     return StatusWithSize(Status::ResourceExhausted(), 0);
   }
 
+  // The framer only advances once the frame is encoded, so a frame that does
+  // not fit leaves its state intact.
   StatusWithSize frameResult =
       framer_.EncodeNextOutboundFrame(websocketPayloadScratchAndOut.subspan(
           0,
-          std::min(websocketPayloadScratchAndOut.size() - Transport::kTagSize,
-                   OrderedTransportFramer::kMaxEncodedFrameSize)));
+          std::min(
+              websocketPayloadScratchAndOut.size() - Transport::kTagSize,
+              OrderedTransportFramer::kMaxEncodedFrameSize)));
   if (!frameResult.ok()) {
     return StatusWithSize(frameResult.status(), frameResult.size());
   }
