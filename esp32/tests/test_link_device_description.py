@@ -144,8 +144,8 @@ class DeviceDescriptionTest(unittest.TestCase):
                       ssid: str = "0123456789abcdef0123456789abcdef", apps: bool = False,
                       apps_on: bool = True) -> list[str]:
         functions = "\n".join(function_source(NOISE, signature) for signature in (
-            "static cJSON *string_param(", "static cJSON *integer_param(", "static cJSON *row_params(",
-            "static void add_command(",
+            "static cJSON *string_param(", "static cJSON *int_param(", "static cJSON *integer_param(",
+            "static cJSON *row_params(", "static void add_command(",
             "static void add_register_metadata_string(", "static char *build_register_json(",
         ))
         # Print however large it gets, so the test reports the real size.
@@ -250,6 +250,8 @@ int main(void) {{
                         "CONFIG_MUSE_WATCHER_CAMERA"],
             "full UI, P4 camera": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                    "CONFIG_MUSE_P4_CSI_CAMERA"],
+            "full UI, WG1200": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                "CONFIG_MUSE_BOARD_WXM_WG1200"],
             "voice": ["CONFIG_HOMEHUB_VOICE"],
             "reTerminal E1001": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                  "CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179"],
@@ -260,13 +262,15 @@ int main(void) {{
         model_id, model_name = "z" * 64, "~" * 128
         self.assertTrue(VALID_MODEL_NAME.fullmatch(model_name))
         common = [
-            "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_BLE_COMMANDS=1",
+            "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1",
             f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"',
         ]
         for profile, options in profiles.items():
             with self.subTest(profile=profile):
+                has_ble = "CONFIG_MUSE_BOARD_WXM_WG1200" not in options
+                extra = ["-DCONFIG_HOMEHUB_BLE_COMMANDS=1"] if has_ble else []
                 lines = self.registrations(
-                    [*common, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31, ble=True,
+                    [*common, *extra, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31, ble=has_ble,
                     ssid='\\"' * 32)
                 for line in lines:
                     params = json.loads(line)["params"]
@@ -274,10 +278,11 @@ int main(void) {{
                     self.assertEqual(params["metadata"]["network_ssid"], '"' * 32)
                     self.assertIn("device.guide", params["commands_v2"])
                     commands = params["commands_v2"]
-                    self.assertIn("ble.subscribe", commands)
+                    if has_ble:
+                        self.assertIn("ble.subscribe", commands)
                     # A board with a sensor offers sensors.read; one without doesn't.
                     sensors = {"CONFIG_HOMEHUB_SENSECAP_SENSORS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X",
-                               "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3"}
+                               "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_MUSE_BOARD_WXM_WG1200"}
                     self.assertEqual("sensors.read" in commands, bool(sensors & set(options)))
                     for board, name in (
                         ("reTerminal E1001", "display.draw_gray4_url"),
