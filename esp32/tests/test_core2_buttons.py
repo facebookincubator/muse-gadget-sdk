@@ -36,6 +36,81 @@ def function(source, name):
     return source[start:end]
 
 
+# BtnB as the board reads it (tp_zone, poll_buttons) over a fake FT6336: up to two points, each with its touch ID.
+BTNB_HARNESS = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#define ESP_OK 0
+typedef int esp_err_t;
+%(defines)s
+static bool s_talk_pressed;
+static int s_axp_dev, s_tp_dev;
+static void *s_axp = &s_axp_dev, *s_tp = &s_tp_dev;
+/* The panel's points: n of them (n > 2: a corrupt frame), each its ID and where it is. */
+static struct { int id, x, y; } pts[2];
+static int n_pts;
+static int i2c_master_transmit_receive(void *dev, const uint8_t *w, size_t wn, uint8_t *out, size_t len, int timeout) {
+    (void)wn; (void)timeout;
+    memset(out, 0, len);
+    if (dev == s_axp) return ESP_OK;   /* no PEK event */
+    assert(w[0] == 0x02 && len >= 5);
+    out[0] = n_pts;
+    for (int i = 0; i < 2 && i < n_pts && 1 + 6 * (size_t)i + 3 < len; i++) {
+        uint8_t *p = &out[1 + 6 * i];
+        p[0] = pts[i].x >> 8; p[1] = pts[i].x & 0xff;
+        p[2] = (pts[i].id << 4) | (pts[i].y >> 8); p[3] = pts[i].y & 0xff;
+    }
+    return ESP_OK;
+}
+static int i2c_master_transmit(void *dev, const uint8_t *data, size_t len, int timeout) {
+    (void)dev; (void)data; (void)len; (void)timeout;
+    return ESP_OK;
+}
+static void muse_input_request_power_off(void) {}
+static uint32_t prompt_seq, seen_up = UINT32_MAX;
+static uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
+static void muse_input_press_seen_up(uint32_t seq) { seen_up = seq; }
+static unsigned muse_input_press_seen_for(unsigned events) { return events; }
+%(board)s
+static void finger(int i, int id, int x, int y) { pts[i].id = id; pts[i].x = x; pts[i].y = y; }
+/* A finger held on the screen from before the prompt, dragged down onto BtnB: no press (no talk turn), there or back
+ * on the screen; lifted, a tap on BtnB presses it, seen up after the prompt. A finger held on the screen while another
+ * taps BtnB: that tap presses it and lets it go. A corrupt frame (three points) is no read: BtnB stays as it was. */
+int main(void) {
+    prompt_seq = 3;
+    n_pts = 1; finger(0, 0, 160, 120);                   /* on the screen */
+    assert(poll_buttons() == 0);
+    prompt_seq = 4;                                      /* the prompt shows */
+    assert(poll_buttons() == 0);
+    finger(0, 0, 160, 260);                              /* dragged onto BtnB */
+    assert(poll_buttons() == 0 && !s_talk_pressed);
+    assert(poll_buttons() == 0);
+    finger(0, 0, 160, 120);                              /* and back */
+    assert(poll_buttons() == 0);
+    finger(0, 0, 160, 260);
+    assert(poll_buttons() == 0);
+    n_pts = 0;                                           /* lifted */
+    assert(poll_buttons() == 0);
+    n_pts = 1; finger(0, 1, 160, 260);                   /* a tap on BtnB */
+    assert(poll_buttons() == MUSE_BTN_TALK_PRESS && seen_up == 4);
+    n_pts = 0;
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);
+    n_pts = 1; finger(0, 0, 100, 100);                   /* held on the screen */
+    assert(poll_buttons() == 0);
+    n_pts = 2; finger(1, 1, 160, 260);                   /* another finger taps BtnB */
+    seen_up = UINT32_MAX;
+    assert(poll_buttons() == MUSE_BTN_TALK_PRESS && seen_up == 4);
+    n_pts = 3;                                           /* a corrupt frame */
+    assert(poll_buttons() == 0 && s_talk_pressed);
+    n_pts = 1;                                           /* the tap lifted; the screen's finger stays */
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);
+    return 0;
+}
+"""
+
+
 class Core2Buttons(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -221,6 +296,15 @@ int main(int argc, char **argv) {
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall",
                         "-Wextra", "-Werror", str(c), "-o", str(cls.binary)],
                        check=True, capture_output=True)
+        zones = "\n".join(re.findall(r"^#define TP_(?:Y_ZONE|X_THIRD) .*", board, re.M))
+        z = Path(cls.tmp.name) / "core2_btnb.c"
+        z.write_text(BTNB_HARNESS % {"defines": defines + "\n" + pek_define + "\n" + timeout_define + "\n" + zones,
+                                     "board": "\n".join(function(board, name) for name in
+                                                        ("axp_read", "pek_read", "tp_zone", "poll_buttons"))})
+        cls.btnb = z.with_suffix("")
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall",
+                        "-Wextra", "-Werror", str(z), "-o", str(cls.btnb)],
+                       check=True, capture_output=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -243,3 +327,6 @@ int main(int argc, char **argv) {
 
     def test_a_tap_while_the_pmu_isnt_answering_is_seen(self):
         subprocess.run([str(self.binary), "5"], check=True)
+
+    def test_btnb_is_pressed_only_by_a_finger_that_went_down_on_it(self):
+        subprocess.run([str(self.btnb)], check=True)

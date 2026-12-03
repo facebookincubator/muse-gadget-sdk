@@ -23,7 +23,8 @@
 #include "freertos/task.h"
 #include "muse_audio.h"
 #include "muse_board.h"
-#include "muse_input.h"
+#include "muse_lcd_touch_report.h"
+#include "muse_press_order.h"   /* muse_input_press_seen_for() */
 #include "eink/muse_eink.h"
 #if CONFIG_MUSE_POWER_TEST
 #include <stdio.h>
@@ -186,22 +187,38 @@ static uint16_t sticky_touch_y(uint16_t raw)
     return raw < SCREEN_H ? SCREEN_H - 1 - raw : 0;
 }
 
-static bool touch_read(int16_t *x, int16_t *y)
+/* A read with no new report (the GT911's buffer not ready) gives the last report again; a corrupt frame (an impossible
+ * point count) is no reading (muse_lcd_touch_fetch). After a read that failed, which may have taken the report that
+ * came since (the GT911 driver's last step, the write that clears its buffer, can fail after the controller took
+ * it), a read with no new report is no reading either, until a new report: a finger that went down meanwhile was
+ * never seen up after a prompt that shows now, and a held press whose lift went with it ends as lost (no tap, its
+ * talk turn over) after the e-paper UI's TOUCH_LOST_READS reads in a row with no reading. */
+static int touch_read(int16_t *x, int16_t *y)
 {
+    static int last;   /* the last report: 1 a finger at last_x, last_y */
+    static int16_t last_x, last_y;
+    static bool unsure;   /* a read failed since the last report */
     esp_lcd_touch_point_data_t point;
     uint8_t count = 0;
-    if (!s_touch || esp_lcd_touch_read_data(s_touch) != ESP_OK ||
-        esp_lcd_touch_get_data(s_touch, &point, &count, 1) != ESP_OK) {
-        muse_input_touch_unread();   /* no reading: neither a lift nor a touch */
-        return false;
+    muse_lcd_report_t report = s_touch ? muse_lcd_touch_fetch(s_touch, &point, &count, 1) : MUSE_LCD_REPORT_FAILED;
+    if (report == MUSE_LCD_REPORT_FAILED) {
+        unsure = true;
     }
-    if (!count) {
-        return false;
+    if (report == MUSE_LCD_REPORT_FAILED || (report == MUSE_LCD_REPORT_SAME && unsure)) {
+        return -1;   /* no reading: neither a lift nor a touch */
     }
-    /* The pairing prompt's tap is the e-paper UI's (its whole screen is Confirm): no press from here. */
-    *x = point.x < SCREEN_W ? point.x : SCREEN_W - 1;
-    *y = sticky_touch_y(point.y);
-    return true;
+    if (report == MUSE_LCD_REPORT_NEW) {
+        unsure = false;
+        last = count != 0;
+        /* The pairing prompt's tap is the e-paper UI's (its whole screen is Confirm): no press from here. */
+        last_x = point.x < SCREEN_W ? point.x : SCREEN_W - 1;
+        last_y = sticky_touch_y(point.y);
+    }
+    if (last) {
+        *x = last_x;
+        *y = last_y;
+    }
+    return last;
 }
 
 #if CONFIG_MUSE_STICKY_SD

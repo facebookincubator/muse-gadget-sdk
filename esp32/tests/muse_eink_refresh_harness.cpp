@@ -19,8 +19,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <atomic>
 #include "esp_heap_caps.h"
 static int64_t esp_timer_get_time() { return 0; }
+/* Link's setup prompt (muse_link.c): on show (it takes a press) until a hiding; full refreshes made while it was. */
+static bool prompt_on_show;
+static int prompt_hides, fulls, fulls_on_show;
+static void muse_link_prompt_hidden() { prompt_on_show = false; prompt_hides++; }
 template <typename... T> static void log(const char *, const char *, T...) {}
 #define ESP_LOGD log
 #define ESP_LOGW log
@@ -38,6 +43,7 @@ struct EInkDisplay {
     }
     void displayBuffer(int refresh, bool = false) {
         ++calls; mode = refresh; red = fb; drive = 0;
+        if (refresh == FULL_REFRESH) { ++fulls; fulls_on_show += prompt_on_show; }
     }
     void displayWindow(int left, int top, int width, int height, bool = false) {
         ++calls; x = left; y = top; w = width; h = height;
@@ -47,26 +53,74 @@ struct EInkDisplay {
     }
 };
 #include "boards/board_reterminal_sticky_eink.cpp"
+/* The e-ink UI's present() and its hiding (muse_eink_ui.cpp), over this board's renderer. */
+namespace ui {
+using muse_eink::BoardRendering;
+static const char *TAG = "muse_eink";
+#define CLEAN_EVERY 30
+static const BoardRendering *s_board_rendering;
+static std::atomic<bool> s_need_clean{};
+static int s_fast_count;
+static EInkDisplay s_display;
+static struct { bool confirm; } s_drawn;
+#include "eink_whole_refresh.inc"
+#include "eink_present.inc"
+}
+#undef CLEAN_EVERY   /* the board's own cadence below */
+/* The UI's frames with the setup prompt's card up: the loop arms it again after a frame it hid (ui_task). */
+static void frame(EInkDisplay &panel, bool change) {
+    if (change) panel.fb[3] ^= 1;
+    ui::present();
+    prompt_on_show = true;
+}
 int main() {
     void *probe = heap_caps_malloc(1, 0);
     bool psram = probe != nullptr; heap_caps_free(probe);
     EInkDisplay panel; const auto *r = muse_eink::board_rendering();
-    r->begin(&panel); r->present(true);
+    r->begin(&panel); r->present(true, muse_link_prompt_hidden);
+    ui::s_board_rendering = r;
     if (!psram) {
         for (int i = 1; i <= 30; ++i) {
-            panel.fb[3] ^= 1; r->present(false);
+            panel.fb[3] ^= 1; r->present(false, muse_link_prompt_hidden);
             assert(panel.mode == (i == 30 ? EInkDisplay::FULL_REFRESH : EInkDisplay::FAST_REFRESH));
             assert(panel.calls == i + 1 && !panel.custom && !r->pending());
         }
+        /* With the setup prompt's card up, the board's own cleaning refresh (every 30th here) hides the prompt as it
+         * starts: a press during it confirms nothing, and the loop arms it again after. */
+        ui::s_drawn.confirm = true; prompt_on_show = true; fulls = prompt_hides = 0;
+        for (int i = 1; i <= 30; ++i) frame(panel, true);
+        assert(fulls == 1 && prompt_hides == 1 && !fulls_on_show);
         return 0;
     }
-    panel.fb[3] ^= 1; r->present(false);
+    panel.fb[3] ^= 1; r->present(false, muse_link_prompt_hidden);
     assert(panel.x == 24 && panel.y == 0 && panel.w == 8 && panel.h == 1);
-    for (int i = 1; i < 5; ++i) { assert(r->pending()); r->present(false); }
+    for (int i = 1; i < 5; ++i) { assert(r->pending()); r->present(false, muse_link_prompt_hidden); }
     assert(!r->pending() && panel.calls == 6 && panel.drive == -5);
-    panel.fb[3] ^= 1; r->present(false); r->present(false);
+    panel.fb[3] ^= 1; r->present(false, muse_link_prompt_hidden); r->present(false, muse_link_prompt_hidden);
     assert(panel.drive == -3 && r->pending());
-    panel.fb[3] ^= 1; r->present(false);
-    assert(panel.drive == -4 && r->pending()); r->present(false);
+    panel.fb[3] ^= 1; r->present(false, muse_link_prompt_hidden);
+    assert(panel.drive == -4 && r->pending()); r->present(false, muse_link_prompt_hidden);
     assert(panel.drive == -5 && !r->pending() && panel.calls == 10);
+    /* With the setup prompt's card up, every full refresh the board picks hides the prompt as it starts: its cleaning
+     * cadence (every CLEAN_EVERY-th changed frame) and the first after an invalidate (an image, say); one the UI asks
+     * for hides it once. Fast refreshes leave it on show. */
+    ui::s_drawn.confirm = true; prompt_on_show = true; fulls = prompt_hides = 0;
+    for (int i = 1; i < CLEAN_EVERY; ++i) {
+        frame(panel, true);
+        while (r->pending()) frame(panel, false);
+    }
+    assert(fulls == 1 && prompt_hides == 1 && !fulls_on_show);   /* the cadence counted from the earlier frames */
+    r->invalidate(); frame(panel, true);
+    assert(fulls == 2 && prompt_hides == 2 && !fulls_on_show);
+    ui::s_need_clean = true; frame(panel, false);
+    assert(fulls == 3 && prompt_hides == 3 && !fulls_on_show);
+    frame(panel, true);
+    assert(fulls == 3 && prompt_hides == 3 && prompt_on_show);
+    /* A frame without the card (the passkey took it): the prompt is off show as its refresh starts, fast or not;
+     * then, no card on the panel: nothing to hide. */
+    ui::s_drawn.confirm = false; frame(panel, true);
+    assert(fulls == 3 && prompt_hides == 4);
+    while (r->pending()) frame(panel, false);
+    ui::s_need_clean = true; frame(panel, false);
+    assert(fulls == 4 && prompt_hides == 4);
 }

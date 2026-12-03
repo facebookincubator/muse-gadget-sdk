@@ -569,7 +569,7 @@ int main(void) {
     def test_sticky_touch_maps_screen_edges(self):
         board = (ROOT / "components/muse/boards/board_reterminal_sticky.c").read_text()
         start = board.index("static uint16_t sticky_touch_y(")
-        end = board.index("static bool touch_read(", start)
+        end = board.index("static int touch_read(", start)
         harness = self.out / "sticky_touch_y.c"
         harness.write_text("#include <assert.h>\n#include <stdint.h>\n#define SCREEN_H 800\n"
                            + board[start:end] + """
