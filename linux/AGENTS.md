@@ -31,7 +31,7 @@ pairing and control protocols, so the same app pairs either.
 |---|---|
 | `cli.py` | `musegadget pair`, `run`, `send-user-msg`, `chat`, `voice-call`, `info`, `unpair`, `doctor` |
 | `pair.py` | `pair()`: opens BLE setup, checks and saves the pairing, prints nothing |
-| `pairing.py` | Community pairing v5: P-256 ECDH, HKDF-SHA256, AES-256-GCM, `confirm_app` |
+| `pairing.py` | Community pairing v6: P-384 ECDH and ML-KEM-1024, HKDF-SHA384, AES-256-GCM, `confirm_app` |
 | `ble_framing.py` | Chunked BLE framing (`0xFE`, index, total, payload) |
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
@@ -60,12 +60,17 @@ pairing and control protocols, so the same app pairs either.
 ## Prerequisites
 
 - Python 3.9 or later. The package supports Debian 11 / Raspberry Pi OS
-  Bullseye (Python 3.9, cryptography 3.3.2) and later, and Ubuntu 22.04 and
-  later.
+  Bullseye (Python 3.9) and later, and Ubuntu 22.04 and later.
+- cryptography 48 or newer, the first whose wheels have ML-KEM, which
+  pairing needs. Debian's and Ubuntu's are older, so on every system the
+  installer takes it from PyPI, as a wheel pinned in `data/requirements.lock`.
+  There is no wheel for ARMv6 (a Pi Zero W or Pi 1), where the installer stops.
 - [uv](https://docs.astral.sh/uv/) for tests and builds.
-- For a real device: BlueZ, and `python3-dbus` and `python3-gi` from apt.
-  These have no Linux wheels, so the venv must use the system interpreter
-  with `--system-site-packages`. Don't point it at a uv-managed Python.
+- For a real device: BlueZ, and `python3-dbus`, `python3-gi` and
+  `python3-cffi-backend` from apt. dbus and gi have no Linux wheels, and
+  cffi, which cryptography loads, has none for 32-bit ARM, so the venv must
+  use the system interpreter with `--system-site-packages`. Don't point it
+  at a uv-managed Python.
 
 ## Tests
 
@@ -76,18 +81,21 @@ external network:
 uv run --no-project --isolated --with pytest --with . python -m pytest -q
 ```
 
-To check the oldest supported versions, pin them. cryptography 3.3.2 has no
-Apple Silicon wheel, so run it under an x86-64 Python on a Mac:
+To check the oldest supported versions, pin them:
 
 ```sh
-uv run --no-project --isolated --python cpython-3.9-macos-x86_64 \
-  --with pytest --with cryptography==3.3.2 --with websockets==15.0.1 \
+uv run --no-project --isolated --python 3.9 \
+  --with pytest --with cryptography==48.0.0 --with websockets==15.0.1 \
   env PYTHONPATH=src python -m pytest -q
 ```
 
 The pairing tests check against the published fixtures in
-`tests/vectors/link_pairing_v5.json`. `tests/test_link_client.py` runs the
-client against an in-process fake VM that does a real Noise handshake.
+`tests/vectors/link_pairing_v6.json`. cryptography can't be handed an
+encapsulation's randomness, so they hand the device each fixture's ML-KEM
+result (`PairingSession(encapsulate=...)`), and one runs the whole handshake
+with fresh keys on both sides against the device as shipped.
+`tests/test_link_client.py` runs the client against an in-process fake VM
+that does a real Noise handshake.
 
 ## Deploy to a device
 
@@ -163,6 +171,10 @@ never has a command's parameters, output or error message.
 - Community mode only: `pairing_auth: "none"`, epoch 0, policy `confirm_app`.
   A Pi has no button, so the app's own confirmation stands in for it, and BLE
   only advertises while `musegadget pair` runs.
+- Pairing v6 only: `get_device_info` reports `pairing_protocol: 6`, and a
+  hello of another version gets `error_pairing_invalid_hello`. The session
+  keys come from P-384 ECDH and ML-KEM-1024 together; the device only
+  encapsulates, to the key in the hello.
 - The BLE name is `MuseGadget` plus the last six hex digits of the identity,
   with **no hyphen**: the apps compare the text after the prefix with the six
   hex digits that end the node id. `get_device_info` must report
@@ -603,7 +615,7 @@ Users never see the name Hatch.
   rename these:
   - the host `hatch.metaaivm.com`
   - the `hatch_refresh:` auth prefix
-  - pairing labels and ids such as `hatch-link-pairing-v5`, the `hatch_link`
+  - pairing labels and ids such as `hatch-link-pairing-v6`, the `hatch_link`
     model and the `hatch-link:` device id, and the test vectors
   - the `hatch-web` app id, the `hatch.voice.*` voice-call event types and the
     `HATCH` media endpoint type
@@ -611,6 +623,6 @@ Users never see the name Hatch.
 ## Before you hand back work
 
 1. The tests pass, on the newest Python and on Python 3.9 with cryptography
-   3.3.2 if you touched pairing or the Noise code.
+   48.0.0 if you touched pairing or the Noise code.
 2. If you changed `install.sh`, it passes ShellCheck.
 3. If you deployed, the log shows `registered with the Muse` and no tracebacks.

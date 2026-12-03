@@ -17,21 +17,23 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, mlkem
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF, HKDFExpand
 
 from musegadget import pairing
 from musegadget.pairing import PairingError, PairingSession, PairingState
 
-VECTORS = json.loads(
-    (Path(__file__).parent / "vectors" / "link_pairing_v5.json").read_text()
-)["vectors"]
-APP = next(v for v in VECTORS if v["name"] == "community_app_v5")
-# The same device set up as a new gadget: node id gadget-000001.
-APP_GADGET = next(v for v in VECTORS if v["name"] == "community_app_gadget_v5")
+FIXTURES = json.loads(
+    (Path(__file__).parent / "vectors" / "link_pairing_v6.json").read_text()
+)
+VECTORS = FIXTURES["vectors"]
+APP = next(v for v in VECTORS if v["name"] == "community_app_v6")
 
 
 def b64(data: bytes) -> str:
@@ -92,6 +94,86 @@ class Mobile:
         return json.loads(plain)
 
 
+class FreshMobile:
+    """Mobile's side of the handshake, with fresh keys and none of pairing.py's code."""
+
+    def __init__(self) -> None:
+        self.key = ec.generate_private_key(ec.SECP384R1())
+        self.kem_key = mlkem.MLKEM1024PrivateKey.generate()
+        self.nonce = os.urandom(16)
+
+    def hello(self) -> dict:
+        return {
+            "action": "pairing_client_hello",
+            "version": 6,
+            "pairing_auth": "none",
+            "pairing_policy": "confirm_app",
+            "mobile_pub": b64(self.key.public_key().public_bytes(
+                serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)),
+            "mobile_kem_pub": b64(self.kem_key.public_key().public_bytes_raw()),
+            "mobile_nonce": b64(self.nonce),
+        }
+
+    def finish(self, ready: dict) -> Mobile:
+        """Check ``pairing_ready`` against this side's own values; returns the record layer."""
+        sent = self.hello()
+        device_pub, ciphertext = unb64(ready["device_pub"]), unb64(ready["kem_ciphertext"])
+        assert (ready["version"], len(device_pub), device_pub[0], len(ciphertext)) == (6, 97, 4, 1568)
+        transcript = "\n".join([
+            "hatch-link-pairing-v6",
+            "version=6",
+            "initiator_role=mobile",
+            "responder_role=link",
+            f"device_id={ready['device_id']}",
+            f"node_id={ready['node_id']}",
+            f"mac={ready['mac']}",
+            "model=hatch_link",
+            f"firmware_version={ready['firmware_version']}",
+            "selected_cipher_suite=p384-mlkem1024-hkdf-sha384-aes-gcm-v1",
+            "pairing_auth=none",
+            "pairing_auth_epoch=0",
+            "pairing_policy=confirm_app",
+            "confirm_timeout_seconds=0",
+            f"mobile_pub={sent['mobile_pub']}",
+            f"device_pub={ready['device_pub']}",
+            f"mobile_kem_pub={sent['mobile_kem_pub']}",
+            f"kem_ciphertext={ready['kem_ciphertext']}",
+            f"mobile_nonce={sent['mobile_nonce']}",
+            f"device_nonce={ready['device_nonce']}",
+        ])
+        transcript_hash = hashlib.sha384(transcript.encode()).digest()
+        assert ready["transcript_hash"] == b64(transcript_hash)
+        ecdh_secret = self.key.exchange(
+            ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), device_pub))
+        kem_secret = self.kem_key.decapsulate(ciphertext)
+        salt = hashlib.sha384(self.nonce + unb64(ready["device_nonce"]) + transcript_hash).digest()
+        secret = HKDF(algorithm=hashes.SHA384(), length=48, salt=salt,
+                      info=b"hatch-link ble setup v1").derive(ecdh_secret + kem_secret)
+
+        def expand(info: bytes, length: int) -> bytes:
+            return HKDFExpand(algorithm=hashes.SHA384(), length=length, info=info).derive(secret)
+
+        assert ready["session_id"] == b64(expand(b"session id", 16))
+        return Mobile({
+            "mobile_tx_key_hex": expand(b"mobile->device", 32).hex(),
+            "mobile_rx_key_hex": expand(b"device->mobile", 32).hex(),
+            "session_id": ready["session_id"],
+        })
+
+
+def recorded_encapsulation(vector: dict):
+    """ML-KEM-1024 with the vector's randomness, which the library can't be handed.
+
+    For the vector's key, the vector's secret and ciphertext. Any other key
+    goes to the real encapsulation, so a key the device must refuse is refused.
+    """
+    def encapsulate(public_key: bytes) -> tuple[bytes, bytes]:
+        if public_key != unb64(vector["mobile_kem_pub"]):
+            return pairing._encapsulate(public_key)
+        return bytes.fromhex(vector["kem_secret_hex"]), unb64(vector["kem_ciphertext"])
+    return encapsulate
+
+
 def make_device(
     vector: dict = APP, clock: FakeClock | None = None, sdk_token: str | None = None,
 ) -> PairingSession:
@@ -103,18 +185,20 @@ def make_device(
         firmware_version=vector["firmware_version"],
         sdk_token=sdk_token,
         clock=clock or FakeClock(),
-        generate_key=lambda: ec.derive_private_key(scalar, ec.SECP256R1()),
+        generate_key=lambda: ec.derive_private_key(scalar, ec.SECP384R1()),
         random_bytes=lambda n: unb64(vector["device_nonce"]),
+        encapsulate=recorded_encapsulation(vector),
     )
 
 
 def hello(vector: dict = APP, **overrides) -> dict:
     message = {
         "action": "pairing_client_hello",
-        "version": 5,
+        "version": 6,
         "pairing_auth": "none",
         "pairing_policy": "confirm_app",
         "mobile_pub": vector["mobile_pub"],
+        "mobile_kem_pub": vector["mobile_kem_pub"],
         "mobile_nonce": vector["mobile_nonce"],
     }
     message.update(overrides)
@@ -156,17 +240,20 @@ def test_transcript_matches_every_vector(vector):
         firmware_version=vector["firmware_version"],
         mobile_pub=vector["mobile_pub"],
         device_pub=vector["device_pub"],
+        mobile_kem_pub=vector["mobile_kem_pub"],
+        kem_ciphertext=vector["kem_ciphertext"],
         mobile_nonce=vector["mobile_nonce"],
         device_nonce=vector["device_nonce"],
     )
     assert transcript == vector["transcript"]
-    assert b64(hashlib.sha256(transcript.encode()).digest()) == vector["transcript_hash"]
+    assert b64(hashlib.sha384(transcript.encode()).digest()) == vector["transcript_hash"]
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=lambda v: v["name"])
 def test_key_schedule_matches_every_vector(vector):
     tx, rx, session_id = pairing.derive_session_keys(
         bytes.fromhex(vector["ecdh_secret_hex"]),
+        bytes.fromhex(vector["kem_secret_hex"]),
         unb64(vector["mobile_nonce"]),
         unb64(vector["device_nonce"]),
         unb64(vector["transcript_hash"]),
@@ -176,12 +263,23 @@ def test_key_schedule_matches_every_vector(vector):
     assert b64(session_id) == vector["session_id"]
 
 
+@pytest.mark.parametrize("vector", VECTORS, ids=lambda v: v["name"])
+def test_mlkem_values_of_every_vector_belong_together(vector):
+    # The device tests are handed each vector's secret and ciphertext
+    # (recorded_encapsulation). Mobile's key, made from the vector's seed, is
+    # the vector's key and opens that ciphertext to that secret.
+    key = mlkem.MLKEM1024PrivateKey.from_seed_bytes(bytes.fromhex(vector["mobile_kem_seed_hex"]))
+    assert b64(key.public_key().public_bytes_raw()) == vector["mobile_kem_pub"]
+    assert key.decapsulate(unb64(vector["kem_ciphertext"])).hex() == vector["kem_secret_hex"]
+
+
 def test_transcript_rejects_app_policy_for_official_devices():
     with pytest.raises(ValueError):
         pairing.build_transcript(
             community=False, auth_epoch=1, policy="confirm_app",
             device_id="d", node_id="n", mac="m", firmware_version="1",
-            mobile_pub="a", device_pub="b", mobile_nonce="c", device_nonce="e",
+            mobile_pub="a", device_pub="b", mobile_kem_pub="f", kem_ciphertext="g",
+            mobile_nonce="c", device_nonce="e",
         )
 
 
@@ -191,7 +289,7 @@ def test_device_info_advertises_community_app_confirmation():
         "device_id": APP["device_id"],
         "mac": APP["mac"],
         "model": "hatch_link",
-        "pairing_protocol": 5,
+        "pairing_protocol": 6,
         "pairing_auth": "none",
         "pairing_auth_epoch": 0,
         "pairing_policy": "confirm_app",
@@ -202,7 +300,7 @@ def test_hello_produces_the_vector_pairing_ready():
     ready = make_device().handle_hello(hello())
     assert ready == {
         "type": "pairing_ready",
-        "version": 5,
+        "version": 6,
         "device_id": APP["device_id"],
         "node_id": APP["node_id"],
         "mac": APP["mac"],
@@ -212,6 +310,7 @@ def test_hello_produces_the_vector_pairing_ready():
         "pairing_auth_epoch": 0,
         "pairing_policy": "confirm_app",
         "device_pub": APP["device_pub"],
+        "kem_ciphertext": APP["kem_ciphertext"],
         "device_nonce": APP["device_nonce"],
         "transcript_hash": APP["transcript_hash"],
         "session_id": APP["session_id"],
@@ -231,8 +330,10 @@ def test_full_app_confirmed_handshake():
     assert device.confirmed
 
     mobile = Mobile(APP)
-    confirmed = mobile.open(device.encrypt_status("pairing_confirmed", generation))
-    assert confirmed == {"type": "status", "status": "pairing_confirmed"}
+    record = device.encrypt_status("pairing_confirmed", generation)
+    assert (record["ciphertext"], record["tag"]) == (
+        APP["device_status_ciphertext"], APP["device_status_tag"])
+    assert mobile.open(record) == {"type": "status", "status": "pairing_confirmed"}
 
     scan = device.decrypt(mobile.seal({"action": "wifi_scan"}, counter=1))
     assert json.loads(scan) == {"action": "wifi_scan"}
@@ -260,22 +361,63 @@ def test_device_records_count_up_from_zero():
     assert mobile.open(second) == {"type": "wifi_scan_result", "networks": []}
 
 
+def test_handshake_with_fresh_keys_on_both_sides():
+    # Nothing injected: the device makes its own P-384 key and nonce and
+    # encapsulates with the library's randomness, as it does when it pairs.
+    device = PairingSession(
+        node_id="gadget-000001", device_id=APP["device_id"], mac=APP["mac"],
+        firmware_version=APP["firmware_version"],
+    )
+    fresh = FreshMobile()
+    ready = device.handle_hello(fresh.hello())
+    assert ready["node_id"] == "gadget-000001"
+    mobile = fresh.finish(ready)
+
+    command = json.loads(device.decrypt(mobile.seal({"action": "pairing_client_finished"})))
+    generation = device.handle_client_finished(command)
+    assert mobile.open(device.encrypt_status("pairing_confirmed", generation)) == {
+        "type": "status", "status": "pairing_confirmed",
+    }
+    # Every hello gets an encapsulation of its own.
+    assert device.handle_hello(fresh.hello())["kem_ciphertext"] != ready["kem_ciphertext"]
+
+
 # --- Hello validation -----------------------------------------------------------
+
+MOBILE_PUB = unb64(APP["mobile_pub"])
+MOBILE_KEM_PUB = unb64(APP["mobile_kem_pub"])
+# A valid point, on P-256.
+P256_POINT = "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+
+
+def with_first_coefficient(value: int) -> str:
+    """APP's ML-KEM key with its first coefficient, 12 bits, set to ``value``."""
+    key = bytearray(MOBILE_KEM_PUB)
+    key[0] = value & 0xFF
+    key[1] = (key[1] & 0xF0) | (value >> 8)
+    return b64(bytes(key))
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"version": 4},
-        {"version": "5"},
+        {"version": 5},
+        {"version": "6"},
         {"version": True},
         {"pairing_auth": "fleet_ecdsa_p256_v1"},
         {"pairing_policy": "confirm_press"},
         {"pairing_policy": None},
         {"mobile_pub": ""},
-        {"mobile_pub": b64(b"\x04" + b"\0" * 64)},
-        {"mobile_pub": b64(b"\x02" + b"\0" * 32)},
+        {"mobile_pub": b64(b"\x04" + b"\0" * 96)},
+        {"mobile_pub": b64(MOBILE_PUB[:-1] + bytes([MOBILE_PUB[-1] ^ 1]))},
+        {"mobile_pub": b64(b"\x02" + b"\0" * 48)},
+        {"mobile_pub": P256_POINT},
         {"mobile_pub": APP["mobile_pub"] + "="},
+        {"mobile_kem_pub": None},
+        {"mobile_kem_pub": b64(MOBILE_KEM_PUB[:-1])},
+        {"mobile_kem_pub": b64(MOBILE_KEM_PUB + b"\0")},
+        {"mobile_kem_pub": FIXTURES["invalid"]["mobile_kem_pub_coefficient_out_of_range"]},
+        {"mobile_kem_pub": with_first_coefficient(3329)},
         {"mobile_nonce": b64(b"\0" * 15)},
         {"mobile_nonce": 7},
     ],
@@ -286,6 +428,13 @@ def test_hello_rejects_invalid_input(overrides):
         device.handle_hello(hello(**overrides))
     assert err.value.status == "error_pairing_invalid_hello"
     assert device.state is PairingState.IDLE
+
+
+def test_hello_takes_an_mlkem_key_with_the_largest_valid_coefficient():
+    # FIPS 203 section 7.2: every coefficient is below 3329. One of 3329 is
+    # refused (above); one of 3328 is a key like any other.
+    ready = make_device().handle_hello(hello(mobile_kem_pub=with_first_coefficient(3328)))
+    assert len(unb64(ready["kem_ciphertext"])) == 1568
 
 
 def test_new_hello_replaces_the_previous_session():

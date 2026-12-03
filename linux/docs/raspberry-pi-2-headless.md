@@ -47,9 +47,9 @@ elsewhere and the state is copied across.
 - Wired Ethernet, with DNS and a correct system clock. There is no onboard
   Wi-Fi, and the Muse app's pairing flow expects the pairing machine to be
   online.
-- `git`, plus `build-essential` and `python3-dev` if `websockets` has no
-  matching wheel. `cryptography`, `dbus` and `gi` come from the distribution,
-  which is why the installer builds its venv with `--system-site-packages`.
+- `git`. The installer takes `cryptography` and `websockets` from PyPI as
+  wheels and compiles nothing. `dbus`, `gi` and `cffi` come from the
+  distribution, which is why it builds its venv with `--system-site-packages`.
 - A second Linux machine with Bluetooth LE and the Muse app, used once.
   Check that it can advertise: `bluetoothctl show` should list
   `Roles: peripheral` and an `Advertising Features` block.
@@ -61,7 +61,7 @@ then adopt.
 
 ```sh
 sudo apt update
-sudo apt install -y git build-essential python3-dev
+sudo apt install -y git
 
 git clone https://github.com/facebookincubator/muse-gadget-sdk
 cd muse-gadget-sdk/linux

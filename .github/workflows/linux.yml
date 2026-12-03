@@ -39,13 +39,14 @@ jobs:
             os: ubuntu-latest
             python: "3.x"
             pins: ""
-          # The oldest versions the package supports (Debian 11).
+          # The oldest versions the package supports: Debian 11's Python and
+          # the first cryptography whose wheels have ML-KEM.
           # setup-python has no Python 3.9 build for Ubuntu 26.04
           # (ubuntu-latest), so pin this leg to Ubuntu 24.04.
           - name: oldest
             os: ubuntu-24.04
             python: "3.9"
-            pins: "cryptography==3.3.2 websockets==15.0.1"
+            pins: "cryptography==48.0.0 websockets==15.0.1"
     defaults:
       run:
         working-directory: linux

@@ -29,15 +29,15 @@ from musegadget.pairing import PairingState
 import test_pairing
 from test_pairing import Mobile
 
-# With gadget node ids on, a new pairing offers gadget-000001, so the
-# transcript the app checks carries it: the gadget vector. (Off, the default,
-# it offers homelink-000001: test_device_info_without_gadget_node_ids.)
-APP = test_pairing.APP_GADGET
+# By default a new pairing offers homelink-000001, the node id of the
+# community_app_v6 vector. (With gadget node ids on, it offers
+# gadget-000001: test_device_info_with_gadget_node_ids.)
+APP = test_pairing.APP
 
 
 @pytest.fixture(autouse=True)
-def gadget_node_ids(monkeypatch):
-    monkeypatch.setenv(config.GADGET_NODE_ID_ENV, "1")
+def default_node_ids(monkeypatch):
+    monkeypatch.delenv(config.GADGET_NODE_ID_ENV, raising=False)
 
 
 def hello(**overrides) -> dict:
@@ -163,7 +163,7 @@ def test_device_info_matches_the_pairing_transcript_fields():
     assert info["node_id"] == APP["node_id"]
     assert info["version"] == APP["firmware_version"]
     assert info["model"] == "hatch_link"
-    assert info["pairing_protocol"] == 5
+    assert info["pairing_protocol"] == 6
     assert info["pairing_auth"] == "none"
     assert info["pairing_policy"] == "confirm_app"
     assert info["network_ready"] is True
@@ -339,9 +339,8 @@ def test_provision_refusal_without_session_keys_does_not_deadlock():
     assert h.pairing.encrypt_status("probe") is None
 
 
-def test_device_info_without_gadget_node_ids(monkeypatch):
-    # The default: no gadget node ids.
-    monkeypatch.delenv(config.GADGET_NODE_ID_ENV)
+def test_device_info_with_gadget_node_ids(monkeypatch):
+    monkeypatch.setenv(config.GADGET_NODE_ID_ENV, "1")
     h = Harness()
     h.send({"action": "get_device_info"})
-    assert h.transport.messages[-1]["node_id"] == test_pairing.APP["node_id"] == "homelink-000001"
+    assert h.transport.messages[-1]["node_id"] == "gadget-000001"

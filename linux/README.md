@@ -34,8 +34,9 @@ command.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
   or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
   or Gentoo (with OpenRC), or Chimera (with dinit), already on your
-  network. Debian/Ubuntu support 32-bit and 64-bit;
-  Arch/Fedora/openSUSE/Gentoo/Chimera require x86_64 or aarch64.
+  network. Debian/Ubuntu support 64-bit, and 32-bit on ARMv7 or newer (not a
+  Pi Zero W or Pi 1); Arch/Fedora/openSUSE/Gentoo/Chimera require x86_64 or
+  aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
 - **An account with sudo** on the machine (doas on Chimera). Chimera
   doesn't ship bash, which runs the installer: install it first with
@@ -114,6 +115,12 @@ Every setup creates a fresh encrypted session, and pairing only opens when you
 run the installer or `musegadget pair` on the machine itself. Because these are
 community devices, pairing has no manufacturer verification and can't prevent
 an active man-in-the-middle attack. Set it up on a network you trust.
+
+The session's keys come from two key exchanges at once: an elliptic-curve one
+(P-384) and ML-KEM-1024, which is built to resist quantum computers. A
+recording of your setup stays private unless both are broken. The installer
+gets the `cryptography` package this needs from PyPI, because the one most
+distributions ship is too old.
 
 ## What Muse can do
 

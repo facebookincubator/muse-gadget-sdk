@@ -23,9 +23,9 @@ description = "Make any Linux computer into a Muse Home Link that pairs with the
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.9"
-# cryptography comes from the distro (python3-cryptography) on devices; the
-# floor is Debian 11 / Raspberry Pi OS Bullseye's 3.3.2.
-dependencies = ["cryptography>=3.3.2", "websockets>=15"]
+# cryptography 48 is the first whose wheels have ML-KEM, which pairing needs.
+# On devices the installer takes it from PyPI (data/requirements.lock).
+dependencies = ["cryptography>=48", "websockets>=15"]
 
 [project.scripts]
 musegadget = "musegadget.cli:main"
