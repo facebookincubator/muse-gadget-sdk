@@ -189,6 +189,15 @@ def main() -> None:
         woken_img, _ = render(binary, rewake_img, tmp_path / "rewake-img.ppm")
         assert woken_img == expected_img, "repeat image draw did not wake the sleeping display"
 
+        # A tap on the pairing prompt's Confirm, as SDL delivers a mouse click or a finger, confirms it.
+        confirm = tmp_path / "confirm-tap.txt"
+        confirm.write_text(f"paired=false\nlink=confirm\nadvance=1200\ntap={WIDTH // 2},{HEIGHT // 2}\nadvance=400\n")
+        proc = subprocess.run(
+            [str(binary), "--headless", "--scenario", str(confirm)],
+            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+        assert proc.returncode == 0 and "@confirm" in proc.stdout, f"confirm-tap:\n{proc.stdout}\n{proc.stderr}"
+
         invalid = tmp_path / "invalid.txt"
         for setting in ("face=definitely-not-a-mode", "level=nan"):
             invalid.write_text(f"{setting}\n")

@@ -411,6 +411,7 @@ struct Face {
     bool answering;
     char caption[MUSE_CAPTION_MAX];
     char pair_title[24], pair_code[24], pair_hint[40];
+    bool confirm;           /* the pairing prompt's confirm card (arms once presented) */
     bool operator==(const Face &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
 };
 static Face s_face, s_drawn;
@@ -465,6 +466,7 @@ static void read_face(float now)
     f.mic = paired && (muse_board->audio_init || muse_board->mic_init);
 
     bool confirm = !b.passkey && muse_link_state() == MUSE_LINK_CONFIRM;
+    f.confirm = confirm;
     if (confirm) {
         strlcpy(f.pair_title, "Pair with Muse app", sizeof(f.pair_title));
         if (muse_board->touch_talk || !muse_board->audio_init) {
@@ -830,6 +832,8 @@ static void draw(const InputSnapshot &input)
     }
     /* Input sampled during a page refresh still belongs to the old page. */
     if (epoch == s_navigation_epoch.load()) s_presented_epoch = epoch;
+    /* The pairing prompt is on the panel now: it arms (a press that began from here on may confirm it). */
+    if (s_face.confirm) muse_link_prompt_shown();
 }
 
 static void set_page(bool settings)
@@ -1062,6 +1066,7 @@ extern "C" esp_err_t muse_ui_start(void)
 
     s_board_rendering = board_rendering();
     if (s_board_rendering && s_board_rendering->begin) s_board_rendering->begin(&s_display);
+    muse_link_set_prompt_ui();   /* the pairing prompt arms once a frame showing it is presented (draw()) */
 
     layout();
     static App app(target, target.deviceContext());

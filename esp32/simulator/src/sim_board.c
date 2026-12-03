@@ -41,14 +41,12 @@ static esp_err_t sim_init(void)
     return ESP_OK;
 }
 
-/* The pointer's reads, as muse_touch.c's: where a touch begins (muse_input_touch_read). */
-static lv_indev_read_cb_t s_mouse_read;
-
-static void sim_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+/* The pointer's state as LVGL last read it, every few ms: where a touch begins (muse_input_touch_read, as
+ * muse_touch.c's read on a board). The SDL driver finds its pointer by its read callback, so that stays. */
+static void sim_touch_watch(lv_timer_t *t)
 {
-    int64_t at = esp_timer_get_time();
-    s_mouse_read(indev, data);
-    muse_input_touch_read(data->state == LV_INDEV_STATE_PRESSED, at);
+    lv_indev_t *indev = lv_timer_get_user_data(t);
+    muse_input_touch_read(lv_indev_get_state(indev) == LV_INDEV_STATE_PRESSED, esp_timer_get_time());
 }
 
 static lv_display_t *sim_display_start(lv_indev_t **touch)
@@ -64,9 +62,8 @@ static lv_display_t *sim_display_start(lv_indev_t **touch)
     lv_sdl_window_set_resizeable(s_display, false);
     if (touch) {
         *touch = lv_sdl_mouse_create();
-        s_mouse_read = *touch ? lv_indev_get_read_cb(*touch) : NULL;
-        if (s_mouse_read) {
-            lv_indev_set_read_cb(*touch, sim_touch_read);
+        if (*touch) {
+            lv_timer_create(sim_touch_watch, 5, *touch);
         }
     }
     return s_display;
