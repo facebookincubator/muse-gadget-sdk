@@ -364,7 +364,6 @@ class WiringTest(unittest.TestCase):
             "board_m5stack_cores3.c": "PWR only, which only the AXP2101 sees",
             "board_waveshare_s3_lcd7.c": "BOOT (GPIO0) is on the RGB panel bus",
             "board_waveshare_s3_lcd128.c": "touch only",
-
         }
         gadgets = ("board_waveshare_s3_175c.c", "board_waveshare_c6_18.c", "board_esp_mosaico.c",
                    "board_m5stack_stopwatch.c", "board_sensecap_watcher.c")

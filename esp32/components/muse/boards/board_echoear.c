@@ -17,7 +17,7 @@
  * OSTB EchoEar-2ST and Espressif ESP-VoCat v1.2.
  * OSTB has 16 MB flash and 8 MB octal PSRAM (measured). Espressif ships
  * the v1.2 with 16 MB flash and 16 MB octal PSRAM. Both use native USB.
- * Variant-specific routes verified in running vendor firmware and its original
+ * EchoEar-2ST routes verified in running vendor firmware and its original
  * image: LCD reset9/backlight41, touch0x15, ES8311/ES7210, amplifier18.
  * Product: https://docs.yishierniao.cn/details/ai/echoear-2st/product.html
  * Panel sequence: public 78/xiaozhi-esp32 ESP-VoCat source (MIT), separately

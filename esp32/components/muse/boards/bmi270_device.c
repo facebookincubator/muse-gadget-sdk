@@ -34,6 +34,7 @@
 #include "bmi270_device.h"
 #include "bmi270_api.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "esp_attr.h"
@@ -53,8 +54,6 @@ static const char *TAG = "bmi270";
  * from bmi270_api.h. Same declaration as BMI270_SensorAPI v2.113.0 bmi270.h;
  * needed to disable the step feature, not just physical accel/gyro sensors. */
 int8_t bmi270_sensor_disable(const uint8_t *sens_list, uint8_t n_sens, bmi270_handle_t dev);
-
-#include <math.h>
 
 #define ACC_G_LSB (8.0f / 32768.0f)
 #define GYR_DPS_LSB (2000.0f / 32768.0f)
@@ -276,7 +275,7 @@ static void give_up(void)
     s.failed = true;
     memset(&s.want, 0, sizeof(s.want));
     taskEXIT_CRITICAL(&s_lock);
-    ESP_LOGE(TAG, "the IMU failed: accel, gyro and steps stay off until a restart");
+    ESP_LOGE(TAG, "the IMU failed: accel, gyro, steps and orientation stay off until a restart");
     memset(&s.applied, 0, sizeof(s.applied));
 }
 
@@ -348,8 +347,8 @@ static void apply(const want_t *w)
     memset(s.phase, 0, sizeof(s.phase));
     s.next_us = 0;
     s.applied = *w;
-    ESP_LOGI(TAG, "running: accel %s, gyro %s, steps %s", w->on[DEV_ACCEL] ? "on" : "off",
-             w->on[DEV_GYRO] ? "on" : "off", w->on[DEV_STEPS] ? "on" : "off");
+    ESP_LOGI(TAG, "running: accel %s, gyro %s, steps %s, orientation %s", w->on[DEV_ACCEL] ? "on" : "off",
+             w->on[DEV_GYRO] ? "on" : "off", w->on[DEV_STEPS] ? "on" : "off", w->on[DEV_ORIENTATION] ? "on" : "off");
 }
 
 /* ---- Reading it (the task) ------------------------------------------------------------------------ */
