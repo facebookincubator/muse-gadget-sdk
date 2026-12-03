@@ -54,6 +54,11 @@ bool muse_settings_ui_bench_point(const char *what, muse_touch_gesture_t *g);
  * isn't there (the simulator's press=). */
 lv_obj_t *muse_settings_ui_find(const char *what);
 
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+void muse_settings_ui_open_wg1200_page(const char *name);
+void muse_settings_ui_trigger_wg1200_weather_card(void);
+#endif
+
 #if LV_USE_SNAPSHOT
 /* Bench screenshots (the console's ui.settings=NAME): opens a settings page
  * by name on the next tick: "home", "wifi", "muse", "ble" (or "bluetooth"),

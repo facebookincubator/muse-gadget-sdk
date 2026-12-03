@@ -146,6 +146,20 @@ else()
     endif()
 endif()
 
+# Skipping VM attestation is a bench-only escape hatch (Kconfig makes it
+# depend on the dev build; this also catches a -D or stale-config override).
+if(CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION AND NOT CONFIG_HOMEHUB_DEV_BUILD)
+    message(FATAL_ERROR
+        "HOMEHUB_DEV_SKIP_ATTESTATION is only allowed in dev builds. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
+# A VM attestation verifier only means something with device-key auth.
+# (The product sets DEVICE_KEY_ATTESTATION_COMPONENT before project.cmake.)
+if(DEVICE_KEY_ATTESTATION_COMPONENT AND NOT CONFIG_HOMEHUB_DEVICE_KEY_AUTH)
+    message(FATAL_ERROR
+        "DEVICE_KEY_ATTESTATION_COMPONENT needs CONFIG_HOMEHUB_DEVICE_KEY_AUTH=y. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
 # Manufacturer attestation must remain inaccessible to unsigned firmware.
 # Community pairing is independent of logging, OTA signing, and board selection.
 if(CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH)

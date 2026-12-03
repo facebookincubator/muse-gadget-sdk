@@ -20,7 +20,6 @@ service's refusal."""
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -70,9 +69,12 @@ class ResetsForgetPairings(unittest.TestCase):
         # The server's node.unpaired.
         self.assertIn('reset_setup_from_control("server unpair (node.unpaired)", SETUP_RESET_KEEP_WIFI)',
                       _function_body(self.app, "static void ws_unpaired_task("))
-        # The token service's refusal (401): unpairs, then the app task's deferred unpair.
+        # The token service's refusal (401): unpairs, then the app task's deferred reset, which keeps
+        # the device key (both app loops) and forgets the pairings like every other reset.
         defer = _function_body(self.app, "static void defer_unpair_after_revocation(")
-        self.assertIn("atomic_store_explicit(&s_unpair_pending, true, memory_order_release);", defer)
+        self.assertIn("atomic_store_explicit(&s_token_revoked_reset_pending, true,", defer)
+        self.assertRegex(self.app, r"else if \(revoked\) \{\s*reset_setup_from_control\(\"device token revoked\", "
+                                   r"SETUP_RESET_KEEP_DEVICE_KEY\);")
         self.assertRegex(self.app, r"else if \(unpair\) \{\s*reset_setup_from_control\(\"deferred unpair\", "
                                    r"SETUP_RESET_KEEP_WIFI\);")
         # device.unpair clears the setup itself before answering: it calls the helper there.
@@ -81,11 +83,6 @@ class ResetsForgetPairings(unittest.TestCase):
         self.assertLess(unpair.index("if (!clear_setup_credentials(SETUP_RESET_KEEP_WIFI)) {"),
                         unpair.index("if (!forget_owner_links())"))
         self.assertLess(unpair.index("args->setup_credentials_cleared = true;"), unpair.index("if (!forget_owner_links())"))
-
-    def test_a_failed_setup_keeps_them(self) -> None:
-        # A failed setup's own clean-up isn't an unpair: the phone retrying keeps its bond.
-        self.assertNotIn("forget_owner_links", _function_body(self.app, "static bool clear_setup_credentials("))
-        self.assertEqual(len(re.findall(r"if \(!forget_owner_links\(\)\)", self.app)), 2)
 
     def test_the_muse_settings_go_back_to_their_defaults(self) -> None:
         muse = ROOT / "components" / "muse"

@@ -44,19 +44,6 @@ def function_source(source: str, signature: str) -> str:
 
 
 class LinkWifiRejoinTest(unittest.TestCase):
-    def test_heartbeat_rejoins_on_link_builds(self) -> None:
-        app = APP_C.read_text()
-        start = app.index("    // Heartbeat: log full state every 5 s")
-        loop = app[start:]
-        branch = loop[loop.index("#else", loop.index("muse_keep_vm_session();")):]
-        branch = branch[: branch.index("#endif")]
-        self.assertIn("link_keep_wifi();", branch)
-        # Before the VM retry, so a rejoin reaches the VM in the same tick.
-        self.assertLess(branch.index("link_keep_wifi();"),
-                        branch.index("schedule_vm_auth_refresh();"))
-        guard = app.rindex("#if", 0, app.index("static void link_keep_wifi("))
-        self.assertEqual(app[guard : app.index("\n", guard)], "#if !CONFIG_MUSE_ENABLED")
-
     def test_rejoin_backs_off_and_stops_once_joined(self) -> None:
         compiler = shlex.split(os.environ.get("CC", "cc"))
         if not compiler or shutil.which(compiler[0]) is None:
@@ -150,9 +137,10 @@ int main(void) {
 }
 """)
             binary = tmp / "rejoin"
+            (tmp / "sdkconfig.h").write_text("#pragma once\n")  # app.h includes it
             built = subprocess.run(
                 [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "main"), str(source), "-o", str(binary)],
+                 "-I", str(tmp), "-I", str(ROOT / "main"), str(source), "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True)

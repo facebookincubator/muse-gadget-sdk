@@ -150,13 +150,15 @@ menu "ESP32 Device SDK"
     config HOMEHUB_OTA_ENABLED
         bool "Enable OTA firmware updates"
         default n
+        # The WG1200's next update slot from ota_1 is WeatherXM's ota_0.
+        depends on !MUSE_BOARD_WXM_WG1200
         help
             Allow firmware updates during BLE setup. When disabled, update
             requests are skipped without downloading, even when force is
             requested.
             Optional OTA parameters in Wi-Fi setup are ignored so provisioning
             can finish normally. Builds that ship updates enable this
-            explicitly.
+            explicitly. Not available on the WeatherXM WG1200.
 
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
@@ -507,6 +509,39 @@ menu "ESP32 Device SDK"
             stored id is kept: a device set up with either prefix keeps it
             until it is set up again. A plain Home Link build always offers
             "homelink-XXXXXX".
+
+    config HOMEHUB_DEVICE_KEY_AUTH
+        bool "Device-key authentication (VM-issued keys)"
+        default n
+        help
+            Lets setup bind a key the VM issues, and authenticates the control
+            and Muse sessions with it (docs/product-integration.md,
+            Device-key authentication). The build advertises device_key_auth
+            in device_info, so the phone may send a key. Off, the build
+            advertises nothing, ignores device-key fields in setup and never
+            authenticates with a key: sessions use the device tokens alone. A
+            key an earlier build stored stays in NVS, unused, until a reset
+            erases it.
+
+    config HOMEHUB_DEV_SKIP_ATTESTATION
+        bool "Dev only: skip the VM attestation check for a device key"
+        depends on HOMEHUB_DEV_BUILD && HOMEHUB_DEVICE_KEY_AUTH
+        default n
+        help
+            A keyed device bound to a VM that must attest normally refuses
+            the VM unless its attestation verifies. This skips only that
+            check, for bench testing against a VM whose attestation cannot
+            verify yet; the device-key proof is still required. Never enable
+            it in a shipping build.
+
+    config HOMEHUB_SNTP_SERVER
+        string "SNTP server for attestation time"
+        default "time.facebook.com"
+        help
+            Used only with HOMEHUB_DEVICE_KEY_AUTH, which starts SNTP at boot:
+            checking a VM's attestation needs the date. The
+            clock is set over SNTP and trusted only when it is no earlier
+            than the build time and the last authenticated time saved in NVS.
 
     config HOMEHUB_BLE_NAME_PREFIX
         string "Visible BLE name prefix"
@@ -902,6 +937,9 @@ menu "ESP32 Device SDK"
     config HOMEHUB_NVS_ENCRYPTION
         bool "Encrypt NVS with an HMAC-derived key"
         default n
+        # The WG1200 mounts its own muse_nvs partition in plaintext
+        # (components/muse/wxm_boot_mgr.c), so the option couldn't apply.
+        depends on !MUSE_BOARD_WXM_WG1200
         select NVS_ENCRYPTION
         select NVS_SEC_KEY_PROTECT_USING_HMAC
         help
@@ -911,7 +949,7 @@ menu "ESP32 Device SDK"
             still be set, the application generates a key automatically.
             Boards with no HMAC key and a locked eFuse fall back to plaintext
             NVS. When this option is off, NVS is always plaintext regardless
-            of eFuse state.
+            of eFuse state. Not available on the WeatherXM WG1200.
 
     config HOMEHUB_PAIRING_EFUSE_AUTH
         bool "Enable manufacturer eFuse pairing attestation"

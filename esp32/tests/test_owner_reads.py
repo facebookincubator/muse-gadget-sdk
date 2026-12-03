@@ -14,9 +14,10 @@
 # limitations under the License.
 """Only the owner's phone reads the owner's content on a release build (protocols/mgcommands.h, Token proof).
 
-The build check: every wireless read on ESP32 that returns the owner's content, each with its gate. A new read of
-the owner's content goes on this list with its gate (and a host row), or the list fails. Test, bench and automation
-builds are unchanged; identity and status reads stay open; touch events stay open.
+The gates that have no host harness: the release build's proof switch for get_settings, the Nordic UART log
+mirror and the owner words. mg_proto_harness's test_owner_reads (test_mg_ble) runs the get_unix_time and
+get_settings gates (its rows checked against the mg-session-v1 vector here); test_factory_test_access runs the
+factory press's. Test, bench and automation builds are unchanged; identity and status reads stay open.
 """
 
 import json
@@ -35,33 +36,7 @@ def body(src: str, head: str) -> str:
 
 
 class EveryOwnerContentRead(unittest.TestCase):
-    # (where, what): the wireless reads that print the owner's content, each proven-only on a set-up release gadget.
-    READS = [
-        ("mg_proto.c get_unix_time", "the local time and offset"),
-        ("mg_proto.c get_settings client_name / client_app", "the phone's name and app"),
-        ("mg_ble.c the Nordic UART log mirror", "every log line (session_image's mg.image paths, mg.voice, ...)"),
-        ("mg_unlock.c mg_unlock_owner_word: !IN voice?, !IN img?", "voice activity, the shown image's VM path"),
-        ("factory_test.c the button notify", "the gadget's presses"),
-    ]
-
-    def test_the_list(self) -> None:
-        self.assertEqual(len(self.READS), 5)
-
-    def test_get_unix_time(self) -> None:
-        proto = (MG / "mg_proto.c").read_text()
-        self.assertIn("if (a[0] == mg_device_action_get_unix_time && !proof_input_ok(p)) {\n", proto)
-
     def test_get_settings_client_fields(self) -> None:
-        proto = (MG / "mg_proto.c").read_text()
-        fn = body(proto, "static void cmd_get_settings(mg_proto_t *p, const uint8_t *a, size_t n)")
-        # The filter is in both loops, at any parameter count (a count cap would let a long request through).
-        self.assertIn("bool skip = !proof_input_ok(p);", fn)
-        self.assertEqual(fn.count("if (skip && client_setting(a[i])) {"), 3)
-        self.assertNotIn("sizeof(kept)", fn)
-        self.assertNotIn("n <=", fn)
-        h = (ROOT / "tests" / "mg_proto_harness.c").read_text()
-        self.assertIn("owner reads, 70 parameters", h)   # the row that would catch a count cap
-        self.assertIn("send_error(p, mg_command_get_settings, mg_error_code_proof_required);", fn)
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("    cfg.proof_inputs = true;", ble)   # the release build's switch
 
@@ -89,29 +64,6 @@ class EveryOwnerContentRead(unittest.TestCase):
         cmd = body(ble, "static void nus_command(char *line)\n{")
         self.assertIn("bool owner = mg_unlock_owner_ok_in(line, mg_proto_proof_matched(&s_proto), s_set_up, true);", cmd)
         self.assertLess(cmd.index(RELEASE), cmd.index("mg_unlock_owner_ok_in("))
-
-    def test_the_factory_press(self) -> None:
-        # A set-up release gadget's presses are notified only while the factory service is open (unset, or the
-        # owner's setup window; an unreadable store counts as set up); its device info is identity and stays open.
-        ft = (ROOT / "main" / "factory_test.c").read_text()
-        fn = body(ft, "void factory_test_on_button_press(void) {")
-        self.assertLess(fn.index("if (!allowed_now()) {"), fn.index("ble_gatts_notify_custom("))
-        self.assertIn(RELEASE, fn)
-        self.assertIn("config_setup_complete_or_unreadable() || config_is_provisioned()",
-                      body(ft, "static bool allowed_now(void) {"))
-        self.assertNotIn("allowed_now()", body(ft, "static int ft_devinfo_access_cb("))
-
-    def test_touch_events_stay_open(self) -> None:
-        # Not the owner's content: touch_enable and the touch events answer any central (hid_map and hid_key keep
-        # their proof gates).
-        proto = (MG / "mg_proto.c").read_text()
-        en = proto[proto.index("    case mg_ui_input_touch_enable:"):proto.index("    case mg_ui_input_hid_map: {")]
-        self.assertNotIn("proof_required", en)
-        self.assertNotIn("owner_ok", en)
-        self.assertIn("return p->connected && p->touch_enabled;",
-                      body(proto, "bool mg_proto_touch_enabled(const mg_proto_t *p)"))
-        self.assertIn("if (!p->touch_enabled || !mg_proto_ready(p)) {",
-                      body(proto, "bool mg_proto_touch(mg_proto_t *p, const mg_touch_event_t *ev, uint32_t time_ms, uint8_t id)"))
 
     def test_the_settings_vector_is_the_harness(self) -> None:
         ex = [e for e in json.loads(VECTORS.read_text())["settings"]["exchanges"]

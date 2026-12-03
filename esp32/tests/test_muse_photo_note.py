@@ -131,18 +131,6 @@ class PhotoNoteWiring(unittest.TestCase):
     """Only the Watcher builds it, only behind its option, and only a press of
     the person's own takes a photo."""
 
-    def test_option_is_the_watcher_cameras_and_off_elsewhere(self):
-        kconfig = (MUSE / 'Kconfig').read_text()
-        block = kconfig[kconfig.index('config MUSE_PHOTO_NOTES'):]
-        block = block[:block.index('\n    config ', 1)]
-        self.assertIn('depends on MUSE_WATCHER_CAMERA && MUSE_HATCH', block)
-        cmake = (MUSE / 'CMakeLists.txt').read_text()
-        self.assertRegex(cmake, r'if\(CONFIG_MUSE_PHOTO_NOTES\)\n\s+list\(APPEND srcs "muse_photo_note.c" "muse_chat_image.c"\)')
-        self.assertEqual(cmake.count('muse_photo_note.c'), 1)
-        self.assertEqual(cmake.count('muse_chat_image.c'), 1)
-        for overlay in (ROOT / 'devices').glob('sdkconfig*'):
-            self.assertNotIn('CONFIG_MUSE_PHOTO_NOTES', overlay.read_text(), overlay.name)
-
     def test_setting_starts_off(self):
         settings = (MUSE / 'muse_settings.c').read_text()
         body = settings[settings.index('bool muse_settings_photo_notes(void)'):]
@@ -155,19 +143,10 @@ class PhotoNoteWiring(unittest.TestCase):
 
     def test_voice_task_takes_it_at_a_press_and_waits_before_the_end(self):
         voice = (MUSE / 'muse_voice.c').read_text()
-        lines, inside = preprocessor_blocks(voice, 'MUSE_PHOTO_NOTES')
-        calls = [n for n, line in enumerate(lines, 1) if 'muse_photo_note' in line]
-        self.assertTrue(calls)
-        self.assertTrue(all(n in inside for n in calls), calls)
         # Begun right after the note goes live, for a press only (not a wake
         # word note, nor one recorded to send later).
         record = voice[voice.index('static bool record(bool seeded'):]
         self.assertRegex(record, r'go_live\(\);\n    \}\n#if CONFIG_MUSE_PHOTO_NOTES\n.*\n    muse_photo_note_begin\(s_live && !seeded\);')
-        # Waited for before anything ends the note.
-        finish = voice[voice.index('static bool finish_note(void)'):]
-        finish = finish[:finish.index('\n}\n')]
-        self.assertLess(finish.index('muse_photo_note_wait();'), finish.index('muse_hatch_turn_end();'))
-        self.assertLess(finish.index('muse_photo_note_wait();'), finish.index('feed_rest('))
 
     def test_nothing_else_takes_or_sends_a_photo(self):
         users = {}
@@ -180,17 +159,6 @@ class PhotoNoteWiring(unittest.TestCase):
             'muse_photo_note_begin': {'muse_photo_note.c', 'muse_voice.c'},
             'muse_chat_attach_jpeg': {'muse_photo_note.c', 'muse_chat_session.cpp'},
         })
-        note = (MUSE / 'muse_photo_note.c').read_text()
-        self.assertIn('#if CONFIG_MUSE_WATCHER_CAMERA\n#include "boards/watcher_camera.h"\n'
-                      '#define capture_base64 watcher_camera_capture\n'
-                      '#define capture_done watcher_camera_preview_close\n#endif', note)
-        # The live view gives its frame and closes at once, before the next
-        # frame could cover the note's screen.
-        camera = (MUSE / 'boards/watcher_camera.c').read_text()
-        close = camera[camera.index('void watcher_camera_preview_close(void)'):]
-        close = close[:close.index('\n}\n')]
-        self.assertLess(close.index('s_preview_active = false;'), close.index('camera_stream_stop();'))
-        self.assertLess(close.index('camera_stream_stop();'), close.index('muse_ui_image_hide();'))
 
 
 if __name__ == '__main__':

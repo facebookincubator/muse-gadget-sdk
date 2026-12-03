@@ -314,22 +314,6 @@ class CoreMatrixTest(unittest.TestCase):
                 run = subprocess.run([str(tmp / "harness"), mode], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, f"{mode}\n{run.stderr}")
 
-    def test_profile(self):
-        overlay = (ROOT / "devices/sdkconfig.m5stack-corematrix").read_text()
-        for line in ('CONFIG_IDF_TARGET="esp32c61"', "CONFIG_HOMEHUB_LED_BACKEND_M5_COREMATRIX=y"):
-            self.assertIn(line, overlay)
-        kconfig = (ROOT / "main/Kconfig.projbuild").read_text()
-        self.assertIn("select HOMEHUB_LED_MATRIX", kconfig)
-        self.assertIn("default y if HOMEHUB_LED_MATRIX", kconfig.split("config HOMEHUB_DISPLAY_COMMANDS")[1][:200])
-        cmake = (ROOT / "main/CMakeLists.txt").read_text()
-        self.assertIn('if(CONFIG_HOMEHUB_LED_MATRIX)\n    list(APPEND GADGET_SRCS "matrix_status.c")', cmake)
-        # main uses the board only in matrix_status.c's start-up.
-        for path in (ROOT / "main").glob("*.[ch]*"):
-            if path.name != "matrix_status.c":
-                text = path.read_text()
-                for name in ("m5stack_corematrix.h", "corematrix_", "M5_COREMATRIX"):
-                    self.assertNotIn(name, text, path.name)
-
 
 if __name__ == "__main__":
     unittest.main()

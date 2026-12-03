@@ -40,11 +40,13 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
         api = (ROOT / "main/vm_api.c").read_text()
         noise = (ROOT / "main/noise_control.cpp").read_text()
         provision = _function_body(app, "static void on_provision(")
-        provision = provision.split('config_erase_key("vm_url");', 1)[1]
-        # Up to the session check before the OTA step (a gadget build's OTA
-        # step sits in its own #if).
-        provision = provision.split("start_wifi_join_ota_if_requested(ota_url", 1)[0]
-        provision = provision.rsplit("if (!require_provisioning_pairing_session", 1)[0]
+        # The credential and endpoint block: this setup's tokens, then its hosts.
+        # (The OTA round, image commit and device-key binding before it run in
+        # test_setup_ota_round's harness.)
+        start = provision.index("    if (!accept_pairing_credentials(")
+        provision = provision[start:provision.index("#if !PAIR_THEN_RESTART", start)]
+        self.assertLess(provision.index("accept_pairing_credentials("),
+                        provision.index("save_setup_endpoints("))
         boot = _function_body(app, "void app_run(")
         boot = boot.split('heap_snapshot("after noise_ctrl_init");', 1)[1]
         boot = boot.split("bool skip_boot_scan", 1)[0]
@@ -72,10 +74,12 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "vm_api.h"
 #include "diagnostic_log.h"
 #include "muse_server_hosts.h"
+#include "setup_boot.h"
 #define CONFIG_MUSE_ENABLED 0
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
@@ -90,7 +94,7 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 #define xTaskCreate(...) ((void)0)
 typedef int esp_partition_t;
 typedef int esp_ota_img_states_t;
-static bool s_ota_pending_verify;
+static atomic_bool s_ota_pending_verify;
 static char stored[4][256];
 static bool complete, provisioned, booting, checked_setup;
 static const char *fail_key;
@@ -143,6 +147,9 @@ static bool config_clear_setup(void) {
     complete = provisioned = skipped = false;
     return true;
 }
+/* Boot's cleanup of an unfinished setup: config_clear_setup()'s keys but the
+ * device key, which this fixture doesn't model. */
+static bool config_clear_unfinished_setup(void) { return config_clear_setup(); }
 static bool config_clear_pairing(void) {
     for (int i = 1; i < 4; i++) stored[i][0] = '\0';
     provisioned = false;
@@ -153,7 +160,10 @@ static bool config_unpair(void) {
     complete = false;
     return true;
 }
-typedef enum { SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI } setup_reset_scope_t;
+static bool owner_data_forget(const char *why) { (void)why; return true; }   /* test_owner_data.py */
+typedef enum {
+    SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY,
+} setup_reset_scope_t;
 static bool clear_setup_credentials(setup_reset_scope_t scope) {
     return scope == SETUP_RESET_FORGET_WIFI ? config_clear_setup() : config_unpair();
 }
@@ -184,7 +194,6 @@ static void setup_fail_for_session(const char *stage, const char *status,
 static bool require_provisioning_pairing_session(unsigned generation) {
     return generation == 1;
 }
-static void setup_stage_set(const char *stage) { (void)stage; }
 static char before_api[sizeof(s_api_base)], before_noise[sizeof(s_noise_host)];
 static char before_stored[4][256];
 // The setup's hosts aren't saved or used until its credentials are stored, so

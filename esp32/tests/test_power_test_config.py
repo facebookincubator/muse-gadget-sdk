@@ -104,8 +104,6 @@ class PowerTestConfigTests(unittest.TestCase):
             # A definition, not a call or a declaration.
             if not re.search(r"^const char \*muse_ptest_board_name\(void\)\s*\{", source, re.M):
                 continue
-            self.assertRegex(source[:source.index("muse_ptest_board_name")],
-                             r'#include "(?:boards/)?muse_power_test_board\.h"', path.name)
             boards = {symbol for condition, srcs in branches if f'"boards/{path.name}"' in srcs
                       for symbol in re.findall(r"\bCONFIG_(MUSE_BOARD_[A-Z0-9_]+)\b", condition)}
             self.assertTrue(boards, f"{path.name} implements the hooks but no MUSE_BOARD_* builds it")

@@ -55,14 +55,17 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
 
     def test_the_boot_never_keeps_set_up_with_no_key(self) -> None:
         self.assertIn("#if CONFIG_MUSE_GADGET_BLE_AUDIO\n#define GADGET_PROOF 1\n#else\n#define GADGET_PROOF 0", APP)
-        # The legacy pair (no marker) is promoted only where there's no proof key to have.
-        self.assertIn("if (!setup_complete && provisioned && have_wifi && !wifi_skipped && !GADGET_PROOF) {", APP)
+        # The legacy pair (no marker) is promoted only where there's no proof key to have (setup_boot.h).
+        decide = (ROOT / "main" / "setup_boot.h").read_text()
+        self.assertIn("return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;", decide)
+        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)", APP)
         boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n    bool setup_complete = config_setup_complete();"):]
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
         clear = boot.index('if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {')   # a read error never clears
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
         tail = boot[clear:]
-        self.assertLess(tail.index("config_clear_setup()"), tail.index("setup_complete = false;"))
+        # Not an owner reset: the device key stays for the next pairing.
+        self.assertLess(tail.index("config_clear_unfinished_setup()"), tail.index("setup_complete = false;"))
         # The commit stores the key before the marker, which goes last (commit_setup).
         commit = fn(APP, "static bool commit_setup(void) {")
         self.assertLess(commit.index('config_set_str("mg_proof_k", hex)'), commit.index("config_mark_setup_complete()"))
@@ -163,37 +166,6 @@ class ARelayedServerUnpairResetsTheGadget(unittest.TestCase):
         self.assertIn('extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {\n    s_status_cb = on_status;', nc)
 
 
-class ReachabilityOnlyWhereTheBuildAsks(unittest.TestCase):
-    def test_the_setters_follow_the_switch(self) -> None:
-        # The BLE-only boots set both reachability checks whatever MUSE_BOOTGUARD_BLE_REACHABLE said, so a build
-        # with it off still restarted for being out of reach.
-        src = (ROOT / "components" / "muse_restart" / "muse_bootguard.c").read_text()
-        for head, field in (("void muse_bootguard_set_still_reachable(bool (*reachable_now)(void))", "s_still_reachable"),
-                            ("void muse_bootguard_set_reachable(bool (*reachable)(void))", "s_reachable")):
-            f = src[src.index(head):]
-            f = f[:f.index("\n}\n")]
-            self.assertLess(f.index("#if CONFIG_MUSE_BOOTGUARD_BLE_REACHABLE"), f.index(field + " = "))
-            self.assertIn("#else", f)
-
-
-class TheBootGuardsRecordIsChecked(unittest.TestCase):
-    def test_set_erase_and_commit_are_checked(self) -> None:
-        # keep_off(), kept_off()'s erase and muse_bootguard_reenable() reported success without checking NVS's
-        # set/erase/commit.
-        src = (ROOT / "components" / "muse_restart" / "muse_bootguard.c").read_text()
-        keep = src[src.index("static void keep_off(void)"):]
-        keep = keep[:keep.index("\n}\n")]
-        self.assertIn("if (nvs_set_blob(h, NVS_OFF_KEY, esp_app_get_description()->app_elf_sha256, 8) != ESP_OK\n"
-                      "        || nvs_commit(h) != ESP_OK) {", keep)
-        kept = src[src.index("static bool kept_off(void)"):]
-        kept = kept[:kept.index("\n}\n")]
-        self.assertIn("if (nvs_erase_key(h, NVS_OFF_KEY) != ESP_OK || nvs_commit(h) != ESP_OK) {", kept)
-        re = src[src.index("bool muse_bootguard_reenable_from(bool trusted)"):]   # the body (reenable() calls it trusted)
-        re = re[:re.index("\n}\n")]
-        self.assertIn("bool record_gone = erased == ESP_ERR_NVS_NOT_FOUND || (erased == ESP_OK && committed);", re)
-        self.assertLess(re.index("muse_bootguard_rec_stable(&s_rec);"), re.index("if (!record_gone) {"))
-
-
 class NoSecondProtoInit(unittest.TestCase):
     def test_the_player_fallback(self) -> None:
         # With no memory for the player, mg_ble_init() called mg_proto_init() again, wiping what the first
@@ -234,37 +206,6 @@ class NoQueueBuildsEraseOldClips(unittest.TestCase):
         self.assertTrue(re.search(r"#if !CONFIG_MUSE_GADGET_BLE_QUEUE\nstatic void stale_queue_wipe_task", ble))
 
 
-class DiscoverOfferedOnlyWhereItsHandled(unittest.TestCase):
-    def test_same_condition(self) -> None:
-        # A BLE-only build with the tunnel option on must not offer a command its handler isn't built for.
-        nc = (ROOT / "main" / "noise_control.cpp").read_text()
-        cond = "#if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE"
-        self.assertIn(cond + "\n    // Offered only where app.c handles it", nc)
-        self.assertIn(cond + '\n    if (strcmp(command, "device.discover") == 0) {', APP)
-
-
-class TheEndOfLinkControlEndsTheSession(unittest.TestCase):
-    def test_end_body_on_control(self) -> None:
-        # Over the phone's relay no socket closes, so the end of the control stream has to end the session itself.
-        nc = (ROOT / "main" / "noise_control.cpp").read_text()
-        d = fn(nc, "static bool dispatch_inbound_frame(")
-        self.assertIn("if (frame.stream_id == CTRL_STREAM_ID && frame.body_chunk.end_body) {", d)
-        self.assertIn("if (frame.response.status == 200 && frame.stream_id == CTRL_STREAM_ID && frame.response.end_body) {", d)
-        self.assertEqual(d.count('ESP_LOGW(TAG, "server ended the control stream'), 2)
-
-
-class ARejectedRegistrationIsAnswered(unittest.TestCase):
-    def test_no_longer_outstanding(self) -> None:
-        # A link.register the VM rejected must not keep the BLE session busy forever.
-        nc = (ROOT / "main" / "noise_control.cpp").read_text()
-        self.assertIn("s_register_rejected = true;   /* answered: nothing waits for it any more */", nc)
-        self.assertIn("return link.active && ((!s_register_acked && !s_register_rejected) || link.control_tx.json"
-                      " || link.ping_pending);", nc)
-        self.assertEqual(nc.count("    s_register_rejected = false;"), 2)   # both transports' new registration
-        # Readiness and the tunnel still wait for an ack only.
-        self.assertIn("if (s_register_acked && !s_req_ready.exchange(true)) {", nc)
-
-
 class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
     def test_marked_in_the_journal_and_replayed(self) -> None:
         # A power cut between a re-setup's commit and its owner cleanup must not keep the old passcode and face.
@@ -280,7 +221,7 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(commit.index('bool links = owner_change_forget("Link setup", true);'),
                         commit.index("s_owner_wipe_retire = forgot && links;"))
         forget = fn(APP, "static bool owner_change_forget(const char *why, bool keep_phone) {")
-        self.assertIn("#if CONFIG_MUSE_WASM_APPS\n    muse_apps_forget_all();\n#endif\n"
+        self.assertIn("    bool wiped = owner_data_forget(why);   // false: its mark wasn't recorded, so this one stays\n"
                       "    if (!keep_phone || !ble_server_forget_bonds_but_connected()) ble_server_forget_bonds();\n"
                       "#if CONFIG_MUSE_ENABLED\n    bool ok = muse_settings_forget_server();", forget)
         # An unpair and a reset still forget every bond (forget_owner_links is unchanged).

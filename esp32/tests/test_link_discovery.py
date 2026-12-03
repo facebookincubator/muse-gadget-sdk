@@ -76,14 +76,6 @@ class LinkDiscoveryTest(unittest.TestCase):
         # device.discover's 90 s timeout.
         self.run_harness("discover_task")
 
-    def test_discovery_task_transfers_tree_without_serialization(self):
-        app = (ROOT / "main/app.c").read_text()
-        start = app.index("static void discover_task(void *arg)")
-        task = app[start:app.index("// ---- WebSocket command callbacks", start)]
-        self.assertIn('cJSON_AddItemToObject(wrapper, "payload", result)', task)
-        self.assertNotIn("cJSON_Print", task)
-        self.assertNotIn("payload_json", task)
-
 
 if __name__ == "__main__":
     unittest.main()

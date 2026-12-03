@@ -37,6 +37,7 @@
 #include <array>
 #include <cstdint>
 #include <mutex>
+#include <string_view>
 
 namespace musegadgets::noise::core {
 namespace {
@@ -46,7 +47,7 @@ constexpr uint8_t kX25519HighByteClearMask = 0x7f;
 constexpr uint8_t kX25519HighByteSetMask = 0x40;
 constexpr unsigned int kAes256GcmKeyBits =
     static_cast<unsigned int>(CryptoBackend::kAes256GcmKeySize * 8);
-constexpr char kRandomPersonalization[] = "noise/core/mbedtls";
+constexpr std::string_view kRandomPersonalization = "noise/core/mbedtls";
 
 bool IsValidInput(ConstByteSpan bytes) noexcept {
   return bytes.data() != nullptr || bytes.empty();
@@ -160,8 +161,8 @@ class RandomState {
         &ctrDrbg_,
         mbedtls_entropy_func,
         &entropy_,
-        reinterpret_cast<const unsigned char*>(kRandomPersonalization),
-        sizeof(kRandomPersonalization) - 1);
+        reinterpret_cast<const unsigned char*>(kRandomPersonalization.data()),
+        kRandomPersonalization.size());
     if (rc != 0) {
       return Status::Unavailable();
     }
@@ -511,6 +512,56 @@ Status MbedtlsCryptoBackend::Sha256Concat(
       break;
     }
     if (mbedtls_md_finish(&ctx, digest32.data()) != 0) {
+      break;
+    }
+    status = OkStatus();
+  } while (false);
+
+  mbedtls_md_free(&ctx);
+  if (!status.ok()) {
+    SecureZeroize(digest32);
+  }
+  return status;
+}
+
+Status MbedtlsCryptoBackend::HmacSha256(
+    ConstByteSpan key,
+    Span<const ConstByteSpan> inputs,
+    ByteSpan digest32) noexcept {
+  if (!IsValidInput(key) || key.empty() ||
+      (inputs.data() == nullptr && !inputs.empty()) ||
+      !HasExactOutputSize(digest32, kSha256DigestSize)) {
+    return Status::InvalidArgument();
+  }
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    if (!IsValidInput(inputs[i])) {
+      return Status::InvalidArgument();
+    }
+  }
+
+  const mbedtls_md_info_t* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (md == nullptr) {
+    return Status::Internal();
+  }
+
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  Status status = Status::Internal();
+  do {
+    if (mbedtls_md_setup(&ctx, md, 1) != 0 ||
+        mbedtls_md_hmac_starts(&ctx, key.data(), key.size()) != 0) {
+      break;
+    }
+    bool updateFailed = false;
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      if (!inputs[i].empty() &&
+          mbedtls_md_hmac_update(&ctx, inputs[i].data(), inputs[i].size()) !=
+              0) {
+        updateFailed = true;
+        break;
+      }
+    }
+    if (updateFailed || mbedtls_md_hmac_finish(&ctx, digest32.data()) != 0) {
       break;
     }
     status = OkStatus();

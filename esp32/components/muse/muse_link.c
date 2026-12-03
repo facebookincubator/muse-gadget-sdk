@@ -149,9 +149,14 @@ bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX])
 }
 
 bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
-                        char **vm_token)
+                        char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth)
 {
-    return s_ops && s_ops->hatch_vm && s_ops->hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token);
+    *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
+    if (host_cap) {
+        host[0] = '\0';
+    }
+    return s_ops && s_ops->hatch_vm
+        && s_ops->hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token, host, host_cap, auth);
 }
 
 /* Longer than a press takes to be reported (debouncing, a touch read, the input

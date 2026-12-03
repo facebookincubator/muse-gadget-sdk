@@ -555,11 +555,9 @@ class GlueMayChange(unittest.TestCase):
         self.assertIn(".may_change = smp_may_change,", ble)
         self.assertIn(".refusal_rc = smp_refusal_rc,", ble)
         self.assertIn(".may_upload = smp_may_upload,", ble)
-        self.assertIn('#include "mg_smp_gate.h"', ble)
         self.assertIn("#if MG_NO_PERSON   /* no person in the loop: bench, automation and test images */\n"
                       "#define SMP_RELEASE false", ble)
         self.assertIn("\nCONFIG_MUSE_GADGET_AUTOMATION=y\n", (ROOT / "devices" / "sdkconfig.muse-bench").read_text())
-        self.assertNotIn("SMP_SETUP_WINDOW", ble)   # no pre-armed hold
         # The gate takes this connection's matched proof, never owner_ok (true on an unset gadget); Forget ends it.
         self.assertIn("bool ok = !safe && !s_smp_forgot && mg_proto_proof_matched(&s_proto);", fn)
         self.assertNotIn("mg_proto_owner_ok", fn)

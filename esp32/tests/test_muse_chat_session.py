@@ -14,6 +14,7 @@
 
 """Exercise production PSRAM reply handlers and turn completion with host-side event sinks."""
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -1130,6 +1131,10 @@ class ChatSessionWebSocket(unittest.TestCase):
         source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
         io = source[source.index('static bool write_all('):source.index('static bool ws_send_binary(')]
         recv = source[source.index('static ssize_t ws_recv('):source.index('/* Query escaping')]
+        # Close frames report through the shared device-key WebSocket result.
+        auth = (ROOT / 'components/noise_device_key_auth/include/noise_device_key_auth.h').read_text()
+        closed = re.search(r'^#define NOISE_DEVICE_KEY_WS_RECV_CLOSED .*$', auth, re.M).group(0)
+        close_state = re.search(r'^static uint16_t s_close_code;.*$', source, re.M).group(0)
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -1157,13 +1162,16 @@ static ssize_t esp_tls_conn_read(esp_tls_t *, void *buf, size_t len) {
     in_pos += n;
     return (ssize_t)n;
 }
+static uint16_t noise_device_key_ws_close_code(const uint8_t *p, size_t len) {
+    return len >= 2 ? (uint16_t)(p[0] << 8 | p[1]) : 0;
+}
 static ssize_t esp_tls_conn_write(esp_tls_t *, const void *buf, size_t len) {
     assert(sent_len + len <= sizeof(sent));
     memcpy(sent + sent_len, buf, len);
     sent_len += len;
     return (ssize_t)len;
 }
-''' + io + recv + r'''
+''' + closed + '\n' + close_state + '\n' + io + recv + r'''
 static void reset() { in_len = in_pos = sent_len = 0; last_error = nullptr; clock_us = 0; }
 static void push(uint8_t b) { assert(in_len < sizeof(in)); in[in_len++] = b; }
 /* A server frame with the shortest length form; masked if asked. */

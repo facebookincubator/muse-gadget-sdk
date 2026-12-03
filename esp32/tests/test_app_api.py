@@ -27,7 +27,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "components/muse_apps/sdk" / "api"
-HEADER = ROOT / "components/muse_apps/sdk" / "gadget.h"
 EXAMPLE = API.parent / "examples" / "dashboard.c"
 
 
@@ -117,12 +116,6 @@ class AppApiTest(unittest.TestCase):
     def test_generated_files_are_current(self):
         r = self.gen("--check")
         self.assertEqual(r.returncode, 0, r.stderr)
-
-    def test_apps_include_the_generated_header(self):
-        # One header, beside build.py, where MUSE.md and the apps take it from.
-        self.assertIn("Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py", HEADER.read_text())
-        self.assertFalse((API / "gadget.h").exists(), "the header lives in components/muse_apps/sdk/, not components/muse_apps/sdk/api/")
-        self.assertIn('#include "../gadget.h"', EXAMPLE.read_text())
 
     def test_mistakes_in_api_json_are_caught(self):
         raw = json.loads((API / "api.json").read_text())

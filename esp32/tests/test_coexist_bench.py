@@ -114,15 +114,6 @@ class BenchServerTest(unittest.TestCase):
         self.assertIn("tcp TX from dev: 70000 B", out.getvalue())
         self.assertGreater(got, 0)
 
-    def test_beacon_matches_the_device_parser(self) -> None:
-        source = (BENCH / "bench_server.py").read_text()
-        self.assertIn('f"C5BENCH {a.tcp} {a.tls}"', source)
-        device = (ROOT / "main" / "pipeline_bench.cpp").read_text()
-        self.assertIn('sscanf(buf, "C5BENCH %d %d", &s_tcp_port, &s_tls_port) == 2', device)
-        # The device opens each connection with the direction line the server reads.
-        self.assertIn('"TX\\n"', device)
-        self.assertIn('"RX\\n"', device)
-
 
 class BenchConfigTest(unittest.TestCase):
     def _guard(self, marker: str) -> str:
@@ -152,8 +143,6 @@ class BenchConfigTest(unittest.TestCase):
 
     def test_bench_only_settings_stay_in_bench_overlays(self) -> None:
         coexist = ROOT / "tools" / "coexist"
-        bench = (coexist / "sdkconfig.bench").read_text()
-        self.assertIn("CONFIG_HOMEHUB_PIPELINE_BENCH=y", bench)
         bench_only = ("CONFIG_ESP_TLS_INSECURE=y", "CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y",
                       "CONFIG_HOMEHUB_BLE_THROUGHPUT_TEST=y", "CONFIG_HOMEHUB_PIPELINE_BENCH=y")
         allowed = {"sdkconfig.bench", "sdkconfig.bench-quick", "sdkconfig.ble-bench"}

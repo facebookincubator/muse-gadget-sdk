@@ -114,6 +114,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
 #endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "esp_attr.h"
+#endif
 
 static const char *TAG = "muse_ui";
 
@@ -393,6 +396,18 @@ static lv_obj_t *s_pair;
 static lv_obj_t *s_pair_code;
 static lv_obj_t *s_pair_title;
 static lv_obj_t *s_pair_hint;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static lv_obj_t *s_notify_card;
+static lv_obj_t *s_notify_title;
+static lv_obj_t *s_notify_msg;
+static lv_obj_t *s_notify_footer;
+EXT_RAM_BSS_ATTR static char s_notify_title_buf[96];
+EXT_RAM_BSS_ATTR static char s_notify_msg_buf[768];
+static int64_t s_notify_expire_us;
+static bool s_notify_pending_show;
+static bool s_notify_pending_hide;
+static bool s_notify_active;
+#endif
 /* Setting a set-up gadget up again on a touch board: the code line becomes
  * the prompt's Confirm control (a tap elsewhere does nothing; the back gesture
  * or the phone dismisses the prompt). An update's confirm prompt takes the same
@@ -1501,6 +1516,9 @@ static void layout_read(int size)
     /* Keep read replies in a central column clear of dedicated rim hints:
      * 13 of unscii-16's cells wide, at every size. */
     int max_cols = muse_board->rim_controls ? 13 * 16 / cw : 24;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    max_cols = s_w / cw;   /* columns of its widest letter: the page fills the screen's width */
+#endif
     for (int c = 4; c <= max_cols && fits_across(c * cw, top, ring_in); c++) {
         int n = (reply_bottom(c * cw, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
         /* A third of the caption spare for characters wider than a byte. */
@@ -2387,12 +2405,66 @@ static void on_image_clicked(lv_event_t *e)
     image_hide_locked();
 }
 
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static void on_notify_clicked(lv_event_t *e)
+{
+    (void)e;
+    if (!s_image_mutex) return;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    s_notify_active = false;
+    s_notify_expire_us = 0;
+    s_notify_pending_show = false;
+    s_notify_pending_hide = false;
+    if (s_notify_card) {
+        lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    xSemaphoreGive(s_image_mutex);
+}
+
+static void notify_sync(void)
+{
+    if (!s_image_mutex || !s_notify_card) return;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (s_notify_pending_hide) {
+        s_notify_pending_hide = false;
+        s_notify_active = false;
+        s_notify_expire_us = 0;
+        lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_notify_pending_show) {
+        s_notify_pending_show = false;
+        s_notify_active = true;
+        if (s_notify_title) lv_label_set_text(s_notify_title, s_notify_title_buf);
+        if (s_notify_msg) lv_label_set_text(s_notify_msg, s_notify_msg_buf);
+        /* Never raised: made before the pairing card, the cover and the
+         * passcode screens on the top layer, it stays under them. */
+        lv_obj_remove_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+        muse_state_set_asleep(false);
+        muse_state_poke();
+    }
+    if (s_notify_active && s_notify_expire_us > 0 && esp_timer_get_time() >= s_notify_expire_us) {
+        s_notify_active = false;
+        s_notify_expire_us = 0;
+        lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    xSemaphoreGive(s_image_mutex);
+}
+#endif
+
 #if CONFIG_MUSE_WATCHER_CAMERA
 static void on_camera_hint_clicked(lv_event_t *e)
 {
     (void)e;
     if (watcher_camera_preview_active()) watcher_camera_preview_toggle();
 }
+#endif
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static lv_point_t s_swipe_start_pt;
+static int64_t s_swipe_start_us;
+static int64_t s_last_swipe_trigger_us;
+static bool s_swipe_eligible;
+static void wg1200_swipe_release(void);
 #endif
 
 /* When the current touch went down (0: none), for telling a stuck
@@ -2409,6 +2481,9 @@ static void on_any_release(lv_event_t *e)
     s_press_us = 0;
     swipe_sample();   /* the lift's own point, then up (its swiped stays for the click events after it) */
     s_swipe.down = false;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wg1200_swipe_release();
+#endif
 }
 
 /* ---- a swipe that starts on a control is a swipe (muse_swipe.h) ---- */
@@ -2533,8 +2608,43 @@ static void on_any_press(lv_event_t *e)
     (void)e;
     /* The pairing prompt: a tap anywhere but its Confirm does nothing (the back gesture or the phone dismisses it). */
     swipe_down();
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_indev) {
+        lv_indev_get_point(s_indev, &s_swipe_start_pt);
+        s_swipe_start_us = esp_timer_get_time();
+        s_swipe_eligible = s_face_active && !s_dark &&
+                           (!s_cover || lv_obj_has_flag(s_cover, LV_OBJ_FLAG_HIDDEN)) &&
+                           (!s_pair || lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) &&
+                           (!s_notify_card || lv_obj_has_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN));
+    }
+#endif
     muse_state_poke();
 }
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+/* A swipe down on Muse's face asks for the weather card (on_any_release). */
+static void wg1200_swipe_release(void)
+{
+    if (!s_swipe_eligible || !s_indev) {
+        s_swipe_eligible = false;
+        return;
+    }
+    s_swipe_eligible = false;
+    lv_point_t end_pt = {0, 0};
+    lv_indev_get_point(s_indev, &end_pt);
+    int32_t dx = end_pt.x - s_swipe_start_pt.x;
+    int32_t dy = end_pt.y - s_swipe_start_pt.y;
+    int64_t now_us = esp_timer_get_time();
+    int64_t dt_ms = (now_us - s_swipe_start_us) / 1000;
+    if (dy >= 70 && LV_ABS(dy) > LV_ABS(dx) * 2 &&
+        dt_ms >= 50 && dt_ms <= 1500 &&
+        (now_us - s_last_swipe_trigger_us) > 4000000LL) {
+        s_last_swipe_trigger_us = now_us;
+        image_hide_locked();
+        muse_settings_ui_trigger_wg1200_weather_card();
+    }
+}
+#endif
 
 /* The rim hints' glyph size: the standard icon set's masks generated at 32 px
  * (muse_icons_gen.h), in a 36 px black box as the old symbol labels had. */
@@ -2700,6 +2810,45 @@ static void build_overlays(void)
 #endif
         update_control_hints(MUSE_MODE_BOOT);
     }
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* Notification card overlay (wg1200.notify): shows title, wrapped message,
+     * and "Tap to dismiss" footer on the top layer. */
+    s_notify_card = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_notify_card);
+    lv_obj_set_size(s_notify_card, s_small ? s_w - 8 : 420, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(s_notify_card, s_h - 32, 0);
+    lv_obj_center(s_notify_card);
+    lv_obj_set_flex_flow(s_notify_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_notify_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_ver(s_notify_card, s_small ? 10 : 22, 0);
+    lv_obj_set_style_pad_hor(s_notify_card, s_small ? 8 : 22, 0);
+    lv_obj_set_style_pad_row(s_notify_card, s_small ? 6 : 14, 0);
+    lv_obj_set_style_radius(s_notify_card, s_small ? 10 : 24, 0);
+    lv_obj_set_style_bg_opa(s_notify_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_notify_card, lv_color_hex(0x1a1530), 0);
+    lv_obj_set_style_border_color(s_notify_card, lv_color_hex(COLOR_ACCENT), 0);
+    lv_obj_set_style_border_width(s_notify_card, 2, 0);
+    lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(s_notify_card, on_notify_clicked, LV_EVENT_CLICKED, NULL);
+
+    s_notify_title = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_ACCENT);
+    lv_obj_set_width(s_notify_title, lv_pct(100));
+    lv_label_set_long_mode(s_notify_title, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_remove_flag(s_notify_title, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(s_notify_title, "MUSE NOTIFICATION");
+
+    s_notify_msg = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
+    lv_obj_set_width(s_notify_msg, lv_pct(100));
+    lv_obj_set_style_text_line_space(s_notify_msg, 4, 0);
+    lv_label_set_long_mode(s_notify_msg, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_remove_flag(s_notify_msg, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(s_notify_msg, "");
+
+    s_notify_footer = make_label(s_notify_card, font_pick(&lv_font_montserrat_14, FONT_COMPACT), COLOR_DIM);
+    lv_obj_remove_flag(s_notify_footer, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(s_notify_footer, "Tap to dismiss");
+#endif
 
 #if CONFIG_MUSE_HATCH
     /* Answers go out through the voice task, which display-only boards don't run. */
@@ -3485,7 +3634,7 @@ static void update_status(muse_mode_t mode, float now)
         }
     }
 
-    static char caption[MUSE_CAPTION_MAX];
+    MUSE_CAPTION_BSS static char caption[MUSE_CAPTION_MAX];
     bool fresh = muse_state_caption(caption, sizeof(caption), &s_caption_version);
     const char *shown = caption;
     int answer = -1;
@@ -3813,6 +3962,9 @@ static void frame_tick_body(void)
         send_snapshot();
     }
     image_sync();
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    notify_sync();
+#endif
     face_bg_sync();
     s_avatar_up = false;   /* until this frame gets to drawing Muse */
     float mode_t;
@@ -3822,7 +3974,12 @@ static void frame_tick_body(void)
     if (mode != s_last_mode) {
         if (muse_voice_in_call()) s_level = 0;   /* do not smooth speaker energy into the mic meter */
         muse_perf_face();
-        if (mode == MUSE_MODE_LISTENING) {
+        bool to_face = mode == MUSE_MODE_LISTENING;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        /* A touchscreen turn has no listening: it starts by thinking. */
+        to_face = to_face || (mode == MUSE_MODE_THINKING && s_last_mode == MUSE_MODE_IDLE);
+#endif
+        if (to_face) {
             image_hide_locked();
             muse_ui_show_face();
         }
@@ -4094,7 +4251,11 @@ esp_err_t muse_ui_start(void)
      * unscii-16 (doubled from 400 px) on a bigger screen's. Brazilian
      * Portuguese has accented letters on most pages, which unscii lacks, so
      * there a bigger screen starts at Large, Montserrat 28 with the letters. */
-#if CONFIG_MUSE_UI_LANG_PT_BR
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* No speaker, so every caption is read, the long "SENT:" prompt of a
+     * swipe-down card included: Montserrat 14 puts it on a page or two. */
+    muse_settings_set_text_size_default(MUSE_TEXT_XSMALL);
+#elif CONFIG_MUSE_UI_LANG_PT_BR
     muse_settings_set_text_size_default(s_small ? MUSE_TEXT_SMALL : MUSE_TEXT_LARGE);
 #else
     muse_settings_set_text_size_default(s_small ? MUSE_TEXT_SMALL : MUSE_TEXT_XLARGE);
@@ -4344,6 +4505,57 @@ void muse_ui_image_hide(void)
 #endif
     muse_board->display_unlock();
 }
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static void clean_notify_text(char *dst, size_t cap, const char *src, const char *fallback)
+{
+    if (!dst || cap == 0) return;
+    snprintf(dst, cap, "%s", (src && src[0]) ? src : (fallback ? fallback : ""));
+    muse_text_to_ascii(dst, cap);
+    char *p = dst;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (p != dst) {
+        memmove(dst, p, strlen(p) + 1);
+    }
+    if (!dst[0] && fallback && fallback[0]) {
+        snprintf(dst, cap, "%s", fallback);
+    }
+}
+
+bool muse_ui_notify_show(const char *title, const char *message, int duration_s)
+{
+    if (!s_ready || !s_image_mutex || !message || !message[0]) {
+        return false;
+    }
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    clean_notify_text(s_notify_title_buf, sizeof(s_notify_title_buf), title, "MUSE NOTIFICATION");
+    clean_notify_text(s_notify_msg_buf, sizeof(s_notify_msg_buf), message, "");
+    if (!s_notify_msg_buf[0]) {
+        xSemaphoreGive(s_image_mutex);
+        return false;
+    }
+    s_notify_expire_us = duration_s > 0
+        ? esp_timer_get_time() + (int64_t)duration_s * 1000000LL
+        : 0;
+    s_notify_pending_show = true;
+    s_notify_pending_hide = false;
+    muse_state_set_asleep(false);
+    muse_state_poke();
+    xSemaphoreGive(s_image_mutex);
+    return true;
+}
+
+void muse_ui_notify_hide(void)
+{
+    if (!s_ready || !s_image_mutex) {
+        return;
+    }
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    s_notify_pending_hide = true;
+    s_notify_pending_show = false;
+    xSemaphoreGive(s_image_mutex);
+}
+#endif
 
 #if CONFIG_MUSE_WATCHER_CAMERA
 void muse_ui_camera_hint(bool visible)

@@ -52,6 +52,8 @@ static ssize_t esp_tls_conn_read(esp_tls_t *, char *out, size_t n) {
 }
 static void esp_tls_conn_destroy(esp_tls_t *) {}
 
+#include "noise_device_key_auth.h"
+
 // These are extracted from the checked-out production source by the runner.
 #include "noise_reconnect.inc"
 #include "noise_upgrade.inc"
@@ -139,7 +141,52 @@ static void test_reconnect_policy_auth_failure_uses_long_backoff(void) {
     CHECK(failures == 0, "auth failure should reset generic failures");
 }
 
+// Device-key results (close codes, VM proof, attestation, time) take their
+// own backoff, never request a VM refresh, and reset network failure counts.
+static void test_reconnect_policy_device_auth_results(void) {
+    const struct {
+        session_result_t session;
+        noise_device_key_auth_result_t device;
+    } cases[] = {
+        {SESSION_DEVICE_KEY_UNKNOWN, NOISE_DEVICE_KEY_AUTH_KEY_UNKNOWN},
+        {SESSION_DEVICE_KEY_REVOKED, NOISE_DEVICE_KEY_AUTH_KEY_REVOKED},
+        {SESSION_DEVICE_STORE_LOCKED, NOISE_DEVICE_KEY_AUTH_STORE_LOCKED},
+        {SESSION_DEVICE_REJECTED, NOISE_DEVICE_KEY_AUTH_REJECTED},
+        {SESSION_DEVICE_AUTH_UNAVAILABLE, NOISE_DEVICE_KEY_AUTH_UNAVAILABLE},
+        {SESSION_VM_PROOF_MISMATCH, NOISE_DEVICE_KEY_AUTH_VM_PROOF_MISMATCH},
+        {SESSION_DEVICE_HANDSHAKE_INVALID, NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID},
+        {SESSION_ATTESTATION_FAILED, NOISE_DEVICE_KEY_AUTH_ATTESTATION_FAILED},
+        {SESSION_TIME_UNTRUSTED, NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED},
+        {SESSION_DEVICE_KEY_UNUSABLE, NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE},
+        {SESSION_DEVICE_AUTH_LOCAL_ERROR, NOISE_DEVICE_KEY_AUTH_LOCAL_ERROR},
+    };
+    for (const auto &c : cases) {
+        CHECK(session_result_for(c.device) == c.session, "%s maps to its session result",
+              noise_device_key_auth_result_name(c.device));
+        CHECK(device_auth_result_of(c.session) == c.device, "%s maps back",
+              noise_device_key_auth_result_name(c.device));
+        for (uint32_t streak : {1u, 2u, 3u, 50u}) {
+            s_device_auth_streak = streak;
+            uint32_t backoff = 1000;
+            uint8_t failures = 2;
+            CHECK(update_reconnect_policy(c.session, 10, &backoff, &failures) == 0,
+                  "%s must not request a VM refresh", noise_device_key_auth_result_name(c.device));
+            CHECK(backoff == noise_device_key_auth_retry_delay_ms(c.device, streak),
+                  "%s streak %u backoff=%u", noise_device_key_auth_result_name(c.device),
+                  (unsigned)streak, (unsigned)backoff);
+            CHECK(failures == 0, "device results reset the short-failure count");
+        }
+    }
+    CHECK(session_result_for(NOISE_DEVICE_KEY_AUTH_IO_FAILED) == SESSION_FAILED, "I/O is network");
+    CHECK(session_result_for(NOISE_DEVICE_KEY_AUTH_CLOSED) == SESSION_FAILED, "close is network");
+    CHECK(session_result_for(NOISE_DEVICE_KEY_AUTH_OK) == SESSION_OK, "ok");
+    CHECK(device_auth_result_of(SESSION_AUTH_FAILED) == NOISE_DEVICE_KEY_AUTH_OK,
+          "bearer rejection is not a device-auth result");
+    s_device_auth_streak = 0;
+}
+
 int main(void) {
+    test_reconnect_policy_device_auth_results();
     test_reconnect_policy_requests_vm_refresh_after_short_failures();
     test_reconnect_policy_resets_after_stable_session();
     test_reconnect_policy_auth_failure_uses_long_backoff();

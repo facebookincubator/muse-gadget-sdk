@@ -147,8 +147,9 @@ static const char *nvs(const char *key) {
 static void wipe(void) { memset(s_nvs, 0, sizeof(s_nvs)); }
 
 // A boot (or the first boot of an update): boot recovery, then the identity,
-// in app_run()'s order.
+// in app_run()'s order (an owner reset first, then the re-provisioning journal).
 static void boot(void) {
+    CHECK(config_resume_owner_reset(), "boot resumes owner reset before identity");
     (void)config_reprovision_recover();
     identity_init();
 }

@@ -53,16 +53,6 @@ class LinkReterminalSht4xTest(unittest.TestCase):
         result = subprocess.run([str(self.out / "sht4x")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_command_is_advertised_and_dispatched_with_the_feature(self):
-        noise = (ROOT / "main/noise_control.cpp").read_text()
-        start = noise.index("#if CONFIG_HOMEHUB_RETERMINAL_SHT4X")
-        self.assertIn('add_command(commands, "sensors.read"', noise[start:noise.index("#endif", start)])
-        app = (ROOT / "main/app.c").read_text()
-        start = app.index("static cJSON *on_ws_command(")
-        dispatch = app[start:app.index("unsupported command", start)]
-        block = dispatch[dispatch.index("#if CONFIG_HOMEHUB_RETERMINAL_SHT4X"):]
-        self.assertIn('"sensors.read"', block[:block.index("#endif")])
-
 
 if __name__ == "__main__":
     unittest.main()

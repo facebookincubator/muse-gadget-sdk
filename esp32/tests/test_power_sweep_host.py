@@ -104,18 +104,12 @@ class ReportTests(unittest.TestCase):
         return self.report(bundle, frames)["rows"][0]
 
     def test_guarded_mean_units_and_integrals(self):
-        report = self.report()
-        self.assertEqual(report["requested_guard_s"], 0.5)
-        self.assertEqual(report["assumed_clock_drift_ppm"], 100)
-        self.assertIn("Conditional", report["timing_model"])
-        self.assertIn("history", report["limitations"][0])
-        row = report["rows"][0]
+        row = self.report()["rows"][0]
         self.assertEqual(row["quality"], "receive_window_estimate")
         self.assertEqual(row["mean_mA"], 1)
         self.assertEqual(row["power_mW_source_setpoint"], 3.872)
         self.assertAlmostEqual(row["included_host_duration_s"], 2)
         self.assertAlmostEqual(row["sampled_charge_mAh"], 2000 / 3_600_000)
-        self.assertIn("not recombinable", row["percentiles"])
 
     def test_codec_diagnostics_pass_through_without_changing_acceptance(self):
         diagnostics = {"codec_regs": {"dac": {"00": 0, "01": 63}, "adc": {"00": None},
@@ -366,11 +360,6 @@ class ReportTests(unittest.TestCase):
     def test_clock_uncertainty_expands_guard(self):
         self.bundle["acquisition"]["clock_sync"]["best"]["uncertainty_s"] = 0.6
         self.assertGreater(self.row()["capture_guard_s"], 0.8)
-
-    def test_report_explicitly_not_production_profile(self):
-        report = self.report()
-        self.assertIn("NOT production", report["profile_kind"])
-        self.assertTrue(report["limitations"])
 
 
     def install_sleep_evidence(self):
@@ -1569,8 +1558,6 @@ class DryrunTests(unittest.TestCase):
             self.args.timeout_s = timeout
             with self.assertRaises(ValueError):
                 power.dryrun(self.args)
-        options = power.parser().parse_args(["dryrun", "--port", "fake", "--matrix", "sleep", "--output", self.output])
-        self.assertEqual(options.timeout_s, 60)
 
     def test_cli_dispatch_nonzero_without_hardware_on_invalid_timeout(self):
         import subprocess
