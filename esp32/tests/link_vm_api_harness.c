@@ -919,13 +919,13 @@ static void test_fetch_vms_retries_temporary_http_errors(void) {
     vm_list_free(vms, count);
 }
 
-// Each wait is drawn from the upper half of its backoff, so devices that
+// Each wait is its backoff plus a random part of its half, so devices that
 // failed together spread out.
 static void test_retry_waits_are_jittered(void) {
     static const struct { uint32_t random; int want[3]; } cases[] = {
-        {0, {250, 500, 1000}},           // the bottom of each half
-        {250, {500, 750, 1250}},         // 250 % 251, % 501, % 1001
-        {1000, {497, 999, 2000}},        // 1000 % 251 = 247, % 501 = 499, % 1001 = 1000
+        {0, {500, 1000, 2000}},          // never under the backoff
+        {250, {750, 1250, 2250}},        // 250 % 251, % 501, % 1001
+        {1000, {747, 1499, 3000}},       // 1000 % 251 = 247, % 501 = 499, % 1001 = 1000
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         fake_reset();
@@ -964,7 +964,7 @@ static void test_retry_after_is_honored(void) {
     int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
 
     CHECK(count == 1, "count=%d", count);
-    CHECK(g_delay_count == 3 && g_delays_ms[0] == 3000 && g_delays_ms[1] == 500 && g_delays_ms[2] == 1000,
+    CHECK(g_delay_count == 3 && g_delays_ms[0] == 3000 && g_delays_ms[1] == 1000 && g_delays_ms[2] == 2000,
           "waits=%d: %d %d %d", g_delay_count, g_delays_ms[0], g_delays_ms[1], g_delays_ms[2]);
     vm_list_free(vms, count);
 
@@ -1002,6 +1002,17 @@ static void test_retry_after_is_honored(void) {
               "spread %zu: count=%d wait=%d", i, count, g_delays_ms[0]);
         vm_list_free(vms, count);
     }
+
+    // A Retry-After under the backoff changes nothing: the backoff is waited.
+    fake_reset();
+    fake_queue_response(500, "");
+    fake_queue_response(500, "");
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "1";
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_delay_count == 3 && g_delays_ms[2] == 2000, "short: count=%d wait=%d", count, g_delays_ms[2]);
+    vm_list_free(vms, count);
 
     // The budget is the call's, not each wait's: a second Retry-After that no
     // longer fits ends it, and so does any failure once it is spent.

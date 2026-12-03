@@ -56,8 +56,8 @@ int64_t vm_api_parse_http_date(const char *s);
 // HTTP-date or anything else.
 unsigned vm_api_parse_retry_after(const char *s);
 
-// A wait at a random point in [ms/2, ms], so devices that failed together
-// don't retry in the same instant.
+// A wait of ms plus a random part of its half, so devices that failed
+// together don't retry in the same instant. Never shorter than ms.
 uint32_t vm_api_jittered_ms(uint32_t ms);
 
 typedef enum {

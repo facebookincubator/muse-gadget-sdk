@@ -43,7 +43,7 @@ static char s_sdk_token[64];
 // an IP often loses to a race (DHCP hands DNS via DNS option, but the lwIP
 // resolver may not be ready yet — symptom: getaddrinfo returns EAI_FAIL).
 // Backoff doubles between the four attempts: 500ms, 1s, 2s, each waited out
-// at a random point in its upper half (vm_api_jittered_ms()).
+// for that long plus a random part of its half (vm_api_jittered_ms()).
 #define MAX_FETCH_ATTEMPTS 4
 #define INITIAL_BACKOFF_MS 500
 // The most one call waits between its attempts, in all (it can hold the
@@ -129,7 +129,7 @@ static __attribute__((noinline)) bool redirect_within_origin(esp_http_client_han
 
 uint32_t vm_api_jittered_ms(uint32_t ms) {
     uint32_t half = ms / 2;
-    return ms - half + (half ? esp_random() % (half + 1) : 0);
+    return ms + (half ? esp_random() % (half + 1) : 0);
 }
 
 unsigned vm_api_parse_retry_after(const char *s) {
@@ -347,8 +347,12 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
             unsigned retry_after_s = (status == 429 || status == 503) ? resp->retry_after_s : 0;
             uint32_t retry_after_ms = retry_after_s * 1000u;   // at most a day's
             if (left_ms == 0 || retry_after_ms > left_ms) {
-                ESP_LOGW(TAG, "HTTP %d asks to wait %us with %u ms left; not retrying now",
-                         status, retry_after_s, (unsigned)left_ms);
+                if (retry_after_s) {
+                    ESP_LOGW(TAG, "HTTP %d asks to wait %us with %u ms left; not retrying now",
+                             status, retry_after_s, (unsigned)left_ms);
+                } else {
+                    ESP_LOGW(TAG, "HTTP %d with this call's waits used up; not retrying now", status);
+                }
                 free(resp->buf);
                 resp->buf = NULL;
                 return VM_API_ERR_FAILED;
