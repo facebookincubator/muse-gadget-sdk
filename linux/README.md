@@ -30,10 +30,11 @@ command.
 ## What you need
 
 - **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5, Zero 2 W or Zero W. On a
-  Zero W, use 32-bit Raspberry Pi OS (tested with Trixie's desktop image):
-  its ARMv6 processor doesn't run the 64-bit image or Debian's own armhf
-  images. Video calls haven't been tried on its single core. Other Linux
-  computers work too, as long as they have Bluetooth LE.
+  Zero W, use 32-bit Raspberry Pi OS Trixie or later (tested with Trixie's
+  desktop image): its ARMv6 processor doesn't run the 64-bit image or
+  Debian's own armhf images, and the `cryptography` build for it needs
+  Trixie's Python and OpenSSL. Video calls haven't been tried on its single
+  core. Other Linux computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
   or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
   or Gentoo (with OpenRC), or Chimera (with dinit), already on your
@@ -118,6 +119,13 @@ Every setup creates a fresh encrypted session, and pairing only opens when you
 run the installer or `musegadget pair` on the machine itself. Because these are
 community devices, pairing has no manufacturer verification and can't prevent
 an active man-in-the-middle attack. Set it up on a network you trust.
+
+The session's keys come from two key exchanges at once: an elliptic-curve one
+(P-384) and ML-KEM-1024, which is built to resist quantum computers. A
+recording of your setup stays private unless both are broken. The installer
+gets the `cryptography` package this needs from PyPI, because the one most
+distributions ship is too old. PyPI has none for a Zero W's processor, so
+there it comes from [piwheels](https://www.piwheels.org).
 
 ## What Muse can do
 

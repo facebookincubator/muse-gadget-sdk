@@ -12,16 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Device side of Muse Gadget BLE pairing, protocol version 5.
+"""Device side of Muse Gadget BLE pairing, protocol version 6.
 
 Community mode only: ``pairing_auth`` is ``"none"`` (no manufacturer proof)
 and the policy is ``confirm_app``, so a valid client-finished record confirms
-the session without a physical button. The wire format, transcript, key
-schedule and record encryption match the ESP32 reference firmware so the
-existing Muse apps pair with it unchanged.
+the session without a physical button.
+
+The session keys come from two key exchanges at once, P-384 ECDH and
+ML-KEM-1024 (FIPS 203), so a recorded setup stays private while either holds.
 
 Community pairing protects setup secrets from passive observers. It does not
-authenticate the ECDH peer, so it cannot stop an active man-in-the-middle.
+authenticate the peer, so it cannot stop an active man-in-the-middle.
 """
 
 from __future__ import annotations
@@ -38,13 +39,13 @@ from typing import Callable
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, mlkem
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF, HKDFExpand
 
-PAIRING_VERSION = 5
+PAIRING_VERSION = 6
 PAIRING_MODEL = "hatch_link"
-PAIRING_SUITE = "p256-hkdf-sha256-aes-gcm-v1"
+PAIRING_SUITE = "p384-mlkem1024-hkdf-sha384-aes-gcm-v1"
 POLICY_BUTTON = "confirm_press"
 POLICY_APP = "confirm_app"
 AUTH_OFFICIAL = "fleet_ecdsa_p256_v1"
@@ -52,7 +53,6 @@ AUTH_COMMUNITY = "none"
 BUTTON_CONFIRM_TIMEOUT_S = 60
 
 RECORD_LABEL = "hatch-link ble setup v1"
-SESSION_ID_LABEL = b"hatch-link session id v1"
 
 CLIENT_FINISHED_TIMEOUT_S = 60
 CONFIRMED_TIMEOUT_S = 120
@@ -61,7 +61,8 @@ PROVISIONING_TIMEOUT_S = 120
 ERROR_INVALID_HELLO = "error_pairing_invalid_hello"
 ERROR_DECRYPT = "error_pairing_decrypt"
 
-_P256_POINT_BYTES = 65
+_P384_POINT_BYTES = 97
+_MLKEM_PUBLIC_KEY_BYTES = 1568
 _NONCE_BYTES = 16
 _SESSION_ID_BYTES = 16
 _TAG_BYTES = 16
@@ -121,17 +122,19 @@ def build_transcript(
     firmware_version: str,
     mobile_pub: str,
     device_pub: str,
+    mobile_kem_pub: str,
+    kem_ciphertext: str,
     mobile_nonce: str,
     device_nonce: str,
 ) -> str:
-    """Canonical v5 transcript; SHA-256 of it is the ``transcript_hash``."""
+    """Canonical v6 transcript; SHA-384 of it is the ``transcript_hash``."""
     button = policy == POLICY_BUTTON
     if not (button or (community and policy == POLICY_APP)):
         raise ValueError(f"unsupported pairing policy: {policy!r}")
     if (auth_epoch != 0) if community else (auth_epoch <= 0):
         raise ValueError(f"invalid auth epoch: {auth_epoch}")
-    fields = (device_id, node_id, mac, firmware_version,
-              mobile_pub, device_pub, mobile_nonce, device_nonce)
+    fields = (device_id, node_id, mac, firmware_version, mobile_pub, device_pub,
+              mobile_kem_pub, kem_ciphertext, mobile_nonce, device_nonce)
     if not all(fields):
         raise ValueError("transcript fields must be non-empty")
     return "\n".join([
@@ -151,6 +154,8 @@ def build_transcript(
         f"confirm_timeout_seconds={BUTTON_CONFIRM_TIMEOUT_S if button else 0}",
         f"mobile_pub={mobile_pub}",
         f"device_pub={device_pub}",
+        f"mobile_kem_pub={mobile_kem_pub}",
+        f"kem_ciphertext={kem_ciphertext}",
         f"mobile_nonce={mobile_nonce}",
         f"device_nonce={device_nonce}",
     ])
@@ -158,6 +163,7 @@ def build_transcript(
 
 def derive_session_keys(
     ecdh_secret: bytes,
+    kem_secret: bytes,
     mobile_nonce: bytes,
     device_nonce: bytes,
     transcript_hash: bytes,
@@ -165,22 +171,23 @@ def derive_session_keys(
     """Return ``(mobile_tx_key, mobile_rx_key, session_id)``.
 
     ``mobile_tx_key`` decrypts records the device receives and
-    ``mobile_rx_key`` encrypts records it sends.
+    ``mobile_rx_key`` encrypts records it sends. They come from both secrets,
+    the P-384 ECDH secret first and then ML-KEM's.
     """
-    salt = hashlib.sha256(mobile_nonce + device_nonce + transcript_hash).digest()
+    salt = hashlib.sha384(mobile_nonce + device_nonce + transcript_hash).digest()
     session_secret = HKDF(
-        algorithm=hashes.SHA256(), length=32, salt=salt,
+        algorithm=hashes.SHA384(), length=48, salt=salt,
         info=RECORD_LABEL.encode(),
-    ).derive(ecdh_secret)
+    ).derive(ecdh_secret + kem_secret)
     mobile_tx = HKDFExpand(
-        algorithm=hashes.SHA256(), length=32, info=b"mobile->device",
+        algorithm=hashes.SHA384(), length=32, info=b"mobile->device",
     ).derive(session_secret)
     mobile_rx = HKDFExpand(
-        algorithm=hashes.SHA256(), length=32, info=b"device->mobile",
+        algorithm=hashes.SHA384(), length=32, info=b"device->mobile",
     ).derive(session_secret)
-    session_id = hashlib.sha256(
-        SESSION_ID_LABEL + transcript_hash + ecdh_secret,
-    ).digest()[:_SESSION_ID_BYTES]
+    session_id = HKDFExpand(
+        algorithm=hashes.SHA384(), length=_SESSION_ID_BYTES, info=b"session id",
+    ).derive(session_secret)
     return mobile_tx, mobile_rx, session_id
 
 
@@ -194,7 +201,17 @@ def record_aad(session_id_b64: str, direction: int, counter: int) -> bytes:
 
 
 def _generate_device_key() -> ec.EllipticCurvePrivateKey:
-    return ec.generate_private_key(ec.SECP256R1())
+    return ec.generate_private_key(ec.SECP384R1())
+
+
+def _encapsulate(public_key: bytes) -> tuple[bytes, bytes]:
+    """ML-KEM-1024 encapsulation to mobile's key: ``(shared_secret, ciphertext)``.
+
+    The randomness is the library's own, fresh for every call. ``ValueError``
+    for a key that is not 1568 bytes or fails the encapsulation key check of
+    FIPS 203 section 7.2.
+    """
+    return mlkem.MLKEM1024PublicKey.from_public_bytes(public_key).encapsulate()
 
 
 class PairingSession:
@@ -217,6 +234,7 @@ class PairingSession:
         clock: Callable[[], float] = time.monotonic,
         generate_key: Callable[[], ec.EllipticCurvePrivateKey] = _generate_device_key,
         random_bytes: Callable[[int], bytes] = os.urandom,
+        encapsulate: Callable[[bytes], tuple[bytes, bytes]] = _encapsulate,
     ) -> None:
         self._node_id = node_id
         self._sdk_token = sdk_token
@@ -226,6 +244,7 @@ class PairingSession:
         self._clock = clock
         self._generate_key = generate_key
         self._random_bytes = random_bytes
+        self._encapsulate = encapsulate
         self._lock = threading.Lock()
         self._generation = 0
         self._reset_locked()
@@ -276,16 +295,19 @@ class PairingSession:
             self._reset_locked()
             try:
                 mobile_pub = b64url_decode(message.get("mobile_pub"))
+                mobile_kem_pub = b64url_decode(message.get("mobile_kem_pub"))
                 mobile_nonce = b64url_decode(message.get("mobile_nonce"))
                 if (
-                    len(mobile_pub) != _P256_POINT_BYTES
+                    len(mobile_pub) != _P384_POINT_BYTES
                     or mobile_pub[0] != 0x04
+                    or len(mobile_kem_pub) != _MLKEM_PUBLIC_KEY_BYTES
                     or len(mobile_nonce) != _NONCE_BYTES
                 ):
                     raise ValueError("invalid hello key material")
                 peer = ec.EllipticCurvePublicKey.from_encoded_point(
-                    ec.SECP256R1(), mobile_pub,
+                    ec.SECP384R1(), mobile_pub,
                 )
+                kem_secret, kem_ciphertext = self._encapsulate(mobile_kem_pub)
             except ValueError:
                 self._reset_locked()
                 raise PairingError(ERROR_INVALID_HELLO) from None
@@ -306,13 +328,15 @@ class PairingSession:
                 firmware_version=self._firmware_version,
                 mobile_pub=b64url_encode(mobile_pub),
                 device_pub=b64url_encode(device_pub),
+                mobile_kem_pub=b64url_encode(mobile_kem_pub),
+                kem_ciphertext=b64url_encode(kem_ciphertext),
                 mobile_nonce=b64url_encode(mobile_nonce),
                 device_nonce=b64url_encode(device_nonce),
             )
-            transcript_hash = hashlib.sha256(transcript.encode()).digest()
+            transcript_hash = hashlib.sha384(transcript.encode()).digest()
             ecdh_secret = device_key.exchange(ec.ECDH(), peer)
             rx_key, tx_key, session_id = derive_session_keys(
-                ecdh_secret, mobile_nonce, device_nonce, transcript_hash,
+                ecdh_secret, kem_secret, mobile_nonce, device_nonce, transcript_hash,
             )
 
             self._rx = AESGCM(rx_key)
@@ -334,6 +358,7 @@ class PairingSession:
                 "pairing_auth_epoch": 0,
                 "pairing_policy": POLICY_APP,
                 "device_pub": b64url_encode(device_pub),
+                "kem_ciphertext": b64url_encode(kem_ciphertext),
                 "device_nonce": b64url_encode(device_nonce),
                 "transcript_hash": b64url_encode(transcript_hash),
                 "session_id": self._session_id_b64,

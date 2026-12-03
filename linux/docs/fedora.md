@@ -33,8 +33,9 @@ meet the same prerequisites; detection is not a compatibility guarantee.
 
 The installer uses `rpm -q` to check packages and `dnf install -y` to install
 `bluez`, `python3`, `python3-dbus`, `python3-gobject`, `python3-cryptography`,
-`curl` and `ca-certificates`. `python3-gobject` provides the `gi` bindings that
-Debian calls `python3-gi`. It also enables `bluetooth.service`.
+`python3-cffi`, `curl` and `ca-certificates`. `python3-gobject` provides the
+`gi` bindings that Debian calls `python3-gi`. It also enables
+`bluetooth.service`.
 
 The normal SDK environment, systemd unit and pairing flow are unchanged.
 
