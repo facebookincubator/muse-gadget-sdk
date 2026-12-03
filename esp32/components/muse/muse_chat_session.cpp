@@ -224,6 +224,16 @@ static bool s_vm_direct;           /* s_vm.vm_token is the device token itself *
  * one. Holds the device key while s_vm is cached; forget_vm() wipes it. */
 static muse_device_auth_t s_vm_auth;
 static uint16_t s_close_code;      /* code of the last WebSocket close frame */
+/* Constant false without device-key auth (main's Kconfig), so such a build
+ * links no device-key handshake. */
+static bool vm_keyed(void)
+{
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    return s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED;
+#else
+    return false;
+#endif
+}
 /* Where s_vm's credential may go: the provisioned server for device credentials,
  * the Muse setting only for a token entered in Muse. Set with s_vm. */
 static char s_host[(MUSE_DEVICE_HOST_MAX > MUSE_HOST_MAX ? MUSE_DEVICE_HOST_MAX : MUSE_HOST_MAX) + 1];
@@ -1150,7 +1160,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
 #if !CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION
     /* As the control session does: without trusted time the attestation
      * check would fail anyway, so don't make the VM produce one. */
-    if (s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED && s_vm_auth.attested
+    if (vm_keyed() && s_vm_auth.attested
         && noise_device_key_time_trusted_now(nullptr) != NOISE_DEVICE_KEY_TIME_TRUSTED) {
         strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED), err_cap);
         return false;
@@ -1210,7 +1220,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
         strlcpy(err, "Out of memory", err_cap);
         return false;
     }
-    if (s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED) {
+    if (vm_keyed()) {
         noise_device_key_handshake_outcome_t outcome = {};
         noise_device_key_auth_result_t result = device_handshake(&c, &outcome);
         if (result != NOISE_DEVICE_KEY_AUTH_OK) {
@@ -2839,7 +2849,7 @@ static bool poll_socket(void)
             return true;
         }
         if (n == NOISE_DEVICE_KEY_WS_RECV_CLOSED) {
-            if (s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED) {
+            if (vm_keyed()) {
                 s_device_close = noise_device_key_auth_result_for_close_code(s_close_code);
             }
             ESP_LOGW(TAG, "server closed the connection (code %u)", (unsigned)s_close_code);

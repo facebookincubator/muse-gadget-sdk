@@ -1031,7 +1031,15 @@ struct session_auth {
     session_auth &operator=(const session_auth &) = delete;
     ~session_auth() { device_key_wipe(key, sizeof(key)); }
 
-    bool keyed() const { return state == CONFIG_DEVICE_KEY_PRESENT; }
+    // Constant false without device-key auth, so the device-key handshake
+    // and what only it uses are not linked into such a build.
+    bool keyed() const {
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+        return state == CONFIG_DEVICE_KEY_PRESENT;
+#else
+        return false;
+#endif
+    }
 };
 
 // What device.health reports about device-key auth. Session task only.

@@ -70,6 +70,16 @@ class DeviceKeyAuthIsOptInTest(unittest.TestCase):
         profiles = [ROOT / "sdkconfig.defaults", *sorted((ROOT / "devices").glob("sdkconfig*"))]
         self.assertFalse([p.name for p in profiles if "CONFIG_HOMEHUB_DEVICE_KEY_AUTH=y" in p.read_text()])
 
+    def test_keyed_paths_are_constant_false_without_it(self) -> None:
+        noise = NOISE.read_text()
+        keyed = noise[noise.index("    bool keyed() const {"):]
+        keyed = keyed[:keyed.index("\n    }\n")]
+        self.assertIn("#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH", keyed)
+        self.assertIn("#else\n        return false;", keyed)
+        chat = body(MUSE_CHAT.read_text(), "static bool vm_keyed(void)")
+        self.assertIn("#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH", chat)
+        self.assertIn("#else\n    return false;", chat)
+
     def test_each_entry_point_is_gated(self) -> None:
         app = APP.read_text()
         ble = (ROOT / "main" / "ble_server.c").read_text()
@@ -316,7 +326,7 @@ class MuseChatTest(unittest.TestCase):
 
     def test_keyed_link_uses_the_shared_device_handshake(self) -> None:
         connect = body(self.chat, "static bool connect_once(")
-        keyed = connect.index("if (s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED) {")
+        keyed = connect.index("if (vm_keyed()) {")
         refuse = connect.index("} else if (s_vm_auth.mode != MUSE_DEVICE_AUTH_KEYLESS) {")
         keyless = connect.index("} else if (!noise_handshake(&c)) {")
         self.assertLess(keyed, refuse)
