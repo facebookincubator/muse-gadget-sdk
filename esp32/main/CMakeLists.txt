@@ -158,8 +158,10 @@ if(CONFIG_MUSE_ENABLED)
     list(APPEND GADGET_SRCS "muse_glue.c")
 endif()
 
+# First, so its retained record leads RTC no-init memory ahead of ota.c's: an
+# image that a rollback or OTA moves to reads the crash record at that address.
 if(CONFIG_HOMEHUB_ERROR_REPORT)
-    list(APPEND GADGET_SRCS "error_report.c")
+    list(PREPEND GADGET_SRCS "error_report.c")
 endif()
 
 if(CONFIG_MUSE_GADGET_BLE_AUDIO)
