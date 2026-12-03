@@ -52,7 +52,11 @@ static noise_device_key_time_state_t s_state;
 static esp_timer_handle_t s_persist_timer;
 // Survives a software reset, not a power cycle. Written only once
 // noise_device_key_time_init() has read what the previous boot left.
+#if CONFIG_SOC_RTC_FAST_MEM_SUPPORTED || CONFIG_SOC_RTC_SLOW_MEM_SUPPORTED
 static RTC_NOINIT_ATTR noise_device_key_time_retained_t s_retained;
+#else
+static __NOINIT_ATTR noise_device_key_time_retained_t s_retained;   /* no RTC memory (the C61) */
+#endif
 static bool s_retaining;
 
 static uint64_t read_floor(void) {
