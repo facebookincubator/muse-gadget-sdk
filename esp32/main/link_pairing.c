@@ -46,6 +46,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "mlkem1024_encaps.h"
 #include "pairing_signer_policy.h"
 #include "pairing_transcript.h"
 #include "token_fp.h"
@@ -87,10 +88,14 @@ static void *lp_calloc(size_t n) {
 #define CONFIRM_ONE_PRESS 0
 #endif
 
-#define P256_POINT_BYTES 65
+#define P384_POINT_BYTES 97
+#define ECDH_BYTES 48
 #define NONCE_BYTES 16
-#define HASH_BYTES 32
+#define SHA384_BYTES 48
+#define SHA256_BYTES 32
 #define KEY_BYTES 32
+// 1568 bytes as unpadded base64url, with the terminator.
+#define KEM_B64_BYTES 2092
 #define SESSION_ID_BYTES 16
 #define GCM_NONCE_BYTES 12
 #define GCM_TAG_BYTES 16
@@ -127,20 +132,20 @@ static mbedtls_ecp_group s_group;
 static mbedtls_mpi s_device_priv;
 static mbedtls_ecp_point s_device_pub_point;
 
-static uint8_t s_mobile_pub[P256_POINT_BYTES];
-static uint8_t s_device_pub[P256_POINT_BYTES];
+static uint8_t s_mobile_pub[P384_POINT_BYTES];
+static uint8_t s_device_pub[P384_POINT_BYTES];
 static uint8_t s_mobile_nonce[NONCE_BYTES];
 static uint8_t s_device_nonce[NONCE_BYTES];
-static uint8_t s_transcript_hash[HASH_BYTES];
+static uint8_t s_transcript_hash[SHA384_BYTES];
 static uint8_t s_session_id[SESSION_ID_BYTES];
 static uint8_t s_rx_key[KEY_BYTES];
 static uint8_t s_tx_key[KEY_BYTES];
 
-static char s_mobile_pub_b64[96];
-static char s_device_pub_b64[96];
+static char s_mobile_pub_b64[136];
+static char s_device_pub_b64[136];
 static char s_mobile_nonce_b64[32];
 static char s_device_nonce_b64[32];
-static char s_transcript_hash_b64[48];
+static char s_transcript_hash_b64[72];
 static char s_session_id_b64[32];
 static char s_device_proof_b64[96];
 
@@ -266,47 +271,53 @@ static bool session_confirmed_locked(void) {
     return s_state == PAIRING_READY || s_state == PAIRING_PROVISIONING;
 }
 
-static const mbedtls_md_info_t *sha256_info(void) {
-    return mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-}
-
-static bool sha256_bytes(const uint8_t *data, size_t len, uint8_t out[HASH_BYTES]) {
-    const mbedtls_md_info_t *md = sha256_info();
+// The manufacturer proof and the factory test sign a SHA-256 digest.
+static bool sha256_bytes(const uint8_t *data, size_t len, uint8_t out[SHA256_BYTES]) {
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
     return md && mbedtls_md(md, data, len, out) == 0;
 }
 
-static bool hmac_sha256(const uint8_t *key, size_t key_len,
+static const mbedtls_md_info_t *sha384_info(void) {
+    return mbedtls_md_info_from_type(MBEDTLS_MD_SHA384);
+}
+
+static bool sha384_bytes(const uint8_t *data, size_t len, uint8_t out[SHA384_BYTES]) {
+    const mbedtls_md_info_t *md = sha384_info();
+    return md && mbedtls_md(md, data, len, out) == 0;
+}
+
+static bool hmac_sha384(const uint8_t *key, size_t key_len,
                         const uint8_t *data, size_t data_len,
-                        uint8_t out[HASH_BYTES]) {
-    const mbedtls_md_info_t *md = sha256_info();
+                        uint8_t out[SHA384_BYTES]) {
+    const mbedtls_md_info_t *md = sha384_info();
     return md && mbedtls_md_hmac(md, key, key_len, data, data_len, out) == 0;
 }
 
-static bool hkdf32(const uint8_t *ikm, size_t ikm_len,
-                   const uint8_t *salt, size_t salt_len,
-                   const uint8_t *info, size_t info_len,
-                   uint8_t out[KEY_BYTES]) {
-    uint8_t prk[HASH_BYTES];
-    uint8_t block[HASH_BYTES + 128 + 1];
-    if (info_len > 128) return false;
-    if (!hmac_sha256(salt, salt_len, ikm, ikm_len, prk)) return false;
+// HKDF-SHA384 expand step (RFC 5869), for outputs of at most one hash block.
+static bool hkdf_expand(const uint8_t prk[SHA384_BYTES],
+                        const uint8_t *info, size_t info_len,
+                        uint8_t *out, size_t out_len) {
+    uint8_t block[128 + 1];
+    uint8_t okm[SHA384_BYTES];
+    if (info_len > 128 || out_len > sizeof(okm)) return false;
     memcpy(block, info, info_len);
     block[info_len] = 1;
-    bool ok = hmac_sha256(prk, sizeof(prk), block, info_len + 1, out);
-    mbedtls_platform_zeroize(prk, sizeof(prk));
+    bool ok = hmac_sha384(prk, SHA384_BYTES, block, info_len + 1, okm);
+    if (ok) memcpy(out, okm, out_len);
+    mbedtls_platform_zeroize(okm, sizeof(okm));
     mbedtls_platform_zeroize(block, sizeof(block));
     return ok;
 }
 
-static bool hkdf_expand32(const uint8_t prk[KEY_BYTES],
-                          const uint8_t *info, size_t info_len,
-                          uint8_t out[KEY_BYTES]) {
-    uint8_t block[128 + 1];
-    if (info_len > 128) return false;
-    memcpy(block, info, info_len);
-    block[info_len] = 1;
-    bool ok = hmac_sha256(prk, KEY_BYTES, block, info_len + 1, out);
-    mbedtls_platform_zeroize(block, sizeof(block));
+// HKDF-SHA384 extract and expand, to one hash block.
+static bool hkdf(const uint8_t *ikm, size_t ikm_len,
+                 const uint8_t *salt, size_t salt_len,
+                 const uint8_t *info, size_t info_len,
+                 uint8_t out[SHA384_BYTES]) {
+    uint8_t prk[SHA384_BYTES];
+    bool ok = hmac_sha384(salt, salt_len, ikm, ikm_len, prk)
+              && hkdf_expand(prk, info, info_len, out, SHA384_BYTES);
+    mbedtls_platform_zeroize(prk, sizeof(prk));
     return ok;
 }
 
@@ -451,7 +462,50 @@ static const char *pairing_auth(void) {
     return pairing_is_community() ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH;
 }
 
-static char *make_transcript(void) {
+// One hello's ML-KEM-1024 exchange. It lives on the heap for the length of
+// the hello: it is too large for the BLE host task's stack, and nothing in it
+// is needed once pairing_ready is built.
+typedef struct {
+    uint8_t mobile_pub[MLKEM1024_PUBLIC_KEY_BYTES];
+    uint8_t ciphertext[MLKEM1024_CIPHERTEXT_BYTES];
+    uint8_t secret[MLKEM1024_SHARED_SECRET_BYTES];
+    char mobile_pub_b64[KEM_B64_BYTES];
+    char ciphertext_b64[KEM_B64_BYTES];
+} kem_exchange_t;
+
+static void kem_exchange_free(kem_exchange_t *kem) {
+    if (!kem) return;
+    mbedtls_platform_zeroize(kem, sizeof(*kem));
+    free(kem);
+}
+
+// Encapsulates to the phone's ML-KEM-1024 key with 32 fresh random bytes.
+// Returns NULL, or the status that refuses the hello.
+static const char *kem_encapsulate(const char *mobile_kem_pub_b64, kem_exchange_t *kem) {
+    size_t len = 0;
+    if (!base64url_decode(mobile_kem_pub_b64, kem->mobile_pub,
+                          sizeof(kem->mobile_pub), &len)
+        || len != sizeof(kem->mobile_pub)) {
+        return "error_pairing_invalid_hello";
+    }
+    // A security draw: secure_random() or nothing, as the ephemeral key's.
+    uint8_t coins[MLKEM1024_COINS_BYTES];
+    if (!secure_random(coins, sizeof(coins))) return "error_pairing_unavailable";
+    int rc = mlkem1024_encaps(kem->ciphertext, kem->secret, kem->mobile_pub, coins);
+    mbedtls_platform_zeroize(coins, sizeof(coins));
+    // The encapsulation refuses a key that fails the FIPS 203 section 7.2 check.
+    if (rc == MLKEM1024_ERR_INVALID_PUBLIC_KEY) return "error_pairing_invalid_hello";
+    if (rc != MLKEM1024_OK
+        || !base64url_encode(kem->mobile_pub, sizeof(kem->mobile_pub),
+                             kem->mobile_pub_b64, sizeof(kem->mobile_pub_b64))
+        || !base64url_encode(kem->ciphertext, sizeof(kem->ciphertext),
+                             kem->ciphertext_b64, sizeof(kem->ciphertext_b64))) {
+        return "error_pairing_unavailable";
+    }
+    return NULL;
+}
+
+static char *make_transcript(const kem_exchange_t *kem) {
     const pairing_transcript_fields_t fields = {
         .device_id = s_device_id,
         .node_id = s_node_id,
@@ -459,6 +513,8 @@ static char *make_transcript(void) {
         .firmware_version = s_firmware_version,
         .mobile_pub = s_mobile_pub_b64,
         .device_pub = s_device_pub_b64,
+        .mobile_kem_pub = kem->mobile_pub_b64,
+        .kem_ciphertext = kem->ciphertext_b64,
         .mobile_nonce = s_mobile_nonce_b64,
         .device_nonce = s_device_nonce_b64,
     };
@@ -468,7 +524,7 @@ static char *make_transcript(void) {
 
 #if defined(CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH) && defined(ESP_ECDSA_DRIVER_ENABLED)
 // Call only after pairing_signer() selects the fully protected eFuse state.
-static bool hardware_sign_hash(const uint8_t hash[HASH_BYTES],
+static bool hardware_sign_hash(const uint8_t hash[SHA256_BYTES],
                                uint8_t out_sig[PAIRING_SIG_BYTES]) {
     if (psa_crypto_init() != PSA_SUCCESS) {
         ESP_LOGE(TAG, "psa_crypto_init failed");
@@ -505,11 +561,11 @@ static bool hardware_sign_hash(const uint8_t hash[HASH_BYTES],
     size_t sig_len2 = 0;
     uint8_t sig2[PAIRING_SIG_BYTES];
     st = psa_sign_hash(key_id, PSA_ALG_DETERMINISTIC_ECDSA(PSA_ALG_SHA_256),
-                       hash, HASH_BYTES,
+                       hash, SHA256_BYTES,
                        out_sig, PAIRING_SIG_BYTES, &sig_len);
     psa_status_t st2 = psa_sign_hash(key_id,
                                      PSA_ALG_DETERMINISTIC_ECDSA(PSA_ALG_SHA_256),
-                                     hash, HASH_BYTES,
+                                     hash, SHA256_BYTES,
                                      sig2, PAIRING_SIG_BYTES, &sig_len2);
     psa_destroy_key(key_id);
     bool ok = st == PSA_SUCCESS && st2 == PSA_SUCCESS
@@ -526,13 +582,17 @@ static bool hardware_sign_hash(const uint8_t hash[HASH_BYTES],
 }
 #endif
 
-// Only a protected manufacturer key signs an official v5 transcript. Signing
+// Only a protected manufacturer key signs an official v6 transcript. Signing
 // errors never select community authentication; the mode is fixed before hello.
-static bool sign_transcript_ecdsa(uint8_t out_sig[PAIRING_SIG_BYTES]) {
+// The proof is ECDSA-P256 over SHA-256 of the transcript, as in v5; the
+// SHA-384 transcript hash is not what is signed.
+static bool sign_transcript_ecdsa(const uint8_t transcript_sha256[SHA256_BYTES],
+                                  uint8_t out_sig[PAIRING_SIG_BYTES]) {
     if (pairing_signer() != PAIRING_SIGNER_EFUSE) return false;
 #if defined(CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH) && defined(ESP_ECDSA_DRIVER_ENABLED)
-    return hardware_sign_hash(s_transcript_hash, out_sig);
+    return hardware_sign_hash(transcript_sha256, out_sig);
 #else
+    (void)transcript_sha256;
     (void)out_sig;
     ESP_LOGE(TAG, "hardware ECDSA sign not enabled");
     return false;
@@ -553,7 +613,7 @@ const char *link_pairing_sign_factory_test(void) {
         return "INVALID FUSE";
     }
 
-    uint8_t hash[HASH_BYTES];
+    uint8_t hash[SHA256_BYTES];
     uint8_t sig[PAIRING_SIG_BYTES];
     if (!sha256_bytes((const uint8_t *)"FACTORY-TEST", 12, hash)
         || !hardware_sign_hash(hash, sig)) {
@@ -658,7 +718,12 @@ static char *make_envelope(const char *kind, uint64_t counter,
     return json;
 }
 
-static bool derive_session_keys(void) {
+// ikm = P-384 ECDH X coordinate || ML-KEM-1024 shared secret.
+// Not inlined, so that these buffers are not part of the hello handler's frame
+// while the encapsulation runs: that is the deepest the BLE host task's stack
+// goes.
+static __attribute__((noinline)) bool derive_session_keys(
+        const uint8_t kem_secret[MLKEM1024_SHARED_SECRET_BYTES]) {
     mbedtls_ecp_point peer;
     mbedtls_ecp_point shared;
     mbedtls_ecp_point_init(&peer);
@@ -669,55 +734,45 @@ static bool derive_session_keys(void) {
     if (rc == 0) rc = mbedtls_ecp_mul(&s_group, &shared, &s_device_priv,
                                       &peer, rng_cb, NULL);
 
-    uint8_t ecdh[KEY_BYTES];
+    uint8_t ikm[ECDH_BYTES + MLKEM1024_SHARED_SECRET_BYTES];
     if (rc == 0) {
         rc = mbedtls_mpi_write_binary(&shared.MBEDTLS_PRIVATE(X),
-                                      ecdh, sizeof(ecdh));
+                                      ikm, ECDH_BYTES);
     }
     mbedtls_ecp_point_free(&peer);
     mbedtls_ecp_point_free(&shared);
-    if (rc != 0) return false;
+    if (rc != 0) {
+        mbedtls_platform_zeroize(ikm, sizeof(ikm));
+        return false;
+    }
+    memcpy(ikm + ECDH_BYTES, kem_secret, MLKEM1024_SHARED_SECRET_BYTES);
 
-    uint8_t salt_input[NONCE_BYTES * 2 + HASH_BYTES];
+    uint8_t salt_input[NONCE_BYTES * 2 + SHA384_BYTES];
     memcpy(salt_input, s_mobile_nonce, NONCE_BYTES);
     memcpy(salt_input + NONCE_BYTES, s_device_nonce, NONCE_BYTES);
-    memcpy(salt_input + NONCE_BYTES * 2, s_transcript_hash, HASH_BYTES);
-    uint8_t salt[HASH_BYTES];
-    uint8_t session_secret[KEY_BYTES];
-    bool ok = sha256_bytes(salt_input, sizeof(salt_input), salt)
-              && hkdf32(ecdh, sizeof(ecdh), salt, sizeof(salt),
-                        (const uint8_t *)PAIRING_RECORD_LABEL,
-                        strlen(PAIRING_RECORD_LABEL), session_secret)
-              && hkdf_expand32(session_secret,
-                               (const uint8_t *)"mobile->device",
-                               strlen("mobile->device"), s_rx_key)
-              && hkdf_expand32(session_secret,
-                               (const uint8_t *)"device->mobile",
-                               strlen("device->mobile"), s_tx_key);
-
-    uint8_t sid_input[sizeof("hatch-link session id v1") - 1 + HASH_BYTES + KEY_BYTES];
-    uint8_t sid_hash[HASH_BYTES];
-    if (ok) {
-        memcpy(sid_input, "hatch-link session id v1",
-               sizeof("hatch-link session id v1") - 1);
-        memcpy(sid_input + sizeof("hatch-link session id v1") - 1,
-               s_transcript_hash, HASH_BYTES);
-        memcpy(sid_input + sizeof("hatch-link session id v1") - 1 + HASH_BYTES,
-               ecdh, KEY_BYTES);
-        ok = sha256_bytes(sid_input, sizeof(sid_input), sid_hash);
-        if (ok) {
-            memcpy(s_session_id, sid_hash, SESSION_ID_BYTES);
-            ok = base64url_encode(s_session_id, SESSION_ID_BYTES,
+    memcpy(salt_input + NONCE_BYTES * 2, s_transcript_hash, SHA384_BYTES);
+    uint8_t salt[SHA384_BYTES];
+    uint8_t session_secret[SHA384_BYTES];
+    bool ok = sha384_bytes(salt_input, sizeof(salt_input), salt)
+              && hkdf(ikm, sizeof(ikm), salt, sizeof(salt),
+                      (const uint8_t *)PAIRING_RECORD_LABEL,
+                      strlen(PAIRING_RECORD_LABEL), session_secret)
+              && hkdf_expand(session_secret,
+                             (const uint8_t *)"mobile->device",
+                             strlen("mobile->device"), s_rx_key, KEY_BYTES)
+              && hkdf_expand(session_secret,
+                             (const uint8_t *)"device->mobile",
+                             strlen("device->mobile"), s_tx_key, KEY_BYTES)
+              && hkdf_expand(session_secret,
+                             (const uint8_t *)"session id",
+                             strlen("session id"), s_session_id, SESSION_ID_BYTES)
+              && base64url_encode(s_session_id, SESSION_ID_BYTES,
                                   s_session_id_b64, sizeof(s_session_id_b64));
-        }
-    }
 
-    mbedtls_platform_zeroize(ecdh, sizeof(ecdh));
+    mbedtls_platform_zeroize(ikm, sizeof(ikm));
     mbedtls_platform_zeroize(salt_input, sizeof(salt_input));
     mbedtls_platform_zeroize(salt, sizeof(salt));
     mbedtls_platform_zeroize(session_secret, sizeof(session_secret));
-    mbedtls_platform_zeroize(sid_input, sizeof(sid_input));
-    mbedtls_platform_zeroize(sid_hash, sizeof(sid_hash));
     return ok;
 }
 
@@ -735,8 +790,8 @@ void link_pairing_init(const char *node_id, const char *device_id,
         mbedtls_ecp_group_init(&s_group);
         mbedtls_mpi_init(&s_device_priv);
         mbedtls_ecp_point_init(&s_device_pub_point);
-        if (mbedtls_ecp_group_load(&s_group, MBEDTLS_ECP_DP_SECP256R1) != 0) {
-            ESP_LOGE(TAG, "P-256 group unavailable");
+        if (mbedtls_ecp_group_load(&s_group, MBEDTLS_ECP_DP_SECP384R1) != 0) {
+            ESP_LOGE(TAG, "P-384 group unavailable");
         }
         s_initialized = true;
     }
@@ -786,6 +841,7 @@ bool link_pairing_plaintext_setup_blocked(void) {
 const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) {
     if (response_json) *response_json = NULL;
     const char *mobile_pub_b64 = NULL;
+    const char *mobile_kem_pub_b64 = NULL;
     const char *mobile_nonce_b64 = NULL;
     const char *auth = NULL;
     const char *policy = NULL;
@@ -797,13 +853,14 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
         || !json_string(root, "pairing_policy", &policy)
         || strcmp(policy, PAIRING_POLICY_BUTTON) != 0
         || !json_string(root, "mobile_pub", &mobile_pub_b64)
+        || !json_string(root, "mobile_kem_pub", &mobile_kem_pub_b64)
         || !json_string(root, "mobile_nonce", &mobile_nonce_b64)) {
         return "error_pairing_invalid_hello";
     }
 
-    // Every v5 caller explicitly selects the advertised authentication mode.
+    // Every v6 caller explicitly selects the advertised authentication mode.
     // Missing credentials or a failed proof never negotiate another mode.
-    // The signer and the hello's own key and nonce are checked before anything
+    // The signer and the hello's own keys and nonce are checked before anything
     // is wiped: a hello that fails them changes nothing (a prompt that is up
     // stays its session's).
     lock_take();
@@ -812,11 +869,11 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
         return "error_pairing_unavailable";
     }
 
-    uint8_t mobile_pub[P256_POINT_BYTES], mobile_nonce[NONCE_BYTES];
+    uint8_t mobile_pub[P384_POINT_BYTES], mobile_nonce[NONCE_BYTES];
     size_t len = 0;
     int rc = -1;
     if (base64url_decode(mobile_pub_b64, mobile_pub, sizeof(mobile_pub), &len)
-        && len == P256_POINT_BYTES && mobile_pub[0] == 0x04
+        && len == P384_POINT_BYTES && mobile_pub[0] == 0x04
         && base64url_decode(mobile_nonce_b64, mobile_nonce, sizeof(mobile_nonce), &len)
         && len == NONCE_BYTES) {
         mbedtls_ecp_point peer;
@@ -830,6 +887,17 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
         return "error_pairing_invalid_hello";
     }
 
+    // The phone's ML-KEM key is checked by encapsulating to it, so that comes
+    // before the wipe too.
+    kem_exchange_t *kem = lp_calloc(sizeof(*kem));
+    const char *kem_error = kem ? kem_encapsulate(mobile_kem_pub_b64, kem)
+                                : "error_pairing_unavailable";
+    if (kem_error) {
+        kem_exchange_free(kem);
+        lock_give();
+        return kem_error;
+    }
+
     reset_locked();
     memcpy(s_mobile_pub, mobile_pub, sizeof(s_mobile_pub));
     memcpy(s_mobile_nonce, mobile_nonce, sizeof(s_mobile_nonce));
@@ -839,6 +907,7 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
     if (mbedtls_ecp_gen_keypair(&s_group, &s_device_priv,
                                 &s_device_pub_point, rng_cb, NULL) != 0) {
         bool refused = s_rng_refused;
+        kem_exchange_free(kem);
         reset_locked();
         lock_give();
         return refused ? "error_pairing_unavailable" : "error_pairing_invalid_hello";
@@ -849,12 +918,14 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
                                        MBEDTLS_ECP_PF_UNCOMPRESSED,
                                        &pub_len, s_device_pub,
                                        sizeof(s_device_pub)) != 0
-        || pub_len != P256_POINT_BYTES) {
+        || pub_len != P384_POINT_BYTES) {
+        kem_exchange_free(kem);
         reset_locked();
         lock_give();
         return "error_pairing_invalid_hello";
     }
     if (!secure_random(s_device_nonce, sizeof(s_device_nonce))) {
+        kem_exchange_free(kem);
         reset_locked();
         lock_give();
         return "error_pairing_unavailable";
@@ -868,20 +939,26 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
                              s_mobile_nonce_b64, sizeof(s_mobile_nonce_b64))
         || !base64url_encode(s_device_nonce, sizeof(s_device_nonce),
                              s_device_nonce_b64, sizeof(s_device_nonce_b64))) {
+        kem_exchange_free(kem);
         reset_locked();
         lock_give();
         return "error_pairing_invalid_hello";
     }
 
-    char *transcript = make_transcript();
+    char *transcript = make_transcript(kem);
+    uint8_t transcript_sha256[SHA256_BYTES] = {0};
     uint8_t device_sig[PAIRING_SIG_BYTES];
     if (!transcript
-        || !sha256_bytes((const uint8_t *)transcript, strlen(transcript),
+        || !sha384_bytes((const uint8_t *)transcript, strlen(transcript),
                          s_transcript_hash)
+        || (!pairing_is_community()
+            && !sha256_bytes((const uint8_t *)transcript, strlen(transcript),
+                             transcript_sha256))
         || !base64url_encode(s_transcript_hash, sizeof(s_transcript_hash),
                              s_transcript_hash_b64, sizeof(s_transcript_hash_b64))
-        || !derive_session_keys()) {
+        || !derive_session_keys(kem->secret)) {
         free(transcript);
+        kem_exchange_free(kem);
         mbedtls_platform_zeroize(device_sig, sizeof(device_sig));
         bool refused = s_rng_refused;   // the ECDH's blinding draw (rng_cb)
         reset_locked();
@@ -891,9 +968,10 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
     free(transcript);
 
     if (!pairing_is_community()
-        && (!sign_transcript_ecdsa(device_sig)
+        && (!sign_transcript_ecdsa(transcript_sha256, device_sig)
             || !base64url_encode(device_sig, sizeof(device_sig),
                                  s_device_proof_b64, sizeof(s_device_proof_b64)))) {
+        kem_exchange_free(kem);
         mbedtls_platform_zeroize(device_sig, sizeof(device_sig));
         reset_locked();
         lock_give();
@@ -903,6 +981,7 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
 
     cJSON *reply = cJSON_CreateObject();
     if (!reply) {
+        kem_exchange_free(kem);
         reset_locked();
         lock_give();
         return "error_pairing_invalid_hello";
@@ -919,13 +998,17 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
                             pairing_auth_epoch());
     cJSON_AddStringToObject(reply, "pairing_policy", PAIRING_POLICY_BUTTON);
     cJSON_AddStringToObject(reply, "device_pub", s_device_pub_b64);
+    // Freeing the exchange can make room for a reply that lacks this field.
+    bool kem_added = cJSON_AddStringToObject(reply, "kem_ciphertext",
+                                             kem->ciphertext_b64) != NULL;
+    kem_exchange_free(kem);
     cJSON_AddStringToObject(reply, "device_nonce", s_device_nonce_b64);
     cJSON_AddStringToObject(reply, "transcript_hash", s_transcript_hash_b64);
     cJSON_AddStringToObject(reply, "session_id", s_session_id_b64);
     if (!pairing_is_community()) {
         cJSON_AddStringToObject(reply, "device_proof", s_device_proof_b64);
     }
-    *response_json = cJSON_PrintUnformatted(reply);
+    *response_json = kem_added ? cJSON_PrintUnformatted(reply) : NULL;
     cJSON_Delete(reply);
     if (!*response_json) {
         reset_locked();

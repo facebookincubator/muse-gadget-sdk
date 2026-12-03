@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
-// Compile the actual firmware source with real host Mbed TLS and cJSON.
-// Only board/time/locking and the opaque hardware key handle are replaced.
+// Compile the actual firmware source with real host Mbed TLS, mlkem-native and
+// cJSON. Only board/time/locking and the opaque hardware key handle are
+// replaced; the known-answer vectors also script the device's random bytes.
+// argv[1] is tests/vectors/link_pairing_v6.json.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +25,8 @@
 #include <string.h>
 #define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #include "psa/crypto.h"
+#include "esp_random.h"
+#include "mlkem1024_encaps.h"
 #define CONFIG_HOMEHUB_PAIRING_AUTH_EPOCH 1
 #if TEST_PAIRING_EFUSE_AUTH
 #define CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH 1
@@ -30,15 +34,32 @@
 #endif
 int test_fuse_state, test_efuse_reads;
 int64_t test_now = 1;
+const unsigned char *test_random_script[TEST_RANDOM_SCRIPT_MAX];
+size_t test_random_script_len[TEST_RANDOM_SCRIPT_MAX];
+int test_random_script_used, test_random_script_count;
 static int test_fail_import, test_fail_sign, test_nondeterministic;
 static int test_imports, test_signs;
 static psa_status_t test_import_key(const psa_key_attributes_t *, const uint8_t *, size_t, psa_key_id_t *);
 static psa_status_t test_sign_hash(psa_key_id_t, psa_algorithm_t, const uint8_t *, size_t, uint8_t *, size_t, size_t *);
+// Nonzero: the encapsulation reports this error instead of running.
+static int test_kem_error;
+static int test_mlkem1024_encaps(uint8_t *ct, uint8_t *secret, const uint8_t *pk, const uint8_t *coins) {
+    return test_kem_error ? test_kem_error : mlkem1024_encaps(ct, secret, pk, coins);
+}
+// Nonzero: allocations of exactly this many bytes fail.
+static size_t test_fail_malloc;
+static void *test_malloc(size_t size) {
+    return test_fail_malloc && size == test_fail_malloc ? NULL : malloc(size);
+}
 #define psa_import_key test_import_key
 #define psa_sign_hash test_sign_hash
+#define mlkem1024_encaps test_mlkem1024_encaps
+#define malloc test_malloc
 #include "link_pairing.c"
 #undef psa_import_key
 #undef psa_sign_hash
+#undef mlkem1024_encaps
+#undef malloc
 
 // secure_random() (components/secure_random, compiled in): the BT controller
 // "enabled" unless a test turns it off, after test_bt_on_left more queries.
@@ -59,8 +80,9 @@ static psa_status_t test_import_key(const psa_key_attributes_t *a, const uint8_t
     (void)a; (void)data; (void)n;
     test_imports++;
     if (test_fail_import) return PSA_ERROR_GENERIC_ERROR;
-    // A throwaway local scalar substitutes ONLY for the inaccessible eFuse key.
-    uint8_t private_key[32] = {0}; private_key[31] = 1;
+    // A throwaway local scalar substitutes ONLY for the inaccessible eFuse key:
+    // 3, the fixtures' test manufacturer key.
+    uint8_t private_key[32] = {0}; private_key[31] = 3;
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
     psa_set_key_bits(&attr, 256);
@@ -75,13 +97,41 @@ static psa_status_t test_sign_hash(psa_key_id_t id, psa_algorithm_t alg, const u
     if (rc == PSA_SUCCESS && test_nondeterministic && (test_signs % 2) == 0) sig[0] ^= 1;
     return rc;
 }
-static void reboot(int fuse_state) {
+static cJSON *test_fixtures;
+static const cJSON *vector(const char *name) {
+    const cJSON *v;
+    cJSON_ArrayForEach(v, cJSON_GetObjectItem(test_fixtures, "vectors")) {
+        if (strcmp(cJSON_GetObjectItem(v, "name")->valuestring, name) == 0) return v;
+    }
+    assert(!"vector not found");
+    return NULL;
+}
+static const char *str(const cJSON *object, const char *key) {
+    const cJSON *item = cJSON_GetObjectItem(object, key);
+    assert(cJSON_IsString(item));
+    return item->valuestring;
+}
+static void unhex(const char *hex, uint8_t *out, size_t len) {
+    assert(strlen(hex) == len * 2);
+    for (size_t i = 0; i < len; i++) {
+        unsigned byte;
+        assert(sscanf(hex + i * 2, "%2x", &byte) == 1);
+        out[i] = (uint8_t)byte;
+    }
+}
+static void reboot_as(int fuse_state, const char *node_id, const char *device_id,
+                      const char *mac, const char *firmware_version) {
     test_fuse_state = fuse_state;
     test_efuse_reads = test_imports = test_signs = 0;
     test_fail_import = test_fail_sign = test_nondeterministic = 0;
+    test_kem_error = 0; test_fail_malloc = 0;
+    test_random_script_used = test_random_script_count = 0;
     test_now = 1;
     s_signer = PAIRING_SIGNER_UNRESOLVED;
-    link_pairing_init("node-test", "device-test", "00:11:22:33:44:55", "0.2.1", NULL);
+    link_pairing_init(node_id, device_id, mac, firmware_version, NULL);
+}
+static void reboot(int fuse_state) {
+    reboot_as(fuse_state, "node-test", "device-test", "00:11:22:33:44:55", "0.2.1");
 }
 static cJSON *hello(double version, const char *auth) {
     // A valid public point generated independently of the responder key.
@@ -90,9 +140,9 @@ static cJSON *hello(double version, const char *auth) {
     mbedtls_mpi_init(&mobile_priv);
     mbedtls_ecp_point_init(&mobile_pub);
     assert(mbedtls_ecp_gen_keypair(&s_group, &mobile_priv, &mobile_pub, rng_cb, NULL) == 0);
-    uint8_t pub[65], nonce[16]; size_t n;
+    uint8_t pub[P384_POINT_BYTES], nonce[16]; size_t n;
     assert(mbedtls_ecp_point_write_binary(&s_group, &mobile_pub, MBEDTLS_ECP_PF_UNCOMPRESSED, &n, pub, sizeof(pub)) == 0);
-    char pub_b64[96], nonce_b64[32];
+    char pub_b64[136], nonce_b64[32];
     esp_fill_random(nonce, sizeof(nonce));
     assert(base64url_encode(pub, sizeof(pub), pub_b64, sizeof(pub_b64)));
     assert(base64url_encode(nonce, sizeof(nonce), nonce_b64, sizeof(nonce_b64)));
@@ -100,6 +150,8 @@ static cJSON *hello(double version, const char *auth) {
     cJSON *j=cJSON_CreateObject();
     cJSON_AddNumberToObject(j,"version",version);
     cJSON_AddStringToObject(j,"mobile_pub",pub_b64);
+    // The fixtures' ML-KEM-1024 key: the firmware's mlkem-native only encapsulates.
+    cJSON_AddStringToObject(j,"mobile_kem_pub",str(vector("community_v6"),"mobile_kem_pub"));
     cJSON_AddStringToObject(j,"mobile_nonce",nonce_b64);
     if(auth)cJSON_AddStringToObject(j,"pairing_auth",auth);
     cJSON_AddStringToObject(j,"pairing_policy",TEST_POLICY);
@@ -114,41 +166,42 @@ static void reject(cJSON *j, const char *want) {
 }
 static void reject_auth_selection(bool community) {
     const char *auth = community ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH;
-    reject(hello(5, NULL), "error_pairing_invalid_hello");
-    reject(hello(5, ""), "error_pairing_invalid_hello");
-    reject(hello(5, "unrecognized_auth"), "error_pairing_invalid_hello");
-    reject(hello(5, community ? PAIRING_AUTH : PAIRING_COMMUNITY_AUTH),
+    reject(hello(6, NULL), "error_pairing_invalid_hello");
+    reject(hello(6, ""), "error_pairing_invalid_hello");
+    reject(hello(6, "unrecognized_auth"), "error_pairing_invalid_hello");
+    reject(hello(6, community ? PAIRING_AUTH : PAIRING_COMMUNITY_AUTH),
            "error_pairing_invalid_hello");
-    const char *wrong_types[] = {"null", "true", "5", "[]", "{}"};
+    const char *wrong_types[] = {"null", "true", "6", "[]", "{}"};
     for (size_t i = 0; i < sizeof(wrong_types) / sizeof(wrong_types[0]); i++) {
-        cJSON *j = hello(5, auth);
+        cJSON *j = hello(6, auth);
         cJSON_ReplaceItemInObject(j, "pairing_auth", cJSON_Parse(wrong_types[i]));
         reject(j, "error_pairing_invalid_hello");
-        j = hello(5, auth);
+        j = hello(6, auth);
         cJSON_ReplaceItemInObject(j, "pairing_policy", cJSON_Parse(wrong_types[i]));
         reject(j, "error_pairing_invalid_hello");
     }
-    cJSON *missing_policy = hello(5, auth);
+    cJSON *missing_policy = hello(6, auth);
     cJSON_DeleteItemFromObject(missing_policy, "pairing_policy");
     reject(missing_policy, "error_pairing_invalid_hello");
     const char *bad_policies[] = {"", "unknown_policy",
         PAIRING_POLICY_APP};
     for (size_t i = 0; i < sizeof(bad_policies) / sizeof(bad_policies[0]); i++) {
-        cJSON *j = hello(5, auth);
+        cJSON *j = hello(6, auth);
         cJSON_ReplaceItemInObject(j, "pairing_policy", cJSON_CreateString(bad_policies[i]));
         reject(j, "error_pairing_invalid_hello");
     }
     reject(hello(4, auth), "error_pairing_invalid_hello");
-    reject(hello(5.1, auth), "error_pairing_invalid_hello");
-    cJSON *j = hello(5, auth);
-    cJSON_ReplaceItemInObject(j, "version", cJSON_CreateString("5"));
+    reject(hello(5, auth), "error_pairing_invalid_hello");
+    reject(hello(6.1, auth), "error_pairing_invalid_hello");
+    cJSON *j = hello(6, auth);
+    cJSON_ReplaceItemInObject(j, "version", cJSON_CreateString("6"));
     reject(j, "error_pairing_invalid_hello");
     assert(test_imports == 0 && test_signs == 0 && s_state == PAIRING_IDLE);
 }
 static void check_device_info(bool community, int epoch) {
     cJSON *info = cJSON_CreateObject();
     link_pairing_add_device_info(info);
-    assert(cJSON_GetObjectItem(info, "pairing_protocol")->valueint == 5);
+    assert(cJSON_GetObjectItem(info, "pairing_protocol")->valueint == 6);
     assert(cJSON_GetObjectItem(info, "pairing_transcript_version") == NULL);
     assert(cJSON_GetObjectItem(info, "pairing_required") == NULL);
     assert(cJSON_GetObjectItem(info, "cipher_suites") == NULL);
@@ -177,7 +230,7 @@ static void check_gadget_device_info(void) {
         link_pairing_add_device_info(info);
         assert(strcmp(cJSON_GetObjectItem(info, "wifi")->valuestring, cases[i].wifi) == 0);
         assert(cJSON_GetObjectItem(info, "mgcommands")->valueint == 1);
-        assert(cJSON_GetObjectItem(info, "pairing_protocol")->valueint == 5);
+        assert(cJSON_GetObjectItem(info, "pairing_protocol")->valueint == 6);
         cJSON_Delete(info);
     }
     link_pairing_set_gadget(LINK_WIFI_REQUIRED, false);
@@ -186,15 +239,44 @@ static void check_gadget_device_info(void) {
     assert(!cJSON_GetObjectItem(info, "wifi") && !cJSON_GetObjectItem(info, "mgcommands"));
     cJSON_Delete(info);
 }
-static void verify_official_proof(cJSON *ready) {
-    uint8_t proof[PAIRING_SIG_BYTES], public_key[P256_POINT_BYTES];
+// What a phone does with pairing_ready: build the transcript from the hello it
+// sent and the reply, and compare its SHA-384 with transcript_hash.
+static char *phone_transcript(cJSON *sent, cJSON *ready) {
+    const pairing_transcript_fields_t fields = {
+        .device_id = str(ready, "device_id"), .node_id = str(ready, "node_id"),
+        .mac = str(ready, "mac"), .firmware_version = str(ready, "firmware_version"),
+        .mobile_pub = str(sent, "mobile_pub"), .device_pub = str(ready, "device_pub"),
+        .mobile_kem_pub = str(sent, "mobile_kem_pub"),
+        .kem_ciphertext = str(ready, "kem_ciphertext"),
+        .mobile_nonce = str(sent, "mobile_nonce"), .device_nonce = str(ready, "device_nonce"),
+    };
+    char *transcript = pairing_transcript_build(
+        strcmp(str(ready, "pairing_auth"), PAIRING_COMMUNITY_AUTH) == 0,
+        cJSON_GetObjectItem(ready, "pairing_auth_epoch")->valueint,
+        str(ready, "pairing_policy"), &fields);
+    assert(transcript);
+    uint8_t hash[SHA384_BYTES], sent_hash[SHA384_BYTES], decoded[MLKEM1024_CIPHERTEXT_BYTES];
+    size_t n;
+    assert(sha384_bytes((const uint8_t *)transcript, strlen(transcript), hash));
+    assert(base64url_decode(str(ready, "transcript_hash"), sent_hash, sizeof(sent_hash), &n));
+    assert(n == sizeof(sent_hash) && memcmp(hash, sent_hash, sizeof(hash)) == 0);
+    assert(base64url_decode(str(ready, "device_pub"), decoded, sizeof(decoded), &n));
+    assert(n == P384_POINT_BYTES && decoded[0] == 0x04);
+    assert(base64url_decode(str(ready, "kem_ciphertext"), decoded, sizeof(decoded), &n));
+    assert(n == MLKEM1024_CIPHERTEXT_BYTES);
+    return transcript;
+}
+// The proof is ECDSA-P256 over SHA-256 of the transcript, under the test key.
+static void verify_official_proof(cJSON *ready, const char *transcript) {
+    uint8_t proof[PAIRING_SIG_BYTES], public_key[65], digest[SHA256_BYTES];
     size_t proof_len, public_key_len;
     assert(base64url_decode(cJSON_GetObjectItem(ready, "device_proof")->valuestring,
                            proof, sizeof(proof), &proof_len));
     assert(proof_len == sizeof(proof));
-    // The test hardware key is scalar 1, whose public key is the group generator.
-    assert(mbedtls_ecp_point_write_binary(&s_group, &s_group.G,
-        MBEDTLS_ECP_PF_UNCOMPRESSED, &public_key_len, public_key, sizeof(public_key)) == 0);
+    assert(base64url_decode(str(vector("official_v6"), "auth_public_key"),
+                           public_key, sizeof(public_key), &public_key_len));
+    assert(public_key_len == sizeof(public_key));
+    assert(sha256_bytes((const uint8_t *)transcript, strlen(transcript), digest));
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
     psa_set_key_bits(&attr, 256);
@@ -202,23 +284,26 @@ static void verify_official_proof(cJSON *ready) {
     psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
     psa_key_id_t key;
     assert(psa_import_key(&attr, public_key, public_key_len, &key) == PSA_SUCCESS);
-    assert(psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), s_transcript_hash,
-                          HASH_BYTES, proof, sizeof(proof)) == PSA_SUCCESS);
-    uint8_t altered_hash[HASH_BYTES];
-    memcpy(altered_hash, s_transcript_hash, sizeof(altered_hash)); altered_hash[0] ^= 1;
+    assert(psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), digest,
+                          sizeof(digest), proof, sizeof(proof)) == PSA_SUCCESS);
+    uint8_t altered_hash[SHA256_BYTES];
+    memcpy(altered_hash, digest, sizeof(altered_hash)); altered_hash[0] ^= 1;
     assert(psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), altered_hash,
-                          HASH_BYTES, proof, sizeof(proof)) != PSA_SUCCESS);
+                          sizeof(altered_hash), proof, sizeof(proof)) != PSA_SUCCESS);
+    // The SHA-384 transcript hash is not what is signed.
+    assert(psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), s_transcript_hash,
+                          SHA256_BYTES, proof, sizeof(proof)) != PSA_SUCCESS);
     assert(psa_destroy_key(key) == PSA_SUCCESS);
 }
 static void accept(bool community) {
     check_device_info(community, community ? 0 : 1);
-    cJSON *j = hello(5, community ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH);
+    cJSON *j = hello(6, community ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH);
     char *reply = NULL;
     const char *err = link_pairing_handle_client_hello(j, &reply);
     if (err) fprintf(stderr, "unexpected hello error: %s (imports=%d signs=%d)\n", err, test_imports, test_signs);
     assert(!err && reply);
     cJSON *r = cJSON_Parse(reply); assert(r);
-    assert(cJSON_GetObjectItem(r, "version")->valueint == 5);
+    assert(cJSON_GetObjectItem(r, "version")->valueint == 6);
     assert(cJSON_GetObjectItem(r, "transcript_version") == NULL);
     assert(cJSON_GetObjectItem(r, "selected_cipher_suite") == NULL);
     assert(strcmp(cJSON_GetObjectItem(r, "pairing_policy")->valuestring,
@@ -228,7 +313,9 @@ static void accept(bool community) {
     assert(strcmp(cJSON_GetObjectItem(r, "pairing_auth")->valuestring,
                   community ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH) == 0);
     assert((cJSON_GetObjectItem(r, "device_proof") != NULL) == !community);
-    if (!community) verify_official_proof(r);
+    char *transcript = phone_transcript(j, r);
+    if (!community) verify_official_proof(r, transcript);
+    free(transcript);
     assert(s_state == PAIRING_WAIT_CLIENT_FINISHED);
     assert(!link_pairing_session_confirmed() && !link_pairing_confirmation_required());
     assert(!link_pairing_confirm_active_session(test_now));
@@ -236,7 +323,7 @@ static void accept(bool community) {
     assert(!link_pairing_provisioning_session_valid(0) && s_state == PAIRING_WAIT_CLIENT_FINISHED);
     cJSON_Delete(j); cJSON_Delete(r); free(reply);
 }
-// The hello's ephemeral key, device nonce and ECDH blinding
+// The hello's encapsulation bytes, ephemeral key, device nonce and ECDH blinding
 // are security draws. With no radio on at any one of them the hello is
 // refused as error_pairing_unavailable, with nothing drawn from then on and no
 // session left; with the radio on throughout it's accepted as before.
@@ -251,7 +338,7 @@ static void no_radio_refuses_hello(bool community) {
     bool refused_after_key = false;
     int accepted_from = -1;
     for (int left = 0; left < 64 && accepted_from < 0; left++) {
-        cJSON *j = hello(5, auth);   // the phone's side, drawn with the radio on
+        cJSON *j = hello(6, auth);   // the phone's side, drawn with the radio on
         static const uint8_t zero[NONCE_BYTES];
         test_bt_on_left = left;
         int draws = test_rng_draws;
@@ -265,8 +352,8 @@ static void no_radio_refuses_hello(bool community) {
             assert(drawn == left);   // every query that passed drew once; the refused one none
             assert(s_state == PAIRING_IDLE && !link_pairing_session_confirmed());
             assert(memcmp(s_device_nonce, zero, sizeof(zero)) == 0 && s_device_pub_b64[0] == 0);
-            // Refused after the key's first draw (its later draws, the nonce, the ECDH).
-            if (left > 0) refused_after_key = true;
+            // Refused after the encapsulation's draw and the key's first (its later draws, the nonce, the ECDH).
+            if (left > 1) refused_after_key = true;
         } else {
             assert(reply && s_state == PAIRING_WAIT_CLIENT_FINISHED);
             free(reply);
@@ -274,7 +361,7 @@ static void no_radio_refuses_hello(bool community) {
         }
         cJSON_Delete(j);
     }
-    assert(accepted_from > 1 && refused_after_key);
+    assert(accepted_from > 2 && refused_after_key);
     printf("no radio: hello refused at each of its %d security draws\n", accepted_from);
     accept(community);   // the radio on: as before
 }
@@ -394,30 +481,47 @@ static uint32_t armed_prompt(void) {
     assert(prompt && link_pairing_arm_confirmation(prompt));
     return prompt;
 }
+static cJSON *hello_with_kem_bytes(const char *auth, size_t len);
 static void bad_takeover_hello_changes_nothing(void) {
     uint32_t prompt = armed_prompt();
     uint8_t rx[KEY_BYTES];
     memcpy(rx, s_rx_key, sizeof(rx));
-    uint8_t off_curve[P256_POINT_BYTES] = {4}, short_nonce[4] = {1};
-    char b64[96];
-    cJSON *j = hello(5, PAIRING_COMMUNITY_AUTH);
+    uint8_t off_curve[P384_POINT_BYTES] = {4}, short_nonce[4] = {1};
+    char b64[136];
+    cJSON *j = hello(6, PAIRING_COMMUNITY_AUTH);
     assert(base64url_encode(off_curve, sizeof(off_curve), b64, sizeof(b64)));
     cJSON_ReplaceItemInObject(j, "mobile_pub", cJSON_CreateString(b64));
     reject_takeover(j, "error_pairing_invalid_hello");
-    j = hello(5, PAIRING_COMMUNITY_AUTH);
+    j = hello(6, PAIRING_COMMUNITY_AUTH);
     cJSON_ReplaceItemInObject(j, "mobile_pub", cJSON_CreateString("AAAA"));
     reject_takeover(j, "error_pairing_invalid_hello");
-    j = hello(5, PAIRING_COMMUNITY_AUTH);
+    j = hello(6, PAIRING_COMMUNITY_AUTH);
     assert(base64url_encode(short_nonce, sizeof(short_nonce), b64, sizeof(b64)));
     cJSON_ReplaceItemInObject(j, "mobile_nonce", cJSON_CreateString(b64));
     reject_takeover(j, "error_pairing_invalid_hello");
+    // Its ML-KEM key too: the wrong length, or a coefficient out of range.
+    reject_takeover(hello_with_kem_bytes(PAIRING_COMMUNITY_AUTH, MLKEM1024_PUBLIC_KEY_BYTES - 1),
+                    "error_pairing_invalid_hello");
+    j = hello(6, PAIRING_COMMUNITY_AUTH);
+    cJSON_ReplaceItemInObject(j, "mobile_kem_pub", cJSON_CreateString(str(
+        cJSON_GetObjectItem(test_fixtures, "invalid"), "mobile_kem_pub_coefficient_out_of_range")));
+    reject_takeover(j, "error_pairing_invalid_hello");
+    // And an encapsulation that cannot run: no memory for it, or no radio at
+    // its draw, the hello's first.
+    test_fail_malloc = sizeof(kem_exchange_t);
+    reject_takeover(hello(6, PAIRING_COMMUNITY_AUTH), "error_pairing_unavailable");
+    test_fail_malloc = 0;
+    j = hello(6, PAIRING_COMMUNITY_AUTH);
+    test_bt_on_left = 0;
+    reject_takeover(j, "error_pairing_unavailable");
+    test_bt_on_left = -1;
     assert(link_pairing_session_is_current(prompt) && link_pairing_session_generation() == prompt);
     assert(link_pairing_confirmation_required() && s_confirmation_armed && memcmp(rx, s_rx_key, sizeof(rx)) == 0);
     char *status = link_pairing_encrypt_status("error_pairing_invalid_hello", 0, NULL);
     assert(status); free(status);
-    // Fails after the wipe: no radio at its first security draw.
-    j = hello(5, PAIRING_COMMUNITY_AUTH);
-    test_bt_on_left = 0;
+    // Fails after the wipe: no radio at its next security draw, the ephemeral key's.
+    j = hello(6, PAIRING_COMMUNITY_AUTH);
+    test_bt_on_left = 1;
     reject_takeover(j, "error_pairing_unavailable");
     test_bt_on_left = -1;
     assert(!link_pairing_session_is_current(prompt) && link_pairing_session_generation() == 0);
@@ -536,16 +640,169 @@ static void token_fingerprints_show_no_characters(void) {
     assert(token_fp_parts(FAKE_SDK_TOKEN, &len, hex) && len == 48 && strstr(fp, hex));   /* what Settings shows */
 }
 
-int main(void) {
+// The firmware, given a fixture's hello and the fixture's device randomness,
+// must produce that fixture's pairing_ready, keys and first records.
+static void known_answer(const char *name) {
+    const cJSON *v = vector(name);
+    bool community = cJSON_IsTrue(cJSON_GetObjectItem(v, "community"));
+    reboot_as(community ? 0 : 1, str(v, "node_id"), str(v, "device_id"), str(v, "mac"),
+              str(v, "firmware_version"));
+    // In the order the firmware draws them: the 32 bytes of the encapsulation,
+    // the P-384 scalar and the nonce.
+    uint8_t scalar[ECDH_BYTES], nonce[NONCE_BYTES], coins[MLKEM1024_COINS_BYTES];
+    size_t n;
+    unhex(str(v, "device_private_scalar_hex"), scalar, sizeof(scalar));
+    assert(base64url_decode(str(v, "device_nonce"), nonce, sizeof(nonce), &n) && n == sizeof(nonce));
+    unhex(str(v, "device_kem_coins_hex"), coins, sizeof(coins));
+    test_random_script[0] = coins; test_random_script_len[0] = sizeof(coins);
+    test_random_script[1] = scalar; test_random_script_len[1] = sizeof(scalar);
+    test_random_script[2] = nonce; test_random_script_len[2] = sizeof(nonce);
+    test_random_script_used = 0; test_random_script_count = 3;
+
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "action", "pairing_client_hello");
+    cJSON_AddNumberToObject(j, "version", cJSON_GetObjectItem(v, "version")->valueint);
+    const char *sent[] = {"pairing_auth", "pairing_policy", "mobile_pub", "mobile_kem_pub", "mobile_nonce"};
+    for (size_t i = 0; i < sizeof(sent) / sizeof(sent[0]); i++) {
+        cJSON_AddStringToObject(j, sent[i], str(v, sent[i]));
+    }
+    char *reply = NULL;
+    const char *err = link_pairing_handle_client_hello(j, &reply);
+    if (err) fprintf(stderr, "%s: unexpected hello error: %s\n", name, err);
+    assert(!err && reply && test_random_script_used == 3);
+    cJSON *r = cJSON_Parse(reply); assert(r);
+    assert(strcmp(str(r, "type"), "pairing_ready") == 0);
+    assert(cJSON_GetObjectItem(r, "version")->valueint == 6);
+    assert(cJSON_GetObjectItem(r, "pairing_auth_epoch")->valueint
+           == cJSON_GetObjectItem(v, "pairing_auth_epoch")->valueint);
+    const char *same[] = {"device_id", "node_id", "mac", "model", "firmware_version",
+                          "pairing_auth", "pairing_policy", "device_pub", "kem_ciphertext",
+                          "device_nonce", "transcript_hash", "session_id"};
+    for (size_t i = 0; i < sizeof(same) / sizeof(same[0]); i++) {
+        if (strcmp(str(r, same[i]), str(v, same[i])) != 0) fprintf(stderr, "%s: %s differs\n", name, same[i]);
+        assert(strcmp(str(r, same[i]), str(v, same[i])) == 0);
+    }
+    if (community) {
+        assert(cJSON_GetObjectItem(r, "device_proof") == NULL && test_signs == 0);
+    } else {
+        // Deterministic ECDSA: the proof is the fixture's, byte for byte.
+        assert(strcmp(str(r, "device_proof"), str(v, "device_proof")) == 0);
+        assert(test_imports == 1 && test_signs == 2);
+    }
+    char *transcript = phone_transcript(j, r);
+    assert(strcmp(transcript, str(v, "transcript")) == 0);
+    free(transcript);
+    uint8_t key[KEY_BYTES];
+    unhex(str(v, "mobile_tx_key_hex"), key, sizeof(key));
+    assert(memcmp(key, s_rx_key, sizeof(key)) == 0);
+    unhex(str(v, "mobile_rx_key_hex"), key, sizeof(key));
+    assert(memcmp(key, s_tx_key, sizeof(key)) == 0);
+
+    // The phone's first record decrypts; the device's first record is the fixture's.
+    cJSON *finished = cJSON_CreateObject();
+    cJSON_AddStringToObject(finished, "action", "pairing_encrypted");
+    cJSON_AddStringToObject(finished, "session_id", str(v, "session_id"));
+    cJSON_AddStringToObject(finished, "counter", "0");
+    cJSON_AddStringToObject(finished, "ciphertext", str(v, "client_finished_ciphertext"));
+    cJSON_AddStringToObject(finished, "tag", str(v, "client_finished_tag"));
+    char *plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    assert(plain && strcmp(plain, str(v, "client_finished_plaintext")) == 0);
+    free(plain);
+    uint32_t generation = link_pairing_handle_client_finished();
+    assert(generation != 0);
+    assert(strcmp(str(v, "device_status_plaintext"),
+                  "{\"type\":\"status\",\"status\":\"confirm_required\"}") == 0);
+    char *status = link_pairing_encrypt_status("confirm_required", generation, NULL);
+    assert(status);
+    cJSON *record = cJSON_Parse(status); assert(record);
+    assert(strcmp(str(record, "type"), "pairing_encrypted") == 0);
+    assert(strcmp(str(record, "session_id"), str(v, "session_id")) == 0);
+    assert(strcmp(str(record, "counter"), "0") == 0);
+    assert(strcmp(str(record, "ciphertext"), str(v, "device_status_ciphertext")) == 0);
+    assert(strcmp(str(record, "tag"), str(v, "device_status_tag")) == 0);
+    cJSON_Delete(record); free(status);
+    cJSON_Delete(finished); cJSON_Delete(r); cJSON_Delete(j); free(reply);
+    link_pairing_reset();
+}
+
+// Re-encodes `len` bytes of the fixtures' ML-KEM key as a hello's mobile_kem_pub.
+static cJSON *hello_with_kem_bytes(const char *auth, size_t len) {
+    uint8_t raw[MLKEM1024_PUBLIC_KEY_BYTES + 1] = {0};
+    char encoded[KEM_B64_BYTES + 4];
+    size_t n;
+    assert(base64url_decode(str(vector("community_v6"), "mobile_kem_pub"), raw, sizeof(raw), &n));
+    assert(n == MLKEM1024_PUBLIC_KEY_BYTES && len <= sizeof(raw));
+    assert(base64url_encode(raw, len, encoded, sizeof(encoded)));
+    cJSON *j = hello(6, auth);
+    cJSON_ReplaceItemInObject(j, "mobile_kem_pub", cJSON_CreateString(encoded));
+    return j;
+}
+
+static void reject_bad_keys(const char *auth) {
+    // Not a point on P-384, and a P-256 point.
+    cJSON *j = hello(6, auth);
+    uint8_t invalid_point[P384_POINT_BYTES] = {4}; char invalid_b64[136];
+    assert(base64url_encode(invalid_point, sizeof(invalid_point), invalid_b64, sizeof(invalid_b64)));
+    cJSON_ReplaceItemInObject(j, "mobile_pub", cJSON_CreateString(invalid_b64));
+    reject(j, "error_pairing_invalid_hello");
+    j = hello(6, auth);
+    cJSON_ReplaceItemInObject(j, "mobile_pub", cJSON_CreateString(
+        "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"));
+    reject(j, "error_pairing_invalid_hello");
+    // 96 bytes: the P-384 point 105*G without its last byte, which is zero.
+    // The firmware's buffer starts zeroed, so only the length check refuses it.
+    j = hello(6, auth);
+    cJSON_ReplaceItemInObject(j, "mobile_pub", cJSON_CreateString(
+        "BBssIl1jfSHg0DzWibljUBZfmO2npxKXnURAVzN8daugNgbPk_Sh_0mYr0lgdwwkA-YDfl-EnqUmFc2sagq_K61gFuJFnqGYpCUK1-RFe_fW5uC6u5YDB_68i8aJnwbP"));
+    reject(j, "error_pairing_invalid_hello");
+
+    // The ML-KEM-1024 key: present, a string, 1568 bytes, every coefficient in range.
+    j = hello(6, auth);
+    cJSON_DeleteItemFromObject(j, "mobile_kem_pub");
+    reject(j, "error_pairing_invalid_hello");
+    const char *not_keys[] = {"null", "1568", "[]", "\"\"", "\"not base64url!\""};
+    for (size_t i = 0; i < sizeof(not_keys) / sizeof(not_keys[0]); i++) {
+        j = hello(6, auth);
+        cJSON_ReplaceItemInObject(j, "mobile_kem_pub", cJSON_Parse(not_keys[i]));
+        reject(j, "error_pairing_invalid_hello");
+    }
+    reject(hello_with_kem_bytes(auth, MLKEM1024_PUBLIC_KEY_BYTES - 1), "error_pairing_invalid_hello");
+    reject(hello_with_kem_bytes(auth, MLKEM1024_PUBLIC_KEY_BYTES + 1), "error_pairing_invalid_hello");
+    j = hello(6, auth);
+    cJSON_ReplaceItemInObject(j, "mobile_kem_pub", cJSON_CreateString(str(
+        cJSON_GetObjectItem(test_fixtures, "invalid"), "mobile_kem_pub_coefficient_out_of_range")));
+    reject(j, "error_pairing_invalid_hello");
+
+    // No memory for the exchange, or an encapsulation that cannot run: the
+    // hello is fine and the device is unavailable.
+    test_fail_malloc = sizeof(kem_exchange_t);
+    reject(hello(6, auth), "error_pairing_unavailable");
+    test_fail_malloc = 0;
+    const int kem_errors[] = {MLKEM1024_ERR_NO_MEMORY, MLKEM1024_ERR_FAILED};
+    for (size_t i = 0; i < sizeof(kem_errors) / sizeof(kem_errors[0]); i++) {
+        test_kem_error = kem_errors[i];
+        reject(hello(6, auth), "error_pairing_unavailable");
+    }
+    test_kem_error = MLKEM1024_ERR_INVALID_PUBLIC_KEY;
+    reject(hello(6, auth), "error_pairing_invalid_hello");
+    test_kem_error = 0;
+    assert(s_state == PAIRING_IDLE && test_signs == 0);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    FILE *file = fopen(argv[1], "rb"); assert(file);
+    static char json[1 << 17];
+    size_t json_len = fread(json, 1, sizeof(json) - 1, file); fclose(file);
+    assert(json_len > 0 && json_len < sizeof(json) - 1);
+    json[json_len] = '\0';
+    test_fixtures = cJSON_Parse(json); assert(test_fixtures);
     assert(psa_crypto_init()==PSA_SUCCESS);
     token_fingerprints_show_no_characters();
     reboot(0);
     reject_auth_selection(true);
-    cJSON *invalid = hello(5, PAIRING_COMMUNITY_AUTH);
-    uint8_t invalid_point[65]={4};char invalid_b64[96];
-    assert(base64url_encode(invalid_point,sizeof(invalid_point),invalid_b64,sizeof(invalid_b64)));
-    cJSON_ReplaceItemInObject(invalid,"mobile_pub",cJSON_CreateString(invalid_b64));
-    reject(invalid,"error_pairing_invalid_hello");
+    reject_bad_keys(PAIRING_COMMUNITY_AUTH);
     assert(link_pairing_plaintext_setup_blocked());
     no_radio_refuses_hello(true);
     accept(true); assert(test_imports==0 && test_signs==0);
@@ -566,19 +823,22 @@ int main(void) {
     accept(true);
     test_now += PAIRING_CLIENT_FINISHED_TIMEOUT_US+1;
     assert(!link_pairing_handle_client_finished() && s_state==PAIRING_IDLE);
+    known_answer("community_v6");
 #if TEST_PAIRING_EFUSE_AUTH
+    known_answer("official_v6");
     reboot(1);
     reject_auth_selection(false);
+    reject_bad_keys(PAIRING_AUTH);
     accept(false); assert(test_imports==1 && test_signs==2); finished_confirm_and_replay();
     for(int mode=0;mode<3;mode++) {
         reboot(1); test_fail_import=mode==0;test_fail_sign=mode==1;test_nondeterministic=mode==2;
-        reject(hello(5, PAIRING_AUTH),"error_pairing_unavailable");
-        assert(s_signer==PAIRING_SIGNER_EFUSE && PAIRING_VERSION==5 && s_state==PAIRING_IDLE);
-        reject(hello(5, PAIRING_COMMUNITY_AUTH),"error_pairing_invalid_hello");
+        reject(hello(6, PAIRING_AUTH),"error_pairing_unavailable");
+        assert(s_signer==PAIRING_SIGNER_EFUSE && PAIRING_VERSION==6 && s_state==PAIRING_IDLE);
+        reject(hello(6, PAIRING_COMMUNITY_AUTH),"error_pairing_invalid_hello");
     }
     reboot(2); check_device_info(false, 0);
-    reject(hello(5, PAIRING_AUTH),"error_pairing_unavailable");
-    reject(hello(5, PAIRING_COMMUNITY_AUTH),"error_pairing_invalid_hello");
+    reject(hello(6, PAIRING_AUTH),"error_pairing_unavailable");
+    reject(hello(6, PAIRING_COMMUNITY_AUTH),"error_pairing_invalid_hello");
     assert(test_imports==0 && test_signs==0);
 #else
     reboot(1); // Attestation-off build must not read/use even a populated key.
@@ -590,7 +850,8 @@ int main(void) {
     provisioning_and_scan_work_cannot_cross_sessions();
     pairing_confirmed_carries_sdk_token();
     check_gadget_device_info();
-    printf("PASS actual pairing: eFuse=%d, explicit auth/policy agreement, encrypted finished/confirmation/replay/timeouts, gadget device_info\n",
+    cJSON_Delete(test_fixtures);
+    printf("PASS actual pairing: eFuse=%d, v6 known answers, explicit auth/policy agreement, encrypted finished/confirmation/replay/timeouts, gadget device_info\n",
            TEST_PAIRING_EFUSE_AUTH);
     return 0;
 }

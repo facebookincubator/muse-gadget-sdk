@@ -739,6 +739,11 @@ their upstream licenses:
   copyright, with Google's patent grant. See
   [`LICENSE`](../xplat/libvpx_vp8/LICENSE) and
   [`PATENTS`](../xplat/libvpx_vp8/PATENTS).
+- [`components/mlkem_native/upstream`](components/mlkem_native), the ML-KEM
+  code pairing encapsulates with, is an unmodified subset of mlkem-native
+  v2.1.0: Apache-2.0 OR ISC OR MIT under the mlkem-native project authors'
+  copyright. See [`LICENSE`](components/mlkem_native/upstream/LICENSE) and
+  [`UPSTREAM.md`](components/mlkem_native/UPSTREAM.md).
 - libwebp v1.6.0's WebP decoder, built in with the opt-in avatar sync
   (`CONFIG_MUSE_AVATAR_SYNC`) from a pinned archive fetched at build time
   ([`cmake/avatar_webp.cmake`](cmake/avatar_webp.cmake)), is BSD-3-Clause

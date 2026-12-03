@@ -531,6 +531,8 @@ Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `components/esp_lcd_gc9107` (Apache-2.0, Espressif),
 `main/epd_ssd1677.c` (MIT, Seeed-reTerminal-E10xx-Firmware),
 `main/epd_it8951.c` and `main/uc8179_gray4_lut.h` (MIT, Seeed_GFX2),
+`components/mlkem_native/upstream` (Apache-2.0 OR ISC OR MIT, mlkem-native;
+`components/mlkem_native/UPSTREAM.md` says how to update it),
 `../xplat/tinyh264/src` (Apache-2.0, the Android Open Source Project) and
 `../xplat/libvpx_vp8/src` (BSD-3-Clause and `PATENTS`, the WebM Project).
 Each third-party file is listed under License in `README.md` and the root
@@ -607,7 +609,7 @@ lowercase: setup offers `gadget-XXXXXX` with `CONFIG_MUSE_GADGET_NODE_ID_PREFIX`
 it with the device tokens. A device keeps its stored id, and one set up by earlier firmware, which
 stored none, keeps `homelink-XXXXXX`, until it is set up again
 (`main/identity.h`, `tests/test_link_node_id.py`). It uses
-**community pairing v5**, so the phone app must support v5
+**community pairing v6**, so the phone app must support v6
 and list community devices. Community pairing needs the explicit device press but has no
 manufacturer attestation, and it doesn't stop an active man-in-the-middle.
 
@@ -672,7 +674,7 @@ of whichever image if cut short. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
-Link setup (community pairing v5 and `provision_v2`, with the press) is the
+Link setup (community pairing v6 and `provision_v2`, with the press) is the
 way a phone sets Wi-Fi up.
 
 To skip BLE Wi-Fi provisioning while you iterate, set
@@ -1474,8 +1476,8 @@ its constants.
   holds on a ready link, a slow link (audio held at the release) and a
   4-buffer stack: every frame, every reply in order, the gestures at once.
 - **Security draws**: every key, nonce or passkey an
-  attacker must not predict (Link setup's ephemeral key and device nonce,
-  the token proof's nonce, the phone setup passkey,
+  attacker must not predict (Link setup's ephemeral key, device nonce and
+  ML-KEM encapsulation bytes, the token proof's nonce, the phone setup passkey,
   Noise's keys) comes from `secure_random()` (`components/secure_random`):
   `esp_fill_random()` is a true RNG only with BT or Wi-Fi on, so without a
   radio the draw is refused and the operation with it, never drawn from a
@@ -1751,7 +1753,7 @@ its constants.
   same `#if`, or the stack comes back. Link setup runs without Wi-Fi: until the
   gadget is set up (the setup marker and the proof key; anything less is
   wiped at boot) it advertises setup, taking turns with the musegadgets UUID
-  from the same address, and accepts community pairing v5 (the talk button
+  from the same address, and accepts community pairing v6 (the talk button
   confirms), token-only `provision_v2`, `device_info` and `unpair`; set up,
   it advertises musegadgets only and is set up again on the same service. The
   Waveshare C6 has a profile for it: `tools/muse/board.sh build c6ble`
@@ -3474,8 +3476,8 @@ A test that feeds its driver input passes it through a temporary file
 
 Some tests skip when an optional tool or library is missing (a C or C++
 compiler, CMake, a wasm32 compiler, libx264 or libvpx, the PPK2 client, the
-mirror viewer's PySide6 and numpy, pyserial); check the summary for
-`skipped=`. Two need inputs you set up:
+mirror viewer's PySide6 and numpy, pyserial, an `openssl` command 3.5 or later
+for the pairing v6 fixtures' generator); check the summary for `skipped=`. Two need inputs you set up:
 
 - `test_noise_core` links against the host's PSA Crypto library, found with
   `pkg-config mbedcrypto`. Install `libmbedtls-dev` and `pkg-config` on Debian

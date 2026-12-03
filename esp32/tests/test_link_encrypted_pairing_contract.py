@@ -99,7 +99,7 @@ class LinkEncryptedPairingContractTest(unittest.TestCase):
         self.assertIn("s_plaintext_status_blocked = true;", dispatch)
         self.assertLess(
             dispatch.index("s_plaintext_status_blocked = true;"),
-            dispatch.index("ble_server_send_chunked(reply)"),
+            dispatch.index("xTaskCreate(pairing_ready_task"),
         )
         self.assertIn("s_plaintext_status_blocked || !plaintext_status_allowed(status)", status)
         self.assertLess(

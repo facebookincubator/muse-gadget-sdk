@@ -87,9 +87,10 @@ class LinkPairingHandshakeTest(unittest.TestCase):
             ], temp)
             run([cmake, "--build", str(build), "--target", "tfpsacrypto", "-j", "4"], temp)
             built_crypto = build / "tf-psa-crypto"
+            mlkem = ROOT / "components/mlkem_native"
             includes = [
                 ROOT / "tests/pairing_fakes", ROOT / "tests/secure_random_fakes",
-                ROOT / "components/secure_random/include", compat, ROOT / "main", cjson,
+                ROOT / "components/secure_random/include", compat, ROOT / "main", mlkem, cjson,
                 crypto / "include", crypto / "drivers/builtin/include", crypto / "core",
                 crypto / "drivers/builtin/src", built_crypto / "core",
             ]
@@ -122,11 +123,12 @@ class LinkPairingHandshakeTest(unittest.TestCase):
                         str(ROOT / "main/pairing_transcript.c"),
                         str(ROOT / "main/pairing_signer_policy.c"), str(ROOT / "main/token_fp.c"),
                         str(ROOT / "components/secure_random/secure_random.c"),
-                        *cjson_source(cjson),
+                        str(mlkem / "mlkem1024_encaps.c"), *cjson_source(cjson),
                         *library_args, "-o", str(executable),
                     ])
                     run(command, temp)
-                    out = run([str(executable)], temp)
+                    vectors = ROOT / "tests/vectors/link_pairing_v6.json"
+                    out = run([str(executable), str(vectors)], temp)
                     self.assertIn("PASS actual pairing:", out)
                     # Each of the hello's security draws refused without a radio (secure_random).
                     self.assertRegex(out, r"no radio: hello refused at each of its \d+ security draws")

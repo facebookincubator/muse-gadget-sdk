@@ -298,7 +298,7 @@ before Wi-Fi: Wi-Fi, the Muse session, the tunnel and OTA never start, and
 Muse's phone setup service and Wi-Fi keeper aren't registered. Link setup
 runs without Wi-Fi (`device_info` says `wifi: "none"`): until the gadget is
 set up it advertises setup, taking turns with the musegadgets UUID, and takes
-community pairing v5 (the talk button confirms), token-only `provision_v2`,
+community pairing v6 (the talk button confirms), token-only `provision_v2`,
 `device_info` and `unpair`; `wifi_scan` answers `error_wifi_unsupported` and
 OTA isn't there. Set up means the setup marker and the proof key; a boot that
 finds anything less (a power cut midway, or a setup from Wi-Fi firmware)

@@ -99,8 +99,8 @@ to another Zephyr board with a button, an LED and a PDM microphone.
   planned power off. Push-to-talk is per connection, as the
   protocol says. The gadget lists exactly the settings it accepts.
 - **Setup with the Muse app.** Until it is set up, the gadget also offers
-  Muse Link setup, the same Bluetooth setup the Wi-Fi gadgets use (community
-  pairing v5): the app finds it, you press the button to confirm, and the app
+  Muse Link setup, the same Bluetooth setup the Wi-Fi gadgets use (at community
+  pairing v5; the ESP32 firmware speaks v6): the app finds it, you press the button to confirm, and the app
   sends a device token pair for its node id (`homelink-` and the end of its
   name). The XIAO advertises as `MuseGadget-XN54-XXXXXX` (XN54 is its Muse
   Gadget catalog code, XXXXXX the end of its Bluetooth address). The gadget tells the app it has no Wi-Fi, so the app skips that
