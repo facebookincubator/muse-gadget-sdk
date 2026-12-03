@@ -40,3 +40,13 @@ CONFIG_SPIRAM_MODE_QUAD=n
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# Groq TTS for held-button voice-note replies. The API key is not stored here:
+# add CONFIG_MUSE_TTS_API_KEY="gsk_..." to the build's sdkconfig, which is
+# gitignored, and leave this file free of secrets.
+CONFIG_MUSE_TTS_ENABLE=y
+CONFIG_MUSE_TTS_URL="https://tts.us.assemblyai.com/v1/openai/audio/speech"
+CONFIG_MUSE_TTS_MODEL="assemblyai-tts-en"
+CONFIG_MUSE_TTS_VOICE="alloy"
+CONFIG_MUSE_TTS_RESPONSE_FORMAT="mp3"
+CONFIG_MUSE_TTS_MAX_CHARS=800
+CONFIG_MUSE_TTS_TIMEOUT_MS=15000

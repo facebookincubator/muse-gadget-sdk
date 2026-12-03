@@ -84,6 +84,30 @@ small button marked **B** to the right of USB-C. **R** resets the ESP32.
 - Calls remain half duplex because this profile does not claim a verified AEC
   playback-reference route.
 
+## Spoken replies (optional TTS)
+
+Replies are text unless the firmware has a TTS provider configured. The
+`MUSE_TTS_*` options under Muse in menuconfig send each reply's text to an
+OpenAI-compatible speech API and play the audio on the JST speaker; the caption
+still shows in the app.
+
+The overlay enables AssemblyAI by default; Groq's Orpheus is the Kconfig
+default and takes at most 200 characters.
+
+| Setting | AssemblyAI | Groq |
+|---|---|---|
+| `CONFIG_MUSE_TTS_URL` | `https://tts.us.assemblyai.com/v1/openai/audio/speech` | `https://api.groq.com/openai/v1/audio/speech` |
+| `CONFIG_MUSE_TTS_MODEL` | `assemblyai-tts-en` | `canopylabs/orpheus-v1-english` |
+| `CONFIG_MUSE_TTS_VOICE` | `alloy` | `hannah` |
+| `CONFIG_MUSE_TTS_RESPONSE_FORMAT` | `mp3` | `wav` |
+| `CONFIG_MUSE_TTS_MAX_CHARS` | 800 | 200 |
+
+Set `CONFIG_MUSE_TTS_API_KEY` in the build's `sdkconfig`
+(`idf.py -B build-seeed-respeaker-xvf3800 menuconfig`), not in this file: the
+overlay is tracked, the build's `sdkconfig` is not. Without a key, replies stay
+text. The request asks for the speaker's 16 kHz sample rate, and a WAV reply
+is resampled to it.
+
 ## Validation limits
 
 No physical-board validation is claimed. Host tests cover control framing,
