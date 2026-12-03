@@ -46,9 +46,10 @@ static char s_sdk_token[64];
 // at a random point in its upper half (vm_api_jittered_ms()).
 #define MAX_FETCH_ATTEMPTS 4
 #define INITIAL_BACKOFF_MS 500
-// A 429 or 503 whose Retry-After is longer than this isn't retried here: the
-// caller's own schedule comes back to it later.
-#define MAX_RETRY_AFTER_S 10
+// The most one call waits between its attempts, in all (it can hold the
+// operation gate meanwhile). A 429 or 503 whose Retry-After doesn't fit in
+// what is left isn't retried here: the caller's own schedule comes back to it.
+#define MAX_RETRY_WAIT_MS 10000
 #define MAX_REDIRECTS 5   // followed within the origin, per attempt
 
 typedef struct {
@@ -314,6 +315,7 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
                                   const char *auth_header, const char *body,
                                   resp_buf_t *resp, int *status_out) {
     int backoff_ms = INITIAL_BACKOFF_MS;
+    uint32_t left_ms = MAX_RETRY_WAIT_MS;
     int status = 0;
     if (status_out) *status_out = 0;
 
@@ -343,13 +345,22 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
         if (attempt < MAX_FETCH_ATTEMPTS) {
             uint32_t wait_ms = vm_api_jittered_ms((uint32_t)backoff_ms);
             unsigned retry_after_s = (status == 429 || status == 503) ? resp->retry_after_s : 0;
-            if (retry_after_s > MAX_RETRY_AFTER_S) {
-                ESP_LOGW(TAG, "HTTP %d asks to wait %us; not retrying now", status, retry_after_s);
+            uint32_t retry_after_ms = retry_after_s * 1000u;   // at most a day's
+            if (left_ms == 0 || retry_after_ms > left_ms) {
+                ESP_LOGW(TAG, "HTTP %d asks to wait %us with %u ms left; not retrying now",
+                         status, retry_after_s, (unsigned)left_ms);
                 free(resp->buf);
                 resp->buf = NULL;
                 return VM_API_ERR_FAILED;
             }
-            if (retry_after_s * 1000u > wait_ms) wait_ms = retry_after_s * 1000u;
+            if (retry_after_ms && retry_after_ms >= wait_ms) {
+                // Devices told the same number come back spread over the
+                // quarter after it (a second at least), not all on it.
+                uint32_t spread_ms = retry_after_ms / 4 > 1000 ? retry_after_ms / 4 : 1000;
+                wait_ms = retry_after_ms + esp_random() % (spread_ms + 1);
+            }
+            if (wait_ms > left_ms) wait_ms = left_ms;   // never under the Retry-After: that fits
+            left_ms -= wait_ms;
             ESP_LOGW(TAG, "attempt %d failed (status=%d), retry in %u ms",
                      attempt, status, (unsigned)wait_ms);
             vTaskDelay(pdMS_TO_TICKS(wait_ms));

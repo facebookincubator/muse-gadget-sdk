@@ -948,8 +948,9 @@ static void test_retry_waits_are_jittered(void) {
     }
 }
 
-// A 429 or 503's Retry-After lengthens the wait; one past MAX_RETRY_AFTER_S
-// ends the retries, and any other status's is ignored.
+// A 429 or 503's Retry-After lengthens the wait, spread over the quarter
+// after it; one that doesn't fit in the call's MAX_RETRY_WAIT_MS ends the
+// retries, and any other status's is ignored.
 static void test_retry_after_is_honored(void) {
     vm_info_t vms[VM_API_MAX_VMS] = {0};
     fake_queue_response(429, "");
@@ -982,6 +983,44 @@ static void test_retry_after_is_honored(void) {
     count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
     CHECK(count == 1 && g_delay_count == 1 && g_delays_ms[0] == 10000, "count=%d wait=%d", count, g_delays_ms[0]);
     vm_list_free(vms, count);
+
+    // Devices told the same Retry-After spread out after it: over a second,
+    // or a quarter of a longer one, and never past the call's budget.
+    static const struct { const char *retry_after; uint32_t random; int want_ms; } spread[] = {
+        {"2", 1500, 2499},    // 1500 % 1001
+        {"8", 1500, 9500},    // 1500 % 2001
+        {"9", 2250, 10000},   // 9000 + 2250, held to the budget
+    };
+    for (size_t i = 0; i < sizeof(spread) / sizeof(spread[0]); i++) {
+        fake_reset();
+        g_random = spread[i].random;
+        fake_queue_response(429, "");
+        g_responses[g_response_count - 1].retry_after = spread[i].retry_after;
+        fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+        count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+        CHECK(count == 1 && g_delay_count == 1 && g_delays_ms[0] == spread[i].want_ms,
+              "spread %zu: count=%d wait=%d", i, count, g_delays_ms[0]);
+        vm_list_free(vms, count);
+    }
+
+    // The budget is the call's, not each wait's: a second Retry-After that no
+    // longer fits ends it, and so does any failure once it is spent.
+    fake_reset();
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "6";
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "6";
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1 && g_delays_ms[0] == 6000,
+          "budget: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+
+    fake_reset();
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "10";
+    fake_queue_response(500, "");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1,
+          "spent: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
 
     CHECK(vm_api_parse_retry_after("120") == 120, "delta-seconds");
     CHECK(vm_api_parse_retry_after("999999999") == 86400, "capped at a day");
