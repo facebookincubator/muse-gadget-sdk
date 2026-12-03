@@ -860,11 +860,13 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
 
 // The owner data wipe goes before the pairing's erase (owner_data.h). An NVS too full to take its marks still takes
 // erases: the pairing's credentials go first, and the entries they free take the marks. The setup marker stays
-// meanwhile, so boot finishes a power cut from here as an unpair cut short, the wipe with it. False: still not
-// recorded, and the reset doesn't go ahead (the credentials are gone; the marker stays for boot). locks_held: the
-// caller holds the token locks (a revoked token's unpair), so none is taken here.
+// meanwhile, so boot finishes a power cut from here as an unpair cut short, the wipe with it. False: not recorded,
+// and the reset doesn't go ahead (after a full NVS the credentials are gone and the marker stays for boot; after
+// any other failure the pairing stays). locks_held: the caller holds the token locks (a revoked token's unpair),
+// so none is taken here.
 static bool owner_data_forget_making_room(const char *source, bool locks_held) {
     if (owner_data_forget(source)) return true;
+    if (!owner_data_short_of_room()) return false;   // any other failure keeps the pairing
     ESP_LOGW(TAG, "%s - no room for the owner data wipe: the pairing's credentials go first", source);
     if (locks_held) return config_clear_pairing() && owner_data_forget(source);
     auth_lock_take();

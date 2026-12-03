@@ -210,7 +210,8 @@ static bool forget_if_asked(void) {
         ESP_LOGW(TAG, "unpaired: not everything could be removed yet; trying again at the next start");
         return true;
     }
-    (void)forget_mark(false);
+    bool cleared = forget_mark(false);
+    if (!cleared) return true;   // still marked: no new app or file until a start clears it
     atomic_store(&s_unwiped, false);
     ESP_LOGI(TAG, "unpaired: every app and file removed");
     return true;

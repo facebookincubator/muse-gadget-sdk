@@ -381,9 +381,10 @@ static void a_reset_wipes_every_owner_partition(void) {
     others_kept();
     assert(!apps_marked());   /* gone with them, or never set here (the apps' store keeps its own) */
     assert(queue_marked() == (QUEUE_RAW ? 0 : SIZE));
-    assert(!owner_data_restart_owed());
+    /* The avatar's files stay closed to it until the next boot, which comes before a new owner. */
+    assert(owner_data_restart_owed() == (bool)FILES_LIVE);
 #if FILES_LIVE
-    assert(!owner_data_files_busy());   /* open again once blank and unmarked: a new owner's files are its own */
+    assert(owner_data_files_busy());
 #endif
     printf("a reset wipes apps=%d files=%d mg_queue=%d, nothing else\n", blank("apps"), blank("files"),
            blank("mg_queue"));
@@ -411,7 +412,7 @@ static void a_record_that_stays_stops_the_reset(void) {
     owned();
     records();
     s_erase_fails = true;
-    assert(!owner_data_forget("BLE unpair"));
+    assert(!owner_data_forget("BLE unpair") && !owner_data_short_of_room());
     s_erase_fails = false;
     printf("a record that stays stops the reset\n");
 }
@@ -426,6 +427,10 @@ static void a_full_nvs_still_records_the_wipe(void) {
     expect_wiped("apps", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
     assert(queue_marked() == (QUEUE_RAW ? 0 : SIZE));
+    /* With nothing of the owner's to erase it can't, and says it's NVS that is full: the caller makes room. */
+    owned();
+    s_room = used();
+    assert(!owner_data_forget("BLE unpair") && owner_data_short_of_room());
     printf("a full NVS still records the wipe\n");
 }
 
@@ -445,7 +450,7 @@ static void a_fix_off_the_globe_is_never_kept(void) {
 static void an_unrecorded_apps_mark_stops_the_reset(void) {
     owned();
     s_apps_mark_fails = true;
-    assert(!owner_data_forget("BLE unpair"));
+    assert(!owner_data_forget("BLE unpair") && !owner_data_short_of_room());
     assert(s_apps_forgets == 1);
     s_apps_mark_fails = false;
     printf("an unrecorded apps mark stops the reset\n");
@@ -453,32 +458,37 @@ static void an_unrecorded_apps_mark_stops_the_reset(void) {
 #endif
 
 #if FILES_LIVE
-/* Files the avatar has mounted are closed to it at once and can't be erased under it: they stay marked, a
- * restart is owed before a new owner, and the next boot erases them before the avatar mounts them. */
-static void mounted_files_close_at_once_and_go_at_boot(void) {
+/* Files the avatar has mounted are closed to it at once and can't be erased under it: they stay marked for the
+ * next boot, and a restart is owed before a new owner. */
+static void mounted_files_close_at_once(void) {
     owned();
     s_files_mounted = true;
     assert(owner_data_forget("BLE unpair"));
     assert(owner_data_files_busy() && owner_data_restart_owed());
     assert(kept("files") && part("files")->erases == 0 && blank("apps") && apps_marked());
-    s_files_mounted = false;   /* the restart */
-    s_on_erase = files_closed;
-    owner_data_resume();
-    assert(blank("files") && !apps_marked() && !owner_data_files_busy());
-    others_kept();
-    printf("mounted files close at once and go at the next boot\n");
-    /* One that fails keeps them closed for that boot, and the next boot tries again. */
+    /* The second forget once the old session is gone (finish_setup_reset): still nothing under the mount. */
+    assert(owner_data_forget("unpaired"));
+    assert(kept("files") && apps_marked() && owner_data_files_busy());
+    printf("mounted files close at once and stay marked for the next boot\n");
+}
+
+/* The next boot (its own process: nothing of the last run's RAM) erases them before the avatar mounts them,
+ * closed while they go, and opens them once they're blank and unmarked; one that fails keeps them closed until a
+ * boot finishes it. */
+static void the_next_boot_wipes_marked_files(void) {
     owned();
-    s_files_mounted = true;
-    owner_data_forget("BLE unpair");
-    s_files_mounted = false;
+    nvs_handle_t h;
+    assert(nvs_open(STORE_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, STORE_KEY, 1) == ESP_OK);
     s_fail_label = "files";
     owner_data_resume();
     assert(!blank("files") && apps_marked() && owner_data_files_busy());
     s_fail_label = NULL;
+    s_on_erase = files_closed;
     owner_data_resume();
-    assert(blank("files") && !apps_marked() && !owner_data_files_busy());
-    printf("a failed files erase keeps them closed until a boot finishes it\n");
+    assert(blank("files") && blank("apps") && !apps_marked() && !owner_data_files_busy());
+    assert(!owner_data_restart_owed());
+    others_kept();
+    printf("the next boot wipes marked files, closed until they're gone\n");
 }
 #endif
 
@@ -573,7 +583,7 @@ static void a_failed_lookup_is_not_an_absent_partition(void) {
 static void an_unrecorded_wipe_says_so(void) {
     owned();
     s_nvs_fails = true;
-    assert(!owner_data_forget("BLE unpair"));
+    assert(!owner_data_forget("BLE unpair") && !owner_data_short_of_room());   /* broken, not full */
     s_nvs_fails = false;
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
@@ -595,6 +605,20 @@ int main(int argc, char **argv) {
         printf("ok\n");
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "mounted")) {   /* its own run: a forget closes files for the rest of it */
+#if FILES_LIVE
+        mounted_files_close_at_once();
+#endif
+        printf("ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "boot")) {   /* a boot with a wipe the last run marked */
+#if FILES_LIVE
+        the_next_boot_wipes_marked_files();
+#endif
+        printf("ok\n");
+        return 0;
+    }
     a_reset_wipes_every_owner_partition();
     the_last_owners_records_go();
     a_record_that_stays_stops_the_reset();
@@ -612,9 +636,6 @@ int main(int argc, char **argv) {
     a_table_without_them_has_nothing_to_wipe();
     an_unrecorded_wipe_says_so();
     a_boot_without_a_mark_erases_nothing();
-#if FILES_LIVE
-    mounted_files_close_at_once_and_go_at_boot();   /* last: the restart it owes lasts until one */
-#endif
     printf("ok\n");
     return 0;
 }

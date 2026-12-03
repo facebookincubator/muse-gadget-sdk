@@ -110,4 +110,3 @@ void wg1200_card_prompt_get(char *out, size_t cap);
  * console. True when `cmd` was one of them; *result is then the short answer
  * the caller reports ("ok: 612 chars" or an error). */
 bool wg1200_card_prompt_command(const char *cmd, const char *value, const char **result);
-

@@ -922,12 +922,11 @@ static void handle_ws1001_gps(const uint8_t *pl, uint8_t bare_len, uint32_t stat
     s_state.gps_valid = true;
     s_state.gps_lat = lat;
     s_state.gps_lon = lon;
+    if (moved) {
+        (void)wg1200_gps_save(station_id, lat, lon);   /* under the lock: an unpair's forget never comes between */
+    }
     xSemaphoreGive(s_state_mutex);
     ESP_LOGI(TAG, "WS1001[0x%08lX] GPS fix: %.4f, %.4f", (unsigned long)station_id, lat, lon);
-
-    if (moved) {
-        (void)wg1200_gps_save(station_id, lat, lon);
-    }
 }
 
 static void update_daily_precip_locked(float cml_val, uint32_t pkt_sta_id)
@@ -1581,6 +1580,7 @@ void wg1200_weather_forget_owner(void)
     s_rain_rtc.daily_baseline_cml = NAN;
     s_rain_rtc.daily_accum_rollover = 0.0f;
     s_rain_rtc.daily_precip_cached = 0.0f;
+    s_state.rain_daily_mm = 0.0f;
     if (s_state_mutex) {
         xSemaphoreGive(s_state_mutex);
     }
