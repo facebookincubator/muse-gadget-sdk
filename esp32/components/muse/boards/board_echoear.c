@@ -243,7 +243,8 @@ static void on_touch_irq(esp_lcd_touch_handle_t touch)
 static esp_err_t touch_init(void)
 {
     esp_lcd_panel_io_handle_t io;
-    const esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_CST816S_CONFIG();
+    esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_CST816S_CONFIG();
+    io_cfg.transaction_timeout_ms = 20;  /* Bound the wait inside LVGL so touch_read can retry. */
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(s_i2c, &io_cfg, &io), TAG, "touch I2C");
     const esp_lcd_touch_config_t cfg = {
         .x_max = LCD_RES,
