@@ -617,6 +617,12 @@ static const char *const OLED_LABELS[] = {
     [LED_STATE_WS_DISCONNECTED]          = "Reconnecting",
     [LED_STATE_UNPAIRED]                 = "Not paired",
     [LED_STATE_ERROR]                    = "Error",
+    [LED_STATE_DEVICE_RELINK_NEEDED]     = "Pair again",
+    [LED_STATE_DEVICE_WAITING_UNLOCK]    = "Unlock VM in the app",
+    [LED_STATE_DEVICE_REJECTED]          = "VM refused this device",
+    [LED_STATE_DEVICE_AUTH_UNAVAILABLE]  = "Reconnecting",
+    [LED_STATE_VM_PROOF_MISMATCH]        = "VM check failed",
+    [LED_STATE_ATTESTATION_FAILED]       = "VM check failed",
 };
 
 // Called by the LED task every frame: the status as words, since an OLED has

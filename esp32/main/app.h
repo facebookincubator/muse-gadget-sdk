@@ -23,6 +23,12 @@
 #include "sdkconfig.h"
 #include "ota.h"
 
+// C linkage for a product control extension, which compiles as C++ inside
+// noise_control.cpp (docs/product-integration.md).
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void app_run(void);
 
 // For authenticated remote commands: reserve the same operation gate as BLE
@@ -138,4 +144,8 @@ bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access
 bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
                               char *vm_name, size_t name_cap, char **vm_token,
                               char *host, size_t host_cap, muse_device_auth_t *auth);
+#endif
+
+#ifdef __cplusplus
+}
 #endif
