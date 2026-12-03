@@ -18,6 +18,7 @@
 
 #include <ctype.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,13 +82,13 @@ static void *lp_calloc(size_t n) {
 // A Muse Gadget's setup confirm (protocols/README.md, The press) is one press
 // or tap while the prompt is up, a first setup and a re-setup alike: no timer
 // on the prompt (it stays until the press, a dismiss, or the phone giving up).
-// A press that went down before the prompt showed never reaches it (Muse's
-// input drops it: muse_link_prompt_seq, an order check). Home Link keeps its
-// press window.
+// Home Link keeps its press window. On every build only a press whose control
+// was seen up after the prompt was armed confirms it (s_confirm_seq: an order
+// check, no clock).
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-#define CONFIRM_ONE_PRESS 1
+#define CONFIRM_NO_TIMER 1
 #else
-#define CONFIRM_ONE_PRESS 0
+#define CONFIRM_NO_TIMER 0
 #endif
 
 #define P256_POINT_BYTES 65
@@ -113,7 +114,26 @@ static uint32_t s_generation;
 static uint32_t s_crypto_generation;
 static uint32_t s_committed_generation;   // the session whose provisioning committed (link_pairing_session_committed())
 static bool s_confirmation_armed;
-static int64_t s_armed_us;   // when the prompt was armed: only a press after it confirms
+// The prompt's armings, counted (link_pairing_confirm_seq): a press confirms only if its control was seen up while
+// the one now armed was (the count it read then is this one).
+static atomic_uint s_confirm_seq;
+// A status display that shows the prompt only after a slow refresh (link_pairing_set_late_prompt): the arming takes
+// a press only once it has (s_presented, link_pairing_prompt_presented). s_arm_hook: the button, read at once at
+// each arming. s_hide_epoch: the prompt's hidings, counted (link_pairing_prompt_epoch), so a display's report that
+// it's on show, checked before a hiding, is stale.
+static bool s_late_prompt, s_presented;
+// The session ran out with its link up (expired_locked): its generation stays, for its timer and a dismiss, until a
+// reset. After a reset (the link's end among them) the generation is a new one no session or link has had yet.
+static bool s_ran_out;
+static bool (*s_arm_hook)(void);
+static atomic_uint s_hide_epoch;
+// The arming whose button read is under way or still to come (0: none): it takes a press once the button has been read
+// under it (by the hook, or the button task's next read: link_pairing_button_read). Set and checked under the lock;
+// the button's read clears it without the lock, so it never waits on a hello's crypto.
+static atomic_uint s_reading_seq;
+// Whether the prompt is armed (link_pairing_confirmation_armed), stored under the lock at every change, so a display
+// that reads it while another task holds the lock gets the current state, not a stale one.
+static atomic_bool s_armed_seen;
 static bool s_initialized;
 static pairing_signer_t s_signer = PAIRING_SIGNER_UNRESOLVED;
 
@@ -149,6 +169,10 @@ static char s_session_id_b64[32];
 static char s_device_proof_b64[96];
 
 static int64_t s_deadline_us;
+// A hello that took the armed prompt over: its client_finished deadline (0: none), which every later hello keeps
+// until the prompt is armed again, so hellos never hold it unarmed past that. Kept when that session runs out (the
+// prompt may still be up); any reset but a hello's own ends it.
+static int64_t s_takeover_deadline_us;
 static uint64_t s_rx_counter;
 static uint64_t s_tx_counter;
 
@@ -183,6 +207,11 @@ static void lock_give(void) {
     if (s_lock) xSemaphoreGive(s_lock);
 }
 
+// Stores the armed state (lock held): called wherever s_state or s_confirmation_armed changes.
+static void publish_armed_locked(void) {
+    atomic_store(&s_armed_seen, s_state == PAIRING_CONFIRM_REQUIRED && s_confirmation_armed);
+}
+
 static void clear_session_locked(void) {
     mbedtls_mpi_free(&s_device_priv);
     mbedtls_ecp_point_free(&s_device_pub_point);
@@ -208,7 +237,8 @@ static void clear_session_locked(void) {
     s_tx_counter = 0;
     s_state = PAIRING_IDLE;
     s_confirmation_armed = false;
-    s_armed_us = 0;
+    atomic_store(&s_reading_seq, 0);
+    publish_armed_locked();
 }
 
 static void advance_generation_locked(void) {
@@ -224,10 +254,12 @@ static void discard_timeout_record_locked(void) {
 }
 
 static void reset_locked(void) {
+    s_takeover_deadline_us = 0;
     advance_generation_locked();
     s_crypto_generation = s_generation;
     discard_timeout_record_locked();
     clear_session_locked();
+    s_ran_out = false;
 }
 
 uint32_t link_pairing_session_generation(void) {
@@ -276,6 +308,7 @@ static bool expired_locked(void) {
     // Clear expired secrets while retaining the token so its timer can close
     // this connection. An explicit reset or another hello invalidates it.
     clear_session_locked();
+    s_ran_out = true;
     return true;
 }
 
@@ -870,7 +903,13 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
         return "error_pairing_invalid_hello";
     }
 
+    // A takeover of the armed prompt has PAIRING_CLIENT_FINISHED_TIMEOUT_US to arm it again; a later hello, before it
+    // has, keeps that deadline (passed or not).
+    bool armed_now = !expired_locked() && s_state == PAIRING_CONFIRM_REQUIRED && s_confirmation_armed;
+    int64_t takeover_deadline_us = armed_now ? esp_timer_get_time() + PAIRING_CLIENT_FINISHED_TIMEOUT_US
+                                             : s_takeover_deadline_us;
     reset_locked();
+    s_takeover_deadline_us = takeover_deadline_us;
     memcpy(s_mobile_pub, mobile_pub, sizeof(s_mobile_pub));
     memcpy(s_mobile_nonce, mobile_nonce, sizeof(s_mobile_nonce));
     // The ephemeral key and the device nonce are security draws: without a
@@ -972,10 +1011,12 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
         lock_give();
         return "error_pairing_invalid_hello";
     }
-    s_deadline_us = esp_timer_get_time() + PAIRING_CLIENT_FINISHED_TIMEOUT_US;
+    s_deadline_us = s_takeover_deadline_us ? s_takeover_deadline_us
+                                           : esp_timer_get_time() + PAIRING_CLIENT_FINISHED_TIMEOUT_US;
     s_rx_counter = 0;
     s_tx_counter = 0;
     s_state = PAIRING_WAIT_CLIENT_FINISHED;
+    publish_armed_locked();
     lock_give();
     return NULL;
 }
@@ -1050,7 +1091,9 @@ uint32_t link_pairing_handle_client_finished(void) {
     if (ok) {
         advance_generation_locked();
         s_state = PAIRING_CONFIRM_REQUIRED;
-        s_deadline_us = CONFIRM_ONE_PRESS ? 0 : esp_timer_get_time() + PAIRING_CONFIRM_TIMEOUT_US;
+        // The hello's deadline (a takeover's own) stays until confirm_required has gone out and the prompt is armed
+        // (link_pairing_arm_confirmation): a prompt that never gets there ends at it.
+        publish_armed_locked();
     }
     uint32_t generation = ok ? s_generation : 0;
     lock_give();
@@ -1064,33 +1107,130 @@ bool link_pairing_confirmation_required(void) {
     return required;
 }
 
+// The button read at once under arming seq (s_arm_hook, on this task), and only then does it take a press: a button
+// up now counts as seen up after it, so its first press confirms; one down stays a press from before. If it couldn't
+// be read now, the arming waits for the button task's next read (link_pairing_button_read), never a timeout.
+static void read_at_arming(uint32_t seq) {
+    if (!s_arm_hook || s_arm_hook()) link_pairing_button_read(seq);
+}
+
+void link_pairing_button_read(uint32_t seq) {
+    uint32_t pending = seq;
+    atomic_compare_exchange_strong(&s_reading_seq, &pending, 0);   // only an arming of seq waiting on its read
+}
+
+// A new arming's count (lock held). 0 is never one (no control's evidence starts there); it can't wrap in a
+// device's life anyway.
+static uint32_t next_confirm_seq_locked(void) {
+    uint32_t seq = atomic_fetch_add(&s_confirm_seq, 1) + 1;
+    return seq ? seq : atomic_fetch_add(&s_confirm_seq, 1) + 1;
+}
+
 bool link_pairing_arm_confirmation(uint32_t generation) {
     lock_take();
     bool ok = generation != 0 && generation == s_generation && !expired_locked()
               && s_state == PAIRING_CONFIRM_REQUIRED;
+    uint32_t seq = 0;
     if (ok) {
         s_confirmation_armed = true;
-        s_armed_us = esp_timer_get_time();
-        s_deadline_us = CONFIRM_ONE_PRESS ? 0 : s_armed_us + PAIRING_CONFIRM_TIMEOUT_US;
+        s_takeover_deadline_us = 0;   // armed again: a hello from now is a new takeover
+        s_presented = !s_late_prompt;
+        seq = next_confirm_seq_locked();   // a control seen up only before this is older
+        atomic_store(&s_reading_seq, seq);
+        s_deadline_us = CONFIRM_NO_TIMER ? 0 : esp_timer_get_time() + PAIRING_CONFIRM_TIMEOUT_US;
+        publish_armed_locked();
     }
     lock_give();
+    if (ok) read_at_arming(seq);
     return ok;
+}
+
+// Asked on every display frame: never waits on the lock (a hello's crypto holds it); while it's held, the state stored
+// at its last change stands. Presses are decided under the lock, never from this.
+bool link_pairing_confirmation_armed(void) {
+    if (s_lock && !xSemaphoreTake(s_lock, 0)) return atomic_load(&s_armed_seen);
+    bool armed = !expired_locked() && s_state == PAIRING_CONFIRM_REQUIRED && s_confirmation_armed;
+    lock_give();
+    return armed;
+}
+
+void link_pairing_set_late_prompt(void) {
+    s_late_prompt = true;
+}
+
+void link_pairing_set_arm_hook(bool (*hook)(void)) {
+    s_arm_hook = hook;
+}
+
+uint32_t link_pairing_prompt_epoch(void) {
+    return atomic_load(&s_hide_epoch);   // lock-free: a display frame never waits on a hello's crypto
+}
+
+void link_pairing_prompt_presented_at(uint32_t epoch) {
+    lock_take();
+    bool now = !s_presented && s_confirmation_armed && s_state == PAIRING_CONFIRM_REQUIRED && !expired_locked()
+               && epoch == atomic_load(&s_hide_epoch);   // nothing hid it since the display saw it on show
+    uint32_t seq = 0;
+    if (now) {
+        s_presented = true;
+        seq = next_confirm_seq_locked();   // a control seen up only while it was drawing is older
+        atomic_store(&s_reading_seq, seq);
+    }
+    lock_give();
+    if (now) read_at_arming(seq);
+}
+
+void link_pairing_prompt_presented(void) {
+    link_pairing_prompt_presented_at(link_pairing_prompt_epoch());
+}
+
+void link_pairing_prompt_hidden(void) {
+    lock_take();
+    atomic_fetch_add(&s_hide_epoch, 1);
+    if (s_late_prompt) s_presented = false;   // presented again, as a new arming, once it's back on the panel
+    lock_give();
+}
+
+uint32_t link_pairing_confirm_seq(void) {
+    return atomic_load(&s_confirm_seq);
 }
 
 void link_pairing_disarm_confirmation(uint32_t generation) {
     lock_take();
     if (generation != 0 && generation == s_generation) s_confirmation_armed = false;
+    publish_armed_locked();
     lock_give();
 }
 
-uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us) {
+// A press seen up under the showing of the prompt waiting now (lock held).
+static bool press_fresh_locked(uint32_t up_seq) {
+    return !expired_locked() && s_state == PAIRING_CONFIRM_REQUIRED && s_confirmation_armed && s_presented
+           && !atomic_load(&s_reading_seq) && up_seq == atomic_load(&s_confirm_seq);
+}
+
+uint32_t link_pairing_dismiss_session(uint32_t up_seq) {
     lock_take();
-    bool ok = !expired_locked() && s_state == PAIRING_CONFIRM_REQUIRED
-              && s_confirmation_armed && (CONFIRM_ONE_PRESS || pressed_after_us >= s_armed_us);
+    uint32_t generation = 0;
+    if (press_fresh_locked(up_seq)) {
+        generation = s_generation;
+    } else if ((s_state == PAIRING_WAIT_CLIENT_FINISHED || (s_state == PAIRING_IDLE && s_ran_out)) && up_seq != 0
+               && up_seq == atomic_load(&s_confirm_seq)) {
+        // No showing armed: a takeover's hello still answered, or its session ran out with its link up. Never the
+        // idle state after a reset: once the link has ended, that generation is the next phone's.
+        generation = s_generation;
+    }
+    lock_give();
+    return generation;
+}
+
+uint32_t link_pairing_confirm_active_session(uint32_t up_seq) {
+    lock_take();
+    bool ok = press_fresh_locked(up_seq);
     if (ok) {
         advance_generation_locked();
         s_state = PAIRING_READY;
         s_deadline_us = esp_timer_get_time() + PAIRING_TIMEOUT_US;
+        publish_armed_locked();
     }
     uint32_t generation = ok ? s_generation : 0;
     lock_give();
@@ -1110,6 +1250,7 @@ uint32_t link_pairing_mark_provisioning_active(void) {
         advance_generation_locked();
         s_state = PAIRING_PROVISIONING;
         s_deadline_us = esp_timer_get_time() + PAIRING_PROVISIONING_TIMEOUT_US;
+        publish_armed_locked();
     }
     uint32_t generation = s_state == PAIRING_PROVISIONING ? s_generation : 0;
     lock_give();

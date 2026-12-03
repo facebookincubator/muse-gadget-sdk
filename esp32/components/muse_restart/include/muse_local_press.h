@@ -35,7 +35,9 @@
  *   - What can't be asked: an upload's first chunk that names no whole-image SHA-256, and a chunk with no upload
  *     started on its link, get rc 11 and no prompt (a press would have no image to bind to).
  *   - The press: the gadget's own key while the prompt shows (muse_input.c, main/button.c), or a touch board's
- *     Confirm (muse_ui.c). A press at any other time never counts (nobody in range can wait for the owner's touch).
+ *     Confirm (muse_ui.c). A press at any other time never counts (nobody in range can wait for the owner's touch),
+ *     nor does one whose key or touch was last seen up before this prompt was on show (an order check, no clock:
+ *     muse_local_press_shown).
  *   - Bound: a press on a prompt an upload started binds to that upload (its length and SHA-256) for
  *     MUSE_UPDATE_BOUND_MS, across link drops. Within it the same upload starts again or resumes on any link with no
  *     new prompt, and the link that carries it goes on: its chunks, the state write that stages it, an erase or the
@@ -121,11 +123,23 @@ static inline bool muse_local_press_bound(muse_update_ident_t *id)
     (void)id;
     return false;
 }
-static inline bool muse_local_press_note(const char *what)
+static inline bool muse_local_press_note(const char *what, uint32_t up_seq)
 {
     (void)what;
+    (void)up_seq;
     return false;
 }
+static inline bool muse_local_press_on_show(void) { return false; }
+static inline uint32_t muse_local_press_prompt_gen(void) { return 0; }
+static inline void muse_local_press_shown(uint32_t gen, uint32_t seq)
+{
+    (void)gen;
+    (void)seq;
+}
+static inline uint32_t muse_local_press_seq(void) { return 0; }
+static inline void muse_local_press_light_shown(uint32_t gen) { (void)gen; }
+static inline void muse_local_press_set_sampler(void (*sample_now)(void)) { (void)sample_now; }
+static inline void muse_local_press_set_showing(uint32_t (*showing)(void)) { (void)showing; }
 static inline void muse_local_press_cancel(const char *what) { (void)what; }
 static inline bool muse_local_press_console(const char *line)
 {
@@ -147,8 +161,30 @@ muse_update_answer_t muse_local_press_ask(const muse_update_req_t *req);
 /* The upload the press binds to, if any (for slot_ok). Any task. */
 bool muse_local_press_bound(muse_update_ident_t *id);
 /* A real press on the gadget (what: for the log): confirms the update if the prompt shows (and, with a set_shown
- * surface, is on show) and no passcode lock holds; else nothing (false). */
-bool muse_local_press_note(const char *what);
+ * surface, is on show) and no passcode lock holds, and its key was seen up once this prompt was on show: up_seq is the
+ * showing (muse_local_press_shown's count) read before the key was last seen up, never when the press was reported;
+ * else nothing (false). */
+bool muse_local_press_note(const char *what, uint32_t up_seq);
+/* The prompt shows and its surface has it on show: a press now is the prompt's, confirming or too early. Any task. */
+bool muse_local_press_on_show(void);
+/* The prompts, counted: a new one each time a prompt starts. Any task. */
+uint32_t muse_local_press_prompt_gen(void);
+/* The surface that draws the prompt has prompt gen on show, as of showing seq, once it's there (the Muse UI: its card's
+ * frame on the panel, a showing it counts with the setup prompt's, muse_link_showing_new). A press counts only if its
+ * key was seen up at that showing or later. Any task. */
+void muse_local_press_shown(uint32_t gen, uint32_t seq);
+/* On a board without the Muse UI: the status light's showings, for its key's reads (main/button.c reads it before
+ * each), and the light's confirm pattern for prompt gen coming on show (a new showing; the key reads at once). With
+ * no surface at all, a prompt is on show as it starts. Any task. */
+uint32_t muse_local_press_seq(void);
+void muse_local_press_light_shown(uint32_t gen);
+/* The key's reader (main/button.c): reads it now as a showing begins, before the showing takes a press, so a key up
+ * then counts as seen up for it. */
+void muse_local_press_set_sampler(void (*sample_now)(void));
+/* A board whose keys read the Muse prompt's showings and that draws no update prompt (the e-paper UI): each showing
+ * of an update prompt is a new one in that count, with the keys read under it (muse_link_showing_add), in place of
+ * the status light's count, so a key's up_seq and the prompt's showing come from one counter. */
+void muse_local_press_set_showing(uint32_t (*showing)(void));
 /* The user cancels the prompt on the gadget: the next change is rc 11. */
 void muse_local_press_cancel(const char *what);
 /* The wired console's update.arm (the USB or UART line readers only, never the Nordic UART or the bench): this link
@@ -167,8 +203,7 @@ bool muse_local_press_prompting(void);
 void muse_local_press_set_ui(bool (*locked)(void), void (*wake)(bool locked));
 /* The prompt is on show now: the Muse UI's update card (drawn, nothing over it), or the status light's confirm
  * pattern (not while a voice state takes the ring). A press counts only then (a view over the card must not turn
- * its exit key into the confirm). NULL (no light, no Muse UI): every press during the prompt counts, as before.
- * Any task. */
+ * its exit key into the confirm). NULL (no light, no Muse UI): the prompt is on show as it starts. Any task. */
 void muse_local_press_set_shown(bool (*shown)(void));
 #endif
 

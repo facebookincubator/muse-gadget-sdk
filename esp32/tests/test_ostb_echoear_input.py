@@ -58,13 +58,14 @@ static int link_state;
 static int lv_event_get_code(lv_event_t *e) { return *e; }
 __attribute__((unused)) static int muse_link_state(void) { return link_state; }
 #define muse_board (&board)
-static bool muse_link_talk_press(void) { if (pending_pair) { confirmed++; return true; } return false; }
-static bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) { (void)released_us; (void)down_seq; return muse_link_talk_press(); }
-static uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-before-the-prompt rule: test_pairing_fresh_press */
+static bool link_press(void) { if (pending_pair) { confirmed++; return true; } return false; }
+/* The press-before-the-prompt rule: test_pairing_fresh_press. */
+static bool muse_link_confirm_press(uint32_t up_seq) { (void)up_seq; return link_press(); }
+static bool muse_link_confirm_key_press(uint32_t up_seq) { (void)up_seq; return link_press(); }
+__attribute__((unused)) static uint32_t muse_link_prompt_seq(void) { return 0; }
+static uint32_t muse_input_touch_press_seq(void) { return 0; }
 static atomic_uint s_touch_down_seq;
-static uint32_t s_down_seq;
-static bool muse_link_confirm_key_press(void) { if (pending_pair) { confirmed++; return true; } return false; }
-static int64_t s_talk_released_us;
+static uint32_t s_up_seq;
 static bool muse_state_asleep(void) { return false; }
 static bool muse_menu_is_open(void) { return false; }
 #define MUSE_PASS_WHY_TALK 2

@@ -37,6 +37,28 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool (*s_locked)(void);
 static void (*s_wake)(bool locked);
 static bool (*s_shown)(void);   /* the Muse UI's card on show; NULL: no Muse UI (every prompted press counts) */
+/* The prompts, counted as each starts, and the showing that put the current one on show (muse_local_press_shown): a
+ * press counts only if its key was seen up at that showing or later. s_seq: the status light's showings. */
+static uint32_t s_gen, s_shown_gen, s_shown_seq, s_seq;
+static bool s_shown_any;
+static void (*s_sampler)(void);
+static uint32_t (*s_showing)(void);   /* muse_local_press_set_showing: the keys' own count, else s_seq */
+
+/* A new showing, its keys read under it (the sampler) before it takes a press. */
+static uint32_t new_showing(void)
+{
+    uint32_t (*showing)(void) = s_showing;
+    if (showing) {
+        return showing();
+    }
+    portENTER_CRITICAL(&s_mux);
+    uint32_t seq = ++s_seq;
+    portEXIT_CRITICAL(&s_mux);
+    if (s_sampler) {
+        s_sampler();   /* the key reads now: one up now was seen up for this showing */
+    }
+    return seq;
+}
 
 static int64_t now_ms(void)
 {
@@ -68,8 +90,14 @@ muse_update_answer_t muse_local_press_ask(const muse_update_req_t *req)
     bool was = muse_local_press_core_prompting(&s_w, now);
     muse_update_answer_t a = muse_local_press_core_ask(&s_w, now, lock, req);
     bool on = muse_local_press_core_prompting(&s_w, now);
+    bool started = a == MUSE_UPDATE_ASKING && !was && on;
+    bool unshown = started && !s_shown;
+    uint32_t gen = started ? ++s_gen : s_gen;   /* a new prompt: a press counts once this one is on show */
     portEXIT_CRITICAL(&s_mux);
-    if (a == MUSE_UPDATE_ASKING && !was && on) {   /* a prompt that just started (not one the re-arm limit holds) */
+    if (unshown) {
+        muse_local_press_shown(gen, new_showing());   /* nothing draws it: on show as it starts */
+    }
+    if (started) {   /* a prompt that just started (not one the re-arm limit holds) */
         void (*wake)(bool) = s_wake;
         if (wake) {
             wake(lock);   /* the screen up: the confirm card, or the keypad first */
@@ -99,7 +127,7 @@ void muse_local_press_forget(void)
     ESP_LOGI(TAG, "Forget: the update's binding and confirmations end");
 }
 
-bool muse_local_press_note(const char *what)
+bool muse_local_press_note(const char *what, uint32_t up_seq)
 {
     bool (*shown)(void) = s_shown;
     if (shown && !shown()) {
@@ -107,12 +135,65 @@ bool muse_local_press_note(const char *what)
     }
     bool lock = locked();
     portENTER_CRITICAL(&s_mux);
-    bool ok = muse_local_press_core_note(&s_w, now_ms(), lock);
+    /* Seen up at the showing that put this prompt on show, or later: never one only before it (a press under way,
+     * debouncing or reported late when it showed, or one begun on another card or an earlier prompt). */
+    bool fresh = s_shown_any && s_shown_gen == s_gen && (int32_t)(up_seq - s_shown_seq) >= 0;
+    bool ok = fresh && muse_local_press_core_note(&s_w, now_ms(), lock);
     portEXIT_CRITICAL(&s_mux);
     if (ok) {
         ESP_LOGI(TAG, "the update is confirmed (%s): bound to its upload for %d s", what, MUSE_UPDATE_BOUND_MS / 1000);
+    } else if (!fresh) {
+        ESP_LOGI(TAG, "a press that began before the update prompt was on show (%s): it confirms nothing", what);
     }
     return ok;
+}
+
+bool muse_local_press_on_show(void)
+{
+    bool (*shown)(void) = s_shown;
+    return muse_local_press_prompting() && (!shown || shown());
+}
+
+uint32_t muse_local_press_prompt_gen(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    uint32_t gen = s_gen;
+    portEXIT_CRITICAL(&s_mux);
+    return gen;
+}
+
+void muse_local_press_shown(uint32_t gen, uint32_t seq)
+{
+    portENTER_CRITICAL(&s_mux);
+    if (gen == s_gen) {
+        s_shown_gen = gen;
+        s_shown_seq = seq;
+        s_shown_any = true;
+    }
+    portEXIT_CRITICAL(&s_mux);
+}
+
+uint32_t muse_local_press_seq(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    uint32_t seq = s_seq;
+    portEXIT_CRITICAL(&s_mux);
+    return seq;
+}
+
+void muse_local_press_light_shown(uint32_t gen)
+{
+    muse_local_press_shown(gen, new_showing());
+}
+
+void muse_local_press_set_sampler(void (*sample_now)(void))
+{
+    s_sampler = sample_now;
+}
+
+void muse_local_press_set_showing(uint32_t (*showing)(void))
+{
+    s_showing = showing;
 }
 
 void muse_local_press_cancel(const char *what)

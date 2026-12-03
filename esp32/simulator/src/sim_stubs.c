@@ -190,13 +190,13 @@ static bool sim_prompt_up(void)
 {
     return g_sim_reconfirm || muse_link_state() == MUSE_LINK_CONFIRM;
 }
-bool muse_link_confirm_key_press(void)
+bool muse_link_confirm_key_press(uint32_t up_seq)
 {
     if (!sim_prompt_up()) {
         return false;
     }
-    if (!muse_link_prompt_armed()) {
-        return true;   /* not on show yet: the press confirms nothing (muse_link.c) */
+    if (!muse_link_prompt_armed() || up_seq != muse_link_prompt_seq()) {
+        return true;   /* not on show yet, or seen up only before it showed: it confirms nothing (muse_link.c) */
     }
     printf("@confirm\n");
     return true;

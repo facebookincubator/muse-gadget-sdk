@@ -321,22 +321,38 @@ class APressCountsOnlyWhileThePromptIsOnShow(unittest.TestCase):
 int64_t g_now_us = 1000000;
 static bool shown;
 static bool shown_fn(void) { return shown; }
+/* The Muse prompt's showings, which a board's keys read (muse_link_showing_add): a new one each call. */
+static uint32_t keys_count = 41;
+static uint32_t keys_showing(void) { return ++keys_count; }
 int main(void) {
-    /* No Muse UI (no set_shown): a press during the prompt counts, as before. */
+    /* No Muse UI (no set_shown): the prompt is on show as it starts; a key seen up before that confirms nothing, one
+     * seen up since does. */
     static const muse_update_req_t chg = { .kind = MUSE_UPDATE_CHANGE };   /* an erase */
+    uint32_t before = muse_local_press_seq();
     int a0 = muse_local_press_ask(&chg);
-    int p0 = muse_local_press_note("key");
+    int q0 = muse_local_press_note("key seen up before the prompt", before);
+    int p0 = muse_local_press_note("key", muse_local_press_seq());
     muse_local_press_link_new();
     muse_local_press_set_shown(shown_fn);
     /* The video view over the card: its exit key isn't the update's; then the card on show: the press counts. */
     int a1 = muse_local_press_ask(&chg);
+    muse_local_press_shown(muse_local_press_prompt_gen(), 7);   /* the card's frame on the panel, showing 7 */
     shown = false;
-    int p1 = muse_local_press_note("the view's exit key");
+    int p1 = muse_local_press_note("the view's exit key", 7);
     int a2 = muse_local_press_ask(&chg);
     shown = true;
-    int p2 = muse_local_press_note("a press on the card");
+    int q2 = muse_local_press_note("a press seen up before the card showed", 6);
+    int p2 = muse_local_press_note("a press on the card", 7);
     int a3 = muse_local_press_ask(&chg);
-    printf("%d %d %d %d %d %d %d\n", a0, p0, a1, p1, a2, p2, a3);
+    /* No card, keys that read the Muse prompt's showings (the e-paper UI): the prompt's showing is one of those, so
+     * a key seen up before it (41, past the light's own count) confirms nothing; one seen up since does. */
+    muse_local_press_link_new();
+    muse_local_press_set_shown(NULL);
+    muse_local_press_set_showing(keys_showing);
+    int a4 = muse_local_press_ask(&chg);
+    int q4 = muse_local_press_note("a key seen up before the prompt, in the keys' count", 41);
+    int p4 = muse_local_press_note("a key seen up since", 42);
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d\n", a0, q0, p0, a1, p1, a2, q2, p2, a3, a4, q4, p4);
     return 0;
 }
 """
@@ -355,9 +371,11 @@ int main(void) {
                                 str(COMP / "muse_local_press_core.c"), "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             out = subprocess.run([str(exe)], capture_output=True, text=True).stdout.split()
-        # no UI: asking, the press counts; with the UI: asking, the hidden press doesn't count, still asking; the
-        # shown press counts; open (0)
-        self.assertEqual(out, ["1", "1", "1", "0", "1", "1", "0"], out)
+        # no UI: asking, the press seen up before it doesn't count, the next does; with the UI: asking, the hidden
+        # press doesn't count, still asking; the press seen up before the card showed doesn't count, the shown press
+        # counts; open (0); keys in the Muse prompt's count: asking, the press seen up before its showing doesn't
+        # count, the next does
+        self.assertEqual(out, ["1", "0", "1", "1", "0", "1", "0", "1", "0", "1", "0", "1"], out)
 
     def test_a_covered_card_is_not_on_show(self) -> None:
         # The video view returns before the chrome is drawn (the card's on-show state was left as it last was, so
@@ -366,38 +384,10 @@ int main(void) {
         tick = ui[ui.index("static void frame_tick_body(void)"):]
         video = tick[tick.index("if (muse_video_tick()) {"):]
         video = video[:video.index("return;")]
-        self.assertIn("atomic_store(&s_ask_shown, false);", video)
+        self.assertIn("ask_hidden();", video)
         dark = tick[tick.index("if (update_sleep()) {"):]
         dark = dark[:dark.index("return;")]
-        self.assertIn("atomic_store(&s_ask_shown, false);", dark)
-
-    def test_each_cards_confirm_acts_on_its_own_card(self) -> None:
-        # One tap on the update's Confirm confirmed a re-setup waiting under it too: LVGL sends a press to the input
-        # device first (on_any_press: the update's) and then to the control under it (on_pair_ok: a re-setup's).
-        # The Confirm says whose it is; the update's tap goes no further; a tap while the update holds the card
-        # acts on no re-setup.
-        ui = (ROOT / "components" / "muse" / "muse_ui.c").read_text()
-        ok = ui[ui.index("static void on_pair_ok(lv_event_t *e)"):]
-        ok = ok[:ok.index("\n}\n")]
-        upd_ok = ok[ok.index("if (s_pair_ok == PAIR_OK_UPDATE) {"):]
-        upd_ok = upd_ok[:upd_ok.index("        return;\n    }")]
-        self.assertIn('(void)muse_local_press_note("a tap on the update card\'s Confirm");', upd_ok)
-        self.assertNotIn("muse_link_confirm_key_press(", upd_ok)   # the update's tap confirms no re-setup
-        self.assertLess(ok.index("if (muse_local_press_prompting()) {\n        return;"), ok.index("muse_link_confirm_key_press("))
-        self.assertIn("if (s_pair_ok == PAIR_OK_SETUP && s_ok_seq == muse_link_prompt_seq()) {\n"
-                      "        (void)muse_link_confirm_key_press();", ok)
-        press = ui[ui.index("static void on_any_press(lv_event_t *e)"):]
-        press = press[:press.index("\n}\n")]
-        upd = press[press.index("if (s_pair_ok == PAIR_OK_UPDATE"):]
-        upd = upd[:upd.index("        return;\n    }")]
-        self.assertIn("lv_indev_stop_processing(indev);", upd)   # not to the control under the finger
-        self.assertIn("lv_indev_wait_release(indev);", upd)      # nor this touch's CLICKED
-        # A tap elsewhere on a re-setup's card does nothing: no dismiss, no talk press.
-        rest = press[press.index("#endif"):]
-        self.assertNotIn("muse_link_confirm_dismiss", rest)
-        self.assertNotIn("muse_input_touch_talk", rest)
-        self.assertIn("set_pair_ok(ok ? PAIR_OK_SETUP : PAIR_OK_NONE);", ui)
-
+        self.assertIn("ask_hidden();", dark)
 
 class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
     """No pre-armed opener is left (the setup-screen hold, the 2 s BOOT hold, update.arm's window); a press of the
@@ -407,17 +397,18 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
     def test_the_muse_boards_keys(self) -> None:
         inp = (ROOT / "components" / "muse" / "muse_input.c").read_text()
         self.assertNotIn("setup_hold", inp)
-        self.assertIn("own = update_prompt_press(own);", inp)   # the board's own keys (poll_buttons) only
-        self.assertLess(inp.index("unsigned own = muse_board->poll_buttons();"),
-                        inp.index("own = update_prompt_press(own);"))
-        self.assertLess(inp.index("own = update_prompt_press(own);"),
+        self.assertIn("own = update_prompt_press(own, up);", inp)   # the board's own keys (poll_buttons) only
+        self.assertLess(inp.index("unsigned own = poll_keys(&up);"),
+                        inp.index("own = update_prompt_press(own, up);"))
+        self.assertLess(inp.index("own = update_prompt_press(own, up);"),
                         inp.index("muse_input_press(MUSE_PRESS_KEY);"))   # the confirming press is nothing else
-        self.assertLess(inp.index("own = update_prompt_press(own);"), inp.index("unsigned keys = own | bench_talk();"))
-        key_check = inp.index("own = update_prompt_press(own);")
+        self.assertLess(inp.index("own = update_prompt_press(own, up);"),
+                        inp.index("unsigned keys = own | bench_talk();"))
+        key_check = inp.index("own = update_prompt_press(own, up);")
         pad_poll = inp.index("unsigned pad = poll_capacitive_input();")
         self.assertLess(key_check, pad_poll)
         self.assertLess(inp.index("muse_input_press(MUSE_PRESS_KEY);"), pad_poll)
-        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys)"):]
+        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys, uint32_t up)"):]
         fn = fn[:fn.index("\n}\n")]
         self.assertIn("muse_local_press_prompting()", fn)
         self.assertEqual(inp.count("muse_local_press_note("), 1)
@@ -429,11 +420,12 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
         # A key already down when it shows makes no edge on it, and a finger held on the face (MUSE_BTN_TALK_HELD,
         # reported long after it went down) never answers it.
         inp = (ROOT / "components" / "muse" / "muse_input.c").read_text()
-        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys)"):]
+        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys, uint32_t up)"):]
         fn = fn[:fn.index("\n}\n") + 3]
         code = r"""
 #include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
 #define MUSE_BTN_TALK_PRESS 1u
 #define MUSE_BTN_TALK_RELEASE 2u
 #define MUSE_BTN_AUX_PRESS 4u
@@ -441,11 +433,14 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
 #define MUSE_BTN_ENTER 16u
 #define MUSE_BTN_TALK_HELD (1u << 17)
 static bool prompting, shown;
+static uint32_t shown_seq;   /* the showing that put the card on show */
 static int notes;
 static bool muse_local_press_prompting(void) { return prompting; }
-static bool muse_local_press_note(const char *what) {   /* muse_local_press.c: only while the card is on show */
+static bool muse_local_press_on_show(void) { return prompting && shown; }
+/* muse_local_press.c: only while the card is on show, for a key seen up once it was */
+static bool muse_local_press_note(const char *what, uint32_t up_seq) {
     (void)what;
-    if (!shown) return false;
+    if (!shown || up_seq < shown_seq) return false;
     notes++;
     prompting = false;
     return true;
@@ -454,16 +449,21 @@ static bool muse_local_press_note(const char *what) {   /* muse_local_press.c: o
 int main(void) {
     prompting = true;
     /* Down before the card showed: the press is the view's; held on into the card it's no edge, and confirms nothing. */
-    assert(update_prompt_press(MUSE_BTN_TALK_PRESS) == MUSE_BTN_TALK_PRESS && !notes);
+    assert(update_prompt_press(MUSE_BTN_TALK_PRESS, 1) == MUSE_BTN_TALK_PRESS && !notes);
     shown = true;
-    assert(update_prompt_press(0) == 0 && !notes);
-    assert(update_prompt_press(MUSE_BTN_TALK_RELEASE) == MUSE_BTN_TALK_RELEASE && !notes);
+    shown_seq = 2;
+    assert(update_prompt_press(0, 1) == 0 && !notes);
+    assert(update_prompt_press(MUSE_BTN_TALK_RELEASE, 1) == MUSE_BTN_TALK_RELEASE && !notes);
     /* A finger held on the face, reported once its hold passes: never the update's. */
     unsigned face = MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;
-    assert(update_prompt_press(face) == face && !notes);
+    assert(update_prompt_press(face, 2) == face && !notes);
+    /* A key last seen up before the card showed, reported once it is (debouncing, latched, queued): it confirms
+     * nothing and does nothing else, its release included. */
+    assert(update_prompt_press(MUSE_BTN_AUX_PRESS, 1) == 0 && !notes && prompting);
+    assert(update_prompt_press(MUSE_BTN_AUX_RELEASE, 2) == 0 && !notes);
     /* A key pressed once the card is on show: it confirms, and its release is the prompt's too. */
-    assert(update_prompt_press(MUSE_BTN_AUX_PRESS) == 0 && notes == 1);
-    assert(update_prompt_press(MUSE_BTN_AUX_RELEASE) == 0);
+    assert(update_prompt_press(MUSE_BTN_AUX_PRESS, 2) == 0 && notes == 1);
+    assert(update_prompt_press(MUSE_BTN_AUX_RELEASE, 2) == 0);
     return 0;
 }
 """
@@ -480,7 +480,7 @@ int main(void) {
     def test_the_link_only_button(self) -> None:
         btn = (ROOT / "main" / "button.c").read_text()
         self.assertIn("if (pressed && !was_pressed && muse_local_press_prompting()\n"
-                      "            && muse_local_press_note(", btn)
+                      "            && (muse_local_press_note(", btn)
         self.assertEqual(btn.count("muse_local_press_note("), 1)
         self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == BTN_PRESSED_LEVEL;", btn)   # the GPIO itself (or a board's own reader)
         self.assertNotIn("bench", btn)

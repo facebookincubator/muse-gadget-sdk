@@ -79,12 +79,24 @@ typedef int portMUX_TYPE;
 #endif
 static inline unsigned uxTaskPriorityGet(TaskHandle_t t) { (void)t; return 5; }
 TickType_t xTaskGetTickCount(void);
+/* The input task's wait between polls (poll_wait): a poll period, as vTaskDelay's; no notification arrives here. */
+static inline uint32_t ulTaskNotifyTake(int clear, TickType_t ticks)
+{
+    (void)clear;
+    vTaskDelay((int)ticks);
+    return 0;
+}
 BaseType_t xTaskCreate(void (*)(void *), const char *, unsigned, void *, unsigned, TaskHandle_t *);
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*)(void *), const char *, unsigned, void *, unsigned,
                                        TaskHandle_t *, int, unsigned);
 SemaphoreHandle_t xSemaphoreCreateMutex(void);
 int xSemaphoreTake(SemaphoreHandle_t, TickType_t);
 int xSemaphoreGive(SemaphoreHandle_t);
+/* The input task's poll lock (muse_input.c): one task here, never held elsewhere. */
+typedef struct { int unused; } StaticSemaphore_t;
+static inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutexStatic(StaticSemaphore_t *b) { return b; }
+static inline int xSemaphoreTakeRecursive(SemaphoreHandle_t s, TickType_t t) { (void)s; (void)t; return 1; }
+static inline int xSemaphoreGiveRecursive(SemaphoreHandle_t s) { (void)s; return 1; }
 int64_t esp_timer_get_time(void);
 void esp_restart(void);
 /* muse_stack.h: plain tasks on the host. */
@@ -112,14 +124,16 @@ static inline void muse_wdt_feed(muse_wdt_user_t u)
 static int test_local_presses __attribute__((unused));
 static bool test_update_prompt __attribute__((unused));
 static inline bool muse_local_press_prompting(void) { return test_update_prompt; }
-static inline bool muse_local_press_note(const char *w)
+static inline bool muse_local_press_note(const char *w, uint32_t up_seq)
 {
     (void)w;
+    (void)up_seq;   /* the prompt is on show from the start here */
     if (!test_update_prompt) return false;
     test_local_presses++;
     test_update_prompt = false;
     return true;
 }
+static inline bool muse_local_press_on_show(void) { return test_update_prompt; }
 static inline bool muse_local_press_console(const char *line) { (void)line; return false; }
 /* muse_bootguard.h: never SAFE here (SAFE never runs the voice or input code under test); the
  * consoles' SAFE words aren't in these harnesses' scripts. */

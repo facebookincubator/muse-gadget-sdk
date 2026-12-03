@@ -225,6 +225,16 @@ int main(void) {
     memcpy(want, s_oled_fb, sizeof(want));
     assert(memcmp(got, want, sizeof(got)) == 0);
 
+    /* An update's prompt with the cue has its own words: never the setup prompt's. */
+    reset_tx();
+    assert(oled_show_update_prompt() && g_tx_count == 1 + OLED_XFER_PAGES);
+    memcpy(got, s_oled_fb, sizeof(got));
+    memset(s_oled_fb, 0, sizeof(s_oled_fb));
+    oled_draw_line(0, "Press BOOT", 10);
+    oled_draw_line(1, "to update", 9);
+    assert(memcmp(got, s_oled_fb, sizeof(got)) == 0);
+    assert(oled_show_state(LED_STATE_PAIRING_CONFIRM_REQUIRED) && strcmp(s_oled_status, "Press BOOT to confirm") == 0);
+
     /* Every state has words, and they fit the screen's two status lines. */
     for (int st = LED_STATE_BOOT; st <= LED_STATE_ERROR; st++) {
         const char *label = OLED_LABELS[st];
@@ -266,12 +276,170 @@ int main(void) {
         for (int x = 0; x < OLED_WIDTH; x++) assert(!lit(s_oled_fb, x, y));
     }
 
-    /* A first setup's confirmation and a re-setup's alike: one press. */
-    oled_show_state(LED_STATE_PAIRING_CONFIRM_REQUIRED);
+    /* A first setup's confirmation and a re-setup's alike: one press, once its words are on the panel (the prompt
+     * takes its press only then): not while the writes fail, at once when they go through. */
+    reset_tx();
+    assert(oled_show_state(LED_STATE_BOOT));
+    g_fail_from = 0;
+    assert(!oled_show_state(LED_STATE_PAIRING_CONFIRM_REQUIRED));
     assert(strcmp(s_oled_status, "Press BOOT to confirm") == 0);
+    reset_tx();
+    assert(oled_show_state(LED_STATE_PAIRING_CONFIRM_REQUIRED));
     puts("ok");
     return 0;
 }
+"""
+
+
+# The confirm cue on a light (led_status.c's breathe_cue, cue_lit, cue_covered) with the light and Link faked: each
+# prompt takes its press from the cue's first visible output (the first step that isn't dark, written, in either half
+# of a breath), never on a failed write; a voice or volume frame over it, or a write that fails once it shows, hides
+# it, and the cue's next output shows it as a new showing.
+CUE_HARNESS = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef struct { uint8_t r, g, b; } rgb_t;
+static const rgb_t COLOR_OFF = {0, 0, 0};
+typedef unsigned TickType_t;
+#define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
+/* The light: each write, and whether writes fail. */
+static bool fail;
+static int lit_writes;
+#ifndef XVF3800_RING
+static bool led_hw_set_color(rgb_t c) {
+    if (fail) return false;
+    lit_writes += c.r || c.g || c.b;
+    return true;
+}
+#endif
+/* Link and the update's prompt (link_pairing.c, muse_local_press.c), modelled: an arming per presentation, a hiding
+ * undoes it; the update's showings. */
+static bool presented;
+static int armings, update_showings;
+static void link_pairing_prompt_presented(void) { armings += !presented; presented = true; }
+static void link_pairing_prompt_hidden(void) { presented = false; }
+static uint32_t muse_local_press_prompt_gen(void) { return 1; }
+static void muse_local_press_light_shown(uint32_t gen) { (void)gen; update_showings++; }
+/* The steps' waits: what was shown before each, and the wait after which the writes go through again. A panel that
+ * scans its frame buffer scans it once per step here. */
+static int delays, armed_at = -1, armings_before, recover_at = -1;
+static volatile uint32_t s_lcd_scans;
+static void vTaskDelay(TickType_t t) {
+    (void)t;
+    if (armings > armings_before && armed_at < 0) armed_at = delays;
+    if (++delays == recover_at) fail = false;
+    s_lcd_scans++;
+}
+@LCD@
+@SCANS@
+@CUE@
+@DIM@
+static const rgb_t BLUE = {0, 0, 80};
+/* The breath's first step that isn't dark: on a status screen, the first whose bar colour isn't black once encoded.
+ * On a panel that scans its frame buffer, the cue shows two scans (here two steps) later. */
+#ifndef FIRST_LIT
+#define FIRST_LIT 1
+#endif
+#ifndef SCAN_STEPS
+#define SCAN_STEPS 0
+#endif
+static void reset(void) { delays = lit_writes = 0; armed_at = recover_at = -1; armings_before = armings; fail = false; }
+int main(void) {
+    s_cue_setup = s_cue_update = true;
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 1 && update_showings == 1 && armed_at == FIRST_LIT);   /* at the first step that isn't dark */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 1 && update_showings == 1);                    /* the same showing, breathing on */
+    cue_covered();                                                    /* the volume takes the light */
+    assert(!presented && !s_prompt_shown);
+    reset();
+    fail = true;                                                      /* the light's writes fail: nothing shows */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 1 && update_showings == 1 && !lit_writes);
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);                                 /* back: a new showing at its first output */
+    assert(armings == 2 && update_showings == 2 && armed_at == FIRST_LIT);
+    cue_covered();
+    reset();
+    fail = true; recover_at = 30;                                     /* the rising half's writes fail, then work */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 3 && update_showings == 3 && armed_at == 30 + SCAN_STEPS);   /* the falling half's first output */
+    fail = true;                         /* on show, the next breath's writes fail from its dark first step: maybe dark */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(!presented && !s_prompt_shown && armings == 3 && update_showings == 3);   /* off show */
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);                    /* the writes work again: a new showing */
+    assert(armings == 4 && update_showings == 4 && armed_at == FIRST_LIT);
+#ifdef XVF3800_RING
+    cue_covered();
+    reset();
+    s_ring_powered = false; power_from = 5;                           /* the XMOS booting: no ring power until then */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 5 && armed_at == 5 && lit_writes > 5);          /* colours taken before it showed nothing */
+    cue_covered();
+    rgb_t voice[RING_LEDS] = {{0, 80, 0}};
+    assert(ring_show(voice) && effect == XVF3800_LED_RING);          /* a voice frame's ring takes the light */
+    reset();
+    effect_from = 12;                                                 /* the switch back to one colour fails till then */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 6 && armed_at == 12);
+#endif
+    /* Two prompts, one cue: the one whose cue is up keeps it; the other waits unshown (a press under the cue is never
+     * its) and gets the cue, a new showing, once that one is over. Asking at once: the update's. */
+    cue_covered();
+    s_cue_setup = s_cue_update = false;
+    int a = armings, u = update_showings;
+    cue_take(true, false);                                            /* the setup prompt */
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == a + 1 && update_showings == u && presented);
+    cue_take(true, true);                                             /* an update asks meanwhile */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(update_showings == u && !s_prompt_shown && armings == a + 1);   /* still the setup's */
+    cue_take(false, true);                                            /* the setup's over */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(update_showings == u + 1 && s_prompt_shown);               /* the update's, a new showing */
+    presented = false;
+    cue_take(true, true);                                             /* a setup asks meanwhile */
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == a + 1 && !presented && s_prompt_shown);         /* still the update's */
+    cue_take(true, false);                                            /* the update's over */
+    assert(!s_prompt_shown);
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == a + 2 && presented && update_showings == u + 1);   /* the setup's, a new showing */
+    cue_take(false, false);
+    s_cue_setup = s_cue_update = false;
+    cue_take(true, true);                                             /* both at once: the update's */
+    assert(s_cue_update && !s_cue_setup);
+    return 0;
+}
+"""
+
+
+XVF3800_FAKES = r"""
+typedef int esp_err_t;
+#define ESP_OK 0
+#define RING_LEDS 12
+#define XVF3800_LED_SOLID 3
+#define XVF3800_LED_RING 5
+/* The XMOS: the colour and ring writes fail with the light's; the ring's power, and the effect switch, fail before
+ * the steps power_from and effect_from. */
+static int power_from, effect_from, effect = -1;
+static esp_err_t xvf3800_ring_power(bool on) { (void)on; return delays < power_from ? -1 : ESP_OK; }
+static esp_err_t xvf3800_led_effect(uint8_t e) {
+    if (delays < effect_from) return -1;
+    effect = e;
+    return ESP_OK;
+}
+static esp_err_t xvf3800_led_colour(uint8_t r, uint8_t g, uint8_t b) {
+    if (fail) return -1;
+    lit_writes += r || g || b;
+    return ESP_OK;
+}
+static esp_err_t xvf3800_led_ring(const uint8_t *rgb, size_t leds) { (void)rgb; (void)leds; return fail ? -1 : ESP_OK; }
 """
 
 
@@ -299,6 +467,87 @@ class LinkOledStatusTest(unittest.TestCase):
                    "-I", str(out), "-I", str(ROOT / "main"), str(harness),
                    str(ROOT / "main" / "pixel_font.c"), "-o", str(exe)]
             compiled = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            result = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_confirm_cue_takes_its_press_from_its_first_visible_output(self) -> None:
+        source = LED_C.read_text()
+        cue = _between(source, "static volatile bool s_prompt_shown;", "#if CONFIG_HOMEHUB_LED_BACKEND_PWM_RGB")
+        dim = _between(source, "// True if a colour that isn't dark went out;", "static void breathe(rgb_t c,")
+        # A status screen's bars (the ideaspark: RGB565 high byte first): a dim step that encodes to black isn't lit.
+        level = next(line for line in source.splitlines() if line.startswith("#define LCD_FULL_LEVEL"))
+        lcd = ("#define CONFIG_HOMEHUB_DISPLAY 1\n" + level + "\n"
+               "static uint16_t lcd_from_be(uint16_t px) { return px; }\n"
+               + _between(source, "// A colour in the panel's pixel format.", "static bool dot_cell_set("))
+        # The SenseCAP Indicator's direct RGB panel scans its frame buffer itself: a step written there shows once a
+        # whole scan has carried it.
+        scans = _between(source, "#if CONFIG_HOMEHUB_LED_BACKEND_SENSECAP_ST7701\nstatic bool led_hw_scans(",
+                         "// True if a colour that isn't dark went out;")
+        # The reSpeaker XVF3800's ring (its XMOS drives the LEDs): a colour shows only once the ring is powered and
+        # set to show it; a write the XMOS refuses, or the effect switch failing, shows nothing.
+        xvf = (XVF3800_FAKES + _between(source, "// The XVF3800 drives the 12 WS2812 LEDs itself",
+                                        "// Connected: green for a moment"))
+        rgb = ["-DCONFIG_HOMEHUB_LED_BACKEND_SENSECAP_ST7701=1", "-DFIRST_LIT=4", "-DSCAN_STEPS=2"]
+        for name, prefix, flags in (("light", "", []), ("bars", lcd, ["-DFIRST_LIT=2"]),
+                                    ("scanned bars", lcd, rgb), ("xvf3800", xvf, ["-DXVF3800_RING"])):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                harness = Path(tmp) / "cue.c"
+                harness.write_text(CUE_HARNESS.replace("@LCD@", prefix).replace("@SCANS@", scans)
+                                   .replace("@CUE@", cue).replace("@DIM@", dim))
+                exe = Path(tmp) / "cue"
+                compiled = subprocess.run([*CC, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                           "-Wno-unused-variable", *flags, str(harness), "-o", str(exe)],
+                                          capture_output=True, text=True)
+                self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+                result = subprocess.run([str(exe)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_light_that_fails_to_start_takes_no_confirm_press(self) -> None:
+        # led_status_init() on a light or panel that fails to start: neither Link's setup prompt nor an update over
+        # Bluetooth is ever on show, so no press confirms either (an update's hook says "not on show").
+        source = LED_C.read_text()
+        init = _between(source, "static __attribute__((unused)) bool led_update_prompt_shown(void) {",
+                        "void led_status_set_state(led_state_t state) {")
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef struct { uint8_t r, g, b; } rgb_t;
+static const rgb_t COLOR_ORANGE = {80, 40, 0};
+static volatile bool s_prompt_shown;
+static bool late_prompt, hw_ok;
+static bool (*update_on_show)(void);
+static int tasks;
+static void *s_mutex, *s_task;
+static void link_pairing_set_late_prompt(void) { late_prompt = true; }
+static void muse_local_press_set_shown(bool (*shown)(void)) { update_on_show = shown; }
+static bool led_hw_init(void) { return hw_ok; }
+static void led_hw_set_color(rgb_t c) { (void)c; }
+static void *xSemaphoreCreateMutex(void) { return (void *)1; }
+static void led_task(void *arg) { (void)arg; }
+static int xTaskCreate(void (*f)(void *), const char *n, uint32_t st, void *a, int p, void **out) {
+    (void)f; (void)n; (void)st; (void)a; (void)p; (void)out;
+    return ++tasks;
+}
+@INIT@
+int main(void) {
+    assert(!led_status_init() && late_prompt && !tasks);
+    assert(update_on_show && !update_on_show());   /* a light that never started shows no update's cue */
+    hw_ok = true;
+    assert(led_status_init() && tasks == 1 && !update_on_show());
+    s_prompt_shown = true;   /* its cue on the light */
+    assert(update_on_show());
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Path(tmp) / "init.c"
+            c.write_text(harness.replace("@INIT@", init))
+            exe = Path(tmp) / "init"
+            compiled = subprocess.run([*CC, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                       str(c), "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

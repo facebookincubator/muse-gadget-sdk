@@ -159,7 +159,7 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
          * one tap confirms it (a first setup or a re-setup), never as the
          * talk key's press. The waking touch never does. */
         if (!waking && muse_link_state() == MUSE_LINK_CONFIRM && muse_board->touch) {
-            (void)muse_link_confirm_key_press();
+            (void)muse_link_confirm_key_press(muse_link_prompt_seq());
         }
         muse_state_poke();
         t.swallow = false;
@@ -206,7 +206,9 @@ static void touch_task(void *arg)
         }
         vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
         int16_t x = 0, y = 0;
+        uint32_t seq = muse_link_prompt_seq();   /* before the read: a touch-down after one with no finger began after it */
         bool down = muse_board->touch_read(&x, &y);
+        muse_input_touch_sample(down, seq);
         touch_sample(down, x, y);
     }
 }
