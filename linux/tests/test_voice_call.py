@@ -63,7 +63,8 @@ async def source(*frames):
         yield pcm
 
 
-async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="homelink-synthetic"):
+async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="homelink-synthetic",
+                thread_id=None):
     request = await vm.next_frame()
     assert request.value.path.startswith("/voice/realtime?")
     assert not request.value.end_body
@@ -74,11 +75,10 @@ async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="homelink
     expected = {"type": "hatch.voice.call.start", "call_id": start["call_id"],
                 "device_id": device_id, "call_media_type": "audio",
                 "proactive_greeting_enabled": False}
-    if "thread_id" in start:
-        expected["thread_id"] = start["thread_id"]
+    if thread_id:
+        expected["thread_id"] = thread_id
     assert start == expected
     assert parse_qs(urlsplit(request.value.path).query) == {"call_id": [start["call_id"]]}
-    assert start["type"] == "hatch.voice.call.start"
     offer = await next_event(vm)
     assert offer == {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
     records = [FIXTURE["events"][0]]

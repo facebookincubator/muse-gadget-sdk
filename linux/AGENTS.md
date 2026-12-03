@@ -253,8 +253,8 @@ never has a command's parameters, output or error message.
   app-ID headers are not a substitute. Keep ordinary chat ACKs buffered.
 - The admission record names no device class. Muse's wearable class
   (`mcu-wearable`) drops speech it takes as not addressed to it, which loses a
-  call's opening sentences (#344). Spoken turns outside calls still send it
-  (`send_chat` and `send_voice`, below).
+  call's opening sentences (#344). Spoken turns outside calls can still ask
+  for it (`device=` on `send_chat` and `send_voice`, below).
 - Wait for HTTP success and matching call/session readiness before microphone
   upload. Explicitly end the call before upload EOS, including
   failure/cancellation paths, with bounded cleanup.
