@@ -15,7 +15,18 @@
  */
 
 #pragma once
+#include <stdlib.h>
 typedef void *SemaphoreHandle_t;
 static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
-static inline int xSemaphoreTake(SemaphoreHandle_t h,int t) { (void)h; (void)t; return 1; }
+/* Another task holds the mutex (a hello's crypto): a take that would wait for it aborts the harness, one that
+ * doesn't wait fails. */
+static int fake_lock_elsewhere;
+static inline int xSemaphoreTake(SemaphoreHandle_t h,int t) {
+    (void)h;
+    if (fake_lock_elsewhere) {
+        if (t) abort();
+        return 0;
+    }
+    return 1;
+}
 static inline int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }

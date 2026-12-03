@@ -58,6 +58,7 @@
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
 #include "muse_ui.h"
 #include "muse_input.h"
+#include "muse_touch_cache.h"
 #include "muse_touch.h"
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
@@ -132,7 +133,7 @@ static int s_mic_gain_q8 = 256;
 static TaskHandle_t s_tp_task;
 static portMUX_TYPE s_tp_lock = portMUX_INITIALIZER_UNLOCKED;
 static esp_lcd_touch_point_data_t s_tp_point;
-static bool s_tp_down;
+static muse_touch_cache_t s_tp_cache;
 static bool s_paused;
 
 /* The SPD2010 needs update windows that start and end on 4-column boundaries. */
@@ -165,31 +166,30 @@ static void poll_touch(void *arg)
 {
     esp_lcd_touch_handle_t tp = arg;
     esp_lcd_touch_point_data_t p;
-    int64_t last_us = 0;
     for (;;) {
         if (s_paused) {
             taskENTER_CRITICAL(&s_tp_lock);
-            s_tp_down = false;
+            muse_touch_cache_pause(&s_tp_cache);
             taskEXIT_CRITICAL(&s_tp_lock);
-            last_us = 0;
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
+        uint32_t seq = muse_link_prompt_seq();   /* before the read: no finger in it, none after this showing */
         uint8_t n = 0;
-        if (esp_lcd_touch_read_data(tp) == ESP_OK) {
+        bool ok = esp_lcd_touch_read_data(tp) == ESP_OK;
+        if (ok) {
             esp_lcd_touch_get_data(tp, &p, &n, 1);
         }
         int64_t now = esp_timer_get_time();
         taskENTER_CRITICAL(&s_tp_lock);
         if (n) {
             s_tp_point = p;
-            last_us = now;
-        } else if (last_us && now - last_us >= TP_LIFT_MS * 1000) {
-            last_us = 0;
         }
-        s_tp_down = last_us != 0;
+        muse_touch_cache_poll(&s_tp_cache, ok, n, now, TP_LIFT_MS, seq);
+        bool down = s_tp_cache.down;
         taskEXIT_CRITICAL(&s_tp_lock);
-        vTaskDelay(pdMS_TO_TICKS(last_us ? TP_POLL_MS : TP_IDLE_POLL_MS));
+        /* Sooner when a prompt arms and the last poll was before it (tp_read). */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(down ? TP_POLL_MS : TP_IDLE_POLL_MS));
     }
 }
 
@@ -201,8 +201,15 @@ static esp_err_t tp_read(esp_lcd_touch_handle_t tp, esp_lcd_touch_point_data_t *
     (void)ctx;
     taskENTER_CRITICAL(&s_tp_lock);
     points[0] = s_tp_point;
-    *count = s_tp_down;
+    *count = s_tp_cache.down;
+    uint32_t up_seq = s_tp_cache.up_seq, read_seq = s_tp_cache.read_seq;
     taskEXIT_CRITICAL(&s_tp_lock);
+    /* The last poll's, not a read now: it counts as up only after the showing read before that poll, and the touch
+     * counts as read under a showing only once a poll under it has worked (the keys don't wait for it). */
+    muse_input_touch_cached(up_seq, read_seq);
+    if (read_seq != muse_link_prompt_seq() && s_tp_task) {
+        xTaskNotifyGive(s_tp_task);   /* a showing since: the panel read now, by its poller */
+    }
     return ESP_OK;
 }
 
@@ -579,7 +586,7 @@ static unsigned poll_buttons(void)
             tp_own = tp_real && muse_touch_real();
             if (tp_own) {
                 tp_talking = true;
-                ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold, not an edge: never confirms pairing */
+                ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold: pairing counts it from its touch-down */
             } else if (muse_input_talk_ok(false)) {
                 tp_talking = true;
                 muse_input_touch_talk(true);

@@ -15,6 +15,7 @@
  */
 
 #include "led_status.h"
+#include "link_pairing.h"
 #include "muse_bootguard.h"
 #include "muse_local_press.h"
 #include "stack_monitor.h"
@@ -64,6 +65,7 @@
 #include "esp_lcd_st7796.h"
 #elif CONFIG_HOMEHUB_LED_BACKEND_SENSECAP_ST7701
 #include "driver/i2c_master.h"
+#include "esp_attr.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_rom_sys.h"
 #endif
@@ -357,16 +359,57 @@ static const rgb_t COLOR_BENCH    = {0,   0,   80};
 #define BENCH_GAP_MS 100
 static bool s_bench = false;
 static volatile bool s_prompt_shown;   // the update's confirm pattern is on the light
+
+// The update's confirm pattern comes on the light (shown): a new showing for the prompt asking now, once per prompt and
+// again after anything took the light from it, so a press counts only if its key was seen up after the pattern shows.
+static __attribute__((unused)) void prompt_cue(bool shown) {
+    static bool was;
+    static uint32_t gen;
+    uint32_t now = muse_local_press_prompt_gen();
+    if (shown && (!was || now != gen)) muse_local_press_light_shown(now);
+    gen = now;
+    was = shown;
+    s_prompt_shown = shown;
+}
 static int64_t s_bench_cue_us = 0;
 
+// What the confirm cue now on the light is for: the update's prompt (s_cue_update) or Link's setup prompt
+// (s_cue_setup), never both (cue_take). From its first visible output, it takes its press (cue_lit); a voice or volume
+// frame that takes the light from it hides it (cue_covered), and the cue's next output shows it anew. The LED task's
+// own.
+static bool s_cue_update, s_cue_setup;
+
+// The prompts asking now (setup, update) take the cue: one whose cue is up keeps it until it's over, and the other
+// waits behind it, unshown, so a press under one prompt's cue is never the other's; it gets the cue once that one is
+// over, a new showing from its first visible output. Both asking at once: the update's, as the Muse UI's card.
+static void cue_take(bool setup, bool update) {
+    if (!(s_cue_setup && setup) && !(s_cue_update && update)) {
+        s_cue_update = update;
+        s_cue_setup = setup && !update;
+    }
+    if (!s_cue_update) prompt_cue(false);   // the update's prompt isn't on show: a press is never its
+}
+
+static void cue_lit(void) {
+    if (s_cue_update) prompt_cue(true);
+    if (s_cue_setup) link_pairing_prompt_presented();
+}
+
+static __attribute__((unused)) void cue_covered(void) {
+    prompt_cue(false);
+    if (s_cue_setup) link_pairing_prompt_hidden();
+}
+
+// Each backend's led_hw_set_color() returns whether the colour went out (every write to the light or panel worked).
 #if CONFIG_HOMEHUB_LED_BACKEND_PWM_RGB
-static void led_hw_set_color(rgb_t c) {
-    ledc_set_duty(LED_PWM_MODE, LEDC_CHANNEL_0, c.r);
-    ledc_update_duty(LED_PWM_MODE, LEDC_CHANNEL_0);
-    ledc_set_duty(LED_PWM_MODE, LEDC_CHANNEL_1, c.g);
-    ledc_update_duty(LED_PWM_MODE, LEDC_CHANNEL_1);
-    ledc_set_duty(LED_PWM_MODE, LEDC_CHANNEL_2, c.b);
-    ledc_update_duty(LED_PWM_MODE, LEDC_CHANNEL_2);
+static bool led_hw_set_color(rgb_t c) {
+    bool ok = ledc_set_duty(LED_PWM_MODE, LEDC_CHANNEL_0, c.r) == ESP_OK;
+    ok = ledc_update_duty(LED_PWM_MODE, LEDC_CHANNEL_0) == ESP_OK && ok;
+    ok = ledc_set_duty(LED_PWM_MODE, LEDC_CHANNEL_1, c.g) == ESP_OK && ok;
+    ok = ledc_update_duty(LED_PWM_MODE, LEDC_CHANNEL_1) == ESP_OK && ok;
+    ok = ledc_set_duty(LED_PWM_MODE, LEDC_CHANNEL_2, c.b) == ESP_OK && ok;
+    ok = ledc_update_duty(LED_PWM_MODE, LEDC_CHANNEL_2) == ESP_OK && ok;
+    return ok;
 }
 
 static esp_err_t init_channel(ledc_channel_t channel, int gpio) {
@@ -410,10 +453,10 @@ static bool led_hw_init(void) {
 #elif CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27
 static led_strip_handle_t s_strip = NULL;
 
-static void led_hw_set_color(rgb_t c) {
-    if (!s_strip) return;
-    if (led_strip_set_pixel(s_strip, 0, c.r, c.g, c.b) != ESP_OK) return;
-    (void)led_strip_refresh(s_strip);
+static bool led_hw_set_color(rgb_t c) {
+    if (!s_strip) return false;
+    if (led_strip_set_pixel(s_strip, 0, c.r, c.g, c.b) != ESP_OK) return false;
+    return led_strip_refresh(s_strip) == ESP_OK;
 }
 
 static bool led_hw_init(void) {
@@ -453,23 +496,23 @@ static led_strip_handle_t s_strip = NULL;
 // Steady frames shown since the ring last turned green for "connected".
 static int s_connected_frames = 0;
 
-static void ring_show(const rgb_t *px) {
-    if (!s_strip) return;
+static bool ring_show(const rgb_t *px) {
+    if (!s_strip) return false;
     for (int i = 0; i < RING_LEDS; i++) {
-        if (led_strip_set_pixel(s_strip, i, px[i].r, px[i].g, px[i].b) != ESP_OK) return;
+        if (led_strip_set_pixel(s_strip, i, px[i].r, px[i].g, px[i].b) != ESP_OK) return false;
     }
-    (void)led_strip_refresh(s_strip);
+    return led_strip_refresh(s_strip) == ESP_OK;
 }
 
-static void ring_fill(rgb_t c) {
+static bool ring_fill(rgb_t c) {
     rgb_t px[RING_LEDS];
     for (int i = 0; i < RING_LEDS; i++) px[i] = c;
-    ring_show(px);
+    return ring_show(px);
 }
 
-static void led_hw_set_color(rgb_t c) {
+static bool led_hw_set_color(rgb_t c) {
     s_connected_frames = 0;
-    ring_fill(c);
+    return ring_fill(c);
 }
 
 // Connected: green for a moment, then dark until something happens.
@@ -511,39 +554,42 @@ static bool led_hw_init(void) {
     return true;
 }
 #elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
-// The XVF3800 drives the 12 WS2812 LEDs itself; this backend sends it colours.
+// The XVF3800 drives the 12 WS2812 LEDs itself; this backend sends it colours. A colour went out only once the XMOS
+// took it with the ring powered and the effect that shows it set.
 static int s_connected_frames = 0;
 static int s_effect = -1;
 static bool s_ring_powered;
 
-static void ring_effect(int effect) {
+// True once the ring is powered and shows effect.
+static bool ring_effect(int effect) {
     // The XMOS may still be booting at led_hw_init(): ask for ring power again
     // once it answers.
     if (!s_ring_powered) s_ring_powered = xvf3800_ring_power(true) == ESP_OK;
     if (effect != s_effect && xvf3800_led_effect((uint8_t)effect) == ESP_OK) {
         s_effect = effect;
     }
+    return s_ring_powered && s_effect == effect;
 }
 
-static void ring_show(const rgb_t *px) {
+static bool ring_show(const rgb_t *px) {
     uint8_t rgb[RING_LEDS * 3];
     for (int i = 0; i < RING_LEDS; i++) {
         rgb[3 * i] = px[i].r;
         rgb[3 * i + 1] = px[i].g;
         rgb[3 * i + 2] = px[i].b;
     }
-    if (xvf3800_led_ring(rgb, RING_LEDS) == ESP_OK) ring_effect(XVF3800_LED_RING);
+    return xvf3800_led_ring(rgb, RING_LEDS) == ESP_OK && ring_effect(XVF3800_LED_RING);
 }
 
-static void ring_fill(rgb_t c) {
+static bool ring_fill(rgb_t c) {
     rgb_t px[RING_LEDS];
     for (int i = 0; i < RING_LEDS; i++) px[i] = c;
-    ring_show(px);
+    return ring_show(px);
 }
 
-static void led_hw_set_color(rgb_t c) {
+static bool led_hw_set_color(rgb_t c) {
     s_connected_frames = 0;
-    if (xvf3800_led_colour(c.r, c.g, c.b) == ESP_OK) ring_effect(XVF3800_LED_SOLID);
+    return xvf3800_led_colour(c.r, c.g, c.b) == ESP_OK && ring_effect(XVF3800_LED_SOLID);
 }
 
 // Connected: green for a moment, then dark until something happens.
@@ -687,20 +733,34 @@ static const char *const OLED_LABELS[] = {
 
 // Called by the LED task every frame: the status as words, since an OLED has
 // no colours. Retries a failed write.
-static void oled_show_state(led_state_t state) {
-    const char *label = (unsigned)state < sizeof(OLED_LABELS) / sizeof(OLED_LABELS[0])
-                        && OLED_LABELS[state] ? OLED_LABELS[state] : "";
+// True once the words are on the panel (every write to it went through).
+static bool oled_show_label(const char *label) {
     if (label != s_oled_status) {
         s_oled_status = label;
         oled_draw_wrapped(0, label);
     }
     oled_flush();
+    return s_oled && !s_oled_dirty;
+}
+
+static bool oled_show_state(led_state_t state) {
+    const char *label = (unsigned)state < sizeof(OLED_LABELS) / sizeof(OLED_LABELS[0])
+                        && OLED_LABELS[state] ? OLED_LABELS[state] : "";
+    return oled_show_label(label);
+}
+
+// The update's prompt has the confirm cue (cue_take): its own words, never the setup prompt's "to confirm".
+static const char OLED_UPDATE_LABEL[] = "Press " CONFIG_HOMEHUB_BUTTON_LABEL " to update";
+
+static bool oled_show_update_prompt(void) {
+    return oled_show_label(OLED_UPDATE_LABEL);
 }
 
 // The LED task draws the status from the state (oled_show_state) and skips
 // the colour animations.
-static void led_hw_set_color(rgb_t c) {
+static bool led_hw_set_color(rgb_t c) {
     (void)c;
+    return false;
 }
 
 static void led_hw_set_title(const char *text) {
@@ -824,6 +884,11 @@ static uint8_t to_full_scale(uint8_t v) {
     return s > 255 ? 255 : s;
 }
 
+// A status colour as the bars draw it, in the panel's pixel format.
+static uint16_t lcd_bar_px(rgb_t c) {
+    return lcd_px((rgb_t){to_full_scale(c.r), to_full_scale(c.g), to_full_scale(c.b)});
+}
+
 static bool dot_cell_set(int x, int y) {
     return s_dot_rows[y / LCD_ANIM_SCALE] >> (x / LCD_ANIM_SCALE) & 1;
 }
@@ -887,12 +952,11 @@ static void lcd_clear_rows(int y0, int y1) {
     }
 }
 
-static void led_hw_set_color(rgb_t c) {
-    if (!s_panel) return;
+static bool led_hw_set_color(rgb_t c) {
+    if (!s_panel) return false;
     if (s_dot_drawn) lcd_draw_dot(false);
-    if (s_bars_drawn && memcmp(&c, &s_bar_color, sizeof(c)) == 0) return;
-    uint16_t px = lcd_px((rgb_t){to_full_scale(c.r), to_full_scale(c.g),
-                                    to_full_scale(c.b)});
+    if (s_bars_drawn && memcmp(&c, &s_bar_color, sizeof(c)) == 0) return true;
+    uint16_t px = lcd_bar_px(c);
     for (int i = 0; i < LCD_H_RES * LCD_BAR_ROWS; i++) s_bar_buf[i] = px;
     xSemaphoreTake(s_lcd_lock, portMAX_DELAY);
     bool ok = lcd_draw(0, 0, LCD_H_RES, LCD_BAR_ROWS, s_bar_buf) &&
@@ -901,6 +965,7 @@ static void led_hw_set_color(rgb_t c) {
     s_bar_px = px;
     s_bars_drawn = ok;
     xSemaphoreGive(s_lcd_lock);
+    return ok;
 }
 
 // Connected: blank the bars and show the green dot instead.
@@ -1309,6 +1374,18 @@ static esp_err_t st7701_setup(void) {
     return err;
 }
 
+// The frames the panel has scanned from its frame buffer, one per VSYNC (led_hw_scans).
+static volatile uint32_t s_lcd_scans;
+
+static IRAM_ATTR bool lcd_vsync(esp_lcd_panel_handle_t panel, const esp_lcd_rgb_panel_event_data_t *edata,
+                                void *ctx) {
+    (void)panel;
+    (void)edata;
+    (void)ctx;
+    s_lcd_scans++;
+    return false;
+}
+
 static esp_err_t lcd_panel_init(void) {
     esp_lcd_rgb_panel_config_t cfg = {
         .clk_src = LCD_CLK_SRC_DEFAULT,
@@ -1336,8 +1413,11 @@ static esp_err_t lcd_panel_init(void) {
         .data_gpio_nums = {15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0},
         .flags.fb_in_psram = 1,
     };
+    const esp_lcd_rgb_panel_event_callbacks_t cbs = { .on_vsync = lcd_vsync };
     esp_err_t err = exp_init();
     if (err == ESP_OK) err = esp_lcd_new_rgb_panel(&cfg, &s_panel);
+    // Without the count no confirm cue would ever show: the panel fails to start.
+    if (err == ESP_OK) err = esp_lcd_rgb_panel_register_event_callbacks(s_panel, &cbs, NULL);
     if (err == ESP_OK) err = esp_lcd_panel_reset(s_panel);
     if (err == ESP_OK) err = esp_lcd_panel_init(s_panel);
     // Seeed sets up the controller once the RGB clock is running.
@@ -1386,8 +1466,9 @@ static bool led_hw_init(void) {
 }
 #elif CONFIG_HOMEHUB_LED_BACKEND_MUSE
 // Boards with the full UI show Link's status on screen instead of an LED.
-static void led_hw_set_color(rgb_t c) {
+static bool led_hw_set_color(rgb_t c) {
     (void)c;
+    return false;
 }
 
 static bool led_hw_init(void) {
@@ -1395,8 +1476,9 @@ static bool led_hw_init(void) {
     return true;
 }
 #else
-static void led_hw_set_color(rgb_t c) {
+static bool led_hw_set_color(rgb_t c) {
     (void)c;
+    return false;
 }
 
 static bool led_hw_init(void) {
@@ -1419,8 +1501,30 @@ static void led_hw_set_title(const char *text) {
 #endif
 #endif
 
-static void led_hw_set_dimmed(rgb_t c, float level) {
-    led_hw_set_color((rgb_t){c.r * level, c.g * level, c.b * level});
+// A panel that scans its frame buffer itself (the SenseCAP Indicator's direct RGB panel): the frames it has scanned
+// since start. False where a write is on show once it has gone out.
+#if CONFIG_HOMEHUB_LED_BACKEND_SENSECAP_ST7701
+static bool led_hw_scans(uint32_t *scans) {
+    *scans = s_lcd_scans;
+    return true;
+}
+#else
+static bool led_hw_scans(uint32_t *scans) {
+    (void)scans;
+    return false;
+}
+#endif
+
+// True if a colour that isn't dark went out; *sent: the write went out, dark or not.
+static bool led_hw_set_dimmed(rgb_t c, float level, bool *sent) {
+    rgb_t d = {c.r * level, c.g * level, c.b * level};
+#if CONFIG_HOMEHUB_DISPLAY
+    bool dark = lcd_bar_px(d) == 0;   // as the panel encodes it: a dim step can encode to black
+#else
+    bool dark = !(d.r || d.g || d.b);
+#endif
+    *sent = led_hw_set_color(d);
+    return *sent && !dark;
 }
 
 static void blink(rgb_t c, int on_ms, int off_ms) {
@@ -1430,17 +1534,47 @@ static void blink(rgb_t c, int on_ms, int off_ms) {
     vTaskDelay(pdMS_TO_TICKS(off_ms));
 }
 
-static void breathe(rgb_t c, int period_ms) {
+// One step of a cue: true once the cue is visible. That's its first step that isn't dark and whose write went out (a
+// failed write shows nothing), or on a panel that scans its frame buffer (led_hw_scans), once two scans have passed
+// since that write with every step since lit, so a whole scan showed it.
+static bool cue_step(rgb_t c, float level, bool *written, uint32_t *at, bool *sent) {
+    bool lit = led_hw_set_dimmed(c, level, sent);
+    uint32_t scans;
+    if (!led_hw_scans(&scans)) return lit;
+    if (!lit) {
+        *written = false;
+        return false;
+    }
+    if (!*written) {
+        *written = true;
+        *at = scans;
+    }
+    return scans - *at >= 2;
+}
+
+// lit: run at the cue's first visible output (cue_step), or NULL. failed: run at a write that didn't go out, which may
+// leave the light dark (a breath's dark step), so the cue is off show until its next visible output runs lit again.
+static void breathe_cue(rgb_t c, int period_ms, void (*lit)(void), void (*failed)(void)) {
     int steps = 30;
     int step_ms = period_ms / (steps * 2);
-    for (int i = 0; i < steps; i++) {
-        led_hw_set_dimmed(c, (float)i / steps);
+    bool written = false, shown = false;
+    uint32_t at = 0;
+    for (int k = 0; k < 2 * steps; k++) {
+        int i = k < steps ? k : 2 * steps - k;   // the rising half, then the falling half
+        bool sent;
+        if (cue_step(c, (float)i / steps, &written, &at, &sent)) {
+            if (!shown && lit) lit();
+            shown = true;
+        } else if (!sent) {
+            if (failed) failed();
+            shown = false;
+        }
         vTaskDelay(pdMS_TO_TICKS(step_ms));
     }
-    for (int i = steps; i > 0; i--) {
-        led_hw_set_dimmed(c, (float)i / steps);
-        vTaskDelay(pdMS_TO_TICKS(step_ms));
-    }
+}
+
+static void breathe(rgb_t c, int period_ms) {
+    breathe_cue(c, period_ms, NULL, NULL);
 }
 
 // Wait between steady frames. A voice state change cuts the wait short.
@@ -1496,6 +1630,7 @@ static bool voice_render(void) {
         // Over any state; the state's animation picks up where it was.
         rgb_t px[RING_LEDS];
         ring_volume(px, volume);
+        cue_covered();   /* before the frame that takes the light from a confirm cue */
         ring_show(px);
         led_wait(VOICE_FRAME_MS);
         return true;
@@ -1544,6 +1679,7 @@ static bool voice_render(void) {
         default:
             break;
     }
+    cue_covered();
     ring_show(px);
     frame++;
     vTaskDelay(pdMS_TO_TICKS(VOICE_FRAME_MS));
@@ -1566,10 +1702,15 @@ static void led_task(void *arg) {
         char title[sizeof(s_title)];
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         led_state_t state = s_state;
+        // Link's setup prompt keeps the light while it waits for its press, whatever status came in meanwhile, so
+        // it's never left waiting for a cue that's gone.
+        bool setup = state == LED_STATE_PAIRING_CONFIRM_REQUIRED || link_pairing_confirmation_armed();
+        if (setup) state = LED_STATE_PAIRING_CONFIRM_REQUIRED;
         // An update over Bluetooth asks for its confirm press: the confirm pattern until the press comes or the
         // prompt times out (muse_local_press_prompting), over whatever the state is.
         bool prompting = muse_local_press_prompting();
         if (prompting) state = LED_STATE_PAIRING_CONFIRM_REQUIRED;
+        cue_take(setup, prompting);
         bool title_dirty = s_title_dirty;
         if (title_dirty) memcpy(title, s_title, sizeof(title));
         s_title_dirty = false;
@@ -1579,20 +1720,22 @@ static void led_task(void *arg) {
         bool bench_due = s_bench && esp_timer_get_time() - s_bench_cue_us >= BENCH_CUE_US;
         xSemaphoreGive(s_mutex);
 #if CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306
-        s_prompt_shown = prompting;   // the words show the confirm prompt at once
-        // Words, not colours: no breathing or blinking to wait out, so a new
-        // state shows within one frame.
-        oled_show_state(state);
+        // Words, not colours: no breathing or blinking to wait out, so a new state shows within one frame. A
+        // confirm prompt takes its press once its words are on the panel: the update's own while it has the cue.
+        if ((s_cue_update ? oled_show_update_prompt() : oled_show_state(state))
+            && state == LED_STATE_PAIRING_CONFIRM_REQUIRED) {
+            cue_lit();
+        } else {
+            prompt_cue(false);
+        }
         led_wait(200);
         continue;
 #endif
 #if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
-        if (voice_render()) {   // the voice states and the volume win over the bench cue
-            s_prompt_shown = false;   // ...and over the update's confirm pattern: a press then isn't the update's
-            continue;
+        if (voice_render()) {   // the voice states and the volume win over the bench cue, and over the confirm cue
+            continue;           // (cue_covered: a press under them is neither prompt's)
         }
 #endif
-        s_prompt_shown = prompting;   // the confirm pattern is on the light from here
         if (bench_due && bench_cue_yields(state)) {
             bench_due = false;   // any other pattern wins (lowest priority): the cue waits for a steady state
         }
@@ -1623,7 +1766,7 @@ static void led_task(void *arg) {
                 led_wait(200);
                 break;
             case LED_STATE_PAIRING_CONFIRM_REQUIRED:
-                breathe(COLOR_BLUE, 2000);
+                breathe_cue(COLOR_BLUE, 2000, cue_lit, cue_covered);   // it starts dark: its press counts once it's lit
                 break;
             case LED_STATE_WIFI_CONNECTING:
             case LED_STATE_WIFI_CONNECTED:
@@ -1689,6 +1832,12 @@ static __attribute__((unused)) bool led_update_prompt_shown(void) {
 }
 
 bool led_status_init(void) {
+#if !(CONFIG_HOMEHUB_LED_BACKEND_NONE || CONFIG_HOMEHUB_LED_BACKEND_MUSE)
+    // A setup press counts once the confirm cue is lit (cue_lit), an update's once its cue shows. Set first: a light
+    // or panel that fails to start never lights them, so no press confirms either.
+    link_pairing_set_late_prompt();
+    muse_local_press_set_shown(led_update_prompt_shown);
+#endif
     if (!led_hw_init()) {
         return false;
     }
@@ -1696,7 +1845,6 @@ bool led_status_init(void) {
 #if CONFIG_HOMEHUB_LED_BACKEND_NONE || CONFIG_HOMEHUB_LED_BACKEND_MUSE
     return true;
 #endif
-    muse_local_press_set_shown(led_update_prompt_shown);   // a press confirms an update only once its cue shows
 
     s_mutex = xSemaphoreCreateMutex();
     if (!s_mutex) return false;

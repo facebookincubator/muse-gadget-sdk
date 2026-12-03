@@ -103,6 +103,10 @@ static const char *s_device_name = NULL;
 static uint16_t s_rx_handle = 0;
 static uint16_t s_tx_handle = 0;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+// The link up now (s_conn_handle), one number per connection, never reused this boot; 0: none. Set by the GAP
+// events on the host task: a delayed disconnect drops only the link it was asked for (ble_server_delayed_disconnect).
+static atomic_uint s_link_id;
+static unsigned s_links;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO   /* a gadget's re-setup only (resetup_gap.h) */
 static volatile uint32_t s_conn_seq;   /* every connection: the re-setup prompt's per-connection gap */
 #endif
@@ -368,20 +372,100 @@ static void pairing_client_finished_task(void *arg) {
     vTaskDelete(NULL);
 }
 
-static void delayed_disconnect_task(void *arg) {
-    uint32_t ms = (uint32_t)(uintptr_t)arg;
-    vTaskDelay(pdMS_TO_TICKS(ms));
-    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        ESP_LOGI(TAG, "delayed disconnect after %lu ms", (unsigned long)ms);
-        ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+// The one delayed disconnect, under s_dc_lock: the link it drops (0: none) and when. One wait (task) and one NPL
+// event whatever the writes: a link's further asks while its drop is on the way add nothing and never push it later;
+// a newer link's ask (the asked-for one gone meanwhile) takes the drop over, with its own delay.
+// NimBLE's NPL events come from one finite pool shared with the host (an empty pool asserts), so ble_server's two
+// (this drop's, s_dc_event, and a pairing session's, s_pd_event) take their blocks once, in ble_server_start right
+// after the host took its own, and give them back in shutdown_stack before the pool goes: no post takes a block, and
+// each event is on the host queue at most once.
+// s_dc_lock also orders every post to the host queue from another task (this drop's, a pairing session's) against
+// shutdown_stack(): s_posts_open goes true once the queue exists (ble_server_start) and false as the stack starts to
+// stop, under the lock, and a post's enqueue happens under it too. So once shutdown_stack() has taken
+// the lock, no post is on its way, the ones in the queue run before nimble_port_stop()'s stop event, and a later one
+// is dropped with no NimBLE call.
+typedef enum { DC_IDLE, DC_WAITING, DC_POSTED } dc_state_t;
+static SemaphoreHandle_t s_dc_lock;
+static bool s_posts_open;
+static dc_state_t s_dc_state;
+static unsigned s_dc_link;
+static uint32_t s_dc_ms;
+static TickType_t s_dc_due;
+static struct ble_npl_event s_dc_event;
+static struct ble_npl_event s_pd_event;
+static uint32_t s_pd_generation;   // the pairing session s_pd_event ends (0: it isn't queued)
+static void disconnect_pairing_session_event(struct ble_npl_event *event);
+
+static void delayed_disconnect_task(void *arg);
+
+// s_dc_state is DC_WAITING: its wait starts, or the drop is given up.
+static void delayed_disconnect_wait(void) {
+    if (xTaskCreate(delayed_disconnect_task, "ble_dc", 2048, NULL, 4, NULL) == pdPASS) return;
+    ESP_LOGE(TAG, "failed to start a delayed disconnect");
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    s_dc_state = DC_IDLE;
+    s_dc_link = 0;
+    xSemaphoreGive(s_dc_lock);
+}
+
+// On the host queue, with the GAP events: the link still up is the one asked for, or one that connected since,
+// which keeps it.
+static void delayed_disconnect_event(struct ble_npl_event *event) {
+    (void)event;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    // A newer link's ask since the wait ended: its own delay isn't over yet.
+    bool later = s_dc_link && (int32_t)(s_dc_due - xTaskGetTickCount()) > 0;
+    unsigned link = later ? 0 : s_dc_link;
+    uint32_t ms = s_dc_ms;
+    s_dc_state = later ? DC_WAITING : DC_IDLE;
+    if (!later) s_dc_link = 0;
+    xSemaphoreGive(s_dc_lock);
+    if (later) {
+        delayed_disconnect_wait();
+        return;
     }
+    if (!link || s_shutting_down || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return;
+    if (atomic_load(&s_link_id) != link) {
+        ESP_LOGI(TAG, "delayed disconnect after %lu ms: that link is gone, the one up now stays", (unsigned long)ms);
+        return;
+    }
+    ESP_LOGI(TAG, "delayed disconnect after %lu ms", (unsigned long)ms);
+    ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+static void delayed_disconnect_task(void *arg) {
+    for (;;) {
+        xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+        int32_t left = (int32_t)(s_dc_due - xTaskGetTickCount());
+        xSemaphoreGive(s_dc_lock);
+        if (left <= 0) break;
+        vTaskDelay((TickType_t)left);
+    }
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    bool post = s_posts_open && s_dc_link;
+    s_dc_state = post ? DC_POSTED : DC_IDLE;
+    if (!post) s_dc_link = 0;
+    if (post) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_dc_event);
+    xSemaphoreGive(s_dc_lock);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
 }
 
 void ble_server_delayed_disconnect(uint32_t ms) {
-    xTaskCreate(delayed_disconnect_task, "ble_dc",
-                2048, (void *)(uintptr_t)ms, 4, NULL);
+    // The link up as it's asked, never one that connects during the delay.
+    unsigned link = atomic_load(&s_link_id);
+    if (!link || !s_dc_lock) return;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    bool start = false;
+    if (s_dc_link != link && s_posts_open) {
+        s_dc_link = link;
+        s_dc_ms = ms;
+        s_dc_due = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
+        start = s_dc_state == DC_IDLE;
+        if (start) s_dc_state = DC_WAITING;
+    }
+    xSemaphoreGive(s_dc_lock);
+    if (start) delayed_disconnect_wait();
 }
 
 // ---- Command dispatch ------------------------------------------------------
@@ -1070,6 +1154,9 @@ bool ble_server_power_off(void) {
 static void shutdown_stack(bool release_memory) {
     if (!s_started || s_shutting_down) return;
     s_shutting_down = true;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);   // waits out a post on its way: it's in the queue, ahead of the stop
+    s_posts_open = false;
+    xSemaphoreGive(s_dc_lock);
     s_advertising_enabled = false;
     ESP_LOGI(TAG, "shutting down BLE");
     host_wdt_stop();   // the host task ends on purpose
@@ -1101,11 +1188,22 @@ static void shutdown_stack(bool release_memory) {
         stack_monitor_record(NULL);
         esp_restart();
     }
+    // The host task has ended, so nothing runs ble_server's events now: their blocks go back before the pool goes.
+    ble_npl_event_deinit(&s_dc_event);
+    ble_npl_event_deinit(&s_pd_event);
     esp_err_t err = nimble_port_deinit();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "nimble_port_deinit failed: %s", esp_err_to_name(err));
     }
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    atomic_store(&s_link_id, 0);
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    // The host ran what was queued before its stop event; a drop or session end still posted (a host task already
+    // gone) went with the queue.
+    if (s_dc_state == DC_POSTED) s_dc_state = DC_IDLE;
+    s_dc_link = 0;
+    s_pd_generation = 0;
+    xSemaphoreGive(s_dc_lock);
     s_subscribed = false;
     s_started = false;
     s_synced = false;
@@ -1158,6 +1256,8 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
             if (s_shutting_down) break;
             if (event->connect.status == 0) {
                 s_conn_handle = event->connect.conn_handle;
+                if (++s_links == 0) s_links = 1;   /* never 0 */
+                atomic_store(&s_link_id, s_links);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
                 s_conn_seq++;   /* the re-setup prompt's per-connection gap */
 #endif
@@ -1181,6 +1281,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
 #endif
             ESP_LOGI(TAG, "disconnect reason=%d", event->disconnect.reason);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            atomic_store(&s_link_id, 0);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             resetup_gap_ended(&s_prompt_gap, false, esp_timer_get_time());   /* its prompt ends with the link */
 #endif
@@ -1616,8 +1717,9 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     }
     s_device_name = device_name;
     if (!s_rx_mutex) s_rx_mutex = xSemaphoreCreateMutex();
-    if (!s_rx_mutex) {
-        ESP_LOGE(TAG, "failed to create RX mutex");
+    if (!s_dc_lock) s_dc_lock = xSemaphoreCreateMutex();
+    if (!s_rx_mutex || !s_dc_lock) {
+        ESP_LOGE(TAG, "failed to create the RX or disconnect mutex");
         return;
     }
     s_tx_mutex = xSemaphoreCreateMutex();
@@ -1639,7 +1741,14 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     }
 #endif
 
-    nimble_port_init();
+    esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
+        return;
+    }
+    // ble_server's NPL events: their pool blocks, once, right after the host's own (s_dc_lock's comment).
+    ble_npl_event_init(&s_dc_event, delayed_disconnect_event, NULL);
+    ble_npl_event_init(&s_pd_event, disconnect_pairing_session_event, NULL);
     ble_svc_gap_init();
 #if CONFIG_MUSE_GATT_DBHASH
     gatt_dbhash_init();   // Generic Attribute with the Database Hash (gatt_dbhash.h)
@@ -1680,19 +1789,18 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     ble_hs_cfg.reset_cb = on_reset;
 
     nimble_port_freertos_init(host_task);
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    s_posts_open = true;
+    xSemaphoreGive(s_dc_lock);
     s_started = true;
 }
 
-typedef struct {
-    struct ble_npl_event event;
-    uint32_t generation;
-} pairing_disconnect_event_t;
-
 static void disconnect_pairing_session_event(struct ble_npl_event *event) {
-    pairing_disconnect_event_t *work = ble_npl_event_get_arg(event);
-    uint32_t generation = work->generation;
-    ble_npl_event_deinit(event);
-    free(work);
+    (void)event;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    uint32_t generation = s_pd_generation;
+    s_pd_generation = 0;
+    xSemaphoreGive(s_dc_lock);
     // GAP events and client hello dispatch share this queue, so replacement
     // sessions cannot appear between the conditional reset and termination.
     if (!s_shutting_down && link_pairing_reset_session(generation)) {
@@ -1701,17 +1809,17 @@ static void disconnect_pairing_session_event(struct ble_npl_event *event) {
 }
 
 void ble_server_disconnect_pairing_session(uint32_t generation) {
-    if (!s_started || s_shutting_down || generation == 0) return;
-    pairing_disconnect_event_t *work = calloc(1, sizeof(*work));
-    if (!work) {
-        // Even without a host event, invalidate the session keys.
-        (void)link_pairing_reset_session(generation);
-        ESP_LOGE(TAG, "failed to queue pairing disconnect");
-        return;
+    if (generation == 0 || !s_dc_lock) return;
+    // Under s_dc_lock, as every post from another task: the stack stopping or stopped takes no event (s_posts_open).
+    // One event however many ask: while it's queued, a newer session takes it over, and an older one adds nothing
+    // (generations only go up, so once a newer one was asked for the older one can't be current at the reset).
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    if (s_posts_open) {
+        bool queued = s_pd_generation != 0;
+        if (!queued || (int32_t)(generation - s_pd_generation) > 0) s_pd_generation = generation;
+        if (!queued) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_pd_event);
     }
-    work->generation = generation;
-    ble_npl_event_init(&work->event, disconnect_pairing_session_event, work);
-    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &work->event);
+    xSemaphoreGive(s_dc_lock);
 }
 
 void ble_server_set_quiet(bool quiet) {

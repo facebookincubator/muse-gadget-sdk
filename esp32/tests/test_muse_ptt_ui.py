@@ -55,8 +55,9 @@ class StopWatchPTT(unittest.TestCase):
         # press-toggle voice-note build, 4 one that resends failed notes. The
         # ble=1 builds: with musegadgets BLE audio, where a press may go to the
         # phone instead.
+        # Board 5: a touch board with the phone video view (CONFIG_MUSE_VIDEO), its input only.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (1, 1, 1), (1, 0, 1)):
+                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -88,7 +89,8 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
-                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n')
+                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
+                + ('#define CONFIG_MUSE_VIDEO 1\n' if board == 5 else ''))
             ui = (MUSE / 'muse_ui.c').read_text()
 
             def function(name):
@@ -103,7 +105,8 @@ class StopWatchPTT(unittest.TestCase):
             # The tick's body may sit in its own function (timed under CONFIG_MUSE_PERF).
             body = function('frame_tick_body') if 'static void frame_tick_body(' in ui else ''
             (stage / 'muse_ptt_frame.inc').write_text(body + function('frame_tick'))
-            for kind in ('voice',) if ble else ('voice', 'input', 'settings', 'frame'):
+            kinds = ('voice',) if ble else ('input',) if board == 5 else ('voice', 'input', 'settings', 'frame')
+            for kind in kinds:
                 source = ROOT / f'tests/muse_ptt_{kind}_harness.c'
                 out = stage / kind
                 command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
@@ -119,6 +122,8 @@ class StopWatchPTT(unittest.TestCase):
                     command.append(str(MUSE / 'muse_mic_ring.c'))   # the real ring state (input: the bench's >ring=)
                 if kind == 'input':
                     command.append(str(MUSE / 'muse_charged.c'))   # what counts as charged
+                if board == 5:
+                    command += ['-I', str(ROOT / 'components/muse_vstream/include')]   # muse_video.h's
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_turn_dot.c'))   # the turn dot follows the face's mode
                 if kind == 'voice' and (board, realtime) in WAKEWORD_BUILDS:
@@ -483,6 +488,11 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('input', 30, board=0)
         self.run_case('input_tb', 30)
         self.run_case('input_tb', 31)
+
+    def test_a_press_over_a_prompt_under_the_video_view_closes_it_then_one_press_confirms(self):
+        # The covered prompt confirms nothing, but no press is lost to it: the first closes the view, with the talk
+        # key talking or at Screen only, and the next press after the prompt is on show confirms.
+        self.run_case('input', 40, board=5, realtime=0)
 
     def test_display_only_talk_press_never_posts(self):
         self.run_case('input', 22)

@@ -367,7 +367,9 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
 Automated tests have nobody to press the button. Bench builds take the
 press on their USB serial console, which asks for the same physical access:
 they print `@pair.pending` when a confirmation starts waiting and confirm on
-the line `>pair.confirm` (answering `@pair.confirm confirmed`, or `none`).
+the line `>pair.confirm` (answering `@pair.confirm confirmed`, or `none`;
+the ESP32 answers `consumed` when the press was taken but confirmed nothing,
+such as one made before the prompt was on show).
 ESP32 boards with the Muse UI built with `MUSE_BENCH=1` and the Zephyr
 bench build have it, so rigs flash ESP32 boards with
 `MUSE_BENCH=1 tools/muse/board.sh flash <board>`; other builds answer

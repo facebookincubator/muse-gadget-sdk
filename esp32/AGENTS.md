@@ -592,7 +592,8 @@ physical talk/setup button, so the GPIO button reset gesture does not apply.
 The VIEWE SmartRing-Plus works the same way; its BOOT button is inside the case.
 ESP-VoCat v1.2 confirms with the on-screen Confirm control, and records
 from the screen microphone or the front pad. A wake from either logs
-`screen microphone`.
+`screen microphone`. Its capacitive pads never confirm a pairing: a pad's
+press keeps no up evidence.
 
 On boards with the full UI, a test rig confirms a pairing over the serial
 console instead of a finger on the button: see Automated setup tests under
@@ -1444,7 +1445,12 @@ its constants.
   `key=`: during a setup or re-setup prompt it answers `real press needed`. **The talk key never confirms a
   re-setup** on a set-up gadget's release build: its press while the prompt is up only
   dismisses it ("Not now", no talk turn; `app_confirm_pairing_press()`'s
-  `talk_key`, `muse_link_confirm_press()` vs `muse_link_confirm_key_press()`).
+  `talk_key`, `muse_link_confirm_press()` vs `muse_link_confirm_key_press()`),
+  and only a press that began under the prompt, as for a confirm; while a
+  takeover's hello holds the prompt with nothing armed, the talk key still
+  dismisses it, if it was seen up since the prompt's last arming
+  (`link_pairing_dismiss_session()`). Hellos never hold it unarmed past the
+  first takeover's 60 s for `client_finished`.
   A board whose only key is its talk key (no touch screen, no menu keys, no
   aux key: `muse_glue_talk_key_only()`; every gadget build without the Muse
   UI) takes a re-setup only in **setup mode**: the key pressed at power-on
@@ -1457,7 +1463,7 @@ its constants.
   `error_pairing_unavailable` in plaintext and nothing shows. Test and bench
   builds are always in setup mode. The prompt has no timer on a gadget
   build: it stays until the press, a dismiss, or the phone giving up
-  (`link_pairing.c` `CONFIRM_ONE_PRESS`; Home Link keeps its press window).
+  (`link_pairing.c` `CONFIRM_NO_TIMER`; Home Link keeps its press window).
   While it is up the key belongs to it (no talk turn starts). A tap
   anywhere but Confirm does nothing; the back gesture (a swipe on a touch
   board, Escape on a keyboard) ends it, "Not now"
@@ -2267,7 +2273,11 @@ its constants.
   10 s per connection (`MUSE_UPDATE_REARM_MS`); the client retries, and the
   first write after a physical press of the gadget's own key, the talk key
   included (a touch board's Confirm; the status light's confirm pattern on a
-  screenless board), gets rc 0 (`muse_local_press.h`; a press at any other
+  screenless board, "Press <key> to update" on the C3 OLED, a flashing arrow
+  on the CoreMatrix, from its first lit frame; a setup prompt and an update's
+  share that light, OLED or matrix one at a time: the one up first keeps it
+  until it's over while the other waits unshown, and both at once go to the
+  update), gets rc 0 (`muse_local_press.h`; a press at any other
   time, or injected input, never counts). Such an upload's first chunk must
   name its length and whole-image SHA-256: one that names none gets rc 11
   (EACCESSDENIED) and no prompt, and so does a chunk with no upload started
@@ -3081,8 +3091,8 @@ its constants.
   - Boards with the full UI (`components/muse`, the BLE-only C6 build
     included) print `@pair.pending` when a confirmation starts waiting. Bench
     builds (`MUSE_BENCH=1`, which turns on `CONFIG_MUSE_PAIR_CONFIRM_CONSOLE`)
-    take the console line `>pair.confirm`: the talk button's setup press
-    (`muse_link_talk_press()`), never push-to-talk. They answer
+    take the console line `>pair.confirm`: a setup press made now, under the
+    showing on screen (`muse_link_bench_confirm()`), never push-to-talk. They answer
     `@pair.confirm confirmed`, or `@pair.confirm none` when nothing waits.
     Other builds answer `@pair.confirm disabled`: the Muse Gadget setup
     contract allows a simulated press only in test builds, so a shipping

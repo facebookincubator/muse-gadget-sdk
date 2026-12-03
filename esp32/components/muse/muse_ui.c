@@ -509,7 +509,7 @@ static void on_pair_ok(lv_event_t *e)
     }
 #endif
     if (s_pair_ok == PAIR_OK_SETUP && s_ok_seq == muse_link_prompt_seq()) {
-        (void)muse_link_confirm_key_press();   /* one tap on Confirm pairs, a first setup or a re-setup */
+        (void)muse_link_confirm_key_press(s_ok_seq);   /* one tap on Confirm pairs, a first setup or a re-setup */
     }
 }
 

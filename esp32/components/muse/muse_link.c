@@ -38,14 +38,34 @@ void muse_link_register(const muse_link_ops_t *ops)
 }
 
 /* The prompt's showings (muse_link_prompt_seq), whether the one now up is armed (on show), and whether a screen
- * draws it (muse_link_set_prompt_ui: it arms at its first showing, muse_link_prompt_shown). */
-static atomic_uint s_prompt_seq;
+ * draws it (muse_link_set_prompt_ui: it arms at its first showing, muse_link_prompt_shown). s_prompt_link: Link's
+ * own arming (muse_link_ops_t.confirm_seq) read as this showing armed, so a press seen up after this showing was
+ * seen up after that arming too. */
+static atomic_uint s_prompt_seq, s_prompt_link;
 static atomic_bool s_prompt_armed, s_prompt_ui;
+
+static uint32_t link_seq(void)
+{
+    return s_ops && s_ops->confirm_seq ? s_ops->confirm_seq() : 0;
+}
 
 static void arm(void)
 {
-    atomic_fetch_add(&s_prompt_seq, 1);   /* a press down before this is older */
+    atomic_store(&s_prompt_link, link_seq());   /* before the showing: Link's arming it follows */
+    atomic_fetch_add(&s_prompt_seq, 1);   /* a key seen up only before this is older */
     atomic_store(&s_prompt_armed, true);
+}
+
+/* Link armed a new prompt under the one up (another phone's takeover): this showing isn't its, so it disarms, and
+ * arms again at once with no screen to show it (else at its next showing). */
+static void follow_link(void)
+{
+    if (atomic_load(&s_prompt_armed) && link_seq() != atomic_load(&s_prompt_link)) {
+        atomic_store(&s_prompt_armed, false);
+        if (!atomic_load(&s_prompt_ui)) {
+            arm();
+        }
+    }
 }
 
 void muse_link_set_state(muse_link_state_t state)
@@ -59,6 +79,8 @@ void muse_link_set_state(muse_link_state_t state)
             }
             muse_state_poke();      /* keep the screen awake for the prompt */
         }
+    } else if (state == MUSE_LINK_CONFIRM) {
+        follow_link();
     }
 }
 
@@ -69,7 +91,11 @@ void muse_link_set_prompt_ui(void)
 
 void muse_link_prompt_shown(void)
 {
-    if (s_state == MUSE_LINK_CONFIRM && !atomic_load(&s_prompt_armed)) {
+    if (s_state != MUSE_LINK_CONFIRM) {
+        return;
+    }
+    follow_link();
+    if (!atomic_load(&s_prompt_armed)) {
         arm();
     }
 }
@@ -181,41 +207,41 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
         && s_ops->hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token, host, host_cap, auth);
 }
 
-/* Longer than a press takes to be reported (debouncing, a touch read, the input
- * task's poll), so a press reported now began less than this long ago. */
-#define CONFIRM_SETTLE_US (250 * 1000)
-
-static bool press(int64_t released_us, bool talk_key, uint32_t down_seq)
+/* up_seq: the showing read before the press's key was last seen up. Only the showing armed now counts: a key seen up
+ * only before it went down (or started debouncing, or was reported late) before the prompt showed. */
+static bool press(bool talk_key, uint32_t up_seq)
 {
     if (!s_ops || !s_ops->talk_press) {
         return false;
     }
+    if (muse_link_state() == MUSE_LINK_CONFIRM) {
+        follow_link();
+    }
     /* Asleep first: a press that wakes the screen only wakes it, even with the prompt still armed. */
     if (muse_link_state() == MUSE_LINK_CONFIRM &&
-        (muse_state_asleep() || !muse_link_prompt_armed() || down_seq != muse_link_prompt_seq())) {
-        ESP_LOGI(TAG, "a press while the pairing prompt wasn't on show: it confirms nothing");
+        (muse_state_asleep() || !muse_link_prompt_armed() || up_seq != muse_link_prompt_seq())) {
+        ESP_LOGI(TAG, "a press that began before the pairing prompt was on show: it confirms nothing");
         if (muse_state_asleep()) {
             muse_state_set_asleep(false);   /* a dark screen wakes to show it: the next press confirms */
         }
         return true;   /* the prompt's, never a talk turn */
     }
-    int64_t after = esp_timer_get_time() - CONFIRM_SETTLE_US;
-    return s_ops->talk_press(released_us > after ? released_us : after, talk_key);
+    return s_ops->talk_press(atomic_load(&s_prompt_link), talk_key);
 }
 
-bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq)
+bool muse_link_confirm_press(uint32_t up_seq)
 {
-    return press(released_us, true, down_seq);
+    return press(true, up_seq);
 }
 
-bool muse_link_talk_press(void)
+bool muse_link_talk_press(uint32_t up_seq)
 {
-    return press(0, true, muse_link_prompt_seq());
+    return press(true, up_seq);
 }
 
-bool muse_link_confirm_key_press(void)
+bool muse_link_confirm_key_press(uint32_t up_seq)
 {
-    return press(0, false, muse_link_prompt_seq());   /* at the key's or the Confirm disc's own down */
+    return press(false, up_seq);
 }
 
 bool muse_link_confirm_dismiss(void)
@@ -227,9 +253,14 @@ bool muse_link_confirm_dismiss(void)
     return true;
 }
 
-bool muse_link_bench_confirm(void)
+bool muse_link_bench_confirm(bool *confirmed)
 {
-    return muse_link_talk_press();
+    bool before = s_ops && s_ops->session_confirmed && s_ops->session_confirmed();
+    bool taken = press(true, muse_link_prompt_seq());   /* the console's word, made now */
+    if (confirmed) {
+        *confirmed = taken && !before && s_ops->session_confirmed && s_ops->session_confirmed();
+    }
+    return taken;
 }
 
 void muse_link_reset_setup(void)

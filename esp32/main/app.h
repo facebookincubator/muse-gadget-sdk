@@ -96,10 +96,10 @@ unsigned app_setup_generation(void);
 // phone-setup service once setup is complete.
 void app_ble_companion_set(bool advertise);
 // A press of a control that can confirm pairing (the talk key, a second key, the prompt's on-screen Confirm).
-// Returns true when a pairing waits for a press: the press is Link's then, and on a Muse Gadget one press confirms
-// it, whenever it began (Home Link: only one that began after pressed_after_us, the prompt). talk_key: the talk
-// key, which never confirms a re-setup outside setup mode: it only dismisses the prompt.
-bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key);
+// Returns true when a pairing waits for a press: the press is Link's then, and it confirms only if its control was
+// seen up after the prompt was armed (up_seq: link_pairing_confirm_seq() as read then). talk_key: the talk key,
+// which never confirms a re-setup outside setup mode: it only dismisses the prompt.
+bool app_confirm_pairing_press(uint32_t up_seq, bool talk_key);
 // Full setup reset and reboot, from a worker task.
 void app_reset_setup_async(void);
 #endif

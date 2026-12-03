@@ -439,7 +439,7 @@ static unsigned poll_buttons(void)
             tp_own = tp_real && muse_touch_real();
             if (tp_own) {
                 tp_talking = true;
-                ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold, not an edge: never confirms pairing */
+                ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold: pairing counts it from its touch-down */
             } else if (muse_input_talk_ok(false)) {
                 tp_talking = true;
                 muse_input_touch_talk(true);

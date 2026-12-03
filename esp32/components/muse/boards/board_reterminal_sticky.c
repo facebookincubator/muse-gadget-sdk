@@ -197,7 +197,7 @@ static bool touch_read(int16_t *x, int16_t *y)
     }
     *x = point.x < SCREEN_W ? point.x : SCREEN_W - 1;
     *y = sticky_touch_y(point.y);
-    if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press();
+    if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press(muse_link_prompt_seq());
     s_was_pressed = true;
     return true;
 }

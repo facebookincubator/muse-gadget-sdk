@@ -15,6 +15,15 @@
  */
 #include <assert.h>
 #include <stdarg.h>
+#include "sdkconfig.h"
+#if CONFIG_MUSE_VIDEO
+/* The video view's bench words (a frame shot prints at a low priority, logs quiet). */
+typedef unsigned UBaseType_t;
+static inline void vTaskPrioritySet(void *t, UBaseType_t prio) { (void)t; (void)prio; }
+#define ESP_LOG_NONE 0
+#define ESP_LOG_INFO 3
+static inline void esp_log_level_set(const char *tag, int level) { (void)tag; (void)level; }
+#endif
 #include "muse_input.c"
 
 struct test_queue { muse_input_event_t items[32]; int n; } queue;
@@ -61,8 +70,10 @@ static int talk_releases;
 void muse_voice_talk_released(void) { ++talk_releases; }
 static int talk_presses;
 void muse_voice_talk_pressed(void) { ++talk_presses; }   /* the barge-in pause at touch-down */
-muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }
-bool muse_ui_has_hold_region(void) { return false; }
+static muse_talk_mode_t talk_mode = MUSE_TALK_BOTH;   /* Settings > Talk */
+static bool hold_region;   /* the home's hold region (with a talk key: the Talk setting applies) */
+muse_talk_mode_t muse_settings_talk_mode(void) { return talk_mode; }
+bool muse_ui_has_hold_region(void) { return hold_region; }
 void muse_voice_shutdown(int ms) { assert(ms==3000); ++shutdown; call=false; }
 void muse_voice_cancel_shutdown(void) { assert(powered_off); }
 bool muse_wifi_connected(void) { return true; }
@@ -92,10 +103,25 @@ void muse_ble_status(muse_ble_status_t *p) { memset(p,0,sizeof(*p)); }
 static muse_link_state_t link_state = MUSE_LINK_ONLINE;
 muse_link_state_t muse_link_state(void) { return link_state; }
 static int confirm_keys;   /* a confirm key's press taken by the pairing prompt */
-bool muse_link_confirm_key_press(void) { if (link_state != MUSE_LINK_CONFIRM) return false; ++confirm_keys; return true; }
-bool muse_link_talk_press(void) { return pairing; }
-bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) { (void)released_us; (void)down_seq; return pairing; }
+bool muse_link_confirm_key_press(uint32_t up_seq) {
+    (void)up_seq;
+    if (link_state != MUSE_LINK_CONFIRM) return false;
+    ++confirm_keys;
+    return true;
+}
+bool muse_link_talk_press(uint32_t up_seq) { (void)up_seq; return pairing; }
+/* The setup prompt (link_state MUSE_LINK_CONFIRM) takes a talk press: it confirms once the prompt is on show (the UI
+ * armed it), else the prompt swallows it (muse_link.c's press). */
+static bool prompt_on_show;
+static int confirms, swallowed;
+bool muse_link_confirm_press(uint32_t up_seq) {
+    (void)up_seq;
+    if (link_state != MUSE_LINK_CONFIRM) return pairing;
+    if (prompt_on_show) ++confirms; else ++swallowed;
+    return true;
+}
 uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-before-the-prompt rule: test_pairing_fresh_press */
+void muse_link_prompt_read(uint32_t seq) { (void)seq; }
 bool muse_menu_is_open(void) { return menu; }
 /* The passcode lock: unlocked unless a scenario locks it. lapse_due: "After 5 min" lapsed in the dark, applied at
  * the next press (muse_passcode_locked_at_press) or the UI's tick. */
@@ -151,6 +177,30 @@ static void input_poll(void) {
     if(!setjmp(back)) input_task(NULL);
     test_wdt_jump=NULL;
 }
+#if CONFIG_MUSE_VIDEO
+/* The phone video view: open over everything until a press closes it. */
+static bool video_open;
+static int video_closes;
+bool muse_video_is_open(void) { return video_open; }
+void muse_video_open(void) { video_open = true; }
+void muse_video_close(void) { video_open = false; ++video_closes; }
+int muse_video_last_summary(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
+void muse_video_set_dirty(bool on) { (void)on; }
+void muse_video_dirty_shadow(int frames) { (void)frames; }
+void muse_video_dirty_tune(int win_cost, int full_pct, int max_windows) { (void)win_cost; (void)full_pct; (void)max_windows; }
+void muse_video_dirty_status(char *buf, size_t n) { if (n) buf[0] = 0; }
+void muse_video_avsync(bool on) { (void)on; }
+void muse_video_avsync_tune(int late_ms, int resync_ms, int gap_ms, int max_skips) { (void)late_ms; (void)resync_ms; (void)gap_ms; (void)max_skips; }
+int muse_video_avsync_status(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
+bool muse_video_shot(const uint8_t **px, int *w, int *h, int timeout_ms) { (void)px; (void)w; (void)h; (void)timeout_ms; return false; }
+bool muse_video_shot_last(const uint8_t **px, int *w, int *h) { (void)px; (void)w; (void)h; return false; }
+/* A video board's keys as its poll reports them: each edge once. */
+static unsigned key_events;
+static unsigned scripted_keys(void) { unsigned e = key_events; key_events = 0; return e; }
+static const muse_board_t video_board={.touch=true,.talk_button="top",.power_off=board_off,.mic_init=board_mic,
+    .poll_buttons=scripted_keys};
+static void key_press(void) { key_events=MUSE_BTN_TALK_PRESS; input_poll(); key_events=MUSE_BTN_TALK_RELEASE; input_poll(); }
+#endif
 static void tap(void) { aux_button(true,true); aux_button(false,true); }
 static void ticks(int n) { for(int i=0;i<n;i++) aux_button(false,false); }
 /* The production poll path: dedicated_buttons() runs once per 10 ms poll. */
@@ -234,6 +284,23 @@ int main(int argc,char **argv) {
             input_poll();
             assert(confirm_keys==(confirms ? 1 : 0) && !asleep);
         }
+#if CONFIG_MUSE_VIDEO
+    } else if(scenario==40) {
+        /* A setup prompt under the video view (disarmed: not on show), with the talk key talking and with Settings >
+         * Talk at "Screen only": the first press closes the view and confirms nothing; once the prompt's frame is
+         * on show, the next press confirms. No press is lost to the covered prompt. */
+        muse_board=&video_board; hold_region=true;
+        for(int screen=0;screen<2;screen++) {
+            talk_mode=screen ? MUSE_TALK_SCREEN : MUSE_TALK_BOTH;
+            confirms=swallowed=video_closes=0; queue.n=0;
+            link_state=MUSE_LINK_CONFIRM; prompt_on_show=false; video_open=true;
+            key_press();
+            assert(!video_open && video_closes==1 && !confirms && !swallowed && !queue.n);
+            prompt_on_show=true;   /* the UI shows the prompt again: armed by its frame */
+            key_press();
+            assert(confirms==1 && video_closes==1 && !queue.n);
+        }
+#endif
     } else if(scenario==8) {
         /* The routing is StopWatch-with-calls only; other builds keep mute. */
         muse_board=&stopwatch_board;

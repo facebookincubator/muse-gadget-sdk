@@ -20,6 +20,7 @@
 #include "jd79668.h"
 #include "ink.h"
 #include "led_status.h"
+#include "link_pairing.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -103,7 +104,8 @@ static void draw_mascot(void) {
     }
 }
 
-static bool draw_status_card(status_card_t card) {
+// starts: run as the card's refresh starts (its pixels written, the panel about to show them), not if it never does.
+static bool draw_status_card(status_card_t card, void (*starts)(void)) {
     char title[sizeof(s_title)];
     portENTER_CRITICAL(&s_title_lock);
     memcpy(title, s_title, sizeof(title));
@@ -128,6 +130,7 @@ static bool draw_status_card(status_card_t card) {
         card_label(state, 12, 376, 219, INK_BLACK, true, true);
         ok = flush_band();
     }
+    if (ok) starts();
     return jd79668_end_frame(ok) == ESP_OK && ok;
 }
 
@@ -300,25 +303,65 @@ static void card_banner(const char *title) {
     card_label(title, 23, 348, 12, INK_BLACK, true, false);
 }
 
+// Link's setup prompt waits for its press: its card has the panel, over a picture or a status that came in
+// meanwhile, and the prompt takes the press once that card's refresh is done. s_confirm_shown: it is on the panel.
+static atomic_bool s_confirm_shown;
+
+static bool prompt_waiting(void) {
+    return atomic_load(&s_card) == CARD_CONFIRM || link_pairing_confirmation_armed();
+}
+
+// A refresh starts, a card's or a picture's: a prompt whose card was on the panel is off show from now (no press counts)
+// until its own card's refresh is done. Until a refresh starts, a card or picture only being written leaves it on show.
+static void refresh_starts(void) {
+    if (atomic_exchange(&s_confirm_shown, false)) link_pairing_prompt_hidden();
+}
+
+// While the prompt waits but its card isn't on the panel (a refresh that failed), or its card stays on past the
+// state that came in meanwhile: looked at again this often.
+#define PROMPT_RETRY_MS 2000
+
 static void restore_task(void *arg) {
     (void)arg;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        bool shown = atomic_load(&s_confirm_shown);
+        bool held = shown && atomic_load(&s_card) != CARD_CONFIRM;
+        bool retry = (prompt_waiting() && !shown) || held;
+        if (!ulTaskNotifyTake(pdTRUE, retry ? pdMS_TO_TICKS(PROMPT_RETRY_MS) : portMAX_DELAY) && retry) {
+            bool waiting = prompt_waiting();
+            if (waiting && shown) continue;   // still waiting, still on the panel
+            atomic_store(&s_restore_pending, true);   // drawn again, or the prompt is over: the state's card
+            atomic_store(&s_force_restore, true);
+        }
         // Collapse rapid startup and pairing transitions before a full refresh.
         vTaskDelay(pdMS_TO_TICKS(900));
+        bool presented = false;
+        uint32_t epoch = 0;   /* Link's hidings, counted under s_lock as the card goes on (epd420_begin_image) */
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (!s_staging && atomic_exchange(&s_restore_pending, false)) {
-            bool forced = atomic_exchange(&s_force_restore, false);
+            bool prompt = prompt_waiting();
+            bool forced = atomic_exchange(&s_force_restore, false) || prompt;
             if (forced || !atomic_load(&s_picture_visible)) {
-                status_card_t card = atomic_load(&s_card);
-                if (draw_status_card(card)) atomic_store(&s_picture_visible, false);
+                status_card_t card = prompt ? CARD_CONFIRM : atomic_load(&s_card);
+                // Any refresh over the prompt's card takes it off the panel as it starts (refresh_starts), the prompt's
+                // card redrawn with a new title too: a prompt is presented again only once its own card's refresh is
+                // done. One that fails before its refresh starts leaves the card that was there.
+                bool ok = draw_status_card(card, refresh_starts);
+                if (ok) atomic_store(&s_picture_visible, false);
+                if (ok) atomic_store(&s_confirm_shown, card == CARD_CONFIRM);
+                presented = ok && card == CARD_CONFIRM;
+                epoch = link_pairing_prompt_epoch();
             }
         }
         xSemaphoreGive(s_lock);
+        if (presented) link_pairing_prompt_presented_at(epoch);   // stale if a picture hid it since
     }
 }
 
 bool led_status_init(void) {
+    // A setup press counts once the confirm card is on the panel. Set first: a panel that fails to start never
+    // shows one, so no press confirms.
+    link_pairing_set_late_prompt();
     if (jd79668_init_bus() != ESP_OK) return false;
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return false;
@@ -361,7 +404,14 @@ void led_status_set_state(led_state_t state) {
         // Wi-Fi joins and VM selection, on every boot and after a lost link.
         default: card = CARD_CONNECTING; break;
     }
-    if (atomic_exchange(&s_card, card) != (int)card && !atomic_load(&s_picture_visible)) {
+    bool changed = atomic_exchange(&s_card, card) != (int)card;
+    uint32_t epoch = link_pairing_prompt_epoch();   // before s_confirm_shown: a picture clears that before it hides
+    if (atomic_load(&s_confirm_shown) && prompt_waiting()) {
+        if (card == CARD_CONFIRM) {
+            link_pairing_prompt_presented_at(epoch);   // a new prompt (a takeover) over the card already on the panel
+        }
+        xTaskNotifyGive(s_restore_task);   // held: restore_task looks again until the prompt is over
+    } else if (changed && (!atomic_load(&s_picture_visible) || prompt_waiting())) {
         atomic_store(&s_restore_pending, true);
         xTaskNotifyGive(s_restore_task);
     }
@@ -397,7 +447,7 @@ bool epd420_begin_image(void) {
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) return false;
     bool available = !s_staging;
     if (available) {
-        s_staging = true;
+        s_staging = true;   // the card stays on the panel, and a prompt on show, until the picture's refresh
         s_panel_started = false;
         s_written = 0;
         s_band_rows = 0;
@@ -437,11 +487,15 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
 bool epd420_finish_image(bool decoded) {
     if (!s_staging) return false;
     bool ok = decoded && s_panel_started && flush_band() && write_white_to(EPD420_HEIGHT);
+    if (ok) refresh_starts();   // the picture covers the prompt until its card is drawn again
     if (s_panel_started && jd79668_end_frame(ok) != ESP_OK) ok = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (ok) atomic_store(&s_picture_visible, true);
     s_staging = false;
     xSemaphoreGive(s_lock);
+    if (prompt_waiting() && !atomic_load(&s_confirm_shown)) {
+        atomic_store(&s_restore_pending, true);   // the setup prompt's card back over the picture
+    }
     if (atomic_load(&s_restore_pending)) xTaskNotifyGive(s_restore_task);
     return ok;
 }

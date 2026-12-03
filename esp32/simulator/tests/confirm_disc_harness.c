@@ -44,7 +44,7 @@
 #include "sim_services.h"
 
 static int confirms;
-static bool test_confirm_key_press(void);
+static bool test_confirm_key_press(uint32_t up_seq);
 static bool touch_real = true;   /* the touch is a finger's, not a bench press */
 static bool test_touch_real(void) { return touch_real; }
 #define muse_link_confirm_key_press test_confirm_key_press   /* the setup prompt's confirm, counted */
@@ -53,12 +53,12 @@ static bool test_touch_real(void) { return touch_real; }
 #undef muse_touch_real
 #undef muse_link_confirm_key_press
 
-static bool test_confirm_key_press(void)
+static bool test_confirm_key_press(uint32_t up_seq)
 {
     if (muse_link_state() != MUSE_LINK_CONFIRM) {
         return false;
     }
-    if (muse_link_prompt_armed()) {   /* armed at its first showing (muse_link.c) */
+    if (muse_link_prompt_armed() && up_seq == muse_link_prompt_seq()) {   /* armed at its first showing (muse_link.c) */
         confirms++;
     }
     return true;

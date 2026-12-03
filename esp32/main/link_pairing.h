@@ -57,13 +57,50 @@ bool link_pairing_arm_confirmation(uint32_t generation);
 // A dismissed prompt: no press confirms it any more (its session ends with the
 // link).
 void link_pairing_disarm_confirmation(uint32_t generation);
-// Home Link: only a press that began after the prompt was armed confirms it,
-// within its window; pressed_after_us (esp_timer's clock) is a time before the
-// press began, when its control was last seen up, at the latest. A Muse
-// Gadget (CONFIG_MUSE_GADGET_BLE_AUDIO): one press while the prompt is up
-// confirms, whenever it began (pressed_after_us unused), and the prompt has no
-// timer.
-uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us);
+// The prompt is armed and waits for its press (not dismissed, not expired), for
+// the displays: it never waits on the pairing lock. Every change of the armed
+// state is stored under that lock, so while another task holds it this returns
+// the current state.
+bool link_pairing_confirmation_armed(void);
+// The prompt's armings, counted: read it as a control is sampled up. Lock-free, any task.
+uint32_t link_pairing_confirm_seq(void);
+// Before BLE starts, from a status display whose refresh takes longer than a
+// press (e-paper): each prompt it shows takes a press only once it reports
+// the prompt on its panel (link_pairing_prompt_presented), which counts as a
+// new arming, so a press seen up only while it was drawing confirms nothing.
+void link_pairing_set_late_prompt(void);
+void link_pairing_prompt_presented(void);
+// The same, from a display whose prompt another task can hide (an image over
+// it): epoch is link_pairing_prompt_epoch() read in the same step, under the
+// display's own lock, that found the prompt on its panel; a report whose epoch
+// a hiding has passed since is stale and arms nothing.
+void link_pairing_prompt_presented_at(uint32_t epoch);
+uint32_t link_pairing_prompt_epoch(void);   // lock-free, any task
+// That display covered the prompt (an image over it): no press counts until it
+// reports the prompt on its panel again. Call it in the same step (under the
+// display's lock) that puts the cover on, before the cover shows.
+void link_pairing_prompt_hidden(void);
+// Run at each arming, before it takes a press (the button read now, on the
+// arming's task: button_read_now): true if it read the button. False (a read
+// under way, a failed read): the arming takes a press only once the button
+// task's next read reports it (link_pairing_button_read). Set before BLE
+// starts.
+void link_pairing_set_arm_hook(bool (*hook)(void));
+// The button read up or down under arming seq (link_pairing_confirm_seq() read
+// before the read): an arming of seq waiting on its read takes presses now.
+// Lock-free, any task.
+void link_pairing_button_read(uint32_t seq);
+// Only a press that began after the prompt was armed confirms it, on every
+// build: up_seq is link_pairing_confirm_seq() read before the press's control
+// was last seen up (its last up sample before the press), so one seen up only
+// before the prompt now armed (a press already down or under way when it
+// armed) confirms nothing. Home Link's prompt has its window; a Muse Gadget's
+// (CONFIG_MUSE_GADGET_BLE_AUDIO) has no timer.
+uint32_t link_pairing_confirm_active_session(uint32_t up_seq);
+// The session a press that would end the prompt instead (a dismiss) ends, checked in one step: the armed prompt's if
+// the press was seen up under its showing; with no showing armed (a takeover's hello still answered, or its session
+// ran out, the prompt still up), the session as it is if the press was seen up since the last arming; else 0.
+uint32_t link_pairing_dismiss_session(uint32_t up_seq);
 bool link_pairing_session_confirmed(void);
 uint32_t link_pairing_mark_provisioning_active(void);
 // A nonzero token binds a worker to its originating provisioning session.

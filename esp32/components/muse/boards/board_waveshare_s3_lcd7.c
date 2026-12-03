@@ -209,7 +209,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.y = point.y < LCD_H ? point.y : LCD_H - 1;
     data->state = LV_INDEV_STATE_PRESSED;
     if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) {
-        if (muse_link_talk_press()) {
+        if (muse_link_talk_press(muse_link_prompt_seq())) {
             ESP_LOGI(TAG, "pairing confirmed by screen tap");
         }
     }

@@ -15,6 +15,8 @@
  */
 
 #include "muse_board.h"
+#include "muse_input.h"
+#include "muse_link.h"
 
 #include "esp_check.h"
 #include "esp_sleep.h"
@@ -112,7 +114,11 @@ static bool raw_pressed(const muse_gpio_button_t *b)
 
 unsigned muse_gpio_button_poll(muse_gpio_button_t *b)
 {
+    uint32_t seq = muse_link_prompt_seq();   /* before the sample: up in it, the key was up after this showing */
     bool raw = raw_pressed(b);
+    if (!raw) {
+        b->up_seq = seq;
+    }
     if (raw == b->pressed) {
         b->stable = 0;
         return 0;
@@ -123,6 +129,9 @@ unsigned muse_gpio_button_poll(muse_gpio_button_t *b)
     }
     b->stable = 0;
     b->pressed = raw;
+    if (raw) {
+        muse_input_press_seen_up(b->up_seq);   /* up last before its debounce samples, not at this edge */
+    }
     return raw ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
 }
 
