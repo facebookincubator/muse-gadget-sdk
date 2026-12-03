@@ -261,7 +261,6 @@ class LinkEncryptedPairingContractTest(unittest.TestCase):
             finished,
         )
         self.assertIn("#if CONFIG_MUSE_GADGET_BLE_AUDIO\n#define CONFIRM_ONE_PRESS 1\n#else\n#define CONFIRM_ONE_PRESS 0", pairing)
-        self.assertIn("s_confirmation_armed && (CONFIRM_ONE_PRESS || pressed_after_us >= s_armed_us)", confirm)
         self.assertIn("s_state = PAIRING_READY", confirm)
         self.assertIn("s_deadline_us = esp_timer_get_time() + PAIRING_TIMEOUT_US", confirm)
         self.assertIn("session_keys_available_locked()", encrypt)

@@ -394,8 +394,6 @@ int main(void) {
         self.assertIn('(void)muse_local_press_note("a tap on the update card\'s Confirm");', upd_ok)
         self.assertNotIn("muse_link_confirm_key_press(", upd_ok)   # the update's tap confirms no re-setup
         self.assertLess(ok.index("if (muse_local_press_prompting()) {\n        return;"), ok.index("muse_link_confirm_key_press("))
-        self.assertIn("if (s_pair_ok == PAIR_OK_SETUP && s_ok_seq == muse_link_prompt_seq()) {\n"
-                      "        (void)muse_link_confirm_key_press();", ok)
         press = ui[ui.index("static void on_any_press(lv_event_t *e)"):]
         press = press[:press.index("\n}\n")]
         upd = press[press.index("if (s_pair_ok == PAIR_OK_UPDATE"):]

@@ -53,13 +53,14 @@ static int link_state;
 static int lv_event_get_code(lv_event_t *e) { return *e; }
 __attribute__((unused)) static int muse_link_state(void) { return link_state; }
 #define muse_board (&board)
-static bool muse_link_talk_press(void) { if (pending_pair) { confirmed++; return true; } return false; }
-static bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) { (void)released_us; (void)down_seq; return muse_link_talk_press(); }
-static uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-before-the-prompt rule: test_pairing_fresh_press */
-static atomic_uint s_touch_down_seq;
-static uint32_t s_down_seq;
-static bool muse_link_confirm_key_press(void) { if (pending_pair) { confirmed++; return true; } return false; }
-static int64_t s_talk_released_us;
+/* The press-began-after-the-prompt rule: test_pairing_fresh_press. */
+static bool muse_link_confirm_press(int64_t from_us) { (void)from_us; if (pending_pair) { confirmed++; return true; } return false; }
+static bool muse_link_confirm_key_press(int64_t from_us) { return muse_link_confirm_press(from_us); }
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+static int s_touch_mux;
+static int64_t s_touch_up_us, s_touch_down_from_us, s_down_from_us;
+static int64_t muse_input_touch_from_us(void) { return s_touch_up_us; }
 static bool muse_state_asleep(void) { return false; }
 static bool muse_menu_is_open(void) { return false; }
 #define MUSE_PASS_WHY_TALK 2
@@ -91,7 +92,7 @@ typedef struct lv_indev lv_indev_t;
 static int s_pair_code_obj, indev_obj;
 static void *s_pair_code = &s_pair_code_obj;
 static bool s_ok_down;
-static uint32_t s_ok_seq;   /* the setup prompt's showing at the tap's down (muse_link_prompt_seq) */
+static int64_t s_ok_from_us;   /* where the tap began (muse_input_touch_from_us) */
 static lv_indev_t *lv_indev_active(void) { return (lv_indev_t *)&indev_obj; }
 static void lv_indev_get_point(lv_indev_t *indev, lv_point_t *pt) { (void)indev; pt->x = pt->y = 0; }
 static bool lv_obj_hit_test(void *obj, const lv_point_t *pt) { (void)obj; (void)pt; return true; }

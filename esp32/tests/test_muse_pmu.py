@@ -85,6 +85,9 @@ class MusePmu(unittest.TestCase):
     def test_16s_shutdown_errors(self):
         self.run_case(5)
 
+    def test_a_press_read_late_counts_from_the_read_before(self):
+        self.run_case(6)
+
 
 class PowerKeyTalkBoardsInit(unittest.TestCase):
     """The boards that talk on PWR turn its shutdowns on at boot (a reset in a

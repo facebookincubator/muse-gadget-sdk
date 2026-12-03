@@ -42,6 +42,7 @@
 
 #include "muse_board.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
+#include "muse_input.h"
 #include "muse_link.h"
 #include "muse_ui.h"
 #include "muse_lcd_bands.h"
@@ -324,6 +325,7 @@ static unsigned poll_buttons(void)
     bool pressed = s_touch_indev && lv_indev_get_state(s_touch_indev) == LV_INDEV_STATE_PRESSED;
     if (pressed && !down && muse_link_state() == MUSE_LINK_CONFIRM) {
         confirming = true;
+        muse_input_press_from(muse_input_touch_from_us());   /* LVGL read it: it began after the last read up */
         ev |= MUSE_BTN_TALK_PRESS;
     } else if (!pressed && down && confirming) {
         confirming = false;

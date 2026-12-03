@@ -434,9 +434,9 @@ static void sync_card(void)
 
 static atomic_bool s_ask_shown;   /* the update card asks and is on show (no video over it, the screen lit) */
 /* This touch went down on Confirm (its PRESSED), as a real touch where one is needed; a PRESS_LOST clears it. And
- * the setup prompt's showing then (muse_link_prompt_seq): a touch down before it armed never confirms it. */
+ * where it began (muse_input_touch_from_us): a touch that began before the setup prompt showed never confirms it. */
 static bool s_ok_down;
-static uint32_t s_ok_seq;
+static int64_t s_ok_from_us;
 
 /* Confirm takes a tap, on either card: a press on the control and its release on it too (its hit area). A press
  * that slides off before it lifts, a swipe that starts on it, confirms nothing. */
@@ -453,7 +453,7 @@ static void on_pair_ok(lv_event_t *e)
             s_ok_down = false;   /* down while the update card wasn't on show: its tap isn't the update's */
         }
 #endif
-        s_ok_seq = muse_link_prompt_seq();
+        s_ok_from_us = muse_input_touch_from_us();
         return;
     }
     bool down = s_ok_down;
@@ -482,8 +482,8 @@ static void on_pair_ok(lv_event_t *e)
         return;   /* the update holds the card (drawn at the next chrome tick): no re-setup confirms under it */
     }
 #endif
-    if (s_pair_ok == PAIR_OK_SETUP && s_ok_seq == muse_link_prompt_seq()) {
-        (void)muse_link_confirm_key_press();   /* one tap on Confirm pairs, a first setup or a re-setup */
+    if (s_pair_ok == PAIR_OK_SETUP) {
+        (void)muse_link_confirm_key_press(s_ok_from_us);   /* one tap on Confirm pairs, a first setup or a re-setup */
     }
 }
 

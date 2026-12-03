@@ -40,6 +40,7 @@
 #include "freertos/task.h"
 
 #include "muse_board.h"
+#include "muse_input.h"
 #include "muse_link.h"
 #include "muse_mem.h"
 
@@ -209,7 +210,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.y = point.y < LCD_H ? point.y : LCD_H - 1;
     data->state = LV_INDEV_STATE_PRESSED;
     if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) {
-        if (muse_link_talk_press()) {
+        if (muse_link_confirm_press(muse_input_touch_from_us())) {   /* began after the last read with no touch */
             ESP_LOGI(TAG, "pairing confirmed by screen tap");
         }
     }

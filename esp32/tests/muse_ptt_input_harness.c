@@ -84,10 +84,9 @@ void muse_ble_status(muse_ble_status_t *p) { memset(p,0,sizeof(*p)); }
 static muse_link_state_t link_state = MUSE_LINK_ONLINE;
 muse_link_state_t muse_link_state(void) { return link_state; }
 static int confirm_keys;   /* a confirm key's press taken by the pairing prompt */
-bool muse_link_confirm_key_press(void) { if (link_state != MUSE_LINK_CONFIRM) return false; ++confirm_keys; return true; }
-bool muse_link_talk_press(void) { return pairing; }
-bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) { (void)released_us; (void)down_seq; return pairing; }
-uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-before-the-prompt rule: test_pairing_fresh_press */
+/* The press-began-after-the-prompt rule: test_pairing_fresh_press. */
+bool muse_link_confirm_key_press(int64_t from_us) { (void)from_us; if (link_state != MUSE_LINK_CONFIRM) return false; ++confirm_keys; return true; }
+bool muse_link_confirm_press(int64_t from_us) { (void)from_us; return pairing; }
 bool muse_menu_is_open(void) { return menu; }
 /* The passcode lock: unlocked unless a scenario locks it. lapse_due: "After 5 min" lapsed in the dark, applied at
  * the next press (muse_passcode_locked_at_press) or the UI's tick. */

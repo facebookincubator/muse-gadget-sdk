@@ -42,7 +42,7 @@
 #include "sim_services.h"
 
 static int confirms;
-static bool test_confirm_key_press(void);
+static bool test_confirm_key_press(int64_t from_us);
 static bool touch_real = true;   /* the touch is a finger's, not a bench press */
 static bool test_touch_real(void) { return touch_real; }
 #define muse_link_confirm_key_press test_confirm_key_press   /* the setup prompt's confirm, counted */
@@ -51,12 +51,12 @@ static bool test_touch_real(void) { return touch_real; }
 #undef muse_touch_real
 #undef muse_link_confirm_key_press
 
-static bool test_confirm_key_press(void)
+static bool test_confirm_key_press(int64_t from_us)
 {
     if (muse_link_state() != MUSE_LINK_CONFIRM) {
         return false;
     }
-    if (muse_link_prompt_armed()) {   /* armed at its first showing (muse_link.c) */
+    if (sim_services_prompt_fresh(from_us)) {   /* began after its first showing armed it (muse_link.c) */
         confirms++;
     }
     return true;
@@ -80,8 +80,10 @@ static bool down;
 static void read_touch(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
+    int64_t at = esp_timer_get_time();
     data->point = finger;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    muse_input_touch_read(down, at);   /* as muse_touch.c's read: where a touch begins */
 }
 
 static void touch(int x, int y, bool pressed)
@@ -234,6 +236,31 @@ int main(int argc, char **argv)
         confirms = 0;
         touch(x, y, true);
         touch(x, y, true);
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome();
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_SETUP);
+        touch(x, y, true);
+        touch(x, y, false);
+        assert(confirms == 0);
+        tap(x, y);
+        assert(confirms == 1);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+        chrome();
+    }
+
+    /* A finger that went down while the UI stalled, before the prompt came, where its disc comes up: LVGL first reads
+     * it down once the card is on show. It began before the prompt showed (the last read with no touch came before
+     * it): its tap confirms nothing, a first setup or a re-setup; the next tap does. */
+    for (int set_up = 0; set_up < 2; set_up++) {
+        sim_services_set_paired(set_up);
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome();
+        disc_center(&x, &y);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+        chrome();
+        confirms = 0;
+        touch(x, y, false);             /* the last read: no touch */
+        sim_time_advance_us(2000000);   /* the UI stalls; the finger goes down; the prompt comes */
         sim_services_set_link_state(MUSE_LINK_CONFIRM);
         chrome();
         assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_SETUP);

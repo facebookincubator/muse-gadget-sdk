@@ -24,6 +24,11 @@
 
 #include "muse_pmu.c"
 
+/* The clock, and where the last press muse_pmu_poll_key() read began (muse_input_press_from). */
+static int64_t s_now_us, s_press_from = INT64_MAX;
+int64_t esp_timer_get_time(void) { return s_now_us; }
+void muse_input_press_from(int64_t from_us) { s_press_from = from_us; }
+
 #define COMMON_CFG 0x10
 #define PWROFF_EN 0x22
 #define IRQ_LEVEL 0x27
@@ -198,6 +203,32 @@ static void no_pmu(void)
     assert(s_reads == 0 && total_writes() == 0);
 }
 
+/* PWR's press edge latches in the PMU until read: a press read late (a stalled input task) counts from the read
+ * before it that found nothing latched, not from when it was read; a failed read in between doesn't move that. */
+static void key_press_counts_from_the_read_before(void)
+{
+    assert(muse_pmu_init(&s_bus, true) == ESP_OK);
+    s_regs[REG_INTSTS2] = 0;            /* init's write-1-to-clear (the fake keeps what's written) */
+    s_now_us = 1000000;
+    assert(muse_pmu_poll_key() == 0);   /* nothing latched at 1 s */
+    s_regs[REG_INTSTS2] = 0x02;         /* PWR pressed since, latched */
+    s_fail_read = REG_INTSTS2;
+    s_now_us = 2000000;
+    assert(muse_pmu_poll_key() == 0);   /* the read fails */
+    s_fail_read = -1;
+    s_now_us = 3000000;
+    s_press_from = INT64_MAX;
+    assert(muse_pmu_poll_key() == MUSE_PMU_KEY_PRESS);
+    assert(s_press_from <= 1000000);
+    s_regs[REG_INTSTS2] = 0;
+    s_now_us = 3020000;
+    assert(muse_pmu_poll_key() == 0);
+    s_regs[REG_INTSTS2] = 0x02;         /* pressed again after that read */
+    s_now_us = 3040000;
+    assert(muse_pmu_poll_key() == MUSE_PMU_KEY_PRESS);
+    assert(s_press_from <= 3020000 && s_press_from > 1000000);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -208,6 +239,7 @@ int main(int argc, char **argv)
     case 3: no_pmu(); break;
     case 4: sixteen_second_shutdown_follows_the_hold(); break;
     case 5: sixteen_second_errors(); break;
+    case 6: key_press_counts_from_the_read_before(); break;
     default: return 2;
     }
     return 0;

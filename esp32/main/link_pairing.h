@@ -57,12 +57,12 @@ bool link_pairing_arm_confirmation(uint32_t generation);
 // A dismissed prompt: no press confirms it any more (its session ends with the
 // link).
 void link_pairing_disarm_confirmation(uint32_t generation);
-// Home Link: only a press that began after the prompt was armed confirms it,
-// within its window; pressed_after_us (esp_timer's clock) is a time before the
-// press began, when its control was last seen up, at the latest. A Muse
-// Gadget (CONFIG_MUSE_GADGET_BLE_AUDIO): one press while the prompt is up
-// confirms, whenever it began (pressed_after_us unused), and the prompt has no
-// timer.
+// Only a press that began after the prompt was armed confirms it:
+// pressed_after_us (esp_timer's clock) is a time before the press began, when
+// its control was last read up, at the latest. A press already down or
+// debouncing when the prompt armed, or reported late, confirms nothing.
+// Home Link's prompt has a window; a Muse Gadget's
+// (CONFIG_MUSE_GADGET_BLE_AUDIO) has no timer: one such press confirms.
 uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us);
 bool link_pairing_session_confirmed(void);
 uint32_t link_pairing_mark_provisioning_active(void);

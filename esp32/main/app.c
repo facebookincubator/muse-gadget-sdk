@@ -3514,8 +3514,9 @@ static void on_button_short_press(void) {
 #if !CONFIG_MUSE_ENABLED && CONFIG_MUSE_GADGET_BLE_AUDIO
 // A Muse Gadget's setup prompt takes the button's press at its down edge
 // (button_set_confirm): one press confirms a first setup or a re-setup,
-// however long it's held; it's then no tap, double tap or setup reset.
-static bool on_button_confirm(void) {
+// however long it's held, if it began after the prompt; it's then no tap,
+// double tap or setup reset.
+static bool on_button_confirm(int64_t pressed_after_us) {
     bool shown = prompt_shown();
     bool waiting = link_pairing_confirmation_required();
     if ((!shown && !waiting) || !ble_server_has_connection()) return false;
@@ -3526,10 +3527,12 @@ static bool on_button_confirm(void) {
         return true;
     }
     if (!shown || !waiting) return true;   // not on show yet, or its new hello is being answered: nothing confirmed
-    uint32_t session_generation = link_pairing_confirm_active_session(0);
+    uint32_t session_generation = link_pairing_confirm_active_session(pressed_after_us);
     if (session_generation) {
         notify_pairing_confirmed(session_generation);
         ESP_LOGI(TAG, "button press confirmed the pairing");
+    } else {
+        ESP_LOGI(TAG, "button press didn't confirm (it began before the prompt): press again");
     }
     return true;
 }

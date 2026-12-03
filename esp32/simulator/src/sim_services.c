@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_timer.h"
 #include "muse_console.h"
 #include "muse_input.h"
 #include "muse_menu.h"
@@ -130,9 +131,10 @@ void sim_services_set_chat_status(muse_hatch_state_t state, const char *detail)
     copy_text(s_chat.detail, sizeof(s_chat.detail), detail);
 }
 
-/* muse_link.c's prompt arming: each prompt arms at its first showing (the UI's muse_link_prompt_shown). */
-static unsigned s_prompt_seq;
+/* muse_link.c's prompt arming: each prompt arms at its first showing (the UI's muse_link_prompt_shown), and only a
+ * press that began after it confirms it (sim_services_prompt_fresh). */
 static bool s_prompt_armed;
+static int64_t s_prompt_armed_us;
 
 void sim_services_set_link_state(muse_link_state_t state)
 {
@@ -147,14 +149,14 @@ void muse_link_set_prompt_ui(void) {}
 void muse_link_prompt_shown(void)
 {
     if (s_link == MUSE_LINK_CONFIRM && !s_prompt_armed) {
-        s_prompt_seq++;
         s_prompt_armed = true;
+        s_prompt_armed_us = esp_timer_get_time();
     }
 }
 
-uint32_t muse_link_prompt_seq(void)
+bool sim_services_prompt_fresh(int64_t from_us)
 {
-    return s_prompt_seq;
+    return s_prompt_armed && from_us >= s_prompt_armed_us;
 }
 
 bool muse_link_prompt_armed(void)
@@ -289,6 +291,21 @@ bool muse_console_write(const void *buf, size_t n)
 void muse_input_touch_talk(bool pressed)
 {
     (void)pressed;
+}
+
+/* muse_input.c's: when the pointer was last read up (sim_board.c reads it). */
+static int64_t s_touch_up_us;
+
+void muse_input_touch_read(bool down, int64_t read_us)
+{
+    if (!down) {
+        s_touch_up_us = read_us;
+    }
+}
+
+int64_t muse_input_touch_from_us(void)
+{
+    return s_touch_up_us;
 }
 
 /* No voice task here: its answer to a tap on the hold region. */

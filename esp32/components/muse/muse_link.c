@@ -37,15 +37,23 @@ void muse_link_register(const muse_link_ops_t *ops)
     s_ops = ops;
 }
 
-/* The prompt's showings (muse_link_prompt_seq), whether the one now up is armed (on show), and whether a screen
- * draws it (muse_link_set_prompt_ui: it arms at its first showing, muse_link_prompt_shown). */
-static atomic_uint s_prompt_seq;
-static atomic_bool s_prompt_armed, s_prompt_ui;
+/* The prompt now up: whether it's armed (on show) and when it armed (esp_timer's clock), and whether a screen draws
+ * it (muse_link_set_prompt_ui: it arms at its first showing, muse_link_prompt_shown). */
+static portMUX_TYPE s_prompt_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool s_prompt_armed;
+static int64_t s_prompt_armed_us;
+static atomic_bool s_prompt_ui;
 
+/* Arms the prompt now up, if it isn't already: a press read up from now on began after it showed. */
 static void arm(void)
 {
-    atomic_fetch_add(&s_prompt_seq, 1);   /* a press down before this is older */
-    atomic_store(&s_prompt_armed, true);
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_prompt_lock);
+    if (!s_prompt_armed) {
+        s_prompt_armed = true;
+        s_prompt_armed_us = now;
+    }
+    portEXIT_CRITICAL(&s_prompt_lock);
 }
 
 void muse_link_set_state(muse_link_state_t state)
@@ -53,7 +61,9 @@ void muse_link_set_state(muse_link_state_t state)
     if (state != s_state) {
         s_state = state;
         if (state == MUSE_LINK_CONFIRM) {
-            atomic_store(&s_prompt_armed, false);
+            portENTER_CRITICAL(&s_prompt_lock);
+            s_prompt_armed = false;
+            portEXIT_CRITICAL(&s_prompt_lock);
             if (!atomic_load(&s_prompt_ui)) {
                 arm();   /* no screen draws it: armed as it comes */
             }
@@ -69,19 +79,26 @@ void muse_link_set_prompt_ui(void)
 
 void muse_link_prompt_shown(void)
 {
-    if (s_state == MUSE_LINK_CONFIRM && !atomic_load(&s_prompt_armed)) {
+    if (s_state == MUSE_LINK_CONFIRM) {
         arm();
     }
 }
 
-uint32_t muse_link_prompt_seq(void)
-{
-    return atomic_load(&s_prompt_seq);
-}
-
 bool muse_link_prompt_armed(void)
 {
-    return atomic_load(&s_prompt_armed);
+    portENTER_CRITICAL(&s_prompt_lock);
+    bool armed = s_prompt_armed;
+    portEXIT_CRITICAL(&s_prompt_lock);
+    return armed;
+}
+
+/* Whether a press that began after from_us began after the prompt now up showed. */
+static bool began_after_prompt(int64_t from_us)
+{
+    portENTER_CRITICAL(&s_prompt_lock);
+    bool after = s_prompt_armed && from_us >= s_prompt_armed_us;
+    portEXIT_CRITICAL(&s_prompt_lock);
+    return after;
 }
 
 muse_link_state_t muse_link_state(void)
@@ -154,39 +171,29 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
     return s_ops && s_ops->hatch_vm && s_ops->hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token);
 }
 
-/* Longer than a press takes to be reported (debouncing, a touch read, the input
- * task's poll), so a press reported now began less than this long ago. */
-#define CONFIRM_SETTLE_US (250 * 1000)
-
-static bool press(int64_t released_us, bool talk_key, uint32_t down_seq)
+static bool press(int64_t from_us, bool talk_key)
 {
     if (!s_ops || !s_ops->talk_press) {
         return false;
     }
-    if (muse_link_state() == MUSE_LINK_CONFIRM && (!muse_link_prompt_armed() || down_seq != muse_link_prompt_seq())) {
-        ESP_LOGI(TAG, "a press that went down before the pairing prompt showed: it confirms nothing");
+    if (muse_link_state() == MUSE_LINK_CONFIRM && !began_after_prompt(from_us)) {
+        ESP_LOGI(TAG, "a press that began before the pairing prompt showed: it confirms nothing");
         if (muse_state_asleep()) {
             muse_state_set_asleep(false);   /* a dark screen wakes to show it: the next press confirms */
         }
         return true;   /* the prompt's, never a talk turn */
     }
-    int64_t after = esp_timer_get_time() - CONFIRM_SETTLE_US;
-    return s_ops->talk_press(released_us > after ? released_us : after, talk_key);
+    return s_ops->talk_press(from_us, talk_key);
 }
 
-bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq)
+bool muse_link_confirm_press(int64_t from_us)
 {
-    return press(released_us, true, down_seq);
+    return press(from_us, true);
 }
 
-bool muse_link_talk_press(void)
+bool muse_link_confirm_key_press(int64_t from_us)
 {
-    return press(0, true, muse_link_prompt_seq());
-}
-
-bool muse_link_confirm_key_press(void)
-{
-    return press(0, false, muse_link_prompt_seq());   /* at the key's or the Confirm disc's own down */
+    return press(from_us, false);
 }
 
 bool muse_link_confirm_dismiss(void)
@@ -200,7 +207,7 @@ bool muse_link_confirm_dismiss(void)
 
 bool muse_link_bench_confirm(void)
 {
-    return muse_link_talk_press();
+    return press(esp_timer_get_time(), true);   /* made now */
 }
 
 void muse_link_reset_setup(void)

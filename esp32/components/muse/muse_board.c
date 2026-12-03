@@ -23,7 +23,7 @@
 
 static const char *TAG = "muse_board";
 
-#define DEBOUNCE_SAMPLES 3
+#define DEBOUNCE_SAMPLES MUSE_BUTTON_PRESS_POLLS
 #define DEBOUNCE_POLL_MS 10     /* the input task's awake poll */
 
 static TaskHandle_t s_waiter;

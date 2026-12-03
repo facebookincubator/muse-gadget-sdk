@@ -126,9 +126,16 @@ void muse_input_user_touch(void);
 
 /* LVGL microphone press/release edges; handled by the existing input task. */
 void muse_input_touch_talk(bool pressed);
-/* A board's own touch went down (a hold on the face that may talk): the pairing prompt's showing then, for the press
- * it may report later (MUSE_BTN_TALK_HELD). muse_input_touch_talk(true) notes its own. */
+/* A board's own touch went down (a hold on the face that may talk): where it began, for the press it may report later
+ * (MUSE_BTN_TALK_HELD). muse_input_touch_talk(true) notes its own. */
 void muse_input_touch_down(void);
+/* Each read of the touch panel (LVGL's, muse_ui.c; the e-ink UI's), read_us taken before the read: a touch that
+ * goes down later began after the last read with none. muse_input_touch_from_us() is that time (esp_timer's clock),
+ * the from_us of a touch's press on the pairing prompt (muse_link_confirm_press). */
+void muse_input_touch_read(bool down, int64_t read_us);
+int64_t muse_input_touch_from_us(void);
+/* A board's press sources: muse_input_press_from(). */
+#include "muse_press_from.h"
 /* No person in the loop: a test or automation image (a bench image is both) takes injected input for every human
  * gate (a setup's touch confirm, the press a client's start_mic waits for, the talk press): an automated run never
  * waits. A release image takes only the gadget's own. The one predicate: mg_ble.c defines the same expression

@@ -63,7 +63,7 @@ class OneTapOnConfirmPairsAndATapElsewhereDoesNothing(unittest.TestCase):
         self.assertIn("s_ok_down = s_pair_ok != PAIR_OK_NONE && touch_confirms();", pair)   # down on it, real
         self.assertIn("if (code != LV_EVENT_CLICKED || !down || !touch_confirms()) {", pair)   # its release, real
         self.assertLess(pair.index("if (!lv_obj_hit_test(s_pair_code, &pt)) {"),           # lifted on it
-                        pair.index("(void)muse_link_confirm_key_press();"))
+                        pair.index("(void)muse_link_confirm_key_press(s_ok_from_us);"))
         self.assertIn("lv_obj_add_event_cb(s_pair_code, on_pair_ok, LV_EVENT_PRESS_LOST, NULL);", ui)
         # A generous hit area on the Confirm control; a tap elsewhere does nothing; the back gesture (a swipe)
         # dismisses.

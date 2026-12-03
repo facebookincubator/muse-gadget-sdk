@@ -15,9 +15,11 @@
  */
 
 #include "muse_pmu.h"
+#include "muse_press_from.h"
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -209,12 +211,20 @@ esp_err_t muse_pmu_set_key_shutdown(bool on)
     return err != ESP_OK ? err : err16;
 }
 
+/* PWR's press edge latches after the PMU's own key debounce, and boards read the latch every few polls: a press read
+ * here began after the read before (which cleared what was latched then), less a margin well over that debounce. */
+#define PKEY_DEBOUNCE_US (100 * 1000)
+
 unsigned muse_pmu_poll_key(void)
 {
+    static int64_t read_us;   /* when the last read of the latch began */
     uint8_t sts;
+    int64_t at = esp_timer_get_time();
     if (!s_dev || rd(REG_INTSTS2, &sts) != ESP_OK) {
         return 0;
     }
+    int64_t before = read_us;
+    read_us = at;
     sts &= PKEY_ALL;
     if (!sts) {
         return 0;
@@ -224,6 +234,7 @@ unsigned muse_pmu_poll_key(void)
     unsigned ev = 0;
     if (sts & PKEY_NEG_EDGE) {
         ev |= MUSE_PMU_KEY_PRESS;
+        muse_input_press_from(before - PKEY_DEBOUNCE_US);   /* where it began, for the pairing prompt */
     }
     if (sts & PKEY_POS_EDGE) {
         ev |= MUSE_PMU_KEY_RELEASE;

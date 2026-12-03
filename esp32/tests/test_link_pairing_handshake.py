@@ -98,8 +98,8 @@ class LinkPairingHandshakeTest(unittest.TestCase):
             # v6.0.3 has 1.1).
             core = built_crypto / "core/libtfpsacrypto.a"
             libraries = [core, *sorted(set(built_crypto.rglob("*.a")) - {core})]
-            # A Muse Gadget build too (CONFIG_MUSE_GADGET_BLE_AUDIO): its prompt has no timer and one press
-            # confirms it, whenever it began.
+            # A Muse Gadget build too (CONFIG_MUSE_GADGET_BLE_AUDIO): its prompt has no timer, and on both only a
+            # press that began after the prompt armed confirms it.
             for enabled, gadget in ((False, False), (True, False), (False, True)):
                 with self.subTest(manufacturer_attestation=enabled, gadget=gadget):
                     executable = temp / f"pairing-{int(enabled)}-{int(gadget)}"

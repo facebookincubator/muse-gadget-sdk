@@ -56,7 +56,9 @@ static Board board{true, true}, *muse_board = &board;
 #define MUSE_LINK_CONFIRM 1
 static int confirms;   /* the pairing prompt's confirm, never as the talk key's press */
 static int muse_link_state() { return pairing ? MUSE_LINK_CONFIRM : 0; }
-static bool muse_link_confirm_key_press() { confirms++; return true; }
+/* The press-began-after-the-prompt rule: test_pairing_fresh_press. */
+static bool muse_link_confirm_key_press(int64_t from_us) { (void)from_us; confirms++; return true; }
+static int64_t muse_input_touch_from_us() { return 0; }
 static void muse_input_touch_talk(bool down) { ptt.push_back(down); }
 static void muse_state_poke() { pokes++; }
 static bool muse_state_asleep() { return asleep; }

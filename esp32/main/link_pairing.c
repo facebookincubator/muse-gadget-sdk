@@ -78,9 +78,8 @@ static void *lp_calloc(size_t n) {
 // A Muse Gadget's setup confirm (protocols/README.md, The press) is one press
 // or tap while the prompt is up, a first setup and a re-setup alike: no timer
 // on the prompt (it stays until the press, a dismiss, or the phone giving up).
-// A press that went down before the prompt showed never reaches it (Muse's
-// input drops it: muse_link_prompt_seq, an order check). Home Link keeps its
-// press window.
+// Home Link keeps its press window. On both, only a press that began after the
+// prompt armed confirms it (link_pairing_confirm_active_session).
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 #define CONFIRM_ONE_PRESS 1
 #else
@@ -1046,7 +1045,7 @@ void link_pairing_disarm_confirmation(uint32_t generation) {
 uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us) {
     lock_take();
     bool ok = !expired_locked() && s_state == PAIRING_CONFIRM_REQUIRED
-              && s_confirmation_armed && (CONFIRM_ONE_PRESS || pressed_after_us >= s_armed_us);
+              && s_confirmation_armed && pressed_after_us >= s_armed_us;
     if (ok) {
         advance_generation_locked();
         s_state = PAIRING_READY;

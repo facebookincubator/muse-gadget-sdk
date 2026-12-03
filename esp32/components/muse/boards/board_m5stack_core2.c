@@ -51,6 +51,7 @@
 #include "esp_check.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -423,9 +424,13 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 /* BtnB reports real held edges. The AXP192 reports completed short/long
  * presses instead: a short press is an aux click, and a long press requests
- * shutdown directly, before the PMU's ~4 s hardware cut. */
+ * shutdown directly, before the PMU's ~4 s hardware cut. A short press
+ * latches at its release, so it went down after the read before, less the
+ * AXP192's longest long-press time (2.5 s) and a margin for its debounce. */
+#define PEK_SHORT_MAX_US (2600 * 1000)
 static unsigned poll_buttons(void)
 {
+    static int64_t pek_read_us;   /* when the last read of the PEK latch began */
     unsigned out = 0;
     int zone = tp_zone();
     if (zone >= 0) {
@@ -437,13 +442,16 @@ static unsigned poll_buttons(void)
         }
         s_talk_pressed = pressed;
     }
+    int64_t at = esp_timer_get_time();
     int pek = pek_read();
     if (pek >= 0) {
         if (pek & 0x01) {
             muse_input_request_power_off();
         } else if (pek & 0x02) {
+            muse_input_press_from(pek_read_us - PEK_SHORT_MAX_US);
             out |= MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE;
         }
+        pek_read_us = at;
     }
     return out;
 }

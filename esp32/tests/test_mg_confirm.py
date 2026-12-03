@@ -188,12 +188,6 @@ class FirmwareContractTest(unittest.TestCase):
         body = re.search(r'if \(!strcmp\(line, "pair\.confirm"\)\) \{(.*?)\n    \}', src, re.S)
         self.assertIsNotNone(body, "muse_input.c takes >pair.confirm")
         self.assertIn("muse_link_bench_confirm()", body.group(1))
-        # The bench's confirmation is the talk button's setup press (test and bench builds are always in setup mode,
-        # so it confirms a re-setup too).
-        link = (ROOT / "components" / "muse" / "muse_link.c").read_text()
-        bench = re.search(r"bool muse_link_bench_confirm\(void\)\n\{(.*?)\n\}", link, re.S)
-        self.assertIsNotNone(bench)
-        self.assertIn("return muse_link_talk_press();", bench.group(1))
         self.assertNotIn("post(", body.group(1))
         self.assertIn('"@pair.confirm %s\\n", confirmed ? "confirmed" : "none"', body.group(1))
         self.assertIn('printf("@pair.pending\\n")', src)

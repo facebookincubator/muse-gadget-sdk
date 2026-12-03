@@ -44,6 +44,7 @@ class Core2Buttons(unittest.TestCase):
         header = (ROOT / "components/muse/muse_board.h").read_text()
         defines = "\n".join(re.findall(r"^#define MUSE_BTN_.*", header, re.M))
         pek_define = re.search(r"^#define AXP_PEK_STATUS .*", board, re.M)[0]
+        pek_define += "\n" + re.search(r"^#define PEK_SHORT_MAX_US .*", board, re.M)[0]
         source = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -71,6 +72,10 @@ static int i2c_master_transmit(void *dev, const uint8_t *data, size_t len, int t
     return ESP_OK;
 }
 static void muse_input_request_power_off(void) { ++shutdowns; }
+/* The clock, and where the last aux click poll_buttons() reported began (muse_input_press_from). */
+static int64_t now_us, click_from = INT64_MAX;
+static int64_t esp_timer_get_time(void) { return now_us; }
+static void muse_input_press_from(int64_t from_us) { click_from = from_us; }
 #define BSP_LCD_H_RES 320
 #define BSP_LCD_V_RES 240
 #define LV_INDEV_STATE_RELEASED 0
@@ -87,9 +92,15 @@ static void fake_touch_read(lv_indev_t *indev, lv_indev_data_t *data) {
 static void (*s_touch_read)(lv_indev_t *, lv_indev_data_t *) = fake_touch_read;
 ''' + "\n".join(function(board, name) for name in ("pek_read", "poll_buttons", "touch_read")) + r'''
 static void key_events(void) {
+    now_us = 10000000;
+    assert(poll_buttons() == 0);   /* nothing latched at 10 s */
+    now_us = 13000000;
     latched = 2; /* AXP192 short-press event, not a held level. */
     assert(poll_buttons() == (MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE));
     assert(clears == 1 && shutdowns == 0);
+    /* It latches at its release, so it went down before: counted from before the read that found nothing, by the
+     * longest short press, never from when it was read. */
+    assert(click_from <= 10000000 - 2500000);
     assert(poll_buttons() == 0);
     latched = 1; /* PMU long-press event requests clean shutdown. */
     assert(poll_buttons() == 0 && shutdowns == 1);

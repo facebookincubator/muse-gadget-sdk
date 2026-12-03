@@ -295,18 +295,16 @@ static void finished_confirm_and_replay(void) {
     assert(!link_pairing_confirm_active_session(test_now)); // The prompt is not emitted yet.
     test_now += 1000;
     assert(link_pairing_arm_confirmation(link_pairing_session_generation()));
+    int64_t armed_at = test_now;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    // A Muse Gadget: the prompt has no timer (an hour on it's still up), and one press confirms it, whenever it
-    // began.
+    // A Muse Gadget: the prompt has no timer (an hour on it's still up).
     test_now += 3600LL * 1000000LL;
-    assert(link_pairing_confirmation_required() && !link_pairing_session_confirmed());
-    assert(link_pairing_confirm_active_session(0));
-#else
-    // A press that began before the prompt was armed doesn't confirm it.
-    assert(!link_pairing_confirm_active_session(test_now - 1));
-    assert(link_pairing_confirmation_required() && !link_pairing_session_confirmed());
-    assert(link_pairing_confirm_active_session(test_now));
 #endif
+    // Only a press that began after the prompt was armed confirms it, on either build: one already under way then
+    // (debouncing, or reported late by a stalled input task) doesn't, and a later press still does.
+    assert(!link_pairing_confirm_active_session(armed_at - 1));
+    assert(link_pairing_confirmation_required() && !link_pairing_session_confirmed());
+    assert(link_pairing_confirm_active_session(armed_at));
     assert(link_pairing_session_confirmed());
     // A duplicate record resets the session instead of accepting nonce reuse.
     assert(strcmp(link_pairing_decrypt_command(j,&plain),"error_pairing_decrypt")==0 && !plain);

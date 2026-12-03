@@ -297,16 +297,17 @@ __attribute__((unused)) static bool muse_passcode_locked(void) { return locked; 
 __attribute__((unused)) static bool muse_passcode_locked_at_press(void) { return locked; }
 enum { MUSE_PASS_WHY_TALK };
 static void muse_passcode_request_keypad(int why) { (void)why; }
-/* `confirm`: the next press confirms; `armed`: a pairing prompt waits for a press. */
-static uint32_t s_down_seq;   /* the press-before-the-prompt rule: test_pairing_fresh_press */
-static uint32_t muse_link_prompt_seq(void) { return 0; }
-static bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) {
-    (void)released_us;
-    (void)down_seq;
-    bool c = confirm || armed;
-    confirm = armed = false;
-    confirmations += c;
-    return c;
+/* `confirm`: the next press confirms; `armed`: a pairing prompt, armed at armed_at_us, waits for a press, which
+ * confirms it only if it began after then (muse_link.c); one that began before is the prompt's and confirms nothing.
+ * s_key_from_us: where this poll's key press began (muse_input.c's input task: three polls back). */
+static int64_t armed_at_us, s_key_from_us, s_down_from_us;
+static bool muse_link_confirm_press(int64_t from_us) {
+    if (confirm || (armed && from_us >= armed_at_us)) {
+        confirm = armed = false;
+        confirmations++;
+        return true;
+    }
+    return armed;
 }
 static bool muse_state_asleep(void) { return asleep; }
 static void muse_state_poke(void) {}
@@ -329,13 +330,16 @@ enum { MUSE_MENU_SELECT };
 static bool muse_menu_is_open(void) { return false; }
 static void muse_menu_key(int key) { (void)key; }
 static bool s_talk_down;
-static int64_t s_talk_released_us;
 ''' + talk + r'''
 #if CONFIG_MUSE_WATCHER_CAMERA
 static void watcher_camera_preview_toggle(void) { cameras++; }
 #endif
 ''' + watcher + r'''
-static void input(unsigned ev, uint32_t now) { tick = now; watcher_buttons(ev); }
+static void input(unsigned ev, uint32_t now) {
+    tick = now;
+    s_key_from_us = (int64_t)now * 1000 - 30000;
+    watcher_buttons(ev);
+}
 static void routing(void) {
     muse_review_init();
     input(1, 100); input(2, 200); input(0, 600);
@@ -360,18 +364,21 @@ static void routing(void) {
 }
 /* A pairing prompt that appears while the wheel is already held (a BLE peer
  * finishing its handshake just after the press): the hold's press, reported
- * once it's a hold, is one press while the prompt is up and confirms it,
- * whenever it began; it doesn't talk. The next hold talks. */
+ * once it's a hold, began before the prompt: it confirms nothing and doesn't
+ * talk. The next press confirms it; the hold after that talks. */
 static void late_prompt(void) {
     muse_review_init();
     input(1, 0);   /* the press edge: nothing to confirm yet */
     assert(!confirmations);
-    armed = true;  /* the prompt arrives mid-hold */
-    input(0, 100); input(0, 300);   /* the hold's press goes out: it confirms */
-    assert(confirmations == 1 && !armed && !talks);
+    armed = true; armed_at_us = 50000;   /* the prompt arrives mid-hold */
+    input(0, 100); input(0, 300);   /* the hold's press goes out: it began before the prompt */
+    assert(!confirmations && armed && !talks);
     input(2, 400);
     assert(!releases);
-    input(1, 1000); input(0, 1400); input(2, 1500);
+    input(1, 1000);   /* a new press: it confirms at its edge */
+    assert(confirmations == 1 && !armed && !talks);
+    input(2, 1100);
+    input(1, 2000); input(0, 2400); input(2, 2500);
     assert(confirmations == 1 && talks == 1 && releases == 1);
 }
 /* Let go on the very poll the hold would start: a click, not a press and release. */
@@ -483,7 +490,7 @@ int main(int argc, char **argv) {
             result = subprocess.run([str(binary), "threshold"], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_hold_started_before_a_pairing_prompt_confirms_it(self):
+    def test_hold_started_before_a_pairing_prompt_confirms_nothing_and_the_next_press_does(self):
         for binary in (self.binary, self.camera_binary):
             result = subprocess.run([str(binary), "late"], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

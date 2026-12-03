@@ -188,7 +188,9 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   (`pairing_ready`'s `confirm_timeout_seconds` is the phone's give-up time).
   A key or touch that went down before the setup, re-setup or update prompt
   showed never confirms it, not even at its release; the next press does.
-  It's an order check with no timing.
+  For setup and re-setup, a press counts from when its key or touch was last
+  seen up, not from when it was reported: one already down or still
+  debouncing when the prompt showed, or reported late, began before it.
   `pairing_confirmed` goes out only after that press, which counts only once
   the encrypted `confirm_required` went out; a press with nothing armed
   confirms nothing (it's the gadget's normal input then), set up or not.

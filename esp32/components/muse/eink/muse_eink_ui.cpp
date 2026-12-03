@@ -158,7 +158,7 @@ static void touch_sample(bool down, int16_t nx, int16_t ny)
          * one tap confirms it (a first setup or a re-setup), never as the
          * talk key's press. */
         if (muse_link_state() == MUSE_LINK_CONFIRM && muse_board->touch) {
-            (void)muse_link_confirm_key_press();
+            (void)muse_link_confirm_key_press(muse_input_touch_from_us());
         }
         muse_state_poke();
         t.swallow = false;
@@ -205,8 +205,10 @@ static void touch_task(void *arg)
         }
         vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
         int16_t x = 0, y = 0;
+        int64_t at = esp_timer_get_time();
         bool down = muse_board->touch_read(&x, &y);
         touch_sample(down, x, y);
+        muse_input_touch_read(down, at);   /* after the sample: a touch going down now began after the last read up */
     }
 }
 

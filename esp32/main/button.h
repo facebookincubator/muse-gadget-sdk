@@ -26,9 +26,11 @@ bool button_init(button_cb on_short_press, button_cb on_double_press,
 
 // A Muse Gadget's setup prompt (app.c): at a press's down edge, confirm() says
 // whether the prompt took the press (it confirms, however long the press is
-// held). A taken press is no tap, double tap or long press (the 5 s setup
-// reset). Set before button_init().
-typedef bool (*button_claim_cb)(void);
+// held, if it began after the prompt). pressed_after_us (esp_timer's clock):
+// the button was last seen up then, before the press began. A taken press is
+// no tap, double tap or long press (the 5 s setup reset). Set before
+// button_init().
+typedef bool (*button_claim_cb)(int64_t pressed_after_us);
 void button_set_confirm(button_claim_cb confirm);
 
 // From the short-press callback: a time (esp_timer's clock) the button was

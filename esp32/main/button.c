@@ -159,7 +159,7 @@ static void button_task(void *arg) {
             }
         }
 
-        if (pressed && !was_pressed && !fired && s_confirm_claim && s_confirm_claim()) {
+        if (pressed && !was_pressed && !fired && s_confirm_claim && s_confirm_claim(press_after)) {
             // The setup prompt's press (one press confirms): no tap, double tap or 5 s hold for it.
             fired = true;
             click_count = 0;

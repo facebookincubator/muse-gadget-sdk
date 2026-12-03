@@ -23,6 +23,7 @@
 #include "freertos/task.h"
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_input.h"
 #include "muse_link.h"
 #include "eink/muse_eink.h"
 #if CONFIG_MUSE_POWER_TEST
@@ -197,7 +198,9 @@ static bool touch_read(int16_t *x, int16_t *y)
     }
     *x = point.x < SCREEN_W ? point.x : SCREEN_W - 1;
     *y = sticky_touch_y(point.y);
-    if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press();
+    if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) {
+        muse_link_confirm_press(muse_input_touch_from_us());   /* began after the last read with no touch */
+    }
     s_was_pressed = true;
     return true;
 }

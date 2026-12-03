@@ -560,9 +560,9 @@ Button (BOOT on the dev boards):
 - **hold for 5 s**: reset setup (unpair and forget Wi-Fi)
 
 Only a press that begins after the confirmation prompt confirms it, on every
-board: a press already under way (or held) when it appears doesn't count, so
-let go and press again (`link_pairing_confirm_active_session()`,
-`tests/test_pairing_fresh_press.py`).
+board: a press already under way (held, or still debouncing) when it appears,
+or one a stalled task reports late, doesn't count, so let go and press again
+(`link_pairing_confirm_active_session()`, `tests/test_pairing_fresh_press.py`).
 
 EchoEar-2ST confirms pending pairing with an explicit screen press; hold the
 on-screen microphone to record and release it to send once paired. It has no
@@ -1193,9 +1193,11 @@ its constants.
   Enter on a keyboard) or, for a first setup, the talk key (the Link button
   on boards without the full UI, taken at its down edge,
   `button_set_confirm()`): no hold and no minimum or maximum press time, but
-  a key or touch that went down before the prompt showed (armed at its first
-  frame on a screen) never confirms it, not even at its release; the next
-  press does (an order check with no timing, `muse_link_prompt_seq()`). A
+  a key or touch that began before the prompt showed (armed at its first
+  frame on a screen) never confirms it, not even at its release: one already
+  down or still debouncing then, or reported late by a stalled task, counts
+  from when its key or touch was last read up (`muse_link_confirm_press()`'s
+  `from_us`); the next press does. A
   scripted or bench key press confirms as a real one does (on release builds
   the console words that change state stay refused over Bluetooth); on a
   release build a scripted or bench touch on the Confirm control never does,
@@ -2803,8 +2805,8 @@ its constants.
   - Boards with the full UI (`components/muse`, the BLE-only C6 build
     included) print `@pair.pending` when a confirmation starts waiting. Bench
     builds (`MUSE_BENCH=1`, which turns on `CONFIG_MUSE_PAIR_CONFIRM_CONSOLE`)
-    take the console line `>pair.confirm`: the talk button's setup press
-    (`muse_link_talk_press()`), never push-to-talk. They answer
+    take the console line `>pair.confirm`: the talk button's setup press,
+    made then (`muse_link_bench_confirm()`), never push-to-talk. They answer
     `@pair.confirm confirmed`, or `@pair.confirm none` when nothing waits.
     Other builds answer `@pair.confirm disabled`: the Muse Gadget setup
     contract allows a simulated press only in test builds, so a shipping

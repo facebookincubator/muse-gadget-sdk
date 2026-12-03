@@ -246,6 +246,13 @@ typedef struct {
     /* Called every 10 ms from the input task (50 ms while the display is
      * paused, unless wait_buttons is set); returns MUSE_BTN_* edges. */
     unsigned (*poll_buttons)(void);
+    /* The most polls a key press takes to reach poll_buttons()'s result,
+     * counting the poll that reports it: its first down reading came in one
+     * of them, so it began after the poll before (where the pairing prompt
+     * tells a press that began after it showed). 0: MUSE_BUTTON_PRESS_POLLS,
+     * muse_gpio_button_poll()'s debounce. A source that lags by time rather
+     * than polls reports its own (muse_input_press_from). */
+    uint8_t press_polls;
     /* Display paused: returns once a button changes (waking the chip from
      * light sleep), the task is notified or timeout_ms passes, so the
      * buttons needn't be polled. NULL: polled. */
@@ -319,6 +326,9 @@ void muse_app_run(const muse_board_t *board);
 
 /* The board selected by CONFIG_MUSE_BOARD_* (boards/). */
 const muse_board_t *muse_board_get(void);
+
+/* muse_gpio_button_poll() reports a press at its third down reading in a row. */
+#define MUSE_BUTTON_PRESS_POLLS 3
 
 /* Debounced GPIO button, for poll_buttons() implementations. */
 typedef struct {

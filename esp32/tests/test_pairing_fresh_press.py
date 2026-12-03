@@ -12,16 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One press confirms a Muse Gadget's pairing prompt, a first setup or a re-setup, if it went down after the prompt showed.
+"""Only a press that began after the pairing prompt showed confirms it.
 
-Compiles the real debounced GPIO button, talk-button input, Muse's confirm
-press and the Link button task, with a gadget build's Link (one press while
-the prompt is armed confirms: no hold, no press time, any press) modelled as
-link_pairing_confirm_active_session() makes it. A press that went down before
-the prompt showed (muse_link_prompt_seq: ordering, not time) confirms
-nothing and does nothing else. The Link
-button's short press still reports when the button was last seen up (Home
-Link's own check, link_pairing.c).
+Compiles the real debounced GPIO button, the input task's record of where a
+press began, the touch reads', the talk-button input, Muse's prompt and its
+confirm press, and the Link button task. Link is modelled as
+link_pairing_confirm_active_session() checks a press (its own prompt's arm
+time; test_link_pairing_handshake runs the real one). A press already down or
+debouncing when the prompt showed, or reported late by a stalled input task,
+confirms nothing and does nothing else; the next press confirms.
 """
 import os
 from pathlib import Path
@@ -42,6 +41,7 @@ def block(source, start, end):
 
 MUSE_HARNESS = r'''
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -50,12 +50,17 @@ MUSE_HARNESS = r'''
 #define MUSE_BTN_TALK_HELD (1u << 17)
 typedef int gpio_num_t;
 typedef struct { gpio_num_t gpio; bool active_high; bool pressed; uint8_t stable; } muse_gpio_button_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
 static int64_t clock_us;
 static int level;                       /* the button's pin */
 static int gpio_get_level(gpio_num_t gpio) { (void)gpio; return level; }
 static int64_t esp_timer_get_time(void) { return clock_us; }
-static bool muse_state_asleep(void) { return false; }
-static void muse_state_set_asleep(bool on) { (void)on; }
+static bool asleep;
+static bool muse_state_asleep(void) { return asleep; }
+static void muse_state_set_asleep(bool on) { asleep = on; }
 static void muse_state_poke(void) {}
 static bool muse_menu_is_open(void) { return false; }
 static void muse_menu_key(int key) { (void)key; }
@@ -64,82 +69,94 @@ enum { MUSE_MENU_SELECT, MUSE_PTT_DOWN, MUSE_PTT_UP };
 static int downs, ups;
 static void post(int type, bool wake) { (void)wake; downs += type == MUSE_PTT_DOWN; ups += type == MUSE_PTT_UP; }
 static int fake_mic(void) { return 0; }
-static struct { int (*audio_init)(void), (*mic_init)(void); bool keyboard, touch; const char *talk_button; } board = {
-    .mic_init = fake_mic, .talk_button = "boot" }, *muse_board = &board;
+static struct {
+    int (*audio_init)(void), (*mic_init)(void); bool keyboard, touch; const char *talk_button; uint8_t press_polls;
+} board = { .mic_init = fake_mic, .talk_button = "boot" }, *muse_board = &board;
 static bool s_talk_down;
-static int64_t s_talk_released_us;
 #define MUSE_PASS_WHY_TALK 2
 static bool muse_passcode_locked_at_press(void) { return false; }   /* test_muse_passcode covers the lock */
 static void muse_passcode_request_keypad(int why) { (void)why; }
 
-/* Link on a gadget build: a pairing waiting for its press (confirm_required), its prompt armed: one press
- * confirms, whenever it began (app_confirm_pairing_press(), link_pairing_confirm_active_session()). On a set-up
- * gadget outside setup mode the talk key's press only dismisses it (test_link_gadget_setup runs app.c's). */
-static bool pending, armed, set_up, setup_mode;
+/* Link: a pairing waiting for its press (confirm_required), its prompt armed at link_armed_us: one press that began
+ * after then confirms (app_confirm_pairing_press(), link_pairing_confirm_active_session()). On a set-up gadget
+ * outside setup mode the talk key's press only dismisses it (test_link_gadget_setup runs app.c's). */
+static bool pending, set_up, setup_mode;
+static int64_t link_armed_us;
 static int confirms, dismisses;
 static bool link_press(int64_t pressed_after_us, bool talk_key) {
-    (void)pressed_after_us;
     if (!pending) return false;
-    if (talk_key && set_up && !setup_mode) { dismisses++; pending = armed = false; return true; }
-    if (armed) { confirms++; pending = armed = false; }
+    if (talk_key && set_up && !setup_mode) { dismisses++; pending = false; return true; }
+    if (pressed_after_us >= link_armed_us) { confirms++; pending = false; }
     return true;
 }
-static void link_dismiss(void) { dismisses++; pending = armed = false; }   /* Not now */
+static void link_dismiss(void) { dismisses++; pending = false; }   /* Not now */
 static void muse_state_set_caption(const char *fmt, ...) { (void)fmt; }
 typedef struct {
     bool (*talk_press)(int64_t pressed_after_us, bool talk_key);
     void (*confirm_dismiss)(void);
 } muse_link_ops_t;
 static const muse_link_ops_t ops = { .talk_press = link_press, .confirm_dismiss = link_dismiss }, *s_ops = &ops;
-enum { MUSE_LINK_CONFIRM = 3 };
-static int muse_link_state(void) { return pending ? MUSE_LINK_CONFIRM : 0; }
-/* The prompt's showings (muse_link.c's, bumped as each prompt arms: at its first showing on a screen), whether the
- * one up is armed, and where the talk press being handled went down (muse_input.c's input task: a key's at its
- * edge, a touch's at its touch-down). */
-static unsigned prompt_seq;
-static bool prompt_armed;
-uint32_t muse_link_prompt_seq(void);
-uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
-bool muse_link_prompt_armed(void);
-bool muse_link_prompt_armed(void) { return prompt_armed; }
-static uint32_t s_down_seq;
+typedef enum { MUSE_LINK_ONLINE = 1, MUSE_LINK_CONFIRM = 3 } muse_link_state_t;
+static volatile muse_link_state_t s_state = MUSE_LINK_ONLINE;
+static muse_link_state_t muse_link_state(void) { return s_state; }
 static const char *TAG = "muse_link";
 #define ESP_LOGI(tag, ...) ((void)(tag))
-/* Link's prompt comes (the state becomes MUSE_LINK_CONFIRM), then its first frame on the screen arms it. */
-static void prompt_up(void) { pending = armed = true; prompt_armed = false; }
-static void prompt_shows(void) { prompt_seq++; prompt_armed = true; }
-static void prompt(int64_t ms) { (void)ms; prompt_up(); prompt_shows(); }
-/* A touch whose down was seen at `seq`, reported now as `ev`. */
 static void talk_button(unsigned ev);
-static void touch(unsigned ev, unsigned seq) { s_down_seq = seq; talk_button(ev); }
-bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq);
-bool muse_link_talk_press(void);
-bool muse_link_confirm_key_press(void);
+bool muse_link_confirm_press(int64_t from_us);
+bool muse_link_confirm_key_press(int64_t from_us);
 bool muse_link_bench_confirm(void);
 bool muse_link_confirm_dismiss(void);
+void muse_link_set_state(muse_link_state_t state);
+void muse_link_set_prompt_ui(void);
+void muse_link_prompt_shown(void);
+bool muse_link_prompt_armed(void);
+void muse_input_touch_read(bool down, int64_t read_us);
+int64_t muse_input_touch_from_us(void);
+void muse_input_touch_down(void);
+void muse_input_press_from(int64_t from_us);
 '''
 
 MUSE_CASES = r'''
 static muse_gpio_button_t btn = { .gpio = 0, .active_high = false, .pressed = false };
-/* The input task's 10 ms poll, from `from` to `to` ms. */
+/* Link's prompt comes: Muse's state becomes MUSE_LINK_CONFIRM (Link armed its own just before), and the screen's
+ * first frame of it arms Muse's. */
+static void prompt_up(void) {
+    pending = true; link_armed_us = clock_us;
+    muse_link_set_state(MUSE_LINK_ONLINE); muse_link_set_state(MUSE_LINK_CONFIRM);
+}
+static void prompt_shows(void) { muse_link_prompt_shown(); }
+static void prompt(int64_t ms) { clock_us = ms * 1000; prompt_up(); prompt_shows(); }
+/* Another phone's prompt replaces it on the screen: Link arms its new one; Muse's stays up. */
+static void link_rearms(int64_t ms) { clock_us = ms * 1000; pending = true; link_armed_us = clock_us; }
+/* The input task's poll every 10 ms, from `from` to `to` ms: each stamped as it starts (input_task). */
 static void run(int64_t from, int64_t to) {
     for (int64_t ms = from; ms < to; ms += 10) {
         clock_us = ms * 1000;
+        press_poll_begin(clock_us);
         unsigned ev = muse_gpio_button_poll(&btn);
-        s_down_seq = muse_link_prompt_seq();   /* a key's press went down at its (debounced) edge */
+        press_poll_end();
+        s_down_from_us = s_key_from_us;   /* a key's press (input_task) */
         if (ev) talk_button(ev);
     }
 }
+/* The touch panel read by LVGL (muse_touch.c), at `ms`. */
+static void touch_read(int64_t ms, bool down) {
+    clock_us = ms * 1000;
+    if (down) muse_input_touch_down();   /* as LVGL's PRESSED, or a face's touch-down, sees it */
+    muse_input_touch_read(down, clock_us);
+}
+/* A touch's talk press or release, reported now as `ev` (muse_input_touch_talk, drained by the input task). */
+static void touch(unsigned ev) { s_down_from_us = touch_down_from(); talk_button(ev); }
 static void reset(void) {
-    memset(&btn, 0, sizeof(btn)); level = 1; board.touch = false;
-    s_talk_down = false; s_talk_released_us = 0;
-    pending = armed = set_up = setup_mode = false; confirms = downs = ups = dismisses = 0;
+    muse_link_set_prompt_ui();   /* a screen draws the prompt: it arms at its first frame (prompt_shows) */
+    memset(&btn, 0, sizeof(btn)); level = 1; board.touch = false; asleep = false;
+    s_talk_down = false; s_state = MUSE_LINK_ONLINE;
+    pending = set_up = setup_mode = false; confirms = downs = ups = dismisses = 0;
     run(0, 50); talk_button(MUSE_BTN_TALK_RELEASE);   /* clear talk_input's swallow */
-    s_talk_released_us = 0;
 }
 
-/* Pressed just before the prompt: debouncing reports the press after the
- * prompt was armed, and that one press confirms (no edge check). */
+/* Pressed just before the prompt: debouncing reports the press after the prompt showed. It began before: it confirms
+ * nothing and never talks; let go and pressed again, it confirms. */
 static void pressed_before_the_prompt(void) {
     reset();
     run(50, 1000);
@@ -147,13 +164,31 @@ static void pressed_before_the_prompt(void) {
     run(1000, 1010);           /* one sample in */
     prompt(1005);
     run(1010, 1500);           /* its edge lands at 1020 ms, after the prompt */
-    assert(confirms == 1 && !pending && !downs);
+    assert(!confirms && pending && !downs);
     level = 1; run(1500, 1600);
-    assert(!ups && !s_talk_down);
+    assert(!ups && !s_talk_down && pending);
+    level = 0; run(1600, 1700);
+    assert(confirms == 1 && !pending && !downs);
+    level = 1; run(1700, 1800);
+    assert(!ups);
 }
 
-/* Held from before the prompt (a voice note): no press edge while the prompt
- * is up, so nothing confirms until the next press, which does. */
+/* The input task stalls for seconds (a long call on it): the press went down during the stall, before the prompt
+ * showed, and is reported well after it. It confirms nothing; the next press does. */
+static void stalled_input(void) {
+    reset();
+    run(50, 1000);             /* the last poll before the stall saw the key up */
+    level = 0;                 /* pressed at ~1500 ms, held */
+    prompt(2000);
+    run(4000, 4200);           /* polling again: debounced, it's reported at 4020 ms */
+    assert(!confirms && pending && !downs);
+    level = 1; run(4200, 4300);
+    level = 0; run(4300, 4400);
+    assert(confirms == 1 && !pending && !downs);
+}
+
+/* Held from before the prompt (a voice note): no press edge while the prompt is up, so nothing confirms until the
+ * next press, which does. */
 static void quick_release_and_press(void) {
     reset();
     level = 0; run(50, 1000);  /* pressed and held: a voice note */
@@ -170,58 +205,76 @@ static void quick_release_and_press(void) {
 /* The usual case: the prompt, then a press. */
 static void press_after_the_prompt(void) {
     reset();
+    run(50, 1000);
     prompt(1000);
-    run(50, 1400);
+    run(1000, 1400);
     level = 0; run(1400, 1500);
     assert(confirms == 1 && !downs);
     level = 1; run(1500, 1600);
     assert(!ups && !s_talk_down);
 }
 
-/* A press under way when another phone's prompt replaces the first confirms
- * the one that's up when it lands. */
+/* A press under way when another phone's prompt replaces the first (mid-debounce) began before the prompt it would
+ * land on: it confirms nothing; the next press confirms the one up. */
 static void replaced_prompt(void) {
     reset();
+    run(50, 1000);
     prompt(1000);
-    run(50, 1400);
+    run(1000, 1400);
     level = 0; run(1400, 1410);
-    prompt(1415);              /* another phone, mid-debounce */
+    link_rearms(1415);         /* another phone, mid-debounce */
     run(1410, 1600);
-    assert(confirms == 1 && !pending);
+    assert(!confirms && pending && !downs);
+    level = 1; run(1600, 1700);
+    level = 0; run(1700, 1800);
+    assert(confirms == 1 && !pending && !downs);
 }
 
-/* A finger held on the face, reported once the hold passes 500 ms
- * (MUSE_BTN_TALK_HELD): down before the prompt showed, it confirms nothing
- * and never talks; down after, it's one press and confirms. */
+/* A finger held on the face, reported once the hold passes 500 ms (MUSE_BTN_TALK_HELD): down before the prompt
+ * showed, it confirms nothing and never talks; down after, it's one press and confirms. */
 static void held_face(void) {
     reset();
-    unsigned down = prompt_seq;   /* the finger went down at 1000 ms */
+    touch_read(990, false);
+    touch_read(1000, true);    /* the finger goes down */
     prompt(1100);
-    clock_us = 1500 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD, down);
+    clock_us = 1500 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD);
     assert(!confirms && pending && !downs);
-    clock_us = 2000 * 1000; touch(MUSE_BTN_TALK_RELEASE, down);
+    touch_read(2000, false);
+    clock_us = 2000 * 1000; touch(MUSE_BTN_TALK_RELEASE);
     assert(!ups && pending);
-    down = prompt_seq;            /* down again at 2100 ms, the prompt up */
-    clock_us = 2600 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD, down);
+    touch_read(2100, true);    /* down again, the prompt up */
+    clock_us = 2600 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD);
     assert(confirms == 1 && !pending && !downs);
-    clock_us = 3000 * 1000; touch(MUSE_BTN_TALK_RELEASE, down);
+    touch_read(3000, false);
+    clock_us = 3000 * 1000; touch(MUSE_BTN_TALK_RELEASE);
     assert(!ups);
 }
 
-/* A touch's talk press that went down before the prompt showed but reaches
- * the input task after it (its events are drained a poll later): it confirms
- * nothing and never talks; a key pressed once the prompt is up still does. */
-static void drained_touch(void) {
+/* A touch that went down while the panel wasn't read (the UI stalled), before the prompt showed, first read down
+ * after it: it began before the prompt, so it confirms nothing and never talks; a touch read up and then down once
+ * the prompt is up confirms. */
+static void stalled_touch(void) {
     reset();
-    unsigned down = prompt_seq;
-    prompt(1000);
-    clock_us = 1010 * 1000; touch(MUSE_BTN_TALK_PRESS, down);
+    touch_read(990, false);    /* the last read before the stall: no touch */
+    prompt(1500);
+    touch_read(3000, true);
+    clock_us = 3010 * 1000; touch(MUSE_BTN_TALK_PRESS);
     assert(!confirms && pending && !downs);
-    clock_us = 1200 * 1000; touch(MUSE_BTN_TALK_RELEASE, down);
+    touch_read(3200, false);
+    clock_us = 3200 * 1000; touch(MUSE_BTN_TALK_RELEASE);
     assert(!ups && pending);
-    run(1200, 1400);
-    level = 0; run(1400, 1500);
-    assert(confirms == 1 && !pending && !downs);
+    touch_read(3300, true);
+    clock_us = 3310 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE);
+    assert(confirms == 1 && !pending && !downs && !ups);
+    /* The prompt's Confirm disc and a confirm key take the same rule (muse_ui.c's from where the touch began). */
+    reset();
+    touch_read(990, false);
+    prompt(1500);
+    touch_read(3000, true);
+    clock_us = 3100 * 1000; assert(muse_link_confirm_key_press(muse_input_touch_from_us()) && !confirms && pending);
+    touch_read(3200, false);
+    touch_read(3300, true);
+    clock_us = 3400 * 1000; assert(muse_link_confirm_key_press(muse_input_touch_from_us()) && confirms == 1);
 }
 
 /* Before the prompt's first frame (it isn't armed yet): a key's edge, a touch's down and a confirm key's press
@@ -229,10 +282,10 @@ static void drained_touch(void) {
  * confirms. */
 static void before_the_first_frame(void) {
     reset();
-    prompt_up();
+    clock_us = 50 * 1000; prompt_up();
     level = 0; run(50, 150);         /* the edge lands before the first frame */
     assert(!confirms && pending && !downs);
-    prompt_shows();
+    clock_us = 150 * 1000; prompt_shows();
     run(150, 300);
     level = 1; run(300, 400);
     assert(!confirms && pending && !ups && !s_talk_down);
@@ -242,48 +295,53 @@ static void before_the_first_frame(void) {
     assert(!ups);
 
     reset();
-    prompt_up();
-    unsigned down = prompt_seq;      /* a touch down before the first frame */
-    prompt_shows();
-    clock_us = 1010 * 1000; touch(MUSE_BTN_TALK_PRESS, down);
-    clock_us = 1200 * 1000; touch(MUSE_BTN_TALK_RELEASE, down);
+    touch_read(990, false);
+    clock_us = 1000 * 1000; prompt_up();
+    touch_read(1005, true);          /* a touch down before the first frame */
+    clock_us = 1008 * 1000; prompt_shows();
+    clock_us = 1010 * 1000; touch(MUSE_BTN_TALK_PRESS);
+    touch_read(1200, false);
+    clock_us = 1200 * 1000; touch(MUSE_BTN_TALK_RELEASE);
     assert(!confirms && pending && !downs && !ups);
-    clock_us = 1300 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE, prompt_seq);
+    touch_read(1300, true);
+    clock_us = 1300 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE);
     assert(confirms == 1 && !pending && !downs && !ups);
 
     reset();
     set_up = true;                   /* a re-setup's confirm key (the second key, the Confirm disc) */
-    prompt_up();
-    clock_us = 1010 * 1000; assert(muse_link_confirm_key_press() && !confirms && pending);
-    prompt_shows();
-    clock_us = 1300 * 1000; assert(muse_link_confirm_key_press() && confirms == 1 && !dismisses);
+    clock_us = 1000 * 1000; prompt_up();
+    clock_us = 1010 * 1000; assert(muse_link_confirm_key_press(clock_us) && !confirms && pending);
+    clock_us = 1020 * 1000; prompt_shows();
+    clock_us = 1300 * 1000; assert(muse_link_confirm_key_press(1100 * 1000) && confirms == 1 && !dismisses);
 }
 
-/* Screen confirmation: touch taps report press and release together
- * (muse_input_touch_talk()), and the prompt's Confirm calls
- * muse_link_confirm_key_press(). One tap confirms, however soon after the
- * prompt, a first setup or a re-setup. */
+/* Screen confirmation: touch taps report press and release together (muse_input_touch_talk()), and the prompt's
+ * Confirm calls muse_link_confirm_key_press(). One tap confirms, however soon after the prompt, a first setup or a
+ * re-setup. */
 static void screen_taps(void) {
     reset();
+    touch_read(990, false);
     prompt(1000);
-    clock_us = 1010 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE, prompt_seq);
+    touch_read(1005, false);
+    touch_read(1010, true);
+    clock_us = 1010 * 1000; touch(MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE);
     assert(confirms == 1 && !downs && !ups);
 
     reset();
     set_up = true;   /* a re-setup: the Confirm tap (a confirm key) confirms it */
     prompt(1000);
-    clock_us = 1010 * 1000; assert(muse_link_confirm_key_press() && confirms == 1 && !dismisses);
-    assert(!muse_link_confirm_key_press());   /* nothing waits: the press is the board's */
+    clock_us = 1010 * 1000; assert(muse_link_confirm_key_press(1005 * 1000) && confirms == 1 && !dismisses);
+    assert(!muse_link_confirm_key_press(1005 * 1000));   /* nothing waits: the press is the board's */
 }
 
-/* A stranger raised a re-setup prompt on a set-up gadget: the owner's talk
- * press only dismisses it, never confirms, and is never a turn; the second
- * key (a confirm key) confirms it. */
+/* A stranger raised a re-setup prompt on a set-up gadget: the owner's talk press only dismisses it, never confirms,
+ * and is never a turn; the second key (a confirm key) confirms it. */
 static void resetup_talk_dismisses(void) {
     reset();
     set_up = true;
+    run(50, 1000);
     prompt(1000);
-    run(50, 1400);
+    run(1000, 1400);
     level = 0; run(1400, 1500);
     level = 1; run(1500, 1600);
     assert(dismisses == 1 && !confirms && !pending && !downs && !ups);
@@ -292,48 +350,60 @@ static void resetup_talk_dismisses(void) {
     set_up = true;
     prompt(1000);
     clock_us = 1300 * 1000;
-    assert(muse_link_confirm_key_press() && confirms == 1 && !dismisses);
+    assert(muse_link_confirm_key_press(1200 * 1000) && confirms == 1 && !dismisses);
 }
 
-/* In setup mode (a board whose only key is its talk key, pressed at power-on)
- * the talk key confirms a re-setup as a first setup is: one short press
- * confirms (and doesn't talk); so does one long one. */
+/* In setup mode (a board whose only key is its talk key, pressed at power-on) the talk key confirms a re-setup as a
+ * first setup is: one short press confirms (and doesn't talk); so does one long one. */
 static void resetup_one_press(void) {
     reset();
     set_up = setup_mode = true;
+    run(50, 1000);
     prompt(1000);
-    run(50, 1400);
+    run(1000, 1400);
     level = 0; run(1400, 1500);
     level = 1; run(1500, 1600);
     assert(confirms == 1 && !dismisses && !pending && !downs && !ups);
 
     reset();
     set_up = setup_mode = true;
+    run(50, 1000);
     prompt(1000);
-    run(50, 1400);
+    run(1000, 1400);
     level = 0; run(1400, 6000);    /* held 4.6 s: still one press */
     assert(confirms == 1 && !pending && !downs);
     level = 1; run(6000, 6100);
     assert(!ups && !s_talk_down);
 }
 
-/* A touch board, first setup: the talk key's press confirms too; the back
- * gesture (muse_ui.c's swipe, Escape) ends the prompt: Not now. */
+/* A touch board, first setup: the talk key's press confirms too; the back gesture (muse_ui.c's swipe, Escape) ends
+ * the prompt: Not now. */
 static void dismiss_on_a_touch_board(void) {
     reset();
     board.touch = true;
     prompt(1000);
     clock_us = 1300 * 1000;
     assert(muse_link_confirm_dismiss() && dismisses == 1 && !pending && !confirms);
-    assert(!muse_link_confirm_dismiss());   /* no prompt up: nothing */
+    run(1300, 2000);
     prompt(2000);
-    run(50, 1400);
-    level = 0; run(1400, 1500);
+    run(2000, 2400);
+    level = 0; run(2400, 2500);
     assert(confirms == 1 && dismisses == 1);
 }
 
-/* The bench (>pair.confirm, the auto-confirm) presses as the key does, in
- * any build, a re-setup included. */
+/* A press from a dark screen that began before the prompt wakes the screen to show it and confirms nothing. */
+static void dark_screen_wakes(void) {
+    reset();
+    run(50, 1000);
+    level = 0;
+    run(1000, 1010);
+    prompt(1005);
+    asleep = true;
+    run(1010, 1100);
+    assert(!confirms && pending && !asleep && !downs);
+}
+
+/* The bench (>pair.confirm, the auto-confirm) presses now, as the key does, in any build, a re-setup included. */
 static void bench(void) {
     reset();
     prompt(1000);
@@ -344,24 +414,26 @@ static void bench(void) {
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!strcmp(argv[1], "before")) pressed_before_the_prompt();
+    else if (!strcmp(argv[1], "stalled")) stalled_input();
     else if (!strcmp(argv[1], "quick")) quick_release_and_press();
     else if (!strcmp(argv[1], "after")) press_after_the_prompt();
     else if (!strcmp(argv[1], "replaced")) replaced_prompt();
     else if (!strcmp(argv[1], "screen")) screen_taps();
     else if (!strcmp(argv[1], "held")) held_face();
-    else if (!strcmp(argv[1], "drained")) drained_touch();
+    else if (!strcmp(argv[1], "stalled_touch")) stalled_touch();
     else if (!strcmp(argv[1], "first_frame")) before_the_first_frame();
     else if (!strcmp(argv[1], "resetup")) resetup_one_press();
     else if (!strcmp(argv[1], "resetup_talk")) resetup_talk_dismisses();
     else if (!strcmp(argv[1], "dismiss")) dismiss_on_a_touch_board();
+    else if (!strcmp(argv[1], "dark")) dark_screen_wakes();
     else if (!strcmp(argv[1], "bench")) bench();
     else return 2;
     return 0;
 }
 '''
 
-# The Link button (boards without the Muse UI): its short press is reported
-# after the release, with when the button was last seen up before the press.
+# The Link button (boards without the Muse UI): its short press is reported after the release, with when the button
+# was last seen up before the press; a gadget's prompt takes the press at its down edge with the same time.
 BUTTON_HARNESS = r'''
 #include <assert.h>
 #include <setjmp.h>
@@ -385,10 +457,12 @@ void stack_monitor_poll(stack_monitor_t *s) { (void)s; }
 #include "button.c"
 static int shorts, longs, claims;
 static bool claim;
-static int64_t after_us[2], claim_at_us;
+static int64_t after_us[2], claim_at_us, claim_after_us;
 static void on_short(void) { after_us[shorts++] = button_pressed_after_us(); }
 static void on_other(void) { assert(0); }
-static bool on_claim(void) { claims++; claim_at_us = clock_us; return claim; }
+static bool on_claim(int64_t pressed_after_us) {
+    claims++; claim_at_us = clock_us; claim_after_us = pressed_after_us; return claim;
+}
 static void on_long(void) { longs++; }
 int main(void) {
     s_short_press_cb = on_short; s_double_press_cb = on_other; s_long_press_cb = on_other;
@@ -400,8 +474,9 @@ int main(void) {
     /* The first press began before 300 ms: Link refuses it. The second began after. */
     assert(after_us[0] < 300 * 1000 && after_us[0] >= 150 * 1000);
     assert(after_us[1] >= 1150 * 1000 && after_us[1] < 1210 * 1000);
-    /* A gadget's setup prompt takes the press at its down edge (button_set_confirm): it confirms there, and
-     * held on past 5 s it's still no long press (setup reset) and no tap. */
+    /* A gadget's setup prompt takes the press at its down edge (button_set_confirm), with when the button was last
+     * seen up: it confirms there if that's after the prompt, and held on past 5 s it's still no long press (setup
+     * reset) and no tap. */
     s_short_press_cb = on_other; s_double_press_cb = on_other; s_long_press_cb = on_long;
     button_set_confirm(on_claim);
     claim = true;
@@ -411,6 +486,7 @@ int main(void) {
     if (!setjmp(done)) button_task(NULL);
     assert(claims == 1 && longs == 0);
     assert(claim_at_us >= 1010 * 1000 && claim_at_us < 1100 * 1000);   /* at the down edge */
+    assert(claim_after_us >= 950 * 1000 && claim_after_us < 1010 * 1000);   /* last seen up before it began */
     /* A short one too: one press. */
     clock_us = 0; end_us = 3000 * 1000;
     press_from_us[0] = 1010 * 1000; press_to_us[0] = 1100 * 1000;
@@ -473,14 +549,19 @@ class PairingFreshPress(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         out = Path(cls.tmp.name)
+        board_h = (MUSE / "muse_board.h").read_text()
         board = (MUSE / "muse_board.c").read_text()
         source = (MUSE / "muse_input.c").read_text()
         link = (MUSE / "muse_link.c").read_text()
         code = MUSE_HARNESS
+        code += block(board_h, "/* muse_gpio_button_poll() reports a press", "\n/* Debounced GPIO button")
         code += block(board, "#define DEBOUNCE_SAMPLES", "#define DEBOUNCE_POLL_MS")
         code += block(board, "static bool raw_pressed(", "\nvoid muse_gpio_buttons_wait(")
+        code += block(source, "/* Where presses began, for the pairing prompt", "/* The console's key=")
+        code += block(source, "void muse_input_touch_read(", "void muse_input_touch_talk(")
         code += block(source, "/* Talk button: push-to-talk", "\n/* Keyboard menus")
-        code += block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
+        code += block(link, "/* The prompt now up: whether it's armed", "muse_link_state_t muse_link_state(void)")
+        code += block(link, "static bool press(int64_t from_us", "\nvoid muse_link_reset_setup(")
         code += MUSE_CASES
         (out / "muse.c").write_text(code)
         flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-g",
@@ -504,8 +585,11 @@ class PairingFreshPress(unittest.TestCase):
         result = subprocess.run([str(self.out / exe), case], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_a_press_begun_just_before_the_prompt_confirms(self):
+    def test_a_press_still_debouncing_when_the_prompt_shows_confirms_nothing(self):
         self.run_case("before")
+
+    def test_a_press_from_before_the_prompt_reported_after_an_input_stall_confirms_nothing(self):
+        self.run_case("stalled")
 
     def test_a_note_held_through_the_prompt_then_a_press_confirms(self):
         self.run_case("quick")
@@ -513,14 +597,14 @@ class PairingFreshPress(unittest.TestCase):
     def test_press_after_the_prompt_confirms(self):
         self.run_case("after")
 
-    def test_a_press_landing_after_a_replaced_prompt_confirms_it(self):
+    def test_a_press_under_way_when_another_prompt_replaces_it_confirms_nothing(self):
         self.run_case("replaced")
 
     def test_a_face_held_from_before_the_prompt_confirms_nothing_and_never_talks(self):
         self.run_case("held")
 
-    def test_a_touch_down_before_the_prompt_drained_after_it_confirms_nothing(self):
-        self.run_case("drained")
+    def test_a_touch_from_before_the_prompt_read_after_a_ui_stall_confirms_nothing(self):
+        self.run_case("stalled_touch")
 
     def test_a_press_before_the_prompts_first_frame_confirms_nothing(self):
         self.run_case("first_frame")
@@ -537,10 +621,13 @@ class PairingFreshPress(unittest.TestCase):
     def test_the_back_gesture_dismisses(self):
         self.run_case("dismiss")
 
+    def test_an_early_press_on_a_dark_screen_wakes_it(self):
+        self.run_case("dark")
+
     def test_the_bench_confirms_in_a_release_build_too(self):
         self.run_case("bench", "muse_rel")
 
-    def test_link_button_reports_when_its_short_press_began_and_a_prompt_takes_its_press(self):
+    def test_link_button_reports_when_its_press_began_and_a_prompt_takes_its_press(self):
         result = subprocess.run([str(self.out / "button")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

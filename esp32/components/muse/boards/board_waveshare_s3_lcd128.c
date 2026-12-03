@@ -47,6 +47,7 @@
 #include "freertos/task.h"
 
 #include "muse_board.h"
+#include "muse_input.h"
 #include "muse_link.h"
 #include "muse_mem.h"
 
@@ -248,6 +249,7 @@ static unsigned poll_buttons(void)
     unsigned ev = 0;
     if (pressed && !down && muse_link_state() == MUSE_LINK_CONFIRM) {
         confirming = true;
+        muse_input_press_from(muse_input_touch_from_us());   /* LVGL read it: it began after the last read up */
         ev |= MUSE_BTN_TALK_PRESS;
     } else if (!pressed && down && confirming) {
         confirming = false;

@@ -37,6 +37,8 @@ void sim_services_set_paired(bool paired);
 bool sim_services_paired(void);
 void sim_services_set_chat_status(muse_hatch_state_t state, const char *detail);
 void sim_services_set_link_state(muse_link_state_t state);
+/* Whether a press that began after from_us (esp_timer's clock) began after the armed prompt (muse_link.c's rule). */
+bool sim_services_prompt_fresh(int64_t from_us);
 void sim_services_set_brightness(int pct);
 void sim_services_set_speaker(bool on);
 /* A speaker change, and who made it (sim_stubs.c keeps the count). */

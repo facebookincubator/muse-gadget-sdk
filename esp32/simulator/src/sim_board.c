@@ -16,6 +16,8 @@
 
 #include "sim_board.h"
 #include "sim_platform.h"
+#include "muse_input.h"
+#include "esp_timer.h"
 
 #include "src/drivers/sdl/lv_sdl_mouse.h"
 #include "src/drivers/sdl/lv_sdl_window.h"
@@ -39,6 +41,16 @@ static esp_err_t sim_init(void)
     return ESP_OK;
 }
 
+/* The pointer's reads, as muse_touch.c's: where a touch begins (muse_input_touch_read). */
+static lv_indev_read_cb_t s_mouse_read;
+
+static void sim_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    int64_t at = esp_timer_get_time();
+    s_mouse_read(indev, data);
+    muse_input_touch_read(data->state == LV_INDEV_STATE_PRESSED, at);
+}
+
 static lv_display_t *sim_display_start(lv_indev_t **touch)
 {
     s_display = lv_sdl_window_create(muse_board->width, muse_board->height);
@@ -52,6 +64,10 @@ static lv_display_t *sim_display_start(lv_indev_t **touch)
     lv_sdl_window_set_resizeable(s_display, false);
     if (touch) {
         *touch = lv_sdl_mouse_create();
+        s_mouse_read = *touch ? lv_indev_get_read_cb(*touch) : NULL;
+        if (s_mouse_read) {
+            lv_indev_set_read_cb(*touch, sim_touch_read);
+        }
     }
     return s_display;
 }
