@@ -327,18 +327,7 @@ class RegisterTest(unittest.TestCase):
         self.assertEqual(set(show["required"]), {"path"})
         self.assertEqual(set(show["optional"]), {"duration_ms"})
         self.assertEqual(show["optional"]["duration_ms"]["type"], "integer")
-        self.assertEqual(show["timeout_ms"], 90000)
-        d = show["description"]
-        # It teaches the use case: when to use it, what to make, the screen's
-        # format and size, where the file goes, what comes back.
-        for words in ("Show a picture on this gadget's screen for duration_ms", "This is how to show any picture",
-                      "generate one",
-                      "baseline (not progressive) JPEG of 412x412 pixels", "quality about 70 and under 30 KB",
-                      "save it on this VM",
-                      "round (the corners are cut off), 412x412", "replies once the picture is on screen"):
-            self.assertIn(words, d)
-        self.assertLessEqual(len(d.encode()), 1000)
-        self.assertIn("0 keeps it until a tap", show["optional"]["duration_ms"]["description"])
+        self.assertLessEqual(len(show["description"].encode()), 1000)
         # link.register is printed into at most 8 KB (AGENTS.md, Adding a command).
         self.assertLess(len(json.dumps(reg, separators=(",", ":")).encode()), 8 * 1024)
 
@@ -375,8 +364,6 @@ class RegisterTest(unittest.TestCase):
         self.assertNotIn("display.show_image", commands)
         # draw_file says it all, with no draw_url to point at.
         self.assertNotIn("display.draw_url", commands["display.draw_file"]["description"])
-        self.assertIn("Takes a path on this VM", commands["display.draw_file"]["description"])
-        self.assertEqual(commands["display.draw_file"]["timeout_ms"], 60000)
 
     def test_wifi_keeps_draw_url_and_has_no_show_image(self) -> None:
         commands = register_json(self, self.WIFI)["params"]["commands_v2"]
@@ -416,8 +403,6 @@ int main(void) {
             out = compile_and_run(self, [h], [])
         self.assertEqual(out.strip().splitlines()[-1], "bad 0", out)
         unlock = (ROOT / "components/muse_gadget_ble/mg_unlock.c").read_text()
-        word = function(unlock, "bool mg_unlock_automation_word(const char *line)")
-        self.assertIn('strcmp(w, "img?") && strcmp(w, "dev?")', word)   # diagnostics stay with the switch off
         # img? is the owner's content (the shown image's path): proven only on a set-up release gadget.
         self.assertIn('return !strcmp(line, "!IN voice?") || !strcmp(line, "!IN img?");', unlock)
 

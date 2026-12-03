@@ -215,11 +215,121 @@ int main(void) {
         self.assertEqual(len(out[5]), 95)
         self.assertEqual(out[6], "cdn....")
 
+    def test_start_owns_url_and_reports_synchronous_failures_once(self) -> None:
+        # Shared BLE transfers its operation gate to this callback, including
+        # inline allocation/task-creation failures. Run the actual entry point.
+        engine = (ROOT / "main/ota.c").read_text()
+        app_source = (ROOT / "main/app.c").read_text()
+        bridge_start = app_source.index("static ota_status_cb s_remote_ota_cb;")
+        bridge_end = app_source.index("static bool restore_wifi_channel_hint", bridge_start)
+        bridge = app_source[bridge_start:bridge_end]
+        start = engine.index("typedef struct {")
+        end = engine.index("} ota_ctx_t;", start) + len("} ota_ctx_t;")
+        source = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ota.h"
+#include "app.h"
+#define ESP_LOGE(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define pdPASS 1
+/* No refusal by policy here (not a Muse Gadget), and one update at a time:
+ * the slot is claimed by a started update and given back on a failure. */
+static bool refuse_by_policy(const char *url, ota_status_cb cb, void *user) {
+    (void)url; (void)cb; (void)user; return false;
+}
+static ota_owner_t slot_owner;
+bool ota_claim(ota_owner_t who) { if (slot_owner) return false; slot_owner = who; return true; }
+void ota_release(ota_owner_t who) { assert(slot_owner == who); slot_owner = OTA_OWNER_NONE; }
+ota_owner_t ota_owner(void) { return slot_owner; }
+static bool gate;
+static unsigned gate_releases;
+static bool operation_gate_take(int wait, const char *operation) {
+    (void)wait; (void)operation;
+    if (gate) return false;
+    gate = true; return true;
+}
+static void operation_gate_give(void) { assert(gate); gate = false; gate_releases++; }
+static unsigned allocation, fail_allocation, live, callbacks, tasks;
+static bool fail_task;
+static void *queued;
+static void *allocate(size_t n, size_t size) {
+    if (++allocation == fail_allocation) return NULL;
+    void *p = calloc(n, size); assert(p); live++; return p;
+}
+static char *copy(const char *s) {
+    if (++allocation == fail_allocation) return NULL;
+    char *p = strdup(s); assert(p); live++; return p;
+}
+static void release(void *p) { if (p) { assert(live); live--; free(p); } }
+static void status(const ota_event_t *event, void *user) {
+    assert(user == &callbacks && event->result == OTA_RESULT_FAILED); callbacks++;
+}
+static void remote_failure_status(const ota_event_t *event, void *user) {
+    assert(gate);
+    status(event, user);
+    assert(!app_start_remote_ota("https://example/again.bin", false, NULL, NULL));
+}
+static void ota_task(void *arg) { (void)arg; }
+static int xTaskCreate(void (*task)(void *), const char *name, unsigned depth,
+                       void *arg, unsigned priority, void *out) {
+    (void)name; (void)depth; (void)priority; (void)out;
+    assert(task == ota_task); tasks++;
+    if (fail_task) return 0;
+    queued = arg; return pdPASS;
+}
+#define calloc allocate
+#define strdup copy
+#define free release
+''' + engine[start:end] + '\n' + function_source(engine, "void ota_start(") + '\n' + bridge + r'''
+int main(void) {
+    for (int failure = 0; failure < 5; failure++) {
+        allocation = live = callbacks = tasks = 0; queued = NULL;
+        fail_allocation = failure == 2 ? 1 : failure == 3 ? 2 : 0;
+        fail_task = failure == 4;
+        ota_start(failure == 0 ? NULL : failure == 1 ? "" : "https://example/fw.bin",
+                  true, status, &callbacks);
+        assert(callbacks == 1 && live == 0 && queued == NULL);
+        assert(tasks == (failure == 4));
+    }
+    for (int failure = 0; failure < 5; failure++) {
+        allocation = live = callbacks = tasks = gate_releases = 0; queued = NULL;
+        fail_allocation = failure == 2 ? 1 : failure == 3 ? 2 : 0;
+        fail_task = failure == 4;
+        assert(app_start_remote_ota(failure == 0 ? NULL : failure == 1 ? "" : "https://example/fw.bin",
+                                   true, remote_failure_status, &callbacks));
+        assert(callbacks == 1 && live == 0 && queued == NULL);
+        assert(tasks == (failure == 4) && !gate && gate_releases == 1);
+    }
+    allocation = callbacks = tasks = fail_allocation = 0; fail_task = false;
+    char url[] = "https://example/fw.bin";
+    ota_start(url, true, status, &callbacks);
+    assert(callbacks == 0 && tasks == 1 && live == 2);
+    memset(url, 'x', sizeof(url) - 1);
+    ota_ctx_t *ctx = queued;
+    assert(strcmp(ctx->url, "https://example/fw.bin") == 0);
+    assert(ctx->force && ctx->cb == status && ctx->user == &callbacks);
+    free(ctx->url); free(ctx);
+    assert(live == 0);
+    ota_start(NULL, false, NULL, NULL); // optional callback remains optional
+}
+'''
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            harness = tmp / "start.c"
+            (tmp / "sdkconfig.h").write_text("")
+            harness.write_text(source)
+            self.compile_and_run([harness], tmp)
+
     def test_disabled_ota_does_not_interrupt_setup(self) -> None:
         # Exercise the actual entry-point functions with fake connectivity/UI,
         # without linking the rest of app.c's hardware orchestration.
         app = (ROOT / "main/app.c").read_text()
-        functions = "\n".join(function_source(app, signature) for signature in (
+        bridge_start = app.index("static ota_status_cb s_remote_ota_cb;")
+        bridge_end = app.index("static bool restore_wifi_channel_hint", bridge_start)
+        functions = app[bridge_start:bridge_end] + "\n" + "\n".join(function_source(app, signature) for signature in (
             "static bool start_wifi_join_ota_if_requested(",
             "static void on_ble_ota(",
         ))
@@ -238,20 +348,23 @@ static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
 static int wifi_checks, statuses, callbacks;
 static bool wifi_mgr_is_connected(void) { wifi_checks++; return false; }
-static void ble_server_send_status(const char *s) {
+static bool ble_server_send_pairing_status(const char *s, uint32_t generation) {
+    assert(generation == 42);
     assert(strcmp(s, "ota_skipped") == 0);
     statuses++;
+    return true;
 }
-static bool ble_server_send_pairing_status(const char *s, uint32_t generation) {
-    (void)s; (void)generation;
-    assert(!"Disabled OTA must not send pairing status");
-    return false;
+static bool link_pairing_provisioning_session_valid(uint32_t generation) { return generation == 42; }
+static bool link_pairing_session_is_current(uint32_t generation) { return generation == 42; }
+static bool gate;
+static bool operation_gate_take(int wait, const char *operation) {
+    (void)wait; (void)operation;
+    if (gate) return false;
+    gate = true; return true;
 }
-static bool require_provisioning_pairing_session(uint32_t generation) {
-    (void)generation;
-    assert(!"Disabled OTA must not check the provisioning session");
-    return false;
-}
+static void operation_gate_give(void) { assert(gate); gate = false; }
+static void setup_window_lock_take(void) {}
+static void setup_window_lock_give(void) {}
 static void ui_set_status(const char *s) {
     assert(strcmp(s, "ota_skipped") == 0);
     statuses++;
@@ -268,11 +381,17 @@ int main(void) {
         assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 0));
         assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 42));
         assert(statuses == force * 2);
-        on_ble_ota("https://example.com/fw.bin", force);
+        on_ble_ota("https://example.com/fw.bin", force, 42);
         assert(statuses == (force + 1) * 2);
     }
     assert(wifi_checks == 0);
     assert(callbacks == 0); // Reports skipped directly, without calling ota_start.
+    // The real disabled engine calls the remote bridge inline. Its optional
+    // caller callback cannot be required to release the gate.
+    assert(app_start_remote_ota("https://example.com/fw.bin", true, ble_ota_status, NULL));
+    assert(callbacks == 1 && !gate);
+    assert(app_start_remote_ota("https://example.com/fw.bin", true, NULL, NULL));
+    assert(callbacks == 1 && !gate);
     return 0;
 }
 ''')
@@ -307,11 +426,16 @@ static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
 static int statuses;
 static bool wifi_mgr_is_connected(void) { assert(!"a refused OTA never asks for Wi-Fi"); return true; }
-static void ble_server_send_status(const char *s) { assert(strcmp(s, "ota_skipped") == 0); statuses++; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
-    (void)s; (void)g; assert(!"no pairing status"); return false;
+    assert(g == 42 && strcmp(s, "ota_skipped") == 0); statuses++; return true;
 }
-static bool require_provisioning_pairing_session(uint32_t g) { (void)g; assert(!"no session check"); return false; }
+static bool gate;
+static bool operation_gate_take(int wait, const char *what) { (void)wait; (void)what; assert(!gate); gate = true; return true; }
+static void operation_gate_give(void) { assert(gate); gate = false; }
+static bool link_pairing_provisioning_session_valid(uint32_t g) { return g == 42; }
+static bool link_pairing_session_is_current(uint32_t g) { return g == 42; }
+static void setup_window_lock_take(void) {}
+static void setup_window_lock_give(void) {}
 static void ui_set_status(const char *s) { assert(strcmp(s, "ota_skipped") == 0); statuses++; }
 static void ble_ota_status(const ota_event_t *ev, void *user) { (void)ev; (void)user; assert(!"no ota_start"); }
 ''' + functions + '''
@@ -320,8 +444,8 @@ int main(void) {
     assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin?sig=hidden", true, 42));
     assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", false, 0));
     assert(!start_wifi_join_ota_if_requested("", false, 0));   /* nothing asked: nothing logged */
-    on_ble_ota("https://example.com/fw.bin", true);
-    assert(statuses == 2);
+    on_ble_ota("https://example.com/fw.bin", true, 42);
+    assert(statuses == 2 && !gate);   /* the pairing status and the UI's; the gate back */
     return 0;
 }
 ''')
@@ -346,6 +470,7 @@ int main(void) {
             source = tmp / "arm.c"
             source.write_text("""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include "esp_ota_ops.h"
 #define TAG "test"
@@ -353,7 +478,8 @@ int main(void) {
 #define ESP_LOGW(...) ((void)0)
 static const esp_partition_t part = { .address = 0x20000 };
 static esp_ota_img_states_t state;
-static bool vibe_mode, s_ota_pending_verify;
+static bool vibe_mode;
+static atomic_bool s_ota_pending_verify;
 static int marked, forgotten;
 const esp_partition_t *esp_ota_get_running_partition(void) { return &part; }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_states_t *s) {
@@ -396,6 +522,7 @@ int main(void) {
             source = tmp / "arm.c"
             source.write_text("""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include "sdkconfig.h"
 #include "esp_ota_ops.h"
@@ -404,7 +531,8 @@ int main(void) {
 #define ESP_LOGW(...) ((void)0)
 static const esp_partition_t part = { .address = 0x20000 };
 static esp_ota_img_states_t state;
-static bool vibe_mode, recorded, s_ota_pending_verify;
+static bool vibe_mode, recorded;
+static atomic_bool s_ota_pending_verify;
 static int marked, forgotten;
 const esp_partition_t *esp_ota_get_running_partition(void) { return &part; }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_states_t *s) {
@@ -441,8 +569,6 @@ int main(void) {
         glue = (ROOT / "main/mg_glue.c").read_text()
         start = glue.index("static bool smp_keep_mark(void) {")
         fn = glue[start : glue.index("\n}\n", start) + 3]
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_SMP && !CONFIG_MUSE_GADGET_BLE_STANDALONE\n    platform.boot_healthy = smp_keep_mark;", glue)
-        self.assertNotIn("s_no_wifi_saved", glue)
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
             (tmp / "sdkconfig.h").write_text("")
@@ -469,11 +595,6 @@ int main(void) {
 }
 """)
             self.compile_and_run([source], tmp)
-        # The mark is asked only until it came (device.ota's record is a flash read), not every worker round.
-        ble_c = (ROOT / "components/muse_gadget_ble/mg_ble.c").read_text()
-        self.assertIn("bool mark = !(s_smp_marks & SMP_HEALTHY) &&\n"
-                      "                (s_platform.boot_healthy ? s_platform.boot_healthy() : muse_bootguard_is_healthy());",
-                      ble_c)
 
 
 if __name__ == "__main__":

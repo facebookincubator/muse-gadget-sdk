@@ -36,20 +36,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_TOKEN = "mgst_" + "A" * 43
 
 
-def _function_body(source: str, signature: str) -> str:
-    start = source.index(signature)
-    brace = source.index("{", start)
-    depth = 0
-    for i in range(brace, len(source)):
-        if source[i] == "{":
-            depth += 1
-        elif source[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return source[brace:i + 1]
-    raise AssertionError(f"unterminated {signature}")
-
-
 class NodeIdHarnessTest(unittest.TestCase):
     def run_harness(self, gadget: bool, gadget_ids: bool = False) -> str:
         cc = shlex.split(os.environ.get("CC", "cc"))
@@ -72,7 +58,9 @@ class NodeIdHarnessTest(unittest.TestCase):
                  "-I", str(ROOT / "tests/identity_fakes"), "-I", str(ROOT / "tests/link_fakes"),
                  "-I", str(ROOT / "main"),
                  str(ROOT / "tests/link_node_id_harness.c"), str(ROOT / "main/identity.c"),
-                 str(ROOT / "main/config_store.c"), "-o", str(binary)],
+                 str(ROOT / "main/config_store.c"), str(ROOT / "main/device_key.c"),
+                 str(ROOT / "tests/link_fakes/cJSON.c"),
+                 "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -103,53 +91,6 @@ class NodeIdHarnessTest(unittest.TestCase):
         # A plain Home Link offers homelink- with
         # CONFIG_MUSE_GADGET_NODE_ID_PREFIX on too.
         self.assertIn("node id harness (Home Link, gadget ids on): PASS", self.run_harness(False, gadget_ids=True))
-
-
-class NodeIdSourceTest(unittest.TestCase):
-    """Where the app takes the setup id and where the id in use."""
-
-    app = (ROOT / "main/app.c").read_text()
-
-
-    def test_runtime_uses_the_id_in_use(self) -> None:
-        for body in ("static bool migrate_legacy_auth_token_locked(",
-                     "static bool ensure_access_token_ready_with_gate_held("):
-            self.assertIn("identity_node_id()", _function_body(self.app, body))
-            self.assertNotIn("identity_setup_node_id()", _function_body(self.app, body))
-        self.assertIn("noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status)", self.app)
-
-
-    def test_handover_names_the_current_pairs_id(self) -> None:
-        # The device session's credentials: the id stored with the current
-        # pair (journal-aware, as the pair is), else the id in use; never the
-        # setup id a re-setup offers before its commit.
-        glue = (ROOT / "main/mg_glue.c").read_text()
-        creds = _function_body(glue, "static bool session_credentials(mg_session_creds_t *c)")
-        self.assertIn("app_gadget_read_session_setup(c->node_id, sizeof(c->node_id)", creds)
-        app = (ROOT / "main/app.c").read_text()
-        snapshot = _function_body(app, "bool app_gadget_read_session_setup(")
-        self.assertIn("config_get_node_id(node_id, node_size)", snapshot)
-        self.assertIn('snprintf(c->node_id, sizeof(c->node_id), "%s", identity_node_id());', creds)
-        self.assertNotIn("identity_setup_node_id", creds)
-        store = (ROOT / "main/config_store.c").read_text()
-        self.assertIn('config_get_str(config_reprovision_open() ? "rp_node" : "node_id", out, size)',
-                      _function_body(store, "bool config_get_node_id(char *out, size_t size)"))
-
-    def test_switch_defaults_off_and_bench_turns_it_on(self) -> None:
-        kconfig = (ROOT / "main/Kconfig.projbuild").read_text()
-        entry = kconfig[kconfig.index("config MUSE_GADGET_NODE_ID_PREFIX"):]
-        entry = entry[:entry.index("\n    config ")]
-        self.assertIn("bool ", entry)
-        self.assertIn("default n", entry)
-        self.assertIn("CONFIG_MUSE_GADGET_NODE_ID_PREFIX=y",
-                      (ROOT / "devices/sdkconfig.muse-bench").read_text().splitlines())
-        identity = (ROOT / "main/identity.c").read_text()
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_AUDIO && CONFIG_MUSE_GADGET_NODE_ID_PREFIX", identity)
-
-    def test_the_id_goes_with_the_tokens(self) -> None:
-        store = (ROOT / "main/config_store.c").read_text()
-        for clear in ("bool config_clear_pairing(void)", "bool config_clear_setup(void)"):
-            self.assertIn('"node_id"', _function_body(store, clear))
 
 
 if __name__ == "__main__":

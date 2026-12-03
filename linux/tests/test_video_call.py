@@ -282,8 +282,9 @@ def test_video_call_signals_over_noise_and_streams_media(tmp_path):
     assert paths == [("GET", "/voice/calls/media-endpoint"), ("POST", "/voice/calls/join"),
                      ("POST", "/voice/end-call")]
     join = session.requests[1][2]
-    assert (join["call_media_type"], join["device"], join["device_id"], join["thread_id"]) == (
-        "video", "mcu-wearable", "device-1", THREAD)
+    assert "device" not in join  # no device class, as in voice calls (#344)
+    assert (join["call_media_type"], join["device_id"], join["thread_id"]) == (
+        "video", "device-1", THREAD)
     assert session.requests[2][2]["call_id"] == join["call_id"]
     assert video.units == [START_CODE + SPS + START_CODE + PPS + START_CODE + IDR]
     assert call.summary()["size"] == "448x768"

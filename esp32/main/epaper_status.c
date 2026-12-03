@@ -331,6 +331,12 @@ static const char *status_label(led_state_t state) {
         case LED_STATE_WS_DISCONNECTED:          return "Reconnecting";
         case LED_STATE_UNPAIRED:                 return "Not paired";
         case LED_STATE_ERROR:                    return "Error";
+        case LED_STATE_DEVICE_RELINK_NEEDED:     return "Pair again";
+        case LED_STATE_DEVICE_WAITING_UNLOCK:    return "Unlock your VM in the app";
+        case LED_STATE_DEVICE_REJECTED:          return "VM refused this device";
+        case LED_STATE_DEVICE_AUTH_UNAVAILABLE:  return "Reconnecting";
+        case LED_STATE_VM_PROOF_MISMATCH:
+        case LED_STATE_ATTESTATION_FAILED:       return "VM failed its security check";
     }
     return "";
 }

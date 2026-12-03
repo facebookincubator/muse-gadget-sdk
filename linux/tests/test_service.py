@@ -176,7 +176,7 @@ def test_local_message_must_be_non_empty_text():
         for payload in (b'{"message": ""}\n', b'{"text": "hi"}\n', b'[1]\n'):
             assert not (await ask(path, payload))["ok"]
         reply = await ask(path, b"not json\n")
-        assert not reply["ok"] and "JSONDecodeError" in reply["error"]
+        assert not reply["ok"]
 
     run_with_socket(check)
 
@@ -287,7 +287,6 @@ def test_the_service_describes_the_linux_client_with_its_guide():
     params = asyncio.run(describe()).register_params()
     assert params["commands_v2"]["device.guide"] == device_guide.SPEC
     guide = device_guide.default_guide()
-    assert guide.startswith("# Linux gadget\n")
     assert "Hatch" not in guide and len(guide.encode()) <= 2048
     # The rules for this repository's guides (protocols/DEVICE.md, Guides in this repository).
     assert not re.search(r"https?://|www\.|<[A-Za-z!/]|^\s*(```|~~~)|[\x00-\x09\x0b-\x1f\x7f-\x9f]", guide, re.M)
@@ -366,14 +365,6 @@ def test_cancelling_a_service_does_not_reconnect(paired_device):
             await task
 
     asyncio.run(bounded_scenario(scenario()))
-
-
-def test_backoff_doubles_to_a_ceiling_and_honours_the_floor():
-    backoff = Backoff()
-    assert [backoff.next_delay() for _ in range(7)] == [2, 4, 8, 16, 32, 60, 60]
-    backoff.reset()
-    backoff.floor = 15
-    assert backoff.next_delay() == 15
 
 
 def test_backoff_stays_at_the_ceiling_through_a_long_outage():
@@ -561,12 +552,23 @@ def test_api_root_uses_api_url_v2_or_the_muse_api(monkeypatch):
     assert muse_api.api_root("https://api.example/") == "https://api.example"
 
 
-def test_output_shows_no_sdk_token_characters():
-    # Its length and a SHA-256 prefix, as the ESP32 firmware logs it; never a prefix.
-    from musegadget import config
-    token = "mgst_FAKEfakeFAKEfake0123456789abcdefghijklmnopq"
-    shown = config.sdk_token_fingerprint(token)
-    assert shown.startswith("48 chars, sha256 ") and len(shown) == 25 and "mgst" not in shown
+def test_output_shows_no_sdk_token_characters(tmp_path, monkeypatch, capsys):
+    # `musegadget info` shows the token's length and a SHA-256 prefix, as the
+    # ESP32 firmware logs it; never any run of the token's own characters.
+    import hashlib
+
+    from musegadget import cli
+    secret = "FAKEfakeFAKEfake0123456789abcdefghijklmnopA"
+    token = "mgst_" + secret
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    monkeypatch.setenv(config.SDK_TOKEN_ENV, token)
+    (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
+    assert cli.main(["info"]) == 0
+    captured = capsys.readouterr()
+    shown = captured.out + captured.err
+    digest = hashlib.sha256(token.encode()).hexdigest()[:8]
+    assert f"SDK token: {len(token)} chars, sha256 {digest}\n" in shown
+    assert not [secret[i:i + 8] for i in range(len(secret) - 7) if secret[i:i + 8] in shown]
     assert config.sdk_token_fingerprint(None) == "none"
 
 

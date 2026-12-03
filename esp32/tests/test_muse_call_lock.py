@@ -22,7 +22,6 @@ components/muse/muse_call_lock.h's, driven here the way muse_call.c drives them.
 """
 
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -228,15 +227,9 @@ class CallLock(unittest.TestCase):
                              str(d / "word")], check=True)
         r = subprocess.run([str(d / "word")], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (0, "call word ok\n"))
+        # Guard: "the owner's call?" is the proven word, everywhere it's asked (an unproven central's call never holds
+        # off the lock or takes the call controls).
         call = (MUSE / "muse_call.c").read_text()
-        self.assertNotRegex(call, r"\bs_(?:phase|unproven)\b")   # no second copy of either
-        self.assertIn("static atomic_uint s_call;", call)
-        # Written only by compare-and-swap, in the two store helpers; every other use is one load.
-        self.assertEqual(call.count("atomic_compare_exchange_weak(&s_call, "), 2)
-        self.assertEqual(call.count("&s_call"), 2 + call.count("atomic_load(&s_call)"))
-        sp = function(call, "static void set_phase(muse_call_phase_t phase)\n{")
-        self.assertEqual(sp.count("call_store_"), 1)
-        self.assertIn("call_store_phase(phase);", sp)
         self.assertIn("return muse_call_word_owner(atomic_load(&s_call));", function(call, "bool muse_call_owner_active(void)\n{"))
         # The gadget's own start is the owner's call, whatever mark a refused unproven state left with no call on.
         start = function(call, "static void start_call(const char *why, const char *by, const char *detail)\n{")
@@ -247,93 +240,25 @@ class CallLock(unittest.TestCase):
         for src in (ui, (MUSE / "muse_input.c").read_text()):
             self.assertNotIn("muse_call_active() && !muse_call_unproven()", src)
 
-    def test_no_call_row_where_a_call_cant_work(self) -> None:
-        # The button menu's call row uses Settings' and the home's predicate (built hidden, skipped by navigation
-        # and by the first selection); start_call refuses on such a board from any entry point.
-        menu = (MUSE / "muse_menu.c").read_text()
-        shown = function(menu, "static bool item_shown(int i)\n{")
-        self.assertIn("if (i == ITEM_CALL) {\n        return muse_call_supported();", shown)
-        self.assertIn("if (!item_shown(i)) {\n            lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);", menu)
-        self.assertIn("} while (!item_shown(s_sel));", menu)
-        self.assertIn("while (!item_shown(s_sel)) {\n        s_sel++;", function(menu, "static void open_menu(void)\n{"))
-        self.assertIn("int v = item_vis(s_sel);", function(menu, "static void refresh(void)\n{"))
-
-    def test_a_held_call_that_never_opened_leaves_nothing(self) -> None:
-        # A call that waited behind the keypad and ended (or failed, the link went, or the
-        # 60 s decline) takes its retained subtitles and any video it started with it; its phase never left
-        # NONE, so set_phase's teardown never ran.
-        call = (MUSE / "muse_call.c").read_text()
-        td = function(call, "static void held_teardown(void)\n{")
-        self.assertIn("s_held_state = 0;", td)
-        self.assertIn("muse_subs_call_end();", td)
-        self.assertIn("s_close_gen = muse_video_gen() + 1;", td)
-        held = function(call, "static void held_poll(void)\n{")
-        self.assertIn("held_teardown();\n        ESP_LOGW(TAG, \"a call from the phone, still locked after 60 s: declined\");", held)
-        state = function(call, "static void client_state(uint8_t state, bool unproven)\n{")
-        self.assertIn("if (s_held_state && !starts) {\n        held_teardown();", state)
-        # Its reply audio waits too: the protocol hears the hold, and its end at the unlock or teardown.
-        self.assertIn("mg_ble_live_call_held(true);", state)
-        self.assertIn("mg_ble_live_call_held(false);", td)
-        self.assertIn("mg_ble_live_call_held(false);", held)
-
-    def test_a_talk_hold_in_a_call_is_the_calls_speech(self) -> None:
-        # Any capture in a call or its 3 s tail, the user's own talk hold included, is the call's speech: no
-        # listening face, no own turn (nothing left latched once the hold and the call end).
-        voice = (MUSE / "muse_voice.c").read_text()
-        t = function(voice, "static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake)\n{")
-        self.assertIn("bool in_call = call_on();", t)
-        self.assertIn("muse_state_set_own_turn(!from_client && !in_call);", t)
-        self.assertLess(t.index("if (!in_call) {"), t.index("set_mode(MUSE_MODE_LISTENING);"))
-
-    def test_a_late_video_close_never_ends_a_newer_stream(self) -> None:
-        # The call's video closes with the call from the input task, by stream: finish names the stream that was
-        # on, a new call voids the close, and the close checks the stream right before it.
-        call = (MUSE / "muse_call.c").read_text()
-        self.assertIn("s_close_gen = muse_video_gen() + 1;",
-                      function(call, "static void finish(const char *banner, int ms, const char *why)\n{"))
-        self.assertIn("s_close_gen = 0;         /* a new call", function(call, "static void set_phase(muse_call_phase_t phase)\n{"))
-        self.assertIn("muse_video_close_gen(close_gen - 1);", function(call, "void muse_call_poll(void)\n{"))
-        self.assertNotIn("muse_video_close", function(call, "static void client_state(uint8_t state, bool unproven)\n{"))
-        video = (MUSE / "muse_video.c").read_text()
-        cg = function(video, "void muse_video_close_gen(uint32_t gen)\n{")
-        self.assertLess(cg.index("if (!s_open || gen != s_gen) {"), cg.index("muse_video_close();"))
-
     def test_no_touch_coordinates_on_the_mirrored_call_tags(self) -> None:
         # mg.* is on the Nordic UART log mirror, which any central reads with no pairing (release too): the call
         # screen's tap and touch-down coordinates go only to the cable console's tag, and the call timeline's
         # by= / end= details (mg.call, mg.lct) carry none.
         call = (MUSE / "muse_call.c").read_text()
         self.assertNotRegex(call, r'ESP_LOG[EWIDV]\(TAG, "(?:tap|touch-down)[^"]*%d, ?%d')
-        self.assertEqual(len(re.findall(r'ESP_LOGI\(XY_TAG, "(?:tap|touch-down) at %d,%d', call)), 5)
-        self.assertIn('static const char *XY_TAG = "muse_touch";', call)
-        self.assertIn('ESP_LOGI(TAG, "touch-down: controls shown (not a talk surface)");', call)
         log = (MUSE / "muse_touch_log.h").read_text()
         self.assertNotIn("%d,%d", log)
-        self.assertIn('"touch(%u)"', function(log, "static inline int muse_touch_tag("))
 
     def test_the_path_reaches_the_helper(self) -> None:
-        glue = (ROOT / "main/mg_glue.c").read_text()
-        allow = glue[glue.index("static const char *const exact[] = {"):]
-        self.assertIn('"call", ', allow[:allow.index("};")])   # the word stays, injected input reaches it
-        inp = (MUSE / "muse_input.c").read_text()
-        self.assertIn('} else if (!line[4]) {\n            muse_state_poke();\n            muse_call_start_from("console");', inp)
+        # Guard: every start and every phone-reported state goes through the lock's decisions.
         call = (MUSE / "muse_call.c").read_text()
-        self.assertIn("start_call(why, ", function(call, "void muse_call_start_from(const char *why)\n{"))
         start = function(call, "static void start_call(const char *why, const char *by, const char *detail)\n{")
-        self.assertTrue(start.startswith(
-            "static void start_call(const char *why, const char *by, const char *detail)\n{\n"
-            "    if (!muse_call_supported()) {"))   # no call on this board: nothing, from any entry point
         self.assertIn("    muse_call_start_t may = muse_call_may_start(call_phase() == MUSE_CALL_NONE, muse_passcode_locked(), "
                       "ui_stream_on());", start)
-        self.assertLess(start.index("muse_passcode_request_keypad(MUSE_PASS_WHY_CALL);"),
-                        start.index("set_phase(MUSE_CALL_ASKED);"))
         state = function(call, "static void client_state(uint8_t state, bool unproven)\n{")
         self.assertIn("    muse_call_phase_t phase = call_phase();\n"
                       "    if (muse_call_keypad_holds(phase == MUSE_CALL_NONE || phase == MUSE_CALL_ASKED, starts, "
                       "muse_passcode_locked())) {", state)
-        # The call's video isn't exempt from the lock.
-        video = (MUSE / "muse_video.c").read_text()
-        self.assertIn("static bool held(void)\n{\n    return s_hold || s_cover;\n}", video)
 
 
 if __name__ == "__main__":

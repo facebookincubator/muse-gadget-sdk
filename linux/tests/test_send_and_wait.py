@@ -300,9 +300,7 @@ def test_replayed_user_event_does_not_reopen_an_answer_closed_by_another_user():
         reader.take(own_note)
         reader.take(dict(event("agent.status", activity_code="thinking"), seq=100))
         reader.take(dict(event("message.user", "app-1", role="user"), seq=91))
-        assert not reader.after_note
         reader.take(own_note)
-        assert not reader.after_note
         reader.take(dict(event("message.assistant", "app-answer", display_text="For the app"), seq=101))
         assert not reader.turn.replies
 

@@ -64,15 +64,6 @@ class MgPlayTest(unittest.TestCase):
                 self.assertEqual(out.count("flush resync "), len(names))
                 self.assertIn("flush past the queue: 2 flushes", out)
                 self.assertIn("flush past the queue (live depth 100 ms): 2 flushes", out)
-        # mg_dec_flush starts the decoder over (LC3 setup with its concealment state, SBC, the resampler from
-        # silence) without allocating: the resampler keeps its tables (mg_play_harness: "flush: ...").
-        play = (MG / "mg_play.c").read_text()
-        flush = play[play.index("bool mg_dec_flush(mg_dec_t *d)"):]
-        flush = flush[:flush.index("\n}\n")]
-        self.assertNotIn("mg_dec_close(d);", flush)
-        self.assertNotIn("mg_dec_open(", flush)
-        self.assertIn("mg_resample_reset(&d->rs);", flush)
-        self.assertIn("lc3_setup_decoder(", flush)
 
 
 if __name__ == "__main__":

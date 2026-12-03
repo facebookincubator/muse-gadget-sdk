@@ -1628,16 +1628,19 @@ static void test_sensitive_before_confirm(void)
 /* Token proof (mgcommands.h) against mg-token-proof-v1.json, through the
  * command handler. */
 /* An ownership change's clip erase owed at boot: a clip store that didn't
- * mount keeps the mark (never taken for a build without one); only a build
- * without a store drops it unerased; a mounted one erases, once. */
+ * mount keeps the mark (never taken for a build without one), and so does a
+ * build without the queue on a board with a store, for the next image with
+ * the queue; only a board without a store drops it; a mounted one erases,
+ * once. */
 static void test_clips_owed(void)
 {
-	printf("  owed clip erase: a store that didn't mount keeps the mark\n");
-	CHECK(mg_clips_owed_step(true, false, false) == MG_CLIPS_OWED_KEEP);
-	CHECK(mg_clips_owed_step(true, false, true) == MG_CLIPS_OWED_KEEP);
-	CHECK(mg_clips_owed_step(true, true, false) == MG_CLIPS_OWED_ERASE);
-	CHECK(mg_clips_owed_step(true, true, true) == MG_CLIPS_OWED_KEEP);
-	CHECK(mg_clips_owed_step(false, false, false) == MG_CLIPS_OWED_GONE);
+	printf("  owed clip erase: kept until an image with the queue erases it\n");
+	CHECK(mg_clips_owed_step(true, true, false, false) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(true, true, false, true) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(true, true, true, false) == MG_CLIPS_OWED_ERASE);
+	CHECK(mg_clips_owed_step(true, true, true, true) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(true, false, false, false) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(false, false, false, false) == MG_CLIPS_OWED_GONE);
 }
 
 extern int host_proof_results;

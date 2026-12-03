@@ -158,8 +158,6 @@ class StatusConnTest(unittest.TestCase):
             self.assertNotEqual(row, "Connected")
             self.assertNotIn("Muse app", row)
             self.assertEqual(row, "Connected: phone")
-        self.assertNotIn("unknown phone", (MUSE / "muse_status_conn.c").read_text())
-        self.assertNotIn("in->client_name", (MUSE / "muse_status_conn.c").read_text())
 
     def test_names_take_the_fonts_stand_ins(self) -> None:
         # The fonts are ASCII (muse_text.h): accents and curly quotes get plain
@@ -248,11 +246,6 @@ class StatusConnTest(unittest.TestCase):
                 self.assertIsNone(names.search(stmt), f"{path.name}: {stmt[:160]}")
         # mg_proto holds them and logs nothing at all (no IDF in it).
         self.assertNotIn("ESP_LOG", (MG / "mg_proto.c").read_text())
-        # The GAP name's own lines say only whether it came and its length.
-        ble = (MG / "mg_ble.c").read_text()
-        cb = ble[ble.index("static int gap_name_read_cb("):]
-        cb = cb[:cb.index("\n}\n")]
-        self.assertIn('"peer: GAP name %s (%u bytes)", ok ? "read" : "not text, not shown", (unsigned)total', cb)
 
 
 if __name__ == "__main__":

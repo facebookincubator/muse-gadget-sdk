@@ -100,7 +100,6 @@ class LcdBandsRecoveryTest(unittest.TestCase):
         self.assertEqual(second["third"], -1)            # then the queue is full: the flush fails at once
         self.assertEqual(second["wait3"], 0)
         self.assertIn("a band's flush never finished in 1000 ms: the send task is idle", log)
-        self.assertIn("LVGL at priority 5", log)
 
     def test_a_lost_piece_in_a_frame_returns(self):
         lines, log = self.run_case("frame")

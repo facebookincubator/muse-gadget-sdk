@@ -219,6 +219,11 @@ static void test_console_tee_and_normalized_capture(void) {
     emit_log("W (8) link.app: remote=%s\n", "a\r\nb\x01");
     emit_log("I (9) link.heartbeat: hb t=9s\n");
     emit_log("E (9) HTTP_CLIENT: Error parse url https://example/?token=secret\n");
+    emit_log("W (9) device_key.time: time floor persist failed\n");
+    emit_log("W (9) device_key.auth: msg2 proof verification failed\n");
+    emit_log("W (9) device_key.attest: worker deadline exceeded\n");
+    emit_log("W (9) device_key.auth_extra: not allowlisted\n");
+    emit_log("W (9) device_key.other: not allowlisted\n");
     snapshot = take_snapshot();
     CHECK(strstr(snapshot.data, "W (8) link.app: remote=a  b.\n") != NULL,
           "control bytes were not normalized: %s", snapshot.data);
@@ -230,6 +235,16 @@ static void test_console_tee_and_normalized_capture(void) {
           "framework URL leaked into support history");
     CHECK(strstr(g_console, "token=secret") != NULL,
           "excluded framework line did not reach console");
+    CHECK(strstr(snapshot.data, "device_key.time: time floor persist failed\n") != NULL,
+          "device-auth time failure missing from support history");
+    CHECK(strstr(snapshot.data, "device_key.auth: msg2 proof verification failed\n") != NULL,
+          "device-auth handshake failure missing from support history");
+    CHECK(strstr(snapshot.data, "device_key.attest: worker deadline exceeded\n") != NULL,
+          "device-auth worker failure missing from support history");
+    CHECK(strstr(snapshot.data, "not allowlisted") == NULL,
+          "device-auth tag prefix admitted an unrelated logger");
+    CHECK(strstr(g_console, "device_key.auth_extra: not allowlisted") != NULL,
+          "excluded device-auth prefix did not reach console");
     diagnostic_log_snapshot_free(&snapshot);
 }
 

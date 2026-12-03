@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "config_store.h"
+#include "device_key.h"
 #include "nvs.h"
 
 #define MAX_ENTRIES 24
@@ -55,6 +56,10 @@ static esp_err_t s_open_error;
 static const char *s_get_error_key;
 static const char *s_commit_error_key;
 static bool s_require_endpoints_erased_first;
+// Runs once, the next time key is read: what another task does meanwhile.
+static const char *s_hook_key;
+static void (*s_hook)(void);
+
 
 static fake_entry_t *find_entry(const char *key) {
     for (size_t i = 0; i < MAX_ENTRIES; i++) {
@@ -90,6 +95,9 @@ static void fake_reset(void) {
     s_get_error_key = NULL;
     s_commit_error_key = NULL;
     s_require_endpoints_erased_first = false;
+    s_hook = NULL;
+    s_hook_key = NULL;
+    CHECK(config_resume_owner_reset(), "fresh fake boot");
 }
 
 esp_err_t nvs_flash_init(void) {
@@ -120,6 +128,11 @@ void nvs_close(nvs_handle_t handle) {
 esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value,
                       size_t *length) {
     (void)handle;
+    if (s_hook && s_hook_key && strcmp(s_hook_key, key) == 0) {
+        void (*hook)(void) = s_hook;
+        s_hook = NULL;
+        hook();
+    }
     if (s_get_error_key && strcmp(s_get_error_key, key) == 0) return ESP_FAIL;
     fake_entry_t *entry = find_entry(key);
     if (!entry) return ESP_ERR_NVS_NOT_FOUND;
@@ -220,6 +233,7 @@ static void test_setup_clear_verifies_credentials_and_preserves_identity(void) {
         "access_token", "refresh_token", "auth_token", "vm_url", "username",
         "pair_sdk_hint", "ssid", "password", "wifi_channel",
         "setup_complete", "api_url", "api_url_v2", "noise_host",
+        "dev_key", "dev_key_id", "bound_vm_id", "bound_vm_kind",
     };
     fake_reset();
     for (size_t i = 0; i < sizeof(setup_keys) / sizeof(setup_keys[0]); i++) {
@@ -450,6 +464,467 @@ static void test_setup_marker_fails_closed(void) {
     s_open_error = ESP_OK;
 }
 
+// The "counting" case of device_key_v1_known_answer.json.
+#define COUNT_KEY_B64    "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+#define COUNT_KEY_ID_B64 "oKGio6SlpqeoqaqrrK2urw=="
+#define BOUND_VM_ID      "4e024627-69ec-4c83-a7fa-9ff8b8d73c61"
+
+static const char *const DEVICE_KEY_NVS_KEYS[] = {
+    "dev_key", "dev_key_id", "bound_vm_id", "bound_vm_kind",
+};
+
+static device_key_binding_t counting_binding(void) {
+    device_key_binding_t b;
+    memset(&b, 0, sizeof(b));
+    for (int i = 0; i < DEVICE_KEY_BYTES; i++) b.key[i] = (uint8_t)i;
+    for (int i = 0; i < DEVICE_KEY_ID_BYTES; i++) b.key_id[i] = (uint8_t)(0xa0 + i);
+    snprintf(b.vm_id, sizeof(b.vm_id), "%s", BOUND_VM_ID);
+    b.vm_kind = DEVICE_VM_KIND_ATTESTED;
+    snprintf(b.vm_kind_name, sizeof(b.vm_kind_name), "%s", "attested");
+    return b;
+}
+
+static void put_counting_binding(void) {
+    fake_put("dev_key", COUNT_KEY_B64);
+    fake_put("dev_key_id", COUNT_KEY_ID_B64);
+    fake_put("bound_vm_id", BOUND_VM_ID);
+    fake_put("bound_vm_kind", "attested");
+}
+
+static void check_no_device_key_left(const char *context) {
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(config_key_lookup(DEVICE_KEY_NVS_KEYS[i]) == CONFIG_KEY_NOT_FOUND,
+              "%s: %s still present", context, DEVICE_KEY_NVS_KEYS[i]);
+    }
+}
+
+static void test_device_key_round_trips_as_base64_strings(void) {
+    fake_reset();
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT,
+          "no keys must be ABSENT");
+
+    device_key_binding_t binding = counting_binding();
+    CHECK(config_set_device_key(&binding), "device key write failed");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT,
+          "stored key must be PRESENT");
+
+    // NVS holds strings (config_key_lookup uses nvs_get_str), base64 for the
+    // binary fields.
+    CHECK(strcmp(find_entry("dev_key")->value, COUNT_KEY_B64) == 0, "dev_key value");
+    CHECK(strcmp(find_entry("dev_key_id")->value, COUNT_KEY_ID_B64) == 0,
+          "dev_key_id value");
+    CHECK(strcmp(find_entry("bound_vm_id")->value, BOUND_VM_ID) == 0, "bound_vm_id");
+    CHECK(strcmp(find_entry("bound_vm_kind")->value, "attested") == 0, "bound_vm_kind");
+
+    uint8_t key[DEVICE_KEY_BYTES];
+    uint8_t key_id[DEVICE_KEY_ID_BYTES];
+    char vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    device_vm_kind_t kind = DEVICE_VM_KIND_NONE;
+    CHECK(config_get_device_key(key), "get key");
+    CHECK(memcmp(key, binding.key, sizeof(key)) == 0, "key bytes");
+    CHECK(config_get_device_key_id(key_id), "get key id");
+    CHECK(memcmp(key_id, binding.key_id, sizeof(key_id)) == 0, "key id bytes");
+    char kind_name[DEVICE_VM_KIND_NAME_MAX + 1];
+    CHECK(config_get_bound_vm(vm_id, sizeof(vm_id), &kind, kind_name), "get bound vm");
+    CHECK(strcmp(vm_id, BOUND_VM_ID) == 0 && kind == DEVICE_VM_KIND_ATTESTED, "bound vm");
+    CHECK(strcmp(kind_name, "attested") == 0, "bound vm kind name %s", kind_name);
+    CHECK(!config_get_bound_vm(vm_id, DEVICE_KEY_VM_ID_MAX, &kind, NULL),
+          "a buffer that cannot hold a full vm_id must be refused");
+}
+
+static void test_partial_or_malformed_key_is_unusable(void) {
+    static const struct {
+        const char *key;
+        const char *value;
+    } corruptions[] = {
+        {"dev_key", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"},
+        {"dev_key", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=A"},
+        {"dev_key", ""},
+        {"dev_key_id", COUNT_KEY_B64},
+        {"bound_vm_id", ""},
+        {"bound_vm_id",
+         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"bound_vm_kind", "Attested"},
+        {"bound_vm_kind", "attested-but-longer"},
+        {"bound_vm_kind", ""},
+    };
+    for (size_t i = 0; i < sizeof(corruptions) / sizeof(corruptions[0]); i++) {
+        fake_reset();
+        put_counting_binding();
+        fake_put(corruptions[i].key, corruptions[i].value);
+        CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_UNUSABLE,
+              "corruption %zu (%s) must be UNUSABLE", i, corruptions[i].key);
+    }
+
+    for (size_t missing = 0; missing < 4; missing++) {
+        fake_reset();
+        put_counting_binding();
+        memset(find_entry(DEVICE_KEY_NVS_KEYS[missing]), 0, sizeof(fake_entry_t));
+        CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_UNUSABLE,
+              "missing %s must be UNUSABLE, never ABSENT",
+              DEVICE_KEY_NVS_KEYS[missing]);
+    }
+
+    fake_reset();
+    put_counting_binding();
+    s_get_error_key = "bound_vm_kind";
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_UNUSABLE,
+          "a read error must not collapse to ABSENT");
+    s_get_error_key = NULL;
+    s_open_error = ESP_FAIL;
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_UNUSABLE,
+          "an open error must not collapse to ABSENT");
+}
+
+static void test_failed_key_write_leaves_no_partial_binding(void) {
+    fake_reset();
+    device_key_binding_t binding = counting_binding();
+    s_commit_error_key = "dev_key";
+    CHECK(!config_set_device_key(&binding), "write must report the failure");
+    s_commit_error_key = NULL;
+    check_no_device_key_left("failed write");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT,
+          "rolled-back write must be ABSENT");
+
+    binding.vm_kind = DEVICE_VM_KIND_NONE;
+    CHECK(!config_set_device_key(&binding), "a binding without a VM kind is refused");
+    binding = counting_binding();
+    binding.vm_kind = DEVICE_VM_KIND_STANDARD;
+    CHECK(!config_set_device_key(&binding), "a kind that does not match its name is refused");
+    binding = counting_binding();
+    binding.vm_kind_name[0] = '\0';
+    CHECK(!config_set_device_key(&binding), "a binding without a kind name is refused");
+    binding = counting_binding();
+    binding.vm_id[0] = '\0';
+    CHECK(!config_set_device_key(&binding), "a binding without a VM id is refused");
+    CHECK(!config_set_device_key(NULL), "NULL binding");
+    check_no_device_key_left("refused writes");
+}
+
+static void test_setup_clear_removes_device_key(void) {
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "access");
+    fake_put("device_state", "device-identity");
+
+    CHECK(config_clear_setup(), "setup clear should succeed");
+    check_no_device_key_left("setup clear");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT, "after setup clear");
+    CHECK(config_key_lookup("device_state") == CONFIG_KEY_FOUND,
+          "setup clear deleted device identity");
+}
+
+static void test_pairing_clear_keeps_device_key(void) {
+    // A refused refresh token is an unauthenticated server signal.
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "access");
+    fake_put("refresh_token", "refresh");
+
+    CHECK(config_clear_pairing(), "pairing clear should succeed");
+    CHECK(config_key_lookup("access_token") == CONFIG_KEY_NOT_FOUND, "token kept");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT,
+          "pairing clear must keep the device key and its binding");
+}
+
+static void test_unpair_keeps_device_key(void) {
+    // A revoked refresh token unpairs with config_unpair(): an unauthenticated
+    // server signal, so the device key and its binding stay (as does Wi-Fi).
+    // An owner unpair instead uses the durable config_unpair_owner() protocol.
+    static const char *const pairing_keys[] = {
+        "access_token", "refresh_token", "auth_token", "vm_url", "username",
+        "setup_complete", "api_url", "api_url_v2", "noise_host",
+    };
+    fake_reset();
+    for (size_t i = 0; i < sizeof(pairing_keys) / sizeof(pairing_keys[0]); i++) {
+        fake_put(pairing_keys[i], "credential");
+    }
+    fake_put("ssid", "network");
+    put_counting_binding();
+
+    CHECK(config_unpair(), "unpair should succeed");
+    for (size_t i = 0; i < sizeof(pairing_keys) / sizeof(pairing_keys[0]); i++) {
+        CHECK(config_key_lookup(pairing_keys[i]) == CONFIG_KEY_NOT_FOUND,
+              "%s was not deleted", pairing_keys[i]);
+    }
+    CHECK(config_key_lookup("ssid") == CONFIG_KEY_FOUND, "unpair deleted wifi");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT,
+          "the device key and its binding must survive");
+}
+
+static void test_device_key_clear_fails_closed_on_uncommitted_erase(void) {
+    fake_reset();
+    put_counting_binding();
+    s_commit_error_key = "bound_vm_id";
+
+    CHECK(!config_clear_device_key(), "device key clear must report the failure");
+    CHECK(!config_clear_setup(), "setup clear must report the failure");
+    CHECK(config_key_lookup("bound_vm_id") == CONFIG_KEY_FOUND,
+          "uncommitted erase unexpectedly disappeared");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_UNUSABLE,
+          "a half-cleared binding must be UNUSABLE, never ABSENT");
+    s_commit_error_key = NULL;
+
+    CHECK(config_resume_owner_reset(), "interrupted setup clear should resume");
+    CHECK(config_clear_device_key(), "device key clear should succeed");
+    check_no_device_key_left("device key clear");
+}
+
+static void test_plaintext_store_reports_insecure_storage(void) {
+    fake_reset();
+    config_store_init();
+    CHECK(!config_store_encrypted(),
+          "plaintext NVS must not report secure storage");
+}
+
+// A setup boot finds unfinished (a gadget's token-only setup cut short): it
+// goes as config_clear_setup() would erase it, but the binding stays for the
+// next pairing to replace, and it isn't an owner reset (writes go on).
+static void test_unfinished_setup_clear_keeps_device_key(void) {
+    static const char *const gone[] = {
+        "access_token", "refresh_token", "mg_proof_k", "node_id", "api_url_v2",
+        "ssid", "password", "wifi_channel", "setup_wifi", "setup_complete",
+    };
+    fake_reset();
+    put_counting_binding();
+    for (size_t i = 0; i < sizeof(gone) / sizeof(gone[0]); i++) fake_put(gone[i], "1");
+    fake_put("device_state", "device-identity");
+
+    CHECK(config_clear_unfinished_setup(), "unfinished setup clear should succeed");
+    for (size_t i = 0; i < sizeof(gone) / sizeof(gone[0]); i++) {
+        CHECK(config_key_lookup(gone[i]) == CONFIG_KEY_NOT_FOUND, "%s was not deleted", gone[i]);
+    }
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "the device key and its binding must stay");
+    CHECK(config_key_lookup("device_state") == CONFIG_KEY_FOUND, "device identity must stay");
+    CHECK(config_key_lookup("owner_reset") == CONFIG_KEY_NOT_FOUND, "not an owner reset");
+    CHECK(config_set_str("ssid", "next-network"), "writes must go on without a reboot");
+
+    s_commit_error_key = "setup_wifi";
+    fake_put("setup_wifi", "skipped");
+    fake_put("setup_complete", "1");
+    CHECK(!config_clear_unfinished_setup(), "an uncommitted erase must fail the clear");
+    CHECK(config_key_lookup("setup_complete") == CONFIG_KEY_FOUND, "the marker goes last");
+    s_commit_error_key = NULL;
+}
+
+// Setting a set-up device up again keeps its binding aside with the rest of
+// the setup, and every binding reader takes that committed one until the
+// commit (config_store.h, re-provisioning journal).
+static void test_reprovision_journal_keeps_the_binding_aside(void) {
+    char key[48], key_id[28], vm_id[65], kind[16];
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "old-access");
+    fake_put("refresh_token", "old-refresh");
+
+    // A keyed device set up again keyless: while that setup is under way the
+    // keyed binding is still the one in use, never taken for keyless.
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_clear_device_key(), "a keyless setup clears the binding");
+    CHECK(!find_entry("dev_key"), "the live binding is gone");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "the committed binding while the journal is open");
+    CHECK(config_get_device_key_text(key, sizeof(key), key_id, sizeof(key_id), vm_id, sizeof(vm_id), kind,
+                                     sizeof(kind)) == CONFIG_DEVICE_KEY_PRESENT
+          && strcmp(key, COUNT_KEY_B64) == 0 && strcmp(kind, "attested") == 0, "handed over as committed");
+
+    // Its rollback can't put the binding back yet: the journal stays open,
+    // and the committed binding stays the one read.
+    s_commit_error_key = "dev_key";
+    CHECK(!config_reprovision_rollback(), "a rollback NVS refuses");
+    s_commit_error_key = NULL;
+    CHECK(config_reprovision_open(), "the journal stays open");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "no keyless downgrade after a failed rollback");
+    uint8_t got[DEVICE_KEY_BYTES];
+    CHECK(config_get_device_key(got) && got[31] == 31, "the committed key");
+    // Boot finishes it.
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED, "boot restores the old setup");
+    CHECK(find_entry("dev_key") && strcmp(value_of("bound_vm_kind"), "attested") == 0, "the binding is back");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "and read live again");
+
+    // A rebinding setup cut short before its commit: boot puts the old back.
+    device_key_binding_t standard = counting_binding();
+    standard.vm_kind = DEVICE_VM_KIND_STANDARD;
+    snprintf(standard.vm_kind_name, sizeof(standard.vm_kind_name), "%s", "svm");
+    CHECK(config_reprovision_begin(), "begin again");
+    CHECK(config_set_device_key(&standard), "a new binding");
+    device_vm_kind_t vm_kind = DEVICE_VM_KIND_NONE;
+    CHECK(config_get_bound_vm(vm_id, sizeof(vm_id), &vm_kind, kind) && vm_kind == DEVICE_VM_KIND_ATTESTED,
+          "still the committed kind before the commit");
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED, "boot restores the old setup");
+    CHECK(strcmp(value_of("bound_vm_kind"), "attested") == 0, "the old binding is back at boot");
+
+    // Committed, the new binding is the setup and the copies go.
+    CHECK(config_reprovision_begin(), "begin a third time");
+    CHECK(config_set_device_key(&standard), "the new binding again");
+    CHECK(config_reprovision_commit(), "commit");
+    CHECK(config_get_bound_vm(vm_id, sizeof(vm_id), &vm_kind, kind) && vm_kind == DEVICE_VM_KIND_STANDARD
+          && strcmp(kind, "svm") == 0, "the new binding is read after the commit");
+    CHECK(!find_entry("rp_dk") && !find_entry("rp_dkid") && !find_entry("rp_bvm") && !find_entry("rp_bvk"),
+          "the binding's copies must go with the commit");
+
+    // A binding that can't be handed over whole gives nothing, never keyless.
+    char small[4];
+    CHECK(config_get_device_key_text(small, sizeof(small), key_id, sizeof(key_id), vm_id, sizeof(vm_id), kind,
+                                     sizeof(kind)) == CONFIG_DEVICE_KEY_UNUSABLE
+          && !small[0] && !key_id[0] && !vm_id[0] && !kind[0], "a key that doesn't fit is refused");
+    fake_put("dev_key_id", "");
+    CHECK(config_get_device_key_text(key, sizeof(key), key_id, sizeof(key_id), vm_id, sizeof(vm_id), kind,
+                                     sizeof(kind)) == CONFIG_DEVICE_KEY_UNUSABLE && !key[0], "a broken binding");
+    CHECK(config_clear_device_key(), "clear");
+    CHECK(config_get_device_key_text(key, sizeof(key), key_id, sizeof(key_id), vm_id, sizeof(vm_id), kind,
+                                     sizeof(kind)) == CONFIG_DEVICE_KEY_ABSENT && !key[0], "keyless: all empty");
+}
+
+// A journal marker that can't be read: the binding is unusable, never the
+// absent copies of a journal that may not be there (a keyless downgrade).
+static void test_unreadable_journal_marker_never_reads_keyless(void) {
+    fake_reset();
+    put_counting_binding();
+    fake_put("rp_open", "1");
+    s_get_error_key = "rp_open";
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_UNUSABLE, "an unreadable marker is unusable");
+    char key[48], key_id[28], vm_id[65], kind[16];
+    CHECK(config_get_device_key_text(key, sizeof(key), key_id, sizeof(key_id), vm_id, sizeof(vm_id), kind,
+                                     sizeof(kind)) == CONFIG_DEVICE_KEY_UNUSABLE && !key[0], "nothing handed over");
+    s_get_error_key = NULL;
+    // No journal at all, a lookup of its marker failing: the same.
+    fake_reset();
+    put_counting_binding();
+    s_get_error_key = "rp_open";
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_UNUSABLE, "a failed marker lookup is unusable");
+    s_get_error_key = NULL;
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "read again once it reads");
+
+    // Writers too: with the marker unreadable, neither a new journal (a token
+    // update's) nor a rollback nor boot's recovery writes anything, so copies
+    // that may not exist never go back over the live binding.
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "old-access");
+    fake_put("refresh_token", "old-refresh");
+    s_get_error_key = "rp_open";
+    CHECK(!config_reprovision_begin(), "no journal over an unreadable marker");
+    CHECK(!config_reprovision_rollback(), "no rollback over an unreadable marker");
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_FAILED, "boot leaves it as it is");
+    CHECK(!config_set_token_pair("new-access", "new-refresh", 0), "a token update is refused");
+    s_get_error_key = NULL;
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT && find_entry("dev_key"), "the binding untouched");
+    CHECK(strcmp(value_of("access_token"), "old-access") == 0 && !find_entry("rp_at"), "the pair untouched");
+}
+
+static void commit_now(void) { CHECK(config_reprovision_commit(), "the other task's commit"); }
+static void rollback_now(void) { CHECK(config_reprovision_rollback(), "the other task's rollback"); }
+
+// A commit or rollback that lands while a reader is part-way through the
+// kept-aside binding retires those copies: the reader reads again, and
+// never takes their absence for a keyless setup.
+static void test_binding_reads_survive_a_journal_change_midway(void) {
+    device_key_binding_t standard = counting_binding();
+    standard.vm_kind = DEVICE_VM_KIND_STANDARD;
+    snprintf(standard.vm_kind_name, sizeof(standard.vm_kind_name), "%s", "svm");
+    char vm_id[65], kind[16];
+    device_vm_kind_t vm_kind;
+
+    // Keyed (attested) set up again keyed (standard): the commit lands as the
+    // reader reaches the kept-aside key.
+    fake_reset();
+    put_counting_binding();
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_set_device_key(&standard), "the staged binding");
+    s_hook_key = "rp_dk";
+    s_hook = commit_now;
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "keyed across the commit, never ABSENT");
+    CHECK(!s_hook && !config_reprovision_open(), "the commit ran midway");
+    CHECK(config_get_bound_vm(vm_id, sizeof(vm_id), &vm_kind, kind) && vm_kind == DEVICE_VM_KIND_STANDARD,
+          "the committed binding now");
+
+    // The same for the other readers.
+    fake_reset();
+    put_counting_binding();
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_set_device_key(&standard), "the staged binding");
+    s_hook_key = "rp_bvk";
+    s_hook = commit_now;
+    CHECK(config_get_bound_vm(vm_id, sizeof(vm_id), &vm_kind, kind) && vm_kind == DEVICE_VM_KIND_STANDARD
+          && strcmp(kind, "svm") == 0, "the bound VM read again after the commit");
+    char key[48], key_id[28];
+    fake_reset();
+    put_counting_binding();
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_set_device_key(&standard), "the staged binding");
+    s_hook_key = "rp_dkid";
+    s_hook = commit_now;
+    CHECK(config_get_device_key_text(key, sizeof(key), key_id, sizeof(key_id), vm_id, sizeof(vm_id), kind,
+                                     sizeof(kind)) == CONFIG_DEVICE_KEY_PRESENT && strcmp(kind, "svm") == 0,
+          "handed over whole after the commit");
+
+    // A keyless setup again that fails: its rollback lands midway; the old
+    // keyed binding is read, from the live keys it went back to.
+    fake_reset();
+    put_counting_binding();
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_clear_device_key(), "the staged keyless setup");
+    s_hook_key = "rp_bvm";
+    s_hook = rollback_now;
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "keyed across the rollback");
+    CHECK(!config_reprovision_open() && find_entry("dev_key"), "rolled back midway");
+}
+
+// An unpair whose erase of the journal's marker fails keeps the journal
+// whole: the copies stay with their marker, and the committed (kept-aside)
+// binding is still the one read, never an absent one.
+static void test_failed_marker_erase_keeps_the_journal_whole(void) {
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "old-access");
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_clear_device_key(), "a keyless setup again");
+    s_commit_error_key = "rp_open";
+    CHECK(!config_clear_pairing(), "the marker's erase fails the clear");
+    s_commit_error_key = NULL;
+    CHECK(config_reprovision_open() && find_entry("rp_dk") && find_entry("rp_bvk") && find_entry("rp_at"),
+          "the copies stay with their marker");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "the committed binding, never ABSENT");
+    CHECK(config_clear_pairing(), "the clear goes through once NVS takes it");
+    CHECK(!config_reprovision_open() && !find_entry("rp_dk") && !find_entry("rp_at"), "marker and copies gone");
+}
+
+// An unpair that keeps the device key (a revoked token's) retiring a journal
+// still open (a setup again cut short whose rollback didn't finish at boot):
+// the committed, kept-aside binding goes back live, never the staged one.
+static void test_unpair_retiring_an_open_journal_keeps_the_committed_binding(void) {
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "old-access");
+    fake_put("refresh_token", "old-refresh");
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_clear_device_key(), "a keyless setup again, cut short here");
+    CHECK(config_unpair(), "a revoked token's unpair");
+    CHECK(!config_reprovision_open() && !find_entry("rp_dk") && !find_entry("access_token"), "journal and pair gone");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT
+          && strcmp(value_of("bound_vm_kind"), "attested") == 0, "the committed binding kept, live");
+
+    // A committed keyless setup set up again keyed: the staged key goes.
+    fake_reset();
+    fake_put("access_token", "old-access");
+    CHECK(config_reprovision_begin(), "begin");
+    device_key_binding_t b = counting_binding();
+    CHECK(config_set_device_key(&b), "the staged key");
+    CHECK(config_unpair(), "unpair");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT && !find_entry("dev_key"),
+          "the committed setup was keyless: no staged key kept");
+
+    // A marker that can't be read: nothing is retired or erased.
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "old-access");
+    fake_put("rp_open", "1");
+    s_get_error_key = "rp_open";
+    CHECK(!config_unpair(), "refused");
+    s_get_error_key = NULL;
+    CHECK(find_entry("rp_open") && find_entry("access_token") && find_entry("dev_key"), "nothing erased");
+}
+
 int main(void) {
     test_setup_marker_fails_closed();
     test_lookup_is_tri_state();
@@ -462,6 +937,20 @@ int main(void) {
     test_unpair_clears_pairing_and_marker_but_keeps_wifi();
     test_unpair_keeps_marker_until_pairing_is_gone();
     test_reset_clears_endpoints_before_credentials();
+    test_device_key_round_trips_as_base64_strings();
+    test_partial_or_malformed_key_is_unusable();
+    test_failed_key_write_leaves_no_partial_binding();
+    test_setup_clear_removes_device_key();
+    test_pairing_clear_keeps_device_key();
+    test_unpair_keeps_device_key();
+    test_device_key_clear_fails_closed_on_uncommitted_erase();
+    test_plaintext_store_reports_insecure_storage();
+    test_unfinished_setup_clear_keeps_device_key();
+    test_reprovision_journal_keeps_the_binding_aside();
+    test_unreadable_journal_marker_never_reads_keyless();
+    test_binding_reads_survive_a_journal_change_midway();
+    test_failed_marker_erase_keeps_the_journal_whole();
+    test_unpair_retiring_an_open_journal_keeps_the_committed_binding();
     puts("config_store harness: PASS");
     return 0;
 }

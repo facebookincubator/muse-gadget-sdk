@@ -53,6 +53,23 @@ typedef enum {
 #define MUSE_LINK_REQ_TOO_LARGE (-2)
 typedef void (*muse_link_req_cb)(void *ctx, int status, const uint8_t *data, size_t len, bool end);
 
+/* How a Muse session on the paired VM must authenticate. */
+typedef enum {
+    MUSE_DEVICE_AUTH_KEYLESS = 0,  /* no device key: the keyless handshake */
+    MUSE_DEVICE_AUTH_KEYED,        /* the device-key handshake, never the keyless one */
+    MUSE_DEVICE_AUTH_UNUSABLE,     /* keyed, but the stored key is unusable: connect nowhere */
+} muse_device_auth_mode_t;
+
+typedef struct {
+    muse_device_auth_mode_t mode;
+    bool attested;                 /* the bound VM must attest: check its attestation */
+    uint8_t key[32];               /* KEYED only; never log it, wipe it when done */
+    uint8_t key_id[16];
+} muse_device_auth_t;
+
+/* Longest host name the device's control session may use (its buffer is 256). */
+#define MUSE_DEVICE_HOST_MAX 255
+
 typedef struct {
     void (*wifi_status)(muse_wifi_status_t *out);
     void (*wifi_apply)(void);                     /* on/off or credentials changed */
@@ -71,9 +88,12 @@ typedef struct {
     /* What may show of it: its length and the first 4 bytes of its SHA-256 as
      * hex (main/token_fp.h); false without a token. */
     bool (*sdk_token_fp)(unsigned *len, char hex[9]);
-    /* Fills the VM whose id is want_vm (empty: Link's preferred VM). *vm_token is heap. */
+    /* Fills the VM whose id is want_vm (empty: the device's preferred VM). *vm_token is heap.
+     * host gets the server the device's control session dials, the only one that
+     * may receive device credentials; false when it does not fit host_cap.
+     * *auth says how to authenticate there; it is set even when this fails. */
     bool (*hatch_vm)(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
-                     char **vm_token);
+                     char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth);
     /* A press that began after pressed_after_us (esp_timer's clock). true: Link
      * used it (a pairing waits for a press, which confirms it if it began after
      * the prompt). talk_key: the talk key's press, which never confirms a
@@ -141,7 +161,7 @@ bool muse_link_sdk_token_changed(void);
 #define MUSE_LINK_FP_HEX 9
 bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX]);
 bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
-                        char **vm_token);
+                        char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth);
 /* A talk-key press, now; true: Link used it. On a Muse Gadget one press
  * confirms a first setup if it went down after the prompt showed (down_seq,
  * muse_link_prompt_seq); on a set-up gadget the talk key

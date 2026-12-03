@@ -383,8 +383,10 @@ class VoiceCall:
             "POST", "/voice/realtime?" + urlencode(query),
             headers=[Header("Content-Type", "application/x-ndjson; charset=utf-8")],
         )
+        # No device class: Muse's wearable class drops speech it takes as not
+        # addressed to it, which loses a call's opening sentences (#344).
         start = {"type": "hatch.voice.call.start", "call_id": self.call_id,
-                 "device": "mcu-wearable", "device_id": self.device_id,
+                 "device_id": self.device_id,
                  "call_media_type": "audio", "proactive_greeting_enabled": False}
         if self.thread_id:
             start["thread_id"] = self.thread_id

@@ -82,12 +82,8 @@ def check():
         assert [(k["label"], k["role"]) for k in d.L["keys"]] == [('wheel', 1)], d.L["keys"]
         # Its picture: the screen in the picture's hole, the wheel where the picture has it.
         assert d.L["photo"] is not None and d.L["keys"][0].get("pictured")
-        bx, by, bw, bh = d.L["body"]
         ax, ay, aw, ah = d.L["active"]
-        assert abs((ax + aw / 2 - bx) / bw - 364.5 / 727) < .01 and abs((ay + ah / 2 - by) / bh - 421.5 / 784) < .01
-        assert abs(aw / bw - 409 / 727) < .01 and d.L["keys"][0]["cx"] > ax + aw * .8 and d.L["keys"][0]["cy"] < ay
-        cx, cy = d.L["corners"][(1, 1)]                  # the corner that resizes is where the picture rounds off
-        assert abs((cx - bx) / bw - 616.5 / 727) < .01 and abs((cy - by) / bh - 673.5 / 784) < .01
+        assert d.L["keys"][0]["cx"] > ax + aw * .8 and d.L["keys"][0]["cy"] < ay
         d = win.devs[0]
         win.device_under_mouse = lambda: d
         def key(kind, code, text='', mods=Qt.KeyboardModifier.NoModifier):

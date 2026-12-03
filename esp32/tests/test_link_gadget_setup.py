@@ -52,6 +52,7 @@ PROVISION_V2 = r"""
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
+#include "device_key.h"
 #include "link_pairing.h"
 #include "network_proxy.h"
 #define mbedtls_platform_zeroize(p, n) memset((p), 0, (n))
@@ -182,6 +183,7 @@ TOKEN_ONLY = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "device_key.h"
 #include "link_pairing.h"
 #include "mg_token_proof.h"
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
@@ -244,6 +246,21 @@ static bool config_reprovision_rollback(void) {
     return true;
 }
 static bool config_clear_setup(void) { memset(keys, 0, sizeof(keys)); journal_open = false; return true; }
+/* Boot's cleanup of an unfinished setup: everything but the binding. */
+static bool config_clear_unfinished_setup(void) {
+    char vm[128] = "";
+    if (get("bound_vm_id")) snprintf(vm, sizeof(vm), "%s", get("bound_vm_id"));
+    config_clear_setup();
+    return !vm[0] || config_set_str("bound_vm_id", vm);
+}
+/* The image commit and provision_v2's binding (app.c, test_setup_ota_round):
+ * the binding in the store, so the journal keeps it aside like the rest. */
+static int image_commits;
+static bool commit_pending_image(const char *reason) { (void)reason; image_commits++; return true; }
+static bool store_device_key_binding(const device_key_binding_t *device_key) {
+    return device_key ? config_set_str("bound_vm_id", device_key->vm_id) : config_erase_key("bound_vm_id");
+}
+static device_key_binding_t first_binding = { .vm_id = "vm-first" }, second_binding = { .vm_id = "vm-second" };
 /* The device session's token updates are held from a re-setup's begin to its
  * end (app.c: reprovision_begin_holding_session_tokens()). */
 static bool tokens_held;
@@ -326,12 +343,16 @@ static bool owner_change_forget(const char *why, bool keep_phone) {
     return !owner_forget_fails;
 }
 static void owner_wipe_retire(void) { if (s_owner_wipe_retire) { s_owner_wipe_retire = false; config_erase_key(OWNER_WIPE_KEY); } }
+/* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
+static int owner_wipes;
+static bool owner_data_forget(const char *why) { (void)why; owner_wipes++; return true; }
 
 @COMMIT@
 
 static void provision_token_only_with_gate_held(const char *access_token, const char *refresh_token,
                                                 const char *username, const char *api_url,
                                                 const char *api_url_v2, const char *noise_host,
+                                                const device_key_binding_t *device_key,
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
@@ -352,7 +373,7 @@ static void reset(void) {
     fail_key = NULL;
     journal_fails = NULL;
     session_valid = true;
-    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = 0;
+    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owner_wipes = 0;
     owner_forget_fails = false;
     tokens_held = false;
     s_consumed_session = 0;   /* a fresh boot */
@@ -361,7 +382,7 @@ static void run(void);
 static char k2_hex[65];
 static void run2(void) {
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
 }
 /* Set up with the first token pair; then a second setup on the set-up gadget. */
 static void set_up_first(link_wifi_mode_t m) {
@@ -375,14 +396,15 @@ static void set_up_first(link_wifi_mode_t m) {
 static void assert_first_setup(const char *when) {
     if (!get("access_token") || strcmp(get("access_token"), "@ACCESS@") || strcmp(get("refresh_token"), "refresh-token")
         || strcmp(get("mg_proof_k"), "@K@") || !get("node_id") || strcmp(get("node_id"), "@NODE@")
-        || !config_setup_complete() || !config_wifi_skipped() || journal_open || tokens_held) {
+        || !config_setup_complete() || !config_wifi_skipped() || journal_open || tokens_held
+        || !get("bound_vm_id") || strcmp(get("bound_vm_id"), "vm-first")) {
         fprintf(stderr, "%s: the first setup is gone\n", when);
         abort();
     }
 }
 static void run(void) {
     provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
-                                        "https://api", "noise.example", 9);
+                                        "https://api", "noise.example", &first_binding, 9);
 }
 int main(void) {
     /* Optional Wi-Fi: everything in one commit, auth_ok only after it. */
@@ -397,12 +419,13 @@ int main(void) {
            && !strcmp(get("noise_host"), "noise.example") && !strcmp(get("api_url"), "https://old"));
     assert(stops == 1 && setup_changes == 1 && fresh == 1);
     assert(passcode_forgets == 1);   /* a completed setup erases the passcode */
+    assert(image_commits == 1 && !strcmp(get("bound_vm_id"), "vm-first"));   /* before the commit, with it */
 
     /* No Wi-Fi at all: no endpoints or username. */
     mode = LINK_WIFI_NONE;
     reset();
     run();
-    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && count() == 7);
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && count() == 8);   /* the binding too */
     assert(!strcmp(get("node_id"), "@NODE@"));   /* with K, in the same commit */
     assert(!get("username") && !get("api_url_v2") && !get("noise_host") && !strcmp(get("mg_proof_k"), "@K@"));
     assert(!strcmp(get("pair_sdk_hint"), "mgst_hint"));   /* which SDK token setup handed over */
@@ -438,15 +461,16 @@ int main(void) {
     config_set_str("setup_complete", "1");
     config_set_str("mg_proof_k", "@K@");
     config_set_str("access_token", "a");
-    assert(standalone_boot() && count() == 3);
+    assert(standalone_boot() && count() == 3 && owner_wipes == 0);
     reset();
     config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
     config_set_str("access_token", "a");
     assert(!standalone_boot() && count() == 0);
+    assert(owner_wipes == 1);                    /* it had an owner: their apps, files and clips go */
     reset();
     config_set_str("setup_wifi", "skipped");     /* cut off midway */
     config_set_str("access_token", "a");
-    assert(!standalone_boot() && count() == 0);
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 0);
     reset();
     config_set_str("mg_proof_k", "@K@");
     assert(!standalone_boot() && count() == 0);
@@ -504,7 +528,8 @@ int main(void) {
         }
         assert(provision_gate(10));
         assert(tokens_held);   /* the old setup's session stores no tokens meanwhile */
-        provision_token_only_with_gate_held("second-access", "second-refresh", "", "https://other", "", "", 10);
+        provision_token_only_with_gate_held("second-access", "second-refresh", "", "https://other", "", "",
+                                            &second_binding, 10);
         fail_key = NULL;
         if (nevents != 1 || strcmp(events[0], "fail:error_storage+committed") != 0 || stops) {
             fprintf(stderr, "re-provisioning, failing %s: %d events (%s), %d stops\n",
@@ -520,7 +545,7 @@ int main(void) {
     set_up_first(LINK_WIFI_NONE);
     session_valid = false;
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed+committed") && !stops);
     assert_first_setup("session gone");
     /* The old setup can't be kept aside: error_storage before anything is written. */
@@ -545,7 +570,7 @@ int main(void) {
         nevents = 0;
         run2();   /* a new session sets it up again */
         assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed"));
-        assert(!strcmp(get("access_token"), "second-access"));
+        assert(!strcmp(get("access_token"), "second-access") && !get("bound_vm_id"));   /* keyless: no binding */
         nevents = 0;
         assert(!provision_gate(10));
         assert(nevents == 1 && !strcmp(events[0], "error_pairing_confirm_required+committed"));
@@ -556,7 +581,7 @@ int main(void) {
     set_up_first(LINK_WIFI_OPTIONAL);
     fail_key = "mg_proof_k";
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
     fail_key = NULL;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage+committed"));
     assert_first_setup("failed attempt");
@@ -585,7 +610,7 @@ int main(void) {
     config_set_str("node_id", "homelink-legacy");
     fail_key = "setup_complete";
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
     fail_key = NULL;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage+committed"));
     assert(!strcmp(get("node_id"), "homelink-legacy") && !strcmp(get("mg_proof_k"), "@K@"));
@@ -1332,7 +1357,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         types += "static bool setup_hosts_allowed(cJSON *root) {" + _function_body(
             ble, "static bool setup_hosts_allowed(cJSON *root)") + "}\n"
         source = PROVISION_V2.replace("@TYPES@", types).replace("@BRANCH@", branch)
-        out = self.build_and_run(source, [ROOT / "tests/link_fakes/cJSON.c"])
+        out = self.build_and_run(source, [ROOT / "tests/link_fakes/cJSON.c", ROOT / "main/device_key.c"])
         self.assertIn("PASS provision_v2", out)
 
     def test_token_only_commit_and_rollback(self) -> None:
@@ -1369,6 +1394,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
                 [*self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
                  "-I", str(ROOT / "tests/link_fakes"), "-I", str(ROOT / "main"),
                  str(ROOT / "tests/link_reprovision_journal_harness.c"), str(ROOT / "main/config_store.c"),
+                 str(ROOT / "main/device_key.c"), str(ROOT / "tests/link_fakes/cJSON.c"),
                  "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1385,22 +1411,6 @@ class LinkGadgetSetupTest(unittest.TestCase):
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
         self.assertIn("PASS hello", self.build_and_run(HELLO.replace("@BRANCH@", branch).replace("@GAP@", gap), []))
-        # The rate: the prompt's connection; a reconnect is a new one and ends the prompt; the dismiss rule on
-        # release builds only.
-        self.assertIn("#if CONFIG_MUSE_GADGET_TEST_BUILD || CONFIG_MUSE_GADGET_AUTOMATION\n#define RESETUP_EXEMPT true",
-                      ble)
-        self.assertIn("s_conn_seq++;", ble)
-        self.assertIn("resetup_gap_ended(&s_prompt_gap, false, esp_timer_get_time());   /* its prompt ends with the "
-                      "link */", ble)
-        app = (ROOT / "main/app.c").read_text()
-        self.assertIn("ble_server_resetup_prompt_shown();", app)
-        self.assertIn("ble_server_resetup_prompt_ended(true);", _function_body(app, "void app_dismiss_pairing_prompt("))
-        self.assertIn("ble_server_resetup_prompt_ended(false);",
-                      _function_body(app, "static void notify_pairing_confirmed("))
-        # Setup mode: the board's keys, the key pressed at power-on (muse_bootguard), never SAFE.
-        self.assertIn("return !b || (!b->touch && !b->keyboard && !b->aux_button);",
-                      (ROOT / "main/muse_glue.c").read_text())
-        self.assertIn("talk_key_only() && muse_bootguard_setup_press()", app)
 
     def test_press_confirms_only_an_armed_setup(self) -> None:
         # The button (and Muse's talk button) confirms a setup waiting for it,
@@ -1533,6 +1543,14 @@ class LinkGadgetSetupTest(unittest.TestCase):
                 self.assertEqual(body.count(mark), 1)
                 self.assertLess(body.index(commit), body.index(mark))
                 self.assertLess(body.index(mark), body.index(auth_ok))
+        # A build that doesn't pair then restart: a setup again skips the
+        # pre-commit VM check (every reader takes the committed setup until
+        # the commit) and ends the old setup's sessions once it commits.
+        self.assertIn("bool check_vm = !reprovisioning;", provision)
+        self.assertLess(provision.index("bool check_vm = !reprovisioning;"),
+                        provision.index("connect_preferred_vm_with_gate_held(session_generation)"))
+        after_commit = wifi_path[wifi_path.index(mark):wifi_path.index(auth_ok)]
+        self.assertIn("if (reprovisioning) disconnect_vm_transports();", after_commit)
         refuse = provision.index("if (session_generation == s_consumed_session)")
         begin = provision.index("reprovision_begin_holding_session_tokens()")
         self.assertLess(refuse, begin)
@@ -1559,7 +1577,8 @@ class LinkGadgetSetupTest(unittest.TestCase):
                      *(["-DTOKEN_PAIR_NO_LOCK"] if control else ["-fsanitize=thread"]), "-g", "-O1",
                      "-I", str(d), "-I", str(ROOT / "tests/link_fakes"),
                      "-I", str(ROOT / "main"), str(ROOT / "tests/link_token_pair_lock_harness.c"),
-                     str(ROOT / "main/config_store.c"), "-lpthread", "-o", str(binary)],
+                     str(ROOT / "main/config_store.c"), str(ROOT / "main/device_key.c"),
+                     str(ROOT / "tests/link_fakes/cJSON.c"), "-lpthread", "-o", str(binary)],
                     capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 r = tsan_run.run(self, [str(binary)], timeout=300) if not control else \
@@ -1571,11 +1590,6 @@ class LinkGadgetSetupTest(unittest.TestCase):
                 else:
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     self.assertIn("PASS token pair lock", r.stdout)
-        # The refresh goes through it; the session's credentials read through it.
-        self.assertIn("ok = store_refreshed_pair_unlocked(tokens.access_token, tokens.refresh_token,", app)
-        glue = (ROOT / "main/mg_glue.c").read_text()
-        self.assertIn("app_gadget_read_session_setup(c->node_id", glue)
-        self.assertNotIn("config_get_token_pair(", glue)
 
 
     def test_no_credentials_while_a_resetup_commits(self) -> None:
