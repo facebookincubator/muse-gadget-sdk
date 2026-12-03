@@ -4094,8 +4094,8 @@ static void test_subtitles(void)
 
 /* Replies keep their order behind the in-line answers kept for room (inlq): an unsolicited battery report, a
  * command that arrives once the outbox emptied elsewhere (the MTU exchange sends it) and an owed speaker_volume
- * report go after a send start's kept change_data_type. And a command longer than any the queue used to hold whole waits its turn: subtitle words sent
- * right after the subtitle start are drawn, not run first and ignored. */
+ * report go after a send start's kept change_data_type. And a command longer than any the queue used to hold
+ * whole waits its turn: subtitle words sent right after the subtitle start are drawn, not run first and ignored. */
 static void test_replies_keep_order_behind_kept_answers(void)
 {
     static mg_proto_t p;

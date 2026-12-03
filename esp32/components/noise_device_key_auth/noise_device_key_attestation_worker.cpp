@@ -199,8 +199,10 @@ extern "C" void noise_device_key_attestation_verify_on_worker(void *ctx,
             *result = {false, gave_up, 0, true};
             return;
         }
-        // It finished just now: its result stands.
+        // It finished just now: its result stands. Back to the caller's
+        // priority, so it parks without waiting on everything above idle.
         s_abandoned.fetch_sub(1);
+        vTaskPrioritySet(worker, uxTaskPriorityGet(nullptr));
     }
     // The worker gives `done`, then parks: delete it only once it has, so it
     // is past its last touch of the job (a give may still be returning on the
