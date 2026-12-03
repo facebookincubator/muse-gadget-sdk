@@ -42,7 +42,6 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "mbedtls/base64.h"
 #include "muse_apps_priv.h"
 #include "muse_apps_vm.h"
 #include "muse_link.h"
@@ -64,7 +63,8 @@ typedef struct {
 
 /* x-request-id and x-app-id, then Accept, Content-Type and Range as asked:
  * name, value pairs ending with NULL, as muse_link_req_open() takes them. */
-static const char *const *gadget_headers(gadget_headers_t *h, const char *accept, bool json_body, const char *range) {
+static const char *const *gadget_headers(gadget_headers_t *h, const char *accept, const char *content_type,
+                                         const char *range) {
     snprintf(h->id, sizeof(h->id), "muse-app-%08" PRIx32 "%08" PRIx32, esp_random(), esp_random());
     int n = 0;
     h->list[n++] = "x-request-id";
@@ -75,9 +75,9 @@ static const char *const *gadget_headers(gadget_headers_t *h, const char *accept
         h->list[n++] = "Accept";
         h->list[n++] = accept;
     }
-    if (json_body) {
+    if (content_type) {
         h->list[n++] = "Content-Type";
-        h->list[n++] = "application/json";
+        h->list[n++] = content_type;
     }
     if (range) {
         h->list[n++] = "Range";
@@ -97,13 +97,40 @@ static void printable(char *out, size_t cap, const char *in, size_t n) {
     if (cap) out[k] = '\0';
 }
 
+/* ---- POST /fs/upload: a file written whole (plain C, tested on the host) ---- */
+
+/* The fields before the file's bytes: the path, replacing a file there, parent folders made. */
+size_t muse_apps_vm_upload_head(char *out, size_t cap, const char *boundary, const char *path) {
+    int n = snprintf(out, cap,
+                     "--%s\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n%s\r\n"
+                     "--%s\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n"
+                     "--%s\r\nContent-Disposition: form-data; name=\"create_parent\"\r\n\r\ntrue\r\n"
+                     "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"data\"\r\n"
+                     "Content-Type: application/octet-stream\r\n\r\n",
+                     boundary, path, boundary, boundary, boundary);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+/* What follows the file's bytes. */
+size_t muse_apps_vm_upload_tail(char *out, size_t cap, const char *boundary) {
+    int n = snprintf(out, cap, "\r\n--%s--\r\n", boundary);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+/* ---- end of the host-tested part ---- */
+
+void muse_apps_vm_upload_type(char *content_type, size_t cap, char *boundary, size_t boundary_cap) {
+    snprintf(boundary, boundary_cap, "muse-app-%08" PRIx32 "%08" PRIx32, esp_random(), esp_random());
+    snprintf(content_type, cap, "multipart/form-data; boundary=%s", boundary);
+}
+
 /* ---- Whole files: app.run's download and the console's upload ---- */
 
 #define POLL_MS 20
 #define PATH_PREFIX "/fs/raw/"
-#define WRITE_PIECE 5700    // bytes a write: 7600 in base64, and the JSON around it under 8 KB
 #define WRITE_REPLY 1024
 #define SEND_WAIT_MS 5000
+#define BODY_PIECE 4032         /* of a body: with its framing, under the smallest session's message (4 KB, BLE) */
 
 // The reply to the one request in flight, written on the Noise session task.
 // Frames of an earlier request (cancelled, or timed out) carry an older
@@ -190,7 +217,7 @@ static int get_range(const char *url, size_t offset, size_t want, uint8_t *dst,
     char range[48];
     snprintf(range, sizeof(range), "bytes=%u-%u", (unsigned)offset, (unsigned)(offset + want - 1));
     gadget_headers_t h;
-    const char *const *headers = gadget_headers(&h, NULL, false, range);
+    const char *const *headers = gadget_headers(&h, NULL, NULL, range);
     xSemaphoreTake(s_r.lock, portMAX_DELAY);
     uint32_t token = ++s_r.gen;
     reply_start(dst, want);
@@ -408,22 +435,47 @@ bool muse_apps_vm_file_stream(const char *path, size_t max_bytes, int timeout_ms
     return ok;
 }
 
-// POSTs a JSON body (one piece, under 8 KB) and waits for the reply, which
-// goes in reply (NUL-terminated, cut short if longer): a refusal's body too.
-// Returns the status as get_range() does.
-static int post_json(const char *route, const char *body, char *reply, size_t reply_cap,
-                     int64_t deadline_us) {
+// Sends len bytes of a request's body in BODY_PIECE pieces, each waited for no longer than the deadline
+// leaves; end ends the body with the last one. Stops early once stop() says so (an answer came first).
+// 1 sent (or stopped), 0 a send failed, -1 the deadline passed.
+static int send_pieces(int64_t id, const uint8_t *data, size_t len, bool end, int64_t deadline_us,
+                       bool (*stop)(void)) {
+    if (!len && !end) return 1;
+    size_t off = 0;
+    do {  // an empty body that ends still goes, as its end
+        size_t k = len - off < BODY_PIECE ? len - off : BODY_PIECE;
+        int64_t left_ms = (deadline_us - esp_timer_get_time()) / 1000;
+        if (stop()) return 1;
+        if (left_ms <= 0) return -1;
+        if (!muse_link_req_send(id, data + off, k, end && off + k == len,
+                                left_ms < SEND_WAIT_MS ? (int)left_ms : SEND_WAIT_MS)) {
+            return esp_timer_get_time() >= deadline_us ? -1 : 0;  // its wait used up the time left
+        }
+        off += k;
+    } while (off < len);
+    return 1;
+}
+
+// POSTs a body of n parts (send_pieces) and waits for the reply, which goes
+// in reply (NUL-terminated, cut short if longer): a refusal's body too. Returns the status as
+// get_range() does.
+static int post_parts(const char *route, const char *content_type, const uint8_t *const *parts, const size_t *lens,
+                      int n, char *reply, size_t reply_cap, int64_t deadline_us) {
     gadget_headers_t h;
-    const char *const *headers = gadget_headers(&h, "application/json", true, NULL);
+    const char *const *headers = gadget_headers(&h, "application/json", content_type, NULL);
     xSemaphoreTake(s_r.lock, portMAX_DELAY);
     uint32_t token = ++s_r.gen;
     reply_start((uint8_t *)reply, reply_cap - 1);
     xSemaphoreGive(s_r.lock);
 
     int64_t id = muse_link_req_open("POST", route, headers, false, on_frame, (void *)(uintptr_t)token);
-    bool sent = id && muse_link_req_send(id, body, strlen(body), true, SEND_WAIT_MS);
-    bool timed_out = false;
-    while (sent && !reply_done()) {
+    bool sent = id != 0, timed_out = false;
+    for (int i = 0; sent && !timed_out && i < n; i++) {  // the last part, the tail, is never empty
+        int r = send_pieces(id, parts[i], lens[i], i == n - 1, deadline_us, reply_done);
+        sent = r != 0;
+        timed_out = r < 0;
+    }
+    while (sent && !timed_out && !reply_done()) {
         if (esp_timer_get_time() >= deadline_us) {
             timed_out = true;
             break;
@@ -443,10 +495,10 @@ static int post_json(const char *route, const char *body, char *reply, size_t re
     }
     xSemaphoreGive(s_r.lock);
     if (id && !complete) muse_link_req_cancel(id);
-    if (status > 0 && status != 200) {
+    if (status > 0 && (status < 200 || status >= 300)) {
         ESP_LOGW(TAG, "POST %s: HTTP %d%s%s", route, status, reply[0] ? ": " : "", reply);
     }
-    if (!sent) return 0;
+    if (!id) return 0;
     if (timed_out) return -3;
     if (!complete && status >= 0) return -1;
     return status;
@@ -455,54 +507,43 @@ static int post_json(const char *route, const char *body, char *reply, size_t re
 bool muse_apps_vm_file_write(const char *path, const uint8_t *data, size_t len, int timeout_ms,
                    char *err, size_t err_len) {
     if (!setup(err, err_len)) return false;
+    char ctype[MUSE_APPS_VM_UPLOAD_TYPE_CAP], boundary[MUSE_APPS_VM_BOUNDARY_CAP];
+    muse_apps_vm_upload_type(ctype, sizeof(ctype), boundary, sizeof(boundary));
+    size_t head_cap = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA;
+    char tail[MUSE_APPS_VM_BOUNDARY_CAP + 8];
     char *reply = malloc(WRITE_REPLY);
-    char *b64 = malloc(WRITE_PIECE / 3 * 4 + 8);
-    if (!reply || !b64) {
+    char *head = malloc(head_cap);
+    if (!reply || !head) {
         free(reply);
-        free(b64);
+        free(head);
         snprintf(err, err_len, "out of memory");
         return false;
     }
-    xSemaphoreTake(s_one, portMAX_DELAY);
+    const uint8_t *parts[] = {(const uint8_t *)head, data, (const uint8_t *)tail};
+    size_t lens[] = {muse_apps_vm_upload_head(head, head_cap, boundary, path), len,
+                     muse_apps_vm_upload_tail(tail, sizeof(tail), boundary)};
+    // The wait for another transfer (a long files.put) counts against the timeout too.
     int64_t start = esp_timer_get_time();
-    int64_t deadline = start + (int64_t)timeout_ms * 1000;
-    bool ok = true;
-    size_t off = 0;
-    do {
-        size_t piece = len - off < WRITE_PIECE ? len - off : WRITE_PIECE;
-        size_t b64_len = 0;
-        mbedtls_base64_encode((unsigned char *)b64, WRITE_PIECE / 3 * 4 + 8, &b64_len, data + off, piece);
-        b64[b64_len] = '\0';
-        cJSON *body = cJSON_CreateObject();
-        cJSON_AddStringToObject(body, "path", path);
-        cJSON_AddStringToObject(body, "data_base64", b64);
-        cJSON_AddBoolToObject(body, "overwrite", off == 0);
-        cJSON_AddBoolToObject(body, "append", off > 0);
-        cJSON_AddBoolToObject(body, "create_parent", true);
-        char *text = cJSON_PrintUnformatted(body);
-        cJSON_Delete(body);
-        int status = text ? post_json("/fs/write", text, reply, WRITE_REPLY, deadline) : 0;
-        free(text);
-        if (status != 200) {
-            if (status == 0) {
-                snprintf(err, err_len, "not connected to the VM");
-            } else if (status == -3) {
-                snprintf(err, err_len, "timed out after %u bytes", (unsigned)off);
-            } else if (status < 0) {
-                snprintf(err, err_len, "the VM connection dropped");
-            } else {
-                snprintf(err, err_len, "the VM answered HTTP %d at byte %u: %.120s", status, (unsigned)off, reply);
-            }
-            ok = false;
-            break;
-        }
-        off += piece;
-    } while (off < len);
-    xSemaphoreGive(s_one);
-    ESP_LOGI(TAG, "write %s: %s, %u bytes in %d ms", path, ok ? "done" : err, (unsigned)off,
+    bool busy = xSemaphoreTake(s_one, pdMS_TO_TICKS(timeout_ms)) != pdTRUE;
+    int status = busy ? 0 : post_parts("/fs/upload", ctype, parts, lens, 3, reply, WRITE_REPLY,
+                                       start + (int64_t)timeout_ms * 1000);
+    if (!busy) xSemaphoreGive(s_one);
+    bool ok = status >= 200 && status < 300;
+    if (busy) {
+        snprintf(err, err_len, "busy with another transfer");
+    } else if (status == 0) {
+        snprintf(err, err_len, "not connected to the VM");
+    } else if (status == -3) {
+        snprintf(err, err_len, "timed out");
+    } else if (status < 0) {
+        snprintf(err, err_len, "the VM connection dropped");
+    } else if (!ok) {
+        snprintf(err, err_len, "the VM answered HTTP %d: %.120s", status, reply);
+    }
+    ESP_LOGI(TAG, "write %s: %s, %u bytes in %d ms", path, ok ? "done" : err, (unsigned)len,
              (int)((esp_timer_get_time() - start) / 1000));
     free(reply);
-    free(b64);
+    free(head);
     return ok;
 }
 
@@ -515,7 +556,6 @@ bool muse_apps_vm_file_write(const char *path, const uint8_t *data, size_t len, 
 #define JOBS 8                  /* limits.ops, the chat's connects, and room */
 #define WORKER_STACK 6144
 #define WORKER_PRIORITY 3       /* above the app task, below the UI and the network */
-#define BODY_PIECE 6144         /* of a body, under the session's 8 KB */
 #define WAKE_MS 100
 
 typedef struct {
@@ -629,6 +669,10 @@ static bool w_done(void) {
     return done;
 }
 
+static bool w_stop(void) {
+    return cancelled() || w_done();
+}
+
 static const char *describe(int status, char *buf, size_t cap) {
     switch (status) {
     case MUSE_APPS_VM_NOT_SENT: return "not sent: the session is down or busy";
@@ -661,21 +705,16 @@ int muse_apps_vm_fetch(muse_apps_fetch_t *f) {
 
     gadget_headers_t h;
     const char *accept = f->ndjson ? "application/x-ndjson" : f->json ? "application/json" : NULL;
-    int64_t id = muse_link_req_open(f->verb, f->path, gadget_headers(&h, accept, f->body != NULL, f->range),
+    const char *content_type = f->body ? (f->content_type ? f->content_type : "application/json") : NULL;
+    int64_t id = muse_link_req_open(f->verb, f->path, gadget_headers(&h, accept, content_type, f->range),
                                     f->body == NULL, w_frame, (void *)(uintptr_t)token);
-    bool sent = id != 0;
-    if (sent && f->body) {
-        const uint8_t *body = f->body;
-        size_t off = 0;
-        do {  // in pieces the session takes; an answer that comes first (a refusal) ends it
-            size_t n = f->body_len - off < BODY_PIECE ? f->body_len - off : BODY_PIECE;
-            if (cancelled() || w_done()) break;
-            sent = muse_link_req_send(id, body + off, n, off + n == f->body_len, SEND_WAIT_MS);
-            off += n;
-        } while (sent && off < f->body_len);
+    bool sent = id != 0, timed_out = false, aborted = false;
+    if (sent && f->body) {  // an answer that comes first (a refusal) ends it
+        int r = send_pieces(id, f->body, f->body_len, true, deadline, w_stop);
+        sent = r != 0;
+        timed_out = r < 0;
     }
-    bool timed_out = false, aborted = false;
-    while (sent && !w_done()) {
+    while (sent && !timed_out && !w_done()) {
         if (cancelled()) {
             aborted = true;
             break;
@@ -719,7 +758,8 @@ int muse_apps_vm_fetch(muse_apps_fetch_t *f) {
 int64_t muse_apps_vm_open(const char *verb, const char *path, const char *accept, const char *body,
                           muse_link_req_cb cb, void *ctx) {
     gadget_headers_t h;
-    int64_t id = muse_link_req_open(verb, path, gadget_headers(&h, accept, body != NULL, NULL), body == NULL, cb, ctx);
+    int64_t id = muse_link_req_open(verb, path, gadget_headers(&h, accept, body ? "application/json" : NULL, NULL),
+                                    body == NULL, cb, ctx);
     if (id && body && !muse_link_req_send(id, body, strlen(body), true, SEND_WAIT_MS)) {
         muse_link_req_cancel(id);
         id = 0;

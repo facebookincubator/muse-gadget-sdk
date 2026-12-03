@@ -2540,11 +2540,17 @@ static bool console_command(char *line, bool whole)
         if (json) {
             muse_ble_status_json(json, cap);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-            /* Control's queue counts (every reply drop counted; counts only). */
+            /* Control's queue counts (every reply drop counted; counts only), and
+             * whether this build has no Wi-Fi: avatar.py keeps the profile by it. */
             char replies[256];
             mg_ble_reply_stats(true, replies, sizeof(replies));
-            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"replies\":%s}\n", muse_board->name,
-                   CHAT_OVER_SERIAL, json, replies);
+#if CONFIG_MUSE_GADGET_BLE_STANDALONE
+            const char *ble_only = "true";
+#else
+            const char *ble_only = "false";
+#endif
+            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"ble_only\":%s,\"replies\":%s}\n",
+                   muse_board->name, CHAT_OVER_SERIAL, json, ble_only, replies);
 #else
             printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s}\n", muse_board->name,
                    CHAT_OVER_SERIAL, json);

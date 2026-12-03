@@ -2182,6 +2182,35 @@ static void split_look(char *id, const char **icon, const char **color)
     }
 }
 
+/* app.put's path: a file in an app's own folder (workspace/gadgets/apps/NAME/...), each part of it
+ * letters, digits, '.', '_' or '-' and neither "." nor "..". */
+static bool app_folder_path(const char *path)
+{
+    static const char dir[] = "workspace/gadgets/apps/";
+    if (strncmp(path, dir, sizeof(dir) - 1)) {
+        return false;
+    }
+    int parts = 0;
+    for (const char *p = path + sizeof(dir) - 1;; p++) {
+        const char *start = p;
+        for (; *p && *p != '/'; p++) {
+            char c = *p;
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+                  c == '_' || c == '-')) {
+                return false;
+            }
+        }
+        size_t n = (size_t)(p - start);
+        if (!n || !strncmp(start, ".", n) || !strncmp(start, "..", n)) {
+            return false;
+        }
+        parts++;
+        if (!*p) {
+            return parts >= 2;
+        }
+    }
+}
+
 static void console_say(const char *json)
 {
     printf("@app %s\n", json);
@@ -2248,6 +2277,11 @@ bool muse_apps_console(const char *line)
         req_t r = {.kind = REQ_PUT, .o = {.from = MUSE_APPS_FROM_CONSOLE}, .bytes = s_stage, .len = s_stage_len};
         if (strlen(line + 8) >= sizeof(r.path)) {   /* cut short, it would write another file */
             console_say("{\"ok\":false,\"error\":{\"code\":\"bad_path\",\"message\":\"the path is too long\"}}");
+            return true;
+        }
+        if (!app_folder_path(line + 8)) {
+            console_say("{\"ok\":false,\"error\":{\"code\":\"bad_path\",\"message\":\"a file in an app's folder: "
+                        "workspace/gadgets/apps/NAME/FILE\"}}");
             return true;
         }
         snprintf(r.path, sizeof(r.path), "%s", line + 8);
