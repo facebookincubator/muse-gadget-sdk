@@ -53,7 +53,7 @@ The pan/tilt servos dynamically reflect Muse's conversational state while stayin
 ### 2. Auto-Torque Battery Conservation
 Feetech bus servos consume ~300–500 mA when holding PID position. To ensure long battery runtime and prevent servo heating:
 - When the robot enters `MUSE_MODE_IDLE`, servos settle in center for ~1.4 seconds before **automatically releasing holding torque** (`scs_set_torque(false)`).
-- Idle servo power consumption drops to **0 mA**.
+- Released servos stop drawing holding current (servo power stays on).
 - Active torque instantly re-engages the moment the user initiates listening, thinking, or speaking.
 - On low battery (≤ 20% or ≤ 3500 mV on battery power), servo torque is released and base LEDs turn off automatically.
 
@@ -78,7 +78,7 @@ cd esp32
 ./tools/muse/board.sh build stackchan
 ```
 
-To build and flash in one step:
+Then flash that build:
 ```bash
 ./tools/muse/board.sh flash stackchan /dev/cu.usbmodem2101
 ```
