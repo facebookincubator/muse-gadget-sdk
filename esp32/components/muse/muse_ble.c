@@ -36,6 +36,9 @@
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "wg1200_card_prompt.h"
+#endif
 
 static const char *TAG = "muse_ble";
 
@@ -231,6 +234,10 @@ static void run_command(char *cmd, muse_line_origin_t origin)
         muse_settings_set_brightness(n);
     } else if (!strcmp(cmd, "sleep") && parse_int(v, 0, 3600, &n)) {
         muse_settings_set_sleep_s(n);
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    } else if (!wireless && wg1200_card_prompt_command(cmd, v, &res)) {
+        /* card.prompt=, card.prompt+= and card.prompt?: the USB console only */
+#endif
 #if CONFIG_MUSE_MOTION_GESTURES
     } else if (!strcmp(cmd, "motion.lift") && parse_int(v, 0, 1, &n)) {
         muse_settings_set_lift_wake(n);

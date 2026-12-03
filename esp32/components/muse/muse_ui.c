@@ -2436,14 +2436,9 @@ static void notify_sync(void)
         s_notify_active = true;
         if (s_notify_title) lv_label_set_text(s_notify_title, s_notify_title_buf);
         if (s_notify_msg) lv_label_set_text(s_notify_msg, s_notify_msg_buf);
+        /* Never raised: made before the pairing card, the cover and the
+         * passcode screens on the top layer, it stays under them. */
         lv_obj_remove_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(s_notify_card);
-        if (s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_move_foreground(s_pair);
-        }
-        if (s_cover) {
-            lv_obj_move_foreground(s_cover);
-        }
         muse_state_set_asleep(false);
         muse_state_poke();
     }
