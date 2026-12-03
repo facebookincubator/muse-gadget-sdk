@@ -27,6 +27,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/timers.h"
 #include "noise_device_key_auth.h"
 
 static const char *TAG = "device_key.attest";
@@ -69,6 +70,7 @@ struct job_t {
     std::atomic<bool> stop{false};
     int64_t deadline_us = 0;
     SemaphoreHandle_t done = nullptr;
+    TaskHandle_t task = nullptr;
     uint8_t *bundle = nullptr;  // PSRAM-preferred copy
     noise_device_key_attestation_request_t request = {};
     noise_device_key_attestation_result_t result = {false, "not_run", 0, true};
@@ -91,26 +93,37 @@ void free_job(job_t *job) {
     heap_caps_free(job);
 }
 
+// On the timer service task, once an abandoned worker has nothing left to do.
+void reap_abandoned(void *arg, uint32_t) {
+    auto *job = static_cast<job_t *>(arg);
+    vTaskDeleteWithCaps(job->task);
+    free_job(job);
+    s_abandoned.fetch_sub(1);
+}
+
 void attestation_task(void *arg) {
     auto *job = static_cast<job_t *>(arg);
     int64_t start = esp_timer_get_time();
     noise_device_key_attestation_verify_until(job_expired, job, &job->request, &job->result);
+    // Log first: once the job is DONE the caller may delete this task, which
+    // must not happen inside the logger.
     ESP_LOGI(TAG, "attestation %s in %d ms (stack left %u B)", job->result.error,
              (int)((esp_timer_get_time() - start) / 1000),
              (unsigned)uxTaskGetStackHighWaterMark(nullptr));
     int running = JOB_RUNNING;
     if (job->state.compare_exchange_strong(running, JOB_DONE)) {
         xSemaphoreGive(job->done);
-        // Parked, past its last touch of the job: the caller deletes it
-        // only now, then frees the job.
-        vTaskSuspend(nullptr);
     } else {
-        // Nobody waits for this job: the worker frees it and ends itself.
+        // The caller has returned and nobody waits for this job: free the
+        // bundle now and let the timer task delete this task and the rest.
         ESP_LOGW(TAG, "attestation ended after its caller gave up");
-        free_job(job);
-        s_abandoned.fetch_sub(1);
-        vTaskDeleteWithCaps(nullptr);
+        heap_caps_free(job->bundle);
+        job->bundle = nullptr;
+        while (xTimerPendFunctionCall(reap_abandoned, job, 0, pdMS_TO_TICKS(100)) != pdPASS) {
+        }
     }
+    // Deleted by the caller or reap_abandoned(); IDF frees it only once off every core (idf_additions.c).
+    vTaskSuspend(nullptr);
 }
 
 }  // namespace
@@ -171,6 +184,7 @@ extern "C" void noise_device_key_attestation_verify_on_worker(void *ctx,
         free_job(job);
         return;
     }
+    job->task = worker;
 
     const char *gave_up = nullptr;
     for (;;) {
@@ -189,7 +203,7 @@ extern "C" void noise_device_key_attestation_verify_on_worker(void *ctx,
     }
     if (gave_up) {
         // Lower the worker while it is certainly alive: once abandoned it
-        // may end and delete itself at any moment.
+        // may end and be deleted at any moment.
         job->stop.store(true);
         vTaskPrioritySet(worker, tskIDLE_PRIORITY + 1);
         s_abandoned.fetch_add(1);
@@ -199,15 +213,9 @@ extern "C" void noise_device_key_attestation_verify_on_worker(void *ctx,
             *result = {false, gave_up, 0, true};
             return;
         }
-        // It finished just now: its result stands. Back to the caller's
-        // priority, so it parks without waiting on everything above idle.
+        // It finished just now: its result stands.
         s_abandoned.fetch_sub(1);
-        vTaskPrioritySet(worker, uxTaskPriorityGet(nullptr));
     }
-    // The worker gives `done`, then parks: delete it only once it has, so it
-    // is past its last touch of the job (a give may still be returning on the
-    // other core when the take does).
-    while (eTaskGetState(worker) != eSuspended) vTaskDelay(1);
     vTaskDeleteWithCaps(worker);
     *result = job->result;
     free_job(job);

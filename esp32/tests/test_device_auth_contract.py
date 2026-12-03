@@ -389,6 +389,26 @@ class AttestationWorkerTest(unittest.TestCase):
         self.assertNotIn("portMAX_DELAY", self.worker)
         self.assertIn("noise_device_key_attestation_verify_until(job_expired, job,", self.worker)
 
+    def test_the_caller_deletes_a_worker_only_after_it_has_logged(self) -> None:
+        # Deleting a task inside the logger would leave its lock held.
+        task = body(self.worker, "void attestation_task(void *arg) {")
+        self.assertLess(task.index("ESP_LOGI("),
+                        task.index("compare_exchange_strong(running, JOB_DONE)"))
+
+    def test_an_abandoned_worker_is_touched_only_while_it_cannot_be_reaped(self) -> None:
+        # Once the job is JOB_ABANDONED the worker may end and the timer task
+        # delete it, so the caller lowers it first. The worker in turn logs and
+        # frees before it hands itself to the timer task, which may delete it
+        # mid-call. The host fakes only delete a parked task, so neither
+        # ordering shows up there.
+        wait = body(self.worker, "extern \"C\" void noise_device_key_attestation_verify_on_worker(")
+        self.assertLess(wait.index("vTaskPrioritySet(worker,"),
+                        wait.index("compare_exchange_strong(running, JOB_ABANDONED)"))
+        task = body(self.worker, "void attestation_task(void *arg) {")
+        handoff = task.index("xTimerPendFunctionCall(reap_abandoned")
+        self.assertLess(task.index("ESP_LOGW("), handoff)
+        self.assertLess(task.index("heap_caps_free(job->bundle);"), handoff)
+
 
 class TrustedTimeTest(unittest.TestCase):
     """noise_device_key_time.c wires the floor policy in noise_device_key_time.h (host-tested in
