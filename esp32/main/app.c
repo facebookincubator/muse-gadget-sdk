@@ -4210,7 +4210,9 @@ bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
                               char *vm_name, size_t name_cap, char **vm_token,
                               char *host, size_t host_cap, muse_device_auth_t *auth) {
     *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
-    if (!config_is_provisioned()) return false;
+    // No NVS read here: the caller (Muse chat) may run on a PSRAM stack, and a
+    // flash read there asserts on boards that disable the cache for it (Voice
+    // PE). hatch_vm_task checks config_is_provisioned() on its own stack.
     hatch_vm_request_t req = {
         .want_vm = want_vm, .vm_id = vm_id, .id_cap = id_cap,
         .vm_name = vm_name, .name_cap = name_cap, .host = host, .host_cap = host_cap,
