@@ -42,7 +42,7 @@ FOREVER_TASKS = {
 INTERNAL_TASKS = {
     "components/muse_gadget_ble/mg_ble.c": ["worker"],   # SMP: OTA states, image checks, the healthy mark
     "main/ota.c": ["ota_task"],                          # esp_https_ota
-    "main/app.c": ["ota_verify_task"],                   # esp_ota_mark_app_*
+    "main/app.c": ["ota_verify_task", "commit_image_task"],   # esp_ota_mark_app_*
     "main/bug_report.c": ["bug_report_task"],            # esp_ota_get_boot_partition / get_state_partition
     "components/muse/muse_f2.c": ["f2_task"],            # esp_image_verify
     "components/muse/muse_input.c": ["input_task", "serial_task"],   # power off, light sleep; the console

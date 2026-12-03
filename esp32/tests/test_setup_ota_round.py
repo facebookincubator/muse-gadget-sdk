@@ -458,6 +458,7 @@ class SetupOtaRoundTest(unittest.TestCase):
         app = APP.read_text()
         functions = "\n".join(function_source(app, signature) for signature in (
             "static esp_err_t running_image_rollback_pending(",
+            "static bool commit_pending_image_on_this_stack(",
             "static bool commit_pending_image(",
             "static bool store_device_key_binding(",
             "static bool save_setup_endpoints(",

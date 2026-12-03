@@ -2039,7 +2039,7 @@ static esp_err_t running_image_rollback_pending(bool *pending) {
 // Rolling back after the credentials were written would hand them to the
 // previous image, which may predate device keys and would promote them to a
 // finished keyless setup.
-static bool commit_pending_image(const char *reason) {
+static bool commit_pending_image_on_this_stack(const char *reason) {
     bool pending = false;
     esp_err_t err = running_image_rollback_pending(&pending);
     if (err != ESP_OK) {
@@ -2062,6 +2062,42 @@ static bool commit_pending_image(const char *reason) {
     ESP_LOGI(TAG, "OTA image validated (%s)", reason);
     return true;
 }
+
+#if !HELPER_TASK_STACK_IN_PSRAM
+static bool commit_pending_image(const char *reason) {
+    return commit_pending_image_on_this_stack(reason);
+}
+#else
+// provision_task runs on a PSRAM stack here (helper_task.h), and marking the
+// image valid maps otadata, which freezes the cache: a PSRAM stack asserts
+// (tests/test_muse_stack.py). So the commit runs on a short-lived task with an
+// internal stack, and setup waits for it, still holding the operation gate.
+typedef struct {
+    const char *reason;
+    bool ok;
+    SemaphoreHandle_t done;
+} commit_image_job_t;
+
+static void commit_image_task(void *arg) {
+    commit_image_job_t *job = arg;
+    job->ok = commit_pending_image_on_this_stack(job->reason);
+    xSemaphoreGive(job->done);   // job lives on the caller's stack: not touched after this
+    vTaskDelete(NULL);
+}
+
+static bool commit_pending_image(const char *reason) {
+    commit_image_job_t job = { .reason = reason, .ok = false, .done = xSemaphoreCreateBinary() };
+    if (!job.done) return false;
+    if (xTaskCreate(commit_image_task, "img_commit", 4096, &job, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "could not start the image commit (%s)", reason);
+        vSemaphoreDelete(job.done);
+        return false;
+    }
+    xSemaphoreTake(job.done, portMAX_DELAY);
+    vSemaphoreDelete(job.done);
+    return job.ok;
+}
+#endif
 
 // provision_v2 always replaces the binding. A device key binds this device to
 // one VM; setup without one leaves no binding behind from an earlier pairing.
