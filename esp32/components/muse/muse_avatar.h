@@ -48,6 +48,8 @@ void muse_avatar_pairing_changed(void);
 uint32_t muse_avatar_content_epoch(void);
 /* Also used by Apps when avatar support is compiled in: one shared mount. */
 bool muse_avatar_files_mount(void);
+/* Whether "files" is mounted now (main/owner_data.c: it erases them only when not). */
+bool muse_avatar_files_mounted(void);
 
 #if CONFIG_MUSE_AVATAR_ANIMATIONS || CONFIG_MUSE_PIXEL_AVATAR
 bool muse_avatar_files_space(size_t needed);

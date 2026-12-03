@@ -662,12 +662,16 @@ no window, set up or not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
 and the Muse server, VM and device token set by hand
 (`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
-files and offline clips on every build, with or without apps, the avatar or
-the queue (`main/owner_data.c`, `tests/test_owner_data.py`): marked in NVS
-before the pairing's erase (no reset without the mark) and asked again once
-the old session is gone,
-erased a sector at a time in the background, and finished by the next boot
-of whichever image if cut short. The factory-test service
+files, offline clips and NVS records on every build, with or without the UI,
+apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
+The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
+and token, a WG1200's card prompt, station fix and rain) are erased and read
+back. The partitions are marked in NVS before the pairing's erase (no reset
+without the mark; with NVS too full for it, the pairing's credentials go first
+to make room), asked again once the old session is gone, erased a sector at a
+time in the background, and finished by the next boot of whichever image if cut
+short. Files the avatar has mounted close to it at once and go at the next
+boot: a BLE unpair then restarts before a new owner can set the gadget up. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).

@@ -169,7 +169,7 @@ bool muse_apps_store_install_bytes(const muse_apps_origin_t *o, const char *id, 
 bool muse_apps_store_remove(const muse_apps_origin_t *o, const char *id);
 bool muse_apps_store_open(const muse_apps_origin_t *o, const char *id);
 /* The gadget was unpaired: every app goes, before anything else is installed. */
-void muse_apps_store_forget_all(void);
+bool muse_apps_store_forget_all(void);
 
 /* The gadget's own files ("files" partition, muse_apps_flash.c): Muse's
  * files.put, files.list and files.remove, answered through muse_apps_reply.

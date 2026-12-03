@@ -24,12 +24,16 @@
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "muse_owner_keys.h"
 #include "nvs.h"
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 #include "mg_glue.h"
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "wg1200_weather.h"
 #endif
 
 /* Partitions this image erases itself: the rest have an owner here (owner_data.h). */
@@ -42,7 +46,8 @@
 #define WIPE_QUEUE 1
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC && !CONFIG_MUSE_WASM_APPS
-#define FILES_AT_BOOT 1   /* the avatar may have files mounted: erased at boot, before it mounts them */
+#define FILES_LIVE 1   /* the avatar mounts files: closed to it at a forget, erased once it can't be reading them */
+#include "muse_avatar.h"
 #endif
 
 static const char *TAG = "link.owner_data";
@@ -71,8 +76,9 @@ static atomic_flag s_running = ATOMIC_FLAG_INIT;
 #ifdef QUEUE_OWNED
 static const char *_Atomic s_why;              /* the last forget's, for the queue's log */
 #endif
-#ifdef FILES_AT_BOOT
+#ifdef FILES_LIVE
 static atomic_bool s_files_busy;
+static atomic_bool s_restart_owed;              /* files were mounted at a forget: erased at the next boot */
 #endif
 
 /* ESP_ERR_NOT_FOUND only when the table has no such partition; any other error (an allocation that failed) is
@@ -187,16 +193,18 @@ static void wipe(unsigned asked, uint32_t *buf)
         esp_err_t err = find(k_parts[i].bit, &p);
         if (err == ESP_ERR_NOT_FOUND || (err == ESP_OK && erase(p, &erased, buf))) {
             wiped |= k_parts[i].bit;
-#ifdef FILES_AT_BOOT
-            if (k_parts[i].bit == P_FILES) atomic_store(&s_files_busy, false);   /* not before they're gone */
-#endif
         } else {
             ESP_LOGE(TAG, "\"%s\" not wiped (%d): the next boot tries again", k_parts[i].label, err);
         }
     }
     /* The marks go only once everything they cover is blank. */
 #ifdef WIPE_APPS
-    if ((wiped & (P_APPS | P_FILES)) == (P_APPS | P_FILES)) (void)mark_apps(false);
+    if ((wiped & (P_APPS | P_FILES)) == (P_APPS | P_FILES) && mark_apps(false)) {
+#ifdef FILES_LIVE
+        /* Not before they're gone and nothing marks them: a new owner's files are never taken for the last one's. */
+        atomic_store(&s_files_busy, false);
+#endif
+    }
 #endif
 #ifdef WIPE_QUEUE
     if (wiped & P_QUEUE) (void)mark_queue(0);
@@ -228,21 +236,61 @@ static void start(unsigned ask)
     }
 }
 
+/* The owner's records beside the pairing (muse_owner_keys.h), whichever image wrote them: erased, then read back. A
+ * namespace never written holds none, and opening it to write would create it, which takes an entry. */
+static bool forget_keys(void)
+{
+    static const struct {
+        const char *ns, *key;
+    } keys[] = {MUSE_OWNER_KEYS};
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        nvs_handle_t h;
+        esp_err_t err = nvs_open(keys[i].ns, NVS_READONLY, &h);
+        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (err == ESP_OK) {
+            nvs_close(h);
+            err = nvs_open(keys[i].ns, NVS_READWRITE, &h);
+        }
+        if (err == ESP_OK) {
+            err = nvs_erase_key(h, keys[i].key);
+            if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_commit(h);
+            if (err == ESP_OK && nvs_find_key(h, keys[i].key, NULL) != ESP_ERR_NVS_NOT_FOUND) err = ESP_FAIL;
+            nvs_close(h);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "the last owner's %s/%s wasn't erased (%d)", keys[i].ns, keys[i].key, err);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 bool owner_data_forget(const char *why)
 {
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_forget_all();   /* its mark first, then apps and files through LittleFS */
+    /* The records first: they go anyway, and the entries they free make room for the marks. */
+    bool erased = forget_keys();
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wg1200_weather_forget_owner();   /* and the copies the weather task holds */
 #endif
     bool recorded = true;
+#if CONFIG_MUSE_WASM_APPS
+    recorded = muse_apps_forget_all();   /* its mark first, then apps and files through LittleFS */
+#endif
     unsigned ask = 0;
     const esp_partition_t *p;
 #ifdef WIPE_APPS
     if (find(P_APPS, &p) != ESP_ERR_NOT_FOUND || find(P_FILES, &p) != ESP_ERR_NOT_FOUND) {
-        recorded = mark_apps(true);
-#ifdef FILES_AT_BOOT
-        ask |= P_APPS;
-#else
+        recorded = mark_apps(true) && recorded;
         ask |= P_APPS | P_FILES;
+#ifdef FILES_LIVE
+        /* Closed to the avatar from here. If it has them mounted they can't be erased under it: the next boot erases
+         * them before it mounts them, and the gadget restarts before a new owner. */
+        atomic_store(&s_files_busy, true);
+        if (muse_avatar_files_mounted()) {
+            ask &= ~(unsigned)P_FILES;
+            atomic_store(&s_restart_owed, true);
+        }
 #endif
     }
 #endif
@@ -251,14 +299,16 @@ bool owner_data_forget(const char *why)
         recorded = mark_queue(queue == ESP_OK ? (uint32_t)p->size : UINT32_MAX) && recorded;
         ask |= P_QUEUE;
     }
+    if (!erased) ESP_LOGE(TAG, "the last owner's records weren't all erased (%s)", why);
     if (!recorded) ESP_LOGE(TAG, "the last owner's wipe couldn't be recorded (%s)", why);
-    if (!ask) return recorded;
+    if (ask) {
 #ifdef QUEUE_OWNED
-    atomic_store(&s_why, why);
+        atomic_store(&s_why, why);
 #endif
-    ESP_LOGI(TAG, "wiping the last owner's partitions in the background (%s)", why);
-    start(ask);
-    return recorded;
+        ESP_LOGI(TAG, "wiping the last owner's partitions in the background (%s)", why);
+        start(ask);
+    }
+    return erased && recorded;
 }
 
 void owner_data_resume(void)
@@ -271,14 +321,23 @@ void owner_data_resume(void)
     if (queue_marked()) ask |= P_QUEUE;
 #endif
     if (!ask) return;
-#ifdef FILES_AT_BOOT
+#ifdef FILES_LIVE
     if (ask & P_FILES) atomic_store(&s_files_busy, true);
 #endif
     ESP_LOGW(TAG, "a wipe the last run left unfinished starts again");
     start(ask);
 }
 
-#ifdef FILES_AT_BOOT
+bool owner_data_restart_owed(void)
+{
+#ifdef FILES_LIVE
+    return atomic_load(&s_restart_owed);
+#else
+    return false;
+#endif
+}
+
+#ifdef FILES_LIVE
 bool owner_data_files_busy(void)
 {
     return atomic_load(&s_files_busy);

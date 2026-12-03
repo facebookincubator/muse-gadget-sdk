@@ -326,7 +326,7 @@ class WasmAppsTest(unittest.TestCase):
         task = function(store, "static void store_task(")
         self.assertIn("r.epoch != atomic_load(&s_epoch)", task)
         self.assertLess(task.index("r.epoch != atomic_load(&s_epoch)"), task.index("case ST_INSTALL"))
-        forget = function(store, "void muse_apps_store_forget_all(")
+        forget = function(store, "bool muse_apps_store_forget_all(")
         self.assertLess(forget.index("atomic_fetch_add(&s_epoch, 1);"), forget.index("xQueueSend("))
 
     def test_a_release_the_app_never_saw_pressed_goes_to_the_firmware(self):
@@ -353,7 +353,7 @@ class WasmAppsTest(unittest.TestCase):
 
     def test_an_unpairing_s_wipe_survives_a_restart(self):
         store = read("components/muse_apps/muse_apps_store.c")
-        forget = function(store, "void muse_apps_store_forget_all(")
+        forget = function(store, "bool muse_apps_store_forget_all(")
         self.assertLess(forget.index("forget_mark(true);"), forget.index("xQueueSend("))
         self.assertIn("forget_mark(false);", function(store, "static bool forget_if_asked("))
         task = function(store, "static void store_task(")
@@ -394,7 +394,7 @@ class WasmAppsTest(unittest.TestCase):
         self.assertLess(task.index("forget_marked()"), task.index("atomic_store(&s_ready, true);"))
         reader = function(store, "static void reader_task(")
         self.assertIn("!atomic_load(&s_ready) || atomic_load(&s_unwiped)", reader)
-        self.assertIn("atomic_store(&s_unwiped, true);", function(store, "void muse_apps_store_forget_all("))
+        self.assertIn("atomic_store(&s_unwiped, true);", function(store, "bool muse_apps_store_forget_all("))
 
     def test_a_toggled_voice_note_keeps_the_talk_key(self):
         """Its next press stops the recording: an app opening meanwhile mustn't take it."""

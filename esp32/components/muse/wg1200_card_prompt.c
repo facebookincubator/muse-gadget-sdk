@@ -16,7 +16,7 @@
 
 /*
  * WeatherXM WG1200 swipe-down card prompt template, kept in muse_nvs
- * (namespace "wxm_weather", key "card_prompt"). See wg1200_card_prompt.h.
+ * (WG1200_NS, WG1200_KEY_CARD_PROMPT). See wg1200_card_prompt.h.
  */
 
 #include "wg1200_card_prompt.h"
@@ -25,12 +25,13 @@
 #include <stdlib.h>
 
 #include "esp_log.h"
+#include "muse_owner_keys.h"
 #include "nvs.h"
 
 static const char *TAG = "wg1200_prompt";
 
-#define NVS_NS "wxm_weather"
-#define NVS_KEY "card_prompt"
+#define NVS_NS WG1200_NS
+#define NVS_KEY WG1200_KEY_CARD_PROMPT
 
 /* The stored template, or "" when none is (then the default applies). */
 static void load_custom(char *out, size_t cap)
@@ -62,11 +63,6 @@ static bool save_custom(const char *text)
     }
     nvs_close(h);
     return err == ESP_OK;
-}
-
-void wg1200_card_prompt_reset(void)
-{
-    (void)save_custom("");
 }
 
 void wg1200_card_prompt_get(char *out, size_t cap)
