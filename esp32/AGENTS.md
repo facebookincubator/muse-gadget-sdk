@@ -650,7 +650,13 @@ pairing (`muse_ble_gate.c`, `tests/test_muse_ble_gate.py`). The USB console
 no window, set up or not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
 and the Muse server, VM and device token set by hand
-(`tests/test_link_reset_forgets_pairings.py`). The factory-test service
+(`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
+files and offline clips on every build, with or without apps, the avatar or
+the queue (`main/owner_data.c`, `tests/test_owner_data.py`): marked in NVS
+before the pairing's erase (no reset without the mark) and asked again once
+the old session is gone,
+erased a sector at a time in the background, and finished by the next boot
+of whichever image if cut short. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
@@ -1044,8 +1050,8 @@ the design, the Wi-Fi protocol and the numbers.
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to
   start).
-- **Test** with `tests/test_muse_video.py` (the ring and the Wi-Fi messages,
-  and the wiring under the options), `tests/test_video_untrusted.py`
+- **Test** with `tests/test_muse_video.py` (the ring and the Wi-Fi messages),
+  `tests/test_video_untrusted.py`
   (hostile sizes, the port's guards, every band seam and scale drawn with
   guard bytes after each piece, every converter row written exactly),
   `tests/test_tinyh264_pie.py` and
@@ -1244,8 +1250,8 @@ its constants.
   After the commit `mg_glue_setup_changed()` drops a token proof made with
   the old key, and on Muse boards the VM session reconnects with the new
   pair. A committed re-setup is an owner change: the last owner's passcode,
-  face and offline clips go (`passcode_forget()`), and so do their apps,
-  the Muse server, VM and token set by hand, and the earlier phones' bonds
+  face and offline clips go (`passcode_forget()`), and so do their apps and
+  files (`owner_data_forget()`), the Muse server, VM and token set by hand, and the earlier phones' bonds
   (`owner_change_forget()`; the phone that just set the gadget up keeps its
   own, `ble_server_forget_bonds_but_connected()`). The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the
@@ -2959,7 +2965,7 @@ For app authoring and the guide to send Muse, see
   1.5 s, and the task watchdog at
   15 s on both idle tasks and the gadget watchdog's users (`muse_wdt.h`), each
   ending in a panic and a restart. Don't turn them off or loosen them in an
-  overlay (`tests/test_watchdogs.py` fails, and `cmake/validate_config.cmake`
+  overlay (`cmake/validate_config.cmake`
   stops a musegadgets BLE build whose generated `sdkconfig` has them off or
   looser, as an old one does: delete it and build again); a board that trips them gets its
   cause fixed, or a tuned value with the evidence beside it. The restart
@@ -3317,9 +3323,8 @@ handled in `noise_control.cpp` itself; everything else goes through
    files to `main/CMakeLists.txt`.
 5. **Keep `link.register` small.** It's printed into at most 8 KB, and a
    device whose registration doesn't fit never registers.
-6. **Add a host test** in `tests/`. `test_link_sensecap_sensors.py` checks
-   that `sensors.read` is advertised and dispatched under the same option, and
-   runs its parser against a harness.
+6. **Add a host test** in `tests/` that runs the command's code against a
+   harness, as `test_link_sensecap_sensors.py` does with its parser.
 7. **Update the guides** (Describe your device, above) only if the command
    needs a rule its description can't carry.
 

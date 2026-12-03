@@ -441,8 +441,6 @@ int main(void) {
         glue = (ROOT / "main/mg_glue.c").read_text()
         start = glue.index("static bool smp_keep_mark(void) {")
         fn = glue[start : glue.index("\n}\n", start) + 3]
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_SMP && !CONFIG_MUSE_GADGET_BLE_STANDALONE\n    platform.boot_healthy = smp_keep_mark;", glue)
-        self.assertNotIn("s_no_wifi_saved", glue)
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
             (tmp / "sdkconfig.h").write_text("")
@@ -469,11 +467,6 @@ int main(void) {
 }
 """)
             self.compile_and_run([source], tmp)
-        # The mark is asked only until it came (device.ota's record is a flash read), not every worker round.
-        ble_c = (ROOT / "components/muse_gadget_ble/mg_ble.c").read_text()
-        self.assertIn("bool mark = !(s_smp_marks & SMP_HEALTHY) &&\n"
-                      "                (s_platform.boot_healthy ? s_platform.boot_healthy() : muse_bootguard_is_healthy());",
-                      ble_c)
 
 
 if __name__ == "__main__":

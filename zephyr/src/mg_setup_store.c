@@ -598,7 +598,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 	err = commit_set(access, access_len, refresh, refresh_len, k, dk,
 			 FLAG_COMPLETE | FLAG_WIFI_SKIPPED |
 				 (mg_identity_offer_gadget() ? FLAG_GADGET_NODE : 0) |
-				 (again && IS_ENABLED(CONFIG_MG_AUDIO_QUEUE) ? FLAG_CLIPS : 0),
+				 (again && IS_ENABLED(CONFIG_MG_CLIP_STORE) ? FLAG_CLIPS : 0),
 			 0);
 	if (err) {
 		if (again) {

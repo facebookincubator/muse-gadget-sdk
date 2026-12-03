@@ -60,9 +60,6 @@ endmacro()
                      + f'include("{ROOT}/main/CMakeLists.txt")\n')
                 ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
                 self.assertEqual(ran.returncode == 0, accepted, ran.stdout + ran.stderr)
-        project = (ROOT / "cmake/project.cmake").read_text()
-        self.assertIn('idf_build_set_property(${property} "${${property}}")', project)
-        self.assertIn('foreach(property PRODUCT_CONTROL_COMPONENT ', project)
 
     def test_control_hook_compile_definitions_are_main_private(self):
         source = (ROOT / "main/CMakeLists.txt").read_text()

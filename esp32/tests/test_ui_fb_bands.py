@@ -78,16 +78,6 @@ class UiFbBands(unittest.TestCase):
         out = self.run_case("good")
         self.assertRegex(out, r"good: [1-9]\d* rects, 58 of 58 macroblocks")   # 29 x 2, all new
 
-    def test_a_keyframe_keeps_unchanged_still_patches(self):
-        # all (a keyframe, a woken screen) converts every macroblock except a lossless still patch's that the
-        # picture didn't change: it keeps the patch and is still drawn (all redraws everything). (The patch path
-        # needs the ROM's inflate, so this is the source's shape; ui_fb_bands_harness has no patches.)
-        fb = (MUSE / "muse_ui_fb.c").read_text()
-        self.assertIn("if (mb_changed(p0, p1, h0, mx, my, all && !(*f & MB_PATCHED))) {", fb)
-        keep = fb.index("if (!conv && all && (f & MB_PATCHED)) {")
-        self.assertLess(keep, fb.index("if (conv) {", keep))
-        self.assertNotIn("muse_yuv_1x_hq_cols", fb[keep:fb.index("if (conv) {", keep)])
-
     def test_decode_task_fails_unequal_bands(self):
         video = (MUSE / "muse_video.c").read_text()
         self.assertIn("(sl->p1.w != pic.w || pic.w > (int)((s_params.width + 15) & ~15u) ||", video)

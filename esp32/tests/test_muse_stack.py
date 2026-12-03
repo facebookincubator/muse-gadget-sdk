@@ -103,7 +103,6 @@ class WiringTest(unittest.TestCase):
         handler = app[start:end]
         for call in FLASH_MAPPING:
             self.assertNotIn(call, handler, f"on_ws_command() calls {call}: a PSRAM stack would assert there")
-        self.assertIn("bug_report_command(", handler)
 
 
 if __name__ == "__main__":

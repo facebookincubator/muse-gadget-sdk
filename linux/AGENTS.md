@@ -251,9 +251,13 @@ never has a command's parameters, output or error message.
   the admission record. Do not imply that this client implements resumption.
 - Set the configured voice app ID on the Noise upgrade query. Per-request
   app-ID headers are not a substitute. Keep ordinary chat ACKs buffered.
-- Admit only `mcu-wearable` audio calls. Wait for HTTP success and matching
-  call/session readiness before microphone upload. Explicitly end the call
-  before upload EOS, including failure/cancellation paths, with bounded cleanup.
+- The admission record names no device class. Muse's wearable class
+  (`mcu-wearable`) drops speech it takes as not addressed to it, which loses a
+  call's opening sentences (#344). Spoken turns outside calls can still ask
+  for it (`device=` on `send_chat` and `send_voice`, below).
+- Wait for HTTP success and matching call/session readiness before microphone
+  upload. Explicitly end the call before upload EOS, including
+  failure/cancellation paths, with bounded cleanup.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
@@ -304,8 +308,9 @@ never has a command's parameters, output or error message.
   ICE-lite check over UDP and RFC 4571 TCP at once (the first to answer
   carries the call), repeated as consent. Accept media only from the endpoint's
   SSRCs, inside the SRTP replay window, and bound every parse and reassembly.
-  Admit only `mcu-wearable` video. End the call explicitly on every path. Video
-  never blocks or ends the call; drops resume at a keyframe (ask with a PLI).
+  The JOIN names no device class either. End the call explicitly on every
+  path. Video never blocks or ends the call; drops resume at a keyframe (ask
+  with a PLI).
   `rtc_fake_edge.py` is the loopback media endpoint for tests.
 
 ## Adding a command

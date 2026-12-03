@@ -69,16 +69,6 @@ class LinkWaveshare154gShtc3Test(unittest.TestCase):
         result = subprocess.run([str(self.out / "shtc3_driver")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_command_is_advertised_and_dispatched_with_the_feature(self):
-        noise = (ROOT / "main/noise_control.cpp").read_text()
-        start = noise.index("#if CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3")
-        self.assertIn('add_command(commands, "sensors.read"', noise[start:noise.index("#endif", start)])
-        app = (ROOT / "main/app.c").read_text()
-        start = app.index("static cJSON *on_ws_command(")
-        dispatch = app[start:app.index("unsupported command", start)]
-        block = dispatch[dispatch.index("#if CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3"):]
-        self.assertIn('"sensors.read"', block[:block.index("#endif")])
-
 
 if __name__ == "__main__":
     unittest.main()

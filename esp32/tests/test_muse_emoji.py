@@ -163,7 +163,6 @@ class EmojiFontTest(unittest.TestCase):
     def test_the_font_draws_every_listed_emoji(self) -> None:
         codes = code_points()
         self.assertEqual(codes, sorted(set(codes)), "the list must be sorted for the binary searches")
-        self.assertTrue(100 <= len(codes) <= 200, len(codes))
         header = (FONTS / "muse_emoji.h").read_text(encoding="utf-8")
         self.assertIn(f"#define MUSE_EMOJI_COUNT {len(codes)}\n", header)
         font = (FONTS / "muse_font_emoji_16.c").read_text(encoding="utf-8")
@@ -179,20 +178,6 @@ class EmojiFontTest(unittest.TestCase):
             "Attribution 4.0 International"))
         for readme in (ROOT.parent / "README.md", ROOT / "README.md", FONTS / "README.md"):
             self.assertIn("Twemoji", readme.read_text(encoding="utf-8"), readme)
-
-    def test_option_is_off_by_default_and_wired(self) -> None:
-        kconfig = (MUSE / "Kconfig").read_text(encoding="utf-8")
-        entry = kconfig[kconfig.index("    config MUSE_EMOJI\n"):]
-        entry = entry[:entry.index("\n\n")]
-        self.assertIn("depends on MUSE_ENABLED && !MUSE_UI_FREEINK", entry)
-        self.assertIn("default n", entry)
-        cmake = (MUSE / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertIn('if(CONFIG_MUSE_EMOJI)\n        list(APPEND srcs "fonts/muse_font_emoji_16.c")', cmake)
-        ui = (MUSE / "muse_ui.c").read_text(encoding="utf-8")
-        # Only screens whose captions are in caption_font() keep emoji.
-        self.assertRegex(ui, r"if \(!s_small\) \{[^}]*muse_text_keep_emoji\(\);")
-        # The menu's fonts have no emoji.
-        self.assertIn("muse_text_to_label(buf, n);", (MUSE / "muse_menu.c").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

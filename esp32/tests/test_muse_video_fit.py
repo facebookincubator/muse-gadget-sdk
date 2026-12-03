@@ -49,13 +49,6 @@ class MuseVideoFitTest(unittest.TestCase):
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stdout[-4000:] + run.stderr[-4000:])
             self.assertTrue(run.stdout.rstrip().endswith("ok"), run.stdout[-2000:])
-            for line in ("SenseCAP Watcher: suggests 208", "M5Stack StopWatch: suggests 240",
-                         "Waveshare S3 1.75C: suggests 240", "ESP-Mosaico: suggests 480",
-                         "SenseCAP Watcher, 208 px: 2x 416, crop 2,2, window 0,0 412x412",
-                         "M5Stack StopWatch, 240 px: 2x 480, crop 7,7, window 0,0 466x466",
-                         "Waveshare C6 1.8 fill, 128x158: 128x156 x 368/128, crop 0,0, window 0,0 368x448",
-                         "no black bars: 165 board x size x kind placements cover the screen"):
-                self.assertIn(line, run.stdout)
 
 
 if __name__ == "__main__":

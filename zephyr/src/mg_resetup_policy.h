@@ -77,23 +77,26 @@ static inline bool mg_setup_mode_now(bool exempt, bool on, int64_t until_ms, int
 }
 
 /* An ownership change's clip erase owed at boot (mg_setup_clips_resume(),
- * the setup store's clips mark): a build without a clip store owes nothing
- * and the mark goes; a store that didn't mount keeps the mark (a failed
- * mount is never taken for no store: the erase runs at a boot that mounts
- * it); a mounted one starts the erase unless it is already under way. The
- * mark goes only once the erase has run (mg_setup.c, clips_wiped_fn). */
+ * the setup store's clips mark): a board without a clip store owes nothing
+ * and the mark goes. A build without the queue keeps it: the next image with
+ * the queue erases the store before listing a clip. A store that didn't
+ * mount keeps the mark too (a failed mount is never taken for no store: the
+ * erase runs at a boot that mounts it); a mounted one starts the erase unless
+ * it is already under way. The mark goes only once the erase has run
+ * (mg_setup.c, clips_wiped_fn). */
 enum mg_clips_owed {
 	MG_CLIPS_OWED_KEEP,  /* the mark stays, nothing starts */
 	MG_CLIPS_OWED_ERASE, /* start the erase (forget_clips) */
 	MG_CLIPS_OWED_GONE,  /* nothing to erase: the mark goes */
 };
 
-static inline enum mg_clips_owed mg_clips_owed_step(bool store_built, bool mounted, bool wiping)
+static inline enum mg_clips_owed mg_clips_owed_step(bool board_store, bool queue_built, bool mounted,
+						     bool wiping)
 {
-	if (!store_built) {
+	if (!board_store) {
 		return MG_CLIPS_OWED_GONE;
 	}
-	if (!mounted || wiping) {
+	if (!queue_built || !mounted || wiping) {
 		return MG_CLIPS_OWED_KEEP;
 	}
 	return MG_CLIPS_OWED_ERASE;

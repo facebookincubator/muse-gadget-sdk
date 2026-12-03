@@ -29,6 +29,7 @@ set(GADGET_SRCS
     "identity.c"
     "token_fp.c"
     "config_store.c"
+    "owner_data.c"
     "vm_api.c"
     "diagnostic_log.c"
     "link_events.c"

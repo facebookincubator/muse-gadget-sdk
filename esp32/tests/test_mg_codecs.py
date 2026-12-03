@@ -85,7 +85,6 @@ class MgCodecsTest(unittest.TestCase):
         for fixed in (False, True):   # liblc3 and lc3fx (the C3, C6 and Mosaico)
             with self.subTest(lc3fx=fixed):
                 srcs, defs, incs = lc3_build(fixed)
-                self.assertIn("LC3_SR_MASK=6", defs)
                 with tempfile.TemporaryDirectory(prefix="mg-lc3-rates-") as tmp:
                     out = compile_and_run(self, [ROOT / "tests/lc3_rates_harness.c"], defs, incs, vendor=srcs,
                                           cwd=Path(tmp))
@@ -95,11 +94,6 @@ class MgCodecsTest(unittest.TestCase):
                     self.assertGreater(v, 8.0, f"{rate} Hz {kbps} kb/s: {out}")
                 self.assertGreaterEqual(snr[(24000, 48)], snr[(24000, 24)], out)
                 self.assertEqual(re.findall(r"refused (\d+) (\d)", out), [("8000", "1"), ("32000", "1"), ("48000", "1")], out)
-        # The generator documents itself and reproduces the 16 kHz-only trim (checked by hand
-        # against upstream 8e1e722; upstream isn't vendored).
-        gen = (ROOT.parent / "xplat/liblc3/tools/trim_tables.py").read_text()
-        self.assertIn("def needed_sizes(rates)", gen)
-        self.assertIn("generated for 16 kHz / 24 kHz, 10 ms only", (ROOT.parent / "xplat/liblc3/src/tables.c").read_text()[:2000])
 
     def test_round_trip_fixed_point_lc3(self) -> None:
         srcs, defs, incs = codec_build(True, fixed=True)

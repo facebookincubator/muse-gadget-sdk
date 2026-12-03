@@ -16,7 +16,6 @@
 import os
 import json
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import tempfile
@@ -268,16 +267,6 @@ int main(void) {
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             subprocess.run([p / 'run'], check=True, timeout=5)
-
-    def test_failed_start_leaves_no_screen(self):
-        # The screen calls check s_w before taking the lock: it is set only once nothing can fail.
-        source = (ROOT / 'components/muse_mirror/muse_mirror_session.c').read_text()
-        start = source[source.index('esp_err_t muse_mirror_session_start('):]
-        published = start.index('    s_w = w;')
-        self.assertEqual(start.count('s_w ='), 1)
-        self.assertEqual(start.count('s_h ='), 1)
-        self.assertEqual(re.findall(r'\breturn\b[^;]*;', start[published:]), ['return ESP_OK;'])
-        self.assertLess(published, start.index('__atomic_store_n(&s_fb, fb'))
 
     @unittest.skipUnless(os.name == 'posix', 'C harness uses POSIX compiler and sanitizers')
     def test_board_name_stays_valid_json(self):

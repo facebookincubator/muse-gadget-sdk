@@ -131,7 +131,8 @@ class LvglHoldWithoutTheAdapter(unittest.TestCase):
         self.assertEqual(self.run_hold(False), "held 1 stopped 0 after 0 pauses 0 resumes 0 ms 0")
 
     def test_with_the_adapter_unchanged(self) -> None:
-        self.assertEqual(self.run_hold(True), "held 1 stopped 1 after 0 pauses 1 resumes 1 ms 500")
+        # a bounded pause (never the adapter's wait-forever -1), and the resume
+        self.assertRegex(self.run_hold(True), r"^held 1 stopped 1 after 0 pauses 1 resumes 1 ms [1-9][0-9]*$")
 
 
 if __name__ == "__main__":
