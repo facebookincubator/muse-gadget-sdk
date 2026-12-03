@@ -42,6 +42,7 @@ from test_link_unpair_storage_contract import _function_body
 ROOT = Path(__file__).resolve().parents[1]
 
 FUNCTIONS = (
+    "static int64_t jittered_us(",
     "static void note_access_token_fresh(",
     "static void auth_lock_take(",
     "static void auth_lock_give(",

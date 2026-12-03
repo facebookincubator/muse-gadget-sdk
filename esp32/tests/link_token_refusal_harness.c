@@ -147,6 +147,8 @@ static void stack_monitor_record(void *state) { (void)state; }
 
 static int64_t s_now = 1000000;
 static int64_t esp_timer_get_time(void) { return s_now; }
+static uint32_t s_random;   // what esp_random() returns: 0 leaves each backoff at its interval
+static uint32_t esp_random(void) { return s_random; }
 
 #define LED_STATE_ERROR 0
 static void led_status_set_state(int state) { (void)state; }
@@ -283,6 +285,7 @@ static SemaphoreHandle_t s_auth_lock = NULL;
 static int64_t s_last_vm_auth_refresh_attempt_us = 0;
 static int64_t s_last_vm_auth_refusal_us = 0;
 static int64_t s_last_link_session_retry_us = 0;
+static int64_t s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
@@ -392,6 +395,8 @@ static void paired_device(void) {
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
     s_last_link_session_retry_us = 0;
+    s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    s_random = 0;
     s_ble_connected = s_gate_busy = s_task_create_fails = false;
     s_noise_running = true;
     s_issued_access = "access-2";
@@ -688,6 +693,38 @@ static void link_heartbeat_retries_a_disconnected_pairing(void) {
 #endif
 }
 
+// Devices that lose a server together don't come back together: each backoff
+// that reaches Muse's servers is its interval plus a random part of its
+// quarter, never shorter.
+static void server_backoffs_are_spread(void) {
+    paired_device();
+    s_random = 7000;   // ms, under a quarter of each interval below
+    note_vm_credentials_refused();
+    CHECK(s_vm_auth_refresh_interval_us == VM_AUTH_REFRESH_RETRY_INTERVAL_US + 7000000LL,
+          "refusal backoff: %lld", (long long)s_vm_auth_refresh_interval_us);
+    note_vm_credentials_refused();   // the step doubles; the spread is drawn again
+    CHECK(s_vm_auth_refresh_interval_us == 2 * VM_AUTH_REFRESH_RETRY_INTERVAL_US + 7000000LL,
+          "second refusal backoff: %lld", (long long)s_vm_auth_refresh_interval_us);
+    note_vm_credentials_accepted();
+
+    note_bound_vm_unavailable_with_gate_held();
+    CHECK(s_bound_vm_retry_at_us == s_now + BOUND_VM_RETRY_MIN_INTERVAL_US + 7000000LL,
+          "bound VM retry: %lld", (long long)(s_bound_vm_retry_at_us - s_now));
+    CHECK(s_bound_vm_retry_interval_us == 2 * BOUND_VM_RETRY_MIN_INTERVAL_US, "the step itself is not spread");
+    note_bound_vm_connected_with_gate_held();
+
+    // Whatever is drawn, a wait is its interval at least and a quarter more at most.
+    static const uint32_t draws[] = {0, 1, 14999, 15000, 15001, 123456789u, UINT32_MAX};
+    for (size_t i = 0; i < sizeof(draws) / sizeof(draws[0]); i++) {
+        s_random = draws[i];
+        int64_t wait = jittered_us(VM_AUTH_REFRESH_RETRY_INTERVAL_US);
+        CHECK(wait >= VM_AUTH_REFRESH_RETRY_INTERVAL_US
+              && wait <= VM_AUTH_REFRESH_RETRY_INTERVAL_US * 5 / 4, "draw %zu: %lld", i, (long long)wait);
+    }
+    CHECK(jittered_us(VM_AUTH_REFRESH_MAX_INTERVAL_US) <= VM_AUTH_REFRESH_MAX_INTERVAL_US * 5 / 4, "the longest");
+    s_random = 0;
+}
+
 // The device key and its VM binding: an owner unpair or factory reset clears
 // them; a revoked token, an unauthenticated server signal, never does.
 static void put_device_key(void) {
@@ -914,6 +951,7 @@ int main(void) {
     scheduled_refresh_is_not_blocked_by_its_own_stamp();
     scheduled_refresh_retries_a_refusal_after_its_backoff();
     link_heartbeat_retries_a_disconnected_pairing();
+    server_backoffs_are_spread();
     explicit_unpairs_keep_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();
