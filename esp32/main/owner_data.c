@@ -42,7 +42,7 @@
 
 #if defined(WIPE_APPS) || defined(WIPE_QUEUE)
 
-static const char *TAG = "owner_data";
+static const char *TAG = "link.owner_data";
 
 /* The apps' store's mark (muse_apps_store.c): an image with apps wipes both partitions before showing either. */
 #define APPS_NS "muse_apps"
@@ -68,7 +68,6 @@ static atomic_flag s_running = ATOMIC_FLAG_INIT;
 #ifdef FILES_AT_BOOT
 static atomic_bool s_files_busy;
 #endif
-static uint32_t s_buf[64];                     /* the wipe task's only */
 
 static const esp_partition_t *find(unsigned bit)
 {
@@ -128,13 +127,15 @@ static bool queue_marked(void)
 }
 #endif
 
-static bool blank(const esp_partition_t *p, size_t off, size_t n)
+#define BUF_WORDS 64   /* the wipe task's read buffer, on its stack */
+
+static bool blank(const esp_partition_t *p, size_t off, size_t n, uint32_t *buf)
 {
-    for (size_t at = 0; at < n; at += sizeof(s_buf)) {
-        size_t len = n - at < sizeof(s_buf) ? n - at : sizeof(s_buf);
-        if (esp_partition_read(p, off + at, s_buf, len) != ESP_OK) return false;
-        for (size_t i = 0; i < len / sizeof(s_buf[0]); i++) {
-            if (s_buf[i] != UINT32_MAX) return false;
+    for (size_t at = 0; at < n; at += BUF_WORDS * 4) {
+        size_t len = n - at < BUF_WORDS * 4 ? n - at : BUF_WORDS * 4;
+        if (esp_partition_read(p, off + at, buf, len) != ESP_OK) return false;
+        for (size_t i = 0; i < len / 4; i++) {
+            if (buf[i] != UINT32_MAX) return false;
         }
     }
     return true;
@@ -142,14 +143,14 @@ static bool blank(const esp_partition_t *p, size_t off, size_t n)
 
 /* A sector at a time, each read back; blank ones are left alone. An erase stops the flash cache, so the rest of
  * the system, the idle tasks and their watchdog included, runs between sectors. */
-static bool erase(const esp_partition_t *p, unsigned *erased)
+static bool erase(const esp_partition_t *p, unsigned *erased, uint32_t *buf)
 {
     const size_t sector = p->erase_size ? p->erase_size : 4096;
     bool ok = true;
     for (size_t off = 0; off + sector <= p->size; off += sector) {
-        bool dirty = !blank(p, off, sector);
+        bool dirty = !blank(p, off, sector, buf);
         if (dirty) {
-            bool done = esp_partition_erase_range(p, off, sector) == ESP_OK && blank(p, off, sector);
+            bool done = esp_partition_erase_range(p, off, sector) == ESP_OK && blank(p, off, sector, buf);
             ok = ok && done;
             *erased += done;
         }
@@ -158,13 +159,13 @@ static bool erase(const esp_partition_t *p, unsigned *erased)
     return ok;
 }
 
-static void wipe(unsigned asked)
+static void wipe(unsigned asked, uint32_t *buf)
 {
     unsigned wiped = 0, erased = 0;
     for (size_t i = 0; i < sizeof(k_parts) / sizeof(k_parts[0]); i++) {
         if (!(asked & k_parts[i].bit)) continue;
         const esp_partition_t *p = find(k_parts[i].bit);
-        if (!p || erase(p, &erased)) {
+        if (!p || erase(p, &erased, buf)) {
             wiped |= k_parts[i].bit;
         } else {
             ESP_LOGE(TAG, "\"%s\" not wiped: the next boot tries again", k_parts[i].label);
@@ -186,9 +187,10 @@ static void wipe(unsigned asked)
 static void wipe_task(void *arg)
 {
     (void)arg;
+    uint32_t buf[BUF_WORDS];
     for (;;) {
         unsigned asked;
-        while ((asked = atomic_exchange(&s_asked, 0)) != 0) wipe(asked);
+        while ((asked = atomic_exchange(&s_asked, 0)) != 0) wipe(asked, buf);
         atomic_flag_clear(&s_running);
         /* Asked after the last exchange: go on, unless a new task already has. */
         if (!atomic_load(&s_asked) || atomic_flag_test_and_set(&s_running)) break;
@@ -200,7 +202,7 @@ static void start(unsigned ask)
 {
     atomic_fetch_or(&s_asked, ask);
     if (atomic_flag_test_and_set(&s_running)) return;   /* the running task takes it */
-    if (xTaskCreate(wipe_task, "owner_wipe", 3072, NULL, tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+    if (xTaskCreate(wipe_task, "owner_wipe", 3584, NULL, tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
         atomic_flag_clear(&s_running);
         ESP_LOGE(TAG, "wipe task couldn't start: the next boot does it");
     }
