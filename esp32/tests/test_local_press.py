@@ -484,7 +484,7 @@ int main(void) {
         self.assertIn("if (pressed && !was_pressed && muse_local_press_prompting()\n"
                       "            && muse_local_press_note(", btn)
         self.assertEqual(btn.count("muse_local_press_note("), 1)
-        self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == 0;", btn)   # the GPIO itself (or a board's own reader)
+        self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == BTN_PRESSED_LEVEL;", btn)   # the GPIO itself (or a board's own reader)
         self.assertNotIn("bench", btn)
 
     def test_the_wired_console_only(self) -> None:

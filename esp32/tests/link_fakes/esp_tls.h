@@ -29,9 +29,16 @@ typedef struct esp_tls {
     int unused;
 } esp_tls_t;
 
+typedef enum {
+    ESP_TLS_AF_UNSPEC = 0,
+    ESP_TLS_AF_INET,
+    ESP_TLS_AF_INET6,
+} esp_tls_addr_family_t;
+
 typedef struct {
     void *crt_bundle_attach;
     int timeout_ms;
+    esp_tls_addr_family_t addr_family;
 } esp_tls_cfg_t;
 
 static inline esp_tls_t *esp_tls_init(void) {
