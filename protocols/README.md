@@ -65,9 +65,11 @@ Gadgets add:
   other firmware omits both.
 - **`provision_v2`** still needs `access_token`, `refresh_token` and
   `token_type: "device"`. `ssid` and `password`:
-  - `required`: required, as before.
+  - `required`: required, as before. `password` may be the empty string:
+    with a nonempty `ssid`, that joins an open network.
   - `optional`: both absent or empty makes the provisioning **token-only**;
-    a nonempty `ssid` runs the Wi-Fi flow as before.
+    a nonempty `ssid` runs the Wi-Fi flow as before (with an empty
+    `password`, on an open network).
   - `none`: must be absent or empty, else the device answers
     `error_wifi_unsupported` and stores nothing.
 
