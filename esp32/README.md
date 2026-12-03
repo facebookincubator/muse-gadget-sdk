@@ -698,6 +698,10 @@ their upstream licenses:
   [`components/muse/boards/board_guition_jc3248w535.c`](components/muse/boards/board_guition_jc3248w535.c),
   Arduino_GFX 1.4.9's `axs15231b_init_operations`, is BSD-2-Clause. See
   [`devices/licenses/Arduino_GFX.txt`](devices/licenses/Arduino_GFX.txt).
+- The pitch stall protection in
+  [`components/muse/boards/board_m5stack_stackchan.c`](components/muse/boards/board_m5stack_stackchan.c),
+  adapted from M5Stack's StackChan firmware (`hal_servo.cpp`), is MIT. See
+  [`devices/licenses/StackChan.txt`](devices/licenses/StackChan.txt).
 - [`components/esp_lcd_gc9107`](components/esp_lcd_gc9107), Espressif's GC9107
   panel driver 2.0.0 from the ESP Component Registry with one change to build
   on ESP-IDF 6, is Apache-2.0 under Espressif's copyright. See

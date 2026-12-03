@@ -23,6 +23,9 @@
  * - 2x Feetech SCS0009 serial bus servos (Yaw ID 1, Pitch ID 2) over UART1 (1 Mbps,
  *   GPIO 6 TX, GPIO 7 RX), with safe pitch limits and runtime stall protection.
  * - 12x WS2812C RGB LEDs driven by the base PY32L020 MCU at I2C address 0x6F.
+ * The pitch stall protection (pitch_check_stall()) is adapted from M5Stack's
+ * firmware/main/hal/hal_servo.cpp at 28b9f0c8; its MIT notice is retained in
+ * devices/licenses/StackChan.txt.
  */
 
 #include "bsp/esp-bsp.h"
