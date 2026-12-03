@@ -83,8 +83,11 @@ bool mg_core_press_window_open(void);
 /* A wake word the gadget heard itself: a press for the mic's press gate. */
 void mg_core_wake_word(void);
 /* CONFIG_MG_UPDATE_KEY: a board's dedicated non-talk key (the update
- * window). */
+ * prompt), from its input callback; queued with the talk button's events
+ * (mg_button.c) and taken on the app work queue (mg_core_update_key_ev();
+ * after_arm as mg_core_button_ev()'s). */
 void mg_core_update_key(bool pressed, bool real);
+void mg_core_update_key_ev(bool pressed, bool real, bool after_arm);
 bool mg_core_bench(void);
 uint32_t mg_core_start_refused(void);
 /* Privileged commands answered proof_required. */
@@ -95,8 +98,9 @@ void mg_core_button(bool pressed);
  * the button's GPIO (mg_button.c), carried with the event. An injected press
  * never confirms a setup outside automation builds (mg_input_policy.h). */
 void mg_core_button_from(bool pressed, int64_t at_ms, bool real);
-/* after_arm: queued after the last confirm prompt was armed (mg_button.c's
- * sequence numbers); a press queued before it never confirms. */
+/* after_arm: after the last confirm prompt armed (mg_button.c: queued after
+ * the arm, and for a real press, with the button seen up since); a press
+ * from before it never confirms. */
 void mg_core_button_ev(bool pressed, int64_t at_ms, bool real, bool after_arm);
 
 /* The audio thread finished a stream (live, offline recording or clip). */

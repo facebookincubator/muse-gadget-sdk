@@ -275,6 +275,23 @@ static int64_t arm_until;
 static void prompt_end_fn(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(prompt_work, prompt_end_fn);
 
+/* The prompt's arm runs on the app work queue, where the button's events
+ * are taken (mg_button.c), and its light comes on with it: a press already
+ * queued, or the button down from before, never answers it, and no press is
+ * weighed against an older arm while the cue shows (mg_core.c takes the press
+ * only then). Only if the prompt is still up. */
+static void prompt_arm_fn(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	k_mutex_lock(&upd_lock, K_FOREVER);
+	if (mg_upd_prompting(&upd, mg_transport_conn_gen(), k_uptime_get())) {
+		mg_button_arm_prompt();
+		mg_led_set(MG_LED_UPDATE_PROMPT, true);
+	}
+	k_mutex_unlock(&upd_lock);
+}
+static K_WORK_DEFINE(prompt_arm_work, prompt_arm_fn);
+
 void mg_ota_window_open(uint32_t conn_gen)
 {
 	arm_until = k_uptime_get() + MG_UPDATE_WINDOW_MS;
@@ -309,9 +326,8 @@ static int upd_write(uint32_t gen, const struct mg_upd_req *r, const char **why)
 	*why = upd.why;
 	k_mutex_unlock(&upd_lock);
 	if (started) {
-		/* Presses queued before now don't answer it. */
-		mg_button_flush_injected();
-		mg_led_set(MG_LED_UPDATE_PROMPT, true);
+		/* Armed and shown on the app work queue (prompt_arm_fn()). */
+		k_work_submit_to_queue(mg_app_wq(), &prompt_arm_work);
 		k_work_reschedule(&prompt_work, K_MSEC(MG_UPDATE_PROMPT_MS));
 		LOG_WRN("mg.ota: firmware update asked without the token proof: press the button "
 			"once within %d s to allow it", MG_UPDATE_PROMPT_MS / 1000);

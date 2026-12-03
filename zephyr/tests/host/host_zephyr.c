@@ -117,6 +117,10 @@ uint32_t k_uptime_get_32(void)
 
 int host_null_work_submits;
 
+bool host_work_stalled;
+static struct k_work *stalled[8];
+static int nstalled;
+
 int k_work_submit_to_queue(struct k_work_q *q, struct k_work *w)
 {
 	(void)q;
@@ -124,8 +128,29 @@ int k_work_submit_to_queue(struct k_work_q *q, struct k_work *w)
 		host_null_work_submits++;
 		return -EINVAL;
 	}
+	if (host_work_stalled) {
+		for (int i = 0; i < nstalled; i++) {
+			if (stalled[i] == w) {
+				return 0; /* already queued */
+			}
+		}
+		if (nstalled == (int)ARRAY_SIZE(stalled)) {
+			return -EBUSY;
+		}
+		stalled[nstalled++] = w;
+		return 1;
+	}
 	w->handler(w);
 	return 1;
+}
+
+void host_work_resume(void)
+{
+	host_work_stalled = false;
+	for (int i = 0; i < nstalled; i++) {
+		stalled[i]->handler(stalled[i]);
+	}
+	nstalled = 0;
 }
 
 int k_msgq_put(struct k_msgq *q, const void *data, k_timeout_t timeout)
@@ -455,12 +480,17 @@ void mg_ble_refresh_advertising(void)
 int host_proof_challenges; /* mg_core_proof_challenge */
 
 /* mg_button.c's, where a test links it (test_button): the prompts arm the
- * button's queue here. */
-int host_button_flushes;
-__attribute__((weak)) void mg_button_flush_injected(void)
+ * button here. */
+int host_button_arms;
+__attribute__((weak)) void mg_button_arm_prompt(void)
 {
-	host_button_flushes++;
+	host_button_arms++;
 }
+
+#if defined(HOST_SW0)
+int host_sw0_level; /* the button's pin (shim/zephyr/drivers/gpio.h) */
+int host_sw0_configures;
+#endif
 
 int host_proof_results; /* mg_core_proof_result */
 void mg_core_proof_result(bool matched)

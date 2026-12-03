@@ -1782,10 +1782,11 @@ static void test_unreadable_resetup_refused(void)
 	CHECK(mg_setup_store_erase() == 0);
 }
 
-extern int host_button_flushes;
+extern int host_button_arms;
 
-/* A press that began before the prompt armed (queued or down then: the core
- * passes after_arm false) never confirms it: the prompt takes it, and its
+/* A press from before the prompt armed (queued before it, or down then with
+ * no release since: the core passes after_arm false) never confirms it: the
+ * prompt takes it, and its
  * release; the next press confirms. On a gadget that isn't set up, with
  * setup mode off and on, and on a set-up gadget's re-setup in setup mode. */
 static void test_press_before_prompt_never_confirms(void)
@@ -1795,7 +1796,7 @@ static void test_press_before_prompt_never_confirms(void)
 
 	printf("  setup: a press from before the prompt never confirms it\n");
 	for (int i = 0; i < 3; i++) {
-		int flushes;
+		int arms;
 
 		host_setup_mode = i > 0;
 		if (i < 2) {
@@ -1805,11 +1806,11 @@ static void test_press_before_prompt_never_confirms(void)
 			CHECK(mg_setup_store_complete());
 		}
 		app_ctr = dev_ctr = 0;
-		flushes = host_button_flushes;
+		arms = host_button_arms;
 		stop_at_prompt = true;
 		handshake();
 		stop_at_prompt = false;
-		CHECK(host_button_flushes == flushes + 1); /* the prompt armed the queue */
+		CHECK(host_button_arms == arms + 1); /* the prompt armed the button */
 		/* The press down when it armed, then its release (the core sends
 		 * setup nothing for a release). */
 		CHECK(mg_setup_button_at(true, false));

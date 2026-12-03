@@ -469,13 +469,20 @@ statuses, `link_pairing.c` session, `app.c` phases):
   very fast (50/50), and 3 quick blinks follow `auth_ok`. A first setup and
   a re-setup (**setting a set-up gadget up again**) are confirmed alike, by
   ONE press of the button: no hold, no press time (host
-  `test_resetup_one_press`, BabbleSim `setup`), but only a press that began
-  after the prompt armed: arming it marks the button's queue
-  (`mg_button_flush_injected()`), and a press queued or down then (a
-  debounced press that began before it, `mg_input_after_arm()`) is taken by
-  the prompt with its release and confirms nothing, set up or not, in setup
-  mode or not; the next press confirms (`mg_setup_button_at()`, host
-  `test_press_before_prompt_never_confirms`). On release
+  `test_resetup_one_press`, BabbleSim `setup`), but only a press after the
+  prompt armed. Arming it (`mg_button_arm_prompt()`, on the app work queue)
+  marks the button's queue and reads the button's pin (read only, never
+  configured; a board without sw0 reads up, a failed read down); a real
+  press counts only if it was queued after the mark with the button seen up
+  since: up at the arm, or a real release queued after the mark
+  (`mg_input_after_arm()`). No time is compared: when an event is reported
+  says nothing of when its press began. gpio-keys queues each edge right
+  after the pin read that found it (`CONFIG_INPUT_MODE_SYNCHRONOUS`, a build
+  check in `mg_button.c`), so a press queued after the mark was seen down
+  after it. A press queued before the arm, or held down through it, is
+  taken by the prompt with its release and confirms nothing, set up or not,
+  in setup mode or not; the next press confirms (`mg_setup_button_at()`,
+  host `test_press_before_prompt_never_confirms`, `test_button_sw0`). On release
   builds only the button's own press confirms, set up or not, in setup mode
   or not: an injected one (the USB console's `d`) is taken by the prompt,
   never push-to-talk, and confirms nothing (`mg_setup_button(real)`, host
@@ -1196,8 +1203,10 @@ against Zephyr's MCUmgr):
   (failed boots, a crash guard) has no way to prompt: on a release build
   its update writes get 11, never asked, set up or not
   (`mg_ota_smp_closed()`); reads stay open, and the way back is the
-  button's SAFE or SWD. Only a press queued after the prompt started
-  counts; the prompt (and its light) ends with its link; a setup's commit
+  button's SAFE or SWD. Only a press after the prompt armed counts, by
+  Link setup's rule (above); the arm and the light come on together on the
+  app work queue, where presses are taken; the prompt (and its light) ends
+  with its link; a setup's commit
   and Forget (`mg_setup_store_erased()`) drop the prompt, the binding, the
   covered change and the transfer the link's proof started (its proof ends
   with the token; the wired console's arm stays); the prompt's blink never covers the
@@ -1233,8 +1242,9 @@ against Zephyr's MCUmgr):
   `test_update_window`, `test_update_vectors`; smp_link's `--release`
   plays the release rule in `Gate`, `CarryOn`, `Owner`, `SourceGen`). A
   board with a dedicated update key (`CONFIG_MG_UPDATE_KEY`, off by
-  default) answers the prompt with one press of it; the XIAO's one key is
-  its talk key. The XIAO has no streams to it (no speaker or display), so
+  default) answers the prompt with one press of it, by the talk button's
+  rules (queued with its events; the key read at the arm with
+  `mg_board_update_key_down()`); the XIAO's one key is its talk key. The XIAO has no streams to it (no speaker or display), so
   the rule that they need the proof has nothing to gate here. A malformed
   MCUmgr hook argument fails closed (11).
 - **The capture light is on before the mic starts**: the audio thread sets
@@ -1251,7 +1261,8 @@ against Zephyr's MCUmgr):
   removes that trigger in Zephyr's nRF GPIO driver (every press after it is
   lost), so the boot reads (`mg_button_held_at_boot()`, the boot hold,
   `mg_power_boot_gate()`) configure it only on a board where gpio-keys
-  doesn't own it (`MG_SW0_GPIO_KEYS`); System OFF's wake arm, right before
+  doesn't own it (`MG_SW0_GPIO_KEYS`), a confirm prompt's arm only reads it
+  (`mg_button_arm_prompt()`); System OFF's wake arm, right before
   power-off, is the one exception. `tools/check_button_pin.py` (host
   run.py) fails any other reconfigure. gpio-keys reports edges from boot,
   so button events count only from `mg_button_init()`, once the core, the
@@ -2149,6 +2160,7 @@ use none of them:
 | `mg_board_sdk_token()` with `CONFIG_MG_SDK_TOKEN_BOARD` | the owner's SDK token from the board's loader, under the token slot's rules (at most 127 characters, only its length logged) | none: a board that picks the option defines it |
 | `mg_audio_src_start/read/stop()` with `CONFIG_MG_AUDIO_SRC_BOARD` | the board's own microphone front end (`src/mg_audio.h`) | none: likewise |
 | `mg_board_smp_write_allowed(group, id)` with `CONFIG_MG_SMP_GATE_BOARD` | the board's say on each SMP write, after the token-proof gate (Firmware updates, above) | none: likewise |
+| `mg_board_update_key_down()` with `CONFIG_MG_UPDATE_KEY` | the update key read directly at a confirm prompt's arm (true if down or unreadable): a press of it counts only with the key seen up after the arm | none: likewise |
 | `mg_board_smp_gate_defers(group, id, op)` with `CONFIG_MG_SMP_GATE_BOARD` | true: the token-proof gate leaves that request to the board without the proof (writes still meet `mg_board_smp_write_allowed()`) | false |
 
 With `CONFIG_MG_TAP_TO_TALK` a talk button that can't be held starts and

@@ -816,9 +816,10 @@ static void handle_client_finished(const struct mg_json_obj *o)
 		return;
 	}
 	s.armed = true;
-	/* A press already queued or down now is from before the prompt: it
-	 * never confirms it (mg_input_after_arm(), mg_setup_button_at()). */
-	mg_button_flush_injected();
+	/* A press already queued, or the button down now, is from before the
+	 * prompt: it never confirms it; a press counts once the button has been
+	 * seen up since (mg_input_after_arm(), mg_setup_button_at()). */
+	mg_button_arm_prompt();
 	takeover = false;
 	prompt_conn = mg_transport_conn_gen();
 	mg_led_set(MG_LED_PAIR_PENDING, true);
@@ -850,8 +851,8 @@ static void confirm_now(void)
 
 /* One press confirms a first setup and a re-setup alike, whatever made it
  * (the button, or scripted input): no hold, no press time; but only a press
- * that began after the prompt was armed (after_arm). While the prompt waits,
- * a press is never push-to-talk. */
+ * after the prompt armed (after_arm: queued after the arm, the button seen up
+ * since). While the prompt waits, a press is never push-to-talk. */
 bool mg_setup_button_at(bool real, bool after_arm)
 {
 	if (takeover) {
@@ -883,10 +884,10 @@ bool mg_setup_button_at(bool real, bool after_arm)
 		return true;
 	}
 	if (!after_arm) {
-		/* Queued or down when the prompt armed (a debounced press that
-		 * began before it): it confirms nothing, set up or not, in setup
-		 * mode or not; the prompt takes it (and its release), and the
-		 * next press confirms. */
+		/* Queued before the prompt armed, or the button down since
+		 * before it with no release after: it confirms nothing, set up
+		 * or not, in setup mode or not; the prompt takes it (and its
+		 * release), and the next press confirms. */
 		LOG_INF("setup: a press from before the prompt doesn't confirm it");
 		return true;
 	}

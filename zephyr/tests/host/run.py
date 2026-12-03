@@ -38,7 +38,10 @@ UBSan, and runs them:
   test_setup_board   ... and with the token from the board
                      (CONFIG_MG_SDK_TOKEN_BOARD), the board's setup-state hook
   test_button        the button's events (src/mg_button.c): an edge before the
-                     core is up is dropped, then each reaches it in order
+                     core is up is dropped, then each reaches it in order; a
+                     confirm prompt's arm on a board without sw0
+  test_button_sw0    ... on a board with sw0 and an update key: a press counts
+                     for a prompt only with its key seen up after it armed
   test_gadget        the gadget basics: clock,
                      low battery, boot record, output hold
   test_smp_gate      CONFIG_MG_SMP_GATE_BOARD's gate (src/mg_smp_gate.c) on
@@ -160,6 +163,9 @@ def main():
             # The button's events from boot: none before the core is up.
             "test_button": [str(HERE / "test_button.c"), str(HERE / "host_zephyr.c"),
                             str(SRC / "mg_button.c")],
+            # ... and on a board with sw0 and an update key, whose pins the test sets.
+            "test_button_sw0": [str(HERE / "test_button.c"), str(HERE / "host_zephyr.c"),
+                                str(SRC / "mg_button.c")],
             "test_smp_gate": [str(HERE / "test_smp_gate.c"), str(HERE / "host_zephyr.c"),
                               str(SRC / "mg_smp_gate.c")],
             # ... and that build's reassembly wraps, in smp_bt's order.
@@ -186,7 +192,8 @@ def main():
         tests["test_setup_board"] = tests["test_setup"]
         # Forget's clear only sealed (CONFIG_MG_SESSION_SEALED_CLEAR, off by default).
         tests["test_sealed_clear"] = tests["test_vm_session"]
-        extra = {"test_smp_req_gen": ["-DCONFIG_MCUMGR_TRANSPORT_REASSEMBLY=1",
+        extra = {"test_button_sw0": ["-DHOST_SW0=1", "-DCONFIG_MG_UPDATE_KEY=1"],
+                 "test_smp_req_gen": ["-DCONFIG_MCUMGR_TRANSPORT_REASSEMBLY=1",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_USER_DATA_SIZE=24",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_MIN_USER_DATA_SIZE=8"],
                  "test_vm_session": ["-DCONFIG_MG_VM_SESSION=1",

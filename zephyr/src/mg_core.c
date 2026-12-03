@@ -134,12 +134,20 @@ void mg_core_wake_word(void)
 
 #if defined(CONFIG_MG_DFU) && defined(CONFIG_MG_UPDATE_KEY)
 /* A board's dedicated update key answers the update prompt with one press,
- * like the talk button (no hold, nothing pre-armed). A board with one calls
- * mg_core_update_key() from its key's input callback. */
+ * like the talk button (no hold) and by its rules: a press after the prompt
+ * armed (after_arm, mg_button.c), while the LED shows the update cue and no
+ * setup confirm is pending. A board with one calls mg_core_update_key() from
+ * its key's input callback. */
 void mg_core_update_key(bool pressed, bool real)
 {
-	if (pressed) {
-		(void)mg_ota_prompt_take(real, MG_INJECTED_COUNTS);
+	mg_button_update_key(pressed, real);
+}
+
+void mg_core_update_key_ev(bool pressed, bool real, bool after_arm)
+{
+	if (pressed && after_arm && !mg_setup_confirm_pending() && mg_led_update_cue_showing() &&
+	    mg_ota_prompt_take(real, MG_INJECTED_COUNTS)) {
+		LOG_INF("update key confirmed the firmware update");
 	}
 }
 #endif
@@ -1326,10 +1334,11 @@ static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm)
 		return;
 	}
 	/* One press answers the update prompt (ours, or a board's own), in
-	 * SAFE too. Only a press queued after the prompt was armed counts
-	 * (after_arm, mg_button.c), and only while the LED shows the update cue:
-	 * a pending setup confirm takes the press first, so a setup-prompt press
-	 * never approves a hidden update. */
+	 * SAFE too. Only a press after the prompt armed counts (after_arm,
+	 * mg_button.c), and only while the LED shows the update cue, which
+	 * comes on with the arm on this work queue (mg_ota.c): a pending setup
+	 * confirm takes the press first, so a setup-prompt press never approves
+	 * a hidden update. */
 	if (pressed && after_arm && !mg_setup_confirm_pending() && mg_led_update_cue_showing() && (
 #if defined(CONFIG_MG_DFU)
 			       mg_ota_prompt_take(real, MG_INJECTED_COUNTS) ||

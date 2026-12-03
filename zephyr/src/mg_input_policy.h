@@ -17,10 +17,11 @@
 /* Real presses vs injected input: whether a press came from the button's
  * GPIO is set at the source (mg_button.c's input callback) and travels with
  * that event, never read from a shared "last input" variable. What follows
- * serves both confirm prompts (Link setup's and the update's): a press counts
- * only once it was queued after the prompt was armed. The
+ * serves both confirm prompts (Link setup's and the update's): an event
+ * counts for a prompt only if it was queued after the prompt armed, and the
+ * button's own press only if the button was seen up after the arm. The
  * boot's holds (SAFE, reset) read the GPIO directly and have no injection
- * path. Host test_input_policy. */
+ * path. Host test_press_bound, test_button_sw0. */
 
 #ifndef MG_INPUT_POLICY_H
 #define MG_INPUT_POLICY_H
@@ -28,19 +29,35 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Whether a button event came after the prompt was armed: queued after it
- * (seq_after), and for the real button's press one that began after it. The
- * press's time is taken at the input callback, which a debouncing driver
- * calls debounce_ms after the edge (gpio-keys), so a press that began just
- * before the prompt reaches the callback after it; such a press doesn't count
- * (as the ESP32 bounds a press). */
-static inline bool mg_input_after_arm(bool seq_after, bool real, bool pressed, uint32_t t_ms,
-				      uint32_t armed_ms, uint32_t debounce_ms)
+/* A prompt's arm (mg_button_arm_prompt()): seq, the first sequence number
+ * queued after it; held, the button read down at the arm (or couldn't be
+ * read): down from before the prompt, so no real press counts until a real
+ * release queued after the arm shows it came up. */
+struct mg_input_arm {
+	uint32_t seq;
+	bool held;
+};
+
+/* Whether a button event, taken out of the queue in order, came after the
+ * prompt armed: queued after the arm, and for the real button's press, with
+ * the button seen up since (at the arm, or by a real release queued after
+ * it; that release clears held). When an event is reported says nothing of
+ * when its press began, so no time is compared. Injected events go by their
+ * order alone. */
+static inline bool mg_input_after_arm(struct mg_input_arm *a, uint32_t seq, bool real,
+				      bool pressed)
 {
-	if (!seq_after) {
-		return false;
+	if ((int32_t)(seq - a->seq) < 0) {
+		return false; /* queued before the prompt */
 	}
-	return !(real && pressed) || (int32_t)(t_ms - armed_ms) >= (int32_t)debounce_ms;
+	if (!real) {
+		return true;
+	}
+	if (!pressed) {
+		a->held = false; /* the button came up after the arm */
+		return true;
+	}
+	return !a->held;
 }
 
 /* At the queue's exit: injected events queued before the prompt are dropped;

@@ -1713,17 +1713,33 @@ static void test_starving_recovers(void)
 	CHECK(!mg_health_starving_after(false, false));
 }
 
-/* A real press counts after the prompt only if it began after it (its
- * callback time less the debounce). */
+/* A press counts for a prompt only if it was queued after the arm and the
+ * button was seen up since (at the arm, or by a real release queued after
+ * it); injected events go by their order. No time decides it. */
 static void test_press_bound(void)
 {
-	printf("  press bound: a press that began before the prompt doesn't count\n");
-	CHECK(!mg_input_after_arm(false, true, true, 2000, 1000, 30)); /* queued before */
-	CHECK(!mg_input_after_arm(true, true, true, 1010, 1000, 30));  /* edge before the prompt */
-	CHECK(mg_input_after_arm(true, true, true, 1030, 1000, 30));   /* began at the prompt */
-	CHECK(mg_input_after_arm(true, true, false, 1005, 1000, 30));  /* a release: by order */
-	CHECK(mg_input_after_arm(true, false, true, 1001, 1000, 30));  /* injected: by order */
-	CHECK(mg_input_after_arm(true, true, true, 5, 0xfffffff0u, 20)); /* across the wrap */
+	struct mg_input_arm a = {.seq = 10, .held = false};
+
+	printf("  press bound: a press counts only with the button seen up after the prompt\n");
+	CHECK(!mg_input_after_arm(&a, 9, true, true));  /* queued before */
+	CHECK(mg_input_after_arm(&a, 10, true, true));  /* up at the arm, pressed after */
+	CHECK(mg_input_after_arm(&a, 11, false, true)); /* injected: by order */
+	CHECK(!mg_input_after_arm(&a, 9, false, true));
+	/* Down at the arm: its press, however late it's reported, doesn't
+	 * count; a release queued before the arm, or an injected one, shows
+	 * nothing; the real release after it does, and the next press counts. */
+	a = (struct mg_input_arm){.seq = 10, .held = true};
+	CHECK(!mg_input_after_arm(&a, 10, true, true));
+	CHECK(!mg_input_after_arm(&a, 9, true, false));
+	CHECK(mg_input_after_arm(&a, 11, false, false));
+	CHECK(!mg_input_after_arm(&a, 12, true, true));
+	CHECK(mg_input_after_arm(&a, 13, false, true)); /* injected: by order, as before */
+	CHECK(mg_input_after_arm(&a, 14, true, false));
+	CHECK(mg_input_after_arm(&a, 15, true, true));
+	/* Across the sequence's wrap. */
+	a = (struct mg_input_arm){.seq = 0xfffffffeu, .held = false};
+	CHECK(mg_input_after_arm(&a, 1, true, true));
+	CHECK(!mg_input_after_arm(&a, 0xfffffffdu, true, true));
 }
 
 /* A central's traffic never holds the app work queue long enough to starve

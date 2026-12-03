@@ -229,7 +229,7 @@ bool mg_audio_last_turn_silent(void)
 	return fake_audio_last_silent;
 }
 
-int fake_button_flushes;
+int fake_button_arms;
 /* A board's update prompt (mg_board_press_take, the real core's route):
  * this many presses answer it. */
 int fake_board_prompt_presses;
@@ -243,9 +243,9 @@ bool mg_board_press_take(bool real, bool injected_counts)
 	return false;
 }
 
-void mg_button_flush_injected(void)
+void mg_button_arm_prompt(void)
 {
-	fake_button_flushes++;
+	fake_button_arms++;
 }
 
 void mg_transport_disconnect(void)

@@ -70,7 +70,7 @@ void mg_health_peer_bound_clear(const char *why)
 	ARG_UNUSED(why);
 }
 
-void mg_button_flush_injected(void)
+void mg_button_arm_prompt(void)
 {
 }
 

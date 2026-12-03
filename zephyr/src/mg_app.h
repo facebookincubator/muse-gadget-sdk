@@ -97,8 +97,15 @@ uint32_t mg_board_reset_cause(uint32_t hw);
  * default): true if the board's own prompt took it (a board whose update
  * goes through its own loader, with its own one-press confirm), and then
  * it's never push-to-talk and its release is swallowed. real: the button's
- * GPIO; injected_counts: this build takes an injected press. In SAFE too. */
+ * GPIO; injected_counts: this build takes an injected press. In SAFE too.
+ * The board's prompt arms the button when it starts (mg_button_arm_prompt(),
+ * on the app work queue), so only a press after that reaches it. */
 bool mg_board_press_take(bool real, bool injected_counts);
+/* CONFIG_MG_UPDATE_KEY: the board's update key is down, read directly at a
+ * confirm prompt's arm (mg_button.c; never reconfiguring a pin its input
+ * driver owns), true if it can't tell. On the app work queue; never waits.
+ * No default: a board that picks that option must define it. */
+bool mg_board_update_key_down(void);
 /* The board's own update path is live on this connection (weak, false): its
  * transfer moving, or a press admitted it, never its prompt alone
  * (mg_reach_update_live()); the link then counts as reachable

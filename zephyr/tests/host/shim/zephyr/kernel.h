@@ -59,8 +59,9 @@ int64_t k_uptime_get(void);
 uint32_t k_uptime_get_32(void);
 
 /* Work items: a submitted item runs at once (the queue's thread, here the
- * caller); one without a handler is counted and never run, as an item that
- * was never initialized would fault on the target. */
+ * caller), or, while host_work_stalled, when host_work_resume() runs it (a
+ * busy queue); one without a handler is counted and never run, as an item
+ * that was never initialized would fault on the target. */
 #define K_WORK_DEFINE(name, fn) struct k_work name = {.handler = (fn)}
 static inline void k_work_init(struct k_work *w, k_work_handler_t handler)
 {
@@ -68,6 +69,8 @@ static inline void k_work_init(struct k_work *w, k_work_handler_t handler)
 }
 int k_work_submit_to_queue(struct k_work_q *q, struct k_work *w);
 extern int host_null_work_submits;
+extern bool host_work_stalled;
+void host_work_resume(void);
 
 /* Message queues: a fixed ring of fixed-size messages. */
 struct k_msgq {

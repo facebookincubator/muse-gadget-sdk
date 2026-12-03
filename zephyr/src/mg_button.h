@@ -36,8 +36,16 @@ bool mg_button_held_at_boot(void);
 	 DT_NODE_HAS_COMPAT(DT_PARENT(DT_ALIAS(sw0)), gpio_keys))
 /* Feeds a press or release as if it came from the button (tests). */
 void mg_button_inject(bool pressed);
-/* A confirm prompt was armed: events queued before now count as before it
- * (injected ones are dropped as they come out of the queue). */
-void mg_button_flush_injected(void);
+/* CONFIG_MG_UPDATE_KEY: the board's update key pressed or released
+ * (mg_core_update_key()): queued in order with the talk button's events and
+ * held to the same rule at a prompt, its pin read by
+ * mg_board_update_key_down(); handed back on the app work queue
+ * (mg_core_update_key_ev()). */
+void mg_button_update_key(bool pressed, bool real);
+/* A confirm prompt was armed (on the app work queue only): events queued
+ * before now count as before it (injected ones are dropped as they come out
+ * of the queue), and the button's pin is read (never configured): if it's
+ * down, no real press counts until its release is queued. */
+void mg_button_arm_prompt(void);
 
 #endif

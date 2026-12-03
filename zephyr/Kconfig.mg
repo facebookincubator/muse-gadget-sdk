@@ -764,7 +764,10 @@ config MG_UPDATE_KEY
 	  proof) takes one press of the talk button; a board with a dedicated
 	  update key can answer it with that key instead, one press. Off by
 	  default: the XIAO has one key, its talk key. A board with such a key
-	  turns this on and calls mg_core_update_key() from its input callback.
+	  turns this on, calls mg_core_update_key() from its input callback
+	  and defines mg_board_update_key_down() (the key read directly, for a
+	  confirm prompt's arm: a press counts only with the key seen up after
+	  the prompt armed).
 
 config MG_AUTOMATION
 	bool "Automation tools (bench and CI builds; off in release builds)"

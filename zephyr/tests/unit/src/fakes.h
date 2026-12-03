@@ -85,8 +85,8 @@ const struct fake_note *fake_find(uint8_t ch, uint8_t cmd, int nth);
 int fake_count(uint8_t ch, uint8_t cmd);
 /* Connects and subscribes the characteristics a session needs. */
 void fake_connect(void);
-/* mg_button_flush_injected() calls (mg_core.c's confirm-arming hook). */
-extern int fake_button_flushes;
+/* mg_button_arm_prompt() calls (the confirm prompts' arming hook). */
+extern int fake_button_arms;
 extern int fake_board_prompt_presses;
 /* settings, queue, core and session, once. */
 void fake_init_once(void);
