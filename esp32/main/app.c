@@ -54,6 +54,7 @@
 #endif
 #include "token_fp.h"
 #include "config_store.h"
+#include "owner_data.h"
 #if CONFIG_MUSE_PIXEL_AVATAR
 #include "muse_pixel_avatar.h"
 #endif
@@ -840,14 +841,13 @@ static void owner_wipe_retire(void) {
 }
 
 // A committed owner change also forgets what the last owner kept beside the pairing, as an unpair or a reset does:
-// their apps, the phones bonded over BLE and the hand-set Muse server, VM and token. Never on a rollback.
+// their apps, files and clips, the phones bonded over BLE and the hand-set Muse server, VM and token. Never on a
+// rollback.
 // keep_phone (the commit): the phone that just set the gadget up keeps its bond, the earlier phones' bonds go;
 // if it can't be told apart, every bond goes. False: the hand-set Muse server/token wasn't erased, so the owner
 // change isn't clean and its mark stays (the next boot retries).
 static bool owner_change_forget(const char *why, bool keep_phone) {
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_forget_all();
-#endif
+    owner_data_forget(why);
     if (!keep_phone || !ble_server_forget_bonds_but_connected()) ble_server_forget_bonds();
 #if CONFIG_MUSE_ENABLED
     bool ok = muse_settings_forget_server();
@@ -1338,6 +1338,7 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
+    owner_data_forget(context);   // before the pairing's erase: the deferred unpair may not come before a restart
     if (!config_unpair()) {
         ESP_LOGE(TAG, "%s: pairing credential deletion could not be verified",
                  context);
@@ -2198,15 +2199,15 @@ static void finish_setup_reset_with_gate_held(void) {
     led_status_set_state(LED_STATE_UNPAIRED);
     ble_server_send_status("unpaired");
     link_pairing_reset();
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_forget_all();  // the next owner doesn't get the last one's apps
-#endif
 }
 
 static bool reset_setup_with_gate_held(const char *source,
                                        setup_reset_scope_t scope) {
     ESP_LOGI(TAG, "%s - reset setup", source);
     setup_stage_set("reset");
+    // The owner's apps, files and clips go on every build, recorded before the pairing's erase: a power cut between
+    // the two still wipes them (owner_data.h).
+    owner_data_forget(source);
     if (!setup_wipe_to_clean(scope)) {
         ESP_LOGE(TAG, "%s - setup deletion failed; reset aborted", source);
         ui_set_status("error_storage");
@@ -2665,6 +2666,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     // gate stays reserved across the worker handoff, so no setup writer can
     // recreate credentials before the delayed disconnect and reboot.
     if (action == WS_CONTROL_UNPAIR) {
+        owner_data_forget("server unpair");   // before the pairing's erase, as a reset does
         if (!clear_setup_credentials(SETUP_RESET_KEEP_WIFI)) {
             operation_gate_give();
             free_ws_control_args(args);
@@ -2677,10 +2679,6 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
             free_ws_control_args(args);
             return command_error("storage_error", "failed to clear the Muse server token");
         }
-#if CONFIG_MUSE_WASM_APPS
-        // Now, not after the worker's disconnect: a failed start below reboots first.
-        muse_apps_forget_all();
-#endif
     }
 
     if (xTaskCreate(ws_control_task, "ws_control", 8192, args, 4, NULL)
@@ -4046,6 +4044,7 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     if (partial) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d); clearing for a fresh setup",
                  setup_complete, have_key);
+        if (setup_complete) owner_data_forget("set up with no proof key");   // it had an owner
         if (!config_clear_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
@@ -4238,6 +4237,7 @@ void app_run(void) {
 
     config_store_init();
     muse_boot_mark("nvs");
+    owner_data_resume();   // the last owner's partitions, if a restart or power cut stopped their wipe
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // A re-provisioning cut short by a power loss left the old setup aside:
     // put it back before anything reads the setup (with its clips).
@@ -4403,6 +4403,7 @@ void app_run(void) {
             // erasing them (config_unpair() erases the marker last). Finish it
             // so the device can pair again; Wi-Fi stays.
             ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
+            owner_data_forget("an unpair cut short");
             if (!config_unpair()) {
                 ESP_LOGE(TAG, "setup deletion could not be verified");
             }
@@ -4412,6 +4413,7 @@ void app_run(void) {
             // pairing refused once setup is done, the device would be stuck,
             // so start over and let the app pair it again.
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
+            owner_data_forget("no saved Wi-Fi");
             if (!config_unpair()) {
                 ESP_LOGE(TAG, "setup deletion could not be verified");
             }
@@ -4425,6 +4427,7 @@ void app_run(void) {
     // run_ble_standalone() does for the BLE-only gadget).
     if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
         ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
+        owner_data_forget("set up with no proof key");
         if (!config_clear_setup()) {
             ESP_LOGE(TAG, "setup deletion could not be verified");
         }

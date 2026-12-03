@@ -299,6 +299,15 @@ static void passcode_forget(const char *why) { (void)why; }
 // hand (forget_owner_links in app.c, its own test test_link_reset_forgets_pairings.py): counted here.
 static int s_owner_forgets;
 static bool forget_owner_links(void) { s_owner_forgets++; return true; }
+// And the owner's apps, files and clips on every build (main/owner_data.c, its own test test_owner_data.py): asked
+// for before the pairing's erase, so a power cut between them still wipes them.
+static int s_owner_wipes;
+static bool s_wipe_asked_paired;
+static void owner_data_forget(const char *why) {
+    (void)why;
+    s_owner_wipes++;
+    s_wipe_asked_paired = has("refresh_token");
+}
 static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false; }
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
@@ -350,7 +359,7 @@ static void reset_counters(void) {
     s_fetches = s_refreshes = s_mints = s_connects = 0;
     s_windows_opened = s_restarts = s_disconnects = s_finished_resets = 0;
     s_ble_disconnects = s_tasks_started = 0;
-    s_owner_forgets = 0;
+    s_owner_forgets = s_owner_wipes = 0;
 }
 
 static void paired_device(void) {
@@ -421,11 +430,13 @@ static void revoked_refresh_unpairs_but_keeps_wifi(void) {
     CHECK(atomic_load(&s_unpair_pending), "unpair not handed to the app task");
     CHECK(!atomic_load(&s_setup_reset_pending), "a revoked token asked for a factory reset");
     CHECK(!strcmp(s_status, "auth_failed"), "status=%s", s_status);
+    CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "a revoked token's unpair kept the owner's apps and files");
 
     app_tick();
     CHECK(s_disconnects == 1 && s_finished_resets == 1 && s_restarts == 1,
           "deferred unpair did not reset and restart");
     CHECK(s_owner_forgets == 1, "deferred unpair kept the bonds and Muse settings");
+    CHECK(s_owner_wipes == 2, "deferred unpair kept the owner's apps and files");
     expect_pairing_gone("deferred unpair");
     expect_wifi_kept("deferred unpair");
 
@@ -667,6 +678,7 @@ static void explicit_unpairs_keep_wifi(void) {
     on_unpair();
     CHECK(s_disconnects == 1 && s_finished_resets == 1, "BLE unpair did not reset");
     CHECK(s_owner_forgets == 1, "BLE unpair kept the bonds and Muse settings");
+    CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "BLE unpair kept the owner's apps and files");
     expect_pairing_gone("BLE unpair");
     expect_wifi_kept("BLE unpair");
 
@@ -674,6 +686,7 @@ static void explicit_unpairs_keep_wifi(void) {
     ws_unpaired_task(NULL);
     CHECK(s_restarts == 1, "node.unpaired did not restart");
     CHECK(s_owner_forgets == 1, "node.unpaired kept the bonds and Muse settings");
+    CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "node.unpaired kept the owner's apps and files");
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
 
@@ -687,6 +700,7 @@ static void explicit_unpairs_keep_wifi(void) {
     paired_device();
     CHECK(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI), "setup failure cleanup");
     CHECK(s_owner_forgets == 0, "a failed setup's clean-up forgot the bonds");
+    CHECK(s_owner_wipes == 0, "a failed setup's clean-up wiped the owner's apps and files");
     expect_pairing_gone("setup failure");
     expect_wifi_kept("setup failure");
 }
@@ -697,6 +711,7 @@ static void user_factory_reset_forgets_wifi(void) {
     on_button_long_press();
     CHECK(s_restarts == 1 && s_finished_resets == 1, "5 s hold did not reset");
     CHECK(s_owner_forgets == 1, "5 s hold kept the bonds and Muse settings");
+    CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "5 s hold kept the owner's apps and files");
     expect_pairing_gone("5 s hold");
     expect_wifi_gone("5 s hold");
 
@@ -704,6 +719,7 @@ static void user_factory_reset_forgets_wifi(void) {
     app_reset_setup_async();
     CHECK(s_restarts == 1, "Muse menu reset did not restart");
     CHECK(s_owner_forgets == 1, "Muse menu reset kept the bonds and Muse settings");
+    CHECK(s_owner_wipes == 1, "Muse menu reset kept the owner's apps and files");
     expect_pairing_gone("Muse menu reset");
     expect_wifi_gone("Muse menu reset");
 
@@ -716,6 +732,7 @@ static void user_factory_reset_forgets_wifi(void) {
     app_tick();
     CHECK(s_restarts == 1, "deferred reset did not restart");
     CHECK(s_owner_forgets == 1, "deferred reset kept the bonds and Muse settings");
+    CHECK(s_owner_wipes == 1, "deferred reset kept the owner's apps and files");
     expect_pairing_gone("deferred Muse menu reset");
     expect_wifi_gone("deferred Muse menu reset");
 
@@ -748,9 +765,11 @@ static void reboot_handles_each_state(void) {
     // After an unpair: Wi-Fi only. Boot keeps it and opens pairing.
     paired_device();
     CHECK(clear_setup_credentials(SETUP_RESET_KEEP_WIFI), "unpair");
+    s_owner_wipes = 0;
     boot();
     CHECK(!s_boot_setup_complete && !s_boot_provisioned && s_windows_opened == 1,
           "unpaired boot state");
+    CHECK(s_owner_wipes == 0, "an unpaired boot asked for another wipe");
     expect_wifi_kept("reboot after unpair");
     CHECK(!s_base_url[0], "endpoints restored without pairing");
 
@@ -758,8 +777,10 @@ static void reboot_handles_each_state(void) {
     // only the marker: boot finishes the unpair, so pairing is possible again.
     paired_device();
     CHECK(config_clear_pairing(), "fixture");
+    s_owner_wipes = 0;
     boot();
     CHECK(!s_boot_setup_complete && !has("setup_complete"), "stuck paired without credentials");
+    CHECK(s_owner_wipes == 1, "an unpair cut short kept the owner's apps and files");
     expect_wifi_kept("interrupted unpair");
 
     // A half-written pair (tokens, no Wi-Fi, no marker) is cleared.
@@ -768,19 +789,24 @@ static void reboot_handles_each_state(void) {
         config_erase_key(WIFI_KEYS[i]);
     }
     CHECK(config_clear_setup_complete(), "fixture");
+    s_owner_wipes = 0;
     boot();
     CHECK(!s_boot_provisioned && !has("access_token"), "half-written pair kept");
+    CHECK(s_owner_wipes == 0, "a setup that never finished had no owner to wipe for");
 
     // Muse forgot its only network after pairing: unpair so it can pair again.
     paired_device();
     CHECK(config_erase_key("ssid"), "fixture");
+    s_owner_wipes = 0;
     boot();
 #if WIFI_WITHOUT_PAIRING
     CHECK(!s_boot_setup_complete && !has("access_token") && !has("setup_complete"),
           "Muse without Wi-Fi stays stuck paired");
     CHECK(has("password") && has("wifi_others"), "unpair erased Wi-Fi keys");
+    CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "unpaired without Wi-Fi, the owner's apps and files kept");
 #else
     CHECK(s_boot_setup_complete && has("access_token"), "Link without saved Wi-Fi unpaired");
+    CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");
 #endif
 }
 

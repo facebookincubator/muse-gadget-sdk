@@ -326,6 +326,9 @@ static bool owner_change_forget(const char *why, bool keep_phone) {
     return !owner_forget_fails;
 }
 static void owner_wipe_retire(void) { if (s_owner_wipe_retire) { s_owner_wipe_retire = false; config_erase_key(OWNER_WIPE_KEY); } }
+/* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
+static int owner_wipes;
+static void owner_data_forget(const char *why) { (void)why; owner_wipes++; }
 
 @COMMIT@
 
@@ -352,7 +355,7 @@ static void reset(void) {
     fail_key = NULL;
     journal_fails = NULL;
     session_valid = true;
-    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = 0;
+    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owner_wipes = 0;
     owner_forget_fails = false;
     tokens_held = false;
     s_consumed_session = 0;   /* a fresh boot */
@@ -438,15 +441,16 @@ int main(void) {
     config_set_str("setup_complete", "1");
     config_set_str("mg_proof_k", "@K@");
     config_set_str("access_token", "a");
-    assert(standalone_boot() && count() == 3);
+    assert(standalone_boot() && count() == 3 && owner_wipes == 0);
     reset();
     config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
     config_set_str("access_token", "a");
     assert(!standalone_boot() && count() == 0);
+    assert(owner_wipes == 1);                    /* it had an owner: their apps, files and clips go */
     reset();
     config_set_str("setup_wifi", "skipped");     /* cut off midway */
     config_set_str("access_token", "a");
-    assert(!standalone_boot() && count() == 0);
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 0);
     reset();
     config_set_str("mg_proof_k", "@K@");
     assert(!standalone_boot() && count() == 0);

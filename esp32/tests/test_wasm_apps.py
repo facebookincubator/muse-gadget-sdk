@@ -251,9 +251,7 @@ class WasmAppsTest(unittest.TestCase):
         fields = [f[0] for f in json.loads(read("components/muse_apps/sdk/api/api.json"))["manifest"]["fields"]]
         for field in ["name", "title", "icon", "color"]:
             self.assertIn(field, fields)
-        # Unpairing removes the apps, and an install still downloading doesn't land after it.
-        self.assertIn("muse_apps_forget_all();",
-                      function(read("main/app.c"), "static void finish_setup_reset_with_gate_held("))
+        # An install still downloading doesn't land after an unpair (test_owner_data: every unpair asks the store).
         self.assertIn("forget_if_asked()", install)
         self.assertIn("muse_apps_flash_wipe(FILES_ROOT)", function(store, "static bool forget_if_asked("))
 
@@ -791,12 +789,11 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("s->type == GADGET_W_SLIDER && v ? GADGET_ERR_UNSUPPORTED : set_flag(o, LV_OBJ_FLAG_CHECKABLE, v);", ui)
 
     def test_unpair_records_the_apps_wipe_before_its_worker_starts(self):
-        """A worker that can't start reboots: the wipe must already be recorded."""
+        """A worker that can't start reboots: the wipe must already be recorded, before the pairing's erase."""
         app = read("main/app.c")
         unpair = app[app.index("if (action == WS_CONTROL_UNPAIR) {"):]
         unpair = unpair[:unpair.index('xTaskCreate(ws_control_task')]
-        self.assertIn("muse_apps_forget_all();", unpair)
-        self.assertLess(unpair.index("clear_setup_credentials("), unpair.index("muse_apps_forget_all();"))
+        self.assertLess(unpair.index("owner_data_forget("), unpair.index("clear_setup_credentials("))
 
     def test_a_wipe_root_that_cant_be_opened_isnt_wiped(self):
         sweep = function(read("components/muse_apps/muse_apps_flash.c"), "static bool sweep(")

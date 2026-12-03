@@ -9,6 +9,7 @@
  * limitations under the License.
  */
 #include "muse_avatar.h"
+#include "owner_data.h"
 #include "esp_littlefs.h"
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
@@ -21,6 +22,9 @@ static atomic_flag s_mount = ATOMIC_FLAG_INIT;
 /* Shared mount owner for avatar + Apps builds. Do not format existing data
  * after a failed mount. A blank partition is checked in full before format. */
 bool muse_avatar_files_mount(void) {
+#if !CONFIG_MUSE_WASM_APPS
+    if (owner_data_files_busy()) return false;   /* the last owner's files are being erased */
+#endif
     while (atomic_flag_test_and_set(&s_mount)) vTaskDelay(1);
     bool ok = esp_littlefs_mounted("files");
     if (!ok) {
