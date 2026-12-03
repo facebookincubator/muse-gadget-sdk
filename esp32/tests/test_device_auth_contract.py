@@ -24,7 +24,11 @@ binding.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -385,26 +389,6 @@ class AttestationWorkerTest(unittest.TestCase):
         self.assertNotIn("portMAX_DELAY", self.worker)
         self.assertIn("noise_device_key_attestation_verify_until(job_expired, job,", self.worker)
 
-    def test_the_caller_deletes_a_worker_only_after_it_has_logged(self) -> None:
-        # Deleting a task inside the logger would leave its lock held.
-        task = body(self.worker, "void attestation_task(void *arg) {")
-        self.assertLess(task.index("ESP_LOGI("),
-                        task.index("compare_exchange_strong(running, JOB_DONE)"))
-
-    def test_an_abandoned_worker_is_touched_only_while_it_cannot_be_reaped(self) -> None:
-        # Once the job is JOB_ABANDONED the worker may end and the timer task
-        # delete it, so the caller lowers it first. The worker in turn logs and
-        # frees before it hands itself to the timer task, which may delete it
-        # mid-call. The host fakes only delete a parked task, so neither
-        # ordering shows up there.
-        wait = body(self.worker, "extern \"C\" void noise_device_key_attestation_verify_on_worker(")
-        self.assertLess(wait.index("vTaskPrioritySet(worker,"),
-                        wait.index("compare_exchange_strong(running, JOB_ABANDONED)"))
-        task = body(self.worker, "void attestation_task(void *arg) {")
-        handoff = task.index("xTimerPendFunctionCall(reap_abandoned")
-        self.assertLess(task.index("ESP_LOGW("), handoff)
-        self.assertLess(task.index("heap_caps_free(job->bundle);"), handoff)
-
 
 class TrustedTimeTest(unittest.TestCase):
     """noise_device_key_time.c wires the floor policy in noise_device_key_time.h (host-tested in
@@ -454,6 +438,45 @@ class TrustedTimeTest(unittest.TestCase):
         self.assertLess(load, init.index("s_retaining = true;"))
         self.assertIn("esp_register_shutdown_handler(retain_floor_on_shutdown)", init)
         self.assertRegex(self.time, r"#define PERSIST_CHECK_US \(60LL \* 1000000\)")
+
+
+class BuildTimeFloorTest(unittest.TestCase):
+    """The component's CMake turns the build time (SOURCE_DATE_EPOCH when set) into the
+    unsigned floor noise_device_key_time.c compiles in."""
+
+    def floor(self, epoch: str) -> str:
+        if not shutil.which("cmake"):
+            self.skipTest("cmake required to evaluate the component's CMake")
+        component = ROOT / "components" / "noise_device_key_auth" / "CMakeLists.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            # The production CMakeLists with ESP-IDF's registration and target
+            # settings stubbed: only its source properties matter here.
+            (stage / "CMakeLists.txt").write_text('''cmake_minimum_required(VERSION 3.16)
+project(build_time_floor NONE)
+function(idf_build_get_property var)
+    set(${var} "" PARENT_SCOPE)
+endfunction()
+function(idf_component_register)
+    set(COMPONENT_LIB stub PARENT_SCOPE)
+endfunction()
+function(target_compile_features)
+endfunction()
+function(target_compile_options)
+endfunction()
+function(target_compile_definitions)
+endfunction()
+include("%s")
+get_source_file_property(defs noise_device_key_time.c COMPILE_DEFINITIONS)
+file(WRITE "${CMAKE_BINARY_DIR}/floor.txt" "${defs}")
+''' % component.as_posix())
+            subprocess.run(["cmake", "-S", str(stage), "-B", str(stage / "build")], check=True,
+                           capture_output=True, timeout=60, env={**os.environ, "SOURCE_DATE_EPOCH": epoch})
+            return (stage / "build" / "floor.txt").read_text()
+
+    def test_a_zero_epoch_gives_no_floor_instead_of_wrapping(self) -> None:
+        self.assertEqual(self.floor("0"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=0ULL")
+        self.assertEqual(self.floor("1790000000"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=1789913600ULL")
 
 
 class KconfigTest(unittest.TestCase):

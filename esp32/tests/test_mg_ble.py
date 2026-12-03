@@ -320,7 +320,8 @@ class MgBleTest(unittest.TestCase):
                              "PASS mute: a turn not kept and still held for the proof is discarded, nothing of it sent after the proof",
                              "PASS throughput test: a stalled link ends a run in 2 s",
                              "PASS throughput test open unproven on a set-up gadget, release and bench",
-                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data"):
+                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data",
+                             "PASS reply order: replies after kept in-line answers, long commands in their turn"):
                     self.assertIn(line, out)
                 # The held live turn: a press in the connect
                 # burst is held, SBC 16 kHz, and goes live once proven and ready; not by +3 s it's a valid

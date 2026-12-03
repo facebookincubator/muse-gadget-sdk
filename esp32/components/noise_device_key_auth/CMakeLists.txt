@@ -41,9 +41,13 @@ if(attestation_component)
 endif()
 
 # Time floor: the build time less a day for build-host clock skew. CMake takes
-# SOURCE_DATE_EPOCH when it is set, for reproducible builds.
+# SOURCE_DATE_EPOCH when it is set, for reproducible builds; one within a day of
+# 1970 (SOURCE_DATE_EPOCH=0) gives no build floor rather than wrapping below 0.
 string(TIMESTAMP noise_device_key_build_time "%s" UTC)
 math(EXPR noise_device_key_build_time_floor "${noise_device_key_build_time} - 86400")
+if(noise_device_key_build_time_floor LESS 0)
+    set(noise_device_key_build_time_floor 0)
+endif()
 set_source_files_properties("noise_device_key_time.c" PROPERTIES
     COMPILE_DEFINITIONS "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=${noise_device_key_build_time_floor}ULL")
 

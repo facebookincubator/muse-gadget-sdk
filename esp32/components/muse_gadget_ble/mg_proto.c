@@ -250,11 +250,11 @@ static bool ctlq_room(const mg_ctlq_t *q, unsigned recs, size_t bytes)
     return q->n + recs <= MG_CTLQ_MAX && (size_t)q->used + 2 * recs + bytes <= sizeof(q->buf);
 }
 
-/* An in-line command's answer (p->inl) the outbox can't take now: kept, in order (inlq). The last place is
- * for a throughput report, the answer a client waits for. */
+/* An in-line command's answer (p->inl) the outbox can't take now, or any reply while such answers wait: kept, in
+ * order (inlq). The last place is for a throughput report, the answer a client waits for. */
 static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
 {
-    bool report = n == MG_TP_REPORT_LEN && d[0] == mg_command_device_action;
+    bool report = n == MG_TP_REPORT_LEN && d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test;
     if (p->inlq.n >= MG_INLQ_MAX - !report || n > MG_INLQ_MSG) {
         p->inlq.dropped++;   /* never expected */
         return false;
@@ -266,15 +266,26 @@ static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
     return true;
 }
 
+static bool inlq_out(mg_proto_t *p);
+static bool outbox_put(mg_proto_t *p, const uint8_t *d, size_t n);
+
+/* A reply, in order: behind the in-line answers kept for room, whoever sends it. */
 static bool send_control(mg_proto_t *p, const uint8_t *d, size_t n)
 {
-    mg_ctlq_t *q = &p->ctlq;
     if (!p->connected) {
         return false;
     }
-    if (p->inl && p->inlq.n) {
-        return inl_keep(p, d, n);   /* behind the in-line answers already kept */
+    if (p->inlq.n && !inlq_out(p)) {
+        return inl_keep(p, d, n);   /* behind the in-line answers still kept */
     }
+    return outbox_put(p, d, n);
+}
+
+/* A reply with no in-line answer kept ahead of it: now if the stack takes it, else whole and in order in the
+ * outbox. */
+static bool outbox_put(mg_proto_t *p, const uint8_t *d, size_t n)
+{
+    mg_ctlq_t *q = &p->ctlq;
     bool fits = n <= link_max(p);
     if (fits && ctlq_flush(p) && send_control_now(p, d, n)) {
         return true;
@@ -309,7 +320,7 @@ void mg_proto_reply_stats(const mg_proto_t *p, mg_reply_stats_t *out)
         .dropped = p->ctlq.dropped + p->inlq.dropped,
         .held_mtu = p->ctlq.held_mtu,
         .link_refused = p->link_refused,
-        .cmd_direct = p->cmdq.direct,
+        .cmd_refused = p->cmdq.refused,
         .capture_lost = p->capq.ctl_lost,
         .session_dropped = p->session.ctl_dropped,
         .touch_dropped = p->touch_dropped,
@@ -320,14 +331,14 @@ void mg_proto_reply_stats(const mg_proto_t *p, mg_reply_stats_t *out)
 
 int mg_reply_stats_format(const mg_reply_stats_t *s, bool json, char *out, size_t cap)
 {
-    const char *f = json ? "{\"dropped\":%lu,\"held_mtu\":%lu,\"link_refused\":%lu,\"cmd_direct\":%lu,"
+    const char *f = json ? "{\"dropped\":%lu,\"held_mtu\":%lu,\"link_refused\":%lu,\"cmd_refused\":%lu,"
                            "\"capture_lost\":%lu,\"session_dropped\":%lu,\"touch_dropped\":%lu,\"nus_dropped\":%lu,"
                            "\"host_closed\":%lu,"
                            "\"waiting\":%u,\"most\":%u}"
-                         : "dropped=%lu held_mtu=%lu link_refused=%lu cmd_direct=%lu capture_lost=%lu "
+                         : "dropped=%lu held_mtu=%lu link_refused=%lu cmd_refused=%lu capture_lost=%lu "
                            "session_dropped=%lu touch_dropped=%lu nus_dropped=%lu host_closed=%lu waiting=%u most=%u";
     return snprintf(out, cap, f, (unsigned long)s->dropped, (unsigned long)s->held_mtu,
-                    (unsigned long)s->link_refused, (unsigned long)s->cmd_direct, (unsigned long)s->capture_lost,
+                    (unsigned long)s->link_refused, (unsigned long)s->cmd_refused, (unsigned long)s->capture_lost,
                     (unsigned long)s->session_dropped, (unsigned long)s->touch_dropped, (unsigned long)s->nus_dropped,
                     (unsigned long)s->host_closed, (unsigned)s->waiting, (unsigned)s->most);
 }
@@ -351,7 +362,7 @@ static bool inlq_out(mg_proto_t *p)
     while (p->inlq.n && p->connected && ctlq_room(&p->ctlq, 1, p->inlq.len[p->inlq.head])) {
         bool inl = p->inl;
         p->inl = false;
-        send_control(p, p->inlq.msg[p->inlq.head], p->inlq.len[p->inlq.head]);
+        outbox_put(p, p->inlq.msg[p->inlq.head], p->inlq.len[p->inlq.head]);
         p->inl = inl;
         p->inlq.head = (uint8_t)((p->inlq.head + 1) % MG_INLQ_MAX);
         p->inlq.n--;
@@ -476,13 +487,36 @@ static bool cmd_never_held(const uint8_t *d, size_t n)
     return d[0] == mg_command_token_proof || d[0] == mg_command_session || mg_proto_host_command(d, n);
 }
 
-static void cmdq_reset(mg_proto_t *p)
+/* One waiting command, as it arrived. */
+struct mg_cmd {
+    mg_cmd_t *next;
+    uint32_t seq;                /* its arrival (in_seq) */
+    uint16_t len;
+    uint8_t d[];
+};
+_Static_assert(MG_CMDQ_BYTES <= UINT16_MAX && MG_CMDQ_BYTES / sizeof(mg_cmd_t) <= UINT8_MAX,
+               "mg_cmdq_t.used and .n hold a full queue");
+
+static void cmd_free(mg_cmd_t *c)
 {
-    p->cmdq.used = 0;
-    p->cmdq.n = 0;
+    mg_token_proof_wipe(c->d, c->len);   /* a command can carry a secret (Wi-Fi, a token) */
+    free(c);
 }
 
-/* Runs the commands that waited, in order, while the reply outbox is empty. */
+static void cmdq_reset(mg_proto_t *p)
+{
+    mg_cmdq_t *q = &p->cmdq;
+    while (q->head) {
+        mg_cmd_t *c = q->head;
+        q->head = c->next;
+        cmd_free(c);
+    }
+    q->tail = NULL;
+    q->used = 0;
+    q->n = 0;
+}
+
+/* Runs the commands that waited, in order, while the reply outbox and the kept in-line answers are empty. */
 static void cmdq_run(mg_proto_t *p)
 {
     mg_cmdq_t *q = &p->cmdq;
@@ -490,19 +524,19 @@ static void cmdq_run(mg_proto_t *p)
         return;
     }
     q->running = true;
-    while (q->n && !p->ctlq.n && p->connected) {
-        uint8_t m[MG_CMDQ_BYTES];
-        size_t len = q->buf[0];
-        uint32_t seq;
-        memcpy(&seq, q->buf + 1, 4);
-        memcpy(m, q->buf + 5, len);
-        q->used = (uint16_t)(q->used - (5 + len));
-        memmove(q->buf, q->buf + 5 + len, q->used);
+    while (q->head && !p->ctlq.n && !p->inlq.n && p->connected) {
+        mg_cmd_t *c = q->head;   /* taken off first: a reset meanwhile frees only the rest */
+        q->head = c->next;
+        if (!q->head) {
+            q->tail = NULL;
+        }
+        q->used = (uint16_t)(q->used - (sizeof(*c) + c->len));
         q->n--;
         uint32_t was = p->in_seq;
-        p->in_seq = seq;   /* as it arrived */
-        command(p, m, len);
+        p->in_seq = c->seq;   /* as it arrived */
+        command(p, c->d, c->len);
         p->in_seq = was;
+        cmd_free(c);
     }
     q->running = false;
 }
@@ -519,24 +553,33 @@ static void command_now(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t seq,
     p->inl = was_inl;
 }
 
-/* A client's Control command: now, or after the replies already waiting. */
+/* A client's Control command: now, or after the replies and the commands already waiting. */
 static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t seq)
 {
     mg_cmdq_t *q = &p->cmdq;
     bool inl = n && mg_proto_host_command(d, n);
-    if (!n || cmd_never_held(d, n) || (!q->n && !p->ctlq.n)) {
+    if (!n || cmd_never_held(d, n) || (!q->n && !p->ctlq.n && !p->inlq.n)) {
         command_now(p, d, n, seq, inl);
         return;
     }
-    if (n > 0xFF || q->used + 5 + n > sizeof(q->buf)) {
-        q->direct++;
-        command_now(p, d, n, seq, false);   /* best effort: never expected */
+    size_t cost = sizeof(mg_cmd_t) + n;
+    mg_cmd_t *c = cost <= (size_t)(MG_CMDQ_BYTES - q->used) ? malloc(cost) : NULL;
+    if (!c) {
+        q->refused++;
+        send_error(p, d[0], mg_error_code_busy);   /* never run ahead of the ones before it (never expected) */
         return;
     }
-    q->buf[q->used] = (uint8_t)n;
-    memcpy(q->buf + q->used + 1, &seq, 4);
-    memcpy(q->buf + q->used + 5, d, n);
-    q->used = (uint16_t)(q->used + 5 + n);
+    c->next = NULL;
+    c->seq = seq;
+    c->len = (uint16_t)n;
+    memcpy(c->d, d, n);
+    if (q->tail) {
+        q->tail->next = c;
+    } else {
+        q->head = c;
+    }
+    q->tail = c;
+    q->used = (uint16_t)(q->used + cost);
     q->n++;
     if (q->n > q->most) {
         q->most = q->n;

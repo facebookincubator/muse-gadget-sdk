@@ -748,14 +748,12 @@ int main(int argc, char **argv) {{
                 test_weather_clear_readings();
             }} else if (strcmp(argv[4], "missing") == 0) {{
                 test_weather_mark_missing();
-            }} else if (strcmp(argv[4], "no_factory") == 0) {{
-                test_boot_configure(false, true);
             }} else if (strcmp(argv[4], "no_partitions") == 0) {{
                 test_boot_configure(false, false);
             }}
         }}
         cJSON *params = cJSON_Parse(argv[3]);
-        cJSON *res = direct_boot ? wg1200_boot_weatherxm_command(params)
+        cJSON *res = direct_boot ? wg1200_boot_weatherxm_command()
                                  : dispatch_wg1200_command(argv[2], params);
         cJSON_AddNumberToObject(res, "_beep_called", s_last_beep_ms);
         cJSON_AddStringToObject(res, "_ui_title", s_last_title);
@@ -948,7 +946,7 @@ int main(int argc, char **argv) {{
         self.assertEqual(res["error"]["code"], "unknown_command")
         self.assertEqual(res["_boot_calls"], 0)
 
-    def test_console_boot_weatherxm_slots_and_validation(self) -> None:
+    def test_console_boot_weatherxm_boots_stock_firmware(self) -> None:
         default_res = self.run_harness("boot", "device.boot_weatherxm", "{}")
         self.assertTrue(default_res["ok"])
         self.assertEqual(default_res["boot_target"], "ota_0")
@@ -956,40 +954,6 @@ int main(int argc, char **argv) {{
         self.assertEqual(default_res["payload"]["wxm_version"], "0.2.4")
         self.assertEqual(default_res["_boot_calls"], 1)
         self.assertEqual(default_res["_booted_label"], "ota_0")
-
-        factory_res = self.run_harness(
-            "boot", "device.boot_weatherxm", json.dumps({"slot": "factory"})
-        )
-        self.assertTrue(factory_res["ok"])
-        self.assertEqual(factory_res["boot_target"], "factory")
-        self.assertEqual(factory_res["payload"]["wxm_label"], "factory")
-        self.assertEqual(factory_res["payload"]["wxm_version"], "0.1.9")
-        self.assertEqual(factory_res["_boot_calls"], 1)
-        self.assertEqual(factory_res["_booted_label"], "factory")
-
-        bad_slot = self.run_harness(
-            "boot", "device.boot_weatherxm", json.dumps({"slot": "ota_1"})
-        )
-        self.assertFalse(bad_slot["ok"])
-        self.assertEqual(bad_slot["error"]["code"], "invalid_params")
-        self.assertEqual(bad_slot["_boot_calls"], 0)
-
-        bad_type = self.run_harness(
-            "boot", "device.boot_weatherxm", json.dumps({"slot": 123})
-        )
-        self.assertFalse(bad_type["ok"])
-        self.assertEqual(bad_type["error"]["code"], "invalid_params")
-        self.assertEqual(bad_type["_boot_calls"], 0)
-
-        missing_factory = self.run_harness(
-            "boot",
-            "device.boot_weatherxm",
-            json.dumps({"slot": "factory"}),
-            "no_factory",
-        )
-        self.assertFalse(missing_factory["ok"])
-        self.assertEqual(missing_factory["error"]["code"], "unavailable")
-        self.assertEqual(missing_factory["_boot_calls"], 0)
 
         missing_all = self.run_harness(
             "boot", "device.boot_weatherxm", "{}", "no_partitions"

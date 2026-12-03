@@ -2301,7 +2301,7 @@ static void test_reply_outbox(void)
     for (int i = 0; i < want_n; i++) {
         CHECK(notes[2 + i].len == want[i].len && !memcmp(notes[2 + i].d, want[i].d, want[i].len));
     }
-    CHECK(p.ctlq.n == 0 && p.cmdq.n == 0 && p.ctlq.most == 1 && p.cmdq.most == 1 && p.cmdq.direct == 0);
+    CHECK(p.ctlq.n == 0 && p.cmdq.n == 0 && p.ctlq.most == 1 && p.cmdq.most == 1 && p.cmdq.refused == 0);
     printf("reply outbox: request_status %d lines + a call start held through 500 ms of refusals, the proof "
            "answer first, %d of %d slots used, request_status held as a command\n", want_n, p.ctlq.most, MG_CTLQ_MAX);
     mg_proto_disconnect(&p);
@@ -4090,6 +4090,86 @@ static void test_subtitles(void)
     write_hex(&p, MG_CH_CONTROL, "87 02 01 00");
     CHECK(sub_ev.sub == mg_subtitle_state && sub_ev.proven);
     mg_proto_disconnect(&p);
+}
+
+/* Replies keep their order behind the in-line answers kept for room (inlq): an unsolicited battery report, and a
+ * command that arrives once the outbox emptied elsewhere (the MTU exchange sends it), go after a send start's kept
+ * change_data_type. And a command longer than any the queue used to hold whole waits its turn: subtitle words sent
+ * right after the subtitle start are drawn, not run first and ignored. */
+static void test_replies_keep_order_behind_kept_answers(void)
+{
+    static mg_proto_t p;
+    mg_proto_config_t cfg = { 0 };
+    mg_proto_ops_t ops = base_ops();
+    ops.battery_status = f_battery;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    for (int command = 0; command < 2; command++) {
+        mg_proto_connect(&p);
+        mg_proto_set_mtu(&p, 247);
+        mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+        mg_proto_subscribe(&p, MG_CH_DATA, true);
+        backpressure(&p, 2);
+        ble_control_hex(&p, "1e 0b 01 0000");   /* a send start: its change_data_type kept for room */
+        CHECK(p.inlq.n == 1);
+        notify_fails = false;
+        clear_notes();
+        if (command) {
+            mg_proto_set_mtu(&p, 185);
+            write_hex(&p, MG_CH_CONTROL, "1e 08");   /* request_battery_status */
+        } else {
+            mg_proto_report_battery(&p);
+        }
+        mg_proto_capture_pump(&p);
+        int kept = -1, report = -1;
+        for (int i = 0; i < nnotes; i++) {
+            const note_t *nt = &notes[i];
+            if (kept < 0 && nt->ch == MG_CH_CONTROL && nt->len == 2 && nt->d[0] == 0x08 && nt->d[1] == 0x14) {
+                kept = i;
+            }
+            if (nt->ch == MG_CH_CONTROL && nt->len == 18 && nt->d[0] == 0x1e && nt->d[1] == 0x09) {
+                report = i;
+            }
+        }
+        CHECK(kept >= 0 && report > kept);
+        ble_control_hex(&p, "1e 0b 00");
+        mg_proto_capture_pump(&p);
+        mg_proto_disconnect(&p);
+    }
+
+    static const mg_subs_caps_t caps = { .flags = 0x0c, .lines = 2, .chars_per_line = 26, .max_words_bytes = 480 };
+    mg_proto_config_t scfg = { .subtitles = &caps };
+    mg_proto_ops_t sops = base_ops();
+    sops.subtitle = f_subtitle;
+    mg_proto_init(&p, &scfg, &sops, NULL);
+    call_ready(&p);
+    mg_proto_set_mtu(&p, 517);
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");   /* request_status: its lines wait */
+    int calls = sub_calls;
+    write_hex(&p, MG_CH_CONTROL, "87 02 01 00");   /* subtitle state 1, behind them */
+    static uint8_t m[2 + 6 + 40 * 6];
+    size_t n = 0;
+    m[n++] = 0x87;
+    m[n++] = mg_subtitle_words;
+    const uint8_t head[6] = { 0x07, 0x00, mg_subtitle_words_final | mg_subtitle_words_replace, 0x00, 0x00, 40 };
+    memcpy(m + n, head, sizeof(head));
+    n += sizeof(head);
+    for (int k = 0; k < 40; k++) {
+        const uint8_t w[6] = { (uint8_t)k, 0, 0, 0, 1, (uint8_t)('a' + k % 26) };
+        memcpy(m + n, w, sizeof(w));
+        n += sizeof(w);
+    }
+    sub_nruns = 0;
+    sub_run_bytes = 0;
+    mg_proto_write_at(&p, MG_CH_CONTROL, m, n, ++ctl_seq);
+    CHECK(sub_calls == calls);
+    notify_fails = false;
+    mg_proto_capture_pump(&p);
+    CHECK(sub_calls == calls + 2 && sub_ev.sub == mg_subtitle_words && sub_run_bytes == 40 && p.cmdq.refused == 0);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS reply order: replies after kept in-line answers, long commands in their turn\n");
+    }
 }
 
 /* During a call (started, connecting, live) and
@@ -8496,6 +8576,7 @@ int main(void)
     test_own_sound_in_call();
     test_barge_pause();
     test_subtitles();
+    test_replies_keep_order_behind_kept_answers();
     test_live_call_unproven();
     test_ui();
     test_mic_gain();

@@ -1815,11 +1815,13 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     }
     const uint8_t *p = a + 1;
     size_t pn = n - 1;
-    if ((s->clearing || s->clr_erasing) && a[0] != mg_session_hello && a[0] != mg_session_credit
+    /* A sealed clear taken: the session ends once its answer is out, and nothing reopens it. Credit still counts:
+     * the answer, or the data message part way out before it, may be waiting for it. Data is refused at its end,
+     * its credit back (on_data), or aborted. Before the erase runs or once it's done, a state that closes ends the
+     * message part way out, so the answer goes. */
+    bool closes = a[0] == mg_session_state && pn && p[0] != mg_session_state_open && !s->clearing && !s->clr_erasing;
+    if (clear_taken(s) && !closes && a[0] != mg_session_hello && a[0] != mg_session_credit
         && a[0] != mg_session_data && a[0] != mg_session_abort) {
-        /* The session ends once the clear's answer is out. Credit still counts: the answer, or the data message
-         * part way out before it, may be waiting for it. Data is refused at its end, its credit back (on_data), or
-         * aborted. */
         send_error(s, mg_error_code_invalid_value);
         mg_session_pump(s);
         return;

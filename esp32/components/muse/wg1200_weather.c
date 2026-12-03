@@ -1727,42 +1727,14 @@ static cJSON *boot_cmd_error(const char *code, const char *message)
     return resp;
 }
 
-cJSON *wg1200_boot_weatherxm_command(const cJSON *params)
+cJSON *wg1200_boot_weatherxm_command(void)
 {
-    int requested_slot = 0; /* 0 = auto, 1 = factory, 2 = ota_0 */
-    const cJSON *slot_item = params ? cJSON_GetObjectItemCaseSensitive(params, "slot") : NULL;
-    if (slot_item && !cJSON_IsNull(slot_item)) {
-        if (!cJSON_IsString(slot_item) || !slot_item->valuestring) {
-            return boot_cmd_error("invalid_params", "slot must be 'ota_0' or 'factory'");
-        }
-        if (strcmp(slot_item->valuestring, "factory") == 0) {
-            requested_slot = 1;
-        } else if (strcmp(slot_item->valuestring, "ota_0") == 0) {
-            requested_slot = 2;
-        } else {
-            return boot_cmd_error("invalid_params", "slot must be 'ota_0' or 'factory'");
-        }
-    }
-
     wxm_boot_info_t info;
     wxm_boot_get_info(&info);
 
-    const esp_partition_t *target_part = NULL;
-    const char *target_proj = "";
-    const char *target_ver = "";
-    if (requested_slot == 1) {
-        target_part = info.factory_part;
-        target_proj = info.factory_project;
-        target_ver = info.factory_version;
-    } else if (requested_slot == 2) {
-        target_part = info.ota0_part;
-        target_proj = info.ota0_project;
-        target_ver = info.ota0_version;
-    } else {
-        target_part = info.wxm_part;
-        target_proj = info.wxm_project;
-        target_ver = info.wxm_version;
-    }
+    const esp_partition_t *target_part = info.wxm_part;
+    const char *target_proj = info.wxm_project;
+    const char *target_ver = info.wxm_version;
 
     if (!target_part) {
         return boot_cmd_error("unavailable", "target WeatherXM partition has no bootable app image");

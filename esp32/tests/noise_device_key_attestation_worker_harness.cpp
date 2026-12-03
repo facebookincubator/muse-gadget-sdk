@@ -18,7 +18,9 @@
 // threads (tests/attestation_worker_fakes) with a scripted verifier: the
 // caller's wait is bounded by the handshake deadline or `cancelled`, an
 // abandoned worker works on its own copy and frees everything when it ends,
-// and no wait is unbounded.
+// and no wait is unbounded. The fakes keep the dual-core hazards: a deleted
+// task is never waited for, and a semaphore's give still touches it after
+// waking its taker.
 
 #include <atomic>
 #include <chrono>
@@ -28,12 +30,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
-#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -42,7 +44,6 @@
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "freertos/timers.h"
 #include "noise_device_key_attestation.h"
 #include "noise_device_key_auth.h"
 
@@ -56,7 +57,8 @@ static void fail_at(const char *file, int line, const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
-    exit(1);
+    fflush(stderr);
+    _exit(1);  // tasks are never joined: no static destructors under their feet
 }
 
 #define CHECK(cond, ...)                                         \
@@ -133,7 +135,6 @@ struct fake_task {
     std::thread thread;
     std::mutex mu;
     std::condition_variable cv;
-    bool parked = false;
     bool deleted = false;
     std::atomic<unsigned> priority{0};
     TaskFunction_t fn = nullptr;
@@ -145,7 +146,7 @@ static const unsigned kCallerPriority = 5;
 static std::atomic<int> g_live_tasks{0}, g_tasks_created{0};
 static std::atomic<bool> g_fail_task_create{false}, g_task_returned{false};
 static std::atomic<unsigned> g_last_stack_depth{0}, g_last_stack_caps{0};
-static std::atomic<int> g_priority_sets{0};
+static std::atomic<int> g_priority_sets{0}, g_foreign_deletes{0};
 static std::atomic<unsigned> g_last_priority_set{0};
 static std::atomic<int> g_unbounded_waits{0};
 
@@ -166,32 +167,30 @@ extern "C" BaseType_t xTaskCreateWithCaps(TaskFunction_t fn, const char *name,
     task->thread = std::thread([task] {
         t_self = task;
         task->fn(task->arg);
-        std::lock_guard<std::mutex> lock(task->mu);
-        if (!task->parked) g_task_returned = true;
+        g_task_returned = true;  // a FreeRTOS task never returns
     });
+    task->thread.detach();
     if (out) *out = task;
     return pdPASS;
 }
 
-extern "C" void vTaskSuspend(TaskHandle_t task) {
-    fake_task *self = t_self;
-    CHECK(self && (task == nullptr || task == self), "only self-suspension is modelled");
-    std::unique_lock<std::mutex> lock(self->mu);
-    self->parked = true;
-    self->cv.notify_all();
-    self->cv.wait(lock, [self] { return self->deleted; });
-}
-
+// A task deleting itself never runs again. Another task's delete is counted
+// and never waited for: on a dual-core part the task may still be running its
+// last instructions on the other core.
 extern "C" void vTaskDeleteWithCaps(TaskHandle_t task) {
-    CHECK(task && task != t_self, "a worker must not delete itself");
-    {
+    if (task && task != t_self) {
+        g_foreign_deletes++;
         std::lock_guard<std::mutex> lock(task->mu);
         task->deleted = true;
-        task->cv.notify_all();
+        g_live_tasks--;
+        return;
     }
-    task->thread.join();
-    delete task;
+    fake_task *self = t_self;
+    CHECK(self, "vTaskDeleteWithCaps(NULL) outside a task");
+    std::unique_lock<std::mutex> lock(self->mu);
+    self->deleted = true;
     g_live_tasks--;
+    self->cv.wait(lock, [] { return false; });
 }
 
 extern "C" UBaseType_t uxTaskPriorityGet(TaskHandle_t task) {
@@ -199,9 +198,11 @@ extern "C" UBaseType_t uxTaskPriorityGet(TaskHandle_t task) {
     return t_self ? t_self->priority.load() : kCallerPriority;
 }
 
+// Only a task's own: another may have ended and deleted itself.
 extern "C" void vTaskPrioritySet(TaskHandle_t task, UBaseType_t priority) {
-    CHECK(task, "vTaskPrioritySet(NULL) not expected");
-    task->priority = priority;
+    fake_task *self = t_self;
+    CHECK(self && (task == nullptr || task == self), "another task's priority set");
+    self->priority = priority;
     g_last_priority_set = priority;
     g_priority_sets++;
 }
@@ -241,53 +242,23 @@ extern "C" BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks) {
     return pdTRUE;
 }
 
+// The giver still holds the semaphore after its taker wakes (IDF leaves the
+// queue's own critical section last), while the taker may already run on the
+// other core: ASan catches a semaphore deleted in that window.
 extern "C" BaseType_t xSemaphoreGive(SemaphoreHandle_t s) {
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        s->given = true;
+        s->cv.notify_all();
+    }
+    std::this_thread::sleep_for(2ms);
     std::lock_guard<std::mutex> lock(s->mu);
-    s->given = true;
-    s->cv.notify_all();
     return pdTRUE;
 }
 
 extern "C" void vSemaphoreDelete(SemaphoreHandle_t s) {
     delete s;
     g_live_semaphores--;
-}
-
-// ---- Timer service task ------------------------------------------------------
-
-static std::mutex g_timer_mu;
-static std::condition_variable g_timer_cv;
-static std::deque<std::function<void()>> g_timer_queue;
-static bool g_timer_stop;
-static std::atomic<int> g_pend_calls{0}, g_pend_failures_left{0};
-
-extern "C" BaseType_t xTimerPendFunctionCall(PendedFunction_t fn, void *arg1, uint32_t arg2,
-                                             TickType_t ticks) {
-    g_pend_calls++;
-    CHECK(ticks != portMAX_DELAY, "unbounded wait on the timer queue");
-    if (g_pend_failures_left.load() > 0) {
-        g_pend_failures_left--;  // a full timer queue
-        std::this_thread::sleep_for(std::chrono::milliseconds(ticks < 5 ? ticks : 5));
-        return pdFAIL;
-    }
-    std::lock_guard<std::mutex> lock(g_timer_mu);
-    g_timer_queue.push_back([fn, arg1, arg2] { fn(arg1, arg2); });
-    g_timer_cv.notify_all();
-    return pdPASS;
-}
-
-static void timer_service() {
-    for (;;) {
-        std::function<void()> work;
-        {
-            std::unique_lock<std::mutex> lock(g_timer_mu);
-            g_timer_cv.wait(lock, [] { return g_timer_stop || !g_timer_queue.empty(); });
-            if (g_timer_queue.empty()) return;
-            work = std::move(g_timer_queue.front());
-            g_timer_queue.pop_front();
-        }
-        work();
-    }
 }
 
 // ---- The verifier the worker runs --------------------------------------------
@@ -299,6 +270,9 @@ enum class Mode {
 };
 
 static std::atomic<Mode> g_mode{Mode::Accept};
+// The caller's `cancelled`; with g_finish_cancels, an accepting verifier sets
+// it as it finishes.
+static std::atomic<bool> g_cancel{false}, g_finish_cancels{false};
 static std::atomic<bool> g_release{false}, g_verifying{false}, g_stall_saw_expiry{false};
 static std::atomic<int> g_verify_calls{0};
 static std::mutex g_seen_mu;
@@ -336,6 +310,10 @@ extern "C" void noise_device_key_attestation_verify_until(noise_device_key_attes
         case Mode::Accept:
             touch();
             *res = {true, "ok", 1787100000ull, false};
+            if (g_finish_cancels) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(g_verify_calls % 3 * 25));
+                g_cancel = true;
+            }
             break;
         case Mode::Cooperative:
             while (!expired(expired_ctx)) {
@@ -432,9 +410,8 @@ static void test_verdict_comes_back() {
     Outcome out = verify(call);
     CHECK(is(out.result, true, "ok", false) && out.result.authenticated_unix_s == 1787100000ull,
           "verdict: %s", out.result.error);
-    // Finished work is torn down before the call returns.
-    CHECK(g_live_tasks == 0 && g_live_semaphores == 0 && live_allocs() == 0,
-          "resources left after a finished check");
+    // The worker lets go of the job after its give, then deletes itself.
+    expect_quiet("finished check");
     std::lock_guard<std::mutex> lock(g_seen_mu);
     CHECK(g_seen_bundle == Bytes(call.bundle, call.bundle + call.bundle_len), "bundle bytes");
     CHECK(g_seen_bundle_ptr != call.bundle, "the worker must read its own copy");
@@ -465,6 +442,7 @@ static void test_default_deadline_is_the_handshake_timeout() {
     std::lock_guard<std::mutex> lock(g_seen_mu);
     CHECK(g_seen_deadline >= before + timeout && g_seen_deadline <= after + timeout,
           "default deadline %lld not within the handshake timeout", (long long)g_seen_deadline);
+    expect_quiet("default deadline");
 }
 
 static void test_passed_deadline_starts_nothing() {
@@ -498,8 +476,6 @@ static void test_stalled_worker_is_abandoned_and_cleans_up() {
     CHECK(out.elapsed_ms >= 140 && out.elapsed_ms < 1500, "waited %lld ms past a 150 ms deadline",
           (long long)out.elapsed_ms);
     CHECK(g_verifying && g_live_tasks == 1, "the worker is left running");
-    CHECK(g_priority_sets == sets + 1 && g_last_priority_set == tskIDLE_PRIORITY + 1,
-          "an abandoned worker drops to the lowest application priority");
     // The handshake frees its buffers as soon as the call returns.
     call.release();
     std::this_thread::sleep_for(20ms);
@@ -516,23 +492,20 @@ static void test_stalled_worker_is_abandoned_and_cleans_up() {
         g_mode = Mode::Stall;
     }
 
-    // It ends on its own: a full timer queue is retried, then the timer task
-    // deletes it and frees the job.
-    int pends = g_pend_calls;
-    g_pend_failures_left = 2;
+    // It ends on its own: at its next check it drops to the lowest
+    // application priority, then frees the job and deletes itself.
     g_release = true;
     expect_quiet("abandoned worker");
-    CHECK(g_pend_calls == pends + 3, "reap pended %d times", g_pend_calls.load() - pends);
     CHECK(g_stall_saw_expiry, "the abandoned worker's expiry check must report the stop");
+    CHECK(g_priority_sets == sets + 1 && g_last_priority_set == tskIDLE_PRIORITY + 1,
+          "an abandoned worker drops to the lowest application priority");
 
     g_mode = Mode::Accept;
     Call third(in_ms(2000));
     Outcome after = verify(third);
-    CHECK(is(after.result, true, "ok", false), "after the reap: %s", after.result.error);
-    expect_quiet("after the reap", 0);
+    CHECK(is(after.result, true, "ok", false), "after the abandoned worker: %s", after.result.error);
+    expect_quiet("after the abandoned worker");
 }
-
-static std::atomic<bool> g_cancel{false};
 
 static bool cancel_requested(void *arg) {
     return static_cast<std::atomic<bool> *>(arg)->load();
@@ -560,6 +533,25 @@ static void test_cancel_returns_promptly() {
     // Long before its deadline, so only the caller's stop can say this.
     CHECK(g_stall_saw_expiry, "a cancelled worker's expiry check must report the stop");
     g_mode = Mode::Accept;
+}
+
+// The verifier finishes just as the caller gives up: either verdict, and
+// whichever lets go of the job last frees it, after the give.
+static void test_finished_as_the_caller_gives_up() {
+    g_mode = Mode::Accept;
+    g_cancel = false;
+    g_finish_cancels = true;
+    noise_device_key_attestation_worker_ctx_t ctx = {cancel_requested, &g_cancel};
+    for (int i = 0; i < 20; i++) {
+        g_cancel = false;
+        Call call(in_ms(5000));
+        Outcome out = verify(call, &ctx);
+        CHECK(is(out.result, true, "ok", false) || is(out.result, false, "cancelled", true),
+              "finished at the cancel: %s", out.result.error);
+        call.release();
+        expect_quiet("finished at the cancel");
+    }
+    g_finish_cancels = false;
 }
 
 static void test_local_failures_leak_nothing() {
@@ -600,27 +592,22 @@ static void test_local_failures_leak_nothing() {
         CHECK(is(out.result, true, "ok", false), "empty bundle: %s", out.result.error);
         std::lock_guard<std::mutex> lock(g_seen_mu);
         CHECK(g_seen_bundle.empty(), "empty bundle passed through");
-        expect_quiet("empty bundle", 0);
+        expect_quiet("empty bundle");
     }
 }
 
 int main() {
-    std::thread timer(timer_service);
     test_verdict_comes_back();
     test_default_deadline_is_the_handshake_timeout();
     test_passed_deadline_starts_nothing();
     test_cooperative_verifier_stops_at_the_deadline();
     test_stalled_worker_is_abandoned_and_cleans_up();
     test_cancel_returns_promptly();
+    test_finished_as_the_caller_gives_up();
     test_local_failures_leak_nothing();
     CHECK(g_unbounded_waits == 0, "%d unbounded semaphore waits", g_unbounded_waits.load());
-    CHECK(!g_task_returned, "a worker returned from its task function instead of parking");
-    {
-        std::lock_guard<std::mutex> lock(g_timer_mu);
-        g_timer_stop = true;
-        g_timer_cv.notify_all();
-    }
-    timer.join();
+    CHECK(!g_task_returned, "a worker returned from its task function instead of deleting itself");
+    CHECK(g_foreign_deletes == 0, "%d tasks deleted by another task", g_foreign_deletes.load());
     printf("attestation worker harness: all checks passed\n");
     return 0;
 }

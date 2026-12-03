@@ -540,7 +540,7 @@ typedef struct {
     uint32_t dropped;            /* replies with no room in the outbox */
     uint32_t held_mtu;           /* replies (and token proof answers) that waited for the MTU exchange */
     uint32_t link_refused;       /* notifications refused for being longer than MTU - 3 (never expected) */
-    uint32_t cmd_direct;         /* client commands that ran past the full command queue */
+    uint32_t cmd_refused;        /* client commands refused busy at the full command queue */
     uint32_t capture_lost;       /* capture controls past the full capture outbox */
     uint32_t session_dropped;    /* device session answers with no room in its queue */
     uint32_t touch_dropped;      /* touch events the stack refused (sent now or never) */
@@ -552,20 +552,24 @@ typedef struct {
 /* Client commands held while replies wait (mgcommands.h:
  * replies keep their order and are never dropped; a gadget's mic
  * error under request_status bursts during a talk hold). While the reply
- * outbox holds anything, a Control command that answers through it waits
- * here, in order, and runs once the outbox is empty, so one command's answer
- * (11 lines at most) always fits the outbox. A token proof and the device
- * session's messages never wait (their answers have their own outboxes), nor
- * do the commands applied in line with the Data writes (mg_proto_host_command):
- * waiting while the Data after them went ahead would undo them. Their answers
- * wait in order in inlq when the outbox is full. A command that doesn't fit
- * is run at once (counted, never expected). */
-#define MG_CMDQ_BYTES 192
+ * outbox or the in-line answers kept for room (inlq) hold anything, a Control
+ * command that answers through the outbox waits here, in order, and runs once
+ * both are empty, so one command's answer (11 lines at most) always fits the
+ * outbox. A token proof and the device session's messages never wait (their
+ * answers have their own outboxes), nor do the commands applied in line with
+ * the Data writes (mg_proto_host_command): waiting while the Data after them
+ * went ahead would undo them. Their answers wait in order in inlq when the
+ * outbox is full. A command waits whole, whatever its length (subtitle words
+ * run to 480 bytes), each in its own allocation, MG_CMDQ_BYTES in all; one that
+ * finds no room is refused busy, never run ahead of the commands before it
+ * (counted, never expected). */
+#define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
+typedef struct mg_cmd mg_cmd_t;  /* one waiting command (mg_proto.c) */
 typedef struct {
-    uint8_t buf[MG_CMDQ_BYTES];  /* [len, arrival (in_seq, 4 bytes), command...] records, oldest first */
-    uint16_t used;
+    mg_cmd_t *head, *tail;       /* oldest first */
+    uint16_t used;               /* bytes held, bookkeeping included */
     uint8_t n, most;             /* commands waiting; the most ever (a bench line) */
-    uint32_t direct;             /* commands that didn't fit and ran at once (never expected) */
+    uint32_t refused;            /* commands refused busy for want of room (never expected) */
     bool running;                /* running one now: its own replies don't run the next */
 } mg_cmdq_t;
 

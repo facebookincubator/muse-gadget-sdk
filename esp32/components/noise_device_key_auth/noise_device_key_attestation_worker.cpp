@@ -27,7 +27,6 @@
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "freertos/timers.h"
 #include "noise_device_key_auth.h"
 
 static const char *TAG = "device_key.attest";
@@ -66,11 +65,15 @@ enum job_state : int {
 // as soon as it returns.
 struct job_t {
     std::atomic<int> state{JOB_RUNNING};
+    // The caller and the worker each hold the job; the last to let go frees
+    // it. Neither waits for the other, and neither touches the job (or `done`)
+    // after the other could have freed it.
+    std::atomic<int> holders{2};
     // Set when the caller gives up; the verifier stops at its next primitive.
     std::atomic<bool> stop{false};
+    bool lowered = false;  // the worker only
     int64_t deadline_us = 0;
     SemaphoreHandle_t done = nullptr;
-    TaskHandle_t task = nullptr;
     uint8_t *bundle = nullptr;  // PSRAM-preferred copy
     noise_device_key_attestation_request_t request = {};
     noise_device_key_attestation_result_t result = {false, "not_run", 0, true};
@@ -81,9 +84,19 @@ struct job_t {
 // Abandoned workers that have not ended yet.
 std::atomic<int> s_abandoned{0};
 
+// On the worker, between the verifier's primitives.
 bool job_expired(void *arg) {
     auto *job = static_cast<job_t *>(arg);
-    return job->stop.load() || esp_timer_get_time() >= job->deadline_us;
+    if (job->stop.load()) {
+        // Given up on: the worker lowers itself. Only it may, as it can end
+        // and delete itself at any moment.
+        if (!job->lowered) {
+            job->lowered = true;
+            vTaskPrioritySet(nullptr, tskIDLE_PRIORITY + 1);
+        }
+        return true;
+    }
+    return esp_timer_get_time() >= job->deadline_us;
 }
 
 void free_job(job_t *job) {
@@ -93,37 +106,29 @@ void free_job(job_t *job) {
     heap_caps_free(job);
 }
 
-// On the timer service task, once an abandoned worker has nothing left to do.
-void reap_abandoned(void *arg, uint32_t) {
-    auto *job = static_cast<job_t *>(arg);
-    vTaskDeleteWithCaps(job->task);
-    free_job(job);
-    s_abandoned.fetch_sub(1);
+void release_job(job_t *job) {
+    if (job->holders.fetch_sub(1) == 1) free_job(job);
 }
 
 void attestation_task(void *arg) {
     auto *job = static_cast<job_t *>(arg);
     int64_t start = esp_timer_get_time();
     noise_device_key_attestation_verify_until(job_expired, job, &job->request, &job->result);
-    // Log first: once the job is DONE the caller may delete this task, which
-    // must not happen inside the logger.
     ESP_LOGI(TAG, "attestation %s in %d ms (stack left %u B)", job->result.error,
              (int)((esp_timer_get_time() - start) / 1000),
              (unsigned)uxTaskGetStackHighWaterMark(nullptr));
     int running = JOB_RUNNING;
     if (job->state.compare_exchange_strong(running, JOB_DONE)) {
         xSemaphoreGive(job->done);
+        release_job(job);
     } else {
-        // The caller has returned and nobody waits for this job: free the
-        // bundle now and let the timer task delete this task and the rest.
         ESP_LOGW(TAG, "attestation ended after its caller gave up");
-        heap_caps_free(job->bundle);
-        job->bundle = nullptr;
-        while (xTimerPendFunctionCall(reap_abandoned, job, 0, pdMS_TO_TICKS(100)) != pdPASS) {
-        }
+        release_job(job);
+        s_abandoned.fetch_sub(1);
     }
-    // Deleted by the caller, or by reap_abandoned().
-    vTaskSuspend(nullptr);
+    // Only the task itself: deleted from another core, it could still be
+    // running its last instructions there.
+    vTaskDeleteWithCaps(nullptr);
 }
 
 }  // namespace
@@ -184,7 +189,6 @@ extern "C" void noise_device_key_attestation_verify_on_worker(void *ctx,
         free_job(job);
         return;
     }
-    job->task = worker;
 
     const char *gave_up = nullptr;
     for (;;) {
@@ -202,21 +206,18 @@ extern "C" void noise_device_key_attestation_verify_on_worker(void *ctx,
         if (xSemaphoreTake(job->done, ticks ? ticks : 1) == pdTRUE) break;
     }
     if (gave_up) {
-        // Lower the worker while it is certainly alive: once abandoned it
-        // may end and be deleted at any moment.
         job->stop.store(true);
-        vTaskPrioritySet(worker, tskIDLE_PRIORITY + 1);
         s_abandoned.fetch_add(1);
         int running = JOB_RUNNING;
         if (job->state.compare_exchange_strong(running, JOB_ABANDONED)) {
             ESP_LOGW(TAG, "attestation %s; the worker finishes on its own", gave_up);
             *result = {false, gave_up, 0, true};
+            release_job(job);
             return;
         }
         // It finished just now: its result stands.
         s_abandoned.fetch_sub(1);
     }
-    vTaskDeleteWithCaps(worker);
     *result = job->result;
-    free_job(job);
+    release_job(job);
 }

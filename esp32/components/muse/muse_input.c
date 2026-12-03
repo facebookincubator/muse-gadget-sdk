@@ -2969,7 +2969,7 @@ static bool console_command(char *line, bool whole)
         return true;
     }
     if (!strcmp(line, "boot.weatherxm")) {
-        cJSON *resp = wg1200_boot_weatherxm_command(NULL);
+        cJSON *resp = wg1200_boot_weatherxm_command();
         if (resp) {
             char *json = cJSON_PrintUnformatted(resp);
             if (json) {

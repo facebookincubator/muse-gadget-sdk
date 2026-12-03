@@ -46,9 +46,9 @@ int32_t gadget_sys_millis(wasm_exec_env_t env)
     return (int32_t)(esp_timer_get_time() / 1000);
 }
 
-/* Nothing else on the gadget sets the clock, so the first app that asks for
- * the time starts SNTP; until it has synced (or something else set the
- * clock), the answer is 0. */
+/* Device-key builds run SNTP from boot (noise_device_key_time.c); elsewhere
+ * the first app that asks for the time starts it. Until it has synced (or
+ * something else set the clock), the answer is 0. */
 int64_t gadget_sys_time(wasm_exec_env_t env)
 {
     (void)env;
@@ -57,7 +57,7 @@ int64_t gadget_sys_time(wasm_exec_env_t env)
         sntp_started = true;
         esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
         cfg.start = true;
-        if (esp_netif_sntp_init(&cfg) != ESP_OK) {
+        if (!esp_sntp_enabled() && esp_netif_sntp_init(&cfg) != ESP_OK) {
             muse_apps_log("sys_time: SNTP didn't start");
         }
     }
