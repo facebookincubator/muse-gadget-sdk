@@ -100,6 +100,9 @@ when several native USB boards are attached, pass the intended port explicitly.
   code on the phone. When the app asks for device confirmation, explicitly
   press the screen; confirmation goes through the existing input handler.
 - Once paired, hold the screen microphone to record, then release it to send.
+  For native Wi-Fi realtime voice (`CONFIG_MUSE_REALTIME_VOICE=y`), tap the
+  on-screen microphone once when the board is awake and the session is ready.
+  Once connected, speak hands-free and tap the microphone again to hang up.
   Settings use the touch screen. There is no physical talk or menu button.
 - Use the physical bottom button for power. There's no software power-off,
   so Settings has no Power off option.

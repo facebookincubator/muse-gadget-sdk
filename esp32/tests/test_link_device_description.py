@@ -227,6 +227,12 @@ int main(void) {{
         ])[0])["params"]
         self.assertEqual((params["device_family"], params["model_id"]), ("gadget", "acme-lamp"))
         self.assertEqual(params["metadata"]["model_name"], "Watcher")
+        # A product that embeds the SDK names its own family; the model id
+        # stays the board's.
+        params = json.loads(self.registrations([
+            "-DCONFIG_HOMEHUB_TUNNEL=1", '-DMUSE_DEVICE_FAMILY="acme"', *model,
+        ])[0])["params"]
+        self.assertEqual((params["device_family"], params["model_id"]), ("acme", "acme-lamp"))
 
     def test_register_fits_its_buffer_in_the_largest_builds(self) -> None:
         # The richest option sets a board can build with, plus the opt-in BLE

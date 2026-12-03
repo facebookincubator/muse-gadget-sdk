@@ -26,7 +26,7 @@
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_APP_VIEW
-#include "esp_system.h"
+#include "muse_restart.h"
 #endif
 
 #include "muse_link.h"
@@ -410,7 +410,9 @@ void muse_settings_set_apps_on(bool on)
 {
     s_apps_on = on;
     save_u8("apps_on", on);
-    esp_restart();   /* Muse learns of the app commands, or that there are none, as it reconnects */
+    /* Muse learns of the app commands, or that there are none, as it reconnects:
+     * a planned restart, marked as one, off the UI's stack. */
+    muse_restart_soon(MUSE_RESTART_OTHER);
 }
 #endif
 

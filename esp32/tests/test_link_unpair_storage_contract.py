@@ -197,7 +197,6 @@ class LinkUnpairStorageContractTest(unittest.TestCase):
 #include <assert.h>
 #include <stdbool.h>
 #define pdPASS 1
-#define xTaskCreate(...) create_restart_task()
 #define stack_monitor_record(...) ((void)0)
 typedef struct { bool setup_credentials_cleared; } ws_control_args_t;
 static bool gate_held;
@@ -217,9 +216,15 @@ static void esp_restart(void) {
     reboots++;
 }
 #define MUSE_RESTART_SETUP 0
+#define SETUP_RESTART_DELAY_MS 500
 static void muse_restart(int why) {   /* muse_restart.h: a marked esp_restart() */
     (void)why;
     esp_restart();
+}
+/* muse_restart.h: the restart task, or on this stack at once if it can't start. */
+static void muse_restart_soon_after(int why, unsigned delay_ms) {
+    assert(delay_ms == SETUP_RESTART_DELAY_MS);
+    if (create_restart_task() != pdPASS) muse_restart(why);
 }
 static void free_ws_control_args(ws_control_args_t *args) {
     (void)args;

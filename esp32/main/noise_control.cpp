@@ -1767,8 +1767,8 @@ static char *build_register_json(void) {
     cJSON_AddStringToObject(params, "platform", "esp32");
     const esp_app_desc_t *desc = esp_app_get_description();
     cJSON_AddStringToObject(params, "version", desc ? desc->version : "unknown");
-    // Every build registers as "gadget"; model_id is the board's overlay id
-    // (register_family.h).
+    // "gadget" unless the product names its family; model_id is the board's
+    // overlay id (register_family.h).
     cJSON_AddStringToObject(params, "device_family", register_device_family());
     cJSON_AddStringToObject(params, "model_id", register_model_id());
     cJSON_AddBoolToObject(params, "is_wakeup_supported", false);

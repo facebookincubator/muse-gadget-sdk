@@ -299,10 +299,10 @@ class VoiceCallCore(unittest.TestCase):
         self.assertTrue(record.endswith('\n') and record.count('\n') == 1)
         self.assertEqual(json.loads(record), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device': 'mcu-wearable', 'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': True})
+            'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': True})
         self.assertEqual(json.loads(self.run_mode('admission', call_id, '', 0)), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device': 'mcu-wearable', 'proactive_greeting_enabled': False})
+            'proactive_greeting_enabled': False})
         self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0))['device_id'], 'x\\y')
 
     def test_end_call_body(self):
@@ -528,10 +528,10 @@ class VoiceCallSession(unittest.TestCase):
         self.assertTrue(media['body'].endswith('\n') and media['body'].count('\n') == 2)
         first, offer = media['body'].splitlines()
         self.assertEqual(json.loads(offer), {'type': 'hatch.voice.capability.offer', 'end_call_stop': 1})
-        record = json.loads(first)
-        self.assertEqual(record['call_id'], call_id)
-        self.assertEqual((record['type'], record['device'], record['device_id']),
-                         ('hatch.voice.call.start', 'mcu-wearable', 'homelink-00a1b2'))
+        # The whole record: no device class, on every board.
+        self.assertEqual(json.loads(first), {
+            'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+            'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': False})
         appends = [o for o in ops if o['op'] == 'send' and o['body']]
         self.assertEqual(len(appends), 25)
         for op in appends:

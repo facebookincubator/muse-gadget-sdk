@@ -181,7 +181,10 @@ def json_cases() -> list[tuple[bytes, bool, str, str, int]]:
         '{"access_token":"a","refresh_token":"r","o":{"p":{}}}',
         '{"access_token":"a","refresh_token":"r","x":' + '[' * 64 + ']' * 64 + '}',
         '{"access_token":"a\\"b\\\\c\\/d\\u00e9\\ud83d\\ude00","refresh_token":"\\n\\t"}',
+        # A token twice: refused (layer 2's rule), not the last one taken.
         '{"access_token":"first","access_token":"last","refresh_token":"r"}',
+        '{"access_token":"a","refresh_token":"r","refresh_token":"r2"}',
+        '{"access_token":"a","refresh_token":"r","refresh_token":""}',
         '{"access_token":"","refresh_token":"r"}',
         '{"access_token":"a","refresh_token":1}',
         '{"access_token":"a"}',
@@ -202,16 +205,17 @@ def json_cases() -> list[tuple[bytes, bool, str, str, int]]:
         kids = v.values() if isinstance(v, dict) else v if isinstance(v, list) else None
         return 0 if kids is None else 1 + max((depth(k) for k in kids), default=0)
 
-    def no_dup_expiry(pairs):
-        if sum(1 for k, _ in pairs if k == "access_expires_at") > 1:
-            raise ValueError("access_expires_at twice")
+    def no_dup(pairs):
+        for key in ("access_token", "refresh_token", "access_expires_at"):
+            if sum(1 for k, _ in pairs if k == key) > 1:
+                raise ValueError(f"{key} twice")
         return dict(pairs)
 
     cases = []
     for t in texts:
         raw = t.encode("utf-8")
         try:
-            v = json.loads(t, object_pairs_hook=no_dup_expiry)
+            v = json.loads(t, object_pairs_hook=no_dup)
         except ValueError:
             v = None
         ok = (raw[:1] == b"{" and isinstance(v, dict)

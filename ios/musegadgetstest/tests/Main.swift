@@ -28,6 +28,7 @@ enum Tests {
     }
 
     static func main() {
+        BenchTests.run()
         CapsTests.run()
         GadgetLinkProofTests.run()
         PanelScalerTests.run()

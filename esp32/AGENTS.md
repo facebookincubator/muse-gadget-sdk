@@ -485,27 +485,34 @@ and only then saves it to `components/muse/avatar/muse_pixel.c` (gitignored)
 and flashes. It doesn't rebuild their own `build-muse-*/`: flashing that with
 `tools/muse/board.sh` before a `board.sh build` puts the previous avatar back.
 `--restore` rechecks the selected source and builds it before changing the
-selection. A previous default is remembered too. With `--no-flash`, only the
-host selection changes; the checked build is retained and the device stays as
-it was. `--status` needs no board and reports this computer's selection and
-this tool's flash history; it cannot identify what the attached board runs.
-Progress and errors go to stderr. Relay the line that starts with `Muse drew:`
-and the GIF paths. On failure, pass the message on. The exit status says what
-kind of failure it was:
+selection. A previous default is remembered too. It keeps the board's firmware
+profile: a BLE gadget build (`s3-gadget`, `watcher-video`) gets its own
+profile back, never the Wi-Fi one, and it asks for `--board` when it can't
+tell which. The renderer check needs the AddressSanitizer and UBSan runtimes
+here (libasan and libubsan with GCC, compiler-rt with Clang). With
+`--no-flash`, only the host selection changes; the checked build is retained
+and the device stays as it was. `--status` needs no board and reports this
+computer's selection and this tool's flash history; it cannot identify what
+the attached board runs. Progress and errors go to stderr. Relay the line that
+starts with `Muse drew:` and the GIF paths. On failure, pass the message on.
+The exit status says what kind of failure it was:
 
 - **2**: no board, or it can't do this (or another `avatar.py` is still
-  running: let it finish). If it says the board doesn't answer,
-  rerun with `--board s3` or `--board aipi` (from the board's name, or ask) to
-  flash firmware that can. On the C6 boards, follow the manual steps in
+  running: let it finish). If it can't tell the board's firmware profile or
+  build options, ask the person which the board runs, then rerun with that
+  `--board` or those options. If it says the board doesn't answer, rerun with
+  `--board s3` or `--board aipi` (from the board's name, or ask) to flash
+  firmware that can. On the C6 boards, follow the manual steps in
   `tools/muse/AVATAR_RECIPE.md`.
 - **3**: the board isn't on Wi-Fi, or it isn't paired in the Muse app and has
   no device token, so their Muse isn't connected. Tell them, and point them to
   the Muse app (or the setup page on test builds).
-- **1**: Muse's file still fails after two fix rounds, or the build or flash
-  failed. A file that fails a check or the build isn't saved: their avatar is
-  as it was. If only the flash failed, the new avatar is saved (the one before
-  is `muse_pixel.c.prev`) and its checked build stays in
-  `components/muse/avatar/firmware-BOARD/`; the error says how to flash it.
+- **1**: Muse's file still fails after two fix rounds, the build or flash
+  failed, or the sanitizers can't run here. A file that fails a check or the
+  build isn't saved: their avatar is as it was. If only the flash failed, the
+  new avatar is saved (the one before is `muse_pixel.c.prev`) and its checked
+  build stays in `components/muse/avatar/firmware-BOARD/`; the error says how
+  to flash it.
 
 Don't commit anything in `components/muse/avatar/`. To see what the board
 says, run `python3 tools/muse/chat.py --status`. To ask their Muse something,
@@ -682,6 +689,10 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   turns included.
 - The voice session never sends `link.register`: Link's own control
   connection keeps the device's registration.
+- The admission record names no device class, on any board: Muse's wearable
+  class (`mcu-wearable`) drops speech it takes as not addressed to it, which
+  loses a call's opening sentences (#344). Spoken turns outside calls still
+  send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`).
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
@@ -1432,11 +1443,17 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, 192 B, in order) and runs once the outbox
   is empty, so one command's answer always fits; a token proof and the
-  device session's messages never wait. A live turn's own frames
-  (change_data_type, Data, stop_mic) pass queued replies, and button_down /
-  button_up go at once when no capture control is queued; 2 notification
-  slots stay free while capturing (data_room; the stack's own keep is 4
-  msys blocks). `test_ptt_ordering`: request_status bursts during talk
+  device session's messages never wait, nor do the commands applied in line
+  with the Data writes (`mg_proto_host_command`: the selector, an A/V
+  anchor, a flush, a throughput start or stop), whose answers wait in order
+  for room (`inlq`). Each Control write carries its arrival
+  (`mg_proto_write_at`): a stream start the worker runs later leaves a
+  selector sent after it alone, and a `read_clip` that arrived during a send
+  test is busy even if the test's stop went first. A live
+  turn's own frames (change_data_type, Data, stop_mic) pass queued replies,
+  and button_down / button_up go at once when no capture control is queued;
+  2 notification slots stay free while capturing (data_room; the stack's own
+  keep is 4 msys blocks). `test_ptt_ordering`: request_status bursts during talk
   holds on a ready link, a slow link (audio held at the release) and a
   4-buffer stack: every frame, every reply in order, the gestures at once.
 - **Security draws**: every key, nonce or passkey an
@@ -1529,7 +1546,8 @@ its constants.
 - **link.register's family** (`main/register_family.h`,
   `../protocols/README.md` Node family): every build of this SDK
   registers `device_family` `"gadget"` (BLE-only, Wi-Fi + BLE and Wi-Fi
-  only). `model_id` is the board's overlay id, `CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-<board>"` on the
+  only); a product that embeds the SDK can name its own with
+  `MUSE_DEVICE_FAMILY` (`docs/product-integration.md`). `model_id` is the board's overlay id, `CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-<board>"` on the
   line after the overlay's target (profiles of one board share it; the
   overlay-less C5 DevKitC-1 keeps `muse-gadget`); the catalog code (`SCW1`,
   `M5SW`, `EMO1`, `WC6`, `W175`) stays in the advertised name only
@@ -3079,7 +3097,9 @@ For app authoring and the guide to send Muse, see
   changes, so no two images share a string. It's `PROJECT_VER`, so
   `esp_app_get_description()->version`, DIS Firmware Revision, Link
   `device_info` / `pairing_ready` (`firmware_version`), the boot log and
-  Settings all show it. `-DPROJECT_VER=...` still overrides it. Tags are made
+  Settings all show it. `-DPROJECT_VER=...` still overrides it, and a project
+  that includes the SDK with its own `version.txt` keeps that version
+  (`docs/product-integration.md`). Tags are made
   at release (never by a build): bump `version.txt`, commit, tag
   `<CODE>-vX.Y.Z` for each board released from that commit. The OTA gate
   compares the numbers; with equal numbers any other string counts as newer,
@@ -3132,7 +3152,8 @@ For app authoring and the guide to send Muse, see
   caller's stack, so a caller on any stack not sized for it (a timer
   callback, the BLE host, a console, key watch or UI task) uses
   `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
-  failure stays `esp_restart()`. Each boot logs how it began (`link.main:
+  failure stays unmarked: `esp_restart()` where the test allows it, or
+  `muse_restart_failure_soon()` off a small stack. Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF
   master, so there `muse_restart()` ends in the ROM's system reset (the
