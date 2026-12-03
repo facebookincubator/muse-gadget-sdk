@@ -22,6 +22,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "muse_press_order.h"
 #include "sdkconfig.h"
 
 /*
@@ -134,17 +135,19 @@ void muse_input_touch_down(void);
  * (muse_link_prompt_seq) read before it: a touch counts as seen up at the last read with no finger. One task at a
  * time. */
 void muse_input_touch_sample(bool down, uint32_t seq);
-/* From a board's touch read, on the same task, when the panel couldn't be read: the read reports no finger, but the
- * sample that follows it (muse_input_touch_sample) counts for nothing, neither a lift nor a touch. */
-void muse_input_touch_unread(void);
 /* The showing read before the last touch read with no finger (for a board's read that reports a touch-down before
  * muse_input_touch_sample() has it), and before the last one ahead of the newest touch-down. */
 uint32_t muse_input_touch_up_seq(void);
 uint32_t muse_input_touch_press_seq(void);
-/* From poll_buttons(), for a press it reports in this call: the showing read before its key was last seen up (a
- * debounced key's last up sample, a latched edge's last read with nothing pending). Without it a press counts as up
- * at the previous poll. The input task takes the oldest of these for the poll's presses. */
-void muse_input_press_seen_up(uint32_t seq);
+/* muse_input_press_seen_up(): muse_press_order.h. */
+/* Once, from the UI: reads the touch (muse_input_touch_sample) as a showing arms, on the arming task, so a finger
+ * off the panel then counts as up for it (muse_input_prompt_armed). read returns false if there's no touch panel; true
+ * if there is, whether it read it now or left it to the panel's next read (a read under way, a paused panel). Only
+ * the touch waits for that read: the keys never do. */
+void muse_input_set_arm_touch_read(bool (*read)(void));
+/* For a touch press made now (a bench or mirrored one, no finger's own order): the showing now once the touch has
+ * been read under it, else 0, which no showing is, so it confirms nothing until then. */
+uint32_t muse_input_touch_now(void);
 /* No person in the loop: a test or automation image (a bench image is both) takes injected input for every human
  * gate (a setup's touch confirm, the press a client's start_mic waits for, the talk press): an automated run never
  * waits. A release image takes only the gadget's own. The one predicate: mg_ble.c defines the same expression

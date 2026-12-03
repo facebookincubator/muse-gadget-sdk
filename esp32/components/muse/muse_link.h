@@ -25,6 +25,7 @@
 #include "sdkconfig.h"   /* the ops table's layout depends on it: the same in every file */
 #endif
 
+#include "muse_press_order.h"
 #include "muse_wifi.h"
 
 typedef struct network_proxy_config network_proxy_config_t;
@@ -196,8 +197,7 @@ bool muse_link_talk_press(uint32_t up_seq);
  * as the state becomes MUSE_LINK_CONFIRM, and again whenever Link arms a new
  * prompt under it (a takeover's). A press source reads it before each sample of
  * its key; a press counts only if its key was seen up after the showing now
- * armed (ordering, not time). */
-uint32_t muse_link_prompt_seq(void);
+ * armed (ordering, not time). Declared in muse_press_order.h, for the key drivers. */
 bool muse_link_prompt_armed(void);
 /* Once, before any prompt: a screen draws the prompt (muse_ui.c, the e-paper UI); each prompt
  * then arms at its first showing, which the UI reports. */

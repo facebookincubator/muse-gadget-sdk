@@ -40,6 +40,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
@@ -138,7 +139,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (bsp_touch_new(NULL, &s_tp) != ESP_OK) {
         return NULL;
     }
-    const esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
@@ -212,7 +214,7 @@ static unsigned poll_buttons(void)
 {
     static unsigned tick;
     unsigned ev = muse_gpio_button_poll(&s_boot);
-    if (tick++ % PMU_KEY_EVERY == 0) {
+    if (muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned key = muse_pmu_poll_key();
         ev |= (key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
               (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0);

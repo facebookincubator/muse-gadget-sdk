@@ -22,13 +22,16 @@
  * BOOT/CONFIG (GPIO0) is talk; the hardware mute switch is not repurposed.
  */
 #include "bsp/esp-bsp.h"
+#include "bsp/touch.h"   /* bsp_touch_new(): esp-bsp.h doesn't include it */
 #include "driver/rtc_io.h"
 #include "esp_check.h"
+#include "esp_lcd_panel_ops.h"
 #include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_audio.h"
 #include "muse_mem.h"
 #include "box_3_microphone.h"
@@ -48,27 +51,62 @@ static esp_err_t init(void)
     return muse_gpio_button_init(&s_boot, BSP_BUTTON_CONFIG_IO);
 }
 
+static esp_lcd_touch_handle_t s_touch;   /* the BSP's touch panel (TT21100 or GT911), read by touch_read */
+
+/* LVGL's read of the touch: a failed read is no lift and no release (muse_lcd_indev_read), where esp_lvgl_port's own
+ * read takes it as no finger. */
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    muse_lcd_indev_read(s_touch, data);
+}
+
+/* The steps of the BSP's bsp_display_start_with_config() (esp-box-3 3.2.0), through its public calls, so the board
+ * holds the touch panel's handle for touch_read: the BSP's panel orientation and byte swap, with two 6.4 KB internal
+ * DMA buffers, not its default 64 KB one. bsp_display_new() sets the backlight's PWM up too. */
 static lv_display_t *display_start(lv_indev_t **touch)
 {
-    /* Two 6.4 KB internal DMA buffers, not the BSP's default 64 KB buffer.
-     * Its LVGL port supplies byte swapping and the panel/touch orientation. */
-    bsp_display_cfg_t cfg = {
-        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
-        .buffer_size = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT,
-        .double_buffer = true,
-        .flags = { .buff_dma = true, .buff_spiram = false },
-    };
-    cfg.lvgl_port_cfg.task_affinity = MUSE_UI_CORE;
-    cfg.lvgl_port_cfg.task_priority = MUSE_UI_PRIORITY;
+    lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+    port_cfg.task_affinity = MUSE_UI_CORE;
+    port_cfg.task_priority = MUSE_UI_PRIORITY;
     /* The port's 7168-byte default overflows when settings lists Wi-Fi scan
      * results (taskLVGL stack overflow, reboot). */
-    cfg.lvgl_port_cfg.task_stack = 10240;
-    lv_display_t *disp = bsp_display_start_with_config(&cfg);
-    if (!disp) {
+    port_cfg.task_stack = 10240;
+    if (lvgl_port_init(&port_cfg) != ESP_OK) {
         return NULL;
     }
-    *touch = bsp_display_get_input_dev();
-    return *touch ? disp : NULL;
+    esp_lcd_panel_handle_t panel = NULL;
+    esp_lcd_panel_io_handle_t io = NULL;
+    const bsp_display_config_t panel_cfg = {
+        .max_transfer_sz = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT * sizeof(uint16_t),
+    };
+    if (bsp_display_new(&panel_cfg, &panel, &io) != ESP_OK) {
+        return NULL;
+    }
+    esp_lcd_panel_disp_on_off(panel, true);
+    const lvgl_port_display_cfg_t disp_cfg = {
+        .io_handle = io,
+        .panel_handle = panel,
+        .buffer_size = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT,
+        .double_buffer = true,
+        .hres = BSP_LCD_H_RES,
+        .vres = BSP_LCD_V_RES,
+        .rotation = { .swap_xy = false, .mirror_x = true, .mirror_y = true },   /* as bsp_display_new() set the panel */
+        .flags = { .buff_dma = true, .buff_spiram = false, .swap_bytes = BSP_LCD_BIGENDIAN ? true : false },
+    };
+    lv_display_t *disp = lvgl_port_add_disp(&disp_cfg);
+    if (!disp || bsp_touch_new(NULL, &s_touch) != ESP_OK) {
+        return NULL;
+    }
+    const lvgl_port_touch_cfg_t touch_cfg = { .disp = disp, .handle = s_touch };
+    *touch = lvgl_port_add_touch(&touch_cfg);
+    if (!*touch) {
+        return NULL;
+    }
+    lvgl_port_lock(0);
+    lv_indev_set_read_cb(*touch, touch_read);   /* a failed read is no lift and no release */
+    lvgl_port_unlock();
+    return disp;
 }
 
 static bool display_lock(int timeout_ms)

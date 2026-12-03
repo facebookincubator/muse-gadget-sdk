@@ -82,6 +82,7 @@
 #include "muse_board.h"
 #include "muse_mem.h"
 #include "muse_passcode.h"
+#include "muse_press_order.h"
 #include "muse_restart.h"
 #include "muse_settings.h"
 #include "muse_state.h"
@@ -561,6 +562,9 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
+/* Reads in a row with no report before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TOUCH_LOST_READS 3
+
 /*
  * Hynitron CST226SE polling read:
  *   1. Write 2-byte register 0xD000, read 7-byte frame header.
@@ -569,8 +573,9 @@ static esp_err_t init(void)
  */
 static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
     static int16_t last_x, last_y;
+    static bool last_down, gone;   /* a press ended as lost, its finger not yet read up */
+    static int failed;
     data->point.x = last_x;
     data->point.y = last_y;
     data->state = LV_INDEV_STATE_RELEASED;
@@ -589,16 +594,29 @@ static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
         TOUCH_CMD_CLEAR,
     };
     uint8_t buf[7] = { 0 };
-    if (i2c_master_transmit_receive(s_touch_dev, reg_read, sizeof(reg_read), buf, sizeof(buf), 20) != ESP_OK) {
-        return;
-    }
-    if (buf[6] != TOUCH_CMD_CLEAR) {
+    /* More than the CST226SE's five points is a corrupt frame: no report either. */
+    if (i2c_master_transmit_receive(s_touch_dev, reg_read, sizeof(reg_read), buf, sizeof(buf), 20) != ESP_OK ||
+        buf[6] != TOUCH_CMD_CLEAR || (buf[5] & 0x7F) > 5) {
+        muse_input_touch_unread();   /* no report read: neither a lift nor a touch for pairing's order; the press stays */
+        if (last_down && ++failed >= TOUCH_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            last_down = false;
+            gone = true;
+        }
+        data->state = last_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
         return;
     }
     (void)i2c_master_transmit(s_touch_dev, reg_clear, sizeof(reg_clear), 20);
+    failed = 0;
 
     uint8_t finger_num = buf[5] & 0x7F;
     bool down = (buf[0] != TOUCH_CMD_CLEAR) && ((buf[0] & 0x0F) == 0x06) && (finger_num > 0) && (buf[5] != 0x80);
+    if (down && gone) {
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+        return;
+    }
+    last_down = down;
+    gone = false;
     if (!down) {
         return;
     }
@@ -927,8 +945,7 @@ static unsigned poll_buttons(void)
         }
     }
     /* The crown's work waits while a key is down or just changed, so a press
-     * is debounced and reported on schedule: pairing binds it to the prompt
-     * showing when it's reported (muse_link.c). */
+     * is debounced and reported on schedule. */
     if (!ev && gpio_get_level(TALK_GPIO) != 0 && gpio_get_level(AUX_GPIO) != 0 &&
         gpio_get_level(RETURN_GPIO) != 0) {
         crown_apply();

@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def function(source, name):
-    match = re.search(r"static (?:unsigned|int|void) " + name + r"\([^)]*\)\n\{", source)
+    match = re.search(r"static (?:unsigned|int|void|esp_err_t) " + name + r"\([^)]*\)\n\{", source)
     start = match.start()
     brace = source.index("{", start)
     depth = 1
@@ -44,25 +44,34 @@ class Core2Buttons(unittest.TestCase):
         header = (ROOT / "components/muse/muse_board.h").read_text()
         defines = "\n".join(re.findall(r"^#define MUSE_BTN_.*", header, re.M))
         pek_define = re.search(r"^#define AXP_PEK_STATUS .*", board, re.M)[0]
+        timeout_define = re.search(r"^#define AXP_TIMEOUT_MS .*", board, re.M)[0]
         source = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #define ESP_OK 0
-''' + defines + "\n" + pek_define + r'''
+typedef int esp_err_t;
+''' + defines + "\n" + pek_define + "\n" + timeout_define + r'''
 static bool s_talk_pressed;
 static void *s_axp;
 static int zone, read_error, clear_error, shutdowns, clears;
 static uint8_t latched;
-static int tp_zone(void) { return zone; }
-static int axp_read(uint8_t reg, uint8_t *out, size_t len) {
-    assert(reg == AXP_PEK_STATUS && len == 1);
+/* The input task's time, and a BtnB tap held over [tap_from, tap_to) (none while tap_from < 0). A PMU that doesn't
+ * answer (pmu_hang) takes each transfer's whole timeout. */
+static long clock_ms, tap_from = -1, tap_to;
+static bool pmu_hang;
+static int tp_zone(void) { return tap_from >= 0 ? clock_ms >= tap_from && clock_ms < tap_to : zone; }
+static int i2c_master_transmit_receive(void *dev, const uint8_t *w, size_t wn, uint8_t *out, size_t len, int timeout) {
+    (void)dev;
+    assert(wn == 1 && w[0] == AXP_PEK_STATUS && len == 1);
+    if (pmu_hang) { clock_ms += timeout; return -1; }
     *out = latched;
     return read_error;
 }
 static int i2c_master_transmit(void *dev, const uint8_t *data, size_t len, int timeout) {
-    (void)dev; (void)timeout;
+    (void)dev;
+    if (pmu_hang) { clock_ms += timeout; return -1; }
     assert(len == 2 && data[0] == AXP_PEK_STATUS);
     assert((data[1] & ~0x03) == 0); /* Leave other IRQ sources alone. */
     if (clear_error) return clear_error;
@@ -71,6 +80,10 @@ static int i2c_master_transmit(void *dev, const uint8_t *data, size_t len, int t
     return ESP_OK;
 }
 static void muse_input_request_power_off(void) { ++shutdowns; }
+/* The pairing prompt's showings (muse_link.c's), and where this poll's press was last seen up (muse_input.c's). */
+static uint32_t prompt_seq, seen_up = UINT32_MAX;
+static uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
+static void muse_input_press_seen_up(uint32_t seq) { seen_up = seq; }
 #define BSP_LCD_H_RES 320
 #define BSP_LCD_V_RES 240
 #define LV_INDEV_STATE_RELEASED 0
@@ -80,12 +93,16 @@ typedef struct { int unused; } lv_indev_t;
 typedef struct { lv_point_t point; int state; } lv_indev_data_t;
 static lv_point_t s_touch_point;
 static lv_indev_data_t touch_data;
-static void fake_touch_read(lv_indev_t *indev, lv_indev_data_t *data) {
-    (void)indev;
+static void *s_touch;
+static void muse_lcd_indev_read(void *tp, lv_indev_data_t *data) {
+    (void)tp;
     *data = touch_data;
 }
-static void (*s_touch_read)(lv_indev_t *, lv_indev_data_t *) = fake_touch_read;
-''' + "\n".join(function(board, name) for name in ("pek_read", "poll_buttons", "touch_read")) + r'''
+static int unreads;   /* reads that are no lift for pairing (muse_input_touch_unread) */
+static void muse_input_touch_unread(void) { unreads++; }
+static int loses;     /* screen presses the strip ended as lost (muse_lcd_touch_lose) */
+static void muse_lcd_touch_lose(void) { loses++; }
+''' + "\n".join(function(board, name) for name in ("axp_read", "pek_read", "poll_buttons", "touch_read")) + r'''
 static void key_events(void) {
     latched = 2; /* AXP192 short-press event, not a held level. */
     assert(poll_buttons() == (MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE));
@@ -129,15 +146,59 @@ static void screen_and_strip(void) {
     touch_data = (lv_indev_data_t){{160, 277}, LV_INDEV_STATE_PRESSED};
     touch_read(&indev, &out);
     assert(out.state == LV_INDEV_STATE_RELEASED && out.point.x == 319 && out.point.y == 239);
+    assert(unreads == 1 && loses == 1); /* a finger on the strip is no lift of the screen's, and ends its press */
     touch_data.state = LV_INDEV_STATE_RELEASED; /* BSP retains the strip point. */
     touch_read(&indev, &out);
-    assert(out.state == LV_INDEV_STATE_RELEASED && out.point.y == 239);
+    assert(out.state == LV_INDEV_STATE_RELEASED && out.point.y == 239 && unreads == 1);
     touch_data = (lv_indev_data_t){{100, 120}, LV_INDEV_STATE_PRESSED};
     touch_read(&indev, &out);
     assert(out.state == LV_INDEV_STATE_PRESSED && out.point.x == 100 && out.point.y == 120);
     touch_data = (lv_indev_data_t){{320, 120}, LV_INDEV_STATE_PRESSED};
     touch_read(&indev, &out);
     assert(out.state == LV_INDEV_STATE_RELEASED && out.point.x == 100);
+}
+/* Where each press was last seen up: BtnB at its last read out of the zone; a PEK click, reported only at its
+ * release, after the key's last event ended (that event latched after the read before its report), and with no
+ * event since boot, at no showing a prompt has. */
+static void last_seen_up(void) {
+    prompt_seq = 3;
+    assert(poll_buttons() == 0);                         /* BtnB out of the zone under showing 3 */
+    prompt_seq = 4;                                      /* the prompt shows */
+    zone = 1;
+    assert(poll_buttons() == MUSE_BTN_TALK_PRESS && seen_up == 3);
+    zone = 0;
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);     /* out again under 4 */
+    zone = 1;
+    assert(poll_buttons() == MUSE_BTN_TALK_PRESS && seen_up == 4);
+    zone = 0; poll_buttons();
+    latched = 2;                                         /* the first click since boot: no showing counts */
+    seen_up = UINT32_MAX;
+    assert(poll_buttons() == (MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE) && seen_up == 0);
+    prompt_seq = 5;
+    assert(poll_buttons() == 0);
+    latched = 2;                                         /* began after the last click: the read before its report */
+    assert(poll_buttons() == (MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE) && seen_up == 4);
+    prompt_seq = 6;
+    latched = 1;                                         /* a long press is an event too */
+    assert(poll_buttons() == 0 && shutdowns == 1);
+    prompt_seq = 7;
+    read_error = -1;
+    assert(poll_buttons() == 0);                         /* a failed read is no read */
+    read_error = 0;
+    latched = 2;
+    assert(poll_buttons() == (MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE) && seen_up == 5);
+}
+/* A BtnB tap (80 ms) while the PMU isn't answering: the key's read gives up soon enough that the polls around it
+ * still see the tap's press and release. */
+static void tap_while_pmu_hangs(void) {
+    pmu_hang = true;
+    tap_from = 30; tap_to = 110;
+    unsigned seen = 0;
+    while (clock_ms < 400) {
+        clock_ms += 10;   /* the poll period */
+        seen |= poll_buttons();
+    }
+    assert(seen == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE) && shutdowns == 0);
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -146,6 +207,8 @@ int main(int argc, char **argv) {
     case 1: touch_edges(); break;
     case 2: pmu_errors(); break;
     case 3: screen_and_strip(); break;
+    case 4: last_seen_up(); break;
+    case 5: tap_while_pmu_hangs(); break;
     default: return 2;
     }
     return 0;
@@ -173,3 +236,9 @@ int main(int argc, char **argv) {
 
     def test_touch_strip_is_excluded_from_lvgl(self):
         subprocess.run([str(self.binary), "3"], check=True)
+
+    def test_each_press_reports_where_it_was_last_seen_up(self):
+        subprocess.run([str(self.binary), "4"], check=True)
+
+    def test_a_tap_while_the_pmu_isnt_answering_is_seen(self):
+        subprocess.run([str(self.binary), "5"], check=True)

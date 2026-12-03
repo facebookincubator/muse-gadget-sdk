@@ -54,6 +54,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -129,10 +130,12 @@ static muse_gpio_button_t s_aux;
 static uint8_t s_xl_out1;           /* last value written to OUT1 */
 static uint8_t s_xl_cfg1;           /* last value written to CFG1 */
 static SemaphoreHandle_t s_xl_lock; /* the UI, input and audio tasks all write port 1 */
-/* Expander keys, debounced like muse_gpio_button_poll(). */
+/* Expander keys, debounced like muse_gpio_button_poll(). up_seq: the pairing prompt's showing read before the last
+ * read of the key up, debounced up too. */
 typedef struct {
     bool pressed;
     uint8_t stable;
+    uint32_t up_seq;
 } xl_key_t;
 static xl_key_t s_m, s_l, s_q;
 static int64_t s_q_down_us;         /* when Q went down, for the power-off hold */
@@ -487,18 +490,26 @@ static void audio_power(bool on)
 }
 
 /* One expander key: an edge once it's held its new level for three polls. */
-static unsigned debounce(xl_key_t *k, bool down, unsigned press, unsigned release)
+static unsigned debounce(xl_key_t *k, bool down, unsigned press, unsigned release, uint32_t seq)
 {
+    unsigned ev = 0;
     if (down == k->pressed) {
         k->stable = 0;
-        return 0;
+    } else if (++k->stable >= 3) {
+        k->stable = 0;
+        k->pressed = down;
+        if (down) {
+            muse_input_press_seen_up(k->up_seq);   /* it begins at its debounced edge */
+        }
+        ev = down ? press : release;
     }
-    if (++k->stable < 3) {
-        return 0;
+    if (!k->pressed && !down) {   /* a read down not yet debounced is no up evidence */
+        k->up_seq = seq;
     }
-    k->stable = 0;
-    k->pressed = down;
-    return down ? press : release;
+    if (down != k->pressed) {
+        muse_input_key_unsettled();   /* nor is a showing armed on it, either way */
+    }
+    return ev;
 }
 
 /* M talks, L toggles the speaker, Q is power: a tap sleeps or wakes, a hold
@@ -506,13 +517,14 @@ static unsigned debounce(xl_key_t *k, bool down, unsigned press, unsigned releas
 static unsigned poll_expander(void)
 {
     uint8_t in[2];
+    uint32_t seq = muse_link_prompt_seq();
     if (xl_read2(XL9555_IN0, in) != ESP_OK) {
         s_q_down_us = esp_timer_get_time();   /* a failed read never counts toward the hold */
         return 0;
     }
-    unsigned ev = debounce(&s_m, m_down(in[0]), MUSE_BTN_TALK_PRESS, MUSE_BTN_TALK_RELEASE);
-    ev |= debounce(&s_l, l_down(in[0]), MUSE_BTN_SPEAKER_PRESS, MUSE_BTN_SPEAKER_RELEASE);
-    unsigned q = debounce(&s_q, q_down(in[0]), MUSE_BTN_POWER_PRESS, MUSE_BTN_POWER_RELEASE);
+    unsigned ev = debounce(&s_m, m_down(in[0]), MUSE_BTN_TALK_PRESS, MUSE_BTN_TALK_RELEASE, seq);
+    ev |= debounce(&s_l, l_down(in[0]), MUSE_BTN_SPEAKER_PRESS, MUSE_BTN_SPEAKER_RELEASE, seq);
+    unsigned q = debounce(&s_q, q_down(in[0]), MUSE_BTN_POWER_PRESS, MUSE_BTN_POWER_RELEASE, seq);
     if (q & MUSE_BTN_POWER_PRESS) {
         s_q_down_us = esp_timer_get_time();
         s_q_long = false;

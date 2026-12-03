@@ -15,6 +15,7 @@
  */
 
 #include "muse_pmu.h"
+#include "muse_press_order.h"
 
 #include "esp_check.h"
 #include "esp_log.h"
@@ -209,23 +210,61 @@ esp_err_t muse_pmu_set_key_shutdown(bool on)
     return err != ESP_OK ? err : err16;
 }
 
+/* The pairing prompt's showing read before the last key read that left nothing latched (it found none, or cleared
+ * what it took): a press latched by a later read was pressed after it. */
+static uint32_t s_key_read_seq;
+
+bool muse_pmu_key_due(unsigned *tick, unsigned every)
+{
+    bool due = (*tick)++ % every == 0;
+    return due || s_key_read_seq != muse_link_prompt_seq();   /* a showing no read has covered yet: now */
+}
+
+/* PWR down after the edges reported so far; a press held back from the read that reported the release before it, and
+ * the showing it was seen up under. */
+static bool s_key_down, s_press_due;
+static uint32_t s_press_due_up;
+
 unsigned muse_pmu_poll_key(void)
 {
     uint8_t sts;
+    uint32_t seq = muse_link_prompt_seq();
     if (!s_dev || rd(REG_INTSTS2, &sts) != ESP_OK) {
         return 0;
     }
+    uint32_t up_seq = s_key_read_seq;
     sts &= PKEY_ALL;
-    if (!sts) {
-        return 0;
+    if (sts && wr(REG_INTSTS2, sts) != ESP_OK) {   /* write-1-to-clear */
+        return 0;   /* still latched: reported once a clear works, never as pressed after this read */
     }
-    wr(REG_INTSTS2, sts);   /* write-1-to-clear */
-
+    s_key_read_seq = seq;
     unsigned ev = 0;
-    if (sts & PKEY_NEG_EDGE) {
+    if (s_press_due) {
+        s_press_due = false;
         ev |= MUSE_PMU_KEY_PRESS;
+        muse_input_press_seen_up(s_press_due_up);
     }
-    if (sts & PKEY_POS_EDGE) {
+    if (!sts) {
+        return ev;
+    }
+
+    bool press = sts & PKEY_NEG_EDGE, release = sts & PKEY_POS_EDGE;
+    if (press && release && s_key_down && !(ev & MUSE_PMU_KEY_PRESS) && !(sts & PKEY_SHORT)) {
+        /* Down at the last read, both edges since and no short press: its release, then a new press still down (that
+         * one let go too would have been a short press). The release now, the press at the next read, so no poll
+         * reads them as a press and its release. With a short press latched (the new press let go too, or the one
+         * held was itself short: the latch can't tell) both are reported together, and the key counts as up. */
+        s_press_due = true;
+        s_press_due_up = up_seq;   /* up at the read before, not at this report */
+        press = false;
+    } else if (press || release) {
+        s_key_down = press && !release;
+    }
+    if (press) {
+        ev |= MUSE_PMU_KEY_PRESS;
+        muse_input_press_seen_up(up_seq);   /* up at the read before, not at this report */
+    }
+    if (release) {
         ev |= MUSE_PMU_KEY_RELEASE;
     }
     if (sts & PKEY_SHORT) {

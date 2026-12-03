@@ -30,6 +30,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_pmu.h"
 
 static const char *TAG = "board";
@@ -49,6 +50,17 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
+/* LVGL's read of the BSP's touch panel (muse_lcd_indev_read: a failed read is
+ * no lift and no release). This BSP keeps the panel's handle to itself, and
+ * its brightness and the panel's draw rounding need its own display start,
+ * so the handle comes from the input device esp_lvgl_port made for it: the
+ * port keeps it first in its context (lvgl_port_touch_ctx_t, the same from
+ * 2.9.0 to 2.9.3, the range this board pins in idf_component.yml). */
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    muse_lcd_indev_read(*(esp_lcd_touch_handle_t *)lv_indev_get_driver_data(indev), data);
+}
+
 static lv_display_t *display_start(lv_indev_t **touch)
 {
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
@@ -61,6 +73,11 @@ static lv_display_t *display_start(lv_indev_t **touch)
     const bsp_display_cfg_t cfg = { .lvgl_port_cfg = port_cfg };
     lv_display_t *disp = bsp_display_start_with_config(&cfg);
     *touch = bsp_display_get_input_dev();
+    if (*touch) {
+        bsp_display_lock(0);
+        lv_indev_set_read_cb(*touch, touch_read);
+        bsp_display_unlock();
+    }
     return disp;
 }
 
@@ -98,7 +115,7 @@ static unsigned poll_buttons(void)
 {
     static unsigned tick;
     unsigned ev = muse_gpio_button_poll(&s_boot);
-    if (tick++ % PMU_KEY_EVERY == 0) {
+    if (muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned key = muse_pmu_poll_key();
         ev |= (key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
               (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0);

@@ -23,7 +23,7 @@
 #include "freertos/task.h"
 #include "muse_audio.h"
 #include "muse_board.h"
-#include "muse_link.h"
+#include "muse_input.h"
 #include "eink/muse_eink.h"
 #if CONFIG_MUSE_POWER_TEST
 #include <stdio.h>
@@ -48,7 +48,7 @@ static i2s_chan_handle_t s_mic;
 static sdmmc_card_t *s_card;
 static SemaphoreHandle_t s_sd_lock;
 #endif
-static bool s_was_pressed, s_mic_on;
+static bool s_mic_on;
 static int64_t s_gauge_log_us;
 
 static esp_err_t gauge_connect(void)
@@ -191,14 +191,16 @@ static bool touch_read(int16_t *x, int16_t *y)
     esp_lcd_touch_point_data_t point;
     uint8_t count = 0;
     if (!s_touch || esp_lcd_touch_read_data(s_touch) != ESP_OK ||
-        esp_lcd_touch_get_data(s_touch, &point, &count, 1) != ESP_OK || !count) {
-        s_was_pressed = false;
+        esp_lcd_touch_get_data(s_touch, &point, &count, 1) != ESP_OK) {
+        muse_input_touch_unread();   /* no reading: neither a lift nor a touch */
         return false;
     }
+    if (!count) {
+        return false;
+    }
+    /* The pairing prompt's tap is the e-paper UI's (its whole screen is Confirm): no press from here. */
     *x = point.x < SCREEN_W ? point.x : SCREEN_W - 1;
     *y = sticky_touch_y(point.y);
-    if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) muse_link_talk_press(muse_link_prompt_seq());
-    s_was_pressed = true;
     return true;
 }
 

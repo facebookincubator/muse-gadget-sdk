@@ -47,7 +47,7 @@
 #include "freertos/task.h"
 
 #include "muse_board.h"
-#include "muse_link.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -73,7 +73,6 @@ static i2c_master_bus_handle_t s_i2c;
 static esp_lcd_panel_handle_t s_panel;
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
-static lv_indev_t *s_touch_indev;
 static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cali;
 
@@ -207,12 +206,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
         ESP_LOGE(TAG, "cst816s");
         return NULL;
     }
-    const esp_lv_adapter_touch_config_t tp_lvgl_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    esp_lv_adapter_touch_config_t tp_lvgl_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    tp_lvgl_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_lvgl_cfg);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
-    s_touch_indev = *touch;
     return disp;
 }
 
@@ -236,25 +235,13 @@ static void panel_sleep(bool sleep)
 }
 
 /*
- * No buttons reach the UI and there's no microphone, so the only talk edge is
- * a screen tap while the Muse app waits for pairing confirmation. Touch state
- * comes from LVGL's input device, which owns the CST816S handle.
+ * No buttons reach the UI and there's no microphone: no talk edge. A tap on the
+ * prompt's Confirm confirms pairing, as on every touch board (muse_ui.c: at the
+ * tap's release, on the control).
  */
 static unsigned poll_buttons(void)
 {
-    static bool down;
-    static bool confirming;
-    bool pressed = s_touch_indev && lv_indev_get_state(s_touch_indev) == LV_INDEV_STATE_PRESSED;
-    unsigned ev = 0;
-    if (pressed && !down && muse_link_state() == MUSE_LINK_CONFIRM) {
-        confirming = true;
-        ev |= MUSE_BTN_TALK_PRESS;
-    } else if (!pressed && down && confirming) {
-        confirming = false;
-        ev |= MUSE_BTN_TALK_RELEASE;
-    }
-    down = pressed;
-    return ev;
+    return 0;
 }
 
 /* GPIO1 sees the battery through a 200K/100K divider (Waveshare wiki). */

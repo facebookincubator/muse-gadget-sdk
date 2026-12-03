@@ -38,6 +38,7 @@
 #include "muse_audio.h"
 #include "muse_audio_dma.h"
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_settings.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
@@ -230,7 +231,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
 
     esp_lcd_touch_handle_t tp = NULL;
     if (bsp_touch_new(NULL, &tp) == ESP_OK) {
-        const esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(s_disp, tp);
+        esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(s_disp, tp);
+        tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
         *touch = esp_lv_adapter_register_touch(&tp_cfg);
 #if CONFIG_MUSE_PERF
         watch_touch_irq(tp);

@@ -296,6 +296,12 @@ void muse_input_touch_talk(bool pressed)
     (void)pressed;
 }
 
+/* The simulator has no touch reads of its own: a scripted tap was seen up as it went down. */
+uint32_t muse_input_touch_press_seq(void)
+{
+    return muse_link_prompt_seq();
+}
+
 /* No voice task here: its answer to a tap on the hold region. */
 void muse_input_note_touch_tap(void)
 {

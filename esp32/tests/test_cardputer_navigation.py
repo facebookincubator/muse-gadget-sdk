@@ -43,7 +43,8 @@ class CardputerNavigation(unittest.TestCase):
         board = (ROOT / 'components/muse/boards/board_m5stack_cardputer_adv.c').read_text()
         header = (ROOT / 'components/muse/muse_board.h').read_text()
         menu_header = (ROOT / 'components/muse/muse_menu.h').read_text()
-        defines = '\n'.join(re.findall(r'^#define MUSE_BTN_.*', header, re.M))
+        defines = '\n'.join(re.findall(r'^#define MUSE_BTN_.*', header, re.M)
+                             + re.findall(r'^#define KEY_DRAIN_READS .*', board, re.M))
         enums = re.search(r'typedef enum \{.*?\} muse_menu_key_t;', menu_header, re.S)[0]
         items = re.search(r'typedef enum \{.*?\} item_t;', menu, re.S)[0]
         views = re.search(r'typedef enum \{\s*VIEW_CLOSED.*?\} view_t;', menu, re.S)[0]
@@ -57,15 +58,29 @@ class CardputerNavigation(unittest.TestCase):
 ''' + defines + '\n' + enums + '\n' + items + '\n' + views + r'''
 static struct { bool pressed; } s_talk;
 static bool s_space, s_talk_down;
-static uint8_t raw, status;
+static uint8_t status;
+static uint8_t queue[10];   /* the TCA8418's key event FIFO */
+static int queued;
 static int irq = 1;
+static int fail_in = -1;   /* the queue read that many reads from now fails (-1: none) */
 static void muse_gpio_button_poll(void *p) { (void)p; }
 static int gpio_get_level(int p) { (void)p; return irq; }
 static int key_read(uint8_t reg, uint8_t *v) {
-    *v = reg == 2 ? status : raw;
-    if (reg == 4) raw = 0;
+    if (reg == 4 && fail_in >= 0 && fail_in-- == 0) {
+        return -1;
+    }
+    if (reg == 2) {
+        *v = status;
+    } else {
+        *v = queued ? queue[0] : 0;
+        if (queued) {
+            for (int i = 1; i < queued; ++i) queue[i - 1] = queue[i];
+            --queued;
+        }
+    }
     return ESP_OK;
 }
+static void push(uint8_t event) { queue[queued++] = event; irq = 0; }
 static int key_write(uint8_t r, uint8_t v) { (void)r; (void)v; return ESP_OK; }
 static view_t s_view;
 static int s_sel, activated = -1, direction, power_count, reset_count;
@@ -81,8 +96,12 @@ static bool item_shown(int i) { (void)i; return true; }   /* every row offered *
 static void muse_input_request_power_off(void) { ++power_count; }
 static void muse_link_reset_setup(void) { ++reset_count; }
 static void muse_state_set_caption(const char *p) { (void)p; }
+/* The pairing prompt's showings (muse_link.c's), and where this poll's press was last seen up (muse_input.c's). */
+static uint32_t prompt_seq, seen_up = UINT32_MAX;
+static uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
+static void muse_input_press_seen_up(uint32_t seq) { seen_up = seq; }
 ''' + function(board, 'poll_buttons') + '\n' + function(menu, 'handle') + '\n' + function(menu, 'value_step') + r'''
-static unsigned key(uint8_t event) { irq = 0; raw = event; return poll_buttons(); }
+static unsigned key(uint8_t event) { if (event) push(event); irq = 0; return poll_buttons(); }
 static void keyboard_test(void) {
     /* Actual TCA8418 events for the key legends on the ADV. */
     const uint8_t keys[] = {1,57,58,54,64,67};
@@ -106,6 +125,74 @@ static void keyboard_test(void) {
     assert(key(0) == MUSE_BTN_TALK_RELEASE);
     status = 0;
     assert(key(42 | 0x80) == 0); /* Unmapped character has no action. */
+}
+/* A key event read from the queue went down after the last poll that found it empty, however late it's read: Enter
+ * (a confirm key) and Space (talk) say so. */
+static void queued_keys(void) {
+    prompt_seq = 3;
+    irq = 1; assert(poll_buttons() == 0);             /* nothing queued under showing 3 */
+    prompt_seq = 4;                                   /* the prompt shows; Enter was queued before it */
+    assert(key(67 | 0x80) == 0 && seen_up == 3);      /* flushed by the draining poll */
+    assert(key(67) == 0);
+    assert(key(0) == 0);                              /* drained under 4 */
+    assert(key(67 | 0x80) == MUSE_BTN_ENTER && seen_up == 4);
+    prompt_seq = 5;
+    irq = 1; assert(poll_buttons() == 0);
+    seen_up = UINT32_MAX;
+    assert(key(68 | 0x80) == MUSE_BTN_TALK_PRESS && seen_up == 5);
+    assert(key(68) == MUSE_BTN_TALK_RELEASE);
+}
+/* Keys queued before the prompt showed (not Enter) and one fresh Enter after it: the poll its arming makes reads the
+ * whole queue and flushes it, so the fresh Enter isn't stuck behind keys from before and counts from the prompt's
+ * showing. */
+static void backlog_then_enter(void) {
+    prompt_seq = 3;
+    irq = 1; assert(poll_buttons() == 0);
+    push(57 | 0x80); push(57); push(58 | 0x80); push(58);   /* Up and Down, before the prompt */
+    prompt_seq = 4;
+    assert(poll_buttons() == 0 && !queued);
+    seen_up = UINT32_MAX;
+    assert(key(67 | 0x80) == MUSE_BTN_ENTER && seen_up == 4);
+}
+/* The queue full (all ten slots, keys from before the prompt) as it shows: the draining poll reads past them to an
+ * empty read, so a fresh Enter, and a fresh Space behind other keys, count from the prompt's showing. A read that
+ * fails mid-drain leaves the drain to the next poll, which reads the rest. */
+static void full_queue(void) {
+    prompt_seq = 3;
+    irq = 1; assert(poll_buttons() == 0);
+    for (int i = 0; i < 5; ++i) { push(57 | 0x80); push(57); }
+    prompt_seq = 4;
+    assert(poll_buttons() == 0 && !queued);
+    seen_up = UINT32_MAX;
+    assert(key(67 | 0x80) == MUSE_BTN_ENTER && seen_up == 4);
+    assert(key(67) == 0);
+    push(58 | 0x80); push(58); push(68 | 0x80);   /* other keys keep the queue busy; then Space */
+    seen_up = UINT32_MAX;
+    assert(poll_buttons() == MUSE_BTN_DOWN);
+    assert(poll_buttons() == 0);
+    assert(poll_buttons() == MUSE_BTN_TALK_PRESS && seen_up == 4);
+    push(68);
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);
+
+    irq = 1; assert(poll_buttons() == 0);
+    for (int i = 0; i < 5; ++i) { push(57 | 0x80); push(57); }
+    prompt_seq = 5;
+    fail_in = 2;                                       /* the third read fails */
+    assert(poll_buttons() == 0 && queued == 8);
+    assert(poll_buttons() == 0 && !queued);            /* drained at last, under 5 */
+    seen_up = UINT32_MAX;
+    assert(key(67 | 0x80) == MUSE_BTN_ENTER && seen_up == 5);
+}
+/* An Escape queued before the prompt showed is flushed with the rest: it never dismisses the prompt. One pressed after
+ * it does. */
+static void escape_before(void) {
+    prompt_seq = 3;
+    irq = 1; assert(poll_buttons() == 0);
+    push(1 | 0x80); push(1);                       /* Escape, before the prompt */
+    prompt_seq = 4;
+    assert(poll_buttons() == 0 && !queued);
+    assert(key(1 | 0x80) == MUSE_BTN_ESCAPE);
+    assert(key(1) == 0);
 }
 static void menu_test(void) {
     handle(MUSE_MENU_BACK); assert(s_view == VIEW_LIST);
@@ -158,6 +245,10 @@ int main(int argc, char **argv) {
     case 0: keyboard_test(); break;
     case 1: menu_test(); break;
     case 2: values_test(); break;
+    case 3: queued_keys(); break;
+    case 4: backlog_then_enter(); break;
+    case 5: full_queue(); break;
+    case 6: escape_before(); break;
     default: return 2;
     }
     return 0;
@@ -181,3 +272,13 @@ int main(int argc, char **argv) {
 
     def test_bidirectional_values(self):
         subprocess.run([str(self.binary), '2'], check=True)
+
+    def test_a_queued_key_was_seen_up_at_the_last_empty_queue(self):
+        subprocess.run([str(self.binary), '3'], check=True)
+
+    def test_keys_queued_before_the_prompt_never_hold_back_a_fresh_enter(self):
+        subprocess.run([str(self.binary), '4'], check=True)
+        subprocess.run([str(self.binary), '5'], check=True)
+
+    def test_an_escape_queued_before_the_prompt_never_dismisses_it(self):
+        subprocess.run([str(self.binary), '6'], check=True)

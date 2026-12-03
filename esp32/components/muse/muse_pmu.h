@@ -51,8 +51,13 @@ esp_err_t muse_pmu_keep_rails(uint8_t dcdc, uint16_t ldo);
  * Others leave it as the PMU has it. ESP_ERR_INVALID_STATE without a PMU. */
 esp_err_t muse_pmu_set_key_shutdown(bool on);
 
-/* Returns and clears latched MUSE_PMU_KEY_* events. */
+/* Returns and clears latched MUSE_PMU_KEY_* events. From poll_buttons() only: a press tells the input task the key
+ * was last seen up at the read before (muse_input_press_seen_up). PWR down at the last read, then its release and a
+ * new press still down: the release now and the press at the next read (never both in one). */
 unsigned muse_pmu_poll_key(void);
+/* Whether poll_buttons() reads the key on this call: every `every` calls (tick, the board's count), and on every call
+ * from a new showing until a read has worked under it, so a showing's arming reads the key itself. */
+bool muse_pmu_key_due(unsigned *tick, unsigned every);
 
 esp_err_t muse_pmu_read_power(muse_power_t *out);
 

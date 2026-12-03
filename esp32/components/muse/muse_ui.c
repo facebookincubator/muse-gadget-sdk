@@ -460,7 +460,8 @@ static void sync_card(void)
 
 static atomic_bool s_ask_shown;   /* the update card asks and is on show (no video over it, the screen lit) */
 /* This touch went down on Confirm (its PRESSED), as a real touch where one is needed; a PRESS_LOST clears it. And
- * the setup prompt's showing then (muse_link_prompt_seq): a touch down before it armed never confirms it. */
+ * the setup prompt's showing at the touch's last read with no finger (muse_input_touch_press_seq): a touch seen up
+ * only before it armed never confirms it. */
 static bool s_ok_down;
 static uint32_t s_ok_seq;
 
@@ -479,7 +480,7 @@ static void on_pair_ok(lv_event_t *e)
             s_ok_down = false;   /* down while the update card wasn't on show: its tap isn't the update's */
         }
 #endif
-        s_ok_seq = muse_link_prompt_seq();
+        s_ok_seq = muse_input_touch_press_seq();
         return;
     }
     bool down = s_ok_down;

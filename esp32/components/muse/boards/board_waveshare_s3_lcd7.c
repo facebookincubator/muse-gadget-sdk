@@ -27,6 +27,7 @@
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -40,6 +41,8 @@
 #include "freertos/task.h"
 
 #include "muse_board.h"
+#include "muse_input.h"
+#include "muse_lcd_touch_report.h"
 #include "muse_link.h"
 #include "muse_mem.h"
 
@@ -66,6 +69,7 @@ static SemaphoreHandle_t s_lv_lock;
 static SemaphoreHandle_t s_started;
 static esp_err_t s_start_err;
 static bool s_was_pressed;
+static bool s_pairing_press;   /* the press now down is the pairing prompt's, through its release */
 
 static esp_err_t exp_write(uint8_t state)
 {
@@ -97,6 +101,34 @@ static esp_err_t init(void)
     const uint8_t all_outputs = 0x01; /* Waveshare's CH422G initialization */
     ESP_RETURN_ON_ERROR(i2c_master_transmit(s_exp_config, &all_outputs, 1, 50), TAG, "CH422G mode");
     return exp_write(EXP_IDLE);
+}
+
+/* Frames the panel has scanned from its frame buffer, one per VSYNC: the UI arms a prompt only once a whole scan has
+ * carried its frame (muse_display_set_scans). */
+static volatile uint32_t s_scans;
+
+static IRAM_ATTR bool on_vsync(esp_lcd_panel_handle_t panel, const esp_lcd_rgb_panel_event_data_t *edata, void *ctx)
+{
+    (void)panel;
+    (void)edata;
+    (void)ctx;
+    s_scans++;
+    return false;
+}
+
+static uint32_t scans(void)
+{
+    return s_scans;
+}
+
+static void count_scans(void)
+{
+    const esp_lcd_rgb_panel_event_callbacks_t cbs = { .on_vsync = on_vsync };
+    if (esp_lcd_rgb_panel_register_event_callbacks(s_panel, &cbs, NULL) == ESP_OK) {
+        muse_display_set_scans(scans);
+    } else {
+        ESP_LOGW(TAG, "no VSYNC count: a prompt arms on LVGL's refreshes alone");
+    }
 }
 
 static esp_err_t panel_start(void)
@@ -138,6 +170,7 @@ static esp_err_t panel_start(void)
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_rgb_panel(&cfg, &s_panel), TAG, "RGB panel");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel), TAG, "RGB start");
+    count_scans();
     return ESP_OK;
 }
 
@@ -192,28 +225,68 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(disp);
 }
 
+/* Reads in a row that fail before a held press ends, as lost (it clicks nothing). */
+#define TOUCH_LOST_READS 3
+
+/* A read that fails keeps a held press (no click on what it holds) and is
+ * no lift; TOUCH_LOST_READS of them in a row end the press as lost. A read
+ * with no new report (the GT911's buffer not ready) changes nothing, and a
+ * corrupt frame (an impossible point count) is a read that failed
+ * (muse_lcd_touch_fetch). After a read that failed, which may have taken the
+ * report that came since (a lift too), a read with no new report is a read
+ * that failed too, until a new report. */
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
-    data->state = LV_INDEV_STATE_RELEASED;
-    if (esp_lcd_touch_read_data(s_touch) != ESP_OK) {
-        return;
-    }
-    esp_lcd_touch_point_data_t point;
+    static bool down, gone;   /* a press ended as lost, its finger not yet read up */
+    static bool unsure;       /* a read failed since the last report */
+    static lv_point_t point;
+    static int failed;
+    esp_lcd_touch_point_data_t p;
     uint8_t count = 0;
-    if (esp_lcd_touch_get_data(s_touch, &point, &count, 1) != ESP_OK || !count) {
-        s_was_pressed = false;
+    muse_lcd_report_t report = muse_lcd_touch_fetch(s_touch, &p, &count, 1);
+    if (report == MUSE_LCD_REPORT_SAME && !unsure) {
+        /* no new report: the last one stands */
+    } else if (report != MUSE_LCD_REPORT_NEW) {
+        unsure = true;   /* a read that failed, or nothing new since one */
+        muse_input_touch_unread();   /* no reading: neither a lift nor a touch for pairing's order; the press stays */
+        if (down && ++failed >= TOUCH_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (gone && count != 0) {
+        failed = 0;
+        unsure = false;
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+    } else {
+        failed = 0;
+        unsure = false;
+        gone = false;
+        down = count != 0;
+        if (down) {
+            point.x = p.x < LCD_W ? p.x : LCD_W - 1;
+            point.y = p.y < LCD_H ? p.y : LCD_H - 1;
+        } else {
+            s_was_pressed = false;
+            s_pairing_press = false;
+        }
+    }
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    if (!down) {
         return;
     }
-    data->point.x = point.x < LCD_W ? point.x : LCD_W - 1;
-    data->point.y = point.y < LCD_H ? point.y : LCD_H - 1;
-    data->state = LV_INDEV_STATE_PRESSED;
     if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) {
-        if (muse_link_talk_press(muse_link_prompt_seq())) {
+        /* Seen up at the last read with no finger (muse_touch.c's, muse_input_touch_sample), not at this one. */
+        if (muse_link_touch_press(true, muse_input_touch_up_seq())) {
             ESP_LOGI(TAG, "pairing confirmed by screen tap");
+            s_pairing_press = true;
         }
     }
     s_was_pressed = true;
+    if (s_pairing_press) {
+        data->state = LV_INDEV_STATE_RELEASED;   /* the prompt took it: LVGL never sees it, so it clicks nothing */
+    }
 }
 
 static esp_err_t display_init(void)
