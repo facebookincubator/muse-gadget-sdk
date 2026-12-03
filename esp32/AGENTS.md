@@ -2778,7 +2778,8 @@ its constants.
   2), and the jsonl is written as the run goes; `--dry` runs the whole flow
   against a gadget in the same process with its console on a pty, and
   `--evaluate LOG` re-checks a saved run), `setup [--tokens FILE --address ADDR] [--confirm-serial PORT]`
-  (Link setup as the Muse app does it: community pairing v5, a press of the
+  (Link setup from the phone's side: community pairing at the version the
+  gadget reports, v5 or v6, a press of the
   gadget's button (a set-up gadget: a 3 s hold, or Confirm on a touch
   screen), or `>pair.confirm` on its console with `--confirm-serial`,
   then token-only `provision_v2` with generated `bench-...` tokens, or real
@@ -2880,7 +2881,8 @@ its constants.
   (playback: resampler, ring, decoders), `test_mg_ble_client` (the bench
   client's parsing and decoding, its settings and token proof
   against the firmware's protocol code, and its Link setup crypto against
-  `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
+  `tests/vectors/link_pairing_v5.json` and `link_pairing_v6.json`, which needs
+  `cryptography` (48 or later for v6's ML-KEM); setup
   with `--confirm-serial` against a console on a pty; `reprovision`'s checks
   against the firmware's token proof code), `test_mg_ui` (`hid_map`, the HID
   report map parsed into its reports, the relative pointer's steps) and `test_mg_confirm`
@@ -3477,7 +3479,8 @@ A test that feeds its driver input passes it through a temporary file
 Some tests skip when an optional tool or library is missing (a C or C++
 compiler, CMake, a wasm32 compiler, libx264 or libvpx, the PPK2 client, the
 mirror viewer's PySide6 and numpy, pyserial, an `openssl` command 3.5 or later
-for the pairing v6 fixtures' generator); check the summary for `skipped=`. Two need inputs you set up:
+for the pairing v6 fixtures' generator, `cryptography` 48 or later for the
+bench client's pairing v6); check the summary for `skipped=`. Two need inputs you set up:
 
 - `test_noise_core` links against the host's PSA Crypto library, found with
   `pkg-config mbedcrypto`. Install `libmbedtls-dev` and `pkg-config` on Debian

@@ -62,8 +62,9 @@ speaker it also plays a 2 s tone (as `play` does).
 setup over Muse Link), against a gadget advertising the Link setup service
 (not yet set up), or a set-up one found by its musegadgets advertisement
 (set up again, Gadget setup v2): device_info (it must say wifi optional or none), community
-pairing v5 (P-256 ECDH, HKDF-SHA256, AES-GCM records, as
-esp32/main/link_pairing.c), one press of the gadget's button or one tap on its
+pairing at the version the gadget reports (v6: P-384 ECDH and ML-KEM-1024,
+HKDF-SHA384, AES-GCM records, as esp32/main/link_pairing.c; v5: P-256 ECDH and
+HKDF-SHA256, as the Zephyr gadget), one press of the gadget's button or one tap on its
 on-screen Confirm (a set-up gadget's re-setup is never confirmed by the talk
 key: a second key or Confirm does it, or, on a board whose only key is its
 talk key, the talk key in setup mode, the key pressed at power-on and let go
@@ -2218,17 +2219,19 @@ def token_fingerprint(t: bytes) -> str:
 
 
 # ---- Muse Link setup (protocols/README.md, Gadget setup over Muse Link) --------
-# The setup service of esp32/main/ble_server.c, and community pairing v5 as
-# esp32/main/link_pairing.c and pairing_transcript.c run it. Vectors:
-# esp32/tests/vectors/link_pairing_v5.json.
+# The setup service of esp32/main/ble_server.c, and community pairing as the
+# gadgets run it: v6 (esp32/main/link_pairing.c and pairing_transcript.c) and
+# v5 (the Zephyr gadget, the portable core). The client speaks the version a
+# gadget reports as pairing_protocol. Vectors:
+# esp32/tests/vectors/link_pairing_v6.json and link_pairing_v5.json.
 
 SETUP_SERVICE_UUID = "7fdd3d1c-38ea-46cf-8b46-314ecf5f240c"
 SETUP_RX_UUID = "4d593029-28a2-4a6e-a1f0-3c2d5e8f9b01"
 SETUP_TX_UUID = "d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c"
 SETUP_CHUNK_MAGIC = 0xFE
-PAIRING_VERSION = 5
+PAIRING_VERSIONS = (5, 6)
 PAIRING_MODEL = "hatch_link"
-PAIRING_SUITE = "p256-hkdf-sha256-aes-gcm-v1"
+PAIRING_SUITES = {5: "p256-hkdf-sha256-aes-gcm-v1", 6: "p384-mlkem1024-hkdf-sha384-aes-gcm-v1"}
 PAIRING_POLICY = "confirm_press"
 PAIRING_AUTH = "none"            # community pairing: no manufacturer attestation
 PAIRING_CONFIRM_TIMEOUT_S = 60
@@ -2255,11 +2258,14 @@ def hkdf_sha256(salt: bytes, ikm: bytes, info: bytes, length: int = 32) -> bytes
     return out[:length]
 
 
-def pairing_transcript(device: dict, mobile_pub: str, mobile_nonce: str) -> str:
-    """The v5 community transcript both sides hash (pairing_transcript.c); device is pairing_ready."""
+def pairing_transcript(device: dict, mobile_pub: str, mobile_nonce: str, mobile_kem_pub: str | None = None) -> str:
+    """The community transcript both sides hash (pairing_transcript.c); device is pairing_ready. The v5 one, or
+    with the hello's ML-KEM key the v6 one, which adds that key and the reply's ciphertext."""
+    version = 6 if mobile_kem_pub else 5
+    kem = [f"mobile_kem_pub={mobile_kem_pub}", f"kem_ciphertext={device['kem_ciphertext']}"] if version == 6 else []
     return "\n".join([
-        f"hatch-link-pairing-v{PAIRING_VERSION}",
-        f"version={PAIRING_VERSION}",
+        f"hatch-link-pairing-v{version}",
+        f"version={version}",
         "initiator_role=mobile",
         "responder_role=link",
         f"device_id={device['device_id']}",
@@ -2267,20 +2273,21 @@ def pairing_transcript(device: dict, mobile_pub: str, mobile_nonce: str) -> str:
         f"mac={device['mac']}",
         f"model={PAIRING_MODEL}",
         f"firmware_version={device['firmware_version']}",
-        f"selected_cipher_suite={PAIRING_SUITE}",
+        f"selected_cipher_suite={PAIRING_SUITES[version]}",
         f"pairing_auth={PAIRING_AUTH}",
         "pairing_auth_epoch=0",
         f"pairing_policy={PAIRING_POLICY}",
         f"confirm_timeout_seconds={PAIRING_CONFIRM_TIMEOUT_S}",
         f"mobile_pub={mobile_pub}",
         f"device_pub={device['device_pub']}",
+        *kem,
         f"mobile_nonce={mobile_nonce}",
         f"device_nonce={device['device_nonce']}",
     ])
 
 
 def pairing_keys(ecdh: bytes, mobile_nonce: bytes, device_nonce: bytes, transcript_hash: bytes) -> dict:
-    """The session's keys (derive_session_keys in link_pairing.c), from the mobile side."""
+    """A v5 session's keys, from the mobile side."""
     salt = hashlib.sha256(mobile_nonce + device_nonce + transcript_hash).digest()
     secret = hkdf_sha256(salt, ecdh, PAIRING_RECORD_LABEL.encode())
 
@@ -2290,6 +2297,35 @@ def pairing_keys(ecdh: bytes, mobile_nonce: bytes, device_nonce: bytes, transcri
     sid = hashlib.sha256(PAIRING_SESSION_ID_LABEL + transcript_hash + ecdh).digest()[:16]
     return {"session_secret": secret, "tx": expand(b"mobile->device"), "rx": expand(b"device->mobile"),
             "session_id": b64url(sid)}
+
+
+def pairing_keys_v6(ecdh: bytes, kem_secret: bytes, mobile_nonce: bytes, device_nonce: bytes,
+                    transcript_hash: bytes) -> dict:
+    """A v6 session's keys (derive_session_keys in link_pairing.c), from the mobile side: HKDF-SHA384 over the
+    P-384 secret then the ML-KEM-1024 one; the session id comes from the session secret too."""
+    def expand(key: bytes, label: bytes, length: int) -> bytes:
+        # RFC 5869's expand step, one block: every output here is at most 48 bytes.
+        return hmac.new(key, label + b"\x01", hashlib.sha384).digest()[:length]
+
+    salt = hashlib.sha384(mobile_nonce + device_nonce + transcript_hash).digest()
+    secret = expand(hmac.new(salt, ecdh + kem_secret, hashlib.sha384).digest(), PAIRING_RECORD_LABEL.encode(), 48)
+    return {"session_secret": secret, "tx": expand(secret, b"mobile->device", 32),
+            "rx": expand(secret, b"device->mobile", 32), "session_id": b64url(expand(secret, b"session id", 16))}
+
+
+def mlkem1024_private_key(seed: bytes | None = None):
+    """A fresh ML-KEM-1024 key pair for one v6 attempt (or the one a 64-byte seed gives, for the vectors)."""
+    try:
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric import mlkem
+    except ImportError:
+        raise RuntimeError("pairing v6 needs ML-KEM, in cryptography 48 or later: "
+                           "pip install -r esp32/tools/requirements-bench.txt") from None
+    try:
+        return mlkem.MLKEM1024PrivateKey.from_seed_bytes(seed) if seed else mlkem.MLKEM1024PrivateKey.generate()
+    except UnsupportedAlgorithm:
+        raise RuntimeError("pairing v6 needs ML-KEM, which this cryptography build's OpenSSL lacks: "
+                           "pip install -r esp32/tools/requirements-bench.txt") from None
 
 
 def record_nonce(direction: int, counter: int) -> bytes:
@@ -2383,16 +2419,23 @@ class SetupLink:
 
 
 class PairingSession:
-    """The mobile side of community pairing v5, over a SetupLink."""
+    """The mobile side of community pairing, v5 or v6 (the device's pairing_protocol), over a SetupLink."""
 
-    def __init__(self, link: SetupLink, private_value: int | None = None, mobile_nonce: bytes | None = None):
+    def __init__(self, link: SetupLink, private_value: int | None = None, mobile_nonce: bytes | None = None,
+                 version: int = 5, kem_seed: bytes | None = None):
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+        if version not in PAIRING_VERSIONS:
+            raise ValueError(f"pairing v{version}")
         self.link = link
-        self.priv = (ec.derive_private_key(private_value, ec.SECP256R1()) if private_value
-                     else ec.generate_private_key(ec.SECP256R1()))
+        self.version = version
+        curve = ec.SECP384R1() if version == 6 else ec.SECP256R1()
+        self.priv = ec.derive_private_key(private_value, curve) if private_value else ec.generate_private_key(curve)
         self.mobile_pub = b64url(self.priv.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint))
+        # v6: an ML-KEM-1024 key pair of this attempt's own; the device encapsulates to it.
+        self.kem = mlkem1024_private_key(kem_seed) if version == 6 else None
+        self.mobile_kem_pub = b64url(self.kem.public_key().public_bytes_raw()) if self.kem else None
         self.mobile_nonce = mobile_nonce or os.urandom(16)
         self.keys: dict = {}
         self.device: dict = {}
@@ -2400,25 +2443,40 @@ class PairingSession:
         self.rx_counter = 0
 
     def hello(self) -> dict:
-        return {"action": "pairing_client_hello", "version": PAIRING_VERSION, "pairing_auth": PAIRING_AUTH,
-                "pairing_policy": PAIRING_POLICY, "mobile_pub": self.mobile_pub,
+        kem = {"mobile_kem_pub": self.mobile_kem_pub} if self.version == 6 else {}
+        return {"action": "pairing_client_hello", "version": self.version, "pairing_auth": PAIRING_AUTH,
+                "pairing_policy": PAIRING_POLICY, "mobile_pub": self.mobile_pub, **kem,
                 "mobile_nonce": b64url(self.mobile_nonce)}
 
     def accept_ready(self, ready: dict) -> None:
         """Checks pairing_ready (transcript hash, session id) and keeps the session keys."""
         from cryptography.hazmat.primitives.asymmetric import ec
 
-        if ready.get("type") != "pairing_ready" or ready.get("version") != PAIRING_VERSION:
-            raise RuntimeError(f"not a v5 pairing_ready: {redact.record_text(ready)}")
+        v6 = self.version == 6
+        if ready.get("type") != "pairing_ready" or ready.get("version") != self.version:
+            raise RuntimeError(f"not a v{self.version} pairing_ready: {redact.record_text(ready)}")
         if ready.get("pairing_auth") != PAIRING_AUTH or ready.get("pairing_policy") != PAIRING_POLICY:
             raise RuntimeError("the device offered another pairing mode")
-        transcript = pairing_transcript(ready, self.mobile_pub, b64url(self.mobile_nonce))
-        th = hashlib.sha256(transcript.encode()).digest()
+        device_pub = unb64url(ready["device_pub"])
+        if v6:
+            # The sizes v6 gives: an uncompressed P-384 point, an ML-KEM-1024 ciphertext.
+            ciphertext = unb64url(ready.get("kem_ciphertext") or "")
+            if len(device_pub) != 97 or device_pub[0] != 4 or len(ciphertext) != 1568:
+                raise RuntimeError("not a v6 device_pub and kem_ciphertext")
+            if self.kem is None:
+                raise RuntimeError("this attempt's ML-KEM key is used up: a pairing_ready was taken already")
+        transcript = pairing_transcript(ready, self.mobile_pub, b64url(self.mobile_nonce), self.mobile_kem_pub)
+        th = (hashlib.sha384 if v6 else hashlib.sha256)(transcript.encode()).digest()
         if b64url(th) != ready.get("transcript_hash"):
             raise RuntimeError("transcript hash mismatch")
-        peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64url(ready["device_pub"]))
+        peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1() if v6 else ec.SECP256R1(), device_pub)
         ecdh = self.priv.exchange(ec.ECDH(), peer)
-        keys = pairing_keys(ecdh, self.mobile_nonce, unb64url(ready["device_nonce"]), th)
+        if v6:
+            # A changed ciphertext decapsulates to another secret: the session id check below fails.
+            kem_secret, self.kem = self.kem.decapsulate(ciphertext), None   # the key decapsulates once
+            keys = pairing_keys_v6(ecdh, kem_secret, self.mobile_nonce, unb64url(ready["device_nonce"]), th)
+        else:
+            keys = pairing_keys(ecdh, self.mobile_nonce, unb64url(ready["device_nonce"]), th)
         if keys["session_id"] != ready.get("session_id"):
             raise RuntimeError("session id mismatch")
         self.keys, self.device = keys, ready
@@ -2458,12 +2516,17 @@ async def setup_flow(link: SetupLink, access: str, refresh: str, prompt=print, s
     wifi = info.get("wifi", "required")
     if wifi == "required":
         raise RuntimeError("this device needs Wi-Fi in provision_v2 (no gadget setup); use the Muse app")
-    if info.get("pairing_protocol") != PAIRING_VERSION or info.get("pairing_auth") != PAIRING_AUTH:
-        raise RuntimeError(f"needs community pairing v5, the device offers {info.get('pairing_protocol')} "
+    version = info.get("pairing_protocol")
+    if version not in PAIRING_VERSIONS or info.get("pairing_auth") != PAIRING_AUTH:
+        raise RuntimeError(f"needs community pairing v5 or v6, the device offers {info.get('pairing_protocol')} "
                            f"{info.get('pairing_auth')}")
-    s = session or PairingSession(link)
+    # The version the device reports.
+    s = session or PairingSession(link, version=version)
+    if s.version != version:
+        raise RuntimeError(f"the session is pairing v{s.version}, the device offers v{version}")
     await link.send(s.hello())
-    ready = await link.receive(10)
+    # A v6 device takes longer: two P-384 operations, the encapsulation, and a pairing_ready of 18 notifications.
+    ready = await link.receive(15 if version == 6 else 10)
     if isinstance(ready, str):
         raise RuntimeError(f"device: {redact.record_text(ready)}")
     s.accept_ready(ready)
