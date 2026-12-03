@@ -108,7 +108,9 @@ COMMANDS = ("k10", "s3", "s3-gadget", "s3-video", "s3n", "s3-18", "s3-216", "s3-
 # go 64 bytes at a time at the line rate (paced_esptool.py, chat.Board.write).
 PACED = (CH342,)
 # Boards whose onboard USB hub exposes every bridge in USB[board] at once:
-# prefer the first attached kind (USB Serial/JTAG carries the chip's MAC).
+# ports behind one hub are one board, and of those the first kind is used (USB
+# Serial/JTAG carries the chip's MAC). Its USB devices are shared with other
+# boards, so with candidates behind more than one hub nothing is guessed.
 ONBOARD_HUB = ("wg1200",)
 KINDS = {USJ: "Espressif USB Serial/JTAG", CH342: "CH342 bridge", CH9102: "CH9102 bridge", CH343: "CH343 bridge",
          CH340: "CH340 bridge", CH340_7523: "CH340 bridge", CP210X: "CP2104 bridge",
@@ -135,20 +137,38 @@ def devices(usb, ports=None):
     return list(found.values())
 
 
+def _hub(port):
+    """The USB hub PORT's device hangs off ("1-4.3" for "1-4.3.2:1.0"), or None
+    when that isn't known or it's on a root port."""
+    path = (getattr(port, "location", None) or "").split(":", 1)[0]
+    return path.rsplit(".", 1)[0] if "." in path else None
+
+
+def _onboard_hub_port(board, usb, ports):
+    """The port of the one board behind an onboard hub, or NotFound."""
+    kinds = _usbs(usb)
+    cands = [p for kind_usb in kinds for p in devices(kind_usb, ports)]
+    hubs = {}
+    for p in cands:
+        hubs.setdefault(_hub(p) or p.device, []).append(p)
+    if not cands:
+        kind = " / ".join(KINDS[u] for u in kinds)
+        raise NotFound(f"No {board} board on USB (no {kind}).")
+    group = next(iter(hubs.values()))
+    if len(hubs) > 1 or len(group) != len({(p.vid, p.pid) for p in group}):
+        listed = ", ".join(f"{p.device} ({p.serial_number})" for p in cands)
+        raise NotFound(f"More than one board on USB could be the {board}: {listed}. Pass the {board}'s port.")
+    return min(group, key=lambda p: kinds.index((p.vid, p.pid))).device
+
+
 def find(board, serial=None, ports=None):
     """BOARD's port, or NotFound. SERIAL picks one of several (or is a port)."""
     if serial and serial.startswith("/dev/"):
         return serial
     usb = USB[board]
     if board in ONBOARD_HUB and not serial:
-        cands = []
-        for kind_usb in _usbs(usb):
-            cands = devices(kind_usb, ports)
-            if cands:
-                usb = kind_usb
-                break
-    else:
-        cands = devices(usb, ports)
+        return _onboard_hub_port(board, usb, ports)
+    cands = devices(usb, ports)
     if serial:
         cands = [p for p in cands if (p.serial_number or "").lower() == serial.lower()]
     if len(cands) == 1:

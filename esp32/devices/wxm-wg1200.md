@@ -93,7 +93,12 @@ Never run `idf.py flash` or `erase-flash` on a production WG1200: `idf.py flash`
 targets `bootloader` (`0x0`) and `factory` (`0x20000`). Both
 `tools/muse/board.sh flash wg1200` and `tools/wg1200_dualboot.sh install` write
 only `0x00C000`, `0x013000` and `0x820000`, and Muse's over-the-air update is
-off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable).
+off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable). Before the
+first write, every `wg1200_dualboot.sh` command that writes reads the unit's
+partition table at `0x00C000` and stops unless it is the stock table above
+(without `muse_nvs`) or the dual-boot one: other ESP32-S3 boards share the
+WG1200's USB IDs. With more than one board attached that could be the WG1200,
+pass its port or USB serial number (`tools/muse/board.sh flash wg1200 PORT`).
 
 ## Build and flash
 
@@ -142,8 +147,9 @@ tools/wg1200_dualboot.sh backup
 ```
 
 This reads seven regions, one `esptool read_flash` call each, into
-`../backups/wg1200_stock_backup/` (override with `BACKUP_DIR`), and stops at
-the first read that fails: `low_flash_0x0_to_0x16000.bin`,
+`~/.local/share/muse-gadgets/wg1200-backups/`, readable by you alone (override
+with `BACKUP_DIR`; it can't be inside the checkout), and stops at the first
+read that fails: `low_flash_0x0_to_0x16000.bin`,
 `partition-table.bin`, `esp_secure_cert.bin`, `nvs.bin`, `otadata.bin`,
 `phy_init.bin` and `nvs_key.bin`. The script has no restore command; to restore
 an individual partition (such as `partition-table.bin` or `otadata.bin`) from
