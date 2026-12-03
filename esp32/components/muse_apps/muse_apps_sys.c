@@ -20,6 +20,7 @@
 #include <sys/time.h>
 
 #include "esp_netif_sntp.h"
+#include "esp_sntp.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "muse_app_view.h"
