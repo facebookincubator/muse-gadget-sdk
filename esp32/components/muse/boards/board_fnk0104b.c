@@ -46,6 +46,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -131,21 +132,43 @@ static esp_err_t touch_read_regs(uint8_t reg, uint8_t *buf, size_t n)
     return i2c_master_transmit_receive(s_touch_dev, &reg, 1, buf, n, 50);
 }
 
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TOUCH_LOST_READS 3
+
 static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
-    uint8_t count = 0;
-    data->state = LV_INDEV_STATE_RELEASED;
-    if (touch_read_regs(TOUCH_REG_TD_STATUS, &count, 1) != ESP_OK || (count & 0x0F) == 0) {
-        return;
+    static bool down, gone;   /* a press ended as lost, its finger not yet read up */
+    static lv_point_t point;
+    static int failed;
+    uint8_t count = 0, p[4] = { 0 };
+    esp_err_t err = touch_read_regs(TOUCH_REG_TD_STATUS, &count, 1);
+    if (err == ESP_OK && (count & 0x0F) > 2) {
+        err = ESP_ERR_INVALID_RESPONSE;   /* more points than the FT6336U has: a corrupt frame, a read that failed */
     }
-    uint8_t p[4];
-    if (touch_read_regs(TOUCH_REG_P1, p, sizeof(p)) != ESP_OK) {
-        return;
+    if (err == ESP_OK && (count & 0x0F) != 0) {
+        err = touch_read_regs(TOUCH_REG_P1, p, sizeof(p));
     }
-    data->point.x = ((p[0] & 0x0F) << 8) | p[1];
-    data->point.y = ((p[2] & 0x0F) << 8) | p[3];
-    data->state = LV_INDEV_STATE_PRESSED;
+    if (err != ESP_OK) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a touch for pairing's order; the press stays */
+        if (down && ++failed >= TOUCH_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (gone && (count & 0x0F) != 0) {
+        failed = 0;
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+    } else {
+        failed = 0;
+        gone = false;
+        down = (count & 0x0F) != 0;
+        if (down) {
+            point.x = ((p[0] & 0x0F) << 8) | p[1];
+            point.y = ((p[2] & 0x0F) << 8) | p[3];
+        }
+    }
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 static lv_display_t *display_start(lv_indev_t **touch)

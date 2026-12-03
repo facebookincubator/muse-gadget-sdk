@@ -37,6 +37,7 @@
 #include "freertos/task.h"
 #include "muse_board.h"
 #include "muse_lcd_bands.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
 #include "muse_lvgl_hold.h"
@@ -139,7 +140,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
         return NULL;
     }
 
-    const esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
@@ -225,7 +227,7 @@ static unsigned poll_buttons(void)
     if (key & MUSE_BTN_TALK_RELEASE)
         key_held = false;
     /* PWR only reaches the PMU, as on the 1.75. */
-    if (tick++ % PMU_KEY_EVERY == 0) {
+    if (muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned pmu = muse_pmu_poll_key();
         /* Both edges in one read means the whole press went by unpolled, while
          * wait_buttons slept on KEY3 and BOOT: drop it rather than send a

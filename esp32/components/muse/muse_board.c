@@ -15,8 +15,7 @@
  */
 
 #include "muse_board.h"
-#include "muse_input.h"
-#include "muse_link.h"
+#include "muse_press_order.h"
 
 #include "esp_check.h"
 #include "esp_sleep.h"

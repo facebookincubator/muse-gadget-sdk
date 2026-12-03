@@ -37,6 +37,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -153,7 +154,8 @@ static void start_touch(lv_display_t *display, lv_indev_t **touch)
         return;
     }
 
-    const esp_lv_adapter_touch_config_t adapter_touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(display, s_touch);
+    esp_lv_adapter_touch_config_t adapter_touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(display, s_touch);
+    adapter_touch_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&adapter_touch_cfg);
     if (!*touch) {
         ESP_LOGE(TAG, "register GT911 with LVGL failed");

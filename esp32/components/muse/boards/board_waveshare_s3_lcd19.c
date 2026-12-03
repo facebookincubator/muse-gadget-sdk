@@ -58,6 +58,7 @@
 
 #include "muse_audio.h"   /* MUSE_AUDIO_RATE */
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
 #include "muse_mem.h"     /* MUSE_UI_CORE, MUSE_UI_PRIORITY */
 
@@ -171,8 +172,8 @@ static esp_err_t touch_start(lv_display_t *disp, lv_indev_t **out)
     esp_lcd_touch_handle_t tp = NULL;
     ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_cst816s(io, &tp_cfg, &tp), TAG, "cst816s");
 
-    const esp_lv_adapter_touch_config_t touch_cfg =
-        ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    esp_lv_adapter_touch_config_t touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    touch_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *out = esp_lv_adapter_register_touch(&touch_cfg);
     ESP_RETURN_ON_FALSE(*out, ESP_FAIL, TAG, "register touch");
     ESP_LOGI(TAG, "touch: CST816S at 0x15 on I2C0 (%d/%d)", TOUCH_SDA, TOUCH_SCL);

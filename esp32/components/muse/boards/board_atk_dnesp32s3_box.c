@@ -42,6 +42,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -301,21 +302,31 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 /* K1, active low on the expander, debounced like muse_gpio_button_poll(). */
 static unsigned poll_k1(void)
 {
+    static uint32_t up_seq;   /* the pairing prompt's showing read before its last read of K1 up, debounced up too */
+    uint32_t seq = muse_link_prompt_seq();
     uint8_t in;
     if (xl_read(XL9555_IN0, &in) != ESP_OK) {
         return 0;
     }
     bool down = (in & XL_K1) == 0;
+    unsigned ev = 0;
     if (down == s_k1_pressed) {
         s_k1_stable = 0;
-        return 0;
+    } else if (++s_k1_stable >= 3) {
+        s_k1_stable = 0;
+        s_k1_pressed = down;
+        if (down) {
+            muse_input_press_seen_up(up_seq);   /* a confirm key: it begins at its debounced edge */
+        }
+        ev = down ? MUSE_BTN_AUX_PRESS : MUSE_BTN_AUX_RELEASE;
     }
-    if (++s_k1_stable < 3) {
-        return 0;
+    if (!s_k1_pressed && !down) {
+        up_seq = seq;
     }
-    s_k1_stable = 0;
-    s_k1_pressed = down;
-    return down ? MUSE_BTN_AUX_PRESS : MUSE_BTN_AUX_RELEASE;
+    if (down != s_k1_pressed) {
+        muse_input_key_unsettled();
+    }
+    return ev;
 }
 
 static unsigned poll_buttons(void)

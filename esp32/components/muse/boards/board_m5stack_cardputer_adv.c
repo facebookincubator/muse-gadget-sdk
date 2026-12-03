@@ -46,6 +46,7 @@
 #include "muse_board.h"
 #include "muse_mem.h"
 #include "muse_lvgl_hold.h"
+#include "muse_press_order.h"
 
 static const char *TAG = "board";
 
@@ -300,37 +301,74 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
+/* The TCA8418's key event queue holds 10; a draining read goes past that, so it ends on an empty read. */
+#define KEY_DRAIN_READS 16
+
 static unsigned poll_buttons(void)
 {
+    /* The pairing prompt's showing read before the last read that found the keyboard's queue empty: a key event read
+     * later was queued after it, so its key went down after it (muse_input_press_seen_up), however many polls the
+     * queue took to drain. That is the evidence for every key, Enter and Space included: a key's release read from
+     * the queue doesn't show that its next press was queued after that read. The polls under a new showing (from the
+     * one its arming makes) read the whole queue until a read finds it empty, more reads than it holds, so a key
+     * queued before the showing never stands ahead of a fresh Enter or Space; till then (a failed read) each poll
+     * tries again. Those keys are flushed: none is reported, so an Escape from before never dismisses the prompt
+     * (a held Space stays held). */
+    static uint32_t queue_empty_seq, drained_seq;
+    uint32_t seq = muse_link_prompt_seq();
+    bool drain = seq != drained_seq;
     muse_gpio_button_poll(&s_talk);
     unsigned ev = 0;
-    /* One queued key per tick preserves a rapid press/release as separate edges. */
-    if (gpio_get_level(KEY_IRQ) == 0) {
+    if (gpio_get_level(KEY_IRQ) != 0) {
+        queue_empty_seq = drained_seq = seq;
+    } else {
         uint8_t status = 0, event = 0;
         if (key_read(0x02, &status) != ESP_OK || (status & 0x08)) {
             /* Lost events must not leave a talk/reset button held forever. */
             s_space = false;
-            for (int i = 0; i < 10; ++i) {
-                if (key_read(0x04, &event) != ESP_OK || !event) break;
+            for (int i = 0; i < KEY_DRAIN_READS; ++i) {
+                if (key_read(0x04, &event) != ESP_OK) break;
+                if (!event) {
+                    queue_empty_seq = drained_seq = seq;   /* empty: anything queued from here is newer */
+                    break;
+                }
             }
             key_write(0x02, 0x1f);
-        } else if (key_read(0x04, &event) == ESP_OK) {
-            switch (event & 0x7f) {
-            case 68: s_space = (event & 0x80) != 0; break;
-            /* Arrow legends share punctuation keys; no Fn is needed in this
-             * menu-only keyboard mode. TCA8418 matrix mapping from M5Cardputer:
-             * ; = row5/col6, . = row5/col7, , = row5/col3, / = row6/col3. */
-            case 1:  if (event & 0x80) ev |= MUSE_BTN_ESCAPE; break;
-            case 57: if (event & 0x80) ev |= MUSE_BTN_UP; break;
-            case 58: if (event & 0x80) ev |= MUSE_BTN_DOWN; break;
-            case 54: if (event & 0x80) ev |= MUSE_BTN_LEFT; break;
-            case 64: if (event & 0x80) ev |= MUSE_BTN_RIGHT; break;
-            case 67: if (event & 0x80) ev |= MUSE_BTN_ENTER; break;
-            default: break;
-            }
-            if (!event) key_write(0x02, 0x01);
         } else {
-            s_space = false;
+            /* One queued key per tick preserves a rapid press/release as separate edges; a draining poll reads until
+             * the queue is empty. */
+            for (int i = 0; i < (drain ? KEY_DRAIN_READS : 1); ++i) {
+                if (key_read(0x04, &event) != ESP_OK) {
+                    s_space = false;
+                    break;
+                }
+                bool was_space = s_space;
+                unsigned key = 0;
+                switch (event & 0x7f) {
+                case 68: s_space = (event & 0x80) != 0; break;
+                /* Arrow legends share punctuation keys; no Fn is needed in this
+                 * menu-only keyboard mode. TCA8418 matrix mapping from M5Cardputer:
+                 * ; = row5/col6, . = row5/col7, , = row5/col3, / = row6/col3. */
+                case 1:  key = MUSE_BTN_ESCAPE; break;
+                case 57: key = MUSE_BTN_UP; break;
+                case 58: key = MUSE_BTN_DOWN; break;
+                case 54: key = MUSE_BTN_LEFT; break;
+                case 64: key = MUSE_BTN_RIGHT; break;
+                case 67: key = MUSE_BTN_ENTER; break;
+                default: break;
+                }
+                if ((event & 0x80) && !drain) {
+                    ev |= key;
+                }
+                if (((event & 0x80) && key == MUSE_BTN_ENTER) || (s_space && !was_space)) {
+                    muse_input_press_seen_up(queue_empty_seq);   /* Enter confirms; Space talks */
+                }
+                if (!event) {
+                    queue_empty_seq = drained_seq = seq;
+                    key_write(0x02, 0x01);
+                    break;
+                }
+            }
         }
     }
     bool talk = s_talk.pressed || s_space;

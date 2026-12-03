@@ -49,6 +49,7 @@
 #include "muse_board.h"
 #include "muse_mem.h"
 #include "muse_lvgl_hold.h"
+#include "muse_press_order.h"
 
 static const char *TAG = "board";
 
@@ -101,6 +102,7 @@ static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cali;
 static btn_key_t s_key, s_key_seen;
 static uint8_t s_key_count;
+static uint8_t s_keys_lost;   /* the keys (1 << key) whose presses a dead ADC's reads ended, each not yet read up */
 static uint8_t s_corner[LCD_RADIUS];   /* pixels outside the rounded corner, by row from the edge */
 
 /*
@@ -140,14 +142,18 @@ static int button_mv(void)
     return raw * 3300 / 4095;      /* uncalibrated: the windows are wide enough */
 }
 
-static btn_key_t read_key(void)
+static btn_key_t key_at(int mv)
 {
-    int mv = button_mv();
     return mv < 0 ? KEY_NONE
          : mv < BTN_UP_MAX_MV ? KEY_UP
          : mv < BTN_DOWN_MAX_MV ? KEY_DOWN
          : mv < BTN_OK_MAX_MV ? KEY_OK
          : KEY_NONE;
+}
+
+static btn_key_t read_key(void)
+{
+    return key_at(button_mv());
 }
 
 static esp_err_t init(void)
@@ -426,19 +432,42 @@ static unsigned key_edges(btn_key_t key, bool press)
     }
 }
 
-/* Only one button reads at a time; a change counts once it holds BTN_STABLE polls. */
+/* Only one button reads at a time; a change counts once it holds BTN_STABLE polls. A press reports where its key was
+ * last seen up (muse_press_order.h): the pairing prompt's showing read before its last reading that found no key or a
+ * key above it on the ladder, with another key or none debounced, so it begins at its debounced edge. A key below it
+ * hides it (UP's 0 ohm reads UP whatever else is held, DOWN's 1k with OK's 2.2k still reads DOWN), so a reading of one
+ * is no reading of it up, nor does it end a lost press of it (each key a dead ADC's reads ended stays that lost press
+ * until a reading could show it up, through any outage after). */
 static unsigned poll_buttons(void)
 {
-    btn_key_t now = read_key();
+    static uint32_t up_seq[KEY_OK + 1];
+    uint32_t seq = muse_link_prompt_seq();   /* before the read */
+    int mv = button_mv();
+    btn_key_t now = key_at(mv);   /* not read: no key, so a dead ADC still ends a press */
     if (now != s_key_seen) {
         s_key_seen = now;
         s_key_count = 0;
     }
-    if (now == s_key || ++s_key_count < BTN_STABLE) {
-        return 0;
+    unsigned ev = 0;
+    if (now != s_key && ++s_key_count >= BTN_STABLE) {
+        /* The key a dead ADC's reads ended, read again before it was read up: that lost press, no new one. */
+        bool again = now != KEY_NONE && (s_keys_lost & 1u << now);
+        ev = key_edges(s_key, false) | (again ? 0 : key_edges(now, true));
+        if (now != KEY_NONE && !again) muse_input_press_seen_up(up_seq[now]);
+        if (mv < 0 && s_key != KEY_NONE) s_keys_lost |= 1u << s_key;
+        s_key = again ? KEY_NONE : now;
     }
-    unsigned ev = key_edges(s_key, false) | key_edges(now, true);
-    s_key = now;
+    if (mv < 0) {
+        return ev;   /* but no key seen up, and nothing held back */
+    }
+    /* Each lost key read up (no key, or one above it on the ladder): its next press is a new one. */
+    s_keys_lost &= now == KEY_NONE ? 0 : ~((1u << now) - 1);
+    for (int k = KEY_UP; k <= KEY_OK; k++) {
+        if (s_key != (btn_key_t)k && (now == KEY_NONE || now > (btn_key_t)k)) up_seq[k] = seq;
+    }
+    if (now != s_key) {
+        muse_input_key_unsettled();
+    }
     return ev;
 }
 

@@ -46,6 +46,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 #include "xiao_147_touch.h"
 
@@ -125,16 +126,25 @@ static esp_err_t init(void)
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
+    static bool pressed;
     uint8_t reg = 0x01, report[14];
     uint16_t x, y;
     /* Match the vendor's STOP between selecting the register and reading it.
      * Poll even when INT is high, so a missed edge cannot leave touch stuck. */
-    bool pressed = i2c_master_transmit(s_touch, &reg, 1, 20) == ESP_OK &&
-                   i2c_master_receive(s_touch, report, sizeof(report), 20) == ESP_OK &&
-                   xiao_147_touch_decode(report, sizeof(report), &x, &y);
-    if (pressed) {
+    bool read = i2c_master_transmit(s_touch, &reg, 1, 20) == ESP_OK &&
+                i2c_master_receive(s_touch, report, sizeof(report), 20) == ESP_OK &&
+                report[1] <= 2;   /* more than the AXS5106L's two points: a corrupt frame, a read that failed */
+    if (!read) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a touch for pairing's order */
+        pressed = false;
+    } else if (xiao_147_touch_decode(report, sizeof(report), &x, &y)) {
+        pressed = true;
         s_touch_point.x = x;
         s_touch_point.y = y;
+    } else if (report[1] == 0) {
+        pressed = false;
+    } else {
+        muse_input_touch_unread();   /* a point off the panel: neither a lift nor a touch; the press stays */
     }
     data->point = s_touch_point;
     data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;

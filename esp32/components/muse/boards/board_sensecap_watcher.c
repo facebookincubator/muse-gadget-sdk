@@ -57,6 +57,8 @@
 #include "muse_audio.h"
 #include "muse_audio_dma.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
+#include "muse_touch_cache.h"
 #include "muse_settings.h"
 #include "muse_lcd_bands.h"
 #include "muse_lvgl_hold.h"
@@ -572,37 +574,36 @@ static esp_err_t tp_rx_param(esp_lcd_panel_io_t *io, int lcd_cmd, void *param, s
 static TaskHandle_t s_tp_task;
 static portMUX_TYPE s_tp_lock = portMUX_INITIALIZER_UNLOCKED;
 static esp_lcd_touch_point_data_t s_tp_point;
-static bool s_tp_down;
+static muse_touch_cache_t s_tp_cache;
 
 static void poll_touch(void *arg)
 {
     esp_lcd_touch_handle_t tp = arg;
     esp_lcd_touch_point_data_t p;
-    int64_t last_us = 0;
     for (;;) {
         if (s_paused) {
             taskENTER_CRITICAL(&s_tp_lock);
-            s_tp_down = false;
+            muse_touch_cache_pause(&s_tp_cache);
             taskEXIT_CRITICAL(&s_tp_lock);
-            last_us = 0;
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
+        uint32_t seq = muse_link_prompt_seq();   /* before the read: no finger in it, none after this showing */
         uint8_t n = 0;
-        if (esp_lcd_touch_read_data(tp) == ESP_OK) {
+        bool ok = esp_lcd_touch_read_data(tp) == ESP_OK;
+        if (ok) {
             esp_lcd_touch_get_data(tp, &p, &n, 1);
         }
         int64_t now = esp_timer_get_time();
         taskENTER_CRITICAL(&s_tp_lock);
         if (n) {
             s_tp_point = p;
-            last_us = now;
-        } else if (last_us && now - last_us >= TP_LIFT_MS * 1000) {
-            last_us = 0;
         }
-        s_tp_down = last_us != 0;
+        muse_touch_cache_poll(&s_tp_cache, ok, n, now, TP_LIFT_MS, seq);
+        bool down = s_tp_cache.down;
         taskEXIT_CRITICAL(&s_tp_lock);
-        vTaskDelay(pdMS_TO_TICKS(last_us ? TP_POLL_MS : TP_IDLE_POLL_MS));
+        /* Sooner when a prompt arms and the last poll was before it (tp_read). */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(down ? TP_POLL_MS : TP_IDLE_POLL_MS));
     }
 }
 
@@ -614,8 +615,15 @@ static esp_err_t tp_read(esp_lcd_touch_handle_t tp, esp_lcd_touch_point_data_t *
     (void)ctx;
     taskENTER_CRITICAL(&s_tp_lock);
     points[0] = s_tp_point;
-    *count = s_tp_down;
+    *count = s_tp_cache.down;
+    uint32_t up_seq = s_tp_cache.up_seq, read_seq = s_tp_cache.read_seq;
     taskEXIT_CRITICAL(&s_tp_lock);
+    /* The last poll's, not a read now: it counts as up only after the showing read before that poll, and the touch
+     * counts as read under a showing only once a poll under it has worked (the keys don't wait for it). */
+    muse_input_touch_cached(up_seq, read_seq);
+    if (read_seq != muse_link_prompt_seq() && s_tp_task) {
+        xTaskNotifyGive(s_tp_task);   /* a showing since: the panel read now, by its poller */
+    }
     return ESP_OK;
 }
 
@@ -1016,25 +1024,35 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
-/* The wheel's push, debounced like muse_gpio_button_poll(). */
+/* The wheel's push, debounced like muse_gpio_button_poll(), and where it was last seen up. */
 static unsigned poll_wheel_push(void)
 {
+    static uint32_t up_seq;   /* the pairing prompt's showing read before its last read of it up, debounced up too */
+    uint32_t seq = muse_link_prompt_seq();
     uint16_t in;
     if (exp_read(&in) != ESP_OK) {
         return 0;
     }
     bool raw = !(in & EXP_WHEEL);
+    unsigned ev = 0;
     if (raw == s_wheel_down) {
         s_wheel_stable = 0;
-        return 0;
+    } else if (++s_wheel_stable >= DEBOUNCE_SAMPLES || (raw && muse_state_asleep())) {
+        /* Asleep, a press is what woke the input task: it counts on its first sample. */
+        s_wheel_stable = 0;
+        s_wheel_down = raw;
+        if (raw) {
+            muse_input_press_seen_up(up_seq);   /* it begins at its debounced edge */
+        }
+        ev = raw ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
     }
-    /* Asleep, a press is what woke the input task: it counts on its first sample. */
-    if (++s_wheel_stable < DEBOUNCE_SAMPLES && !(raw && muse_state_asleep())) {
-        return 0;
+    if (!s_wheel_down && !raw) {
+        up_seq = seq;
     }
-    s_wheel_stable = 0;
-    s_wheel_down = raw;
-    return raw ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
+    if (raw != s_wheel_down) {
+        muse_input_key_unsettled();
+    }
+    return ev;
 }
 
 /* Keep the encoder's direction and sub-step remainder for reply navigation. */

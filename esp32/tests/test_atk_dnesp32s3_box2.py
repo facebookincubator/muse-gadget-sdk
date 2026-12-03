@@ -96,6 +96,9 @@ static int64_t esp_timer_get_time(void)
 {
     return s_now_us;
 }
+static uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-after-the-prompt rule: test_pairing_fresh_press */
+static void muse_input_press_seen_up(uint32_t seq) { (void)seq; }
+static void muse_input_key_unsettled(void) {}
 @KEYS@
 static unsigned run(uint8_t port0, int ms)
 {
@@ -145,7 +148,7 @@ int main(void)
             self.skipTest('C compiler unavailable')
         source = BOARD.read_text()
         defines = '\n'.join(re.findall(r'^#define (?:XL_KEY_[LQM]|POWER_HOLD_US) .*$', source, re.M))
-        keys = re.search(r'typedef struct \{\n    bool pressed;\n    uint8_t stable;\n\} xl_key_t;\n'
+        keys = re.search(r'typedef struct \{\n    bool pressed;\n    uint8_t stable;\n    uint32_t up_seq;\n\} xl_key_t;\n'
                          r'static xl_key_t s_m, s_l, s_q;\n', source).group(0)
         state = 'static int64_t s_q_down_us;\nstatic bool s_q_long;\n'
         code = '\n\n'.join(function(source, sig) for sig in (
