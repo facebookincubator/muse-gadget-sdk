@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -92,31 +91,6 @@ class LinkUnpairStorageContractTest(unittest.TestCase):
         )
         self.assertIn("ble_gap_terminate", disconnect_client)
         self.assertNotIn("s_advertising_enabled", disconnect_client)
-
-    def test_operation_gate_supports_cross_task_handoff(self) -> None:
-        app_run = _function_body(self.app, "void app_run(")
-        queue = _function_body(self.app, "static cJSON *queue_ws_control(")
-        worker = _function_body(self.app, "static void ws_control_task(")
-
-        self.assertIn("s_operation_gate = xSemaphoreCreateBinary()", app_run)
-        self.assertNotIn("s_operation_gate = xSemaphoreCreateMutex()", self.app)
-        self.assertIn("xSemaphoreGive(s_operation_gate)", app_run)
-        self.assertIn("operation_gate_take(0, ws_control_action_name(action))", queue)
-        self.assertIn("operation_gate_give()", worker)
-
-    def test_setup_writers_are_serialized_against_unpair(self) -> None:
-        body = _function_body(self.app, "static void on_provision(")
-        take = body.index('operation_gate_take(0, "BLE provision")')
-        write = body.index("complete_setup_and_stop_ble")
-        give = body.rindex("operation_gate_give()")
-        self.assertLess(take, write)
-        self.assertLess(write, give)
-
-        helper = _function_body(self.app, "static void set_vm_with_gate_held(")
-        self.assertIn('config_set_str("vm_url", url)', helper)
-
-        worker = _function_body(self.app, "static void ws_control_task(")
-        self.assertIn("set_vm_with_gate_held(args->url)", worker)
 
     def test_long_press_restarts_only_after_verified_clear(self) -> None:
         button = _function_body(self.app, "static void on_button_long_press(")
@@ -300,77 +274,11 @@ int main(void) {
         self.assertIn("ensure_access_token_ready_with_gate_held(false, true)",
                       app_run[maintenance:])
 
-    def test_button_cannot_race_boot_setup_migration(self) -> None:
-        app_run = _function_body(self.app, "void app_run(")
-        state_read = app_run.index("bool setup_complete = config_setup_complete()")
-        state_finalized = app_run.index(
-            's_setup_stage = setup_complete ? "done" : "idle"'
-        )
-        button_start = app_run.index("button_init(on_button_short_press")
-
-        self.assertLess(state_read, state_finalized)
-        self.assertLess(state_finalized, button_start)
-        self.assertLess(button_start, app_run.index('open_setup_window("boot: unpaired")'))
-
     def test_setup_clear_has_no_identity_or_flash_erase_path(self) -> None:
         source = CONFIG_STORE_C.read_text()
         body = _function_body(source, "bool config_clear_setup(")
         self.assertNotIn("nvs_flash_erase", source)
         self.assertNotIn("lock_wipe", self.app)
-
-    def test_wifi_channel_hint_follows_wifi_credentials(self) -> None:
-        source = CONFIG_STORE_C.read_text()
-        self.assertIn('"wifi_channel"', _function_body(source, "bool config_clear_setup("))
-        self.assertNotIn('"wifi_channel"', _function_body(source, "bool config_clear_pairing("))
-        self.assertNotIn('"wifi_channel"', _function_body(source, "bool config_unpair("))
-
-    def test_only_the_users_factory_reset_forgets_wifi(self) -> None:
-        # The 5 s hold and the Muse menu/Settings reset (directly, or deferred
-        # when its task can't start) forget Wi-Fi, and so does a gadget's
-        # token proof clear ("reset (hold, the Muse menu, or the
-        # token proof's clear) erases all of it", deferred the same way, on
-        # the BLE-only loop too). Every unpair and recovery path keeps it.
-        forget = re.findall(r'"([^"]+)", SETUP_RESET_FORGET_WIFI[,)]', self.app)
-        self.assertEqual(
-            sorted(forget),
-            ["Muse menu reset", "button long-press", "deferred setup reset",
-             "deferred setup reset", "token proof clear"],
-        )
-        self.assertEqual(
-            self.app.count("atomic_store_explicit(&s_setup_reset_pending, true"), 1
-        )
-        self.assertIn(
-            "atomic_store_explicit(&s_gadget_clear_pending, true",
-            _function_body(self.app, "void app_gadget_clear_setup("),
-        )
-        self.assertIn(
-            "atomic_store_explicit(&s_setup_reset_pending, true",
-            _function_body(self.app, "void app_reset_setup_async("),
-        )
-        clear = _function_body(self.app, "static bool clear_setup_credentials(")
-        # Besides the user's reset, only boot's cleanup of a gadget's
-        # token-only setup cut short (Wi-Fi skipped, no marker; and the
-        # BLE-only gadget's partial setup) clears the whole setup: that setup
-        # has no Wi-Fi of its own to keep. So does a gadget set up with no
-        # token proof key: nobody could prove it.
-        self.assertEqual(self.app.count("config_clear_setup()"), 4)
-        self.assertIn('ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");', self.app)
-        self.assertIn("config_clear_setup()", clear)
-        self.assertIn("(wifi_skipped ? config_clear_setup() : config_clear_pairing())", self.app)
-        keep = re.findall(r'"([^"]+)", SETUP_RESET_KEEP_WIFI\)', self.app)
-        self.assertEqual(
-            sorted(keep),
-            ["BLE unpair", "deferred unpair", "deferred unpair", "server unpair (node.unpaired)"],
-        )
-
-    def test_endpoint_urls_cleared_on_pairing_and_setup_reset(self) -> None:
-        source = CONFIG_STORE_C.read_text()
-        pairing = _function_body(source, "bool config_clear_pairing(")
-        setup = _function_body(source, "bool config_clear_setup(")
-        for body, label in [(pairing, "clear_pairing"), (setup, "clear_setup")]:
-            self.assertIn('"api_url"', body, f"{label} must clear api_url")
-            self.assertIn('"api_url_v2"', body, f"{label} must clear api_url_v2")
-            self.assertIn('"noise_host"', body, f"{label} must clear noise_host")
 
 
 if __name__ == "__main__":

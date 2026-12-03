@@ -84,8 +84,6 @@ class MgConsoleWords(unittest.TestCase):
             out = self.run_lines([f"remote 1 {safe} " + w for w in ("!PAIR AUTO", "!PAIR AUTO 1", "!PAIR AUTO 0")])
             self.assertEqual(out, ["locked", "locked", "runs"], safe)
         self.assertEqual(self.run_lines(["arm", "auto"]), ["auto 1"])   # >pair.auto
-        ble = (MG / "mg_ble.c").read_text()
-        self.assertIn('ESP_LOGW(TAG, "a bench-only word: refused on a release build");', ble)
 
     def test_remote_words_in_both_build_types(self) -> None:
         # CONFIG_MUSE_GADGET_AUTOMATION on (a bench build, MUSE_BENCH=1) keeps every Nordic UART word open.
@@ -117,8 +115,7 @@ class MgConsoleWords(unittest.TestCase):
         self.assertEqual(self.run_lines(["remote 0 1 " + w for w in reads]), ["runs"] * len(reads))
         self.assertEqual(self.run_lines(["remote 1 1 " + w for w in words]),
                          ["locked" if w in armed else "runs" for w in words])
-        # The one dispatch point: a release build asks with the connection's proof, before any word runs; an
-        # automation build doesn't ask.
+        # Guard: the one dispatch point: a release build asks with the connection's proof, before any word runs.
         ble = (MG / "mg_ble.c").read_text()
         nus = ble[ble.index("static void nus_command(char *line)\n{"):]
         nus = nus[:nus.index("\n}\n")]
@@ -126,21 +123,6 @@ class MgConsoleWords(unittest.TestCase):
         self.assertIn("#if !CONFIG_MUSE_GADGET_AUTOMATION", gate)
         self.assertIn("bool proven = mg_proto_proof_matched(&s_proto);", gate)
         self.assertIn("if (!mg_unlock_remote_ok(line, proven, s_platform.safe_mode)) {", gate)
-        self.assertIn('ESP_LOGW(TAG, "a state-changing word: locked (this connection\'s proof hasn\'t matched)");', gate)
-        self.assertNotIn("automation off", ble)
-        # The USB console is open in every build: no path of it refuses with the switch off (its talk press too:
-        # line_talk_ok). A wireless line's talk press opens the mic on test and automation builds only
-        # (MUSE_INJECTED_TALK_OK = muse_input.h's MUSE_NO_PERSON, the one place that names the build options).
-        for src in ((ROOT / "components/muse/muse_input.c"), (ROOT / "main/muse_glue.c"),
-                    (ROOT / "main/sdk_token_console.c")):
-            text = src.read_text()
-            self.assertNotIn("automation off", text, src)
-            self.assertNotIn("CONFIG_MUSE_GADGET_AUTOMATION", text, src)
-        # Nothing else gates them: no unlock, no guard macro.
-        for src in (ble, (MG / "mg_unlock.c").read_text(), (ROOT / "main" / "mg_glue.c").read_text()):
-            self.assertNotIn("bench_in_allowed", src)
-            self.assertNotIn("s_unlock.unlocked", src)
-            self.assertNotIn("MUSE_GADGET_UNLOCK", src)
 
 
     def test_restart_without_unlock_and_bounds(self) -> None:

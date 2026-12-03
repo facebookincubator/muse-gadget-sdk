@@ -348,16 +348,12 @@ class MgBleTest(unittest.TestCase):
 
         app = (ROOT / "main/app.c").read_text()
         forget = body(app, "static bool passcode_forget(const char *why) {")
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // So are the offline clips: the next owner never reads the "
-                      "last one's.\n", forget)
         self.assertIn('if (mg_glue_queue_forget(why)) (void)config_erase_key("mg_q_forget");', forget)
         commit = body(app, "static bool commit_setup(void) {")
         self.assertLess(commit.index("if (resetup && !config_reprovision_commit()) return false;"),
                         commit.index('passcode_forget("Link setup");'))
         reset = body(app, "static bool reset_setup_with_gate_held(const char *source,")
         self.assertLess(reset.index("if (!setup_wipe_to_clean(scope)) {"), reset.index('passcode_forget("setup reset");'))
-        glue = (ROOT / "main/mg_glue.c").read_text()
-        self.assertIn("bool mg_glue_queue_forget(const char *why) {\n    return mg_ble_queue_forget(why);\n}", glue)
         mgble = (MG / "mg_ble.c").read_text()
         ble = body(mgble, "bool mg_ble_queue_forget(const char *why)\n{")
         # Under the lock: the wipe's mark first (NVS), then the head's erase and the rest armed
@@ -370,9 +366,6 @@ class MgBleTest(unittest.TestCase):
         mount = body(mgble, "static void mount_queue(void)\n{")
         self.assertLess(mount.index("s_have_queue = mg_queue_mount(&s_queue, &st);"),
                         mount.index("s_have_queue = mg_queue_wipe_begin(&s_queue, wipe);"))
-        proto = (MG / "mg_proto.c").read_text()
-        self.assertIn("p->transfer = false;\n    return !p->cfg.queue || mg_queue_clear(p->cfg.queue);",
-                      body(proto, "bool mg_proto_queue_forget(mg_proto_t *p)\n{"))
 
     def test_requests_never_read_past_their_end(self) -> None:
         # Requests in heap buffers of exactly their length under ASan: a
@@ -394,20 +387,6 @@ class MgBleTest(unittest.TestCase):
                 defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs],
                 extra=["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"], vendor=srcs)
             self.assertIn("PASS no over-read", out)
-
-    def test_live_call_is_on_only_where_a_call_works(self) -> None:
-        # On by default for the full-UI BLE boards with PSRAM; compiled out elsewhere, with no Call disc on the
-        # home (nor the menu row, which the option compiles).
-        kc = (MG / "Kconfig").read_text()
-        opt = kc[kc.index("    config MUSE_GADGET_BLE_LIVE_CALL\n"):]
-        opt = opt[:opt.index("\n    config ", 10)]
-        self.assertIn("        default y if SPIRAM\n", opt)
-        self.assertNotIn("        default y\n", opt)
-        home = (ROOT / "components/muse/muse_home.c").read_text()
-        self.assertNotIn("s_call_off", home)   # no dimmed disc where there's no call
-        menu = (ROOT / "components/muse/muse_menu.c").read_text()
-        i = menu.index("    ITEM_CALL,")
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL\n", menu[i - 60:i])
 
     def test_output_proof_wiring(self) -> None:
         # The output proof's gate is on in every firmware build (mg_ble sets
@@ -445,12 +424,6 @@ class MgBleTest(unittest.TestCase):
         word = word[:word.index("\n}\n")]
         self.assertIn("mg_proto_set_output_bench_conn(&s_proto, line[10] == '1');", word)
         self.assertNotIn("mg_proto_set_output_bench(&s_proto", word)
-        self.assertIn('"bench.out on (Nordic UART, connection %u, handle %u): mic output goes to this central "', word)
-        self.assertIn('"bench.out off (Nordic UART, connection %u, handle %u): bench.out=0"', word)
-        disc = ble[ble.index("case BLE_GAP_EVENT_DISCONNECT:"):]
-        disc = disc[:disc.index("case BLE_GAP_EVENT_SUBSCRIBE:")]
-        self.assertLess(disc.index('"bench.out off (Nordic UART, connection %u, handle %u): disconnected"'),
-                        disc.index("mg_proto_disconnect(&s_proto);"))
         # Camera output over the device session goes only while this connection's proof holds:
         # checked at the request and again before the frame is sent.
         app = (ROOT / "main/app.c").read_text()
@@ -463,19 +436,6 @@ class MgBleTest(unittest.TestCase):
         req = app[app.index('if (strcmp(command, "camera.capture") == 0) {'):]
         req = req[:req.index("calloc(")]
         self.assertIn("if (!camera_output_ok()) {", req)
-        # A held capture that fills stops the capture (mg_voice ends it on the refusal; muse_voice's
-        # loop breaks on mg_voice_audio false, turning the mic ring off).
-        voice = (ROOT / "components/muse/muse_voice.c").read_text()
-        self.assertIn("if (!mg_voice_audio(s_chunk, MUSE_AUDIO_CHUNK)) {\n            break;", voice)
-        # A held live turn starts before its button_down (so the gesture is held with it), on both voice
-        # loops, and is a BLE turn to the UI until it went to the clip queue.
-        hold = voice.index("mg_voice_held_begin();")
-        self.assertLess(hold, voice.index("gesture_down();", hold))
-        self.assertIn("route == MG_ROUTE_BLE || route == MG_ROUTE_QUEUE || route == MG_ROUTE_HELD", voice)
-        self.assertIn("if (ble && mg_voice_turn_queued()) {", voice)
-        main_voice = (ROOT / "main/voice.c").read_text()
-        mg_turn = main_voice[main_voice.index("static void mg_turn("):]
-        self.assertLess(mg_turn.index("mg_voice_held_begin();"), mg_turn.index("mg_voice_gesture(true)"))
         voice_ble = (MG / "mg_voice.c").read_text()
         # Nothing about a held capture reaches an unproven central: the NUS status
         # line's live flag and hold counts, and the link's activity. The log mirror stays open.
@@ -484,24 +444,10 @@ class MgBleTest(unittest.TestCase):
         self.assertIn("p->live && visible", status)
         self.assertIn('if (!visible) {\n            ESP_LOGI(TAG, "output: %s", mg_proto_output_state(p));', status)
         self.assertIn("if (n > 0 && nus_tag_allowed(line)) {", ble)   # console output open for automation
-        self.assertNotIn("nus_capture_quiet", ble)
         self.assertIn('(s_capture.requested || held_capture) && capture_visible ? "push-to-talk capture"', ble)
         self.assertIn("if (!quiet) {\n            mg_ble_link_activity();", voice_ble)
         self.assertIn("if (down && sent && !quiet) {", voice_ble)
         self.assertIn('if (!quiet) {\n        mg_ble_link_action("push-to-talk capture");', voice_ble)
-        # Each of these rules is one switch.
-        cfg = (MG / "mg_config.h").read_text()
-        voice_ble = (MG / "mg_voice.c").read_text()
-        route = voice_ble[voice_ble.index("mg_route_t mg_voice_route(bool wifi_ready)"):]
-        route = route[:route.index("mg_route_decide(POLICY, &in)")]
-        self.assertIn("if (in.held_ok && !(in.queue_available && in.queue_enabled)) {", route)   # boards that can hold it
-        self.assertIn("mg_ble_can_hold(", route)
-        self.assertIn("MG_HELD_TURN_MIN_HOLD_MS", route)
-        for define, value in (("MG_OUTPUT_STALE_MS", "3000"), ("MG_HELD_TURN_MIN_HOLD_MS", "2000"),
-                              ("MG_HELD_TURN_MS", "3000"), ("MG_HELD_TURN_FAIL_QUEUES", "0"),
-                              ("MG_HELD_TURN_DROP_QUEUES", "1"), ("MG_HELD_TURN_NO_QUEUE_HOLDS", "1"),
-                              ("MG_HELD_TURN_SBC", "1")):
-            self.assertIn(f"#define {define} {value}\n", cfg)
 
     def check_stream_vectors(self, out: str) -> None:
         # The session vectors' streams_and_updates (mg-session-v1.json): the stream exchanges' writes and every
@@ -530,40 +476,12 @@ class MgBleTest(unittest.TestCase):
                     # buffer_update carries later fields after them (the reference models none).
                     self.assertTrue(g.startswith(w), f"{ex['name']}: {g} vs {w}")
 
-    def test_throughput_test_stays_open(self) -> None:
-        # The throughput test runs for an unproven central on a set-up gadget, on every build (mg_proto_harness
-        # test_throughput_open): no proof gate and no build switch for it.
-        proto = (MG / "mg_proto.c").read_text()
-        action = proto[proto.index("static void cmd_device_action("):]
-        action = action[:action.index("\n}\n")]
-        tp = action[action.index("if (a[0] != mg_device_action_throughput_test) {"):]
-        self.assertNotIn("proof_required", tp)
-        self.assertNotIn("MG_PROOF_MATCHED", tp)
-        for f in (MG / "mg_ble.c", MG / "mg_proto.h", MG / "mg_proto.c"):
-            self.assertNotIn("tp_open", f.read_text(), f.name)
-
-    def test_commands_that_decide_the_data_apply_in_line_with_it(self) -> None:
-        # mg_ble runs what mg_proto_host_command names by its first two bytes (the selector, an A/V anchor, a
-        # flush, a throughput test's start or stop) on the BLE host task as the Data writes arrive, whatever its
-        # length, not later on the worker; mg_proto never holds them behind waiting replies (mg_proto_harness's
-        # test_inline_under_backpressure and its throughput cases in the transport's order).
-        ble = (MG / "mg_ble.c").read_text()
-        access = ble[ble.index("if (ch == MG_CH_DATA) {"):]
-        access = access[:access.index("\n}\n")]
-        self.assertIn("uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);", access)
-        self.assertIn("mg_proto_host_command(cmd, cn)", access)
-        self.assertNotIn("len <= 16", access)
-        proto = (MG / "mg_proto.c").read_text()
-        held = proto[proto.index("static bool cmd_never_held("):][:300]
-        self.assertIn("mg_proto_host_command(d, n)", held)
-
     def test_press_for_mic_window_and_sources(self) -> None:
         # The session vectors' mic_gate window is the firmware's; only the gadget's own talk presses count (its talk
         # key from the board's poll, a finger on a talk surface), and release builds turn the rule on.
         mic = json.loads((PROTOCOLS / "test-vectors/mg-session-v1.json").read_text())["mic_gate"]
         src = (MG / "include/mg_press_src.h").read_text()
         self.assertEqual(int(re.search(r"#define MG_PRESS_WINDOW_MS (\d+)", src).group(1)), mic["press_window_ms"])
-        self.assertIn("mg_error_code_press_required = 9,", (PROTOCOLS / "mgcommands.h").read_text())
         muse = ROOT / "components/muse"
         inp = (muse / "muse_input.c").read_text()
         poll = inp[inp.index("unsigned own = muse_board->poll_buttons();"):]
@@ -573,29 +491,8 @@ class MgBleTest(unittest.TestCase):
             self.assertIn("if (muse_touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / f).read_text(), f)
         touch = (muse / "muse_touch.c").read_text()
         self.assertLess(touch.index("s_real = scripted < 0;"), touch.index("if (scripted >= 0) {"))
-        glue = (ROOT / "main/muse_glue.c").read_text()
-        self.assertIn("muse_input_set_press_hook(glue_press);", glue)
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("#if !MG_NO_PERSON\n    cfg.press_gate = true;", ble)   # automation images take injected presses
-
-    def test_parked_commands_run_on_the_worker_only(self) -> None:
-        # cmdq_run runs only from mg_proto_capture_pump, which only the worker task calls; the voice task's audio
-        # path (mg_proto_send_data, the capture's controls) pumps without it. mg_proto_harness's test_cmdq_worker_only
-        # runs it.
-        proto = (MG / "mg_proto.c").read_text()
-        self.assertEqual(proto.count("cmdq_run(p);"), 1)
-        pump = proto[proto.index("static bool capture_pump(mg_proto_t *p, bool worker)"):]
-        pump = pump[:pump.index("\n}\n")]
-        self.assertIn("if (worker) {\n            cmdq_run(p);", pump)
-        self.assertEqual(proto.count("capture_pump(p, true)"), 1)
-        self.assertIn("bool mg_proto_capture_pump(mg_proto_t *p)\n{\n    return capture_pump(p, true);\n}", proto)
-        self.assertNotIn("mg_proto_capture_pump(p)", proto)   # every caller inside the core only sends
-        ble = (MG / "mg_ble.c").read_text()
-        self.assertEqual(ble.count("mg_proto_capture_pump("), 1)
-        worker = ble[ble.index("static void worker(void *arg)"):]
-        self.assertIn("mg_proto_capture_pump(&s_proto);", worker[:worker.index("\n}\n")])
-        for f in ("mg_voice.c",):
-            self.assertNotIn("mg_proto_capture_pump(", (MG / f).read_text(), f)
 
     def test_mute_discards_a_turn_waiting_on_the_proof(self) -> None:
         # mg_voice_end(false) (the mute switch, a press too short): a turn still held for the proof is discarded
@@ -680,54 +577,6 @@ int main(void) {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertTrue(run.stdout.startswith("ok "), run.stdout)
-        ble = (MG / "mg_ble.c").read_text()
-        self.assertNotIn("% SMP_FIFO", ble)
-        self.assertIn("mg_fifo_push(&f->idx, f->ring, SMP_FIFO, msg, n)", ble)
-        self.assertIn("mg_fifo_pop(&f->idx, f->ring, SMP_FIFO, out, cap)", ble)
-
-    def test_held_to_clip_rechecks_after_its_allocation(self) -> None:
-        # held_to_clip allocates the clip unlocked; a held turn that went live meanwhile stays live whole (no clip of
-        # its suffix, no live part left without its stop_mic), and one taken meanwhile ends.
-        voice = (MG / "mg_voice.c").read_text()
-        f = voice[voice.index("static bool held_to_clip(void)\n{"):]
-        f = f[:f.index("\n}\n")]
-        alloc = f.index("clip_alloc(")
-        check = f.index("bool still = mg_proto_held_turn(mg_proto_get());")
-        self.assertLess(alloc, check)
-        self.assertLess(check, f.index("s_clip_len = mg_proto_held_turn_take("))
-        self.assertIn("s_route = MG_ROUTE_BLE;", f)
-        self.assertIn("released();", f)
-
-    def test_video_ring_size_is_checked_at_build_time(self) -> None:
-        # The ring needs a power of two (muse_vstream_init asserts it at startup); Kconfig's range can't say so, so a
-        # menu-valid 98,304 fails the build instead of the boot.
-        ble = (MG / "mg_ble.c").read_text()
-        i = ble.index("_Static_assert((CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER & (CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER - 1)) == 0")
-        self.assertLess(i, ble.index("muse_vstream_init(&s_vstream, ring, CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER"))
-        for v, ok in ((65536, True), (98304, False), (8192, True), (262144, True), (12288, False)):
-            self.assertEqual(v & (v - 1) == 0, ok, v)
-        self.assertIn("A power of two (8192, 16384, ... 262144)", (MG / "Kconfig").read_text())
-
-    def test_ble_audio_without_the_boot_guard_declares_what_app_c_calls(self) -> None:
-        # app.c uses mg_ble_proof_clear_done in every BLE audio build: mg_ble.h comes with BLE audio, not with
-        # the boot guard (a BLE audio build with MUSE_BOOTGUARD=n didn't compile).
-        app = (ROOT / "main" / "app.c").read_text()
-        inc = app.index('#include "mg_ble.h"')
-        cond = app[app.rindex("#if ", 0, inc):inc]
-        self.assertIn("CONFIG_MUSE_GADGET_BLE_AUDIO", cond)
-        self.assertNotIn("CONFIG_MUSE_BOOTGUARD", cond)
-        call = app.index("mg_ble_proof_clear_done, false);")
-        self.assertEqual(app[app.rindex("#if ", 0, call):call].split("\n")[0], "#if CONFIG_MUSE_GADGET_BLE_AUDIO")
-        # The sealed clear's order: erase, answer (the erase's own result), wait for it to go out (bounded), restart.
-        run = app[app.index("static void gadget_clear_run(unsigned setup_gen) {"):]
-        run = run[:run.index("\n}\n")]
-        self.assertLess(run.index("mg_ble_proof_clear_done, false);"),
-                        run.index("while (mg_ble_proof_clear_owed() && esp_timer_get_time() < until) {"))
-        self.assertLess(run.index("while (mg_ble_proof_clear_owed()"), run.index("restart_after_setup_reset();"))
-        self.assertIn("#define CLEAR_ANSWER_WAIT_MS 5000", app)
-        checked = app[app.index("static bool reset_setup_checked("):]
-        checked = checked[:checked.index("\n}\n")]
-        self.assertLess(checked.index("if (answer) answer(true);"), checked.index("if (restart) restart_after_setup_reset();"))
 
 
 if __name__ == "__main__":

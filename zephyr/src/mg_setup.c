@@ -123,10 +123,11 @@ static void forget_clips(const char *why)
 }
 
 /* Forget: the clips' mark first, so they go even after a power loss; with
- * no mark stored the setup stays. */
+ * no mark stored the setup stays. On every build with a clip store on the
+ * board: one without the queue leaves the erase to the next image with it. */
 static int erase_setup(void)
 {
-#if defined(CONFIG_MG_AUDIO_QUEUE)
+#if defined(CONFIG_MG_CLIP_STORE)
 	int err = mg_setup_store_mark_clips();
 
 	if (err) {
@@ -1443,12 +1444,15 @@ void mg_setup_clips_resume(void)
 #else
 	bool mounted = false, wiping = false;
 #endif
-	switch (mg_clips_owed_step(IS_ENABLED(CONFIG_MG_AUDIO_QUEUE), mounted, wiping)) {
+	switch (mg_clips_owed_step(IS_ENABLED(CONFIG_MG_CLIP_STORE), IS_ENABLED(CONFIG_MG_AUDIO_QUEUE), mounted,
+				   wiping)) {
 	case MG_CLIPS_OWED_ERASE:
 		forget_clips("owed from before");
 		break;
 	case MG_CLIPS_OWED_KEEP:
-		if (!mounted) {
+		if (!IS_ENABLED(CONFIG_MG_AUDIO_QUEUE)) {
+			LOG_INF("offline clips' erase owed: by the next firmware with the clip queue");
+		} else if (!mounted) {
 			/* A failed mount, not a board without a store: the mark
 			 * stays until the erase has run. */
 			LOG_WRN("offline clips' erase owed: the clip store isn't mounted, at a "
@@ -1456,7 +1460,7 @@ void mg_setup_clips_resume(void)
 		}
 		break;
 	case MG_CLIPS_OWED_GONE:
-		/* No clip store on this build: nothing to erase. */
+		/* No clip store on this board: nothing to erase. */
 		(void)mg_setup_store_clips_gone();
 		break;
 	}

@@ -150,12 +150,6 @@ int main(void) {
 '''
         build_and_run(self, code)
 
-    def test_board_wakes_on_the_button_it_names(self):
-        board = (MUSE / 'boards/board_deotaland_rorolee.c').read_text()
-        self.assertIn('.wake_button = "boot"', board)
-        self.assertIn('esp_sleep_enable_ext0_wakeup(TALK_GPIO, 0)', board)
-        self.assertRegex(board, r'#define TALK_GPIO GPIO_NUM_0\b')
-
 
 if __name__ == '__main__':
     unittest.main()

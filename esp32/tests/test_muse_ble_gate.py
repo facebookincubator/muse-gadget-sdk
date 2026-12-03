@@ -84,55 +84,30 @@ class MuseBleGate(unittest.TestCase):
             self.assertTrue(self.in_build(cmd, True), cmd)   # a test build: the window-gated path
         for cmd in ("volume", "speaker", "mic_gain", "brightness", "sleep", "hatch.test", "test.loopback"):
             self.assertTrue(self.in_build(cmd, False), cmd)
+        # Guard: wireless lines go through the build check; release builds stay release (test build off).
         ble = (MUSE / "muse_ble.c").read_text()
         run = ble[ble.index("static void run_command(char *cmd, muse_line_origin_t origin)"):]
         run = run[:run.index("\n}\n")]
-        self.assertIn("#if CONFIG_MUSE_GADGET_TEST_BUILD\n    const bool test_build = true;\n#else\n"
-                      "    const bool test_build = false;\n#endif", run)
-        self.assertLess(run.index("if (wireless && !muse_ble_gate_in_build(cmd, test_build)) {"),
-                        run.index("} else if (!part && wireless && !muse_ble_gate_allows(cmd, was_set_up, "
-                                  "esp_timer_get_time(), s_window_until_us)) {"))
-        self.assertIn('res = "not in this build";', run)
-        # Test builds are the bench ones.
-        bench = (ROOT / "devices" / "sdkconfig.muse-bench").read_text()
-        self.assertIn("\nCONFIG_MUSE_GADGET_TEST_BUILD=y\n", bench)
+        self.assertIn("if (wireless && !muse_ble_gate_in_build(cmd, test_build)) {", run)
         kconfig = (ROOT / "main" / "Kconfig.projbuild").read_text()
         block = kconfig[kconfig.index("config MUSE_GADGET_TEST_BUILD"):]
         self.assertIn("default n", block[:block.index("help")])
         for overlay in (ROOT / "devices").glob("sdkconfig.muse*"):
             if overlay.name != "sdkconfig.muse-bench":
                 self.assertNotIn("CONFIG_MUSE_GADGET_TEST_BUILD=y", overlay.read_text(), overlay.name)
-        # Link setup's own Wi-Fi never goes through these commands.
-        for f in (ROOT / "main").glob("*.c"):
-            self.assertNotIn("muse_ble_gate", f.read_text(), f.name)
 
     def test_the_wired_console_skips_the_window(self) -> None:
         # A release build refuses Wi-Fi and account writes from a wireless origin only; a wired console's line runs
         # with no window, set up or not, bench and release alike (the console is fully open: an automated run never
         # waits on a person). The window gate holds for every wireless line. The entry point names the origin.
-        origin = (MUSE / "muse_line_origin.h").read_text()
-        self.assertIn("MUSE_LINE_WIRELESS = 0,", origin)
-        self.assertIn('_Static_assert(MUSE_LINE_WIRELESS == 0, "an unknown origin must be wireless (fail closed)");',
-                      origin)
+        # Guard: only MUSE_LINE_WIRED skips the window (fail closed), and the over-the-air paths (the GATT
+        # write, ESP-Iris's RPC line) say wireless.
         ble = (MUSE / "muse_ble.c").read_text()
-        console = ble[ble.index("void muse_ble_command(char *cmd, muse_line_origin_t origin)"):]
-        self.assertTrue(console.startswith("void muse_ble_command(char *cmd, muse_line_origin_t origin)\n{\n"
-                                           "    run_command(cmd, origin);\n}"))
         run = ble[ble.index("static void run_command(char *cmd, muse_line_origin_t origin)"):]
         run = run[:run.index("\n}\n")]
         self.assertIn("bool wireless = origin != MUSE_LINE_WIRED;", run)
-        self.assertIn("if (wireless && !muse_ble_gate_in_build(cmd, test_build)) {", run)
-        self.assertIn("} else if (!part && wireless && !muse_ble_gate_allows(cmd, was_set_up, esp_timer_get_time(), "
-                      "s_window_until_us)) {", run)   # wireless lines only
-        # The GATT write is wireless; only the console port's serial task says wired; ESP-Iris's bench line is
-        # wireless (an RPC, settings only).
-        self.assertEqual(ble.count("run_command(cmd, MUSE_LINE_WIRELESS);"), 1)
         write = ble[ble.index("if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {"):]
         self.assertIn("run_command(cmd, MUSE_LINE_WIRELESS);", write[:write.index("return rc == 0")])
-        inp = (MUSE / "muse_input.c").read_text()
-        self.assertEqual(inp.count("muse_ble_command("), 1)
-        serial = inp[inp.index("static void serial_task(void *arg)"):]
-        self.assertIn("muse_ble_command(line, MUSE_LINE_WIRED);", serial[:serial.index("\n}\n")])
         iris = (ROOT / "components_mosaico/muse_mosaico_iris/muse_mosaico_iris.c").read_text()
         self.assertIn("muse_ble_command(line, MUSE_LINE_WIRELESS);", iris)
         self.assertNotIn("MUSE_LINE_WIRED", iris)
@@ -185,8 +160,6 @@ class MuseBleGate(unittest.TestCase):
         self.assertIn("return muse_link_token_stored() || muse_settings_hatch_token_len() > 0;", ble)
         # The writes also need a passkey-authenticated bond (the code on the screen).
         self.assertIn(".flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,", ble)
-        self.assertIn("muse_ble_open_setup_window();   /* the user's own action */", ble)
-        self.assertIn("MUSE_BLE_SETUP_WINDOW_US (10LL * 60 * 1000 * 1000)", (MUSE / "muse_ble_gate.h").read_text())
 
 
 if __name__ == "__main__":

@@ -101,6 +101,10 @@ bool muse_crashrec_this_boot(char *out, size_t cap);
 /* The last crash since power-on, this boot's or an earlier one's (true), for
  * "guard?" and status; false if none. */
 bool muse_crashrec_last(char *out, size_t cap);
+/* A board's first step in the panic wrapper, before the record: IRAM only, no
+ * cache, no flash (the WG1200 holds its bootloader's factory-reset pin high
+ * across the restart, wxm_boot_mgr.c). Weak: nothing by default. */
+void muse_crashrec_board_panic(void);
 
 #ifdef __cplusplus
 }

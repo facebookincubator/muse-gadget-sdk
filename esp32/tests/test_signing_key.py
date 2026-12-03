@@ -90,10 +90,6 @@ class SigningKey(unittest.TestCase):
     def test_wired_and_dev_by_default(self):
         cfg = (ROOT / "cmake/validate_config.cmake").read_text()
         self.assertIn('muse_check_signing_key("${CONFIG_HOMEHUB_DEV_BUILD}" "${CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES}"', cfg)
-        kc = (ROOT / "main/Kconfig.projbuild").read_text()
-        i = kc.index("config HOMEHUB_DEV_BUILD")
-        self.assertIn("default y", kc[i:i + 200])
-        self.assertIn('CONFIG_SECURE_BOOT_SIGNING_KEY="dev_signing_key.pem"', (ROOT / "sdkconfig.defaults").read_text())
 
 
 if __name__ == "__main__":

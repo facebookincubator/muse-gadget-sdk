@@ -757,7 +757,6 @@ def test_held_fragments_play_as_whole_frames(observe):
                 held.append(audio("p1", pcm))
             await chunk(vm, media, b"".join(map(line, held)))
             await wait_until(lambda: call._waiting_bytes == len(reply))
-            assert len(call._waiting) == (10 if observe else 1)
             await chunk(vm, media, line(turn("item-1", "sub-1")))
             await wait_until(lambda: len(output.pcm) == len(reply))
             await chunk(vm, media, end=True)

@@ -149,6 +149,10 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
 - Hold the on-screen microphone to record and release it to send. On VoCat,
   the front pad also works for push-to-talk until an app opens `head_pads`.
   The rear pad only acts as an app button.
+- On EchoEar, a build with native Wi-Fi realtime voice
+  (`CONFIG_MUSE_REALTIME_VOICE=y`) uses the on-screen microphone to start a
+  hands-free call. Tap it once when the board is awake and the session is
+  ready, then tap it again to hang up.
 - Open Settings on the touchscreen. Use the physical bottom button to shut
   down. Both profiles omit software power-off.
 - On VoCat, the recessed BOOT key is for recovery. Builds with

@@ -54,6 +54,7 @@
 #endif
 #include "token_fp.h"
 #include "config_store.h"
+#include "owner_data.h"
 #if CONFIG_MUSE_PIXEL_AVATAR
 #include "muse_pixel_avatar.h"
 #endif
@@ -103,6 +104,14 @@
 #endif
 #if CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3
 #include "waveshare_154g_shtc3.h"
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "boards/board_wxm_wg1200.h"
+#include "muse_settings.h"
+#include "muse_ui.h"
+#include "wxm_boot_mgr.h"
+#include "wg1200_card_prompt.h"
+#include "wg1200_weather.h"
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
@@ -840,14 +849,13 @@ static void owner_wipe_retire(void) {
 }
 
 // A committed owner change also forgets what the last owner kept beside the pairing, as an unpair or a reset does:
-// their apps, the phones bonded over BLE and the hand-set Muse server, VM and token. Never on a rollback.
+// their apps, files and clips, the phones bonded over BLE and the hand-set Muse server, VM and token. Never on a
+// rollback.
 // keep_phone (the commit): the phone that just set the gadget up keeps its bond, the earlier phones' bonds go;
-// if it can't be told apart, every bond goes. False: the hand-set Muse server/token wasn't erased, so the owner
-// change isn't clean and its mark stays (the next boot retries).
+// if it can't be told apart, every bond goes. False: the hand-set Muse server/token wasn't erased or the owner data
+// wipe wasn't recorded, so the owner change isn't clean and its mark stays (the next boot retries).
 static bool owner_change_forget(const char *why, bool keep_phone) {
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_forget_all();
-#endif
+    bool wiped = owner_data_forget(why);   // false: its mark wasn't recorded, so this one stays
     if (!keep_phone || !ble_server_forget_bonds_but_connected()) ble_server_forget_bonds();
 #if CONFIG_MUSE_ENABLED
     bool ok = muse_settings_forget_server();
@@ -855,7 +863,7 @@ static bool owner_change_forget(const char *why, bool keep_phone) {
     bool ok = true;
 #endif
     if (!ok) ESP_LOGE(TAG, "owner change not clean (%s): the hand-set Muse token wasn't erased", why);
-    return ok;
+    return ok && wiped;
 }
 
 static void owner_wipe_replay(void) {
@@ -1338,6 +1346,7 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
+    owner_data_forget(context);   // before the pairing's erase: the deferred unpair may not come before a restart
     if (!config_unpair()) {
         ESP_LOGE(TAG, "%s: pairing credential deletion could not be verified",
                  context);
@@ -2198,15 +2207,23 @@ static void finish_setup_reset_with_gate_held(void) {
     led_status_set_state(LED_STATE_UNPAIRED);
     ble_server_send_status("unpaired");
     link_pairing_reset();
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_forget_all();  // the next owner doesn't get the last one's apps
-#endif
+    // Again now the old session is gone: nothing it asked for after the first wipe stays for the next owner.
+    owner_data_forget("unpaired");
 }
 
 static bool reset_setup_with_gate_held(const char *source,
                                        setup_reset_scope_t scope) {
     ESP_LOGI(TAG, "%s - reset setup", source);
     setup_stage_set("reset");
+    // The owner's apps, files and clips go on every build, recorded before the pairing's erase: a power cut between
+    // the two still wipes them (owner_data.h). Not recorded: no reset.
+    if (!owner_data_forget(source)) {
+        ESP_LOGE(TAG, "%s - the owner data wipe wasn't recorded; reset aborted", source);
+        ui_set_status("error_storage");
+        led_status_set_state(LED_STATE_ERROR);
+        ble_server_send_status("error_storage");
+        return false;
+    }
     if (!setup_wipe_to_clean(scope)) {
         ESP_LOGE(TAG, "%s - setup deletion failed; reset aborted", source);
         ui_set_status("error_storage");
@@ -2577,6 +2594,9 @@ static bool reset_setup_checked(const char *source, setup_reset_scope_t scope,
     // ...and turns Developer mode off.
     muse_settings_factory_reset();
 #endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wg1200_card_prompt_reset();   // ...and forgets a custom swipe-down card prompt.
+#endif
     if (answer) answer(true);
     // Keep the gate reserved until reboot so no setup writer can recreate
     // credentials after the verified erase.
@@ -2665,6 +2685,11 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     // gate stays reserved across the worker handoff, so no setup writer can
     // recreate credentials before the delayed disconnect and reboot.
     if (action == WS_CONTROL_UNPAIR) {
+        if (!owner_data_forget("server unpair")) {   // before the pairing's erase, as a reset does
+            operation_gate_give();
+            free_ws_control_args(args);
+            return command_error("storage_error", "failed to record the owner data wipe");
+        }
         if (!clear_setup_credentials(SETUP_RESET_KEEP_WIFI)) {
             operation_gate_give();
             free_ws_control_args(args);
@@ -2677,10 +2702,6 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
             free_ws_control_args(args);
             return command_error("storage_error", "failed to clear the Muse server token");
         }
-#if CONFIG_MUSE_WASM_APPS
-        // Now, not after the worker's disconnect: a failed start below reboots first.
-        muse_apps_forget_all();
-#endif
     }
 
     if (xTaskCreate(ws_control_task, "ws_control", 8192, args, 4, NULL)
@@ -2833,6 +2854,68 @@ static cJSON *net_forward_command(cJSON *params) {
 // ---- BLE commands' hooks (main/ble_commands.c) ----
 
 #endif  // CONFIG_HOMEHUB_BLE_COMMANDS
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static cJSON *wg1200_notify_command(cJSON *params) {
+    cJSON *msg_item = params ? cJSON_GetObjectItem(params, "message") : NULL;
+    if (!cJSON_IsString(msg_item) || !msg_item->valuestring || !msg_item->valuestring[0]) {
+        return command_error("missing_param", "message is required");
+    }
+
+    const char *title_str = "Muse Alert";
+    cJSON *title_item = params ? cJSON_GetObjectItem(params, "title") : NULL;
+    if (title_item && !cJSON_IsNull(title_item)) {
+        if (!cJSON_IsString(title_item) || !title_item->valuestring) {
+            return command_error("invalid_params", "title must be a string");
+        }
+        if (title_item->valuestring[0]) {
+            title_str = title_item->valuestring;
+        }
+    }
+
+    int beep_ms = 120;
+    cJSON *beep_item = params ? cJSON_GetObjectItem(params, "beep_ms") : NULL;
+    if (beep_item && !cJSON_IsNull(beep_item)) {
+        if (!cJSON_IsNumber(beep_item) || beep_item->valueint < 0 || beep_item->valueint > 1000) {
+            return command_error("invalid_params", "beep_ms must be an integer between 0 and 1000");
+        }
+        beep_ms = beep_item->valueint;
+    }
+
+    int duration_s = 30;
+    cJSON *dur_item = params ? cJSON_GetObjectItem(params, "duration_s") : NULL;
+    if (dur_item && !cJSON_IsNull(dur_item)) {
+        if (!cJSON_IsNumber(dur_item) || dur_item->valueint < 0 || dur_item->valueint > 3600) {
+            return command_error("invalid_params", "duration_s must be an integer between 0 and 3600");
+        }
+        duration_s = dur_item->valueint;
+    }
+
+    if (!muse_ui_notify_show(title_str, msg_item->valuestring, duration_s)) {
+        return command_error("unavailable", "display UI is not ready");
+    }
+
+    bool muted = !muse_settings_speaker_on();
+    if (beep_ms > 0 && !muted) {
+        wg1200_buzzer_beep_async((uint32_t)beep_ms);   /* this is the Link session's task */
+    }
+
+    cJSON *result = cJSON_CreateObject();
+    cJSON *payload = cJSON_CreateObject();
+    if (!result || !payload) {
+        cJSON_Delete(result);
+        cJSON_Delete(payload);
+        return command_error("out_of_memory", "failed to allocate notify result");
+    }
+    cJSON_AddStringToObject(payload, "title", title_str);
+    cJSON_AddNumberToObject(payload, "beep_ms", muted ? 0 : beep_ms);
+    cJSON_AddNumberToObject(payload, "duration_s", duration_s);
+    cJSON_AddBoolToObject(payload, "muted", muted);
+    cJSON_AddBoolToObject(result, "ok", true);
+    cJSON_AddItemToObject(result, "payload", payload);
+    return result;
+}
+#endif
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Muse may only turn listening off. Turning it on is the device's own
@@ -3008,6 +3091,14 @@ static cJSON *on_ws_command(
 #if CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3
     if (strcmp(command, "sensors.read") == 0) {
         return waveshare_154g_shtc3_command();
+    }
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (strcmp(command, "sensors.read") == 0) {
+        return wg1200_weather_sensors_command();
+    }
+    if (strcmp(command, "wg1200.notify") == 0) {
+        return wg1200_notify_command(params);
     }
 #endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
@@ -4046,6 +4137,7 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     if (partial) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d); clearing for a fresh setup",
                  setup_complete, have_key);
+        if (setup_complete) owner_data_forget("set up with no proof key");   // it had an owner
         if (!config_clear_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
@@ -4215,6 +4307,9 @@ static void __attribute__((noreturn)) run_safe_bluetooth_only(void) {
 #endif
 
 void app_run(void) {
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wxm_boot_guard_init();
+#endif
     cJSON_Hooks hooks = { .malloc_fn = psram_malloc, .free_fn = free };
     cJSON_InitHooks(&hooks);
 
@@ -4238,6 +4333,7 @@ void app_run(void) {
 
     config_store_init();
     muse_boot_mark("nvs");
+    owner_data_resume();   // the last owner's partitions, if a restart or power cut stopped their wipe
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // A re-provisioning cut short by a power loss left the old setup aside:
     // put it back before anything reads the setup (with its clips).
@@ -4403,6 +4499,7 @@ void app_run(void) {
             // erasing them (config_unpair() erases the marker last). Finish it
             // so the device can pair again; Wi-Fi stays.
             ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
+            owner_data_forget("an unpair cut short");
             if (!config_unpair()) {
                 ESP_LOGE(TAG, "setup deletion could not be verified");
             }
@@ -4412,6 +4509,7 @@ void app_run(void) {
             // pairing refused once setup is done, the device would be stuck,
             // so start over and let the app pair it again.
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
+            owner_data_forget("no saved Wi-Fi");
             if (!config_unpair()) {
                 ESP_LOGE(TAG, "setup deletion could not be verified");
             }
@@ -4425,6 +4523,7 @@ void app_run(void) {
     // run_ble_standalone() does for the BLE-only gadget).
     if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
         ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
+        owner_data_forget("set up with no proof key");
         if (!config_clear_setup()) {
             ESP_LOGE(TAG, "setup deletion could not be verified");
         }
@@ -4541,8 +4640,15 @@ void app_run(void) {
         // The CrowPanel starts it lazily instead, after muse_app_run() has
         // reserved its internal I2S DMA buffers. So do the 1.75 and 1.75C:
         // the idle stack leaves no 8 KB block for the muse_vm task and chat
-        // never connects (#351).
+        // never connects (#351). On WG1200, keep ~49 KB of internal DMA RAM
+        // free unless Phone Setup is explicitly enabled.
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        if (muse_settings_ble_on()) {
+            start_ble_setup_server_if_needed();
+        }
+#else
         start_ble_setup_server_if_needed();
+#endif
 #elif CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_BOARD_CROWPANEL_ADVANCE_43
         // musegadgets BLE audio advertises from here on.
         start_ble_setup_server_if_needed();

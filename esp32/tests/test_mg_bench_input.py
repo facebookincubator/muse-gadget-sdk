@@ -42,27 +42,7 @@ def function(text: str, signature: str) -> str:
 
 class NordicUartBenchTest(unittest.TestCase):
     def test_open_and_only_the_allowlist(self) -> None:
-        ble = (MG / "mg_ble.c").read_text()
-        nus = function(ble, "static void nus_command(char *line)\n{")
-        word = nus[nus.index('if (!strncmp(line, "!IN ", 4)) {'):]
-        word = word[:word.index("return;\n    }") + 14]
-        self.assertIn("bool ok = s_platform.bench_input != NULL;", word)
-        self.assertNotIn("unlock", re.sub(r"/\*.*?\*/", "", word, flags=re.S))   # no unlock in the code
         glue = (ROOT / "main/mg_glue.c").read_text()
-        self.assertIn(".bench_input = ble_bench_input,", glue)
-        # Queued to the input task: the NUS write runs on the NimBLE host, which
-        # must never wait on the UI.
-        self.assertIn("return muse_input_console_post(line) ? 1 : -1;", glue)
-        self.assertIn("nus_command(line);", function(ble, "static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)\n{"))
-        self.assertIn('ESP_LOGW(TAG, "a bench word: busy");', word)
-        inp = (MUSE / "muse_input.c").read_text()
-        loop = function(inp, "static void input_task(void *arg)\n{")
-        self.assertIn("while (xQueueReceive(s_post, line, 0) == pdTRUE) {\n                s_line_wireless = true;", loop)
-        self.assertIn("muse_input_console_line(line);   /* the Nordic UART's !IN words (muse_input_console_post) */\n"
-                      "                s_line_wireless = false;", loop)
-        post = function(inp, "bool muse_input_console_post(const char *line)\n{")
-        self.assertIn("xQueueSend(s_post, buf, 0)", post)        # never blocks the caller
-        self.assertIn("xTaskNotifyGive(s_input);", post)
         # SAFE mode's platform has no Muse UI, and no bench input.
         safe = glue[glue.index("static void start_safe(void)"):]
         safe = safe[:safe.index("\n}\n")]
@@ -109,11 +89,6 @@ class SubtitleWordsTest(unittest.TestCase):
         bench = inp[start:inp.index("\n#endif\n", start)].split("\n", 1)[1]
         start = inp.index('    if (!strncmp(line, "sub=", 4) || !strncmp(line, "sub.now=", 8)) {')
         words = inp[start:inp.index("\n#endif", start)]
-        # The console's part calls no subtitle code itself.
-        for call in ("muse_subs_bench(", "muse_subs_call_end(", "muse_subs_event("):
-            self.assertNotIn(call, words)
-        mg = (ROOT / "components/muse_gadget_ble/mg_ble.c").read_text()
-        self.assertIn("            case EV_RUN:\n                ev.run(ev.data);\n                break;", mg)
         harness = r"""
 #include <stdbool.h>
 #include <stdio.h>

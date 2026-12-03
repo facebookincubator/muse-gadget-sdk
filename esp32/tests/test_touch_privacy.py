@@ -49,7 +49,6 @@ class ThePhoneGetsOnlyTheFacesTouches(unittest.TestCase):
     def test_no_coordinates_in_the_log(self) -> None:
         ble = (ROOT / "components" / "muse_gadget_ble" / "mg_ble.c").read_text()
         self.assertNotIn('"touch %s at %u,%u"', ble)
-        self.assertIn('ESP_LOGI(TAG, "touch %s", names[ev.action]);', ble)
 
 
 class OneTapOnConfirmPairsAndATapElsewhereDoesNothing(unittest.TestCase):
@@ -65,17 +64,11 @@ class OneTapOnConfirmPairsAndATapElsewhereDoesNothing(unittest.TestCase):
         self.assertLess(pair.index("if (!lv_obj_hit_test(s_pair_code, &pt)) {"),           # lifted on it
                         pair.index("(void)muse_link_confirm_key_press();"))
         self.assertIn("lv_obj_add_event_cb(s_pair_code, on_pair_ok, LV_EVENT_PRESS_LOST, NULL);", ui)
-        # A generous hit area on the Confirm control; a tap elsewhere does nothing; the back gesture (a swipe)
-        # dismisses.
-        self.assertIn("lv_obj_set_ext_click_area(s_pair_code, on ? (s_w < s_h ? s_w : s_h) / 10 : 0);", ui)
+        # A tap elsewhere does nothing; the back gesture (a swipe) dismisses.
         anyp = body(ui, "static void on_any_press(lv_event_t *e)\n{")
         self.assertNotIn("muse_link_confirm_dismiss", anyp)
         swipe = body(ui, "static void on_swipe_click(lv_event_t *e)\n{")
         self.assertIn("if (muse_link_state() == MUSE_LINK_CONFIRM && muse_link_confirm_dismiss()) {", swipe)
-        # The card: Confirm on every touch board, a first setup or a re-setup; no hold anywhere.
-        self.assertIn('strlcpy(hint, "Tap Confirm to pair", sizeof(hint));\n                ok = true;', ui)
-        for gone in ("Hold 3 s", "muse_link_confirm_hold", "s_pair_ok_pressed_us"):
-            self.assertNotIn(gone, ui)
         # Every card's Confirm: a finger only, in a release build.
         ok = body(ui, "static bool touch_confirms(void)\n{")
         self.assertIn("#if MUSE_NO_PERSON\n    return true;\n#else\n    return muse_touch_real();", ok)

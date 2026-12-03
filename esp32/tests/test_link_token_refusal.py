@@ -72,6 +72,7 @@ FUNCTIONS = (
     "static void finish_vm_auth_refresh_task(",
     "static void vm_auth_refresh_task(",
     "static void schedule_vm_auth_refresh(",
+    "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
     "static void on_unpair(",
     "static bool reset_setup_checked(",
