@@ -552,6 +552,15 @@ static uint8_t saved_wifi_channel(const char *ssid) {
 // keeper task, which reads it, so it needs no lock.
 static int64_t s_none_nearby_us;
 
+// A background join of the saved networks (the one at boot, Muse's keeper,
+// Link's heartbeat) holds the operation gate for as long as it takes, up to
+// its whole timeout, and one whose network is in range but won't take it (a
+// changed password) starts again seconds later. Setup from the phone comes
+// first: it cancels the join (provision_gate_take()), which stops before its
+// next step.
+static atomic_bool s_background_join;   // such a join holds the gate
+static atomic_int s_join_cancels;       // setup requests waiting for it to let go
+
 typedef enum {
     JOIN_ANY,           // scan, then join a saved network that showed up
     JOIN_ANY_CACHED,    // the same, starting from the boot scan
@@ -569,7 +578,7 @@ static int join_scan(int64_t deadline_us, wifi_scan_entry_t *seen,
                      uint8_t channel, const char *ssid) {
     for (;;) {
         int n = wifi_mgr_scan(seen, WIFI_JOIN_SCAN_MAX, channel, ssid);
-        if (n >= 0 || join_ms_left(deadline_us) < 1000) return n;
+        if (n >= 0 || atomic_load(&s_join_cancels) > 0 || join_ms_left(deadline_us) < 1000) return n;
         vTaskDelay(pdMS_TO_TICKS(250));
     }
 }
@@ -605,12 +614,20 @@ static bool join_saved_network(const wifi_known_list_t *list, int k,
     return true;
 }
 
+// Whether setup has cancelled this join (s_join_cancels). Once seen it stays
+// seen, whatever setup does next.
+static bool join_cancelled(bool *cancelled) {
+    if (atomic_load(&s_join_cancels) > 0) *cancelled = true;
+    return *cancelled;
+}
+
 // Joins whichever saved network is in range: the first on its saved channel
 // if it's there, else the ones a scan shows, strongest first, then any hidden
 // ones, which only answer a probe that names them. Tries at most
 // WIFI_JOIN_TRIES within timeout_ms. led: show joining on the LED. joined gets
-// the network's name (WIFI_KNOWN_SSID_MAX + 1 bytes). Needs an internal-RAM
-// stack (NVS).
+// the network's name (WIFI_KNOWN_SSID_MAX + 1 bytes). Cancelled by setup, it
+// stops before its next scan or attempt and is APP_WIFI_BUSY. Needs an
+// internal-RAM stack (NVS).
 static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
                                            bool led, char *joined) {
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
@@ -620,6 +637,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     int tries = 0;
     bool scanned = false;
     bool ok = false;
+    bool cancelled = false;
     int n = -1;
     uint8_t channel = 0;
     joined[0] = '\0';
@@ -631,6 +649,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         tries = 1;   // nothing to join: a failure, not a network out of range
         goto done;
     }
+    if (join_cancelled(&cancelled)) goto done;
     // Stops wifi_mgr's own reconnect attempts, which would take the radio
     // from the scans below and churn while no network is in range.
     if (!wifi_mgr_is_connected()) wifi_mgr_disconnect();
@@ -651,6 +670,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     // leaves time for a slow DHCP: a shorter one re-triggered the connect
     // while DHCP was still running.
     if (mode == JOIN_ANY && wifi_mgr_has_cached_ap(list->nets[0].ssid, WIFI_QUICK_MIN_RSSI)) {
+        if (join_cancelled(&cancelled)) goto done;
         restore_wifi_channel_hint(list->nets[0].ssid);
         // Neither tries nor tried[]: the probe and the scan below count what
         // they find, so a miss away from home is still "not nearby", and the
@@ -660,11 +680,13 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (ok) goto done;
     }
 
+    if (join_cancelled(&cancelled)) goto done;
     channel = saved_wifi_channel(list->nets[0].ssid);
     if (channel && mode == JOIN_ANY) {
         // A probe on one channel takes a moment; a full scan takes seconds.
         n = join_scan(deadline, seen, channel, list->nets[0].ssid);
         scanned = n >= 0;
+        if (join_cancelled(&cancelled)) goto done;
         if (n > 0 && seen[0].rssi >= WIFI_QUICK_MIN_RSSI) {
             tried[0] = true;
             tries++;
@@ -674,10 +696,12 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         }
     }
 
+    if (join_cancelled(&cancelled)) goto done;
     n = mode == JOIN_ANY_CACHED ? wifi_mgr_get_cached_scan(seen, WIFI_JOIN_SCAN_MAX) : 0;
     if (n <= 0) n = join_scan(deadline, seen, 0, NULL);
     scanned = scanned || n >= 0;
     while (tries < WIFI_JOIN_TRIES) {
+        if (join_cancelled(&cancelled)) goto done;
         // The strongest saved network in the scan not yet tried.
         int best = -1;
         int left = 0;
@@ -701,8 +725,10 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     for (int k = 0; k < list->count && tries < WIFI_JOIN_TRIES; k++) {
         if (!list->nets[k].hidden || tried[k]) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
+        if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, list->nets[k].ssid);
         scanned = scanned || n >= 0;
+        if (join_cancelled(&cancelled)) goto done;
         if (n <= 0) continue;
         tried[k] = true;
         tries++;
@@ -714,12 +740,48 @@ done:
     if (list) wifi_known_wipe(list);
     free(list);
     free(seen);
+    // Cancelled: it says nothing about the networks. A join that was made
+    // just before stands.
+    if (!ok && (cancelled || atomic_load(&s_join_cancels) > 0)) return APP_WIFI_BUSY;
     if (!ok && tries == 0 && !scanned) return APP_WIFI_BUSY;
     s_none_nearby_us = ok || tries > 0 ? 0 : esp_timer_get_time();
     if (ok) return APP_WIFI_JOINED;
     if (tries > 0) return APP_WIFI_FAILED;
     ESP_LOGI(TAG, "no saved wifi network nearby");
     return APP_WIFI_NOT_NEARBY;
+}
+
+// How long setup waits for a background join to let go of the gate. A cancel
+// ends its attempt or scan at once (wifi_mgr_cancel_join()); what is left is
+// the driver winding the attempt down, a second or two.
+#define PROVISION_GATE_WAIT_MS 6000
+
+// The operation gate for setup from the phone. Another setup operation (an
+// update, an unpair) refuses it as before; a background rejoin of the saved
+// networks is cancelled and waited out, since setup is about to join the
+// network the person just chose.
+static bool provision_gate_take(void) {
+    if (!s_operation_gate) {
+        ESP_LOGW(TAG, "BLE provision blocked; no operation gate");
+        return false;
+    }
+    if (xSemaphoreTake(s_operation_gate, 0) == pdTRUE) return true;
+    bool taken = false;
+    if (atomic_load(&s_background_join)) {
+        ESP_LOGI(TAG, "setup takes over from a background wifi join");
+        atomic_fetch_add(&s_join_cancels, 1);
+        for (int waited_ms = 0; !taken && waited_ms < PROVISION_GATE_WAIT_MS; waited_ms += 100) {
+            // Each pass, since the join may only now be starting a scan or an
+            // attempt; and only while it is the one holding the gate, since
+            // a second request for this setup must not cancel the first
+            // one's own join once that has the gate.
+            if (atomic_load(&s_background_join)) wifi_mgr_cancel_join();
+            taken = xSemaphoreTake(s_operation_gate, pdMS_TO_TICKS(100)) == pdTRUE;
+        }
+        atomic_fetch_sub(&s_join_cancels, 1);
+    }
+    if (!taken) ESP_LOGW(TAG, "BLE provision blocked; another setup operation is active");
+    return taken;
 }
 
 
@@ -2238,7 +2300,7 @@ static void on_provision(const char *ssid, const char *password,
                          const device_key_binding_t *device_key,
                          uint32_t session_generation) {
     if (session_generation == 0) return;
-    if (!operation_gate_take(0, "BLE provision")) {
+    if (!provision_gate_take()) {
         ble_server_send_pairing_status("error_operation_in_progress", session_generation);
         return;
     }
@@ -4085,8 +4147,10 @@ static void link_keep_wifi(void) {
     int64_t now = esp_timer_get_time();
     if (now < next_try || !operation_gate_take(0, "Wi-Fi rejoin")) return;
     char joined[WIFI_KNOWN_SSID_MAX + 1];
+    atomic_store(&s_background_join, true);   // setup may cancel it (provision_gate_take())
     app_wifi_join_t result = join_saved_networks(LINK_WIFI_JOIN_TIMEOUT_MS, JOIN_ANY,
                                                  true, joined);
+    atomic_store(&s_background_join, false);
     operation_gate_give();
     if (result == APP_WIFI_JOINED) {
         joined_once = true;
@@ -4183,7 +4247,10 @@ static void muse_heartbeat_pause(void) {
 }
 
 app_wifi_join_t app_wifi_join_saved(int timeout_ms, bool first_only) {
+    // Not while setup waits for the gate: it would only be cancelled.
+    if (atomic_load(&s_join_cancels) > 0) return APP_WIFI_BUSY;
     if (!operation_gate_take(0, "Muse Wi-Fi connect")) return APP_WIFI_BUSY;
+    atomic_store(&s_background_join, true);   // setup may cancel it (provision_gate_take())
     s_muse_napping = false;
 
     // Unpaired, the LED keeps showing the pairing state; Wi-Fi is Muse's alone.
@@ -4203,6 +4270,7 @@ app_wifi_join_t app_wifi_join_saved(int timeout_ms, bool first_only) {
     } else if (result == APP_WIFI_NOT_NEARBY) {
         s_muse_napping = true;   // off Wi-Fi until the next look
     }
+    atomic_store(&s_background_join, false);
     operation_gate_give();
     return result;
 }
@@ -5295,15 +5363,23 @@ void app_run(void) {
         ui_set_status("wifi_connecting");
         led_status_set_state(LED_STATE_WIFI_CONNECTING);
         char joined[WIFI_KNOWN_SSID_MAX + 1] = {0};
-        bool wifi_joined;
-        if (ovr_ssid[0]) {
-            wifi_joined = wifi_mgr_connect(wifi_ssid, wifi_pwd, WIFI_CONNECT_TIMEOUT_MS);
-            snprintf(joined, sizeof(joined), "%s", wifi_ssid);
-        } else {
-            // The boot scan, when it ran, already shows which are in range.
-            join_mode_t mode = setup_complete && !skip_boot_scan ? JOIN_ANY_CACHED : JOIN_ANY;
-            wifi_joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, mode, false,
-                                              joined) == APP_WIFI_JOINED;
+        bool wifi_joined = false;
+        // Under the operation gate, as the later rejoins are: setup from the
+        // phone (its BLE server is already up) cancels this join and takes
+        // over, where it used to join alongside it and lose to its retries.
+        if (operation_gate_take(portMAX_DELAY, "boot Wi-Fi join")) {
+            atomic_store(&s_background_join, true);
+            if (ovr_ssid[0]) {
+                wifi_joined = wifi_mgr_connect(wifi_ssid, wifi_pwd, WIFI_CONNECT_TIMEOUT_MS);
+                snprintf(joined, sizeof(joined), "%s", wifi_ssid);
+            } else {
+                // The boot scan, when it ran, already shows which are in range.
+                join_mode_t mode = setup_complete && !skip_boot_scan ? JOIN_ANY_CACHED : JOIN_ANY;
+                wifi_joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, mode, false,
+                                                  joined) == APP_WIFI_JOINED;
+            }
+            atomic_store(&s_background_join, false);
+            operation_gate_give();
         }
         if (wifi_joined) {
             ui_set_wifi(joined);
