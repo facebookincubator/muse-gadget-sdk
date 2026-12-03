@@ -285,9 +285,11 @@ static esp_err_t mic_read(int16_t *mono, size_t frames)
 
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_ai) |
-           (muse_gpio_button_poll(&s_up) & MUSE_BTN_TALK_PRESS ? MUSE_BTN_UP : 0) |
-           (muse_gpio_button_poll(&s_down) & MUSE_BTN_TALK_PRESS ? MUSE_BTN_DOWN : 0);
+    /* Each key's press counts from its own key's evidence. */
+    unsigned ai = muse_input_press_seen_for(muse_gpio_button_poll(&s_ai));
+    unsigned up = muse_input_press_seen_for(muse_gpio_button_poll(&s_up) & MUSE_BTN_TALK_PRESS ? MUSE_BTN_UP : 0);
+    unsigned down = muse_input_press_seen_for(muse_gpio_button_poll(&s_down) & MUSE_BTN_TALK_PRESS ? MUSE_BTN_DOWN : 0);
+    return ai | up | down;
 }
 
 static void wait_buttons(int timeout_ms)

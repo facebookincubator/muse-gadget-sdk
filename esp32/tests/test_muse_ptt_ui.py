@@ -494,6 +494,44 @@ class StopWatchPTT(unittest.TestCase):
         # key talking or at Screen only, and the next press after the prompt is on show confirms.
         self.run_case('input', 40, board=5, realtime=0)
 
+    def test_at_screen_only_the_talk_key_never_ends_or_takes_a_talk_the_screen_holds(self):
+        # The S3 1.75C's top key at Settings > Talk "Screen only": pressed and let go while the screen holds talk, it
+        # neither ends that turn nor takes it over; its own press from before the change still ends at its release.
+        self.run_case('input', 41)
+
+    def test_at_screen_and_button_the_control_that_handed_over_the_turn_ends_nothing(self):
+        # Settings > Talk "Screen and button": the key let go after the screen's hold took its turn ends nothing, nor
+        # does the screen's lift after the key took the screen's; the turn ends at its holder's release.
+        self.run_case('input', 42)
+
+    def test_a_talk_press_the_update_takes_ends_the_turn_another_control_holds(self):
+        # The update's confirm prompt over a face hold's turn (a board's MUSE_BTN_TALK_HELD): the talk key's press is
+        # the update's and ends the held turn; its release is the update's too. Nothing stays open.
+        self.run_case('input', 43)
+
+    def test_a_face_hold_on_the_finger_the_home_already_talks_for_is_no_second_turn(self):
+        # The home's hold region talks, and the board's face hold matures on the same finger: one turn, one end.
+        self.run_case('input', 44)
+
+    def test_a_screen_release_press_release_between_polls_leaves_no_turn_open(self):
+        # The screen's talk let go, touched and let go again between two polls: the turn ends; let go and touched
+        # again, still held, the new press takes the turn.
+        self.run_case('input', 45)
+
+    def test_a_latched_aux_key_released_and_clicked_between_reads_is_up_after_them(self):
+        # A PMU aux key held, then both edges in one read: up after them, so its next press is a press.
+        self.run_case('input', 46)
+
+    def test_an_aux_release_from_before_the_update_card_ends_its_hold(self):
+        # A PMU aux key held from before the update's card, let go and clicked on the card in one read: the click is
+        # the update's, the release ends the hold (no power-off).
+        self.run_case('input', 47)
+
+    def test_an_update_click_during_the_screens_talk_ends_that_turn_and_keeps_no_release(self):
+        # The screen's talk holds the turn and the talk key clicks on the update's card: the turn ends, and the key's
+        # next turn ends at its own release.
+        self.run_case('input', 48)
+
     def test_display_only_talk_press_never_posts(self):
         self.run_case('input', 22)
         self.run_case('input', 22, board=0)

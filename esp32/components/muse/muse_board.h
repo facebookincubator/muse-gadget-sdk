@@ -355,8 +355,8 @@ void muse_board_pin_hold(gpio_num_t pin, int level);
 /* Active high and driven both ways by the board, so no internal pull. */
 esp_err_t muse_gpio_button_init_high(muse_gpio_button_t *b, gpio_num_t gpio);
 /* Returns MUSE_BTN_TALK_PRESS / MUSE_BTN_TALK_RELEASE on an edge; shift as needed. From poll_buttons() only: a
- * press tells the input task where the key was last seen up (muse_input_press_seen_up), and a sample its debounced
- * state hasn't followed yet holds a showing's arming (muse_input_key_unsettled). */
+ * press tells the input task where the key was last seen up (muse_input_press_seen_up): its last sample read up with
+ * its debounced state up, so a sample its debounced state hasn't followed yet is no up evidence either way. */
 unsigned muse_gpio_button_poll(muse_gpio_button_t *b);
 /* For wait_buttons(): blocks until one of the n buttons leaves its debounced
  * state, the calling task is notified (xTaskNotifyGive) or timeout_ms passes. */

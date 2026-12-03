@@ -34,12 +34,11 @@ uint32_t muse_link_prompt_seq(void);
  * source whose read can fail calls it. The input task takes the oldest of these for the poll's presses
  * (muse_input.h). */
 void muse_input_press_seen_up(uint32_t seq);
-/* From poll_buttons(), for a key whose sample in this call disagrees with its debounced state (its debouncer hasn't
- * resolved, either way): a showing takes no key's press until a poll under it finds every key's debouncer resolved,
- * so it never arms on one sample its debouncer hasn't followed (a key released while the polls stalled, still
- * debounced down, needs its release debounced first). The polls under a showing come at the debounce cadence, and a
- * key resolves within its debounce count; a failed read is no sample and holds nothing back. */
-void muse_input_key_unsettled(void);
+/* From poll_buttons(), on a board whose presses come from more than one source, after each source's own read: the
+ * presses it returned (events, as poll_buttons() returns them) count from what it reported (muse_input_press_seen_up),
+ * never from another source's of the same poll, so one key's press from before the prompt never holds back another
+ * key's fresh press. Returns events. Sequence each call on its own statement. */
+unsigned muse_input_press_seen_for(unsigned events);
 /* From muse_link.c, as a showing arms and before it takes a press: reads every key now, on the calling task
  * (poll_buttons() under the input task's poll lock, muse_input.c), and the touch where one reads as it arms
  * (muse_input_set_arm_touch_read), so a key up then counts as seen up after it and its first press confirms however

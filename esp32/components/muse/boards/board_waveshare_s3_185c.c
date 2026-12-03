@@ -398,7 +398,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 static unsigned poll_buttons(void)
 {
-    unsigned ev = muse_gpio_button_poll(&s_boot);
+    unsigned boot = muse_gpio_button_poll(&s_boot), ev = 0, face = 0;
 
     static bool tp_down = false;          /* finger currently on screen */
     static bool tp_talking = false;       /* hold threshold reached */
@@ -423,7 +423,7 @@ static unsigned poll_buttons(void)
     } else if (!pressed && tp_down) {
         /* Release: end the talk if one started. */
         if (tp_talking && tp_own) {
-            ev |= MUSE_BTN_TALK_RELEASE;
+            face |= MUSE_BTN_TALK_RELEASE;
         } else if (tp_talking) {
             muse_input_touch_talk(false);   /* the injected hold's release, the way it went in */
         }
@@ -441,7 +441,7 @@ static unsigned poll_buttons(void)
             tp_own = tp_real && muse_touch_real();
             if (tp_own) {
                 tp_talking = true;
-                ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold: pairing counts it from its touch-down */
+                face |= MUSE_BTN_TALK_PRESS;
             } else if (muse_input_talk_ok(false)) {
                 tp_talking = true;
                 muse_input_touch_talk(true);
@@ -449,6 +449,36 @@ static unsigned poll_buttons(void)
                 tp_on_face = false;   /* a release image: an injected hold never talks */
             }
         }
+    }
+    /* BOOT and the face's hold both talk, one turn: a press of either hands the turn to it (talk_input lets the held
+     * press go first), and only the one that holds the turn ends it, so the other, let go, ends nothing. */
+    static enum { TALK_NOBODY, TALK_BOOT, TALK_FACE } talk_by;
+    if ((boot & MUSE_BTN_TALK_RELEASE) && talk_by == TALK_BOOT) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        talk_by = TALK_NOBODY;
+    }
+    if ((face & MUSE_BTN_TALK_RELEASE) && talk_by == TALK_FACE) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        talk_by = TALK_NOBODY;
+    }
+    /* One talk press a poll, each from its own evidence: BOOT's press in the poll that reports the face's hold comes
+     * at the next poll, from BOOT's own last read up (s_boot.up_seq, untouched while it is held), and takes the turn
+     * then. */
+    static bool boot_due;
+    if (boot & MUSE_BTN_TALK_RELEASE) {
+        boot_due = false;
+    }
+    if (face & MUSE_BTN_TALK_PRESS) {
+        ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold: pairing counts it from its touch-down */
+        talk_by = TALK_FACE;
+        boot_due = boot_due || (boot & MUSE_BTN_TALK_PRESS);
+    } else if ((boot & MUSE_BTN_TALK_PRESS) || boot_due) {
+        if (!(boot & MUSE_BTN_TALK_PRESS)) {
+            muse_input_press_seen_up(s_boot.up_seq);   /* held back a poll: up at its own last read up */
+        }
+        ev |= MUSE_BTN_TALK_PRESS;
+        talk_by = TALK_BOOT;
+        boot_due = false;
     }
     return ev;
 }

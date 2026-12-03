@@ -37,34 +37,106 @@ void muse_link_register(const muse_link_ops_t *ops)
     s_ops = ops;
 }
 
-/* The prompt's showings (muse_link_prompt_seq), whether the one now up is armed (on show), and whether a screen
- * draws it (muse_link_set_prompt_ui: it arms at its first showing, muse_link_prompt_shown). s_prompt_link: Link's
- * own arming (muse_link_ops_t.confirm_seq) read as this showing armed, so a press seen up after this showing was
- * seen up after that arming too. */
-static atomic_uint s_prompt_seq, s_prompt_link;
-static atomic_bool s_prompt_armed, s_prompt_ui;
+/* The prompt's showings (muse_link_prompt_seq), whether the one now up is armed (on show) for the keys' presses and
+ * for the touch's, and whether a screen draws it (muse_link_set_prompt_ui: it arms at its first showing,
+ * muse_link_prompt_shown). s_prompt_link: Link's own arming (muse_link_ops_t.confirm_seq) read as this showing armed,
+ * so a press seen up after this showing was seen up after that arming too. They change together under
+ * s_prompt_lock, and a press checks and uses one snapshot of them: a takeover can't swap Link's arming in between.
+ * The showing count is also read without it. */
+static portMUX_TYPE s_prompt_lock = portMUX_INITIALIZER_UNLOCKED;
+static atomic_uint s_prompt_seq;
+static uint32_t s_prompt_link;
+static atomic_bool s_prompt_armed, s_prompt_touch_armed, s_prompt_ui;
 
 static uint32_t link_seq(void)
 {
     return s_ops && s_ops->confirm_seq ? s_ops->confirm_seq() : 0;
 }
 
+/* A new showing (its lock held): a key seen up only before it is older. 0 is never one (no key's evidence starts
+ * there); the count can't wrap in a device's life anyway. */
+static uint32_t new_showing_locked(void)
+{
+    uint32_t seq = atomic_fetch_add(&s_prompt_seq, 1) + 1;
+    return seq ? seq : atomic_fetch_add(&s_prompt_seq, 1) + 1;
+}
+
+static bool seq_at_or_after(uint32_t a, uint32_t b)
+{
+    return (int32_t)(a - b) >= 0;
+}
+
+/* An arming whose reads are under way (arm): it takes a key's press once the keys have been read under its showing
+ * (muse_link_prompt_read), and a touch's once the touch has been (muse_link_prompt_touch_read), each on its own,
+ * unless the prompt was hidden or another prompt took the screen meanwhile (s_prompt_pending false). Until then no
+ * press of that source confirms it; the next one after does. s_prompt_wait: the sources not read under it yet. */
+#define PROMPT_READ_KEYS 1u
+#define PROMPT_READ_TOUCH 2u
+static bool s_prompt_pending;
+static uint32_t s_prompt_pending_seq;
+static unsigned s_prompt_wait;
+
 static void arm(void)
 {
-    atomic_store(&s_prompt_link, link_seq());   /* before the showing: Link's arming it follows */
-    atomic_fetch_add(&s_prompt_seq, 1);   /* a key seen up only before this is older */
-    atomic_store(&s_prompt_armed, true);
+    uint32_t link = link_seq();   /* before the showing: Link's arming it follows */
+    portENTER_CRITICAL(&s_prompt_lock);
+    s_prompt_link = link;
+    s_prompt_pending_seq = new_showing_locked();
+    s_prompt_pending = true;
+    s_prompt_wait = PROMPT_READ_KEYS | PROMPT_READ_TOUCH;
+    atomic_store(&s_prompt_armed, false);
+    atomic_store(&s_prompt_touch_armed, false);
+    portEXIT_CRITICAL(&s_prompt_lock);
+    muse_input_prompt_armed();   /* the keys and the touch read under this showing: each arms it for its own presses */
+}
+
+static void prompt_source_read(unsigned src, uint32_t seq)
+{
+    portENTER_CRITICAL(&s_prompt_lock);
+    if (s_prompt_pending && (s_prompt_wait & src) && seq_at_or_after(seq, s_prompt_pending_seq)) {
+        /* only now: no press of this source is taken for a showing before its read */
+        atomic_store(src == PROMPT_READ_KEYS ? &s_prompt_armed : &s_prompt_touch_armed, true);
+        s_prompt_wait &= ~src;
+        s_prompt_pending = s_prompt_wait != 0;
+    }
+    portEXIT_CRITICAL(&s_prompt_lock);
+}
+
+void muse_link_prompt_read(uint32_t seq)
+{
+    prompt_source_read(PROMPT_READ_KEYS, seq);
+}
+
+void muse_link_prompt_touch_read(uint32_t seq)
+{
+    prompt_source_read(PROMPT_READ_TOUCH, seq);
+}
+
+static void disarm_locked(void)
+{
+    s_prompt_pending = false;
+    atomic_store(&s_prompt_armed, false);
+    atomic_store(&s_prompt_touch_armed, false);
+}
+
+static bool arming_locked(void)
+{
+    return atomic_load(&s_prompt_armed) || atomic_load(&s_prompt_touch_armed) || s_prompt_pending;
 }
 
 /* Link armed a new prompt under the one up (another phone's takeover): this showing isn't its, so it disarms, and
  * arms again at once with no screen to show it (else at its next showing). */
 static void follow_link(void)
 {
-    if (atomic_load(&s_prompt_armed) && link_seq() != atomic_load(&s_prompt_link)) {
-        atomic_store(&s_prompt_armed, false);
-        if (!atomic_load(&s_prompt_ui)) {
-            arm();
-        }
+    uint32_t link = link_seq();
+    portENTER_CRITICAL(&s_prompt_lock);
+    bool stale = arming_locked() && link != s_prompt_link;
+    if (stale) {
+        disarm_locked();
+    }
+    portEXIT_CRITICAL(&s_prompt_lock);
+    if (stale && !atomic_load(&s_prompt_ui)) {
+        arm();
     }
 }
 
@@ -73,7 +145,7 @@ void muse_link_set_state(muse_link_state_t state)
     if (state != s_state) {
         s_state = state;
         if (state == MUSE_LINK_CONFIRM) {
-            atomic_store(&s_prompt_armed, false);
+            muse_link_prompt_hidden();
             if (!atomic_load(&s_prompt_ui)) {
                 arm();   /* no screen draws it: armed as it comes */
             }
@@ -95,14 +167,50 @@ void muse_link_prompt_shown(void)
         return;
     }
     follow_link();
-    if (!atomic_load(&s_prompt_armed)) {
+    portENTER_CRITICAL(&s_prompt_lock);
+    bool idle = !arming_locked();   /* an arming under way finishes on its own */
+    portEXIT_CRITICAL(&s_prompt_lock);
+    if (idle) {
         arm();
     }
 }
 
 void muse_link_prompt_hidden(void)
 {
-    atomic_store(&s_prompt_armed, false);   /* its next showing arms it again, as a new showing */
+    portENTER_CRITICAL(&s_prompt_lock);
+    disarm_locked();   /* its next showing arms it again, as a new showing */
+    portEXIT_CRITICAL(&s_prompt_lock);
+}
+
+uint32_t muse_link_showing_new(void)
+{
+    portENTER_CRITICAL(&s_prompt_lock);
+    disarm_locked();   /* another prompt has the screen: this one arms again at its next showing */
+    uint32_t seq = new_showing_locked();
+    portEXIT_CRITICAL(&s_prompt_lock);
+    /* The caller's prompt counts presses seen up at this showing or later: none is until a read under it completes. */
+    muse_input_prompt_armed();
+    return seq;
+}
+
+uint32_t muse_link_showing_add(void)
+{
+    portENTER_CRITICAL(&s_prompt_lock);
+    uint32_t seq = new_showing_locked();   /* this prompt keeps its arming: a key seen up now was seen up after it */
+    portEXIT_CRITICAL(&s_prompt_lock);
+    muse_input_prompt_armed();   /* an arming of this prompt under way completes with these reads too */
+    return seq;
+}
+
+bool muse_link_prompt_current(void)
+{
+    if (s_state == MUSE_LINK_CONFIRM) {
+        follow_link();
+    }
+    portENTER_CRITICAL(&s_prompt_lock);
+    bool current = arming_locked();   /* armed, or arming: no new frame needed */
+    portEXIT_CRITICAL(&s_prompt_lock);
+    return current;
 }
 
 uint32_t muse_link_prompt_seq(void)
@@ -208,55 +316,99 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
 }
 
 /* up_seq: the showing read before the press's key was last seen up. Only the showing armed now counts: a key seen up
- * only before it went down (or started debouncing, or was reported late) before the prompt showed. */
-static bool press(bool talk_key, uint32_t up_seq)
+ * only before it went down (or started debouncing, or was reported late) before the prompt showed. A touch's press
+ * (touch) counts once the touch has been read under the showing, a key's once the keys have: neither waits for the
+ * other. */
+static bool press(bool talk_key, bool touch, uint32_t up_seq)
 {
     if (!s_ops || !s_ops->talk_press) {
         return false;
     }
-    if (muse_link_state() == MUSE_LINK_CONFIRM) {
+    bool confirm = muse_link_state() == MUSE_LINK_CONFIRM;
+    if (confirm) {
         follow_link();
     }
+    portENTER_CRITICAL(&s_prompt_lock);
+    bool armed = atomic_load(touch ? &s_prompt_touch_armed : &s_prompt_armed);
+    bool current = armed && up_seq == atomic_load(&s_prompt_seq);
+    uint32_t link = s_prompt_link;   /* the arming this very showing follows, never one armed since */
+    portEXIT_CRITICAL(&s_prompt_lock);
     /* Asleep first: a press that wakes the screen only wakes it, even with the prompt still armed. */
-    if (muse_link_state() == MUSE_LINK_CONFIRM &&
-        (muse_state_asleep() || !muse_link_prompt_armed() || up_seq != muse_link_prompt_seq())) {
+    if (confirm && (muse_state_asleep() || !current)) {
         ESP_LOGI(TAG, "a press that began before the pairing prompt was on show: it confirms nothing");
         if (muse_state_asleep()) {
             muse_state_set_asleep(false);   /* a dark screen wakes to show it: the next press confirms */
         }
         return true;   /* the prompt's, never a talk turn */
     }
-    return s_ops->talk_press(atomic_load(&s_prompt_link), talk_key);
+    /* Not on Muse's prompt (its state went on while Link still waits): no showing orders the press, so it passes an
+     * arming Link never has, and confirms nothing. */
+    return s_ops->talk_press(confirm ? link : link_seq() - 1, talk_key);
 }
 
 bool muse_link_confirm_press(uint32_t up_seq)
 {
-    return press(true, up_seq);
+    return press(true, false, up_seq);
 }
 
 bool muse_link_talk_press(uint32_t up_seq)
 {
-    return press(true, up_seq);
+    return press(true, false, up_seq);
+}
+
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq)
+{
+    return press(talk_key, true, up_seq);
 }
 
 bool muse_link_confirm_key_press(uint32_t up_seq)
 {
-    return press(false, up_seq);
+    return press(false, false, up_seq);
 }
 
-bool muse_link_confirm_dismiss(void)
+/* Not now from a back key (touch false) or the back gesture (touch true): ordered as a confirm press is (press()),
+ * against the prompt's arming for that source. */
+static bool dismiss(bool touch, uint32_t up_seq, bool *dismissed)
 {
+    *dismissed = false;
     if (muse_link_state() != MUSE_LINK_CONFIRM || !s_ops || !s_ops->confirm_dismiss) {
         return false;
     }
-    s_ops->confirm_dismiss();
+    follow_link();
+    portENTER_CRITICAL(&s_prompt_lock);
+    bool armed = atomic_load(touch ? &s_prompt_touch_armed : &s_prompt_armed);
+    bool current = armed && up_seq == atomic_load(&s_prompt_seq);
+    uint32_t link = s_prompt_link;   /* the arming this very showing follows: Link dismisses only that prompt */
+    portEXIT_CRITICAL(&s_prompt_lock);
+    /* A key or a touch seen up only before the prompt was on show (one queued or read before it, a swipe whose finger
+     * went down before it, however late either is handled) dismisses nothing, nor does one on a dark screen, which
+     * only wakes it. */
+    if (muse_state_asleep() || !current) {
+        ESP_LOGI(TAG, "a back %s that began before the pairing prompt was on show: it dismisses nothing",
+                 touch ? "gesture" : "key");
+        if (muse_state_asleep()) {
+            muse_state_set_asleep(false);
+        }
+        return true;   /* the prompt's, never the menu's */
+    }
+    *dismissed = s_ops->confirm_dismiss(link);
     return true;
+}
+
+bool muse_link_confirm_dismiss_key(uint32_t up_seq, bool *dismissed)
+{
+    return dismiss(false, up_seq, dismissed);
+}
+
+bool muse_link_confirm_dismiss_touch(uint32_t up_seq, bool *dismissed)
+{
+    return dismiss(true, up_seq, dismissed);
 }
 
 bool muse_link_bench_confirm(bool *confirmed)
 {
     bool before = s_ops && s_ops->session_confirmed && s_ops->session_confirmed();
-    bool taken = press(true, muse_link_prompt_seq());   /* the console's word, made now */
+    bool taken = press(true, false, muse_link_prompt_seq());   /* the console's word, made now */
     if (confirmed) {
         *confirmed = taken && !before && s_ops->session_confirmed && s_ops->session_confirmed();
     }

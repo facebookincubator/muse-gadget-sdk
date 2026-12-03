@@ -63,6 +63,7 @@ typedef fake_sem_t *SemaphoreHandle_t;
 typedef struct { int n; band_t items[2]; } fake_queue_t;
 typedef fake_queue_t *QueueHandle_t;
 typedef int portMUX_TYPE;
+static void muse_display_fault(void) {}   /* muse_board.c's count of transfers given up */
 
 /* One task runs at a time; switching hands the core over. */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;

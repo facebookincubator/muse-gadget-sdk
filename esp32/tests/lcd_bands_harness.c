@@ -224,11 +224,16 @@ esp_err_t esp_lcd_panel_io_register_event_callbacks(esp_lcd_panel_io_handle_t io
     return ESP_OK;
 }
 
-static int s_cp_armed, s_cp_inflight, s_cp_reuse_after, s_cp_drawn, s_cp_reused;
+static int s_fail_draw = -1, s_draws;   /* this draw (0, 1, ...) fails: the driver takes no piece */
 static void lvgl_reuses_buffer(void);
+static int s_cp_armed, s_cp_inflight, s_cp_reuse_after, s_cp_drawn, s_cp_reused;
+
 esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x1, int y1, int x2, int y2, const void *data)
 {
     (void)p; (void)x1; (void)y1; (void)x2; (void)y2;
+    if (s_draws++ == s_fail_draw) {
+        return ESP_FAIL;
+    }
     s_cp_drawn++;
     s_cp_reused += ((const uint8_t *)data)[0] == 0xEE;   /* (a piece copied from the buffer after LVGL reused it) */
     if (s_cp_reuse_after) {   /* (LVGL's wait for the copy over: it reuses its buffer now) */
@@ -657,15 +662,25 @@ int main(int argc, char **argv)
         send_step();
         wire_drain();
         report("next", lvgl_wait());
+    } else if (!strcmp(t, "failed_piece")) {
+        s_fail_draw = 1;   /* the band's second piece fails to go out; the rest go, the last done comes */
+        lvgl_flush();
+        send_step();
+        wire_drain();
+        long w = lvgl_wait();
+        printf("failed_piece faults=%u\n", (unsigned)fake_display_faults);
+        report("failed", w);
     } else if (!strcmp(t, "stuck")) {
         /* The send task never takes the band (stuck in the driver). */
         lvgl_flush();
         report("stuck", lvgl_wait());
         int a = lvgl_flush();
         long w2 = lvgl_wait();
+        uint32_t faults = fake_display_faults;
         int b = lvgl_flush();   /* the queue is full now */
         long w3 = lvgl_wait();
-        printf("second=%d wait2=%ld third=%d wait3=%ld\n", a, w2, b, w3);
+        printf("second=%d wait2=%ld third=%d wait3=%ld faults3=%u\n", a, w2, b, w3,
+               (unsigned)(fake_display_faults - faults));
         report("after", 0);
     } else if (!strcmp(t, "vfail")) {
         /* A call's video: three frames, the second's transfer refused by the panel. The call's frame count (its end

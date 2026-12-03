@@ -499,13 +499,14 @@ static unsigned poll_buttons(void)
         }
         s_talk_pressed = pressed;
     }
+    out = muse_input_press_seen_for(out);   /* BtnB's press counts from BtnB's evidence, PWR's from its own */
     int pek = pek_read();
     if (pek >= 0) {
         if (pek & 0x01) {
             muse_input_request_power_off();
         } else if (pek & 0x02) {
-            out |= MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE;
             muse_input_press_seen_up(click_up_seq);
+            out |= muse_input_press_seen_for(MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE);
         }
         if (pek) {
             click_up_seq = pek_read_seq;   /* the next press begins after this event, which latched after that read */

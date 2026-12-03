@@ -620,6 +620,51 @@ static void a_takeovers_deadline_stays_until_its_prompt_is_armed(void) {
     }
 }
 
+// B takes the armed prompt over and finishes: while its confirm_required goes out (app.c arms it only once the send
+// returns) nothing is armed, and a dismiss takes a press seen up since the last arming, as during B's hello, never one
+// from before it. A first setup's confirm_required going out has no prompt up yet: none.
+static void phone_opens(const char *envelope, const uint8_t key[KEY_BYTES], const char *session_id,
+                        uint64_t counter, const char *want);
+
+static void a_takeovers_prompt_is_dismissed_while_its_confirm_required_goes_out(void) {
+    (void)armed_prompt();
+    uint32_t seen = link_pairing_confirm_seq(), before = seen - 1;
+    accept(true);                                            // B
+    cJSON *finished = encrypted_finished();
+    char *plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    uint32_t b = link_pairing_handle_client_finished();
+    assert(b && link_pairing_confirmation_required() && !link_pairing_confirmation_armed());
+    assert(!link_pairing_dismiss_session(before));
+    assert(link_pairing_dismiss_session(seen) == b);
+    // That dismiss, as B's confirm_required goes out: the session runs out, so the arm after the send finds nothing,
+    // and its pairing_confirm_timeout, sealed at the counter after the confirm_required's, still goes to B.
+    uint32_t record_generation = 0;
+    char *required = link_pairing_encrypt_status("confirm_required", NULL, b, &record_generation);
+    assert(required); free(required);
+    uint64_t next = s_tx_counter;
+    uint8_t tx[KEY_BYTES];
+    char session_id[sizeof(s_session_id_b64)];
+    memcpy(tx, s_tx_key, sizeof(tx));
+    strcpy(session_id, s_session_id_b64);
+    assert(link_pairing_dismiss_unarmed(b) && !link_pairing_dismiss_unarmed(b));
+    assert(!link_pairing_arm_confirmation(b) && link_pairing_session_is_current(b) && !link_pairing_confirmation_armed());
+    char *timeout = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, b, &record_generation);
+    assert(timeout);
+    phone_opens(timeout, tx, session_id, next, "{\"type\":\"status\",\"status\":\"pairing_confirm_timeout\"}");
+    free(timeout);
+    link_pairing_reset();
+    accept(true);                                            // a first setup
+    finished = encrypted_finished();
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    uint32_t first = link_pairing_handle_client_finished();
+    assert(first && !link_pairing_dismiss_session(link_pairing_confirm_seq()));
+    assert(link_pairing_arm_confirmation(first) && !link_pairing_dismiss_unarmed(first));   // armed: not that step
+    link_pairing_reset();
+}
+
 // What the phone does with a record the device sealed under key: the session id it names, its counter and the
 // plaintext it opens to. The session's own id is put back for the open (the AAD names it) and cleared again.
 static void phone_opens(const char *envelope, const uint8_t key[KEY_BYTES], const char *session_id,
@@ -1225,6 +1270,7 @@ int main(int argc, char **argv) {
     bad_takeover_hello_changes_nothing();
     takeovers_keep_the_first_deadline();
     a_takeovers_deadline_stays_until_its_prompt_is_armed();
+    a_takeovers_prompt_is_dismissed_while_its_confirm_required_goes_out();
     timeout_status_outlives_the_keys();
     stale_confirmation_work_cannot_affect_replacement();
     provisioning_and_scan_work_cannot_cross_sessions();

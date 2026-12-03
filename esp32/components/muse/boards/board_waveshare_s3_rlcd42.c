@@ -17,9 +17,9 @@
 /*
  * Waveshare ESP32-S3-RLCD-4.2: ESP32-S3-WROOM-1-N16R8 (16 MB flash, 8 MB
  * octal PSRAM, native USB), 4.2" 400x300 reflective LCD with an ST7305 on SPI
- * (no backlight, no touch; its TE line on GPIO6 is unused), ES8311 speaker
- * codec (amp enable on GPIO46) and ES7210 dual mic on one I2S bus, I2C on
- * GPIO13/14. BOOT (GPIO0) is the talk button; PWR switches the board on and
+ * (no backlight, no touch; its TE line on GPIO6 counts the panel's scans),
+ * ES8311 speaker codec (amp enable on GPIO46) and ES7210 dual mic on one I2S
+ * bus, I2C on GPIO13/14. BOOT (GPIO0) is the talk button; PWR switches the board on and
  * off in hardware, so there is no software power-off (power_off NULL). Not
  * used here: the KEY button (GPIO18), the 18650 holder's voltage divider
  * (GPIO4), the PCF85063 RTC, the SHTC3 sensor and the TF slot.
@@ -34,9 +34,11 @@
  */
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/spi_master.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_heap_caps.h"
@@ -59,6 +61,8 @@
 #define LCD_PIN_CS 40
 #define LCD_PIN_DC 5
 #define LCD_PIN_RST 41
+#define LCD_PIN_TE 6
+#define TE_PROBE_TRIES 30   /* 10 ms each: two pulses even at a slow scan rate (the boot log says if none came) */
 #define LCD_PCLK_HZ (24 * 1000 * 1000)
 #define LCD_H_RES 400
 #define LCD_V_RES 300
@@ -126,6 +130,52 @@ static esp_err_t panel_init(void)
     return esp_lcd_panel_io_tx_param(s_io, 0x29, NULL, 0);
 }
 
+/* Scans the panel has made of its GRAM, one per tearing-effect pulse (the
+ * init's 0x35 turns the line on). A frame is in GRAM once its send returns,
+ * but the panel shows it only at its next scan, and this panel scans slowly:
+ * the UI arms a prompt only once a whole scan has carried its frame
+ * (muse_display_set_scans). */
+static volatile uint32_t s_scans;
+
+static void IRAM_ATTR on_te(void *arg)
+{
+    (void)arg;
+    s_scans++;
+}
+
+static uint32_t scans(void)
+{
+    return s_scans;
+}
+
+/* Counts the scans off the TE line, and the UI waits on that count whatever it is: a line that doesn't pulse (the
+ * pull-down holds a dead one low) or whose interrupt can't be set up counts no scan, so no prompt arms, as a panel
+ * that never shows its frame (muse_ui.c), never on LVGL's refreshes alone. One that starts pulsing later arms then. */
+static void count_scans(void)
+{
+    const gpio_config_t te = {
+        .pin_bit_mask = 1ULL << LCD_PIN_TE,
+        .mode = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_POSEDGE,
+    };
+    esp_err_t err = gpio_config(&te);
+    if (err == ESP_OK) {
+        err = gpio_install_isr_service(0);
+        err = err == ESP_ERR_INVALID_STATE ? ESP_OK : err;   /* someone else installed it */
+    }
+    if (err == ESP_OK) err = gpio_isr_handler_add(LCD_PIN_TE, on_te, NULL);
+    muse_display_set_scans(scans);
+    for (int i = 0; err == ESP_OK && s_scans < 2 && i < TE_PROBE_TRIES; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "TE interrupt: %s: no scan is counted, so no prompt arms", esp_err_to_name(err));
+    } else if (s_scans < 2) {
+        ESP_LOGW(TAG, "no TE pulses yet: a prompt arms only once the panel scans");
+    }
+}
+
 static const uint8_t s_bayer[64] = {
      0, 32,  8, 40,  2, 34, 10, 42,
     48, 16, 56, 24, 50, 18, 58, 26,
@@ -168,7 +218,10 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *data)
         esp_err_t err = esp_lcd_panel_io_tx_param(s_io, 0x2A, (const uint8_t[]){0x12, 0x2A}, 2);
         if (err == ESP_OK) err = esp_lcd_panel_io_tx_param(s_io, 0x2B, (const uint8_t[]){0, 0xC7}, 2);
         if (err == ESP_OK) err = esp_lcd_panel_io_tx_param(s_io, 0x2C, s_fb, LCD_FB_SIZE);
-        if (err != ESP_OK) ESP_LOGW(TAG, "flush: %s", esp_err_to_name(err));
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "flush: %s", esp_err_to_name(err));
+            muse_display_fault();   /* the frame isn't on the panel */
+        }
     }
     lv_display_flush_ready(disp);
 }
@@ -186,6 +239,7 @@ static esp_err_t start_panel(void)
     ESP_RETURN_ON_FALSE(s_fb && draw, ESP_ERR_NO_MEM, TAG, "display buffers");
     memset(s_fb, 0xFF, LCD_FB_SIZE);
     ESP_RETURN_ON_ERROR(panel_init(), TAG, "panel init");
+    count_scans();
     lv_init();
     lv_tick_set_cb(tick_ms);
     s_display = lv_display_create(LCD_H_RES, LCD_V_RES);

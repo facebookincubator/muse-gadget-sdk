@@ -377,6 +377,44 @@ int main(void) {
         # count, the next does
         self.assertEqual(out, ["1", "0", "1", "1", "0", "1", "0", "1", "0", "1", "0", "1"], out)
 
+    CANCEL_DRIVER = r"""
+#include <stdio.h>
+#include "muse_local_press.h"
+int64_t g_now_us = 1000000;
+static bool shown_fn(void) { return true; }
+int main(void) {
+    /* The update card on show at showing 7: a touch elsewhere whose finger went down before it (last read lifted at
+     * 6) cancels nothing, the prompt still asks; one that went down after it cancels: the next change is rc 11. */
+    static const muse_update_req_t chg = { .kind = MUSE_UPDATE_CHANGE };
+    muse_local_press_set_shown(shown_fn);
+    int a0 = muse_local_press_ask(&chg);
+    muse_local_press_shown(muse_local_press_prompt_gen(), 7);
+    muse_local_press_cancel("a touch down before the card showed", 6);
+    int a1 = muse_local_press_ask(&chg);
+    muse_local_press_cancel("a touch elsewhere on the card", 7);
+    int a2 = muse_local_press_ask(&chg);
+    printf("%d %d %d\n", a0, a1, a2);
+    return 0;
+}
+"""
+
+    def test_a_touch_elsewhere_that_began_before_the_card_showed_cancels_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in self.FAKES.items():
+                f = Path(d) / "fakes" / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+            (Path(d) / "drv.c").write_text(self.CANCEL_DRIVER)
+            exe = Path(d) / "drv"
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(Path(d) / "fakes"),
+                                "-I", str(COMP / "include"), str(Path(d) / "drv.c"), str(COMP / "muse_local_press.c"),
+                                str(COMP / "muse_local_press_core.c"), "-o", str(exe)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = subprocess.run([str(exe)], capture_output=True, text=True).stdout.split()
+        # asking; still asking after the touch from before; refused (rc 11) after the touch since
+        self.assertEqual(out, ["1", "1", "2"], out)
+
     def test_a_covered_card_is_not_on_show(self) -> None:
         # The video view returns before the chrome is drawn (the card's on-show state was left as it last was, so
         # its exit key counted as the update's confirm): the frame that video covers, and the dark screen's, clear it.
@@ -398,7 +436,7 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
         inp = (ROOT / "components" / "muse" / "muse_input.c").read_text()
         self.assertNotIn("setup_hold", inp)
         self.assertIn("own = update_prompt_press(own, up);", inp)   # the board's own keys (poll_buttons) only
-        self.assertLess(inp.index("unsigned own = poll_keys(&up);"),
+        self.assertLess(inp.index("unsigned own = poll_keys(up);"),
                         inp.index("own = update_prompt_press(own, up);"))
         self.assertLess(inp.index("own = update_prompt_press(own, up);"),
                         inp.index("muse_input_press(MUSE_PRESS_KEY);"))   # the confirming press is nothing else
@@ -408,7 +446,7 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
         pad_poll = inp.index("unsigned pad = poll_capacitive_input();")
         self.assertLess(key_check, pad_poll)
         self.assertLess(inp.index("muse_input_press(MUSE_PRESS_KEY);"), pad_poll)
-        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys, uint32_t up)"):]
+        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys, const uint32_t up[PRESS_KEYS])"):]
         fn = fn[:fn.index("\n}\n")]
         self.assertIn("muse_local_press_prompting()", fn)
         self.assertEqual(inp.count("muse_local_press_note("), 1)
@@ -420,7 +458,7 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
         # A key already down when it shows makes no edge on it, and a finger held on the face (MUSE_BTN_TALK_HELD,
         # reported long after it went down) never answers it.
         inp = (ROOT / "components" / "muse" / "muse_input.c").read_text()
-        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys, uint32_t up)"):]
+        fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys, const uint32_t up[PRESS_KEYS])"):]
         fn = fn[:fn.index("\n}\n") + 3]
         code = r"""
 #include <assert.h>
@@ -432,9 +470,11 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
 #define MUSE_BTN_AUX_RELEASE 8u
 #define MUSE_BTN_ENTER 16u
 #define MUSE_BTN_TALK_HELD (1u << 17)
+enum { PRESS_TALK, PRESS_AUX, PRESS_ENTER, PRESS_ESCAPE, PRESS_KEYS };
 static bool prompting, shown;
 static uint32_t shown_seq;   /* the showing that put the card on show */
 static int notes;
+static bool s_update_took_turn;   /* muse_input.c's: no talk turn held here (test_muse_ptt_ui covers one held) */
 static bool muse_local_press_prompting(void) { return prompting; }
 static bool muse_local_press_on_show(void) { return prompting && shown; }
 /* muse_local_press.c: only while the card is on show, for a key seen up once it was */
@@ -446,24 +486,29 @@ static bool muse_local_press_note(const char *what, uint32_t up_seq) {
     return true;
 }
 """ + fn + r"""
+/* Every key last seen up at `up` (muse_input.c's input task passes each key's own). */
+static unsigned prompt_press_at(unsigned phys, uint32_t up) {
+    const uint32_t ups[PRESS_KEYS] = { up, up, up, up };
+    return update_prompt_press(phys, ups);
+}
 int main(void) {
     prompting = true;
     /* Down before the card showed: the press is the view's; held on into the card it's no edge, and confirms nothing. */
-    assert(update_prompt_press(MUSE_BTN_TALK_PRESS, 1) == MUSE_BTN_TALK_PRESS && !notes);
+    assert(prompt_press_at(MUSE_BTN_TALK_PRESS, 1) == MUSE_BTN_TALK_PRESS && !notes);
     shown = true;
     shown_seq = 2;
-    assert(update_prompt_press(0, 1) == 0 && !notes);
-    assert(update_prompt_press(MUSE_BTN_TALK_RELEASE, 1) == MUSE_BTN_TALK_RELEASE && !notes);
+    assert(prompt_press_at(0, 1) == 0 && !notes);
+    assert(prompt_press_at(MUSE_BTN_TALK_RELEASE, 1) == MUSE_BTN_TALK_RELEASE && !notes);
     /* A finger held on the face, reported once its hold passes: never the update's. */
     unsigned face = MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;
-    assert(update_prompt_press(face, 2) == face && !notes);
+    assert(prompt_press_at(face, 2) == face && !notes);
     /* A key last seen up before the card showed, reported once it is (debouncing, latched, queued): it confirms
      * nothing and does nothing else, its release included. */
-    assert(update_prompt_press(MUSE_BTN_AUX_PRESS, 1) == 0 && !notes && prompting);
-    assert(update_prompt_press(MUSE_BTN_AUX_RELEASE, 2) == 0 && !notes);
+    assert(prompt_press_at(MUSE_BTN_AUX_PRESS, 1) == 0 && !notes && prompting);
+    assert(prompt_press_at(MUSE_BTN_AUX_RELEASE, 2) == 0 && !notes);
     /* A key pressed once the card is on show: it confirms, and its release is the prompt's too. */
-    assert(update_prompt_press(MUSE_BTN_AUX_PRESS, 2) == 0 && notes == 1);
-    assert(update_prompt_press(MUSE_BTN_AUX_RELEASE, 2) == 0);
+    assert(prompt_press_at(MUSE_BTN_AUX_PRESS, 2) == 0 && notes == 1);
+    assert(prompt_press_at(MUSE_BTN_AUX_RELEASE, 2) == 0);
     return 0;
 }
 """

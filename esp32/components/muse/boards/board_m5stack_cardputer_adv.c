@@ -42,6 +42,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
@@ -77,7 +78,7 @@ static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_keyboard;
 static esp_lcd_panel_handle_t s_panel;
 static muse_gpio_button_t s_talk;
-static bool s_space, s_talk_down;
+static bool s_space, s_talk_down, s_talk_by_space;   /* Space held; a talk turn held, and Space's (else GO's) */
 
 static esp_err_t key_write(uint8_t reg, uint8_t value)
 {
@@ -222,7 +223,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!disp || esp_lv_adapter_start() != ESP_OK) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
     return disp;
@@ -312,12 +315,13 @@ static unsigned poll_buttons(void)
      * the queue doesn't show that its next press was queued after that read. The polls under a new showing (from the
      * one its arming makes) read the whole queue until a read finds it empty, more reads than it holds, so a key
      * queued before the showing never stands ahead of a fresh Enter or Space; till then (a failed read) each poll
-     * tries again. Those keys are flushed: none is reported, so an Escape from before never dismisses the prompt
-     * (a held Space stays held). */
+     * tries again. Those keys are flushed: none is reported (a held Space stays held). Escape says so too, so one read
+     * later that was queued before the prompt showed dismisses nothing, however late it's read. */
     static uint32_t queue_empty_seq, drained_seq;
     uint32_t seq = muse_link_prompt_seq();
     bool drain = seq != drained_seq;
-    muse_gpio_button_poll(&s_talk);
+    bool space_was = s_space;
+    static bool go_due;   /* GO's press, held back from a poll that reported Space's */
     unsigned ev = 0;
     if (gpio_get_level(KEY_IRQ) != 0) {
         queue_empty_seq = drained_seq = seq;
@@ -360,8 +364,10 @@ static unsigned poll_buttons(void)
                 if ((event & 0x80) && !drain) {
                     ev |= key;
                 }
-                if (((event & 0x80) && key == MUSE_BTN_ENTER) || (s_space && !was_space)) {
-                    muse_input_press_seen_up(queue_empty_seq);   /* Enter confirms; Space talks */
+                bool prompt_key = (event & 0x80) && (key == MUSE_BTN_ENTER || key == MUSE_BTN_ESCAPE);
+                if (prompt_key || (s_space && !was_space)) {
+                    muse_input_press_seen_up(queue_empty_seq);   /* Enter confirms, Escape dismisses; Space talks */
+                    muse_input_press_seen_for(prompt_key ? key : MUSE_BTN_TALK_PRESS);
                 }
                 if (!event) {
                     queue_empty_seq = drained_seq = seq;
@@ -371,10 +377,35 @@ static unsigned poll_buttons(void)
             }
         }
     }
-    bool talk = s_talk.pressed || s_space;
-    ev |= talk != s_talk_down ?
-        (talk ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE) : 0;
-    s_talk_down = talk;
+    /* GO and Space both talk. A poll reports one talk press, counted from its own key's evidence: in a poll that
+     * reports Space's press, GO's waits for the next poll and comes then, from GO's own last read up (s_talk.up_seq,
+     * untouched while it is held). */
+    bool space_press = s_space && !space_was;
+    unsigned go_edges = muse_gpio_button_poll(&s_talk);
+    if (go_edges & MUSE_BTN_TALK_RELEASE) {
+        go_due = false;
+    } else if (go_edges & MUSE_BTN_TALK_PRESS) {
+        go_due = true;
+    }
+    bool go_press = go_due && !space_press;
+    if (go_press && !(go_edges & MUSE_BTN_TALK_PRESS)) {
+        muse_input_press_seen_up(s_talk.up_seq);   /* a press Space's held back: up at its own last read up */
+    }
+    muse_input_press_seen_for(go_press ? MUSE_BTN_TALK_PRESS : 0);   /* the talk key's own evidence, or no one's */
+    if (go_press) {
+        go_due = false;
+    }
+    /* A press of one while the other holds talk hands talk to it: the held press is let go first, in this poll, so
+     * the new press counts from its own key's evidence and a hold never hides it. The turn is then the new press's:
+     * its release ends it, and the other key's, still held, ends nothing. */
+    if (go_press || space_press) {
+        ev |= s_talk_down ? MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_PRESS;
+        s_talk_down = true;
+        s_talk_by_space = space_press;
+    } else if (s_talk_down && !(s_talk_by_space ? s_space : s_talk.pressed)) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        s_talk_down = false;
+    }
     return ev;
 }
 

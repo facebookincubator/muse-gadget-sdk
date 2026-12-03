@@ -84,6 +84,7 @@ static void muse_input_request_power_off(void) { ++shutdowns; }
 static uint32_t prompt_seq, seen_up = UINT32_MAX;
 static uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
 static void muse_input_press_seen_up(uint32_t seq) { seen_up = seq; }
+static unsigned muse_input_press_seen_for(unsigned events) { return events; }
 #define BSP_LCD_H_RES 320
 #define BSP_LCD_V_RES 240
 #define LV_INDEV_STATE_RELEASED 0

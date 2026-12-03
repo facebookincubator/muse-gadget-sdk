@@ -121,6 +121,8 @@ static void (*registered_start)(lv_event_t *);
 static int token;
 static bool dma_active, waiter, notify_yield, fake_woken;
 static unsigned submitted, completed, gives, notifies, blocking_takes, drains, waits, early_skips;
+static unsigned display_faults;
+static void muse_display_fault(void) { display_faults++; }
 
 static void require(bool condition, const char *why)
 {
@@ -301,7 +303,252 @@ def build(directory, sanitized=False):
     return exe
 
 
+DRAW_PRELUDE = r'''
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL (-1)
+typedef struct { int unused; } lv_display_t;
+typedef struct esp_lcd_panel_t *esp_lcd_panel_handle_t;
+typedef struct {
+    esp_err_t (*custom_draw_bitmap)(lv_display_t *, esp_lcd_panel_handle_t, int, int, int, int, const void *, void *);
+} esp_lv_adapter_draw_bitmap_callbacks_t;
+static void require(bool ok, const char *why) {
+    if (!ok) { fprintf(stderr, "%s\n", why); exit(1); }
+}
+#define ESP_LOGE(tag, ...) ((void)(tag))
+static const char *TAG = "board";
+static unsigned display_faults, draws, flush_readies;
+static bool draw_fails, started;
+void muse_display_fault(void) { display_faults++; }
+static esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, int x1, int y1, const void *c) {
+    (void)p; (void)x0; (void)y0; (void)x1; (void)y1; (void)c;
+    draws++;
+    return draw_fails ? ESP_FAIL : ESP_OK;
+}
+static lv_display_t display;
+static lv_display_t *s_disp;
+static lv_display_t *esp_lv_adapter_register_display(const void *cfg) { (void)cfg; return &display; }
+static esp_lv_adapter_draw_bitmap_callbacks_t registered;
+static esp_err_t esp_lv_adapter_set_draw_bitmap_callbacks(lv_display_t *d, const esp_lv_adapter_draw_bitmap_callbacks_t *cbs,
+                                                         void *ctx) {
+    (void)ctx;
+    require(d == &display && !started, "draw callbacks set on another display or after the adapter started");
+    registered = *cbs;
+    return ESP_OK;
+}
+static esp_err_t esp_lv_adapter_start(void) { started = true; return ESP_OK; }
+static esp_err_t esp_lv_adapter_lock(int timeout_ms) { (void)timeout_ms; return ESP_OK; }
+'''
+
+DRAW_POSTLUDE = r'''
+static void *start(void) {
+    (void)TAG;
+    /* START */
+    return &display;
+}
+/* esp_lv_adapter 0.6.4's flush with TEAR_AVOID_MODE_NONE (display_bridge_v9_flush_default): the board's draw if it set
+ * one, else esp_lcd_panel_draw_bitmap; on an error it tells LVGL the flush is done itself. */
+static void adapter_flush(void) {
+    esp_err_t err = registered.custom_draw_bitmap
+                        ? registered.custom_draw_bitmap(&display, NULL, 0, 0, 8, 8, &display, NULL)
+                        : esp_lcd_panel_draw_bitmap(NULL, 0, 0, 8, 8, &display);
+    if (err != ESP_OK) flush_readies++;
+}
+int main(void) {
+    (void)s_disp;
+    require(start() != NULL, "display_start failed");
+    adapter_flush();
+    require(draws == 1 && !display_faults && !flush_readies, "a draw that works is no fault");
+    draw_fails = true;
+    adapter_flush();
+    require(draws == 2 && flush_readies == 1, "the adapter finishes a failed flush for LVGL");
+    require(display_faults == 1, "a failed draw is not counted as a display fault: the prompt would arm unseen");
+    puts("failed draw counted");
+    return 0;
+}
+'''
+
+
+RGB_PRELUDE = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+#define IRAM_ATTR
+#define ESP_LOGE(tag, ...) ((void)(tag))
+#define ESP_LOGW(tag, ...) ((void)(tag))
+static const char *TAG = "board";
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
+static void require(bool ok, const char *why) {
+    if (!ok) { fprintf(stderr, "%s\n", why); exit(1); }
+}
+typedef struct { int unused; } lv_display_t, lv_indev_t;
+typedef struct esp_lcd_panel_t *esp_lcd_panel_handle_t;
+typedef struct { int unused; } esp_lcd_rgb_panel_event_data_t;
+typedef bool (*rgb_cb_t)(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *);
+typedef struct { rgb_cb_t on_vsync, on_color_trans_done, on_frame_buf_complete, on_bounce_empty; }
+    esp_lcd_rgb_panel_event_callbacks_t;
+/* The RGB panel (esp_lcd_panel_rgb.c): one set of event callbacks, each registration replacing all of them. */
+static esp_lcd_rgb_panel_event_callbacks_t panel_cbs;
+static int registrations;
+static esp_err_t esp_lcd_rgb_panel_register_event_callbacks(esp_lcd_panel_handle_t p,
+                                                            const esp_lcd_rgb_panel_event_callbacks_t *cbs, void *ctx) {
+    (void)p; (void)ctx;
+    panel_cbs = *cbs;
+    registrations++;
+    return ESP_OK;
+}
+/* esp_lvgl_adapter 0.6.4: with its IDF callback registration on (the default), registering an RGB display registers
+ * its own color-done and frame-buffer callbacks on the panel (display_bridge_v9_register_vsync), no VSYNC one. */
+typedef enum { ESP_LV_ADAPTER_PANEL_IF_RGB = 1 } esp_lv_adapter_panel_if_t;
+typedef int esp_lv_adapter_rotation_t, esp_lv_adapter_tear_avoid_mode_t;
+#define ESP_LV_ADAPTER_ROTATE_0 0
+#define ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB 4
+typedef struct { int task_core_id, task_priority; } esp_lv_adapter_config_t;
+#define ESP_LV_ADAPTER_DEFAULT_CONFIG() {0, 0}
+typedef struct {
+    esp_lcd_panel_handle_t panel; void *panel_io;
+    struct { esp_lv_adapter_panel_if_t interface; esp_lv_adapter_rotation_t rotation; int hor_res, ver_res,
+             buffer_height; bool use_psram, require_double_buffer; } profile;
+    esp_lv_adapter_tear_avoid_mode_t tear_avoid_mode;
+} esp_lv_adapter_display_config_t;
+#define LCD_W 800
+#define LCD_H 480
+#define LCD_DRAW_LINES 40
+#define MUSE_UI_CORE 1
+#define MUSE_UI_PRIORITY 5
+static lv_display_t display;
+static bool adapter_registers = true, started;
+static int color_dones, buf_completes, frame_dones;
+static esp_err_t esp_lv_adapter_init(const esp_lv_adapter_config_t *c) { (void)c; return ESP_OK; }
+static esp_err_t esp_lv_adapter_set_default_display_idf_callback_registration_enabled(bool on) {
+    adapter_registers = on;
+    return ESP_OK;
+}
+static bool adapter_color_done(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e, void *c) {
+    (void)p; (void)e; (void)c; color_dones++; return false;
+}
+static bool adapter_frame_complete(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e, void *c) {
+    (void)p; (void)e; (void)c; buf_completes++; frame_dones++; return false;
+}
+static lv_display_t *esp_lv_adapter_register_display(const esp_lv_adapter_display_config_t *cfg) {
+    require(cfg->profile.interface == ESP_LV_ADAPTER_PANEL_IF_RGB, "an RGB display");
+    if (adapter_registers) {
+        const esp_lcd_rgb_panel_event_callbacks_t cbs = {.on_color_trans_done = adapter_color_done,
+                                                         .on_frame_buf_complete = adapter_frame_complete};
+        esp_lcd_rgb_panel_register_event_callbacks(cfg->panel, &cbs, NULL);
+    }
+    return &display;
+}
+static esp_err_t esp_lv_adapter_start(void) { started = true; return ESP_OK; }
+static bool esp_lv_adapter_display_notify_color_trans_done_from_isr(lv_display_t *d) {
+    require(d == &display, "notified for its display"); color_dones++; return false;
+}
+static bool esp_lv_adapter_display_notify_frame_buf_complete_from_isr(lv_display_t *d) {
+    require(d == &display, "notified for its display"); buf_completes++; return false;
+}
+static bool esp_lv_adapter_display_notify_frame_done_from_isr(lv_display_t *d) {
+    require(d == &display, "notified for its display"); frame_dones++; return false;
+}
+/* muse_board.c */
+static uint32_t (*display_scans)(void);
+static void muse_display_set_scans(uint32_t (*scans)(void)) { display_scans = scans; }
+static esp_lcd_panel_handle_t s_panel = (esp_lcd_panel_handle_t)&display;
+"""
+
+RGB_POSTLUDE = r"""
+static void *start(void) {
+    const esp_lv_adapter_tear_avoid_mode_t tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB;
+    const esp_lv_adapter_rotation_t rotation = ESP_LV_ADAPTER_ROTATE_0;
+    esp_err_t err = ESP_OK;
+    {
+    /* START */
+    }
+    return &display;
+}
+int main(void) {
+    require(start() != NULL && started, "display_start failed");
+    require(display_scans != NULL, "no VSYNC count: a prompt on this direct RGB panel arms before a whole scan showed it");
+    require(panel_cbs.on_vsync && panel_cbs.on_color_trans_done && panel_cbs.on_frame_buf_complete,
+            "the panel's events aren't all taken");
+    uint32_t before = display_scans();
+    for (int i = 0; i < 3; i++) panel_cbs.on_vsync(s_panel, NULL, NULL);
+    require(display_scans() - before == 3, "a VSYNC isn't a scan counted");
+    panel_cbs.on_color_trans_done(s_panel, NULL, NULL);
+    panel_cbs.on_frame_buf_complete(s_panel, NULL, NULL);
+    require(color_dones == 1 && buf_completes == 1 && frame_dones == 1,
+            "the adapter's own handling of the panel's events is lost (its buffer releases)");
+    puts("scans counted");
+    return 0;
+}
+"""
+
+
 class MuseC6FlushTests(unittest.TestCase):
+
+    def test_a_failed_draw_is_a_display_fault(self):
+        # Every board here draws through esp_lv_adapter's flush with no tear avoidance, which tells LVGL a flush whose
+        # draw failed is done: each board's real display registration, run against the adapter's flush, counts that
+        # failure as a display fault, so a prompt in that frame doesn't arm (muse_ui.c).
+        helper = (BOARD.parent / "muse_adapter_draw.h").read_text()
+        helper = helper[helper.index("static inline"):]
+        for name in ("board_fnk0104b.c", "board_m5stack_cardputer_adv.c", "board_waveshare_c6_18.c",
+                     "board_ai_passport.c", "board_atk_dnesp32s3_box.c", "board_atk_dnesp32s3_box2.c",
+                     "board_dfrobot_unihiker_k10.c", "board_echoear.c", "board_opengnd_sku01.c",
+                     "board_seeed_wio_tracker_l2.c", "board_seeed_xiao_s3_147.c", "board_viewe_smartring_plus.c",
+                     "board_waveshare_p4_lcd35.c", "board_waveshare_s3_lcd128.c", "board_waveshare_s3_lcd19.c",
+                     "board_waveshare_s3_lcd_35.c", "board_aipi.c", "board_m5stack_atoms3.c",
+                     "board_lilygo_t_embed_cc1101.c", "board_m5stack_stickc_plus2.c", "board_m5stack_sticks3.c",
+                     "board_spotpear_esp32_ai_128.c", "board_vn_s3_183.c"):
+            with self.subTest(board=name):
+                source = (BOARD.parent / name).read_text()
+                start = function(source, "display_start")
+                registration = re.search(r"esp_lv_adapter_register_display\(&(\w+)\);", start)
+                self.assertIsNotNone(registration, "no esp_lv_adapter display registration")
+                begin = start.rindex("\n", 0, registration.start()) + 1
+                # From the registration to the end of the check that follows it, in a block of its own with a stand-in
+                # for its config.
+                end = start.index("return NULL;", begin) + len("return NULL;")
+                closing = re.match(r"\s*}", start[end:])
+                end += closing.end() if closing else 0
+                snippet = f"{{\nstatic const int {registration.group(1)} = 0;\n{start[begin:end]}\n}}"
+                code = DRAW_PRELUDE + helper + DRAW_POSTLUDE.replace("/* START */", snippet)
+                with tempfile.TemporaryDirectory(prefix="muse-adapter-draw-") as directory:
+                    src = Path(directory) / "draw.c"
+                    exe = Path(directory) / "draw"
+                    src.write_text(code)
+                    run(CC + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                              str(src), "-o", str(exe)])
+                    result = subprocess.run([str(exe)], text=True, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_direct_rgb_panel_counts_its_scans(self):
+        # The CrowPanel Advance 4.3 draws through esp_lv_adapter into the frames its RGB panel scans: its real event
+        # callbacks and display registration count a scan per VSYNC (muse_display_set_scans), so a prompt arms only
+        # once a whole scan carried its frame (muse_ui.c), and keep the adapter's own handling of the panel's events,
+        # since a panel takes one set of callbacks.
+        source = (BOARD.parent / "board_crowpanel_advance_43.c").read_text()
+        events = ""
+        if "/* The panel's events." in source:
+            events = source[source.index("/* The panel's events."):source.index("static lv_display_t *display_start(")]
+        start = function(source, "display_start")
+        begin = start.index("    esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();")
+        end = start.index("    if ((err = esp_lv_adapter_start()) != ESP_OK) {", begin)
+        end = start.index("}", end) + 1
+        code = RGB_PRELUDE + events + RGB_POSTLUDE.replace("/* START */", start[begin:end])
+        with tempfile.TemporaryDirectory(prefix="muse-rgb-scans-") as directory:
+            src = Path(directory) / "scans.c"
+            exe = Path(directory) / "scans"
+            src.write_text(code)
+            run(CC + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
+                      str(src), "-o", str(exe)])
+            result = subprocess.run([str(exe)], text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_actual_brightness_calls_use_recursive_adapter_lock(self):
         prelude = r'''

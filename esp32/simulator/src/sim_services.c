@@ -144,10 +144,26 @@ void sim_services_set_link_state(muse_link_state_t state)
 
 void muse_link_set_prompt_ui(void) {}
 
+/* muse_input.c's read as a showing arms: no keys here, only the UI's touch read (muse_input_set_arm_touch_read). */
+static bool (*s_arm_touch_read)(void);
+
+void muse_input_set_arm_touch_read(bool (*read)(void))
+{
+    s_arm_touch_read = read;
+}
+
+void muse_input_prompt_armed(void)
+{
+    if (s_arm_touch_read) {
+        (void)s_arm_touch_read();
+    }
+}
+
 void muse_link_prompt_shown(void)
 {
     if (s_link == MUSE_LINK_CONFIRM && !s_prompt_armed) {
         s_prompt_seq++;
+        muse_input_prompt_armed();   /* read under the new showing before it takes a press */
         s_prompt_armed = true;
     }
 }
@@ -155,6 +171,19 @@ void muse_link_prompt_shown(void)
 void muse_link_prompt_hidden(void)
 {
     s_prompt_armed = false;
+}
+
+uint32_t muse_link_showing_new(void)
+{
+    s_prompt_armed = false;   /* another prompt has the screen */
+    ++s_prompt_seq;
+    muse_input_prompt_armed();
+    return s_prompt_seq;
+}
+
+bool muse_link_prompt_current(void)
+{
+    return s_prompt_armed;
 }
 
 uint32_t muse_link_prompt_seq(void)
@@ -298,6 +327,11 @@ void muse_input_touch_talk(bool pressed)
 
 /* The simulator has no touch reads of its own: a scripted tap was seen up as it went down. */
 uint32_t muse_input_touch_press_seq(void)
+{
+    return muse_link_prompt_seq();
+}
+
+uint32_t muse_input_touch_now(void)
 {
     return muse_link_prompt_seq();
 }

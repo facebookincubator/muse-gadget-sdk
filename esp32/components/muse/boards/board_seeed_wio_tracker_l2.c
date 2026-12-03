@@ -28,6 +28,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_lcd_touch_read.h"
@@ -222,7 +223,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&cfg);
-    if (!disp) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK) {
         return NULL;
     }
     esp_lv_adapter_touch_config_t input = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
@@ -295,7 +297,7 @@ static unsigned poll_buttons(void)
 {
     static unsigned stable;
     static uint32_t up_seq;   /* the pairing prompt's showing read before WAKE's last read up, debounced up too */
-    unsigned edges = muse_gpio_button_poll(&s_talk);
+    unsigned edges = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));   /* each key's press its own */
     uint32_t seq = muse_link_prompt_seq();   /* before the read */
     uint8_t reg = 0, inputs;
     if (i2c_master_transmit_receive(s_expander, &reg, 1, &inputs, 1, 20) != ESP_OK) {
@@ -311,13 +313,10 @@ static unsigned poll_buttons(void)
         if (down) {
             muse_input_press_seen_up(up_seq);   /* a confirm key: it begins at its debounced edge */
         }
-        edges |= down ? MUSE_BTN_AUX_PRESS : MUSE_BTN_AUX_RELEASE;
+        edges |= muse_input_press_seen_for(down ? MUSE_BTN_AUX_PRESS : MUSE_BTN_AUX_RELEASE);
     }
     if (!s_aux_down && !down) {
         up_seq = seq;
-    }
-    if (down != s_aux_down) {
-        muse_input_key_unsettled();
     }
     return edges;
 }

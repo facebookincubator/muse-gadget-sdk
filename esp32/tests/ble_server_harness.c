@@ -393,16 +393,20 @@ static void h_run_held(void) {
 
 void vTaskDelete(TaskHandle_t task) {}
 
+/* A scenario's one-shot hooks: set by the scenario, taken and run by whichever thread gets to its point first (the
+ * host, a worker, the stopping task), one atomic exchange, so exactly one runs it and none reads it unlocked. */
+typedef void (*h_hook_t)(void);
+static void h_hook_run(_Atomic(h_hook_t) *hook) {
+    h_hook_t fn = atomic_exchange(hook, NULL);
+    if (fn) fn();
+}
+
 /* Run once inside the next wait (a task's vTaskDelay), as the host's events would meanwhile. */
-static void (*h_during_delay)(void);
+static _Atomic(h_hook_t) h_during_delay;
 static _Atomic TickType_t h_ticks;   /* FreeRTOS's clock: only the waits move it, 1 tick = 1 ms */
 
 void vTaskDelay(TickType_t ticks) {
-    if (h_during_delay) {
-        void (*during)(void) = h_during_delay;
-        h_during_delay = NULL;
-        during();
-    }
+    h_hook_run(&h_during_delay);
     struct timespec t = { 0, (long)ticks * 20000L };   /* 1 ms of FreeRTOS per 20 us: the chunk spacing still yields */
     nanosleep(&t, NULL);
     atomic_fetch_add(&h_ticks, ticks);
@@ -414,7 +418,7 @@ struct h_sem { pthread_mutex_t mutex; };
 static struct h_sem h_sems[16];   /* every start makes a TX mutex: room for a few restarts */
 static int h_nsems;
 /* Run once, right after the delayed disconnect's lock is given with its drop posted (the task preempted there). */
-static void (*h_after_posted_give)(void);
+static _Atomic(h_hook_t) h_after_posted_give;
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {
     if (h_nsems == (int)(sizeof(h_sems) / sizeof(h_sems[0]))) return NULL;
@@ -429,12 +433,9 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t ticks) {
 }
 
 BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) {
+    bool posted = sem == s_dc_lock && s_dc_state == DC_POSTED;   /* read while the lock is still held */
     pthread_mutex_unlock(&sem->mutex);
-    if (sem == s_dc_lock && s_dc_state == DC_POSTED && h_after_posted_give) {
-        void (*after)(void) = h_after_posted_give;
-        h_after_posted_give = NULL;
-        after();
-    }
+    if (posted) h_hook_run(&h_after_posted_give);
     return pdTRUE;
 }
 
@@ -872,15 +873,11 @@ void ble_npl_event_deinit(struct ble_npl_event *ev) {
 }
 
 /* Run once at the next post, before its event goes on the queue (the posting task preempted there). */
-static void (*h_on_post)(void);
+static _Atomic(h_hook_t) h_on_post;
 
 /* The host's queue: run in order by the host task (nimble_port_run), never by the task that posts. */
 void ble_npl_eventq_put(struct ble_npl_eventq *q, struct ble_npl_event *ev) {
-    if (h_on_post) {
-        void (*on)(void) = h_on_post;
-        h_on_post = NULL;
-        on();
-    }
+    h_hook_run(&h_on_post);
     if (atomic_load(&h_host) != H_HOST_UP) {
         atomic_fetch_add(&h_late_npl, 1);
         return;
@@ -1033,9 +1030,13 @@ void link_pairing_reset(void) {
     pthread_mutex_unlock(&h_pair_lock);
 }
 
+/* Run once right after the next session reset (the task that ended it preempted there). */
+static _Atomic(h_hook_t) h_after_session_reset;
+
 bool link_pairing_reset_session(uint32_t generation) {
     if (!link_pairing_session_is_current(generation)) return false;
     link_pairing_reset();
+    h_hook_run(&h_after_session_reset);
     return true;
 }
 
@@ -1396,6 +1397,63 @@ static void scenario_delayed_disconnect(void) {
     ble_server_delayed_disconnect(100);   /* no link up: nothing to drop, now or for the next one */
     h_connect();
     CHECK(h_terminated == terminated, "a link that connected after the ask was dropped");
+}
+
+/* A dismiss during a takeover's hello ends that session from its own task and drops the link that carried it, 100 ms
+ * on (app.c, ble_server_end_pairing_session). The task is preempted right after the session ends, and meanwhile that
+ * link goes and a new phone connects (NimBLE handing out the same handle again): the new phone keeps its link. */
+static void scenario_end_session_vs_replacement(void) {
+    h_boot(false);
+    h_connect();
+    h_hello();
+    uint32_t session = link_pairing_session_generation();
+    int terminated = h_terminated;
+    TickType_t asked = xTaskGetTickCount();
+    CHECK(ble_server_end_pairing_session(session, 100), "the current session wasn't ended");
+    CHECK(link_pairing_session_generation() == 0, "the session is still up");
+    CHECK(h_terminated == terminated + 1 && h_terminated_at - asked == 100,
+          "its own link: %d drop(s), %u ms on", h_terminated - terminated, (unsigned)(h_terminated_at - asked));
+    h_reconnect();
+    h_hello();
+    session = link_pairing_session_generation();
+    terminated = h_terminated;
+    h_after_session_reset = h_reconnect;   /* that link drops and a new phone connects before the drop is asked */
+    CHECK(ble_server_end_pairing_session(session, 100), "the current session wasn't ended");
+    CHECK(h_after_session_reset == NULL, "the session was never reset");
+    CHECK(h_terminated == terminated, "the phone that connected after the session ended was dropped");
+    h_hello();
+    terminated = h_terminated;
+    CHECK(!ble_server_end_pairing_session(session, 100), "a session long gone was ended");
+    CHECK(h_terminated == terminated && link_pairing_session_generation() != 0,
+          "ending a session long gone dropped the link or ended the one up now");
+}
+
+/* The dismissing task preempted right after the session ends: that link drops, a new phone connects (the same
+ * handle again) and its first write is refused, so its own drop is on the way, 300 ms after that write. */
+static TickType_t h_refused_at;
+static void h_reconnect_and_refuse(void) {
+    h_reconnect();
+    h_refused_at = xTaskGetTickCount();
+    h_send("{\"action\":\"pairing_encrypted\"}");
+}
+
+/* A dismiss's drop asked for a link already gone (ble_server_end_pairing_session read it before it was preempted)
+ * never takes over the drop of the phone that connected since: that phone's refused write still drops it, at its
+ * own 300 ms. */
+static void scenario_stale_ask_vs_newer_drop(void) {
+    h_boot(false);
+    h_connect();
+    h_hello();
+    uint32_t session = link_pairing_session_generation();
+    int terminated = h_terminated;
+    h_hold_tasks = true;   /* the drops' wait still on its way when the dismiss asks */
+    h_after_session_reset = h_reconnect_and_refuse;
+    CHECK(ble_server_end_pairing_session(session, 100), "the current session wasn't ended");
+    CHECK(h_after_session_reset == NULL, "the session was never reset");
+    h_run_held();
+    CHECK(h_terminated - terminated == 1 && h_terminated_at - h_refused_at == 300,
+          "the new phone's own drop: %d, %u ms after its refused write", h_terminated - terminated,
+          (unsigned)(h_terminated_at - h_refused_at));
 }
 
 /* Malformed pairing_encrypted writes on one link, no session needed: each is answered, and all of them share one
@@ -1939,6 +1997,8 @@ int main(int argc, char **argv) {
         { "delayed_disconnect", scenario_delayed_disconnect },
         { "malformed_burst", scenario_malformed_burst },
         { "post_vs_shutdown", scenario_post_vs_shutdown },
+        { "end_session_vs_replacement", scenario_end_session_vs_replacement },
+        { "stale_ask_vs_newer_drop", scenario_stale_ask_vs_newer_drop },
         { "sensitive_gate", scenario_sensitive_gate },
         { "preferred_vm", scenario_preferred_vm },
         { "tx_order", scenario_tx_order },

@@ -52,8 +52,10 @@ typedef enum {
 
 // Not now: a tap anywhere but the prompt's confirm, or the back gesture, ends
 // the pairing prompt (first setup or re-setup) as a dismiss does; the phone can
-// start it again.
-void app_dismiss_pairing_prompt(void);
+// start it again. confirm_seq: Link's arming it was seen under
+// (link_pairing_confirm_seq): it ends only that prompt, or a takeover of it not
+// yet armed (link_pairing_dismiss_session). True if it ended it.
+bool app_dismiss_pairing_prompt(uint32_t confirm_seq);
 // Setup mode now (resetup_gap.h): a set-up gadget whose only key is its talk key takes a re-setup only in it.
 bool app_setup_mode(void);
 // A set-up gadget's pairing_client_hello may start a re-setup: not in SAFE, and on a board whose only key is its

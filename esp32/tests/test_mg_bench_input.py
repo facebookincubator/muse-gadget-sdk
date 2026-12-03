@@ -130,8 +130,8 @@ class LvglPostTest(unittest.TestCase):
         self.assertIn('if (strcmp(k, "talk?") && strcmp(k, "talk,cancel") && !line_talk_ok()) {', key)
         self.assertIn("return !s_line_wireless || muse_input_talk_ok(false);", function(inp, "static bool line_talk_ok(void)\n{"))
         self.assertIn('printf("@key real press needed\\n");', key)
-        for f in ("muse_home.c", "muse_ui.c"):
-            self.assertIn("if (!muse_input_talk_ok(muse_touch_real())) {", (MUSE / f).read_text(), f)
+        self.assertIn("if (!muse_input_talk_ok(muse_touch_real())) {", (MUSE / "muse_home.c").read_text())
+        self.assertIn("if (!muse_input_talk_ok(touch_real())) {", (MUSE / "muse_ui.c").read_text())   # the mirror's too
         self.assertNotIn("press_window", (ROOT / "main/muse_glue.c").read_text())   # no window lets one through
 
     def test_an_injected_key_never_confirms_a_setup_prompt_on_release(self) -> None:

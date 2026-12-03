@@ -4819,33 +4819,37 @@ static bool prompt_shown(void) {
 }
 #endif
 
-// press_session: the session a press was checked against (link_pairing_dismiss_session), which alone it dismisses: a
-// takeover's session since then stands. 0: the session as it is now (Not now on the screen). Checked under the setup
-// lock, the one a confirm's own step takes (notify_pairing_confirmed): a session confirmed by then isn't dismissed,
-// and one confirmed after it keeps the idle timer that confirm starts.
-static void dismiss_pairing_prompt(uint32_t press_session) {
+// press_session: the session a press or the back gesture was checked against (link_pairing_dismiss_session), which
+// alone it dismisses: a takeover's session since then stands. Checked under the setup lock, the one a confirm's own
+// step takes (notify_pairing_confirmed): a session confirmed by then isn't dismissed, and one confirmed after it keeps
+// the idle timer that confirm starts. True if it dismissed it.
+static bool dismiss_pairing_prompt(uint32_t press_session) {
     setup_window_lock_take();
-    bool waiting = link_pairing_confirmation_required();
+    bool waiting = link_pairing_confirmation_armed();   // a showing armed (a takeover's confirm_required going out isn't)
     bool shown = strcmp(s_setup_stage, "confirm") == 0;
     if ((!waiting && !shown) || link_pairing_session_confirmed()
-        || (press_session && !link_pairing_session_is_current(press_session))) {
+        || !link_pairing_session_is_current(press_session)) {
         setup_window_lock_give();
         ESP_LOGI(TAG, "no pairing prompt of the press's session to dismiss (confirmed or taken over since)");
-        return;
+        return false;
     }
     uint32_t generation = advance_confirm_generation_locked();   // any timer stops; an earlier dismiss's task skips
-    uint32_t session_generation = press_session ? press_session : link_pairing_session_generation();
+    uint32_t session_generation = press_session;
     s_confirm_session_generation = session_generation;
     ble_server_resetup_prompt_ended(true);   // a hello on this link within 10 s shows nothing (release builds)
+    // A takeover's confirm_required still going out (its arm comes under this lock, after the send): its session runs
+    // out now, so that arm finds nothing and its task ends it, the sealed pairing_confirm_timeout going out after the
+    // confirm_required, then the drop (end_unarmed_session).
+    bool sending = !waiting && link_pairing_dismiss_unarmed(session_generation);
     setup_window_lock_give();
     ESP_LOGI(TAG, "pairing prompt dismissed (Not now); the phone can start it again");
+    if (sending) return true;
     if (!waiting) {
-        // A takeover's hello is still being answered (or nothing is left behind the prompt): that session ends
-        // here, so it never finishes into a new prompt, and the prompt with the link. A session that took over
-        // meanwhile keeps its link.
-        if (session_generation && !link_pairing_reset_session(session_generation)) return;
-        ble_server_delayed_disconnect(100);   // this link: a phone that connects in the 100 ms keeps its own
-        return;
+        // A takeover's hello is still being answered (or nothing is left behind the prompt): that session ends here,
+        // so it never finishes into a new prompt, and the prompt with the link. A session that took over meanwhile
+        // keeps its link.
+        (void)ble_server_end_pairing_session(session_generation, 100);   // its link: one that connected since stays
+        return true;
     }
     link_pairing_disarm_confirmation(session_generation);   // no press confirms it from now on
     // The timeout's own end (status, then the session's disconnect), now.
@@ -4853,15 +4857,40 @@ static void dismiss_pairing_prompt(uint32_t press_session) {
         != pdPASS) {
         ble_server_disconnect_pairing_session(session_generation);
     }
+    return true;
 }
 
-void app_dismiss_pairing_prompt(void) {
-    dismiss_pairing_prompt(0);
+bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {
+    uint32_t press_session = link_pairing_dismiss_session(confirm_seq);
+    if (!press_session) {
+        ESP_LOGI(TAG, "back on the pairing prompt began before it, or a takeover's prompt armed since: nothing dismissed");
+        return false;
+    }
+    return dismiss_pairing_prompt(press_session);
+}
+
+// A session that ran out before its prompt was armed: its deadline (the hello's, a takeover's own) passed, or a dismiss
+// came (link_pairing_dismiss_unarmed), before or while its confirm_required went out. It ends as a timed-out prompt
+// does, its sealed status then the drop, so the phone never waits on it and a takeover's prompt never stays up
+// without a session.
+static void end_unarmed_session(uint32_t session_generation) {
+    setup_window_lock_take();
+    bool current = link_pairing_session_is_current(session_generation);   // not ended or replaced since
+    if (current) ui_set_status("pairing_confirm_timeout");
+    setup_window_lock_give();
+    if (!current) return;
+    ESP_LOGW(TAG, "pairing session ran out before its prompt was armed");
+    ble_server_send_pairing_status("pairing_confirm_timeout", session_generation);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ble_server_disconnect_pairing_session(session_generation);
 }
 
 static void on_pairing_client_finished(uint32_t session_generation) {
-    if (!link_pairing_session_is_current(session_generation)) return;
-    if (!ble_server_has_connection() || !link_pairing_confirmation_required()) return;
+    if (!link_pairing_session_is_current(session_generation) || !ble_server_has_connection()) return;
+    if (!link_pairing_confirmation_required()) {
+        end_unarmed_session(session_generation);
+        return;
+    }
 
     // Emit the required prompt before arming the button. An early press must
     // not make pairing_confirmed overtake the record mobile expects first.
@@ -4872,6 +4901,7 @@ static void on_pairing_client_finished(uint32_t session_generation) {
     setup_window_lock_take();
     if (!link_pairing_arm_confirmation(session_generation)) {
         setup_window_lock_give();
+        end_unarmed_session(session_generation);
         return;
     }
     uint32_t generation = advance_confirm_generation_locked();

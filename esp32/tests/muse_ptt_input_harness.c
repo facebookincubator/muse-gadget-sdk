@@ -122,6 +122,10 @@ bool muse_link_confirm_press(uint32_t up_seq) {
 }
 uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-before-the-prompt rule: test_pairing_fresh_press */
 void muse_link_prompt_read(uint32_t seq) { (void)seq; }
+void muse_link_prompt_touch_read(uint32_t seq) { (void)seq; }
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq) {   /* a touch's: as the talk key's or a confirm key's */
+    return talk_key ? muse_link_confirm_press(up_seq) : muse_link_confirm_key_press(up_seq);
+}
 bool muse_menu_is_open(void) { return menu; }
 /* The passcode lock: unlocked unless a scenario locks it. lapse_due: "After 5 min" lapsed in the dark, applied at
  * the next press (muse_passcode_locked_at_press) or the UI's tick. */
@@ -163,7 +167,7 @@ void muse_state_set_as_if_battery(bool on) { (void)on; }
 void muse_state_set_power(const muse_power_t *p) { (void)p; }
 uint32_t muse_voice_quiet_ms(void) { return 0; }
 const char *muse_voice_where(uint32_t *ms) { if (ms) *ms = 0; return "idle"; }
-bool muse_link_confirm_dismiss(void) { return false; }
+bool muse_link_confirm_dismiss_key(uint32_t up_seq, bool *dismissed) { (void)up_seq; *dismissed = false; return false; }
 void muse_touch_poll(void) {}
 bool muse_voice_notes_waiting(void) { return false; }
 void muse_wifi_nap(bool nap) { (void)nap; }
@@ -201,6 +205,13 @@ static const muse_board_t video_board={.touch=true,.talk_button="top",.power_off
     .poll_buttons=scripted_keys};
 static void key_press(void) { key_events=MUSE_BTN_TALK_PRESS; input_poll(); key_events=MUSE_BTN_TALK_RELEASE; input_poll(); }
 #endif
+/* A board with a talk key and the home's hold region (Settings > Talk applies), its key's edges as its poll reports
+ * them: each once. */
+static unsigned choice_events;
+static unsigned choice_keys(void) { unsigned e = choice_events; choice_events = 0; return e; }
+static const muse_board_t choice_board={.touch=true,.talk_button="top",.power_off=board_off,.mic_init=board_mic,
+    .poll_buttons=choice_keys};
+static int ptt(muse_ptt_t type) { int n=0; for(int i=0;i<queue.n;i++) n+=queue.items[i].type==type; return n; }
 static void tap(void) { aux_button(true,true); aux_button(false,true); }
 static void ticks(int n) { for(int i=0;i<n;i++) aux_button(false,false); }
 /* The production poll path: dedicated_buttons() runs once per 10 ms poll. */
@@ -301,6 +312,145 @@ int main(int argc,char **argv) {
             assert(confirms==1 && video_closes==1 && !queue.n);
         }
 #endif
+    } else if(scenario==41) {
+        /* Settings > Talk at "Screen only" (the S3 1.75C's top key): the key pressed and let go while the screen holds
+         * talk hands it nothing and ends nothing; the screen's lift ends the turn. A key press that talked before the
+         * setting changed still ends its own turn at its release; one the setting kept from talking, let go after
+         * the setting changed back, ends nothing the screen holds. */
+        muse_board=&choice_board; hold_region=true; talk_mode=MUSE_TALK_SCREEN;
+        muse_input_touch_talk(true); input_poll();                   /* the screen held: a turn */
+        assert(ptt(MUSE_PTT_DOWN)==1 && !ptt(MUSE_PTT_UP));
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==1 && !ptt(MUSE_PTT_UP));         /* still the screen's */
+        muse_input_touch_talk(false); input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==1 && ptt(MUSE_PTT_UP)==1);
+
+        queue.n=0; talk_mode=MUSE_TALK_BOTH;
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();             /* the key talks */
+        talk_mode=MUSE_TALK_SCREEN;
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();           /* its own release */
+        assert(ptt(MUSE_PTT_DOWN)==1 && ptt(MUSE_PTT_UP)==1);
+
+        queue.n=0;
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();             /* kept from talking */
+        muse_input_touch_talk(true); input_poll();
+        talk_mode=MUSE_TALK_BOTH;
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==1 && !ptt(MUSE_PTT_UP));         /* the screen's turn goes on */
+        muse_input_touch_talk(false); input_poll();
+        assert(ptt(MUSE_PTT_UP)==1);
+    } else if(scenario==42) {
+        /* Settings > Talk at "Screen and button": a press of either control hands it the turn, and only the one
+         * holding the turn ends it. The key's turn taken by the screen's hold goes on when the key is let go, until
+         * the screen's lift; the screen's taken by the key goes on through the lift, until the key's release. */
+        muse_board=&choice_board; hold_region=true; talk_mode=MUSE_TALK_BOTH;
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();             /* the key talks */
+        muse_input_touch_talk(true); input_poll();                   /* the screen takes the turn */
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==1);
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();           /* the key let go */
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==1);       /* still the screen's */
+        muse_input_touch_talk(false); input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==2);
+
+        queue.n=0;
+        muse_input_touch_talk(true); input_poll();                   /* the screen talks */
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();             /* the key takes the turn */
+        muse_input_touch_talk(false); input_poll();                  /* the screen's lift */
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==1);       /* still the key's */
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==2);
+    } else if(scenario==43) {
+        /* The update's confirm prompt over a turn the face's hold holds (a board's face hold, MUSE_BTN_TALK_HELD with
+         * its keys, as on the S3 1.46): the talk key pressed on the prompt is the update's, and like any press of
+         * another control it hands the turn over, here to the update: the held turn ends at that press (the board
+         * reports no release of the face's once its key took the turn), and the key's own release is the update's. */
+        muse_board=&choice_board; hold_region=false; talk_mode=MUSE_TALK_BOTH;
+        choice_events=MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_HELD; input_poll();   /* the face's hold talks */
+        assert(ptt(MUSE_PTT_DOWN)==1 && !ptt(MUSE_PTT_UP));
+        test_update_prompt=true;
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();             /* the key, on the update prompt */
+        assert(test_local_presses==1 && ptt(MUSE_PTT_DOWN)==1 && ptt(MUSE_PTT_UP)==1 && !s_talk_down);
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();           /* its release: the update's */
+        assert(ptt(MUSE_PTT_DOWN)==1 && ptt(MUSE_PTT_UP)==1 && !s_talk_down);
+        choice_events=MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE; input_poll(); input_poll();   /* a click after: a tap */
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==2 && !s_talk_down);
+    } else if(scenario==44) {
+        /* The home's hold region talks (the screen's touch talk) and the board's face hold matures on the same finger
+         * (MUSE_BTN_TALK_HELD with its keys, as on the S3 1.46 with the home): one turn, never a second; the lift
+         * ends it, whichever of the two reports it first. */
+        muse_board=&choice_board; hold_region=true; talk_mode=MUSE_TALK_BOTH;
+        muse_input_touch_talk(true); input_poll();                   /* the hold region talks */
+        choice_events=MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_HELD; input_poll();   /* the face's hold, the same finger */
+        assert(ptt(MUSE_PTT_DOWN)==1 && !ptt(MUSE_PTT_UP));
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();           /* the lift, the board's report first */
+        assert(ptt(MUSE_PTT_DOWN)==1 && !ptt(MUSE_PTT_UP));
+        muse_input_touch_talk(false); input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==1 && ptt(MUSE_PTT_UP)==1);
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();             /* the key talks after: its own turn */
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==2);
+    } else if(scenario==45) {
+        /* The screen's talk held, then let go, touched and let go again between two polls of the input task: its
+         * events say both edges and that the last was a release, so the turn ends (the brief touch takes the turn
+         * and lets it go at the next poll), never left open with the screen up. A release and a new press still held
+         * hand the turn to that press, as before. */
+        muse_board=&choice_board; hold_region=true; talk_mode=MUSE_TALK_BOTH;
+        muse_input_touch_talk(true); input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==1 && s_talk_down);
+        muse_input_touch_talk(false); muse_input_touch_talk(true); muse_input_touch_talk(false);
+        input_poll(); input_poll();
+        assert(!s_talk_down && ptt(MUSE_PTT_DOWN)==ptt(MUSE_PTT_UP));
+        queue.n=0;
+        muse_input_touch_talk(true); input_poll();
+        muse_input_touch_talk(false); muse_input_touch_talk(true);   /* let go and touched again, still held */
+        input_poll(); input_poll();
+        assert(s_talk_down && ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==1);
+        muse_input_touch_talk(false); input_poll();
+        assert(!s_talk_down && ptt(MUSE_PTT_UP)==2);
+    } else if(scenario==46) {
+        /* A latched aux key (a PMU's PWR) held, then let go, pressed and let go again between two reads: both edges
+         * from held count as the release and a click, so the key is up after them, never left held: its next press
+         * is a press (held on, it powers off as a long press does). */
+        static const muse_board_t pmu_aux_board={.touch=true,.talk_button="top",.aux_button="pwr",
+            .power_off=board_off,.mic_init=board_mic,.poll_buttons=choice_keys};
+        muse_board=&pmu_aux_board;
+        choice_events=MUSE_BTN_AUX_PRESS; input_poll();              /* aux held */
+        choice_events=MUSE_BTN_AUX_RELEASE|MUSE_BTN_AUX_PRESS; input_poll();   /* let go, pressed, let go */
+        for(int i=0;i<DOUBLE_TICKS+10;i++) input_poll();
+        int naps=slept;
+        choice_events=MUSE_BTN_AUX_PRESS; input_poll();              /* a tap */
+        choice_events=MUSE_BTN_AUX_RELEASE; input_poll();
+        for(int i=0;i<DOUBLE_TICKS+10;i++) input_poll();
+        assert(slept==naps+1);                                       /* a single tap sleeps the screen */
+    } else if(scenario==47) {
+        /* A latched aux key (a PMU's PWR) held from before the update's card, then let go and clicked on the card
+         * between two reads: the click is the update's, and the release is the press before's: the hold ends there,
+         * never running on toward a power-off. */
+        static const muse_board_t pmu_aux_board={.touch=true,.talk_button="top",.aux_button="pwr",
+            .power_off=board_off,.mic_init=board_mic,.poll_buttons=choice_keys};
+        muse_board=&pmu_aux_board;
+        choice_events=MUSE_BTN_AUX_PRESS; input_poll();              /* aux held, before the card */
+        test_update_prompt=true;
+        choice_events=MUSE_BTN_AUX_RELEASE|MUSE_BTN_AUX_PRESS; input_poll();   /* let go, then a click on the card */
+        assert(test_local_presses==1);
+        for(int i=0;i<LONG_TICKS+10;i++) input_poll();
+        assert(!powered_off && !shutdown);
+    } else if(scenario==48) {
+        /* The screen's talk holds the turn; the update's card asks and the talk key clicks on it (a press and its
+         * release in one poll, a PMU's PWR): the click is the update's and ends the screen's turn, and the key's next
+         * press talks and its release ends that turn (no release kept back for the update). */
+        muse_board=&choice_board; hold_region=true; talk_mode=MUSE_TALK_BOTH;
+        muse_input_touch_talk(true); input_poll();                   /* the screen talks */
+        assert(ptt(MUSE_PTT_DOWN)==1 && s_talk_down);
+        test_update_prompt=true;
+        choice_events=MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE; input_poll();   /* the click, on the card */
+        assert(test_local_presses==1 && ptt(MUSE_PTT_UP)==1 && !s_talk_down);
+        muse_input_touch_talk(false); input_poll();                  /* the screen's lift: nothing */
+        assert(ptt(MUSE_PTT_DOWN)==1 && ptt(MUSE_PTT_UP)==1);
+        choice_events=MUSE_BTN_TALK_PRESS; input_poll();             /* the key talks */
+        choice_events=MUSE_BTN_TALK_RELEASE; input_poll();
+        assert(ptt(MUSE_PTT_DOWN)==2 && ptt(MUSE_PTT_UP)==2 && !s_talk_down);
     } else if(scenario==8) {
         /* The routing is StopWatch-with-calls only; other builds keep mute. */
         muse_board=&stopwatch_board;

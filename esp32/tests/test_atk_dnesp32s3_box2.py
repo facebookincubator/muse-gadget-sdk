@@ -98,7 +98,7 @@ static int64_t esp_timer_get_time(void)
 }
 static uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-after-the-prompt rule: test_pairing_fresh_press */
 static void muse_input_press_seen_up(uint32_t seq) { (void)seq; }
-static void muse_input_key_unsettled(void) {}
+static unsigned muse_input_press_seen_for(unsigned events) { return events; }
 @KEYS@
 static unsigned run(uint8_t port0, int ms)
 {

@@ -56,14 +56,15 @@ class CardputerNavigation(unittest.TestCase):
 #define ESP_OK 0
 #define KEY_IRQ 11
 ''' + defines + '\n' + enums + '\n' + items + '\n' + views + r'''
-static struct { bool pressed; } s_talk;
-static bool s_space, s_talk_down;
+static struct { bool pressed; uint32_t up_seq; } s_talk;
+static bool s_space, s_talk_down, s_talk_by_space;
 static uint8_t status;
 static uint8_t queue[10];   /* the TCA8418's key event FIFO */
 static int queued;
 static int irq = 1;
 static int fail_in = -1;   /* the queue read that many reads from now fails (-1: none) */
-static void muse_gpio_button_poll(void *p) { (void)p; }
+static unsigned go_next;   /* GO's next debounced edge */
+static unsigned muse_gpio_button_poll(void *p) { (void)p; unsigned e = go_next; go_next = 0; return e; }
 static int gpio_get_level(int p) { (void)p; return irq; }
 static int key_read(uint8_t reg, uint8_t *v) {
     if (reg == 4 && fail_in >= 0 && fail_in-- == 0) {
@@ -100,6 +101,7 @@ static void muse_state_set_caption(const char *p) { (void)p; }
 static uint32_t prompt_seq, seen_up = UINT32_MAX;
 static uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
 static void muse_input_press_seen_up(uint32_t seq) { seen_up = seq; }
+static unsigned muse_input_press_seen_for(unsigned events) { return events; }
 ''' + function(board, 'poll_buttons') + '\n' + function(menu, 'handle') + '\n' + function(menu, 'value_step') + r'''
 static unsigned key(uint8_t event) { if (event) push(event); irq = 0; return poll_buttons(); }
 static void keyboard_test(void) {
@@ -116,9 +118,11 @@ static void keyboard_test(void) {
     assert(key(57) == 0);
     assert(key(3) == 0);
     assert(key(68 | 0x80) == MUSE_BTN_TALK_PRESS);
-    s_talk.pressed = true;
+    /* The turn is the key that took it last: its release ends it (the same rule as Talk=Both and BOOT over the face). */
+    s_talk.pressed = true; go_next = MUSE_BTN_TALK_PRESS;   /* GO pressed too: it takes the turn */
+    assert(key(0) == (MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS));
     assert(key(68) == 0);  /* GO still held: don't terminate recording. */
-    s_talk.pressed = false;
+    s_talk.pressed = false; go_next = MUSE_BTN_TALK_RELEASE;
     assert(key(0) == MUSE_BTN_TALK_RELEASE);
     assert(key(68 | 0x80) == MUSE_BTN_TALK_PRESS);
     status = 8;  /* FIFO overflow releases held Space. */

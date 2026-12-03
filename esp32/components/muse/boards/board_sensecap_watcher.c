@@ -1049,9 +1049,6 @@ static unsigned poll_wheel_push(void)
     if (!s_wheel_down && !raw) {
         up_seq = seq;
     }
-    if (raw != s_wheel_down) {
-        muse_input_key_unsettled();
-    }
     return ev;
 }
 

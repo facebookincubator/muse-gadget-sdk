@@ -738,8 +738,9 @@ class MgBleTest(unittest.TestCase):
         poll = inp[inp.index("unsigned own = muse_board->poll_buttons();"):]
         self.assertLess(poll.index("muse_input_press(MUSE_PRESS_KEY);"), poll.index("unsigned keys = own | bench_talk();"))
         self.assertEqual(inp.count("muse_input_press(MUSE_PRESS_"), 1)
-        for f in ("muse_home.c", "muse_ui.c"):
-            self.assertIn("if (muse_touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / f).read_text(), f)
+        self.assertIn("if (muse_touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / "muse_home.c").read_text())
+        # muse_ui.c's: a finger on the panel's own indev, never the cable mirror's (touch_real()).
+        self.assertIn("if (touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / "muse_ui.c").read_text())
         touch = (muse / "muse_touch.c").read_text()
         self.assertLess(touch.index("s_real = scripted < 0;"), touch.index("if (scripted >= 0) {"))
         ble = (MG / "mg_ble.c").read_text()

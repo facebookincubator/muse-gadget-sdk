@@ -17,6 +17,8 @@
 #include "muse_board.h"
 #include "muse_press_order.h"
 
+#include <stdatomic.h>
+
 #include "esp_check.h"
 #include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
@@ -106,6 +108,35 @@ esp_err_t muse_gpio_button_init_high(muse_gpio_button_t *b, gpio_num_t gpio)
     return button_init(b, gpio, true);
 }
 
+static atomic_uint s_display_faults;
+
+void muse_display_fault(void)
+{
+    atomic_fetch_add(&s_display_faults, 1);
+}
+
+uint32_t muse_display_faults(void)
+{
+    return atomic_load(&s_display_faults);
+}
+
+static uint32_t (*s_display_scans)(void);
+
+void muse_display_set_scans(uint32_t (*scans)(void))
+{
+    s_display_scans = scans;
+}
+
+bool muse_display_scans(uint32_t *scans)
+{
+    uint32_t (*fn)(void) = s_display_scans;
+    if (!fn) {
+        return false;
+    }
+    *scans = fn();
+    return true;
+}
+
 static bool raw_pressed(const muse_gpio_button_t *b)
 {
     return gpio_get_level(b->gpio) == b->active_high;
@@ -113,25 +144,29 @@ static bool raw_pressed(const muse_gpio_button_t *b)
 
 unsigned muse_gpio_button_poll(muse_gpio_button_t *b)
 {
-    uint32_t seq = muse_link_prompt_seq();   /* before the sample: up in it, the key was up after this showing */
+    /* Read before the sample. A press starts at its debounced edge and reports the last sample that read the key up
+     * with its debounced state up: a sample down that the debounced state hasn't followed yet (a press under way, or
+     * one held through a gap in the polls) is no up evidence, nor is a sample up it hasn't followed (a release under
+     * way): the key counts as seen up under a showing only once its debouncer resolves up. A bounce up mid-press is no
+     * release. */
+    uint32_t seq = muse_link_prompt_seq();
     bool raw = raw_pressed(b);
-    if (!raw) {
-        b->up_seq = seq;
-    }
+    unsigned ev = 0;
     if (raw == b->pressed) {
         b->stable = 0;
-        return 0;
+    } else if (++b->stable >= DEBOUNCE_SAMPLES || (raw && muse_state_asleep())) {
+        /* Asleep, a press is what woke the input task: it counts on its first sample. */
+        b->stable = 0;
+        b->pressed = raw;
+        if (raw) {
+            muse_input_press_seen_up(b->up_seq);
+        }
+        ev = raw ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
     }
-    /* Asleep, a press is what woke the input task: it counts on its first sample. */
-    if (++b->stable < DEBOUNCE_SAMPLES && !(raw && muse_state_asleep())) {
-        return 0;
+    if (!b->pressed && !raw) {
+        b->up_seq = seq;
     }
-    b->stable = 0;
-    b->pressed = raw;
-    if (raw) {
-        muse_input_press_seen_up(b->up_seq);   /* up last before its debounce samples, not at this edge */
-    }
-    return raw ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
+    return ev;
 }
 
 void muse_gpio_buttons_wait(muse_gpio_button_t *const *b, int n, int timeout_ms)

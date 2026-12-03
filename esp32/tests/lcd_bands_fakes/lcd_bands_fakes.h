@@ -168,3 +168,7 @@ static inline void muse_turn_dot_apply(uint8_t *px, int stride, int x, int y, in
 {
     (void)px; (void)stride; (void)x; (void)y; (void)w; (void)h;
 }
+/* muse_board.c's count of transfers given up (muse_board_win.h): counted here too. */
+static uint32_t fake_display_faults;
+void muse_display_fault(void) { fake_display_faults++; }
+uint32_t muse_display_faults(void) { return fake_display_faults; }

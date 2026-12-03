@@ -214,39 +214,69 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
     esp_codec_dev_set_in_gain(mic, db == 33 ? 34.5f : (float)db);
 }
 
-/* KEY3 and PWR both talk: the turn runs while either is held. */
+/* KEY3 and PWR both talk. A poll reports one talk press, counted from its own key's evidence: in a poll that reads a
+ * PWR press, a KEY3 press waits for the next poll and comes then, from KEY3's own last read up. A press of either takes
+ * the turn (one held is let go first), and the turn ends at its holder's release: the other key's, still held, ends
+ * nothing. A PWR click takes the turn and lets it go at the next poll. */
 static unsigned poll_buttons(void)
 {
+    enum { TURN_NONE, TURN_KEY3, TURN_PWR, TURN_CLICK };
     static unsigned tick;
-    static bool key_held, pwr_held;
-    bool was_held = key_held || pwr_held;
-    unsigned key = muse_gpio_button_poll(&s_key);
-    unsigned edges = muse_gpio_button_poll(&s_boot) << 2; /* BOOT is aux */
-    if (key & MUSE_BTN_TALK_PRESS)
-        key_held = true;
-    if (key & MUSE_BTN_TALK_RELEASE)
-        key_held = false;
-    /* PWR only reaches the PMU, as on the 1.75. */
+    static bool key_held, pwr_held, key_due;
+    static int owner;   /* who holds the turn (TURN_CLICK: PWR's click, let go at this poll) */
+    bool pwr_press = false, pwr_click = false;
+    /* PWR only reaches the PMU, as on the 1.75. Read first: its press has evidence only from this read. */
     if (muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned pmu = muse_pmu_poll_key();
-        /* Both edges in one read means the whole press went by unpolled, while
-         * wait_buttons slept on KEY3 and BOOT: drop it rather than send a
-         * zero-length turn. */
-        if ((pmu & (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE)) != (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE)) {
-            if (pmu & MUSE_PMU_KEY_PRESS)
-                pwr_held = true;
-            if (pmu & MUSE_PMU_KEY_RELEASE)
-                pwr_held = false;
-            /* A talk can outlast the PMU's hold-off: held, PWR mustn't power off. */
-            if (pmu & (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE))
-                (void)muse_pmu_set_key_shutdown(!pwr_held);   /* logs if it can't */
+        pwr_press = pmu & MUSE_PMU_KEY_PRESS;
+        muse_input_press_seen_for(pwr_press ? MUSE_BTN_TALK_PRESS : 0);
+        if ((pmu & (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE)) == (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE)) {
+            /* Both edges in one read: a whole press since the last (a click between PMU reads, or while
+             * wait_buttons slept on KEY3 and BOOT); or, held at the last read, its release, a new press and that
+             * one's release too (a new press still down comes at the next read: muse_pmu_poll_key). Either way PWR
+             * counts as up after it, a click: a
+             * press and its release, a tap, as a quick KEY3 tap is. Held at the last read, its turn ends and the new
+             * press takes the turn and lets it go at the next poll, so a turn never stays open with PWR up (one
+             * still held talks again at its next press). */
+            pwr_click = true;
+            pwr_held = false;
+        } else if (pwr_press) {
+            pwr_held = true;
+        } else if (pmu & MUSE_PMU_KEY_RELEASE) {
+            pwr_held = false;
         }
+        /* A talk can outlast the PMU's hold-off: held, PWR mustn't power off. */
+        if (pmu & (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE))
+            (void)muse_pmu_set_key_shutdown(!pwr_held);   /* logs if it can't */
     }
-    bool held = key_held || pwr_held;
-    if (held && !was_held)
-        edges |= MUSE_BTN_TALK_PRESS;
-    if (!held && was_held)
+    unsigned key = muse_gpio_button_poll(&s_key);
+    if (key & MUSE_BTN_TALK_RELEASE) {
+        key_held = key_due = false;
+    } else if (key & MUSE_BTN_TALK_PRESS) {
+        key_due = true;
+    }
+    bool key_press = key_due && !pwr_press;
+    if (key_press && !(key & MUSE_BTN_TALK_PRESS)) {
+        muse_input_press_seen_up(s_key.up_seq);   /* a press a PWR press held back: up at its own last read up */
+    }
+    muse_input_press_seen_for(key_press ? MUSE_BTN_TALK_PRESS : 0);   /* or no one's: a press held back */
+    if (key_press) {
+        key_held = true;
+        key_due = false;
+    }
+    unsigned edges = muse_input_press_seen_for(muse_gpio_button_poll(&s_boot) << 2); /* BOOT is aux */
+    /* A press of one while the other holds talk hands talk to it: the held press is let go first, in this poll, so
+     * the new press counts from its own key's evidence and a hold never hides it. */
+    int from = pwr_press ? (pwr_click ? TURN_CLICK : TURN_PWR) : key_press ? TURN_KEY3 : TURN_NONE;
+    if (from == TURN_CLICK && owner == TURN_NONE) {
+        edges |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE;   /* PWR's click, with nothing held: a tap */
+    } else if (from != TURN_NONE) {
+        edges |= owner != TURN_NONE ? MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_PRESS;
+        owner = from;
+    } else if (owner == TURN_CLICK || (owner == TURN_KEY3 && !key_held) || (owner == TURN_PWR && !pwr_held)) {
         edges |= MUSE_BTN_TALK_RELEASE;
+        owner = TURN_NONE;
+    }
     return edges;
 }
 

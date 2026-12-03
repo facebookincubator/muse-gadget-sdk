@@ -140,7 +140,11 @@ static inline uint32_t muse_local_press_seq(void) { return 0; }
 static inline void muse_local_press_light_shown(uint32_t gen) { (void)gen; }
 static inline void muse_local_press_set_sampler(void (*sample_now)(void)) { (void)sample_now; }
 static inline void muse_local_press_set_showing(uint32_t (*showing)(void)) { (void)showing; }
-static inline void muse_local_press_cancel(const char *what) { (void)what; }
+static inline void muse_local_press_cancel(const char *what, uint32_t up_seq)
+{
+    (void)what;
+    (void)up_seq;
+}
 static inline bool muse_local_press_console(const char *line)
 {
     (void)line;
@@ -185,8 +189,9 @@ void muse_local_press_set_sampler(void (*sample_now)(void));
  * of an update prompt is a new one in that count, with the keys read under it (muse_link_showing_add), in place of
  * the status light's count, so a key's up_seq and the prompt's showing come from one counter. */
 void muse_local_press_set_showing(uint32_t (*showing)(void));
-/* The user cancels the prompt on the gadget: the next change is rc 11. */
-void muse_local_press_cancel(const char *what);
+/* The user cancels the prompt on the gadget (a touch elsewhere on the update card): the next change is rc 11. up_seq,
+ * as for muse_local_press_note: a touch seen up only before this prompt was on show cancels nothing. */
+void muse_local_press_cancel(const char *what, uint32_t up_seq);
 /* The wired console's update.arm (the USB or UART line readers only, never the Nordic UART or the bench): this link
  * may update with no press. True if line is that word. */
 bool muse_local_press_console(const char *line);

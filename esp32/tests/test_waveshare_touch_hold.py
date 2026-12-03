@@ -51,7 +51,7 @@ typedef uint32_t TickType_t;
 #define LV_INDEV_STATE_PRESSED 1
 typedef struct { int unused; } lv_indev_t;
 typedef struct { int unused; } lv_obj_t;
-typedef struct { int unused; } muse_gpio_button_t;
+typedef struct { uint32_t up_seq; } muse_gpio_button_t;
 static muse_gpio_button_t s_boot;
 __attribute__((unused)) static muse_gpio_button_t s_pwr;   /* the 1.46's PWR key */
 static unsigned pwr_edges;
@@ -60,7 +60,14 @@ static lv_obj_t tileview;
 static TickType_t now;
 static bool pressed, scrolling, volume_swiping, face = true;
 static TickType_t xTaskGetTickCount(void) { return now; }
-static unsigned muse_gpio_button_poll(muse_gpio_button_t *b) { return b == &s_pwr ? pwr_edges : 0; }
+static unsigned boot_edges;   /* BOOT's edges, each once */
+static unsigned muse_gpio_button_poll(muse_gpio_button_t *b) {
+    if (b == &s_pwr) return pwr_edges;
+    unsigned e = boot_edges; boot_edges = 0; return e;
+}
+#define muse_input_press_seen_for(events) (events)   /* each key's evidence: not under test here */
+static int boot_held_back;   /* BOOT's press reported a poll late, from its own last read up */
+__attribute__((unused)) static void muse_input_press_seen_up(uint32_t seq) { (void)seq; boot_held_back++; }
 static int lv_indev_get_state(lv_indev_t *i) { (void)i; return pressed; }
 __attribute__((unused)) static lv_obj_t *lv_indev_get_scroll_obj(lv_indev_t *i) { (void)i; return scrolling ? &tileview : NULL; }
 static bool muse_ui_face_active(void) { return face; }
@@ -160,6 +167,41 @@ static void mixed_touch_never_own(void) {
     pressed = false;
     assert(step(10) == 0);
 }
+/* BOOT and the face's hold share one turn: either's press hands it the turn, and only the one holding it ends it. */
+static void handed_over_control_ends_nothing(void) {
+    boot_edges = MUSE_BTN_TALK_PRESS;     /* BOOT talks */
+    assert(step(10) == MUSE_BTN_TALK_PRESS);
+    pressed = true;                       /* the face held: it takes the turn */
+    assert(step(10) == 0);
+    assert(step(500) == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD));
+    boot_edges = MUSE_BTN_TALK_RELEASE;   /* BOOT let go: the face's turn goes on */
+    assert(step(10) == 0);
+    pressed = false;                      /* the face's lift ends it */
+    assert(step(10) == MUSE_BTN_TALK_RELEASE);
+
+    pressed = true;                       /* the face talks */
+    assert(step(10) == 0);
+    assert(step(500) == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD));
+    boot_edges = MUSE_BTN_TALK_PRESS;     /* BOOT takes the turn */
+    assert(step(10) == MUSE_BTN_TALK_PRESS);
+    pressed = false;                      /* the face's lift: BOOT's turn goes on */
+    assert(step(10) == 0);
+    boot_edges = MUSE_BTN_TALK_RELEASE;
+    assert(step(10) == MUSE_BTN_TALK_RELEASE);
+}
+/* BOOT pressed in the poll whose face hold matures: one talk press a poll, so the face's hold goes out, and BOOT's at
+ * the next poll, from its own evidence, taking the turn; the face's lift then ends nothing, BOOT's release ends it. */
+static void boot_and_face_in_one_poll(void) {
+    pressed = true;
+    assert(step(10) == 0);
+    boot_edges = MUSE_BTN_TALK_PRESS;     /* BOOT pressed as the hold passes its threshold */
+    assert(step(500) == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD));
+    assert(step(10) == MUSE_BTN_TALK_PRESS && boot_held_back == 1);
+    pressed = false;                      /* the face's lift: BOOT's turn goes on */
+    assert(step(10) == 0);
+    boot_edges = MUSE_BTN_TALK_RELEASE;
+    assert(step(10) == MUSE_BTN_TALK_RELEASE);
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
@@ -170,6 +212,8 @@ int main(int argc, char **argv) {
     case 4: volume_drag_never_talks(); break;
     case 5: injected_hold_never_own(); break;
     case 6: mixed_touch_never_own(); break;
+    case 7: handed_over_control_ends_nothing(); break;
+    case 8: boot_and_face_in_one_poll(); break;
     default: return 2;
     }
     return 0;
@@ -221,6 +265,12 @@ class WaveshareTouchHold(unittest.TestCase):
     def test_injected_press_stays_injected(self):
         self.run_case("5")
         self.run_case("6")
+
+    def test_boot_or_the_face_let_go_after_handing_over_the_turn_ends_nothing(self):
+        self.run_case("7")
+
+    def test_boot_pressed_in_the_poll_the_face_hold_talks_in_is_not_lost(self):
+        self.run_case("8")
 
     def test_press_starting_off_face_never_talks(self):
         self.run_case("2")
