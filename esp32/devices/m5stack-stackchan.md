@@ -20,7 +20,7 @@ limitations under the License.
 
 Full board support for the **M5Stack Stack-Chan** desktop robot, pairing the **M5Stack CoreS3** controller with the **Stack-Chan motorized pan/tilt base**.
 
-This port brings Muse's conversational AI presence into a physical robot with expressive physical pan/tilt head kinematics, dynamic RGB LED animations, interactive acoustic feedback, and comprehensive battery/power-saving management.
+This port brings Muse's conversational AI presence into a physical robot with expressive pan/tilt head kinematics, pitch stall protection, dynamic RGB LED animations, and battery/power-saving management.
 
 ---
 
@@ -33,27 +33,29 @@ This port brings Muse's conversational AI presence into a physical robot with ex
 | **Display** | 2.0-inch 320x240 ILI9342C IPS LCD (Capacitive Touch via FT6336U) |
 | **Audio Input** | Dual ES7210 PDM Microphones |
 | **Audio Output** | AW88298 1W I2S Class-D Power Amplifier + Internal Cavity Speaker |
-| **Power Management**| AXP2101 PMIC + AW9523B IO Expander |
+| **Power Management** | AXP2101 PMIC + AW9523B IO Expander |
 | **Battery** | 550 mAh 3.7V Lithium Battery (integrated inside the robot base) |
-| **Servos** | 2x Feetech SCS0009 Serial Bus Servos (UART1 @ 1 Mbps, Half-Duplex) |
+| **Servos** | 2x Feetech SCS0009 Serial Bus Servos (UART1 @ 1 Mbps, GPIO 6 TX / GPIO 7 RX) |
 | **RGB Lighting** | 12x WS2812C RGB LEDs (controlled via PY32L020 base coprocessor at I2C `0x6F`) |
 
 ---
 
 ## Features
 
-### 1. Expressive Head Movements (Kinematics)
-The pan/tilt servos dynamically reflect Muse's conversational state:
-- **Idle (`MUSE_MODE_IDLE`):** Centers smoothly (`Yaw 500`, `Pitch 580`), settling into a natural neutral stance.
-- **Listening (`MUSE_MODE_LISTENING`):** Tilts forward attentively toward the user (`Pitch -35`) with gentle nodding.
-- **Thinking (`MUSE_MODE_THINKING`):** Curious tilted head posture (`Yaw ±25`, `Pitch -15`) simulating active contemplation.
+### 1. Expressive Head Movements & Stall Protection
+The pan/tilt servos dynamically reflect Muse's conversational state while staying within M5Stack's recommended safe range (`5°–85°` vertical; `Yaw 460`, `Pitch 690`, pitch clamped to `[636, 880]`):
+- **Idle (`MUSE_MODE_IDLE`):** Centers smoothly (`Yaw 460`, `Pitch 690`), settling into a natural neutral stance.
+- **Listening (`MUSE_MODE_LISTENING`):** Tilts slightly upward toward the user (`Pitch +25`) with gentle nodding.
+- **Thinking (`MUSE_MODE_THINKING`):** Curious tilted head posture (`Yaw ±25`, `Pitch +20 ± 12`) simulating active contemplation.
 - **Speaking (`MUSE_MODE_SPEAKING`):** Conversational nodding and tilting modulated in real time by voice energy levels (`muse_state_level()`).
+- **Pitch Stall Protection:** Polls SCS0009 feedback (position, load, and current) during pitch motion and dynamically tightens runtime limits if a mechanical stall is detected.
 
 ### 2. Auto-Torque Battery Conservation
 Feetech bus servos consume ~300–500 mA when holding PID position. To ensure long battery runtime and prevent servo heating:
 - When the robot enters `MUSE_MODE_IDLE`, servos settle in center for ~1.4 seconds before **automatically releasing holding torque** (`scs_set_torque(false)`).
 - Idle servo power consumption drops to **0 mA**.
 - Active torque instantly re-engages the moment the user initiates listening, thinking, or speaking.
+- On low battery (≤ 20% or ≤ 3500 mV on battery power), servo torque is released and base LEDs turn off automatically.
 
 ### 3. Base RGB LED Ring (12x WS2812C)
 - **Idle:** Off to conserve battery (saves ~80 mA).
@@ -61,44 +63,37 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 - **Thinking:** Gentle purple/magenta shimmering glow.
 - **Speaking:** Responsive turquoise glow modulated by voice amplitude.
 
-### 4. Interactive R2-D2 Sound Effects
-- Melodic chimes on wakeup, thinking, speaking, and sleep.
-- Respects the software **Speaker Mute** switch in Settings.
-
-### 5. Dual-Mode Input
+### 4. Dual-Mode Input
 - Touch-to-talk: hold the on-screen mic.
 - Physical push-to-talk: press the lateral `PWR` button on the CoreS3.
 
 ---
 
-## Flashing the Precompiled Firmware
+## Building from Source
 
-You do not need to install the ESP-IDF toolchain to flash Stack-Chan. Precompiled release binaries are provided.
+With ESP-IDF v6.0.3 active:
 
-### Requirements
-Install `esptool`:
 ```bash
-pip install esptool
+cd esp32
+./tools/muse/board.sh build stackchan
 ```
 
-### Complete Flash (Recommended)
-Flashes the bootloader, partition table, valid OTA descriptor, and firmware:
+To build and flash in one step:
 ```bash
-python -m esptool --chip esp32s3 -p <PORT> -b 460800 --after hard_reset write_flash 0x0 stackchan-muse-firmware-merged.bin
+./tools/muse/board.sh flash stackchan /dev/cu.usbmodem2101
 ```
-
-*(On macOS, `<PORT>` is typically `/dev/cu.usbmodem2101`; on Linux, `/dev/ttyACM0`).*
 
 ### Entering Download Mode (If Needed)
 If the board does not restart into the bootloader automatically:
-1. Press and hold the **PWR/RST** button on the CoreS3 for **2 to 3 seconds**.
-2. Release when the internal green LED lights up. The device is now in ROM Download Mode.
+1. Connect via USB-C (the base USB-C port is recommended so cable tension does not interfere with motor movement).
+2. Press and hold the **RST** button (next to the microSD card slot) for **3 seconds**.
+3. Release when the green indicator LED lights up. The device is now in ROM Download Mode.
 
 ---
 
 ## Provisioning Your SDK Token (Zero-Recompile)
 
-You do **not** need to recompile the firmware to add your private SDK token. The token is stored securely in NVS over serial:
+You do **not** need to recompile the firmware to add your private SDK token. The token is stored in NVS over serial:
 
 ### Step 1: Obtain Token
 Generate your token from [gadgets.muse.ai/settings/sdk-tokens](https://gadgets.muse.ai/settings/sdk-tokens) (begins with `mgst_`).
@@ -121,31 +116,15 @@ The device will respond with `@sdk_token ok` and restart to use the token; then 
 
 ---
 
-## Building from Source
-
-To build with the ESP-IDF environment:
-
-```bash
-cd esp32
-./tools/muse/board.sh build stackchan
-```
-
-To build and flash in one step:
-```bash
-./tools/muse/board.sh flash stackchan /dev/cu.usbmodem2101
-```
-
----
-
 ## Hardware Pinout Reference
 
 | Function | Pin / Interface | Notes |
 |---|---|---|
-| **Servos TX** | `GPIO 1` | UART1 TX @ 1 Mbps |
-| **Servos RX** | `GPIO 2` | UART1 RX @ 1 Mbps (Feetech SCS0009 bus) |
+| **Servos TX** | `GPIO 6` | UART1 TX @ 1 Mbps |
+| **Servos RX** | `GPIO 7` | UART1 RX @ 1 Mbps (Feetech SCS0009 bus) |
 | **Base I2C SDA** | `GPIO 12` | CoreS3 internal I2C bus |
 | **Base I2C SCL** | `GPIO 11` | CoreS3 internal I2C bus |
-| **Base Expander** | I2C `0x6F` | PY32L020 coprocessor (controls 12x WS2812C) |
+| **Base Expander** | I2C `0x6F` | PY32L020 coprocessor (Pin 0 `VM_EN` servo power, Pin 13 12x WS2812C) |
 | **PMIC** | I2C `0x34` | AXP2101 Power Management |
 | **IO Expander** | I2C `0x58` | AW9523B |
 | **Display SPI** | `GPIO 35, 36, 37` | 320x240 ILI9342C |

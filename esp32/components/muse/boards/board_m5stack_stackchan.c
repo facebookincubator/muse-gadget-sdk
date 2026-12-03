@@ -20,8 +20,8 @@
  * AXP2101 PMU and AW9523B IO expander (via espressif/m5stack_core_s3 BSP).
  * Stack-Chan base (M5Stack's firmware: https://github.com/m5stack/StackChan, firmware/main/hal/):
  * - Servo power (VM_EN) on pin 0 of the base's PY32L020 IO expander (py32_init()).
- * - 2x Feetech SCS0009 serial bus servos (Yaw ID 1, Pitch ID 2) over half-duplex UART (1 Mbps).
- *   Connected to Port C (GPIO 17 TX, GPIO 18 RX) and/or internal base lines (GPIO 6/7).
+ * - 2x Feetech SCS0009 serial bus servos (Yaw ID 1, Pitch ID 2) over UART1 (1 Mbps,
+ *   GPIO 6 TX, GPIO 7 RX), with safe pitch limits and runtime stall protection.
  * - 12x WS2812C RGB LEDs driven by the base PY32L020 MCU at I2C address 0x6F.
  */
 
@@ -36,39 +36,63 @@
 #include "freertos/task.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "muse_board.h"
 #include "muse_audio.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
-#include "muse_settings.h"
 #include "muse_state.h"
 
 #define TAG "stackchan"
 
 #define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms */
 
-/* Servo UART settings */
+/* Servo UART settings (matches M5Stack StackChan hal_servo.cpp: UART1, 1 Mbps, TX=G6, RX=G7) */
 #define SCS_UART_NUM           UART_NUM_1
 #define SCS_BAUD_RATE          1000000
-#define SCS_TX_PIN             GPIO_NUM_17
-#define SCS_RX_PIN             GPIO_NUM_18
-#define SCS_ALT_TX_PIN         GPIO_NUM_6
-#define SCS_ALT_RX_PIN         GPIO_NUM_7
+#define SCS_TX_PIN             GPIO_NUM_6
+#define SCS_RX_PIN             GPIO_NUM_7
 
 #define SERVO_ID_YAW           1
 #define SERVO_ID_PITCH         2
 
-#define YAW_CENTER             500
-#define PITCH_CENTER           580
+/*
+ * Servo raw position limits (0..1000, ~0.3125 deg/step).
+ * M5Stack hal_servo.cpp & docs.m5stack.com/en/StackChan:
+ * - Yaw:   defaultZeroPos=460, raw [0, 1000]
+ * - Pitch: defaultZeroPos=620, angleLimit=[30, 870] (0.1 deg -> raw [629, 898]);
+ *          recommended safe vertical range is 5..85 deg -> raw [636, 892].
+ * Keep pitch strictly within [636, 880] so the head never hits the base.
+ */
+#define YAW_CENTER             460
 #define YAW_MIN                200
-#define YAW_MAX                800
-#define PITCH_MIN              380
-#define PITCH_MAX              740
+#define YAW_MAX                720
+#define PITCH_CENTER           690
+#define PITCH_MIN              636
+#define PITCH_MAX              880
+
+/* Feetech SCSCL registers & instructions */
+#define SCS_INST_READ          0x02
+#define SCS_INST_WRITE         0x03
+#define SCSCL_TORQUE_ENABLE    40
+#define SCSCL_GOAL_POSITION_L  42
+#define SCSCL_PRESENT_POS_L    56
+#define SCSCL_FEEDBACK_LEN     15  /* regs 56..70: pos, speed, load, volt, temp, ..., current */
+
+/* Pitch stall protection thresholds (matching M5Stack hal_servo.cpp) */
+#define STALL_MIN_TARGET_DELTA_RAW  8
+#define STALL_MAX_POS_DELTA_RAW     1
+#define STALL_CURRENT_RISE_THRESH   80
+#define STALL_LOAD_RISE_THRESH      150
+#define STALL_CURRENT_ABS_THRESH    350
+#define STALL_LOAD_ABS_THRESH       650
+#define STALL_CONFIRM_SAMPLES       2
 
 /* PY32L020 Base IO Expander I2C Address and Registers */
 #define PY32_I2C_ADDR          0x6F
+#define PY32_REG_VERSION       0x02
 #define PY32_REG_GPIO_M_L      0x03
 #define PY32_REG_GPIO_M_H      0x04
 #define PY32_REG_GPIO_O_L      0x05
@@ -80,15 +104,32 @@
 #define PY32_REG_LED_CFG       0x24
 #define PY32_REG_LED_RAM_START 0x30
 #define PY32_LED_COUNT         12
+#define PY32_BOOT_TIMEOUT_MS   1200
+#define PY32_BOOT_RETRY_MS     150
+
+typedef struct {
+    int runtime_min;
+    int runtime_max;
+    int last_pos;
+    int last_current_abs;
+    int last_load_abs;
+    int last_dir;
+    int confirm_count;
+    bool valid;
+} pitch_stall_t;
 
 static esp_codec_dev_handle_t s_spk, s_mic;
 static bool s_pmu = false;
 static bool s_servos_ready = false;
 static i2c_master_dev_handle_t s_py32_dev = NULL;
 static TaskHandle_t s_motion_task = NULL;
+static pitch_stall_t s_pitch_stall = {
+    .runtime_min = PITCH_MIN,
+    .runtime_max = PITCH_MAX,
+};
 
 /* -------------------------------------------------------------------------
- * Feetech SCS0009 Serial Bus Servo Driver (Lightweight & Non-Blocking)
+ * Feetech SCS0009 Serial Bus Servo Driver (with Pitch Stall Protection)
  * ------------------------------------------------------------------------- */
 
 static void scs_uart_init(void)
@@ -102,21 +143,23 @@ static void scs_uart_init(void)
         .source_clk = UART_SCLK_DEFAULT,
     };
 
-    esp_err_t err = uart_param_config(SCS_UART_NUM, &uart_cfg);
+    esp_err_t err = uart_driver_install(SCS_UART_NUM, 256, 256, 0, NULL, 0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "UART driver install failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    err = uart_param_config(SCS_UART_NUM, &uart_cfg);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "UART param config failed: %s", esp_err_to_name(err));
+        uart_driver_delete(SCS_UART_NUM);
         return;
     }
 
     err = uart_set_pin(SCS_UART_NUM, SCS_TX_PIN, SCS_RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "UART set pin failed: %s", esp_err_to_name(err));
-        return;
-    }
-
-    err = uart_driver_install(SCS_UART_NUM, 256, 256, 0, NULL, 0);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "UART driver install failed: %s", esp_err_to_name(err));
+        uart_driver_delete(SCS_UART_NUM);
         return;
     }
 
@@ -135,8 +178,8 @@ static void scs_write_pos(uint8_t id, uint16_t pos, uint16_t time, uint16_t spee
     buf[1] = 0xFF;
     buf[2] = id;
     buf[3] = 9;   /* Length: 6 data bytes + 1 MemAddr + 1 Fun + 1 Checksum */
-    buf[4] = 0x03;/* INST_WRITE */
-    buf[5] = 42;  /* SCSCL_GOAL_POSITION_L */
+    buf[4] = SCS_INST_WRITE;
+    buf[5] = SCSCL_GOAL_POSITION_L;
     buf[6] = (uint8_t)((pos >> 8) & 0xFF);
     buf[7] = (uint8_t)(pos & 0xFF);
     buf[8] = (uint8_t)((time >> 8) & 0xFF);
@@ -150,7 +193,6 @@ static void scs_write_pos(uint8_t id, uint16_t pos, uint16_t time, uint16_t spee
     }
     buf[12] = (uint8_t)(~sum);
 
-    /* Send packet asynchronously; no blocking */
     uart_write_bytes(SCS_UART_NUM, (const char *)buf, sizeof(buf));
 }
 
@@ -165,12 +207,133 @@ static void scs_set_torque(uint8_t id, bool enable)
     buf[1] = 0xFF;
     buf[2] = id;
     buf[3] = 4;   /* Length */
-    buf[4] = 0x03;/* INST_WRITE */
-    buf[5] = 40;  /* SCSCL_TORQUE_ENABLE */
+    buf[4] = SCS_INST_WRITE;
+    buf[5] = SCSCL_TORQUE_ENABLE;
     buf[6] = enable ? 1 : 0;
-    buf[7] = (uint8_t)(~(id + 4 + 0x03 + 40 + (enable ? 1 : 0)));
+    buf[7] = (uint8_t)(~(id + 4 + SCS_INST_WRITE + SCSCL_TORQUE_ENABLE + (enable ? 1 : 0)));
 
     uart_write_bytes(SCS_UART_NUM, (const char *)buf, sizeof(buf));
+}
+
+/* Read SCSCL feedback registers 56..70 (position, load, current). Returns true on valid reply. */
+static bool scs_read_feedback(uint8_t id, int *pos_out, int *load_abs_out, int *current_abs_out)
+{
+    if (!s_servos_ready || !s_py32_dev) {
+        return false;
+    }
+
+    uint8_t req[8];
+    req[0] = 0xFF;
+    req[1] = 0xFF;
+    req[2] = id;
+    req[3] = 4;
+    req[4] = SCS_INST_READ;
+    req[5] = SCSCL_PRESENT_POS_L;
+    req[6] = SCSCL_FEEDBACK_LEN;
+    req[7] = (uint8_t)(~(id + 4 + SCS_INST_READ + SCSCL_PRESENT_POS_L + SCSCL_FEEDBACK_LEN));
+
+    uart_flush_input(SCS_UART_NUM);
+    uart_write_bytes(SCS_UART_NUM, (const char *)req, sizeof(req));
+    uart_wait_tx_done(SCS_UART_NUM, pdMS_TO_TICKS(10));
+
+    /* Read up to 48 bytes (covers optional 8-byte half-duplex TX echo + 21-byte reply). */
+    uint8_t rx[48];
+    int total = 0;
+    int64_t deadline = esp_timer_get_time() + 12000; /* 12 ms */
+    while (total < (int)sizeof(rx) && esp_timer_get_time() < deadline) {
+        int n = uart_read_bytes(SCS_UART_NUM, rx + total, sizeof(rx) - total, pdMS_TO_TICKS(2));
+        if (n > 0) {
+            total += n;
+            /* Stop early once a complete status frame is in the buffer. */
+            if (total >= 6 + SCSCL_FEEDBACK_LEN) {
+                for (int i = 0; i <= total - (6 + SCSCL_FEEDBACK_LEN); i++) {
+                    if (rx[i] == 0xFF && rx[i + 1] == 0xFF && rx[i + 2] == id &&
+                        rx[i + 3] == SCSCL_FEEDBACK_LEN + 2) {
+                        uint8_t sum = 0;
+                        for (int k = 2; k < 5 + SCSCL_FEEDBACK_LEN; k++) {
+                            sum += rx[i + k];
+                        }
+                        if ((uint8_t)(~sum) == rx[i + 5 + SCSCL_FEEDBACK_LEN]) {
+                            const uint8_t *m = &rx[i + 5];
+                            int pos = ((int)m[0] << 8) | m[1];
+                            int load = ((int)m[4] << 8) | m[5];
+                            int cur = ((int)m[13] << 8) | m[14];
+                            if (pos < 0 || pos > 1000) {
+                                return false;
+                            }
+                            *pos_out = pos;
+                            *load_abs_out = load & 0x3FF;     /* bit 10 is direction sign */
+                            *current_abs_out = cur & 0x7FFF;  /* bit 15 is direction sign */
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static void pitch_stall_reset(void)
+{
+    s_pitch_stall.valid = false;
+    s_pitch_stall.last_dir = 0;
+    s_pitch_stall.confirm_count = 0;
+}
+
+/* Check pitch servo feedback for mechanical stall; returns true if stalled and held in place. */
+static bool pitch_check_stall(int target_raw_pos)
+{
+    int current_pos = 0, load_abs = 0, current_abs = 0;
+    if (!scs_read_feedback(SERVO_ID_PITCH, &current_pos, &load_abs, &current_abs)) {
+        pitch_stall_reset();
+        return false;
+    }
+
+    int target_delta = target_raw_pos - current_pos;
+    if (abs(target_delta) < STALL_MIN_TARGET_DELTA_RAW) {
+        pitch_stall_reset();
+        return false;
+    }
+
+    int dir = target_delta > 0 ? 1 : -1;
+    if (s_pitch_stall.valid && dir == s_pitch_stall.last_dir) {
+        int pos_delta = abs(current_pos - s_pitch_stall.last_pos);
+        bool stuck = pos_delta <= STALL_MAX_POS_DELTA_RAW;
+        bool cur_spike = current_abs >= STALL_CURRENT_ABS_THRESH ||
+                         (current_abs - s_pitch_stall.last_current_abs) >= STALL_CURRENT_RISE_THRESH;
+        bool load_spike = load_abs >= STALL_LOAD_ABS_THRESH ||
+                          (load_abs - s_pitch_stall.last_load_abs) >= STALL_LOAD_RISE_THRESH;
+        if (stuck && (cur_spike || load_spike)) {
+            s_pitch_stall.confirm_count++;
+        } else if (pos_delta > STALL_MAX_POS_DELTA_RAW) {
+            s_pitch_stall.confirm_count = 0;
+        }
+    } else {
+        s_pitch_stall.confirm_count = 0;
+    }
+
+    s_pitch_stall.last_pos = current_pos;
+    s_pitch_stall.last_current_abs = current_abs;
+    s_pitch_stall.last_load_abs = load_abs;
+    s_pitch_stall.last_dir = dir;
+    s_pitch_stall.valid = true;
+
+    if (s_pitch_stall.confirm_count < STALL_CONFIRM_SAMPLES) {
+        return false;
+    }
+
+    if (dir > 0 && current_pos < s_pitch_stall.runtime_max) {
+        s_pitch_stall.runtime_max = current_pos;
+    } else if (dir < 0 && current_pos > s_pitch_stall.runtime_min) {
+        s_pitch_stall.runtime_min = current_pos;
+    }
+    pitch_stall_reset();
+    scs_write_pos(SERVO_ID_PITCH, (uint16_t)current_pos, 20, 0);
+    ESP_LOGW(TAG, "Pitch stall detected at raw=%d (dir=%d, cur=%d, load=%d); clamped to [%d, %d]",
+             current_pos, dir, current_abs, load_abs,
+             s_pitch_stall.runtime_min, s_pitch_stall.runtime_max);
+    return true;
 }
 
 /* -------------------------------------------------------------------------
@@ -188,13 +351,37 @@ static esp_err_t py32_write_reg(uint8_t reg, const uint8_t *data, size_t len)
     }
     buf[0] = reg;
     memcpy(buf + 1, data, len);
-    return i2c_master_transmit(s_py32_dev, buf, len + 1, 20);
+    return i2c_master_transmit(s_py32_dev, buf, len + 1, 50);
 }
 
 static esp_err_t py32_write_reg8(uint8_t reg, uint8_t val)
 {
     return py32_write_reg(reg, &val, 1);
 }
+
+static bool py32_read_reg8(uint8_t reg, uint8_t *val_out)
+{
+    if (!s_py32_dev) {
+        return false;
+    }
+    return i2c_master_transmit_receive(s_py32_dev, &reg, 1, val_out, 1, 50) == ESP_OK;
+}
+
+static void py32_set_bit(uint8_t reg, uint8_t mask, bool high)
+{
+    uint8_t val = 0;
+    if (!py32_read_reg8(reg, &val)) {
+        val = 0;
+    }
+    if (high) {
+        val |= mask;
+    } else {
+        val &= (uint8_t)(~mask);
+    }
+    py32_write_reg8(reg, val);
+}
+
+static void stackchan_set_leds_rgb(uint8_t r, uint8_t g, uint8_t b);
 
 static void py32_init(i2c_master_bus_handle_t bus)
 {
@@ -210,29 +397,46 @@ static void py32_init(i2c_master_bus_handle_t bus)
         return;
     }
 
-    /* Probe device with a quick write */
-    uint8_t dummy = 0;
-    if (i2c_master_transmit(s_py32_dev, &dummy, 1, 30) != ESP_OK) {
-        ESP_LOGI(TAG, "PY32 base not responding at 0x%02X (standalone CoreS3 or custom wiring)", PY32_I2C_ADDR);
+    /* PY32 MCU on the robot base may boot slowly; retry version read for ~1.2 s (as M5Stack does). */
+    uint8_t version = 0;
+    bool found = false;
+    int64_t deadline = esp_timer_get_time() + (int64_t)PY32_BOOT_TIMEOUT_MS * 1000;
+    while (true) {
+        if (py32_read_reg8(PY32_REG_VERSION, &version) && version != 0x00 && version != 0xFF) {
+            found = true;
+            break;
+        }
+        if (esp_timer_get_time() >= deadline) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(PY32_BOOT_RETRY_MS));
+    }
+
+    if (!found) {
+        ESP_LOGI(TAG, "PY32 base not responding at 0x%02X after %d ms (standalone CoreS3)",
+                 PY32_I2C_ADDR, PY32_BOOT_TIMEOUT_MS);
         i2c_master_bus_rm_device(s_py32_dev);
         s_py32_dev = NULL;
         return;
     }
 
     /* Configure Pin 0 (VM_EN - Servo motor power) as output, pull-up, High */
-    py32_write_reg8(PY32_REG_GPIO_M_L, 0x01);  /* Pin 0 output */
-    py32_write_reg8(PY32_REG_GPIO_PU_L, 0x01); /* Pull-up */
-    py32_write_reg8(PY32_REG_GPIO_O_L, 0x01);  /* Set High -> enable servo power */
+    py32_set_bit(PY32_REG_GPIO_M_L, 0x01, true);   /* Pin 0 output */
+    py32_set_bit(PY32_REG_GPIO_PU_L, 0x01, true);  /* Pull-up */
+    py32_set_bit(PY32_REG_GPIO_O_L, 0x01, true);   /* High -> enable servo power */
+    vTaskDelay(pdMS_TO_TICKS(200));
 
     /* Configure Pin 13 (RGB LED) as output, pull-up, push-pull */
-    py32_write_reg8(PY32_REG_GPIO_M_H, 0x20);  /* Pin 13 (bit 5 of high reg) */
-    py32_write_reg8(PY32_REG_GPIO_PU_H, 0x20);
-    py32_write_reg8(PY32_REG_GPIO_DRV_H, 0x00);/* Push-pull */
+    py32_set_bit(PY32_REG_GPIO_M_H, 0x20, true);   /* Pin 13 (bit 5 of high reg) */
+    py32_set_bit(PY32_REG_GPIO_PU_H, 0x20, true);
+    py32_set_bit(PY32_REG_GPIO_DRV_H, 0x20, false);/* Push-pull */
 
-    /* Set LED count to 12 */
+    /* Set LED count to 12 and clear */
     py32_write_reg8(PY32_REG_LED_CFG, PY32_LED_COUNT & 0x3F);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    stackchan_set_leds_rgb(0, 0, 0);
 
-    ESP_LOGI(TAG, "PY32 base IO expander initialized (Servo power enabled, 12 LEDs ready)");
+    ESP_LOGI(TAG, "PY32 base IO expander initialized (ver=0x%02X, servo power on, 12 LEDs ready)", version);
 }
 
 static void stackchan_set_leds_rgb(uint8_t r, uint8_t g, uint8_t b)
@@ -250,99 +454,6 @@ static void stackchan_set_leds_rgb(uint8_t r, uint8_t g, uint8_t b)
     py32_write_reg(PY32_REG_LED_RAM_START, ram, sizeof(ram));
     /* Trigger refresh: bit 6 of REG_LED_CFG */
     py32_write_reg8(PY32_REG_LED_CFG, (PY32_LED_COUNT & 0x3F) | (1 << 6));
-}
-
-/* -------------------------------------------------------------------------
- * R2-D2 Interactive Sound Synthesizer
- * ------------------------------------------------------------------------- */
-
-typedef enum {
-    SOUND_WAKE,
-    SOUND_THINK,
-    SOUND_CHATTER,
-    SOUND_SLEEP,
-} stackchan_sound_t;
-
-static void stackchan_play_tone(float freq_start, float freq_end, int duration_ms, float volume)
-{
-    if (!s_spk || !muse_settings_speaker_on()) {
-        return;
-    }
-    int total_samples = MUSE_AUDIO_RATE * duration_ms / 1000;
-    if (total_samples <= 0) {
-        return;
-    }
-
-    int16_t buf[128];
-    float phase = 0.0f;
-    int remaining = total_samples;
-    int sample_idx = 0;
-
-    while (remaining > 0) {
-        if (!muse_settings_speaker_on()) {
-            break;
-        }
-        int chunk = remaining > 128 ? 128 : remaining;
-        for (int i = 0; i < chunk; i++) {
-            float progress = (float)sample_idx / (float)total_samples;
-            float f = freq_start + (freq_end - freq_start) * progress;
-            phase += 2.0f * (float)M_PI * f / MUSE_AUDIO_RATE;
-            float env = 1.0f;
-            if (progress < 0.12f) {
-                env = progress / 0.12f;
-            } else if (progress > 0.85f) {
-                env = (1.0f - progress) / 0.15f;
-            }
-            /* Add subtle 2nd and 3rd harmonics for an expressive R2-D2 synth tone */
-            float s = sinf(phase) + 0.22f * sinf(2.0f * phase) + 0.10f * sinf(3.0f * phase);
-            buf[i] = (int16_t)(s * env * volume * 9500.0f);
-            sample_idx++;
-        }
-        muse_audio_write(buf, chunk);
-        remaining -= chunk;
-    }
-}
-
-static void stackchan_play_sound(stackchan_sound_t sound)
-{
-    if (!s_spk || !muse_settings_speaker_on()) {
-        return;
-    }
-
-    switch (sound) {
-    case SOUND_WAKE:
-        /* Cheerful rising double-chirp */
-        stackchan_play_tone(950.0f, 1750.0f, 65, 0.7f);
-        vTaskDelay(pdMS_TO_TICKS(15));
-        stackchan_play_tone(1750.0f, 2600.0f, 85, 0.85f);
-        break;
-
-    case SOUND_THINK:
-        /* Curious robotic warble / sweep */
-        stackchan_play_tone(1400.0f, 2100.0f, 50, 0.65f);
-        stackchan_play_tone(2100.0f, 1600.0f, 55, 0.65f);
-        vTaskDelay(pdMS_TO_TICKS(10));
-        stackchan_play_tone(2400.0f, 2400.0f, 40, 0.75f);
-        break;
-
-    case SOUND_CHATTER:
-        /* Playful conversational droid phrase */
-        stackchan_play_tone(1250.0f, 1850.0f, 40, 0.7f);
-        vTaskDelay(pdMS_TO_TICKS(12));
-        stackchan_play_tone(2300.0f, 1950.0f, 50, 0.75f);
-        vTaskDelay(pdMS_TO_TICKS(12));
-        stackchan_play_tone(1700.0f, 2750.0f, 60, 0.8f);
-        vTaskDelay(pdMS_TO_TICKS(15));
-        stackchan_play_tone(2100.0f, 1450.0f, 50, 0.65f);
-        break;
-
-    case SOUND_SLEEP:
-        /* Gentle descending droid sigh */
-        stackchan_play_tone(1800.0f, 1200.0f, 75, 0.55f);
-        vTaskDelay(pdMS_TO_TICKS(15));
-        stackchan_play_tone(1100.0f, 650.0f, 95, 0.45f);
-        break;
-    }
 }
 
 /* -------------------------------------------------------------------------
@@ -381,7 +492,7 @@ static void stackchan_motion_task(void *arg)
         float level = muse_state_level();
         float t = (float)(esp_timer_get_time() % 31415926) / 1000000.0f;
 
-        /* Check battery power periodically every 50 ticks (2 seconds) */
+        /* Check battery power */
         muse_power_t power = muse_state_power();
         bool on_battery = !power.usb;
         bool low_battery = on_battery && ((power.battery_pct >= 0 && power.battery_pct <= 20) ||
@@ -394,28 +505,19 @@ static void stackchan_motion_task(void *arg)
             scs_set_torque(SERVO_ID_YAW, false);
             scs_set_torque(SERVO_ID_PITCH, false);
             stackchan_set_leds_rgb(0, 0, 0);
+            pitch_stall_reset();
             torque_active = false;
         }
 
         if (mode != prev_mode) {
             ESP_LOGD(TAG, "Mode changed: %d -> %d", prev_mode, mode);
 
-            /* Interactive R2-D2 sound effects (respecting Speaker On/Off switch) */
-            if (mode == MUSE_MODE_LISTENING && prev_mode == MUSE_MODE_IDLE) {
-                stackchan_play_sound(SOUND_WAKE);
-            } else if (mode == MUSE_MODE_THINKING) {
-                stackchan_play_sound(SOUND_THINK);
-            } else if (mode == MUSE_MODE_SPEAKING) {
-                stackchan_play_sound(SOUND_CHATTER);
-            } else if (mode == MUSE_MODE_IDLE && prev_mode != MUSE_MODE_BOOT) {
-                stackchan_play_sound(SOUND_SLEEP);
-            }
-
             /* Re-enable torque when leaving idle into an active state */
             if (mode != MUSE_MODE_IDLE && mode != MUSE_MODE_OFF && !low_battery) {
                 if (!torque_active) {
                     scs_set_torque(SERVO_ID_YAW, true);
                     scs_set_torque(SERVO_ID_PITCH, true);
+                    pitch_stall_reset();
                     torque_active = true;
                 }
             }
@@ -444,6 +546,7 @@ static void stackchan_motion_task(void *arg)
             if (idle_settle_ticks > 35 && torque_active) {
                 scs_set_torque(SERVO_ID_YAW, false);
                 scs_set_torque(SERVO_ID_PITCH, false);
+                pitch_stall_reset();
                 torque_active = false;
                 stackchan_set_leds_rgb(0, 0, 0); /* LEDs off in idle saves ~80mA */
             }
@@ -453,10 +556,11 @@ static void stackchan_motion_task(void *arg)
                 idle_settle_ticks = 0;
                 scs_set_torque(SERVO_ID_YAW, true);
                 scs_set_torque(SERVO_ID_PITCH, true);
+                pitch_stall_reset();
                 torque_active = true;
                 int glance = (tick / 750 % 2 == 0) ? 55 : -55;
                 target_yaw = YAW_CENTER + glance;
-                target_pitch = PITCH_CENTER - 15;
+                target_pitch = PITCH_CENTER + 15;
             }
             break;
         }
@@ -466,12 +570,12 @@ static void stackchan_motion_task(void *arg)
                 stackchan_set_leds_rgb(0, 0, 0);
                 break;
             }
-            /* Attentive posture: tilt head slightly forward/up towards user */
+            /* Attentive posture: tilt head slightly up towards user (higher raw = tilt up) */
             float attentive_nod = sinf(t * 2.5f) * 6.0f;
-            target_pitch = PITCH_CENTER - 35 + (int)attentive_nod;
+            target_pitch = PITCH_CENTER + 25 + (int)attentive_nod;
             target_yaw = YAW_CENTER;
 
-            /* Soft glowing blue LEDs indicating active listening (energy conserved) */
+            /* Soft glowing blue LEDs indicating active listening */
             float pulse = 0.6f + 0.4f * sinf(t * 3.5f);
             stackchan_set_leds_rgb(0, (uint8_t)(25 * pulse), (uint8_t)(90 * pulse));
             break;
@@ -484,11 +588,11 @@ static void stackchan_motion_task(void *arg)
             }
             /* Curious tilted posture while reasoning / thinking */
             float tilt = sinf(t * 2.8f) * 25.0f;
-            float nod = cosf(t * 2.8f) * 15.0f;
+            float nod = cosf(t * 2.8f) * 12.0f;
             target_yaw = YAW_CENTER + (int)tilt;
-            target_pitch = PITCH_CENTER - 15 + (int)nod;
+            target_pitch = PITCH_CENTER + 20 + (int)nod;
 
-            /* Soft purple / magenta shimmer (energy conserved) */
+            /* Soft purple / magenta shimmer */
             float pulse = 0.5f + 0.5f * sinf(t * 4.0f);
             stackchan_set_leds_rgb((uint8_t)(70 * pulse), (uint8_t)(15 * pulse), (uint8_t)(75 * pulse));
             break;
@@ -500,12 +604,12 @@ static void stackchan_motion_task(void *arg)
                 break;
             }
             /* Expressive conversational micro-movements synced with voice level */
-            float nod = sinf(t * 7.5f) * (14.0f + 35.0f * level);
+            float nod = sinf(t * 7.5f) * (10.0f + 22.0f * level);
             float tilt = sinf(t * 3.2f) * (12.0f + 28.0f * level);
-            target_pitch = PITCH_CENTER + (int)nod;
+            target_pitch = PITCH_CENTER + 10 + (int)nod;
             target_yaw = YAW_CENTER + (int)tilt;
 
-            /* Cheerful friendly turquoise LEDs reacting to speech level (energy conserved) */
+            /* Cheerful friendly turquoise LEDs reacting to speech level */
             uint8_t brightness = (uint8_t)(35 + 75.0f * level);
             stackchan_set_leds_rgb(0, brightness, (uint8_t)(brightness * 0.75f));
             break;
@@ -517,6 +621,7 @@ static void stackchan_motion_task(void *arg)
             stackchan_set_leds_rgb(0, 0, 0);
             scs_set_torque(SERVO_ID_YAW, false);
             scs_set_torque(SERVO_ID_PITCH, false);
+            pitch_stall_reset();
             torque_active = false;
             break;
         }
@@ -528,14 +633,16 @@ static void stackchan_motion_task(void *arg)
             break;
         }
 
-        /* Apply safety clamps */
+        /* Apply safety clamps (including runtime pitch stall limits) */
         target_yaw = clamp_int(target_yaw, YAW_MIN, YAW_MAX);
-        target_pitch = clamp_int(target_pitch, PITCH_MIN, PITCH_MAX);
+        target_pitch = clamp_int(target_pitch, s_pitch_stall.runtime_min, s_pitch_stall.runtime_max);
 
         /* Update servo positions smoothly only when torque is active and not low battery */
         if (torque_active && !low_battery && (tick % 2 == 0)) {
             scs_write_pos(SERVO_ID_YAW, (uint16_t)target_yaw, 35, 0);
-            scs_write_pos(SERVO_ID_PITCH, (uint16_t)target_pitch, 35, 0);
+            if (!pitch_check_stall(target_pitch)) {
+                scs_write_pos(SERVO_ID_PITCH, (uint16_t)target_pitch, 35, 0);
+            }
         }
     }
 }
@@ -557,10 +664,10 @@ static esp_err_t init(void)
         (void)muse_pmu_set_key_shutdown(true);
     }
 
-    /* Initialize PY32L020 Base IO Expander & WS2812C LEDs */
+    /* Initialize PY32L020 Base IO Expander & WS2812C LEDs (with boot retry) */
     py32_init(bsp_i2c_get_handle());
 
-    /* Initialize Servos UART (1 Mbps) */
+    /* Initialize Servos UART (1 Mbps, GPIO 6 TX / GPIO 7 RX) */
     scs_uart_init();
 
     /* Spawn background motion & LED task */
