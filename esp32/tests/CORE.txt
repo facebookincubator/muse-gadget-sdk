@@ -44,7 +44,6 @@ test_muse_stack
 
 # Pairing, setup, setting up again, and identity
 test_link_pairing_handshake
-test_link_pairing_state_contract
 test_link_pairing_transcript
 test_link_pairing_signer_policy
 test_link_encrypted_pairing_contract

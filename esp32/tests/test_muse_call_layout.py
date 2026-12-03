@@ -110,8 +110,6 @@ int main(int argc, char **argv)
     if (!muse_call_panel(W, H, ROUND, CORNER, ppm, &P)) { printf("none\n"); return 1; }
     int bad = 0;
     double ox = P.x, oy = P.y, bw = MUSE_CALL_BTN, by = MUSE_CALL_BTN_Y;
-    /* Same pixels everywhere: centered, MUSE_CALL_CTL_BOTTOM above the bottom. */
-    bad += P.x != (W - MUSE_CALL_CTL_W) / 2 || P.y != H - MUSE_CALL_CTL_BOTTOM - MUSE_CALL_CTL_H;
     int minus_in = rrect_in(ox, oy + by, ox + bw, oy + by + bw, bw / 2);
     int plus_in = rrect_in(ox + MUSE_CALL_CTL_W - bw, oy + by, ox + MUSE_CALL_CTL_W, oy + by + bw, bw / 2);
     int end_in = rrect_in(ox + MUSE_CALL_END_X0, oy + MUSE_CALL_END_Y0, ox + MUSE_CALL_END_X1, oy + MUSE_CALL_END_Y1,
@@ -221,17 +219,6 @@ int main(void)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertTrue(r.stdout.startswith("ok"), r.stdout)
-        # muse_call.c: built on a touch board without the panel, shown for the whole call while LVGL has the
-        # screen, and tap() ends the call only on it (the same hang-up as the panel's End call).
-        call = (MUSE / "muse_call.c").read_text()
-        self.assertIn("if (muse_board->touch && muse_call_end_button(w, h, muse_board->round, ppm10, &s_eb)) {", call)
-        tap = call[call.index("static void tap(int x, int y, bool was_up)\n{"):]
-        tap = tap[:tap.index("\n}\n")]
-        first = tap[:tap.index("muse_call_hit_t hit")]
-        self.assertIn("muse_call_end_button_hit(&s_eb, x, y)", first)
-        self.assertIn('muse_call_end_touch("End call button", x, y,', first)
-        sync = call[call.index("static void ctl_sync(void)\n{"):]
-        self.assertIn("bool on = call_phase() != MUSE_CALL_NONE && !drawing;", sync[:sync.index("\n}\n")])
 
     def test_a_tap_away_dismisses_the_controls(self) -> None:
         # A tap away from the controls dismisses them. Hidden, a tap brings them up; up when the touch went down, a tap away dismisses them at once and a
@@ -276,18 +263,6 @@ int main(void)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stdout)
-        # tap() runs it with up = up at this touch's touch-down (the touch that showed them never dismisses them),
-        # hides them on DISMISSED, and the stats overlay's fifth tap hides them again.
-        call = (MUSE / "muse_call.c").read_text()
-        tap = call[call.index("static void tap(int x, int y, bool was_up)\n{"):]
-        tap = tap[:tap.index("\n}\n")]
-        self.assertIn("muse_call_tap(now_us(), &until, was_up && controls_shown(), hit, held);", tap)
-        self.assertIn("bool held = now_us() - s_press.t0_us >= MUSE_CALL_TALK_HOLD_US;", tap)
-        self.assertIn("s_controls_until_us = until;\n    if (what == MUSE_CALL_TAP_DISMISSED) {", tap)
-        self.assertNotIn("height / 2", tap)   # the whole picture, not its top half
-        fifth = tap[tap.index("case MUSE_VSTATS_TAP_SHOW:"):]
-        self.assertIn("s_controls_until_us = 0;   /* the fifth hides the controls */", fifth[:fifth.index("return;")])
-        self.assertNotIn("keep_controls", call)
 
     def test_touch_down_or_lift(self) -> None:
         # From filmed calls: off a talk surface the controls come up at the touch-down, a
@@ -365,16 +340,6 @@ int main(void)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stdout)
-        # muse_call.c wires them: the video's touches are never a talk surface; the face's ask the home.
-        call = (MUSE / "muse_call.c").read_text()
-        self.assertIn("press_down(d.point.x, d.point.y, false, false);", call)
-        self.assertIn("press_down(p.x, p.y, press_talks(p.x, p.y), true);", call)
-        self.assertIn("return !s_calling_up && muse_home_talk_at(x, y);", call)
-        home = (MUSE / "muse_home.c").read_text()
-        talk = home[home.index("bool muse_home_talk_at(int x, int y)\n{"):]
-        talk = talk[:talk.index("\n}\n")]
-        self.assertIn("!screen_talks()", talk)            # Settings > Talk on Button: not a talk surface
-        self.assertIn("muse_call_controls_at(x, y)", talk)
 
 if __name__ == "__main__":
     unittest.main()

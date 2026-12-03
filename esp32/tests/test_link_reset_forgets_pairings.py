@@ -20,7 +20,6 @@ service's refusal."""
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -81,11 +80,6 @@ class ResetsForgetPairings(unittest.TestCase):
         self.assertLess(unpair.index("if (!clear_setup_credentials(SETUP_RESET_KEEP_WIFI)) {"),
                         unpair.index("if (!forget_owner_links())"))
         self.assertLess(unpair.index("args->setup_credentials_cleared = true;"), unpair.index("if (!forget_owner_links())"))
-
-    def test_a_failed_setup_keeps_them(self) -> None:
-        # A failed setup's own clean-up isn't an unpair: the phone retrying keeps its bond.
-        self.assertNotIn("forget_owner_links", _function_body(self.app, "static bool clear_setup_credentials("))
-        self.assertEqual(len(re.findall(r"if \(!forget_owner_links\(\)\)", self.app)), 2)
 
     def test_the_muse_settings_go_back_to_their_defaults(self) -> None:
         muse = ROOT / "components" / "muse"

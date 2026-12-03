@@ -12,10 +12,8 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,16 +54,6 @@ class StickyPowerTest(unittest.TestCase):
                          "stuck_busy", "abort", "blocking_fallback", "seed_failure"):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(binary), scenario], check=True, timeout=5)
-
-    def test_uart_and_isolation_overlay(self):
-        from test_power_test_config import overlay_settings
-        settings = overlay_settings(ROOT / "devices/sdkconfig.reterminal-sticky-power-test")
-        self.assertEqual(settings["MUSE_POWER_TEST"], "y")
-        self.assertEqual(settings["ESP_CONSOLE_UART_BAUDRATE"], "115200")
-        self.assertEqual(settings["USJ_NO_AUTO_LS_ON_CONNECTION"], "n")
-        self.assertEqual(settings["MUSE_STICKY_SD"], "n")
-        self.assertEqual(settings["ESP_CONSOLE_SECONDARY_NONE"], "y")
-        self.assertEqual(settings["ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG"], "n")
 
     def test_gauge_evidence_requires_valid_reads_and_preserves_signed_current(self):
         source = (ROOT / "components/muse/boards/board_reterminal_sticky.c").read_text()

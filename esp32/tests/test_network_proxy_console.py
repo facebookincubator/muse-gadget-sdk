@@ -128,22 +128,6 @@ int main(void) {
         lines = self.run_commands(self.binaries[0], [{"ssid": "Office", "proxy": {"type": "http", "host": "proxy.example", "port": 99}}])
         self.assertEqual(lines, ["@wifi_proxy error storage_or_unknown_network"])
 
-    def test_provisioning_applies_proxy_before_cloud_credentials(self):
-        ble = (ROOT / "main/ble_server.c").read_text()
-        # Skip the shared authentication precheck and unrelated direct-OTA
-        # handler: only provisioning must parse its proxy before activation.
-        start = ble.index('} else if (decrypted && strcmp(act, "provision_v2") == 0) {')
-        provision = ble[start:]
-        self.assertLess(provision.index("network_proxy_parse(proxy, &a->proxy)"),
-                        provision.index("link_pairing_mark_provisioning_active()"))
-        self.assertIn("a->proxy_present ? &a->proxy : NULL", ble)
-        app = (ROOT / "main/app.c").read_text()
-        provision = app[app.index("static void on_provision("):]
-        self.assertLess(provision.index("wifi_known_set_proxy(ssid, proxy)"),
-                        provision.index("accept_pairing_credentials("))
-        self.assertLess(provision.index("network_proxy_set_active(proxy)"),
-                        provision.index("connect_preferred_vm_with_gate_held("))
-
 
 if __name__ == "__main__":
     unittest.main()

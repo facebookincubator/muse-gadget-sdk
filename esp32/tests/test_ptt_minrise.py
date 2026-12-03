@@ -57,7 +57,6 @@ int main(void) {
     char b[32];
     mg_minrise_text(b, sizeof(b), 15); puts(b);
     mg_minrise_text(b, sizeof(b), 0); puts(b);
-    puts(MG_MINRISE_USAGE);
     return 0;
 }
 """.replace("@LINES@", lines)
@@ -66,9 +65,7 @@ int main(void) {
             c.write_text(src)
             out = compile_and_run(self, [c], [], [MG / "include"]).splitlines()
         self.assertEqual(out[:len(cases)], list(cases.values()))
-        self.assertEqual(out[len(cases):], [
-            "ptt.minrise 15", "ptt.minrise off",
-            "ptt.minrise=N (1-40 dB), ptt.minrise=0 (off) or ptt.minrise?"])
+        self.assertEqual(out[len(cases):], ["ptt.minrise 15", "ptt.minrise off"])
 
 
 

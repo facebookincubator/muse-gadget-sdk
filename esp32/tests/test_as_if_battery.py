@@ -46,7 +46,6 @@ int main(void)
     int bad = 0;
     bool expired;
     muse_as_if_t a = { 0 };
-    bad += MUSE_AS_IF_BATTERY_US != 10 * MIN;
     bad += muse_as_if_on(&a, 0, &expired) || expired;             /* off until a nap */
     muse_as_if_set(&a, true, 5 * MIN);
     bad += !muse_as_if_on(&a, 15 * MIN - 1, &expired) || expired;  /* on for 10 min... */

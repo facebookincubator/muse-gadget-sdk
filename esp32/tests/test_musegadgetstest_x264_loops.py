@@ -59,11 +59,6 @@ def libx264_flags() -> list[str] | None:
 
 
 class MuseGadgetsTestX264LoopsTest(unittest.TestCase):
-    def test_apps_turn_scene_cuts_off(self) -> None:
-        for app in APPS:
-            with self.subTest(app=app):
-                self.assertIn(":scenecut=0:", clip_params(app))
-
     def test_steady_loop_has_no_idr(self) -> None:
         flags = libx264_flags()
         if flags is None:

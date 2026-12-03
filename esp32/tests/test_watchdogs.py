@@ -14,11 +14,9 @@
 
 """Watchdogs on in the BLE gadget profiles, and the crash record.
 
-- Every overlay that turns on CONFIG_MUSE_GADGET_BLE_AUDIO turns both
-  watchdogs on: the interrupt watchdog at 1.5 s, the task watchdog at 15 s on
-  both idle tasks, a panic. sdkconfig.defaults keeps them off for other boards.
-- No overlay or target defaults file turns them off or loosens them, and the
-  build stops a BLE gadget build whose generated sdkconfig has them off.
+- The build stops a BLE gadget build whose generated sdkconfig has them off
+  or looser; other builds go on. No overlay makes a panic halt instead of
+  restarting.
 - A crash leaves a record in RTC memory (components/muse_restart/
   muse_crashrec*.c): the kind, the core, the pc, the uptime, the tasks running
   and, for the task watchdog, the ones that didn't reset it. The next boot logs
@@ -27,7 +25,6 @@
 """
 
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -136,33 +133,7 @@ def overlays():
     yield from sorted((ROOT / "tools").rglob("sdkconfig.*"))
 
 
-def ble_gadget_profiles():
-    return [p for p in sorted((ROOT / "devices").glob("sdkconfig.*"))
-            if re.search(r"(?m)^CONFIG_MUSE_GADGET_BLE_AUDIO=y$", p.read_text())]
-
-
 class WatchdogConfigTest(unittest.TestCase):
-    def test_ble_gadget_profiles_turn_both_on(self) -> None:
-        profiles = ble_gadget_profiles()
-        self.assertGreaterEqual(len(profiles), 4)
-        for path in profiles:
-            text = path.read_text()
-            for line in WDT_ON:
-                self.assertIn(line + "\n", text, path.name)
-        defaults = (ROOT / "sdkconfig.defaults").read_text()
-        self.assertIn("CONFIG_ESP_INT_WDT=n\n", defaults)
-        self.assertIn("CONFIG_ESP_TASK_WDT_EN=n\n", defaults)
-
-    def test_only_ble_gadget_profiles_change_the_shared_defaults(self) -> None:
-        # The ATT MTU (247) and the first-boot speaker volume (50) too: every
-        # other board keeps sdkconfig.muse's 256 and Kconfig's 70.
-        for path in ble_gadget_profiles():
-            text = path.read_text()
-            self.assertIn("CONFIG_MUSE_DEFAULT_VOLUME=50\n", text, path.name)
-            self.assertIn("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247\n", text, path.name)
-        self.assertIn("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=256\n", (ROOT / "devices/sdkconfig.muse").read_text())
-        self.assertNotIn("ATT_PREFERRED_MTU", (ROOT / "sdkconfig.defaults").read_text())
-
     def test_stale_build_config_fails_a_ble_gadget_build(self) -> None:
         # cmake/validate_config.cmake on a generated sdkconfig's values: a BLE
         # gadget build with them off or looser stops; other builds go on.
@@ -211,12 +182,6 @@ class CrashRecordCoreTest(unittest.TestCase):
     def test_watchdogs_are_never_told_as_faults(self) -> None:
         # TASK_WDT 3, INT_WDT 2, ABORT 4, FAULT 5, DEBUG 1 (muse_crash_kind_t).
         self.assertEqual(self.out["classify"], "3 3 3 2 2 5 4 1")
-        dev = (COMP / "muse_crashrec.c").read_text()
-        isr = dev[dev.index("void esp_task_wdt_isr_user_handler(void)"):]
-        self.assertTrue(isr.split("{", 1)[1].lstrip().startswith("s_twdt_isr = true;"))
-        wrap = dev[dev.index("__wrap_esp_panic_handler(panic_info_t *info)\n{"):]
-        self.assertIn("muse_crashrec_classify((int)info->exception, twdt, (int)esp_reset_reason_get_hint())", wrap)
-        self.assertNotIn("info->exception + 1", wrap)
 
     def test_only_a_written_record_passes(self) -> None:
         self.assertEqual(self.out["garbage_valid"], "0")

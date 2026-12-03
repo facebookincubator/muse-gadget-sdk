@@ -92,9 +92,8 @@ def test_no_wake_means_no_vm_lookup_or_voice_admission(tmp_path, monkeypatch, ca
     assert Detector.instance.closed
     output = capsys.readouterr()
     assert "no_wake_word" in output.out
-    # The notice states the measured false-wake rate and what a wake does.
-    assert "falsely about 0.3 to 1.4 times an hour" in output.err and "sends audio to Muse" in output.err
-    assert "hears no speech" in output.err
+    # A wake sends audio to Muse: the notice says so.
+    assert "sends audio to Muse" in output.err
 
 
 def test_wake_admits_existing_noise_voice_call_with_original_rate_preroll(

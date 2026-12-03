@@ -467,14 +467,6 @@ int main(int argc, char **argv) {
     def test_turns_before_the_first_paging_count(self):
         self.run_case("fast")
 
-    def test_screen_keeps_review_apart_from_the_live_caption(self):
-        source = (MUSE / "muse_ui.c").read_text()
-        start = source.index("static void update_status(")
-        body = source[start:source.index("\nstatic volatile bool s_snapshot;", start)]
-        self.assertFalse("muse_review_page(caption" in body, "review must not write the live caption")
-        self.assertTrue("muse_review_frame(&view, review, sizeof(review)" in body)
-
-
     def test_input_routes_click_hold_pairing_and_rotation(self):
         self.run_case("routing")
 

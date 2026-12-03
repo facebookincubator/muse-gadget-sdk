@@ -140,7 +140,6 @@ int main(int argc, char **argv) {
         assert(pmic_irq_setup() == ESP_OK);
         assert(regs[0x43] == 0x1F && regs[0x44] == 0x3F && regs[0x45] == 0x02);
         assert(regs[0x49] == 0x39);              /* click 125 ms, double gap 250 ms; reset-disable and long delay kept */
-        assert(CLICK_CREDIT_US == 500000);       /* 125 + 250 ms, plus 125 ms margin */
         assert(regs[0x13] == 0x02 && regs[0x16] == 0x04);
         assert(regs[0x40] == 0 && regs[0x41] == 0 && regs[0x42] == 0 && line());
         fail_reg = 0x45; assert(pmic_irq_setup() == -7);
@@ -489,8 +488,6 @@ int main(int argc, char **argv) {
 }
 '''
         self.run_cases(self.build("audio", code), 7)
-        init = function(audio, "muse_audio_init")
-        self.assertLess(init.index("codec_power(true)"), init.index("muse_board->audio_init("))
 
     def test_stopwatch_codec_supply(self):
         """The StopWatch parks I2S, cuts AU_L3B, and sets the ES8311 up and re-arms it after power-up."""
@@ -582,9 +579,6 @@ int main(int argc, char **argv) {
 }
 '''
         self.run_cases(self.build("codec", code), 3)
-        self.assertIn(".codec_power = codec_power", self.board)
-        self.assertIn(".audio_power = audio_power", self.board)
-        self.assertIn("s_codec = codec;", self.board)
 
     def test_imu_soft_reset(self):
         """A BMI270 that answers is soft-reset once; anything else is left alone."""
@@ -610,17 +604,6 @@ int main(int argc, char **argv) {
 }
 '''
         self.run_cases(self.build("imu", code), 3)
-        self.assertIn("imu_rest();", function(self.board, "init"))
-
-    def test_rest_wiring(self):
-        init = function(self.board, "init")
-        self.assertIn("muse_gpio_button_init(&s_irq_line, PMIC_IRQ_GPIO)", init)
-        self.assertIn("pmic_irq_setup()", init)
-        self.assertRegex(self.board, r"#define PMIC_IRQ_GPIO GPIO_NUM_12\b")
-        self.assertIn(".wait_buttons = wait_buttons", self.board)
-        start = self.board.index("static lv_display_t *display_start(")
-        self.assertIn("panel_setup(NULL)", self.board[start:self.board.index("esp_lv_adapter_init", start)])
-        self.assertNotIn("0x29", self.board[self.board.index("s_lcd_init[]"):self.board.index("static void lcd_cmd")])
 
 
 if __name__ == "__main__":

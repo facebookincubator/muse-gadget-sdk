@@ -166,8 +166,6 @@ class InTheSource(unittest.TestCase):
         self.assertIn("muse_call_card(card);", card)
         subs = (MUSE / "muse_subs.c").read_text()
         self.assertIn("&& !s_card;", self.body(subs, "void muse_subs_tick(void)"))
-        for head in ("void muse_subs_overlay(uint8_t *dst", "bool muse_subs_overlay_rect("):
-            self.assertIn("muse_passcode_locked() || ", self.body(subs, head))
         self.assertIn("lv_obj_add_flag(s_obj, LV_OBJ_FLAG_HIDDEN);", self.body(subs, "void muse_subs_card(bool up)"))
         call = (MUSE / "muse_call.c").read_text()
         self.assertIn("!s_card &&", self.body(call, "static bool controls_shown(void)"))

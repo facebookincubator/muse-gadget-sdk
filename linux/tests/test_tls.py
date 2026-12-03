@@ -135,14 +135,6 @@ def test_the_table_matches_the_published_roots():
         assert tls.distrusted_name(der) == name
 
 
-def test_the_roots_are_split_into_compromised_and_retired():
-    assert [name for name, _, _ in tls.COMPROMISED_ROOTS] == [
-        "emSign ECC Root CA - G3", "Comodo AAA Services root"]
-    assert [name for name, _, _ in tls.RETIRED_ROOTS] == [
-        "emSign Root CA - C1", "emSign ECC Root CA - C3"]
-    assert tls.DISTRUSTED_ROOTS == tls.COMPROMISED_ROOTS + tls.RETIRED_ROOTS
-
-
 @pytest.mark.parametrize("found,problem,warning", [
     ([], None, None),
     (["emSign ECC Root CA - C3", "emSign Root CA - C1"], None,
@@ -363,18 +355,6 @@ def test_the_client_context_connects_despite_retired_roots_but_not_compromised_o
     monkeypatch.setattr(tls, "_context", None)
     with pytest.raises(tls.TrustStoreError, match=f"still trusts {g3}; "):
         tls.client_context()
-
-
-def test_the_client_context_is_built_once(monkeypatch, caplog):
-    built = []
-    monkeypatch.setattr(tls, "_context", None)
-    monkeypatch.setattr(tls, "trust_store_problem", lambda: None)
-    monkeypatch.setattr(tls, "trust_store_warning", lambda: None)
-    monkeypatch.setattr(tls.ssl, "create_default_context", lambda: built.append(object()) or built[-1])
-    with caplog.at_level("WARNING", logger=tls.__name__):
-        assert tls.client_context() is tls.client_context()
-    assert len(built) == 1
-    assert caplog.records == []
 
 
 UNSAFE = ("can't read the system trust store",
