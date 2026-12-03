@@ -2199,6 +2199,8 @@ static void finish_setup_reset_with_gate_held(void) {
     led_status_set_state(LED_STATE_UNPAIRED);
     ble_server_send_status("unpaired");
     link_pairing_reset();
+    // Again now the old session is gone: nothing it asked for after the first wipe stays for the next owner.
+    owner_data_forget("unpaired");
 }
 
 static bool reset_setup_with_gate_held(const char *source,

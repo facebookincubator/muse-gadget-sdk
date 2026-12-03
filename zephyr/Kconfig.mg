@@ -329,6 +329,7 @@ config MG_AUDIO_QUEUE
 
 config MG_CLIP_STORE
 	bool
+	default y if MG_AUDIO_QUEUE
 	default y if $(dt_nodelabel_enabled,audio_queue_partition)
 	default y if BOOTLOADER_MCUBOOT && $(dt_nodelabel_enabled,slot1_partition)
 	help

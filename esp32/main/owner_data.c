@@ -28,19 +28,22 @@
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+#include "mg_glue.h"
+#endif
 
 /* Partitions this image erases itself: the rest have an owner here (owner_data.h). */
 #if !CONFIG_MUSE_WASM_APPS
 #define WIPE_APPS 1    /* apps and files */
 #endif
-#if !CONFIG_MUSE_GADGET_BLE_AUDIO
-#define WIPE_QUEUE 1   /* mg_queue */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+#define QUEUE_OWNED 1  /* mg_ble wipes mg_queue, with or without the queue: asked from the wipe task, holding no lock */
+#else
+#define WIPE_QUEUE 1
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC && !CONFIG_MUSE_WASM_APPS
 #define FILES_AT_BOOT 1   /* the avatar may have files mounted: erased at boot, before it mounts them */
 #endif
-
-#if defined(WIPE_APPS) || defined(WIPE_QUEUE)
 
 static const char *TAG = "link.owner_data";
 
@@ -63,8 +66,11 @@ static const struct {
     {P_QUEUE, "mg_queue", (esp_partition_subtype_t)0x4D},   /* partitions_muse.csv */
 };
 
-static atomic_uint s_asked;                    /* partitions to erase, taken by the task */
+static atomic_uint s_asked;                    /* partitions to wipe, taken by the task */
 static atomic_flag s_running = ATOMIC_FLAG_INIT;
+#ifdef QUEUE_OWNED
+static const char *_Atomic s_why;              /* the last forget's, for the queue's log */
+#endif
 #ifdef FILES_AT_BOOT
 static atomic_bool s_files_busy;
 #endif
@@ -107,7 +113,6 @@ static bool apps_marked(void)
 }
 #endif
 
-#ifdef WIPE_QUEUE
 /* The clips' mark: how far they may reach, 0 clears it. */
 static bool mark_queue(uint32_t to)
 {
@@ -116,6 +121,7 @@ static bool mark_queue(uint32_t to)
     return commit(h, to ? nvs_set_u32(h, QUEUE_KEY, to) : nvs_erase_key(h, QUEUE_KEY));
 }
 
+#ifdef WIPE_QUEUE
 static bool queue_marked(void)
 {
     nvs_handle_t h;
@@ -164,15 +170,25 @@ static void wipe(unsigned asked, uint32_t *buf)
     unsigned wiped = 0, erased = 0;
     for (size_t i = 0; i < sizeof(k_parts) / sizeof(k_parts[0]); i++) {
         if (!(asked & k_parts[i].bit)) continue;
+#ifdef QUEUE_OWNED
+        if (k_parts[i].bit == P_QUEUE) {   /* its owner's wipe, which clears the mark when done */
+            if (mg_glue_queue_forget(atomic_load(&s_why))) {
+                wiped |= P_QUEUE;
+            } else {
+                ESP_LOGE(TAG, "the offline clips' wipe didn't start: the next boot does it");
+            }
+            continue;
+        }
+#endif
         const esp_partition_t *p = find(k_parts[i].bit);
         if (!p || erase(p, &erased, buf)) {
             wiped |= k_parts[i].bit;
+#ifdef FILES_AT_BOOT
+            if (k_parts[i].bit == P_FILES) atomic_store(&s_files_busy, false);   /* not before they're gone */
+#endif
         } else {
             ESP_LOGE(TAG, "\"%s\" not wiped: the next boot tries again", k_parts[i].label);
         }
-#ifdef FILES_AT_BOOT
-        if (k_parts[i].bit == P_FILES) atomic_store(&s_files_busy, false);
-#endif
     }
     /* The marks go only once everything they cover is blank. */
 #ifdef WIPE_APPS
@@ -208,14 +224,11 @@ static void start(unsigned ask)
     }
 }
 
-#endif
-
 void owner_data_forget(const char *why)
 {
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_forget_all();   /* its mark first, then apps and files through LittleFS */
 #endif
-#if defined(WIPE_APPS) || defined(WIPE_QUEUE)
     unsigned ask = 0;
 #ifdef WIPE_APPS
     if (find(P_APPS) || find(P_FILES)) {
@@ -227,24 +240,21 @@ void owner_data_forget(const char *why)
 #endif
     }
 #endif
-#ifdef WIPE_QUEUE
     const esp_partition_t *queue = find(P_QUEUE);
     if (queue) {
         if (!mark_queue((uint32_t)queue->size)) ESP_LOGW(TAG, "clips' wipe not recorded (%s)", why);
         ask |= P_QUEUE;
     }
-#endif
     if (!ask) return;
+#ifdef QUEUE_OWNED
+    atomic_store(&s_why, why);
+#endif
     ESP_LOGI(TAG, "wiping the last owner's partitions in the background (%s)", why);
     start(ask);
-#else
-    (void)why;
-#endif
 }
 
 void owner_data_resume(void)
 {
-#if defined(WIPE_APPS) || defined(WIPE_QUEUE)
     unsigned ask = 0;
 #ifdef WIPE_APPS
     if (apps_marked()) ask |= P_APPS | P_FILES;
@@ -258,7 +268,6 @@ void owner_data_resume(void)
 #endif
     ESP_LOGW(TAG, "a wipe the last run left unfinished starts again");
     start(ask);
-#endif
 }
 
 #ifdef FILES_AT_BOOT

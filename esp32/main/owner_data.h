@@ -37,10 +37,11 @@
  * the clips, so whichever image boots next finishes it before showing anything.
  * A partition this image keeps mounted is wiped by its owner: the apps' store
  * (muse_apps_forget_all()), the offline queue in a BLE audio build
- * (mg_glue_queue_forget(), with the passcode), and the avatar's files at the
- * next boot, before it mounts them. Any other is erased here on a low-priority
- * task, a sector at a time, skipping blank ones. A failure is logged and the
- * mark stays for the next boot. Never waits on flash.
+ * (mg_glue_queue_forget(), asked from the wipe task), and the avatar's files
+ * at the next boot, before it mounts them. Any other is erased here on a
+ * low-priority task, a sector at a time, skipping blank ones. A failure is
+ * logged and the mark stays for the next boot. Never waits on flash. Call it
+ * before the pairing's erase and again once the old session is gone.
  */
 void owner_data_forget(const char *why);
 

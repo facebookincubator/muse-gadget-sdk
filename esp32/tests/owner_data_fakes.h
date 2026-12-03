@@ -77,3 +77,4 @@ void vTaskDelete(TaskHandle_t task);
 void vTaskDelay(int ticks);
 
 void muse_apps_forget_all(void);
+bool mg_glue_queue_forget(const char *why);

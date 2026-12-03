@@ -52,7 +52,7 @@ static bool s_table_8mb;               /* partitions_muse_8mb.csv: no apps, file
 static const char *s_fail_label;       /* erasing this partition's second sector fails */
 static bool s_fail_stuck;              /* ... reports success but leaves the bytes */
 static bool s_task_fails;              /* xTaskCreate fails: a power cut before the erase, for the test */
-static unsigned s_tasks, s_apps_forgets;
+static unsigned s_tasks, s_apps_forgets, s_queue_forgets;
 static void (*s_on_erase)(const char *label);
 
 static struct part *part(const char *label) {
@@ -185,6 +185,7 @@ void vTaskDelete(TaskHandle_t task) { (void)task; }
 void vTaskDelay(int ticks) { assert(ticks > 0); }   /* the rest of the system runs between sectors */
 
 void muse_apps_forget_all(void) { s_apps_forgets++; }
+bool mg_glue_queue_forget(const char *why) { assert(why); s_queue_forgets++; return true; }
 
 /* ---- the previous owner's flash ---- */
 
@@ -202,7 +203,7 @@ static void owned(void) {
     }
     s_fail_label = NULL;
     s_fail_stuck = s_task_fails = s_table_8mb = false;
-    s_tasks = s_apps_forgets = 0;
+    s_tasks = s_apps_forgets = s_queue_forgets = 0;
     s_on_erase = NULL;
 }
 
@@ -243,7 +244,7 @@ static uint32_t queue_marked(void) {
 #define APPS_RAW 1
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-#define QUEUE_RAW 0  /* the offline queue wipes its clips */
+#define QUEUE_RAW 0  /* the offline queue wipes its clips, asked from the wipe task; the mark is its to clear */
 #else
 #define QUEUE_RAW 1
 #endif
@@ -275,9 +276,10 @@ static void a_reset_wipes_every_owner_partition(void) {
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW && !FILES_LATER);
     expect_wiped("mg_queue", QUEUE_RAW);
+    assert(s_queue_forgets == (QUEUE_RAW ? 0 : 1));
     others_kept();
     assert(apps_marked() == (bool)FILES_LATER);   /* kept until files go too */
-    assert(!queue_marked());
+    assert(queue_marked() == (QUEUE_RAW ? 0 : SIZE));
     printf("a reset wipes apps=%d files=%d mg_queue=%d, nothing else\n", blank("apps"), blank("files"),
            blank("mg_queue"));
 #if FILES_LATER
@@ -287,6 +289,16 @@ static void a_reset_wipes_every_owner_partition(void) {
     assert(blank("files") && !apps_marked() && !owner_data_files_busy());
     others_kept();
     printf("the next boot wipes files\n");
+    /* One that fails keeps them closed to the avatar for that boot, and the next boot tries again. */
+    owned();
+    owner_data_forget("BLE unpair");
+    s_fail_label = "files";
+    owner_data_resume();
+    assert(!blank("files") && apps_marked() && owner_data_files_busy());
+    s_fail_label = NULL;
+    owner_data_resume();
+    assert(blank("files") && !apps_marked() && !owner_data_files_busy());
+    printf("a failed files erase keeps them closed until a boot finishes it\n");
 #endif
 }
 
@@ -302,7 +314,7 @@ static void a_failed_erase_keeps_its_mark_for_the_next_boot(bool stuck) {
     others_kept();
     s_fail_label = NULL;
     owner_data_resume();
-    assert(blank(label) && !apps_marked() && !queue_marked());
+    assert(blank(label) && !apps_marked() && queue_marked() == (QUEUE_RAW ? 0 : SIZE));
 #if APPS_RAW
     assert(blank("files"));
 #endif
@@ -317,13 +329,14 @@ static void a_power_cut_before_the_erase_is_finished_at_boot(void) {
     assert(kept("apps") && kept("files") && kept("mg_queue"));
     /* What the next image reads, whichever it is: the apps' store's and the offline queue's marks. */
     assert(apps_marked() == (bool)APPS_RAW);
-    assert(queue_marked() == (QUEUE_RAW ? SIZE : 0));
+    assert(queue_marked() == SIZE);
     s_task_fails = false;
     owner_data_resume();
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
-    assert(!apps_marked() && !queue_marked());
+    /* With BLE audio the queue resumes its own wipe when it mounts: its mark stays for it. */
+    assert(!apps_marked() && queue_marked() == (QUEUE_RAW ? 0 : SIZE));
     others_kept();
     printf("a wipe a power cut stopped is finished at boot\n");
 }
@@ -355,7 +368,7 @@ static void a_table_without_them_has_nothing_to_wipe(void) {
     s_table_8mb = true;
     owner_data_forget("BLE unpair");
     owner_data_resume();
-    assert(s_tasks == 0 && !apps_marked() && !queue_marked());
+    assert(s_tasks == 0 && !apps_marked() && !queue_marked() && s_queue_forgets == 0);
     for (size_t i = 0; i < NPARTS; i++) assert(s_parts[i].erases == 0);
     printf("an 8 MB table: nothing to wipe\n");
 }

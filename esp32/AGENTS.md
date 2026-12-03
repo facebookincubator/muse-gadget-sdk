@@ -653,8 +653,9 @@ and the Muse server, VM and device token set by hand
 (`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
 files and offline clips on every build, with or without apps, the avatar or
 the queue (`main/owner_data.c`, `tests/test_owner_data.py`): marked in NVS
-before the pairing's erase, erased a sector at a time in the background, and
-finished by the next boot of whichever image if cut short. The factory-test service
+before the pairing's erase and asked again once the old session is gone,
+erased a sector at a time in the background, and finished by the next boot
+of whichever image if cut short. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
