@@ -102,7 +102,7 @@ Activate **ESP-IDF v6.0.3** and run the command for your board from `esp32/`.
 | Board | Build command | Legacy alias | Build directory |
 |---|---|---|---|
 | OSTB EchoEar-2ST | `tools/muse/board.sh build ostb-echoear-2st` | `echoear` | `build-muse-ostb-echoear-2st/` |
-| Espressif ESP-VoCat v1.2 | `tools/muse/board.sh build esp-vocat-1.2` | `vocat-1.2` | `build-muse-esp-vocat-1-2/` |
+| Espressif ESP-VoCat v1.2 | `tools/muse/board.sh build esp-vocat-1.2` | — | `build-muse-esp-vocat-1-2/` |
 
 Both builds target `esp32s3` and use the 16 MB `partitions_muse.csv` layout.
 The helper loads `sdkconfig.defaults`, then `devices/sdkconfig.muse`, then

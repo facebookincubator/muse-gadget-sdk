@@ -539,7 +539,7 @@ class SameConfiguration(unittest.TestCase):
         self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_echoear_compatibility_aliases_resolve_one_running_profile(self):
-        for name, key in (("Espressif ESP-VoCat v1.2", "vocat-1.2"), ("OSTB EchoEar-2ST", "echoear")):
+        for name, key in (("Espressif ESP-VoCat v1.2", "esp-vocat-1.2"), ("OSTB EchoEar-2ST", "echoear")):
             self.assertEqual(avatar.running_board({"board": name}), key)
 
     def test_profile_env_follows_board_sh(self):
