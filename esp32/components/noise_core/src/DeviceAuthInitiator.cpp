@@ -161,14 +161,14 @@ Status DeviceAuthInitiator::ReadMessage2(
     return Fail(
         Status::FailedPrecondition(), DeviceAuthFailureReason::NotProvisioned);
   }
-  // The server reserves the client-only chip binding field; a device
+  // The server reserves the client-only hardware binding field; a device
   // handshake never carries one.
   if (!decoded.has_attestation || decoded.attestation.empty() ||
       !decoded.has_vm_nonce ||
       decoded.vm_nonce.size() != kPrivateAuthNonceSize ||
       !decoded.has_vm_proof ||
       decoded.vm_proof.size() != kPrivateAuthProofSize ||
-      decoded.has_chip_binding) {
+      decoded.has_hardware_binding) {
     return Fail(Status::DataLoss(), DeviceAuthFailureReason::Malformed);
   }
 

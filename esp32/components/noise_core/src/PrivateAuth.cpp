@@ -251,13 +251,13 @@ Status CompareProofs(ConstByteSpan expected, ConstByteSpan proof) noexcept {
 
 Status ComputeProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ConstByteSpan proofKeyLabel,
     ConstByteSpan proofLabel,
     bool vmProof,
     ByteSpan proofOut) noexcept {
-  if (!IsValidInput(rvKey) || rvKey.size() != kPrivateAuthRvKeySize ||
+  if (!IsValidInput(unlockKey) || unlockKey.size() != kPrivateAuthUnlockKeySize ||
       !IsValidProofContext(context) || !IsValidOutput(proofOut) ||
       proofOut.size() != kPrivateAuthProofSize) {
     return Status::InvalidArgument();
@@ -278,7 +278,7 @@ Status ComputeProof(
         }};
   return ComputeLabeledMac(
       backend,
-      rvKey,
+      unlockKey,
       LiteralSpan(kKeyDerivationLabel),
       proofKeyLabel,
       Span<const ConstByteSpan>(inputs),
@@ -287,7 +287,7 @@ Status ComputeProof(
 
 Status VerifyProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ConstByteSpan proofKeyLabel,
     ConstByteSpan proofLabel,
@@ -300,7 +300,7 @@ Status VerifyProof(
   SecretArray<kPrivateAuthProofSize> expected;
   Status status = ComputeProof(
       backend,
-      rvKey,
+      unlockKey,
       context,
       proofKeyLabel,
       proofLabel,
@@ -313,7 +313,7 @@ Status VerifyProof(
 }
 
 // The VM proof binds `client_nonce || vm_nonce`; the client proof binds them
-// in the opposite order, like the RV construction.
+// in the opposite order, like the unlock proofs.
 Status ComputeDeviceProof(
     CryptoBackend& backend,
     ConstByteSpan deviceKey,
@@ -463,18 +463,18 @@ Status DecodePrivateAuthMessage2(
     }
     if (fieldNumber == 5) {
       // Preserve v2 recognition on parse failure so migration cannot treat a
-      // malformed chip binding as a legacy attestation payload.
+      // malformed hardware binding as a legacy attestation payload.
       if (wireType == kWireLengthDelimited) {
         decoded.has_recognized_v2_field = true;
       }
-      ConstByteSpan chipBinding;
-      if (wireType != kWireLengthDelimited || decoded.has_chip_binding ||
-          !reader.ReadLengthDelimited(chipBinding)) {
+      ConstByteSpan hardwareBinding;
+      if (wireType != kWireLengthDelimited || decoded.has_hardware_binding ||
+          !reader.ReadLengthDelimited(hardwareBinding)) {
         return dataLoss();
       }
-      ProtoReader nested(chipBinding);
-      bool hasClaimId = false;
-      bool hasOwnerNonce = false;
+      ProtoReader nested(hardwareBinding);
+      bool hasBindingId = false;
+      bool hasBindingNonce = false;
       while (!nested.empty()) {
         uint64_t nestedKey = 0;
         if (!nested.ReadVarint(nestedKey)) {
@@ -486,26 +486,26 @@ Status DecodePrivateAuthMessage2(
           return dataLoss();
         }
         if (nestedField == 1) {
-          if (nestedWireType != kWireLengthDelimited || hasClaimId ||
-              !nested.ReadLengthDelimited(decoded.chip_binding_claim_id)) {
+          if (nestedWireType != kWireLengthDelimited || hasBindingId ||
+              !nested.ReadLengthDelimited(decoded.hardware_binding_id)) {
             return dataLoss();
           }
-          hasClaimId = true;
+          hasBindingId = true;
         } else if (nestedField == 2) {
-          if (nestedWireType != kWireLengthDelimited || hasOwnerNonce ||
-              !nested.ReadLengthDelimited(decoded.chip_binding_owner_nonce)) {
+          if (nestedWireType != kWireLengthDelimited || hasBindingNonce ||
+              !nested.ReadLengthDelimited(decoded.hardware_binding_nonce)) {
             return dataLoss();
           }
-          hasOwnerNonce = true;
+          hasBindingNonce = true;
         } else if (!nested.SkipField(nestedWireType)) {
           return dataLoss();
         }
       }
-      if (!hasClaimId || decoded.chip_binding_claim_id.empty() ||
-          !hasOwnerNonce || decoded.chip_binding_owner_nonce.empty()) {
+      if (!hasBindingId || decoded.hardware_binding_id.empty() ||
+          !hasBindingNonce || decoded.hardware_binding_nonce.empty()) {
         return dataLoss();
       }
-      decoded.has_chip_binding = true;
+      decoded.has_hardware_binding = true;
       continue;
     }
     if (!reader.SkipField(wireType)) {
@@ -518,17 +518,17 @@ Status DecodePrivateAuthMessage2(
 }
 
 size_t EncodedPrivateAuthMessage3Size(
-    StringView notaryToken,
+    StringView unlockToken,
     PrivateAuthKeyKind keyKind,
     size_t keyMaterialSize) noexcept {
-  if (!IsValidString(notaryToken) || notaryToken.empty() ||
-      keyMaterialSize != kPrivateAuthRvKeySize ||
+  if (!IsValidString(unlockToken) || unlockToken.empty() ||
+      keyMaterialSize != kPrivateAuthUnlockKeySize ||
       (keyKind != PrivateAuthKeyKind::Fresh &&
        keyKind != PrivateAuthKeyKind::Proof)) {
     return 0;
   }
   size_t size = 0;
-  if (!AddLengthDelimitedSize(notaryToken.size(), size) ||
+  if (!AddLengthDelimitedSize(unlockToken.size(), size) ||
       !AddLengthDelimitedSize(keyMaterialSize, size)) {
     return 0;
   }
@@ -536,12 +536,12 @@ size_t EncodedPrivateAuthMessage3Size(
 }
 
 StatusWithSize EncodePrivateAuthMessage3(
-    StringView notaryToken,
+    StringView unlockToken,
     PrivateAuthKeyKind keyKind,
     ConstByteSpan keyMaterial,
     ByteSpan out) noexcept {
   const size_t required =
-      EncodedPrivateAuthMessage3Size(notaryToken, keyKind, keyMaterial.size());
+      EncodedPrivateAuthMessage3Size(unlockToken, keyKind, keyMaterial.size());
   if (required == 0 || !IsValidInput(keyMaterial) || !IsValidOutput(out)) {
     return StatusWithSize(Status::InvalidArgument(), 0);
   }
@@ -550,7 +550,7 @@ StatusWithSize EncodePrivateAuthMessage3(
   }
 
   const ConstByteSpan tokenBytes(
-      reinterpret_cast<const uint8_t*>(notaryToken.data()), notaryToken.size());
+      reinterpret_cast<const uint8_t*>(unlockToken.data()), unlockToken.size());
   if (RangesOverlap(
           tokenBytes.data(), tokenBytes.size(), out.data(), required) ||
       RangesOverlap(
@@ -568,12 +568,12 @@ StatusWithSize EncodePrivateAuthMessage3(
 
 Status ComputePrivateAuthVmProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ByteSpan proofOut) noexcept {
   return ComputeProof(
       backend,
-      rvKey,
+      unlockKey,
       context,
       LiteralSpan(kVmKeyLabel),
       LiteralSpan(kVmProofLabel),
@@ -583,12 +583,12 @@ Status ComputePrivateAuthVmProof(
 
 Status ComputePrivateAuthClientProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ByteSpan proofOut) noexcept {
   return ComputeProof(
       backend,
-      rvKey,
+      unlockKey,
       context,
       LiteralSpan(kClientKeyLabel),
       LiteralSpan(kClientProofLabel),
@@ -598,12 +598,12 @@ Status ComputePrivateAuthClientProof(
 
 Status VerifyPrivateAuthVmProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ConstByteSpan proof) noexcept {
   return VerifyProof(
       backend,
-      rvKey,
+      unlockKey,
       context,
       LiteralSpan(kVmKeyLabel),
       LiteralSpan(kVmProofLabel),
@@ -613,12 +613,12 @@ Status VerifyPrivateAuthVmProof(
 
 Status VerifyPrivateAuthClientProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ConstByteSpan proof) noexcept {
   return VerifyProof(
       backend,
-      rvKey,
+      unlockKey,
       context,
       LiteralSpan(kClientKeyLabel),
       LiteralSpan(kClientProofLabel),

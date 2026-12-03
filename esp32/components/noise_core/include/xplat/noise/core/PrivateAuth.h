@@ -26,14 +26,14 @@
 
 namespace musegadgets::noise::core {
 
-inline constexpr size_t kPrivateAuthRvKeySize = 32;
+inline constexpr size_t kPrivateAuthUnlockKeySize = 32;
 inline constexpr size_t kPrivateAuthNonceSize = 32;
 inline constexpr size_t kPrivateAuthTranscriptHashSize = 32;
 inline constexpr size_t kPrivateAuthProofSize = 32;
 
 // Device-key handshake: the device names a key with a
 // 16-byte id in msg1 and both sides prove possession of the 32-byte key the
-// way the RV handshake proves `K_rv`, under disjoint labels.
+// way the unlock handshake proves its unlock key, under disjoint labels.
 inline constexpr size_t kDeviceKeySize = 32;
 inline constexpr size_t kDeviceKeyIdSize = 16;
 // `0a 20 <client_nonce> 1a 10 <key_id>`.
@@ -59,13 +59,13 @@ struct DecodedPrivateAuthMessage2 {
   PrivateAuthState state{PrivateAuthState::Unknown};
   ConstByteSpan vm_nonce;
   ConstByteSpan vm_proof;
-  ConstByteSpan chip_binding_claim_id;
-  ConstByteSpan chip_binding_owner_nonce;
+  ConstByteSpan hardware_binding_id;
+  ConstByteSpan hardware_binding_nonce;
   bool has_attestation{false};
   bool has_state{false};
   bool has_vm_nonce{false};
   bool has_vm_proof{false};
-  bool has_chip_binding{false};
+  bool has_hardware_binding{false};
   bool has_recognized_v2_field{false};
 };
 
@@ -97,37 +97,37 @@ struct DeviceAuthProofContext {
     DecodedPrivateAuthMessage2& out) noexcept;
 
 [[nodiscard]] size_t EncodedPrivateAuthMessage3Size(
-    StringView notaryToken,
+    StringView unlockToken,
     PrivateAuthKeyKind keyKind,
     size_t keyMaterialSize) noexcept;
 
 [[nodiscard]] StatusWithSize EncodePrivateAuthMessage3(
-    StringView notaryToken,
+    StringView unlockToken,
     PrivateAuthKeyKind keyKind,
     ConstByteSpan keyMaterial,
     ByteSpan out) noexcept;
 
 [[nodiscard]] Status ComputePrivateAuthVmProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ByteSpan proofOut) noexcept;
 
 [[nodiscard]] Status ComputePrivateAuthClientProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ByteSpan proofOut) noexcept;
 
 [[nodiscard]] Status VerifyPrivateAuthVmProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ConstByteSpan proof) noexcept;
 
 [[nodiscard]] Status VerifyPrivateAuthClientProof(
     CryptoBackend& backend,
-    ConstByteSpan rvKey,
+    ConstByteSpan unlockKey,
     PrivateAuthProofContext context,
     ConstByteSpan proof) noexcept;
 

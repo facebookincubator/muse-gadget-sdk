@@ -42,7 +42,7 @@ enum class DeviceAuthFailureReason : uint8_t {
   // bad responder key, or a payload that fails AES-GCM authentication.
   NoiseDecrypt,
   // The decrypted msg2 payload does not decode, a required field is missing,
-  // empty or the wrong size, or it carries a chip binding.
+  // empty or the wrong size, or it carries a hardware binding.
   Malformed,
   // The msg2 state is absent or not PROVISIONED.
   NotProvisioned,

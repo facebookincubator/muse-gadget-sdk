@@ -36,8 +36,7 @@
 
 static const char *TAG = "device_key.time";
 
-// Kept as "link_time", the name earlier firmware saved the floor under, so a
-// device updated to this code keeps it.
+// "link_time" is a stored name: keep it, so an update keeps the saved floor.
 #define NVS_NAMESPACE "link_time"
 #define NVS_FLOOR_KEY "floor"
 // A connected device rarely re-reads the clock, so a timer keeps the

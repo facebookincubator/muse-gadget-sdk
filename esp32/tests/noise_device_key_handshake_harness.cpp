@@ -289,7 +289,7 @@ struct Msg2Fields {
     Bytes vm_nonce;
     bool has_vm_proof = true;
     Bytes vm_proof;
-    bool chip_binding = false;
+    bool hardware_binding = false;
 };
 
 static void put_varint(Bytes *out, uint64_t v) {
@@ -315,7 +315,7 @@ static Bytes encode_msg2(const Msg2Fields &f) {
     }
     if (f.has_vm_nonce) put_bytes(&out, 0x1a, f.vm_nonce);
     if (f.has_vm_proof) put_bytes(&out, 0x22, f.vm_proof);
-    if (f.chip_binding) {
+    if (f.hardware_binding) {
         Bytes inner;
         put_bytes(&inner, 0x0a, Bytes(16, 0x77));
         put_bytes(&inner, 0x12, Bytes(32, 0x78));
@@ -950,8 +950,8 @@ static void test_msg2_negatives(const Case &c) {
     expect_msg2(c, "missing attestation", no_attestation, NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID);
 
     Msg2Fields chip = base;
-    chip.chip_binding = true;
-    expect_msg2(c, "chip binding", chip, NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID);
+    chip.hardware_binding = true;
+    expect_msg2(c, "hardware binding", chip, NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID);
 
     expect_msg2(c, "tampered msg2", base, NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID, nullptr, true);
 }
