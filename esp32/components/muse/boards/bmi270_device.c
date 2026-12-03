@@ -15,7 +15,7 @@
  */
 
 /*
- * A BMI270 as the devices accel, gyro and steps (bmi270_device.h).
+ * A BMI270 as the devices accel, gyro, steps and orientation (bmi270_device.h).
  *
  * Espressif's bmi270_sensor 0.4.1 owns the low-level Bosch driver and Base
  * configuration image. This adapter owns only registry lifecycle, polling,

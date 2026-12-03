@@ -150,7 +150,7 @@ refuse the app. Without a manifest an app has no permissions or devices.
 Apps live on the VM in `~/workspace/gadgets/apps/<name>/`; state goes in
 `~/workspace/gadgets/devices/<gadget>/state/<app>/`, which only the gadget
 writes. SDK examples live in `sdk/examples/`: hello, stopwatch, timer, chat,
-dashboard and canvas effects.
+dashboard, canvas effects and orientation test.
 `sdk/build.py` uses wasi-sdk or Zig's clang (`pip install ziglang`), checking
 imports and signatures against `api.capabilities.json`, exports and the manifest.
 
@@ -225,8 +225,8 @@ events. Other devices describe themselves, with no new WASM imports.
 capabilities register in `components/muse/board_capabilities.c` (battery
 on boards with `read_power`). Board files register other hardware under
 `CONFIG_CAPABILITIES_REGISTRY`; chip drivers belong in their board's CMake
-block, such as `components/muse/boards/bmi270_device.c` (`accel`, `gyro` and
-`steps`; the chip stays suspended until an app opens one). Apps know only the
+block, such as `components/muse/boards/bmi270_device.c` (`accel`, `gyro`,
+`steps` and `orientation`; the chip stays suspended until an app opens one). Apps know only the
 registry. `tests/test_apps_dev.py` checks
 board-defined descriptors against well-known definitions.
 

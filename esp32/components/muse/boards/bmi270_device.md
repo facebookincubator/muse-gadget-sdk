@@ -13,7 +13,7 @@ limitations under the License.
 
 # BMI270 capability adapter
 
-`bmi270_device.c` exposes `accel`, `gyro` and `steps` to the capability
+`bmi270_device.c` exposes `accel`, `gyro`, `steps` and `orientation` to the capability
 registry. Espressif's pinned **`bmi270_sensor` 0.4.1** owns the low-level
 Bosch driver and Base firmware; the SDK no longer carries a configuration
 blob or programs feature-page registers itself.
