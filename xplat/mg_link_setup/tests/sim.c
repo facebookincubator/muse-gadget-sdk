@@ -21,6 +21,11 @@
  *
  *   connect T | disconnect | mtu N | rx HEX | poll T | simpress
  *   press (mgls_press: the talk key) | presskey other|talk | gesture (mgls_confirm_gesture) | dismiss
+ *   keydown (the key, or a touch, goes down now: polls see it up again only after its press is reported; a
+ *   press, presskey or gesture passes the board's shown from the key's last up evidence)
+ *   scan every|baseline|edge (the board samples its key at every poll, the default; only at the baseline and at
+ *   "sample", as a slow or event-driven loop; or not at all, an edge-interrupt key passing shown at its down edge)
+ *   sample | hide | show (the prompt drawing or covered: the board's shown is 0; visible again)
  *   promptgap MS|off (may_prompt) | setupmode 0|1 (a one-key board: setup_mode() set, answering this)
  *   setuphook off|on (the set_up hook NULL or set)
  *   badconfig (mgls_init() again without set_up: "R init RC"; the core then refuses every hello)
@@ -86,6 +91,12 @@ static struct {
 	mgls_wifi_ap_t aps[64];
 	char names[64][256];
 #endif
+	uint32_t shown;  /* the board's copy: mgls_prompt_seq() while its prompt is visible, else 0 */
+	uint32_t up_seq; /* shown at the key's last up evidence */
+	bool key_down;   /* keydown: no up sample until its press is reported */
+	bool hidden;     /* hide: the prompt is drawing or covered */
+	enum { SCAN_EVERY, SCAN_BASELINE, SCAN_EDGE } scan;
+	uint32_t edge_seq; /* SCAN_EDGE: shown at the key's down edge */
 } g;
 
 static void hexout(const char *tag, const uint8_t *p, size_t n)
@@ -111,6 +122,59 @@ static size_t unhex(const char *h, uint8_t *out, size_t cap)
 		out[i] = (uint8_t)b;
 	}
 	return n;
+}
+
+/* ---- the board's key (INTEGRATION.md section 5) -------------------------- */
+
+/* After each poll, a hide or a show: shown follows mgls_prompt_seq() while the prompt is visible (0 while it is
+ * drawing or covered); a new nonzero value is the baseline, the key read then. A scanning board samples it at every
+ * poll too. */
+static void board_after_poll(void)
+{
+	bool visible = !g.hidden && mgls_confirm_armed(&g.setup);
+	uint32_t now = visible ? mgls_prompt_seq(&g.setup) : 0;
+	bool baseline = now != 0 && now != g.shown;
+
+	g.shown = now;
+	if (g.shown == 0) {
+		g.up_seq = 0; /* nothing kept while shown is 0: no up sample, no captured edge */
+		g.edge_seq = 0;
+	} else if (!g.key_down && (baseline || g.scan == SCAN_EVERY)) {
+		g.up_seq = g.shown;
+	}
+}
+
+/* A sample of the key now (a slow loop's scan). */
+static void board_sample(void)
+{
+	if (!g.key_down) {
+		g.up_seq = g.shown;
+	}
+}
+
+/* Only the first down edge of a press: a bounce's edges keep its stamp. */
+static void key_down(void)
+{
+	if (!g.key_down) {
+		g.edge_seq = g.shown;
+	}
+	g.key_down = true;
+}
+
+/* What a press reported now passes: a scanned key's last up sample; an edge-interrupt key's shown at its down edge
+ * (keydown, or now). */
+static uint32_t press_up(void)
+{
+	if (g.scan == SCAN_EDGE) {
+		return g.key_down ? g.edge_seq : g.shown;
+	}
+	return g.up_seq;
+}
+
+/* The reported press's key is up again: the next scan sees it up. */
+static void released(void)
+{
+	g.key_down = false;
 }
 
 /* ---- flash -------------------------------------------------------------- */
@@ -629,9 +693,28 @@ int main(int argc, char **argv)
 		} else if (strcmp(line, "poll") == 0) {
 			g.now = (uint32_t)strtoul(arg, NULL, 10);
 			mgls_poll(&g.setup, g.now);
+			board_after_poll();
+		} else if (strcmp(line, "keydown") == 0) {
+			key_down();
+		} else if (strcmp(line, "scan") == 0) {
+			g.scan = strcmp(arg, "baseline") == 0 ? SCAN_BASELINE
+				 : strcmp(arg, "edge") == 0   ? SCAN_EDGE
+							      : SCAN_EVERY;
+		} else if (strcmp(line, "sample") == 0) {
+			board_sample();
+		} else if (strcmp(line, "hide") == 0) {
+			g.hidden = true;
+			board_after_poll();
+		} else if (strcmp(line, "show") == 0) {
+			g.hidden = false;
+			board_after_poll();
 		} else if (strcmp(line, "presskey") == 0) {
-			printf("R press %d\n",
-			       (int)mgls_press_key(&g.setup, strcmp(arg, "talk") == 0 ? MGLS_KEY_TALK : MGLS_KEY_OTHER));
+			uint32_t up = press_up();
+
+			printf("R press %d\n", (int)mgls_press_key(&g.setup,
+								    strcmp(arg, "talk") == 0 ? MGLS_KEY_TALK : MGLS_KEY_OTHER,
+								    up));
+			released();
 		} else if (strcmp(line, "setupmode") == 0) {
 			g_setup_mode = atoi(arg) != 0;
 			g_setup_mode_at = g.now;
@@ -647,11 +730,17 @@ int main(int argc, char **argv)
 		} else if (strcmp(line, "disconnect2") == 0) {
 			mgls_conn_disconnected(&g.setup, 2);
 		} else if (strcmp(line, "press") == 0) {
-			printf("R press %d\n", (int)mgls_press(&g.setup));
+			uint32_t up = press_up();
+
+			printf("R press %d\n", (int)mgls_press(&g.setup, up));
+			released();
 		} else if (strcmp(line, "dismiss") == 0) {
 			printf("R dismiss %d\n", mgls_dismiss(&g.setup) ? 1 : 0);
 		} else if (strcmp(line, "gesture") == 0) {
-			printf("R gesture %d\n", mgls_confirm_gesture(&g.setup) ? 1 : 0);
+			uint32_t up = press_up();
+
+			printf("R gesture %d\n", mgls_confirm_gesture(&g.setup, up) ? 1 : 0);
+			released();
 		} else if (strcmp(line, "simpress") == 0) {
 #if defined(MGLS_ENABLE_SIMULATED_PRESS)
 			printf("R press %d\n", (int)mgls_simulated_press(&g.setup));
@@ -703,9 +792,10 @@ int main(int argc, char **argv)
 					blank = 0;
 				}
 			}
-			printf("S armed=%d active=%d idle=%d ws=%d setup=%d seq=%u wifi_skipped=%d "
+			printf("S armed=%d prompt=%u active=%d idle=%d ws=%d setup=%d seq=%u wifi_skipped=%d "
 			       "other_blank=%d matched=%d\n",
-			       mgls_confirm_armed(&g.setup), mgls_session_active(&g.setup),
+			       mgls_confirm_armed(&g.setup), (unsigned)mgls_prompt_seq(&g.setup),
+			       mgls_session_active(&g.setup),
 			       mgls_idle(&g.setup), g.ws != NULL, mglss_set_up(&g.store),
 			       (unsigned)g.store.seq,
 			       (g.store.flags & MGLS_CRED_WIFI_SKIPPED) != 0, blank,

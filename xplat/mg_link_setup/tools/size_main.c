@@ -31,7 +31,7 @@ typedef void (*fn)(void);
 static volatile fn keep[] = {
 	(fn)mgls_init,     (fn)mgls_connected,  (fn)mgls_disconnected, (fn)mgls_mtu_changed,
 	(fn)mgls_rx,       (fn)mgls_poll,       (fn)mgls_idle,         (fn)mgls_press,
-	(fn)mgls_dismiss,  (fn)mgls_confirm_gesture, (fn)mgls_press_key,
+	(fn)mgls_dismiss,  (fn)mgls_confirm_gesture, (fn)mgls_press_key, (fn)mgls_prompt_seq,
 	(fn)mgls_conn_connected, (fn)mgls_conn_disconnected, (fn)mgls_conn_mtu_changed, (fn)mgls_conn_rx, (fn)mgls_conn,
 	(fn)mgls_confirm_armed, (fn)mgls_session_active, (fn)mgls_read_status, (fn)mgls_abort,
 	(fn)mgls_adv_flags, (fn)mgls_adv_build, (fn)mgls_format_name,

@@ -56,7 +56,8 @@ no CSR or other privileged instructions, no floating point.
   the main loop (bare metal) or one task (RTOS). If the BLE stack delivers
   GATT writes in an interrupt or another thread, copy each write into a
   small queue there and call `mgls_rx()` from the loop, or take one mutex
-  around every call.
+  around every call. A key interrupt calls no `mgls_*` function
+  either: it reads the board's own copy of the showing (section 5).
 - **`mgls_rx()` is cheap**: it copies the write into the workspace. The
   message is handled in **`mgls_poll()`**, which is also where P-256 runs:
   a hello costs ~27 M rv32 instructions (~0.23-0.34 s at 120 MHz), the
@@ -94,7 +95,7 @@ no CSR or other privileged instructions, no floating point.
 | `firmware_version` | `device_info.version` and the transcript's `firmware_version` |
 | `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is `"none"`, unless the Wi-Fi option says otherwise (section 10) |
 | `borrow(ctx, need)` / `release(ctx, ws)` | lend `need` (= `sizeof(mgls_workspace_t)`) bytes, 4-byte aligned, or NULL (the write is dropped; the phone times out). Called at the first setup write; the region comes back through `release()` already wiped (keys, tokens) once the session ends or the client disconnects (section 6) |
-| `notify(ctx, data, len)` | one notification on TX, at most MTU - 3 bytes, except a bare plaintext error status (`error_encryption_required` and the three `error_pairing_*`, up to 27 bytes), which goes whole in one notification as on the ESP32 firmware; below MTU 30 the stack may cut or refuse it, and the status characteristic's read (`mgls_read_status()`) still has it whole. Copy the bytes before returning. `MGLS_OK` queued, `MGLS_AGAIN` no buffer now (the same chunk is retried at the next poll, for 120 s at most, or 240 s for a Wi-Fi step's report already in at its deadline, below), < 0 failed (the message is dropped; a failed record ends its session, below) |
+| `notify(ctx, data, len)` | one notification on TX, at most MTU - 3 bytes, except a bare plaintext error status (`error_encryption_required` and the three `error_pairing_*`, up to 27 bytes), which goes whole in one notification as on the ESP32 firmware; below MTU 30 the stack may cut or refuse it, and the status characteristic's read (`mgls_read_status()`) still has it whole. Copy the bytes before returning. `MGLS_OK` queued, `MGLS_AGAIN` no buffer now (the same chunk is retried at the next poll, for 120 s at most, or 240 s for a Wi-Fi step's report already in at its deadline, below; one still held back when its session times out goes with it, unsent, though a buffer frees before the poll that sees the deadline, and the link drops; after a dismiss it goes out first, then the sealed `pairing_confirm_timeout`; after a dismiss, or once a timeout's `pairing_confirm_timeout` is queued, the stack gets `MGLS_TIMEOUT_FLUSH_MS` (1 s) for what the ended session still sends, then the link drops with the rest unsent), < 0 failed (the message is dropped; a failed record ends its session, below) |
 | `disconnect(ctx)` | end the connection (the reference's delayed disconnects after errors and timeouts) |
 | `random(ctx, out, len)` | a CSPRNG (hardware TRNG, or a DRBG seeded from one). Device nonces, the token proof's nonces and, on the builtin backend, P-256 key generation and Z randomization. 0 on success |
 | `commit(ctx, cred)` | atomically replace the stored set: `access_token`, `refresh_token`, K (32 B), flags `MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED`, with `MGLS_CRED_GADGET_NODE` (a derived node id) or `MGLS_CRED_OWN_NODE` (the board's `node_id`): keep them with the set, they name its id. With the Wi-Fi option, also what section 10 lists. Return 0 only once durable; on failure leave the previous set exactly as it was. `mglss_commit()` does this (section 7). With `xplat/mg_device_session`, reset every live device session (`mgds_reset(t, true)`) first: a sealed clear one has taken runs then, on the old set |
@@ -118,11 +119,12 @@ a commit succeeded keeps the previous set and raises
 
 A message still waiting for a buffer (`MGLS_AGAIN`) 120 s
 (`MGLS_PROVISIONING_MS`) after it was queued, with no phase deadline left
-to end it (`auth_ok` after the commit, a timeout's status after its
-session ended, or one queued while the prompt is up), is given up as one
-that can't go out: a record ends its session, the prompt with it, and the
-link drops; any other message (`device_info`, `pairing_ready`, a plaintext
-status) is only dropped, and the link stays. A commit that succeeded stays.
+to end it (`auth_ok` after the commit, or one queued while the prompt is
+up), is given up as one that can't go out: a record ends its session, the
+prompt with it, and the link drops; any other message (`device_info`,
+`pairing_ready`, a plaintext status) is only dropped, and the link stays. A
+commit that succeeded stays. A timeout's or a dismiss's status gets
+`MGLS_TIMEOUT_FLUSH_MS` (1 s) instead, then the link drops with it unsent.
 
 The token proof has its own `mgtp_platform_t`: `get_k()` (K from storage:
 0, `MGTP_NO_TOKEN`, or < 0), `random()`, `send()` (one Control frame,
@@ -175,24 +177,102 @@ Advertising (contract 2):
 
 ## 5. The press and the UI (R3)
 
-- Wire every key to `mgls_press_key(s, key)`: the talk key as
-  `MGLS_KEY_TALK` (`mgls_press(s)` is that), any other key (a dedicated
-  confirm key) as `MGLS_KEY_OTHER`; on a buttonless gadget a deliberate,
-  documented input such as a tap on a dedicated screen, never "confirm on
-  connect". One press confirms: no hold, no minimum or maximum press time,
-  no edge check:
+- Wire every key to `mgls_press_key(s, key, up_seq)`: the talk key as
+  `MGLS_KEY_TALK` (`mgls_press(s, up_seq)` is that), any other key (a
+  dedicated confirm key) as `MGLS_KEY_OTHER`; on a buttonless gadget a
+  deliberate, documented input such as a tap on a dedicated screen, never
+  "confirm on connect". One press confirms: no hold, no minimum or maximum
+  press time, but it must begin after the prompt went up:
+  - `up_seq` comes from the board's own copy of the showing, `shown`:
+    `mgls_prompt_seq(s)` while the prompt is visible (its frame on the
+    panel, after a slow e-paper or LED-matrix refresh has finished; its LED
+    cue lit), else 0: while it is still drawing, covered by another card or
+    video, hidden, or the screen is off, and with no prompt up
+    (`mgls_prompt_seq()` is 0 then, while a takeover's hello runs, and from
+    `mgls_dismiss()` on). Set
+    it after each `mgls_poll()`, in the
+    same loop pass, and in the same step as every change of what the
+    screen shows, not only after a poll (a loop may sleep between polls
+    while `mgls_idle()`): 0 before or as a cover shows or the screen turns
+    off, and the new value once the prompt's frame has landed (from the
+    flush or refresh-done event; wake the loop for that step). A refresh
+    that fails, or another frame that replaces it before it lands (a status
+    change, a cover that comes and goes), keeps `shown` at 0: draw the
+    prompt again and take the value, with its baseline, on the next frame
+    that shows it, so the prompt never stays up with no press able to
+    confirm it. A panel or light that can't show the prompt at all never
+    takes the value: no press confirms on that unit (fail closed). While
+    `shown` is 0 nothing is kept: every key's `up_seq`, every edge an
+    interrupt captured and every press value waiting in a queue go to 0.
+    `mgls_prompt_seq()` changes each time a prompt goes up, a takeover's
+    too; it skips 0 and comes back to a value only after 2^32 showings
+    (each a hello and its client_finished), which no gadget reaches.
+  - **The baseline.** Each time `shown` takes a new nonzero value (a new
+    showing, or the prompt visible again after a cover), read every key
+    and the touch screen in that same step, before the loop sleeps or
+    takes any key event. A key gets `up_seq = shown` there only if the
+    read taken in that step finds it up AND, where the board debounces it,
+    its debounced state is up too (never the state its debouncer last
+    reported alone: a slow or event-driven loop's debouncer may not have
+    sampled since before it slept), and the touch screen gets it if that
+    read finds no touch; so ONE press after the prompt shows
+    confirms, however long before the key's next scan (an
+    interrupt-driven key, a loop that may sleep until the next BLE event).
+    A key read down keeps what it had (0, or an older showing's, which
+    never matches), debounced yet or not (a key held through a gap in the
+    scans too): it needs a release first. A key read up whose debounced
+    state is still down (released during a gap in the scans) keeps what it
+    had as well, until its debouncer resolves: keep sampling it at the
+    debounce cadence (don't sleep while the two disagree), and the sample
+    that resolves it up takes `up_seq = shown`, so the next press
+    confirms. A press is its debounced edge and counts from the last
+    sample that read the key up: one that began before the baseline
+    counts only if its contact bounce opened it again at or after the
+    baseline's read (the accepted tolerance: within one debounce interval
+    plus contact bounce of the baseline).
+  - After the baseline, per source: a scanned key takes `up_seq = shown`
+    at every sample that reads it up with its debounced state up, a
+    polled touch at every read that finds no touch, and a press passes
+    the value from the sample before its down was first seen (or before its
+    debounce began). An edge-interrupt key takes `up_seq = shown` at the
+    first down edge of a press (the interrupt reads the board's `shown`,
+    never the core: the one-context rule holds; on a part without atomic
+    32-bit stores, mask the interrupt around the write) and keeps it
+    through the press's bounce: a later down edge before the key's
+    debounced release never stamps it again, so a press that began before
+    the prompt showed keeps its earlier value (0 once a cover clears it). A latched PMU edge or a keyboard FIFO
+    is read at the baseline too, which consumes what was pending then
+    (it confirms nothing); later, a press first seen at a read passes
+    `shown` as it was at the read before. An empty read is not up
+    evidence on its own: it counts only because the baseline consumed what
+    came before. A click reported only on its release can't show when its
+    press began: read the key's level if the hardware has one (then it is
+    a scanned key); otherwise its press began after the key's previous
+    event ended, and that event latched after the read before the one that
+    found it. So each click passes the value kept, and every read that
+    finds an event of the key (a click, or any other event it latches)
+    keeps `shown` as it was at the read before that one, never as it is at
+    the read that found it (a press may already be under way then); a
+    failed read changes neither. The first click after a showing confirms
+    nothing and the next one does (say so in the board's docs).
+  - Never take the value when the press is reported. A press that went
+    down before the prompt showed, however late a stalled input reports
+    it, while the prompt was drawing or covered, or before a takeover's
+    prompt, confirms nothing; the next press does.
   - `MGLS_PRESS_CONFIRMING`: the prompt is up; the next `mgls_poll()` sends
     `pairing_confirmed`.
   - `MGLS_PRESS_DISMISSED`: the talk key on a re-setup prompt, which it
-    only dismisses (below).
-  - `MGLS_PRESS_IGNORED`: a pairing waits but its prompt isn't up yet.
-    Not remembered: press again.
+    only dismisses (below), its key seen up since the prompt went up.
+  - `MGLS_PRESS_IGNORED`: a pairing waits but its prompt isn't up yet, a
+    hello that took it over still runs, or the key wasn't seen up since it
+    went up: it neither confirms nor dismisses. Not remembered: press again.
   - Whatever is not `MGLS_PRESS_NONE` makes the press the setup's: no
     push-to-talk, menu or wake action. `MGLS_PRESS_NONE`: it is the
     firmware's.
 - **Touch:** a tap on the on-screen Confirm disc (its hit area the disc, its
   ring and a margin of 10 % of the screen's size around them) calls
-  `mgls_confirm_gesture()`; a tap elsewhere does nothing.
+  `mgls_confirm_gesture(s, up_seq)` (`up_seq` from the baseline or the last
+  sample with no touch before its touch-down); a tap elsewhere does nothing.
 - **Re-setup of a set-up gadget:** set `set_up(ctx)` in the config (true
   while the gadget holds a set; `mglss_set_up()` with the store of section
   7). It is also true while a slot couldn't be read: a slot it couldn't
@@ -207,7 +287,9 @@ Advertising (contract 2):
   re-setup is never confirmed by the talk key: the Confirm disc or another
   key confirms it, and a talk-key press while its prompt shows only
   dismisses it (`MGLS_PRESS_DISMISSED`: no talk turn), so whoever raised the
-  prompt never gets the owner's next talk press. A re-setup's `provision_v2`
+  prompt never gets the owner's next talk press. Like a confirm, a dismiss
+  needs a press whose key was seen up since the prompt went up: one held or
+  pressed before it is swallowed (`MGLS_PRESS_IGNORED`). A re-setup's `provision_v2`
   `ota_url` is ignored (logged): the setup goes on without it.
 - **A board whose only key is its talk key** sets `setup_mode(ctx)`: true
   in setup mode (booted with that key held, into its normal firmware, never
@@ -218,10 +300,13 @@ Advertising (contract 2):
 - **Dismiss:** the back gesture (a swipe, or a separate back key) calls
   `mgls_dismiss()`, for a first setup's prompt or a re-setup's: the sealed
   `pairing_confirm_timeout` and a drop from the next `mgls_poll()`, the
-  stored set kept; the phone can start again. No tap dismisses.
+  stored set kept; the phone can start again. From the call on
+  `mgls_prompt_seq()` is 0 and no press or tap confirms: set `shown` to 0
+  in the same step. No tap dismisses.
 - **The re-setup prompt's rate:** a hello on the prompt's own connection
   while it is up takes the prompt over (it stays on screen, now that
-  hello's; the one press confirms it); with `mgls_conn_*()` and
+  hello's; one press after its `confirm_required` went out confirms it, and
+  a press begun before then confirms nothing); with `mgls_conn_*()` and
   `notify_to` a write from another connection while a setup runs gets
   `error_operation_in_progress` and changes nothing. A release build sets
   `may_prompt(ctx, since_ms)`, asked for a new prompt only, with how long
@@ -244,7 +329,9 @@ Advertising (contract 2):
   (it still pairs far enough for the app to say so).
 - Bench builds only, with `MGLS_ENABLE_SIMULATED_PRESS`: a console line
   `>pair.confirm` calls `mgls_simulated_press()` (it confirms what is
-  armed, a re-setup included) and answers `@pair.confirm confirmed` or `@pair.confirm none`;
+  armed, a re-setup included) and answers `@pair.confirm confirmed` (`MGLS_PRESS_CONFIRMING`),
+  `@pair.confirm consumed` (`MGLS_PRESS_IGNORED`: a takeover's hello still runs, or the prompt isn't
+  up yet, so the tool presses again) or `@pair.confirm none` (`MGLS_PRESS_NONE`);
   print `@pair.pending` on `MGLS_EV_CONFIRM_ARMED`. `esp32/tools/mg_confirm.py`
   and `mg_ble_client.py setup --confirm-serial` then drive setup unattended.
   Never define it in a shipping profile.
@@ -259,7 +346,7 @@ Advertising (contract 2):
 
 | | rv32 / Cortex-M |
 |---|---|
-| permanent: `mgls_t` + `mgtp_t` (+ `mglss_t`) + 12 B static | 36 + 40 (+ 16) + 12 B (`mgls_t` 44 B with `MGLS_ENABLE_WIFI`) |
+| permanent: `mgls_t` + `mgtp_t` (+ `mglss_t`) + 12 B static | 44 + 40 (+ 16) + 12 B (`mgls_t` 48 B with `MGLS_ENABLE_WIFI`) |
 | lent workspace, default limits | 4,568 B (6,112 B with `MGLS_ENABLE_WIFI`: TX 1,764 B for a 640 B scan list, `MGLS_WIFI_SCAN_MAX`, and RX 3,964 B for its 2,816 B `MGLS_PROVISION_MAX`) |
 | stack: `mgls_poll()` (hello, P-256) / `mgtp_rx()` / `mgls_rx()` | 960-992 / 712-800 / 40-80 B worst case, plus the deepest callback (QEMU measured 1,040 B for the hello with its callbacks) |
 
@@ -398,7 +485,7 @@ prefix at most (`protocols/README.md`).
 |---|---|---|---|
 | R1 | advertising and classification | `mgls_adv_build()` / `mgls_adv_flags()` (bit 1 gadget, bit 0 set up); `device_info` `wifi:"none"` (or the Wi-Fi option's mode), `mgcommands:1` | advertise Link setup (0x02) until set up, rotate with the gadget advertisement from one address; 0x03 if kept after setup |
 | R2 | the app's Allow community devices | nothing on the device (community `pairing_auth:"none"`) | none |
-| R3 | button press | `confirm_press` only; the prompt up from the first poll after `confirm_required` went out, with no timer (only section 3's deadline on a notification held back ends it); one press or tap confirms a first setup, any key; a re-setup never by the talk key, which dismisses it (no hold, no press time, no edge check); a tap elsewhere does nothing; `MGLS_PRESS_IGNORED` before; `mgls_dismiss()` ends it; simulated press only with the default-off define | every key to `mgls_press_key()` (the talk key `MGLS_KEY_TALK`, another `MGLS_KEY_OTHER`); `set_up()`; a tap on the Confirm disc to `mgls_confirm_gesture()`; the back gesture to `mgls_dismiss()`; the prompt on the events; never push-to-talk while pending; the bench console |
+| R3 | button press | `confirm_press` only; the prompt up from the first poll after `confirm_required` went out, with no timer (only section 3's deadline on a notification held back ends it); one press or tap that began after the prompt showed (its key's last up evidence, the baseline included, at the current `mgls_prompt_seq()`) confirms a first setup, any key; a re-setup never by the talk key, which dismisses it (no hold, no press time); a tap elsewhere does nothing; `MGLS_PRESS_IGNORED` before; `mgls_dismiss()` ends it; simulated press only with the default-off define | every key to `mgls_press_key()` (the talk key `MGLS_KEY_TALK`, another `MGLS_KEY_OTHER`) with the board's `shown` from its last up evidence (the baseline when the prompt shows, `shown` 0 while it is drawing or covered); `set_up()`; a tap on the Confirm disc to `mgls_confirm_gesture()`; the back gesture to `mgls_dismiss()`; the prompt on the events; never push-to-talk while pending; the bench console |
 | R4 | SDK token, device token | `sdk_token` in `pairing_confirmed` from the getter (absent: no field + `MGLS_EV_NO_SDK_TOKEN`); one `commit()` of tokens + K + markers before `auth_ok`; `error_storage` on failure; tokens never logged | the SDK token source; `commit()` / `erase()` (`mgls_store.h`); the token proof handler; show "no SDK token" |
 | R5 | names | `mgls_format_name()`: `MuseGadget-<Model>-XXXXXX` (`MG-` deferred) | the scan response (the name fits in 31 bytes with 7 to spare for a 22-char name) |
 | R6 | re-provisioning | hello accepted while set up (a hello on the prompt's connection takes it over; another connection's gets `error_operation_in_progress` while a setup runs; on a release build a new prompt within 10 s after a dismiss on the same connection gets it too; a one-key board outside setup mode answers `error_pairing_unavailable`); confirmed by the Confirm disc or a key that isn't the talk key; `ota_url` ignored; atomic replace (old K refused, old token gone); abandoned or failed: the old set stays; one provision per session (a second gets `error_pairing_confirm_required`; a retry after a failure is taken) | keep the service registered after setup; `set_up()`; `may_prompt()` on a release build; `mgtp_reset()` on `MGLS_EV_PROVISIONED`; `setup_mode()` on a one-key board; hold-to-reset and `clear` still erase |
@@ -443,7 +530,9 @@ take an empty one, `psk` and `sae` a nonempty one), answers `wifi_failed`
 `wifi_join()`'s token, from the core's context (also from inside
 `wifi_join()`), within 120 s (`MGLS_PROVISIONING_MS`; then
 `pairing_confirm_timeout` and a drop; a report in before the poll that
-reaches it is still handled, and what it sends gets one more 120 s if it
+reaches it is still handled (a `wifi_connected` alone only while nothing is
+held back then: a message still held back at the deadline is cut, as the
+`notify` row says), and what it sends gets one more 120 s if it
 is still waiting for a buffer then, `MGLS_AGAIN`, before the session ends,
 logged as `3 its end never went out`; so does a `wifi_failed`, or a failed
 commit's `error_storage`, still waiting when its window ends). However many
