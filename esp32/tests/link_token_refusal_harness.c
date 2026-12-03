@@ -722,6 +722,22 @@ static void server_backoffs_are_spread(void) {
               && wait <= VM_AUTH_REFRESH_RETRY_INTERVAL_US * 5 / 4, "draw %zu: %lld", i, (long long)wait);
     }
     CHECK(jittered_us(VM_AUTH_REFRESH_MAX_INTERVAL_US) <= VM_AUTH_REFRESH_MAX_INTERVAL_US * 5 / 4, "the longest");
+
+#if !MUSE_BUILD
+    // Link's heartbeat retry of a missing session draws its next wait the same way.
+    paired_device();
+    s_noise_running = false;
+    s_fetch_rc = VM_API_ERR_FAILED;
+    s_random = 7000;
+    app_tick();
+    int started = s_tasks_started;
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    app_tick();
+    CHECK(s_tasks_started == started, "heartbeat retried inside its spread wait");
+    s_now += 7000000LL;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "heartbeat did not retry after its spread wait");
+#endif
     s_random = 0;
 }
 
