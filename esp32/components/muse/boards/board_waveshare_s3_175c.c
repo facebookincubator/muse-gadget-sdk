@@ -329,18 +329,19 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
 static unsigned poll_buttons(void)
 {
     static unsigned tick;
-    unsigned ev = muse_gpio_button_poll(&s_boot);   /* BOOT talks, PWR is aux */
+    /* BOOT talks, PWR is aux; each key's press counts from its own key's evidence */
+    unsigned ev = muse_input_press_seen_for(muse_gpio_button_poll(&s_boot));
     if (muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned key = muse_pmu_poll_key();
-        ev |= (key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
-              (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0);
+        ev |= muse_input_press_seen_for((key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
+                                        (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0));
     }
     return ev;
 }
 #else
 static unsigned poll_buttons(void)
 {
-    unsigned pwr = muse_gpio_button_poll(&s_pwr);
+    unsigned pwr = muse_input_press_seen_for(muse_gpio_button_poll(&s_pwr));   /* each key's press its own */
     /* A talk can outlast the PMU's hold-off: held, PWR mustn't power off. */
     if (pwr & MUSE_BTN_TALK_PRESS) {
         (void)muse_pmu_set_key_shutdown(false);   /* logs if it can't */
@@ -348,7 +349,8 @@ static unsigned poll_buttons(void)
     if (pwr & MUSE_BTN_TALK_RELEASE) {
         (void)muse_pmu_set_key_shutdown(true);    /* logs if it can't */
     }
-    return pwr | muse_gpio_button_poll(&s_boot) << 2;   /* BOOT is aux */
+    unsigned boot = muse_input_press_seen_for(muse_gpio_button_poll(&s_boot) << 2);   /* BOOT is aux */
+    return pwr | boot;
 }
 
 static void wait_buttons(int timeout_ms)

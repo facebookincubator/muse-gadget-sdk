@@ -1382,8 +1382,10 @@ static unsigned poll_power_button(void)
 
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_talk) |
-           muse_gpio_button_poll(&s_speaker) << 13 | poll_power_button();
+    /* Each key's press counts from its own key's evidence. */
+    unsigned talk = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));
+    unsigned speaker = muse_input_press_seen_for(muse_gpio_button_poll(&s_speaker) << 13);
+    return talk | speaker | poll_power_button();
 }
 
 /*

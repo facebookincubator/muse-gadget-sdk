@@ -135,6 +135,9 @@ static inline bool muse_local_press_note(const char *w, uint32_t up_seq)
 }
 static inline bool muse_local_press_on_show(void) { return test_update_prompt; }
 static inline bool muse_local_press_console(const char *line) { (void)line; return false; }
+/* muse_mirror.h: cable mirror stubs when CONFIG_MUSE_MIRROR=1. */
+static inline bool muse_mirror_connected(void) { return false; }
+static inline esp_err_t muse_mirror_serial_session(int baud) { (void)baud; return ESP_OK; }
 /* muse_bootguard.h: never SAFE here (SAFE never runs the voice or input code under test); the
  * consoles' SAFE words aren't in these harnesses' scripts. */
 typedef enum { MUSE_BOOT_NORMAL = 0, MUSE_BOOT_SAFE, MUSE_BOOT_DOWNLOAD } muse_boot_mode_t;

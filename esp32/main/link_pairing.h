@@ -98,9 +98,14 @@ void link_pairing_button_read(uint32_t seq);
 // (CONFIG_MUSE_GADGET_BLE_AUDIO) has no timer.
 uint32_t link_pairing_confirm_active_session(uint32_t up_seq);
 // The session a press that would end the prompt instead (a dismiss) ends, checked in one step: the armed prompt's if
-// the press was seen up under its showing; with no showing armed (a takeover's hello still answered, or its session
-// ran out, the prompt still up), the session as it is if the press was seen up since the last arming; else 0.
+// the press was seen up under its showing; with no showing armed (a takeover's hello still answered or its
+// confirm_required still going out, or its session ran out with its link up, the prompt still up), the session as it
+// is if the press was seen up since the last arming; else 0.
 uint32_t link_pairing_dismiss_session(uint32_t up_seq);
+// A dismiss of session generation while its confirm_required still goes out (nothing armed): the session runs out
+// now, as at its deadline, its pairing_confirm_timeout sealed after that confirm_required, so the arm after the send
+// finds nothing and the sender ends it (the sealed status, then the drop). False if it isn't in that step.
+bool link_pairing_dismiss_unarmed(uint32_t generation);
 bool link_pairing_session_confirmed(void);
 uint32_t link_pairing_mark_provisioning_active(void);
 // A nonzero token binds a worker to its originating provisioning session.

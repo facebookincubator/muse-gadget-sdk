@@ -185,6 +185,7 @@ static bool IRAM_ATTR on_chunk_sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_
  */
 static void band_failed(uint32_t gen)
 {
+    muse_display_fault();   /* LVGL is told the band went: it may not be on the panel */
     portENTER_CRITICAL(&s_lock);
     bool latest = gen == s_band_gen;   /* (a band LVGL gave up for a newer one ends nothing of that one) */
     if (latest) {
@@ -234,6 +235,7 @@ static void piece_lost(const char *where, int held)
     }
     s_redraw = true;
     s_writes++;   /* the panel holds part of something: video's next picture goes whole */
+    muse_display_fault();
     if (n <= 3 || n % 50 == 0) {
         ESP_LOGE(TAG, "a piece's done never came back (%s, %d ms): %d in flight, %u of 2 buffers free, %d owed; given "
                  "up and redrawn (%u so far)", where, PIECE_WAIT_MS, out, (unsigned)free, owed, (unsigned)n);
@@ -295,8 +297,10 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
     s_band_busy = true;
     if (xQueueSend(s_bands, &b, 0) != pdTRUE) {
         /* The send task is behind (or stuck): the adapter ends this flush
-         * (flush_ready) on the error; wait_band mustn't wait for it. */
+         * (flush_ready) on the error; wait_band mustn't wait for it. The
+         * band never reaches the panel, so no prompt arms on its frame. */
         s_band_busy = false;
+        muse_display_fault();
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -371,6 +375,7 @@ static void flush_wait(lv_display_t *disp)
         band_give_up();
         uint32_t n = ++s_lost_flushes;
         s_redraw = true;
+        muse_display_fault();   /* LVGL goes on with the band maybe not on the panel */
         if (n <= 3 || n % 50 == 0) {
             int64_t ms = (esp_timer_get_time() - s_send_at_us) / 1000;
             /* LVGL's own priority now: above its base (MUSE_UI_PRIORITY) means
@@ -777,6 +782,8 @@ static void send_band_pieces(const band_t *b, int *k)
             xSemaphoreGive(s_chunk_free);
             if (chunk_done()) {
                 band_failed(b->gen);
+            } else {
+                muse_display_fault();   /* the band's other pieces may finish it: this piece isn't on the panel */
             }
         }
         *k ^= 1;

@@ -63,6 +63,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -262,6 +263,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
             memcpy(s_chunk[k], s_fb + (size_t)y * LCD_W * 2, CHUNK_BYTES);
             if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_W, y + CHUNK_ROWS, s_chunk[k]) != ESP_OK) {
                 xSemaphoreGive(s_chunk_free);
+                muse_display_fault();   /* that piece isn't on the panel */
             }
             k ^= 1;
         }
@@ -274,6 +276,8 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(disp);
 }
 
+#define TOUCH_GAP_US 80000   /* past the reports' gap with nothing new, the finger is up */
+
 /*
  * The factory firmware's read, as one transaction: this glass answered a
  * separate write and read with nothing. A record is a header, the point count,
@@ -284,20 +288,40 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
  */
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
     static const uint8_t cmd[11] = { 0xB5, 0xAB, 0xA5, 0x5A, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00 };
-    static bool down;
+    static bool down, gone;   /* gone: a press ended as lost, its finger not yet read up */
     static int16_t last_x, last_y;
     static int64_t last_us;
+    /* A read failed since the last report (it may have missed one), and the first read that worked after it. Before
+     * the first report, as after a failed read: the controller reports a finger only every so often, so nothing new
+     * is no lift until a gap of it. */
+    static bool missed = true;
+    static int64_t ok_since;
     uint8_t d[32];
     bool ok = i2c_master_transmit_receive(s_tp, cmd, sizeof(cmd), d, sizeof(d), 20) == ESP_OK;
     bool fresh = false;
     for (int i = 0; ok && i < 14; i++) {
         fresh = fresh || d[i] != 0xD3;
     }
+    if (fresh && d[1] >= 5) {
+        ok = fresh = false;   /* an impossible point count: a corrupt frame, a read that failed */
+    }
     int64_t now = esp_timer_get_time();
+    if (!ok) {
+        missed = true;
+        ok_since = 0;
+    } else if (missed && !ok_since) {
+        ok_since = now;
+    }
     if (fresh) {
-        down = d[1] > 0 && d[1] < 5 && (d[2] >> 6) != 1;
+        missed = false;
+        bool finger = d[1] > 0 && (d[2] >> 6) != 1;
+        if (finger && gone) {
+            muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+        } else {
+            down = finger;
+            gone = false;
+        }
         if (down) {
             int along = (d[2] & 0x0F) << 8 | d[3];
             int across = (d[4] & 0x0F) << 8 | d[5];
@@ -305,8 +329,20 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
             last_y = along < LCD_H ? LCD_H - 1 - along : 0;
         }
         last_us = now;
-    } else if (now - last_us > 80000) {
-        down = false;
+    } else if (missed && !(ok && now - ok_since > TOUCH_GAP_US)) {
+        /* Not read, or nothing new only since a read that failed: no lift yet. A press it can't read any more still
+         * ends past the reports' gap, as lost (no click). */
+        muse_input_touch_unread();
+        if (down && now - last_us > TOUCH_GAP_US) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (now - last_us > TOUCH_GAP_US) {
+        missed = false;   /* nothing new on reads that worked for the whole gap */
+        down = gone = false;
+    } else if (gone) {
+        muse_input_touch_unread();   /* nothing new since the lost press's finger was read: no lift yet */
     }
     data->point.x = last_x;
     data->point.y = last_y;
@@ -547,7 +583,8 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
 
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_talk) | muse_gpio_button_poll(&s_pwr) << 2;
+    unsigned talk = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));   /* each key's press its own */
+    return talk | muse_input_press_seen_for(muse_gpio_button_poll(&s_pwr) << 2);
 }
 
 /* VBAT x 3. No charger status or VBUS sense reaches the ESP32; USB counts

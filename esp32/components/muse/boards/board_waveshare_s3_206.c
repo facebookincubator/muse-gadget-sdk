@@ -219,11 +219,11 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
 static unsigned poll_buttons(void)
 {
     static unsigned tick;
-    unsigned ev = muse_gpio_button_poll(&s_boot);
+    unsigned ev = muse_input_press_seen_for(muse_gpio_button_poll(&s_boot));   /* each key's press its own */
     if (muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned key = muse_pmu_poll_key();
-        ev |= (key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
-              (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0);
+        ev |= muse_input_press_seen_for((key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
+                                        (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0));
     }
     return ev;
 }

@@ -196,14 +196,21 @@ void muse_local_press_set_showing(uint32_t (*showing)(void))
     s_showing = showing;
 }
 
-void muse_local_press_cancel(const char *what)
+void muse_local_press_cancel(const char *what, uint32_t up_seq)
 {
     portENTER_CRITICAL(&s_mux);
-    bool was = muse_local_press_core_prompting(&s_w, now_ms());
-    muse_local_press_core_cancel(&s_w, now_ms());
+    /* Ordered as a confirm press is (muse_local_press_note): a touch seen up only before this prompt was on show (down
+     * before it, however late it's handled) cancels nothing. */
+    bool fresh = s_shown_any && s_shown_gen == s_gen && (int32_t)(up_seq - s_shown_seq) >= 0;
+    bool was = fresh && muse_local_press_core_prompting(&s_w, now_ms());
+    if (fresh) {
+        muse_local_press_core_cancel(&s_w, now_ms());
+    }
     portEXIT_CRITICAL(&s_mux);
     if (was) {
         ESP_LOGI(TAG, "the update is cancelled on the gadget (%s)", what);
+    } else if (!fresh) {
+        ESP_LOGI(TAG, "a touch that began before the update prompt was on show (%s): it cancels nothing", what);
     }
 }
 

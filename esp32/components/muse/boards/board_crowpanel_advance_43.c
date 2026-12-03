@@ -24,6 +24,7 @@
 #include "driver/i2c_master.h"
 #include "driver/i2s_pdm.h"
 #include "driver/i2s_std.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_lcd_panel_ops.h"
@@ -162,6 +163,47 @@ static void start_touch(lv_display_t *display, lv_indev_t **touch)
     }
 }
 
+/* The panel's events. The board registers them rather than the adapter, which would take every one of them: the
+ * adapter's own handling (its buffer releases, through its notify calls), and the frames the panel has scanned from
+ * its frame buffer, one per VSYNC, so the UI arms a prompt only once a whole scan has carried its frame
+ * (muse_display_set_scans). */
+static lv_display_t *volatile s_display;
+static volatile uint32_t s_scans;
+
+static IRAM_ATTR bool on_vsync(esp_lcd_panel_handle_t panel, const esp_lcd_rgb_panel_event_data_t *edata, void *ctx)
+{
+    (void)panel;
+    (void)edata;
+    (void)ctx;
+    s_scans++;
+    return false;
+}
+
+static IRAM_ATTR bool on_color_trans_done(esp_lcd_panel_handle_t panel, const esp_lcd_rgb_panel_event_data_t *edata,
+                                          void *ctx)
+{
+    (void)panel;
+    (void)edata;
+    (void)ctx;
+    return esp_lv_adapter_display_notify_color_trans_done_from_isr(s_display);
+}
+
+static IRAM_ATTR bool on_frame_buf_complete(esp_lcd_panel_handle_t panel, const esp_lcd_rgb_panel_event_data_t *edata,
+                                            void *ctx)
+{
+    (void)panel;
+    (void)edata;
+    (void)ctx;
+    bool released = esp_lv_adapter_display_notify_frame_buf_complete_from_isr(s_display);
+    bool done = esp_lv_adapter_display_notify_frame_done_from_isr(s_display);
+    return released || done;
+}
+
+static uint32_t scans(void)
+{
+    return s_scans;
+}
+
 static lv_display_t *display_start(lv_indev_t **touch)
 {
     const esp_lv_adapter_tear_avoid_mode_t tear_avoid_mode =
@@ -222,7 +264,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     adapter_cfg.task_core_id = MUSE_UI_CORE;
     adapter_cfg.task_priority = MUSE_UI_PRIORITY;
-    if ((err = esp_lv_adapter_init(&adapter_cfg)) != ESP_OK) {
+    if ((err = esp_lv_adapter_init(&adapter_cfg)) != ESP_OK ||
+        (err = esp_lv_adapter_set_default_display_idf_callback_registration_enabled(false)) != ESP_OK) {
         ESP_LOGE(TAG, "initialize LVGL adapter: %s", esp_err_to_name(err));
         return NULL;
     }
@@ -245,6 +288,17 @@ static lv_display_t *display_start(lv_indev_t **touch)
         ESP_LOGE(TAG, "register RGB display failed");
         return NULL;
     }
+    s_display = display;
+    const esp_lcd_rgb_panel_event_callbacks_t panel_cbs = {
+        .on_vsync = on_vsync,
+        .on_color_trans_done = on_color_trans_done,
+        .on_frame_buf_complete = on_frame_buf_complete,
+    };
+    if ((err = esp_lcd_rgb_panel_register_event_callbacks(s_panel, &panel_cbs, NULL)) != ESP_OK) {
+        ESP_LOGE(TAG, "register RGB panel events: %s", esp_err_to_name(err));   /* the adapter would wait on them */
+        return NULL;
+    }
+    muse_display_set_scans(scans);
     if ((err = esp_lv_adapter_start()) != ESP_OK) {
         ESP_LOGE(TAG, "start LVGL display: %s", esp_err_to_name(err));
         return NULL;

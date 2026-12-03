@@ -52,6 +52,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_press_order.h"
@@ -410,7 +411,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!disp || esp_lv_adapter_start() != ESP_OK) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
     return disp;
@@ -503,13 +506,10 @@ static unsigned debounce(xl_key_t *k, bool down, unsigned press, unsigned releas
         }
         ev = down ? press : release;
     }
-    if (!k->pressed && !down) {   /* a read down not yet debounced is no up evidence */
+    if (!k->pressed && !down) {   /* a read not yet debounced, either way, is no up evidence */
         k->up_seq = seq;
     }
-    if (down != k->pressed) {
-        muse_input_key_unsettled();   /* nor is a showing armed on it, either way */
-    }
-    return ev;
+    return muse_input_press_seen_for(ev);   /* this key's press counts from its own evidence */
 }
 
 /* M talks, L toggles the speaker, Q is power: a tap sleeps or wakes, a hold
@@ -565,7 +565,8 @@ static void check_flip(void)
 static unsigned poll_buttons(void)
 {
     check_flip();
-    return poll_expander() | muse_gpio_button_poll(&s_aux) << 2;
+    unsigned keys = poll_expander();
+    return keys | muse_input_press_seen_for(muse_gpio_button_poll(&s_aux) << 2);   /* each key's press its own */
 }
 
 /* Battery through a divider on GPIO1; raw 12 dB counts calibrated by xiaozhi. */

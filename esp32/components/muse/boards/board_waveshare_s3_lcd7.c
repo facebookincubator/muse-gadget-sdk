@@ -20,7 +20,9 @@
  * exact model; esptool reports 16 MB flash and 8 MB embedded PSRAM.
  *
  * The RGB bus uses GPIO0, so the BOOT key cannot be polled while the panel
- * runs. Touch confirms Muse's pairing prompt instead. There is no onboard
+ * runs. A tap on the prompt's Confirm confirms Muse's pairing instead, as on
+ * every touch board (muse_ui.c: at the tap's release, on the control; a
+ * swipe is the back gesture). There is no onboard
  * audio hardware; this is a display and touch gadget.
  */
 #include <string.h>
@@ -43,7 +45,6 @@
 #include "muse_board.h"
 #include "muse_input.h"
 #include "muse_lcd_touch_report.h"
-#include "muse_link.h"
 #include "muse_mem.h"
 
 #define LCD_W 800
@@ -68,8 +69,6 @@ static lv_indev_t *s_indev;
 static SemaphoreHandle_t s_lv_lock;
 static SemaphoreHandle_t s_started;
 static esp_err_t s_start_err;
-static bool s_was_pressed;
-static bool s_pairing_press;   /* the press now down is the pairing prompt's, through its release */
 
 static esp_err_t exp_write(uint8_t state)
 {
@@ -121,13 +120,15 @@ static uint32_t scans(void)
     return s_scans;
 }
 
+/* The UI waits on the count whatever it is: without the VSYNC callback no scan is counted, so no prompt arms, as a
+ * panel that never shows its frame (muse_ui.c), never on LVGL's refreshes alone. */
 static void count_scans(void)
 {
     const esp_lcd_rgb_panel_event_callbacks_t cbs = { .on_vsync = on_vsync };
-    if (esp_lcd_rgb_panel_register_event_callbacks(s_panel, &cbs, NULL) == ESP_OK) {
-        muse_display_set_scans(scans);
-    } else {
-        ESP_LOGW(TAG, "no VSYNC count: a prompt arms on LVGL's refreshes alone");
+    esp_err_t err = esp_lcd_rgb_panel_register_event_callbacks(s_panel, &cbs, NULL);
+    muse_display_set_scans(scans);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "VSYNC callback: %s: no scan is counted, so no prompt arms", esp_err_to_name(err));
     }
 }
 
@@ -266,27 +267,10 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
         if (down) {
             point.x = p.x < LCD_W ? p.x : LCD_W - 1;
             point.y = p.y < LCD_H ? p.y : LCD_H - 1;
-        } else {
-            s_was_pressed = false;
-            s_pairing_press = false;
         }
     }
     data->point = point;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    if (!down) {
-        return;
-    }
-    if (!s_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) {
-        /* Seen up at the last read with no finger (muse_touch.c's, muse_input_touch_sample), not at this one. */
-        if (muse_link_touch_press(true, muse_input_touch_up_seq())) {
-            ESP_LOGI(TAG, "pairing confirmed by screen tap");
-            s_pairing_press = true;
-        }
-    }
-    s_was_pressed = true;
-    if (s_pairing_press) {
-        data->state = LV_INDEV_STATE_RELEASED;   /* the prompt took it: LVGL never sees it, so it clicks nothing */
-    }
 }
 
 static esp_err_t display_init(void)

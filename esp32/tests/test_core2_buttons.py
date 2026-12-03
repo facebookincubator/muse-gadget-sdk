@@ -275,6 +275,7 @@ static void muse_input_request_power_off(void) { ++shutdowns; }
 static uint32_t prompt_seq, seen_up = UINT32_MAX;
 static uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
 static void muse_input_press_seen_up(uint32_t seq) { seen_up = seq; }
+static unsigned muse_input_press_seen_for(unsigned events) { return events; }
 ''' + "\n".join(function(board, name) for name in ("axp_read", "pek_read", "poll_buttons")) + r'''
 static void key_events(void) {
     latched = 2; /* AXP192 short-press event, not a held level. */

@@ -43,6 +43,8 @@ class WatcherControls(unittest.TestCase):
         # The real talk button too: whether a delayed wheel press can confirm pairing is decided there.
         talk_start = source.index("/* Talk button: push-to-talk")
         talk = source[talk_start:source.index("\n/* Keyboard menus", talk_start)]
+        confirm_start = source.index("static bool talk_confirm_press(void)")
+        talk = source[confirm_start:source.index("\n}\n", confirm_start) + 3] + talk
         harness = out / "controls.c"
         harness.write_text(r'''#include <assert.h>
 #include <stdint.h>
@@ -311,6 +313,8 @@ static bool muse_link_confirm_press(uint32_t up_seq) {
     confirmations += c;
     return c;
 }
+static bool s_up_touch;   /* a wheel press: never a touch's */
+static bool muse_link_touch_press(bool talk_key, uint32_t up_seq) { (void)talk_key; return muse_link_confirm_press(up_seq); }
 static bool muse_state_asleep(void) { return asleep; }
 static void muse_state_poke(void) {}
 typedef enum { MUSE_MODE_IDLE = 1, MUSE_MODE_ERROR = 5 } muse_mode_t;

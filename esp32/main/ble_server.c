@@ -374,7 +374,8 @@ static void pairing_client_finished_task(void *arg) {
 
 // The one delayed disconnect, under s_dc_lock: the link it drops (0: none) and when. One wait (task) and one NPL
 // event whatever the writes: a link's further asks while its drop is on the way add nothing and never push it later;
-// a newer link's ask (the asked-for one gone meanwhile) takes the drop over, with its own delay.
+// a newer link's ask (the asked-for one gone meanwhile) takes the drop over, with its own delay; an ask for a link
+// already gone drops nothing and leaves the drop as it is.
 // NimBLE's NPL events come from one finite pool shared with the host (an empty pool asserts), so ble_server's two
 // (this drop's, s_dc_event, and a pairing session's, s_pd_event) take their blocks once, in ble_server_start right
 // after the host took its own, and give them back in shutdown_stack before the pool goes: no post takes a block, and
@@ -451,13 +452,14 @@ static void delayed_disconnect_task(void *arg) {
     vTaskDelete(NULL);
 }
 
-void ble_server_delayed_disconnect(uint32_t ms) {
-    // The link up as it's asked, never one that connects during the delay.
-    unsigned link = atomic_load(&s_link_id);
+// The drop of link (0: none) ms from now, if it's the link up now. One read before the task was preempted (a
+// dismiss's, ble_server_end_pairing_session) may be gone, and a phone connected since may have its own drop on the
+// way (a refused write): the old link's ask never takes that over.
+static void delayed_disconnect_link(unsigned link, uint32_t ms) {
     if (!link || !s_dc_lock) return;
     xSemaphoreTake(s_dc_lock, portMAX_DELAY);
     bool start = false;
-    if (s_dc_link != link && s_posts_open) {
+    if (s_dc_link != link && s_posts_open && atomic_load(&s_link_id) == link) {
         s_dc_link = link;
         s_dc_ms = ms;
         s_dc_due = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
@@ -466,6 +468,21 @@ void ble_server_delayed_disconnect(uint32_t ms) {
     }
     xSemaphoreGive(s_dc_lock);
     if (start) delayed_disconnect_wait();
+}
+
+void ble_server_delayed_disconnect(uint32_t ms) {
+    // The link up as it's asked, never one that connects during the delay.
+    delayed_disconnect_link(atomic_load(&s_link_id), ms);
+}
+
+bool ble_server_end_pairing_session(uint32_t generation, uint32_t ms) {
+    // The link is read before the session ends: if generation is still current at the reset, the link that carried
+    // it hasn't run its disconnect (which ends the session, after clearing s_link_id) and no later one has connected
+    // (its CONNECT comes after that disconnect), so this is that link, or 0 when it's already going.
+    unsigned link = atomic_load(&s_link_id);
+    if (!link_pairing_reset_session(generation)) return false;
+    delayed_disconnect_link(link, ms);
+    return true;
 }
 
 // ---- Command dispatch ------------------------------------------------------

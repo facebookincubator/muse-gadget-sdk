@@ -78,6 +78,7 @@
 #define OGND_MUSE_HAS_WDT_HAL 0
 #endif
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
@@ -738,7 +739,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!disp) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK) {
         return NULL;
     }
 
@@ -923,14 +925,12 @@ static void crown_apply(void)
 
 static unsigned poll_buttons(void)
 {
-    unsigned ev = muse_gpio_button_poll(&s_talk) | (muse_gpio_button_poll(&s_aux) << 2);
+    /* Each key's press counts from its own key's evidence. */
+    unsigned ev = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));
+    ev |= muse_input_press_seen_for(muse_gpio_button_poll(&s_aux) << 2);
     unsigned ret_ev = muse_gpio_button_poll(&s_ret);
-    if (ret_ev & MUSE_BTN_TALK_PRESS) {
-        ev |= MUSE_BTN_SPEAKER_PRESS;
-    }
-    if (ret_ev & MUSE_BTN_TALK_RELEASE) {
-        ev |= MUSE_BTN_SPEAKER_RELEASE;
-    }
+    ev |= muse_input_press_seen_for((ret_ev & MUSE_BTN_TALK_PRESS ? MUSE_BTN_SPEAKER_PRESS : 0) |
+                                    (ret_ev & MUSE_BTN_TALK_RELEASE ? MUSE_BTN_SPEAKER_RELEASE : 0));
 
     if (s_knob) {
         int count = 0;

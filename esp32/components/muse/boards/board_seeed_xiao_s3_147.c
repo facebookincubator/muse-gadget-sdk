@@ -44,6 +44,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_press_order.h"
@@ -258,7 +259,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&display);
-    if (!disp || esp_lv_adapter_start() != ESP_OK || esp_lv_adapter_lock(-1) != ESP_OK) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK || esp_lv_adapter_lock(-1) != ESP_OK) {
         return NULL;
     }
     *touch = lv_indev_create();
@@ -347,7 +350,8 @@ static esp_err_t mic_read(int16_t *mono, size_t frames)
 /* USR1 talks; USR2 is the aux button, which sleeps and wakes the screen. */
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_talk) | (muse_gpio_button_poll(&s_aux) << 2);
+    unsigned talk = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));   /* each key's press its own */
+    return talk | muse_input_press_seen_for(muse_gpio_button_poll(&s_aux) << 2);
 }
 
 /* No charger status reaches the chip, so the battery reads as absent; USB is

@@ -99,10 +99,13 @@ FAKES = r'''
 #define ESP_FAIL -1
 typedef int esp_err_t;
 #define FAKE static __attribute__((unused))   /* not every board calls every fake */
-typedef struct { unsigned next; } muse_gpio_button_t;
+#include <stdint.h>
+typedef struct { unsigned next; uint32_t up_seq; } muse_gpio_button_t;
 FAKE unsigned muse_gpio_button_poll(muse_gpio_button_t *b) { unsigned e = b->next; b->next = 0; return e; }
 static unsigned s_pmu_key;
 FAKE unsigned muse_pmu_poll_key(void) { unsigned e = s_pmu_key; s_pmu_key = 0; return e; }
+FAKE unsigned muse_input_press_seen_for(unsigned events) { return events; }   /* each key's evidence: test_pairing_fresh_press */
+FAKE void muse_input_press_seen_up(uint32_t seq) { (void)seq; }
 /* A new prompt showing: the next poll reads the key, whatever the count (muse_pmu.c). */
 static bool new_showing;
 FAKE bool muse_pmu_key_due(unsigned *tick, unsigned every) {
@@ -284,19 +287,21 @@ int main(void) {
     for (int i = 0; i < 750; i++) assert(poll_pmu(0) == 0);
     assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE);
     assert(calls == 2 && shutdown_on);
-    /* A whole press inside one read is dropped, and so leaves it on. */
-    assert(poll_pmu(MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE) == 0);
-    assert(calls == 2 && shutdown_on);
-    /* KEY3 held through a PWR press: PWR still decides. */
+    /* A whole press inside one read (a click between reads) is a tap: its press and its release, PWR up after it. */
+    assert(poll_pmu(MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE) == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE));
+    assert(calls == 3 && shutdown_on);
+    assert(poll_pmu(0) == 0);
+    /* KEY3 held through a PWR press: PWR's press hands talk to it (KEY3's let go first, PWR's press its own), and
+     * PWR's release ends it; KEY3's, after, ends nothing. */
     s_key.next = MUSE_BTN_TALK_PRESS;
     assert(poll_pmu(0) == MUSE_BTN_TALK_PRESS);
-    assert(poll_pmu(MUSE_PMU_KEY_PRESS) == 0 && calls == 3 && !shutdown_on);
-    assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == 0 && calls == 4 && shutdown_on);
+    assert(poll_pmu(MUSE_PMU_KEY_PRESS) == (MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS) && calls == 4 && !shutdown_on);
+    assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && calls == 5 && shutdown_on);
     s_key.next = MUSE_BTN_TALK_RELEASE;
-    assert(poll_pmu(0) == MUSE_BTN_TALK_RELEASE && calls == 4);
+    assert(poll_pmu(0) == 0 && calls == 5);
     /* BOOT is aux. */
     s_boot.next = MUSE_BTN_TALK_PRESS;
-    assert(poll_pmu(0) == MUSE_BTN_AUX_PRESS && calls == 4);
+    assert(poll_pmu(0) == MUSE_BTN_AUX_PRESS && calls == 5);
     return 0;
 }
 ''')

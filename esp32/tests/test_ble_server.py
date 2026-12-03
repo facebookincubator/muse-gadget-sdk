@@ -81,6 +81,18 @@ class BleServerTest(unittest.TestCase):
         # drops the link it was asked for, never a phone that connected in the meantime.
         self.scenario("delayed_disconnect")
 
+    def test_a_dismissed_takeovers_drop_never_takes_a_phone_that_connected_after_it(self) -> None:
+        # A dismiss during a takeover's hello ends that session from its own task and asks for its link's drop 100 ms
+        # on. If that link goes and a new phone connects between the session's end and the ask, the new phone keeps
+        # its link; the session's own link still drops at 100 ms, and a session already gone drops nothing.
+        self.scenario("end_session_vs_replacement")
+
+    def test_a_dismiss_for_a_gone_link_never_takes_over_the_drop_of_the_phone_after_it(self) -> None:
+        """A dismiss that read its link just before that link went: a new phone connected meanwhile and its refused
+        write has its own drop on the way. The old link's ask drops nothing and leaves that drop as it is: the new
+        phone is dropped once, 300 ms after its write."""
+        self.scenario("stale_ask_vs_newer_drop")
+
     def test_malformed_writes_share_one_delayed_disconnect(self) -> None:
         # Each malformed pairing_encrypted is answered and asks for the link's drop 300 ms on: twenty of them on one
         # link start one wait and take one NimBLE event (a pool the controller shares; empty, it asserts), and the

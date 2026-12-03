@@ -70,6 +70,7 @@ static int frames;
 static esp_err_t send_frame(void) { ++frames; return ESP_OK; }
 static bool lv_display_flush_is_last(lv_display_t *d) { return d->last; }
 static void lv_display_flush_ready(lv_display_t *d) { ++d->ready; }
+static void muse_display_fault(void) { assert(0); }   /* the frame always goes here */
 ''' + function(board, 'draw_turned') + r'''
 /* A pixel's value names its UI position. */
 static uint16_t at(int x, int y) { return (uint16_t)(y * UI_W + x); }

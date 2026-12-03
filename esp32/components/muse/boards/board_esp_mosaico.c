@@ -475,7 +475,8 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 /* AI is talk, BOOT is aux. */
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_ai) | muse_gpio_button_poll(&s_boot) << 2;
+    unsigned ai = muse_input_press_seen_for(muse_gpio_button_poll(&s_ai));   /* each key's press its own */
+    return ai | muse_input_press_seen_for(muse_gpio_button_poll(&s_boot) << 2);
 }
 
 static void wait_buttons(int timeout_ms)

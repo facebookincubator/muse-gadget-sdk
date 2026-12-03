@@ -299,16 +299,19 @@ void link_pairing_reset(void) {
 
 static void seal_timeout_status_locked(void);
 
+// The session runs out (lock held): its timeout status sealed while the keys still exist, then its secrets cleared,
+// its token kept so its timer can close this connection. An explicit reset or another hello invalidates it.
+static void run_out_locked(void) {
+    seal_timeout_status_locked();
+    clear_session_locked();
+    s_ran_out = true;
+}
+
 static bool expired_locked(void) {
     if (s_state == PAIRING_IDLE || s_deadline_us == 0) return false;
     if (esp_timer_get_time() <= s_deadline_us) return false;
     ESP_LOGW(TAG, "pairing session timed out");
-    // The status that tells the phone, sealed while the keys still exist.
-    seal_timeout_status_locked();
-    // Clear expired secrets while retaining the token so its timer can close
-    // this connection. An explicit reset or another hello invalidates it.
-    clear_session_locked();
-    s_ran_out = true;
+    run_out_locked();
     return true;
 }
 
@@ -1213,14 +1216,28 @@ uint32_t link_pairing_dismiss_session(uint32_t up_seq) {
     uint32_t generation = 0;
     if (press_fresh_locked(up_seq)) {
         generation = s_generation;
-    } else if ((s_state == PAIRING_WAIT_CLIENT_FINISHED || (s_state == PAIRING_IDLE && s_ran_out)) && up_seq != 0
-               && up_seq == atomic_load(&s_confirm_seq)) {
-        // No showing armed: a takeover's hello still answered, or its session ran out with its link up. Never the
-        // idle state after a reset: once the link has ended, that generation is the next phone's.
+    } else if ((s_state == PAIRING_WAIT_CLIENT_FINISHED || (s_state == PAIRING_IDLE && s_ran_out)
+                || (s_state == PAIRING_CONFIRM_REQUIRED && !s_confirmation_armed && s_takeover_deadline_us != 0))
+               && up_seq != 0 && up_seq == atomic_load(&s_confirm_seq)) {
+        // No showing armed: a takeover's hello still answered or its confirm_required still going out, or its
+        // session ran out with its link up. Never the idle state after a reset: once the link has ended, that
+        // generation is the next phone's.
         generation = s_generation;
     }
     lock_give();
     return generation;
+}
+
+bool link_pairing_dismiss_unarmed(uint32_t generation) {
+    lock_take();
+    bool ok = generation != 0 && generation == s_generation && !expired_locked()
+              && s_state == PAIRING_CONFIRM_REQUIRED && !s_confirmation_armed;
+    if (ok) {
+        ESP_LOGI(TAG, "pairing session dismissed before its prompt was armed");
+        run_out_locked();
+    }
+    lock_give();
+    return ok;
 }
 
 uint32_t link_pairing_confirm_active_session(uint32_t up_seq) {
