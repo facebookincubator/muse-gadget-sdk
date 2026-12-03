@@ -25,8 +25,8 @@ The Zephyr Device SDK: a freestanding Zephyr application for a push-to-talk
 BLE gadget speaking the musegadgets protocol (`../protocols/mgcommands.h`),
 set up by the Muse app over Muse Link setup (`../protocols/README.md`, Gadget
 setup over Muse Link). Include the protocol header; never copy its
-constants. The build adds `../protocols` to the include path and compiles
-`../esp32/main/pairing_transcript.c`, so build from a full checkout. The
+constants. The build adds `../protocols` to the include path, so build from
+a full checkout. The
 Bluetooth link isn't encrypted (`CONFIG_BT_SMP=n`): the device session is
 sealed under keys from the token proof (Device session, below), and the rest
 is plaintext musegadgets.
@@ -42,6 +42,7 @@ is plaintext musegadgets.
 | `src/mg_session.c` | Between GATT and the core: Control to the core, readiness |
 | `src/mg_setup.c` | Muse Link setup: the setup service's framing, dispatch, statuses, community pairing v5 phases and timeouts, button confirmation, get_device_info, token-only provision_v2 |
 | `src/mg_setup_crypto.c`, `src/mg_psa.c` | Link setup crypto (P-256 ECDH, session keys, AES-256-GCM records, base64url) and SHA-256 / HMAC / HKDF, on PSA Crypto |
+| `src/pairing_transcript.c` | The pairing v5 setup transcript: the ESP32 SDK's `esp32/main/pairing_transcript.c` as it was before the ESP32 firmware moved to pairing v6 |
 | `src/mg_setup_store.c` | What setup stores: tokens, proof key K and the commit record in settings (ZMS), boot recovery |
 | `src/mg_token_proof.c` | mg_command_token_proof (34): challenge, response, confirm, result, clear |
 | `src/mg_vm_session.c` | mg_command_session (0x89), the device side: hello gating, credentials (sealed only), state, data fragments, credit, credentials_update |
@@ -453,9 +454,10 @@ statuses, `link_pairing.c` session, `app.c` phases):
   and MTU - 3; messages up to 4.3 KB in). TX reads return the last plaintext
   status, or `encrypted_status`.
 - **Community pairing v5** only (`pairing_auth` `none`, epoch 0, policy
-  `confirm_press`, no manufacturer attestation): `pairing_client_hello` ->
+  `confirm_press`, no manufacturer attestation; the ESP32 firmware speaks
+  pairing v6): `pairing_client_hello` ->
   `pairing_ready` (P-256 ECDH, the transcript from
-  `esp32/main/pairing_transcript.c`, HKDF session secret, record keys and
+  `src/pairing_transcript.c`, HKDF session secret, record keys and
   session id) -> encrypted `pairing_client_finished` -> `confirm_required`
   -> one press of the talk button (or the bench console's `>pair.confirm`)
   while the prompt is up -> `pairing_confirmed`, carrying `sdk_token`

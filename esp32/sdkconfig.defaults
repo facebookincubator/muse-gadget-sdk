@@ -163,8 +163,9 @@ CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y
 # About 5x faster than PSA's on the ESP32-S3 and 7.7x on the ESP32-C6.
 CONFIG_NOISE_CORE_X25519_HACL=y
 
-# Community v5 pairing uses ephemeral ECDH without a manufacturer credential.
-# Release overlays opt into deterministic eFuse ECDSA for official v5 pairing.
+# Community v6 pairing uses ephemeral ECDH and ML-KEM without a manufacturer
+# credential. Release overlays opt into deterministic eFuse ECDSA for official
+# v6 pairing.
 # The production fleet scalar is shared, so deterministic signing is mandatory.
 CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH=n
 CONFIG_MBEDTLS_HARDWARE_ECDSA_SIGN=y

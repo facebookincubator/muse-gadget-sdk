@@ -119,6 +119,15 @@ class MicHears(unittest.TestCase):
         self.assertIn("capture cut short", res[0][2])
 
 
+def _mlkem_missing():
+    """Why the client's pairing v6 can't run here (cryptography before 48 has no ML-KEM), or None."""
+    try:
+        C.mlkem1024_private_key()
+    except RuntimeError as e:
+        return f"{e} (for the pairing v6 client tests)"
+    return None
+
+
 class SimLinkDevice:
     """The Link setup side of a gadget (link_pairing.c's community v5) for one
     connection, token-only provision_v2 included; `on_provision` gets each
@@ -636,6 +645,69 @@ class MgBleClientTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             C.open_record(keys["rx"], keys["session_id"], 1, dev)
 
+    def test_setup_crypto_against_link_v6_vectors(self) -> None:
+        # Pairing v6 (P-384 and ML-KEM-1024) from the mobile side, against the shared fixtures: the hello, the
+        # transcript, the decapsulation, the keys, both first records.
+        missing = _mlkem_missing()
+        if missing:
+            self.skipTest(missing)
+        import json
+        fixtures = json.loads((ROOT / "tests/vectors/link_pairing_v6.json").read_text())
+        v = next(x for x in fixtures["vectors"] if x["name"] == "community_v6")
+
+        def session():
+            return C.PairingSession(None, private_value=int(v["mobile_private_scalar_hex"], 16),
+                                    mobile_nonce=C.unb64url(v["mobile_nonce"]), version=6,
+                                    kem_seed=bytes.fromhex(v["mobile_kem_seed_hex"]))
+
+        s = session()
+        self.assertEqual((s.mobile_pub, s.mobile_kem_pub), (v["mobile_pub"], v["mobile_kem_pub"]))
+        self.assertEqual(s.hello(), {"action": "pairing_client_hello", "version": 6, "pairing_auth": "none",
+                                     "pairing_policy": "confirm_press", "mobile_pub": v["mobile_pub"],
+                                     "mobile_kem_pub": v["mobile_kem_pub"], "mobile_nonce": v["mobile_nonce"]})
+        transcript = C.pairing_transcript(v, s.mobile_pub, v["mobile_nonce"], s.mobile_kem_pub)
+        self.assertEqual(transcript, v["transcript"])
+        th = C.hashlib.sha384(transcript.encode()).digest()
+        self.assertEqual(C.b64url(th), v["transcript_hash"])
+        keys = C.pairing_keys_v6(bytes.fromhex(v["ecdh_secret_hex"]), bytes.fromhex(v["kem_secret_hex"]),
+                                 C.unb64url(v["mobile_nonce"]), C.unb64url(v["device_nonce"]), th)
+        self.assertEqual(keys["session_secret"].hex(), v["session_secret_hex"])
+        self.assertEqual(keys["tx"].hex(), v["mobile_tx_key_hex"])
+        self.assertEqual(keys["rx"].hex(), v["mobile_rx_key_hex"])
+        self.assertEqual(keys["session_id"], v["session_id"])
+        env = C.seal_record(keys["tx"], keys["session_id"], 0, v["client_finished_plaintext"].encode())
+        self.assertEqual((env["ciphertext"], env["tag"]), (v["client_finished_ciphertext"], v["client_finished_tag"]))
+        # The whole pairing_ready check: ECDH, the decapsulation, the session id.
+        ready = dict(type="pairing_ready", version=6, pairing_auth="none", pairing_auth_epoch=0,
+                     pairing_policy="confirm_press", transcript_hash=v["transcript_hash"],
+                     session_id=v["session_id"], **{k: v[k] for k in ("device_id", "node_id", "mac", "model",
+                                                                       "firmware_version", "device_pub",
+                                                                       "kem_ciphertext", "device_nonce")})
+        s.accept_ready(ready)
+        self.assertEqual((s.keys["tx"].hex(), s.keys["rx"].hex()), (v["mobile_tx_key_hex"], v["mobile_rx_key_hex"]))
+        # The device's first record opens with them.
+        status = {"type": "pairing_encrypted", "session_id": v["session_id"], "counter": "0",
+                  "ciphertext": v["device_status_ciphertext"], "tag": v["device_status_tag"]}
+        self.assertEqual(s.open(status), json.loads(v["device_status_plaintext"]))
+        # The ML-KEM key decapsulates once: the same reply again is refused.
+        with self.assertRaises(RuntimeError):
+            s.accept_ready(ready)
+        # Refused: another version's reply, a changed transcript hash, a P-256 point, a short ciphertext, and a
+        # ciphertext that decapsulates to another secret (the session id then differs).
+        p256 = json.loads((ROOT / "tests/vectors/link_pairing_v5.json").read_text())["vectors"][0]["device_pub"]
+        changed = bytearray(C.unb64url(v["kem_ciphertext"]))
+        changed[0] ^= 1
+        for bad in (dict(ready, version=5), dict(ready, transcript_hash=C.b64url(bytes(48))),
+                    dict(ready, device_pub=p256), dict(ready, kem_ciphertext=C.b64url(bytes(changed[:-1]))),
+                    {k: ready[k] for k in ready if k != "kem_ciphertext"}):
+            with self.assertRaises(RuntimeError):
+                session().accept_ready(bad)
+        tampered = dict(ready, kem_ciphertext=C.b64url(bytes(changed)))
+        tampered["transcript_hash"] = C.b64url(C.hashlib.sha384(C.pairing_transcript(
+            tampered, s.mobile_pub, v["mobile_nonce"], s.mobile_kem_pub).encode()).digest())
+        with self.assertRaisesRegex(RuntimeError, "session id mismatch"):
+            session().accept_ready(tampered)
+
     def test_setup_flow_against_a_simulated_device(self) -> None:
         try:
             from cryptography.hazmat.primitives.asymmetric import ec
@@ -645,11 +717,13 @@ class MgBleClientTest(unittest.TestCase):
         import json
 
         class Device:
-            """The device side of link_pairing.c for one setup, plus a token-only provision_v2."""
+            """The device side of link_pairing.c for one setup, plus a token-only provision_v2: pairing v5, or v6
+            as the ESP32 firmware speaks it."""
 
-            def __init__(self, wifi="none"):
-                self.wifi, self.got, self.notify = wifi, None, None
-                self.priv = ec.derive_private_key(2, ec.SECP256R1())
+            def __init__(self, wifi="none", version=5):
+                self.wifi, self.version, self.got, self.notify, self.hello = wifi, version, None, None, None
+                self.curve = ec.SECP384R1() if version == 6 else ec.SECP256R1()
+                self.priv = ec.derive_private_key(2, self.curve)
                 self.pub = C.b64url(self.priv.public_key().public_bytes(Encoding.X962,
                                                                         PublicFormat.UncompressedPoint))
                 self.rx = C.SetupReassembler()
@@ -677,21 +751,35 @@ class MgBleClientTest(unittest.TestCase):
                 m = json.loads(msg)
                 act = m.get("action")
                 if act == "get_device_info":
-                    info = {"type": "device_info", "node_id": "homelink-000001", "pairing_protocol": 5,
+                    info = {"type": "device_info", "node_id": "homelink-000001", "pairing_protocol": self.version,
                             "pairing_auth": "none", "pairing_policy": "confirm_press", "mgcommands": 1}
                     if self.wifi != "required":
                         info["wifi"] = self.wifi
                     self.send(info)
                 elif act == "pairing_client_hello":
+                    self.hello = m
                     dn = bytes(range(16, 32))
-                    ready = {"type": "pairing_ready", "version": 5, "device_id": "hatch-link:02:00:00:00:00:01",
+                    ready = {"type": "pairing_ready", "version": self.version,
+                             "device_id": "hatch-link:02:00:00:00:00:01",
                              "node_id": "homelink-000001", "mac": "02:00:00:00:00:01", "model": "hatch_link",
                              "firmware_version": "1.0.0", "pairing_auth": "none", "pairing_auth_epoch": 0,
                              "pairing_policy": "confirm_press", "device_pub": self.pub, "device_nonce": C.b64url(dn)}
-                    th = C.hashlib.sha256(C.pairing_transcript(ready, m["mobile_pub"], m["mobile_nonce"])
-                                          .encode()).digest()
-                    peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), C.unb64url(m["mobile_pub"]))
-                    keys = C.pairing_keys(self.priv.exchange(ec.ECDH(), peer), C.unb64url(m["mobile_nonce"]), dn, th)
+                    peer = ec.EllipticCurvePublicKey.from_encoded_point(self.curve, C.unb64url(m["mobile_pub"]))
+                    ecdh = self.priv.exchange(ec.ECDH(), peer)
+                    if self.version == 6:
+                        from cryptography.hazmat.primitives.asymmetric import mlkem
+
+                        # The device only encapsulates, to the hello's key.
+                        kem_secret, ciphertext = mlkem.MLKEM1024PublicKey.from_public_bytes(
+                            C.unb64url(m["mobile_kem_pub"])).encapsulate()
+                        ready["kem_ciphertext"] = C.b64url(ciphertext)
+                        th = C.hashlib.sha384(C.pairing_transcript(ready, m["mobile_pub"], m["mobile_nonce"],
+                                                                   m["mobile_kem_pub"]).encode()).digest()
+                        keys = C.pairing_keys_v6(ecdh, kem_secret, C.unb64url(m["mobile_nonce"]), dn, th)
+                    else:
+                        th = C.hashlib.sha256(C.pairing_transcript(ready, m["mobile_pub"], m["mobile_nonce"])
+                                              .encode()).digest()
+                        keys = C.pairing_keys(ecdh, C.unb64url(m["mobile_nonce"]), dn, th)
                     # The device's rx is the mobile's tx.
                     self.keys = {"rx": keys["rx"], "tx": keys["tx"], "session_id": keys["session_id"]}
                     self.send(dict(ready, transcript_hash=C.b64url(th), session_id=keys["session_id"]))
@@ -718,14 +806,28 @@ class MgBleClientTest(unittest.TestCase):
             got = await C.setup_flow(link, "bench-access-1", "bench-refresh-1", prompt=press)
             return got, prompts
 
-        dev = Device()
-        got, prompts = asyncio.run(run(dev))
-        self.assertEqual(len(prompts), 1)
-        self.assertIn("press", prompts[0])
-        self.assertEqual(dev.got["access_token"], "bench-access-1")
-        self.assertEqual(dev.got["refresh_token"], "bench-refresh-1")
-        self.assertEqual((got["node_id"], got["wifi"], got["mgcommands"]), ("homelink-000001", "none", True))
-        self.assertEqual(got["proof_key"], C.proof_key("bench-access-1", "homelink-000001"))
+        # The client speaks the version the device reports (pairing_protocol): v5 to the
+        # Zephyr gadget and the portable core, v6 to the ESP32 firmware.
+        for version in (5, 6):
+            with self.subTest(pairing=version):
+                if version == 6 and _mlkem_missing():
+                    self.skipTest(_mlkem_missing())
+                dev = Device(version=version)
+                got, prompts = asyncio.run(run(dev))
+                self.assertEqual(len(prompts), 1)
+                self.assertIn("press", prompts[0])
+                self.assertEqual(dev.hello["version"], version)
+                self.assertEqual("mobile_kem_pub" in dev.hello, version == 6)
+                self.assertEqual(len(C.unb64url(dev.hello["mobile_pub"])), 97 if version == 6 else 65)
+                self.assertEqual(dev.got["access_token"], "bench-access-1")
+                self.assertEqual(dev.got["refresh_token"], "bench-refresh-1")
+                self.assertEqual((got["node_id"], got["wifi"], got["mgcommands"]), ("homelink-000001", "none", True))
+                self.assertEqual(got["proof_key"], C.proof_key("bench-access-1", "homelink-000001"))
+        # A version the client doesn't know is refused before any hello.
+        dev = Device(version=7)
+        with self.assertRaisesRegex(RuntimeError, "v5 or v6"):
+            asyncio.run(run(dev))
+        self.assertIsNone(dev.hello)
 
         # --confirm-serial: the console presses the button and nobody is prompted.
         import tty

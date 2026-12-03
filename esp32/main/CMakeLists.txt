@@ -78,6 +78,7 @@ set(GADGET_REQUIRES
     esp-tls
     noise_core
     noise_device_key_auth
+    mlkem_native
     product_info
     bt
     esp_psram

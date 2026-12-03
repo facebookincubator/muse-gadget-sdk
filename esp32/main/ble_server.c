@@ -350,6 +350,13 @@ static void pairing_client_finished_task(void *arg) {
     vTaskDelete(NULL);
 }
 
+typedef struct {
+    char *json;
+    uint32_t record_generation;
+} pairing_ready_args_t;
+
+static void pairing_ready_task(void *arg);
+
 static void delayed_disconnect_task(void *arg) {
     uint32_t ms = (uint32_t)(uintptr_t)arg;
     vTaskDelay(pdMS_TO_TICKS(ms));
@@ -473,8 +480,23 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             ble_server_send_status(err);
         } else if (reply) {
             s_plaintext_status_blocked = true;
-            ble_server_send_chunked(reply);
-            free(reply);
+            pairing_ready_args_t *a = calloc(1, sizeof(*a));
+            if (a) {
+                a->json = reply;
+                // The hello has just set the record session it belongs to.
+                a->record_generation = link_pairing_session_generation();
+            }
+            if (!a || a->record_generation == 0
+                || xTaskCreate(pairing_ready_task, "pair_ready", 4096, a, 5, NULL) != pdPASS) {
+                ESP_LOGE(TAG, "failed to dispatch pairing_ready");
+                free(a);
+                free(reply);
+                link_pairing_reset();
+                s_plaintext_status_blocked = false;
+                ble_server_send_status("error_pairing_unavailable");
+                // As any hello that fails on a link that had a session: the link drops.
+                if (replaced) ble_server_delayed_disconnect(300);
+            }
         }
     } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {
         char *plain = NULL;
@@ -1004,6 +1026,24 @@ void ble_server_send_chunked(const char *data) {
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
     (void)send_chunked_locked(data, 0);
     xSemaphoreGive(s_tx_mutex);
+}
+
+// pairing_ready is about 2.8 KB: 18 notifications at the usual MTU, 165 at
+// the smallest, 50 ms apart. From the host task, only as many could go out
+// as the controller has ACL buffers (24 by default; some overlays set 12 or
+// 8), because the host task is what takes them back. A reset or a newer hello
+// ends the reply early: its session is gone.
+static void pairing_ready_task(void *arg) {
+    pairing_ready_args_t *a = (pairing_ready_args_t *)arg;
+    if (s_tx_mutex && !s_shutting_down) {
+        xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
+        (void)send_chunked_locked(a->json, a->record_generation);
+        xSemaphoreGive(s_tx_mutex);
+    }
+    free(a->json);
+    free(a);
+    stack_monitor_record(NULL);
+    vTaskDelete(NULL);
 }
 
 bool ble_server_send_encrypted_json(const char *json, uint32_t generation) {

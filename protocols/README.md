@@ -51,10 +51,17 @@ A musegadgets device gets its device token pair through the Muse Link BLE
 setup protocol, not over mgcommands. The transport is unchanged: the setup
 service `7fdd3d1c-38ea-46cf-8b46-314ecf5f240c` (RX `4d593029-28a2-4a6e-a1f0-3c2d5e8f9b01`,
 TX `d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c`), its chunk framing, community
-pairing v5 with a physical button press, the `pairing_encrypted` records, and
+pairing with a physical button press, the `pairing_encrypted` records, and
 `pairing_confirmed`, which carries `sdk_token` when the firmware has one. The
 reference implementation is `esp32/main/link_pairing.c`, `ble_server.c` and
-`pairing_transcript.c`, with vectors in `esp32/tests/vectors/link_pairing_v5.json`.
+`pairing_transcript.c`. It speaks pairing v6, which agrees the session keys
+with P-384 ECDH and ML-KEM-1024 together (suite
+`p384-mlkem1024-hkdf-sha384-aes-gcm-v1`), with vectors in
+`esp32/tests/vectors/link_pairing_v6.json`. The Zephyr gadget and the portable
+core (`portable/mg_link_setup`) speak pairing v5, P-256 ECDH alone
+(`p256-hkdf-sha256-aes-gcm-v1`), with vectors in
+`esp32/tests/vectors/link_pairing_v5.json`. A device speaks one version and
+reports it as `pairing_protocol` in `device_info`.
 Gadgets add:
 
 - **`device_info`** gains two fields. `wifi` is `"required"`, `"optional"` or

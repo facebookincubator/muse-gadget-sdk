@@ -123,7 +123,7 @@ def main():
                                str(ROOT / "protocols/test-vectors/mg-session-seal-v1.json"),
                                str(tmp / "seal_vectors.h")])
         inc = ["-I" + str(HERE / "shim"), "-I" + str(tmp), "-I" + str(SRC),
-               "-I" + str(ROOT / "protocols"), "-I" + str(ROOT / "esp32/main"),
+               "-I" + str(ROOT / "protocols"),
                # After src: this app's own mg_token_proof.h comes first.
                "-I" + str(seal_dir / "include"),
                "-I" + str(ROOT / "portable/mg_link_setup/include"),
@@ -138,7 +138,7 @@ def main():
                "-DCONFIG_MG_VM_SESSION_TX_QUEUE=4096",
                "-DCONFIG_MG_VM_LINK_CONTROL_MAX=2048", "-DCONFIG_MG_VM_LINK_COMMANDS_MAX=8",
                "-DCONFIG_MG_VM_LINK_HEARTBEAT_S=86400", "-DCONFIG_MG_VM_KEEPALIVE_MS=15000", "-DCONFIG_MG_VM_IDLE_CLOSE_MS=20000", "-DCONFIG_MG_VM_COMMAND_LED=1"]
-        transcript = str(ROOT / "esp32/main/pairing_transcript.c")
+        transcript = str(SRC / "pairing_transcript.c")
         crypto = [str(SRC / "mg_setup_crypto.c"), str(SRC / "mg_psa.c")]
         # The vendored seal on this app's PSA Crypto (src/mg_seal_crypto.c).
         seal = [str(seal_dir / "src/mg_session_seal.c"), str(SRC / "mg_seal_crypto.c")]

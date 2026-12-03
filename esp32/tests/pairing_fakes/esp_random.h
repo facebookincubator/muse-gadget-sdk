@@ -17,6 +17,13 @@
 #pragma once
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
+// A known-answer test scripts the device's next random outputs: a scripted
+// output answers the next request of exactly its size.
+#define TEST_RANDOM_SCRIPT_MAX 4
+extern const unsigned char *test_random_script[TEST_RANDOM_SCRIPT_MAX];
+extern size_t test_random_script_len[TEST_RANDOM_SCRIPT_MAX];
+extern int test_random_script_used, test_random_script_count;
 // Portable host CSPRNG; firmware continues using esp_fill_random on the board.
 #if TEST_COUNT_RNG_DRAWS
 extern int test_rng_draws;   // every draw, so a refused operation can show it drew nothing
@@ -25,6 +32,11 @@ static inline void esp_fill_random(void *p, size_t n) {
 #if TEST_COUNT_RNG_DRAWS
     test_rng_draws++;
 #endif
+    if (test_random_script_used < test_random_script_count
+        && test_random_script_len[test_random_script_used] == n) {
+        memcpy(p, test_random_script[test_random_script_used++], n);
+        return;
+    }
     FILE *random = fopen("/dev/urandom", "rb");
     assert(random && fread(p, 1, n, random) == n);
     fclose(random);

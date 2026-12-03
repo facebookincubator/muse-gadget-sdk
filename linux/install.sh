@@ -49,17 +49,21 @@ PROXY_ENV="$PROXY_DIR/proxy.env"
 # openrc-run sources before starting it, holds the proxy instead.
 PROXY_CONFD="/etc/conf.d/musegadget"
 DEFAULT_SOURCE="git+https://github.com/facebookincubator/muse-gadget-sdk@main#subdirectory=linux"
-APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography curl ca-certificates)
-ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates)
-FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography curl ca-certificates)
+# The distro's cryptography is for this installer's own trust store check,
+# which runs before anything is downloaded. musegadget's comes from PyPI
+# (requirements.lock) and loads the distro's cffi, which PyPI has no wheel of
+# for 32-bit ARM.
+APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography python3-cffi-backend curl ca-certificates)
+ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography python-cffi curl ca-certificates)
+FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography python3-cffi curl ca-certificates)
 # python3-* are provided by the packages for the interpreter that owns
 # /usr/bin/python3 (python313-* today), so they follow its version. The root
 # CAs are in ca-certificates-mozilla, only a recommendation of ca-certificates.
-SUSE_PACKAGES=(bluez python3 python3-dbus-python python3-gobject python3-cryptography curl ca-certificates ca-certificates-mozilla)
-GENTOO_PACKAGES=(net-wireless/bluez dev-lang/python dev-python/dbus-python dev-python/pygobject dev-python/cryptography net-misc/curl app-misc/ca-certificates)
+SUSE_PACKAGES=(bluez python3 python3-dbus-python python3-gobject python3-cryptography python3-cffi curl ca-certificates ca-certificates-mozilla)
+GENTOO_PACKAGES=(net-wireless/bluez dev-lang/python dev-python/dbus-python dev-python/pygobject dev-python/cryptography dev-python/cffi net-misc/curl app-misc/ca-certificates)
 # bash is a runtime need, not just this script's interpreter: the service's
 # system.run executes /bin/bash, which Chimera does not ship by default.
-CHIMERA_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates bash)
+CHIMERA_PACKAGES=(bluez python python-dbus python-gobject python-cryptography python-cffi curl ca-certificates bash)
 # The root CAs musegadget won't run with, as COMPROMISED_ROOTS in
 # src/musegadget/tls.py has them (tests/test_install_sh.py checks): the
 # certificate's SHA-256, its SubjectPublicKeyInfo's SHA-256, then its name.
@@ -73,8 +77,7 @@ CA_BUNDLES=(/etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt 
 CA_FILE=""   # The CA bundle downloads use, once checked: $PREFIX/ca-bundle.crt.
 # An empty CA directory for curl and git, so that they look only in CA_FILE.
 NO_CA_DIR="$PREFIX/no-ca-dir"
-# The interpreter musegadget's venv is built on, with the distro's bindings
-# and python3-cryptography.
+# The interpreter musegadget's venv is built on, with the distro's bindings.
 SYSTEM_PYTHON=/usr/bin/python3
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -417,6 +420,7 @@ check_system() {
         # which reports the userland architecture.
         ARCH="$(dpkg --print-architecture)"
         case "$ARCH" in armhf|arm64|amd64) ;; *) die "unsupported architecture: $ARCH" ;; esac
+        refuse_armv6
     fi
     if ! systemd_running && ! openrc_running && ! dinit_running; then
         warn "no supported init is running; the service will be installed but not started."
@@ -424,6 +428,14 @@ check_system() {
     if [ -z "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
         warn "no Bluetooth adapter found. You can install, but pairing with the Muse app needs Bluetooth LE."
     fi
+}
+
+# A Pi Zero, Zero W or Pi 1 runs the same armhf system as newer boards, but
+# pairing's cryptography (requirements.lock) has no wheel for its processor.
+refuse_armv6() {
+    case "$(uname -m)" in
+        armv6*) die "an ARMv6 processor (Raspberry Pi Zero, Zero W or 1) is not supported: pairing needs the Python package cryptography, which has no build for ARMv6. Use a board with an ARMv7 or 64-bit processor, such as a Pi Zero 2 W." ;;
+    esac
 }
 
 choose_account() {
@@ -716,12 +728,7 @@ uv_target() {
     case "$ARCH" in
         amd64|x86_64) echo x86_64-unknown-linux-gnu ;;
         arm64|aarch64) echo aarch64-unknown-linux-gnu ;;
-        armhf)
-            # A Pi Zero or Pi 1 is ARMv6; newer boards run ARMv7 code.
-            case "$(uname -m)" in
-                armv6*) echo arm-unknown-linux-musleabihf ;;
-                *) echo armv7-unknown-linux-gnueabihf ;;
-            esac ;;
+        armhf) echo armv7-unknown-linux-gnueabihf ;;
         *) die "no uv build for $ARCH." ;;
     esac
 }
@@ -738,9 +745,6 @@ uv_release() {
         armv7-unknown-linux-gnueabihf)
             UV_ARCHIVE_SHA256=0390a683afc68c10c3cef45d80678015c6d097260a612ab6bca006ec68f75918
             UV_BINARY_SHA256=a2e16a8866ee99e14e0935a6fbc002504ba0eeea858d86fbd29774e80e7c1bf4 ;;
-        arm-unknown-linux-musleabihf)
-            UV_ARCHIVE_SHA256=0ac0dc5e822e8acc9bcd53d3854ebbeef80c806d5722ee8666b8fa49582c8ff3
-            UV_BINARY_SHA256=9fde3996869c31d753441ee2e7d7cb2cb2b78dd2a7e3e1661970a40c722763fc ;;
         x86_64-unknown-linux-musl)
             UV_ARCHIVE_SHA256=b0e4530c1fed09720d7eb703703047f097fe23d6b266945a98422f0a0e5c74b4
             UV_BINARY_SHA256=02e944e96528342e3042dd64b7abecc5eb057c49a0ea39fda2fc1d8566b8dcd2 ;;
@@ -827,8 +831,8 @@ data_dir() {
 install_musegadget() {
     # A new venv each time, so nothing left in an earlier one runs as root.
     # It's built beside the old one, which keeps working if this fails.
-    # The system interpreter is required: dbus and gi come from apt and are
-    # built for it.
+    # The system interpreter is required: dbus, gi and cffi come from the
+    # distro and are built for it.
     local new
     say "Creating $VENV"
     new="$(as_root mktemp -d "$PREFIX/.venv.XXXXXX")"
@@ -837,8 +841,14 @@ install_musegadget() {
         --system-site-packages "$new"
     say "Installing musegadget from $SOURCE"
     run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
-    run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
-        -r "$(data_dir "$new")/requirements.lock"
+    # Wheels only: on a system PyPI has no wheel for, this stops and nothing
+    # is compiled. --no-deps: the lock leaves out cffi, which is the distro's.
+    run_uv pip install --quiet --python "$new/bin/python" --no-deps --only-binary :all: \
+        --require-hashes -r "$(data_dir "$new")/requirements.lock"
+    # Pairing needs ML-KEM from that cryptography, which loads the distro's
+    # cffi: it has to run before this venv replaces one that works.
+    as_root "$new/bin/python" -I -c 'from cryptography.hazmat.primitives.asymmetric import mlkem; mlkem.MLKEM1024PublicKey.from_public_bytes(bytes(1568)).encapsulate()' ||
+        die "pairing's key exchange (ML-KEM) doesn't run on this system: see the error above. The new musegadget was not put in place."
     as_root rm -rf -- "$VENV"
     as_root mv -T -- "$new" "$VENV"
     as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget

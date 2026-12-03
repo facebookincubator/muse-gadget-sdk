@@ -368,8 +368,12 @@ install_uv
     assert outs and all(out.startswith("/opt/musegadget/.uv.") for out in outs)
 
 
-def fake_uv(marks, fail_pip=False):
-    """A uv that records its calls and makes just enough of a venv."""
+def fake_uv(marks, fail_pip=False, fail_mlkem=False):
+    """A uv that records its calls and makes just enough of a venv.
+
+    With ``fail_mlkem``, the venv's python fails the installer's ML-KEM check.
+    """
+    refuse = 'case "$*" in *mlkem*) exit 1 ;; esac\\n' if fail_mlkem else ""
     return f"""cat > /opt/musegadget/bin/uv <<'UV'
 #!/bin/sh
 echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
@@ -377,7 +381,7 @@ for arg; do last="$arg"; done
 case "$1" in
     venv)
         mkdir -p "$last/bin"
-        printf '#!/bin/sh\\necho "$*" >> {marks}/python\\necho "$last/data"\\n' > "$last/bin/python"
+        printf '#!/bin/sh\\necho "$*" >> {marks}/python\\n{refuse}echo "$last/data"\\n' > "$last/bin/python"
         chmod 0755 "$last/bin/python" ;;
     pip) {"exit 1" if fail_pip else ":"} ;;
 esac
@@ -411,6 +415,8 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     calls = ran(result, "uv")
     assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy ") for call in calls)
     assert calls[0].split()[2] == "venv" and "--relocatable" in calls[0]
+    # The pinned packages come as wheels: nothing is compiled, whatever the system.
+    assert "--only-binary :all: --require-hashes" in calls[-1] and "requirements.lock" in calls[-1]
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
 
 
@@ -430,6 +436,22 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
 """)
     assert "install failed" in result.stdout and "old venv kept" in result.stdout
     assert "leftovers: 0" in result.stdout, result.stdout + result.stderr
+
+
+@needs_namespace
+def test_a_venv_where_mlkem_does_not_run_keeps_the_old_venv(env):
+    result = run(env, f"""
+prepare_prefix
+{fake_uv(env["marks"], fail_mlkem=True)}
+SOURCE=/src.whl
+set +e
+(set -e; install_musegadget)
+[ $? -ne 0 ] && echo "install failed"
+set -e
+[ -e /opt/musegadget/venv/planted.pth ] && echo "old venv kept"
+""")
+    assert "install failed" in result.stdout and "old venv kept" in result.stdout
+    assert "doesn't run on this system" in result.stderr
 
 
 @needs_namespace
@@ -482,13 +504,22 @@ echo "not reached"
         ("aarch64", "aarch64", "aarch64-unknown-linux-gnu"),
         ("armhf", "armv7l", "armv7-unknown-linux-gnueabihf"),
         ("armhf", "aarch64", "armv7-unknown-linux-gnueabihf"),
-        ("armhf", "armv6l", "arm-unknown-linux-musleabihf"),
     ],
 )
 def test_uv_target(arch, machine, target):
     script = f'source "{INSTALL_SH}"; uname() {{ echo {machine}; }}; ARCH={arch}; uv_target'
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     assert result.stdout.strip() == target
+
+
+@pytest.mark.parametrize("machine, refused", [("armv6l", True), ("armv7l", False), ("aarch64", False)])
+def test_an_armv6_processor_is_refused(machine, refused):
+    # A Pi Zero W or Pi 1: the same armhf system as an ARMv7 board, or as a
+    # 32-bit system on a 64-bit kernel, but no cryptography wheel fits it.
+    script = f'source "{INSTALL_SH}"; uname() {{ echo {machine}; }}; refuse_armv6; echo carried on'
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert ("carried on" not in result.stdout) == refused
+    assert ("ARMv6 processor" in result.stderr) == refused
 
 
 @pytest.mark.parametrize(
@@ -509,7 +540,6 @@ def test_every_target_has_both_checksums():
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
         "armv7-unknown-linux-gnueabihf",
-        "arm-unknown-linux-musleabihf",
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl",
     ]

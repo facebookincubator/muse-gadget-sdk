@@ -28,6 +28,7 @@ char *pairing_transcript_build(bool community, int auth_epoch, const char *polic
         || (community ? auth_epoch != 0 : auth_epoch <= 0)
         || !fields->device_id || !fields->node_id || !fields->mac
         || !fields->firmware_version || !fields->mobile_pub || !fields->device_pub
+        || !fields->mobile_kem_pub || !fields->kem_ciphertext
         || !fields->mobile_nonce || !fields->device_nonce) {
         return NULL;
     }
@@ -48,6 +49,8 @@ char *pairing_transcript_build(bool community, int auth_epoch, const char *polic
         "confirm_timeout_seconds=%d\n"
         "mobile_pub=%s\n"
         "device_pub=%s\n"
+        "mobile_kem_pub=%s\n"
+        "kem_ciphertext=%s\n"
         "mobile_nonce=%s\n"
         "device_nonce=%s";
     const char *auth = community ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH;
@@ -55,7 +58,8 @@ char *pairing_transcript_build(bool community, int auth_epoch, const char *polic
                      fields->device_id, fields->node_id, fields->mac,
                      fields->firmware_version, auth, auth_epoch, policy,
                      button ? PAIRING_CONFIRM_TIMEOUT_SECONDS : 0, fields->mobile_pub,
-                     fields->device_pub, fields->mobile_nonce, fields->device_nonce);
+                     fields->device_pub, fields->mobile_kem_pub, fields->kem_ciphertext,
+                     fields->mobile_nonce, fields->device_nonce);
     if (n <= 0) return NULL;
     char *out = malloc((size_t)n + 1);
     if (!out) return NULL;
@@ -63,6 +67,7 @@ char *pairing_transcript_build(bool community, int auth_epoch, const char *polic
              fields->device_id, fields->node_id, fields->mac,
              fields->firmware_version, auth, auth_epoch, policy,
              button ? PAIRING_CONFIRM_TIMEOUT_SECONDS : 0, fields->mobile_pub,
-             fields->device_pub, fields->mobile_nonce, fields->device_nonce);
+             fields->device_pub, fields->mobile_kem_pub, fields->kem_ciphertext,
+             fields->mobile_nonce, fields->device_nonce);
     return out;
 }

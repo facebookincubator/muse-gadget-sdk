@@ -851,7 +851,13 @@ static void ble_server_send_status(const char *s) { snprintf(status, sizeof(stat
 static const char *link_pairing_handle_client_hello(cJSON *root, char **reply) {
     (void)root; hellos++; *reply = NULL; return NULL;
 }
-static void ble_server_send_chunked(const char *s) { (void)s; }
+/* pairing_ready goes out on a task of its own (ble_server.c's pairing_ready_task); no hello here has one. */
+typedef struct { char *json; uint32_t record_generation; } pairing_ready_args_t;
+static void pairing_ready_task(void *arg) { (void)arg; }
+#define pdPASS 1
+#define xTaskCreate(fn, name, stack, arg, prio, handle) ((fn)(arg), pdPASS)
+#define ESP_LOGE(tag, ...) ((void)(tag))
+static void link_pairing_reset(void) {}
 static uint32_t link_pairing_session_generation(void) { return 0; }   /* no session: test_a_takeover_hello_... */
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return false; }
 static bool link_pairing_reset_session(uint32_t g) { (void)g; return false; }
@@ -1034,7 +1040,7 @@ typedef int BaseType_t;
 enum { IDLE, WAIT, CONFIRM, READY } state;
 static uint32_t gen = 1;
 static bool armed;
-enum { HELLO_OK, HELLO_BAD_KEY, HELLO_FAILS_AFTER_WIPE } hello_kind;
+enum { HELLO_OK, HELLO_BAD_KEY, HELLO_FAILS_AFTER_WIPE, HELLO_NO_READY_TASK } hello_kind;
 static uint32_t link_pairing_session_generation(void) { return state != IDLE ? gen : 0; }
 static bool link_pairing_session_is_current(uint32_t g) { return g && g == gen; }
 static const char *link_pairing_handle_client_hello(cJSON *root, char **reply) {
@@ -1072,7 +1078,17 @@ static char status[64];
 static int disconnects;
 static bool config_setup_complete(void) { return set_up; }
 static void ble_server_send_status(const char *s) { snprintf(status, sizeof(status), "%s", s); }
-static void ble_server_send_chunked(const char *s) { (void)s; }
+/* pairing_ready goes out on a task of its own (ble_server.c's pairing_ready_task): run here at once, or not started
+ * at all (HELLO_NO_READY_TASK: no memory for it). */
+typedef struct { char *json; uint32_t record_generation; } pairing_ready_args_t;
+static void pairing_ready_task(void *arg) { pairing_ready_args_t *a = arg; free(a->json); free(a); }
+static BaseType_t xTaskCreate(void (*fn)(void *), const char *name, int stack, void *arg, int prio, void *h) {
+    (void)name; (void)stack; (void)prio; (void)h;
+    if (hello_kind == HELLO_NO_READY_TASK) return 0;
+    fn(arg);
+    return pdPASS;
+}
+static void link_pairing_reset(void) { gen++; state = IDLE; armed = false; }
 static bool s_plaintext_status_blocked;
 static bool app_resetup_open(void) { return true; }   /* a board with a second key */
 #define RESETUP_EXEMPT false   /* a release build */
@@ -1145,10 +1161,11 @@ static void prompt(void) {
 int main(void) {
     for (int mode = 0; mode < 2; mode++) {
         setup_mode = mode;   /* outside setup mode the talk key dismisses a re-setup; in it the talk key may confirm */
-        for (int kind = HELLO_BAD_KEY; kind <= HELLO_FAILS_AFTER_WIPE; kind++) {
-            /* A takeover hello that fails, refused on its own fields or keys (before any wipe) or failing after the
-             * wipe (a draw, the key agreement): it's answered (under the session's keys, or in plaintext once
-             * they're gone), the session ends at once and its prompt with the link. */
+        for (int kind = HELLO_BAD_KEY; kind <= HELLO_NO_READY_TASK; kind++) {
+            /* A takeover hello that fails, refused on its own fields or keys (before any wipe), failing after the
+             * wipe (a draw, the key agreement) or left without the task that sends its pairing_ready: it's
+             * answered (under the session's keys, or in plaintext once they're gone), the session ends at once
+             * and its prompt with the link. */
             reconnect();
             prompt();
             hello(kind);

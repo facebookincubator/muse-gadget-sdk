@@ -21,14 +21,15 @@
 #include <stdlib.h>
 
 int main(int argc, char **argv) {
-    if (argc != 12) return 2;
+    if (argc != 14) return 2;
     bool community = atoi(argv[1]) != 0;
     int epoch = atoi(argv[2]);
     const char *policy = argv[3];
     pairing_transcript_fields_t fields = {
         .device_id = argv[4], .node_id = argv[5], .mac = argv[6],
         .firmware_version = argv[7], .mobile_pub = argv[8], .device_pub = argv[9],
-        .mobile_nonce = argv[10], .device_nonce = argv[11],
+        .mobile_kem_pub = argv[10], .kem_ciphertext = argv[11],
+        .mobile_nonce = argv[12], .device_nonce = argv[13],
     };
     assert(pairing_transcript_build(true, 1, policy, &fields) == NULL);
     assert(pairing_transcript_build(false, 0, policy, &fields) == NULL);
@@ -37,6 +38,12 @@ int main(int argc, char **argv) {
     assert(pairing_transcript_build(community, epoch, NULL, &fields) == NULL);
     assert(pairing_transcript_build(community, epoch, "unknown_policy", &fields) == NULL);
     assert(pairing_transcript_build(community, epoch, policy, NULL) == NULL);
+    pairing_transcript_fields_t missing = fields;
+    missing.mobile_kem_pub = NULL;
+    assert(pairing_transcript_build(community, epoch, policy, &missing) == NULL);
+    missing = fields;
+    missing.kem_ciphertext = NULL;
+    assert(pairing_transcript_build(community, epoch, policy, &missing) == NULL);
     char *transcript = pairing_transcript_build(community, epoch, policy, &fields);
     assert(transcript != NULL);
     fputs(transcript, stdout);

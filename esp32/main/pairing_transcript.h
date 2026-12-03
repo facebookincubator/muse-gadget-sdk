@@ -19,9 +19,9 @@
 #include <stdbool.h>
 
 // Setup protocol and transcript format for official and community devices.
-#define PAIRING_VERSION 5
+#define PAIRING_VERSION 6
 #define PAIRING_MODEL "hatch_link"
-#define PAIRING_SUITE "p256-hkdf-sha256-aes-gcm-v1"
+#define PAIRING_SUITE "p384-mlkem1024-hkdf-sha384-aes-gcm-v1"
 #define PAIRING_POLICY_BUTTON "confirm_press"
 #define PAIRING_POLICY_APP "confirm_app"
 #define PAIRING_AUTH "fleet_ecdsa_p256_v1"
@@ -35,11 +35,13 @@ typedef struct {
     const char *firmware_version;
     const char *mobile_pub;
     const char *device_pub;
+    const char *mobile_kem_pub;
+    const char *kem_ciphertext;
     const char *mobile_nonce;
     const char *device_nonce;
 } pairing_transcript_fields_t;
 
-// Caller owns the allocated UTF-8 v5 transcript. Both authentication modes use
+// Caller owns the allocated UTF-8 v6 transcript. Both authentication modes use
 // the same protocol/domain; community requires epoch zero and has no proof.
 char *pairing_transcript_build(bool community, int auth_epoch, const char *policy,
                               const pairing_transcript_fields_t *fields);

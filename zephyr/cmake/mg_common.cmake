@@ -20,19 +20,19 @@ set(MG_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 set(MG_PROTOCOLS ${MG_ROOT}/../protocols)
 # The codecs: one copy, shared with the ESP32 SDK.
 set(MG_XPLAT ${MG_ROOT}/../xplat)
-# The Muse Link setup transcript (pairing v5), compiled from the ESP32 SDK.
-set(MG_TRANSCRIPT ${MG_ROOT}/../esp32/main/pairing_transcript)
+# The Muse Link setup transcript (pairing v5). The ESP32 SDK's
+# esp32/main/pairing_transcript.c builds the pairing v6 transcript; this gadget
+# speaks v5, so it keeps the v5 file as its own copy.
+set(MG_TRANSCRIPT ${MG_ROOT}/src/pairing_transcript)
 
 if(NOT EXISTS ${MG_PROTOCOLS}/mgcommands.h OR NOT EXISTS ${MG_XPLAT}/libsbc/src/sbc.c
-   OR NOT EXISTS ${MG_TRANSCRIPT}.c
    OR NOT EXISTS ${MG_ROOT}/../portable/mg_device_session/src/mg_session_seal.c)
-  message(FATAL_ERROR "protocols/, xplat/, esp32/main/ or portable/ not found next to "
+  message(FATAL_ERROR "protocols/, xplat/ or portable/ not found next to "
     "zephyr/; build from a full checkout")
 endif()
 
-# esp32/main/pairing_transcript.c as is (portable C), so both SDKs build the
-# same setup transcript. Only its header is put on the include path, not the
-# rest of esp32/main.
+# src/pairing_transcript.c: the ESP32 SDK's v5 file as it was (portable C), so
+# this gadget builds the setup transcript the v5 fixtures hold.
 function(mg_add_transcript target)
   set(inc ${CMAKE_CURRENT_BINARY_DIR}/mg_transcript)
   configure_file(${MG_TRANSCRIPT}.h ${inc}/pairing_transcript.h COPYONLY)
