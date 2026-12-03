@@ -177,10 +177,10 @@ class LinkPairingHandshakeTest(unittest.TestCase):
         # An earlier counter, one ahead, or the largest: refused, though the record itself is the expected one.
         self.scenario("counter-not-next")
 
-    def test_a_refused_record_takes_no_counter(self) -> None:
+    def test_a_refused_record_ends_the_session(self) -> None:
         # After a refused record the next counter's record is refused too, and a session whose first record was
         # refused can't count as having its finished one.
-        self.scenario("refused-keeps-counter")
+        self.scenario("refused-ends-session")
 
 
 if __name__ == "__main__":

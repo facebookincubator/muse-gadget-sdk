@@ -1279,8 +1279,8 @@ static Bytes unmask_client_control_frame(const Bytes &out, uint8_t want_first, c
     return payload;
 }
 
-// A pong is masked like every client frame (a server fails the connection on an unmasked one), from the
-// handshake's receive and the session's.
+// A pong carries the MASK bit and a key, as every client frame must (a server fails the connection on an
+// unmasked one), from the handshake's receive and the session's.
 static void test_pong_replies_are_masked() {
     const Bytes ping = {'a', 'l', 'i', 'v', 'e', '?'};
     {

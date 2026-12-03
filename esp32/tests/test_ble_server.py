@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also w
 from host_cjson import cjson_dir, cjson_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+LEAKS = "0" if sys.platform == "darwin" else "1"   # Apple's ASan aborts with LeakSanitizer on
 # Every ESP-IDF, FreeRTOS and NimBLE header ble_server.c includes is empty here; the harness supplies the API.
 IDF_HEADERS = (
     "esp_timer.h", "esp_attr.h", "esp_log.h", "esp_err.h", "sdkconfig.h", "esp_bt.h", "esp_app_desc.h",
@@ -65,7 +66,7 @@ class BleServerTest(unittest.TestCase):
 
     def scenario(self, name: str) -> None:
         ran = subprocess.run([str(self.binary), name], capture_output=True, text=True, timeout=60,
-                             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
+                             env={**os.environ, "ASAN_OPTIONS": f"detect_leaks={LEAKS}:abort_on_error=1",
                                   "UBSAN_OPTIONS": "halt_on_error=1"})
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 

@@ -616,9 +616,9 @@ static void counter_not_next(void) {
         refused_label(next, cJSON_CreateString("18446744073709551615"));
     }
 }
-/* A refused record takes no counter: the record after it is refused too, and a session whose first record was
+/* A refused record ends the session: the record after it is refused too, and a session whose first record was
  * refused never counts as finished. */
-static void refused_keeps_counter(void) {
+static void refused_ends_session(void) {
     for (uint64_t next = 0; next < 2; next++) {
         cJSON *labels[] = {cJSON_CreateNumber((double)next), text_label("+%s", next),
                            wrapped_label(PAST_UINT64[0], next), text_label("%s", next + 1)};
@@ -640,7 +640,7 @@ int main(int argc, char **argv) {
     if (argc > 1) {
         static const struct { const char *name; void (*run)(void); } scenarios[] = {
             {"counter-not-decimal", counter_not_decimal}, {"counter-past-uint64", counter_past_uint64},
-            {"counter-not-next", counter_not_next}, {"refused-keeps-counter", refused_keeps_counter},
+            {"counter-not-next", counter_not_next}, {"refused-ends-session", refused_ends_session},
         };
         for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
             if (strcmp(argv[1], scenarios[i].name) == 0) {

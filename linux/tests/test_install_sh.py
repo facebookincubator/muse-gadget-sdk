@@ -1224,38 +1224,22 @@ def test_openrc_proxy_accepts_the_installers_own_conf_d_file(tmp_path):
     assert "carried on" in result.stdout
 
 
-# Package managers for main(): queries find nothing installed; anything else
-# notes itself in ``changes`` and fails, which stops the installer at its first
-# change.
-PACKAGE_TOOLS = ("apt-get", "dnf", "zypper", "emerge", "pacman", "apk", "rpm", "dpkg", "dpkg-query", "portageq")
-FAKE_PACKAGE_TOOL = """#!/bin/sh
-name="${0##*/}"
-case "$name $1" in
-    "dpkg --print-architecture") echo amd64; exit 0 ;;
-    "rpm "*|"dpkg-query "*|"portageq "*|"pacman -Qq"|"apk info") exit 1 ;;
-esac
-echo "$name $*" >>"$LOGS/changes"
-exit 1
-"""
-
-
-def fake_tools(tmp_path, uname=None):
-    fakes, logs = tmp_path / "fake-bin", tmp_path / "logs"
-    fakes.mkdir()
+# main()'s first step that changes the system, install_packages, only notes that it was reached and stops the
+# installer. Shell functions, not files on PATH, so nothing on the host can stand in for them.
+def stub_steps(tmp_path, uname=None):
+    logs = tmp_path / "logs"
     logs.mkdir()
-    for name in PACKAGE_TOOLS:
-        (fakes / name).write_text(FAKE_PACKAGE_TOOL)
-    (fakes / "sudo").write_text("#!/bin/sh\nexit 1\n")   # elevation is as_root's, which runs directly
+    stubs = f'LOGS="{logs}"\n'
+    stubs += 'install_packages() { echo "install_packages" >>"$LOGS/changes"; exit 1; }\n'
+    stubs += "sudo() { return 1; }\n"   # elevation is as_root's, which runs directly
     if uname:
-        (fakes / "uname").write_text(f"#!/bin/sh\necho {uname}\n")
-    for tool in fakes.iterdir():
-        tool.chmod(0o755)
-    return f'export PATH="{fakes}:$PATH" LOGS="{logs}"\n'
+        stubs += f"uname() {{ echo {uname}; }}\n"
+    return stubs
 
 
 def run_main(tmp_path, args, *, uname=None):
-    """Runs install.sh's main() as on an OpenRC system, in run_proxy's sandbox, with fake package managers."""
-    tools = fake_tools(tmp_path, uname)
+    """Runs install.sh's main() as on an OpenRC system, in run_proxy's sandbox, up to install_packages."""
+    tools = stub_steps(tmp_path, uname)
     account = "nobody" if os.geteuid() == 0 else pwd.getpwuid(os.geteuid()).pw_name
     command = " ".join(shlex.quote(arg) for arg in [*args, "--yes", "--run-as", account])
     result = run_proxy(tmp_path, f'{tools}main {command}; echo "carried on"', openrc=True)
@@ -1264,16 +1248,16 @@ def run_main(tmp_path, args, *, uname=None):
 
 
 def written(tmp_path):
-    """Every file under tmp_path but the fakes and their logs, with its contents."""
+    """Every file under tmp_path but the stubs' log, with its contents."""
     return {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*")
-            if p.is_file() and p.relative_to(tmp_path).parts[0] not in ("fake-bin", "logs")}
+            if p.is_file() and p.relative_to(tmp_path).parts[0] != "logs"}
 
 
 @pytest.fixture
 def host_checks_out(tmp_path_factory):
     # main() checks the system it runs on, through its /etc/os-release.
     tmp_path = tmp_path_factory.mktemp("check-system")
-    probe = run_proxy(tmp_path, f'{fake_tools(tmp_path)}check_system; echo "carried on"', openrc=True)
+    probe = run_proxy(tmp_path, f'{stub_steps(tmp_path)}check_system; echo "carried on"', openrc=True)
     if "carried on" not in probe.stdout:
         pytest.skip(f"install.sh doesn't install on this host: {probe.stderr.strip()}")
 
@@ -1306,8 +1290,8 @@ def test_openrc_install_with_a_proxy_carries_on_to_the_packages(tmp_path, host_c
     if confd is not None:
         confd_path.write_text(confd)
     result, changes = run_main(tmp_path, ["--proxy", PROXY])
-    assert changes, result.stdout + result.stderr
-    assert "carried on" not in result.stdout   # the fake package manager stopped it there
+    assert changes == ["install_packages"], result.stdout + result.stderr
+    assert "carried on" not in result.stdout   # the stub stopped it there
     assert written(tmp_path) == ({"conf.d-musegadget": confd.encode()} if confd else {})
 
 
