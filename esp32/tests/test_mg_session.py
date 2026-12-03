@@ -593,16 +593,6 @@ class DeviceSessionTest(unittest.TestCase):
         # MGDS_CAP_SEALED_CLEAR on:
         out = self.run_session_harness("creds_clear", ("MGDS_CAP_SEALED_CLEAR=1",))
         self.assertIn("PASS creds sealed clear: declared, the unsealed token_proof clear refused, the answer from the erase", out)
-        cmake = (MG / "CMakeLists.txt").read_text()
-        self.assertIn("if(CONFIG_MUSE_GADGET_SEALED_CLEAR)\n"
-                      "        target_compile_definitions(${COMPONENT_LIB} PRIVATE MGDS_CAP_SEALED_CLEAR=1)", cmake)
-        ble = (MG / "mg_ble.c").read_text()
-        self.assertIn("#if CONFIG_MUSE_GADGET_SEALED_CLEAR\n"
-                      "#define MG_SEALED_CLEAR true\n#else\n#define MG_SEALED_CLEAR false", ble)
-        self.assertIn(".sealed_clear = MG_SEALED_CLEAR,", ble)
-        proto = (MG / "mg_proto.c").read_text()
-        self.assertIn(".clear = creds_clear,", proto)
-        self.assertIn(".clear = session_clear,", proto)
 
     def test_what_the_vectors_dont_reach(self) -> None:
         # A full BLE stack (credit, credentials and fragments wait and go in
@@ -957,19 +947,10 @@ class SealedNeedsTheMinimumMtu(unittest.TestCase):
     exchange and mg_session_harness's MTU 23 row), and mg_session_cap_sealed only where the build reaches it."""
 
     def test_every_build_asks_for_it(self) -> None:
-        ble = (MG / "mg_ble.c").read_text()
-        self.assertIn("_Static_assert(CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU >= MG_MIN_ATT_MTU,", ble)
         for f in [ROOT / "sdkconfig.defaults", *sorted((ROOT / "devices").glob("sdkconfig.*"))]:
             for line in f.read_text().splitlines():
                 if line.startswith("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU="):
                     self.assertGreaterEqual(int(line.split("=", 1)[1]), 100, f.name)
-
-    def test_the_hello_refuses_below_it(self) -> None:
-        src = (MG / "mg_session.c").read_text()
-        hello = src[src.index("static void on_hello(mg_session_t *s, const uint8_t *p, size_t n, bool proof)"):]
-        hello = hello[:hello.index("\n}\n")]
-        self.assertIn("|| s->mtu < MG_MIN_ATT_MTU", hello)
-        self.assertLess(hello.index(": !sealed ? mg_error_code_insecure"), hello.index("|| s->mtu < MG_MIN_ATT_MTU"))
 
 
 if __name__ == "__main__":

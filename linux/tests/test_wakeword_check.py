@@ -30,20 +30,39 @@ def test_a_library_that_cannot_run_is_an_actionable_failure(monkeypatch):
         checker.check()
 
 
-def test_inconsistent_answers_fail_the_check(monkeypatch):
-    def inconsistent():
-        raise checker.CompatibilityError("The runner answered differently for the same audio")
+class SyntheticDetector:
+    """Stands in for the native detector: answers by how the audio was chunked."""
 
-    monkeypatch.setattr(checker, "_detector_check", inconsistent)
-    with pytest.raises(checker.CompatibilityError, match="differently"):
-        checker.check()
+    def __init__(self, fires_on_bytes=None):
+        self.fires_on_bytes = fires_on_bytes
+        self.closed = False
+
+    def reset(self):
+        pass
+
+    def feed(self, pcm):
+        return len(pcm) == self.fires_on_bytes
+
+    def close(self):
+        self.closed = True
 
 
-def test_success_report_never_opens_the_microphone(monkeypatch):
-    monkeypatch.setattr(checker, "_detector_check", lambda: {"chunk_and_reset_check": "consistent"})
-    report = checker.check()
-    assert report["ok"] is True and report["microphone_opened"] is False
-    assert report["acoustic_accuracy_verified"] is False
+@pytest.mark.parametrize("fires_on_bytes", [None, 1023], ids=["consistent", "chunking_changes_answer"])
+def test_check_runs_the_detector_and_passes_only_a_consistent_one(monkeypatch, fires_on_bytes):
+    made = []
+
+    def detector():
+        made.append(SyntheticDetector(fires_on_bytes))
+        return made[-1]
+
+    monkeypatch.setitem(sys.modules, "musegadget.wakeword", SimpleNamespace(
+        ResearchWakeWordWarning=UserWarning, WakeWordDetector=detector))
+    if fires_on_bytes is None:
+        assert checker.check()["ok"] is True
+    else:
+        with pytest.raises(checker.CompatibilityError, match="differently"):
+            checker.check()
+    assert len(made) == 1 and made[0].closed
 
 
 def test_audio_dependencies_checked_without_importing_or_opening_audio(monkeypatch):

@@ -301,7 +301,7 @@ python3 -m unittest tests.test_wasm_apps tests.test_app_api \
 ```
 
 These check generated API/header consistency, examples, rejected modules,
-module wiring, memory placement and accounting, capability descriptors,
+memory placement and the budget, capability descriptors,
 chat parsing/storage, catalog/files (with sanitizers) and guide freshness.
 Check skipped tests: app compilation is skipped without a WASM compiler.
 

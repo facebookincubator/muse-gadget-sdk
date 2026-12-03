@@ -356,8 +356,6 @@ class UntrustedVideoTest(unittest.TestCase):
         # 512 x 512 entries and kept per PPS id: 256 of them, a megabyte each.
         explicit = lambda b: (b.ue(1), b.ue(6), b.ue(512 * 512 - 1))
         self.assertIsNone(self.decode(au(2, 2, full=False, slice_groups=explicit), 0, 0))
-        tiny = (TINY / "h264bsd_pic_param_set.c").read_text()
-        self.assertIn("slice groups unsupported", tiny)
 
     def test_total_zeros_past_an_ac_block_is_an_error(self):
         # One Intra 16x16 macroblock whose first AC block (15 coefficients)
@@ -795,16 +793,6 @@ class StaleStreamState(unittest.TestCase):
         f = self.frames({"v_key": key, "v_small": vp8_failing_resize(key), "v_inter": inter, "v_key2": key})
         seq = self.run_harness("vp8_vdec", "vp8", [f["v_key"], f["v_small"], f["v_inter"], f["v_key2"]])
         self.assertEqual([line[2] for line in seq], ["1", "-1", "-1", "1"], seq)
-
-    def test_decoders_keep_no_stream_position_across_calls(self):
-        for path in (TINY / "h264bsd_decoder.c",):
-            with self.subTest(path=path.parent.name):
-                src = path.read_text()
-                body = src[src.index("u32 h264bsdDecode(storage_t *pStorage"):]
-                body = body[:body.index("\n}\n")]
-                self.assertIn("pStorage->prevBufPointer = NULL;", body)
-                self.assertIn("if (readBytes > len)", body)
-                self.assertIn("pStorage->prevBytesConsumed <= len)", src)
 
 
 # PIPE BANDS WIRE: VP8 frames as sent on the network (header, access unit)

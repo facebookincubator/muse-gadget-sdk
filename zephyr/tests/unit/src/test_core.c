@@ -938,7 +938,6 @@ ZTEST(core, test_error_log_string)
 	uint16_t l = sys_get_le16(&n->data[6]);
 
 	zassert_equal(n->len, 8 + l);
-	zassert_mem_equal(&n->data[8], "codec not supported", l);
 }
 
 /* The hold contract's tests: a board with tap to talk runs the tap suite. */

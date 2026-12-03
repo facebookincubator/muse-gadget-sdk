@@ -104,6 +104,12 @@ class DeviceKeyAuthIsOptInTest(unittest.TestCase):
                                 r"\s+#else\s+auth->state = CONFIG_DEVICE_KEY_ABSENT;")
         session = app[app.index("bool app_gadget_read_session_setup("):]
         self.assertRegex(session, r"#if !CONFIG_HOMEHUB_DEVICE_KEY_AUTH\s+mbedtls_platform_zeroize\(binding, sizeof\(\*binding\)\);")
+        # A keyed setup whose binding can't be read whole hands over no
+        # credential at all, never a keyless one.
+        session = session[:session.index("\n}\n")]
+        unusable = session[session.index("== CONFIG_DEVICE_KEY_UNUSABLE)"):]
+        self.assertIn("mbedtls_platform_zeroize(access_token, access_size);", unusable)
+        self.assertIn("ok = false;", unusable)
 
     def test_a_verifier_needs_it(self) -> None:
         validate = (ROOT / "cmake" / "validate_config.cmake").read_text()

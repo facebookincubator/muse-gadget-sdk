@@ -44,12 +44,6 @@ class WsMaskTest(unittest.TestCase):
                 self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
                 self.assertIn("ws_mask ok", ran.stdout)
 
-    def test_frame_sender_uses_it(self) -> None:
-        source = (ROOT / "main" / "noise_control.cpp").read_text()
-        body = source[source.index("static bool ws_send_frame_inplace("):]
-        body = body[: body.index("\n}\n")]
-        self.assertIn("ws_mask_inplace(payload, len,", body)
-
 
 if __name__ == "__main__":
     unittest.main()

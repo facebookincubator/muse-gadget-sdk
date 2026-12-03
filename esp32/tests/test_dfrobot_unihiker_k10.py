@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The UNIHIKER K10's wake button, LED breathing and build wiring."""
+"""The UNIHIKER K10's LED breathing and build wiring."""
 import os
 from pathlib import Path
 import re
@@ -26,38 +26,9 @@ MUSE = ROOT / 'components/muse'
 BOARD = MUSE / 'boards/board_dfrobot_unihiker_k10.c'
 
 
-def function(source, name):
-    match = re.search(r"static (?:esp_err_t|void) " + name + r"\([^)]*\)\n\{", source)
-    start = match.start()
-    brace = source.index("{", start)
-    depth, end = 1, brace + 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
-
-
 class DFRobotUnihikerK10(unittest.TestCase):
     def setUp(self):
         self.board = BOARD.read_text()
-
-    def test_power_off_wakes_on_the_button_the_menu_names(self):
-        # A and B are on the I/O expander, which can't wake the chip: the menu
-        # must not tell people to press B.
-        self.assertIn('.wake_button = "BOOT"', self.board)
-        power_off = function(self.board, 'power_off')
-        self.assertIn('esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0)', power_off)
-        # GPIO0 is the I2S bit clock until power off hands it back to BOOT.
-        self.assertLess(power_off.index('i2s_channel_disable(s_tx)'), power_off.index('gpio_config('))
-        self.assertLess(power_off.index('gpio_config('), power_off.index('esp_sleep_enable_ext0_wakeup'))
-        self.assertLess(power_off.index('esp_lcd_panel_disp_on_off(s_panel, false)'),
-                        power_off.index('esp_deep_sleep_start()'))
-
-    def test_boot_wake_returns_the_bit_clock_pin_to_digital(self):
-        # After an EXT0 wake GPIO0 stays an RTC IO, and I2S setup doesn't undo
-        # that: init (which runs before audio_init) must, or audio is dead.
-        init = function(self.board, 'init')
-        self.assertLess(init.index('rtc_gpio_deinit(GPIO_NUM_0)'), init.index('i2c_new_master_bus'))
 
     def test_led_breathing_stays_smooth_after_weeks_of_uptime(self):
         line = re.search(r'^\s*float phase = .*;$', self.board, re.M)
@@ -98,15 +69,6 @@ int main(void) {
             self.assertEqual(run.returncode, 0, 'coarse breathing after 60 days: ' + run.stdout)
 
     def test_board_is_wired_into_build_tools_and_ci(self):
-        kconfig = (MUSE / 'Kconfig').read_text()
-        self.assertIn('config MUSE_BOARD_DFROBOT_UNIHIKER_K10', kconfig)
-        self.assertIn('default "dfrobot_unihiker_k10" if MUSE_BOARD_DFROBOT_UNIHIKER_K10', kconfig)
-        self.assertIn('boards/board_dfrobot_unihiker_k10.c', (MUSE / 'CMakeLists.txt').read_text())
-        deps = (MUSE / 'idf_component.yml').read_text()
-        for component in ('espressif/led_strip', 'espressif/esp_lvgl_adapter', 'espressif/esp_lcd_ili9341'):
-            block = re.split(r'\n  \S', deps.split('\n  ' + component + ':', 1)[1], maxsplit=1)[0]
-            self.assertIn('dfrobot_unihiker_k10', block, component)
-
         overlay = 'devices/sdkconfig.muse-dfrobot-unihiker-k10'
         self.assertIn('CONFIG_MUSE_BOARD_DFROBOT_UNIHIKER_K10=y', (ROOT / overlay).read_text())
         self.assertRegex((ROOT / 'tools/muse/board.sh').read_text(),

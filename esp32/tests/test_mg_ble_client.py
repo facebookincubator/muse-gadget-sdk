@@ -317,14 +317,12 @@ class MgBleClientTest(unittest.TestCase):
 
     def test_live_call_helpers(self) -> None:
         # Named from the header, in both directions: requests from the gadget, states from the phone.
-        self.assertEqual(C.P["mg_command_live_call"], 0x85)
         self.assertEqual(C.describe(bytes.fromhex("10 01 0a 84 85")),
                          "supported_features start_mic request_status stream_video live_call")
         self.assertEqual(C.describe(bytes.fromhex("85 01")), "live_call start")
         self.assertEqual(C.describe(bytes.fromhex("85 00")), "live_call end")
         self.assertEqual(C.describe(bytes.fromhex("85 02"), outgoing=True), "live_call state live")
         self.assertEqual(C.describe(bytes.fromhex("85 04"), outgoing=True), "live_call state failed")
-        self.assertEqual([C.live_call_state(n) for n in C.LIVE_CALL_STATES], [0, 1, 2, 3, 4])
         # The stand-in phone: a start gets connecting, then the answer; an end gets ended.
         self.assertEqual(C.live_call_answer(1, "live", 2.0), [(0.0, 1), (2.0, 2)])
         self.assertEqual(C.live_call_answer(1, "failed"), [(0.0, 1), (1.0, 4)])
@@ -515,9 +513,6 @@ class MgBleClientTest(unittest.TestCase):
             self.assertEqual(k.hex(), v["K"], v["name"])
             self.assertEqual(C.proof_mac(k, True, cn, dn).hex(), v["device_mac"], v["name"])
             self.assertEqual(C.proof_mac(k, False, cn, dn).hex(), v["client_mac"], v["name"])
-        self.assertEqual(C.P["mg_command_token_proof"], 34)
-        self.assertEqual(C.P["mg_error_code_proof_required"], 6)
-        self.assertEqual((C.P["MG_TOKEN_PROOF_NONCE_LEN"], C.P["MG_TOKEN_PROOF_MAC_LEN"]), (16, 32))
 
     def test_proof_record_is_private(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

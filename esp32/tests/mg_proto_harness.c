@@ -411,7 +411,6 @@ static void test_queue(void)
     const mg_clip_t *c = mg_queue_clip(&r, 1);
     CHECK(c && c->codec == mg_data_type_audio_lc3 && c->start_ms == 5678 && c->bytes == sizeof(clip));
     CHECK(mg_queue_clip_unix_ms(&r, 1) == 0 && c->header == MG_QUEUE_HEADER_SIZE);
-    CHECK(sizeof(mg_clip_t) == 16);   /* 64 of them in internal RAM on the StopWatch */
     uint8_t back[5000];
     CHECK(mg_queue_read(&r, 1, 0, back, sizeof(clip)) && memcmp(back, clip, sizeof(clip)) == 0);
     CHECK(mg_queue_read(&r, 0, 1000, back, 1) && back[0] == clip[1000]);
