@@ -24,9 +24,12 @@ extern "C" {
 
 typedef struct fake_task *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
+typedef enum { eRunning = 0, eReady, eBlocked, eSuspended, eDeleted, eInvalid } eTaskState;
 
 /* Only a task suspending itself; it stays parked until it is deleted. */
 void vTaskSuspend(TaskHandle_t task);
+eTaskState eTaskGetState(TaskHandle_t task);
+void vTaskDelay(TickType_t ticks);
 UBaseType_t uxTaskPriorityGet(TaskHandle_t task);
 void vTaskPrioritySet(TaskHandle_t task, UBaseType_t priority);
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task);

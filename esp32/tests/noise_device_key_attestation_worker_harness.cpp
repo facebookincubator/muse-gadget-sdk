@@ -18,9 +18,10 @@
 // threads (tests/attestation_worker_fakes) with a scripted verifier: the
 // caller's wait is bounded by the handshake deadline or `cancelled`, an
 // abandoned worker works on its own copy and frees everything when it ends,
-// and no wait is unbounded. The fakes keep the dual-core hazards: a deleted
-// task is never waited for, and a semaphore's give still touches it after
-// waking its taker.
+// and no wait is unbounded. The fakes keep the dual-core hazard: a
+// semaphore's give still touches it after waking its taker, so a task is
+// deleted only once it has parked, and a parked or deleted task never runs
+// again.
 
 #include <atomic>
 #include <chrono>
@@ -135,6 +136,7 @@ struct fake_task {
     std::thread thread;
     std::mutex mu;
     std::condition_variable cv;
+    bool parked = false;
     bool deleted = false;
     std::atomic<unsigned> priority{0};
     TaskFunction_t fn = nullptr;
@@ -146,7 +148,7 @@ static const unsigned kCallerPriority = 5;
 static std::atomic<int> g_live_tasks{0}, g_tasks_created{0};
 static std::atomic<bool> g_fail_task_create{false}, g_task_returned{false};
 static std::atomic<unsigned> g_last_stack_depth{0}, g_last_stack_caps{0};
-static std::atomic<int> g_priority_sets{0}, g_foreign_deletes{0};
+static std::atomic<int> g_priority_sets{0};
 static std::atomic<unsigned> g_last_priority_set{0};
 static std::atomic<int> g_unbounded_waits{0};
 
@@ -174,13 +176,36 @@ extern "C" BaseType_t xTaskCreateWithCaps(TaskFunction_t fn, const char *name,
     return pdPASS;
 }
 
-// A task deleting itself never runs again. Another task's delete is counted
-// and never waited for: on a dual-core part the task may still be running its
-// last instructions on the other core.
+// Never returns: a parked task runs again only to be deleted, never resumed.
+static void park_forever(fake_task *self, std::unique_lock<std::mutex> &lock) {
+    self->cv.notify_all();
+    self->cv.wait(lock, [] { return false; });
+}
+
+extern "C" void vTaskSuspend(TaskHandle_t task) {
+    fake_task *self = t_self;
+    CHECK(self && (task == nullptr || task == self), "only self-suspension is modelled");
+    std::unique_lock<std::mutex> lock(self->mu);
+    self->parked = true;
+    park_forever(self, lock);
+}
+
+extern "C" eTaskState eTaskGetState(TaskHandle_t task) {
+    std::lock_guard<std::mutex> lock(task->mu);
+    CHECK(!task->deleted, "state of a deleted task");
+    return task->parked ? eSuspended : eRunning;
+}
+
+extern "C" void vTaskDelay(TickType_t ticks) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ticks));
+}
+
+// A task deleting itself never runs again. Another task is deleted only once
+// parked: a running one may still be inside a give on the other core.
 extern "C" void vTaskDeleteWithCaps(TaskHandle_t task) {
     if (task && task != t_self) {
-        g_foreign_deletes++;
         std::lock_guard<std::mutex> lock(task->mu);
+        CHECK(task->parked && !task->deleted, "a task deleted before it parked");
         task->deleted = true;
         g_live_tasks--;
         return;
@@ -190,7 +215,7 @@ extern "C" void vTaskDeleteWithCaps(TaskHandle_t task) {
     std::unique_lock<std::mutex> lock(self->mu);
     self->deleted = true;
     g_live_tasks--;
-    self->cv.wait(lock, [] { return false; });
+    park_forever(self, lock);
 }
 
 extern "C" UBaseType_t uxTaskPriorityGet(TaskHandle_t task) {
@@ -198,11 +223,13 @@ extern "C" UBaseType_t uxTaskPriorityGet(TaskHandle_t task) {
     return t_self ? t_self->priority.load() : kCallerPriority;
 }
 
-// Only a task's own: another may have ended and deleted itself.
 extern "C" void vTaskPrioritySet(TaskHandle_t task, UBaseType_t priority) {
-    fake_task *self = t_self;
-    CHECK(self && (task == nullptr || task == self), "another task's priority set");
-    self->priority = priority;
+    CHECK(task, "vTaskPrioritySet(NULL) not expected");
+    {
+        std::lock_guard<std::mutex> lock(task->mu);
+        CHECK(!task->deleted, "priority set on a task that ended");
+    }
+    task->priority = priority;
     g_last_priority_set = priority;
     g_priority_sets++;
 }
@@ -410,8 +437,9 @@ static void test_verdict_comes_back() {
     Outcome out = verify(call);
     CHECK(is(out.result, true, "ok", false) && out.result.authenticated_unix_s == 1787100000ull,
           "verdict: %s", out.result.error);
-    // The worker lets go of the job after its give, then deletes itself.
-    expect_quiet("finished check");
+    // Finished work is torn down before the call returns.
+    CHECK(g_live_tasks == 0 && g_live_semaphores == 0 && live_allocs() == 0,
+          "resources left after a finished check");
     std::lock_guard<std::mutex> lock(g_seen_mu);
     CHECK(g_seen_bundle == Bytes(call.bundle, call.bundle + call.bundle_len), "bundle bytes");
     CHECK(g_seen_bundle_ptr != call.bundle, "the worker must read its own copy");
@@ -442,7 +470,6 @@ static void test_default_deadline_is_the_handshake_timeout() {
     std::lock_guard<std::mutex> lock(g_seen_mu);
     CHECK(g_seen_deadline >= before + timeout && g_seen_deadline <= after + timeout,
           "default deadline %lld not within the handshake timeout", (long long)g_seen_deadline);
-    expect_quiet("default deadline");
 }
 
 static void test_passed_deadline_starts_nothing() {
@@ -476,6 +503,8 @@ static void test_stalled_worker_is_abandoned_and_cleans_up() {
     CHECK(out.elapsed_ms >= 140 && out.elapsed_ms < 1500, "waited %lld ms past a 150 ms deadline",
           (long long)out.elapsed_ms);
     CHECK(g_verifying && g_live_tasks == 1, "the worker is left running");
+    CHECK(g_priority_sets == sets + 1 && g_last_priority_set == tskIDLE_PRIORITY + 1,
+          "an abandoned worker drops to the lowest application priority");
     // The handshake frees its buffers as soon as the call returns.
     call.release();
     std::this_thread::sleep_for(20ms);
@@ -492,19 +521,16 @@ static void test_stalled_worker_is_abandoned_and_cleans_up() {
         g_mode = Mode::Stall;
     }
 
-    // It ends on its own: at its next check it drops to the lowest
-    // application priority, then frees the job and deletes itself.
+    // It ends on its own: it frees the job and deletes itself.
     g_release = true;
     expect_quiet("abandoned worker");
     CHECK(g_stall_saw_expiry, "the abandoned worker's expiry check must report the stop");
-    CHECK(g_priority_sets == sets + 1 && g_last_priority_set == tskIDLE_PRIORITY + 1,
-          "an abandoned worker drops to the lowest application priority");
 
     g_mode = Mode::Accept;
     Call third(in_ms(2000));
     Outcome after = verify(third);
     CHECK(is(after.result, true, "ok", false), "after the abandoned worker: %s", after.result.error);
-    expect_quiet("after the abandoned worker");
+    expect_quiet("after the abandoned worker", 0);
 }
 
 static bool cancel_requested(void *arg) {
@@ -535,8 +561,8 @@ static void test_cancel_returns_promptly() {
     g_mode = Mode::Accept;
 }
 
-// The verifier finishes just as the caller gives up: either verdict, and
-// whichever lets go of the job last frees it, after the give.
+// The verifier finishes just as the caller gives up: either verdict, and the
+// job is freed once, after the give.
 static void test_finished_as_the_caller_gives_up() {
     g_mode = Mode::Accept;
     g_cancel = false;
@@ -592,7 +618,7 @@ static void test_local_failures_leak_nothing() {
         CHECK(is(out.result, true, "ok", false), "empty bundle: %s", out.result.error);
         std::lock_guard<std::mutex> lock(g_seen_mu);
         CHECK(g_seen_bundle.empty(), "empty bundle passed through");
-        expect_quiet("empty bundle");
+        expect_quiet("empty bundle", 0);
     }
 }
 
@@ -606,8 +632,7 @@ int main() {
     test_finished_as_the_caller_gives_up();
     test_local_failures_leak_nothing();
     CHECK(g_unbounded_waits == 0, "%d unbounded semaphore waits", g_unbounded_waits.load());
-    CHECK(!g_task_returned, "a worker returned from its task function instead of deleting itself");
-    CHECK(g_foreign_deletes == 0, "%d tasks deleted by another task", g_foreign_deletes.load());
+    CHECK(!g_task_returned, "a worker returned from its task function instead of parking or deleting itself");
     printf("attestation worker harness: all checks passed\n");
     return 0;
 }

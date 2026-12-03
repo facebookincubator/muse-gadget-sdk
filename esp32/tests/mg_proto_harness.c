@@ -4092,9 +4092,9 @@ static void test_subtitles(void)
     mg_proto_disconnect(&p);
 }
 
-/* Replies keep their order behind the in-line answers kept for room (inlq): an unsolicited battery report, and a
- * command that arrives once the outbox emptied elsewhere (the MTU exchange sends it), go after a send start's kept
- * change_data_type. And a command longer than any the queue used to hold whole waits its turn: subtitle words sent
+/* Replies keep their order behind the in-line answers kept for room (inlq): an unsolicited battery report, a
+ * command that arrives once the outbox emptied elsewhere (the MTU exchange sends it) and an owed speaker_volume
+ * report go after a send start's kept change_data_type. And a command longer than any the queue used to hold whole waits its turn: subtitle words sent
  * right after the subtitle start are drawn, not run first and ignored. */
 static void test_replies_keep_order_behind_kept_answers(void)
 {
@@ -4102,8 +4102,10 @@ static void test_replies_keep_order_behind_kept_answers(void)
     mg_proto_config_t cfg = { 0 };
     mg_proto_ops_t ops = base_ops();
     ops.battery_status = f_battery;
+    ops.speaker_volume = f_spk_vol;
+    vol_now = 40;
     mg_proto_init(&p, &cfg, &ops, NULL);
-    for (int command = 0; command < 2; command++) {
+    for (int later = 0; later < 3; later++) {   /* a battery report, a command, a speaker_volume report */
         mg_proto_connect(&p);
         mg_proto_set_mtu(&p, 247);
         mg_proto_subscribe(&p, MG_CH_CONTROL, true);
@@ -4113,11 +4115,16 @@ static void test_replies_keep_order_behind_kept_answers(void)
         CHECK(p.inlq.n == 1);
         notify_fails = false;
         clear_notes();
-        if (command) {
-            mg_proto_set_mtu(&p, 185);
-            write_hex(&p, MG_CH_CONTROL, "1e 08");   /* request_battery_status */
-        } else {
+        if (later == 0) {
             mg_proto_report_battery(&p);
+        } else {
+            mg_proto_set_mtu(&p, later == 1 ? 185 : 200);
+            if (later == 1) {
+                write_hex(&p, MG_CH_CONTROL, "1e 08");   /* request_battery_status */
+            } else {
+                vol_now = 33;
+                mg_proto_report_setting(&p, mg_setting_parameter_speaker_volume);
+            }
         }
         mg_proto_capture_pump(&p);
         int kept = -1, report = -1;
@@ -4126,7 +4133,8 @@ static void test_replies_keep_order_behind_kept_answers(void)
             if (kept < 0 && nt->ch == MG_CH_CONTROL && nt->len == 2 && nt->d[0] == 0x08 && nt->d[1] == 0x14) {
                 kept = i;
             }
-            if (nt->ch == MG_CH_CONTROL && nt->len == 18 && nt->d[0] == 0x1e && nt->d[1] == 0x09) {
+            if (nt->ch == MG_CH_CONTROL && ((nt->len == 18 && nt->d[0] == 0x1e && nt->d[1] == 0x09) ||
+                                            (nt->len == 3 && nt->d[0] == 0x3f && nt->d[1] == 0x0a))) {
                 report = i;
             }
         }

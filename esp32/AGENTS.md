@@ -1444,8 +1444,8 @@ its constants.
   expected); a reply longer than MTU - 3 (before the exchange the MTU is
   23) waits whole in the outbox, with everything after it in order, until
   the MTU rises (`held_mtu`); the token proof answer (50 B) likewise. The
-  counts (outbox drops, MTU holds, length refusals, commands past the
-  command queue, capture controls past the capture outbox, device session
+  counts (outbox drops, MTU holds, length refusals, commands refused at the
+  full command queue, capture controls past the capture outbox, device session
   answers dropped, touch events refused) are on the BLE console's `status`
   (`replies: ...`) and the USB `status` (`"replies":{...}`), counts only.
   `test_mg_ble` (`test_reply_sizes`: every list at its maximum; `test_reply_mtu_hold`; `test_reply_outbox_whole`). What a
@@ -1463,7 +1463,8 @@ its constants.
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V
   anchor, a flush, a throughput start or stop), whose answers wait in order
-  for room (`inlq`), and every reply after them waits behind them. Each Control write carries its arrival
+  for room (`inlq`), and every reply after them waits behind them. Each
+  Control write carries its arrival
   (`mg_proto_write_at`): a stream start the worker runs later leaves a
   selector sent after it alone, and a `read_clip` that arrived during a send
   test is busy even if the test's stop went first. A live

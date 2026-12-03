@@ -2181,8 +2181,8 @@ static bool speaker_due(mg_proto_t *p, int *v)
 void mg_proto_speaker_pump(mg_proto_t *p)
 {
     int v;
-    if (!speaker_due(p, &v) || !ctlq_flush(p)) {
-        return;   /* replies queued ahead of it go first, in order */
+    if (!speaker_due(p, &v) || !inlq_out(p) || !ctlq_flush(p)) {
+        return;   /* replies queued ahead of it, kept in-line answers included, go first, in order */
     }
     uint8_t m[3] = { mg_command_get_settings, mg_setting_parameter_speaker_volume, (uint8_t)v };
     if (send_control_now(p, m, sizeof(m))) {

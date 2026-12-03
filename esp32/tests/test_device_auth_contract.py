@@ -474,9 +474,10 @@ file(WRITE "${CMAKE_BINARY_DIR}/floor.txt" "${defs}")
                            capture_output=True, timeout=60, env={**os.environ, "SOURCE_DATE_EPOCH": epoch})
             return (stage / "build" / "floor.txt").read_text()
 
-    def test_a_zero_epoch_gives_no_floor_instead_of_wrapping(self) -> None:
-        self.assertEqual(self.floor("0"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=0ULL")
-        self.assertEqual(self.floor("1790000000"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=1789913600ULL")
+    def test_an_early_epoch_keeps_the_source_minimum(self) -> None:
+        # SOURCE_DATE_EPOCH=0 once wrapped to about 2^64 and refused every clock.
+        self.assertEqual(self.floor("0"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=1796083200ULL")
+        self.assertEqual(self.floor("1800000000"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=1799913600ULL")
 
 
 class KconfigTest(unittest.TestCase):

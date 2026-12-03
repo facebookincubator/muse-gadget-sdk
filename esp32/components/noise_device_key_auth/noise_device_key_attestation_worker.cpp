@@ -65,13 +65,8 @@ enum job_state : int {
 // as soon as it returns.
 struct job_t {
     std::atomic<int> state{JOB_RUNNING};
-    // The caller and the worker each hold the job; the last to let go frees
-    // it. Neither waits for the other, and neither touches the job (or `done`)
-    // after the other could have freed it.
-    std::atomic<int> holders{2};
     // Set when the caller gives up; the verifier stops at its next primitive.
     std::atomic<bool> stop{false};
-    bool lowered = false;  // the worker only
     int64_t deadline_us = 0;
     SemaphoreHandle_t done = nullptr;
     uint8_t *bundle = nullptr;  // PSRAM-preferred copy
@@ -84,19 +79,9 @@ struct job_t {
 // Abandoned workers that have not ended yet.
 std::atomic<int> s_abandoned{0};
 
-// On the worker, between the verifier's primitives.
 bool job_expired(void *arg) {
     auto *job = static_cast<job_t *>(arg);
-    if (job->stop.load()) {
-        // Given up on: the worker lowers itself. Only it may, as it can end
-        // and delete itself at any moment.
-        if (!job->lowered) {
-            job->lowered = true;
-            vTaskPrioritySet(nullptr, tskIDLE_PRIORITY + 1);
-        }
-        return true;
-    }
-    return esp_timer_get_time() >= job->deadline_us;
+    return job->stop.load() || esp_timer_get_time() >= job->deadline_us;
 }
 
 void free_job(job_t *job) {
@@ -104,10 +89,6 @@ void free_job(job_t *job) {
     if (job->done) vSemaphoreDelete(job->done);
     job->~job_t();
     heap_caps_free(job);
-}
-
-void release_job(job_t *job) {
-    if (job->holders.fetch_sub(1) == 1) free_job(job);
 }
 
 void attestation_task(void *arg) {
@@ -120,15 +101,16 @@ void attestation_task(void *arg) {
     int running = JOB_RUNNING;
     if (job->state.compare_exchange_strong(running, JOB_DONE)) {
         xSemaphoreGive(job->done);
-        release_job(job);
+        // Parked, past its last touch of the job: the caller deletes it
+        // only now, then frees the job.
+        vTaskSuspend(nullptr);
     } else {
+        // Nobody waits for this job: the worker frees it and ends itself.
         ESP_LOGW(TAG, "attestation ended after its caller gave up");
-        release_job(job);
+        free_job(job);
         s_abandoned.fetch_sub(1);
+        vTaskDeleteWithCaps(nullptr);
     }
-    // Only the task itself: deleted from another core, it could still be
-    // running its last instructions there.
-    vTaskDeleteWithCaps(nullptr);
 }
 
 }  // namespace
@@ -206,18 +188,25 @@ extern "C" void noise_device_key_attestation_verify_on_worker(void *ctx,
         if (xSemaphoreTake(job->done, ticks ? ticks : 1) == pdTRUE) break;
     }
     if (gave_up) {
+        // Lower the worker while it is certainly alive: once abandoned it
+        // may end and delete itself at any moment.
         job->stop.store(true);
+        vTaskPrioritySet(worker, tskIDLE_PRIORITY + 1);
         s_abandoned.fetch_add(1);
         int running = JOB_RUNNING;
         if (job->state.compare_exchange_strong(running, JOB_ABANDONED)) {
             ESP_LOGW(TAG, "attestation %s; the worker finishes on its own", gave_up);
             *result = {false, gave_up, 0, true};
-            release_job(job);
             return;
         }
         // It finished just now: its result stands.
         s_abandoned.fetch_sub(1);
     }
+    // The worker gives `done`, then parks: delete it only once it has, so it
+    // is past its last touch of the job (a give may still be returning on the
+    // other core when the take does).
+    while (eTaskGetState(worker) != eSuspended) vTaskDelay(1);
+    vTaskDeleteWithCaps(worker);
     *result = job->result;
-    release_job(job);
+    free_job(job);
 }
