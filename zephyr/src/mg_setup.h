@@ -26,10 +26,11 @@
  * Link): the setup service's RX/TX characteristics with 0xFE chunk framing,
  * community pairing v5 (P-256, physical confirmation with the talk button,
  * pairing_encrypted records), get_device_info with wifi "none" and
- * mgcommands 1, and token-only provision_v2. It follows the ESP32 reference
- * (esp32/main/ble_server.c, link_pairing.c, app.c) message for message:
- * the same dispatch order, statuses, plaintext rules, phases, timeouts and
- * record counters.
+ * mgcommands 1, and token-only provision_v2. The ESP32 firmware speaks pairing
+ * v6, another key exchange; in everything else this follows it
+ * (esp32/main/ble_server.c, link_pairing.c, app.c) message for message: the
+ * same dispatch order, statuses, plaintext rules, phases, timeouts and record
+ * counters.
  *
  *   hello -> pairing_ready (60 s for client_finished)
  *   client_finished -> confirm_required (60 s for a press)

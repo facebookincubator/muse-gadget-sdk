@@ -39,8 +39,8 @@
  * noise_device_key_attestation_worker.cpp).
  *
  * The workers a BLE peer can start at will before setup is confirmed
- * (main/ble_server.c's delayed disconnect, subscribe, get_device_info and
- * client_finished workers) aren't helpers: they stay plain tasks, whose
+ * (main/ble_server.c's delayed disconnect, subscribe, get_device_info,
+ * pairing_ready and client_finished workers) aren't helpers: they stay plain tasks, whose
  * creation just fails when internal RAM is short.
  */
 

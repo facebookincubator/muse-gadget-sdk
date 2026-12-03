@@ -691,6 +691,8 @@ static uint32_t h_tokens;
 static unsigned long long h_counter;
 static int h_record_pad;         /* bytes of padding per record, so a record takes several chunks */
 static int h_hello_calls;
+static size_t h_hello_bytes;     /* the last hello, as long as the device parsed it */
+static size_t h_ready_bytes;     /* nonzero: a pairing_ready this long answers a hello */
 
 bool link_pairing_mgcommands(void) { return true; }
 link_wifi_mode_t link_pairing_wifi_mode(void) { return LINK_WIFI_REQUIRED; }
@@ -703,7 +705,19 @@ const char *link_pairing_handle_client_hello(cJSON *root, char **response_json) 
     h_confirmed = false;
     h_generation = h_keys_gen = ++h_tokens;
     pthread_mutex_unlock(&h_pair_lock);
-    *response_json = strdup("{\"action\":\"pairing_ready\"}");
+    char *hello = cJSON_PrintUnformatted(root);
+    h_hello_bytes = hello ? strlen(hello) : 0;
+    cJSON_free(hello);
+    if (!h_ready_bytes) {
+        *response_json = strdup("{\"action\":\"pairing_ready\"}");
+        return NULL;
+    }
+    static const char head[] = "{\"action\":\"pairing_ready\",\"kem_ciphertext\":\"", tail[] = "\"}";
+    char *ready = malloc(h_ready_bytes + 1);
+    memset(ready, 'A', h_ready_bytes);
+    memcpy(ready, head, sizeof(head) - 1);
+    memcpy(ready + h_ready_bytes - (sizeof(tail) - 1), tail, sizeof(tail));
+    *response_json = ready;
     return NULL;
 }
 
@@ -1262,6 +1276,62 @@ static void scenario_tx_order(void) {
     }
 }
 
+/* Pairing v6's two large messages: the hello with a manufacturer's auth name, and its pairing_ready with a proof. */
+#define H_V6_HELLO_BYTES 2412
+#define H_V6_READY_BYTES 2798
+
+/* One v6 handshake at an ATT MTU: the hello written as an app chunks it (MTU - 3 bytes a write, 3 of them the
+ * chunk header) reaches pairing whole, and pairing_ready leaves as chunks the phone reassembles to its length. */
+static void h_v6_handshake(uint16_t mtu, size_t hello_writes, size_t ready_notifications) {
+    h_mtu = mtu;
+    h_connect();
+    static const char head[] = "{\"action\":\"pairing_client_hello\",\"version\":6,\"mobile_kem_pub\":\"";
+    static const char tail[] = "\"}";
+    static char hello[H_V6_HELLO_BYTES + 1];
+    memset(hello, 'A', H_V6_HELLO_BYTES);
+    memcpy(hello, head, sizeof(head) - 1);
+    memcpy(hello + H_V6_HELLO_BYTES - (sizeof(tail) - 1), tail, sizeof(tail));
+    size_t payload = (size_t)mtu - 3 - CHUNK_HEADER_BYTES;
+    size_t total = (H_V6_HELLO_BYTES + payload - 1) / payload;
+    CHECK(total == hello_writes && total <= 255, "MTU %u: the hello takes %zu writes", (unsigned)mtu, total);
+    int calls = h_hello_calls;
+    size_t start = h_wire_mark();
+    h_hello_bytes = 0;
+    h_ready_bytes = H_V6_READY_BYTES;
+    for (size_t i = 0; i < total; i++) {
+        uint8_t chunk[CHUNK_HEADER_BYTES + 256] = { CHUNK_MAGIC, (uint8_t)i, (uint8_t)total };
+        size_t n = H_V6_HELLO_BYTES - i * payload < payload ? H_V6_HELLO_BYTES - i * payload : payload;
+        memcpy(chunk + CHUNK_HEADER_BYTES, hello + i * payload, n);
+        CHECK(h_write(chunk, CHUNK_HEADER_BYTES + n) == 0, "MTU %u: write %zu of the hello refused", (unsigned)mtu, i);
+    }
+    h_ready_bytes = 0;
+    CHECK(h_hello_calls == calls + 1 && h_hello_bytes == H_V6_HELLO_BYTES,
+          "MTU %u: %d hellos reached pairing, the last %zu bytes long", (unsigned)mtu, h_hello_calls - calls,
+          h_hello_bytes);
+
+    size_t end = h_wire_mark(), bytes = 0;
+    CHECK(end - start == ready_notifications, "MTU %u: pairing_ready left in %zu notifications", (unsigned)mtu,
+          end - start);
+    for (size_t i = start; i < end; i++) {
+        const h_pkt_t *p = &h_wire[i];
+        CHECK(p->len > CHUNK_HEADER_BYTES && p->len <= mtu - 3 && p->data[0] == CHUNK_MAGIC
+              && p->data[1] == i - start && p->data[2] == end - start,
+              "MTU %u: notification %zu is %u bytes, chunk %u of %u", (unsigned)mtu, i - start, (unsigned)p->len,
+              (unsigned)p->data[1], (unsigned)p->data[2]);
+        bytes += p->len - CHUNK_HEADER_BYTES;
+    }
+    CHECK(bytes == H_V6_READY_BYTES, "MTU %u: pairing_ready arrived %zu bytes long", (unsigned)mtu, bytes);
+    h_disconnect();
+}
+
+/* The framing carries at most 255 chunks a message. At the smallest ATT MTU a chunk holds 17 bytes: the hello is
+ * 142 writes and pairing_ready 165 notifications. At a large MTU the firmware's own chunk is the limit (157). */
+static void scenario_pairing_v6_sizes(void) {
+    h_boot(false);
+    h_v6_handshake(23, 142, 165);
+    h_v6_handshake(256, 10, 18);
+}
+
 static bool h_safe_name(const char *name) {
     size_t n = strlen(name), tail = strlen(H_TAIL);
     return strncmp(name, "SAFE-", 5) == 0 && n > tail && strcmp(name + n - tail, H_TAIL) == 0
@@ -1396,6 +1466,7 @@ int main(int argc, char **argv) {
         { "sensitive_gate", scenario_sensitive_gate },
         { "preferred_vm", scenario_preferred_vm },
         { "tx_order", scenario_tx_order },
+        { "pairing_v6_sizes", scenario_pairing_v6_sizes },
         { "normal_identity", scenario_normal_identity },
         { "safe_random", scenario_safe_random },
         { "safe_second_random", scenario_safe_second_random },

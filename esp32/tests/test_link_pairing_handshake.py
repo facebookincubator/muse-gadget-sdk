@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+VECTORS = ROOT / "tests/vectors/link_pairing_v6.json"
 
 
 def _function(source: str, signature: str) -> str:
@@ -220,9 +221,10 @@ class LinkPairingHandshakeTest(unittest.TestCase):
         ], temp)
         run([cmake, "--build", str(build), "--target", "tfpsacrypto", "-j", "4"], temp)
         built_crypto = build / "tf-psa-crypto"
+        mlkem = ROOT / "components/mlkem_native"
         includes = [
             ROOT / "tests/pairing_fakes", ROOT / "tests/secure_random_fakes",
-            ROOT / "components/secure_random/include", compat, ROOT / "main", cjson,
+            ROOT / "components/secure_random/include", compat, ROOT / "main", mlkem, cjson,
             crypto / "include", crypto / "drivers/builtin/include", crypto / "core",
             crypto / "drivers/builtin/src", built_crypto / "core",
         ]
@@ -258,7 +260,7 @@ class LinkPairingHandshakeTest(unittest.TestCase):
                 str(ROOT / "main/pairing_transcript.c"),
                 str(ROOT / "main/pairing_signer_policy.c"), str(ROOT / "main/token_fp.c"),
                 str(ROOT / "components/secure_random/secure_random.c"),
-                *cjson_source(cjson),
+                str(mlkem / "mlkem1024_encaps.c"), *cjson_source(cjson),
                 *library_args, "-o", str(executable),
             ])
             run(command, temp)
@@ -269,7 +271,7 @@ class LinkPairingHandshakeTest(unittest.TestCase):
     def test_actual_pairing_modes_and_session_transitions(self) -> None:
         for (enabled, gadget), executable in self.harnesses().items():
             with self.subTest(manufacturer_attestation=enabled, gadget=gadget):
-                out = self.run_checked([str(executable)], executable.parent)
+                out = self.run_checked([str(executable), str(VECTORS)], executable.parent)
                 self.assertIn("PASS actual pairing:", out)
                 # Each of the hello's security draws refused without a radio (secure_random).
                 self.assertRegex(out, r"no radio: hello refused at each of its \d+ security draws")
@@ -282,14 +284,15 @@ class LinkPairingHandshakeTest(unittest.TestCase):
 
     def scenario(self, name: str) -> None:
         executable = self.harnesses()[(False, False)]
-        self.assertIn(f"ok {name}\n", self.run_checked([str(executable), name], executable.parent))
+        self.assertIn(f"ok {name}\n", self.run_checked([str(executable), str(VECTORS), name], executable.parent))
 
     def setup_scenario(self, name: str) -> None:
         """A setup-timer scenario on a Link build and a Muse Gadget build (BLE gadget audio: the bench's)."""
         for gadget in (False, True):
             with self.subTest(gadget=gadget):
                 executable = self.harnesses()[(False, gadget)]
-                self.assertIn(f"ok {name}\n", self.run_checked([str(executable), name], executable.parent))
+                self.assertIn(f"ok {name}\n",
+                              self.run_checked([str(executable), str(VECTORS), name], executable.parent))
 
     # A record's counter goes through link_pairing_decrypt_command() as the phone sends it. Each refused record is
     # one the gadget accepts under its own label (sealed at the counter it expects), so only the label is wrong.

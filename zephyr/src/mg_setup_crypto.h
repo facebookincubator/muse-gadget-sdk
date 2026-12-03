@@ -25,10 +25,10 @@
 
 /*
  * The crypto of Muse Link community pairing v5 (suite
- * p256-hkdf-sha256-aes-gcm-v1), byte for byte as esp32/main/link_pairing.c:
- * P-256 ECDH, the session secret, the two record keys and the session id,
- * and AES-256-GCM records with their nonce and AAD. Checked against
- * esp32/tests/vectors/link_pairing_v5.json by tests/host. PSA only.
+ * p256-hkdf-sha256-aes-gcm-v1): P-256 ECDH, the session secret, the two
+ * record keys and the session id, and AES-256-GCM records with their nonce
+ * and AAD. Checked against esp32/tests/vectors/link_pairing_v5.json by
+ * tests/host. PSA only.
  */
 
 #define MG_SETUP_P256_PUB_LEN 65

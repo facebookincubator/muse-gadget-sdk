@@ -644,8 +644,8 @@ static void test_offline(void)
 
 /* ----------------------------------------------------- Muse Link setup */
 
-/* The app's side of Link setup (esp32/main/link_pairing.c is the device
- * reference), then the token proof over mgcommands with the K both sides
+/* The app's side of Link setup (community pairing v5, the gadget's side in
+ * src/mg_setup.c), then the token proof over mgcommands with the K both sides
  * derive. */
 
 static struct mg_setup_keys sk; /* sk.rx: mobile -> device, sk.tx: device -> mobile */
