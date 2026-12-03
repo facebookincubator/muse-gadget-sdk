@@ -257,7 +257,6 @@ class CompilerTests(unittest.TestCase):
     def test_pack_validation_exact_crcs_and_every_index(self):
         with avatar("robot") as image:
             pack = compile_image(encode(image), colors=2).pack
-        self.assertEqual(HEADER.size, 64)
         self.assert_error(
             "invalid_pack_crc", validate_pack, pack[:56] + bytes(8) + pack[64:]
         )

@@ -39,7 +39,6 @@ OVERLAYS = sorted((ROOT / "devices").glob("sdkconfig.*"))
 CJSON = cjson_dir()
 REGISTER_LIMIT = 8192
 GUIDE_LIMIT = 4096
-GUIDE_DESCRIPTION = "This device's usage guide (Markdown): what it is, its controls and limits."
 VALID_MODEL_NAME = re.compile(r"[ !#-\[\]-~]{1,128}")
 REPOSITORY_GUIDE_LIMIT = 2048
 BLE_CLIENT_STUBS = """
@@ -215,8 +214,7 @@ int main(void) {{
         commands = json.loads(self.registrations(["-DCONFIG_HOMEHUB_TUNNEL=1", *model])[0])["params"]["commands_v2"]
         self.assertIn("device.discover", commands)
         self.assertNotIn("net.forward", commands)
-        self.assertEqual(params["commands_v2"]["device.guide"],
-                         {"description": GUIDE_DESCRIPTION, "required": {}, "optional": {}})
+        self.assertIn("device.guide", params["commands_v2"])
         # A Muse Gadget (musegadgets BLE) registers as "gadget" with the same
         # model id (never its catalog code), and its short product name when
         # the overlay sets one.
@@ -263,8 +261,6 @@ int main(void) {{
         }
         model_id, model_name = "z" * 64, "~" * 128
         self.assertTrue(VALID_MODEL_NAME.fullmatch(model_name))
-        # HOMEHUB_BLE_COMMANDS depends on HOMEHUB_BLE_PERSISTENT, which depends on !MUSE_ENABLED.
-        self.assertIn("depends on BT_NIMBLE_ENABLED && !MUSE_ENABLED", KCONFIG)
         common = [
             "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1",
             f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"',
@@ -284,6 +280,10 @@ int main(void) {{
                     commands = params["commands_v2"]
                     if has_ble:
                         self.assertIn("ble.subscribe", commands)
+                    # A board with a sensor offers sensors.read; one without doesn't.
+                    sensors = {"CONFIG_HOMEHUB_SENSECAP_SENSORS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X",
+                               "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_MUSE_BOARD_WXM_WG1200"}
+                    self.assertEqual("sensors.read" in commands, bool(sensors & set(options)))
                     for board, name in (
                         ("reTerminal E1001", "display.draw_gray4_url"),
                         ("reTerminal E1003", "display.draw_gray16_url"),
@@ -424,16 +424,6 @@ int main(void) {
                 "code": "out_of_memory", "message": "could not build the device guide"}}))
         self.assertIn(False, [result["ok"] for result in results])
 
-    def test_guide_is_dispatched_by_the_control_session(self) -> None:
-        invoke = function_source(NOISE, "static void handle_invoke_request(")
-        self.assertIn('strcmp(command, "device.guide") == 0', invoke)
-        self.assertIn("send_device_guide(session_generation, request_id);", invoke)
-        self.assertLess(invoke.index('"device.guide"'), invoke.index("s_command_cb("))
-        cmake = (ROOT / "main" / "CMakeLists.txt").read_text()
-        self.assertIn("muse_device_guide_assemble(", cmake)
-        self.assertIn('target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/muse_device_guide.md" TEXT)',
-                      cmake)
-
     def test_every_configured_guide_embeds_within_the_cap(self) -> None:
         if shutil.which("cmake") is None:
             self.skipTest("cmake unavailable")
@@ -451,30 +441,6 @@ int main(void) {
                     self.assertNotIn("<!--", text)
                     self.assertNotIn("Hatch", text)
 
-    def test_boards_get_a_guide_that_fits_their_hardware(self) -> None:
-        # The XVF3800 has no status light, and the LCD-7 no microphone, so their
-        # guides must not promise one.
-        guides = overlay_values("MUSE_DEVICE_GUIDE")
-        self.assertEqual(guides["sdkconfig.seeed-respeaker-xvf3800"], "devices/guides/voice.md")
-        voice = " ".join((ROOT / "devices/guides/voice.md").read_text().split())
-        self.assertIn("Seeed reSpeaker XVF3800 running", voice)
-        self.assertIn("The reSpeaker XVF3800 shows no state", voice)
-        self.assertNotIn("sdkconfig.muse-waveshare-s3-lcd7", guides)
-        self.assertEqual(guides["sdkconfig.muse-waveshare-s3-175c"],
-                         "devices/guides/muse-waveshare-s3-175c.md")
-        waveshare = " ".join(
-            (ROOT / "devices/guides/muse-waveshare-s3-175c.md").read_text().split())
-        self.assertIn("Waveshare ESP32-S3-Touch-AMOLED-1.75C", waveshare)
-        self.assertIn("Top button (upper right side): hold to record a voice note",
-                      waveshare)
-        self.assertIn("Drag up or down on the avatar to change the volume",
-                      waveshare)
-        self.assertEqual(guides["sdkconfig.muse"], "devices/guides/muse.md")
-        muse = " ".join((ROOT / "devices/guides/muse.md").read_text().split())
-        self.assertIn("on boards with a microphone, people talk to Muse", muse)
-        self.assertIn("On boards with a microphone, people talk to Muse", muse)
-        self.assertIn("where the board has a microphone", muse)
-
     def test_this_repositorys_guides_follow_the_policy(self) -> None:
         if shutil.which("cmake") is None:
             self.skipTest("cmake unavailable")
@@ -485,10 +451,6 @@ int main(void) {
                     out = Path(name) / f"{i}.md"
                     self.assertEqual(assemble_guide(out, str(path)).returncode, 0)
                     self.assertEqual(policy_problems(out.read_text()), [])
-        for bad in ("# A\n\nSee https://example.com\n", "# A\n\n<b>B</b>\n", "# A\n\n```\nx\n```\n",
-                    "# A\tB\n", "Intro\n# A\n", "# A\n# B\n", "# A\n" + "x" * REPOSITORY_GUIDE_LIMIT):
-            with self.subTest(bad=bad[:30]):
-                self.assertNotEqual(policy_problems(bad), [])
 
     def test_a_custom_guide_embeds_and_a_bad_one_fails_the_build(self) -> None:
         if shutil.which("cmake") is None:

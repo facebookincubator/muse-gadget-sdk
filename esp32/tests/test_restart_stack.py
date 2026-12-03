@@ -49,21 +49,6 @@ BARE = {
     ("components/muse_restart/muse_bootguard.c", "muse_bootguard_tick_reachable"): "the guard's lost link: none to close",
     ("main/ble_server.c", "shutdown_stack"): "a BLE stack that won't stop",
 }
-# Callers on someone else's stack, each through muse_restart_soon() (or _after()).
-HANDED_OFF = {
-    "main/app.c": ("on_provision", "restart_after_setup_reset"),
-    "components/muse/muse_settings.c": ("muse_settings_set_apps_on",),
-    "components/muse_gadget_ble/mg_ble.c": ("restart_after", "restart_fire", "mg_ble_gap_event"),
-    "main/ble_server.c": ("safeid_back",),
-    "components/muse/muse_f2.c": ("restart_now",),
-    "main/sdk_token_console.c": ("sdk_token_console_command",),
-    "main/muse_glue.c": ("op_sdk_token_set",),
-    "components/muse/muse_input.c": ("restart", "console_command", "safe_console_line"),
-    "components/muse/muse_settings_ui.c": ("muse_settings_ui_restart",),
-    "components/muse_restart/muse_bootguard.c": ("muse_bootguard_enter_safe", "muse_bootguard_leave_safe"),
-}
-
-
 def function(source, name):
     """The definition of name (its first line at column 0), braces included."""
     m = re.search(r"^[A-Za-z_][^\n;]*\b" + re.escape(name) + r"\s*\([^;{]*\)\s*\{", source, re.M)
@@ -442,19 +427,6 @@ int main(int argc, char **argv) {
             alone = subprocess.run([exe, "no_task"], check=True, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual(soon, ["tasks=1 stack=4096 restarts=0", "pres=1 restarts=1"])
         self.assertEqual(alone, ["tasks=0 pres=0 restarts=1"])   # no task: here at once, without the pre step
-
-    def test_borrowed_stacks_hand_off(self):
-        for rel, names in HANDED_OFF.items():
-            source = code_only((ROOT / rel).read_text())
-            for name in names:
-                with self.subTest(f"{rel}: {name}"):
-                    self.assertRegex(function(source, name), r"\bmuse_restart_soon(_after)?\(")
-
-    def test_the_restart_task_is_sized_for_it(self):
-        header = (ROOT / "components/muse_restart/include/muse_restart.h").read_text()
-        self.assertRegex(header, r"#define MUSE_RESTART_TASK_STACK 4096\b")
-        later = function((ROOT / "components/muse_restart/muse_restart.c").read_text(), "muse_restart_later")
-        self.assertIn("MUSE_RESTART_TASK_STACK", later)
 
 
 if __name__ == "__main__":

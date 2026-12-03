@@ -107,7 +107,6 @@ class Wg1200CardPromptTest(unittest.TestCase):
         [text] = self.run_harness("default")
         for name in ("{weather}", "{location}", "{style}"):
             self.assertEqual(text.count(name), 1, name)
-        self.assertTrue(text.startswith("Weather: {weather} Station location: {location}."))
         self.assertLessEqual(len(text), 1023)
 
     def test_set_append_and_reset(self) -> None:

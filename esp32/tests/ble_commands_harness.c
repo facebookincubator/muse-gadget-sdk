@@ -151,10 +151,12 @@ int ble_client_write(uint16_t conn, uint16_t handle, const uint8_t *d, size_t le
     return 0;
 }
 static int g_sub_rc;
+static uint32_t g_sub_ms;
 int ble_client_subscribe(uint16_t conn, const ble_client_chr_t *chr, uint32_t ms, bool keep,
                          ble_client_notification_t *out, int max, int *count, uint32_t *dropped) {
-    (void)conn; (void)ms; (void)keep; (void)max;
+    (void)conn; (void)keep; (void)max;
     assert(chr->val_handle == 3);
+    g_sub_ms = ms;
     *count = 0;
     if (g_sub_rc) return g_sub_rc;   // a NimBLE error is never a count
     out[0].ms = 10; out[0].len = 1; out[0].data[0] = 0x63;
@@ -206,9 +208,8 @@ int main(void) {
         assert(cJSON_GetObjectItem(cmds, names[i]));
         assert(ble_commands_handles(names[i]));
     }
-    assert(cJSON_GetArraySize(cmds) == 10);
     assert(!ble_commands_handles("ble.unknown") && !ble_commands_handles("device.health"));
-    assert(pnum(cJSON_GetObjectItem(cmds, "ble.subscribe"), "timeout_ms") == 75000);
+    double sub_timeout = pnum(cJSON_GetObjectItem(cmds, "ble.subscribe"), "timeout_ms");
     char *printed = cJSON_PrintUnformatted(cmds);
     printf("register_bytes=%zu\n", strlen(printed));
     assert(strlen(printed) < 4500);
@@ -346,6 +347,22 @@ int main(void) {
     assert(!ok(r) && !cJSON_GetObjectItem(r, "payload"));
     cJSON_Delete(r);
     g_sub_rc = 0;
+    // Muse waits longer for ble.subscribe than the longest collection it accepts.
+    long accepted = 100, refused = 10000000;
+    while (refused - accepted > 1) {
+        long mid = (accepted + refused) / 2;
+        char sub[96];
+        snprintf(sub, sizeof(sub), "{\"conn\": 1, \"uuid\": \"2a19\", \"duration_ms\": %ld}", mid);
+        r = run("ble.subscribe", sub);
+        if (ok(r)) {
+            assert(g_sub_ms == (uint32_t)mid);   /* collects for as long as asked */
+            accepted = mid;
+        } else {
+            refused = mid;
+        }
+        cJSON_Delete(r);
+    }
+    assert(refused < 10000000 && sub_timeout > accepted);
     g_scan_rc = 3;   // BLE_HS_EALREADY from ble_gap_disc
     r = run("ble.scan", NULL);
     assert(!ok(r) && !cJSON_GetObjectItem(r, "payload"));

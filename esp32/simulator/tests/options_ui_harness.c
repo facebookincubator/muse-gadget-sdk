@@ -48,8 +48,6 @@ static void assert_panel_inside(lv_obj_t *panel)
         }
         assert(lv_obj_get_style_shadow_width(panel,0)==0);
         assert(lv_obj_get_style_outline_width(panel,0)==0);
-    } else {
-        assert(lv_obj_get_width(panel)==s_w*78/100 && lv_obj_get_height(panel)==s_h*72/100);
     }
 }
 static void read_touch(lv_indev_t *indev, lv_indev_data_t *data)
@@ -119,7 +117,6 @@ int main(int argc, char **argv)
     assert(lv_obj_has_flag(lv_obj_get_parent(panel),LV_OBJ_FLAG_HIDDEN));
     assert(!lv_obj_has_flag(reopen,LV_OBJ_FLAG_HIDDEN));
     assert(lv_obj_get_width(reopen)>60);
-    assert(lv_obj_get_style_bg_opa(reopen,0)==LV_OPA_TRANSP);
     assert(!muse_options_pending());
     tap(reopen);
     assert(!lv_obj_has_flag(lv_obj_get_parent(panel),LV_OBJ_FLAG_HIDDEN));

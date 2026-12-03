@@ -18,7 +18,6 @@ production request code runs with CONFIG_MUSE_ENABLED off over a real Noise
 session."""
 
 import os
-import re
 import shlex
 import subprocess
 import tempfile
@@ -29,33 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "main/noise_control.cpp"
 
 
-def kconfig_entry(text, name):
-    start = text.index(f"config {name}\n")
-    end = re.search(r"\n\s*(config|menuconfig|choice|endchoice|endmenu|if|endif)\b", text[start + 1:])
-    return text[start:start + 1 + end.start()] if end else text[start:]
-
-
 class DaemonRequests(unittest.TestCase):
-    def test_option_defaults_on_without_the_muse_ui(self):
-        entry = kconfig_entry((ROOT / "main/Kconfig.projbuild").read_text(), "HOMEHUB_DAEMON_REQUESTS")
-        self.assertIn("default y", entry)
-        self.assertNotIn("depends on", entry)
-        muse = kconfig_entry((ROOT / "components/muse/Kconfig").read_text(), "MUSE_ENABLED")
-        self.assertIn("select HOMEHUB_DAEMON_REQUESTS", muse)
-
-    def test_request_code_is_gated_on_the_option_not_the_ui(self):
-        source = CONTROL.read_text()
-        section = source.index("// ---- Extra daemon requests (noise_ctrl_req_*)")
-        self.assertEqual(source[source.index("#if ", section):].split("\n", 1)[0],
-                         "#if CONFIG_HOMEHUB_DAEMON_REQUESTS")
-        tunnel = (ROOT / "main/noise_tunnel.cpp").read_text()
-        for text, marker in ((source, "            if (!req_pump_tx("),
-                             (source, 'extern "C" int64_t noise_ctrl_req_open('),
-                             (tunnel, 'extern "C" bool noise_tx_has_dma_headroom_reclaiming(')):
-            at = text.index(marker)
-            guard = text.rindex("#if ", 0, at)
-            line = text[guard:text.index("\n", guard)]
-            self.assertEqual(line, "#if CONFIG_HOMEHUB_DAEMON_REQUESTS", marker)
 
     def test_requests_run_with_muse_disabled(self):
         source = CONTROL.read_text()

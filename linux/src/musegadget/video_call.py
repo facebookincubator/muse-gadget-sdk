@@ -170,8 +170,9 @@ class VideoCall:
             raise CallRejected("the VM returned an invalid media endpoint")
         offer = build_join(thread_id=self.thread_id, edge_host=host, edge_port=port,
                            vip_type=ENDPOINT_TYPES[vip], video=True)
+        # No device class, as in voice calls (#344).
         body = {"payload_b64": base64.b64encode(offer.payload).decode(), "call_id": self.call_id,
-                "call_media_type": "video", "device": "mcu-wearable", "device_id": self.device_id,
+                "call_media_type": "video", "device_id": self.device_id,
                 "proactive_greeting_enabled": False,
                 "enable_media_to_cosmos": bool(endpoint.get("enable_media_to_cosmos"))}
         if self.thread_id:

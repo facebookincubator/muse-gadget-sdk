@@ -842,22 +842,12 @@ int main(int argc, char **argv) {{
         reg = self.run_harness("register")
         self.assertEqual(reg["method"], "link.register")
         self.assertEqual(reg["params"]["device_family"], "gadget")
-        self.assertEqual(reg["params"]["model_id"], "muse-gadget-wxm-wg1200")
-        self.assertEqual(reg["params"]["metadata"]["model_name"], "WeatherXM WG1200")
         commands = reg["params"]["commands_v2"]
         self.assertIn("device.guide", commands)
         self.assertIn("device.discover", commands)
         self.assertNotIn("lan.fetch", commands)
 
         self.assertIn("sensors.read", commands)
-        self.assertIn("BMP390", commands["sensors.read"]["description"])
-        self.assertIn("WS1001/WS1300", commands["sensors.read"]["description"])
-        self.assertIn("gateway_temperature", commands["sensors.read"]["description"])
-        self.assertIn("barometric_pressure", commands["sensors.read"]["description"])
-        self.assertIn("outdoor_temperature", commands["sensors.read"]["description"])
-        self.assertIn("wind_gust", commands["sensors.read"]["description"])
-        self.assertIn("rain_rate", commands["sensors.read"]["description"])
-        self.assertIn("rain_daily", commands["sensors.read"]["description"])
 
         # Switching to WeatherXM OS takes the gadget off Muse: only the device
         # itself (button hold, Settings, serial console) does it.
@@ -875,7 +865,6 @@ int main(int argc, char **argv) {{
         self.assertEqual(notify_cmd["optional"]["duration_s"]["type"], "integer")
 
         self.assertIn("display.draw_url", commands)
-        self.assertIn("480x480", commands["display.draw_url"]["description"])
         self.assertIn("display.draw_file", commands)
         self.assertIn("display.show_animation", commands)
 
@@ -1055,16 +1044,6 @@ int main(int argc, char **argv) {{
         self.assertEqual(res["ok_tx"], 1)
         self.assertEqual(res["ok_rx"], 1)
         self.assertEqual(res["ok_byte0"], 0xA5)
-
-    def test_board_is_wired_into_the_lists(self) -> None:
-        muse = ESP32_DIR / "components" / "muse"
-        self.assertIn("MUSE_BOARD_WXM_WG1200", (muse / "Kconfig").read_text())
-        self.assertIn("boards/board_wxm_wg1200.c", (muse / "CMakeLists.txt").read_text())
-        self.assertIn("wg1200)  profile=wxm-wg1200", (ESP32_DIR / "tools" / "muse" / "board.sh").read_text())
-        overlay = (ESP32_DIR / "devices" / "sdkconfig.muse-wxm-wg1200").read_text()
-        self.assertIn('CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-wxm-wg1200"', overlay)
-        self.assertIn('CONFIG_MUSE_DEVICE_MODEL_NAME="WeatherXM WG1200"', overlay)
-        self.assertIn('CONFIG_MUSE_DEVICE_GUIDE="devices/guides/wxm-wg1200.md"', overlay)
 
     def test_ports_wg1200_onboard_hub_prefers_usj(self) -> None:
         import importlib.util

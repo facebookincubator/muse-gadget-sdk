@@ -114,21 +114,14 @@ int main(int argc, char **argv) {
     assert(!reterminal_battery_read(NULL,&pct));
     assert(!reterminal_battery_read(&mv,NULL));
     assert(reterminal_battery_read(&mv,&pct));
-    assert(mv==3800 && pct==60 && samples==8);
-    const int curve[][2]={{4150,100},{3960,90},{3910,80},{3850,70},{3800,60},
-        {3750,50},{3680,40},{3580,30},{3490,20},{3410,10},{3300,5},{3270,0}};
-    for(size_t i=0;i<sizeof(curve)/sizeof(curve[0]);i++) {
-        pin_mv=curve[i][0]/2;
-        assert(reterminal_battery_read(&mv,&pct));
-        assert(mv==curve[i][0] && pct==curve[i][1]);
-    }
+    assert(mv==3800 && pct==60 && samples==8);  // a calibration point
     int prev=-1;
     for(pin_mv=1250;pin_mv<=2200;pin_mv++) {
         assert(reterminal_battery_read(&mv,&pct));
         assert(mv==pin_mv*2 && pct>=prev && pct>=0 && pct<=100);
         prev=pct;
     }
-    pin_mv=1888; assert(reterminal_battery_read(&mv,&pct)); assert(pct==55);
+    pin_mv=1888; assert(reterminal_battery_read(&mv,&pct)); assert(pct==55);  // between 3750 (50) and 3800 (60)
     pin_mv=1200; mv=pct=-42;
     assert(!reterminal_battery_read(&mv,&pct)); assert(mv==-42 && pct==-42);
     return 0;

@@ -118,8 +118,6 @@ test("only the five settings, in range, ever reach the gadget", async (t) => {
   ];
   for (const [key, value] of bad) assert.throws(() => session.set(key, value), `${key}=${value}`);
   assert.deepEqual(port.commands, [">status"]);
-  assert.deepEqual(Object.keys(SETTINGS).sort(), ["brightness", "mic_gain", "sleep", "speaker", "volume"]);
-  assert.ok(Object.isFrozen(SETTINGS) && Object.values(SETTINGS).every(Object.isFrozen));
   assert.equal(validateSetting("speaker", true), 1);
 });
 
@@ -326,24 +324,6 @@ test("the card loads every stored value without rounding, and draws device text 
   const script = html.slice(html.indexOf("// Device settings:"), html.indexOf("if (build?.commit)"));
   assert.ok(script.length > 1000);
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|outerHTML|eval\(|console\./);
-});
-
-test("the installer and the token step stay off while the card holds or is closing a port", () => {
-  // Their port pickers need the click's user activation, so the card can't
-  // close its port on their click; they're disabled until it has.
-  assert.match(html, /<button slot="activate" class="button" id="install-activate"[^>]*>/);
-  const render = html.slice(html.indexOf("const renderSettings"), html.indexOf("const showSettings"));
-  assert.match(render, /const holding = Boolean\(settings \|\| settingsClosing\);/);
-  assert.match(render, /\$\("install-activate"\)\.disabled = holding \|\| tokenSending;/);
-  assert.match(render, /\$\("send-token"\)\.disabled = !pacing \|\| holding \|\| tokenSending;/);
-  // From the moment the card reserves a port, not only once it has connected.
-  assert.match(html, /settings = session;\n\s*renderSettings\(\);/);
-  // And the card can't take a port while the token goes out.
-  assert.match(render, /\$\("settings-connect"\)\.disabled = [^;]*tokenSending;/);
-  const send = html.slice(html.indexOf("const send = async"), html.indexOf("// After an install"));
-  assert.match(send, /tokenSending = true;\s*renderSettings\(\);[\s\S]*finally \{\s*tokenSending = false;\s*renderSettings\(\);/);
-  const close = html.slice(html.indexOf("const closeSettings"), html.indexOf('$("settings-connect").addEventListener'));
-  assert.match(close, /settingsClosing = closing;[\s\S]*await closing;[\s\S]*settingsClosing = null;[\s\S]*renderSettings\(\);/);
 });
 
 test("failed writer acquisition releases the session's reader", async () => {

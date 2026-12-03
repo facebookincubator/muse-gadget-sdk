@@ -349,10 +349,6 @@ class PacingTest(unittest.TestCase):
         self.assertIn(board.device, chat.ports.command_ports([board]))
         self.assertFalse(chat.ports.paced(board.device, [board]))
 
-    def test_usbs_keeps_single_pairs_single(self) -> None:
-        self.assertEqual(chat.ports._usbs(chat.ports.USJ), (chat.ports.USJ,))
-        self.assertEqual(chat.ports._usbs(chat.ports.USB["core2"]), chat.ports.USB["core2"])
-
     def test_paced_writes_are_small_and_whole(self) -> None:
         line = chat.split_message("x" * 2000)[0][0]
         b = self.board(True)

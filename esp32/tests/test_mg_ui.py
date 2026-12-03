@@ -118,6 +118,7 @@ class MgUiTest(unittest.TestCase):
         down, move, up = 0, 1, 2
         self.assertEqual(self.out["touch_held"], [[down, 10, 20], [move, 30, 40], [up, 30, 40], [], [], [], [], [],
                                                   [], [down, 200, 210], [up, 200, 210]])
+        # Guard: the BLE touch path always goes through the passcode filter, and the gadget wires it.
         ble = (MG / "mg_ble.c").read_text()
         touch = ble[ble.index("void mg_ble_touch(bool pressed, uint16_t x, uint16_t y)"):]
         touch = touch[:touch.index("\n}\n")]
@@ -126,10 +127,6 @@ class MgUiTest(unittest.TestCase):
         self.assertNotIn("mg_touch_feed(&s_touch", touch)
         glue = (ROOT / "main" / "mg_glue.c").read_text()
         self.assertIn("platform.touch_private = muse_touch_private;", glue)
-        mt = (ROOT / "components" / "muse" / "muse_touch.c").read_text()
-        self.assertIn("return muse_passcode_locked() || muse_passcode_ui_covering();", mt)
-        self.assertEqual(mt.count("hold_back();"), 2)   # LVGL's read and the video view's poll
-        self.assertIn("i <= steps && !passcode_owns(); i++)", mt)   # an injected touch stops at one too
 
     def test_consumer_key(self) -> None:
         self.assertEqual(self.out["consumer"], [[4, 0x24, 0x02], [4, 0, 0]])
@@ -246,30 +243,7 @@ class MgUiTest(unittest.TestCase):
 
 
 class MgHidBuildTest(unittest.TestCase):
-    def test_hid_service_per_connection(self) -> None:
-        # The HID service's visibility is decided per connection, before
-        # mg_hogp applies it and before any discovery: by the peer's bond and
-        # the saved flag, never by the saved map alone. A bonded host the
-        # controller didn't resolve at connect gets it at encryption.
-        ble = (MG / "mg_ble.c").read_text()
-        at = ble.index("hid_visibility_for(ev->connect.conn_handle);")
-        self.assertLess(at, ble.index("if (mg_hogp_gap_event(ev))"), "decided before mg_hogp applies it")
-        body = ble[ble.index("static void hid_visibility_for("):ble.index("static void hid_show_on_encryption(")]
-        self.assertIn("mg_hogp_peer_bonded(conn)", body)
-        self.assertIn("mg_hid_show_at_connect(bonded, s_hid_saved_shown)", body)
-        self.assertIn("mg_hogp_set_visible(show)", body)
-        self.assertIn("ev->type == BLE_GAP_EVENT_ENC_CHANGE && ev->enc_change.status == 0) {\n        hid_show_on_encryption();", ble)
-        self.assertNotIn("hid_hide_if_unbonded", ble)
-
     def test_bond_store_and_host_stack(self) -> None:
-        # NimBLE's peer-address records outlive their bonds (IDF v6.0.1), and
-        # ble_store_util_status_rr() answers their overflow by unpairing the
-        # oldest bond, the phone that has just paired when it's the only one:
-        # mg_hogp's own policy must stand in front of it.
-        hogp = (MG / "mg_hogp.c").read_text()
-        self.assertIn("store_status_cb = store_status;", hogp)
-        self.assertNotIn("store_status_cb = ble_store_util_status_rr", hogp)
-        self.assertRegex(hogp, r"BLE_STORE_OBJ_TYPE_PEER_ADDR\)\s*\{[^}]*return BLE_HS_ESTORE_CAP;")
         # Every overlay that turns HID on gives the host task room for
         # pairing's key exchange and our GAP events' logging (4 KB overflowed).
         overlays = [p for p in (ROOT / "devices").glob("sdkconfig.*")

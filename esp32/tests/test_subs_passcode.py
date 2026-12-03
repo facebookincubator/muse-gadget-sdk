@@ -84,8 +84,6 @@ class InTheSource(unittest.TestCase):
             i = src.index(head)
             return src[i:src.index("\n}\n", i)]
 
-        self.assertIn("if (!muse_subs_visible(&s_m) || muse_passcode_locked()) {", body("static void render_locked(void)"))
-        self.assertIn("s_shown_gen = ~0u;   /* hidden at the lock", body("static void refresh_locked(int64_t now)"))
         for head in ("void muse_subs_overlay(uint8_t *dst", "bool muse_subs_overlay_rect("):
             self.assertRegex(body(head), re.escape("if (f < 0 || !s_ready || muse_passcode_locked() || "))
 

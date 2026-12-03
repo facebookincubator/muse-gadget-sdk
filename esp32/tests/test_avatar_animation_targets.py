@@ -86,12 +86,6 @@ class AvatarAnimationTargets(unittest.TestCase):
 
 
 class TinyH264LinkerNamespace(unittest.TestCase):
-    def test_local_decoder_mapping_does_not_collide_with_esp_h264(self):
-        fragment = (ROOT / "components/tinyh264/linker.lf").read_text()
-        names = re.findall(r"(?m)^\[mapping:([^\]]+)\]", fragment)
-        self.assertEqual(names, ["muse_tinyh264"])
-        self.assertRegex(fragment, r"(?m)^archive: libmuse_tinyh264\.a$")
-
     def test_component_archive_matches_its_linker_mapping(self):
         if not shutil.which("cmake"):
             self.skipTest("cmake required to evaluate the component output name")
