@@ -670,8 +670,10 @@ back. The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it, the pairing's credentials go first
 to make room), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
-short. Files the avatar has mounted close to it at once and go at the next
-boot: a BLE unpair then restarts before a new owner can set the gadget up. The factory-test service
+short. On avatar builds without apps the files close to the avatar until the
+next boot (erased at once unless it has them mounted, else at that boot before
+it mounts them), and a BLE unpair restarts before a new owner can set the
+gadget up. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
