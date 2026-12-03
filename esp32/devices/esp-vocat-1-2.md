@@ -21,11 +21,9 @@ The build uses the shared 16 MB partition table and requires octal PSRAM.
 Set your SDK token in `build-muse-esp-vocat-1-2/sdkconfig` before building
 firmware for use with Muse. See [the ESP32 build instructions](../README.md).
 
-Hold either head pad or the on-screen microphone to talk. Each pad has its
-own press and release edges. Holding either pad keeps a pad-initiated
-recording open. For pairing, tap the on-screen Confirm control or press BOOT.
-The pads cannot confirm pairing or a software update. Use the physical power
-button to shut down.
+Hold the on-screen microphone or the front pad to talk, and release it to send.
+For pairing, tap the on-screen Confirm control. Use the physical
+power button to shut down. The rear pad is for an app that opens `head_pads`.
 
 ## Hardware comparison
 
@@ -36,8 +34,8 @@ button to shut down.
 | I²C and touchscreen | SCL/SDA 11/12, touch at `0x15`, polled directly | SCL/SDA 1/2, touch at `0x15`, interrupt-gated register reads | SCL/SDA 1/2, GPIO10 active-low interrupt. Uses Espressif's CST816S driver and reads after the interrupt and until release. |
 | Audio | ES8311/ES7210. I²S MCLK/BCLK/WS/DOUT/DIN 10/15/16/14/13, amp 18 | Same codecs, v1.2 powers codecs on GPIO48 | I²S 42/40/39/41/3, amp 15 active high, codec supply 48 active high. Shares duplex audio initialization and MIC1/MIC2 mixing. |
 | Battery | Unverified and disabled | Reads BQ27220 voltage, current and charge percentage | BQ27220 at `0x55` on the shared bus. Uses the SDK's read-only gauge helper and reports unknown when readings are unavailable. USB host detection and charging current are the available external-power indicators. |
-| Local input | On-screen microphone and Confirm | BOOT and both pads are multiplexed into one talk button | BOOT GPIO0 and two independently debounced pads on GPIO6/7. Pad events enter push-to-talk after key-only confirmation checks. |
-| Optional hardware | SD and IMU unverified | SD, IMU, and AEC omitted | Espressif's BSP provides one-bit SDMMC. The schematic shows the BMI270 and analog echo reference. See follow-up below. |
+| Local input | On-screen microphone and Confirm | BOOT and both pads are multiplexed into one talk button | Recessed BOOT GPIO0 is reserved for recovery. GPIO7, the front pad, is push-to-talk with the screen microphone. GPIO6, the rear pad, is delivered only while an app has `head_pads` open. |
+| Optional hardware | SD and IMU unverified | SD, IMU, and AEC omitted | Apps builds support the BMI270. Espressif's BSP provides one-bit SDMMC, and the schematic shows the analog echo reference. |
 
 The [shared EchoEar driver](../components/muse/boards/board_echoear.c) uses the
 existing Espressif panel and codec components and the same panel register
@@ -62,26 +60,44 @@ display throughput and battery drain on the device before tuning these.
 [fork hardware commit](https://github.com/ledienbien-ai/muse-gadget-sdk/commit/6c579d37047b81eef07b2506c94311e652ee9d1d),
 [fork pad commit](https://github.com/ledienbien-ai/muse-gadget-sdk/commit/313e018d6a2c1cfa6f209d214c62683dc2aea5ef).
 
+## Optional builds
+
+```sh
+MUSE_APPS=1 tools/muse/board.sh build esp-vocat-1.2
+MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
+```
+
+- **BMI270.** The Apps build uses the StopWatch driver on the shared I²C bus
+  at `0x68`. It exposes `accel`, `gyro`, `steps` and `orientation` to Apps.
+  Open `orientation` for steering-wheel roll, pitch, relative yaw and a unit quaternion. The chip
+  stays idle until an app opens one of these devices. The axis mapping
+  uses measurements from the assembled device. With the round screen facing
+  you and ears at 12 o’clock, +X points right, +Y toward the ears and +Z
+  out of the glass toward you.
+- **Head pads.** Until an app opens them, the front pad is push-to-talk and
+  the rear pad does nothing. An app can declare `head_pads` in its manifest,
+  look it up with `dev_find("head_pads")`, and open it with `dev_open(handle, 0)`.
+  While it is open the app receives `EV_DEV_EVENT` for `front_press`,
+  `front_release`, `rear_press` and `rear_release`, and the front pad no
+  longer records a voice note. Tap Close at the top of the screen to exit the app.
+- **Wake word.** The wake-word build uses the existing “Hey Muse” overlay.
+  Check both microphone levels before testing recognition and idle power.
+
 ## Follow-up after hardware bring-up
 
 - **microSD** uses one-bit SDMMC, with CLK/CMD/D0 on GPIO16/38/17. The
   active-low GPIO9 supply also powers the LCD. Keep it on across mount and
   unmount. The slot has no card-detect GPIO, so insertion and removal need
   to be handled through mount and polling behavior.
-- **BMI270** can use the SDK's BMI270 driver used by the M5Stack StopWatch on the existing I²C
-  bus at the schematic's `0x68` address. Verify startup behavior and axes
-  relative to the display before enabling motion gestures.
 - **Dual microphones and AEC.** The baseline configures ES7210 MIC1 and
   MIC2 as stereo and mixes them to mono for Muse. Verify channel order and
   both levels on hardware. Muse has optional software AEC for open-mic
   sessions with a configurable playback delay. Using the board's analog
   playback reference on ES7210 MIC3 would
   require a separate multi-slot capture configuration and reference routing.
-- **Wake word.** Muse already provides the optional `MUSE_WAKEWORD=1`
-  overlay. Validate its memory use, idle power and sensitivity on VoCat after
-  the base mic and audio path are checked.
 
-The port has no on-device validation yet. After backing up the factory
-image, check PSRAM detection, a cold boot on USB and on battery, panel
-reset and touch, both pad edges, BOOT and Confirm, battery readings and
-charge indication, and playback and capture on both microphones.
+The front and rear pads and orientation stream have been exercised on a VoCat.
+Remaining checks include cold boot on battery, the touchscreen Close control,
+pairing confirmation, charge indication, and playback and capture on both
+microphones. Builds with `CONFIG_MUSE_BOOTGUARD` enabled also use the
+recessed BOOT key to enter and leave SAFE mode.

@@ -280,7 +280,6 @@ static void long_reply(void) {
 #define MUSE_BTN_TALK_PRESS 1
 #define MUSE_BTN_TALK_RELEASE 2
 #define MUSE_BTN_TALK_HELD (1u << 17)
-#define MUSE_BTN_TALK_PAD (1u << 22)
 #define MUSE_BTN_REVIEW_PREV (1u << 15)
 #define MUSE_BTN_REVIEW_NEXT (1u << 16)
 #define portTICK_PERIOD_MS 1
@@ -326,7 +325,12 @@ static void post(muse_ptt_t type, bool wake) {
     talks += type == MUSE_PTT_DOWN; releases += type == MUSE_PTT_UP;
 }
 static int fake_audio(void) { return 0; }
-static const struct { int (*audio_init)(void), (*mic_init)(void); bool keyboard; const char *talk_button; } board = {
+static const struct {
+    int (*audio_init)(void), (*mic_init)(void);
+    bool keyboard;
+    const char *talk_button;
+    bool app_touch_exit;
+} board = {
     .audio_init = fake_audio, .talk_button = "wheel" }, *muse_board = &board;
 enum { MUSE_MENU_SELECT };
 static bool muse_menu_is_open(void) { return false; }

@@ -207,7 +207,7 @@ def profile_fits(st, ble_audio, standalone):
 def family(key):
     """The board.sh aliases with key's profile (the same hardware): s3, s3-gadget and s3-video."""
     profiles = board_profiles()
-    return sorted(a for a, p in profiles.items() if p[0] == profiles[key][0]) if key in profiles else []
+    return sorted({BOARD_ALIASES.get(a, a) for a, p in profiles.items() if p[0] == profiles[key][0]}) if key in profiles else []
 
 
 def builds_here(key):

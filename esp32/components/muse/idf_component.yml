@@ -46,7 +46,7 @@ dependencies:
     version: 2c047df7792cedece1191503793f18f5d8f1c695
     rules:
       - if: "$CONFIG{MUSE_FREEINK_DEVICE} != \"\""
-  # Only fetched/linked for the StopWatch's enabled capability registry.
+  # Only fetched/linked for boards with a BMI270 and an enabled capability registry.
   # 0.4.1 includes an ESP-IDF 6.0 / ESP32-S3 prebuilt driver and Base firmware.
   espressif/bmi270_sensor:
     version: "==0.4.1"

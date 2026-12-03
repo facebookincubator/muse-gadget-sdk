@@ -434,7 +434,10 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
         self.assertLess(inp.index("own = update_prompt_press(own);"),
                         inp.index("muse_input_press(MUSE_PRESS_KEY);"))   # the confirming press is nothing else
         self.assertLess(inp.index("own = update_prompt_press(own);"), inp.index("unsigned keys = own | bench_talk();"))
-        self.assertLess(inp.index("own = update_prompt_press(own);"), inp.index("ev |= pad_talk(own);"))
+        key_check = inp.index("own = update_prompt_press(own);")
+        pad_poll = inp.index("head_pads_input(muse_board->poll_head_pads());")
+        self.assertLess(key_check, pad_poll)
+        self.assertLess(inp.index("muse_input_press(MUSE_PRESS_KEY);"), pad_poll)
         fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys)"):]
         fn = fn[:fn.index("\n}\n")]
         self.assertIn("muse_local_press_prompting()", fn)
@@ -458,8 +461,6 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
 #define MUSE_BTN_AUX_RELEASE 8u
 #define MUSE_BTN_ENTER 16u
 #define MUSE_BTN_TALK_HELD (1u << 17)
-#define MUSE_BTN_PAD1_PRESS (1u << 18)
-#define MUSE_BTN_PAD2_PRESS (1u << 20)
 static bool prompting, shown;
 static int notes;
 static bool muse_local_press_prompting(void) { return prompting; }
@@ -481,8 +482,6 @@ int main(void) {
     /* A finger held on the face, reported once its hold passes: never the update's. */
     unsigned face = MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;
     assert(update_prompt_press(face) == face && !notes);
-    unsigned pads = MUSE_BTN_PAD1_PRESS | MUSE_BTN_PAD2_PRESS;
-    assert(update_prompt_press(pads) == pads && !notes);
     /* A key pressed once the card is on show: it confirms, and its release is the prompt's too. */
     assert(update_prompt_press(MUSE_BTN_AUX_PRESS) == 0 && notes == 1);
     assert(update_prompt_press(MUSE_BTN_AUX_RELEASE) == 0);

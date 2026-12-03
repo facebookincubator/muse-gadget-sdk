@@ -336,7 +336,7 @@ class WasmAppsTest(unittest.TestCase):
         api = json.loads(read("components/muse_apps/sdk/api/api.json"))
         self.assertEqual(dict((l[0], l[1]) for l in api["limits"])["budget_bytes"], 2 * 1024 * 1024)
 
-    def test_exit_hold_on_every_board(self):
+    def test_app_exit_methods(self):
         # Most boards have no power key: holding the exit button 2 s closes the
         # app or the launcher, and its release goes to nobody.
         view = read("components/muse/muse_app_view.c")
@@ -347,7 +347,15 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("s_cbs.exit(MUSE_APP_STOP_USER)", function(view, "static void on_exit_hold("))
         exit_button = function(view, "int muse_app_view_exit_button(")
         self.assertIn("return MUSE_APP_BUTTON_PRIMARY;", exit_button)
-        self.assertNotIn("muse_board", exit_button)
+        self.assertIn("muse_board->app_touch_exit", exit_button)
+        close = function(view, "static void on_close_click(")
+        self.assertIn("muse_app_view_power()", close)
+        self.assertIn("!muse_local_press_prompting()", close)
+        opened = function(view, "bool muse_app_view_open(")
+        self.assertIn("lv_obj_add_event_cb(s_close, on_close_click, LV_EVENT_CLICKED", opened)
+        route = function(view, "unsigned muse_app_view_buttons(")
+        self.assertLess(route.index("app_touch_exit && held[i].button == MUSE_APP_BUTTON_PRIMARY) continue"),
+                        route.index("ev &= ~bits"))
         self.assertIn('"exit_hold"', read("components/muse_apps/muse_apps_capabilities.c"))
         self.assertNotIn("aux_taps_only", read("components/muse/muse_board.h"))
         self.assertNotIn("aux_taps_only", view)

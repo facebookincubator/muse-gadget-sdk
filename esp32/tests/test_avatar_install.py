@@ -538,6 +538,10 @@ class SameConfiguration(unittest.TestCase):
             avatar.build_candidate(str(self.src), "s3", os.path.join(self.tmp, "work"))
         self.assertEqual(self.seen["sdkconfig"], yours)
 
+    def test_echoear_compatibility_aliases_resolve_one_running_profile(self):
+        for name, key in (("Espressif ESP-VoCat v1.2", "vocat-1.2"), ("OSTB EchoEar-2ST", "echoear")):
+            self.assertEqual(avatar.running_board({"board": name}), key)
+
     def test_build_dirs_follow_board_sh(self):
         # board.sh adds each option's suffix in its own order; an empty variable is unset to it.
         for env, suffix in (({}, ""), ({"MUSE_BENCH": "1"}, "-bench"), ({"MUSE_VIDEO": "1"}, "-video"),

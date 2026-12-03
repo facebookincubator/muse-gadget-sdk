@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include <stdbool.h>
+
 /*
  * Devices any board with the full UI can describe from its muse_board_t,
  * registered in the device registry (components/capabilities_registry) once the board is
@@ -28,6 +30,12 @@ extern "C" {
 
 /* Once muse_app_run() has brought the board up (main/muse_glue.c). */
 void board_capabilities_init(void);
+
+/* Called after the board's head pads initialize, and on their debounced edges.
+ * Events are delivered only while an app has the device open (start/stop). */
+void board_capabilities_register_head_pads(void);
+void board_capabilities_head_pad_events(unsigned changed, unsigned down);
+bool board_capabilities_head_pads_in_use(void);
 
 #ifdef __cplusplus
 }

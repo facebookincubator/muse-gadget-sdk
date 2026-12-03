@@ -29,7 +29,7 @@ The [public ESP-VoCat source](https://github.com/78/xiaozhi-esp32/blob/0d576d3d4
 supplies the 184-command ST77916 initialization table, whose functional
 sequence matches the original device. Its generic GPIO map does not match
 this unit. The table in
-[`ostb_echoear_display_init.h`](../components/muse/boards/ostb_echoear_display_init.h)
+[`echoear_display_init.h`](../components/muse/boards/echoear_display_init.h)
 retains the MIT notice of Shenzhen Xinzhi Future Technology Co., Ltd. and
 Project Contributors; it is not Apache-licensed.
 

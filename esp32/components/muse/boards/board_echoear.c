@@ -21,7 +21,7 @@
  * image: LCD reset9/backlight41, touch0x15, ES8311/ES7210, amplifier18.
  * Product: https://docs.yishierniao.cn/details/ai/echoear-2st/product.html
  * Panel sequence: public 78/xiaozhi-esp32 ESP-VoCat source (MIT), separately
- * credited in ostb_echoear_display_init.h. Stock ESP-VoCat GPIOs do not match.
+ * credited in echoear_display_init.h. Stock ESP-VoCat GPIOs do not match.
  * VoCat v1.2 pin and power references:
  * https://github.com/espressif/esp-bsp/tree/658b037c76e34661f87e3b9789edf15e367644eb/bsp/esp_vocat
  * https://dl.espressif.com/AE/esp-dev-kits/ESP-VoCat_SCH_V1_2.pdf
@@ -41,7 +41,7 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
-#include "ostb_echoear_display_init.h"
+#include "echoear_display_init.h"
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
 #include <stdatomic.h>
 
@@ -50,7 +50,13 @@
 #include "esp_lcd_touch_cst816s.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_timer.h"
 
+#if CONFIG_CAPABILITIES_REGISTRY
+#include "bmi270_device.h"
+#include "board_capabilities.h"
+#endif
 #include "bq27220_power.h"
 #else
 #include "ostb_echoear_touch.h"
@@ -100,17 +106,33 @@ static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_gauge;
 static esp_lcd_touch_handle_t s_touch;
 static atomic_bool s_touch_irq;
-static muse_gpio_button_t s_boot;
-static struct {
-    touch_channel_handle_t handle;
-    uint8_t debounce;
-    bool pressed;
-} s_pads[2];
+static bool safe_key(void)
+{
+    return muse_gpio_safe_key(BOOT_GPIO, true);
+}
+typedef struct {
+    int64_t at_us;
+    unsigned down;
+} pad_sample_t;
+
+static QueueHandle_t s_pad_queue;
+static atomic_uint s_controller_down;
 static bool s_pads_ready;
 
-#define PAD_PRESS_PERMILLE 15
-#define PAD_RELEASE_PERMILLE 8
-#define PAD_DEBOUNCE_POLLS 3
+/* The snapshot describes both pads, even if scanning has advanced to another
+ * channel before the interrupt runs. */
+static bool IRAM_ATTR pad_changed(touch_sensor_handle_t sensor, const touch_active_event_data_t *event, void *ctx)
+{
+    (void)sensor;
+    (void)ctx;
+    const unsigned down = (event->status_mask & (1u << GPIO_NUM_7) ? MUSE_PAD_FRONT : 0) |
+                          (event->status_mask & (1u << GPIO_NUM_6) ? MUSE_PAD_REAR : 0);
+    if (atomic_exchange(&s_controller_down, down) == down) return false;
+    const pad_sample_t sample = {esp_timer_get_time(), down};
+    BaseType_t wake = pdFALSE;
+    xQueueSendFromISR(s_pad_queue, &sample, &wake);
+    return wake == pdTRUE;
+}
 
 static esp_err_t output_pin(gpio_num_t pin, int level)
 {
@@ -123,66 +145,84 @@ static esp_err_t pads_init(void)
 {
     touch_sensor_handle_t sensor;
     touch_sensor_sample_config_t sample[] = {
-        TOUCH_SENSOR_V2_DEFAULT_SAMPLE_CONFIG(500, TOUCH_VOLT_LIM_L_0V5, TOUCH_VOLT_LIM_H_2V2),
+        TOUCH_SENSOR_V2_DEFAULT_SAMPLE_CONFIG(2000, TOUCH_VOLT_LIM_L_0V5, TOUCH_VOLT_LIM_H_2V7),
     };
-    const touch_sensor_config_t cfg = TOUCH_SENSOR_DEFAULT_BASIC_CONFIG(1, sample);
+    touch_sensor_config_t cfg = TOUCH_SENSOR_DEFAULT_BASIC_CONFIG(1, sample);
+    cfg.meas_interval_us = 500;
     touch_channel_config_t channel = {
-        .active_thresh = {2000},
         .charge_speed = TOUCH_CHARGE_SPEED_7,
         .init_charge_volt = TOUCH_INIT_CHARGE_VOLT_DEFAULT,
     };
     const touch_sensor_filter_config_t filter = TOUCH_SENSOR_DEFAULT_FILTER_CONFIG();
     ESP_RETURN_ON_ERROR(touch_sensor_new_controller(&cfg, &sensor), TAG, "touch pad controller");
     for (unsigned i = 0; i < 2; i++) {
+        /* Rear (GPIO6) saw up to 9823 counts from a front tap, versus
+         * at least 15871 directly. Front (GPIO7) measured <=731 vs >=4895. */
+        channel.active_thresh[0] = i == 0 ? 10500 : 2800;
+        touch_channel_handle_t handle;
         ESP_RETURN_ON_ERROR(touch_sensor_new_channel(sensor, GPIO_NUM_6 + i, &channel,
-                                                   &s_pads[i].handle), TAG, "touch pad channel");
+                                                   &handle), TAG, "touch pad channel");
     }
     ESP_RETURN_ON_ERROR(touch_sensor_config_filter(sensor, &filter), TAG, "touch pad filter");
+    s_pad_queue = xQueueCreate(32, sizeof(pad_sample_t));
+    ESP_RETURN_ON_FALSE(s_pad_queue, ESP_ERR_NO_MEM, TAG, "touch event queue");
+    const touch_event_callbacks_t callbacks = {.on_active = pad_changed, .on_inactive = pad_changed};
+    ESP_RETURN_ON_ERROR(touch_sensor_register_callbacks(sensor, &callbacks, NULL), TAG, "touch callbacks");
     ESP_RETURN_ON_ERROR(touch_sensor_enable(sensor), TAG, "touch pad enable");
     for (int i = 0; i < 3; i++) {
         ESP_RETURN_ON_ERROR(touch_sensor_trigger_oneshot_scanning(sensor, 2000),
                             TAG, "initial touch pad scan");
     }
-    ESP_RETURN_ON_ERROR(touch_sensor_disable(sensor), TAG, "touch pad disable");
-    for (unsigned i = 0; i < 2; i++) {
-        uint32_t rest;
-        ESP_RETURN_ON_ERROR(touch_channel_read_data(s_pads[i].handle,
-                            TOUCH_CHAN_DATA_TYPE_BENCHMARK, &rest), TAG, "touch pad benchmark");
-        if (rest < 1000) continue;
-        channel.active_thresh[0] = (uint64_t)rest * PAD_PRESS_PERMILLE / 1000;
-        ESP_RETURN_ON_ERROR(touch_sensor_reconfig_channel(s_pads[i].handle, &channel),
-                            TAG, "touch pad threshold");
-    }
-    ESP_RETURN_ON_ERROR(touch_sensor_enable(sensor), TAG, "touch pad enable");
     return touch_sensor_start_continuous_scanning(sensor);
 }
 
-static unsigned poll_buttons(void)
+/* Replay timestamped controller changes, including taps queued between polls.
+ * Return one debounced transition per poll so apps see each edge in order.
+ * A pad chattering faster than the debounce window never commits, and the
+ * scan is 500 us, so one call takes a bounded number of samples and returns.
+ * The next poll continues. */
+static unsigned poll_head_pads(void)
 {
-    /* BOOT is a separate confirmation key. Pad edges never look like a key
-     * press to the local-presence and update confirmation paths. */
-    unsigned events = (muse_gpio_button_poll(&s_boot) & MUSE_BTN_TALK_PRESS) ? MUSE_BTN_ENTER : 0;
-    if (!s_pads_ready) return events;
-    for (unsigned i = 0; i < 2; i++) {
-        uint32_t smooth, rest;
-        const bool valid = touch_channel_read_data(s_pads[i].handle, TOUCH_CHAN_DATA_TYPE_SMOOTH,
-                                                   &smooth) == ESP_OK &&
-                           touch_channel_read_data(s_pads[i].handle, TOUCH_CHAN_DATA_TYPE_BENCHMARK,
-                                                   &rest) == ESP_OK && rest >= 1000;
-        /* Espressif's 1.5% press threshold, with hysteresis on release.
-         * A failed read is debounced as a release so it can't hold the mic. */
-        const unsigned permille = s_pads[i].pressed ? PAD_RELEASE_PERMILLE : PAD_PRESS_PERMILLE;
-        const bool pressed = valid && smooth > rest &&
-                             (uint64_t)(smooth - rest) * 1000 > (uint64_t)rest * permille;
-        if (pressed == s_pads[i].pressed) {
-            s_pads[i].debounce = 0;
-        } else if (++s_pads[i].debounce == PAD_DEBOUNCE_POLLS) {
-            s_pads[i].debounce = 0;
-            s_pads[i].pressed = pressed;
-            events |= (pressed ? MUSE_BTN_PAD1_PRESS : MUSE_BTN_PAD1_RELEASE) << (2 * i);
+    enum { PAD_POLL_SAMPLES = 8 };
+    static const unsigned bits[] = {MUSE_PAD_REAR, MUSE_PAD_FRONT};
+    static int64_t changed_at[2];
+    static unsigned raw, down;
+    if (!s_pads_ready) return 0;
+
+    for (int taken = 0; taken < PAD_POLL_SAMPLES; taken++) {
+        pad_sample_t sample;
+        bool queued = xQueuePeek(s_pad_queue, &sample, 0) == pdTRUE;
+        if (!queued) {
+            /* Recover the final controller state even if the queue filled. */
+            sample.down = atomic_load(&s_controller_down);
+            sample.at_us = esp_timer_get_time();
+            if (uxQueueMessagesWaiting(s_pad_queue)) continue;
         }
+        int first = -1;
+        int64_t earliest = INT64_MAX;
+        for (int i = 0; i < 2; ++i) {
+            if (!((raw ^ down) & bits[i])) continue;
+            int64_t due = changed_at[i] + ((raw & bits[i]) ? 15000 : 60000);
+            if (due <= sample.at_us && due < earliest) {
+                first = i;
+                earliest = due;
+            }
+        }
+        if (first >= 0) {
+            down ^= bits[first];
+            return down;
+        }
+        if (queued) xQueueReceive(s_pad_queue, &sample, 0);
+        for (int i = 0; i < 2; ++i) {
+            if ((raw ^ sample.down) & bits[i]) {
+                changed_at[i] = sample.at_us;
+                ESP_LOGD(TAG, "pad GPIO%d %s", 6 + i, sample.down & bits[i] ? "active" : "inactive");
+            }
+        }
+        raw = sample.down;
+        if (!queued) return down;
     }
-    return events;
+    return down;
 }
 
 static esp_err_t read_power(muse_power_t *out)
@@ -227,9 +267,11 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(output_pin(LCD_SD_POWER, 0), TAG, "display supply on");
     ESP_RETURN_ON_ERROR(output_pin(CODEC_POWER, 1), TAG, "codec supply on");
     vTaskDelay(pdMS_TO_TICKS(100));  /* Let the codec rail settle before probing. */
-    ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, BOOT_GPIO), TAG, "BOOT key");
     s_pads_ready = pads_init() == ESP_OK;
-    if (!s_pads_ready) ESP_LOGW(TAG, "touch pads unavailable; use the on-screen microphone");
+    if (!s_pads_ready) ESP_LOGW(TAG, "head pads unavailable");
+#if CONFIG_CAPABILITIES_REGISTRY
+    if (s_pads_ready) board_capabilities_register_head_pads();
+#endif
 #endif
 
     const i2c_master_bus_config_t cfg = {.i2c_port = I2C_NUM_0,
@@ -243,6 +285,17 @@ static esp_err_t init(void)
     const i2c_device_config_t gauge = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x55, .scl_speed_hz = 100000};
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c, &gauge, &s_gauge), TAG, "battery gauge");
+#if CONFIG_CAPABILITIES_REGISTRY
+    /* Measured with the screen facing the viewer and ears at 12 o'clock.
+     * Screen right, up and out correspond to sensor -X, -Z and -Y. */
+    const bmi270_device_cfg_t imu = {
+        .bus = s_i2c,
+        .addr = 0x68,
+        .axis = {0, 2, 1},
+        .sign = {-1, -1, -1},
+    };
+    bmi270_device_register(&imu);
+#endif
 #else
     const i2c_device_config_t dev = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x15, .scl_speed_hz = 400000};
@@ -260,16 +313,31 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
     /* The CST816S can stop responding while idle. Read after its interrupt
      * and keep reading until release, even if no release IRQ arrives. */
+    enum { TOUCH_RETRY_US = 100000 };
     static bool down;
-    esp_lcd_touch_point_data_t point;
-    uint8_t count = 0;
-    const bool ready = atomic_exchange(&s_touch_irq, false) || down;
-    down = ready && esp_lcd_touch_read_data(s_touch) == ESP_OK &&
-           esp_lcd_touch_get_data(s_touch, &point, &count, 1) == ESP_OK &&
-           count == 1 && point.x < LCD_RES && point.y < LCD_RES;
-    if (down) {
-        x = point.x;
-        y = point.y;
+    static int64_t retry_until;
+    if (atomic_exchange(&s_touch_irq, false) || down || retry_until) {
+        esp_lcd_touch_point_data_t point;
+        uint8_t count = 0;
+        if (esp_lcd_touch_read_data(s_touch) == ESP_OK &&
+            esp_lcd_touch_get_data(s_touch, &point, &count, 1) == ESP_OK) {
+            retry_until = 0;
+            down = count == 1 && point.x < LCD_RES && point.y < LCD_RES;
+            if (down) {
+                x = point.x;
+                y = point.y;
+            }
+        } else {
+            const int64_t now = esp_timer_get_time();
+            if (!retry_until) retry_until = now + TOUCH_RETRY_US;
+            if (now >= retry_until) {
+                /* LVGL emits PRESS_LOST instead of clicking at the last point.
+                 * The video input task also polls this driver with LVGL paused. */
+                if (down && lv_indev_active() == indev) lv_indev_wait_release(indev);
+                down = false;
+                retry_until = 0;
+            }
+        }
     }
     const bool pressed = down;
 #else
@@ -282,12 +350,10 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.y = y;
 }
 
-#if !CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
 static unsigned poll_buttons(void)
 {
-    return 0; /* This enclosure exposes a power switch, not a GPIO talk button. */
+    return 0; /* Daily controls come from touch. */
 }
-#endif
 
 /* Both variants use the same ES8311/ES7210 duplex stereo bus. On VoCat,
  * the analog playback reference is on MIC3, outside these two slots. */
@@ -472,12 +538,14 @@ static void safe_display_off(void)
 static const muse_board_t s_board = {
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
     .name = "Espressif ESP-VoCat v1.2",
-    .talk_button = "touch pads",
+    .app_touch_exit = true,
+    .safe_key = safe_key,
+    .poll_head_pads = poll_head_pads,
     .read_power = read_power,
 #else
     .name = "OSTB EchoEar-2ST",
-    .talk_button = "screen microphone",
 #endif
+    .talk_button = "screen microphone",
     .width = LCD_RES,
     .height = LCD_RES,
     .round = true,

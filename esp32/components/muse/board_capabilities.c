@@ -18,6 +18,8 @@
 
 #include "board_capabilities.h"
 
+#include <stdatomic.h>
+
 #include "muse_board.h"
 #include "capabilities_registry.h"
 #include "muse_state.h"
@@ -54,6 +56,55 @@ static const capability_t s_battery = {
     .rate = 0,
     .read = battery_read,
 };
+
+static const char *const s_head_pad_events[] = {
+    "front_press", "front_release", "rear_press", "rear_release",
+};
+
+static atomic_bool s_head_pads_open;
+
+static int head_pads_start(const capability_t *dev, int rate_hz)
+{
+    (void)dev;
+    (void)rate_hz;
+    atomic_store(&s_head_pads_open, true);
+    return 0;
+}
+
+static void head_pads_stop(const capability_t *dev)
+{
+    (void)dev;
+    atomic_store(&s_head_pads_open, false);
+}
+
+bool board_capabilities_head_pads_in_use(void)
+{
+    return atomic_load(&s_head_pads_open);
+}
+
+static const capability_t s_head_pads = {
+    .name = "head_pads",
+    .desc = "Independent front and rear capacitive pads. Open at rate 0 to receive press and release events.",
+    .events = s_head_pad_events,
+    .n_events = sizeof(s_head_pad_events) / sizeof(s_head_pad_events[0]),
+    .start = head_pads_start,
+    .stop = head_pads_stop,
+};
+
+void board_capabilities_register_head_pads(void)
+{
+    capabilities_registry_register(&s_head_pads);
+}
+
+void board_capabilities_head_pad_events(unsigned changed, unsigned down)
+{
+    if (changed & MUSE_PAD_FRONT) {
+        capabilities_registry_event(&s_head_pads, down & MUSE_PAD_FRONT ? 0 : 1);
+    }
+    if (changed & MUSE_PAD_REAR) {
+        capabilities_registry_event(&s_head_pads, down & MUSE_PAD_REAR ? 2 : 3);
+    }
+}
 
 void board_capabilities_init(void)
 {
