@@ -58,8 +58,8 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-AMOLED-2.16** | ESP32-S3 | 2.16" 480×480 AMOLED, touch | 16 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-2.16), [GitHub](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.16) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-amoled-2.16.htm) |
 | **Espressif ESP-Mosaico (experimental)** | ESP32-S31 | 2.16" 480×480 AMOLED, touch | 16 MB / 16 MB | [Espressif BSP](https://github.com/esp-mosaico/esp-mosaico-bsp), [esp-mosaico-vibe](https://github.com/esp-mosaico/esp-mosaico-vibe) | — |
 | **Waveshare ESP32-S3-Touch-AMOLED-2.06** | ESP32-S3 | 2.06" 410×502 AMOLED, touch | 32 MB / 8 MB | [GitHub](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.06) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-amoled-2.06.htm) |
-| **OSTB EchoEar-2ST (experimental)** | ESP32-S3 rev 0.2 | 1.85" 360×360 round ST77916 LCD, touch | 16 MB / 8 MB octal (measured) | [Product](https://docs.yishierniao.cn/details/ai/echoear-2st/product.html), [setup](ostb-echoear-2st.md) | — |
-| **Espressif ESP-VoCat v1.2 (experimental)** | ESP32-S3-WROOM-1-N16R16VA | 1.85" 360×360 round ST77916 LCD, touch | 16 MB / 16 MB octal | [Product](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp-vocat/user_guide_v1.2.html), [setup](esp-vocat-1-2.md) | — |
+| **OSTB EchoEar-2ST (experimental)** | ESP32-S3 rev 0.2 | 1.85" 360×360 round ST77916 LCD, touch | 16 MB / 8 MB octal (measured) | [Product](https://docs.yishierniao.cn/details/ai/echoear-2st/product.html), [setup](echoear-setup.md#ostb-echoear-2st) | — |
+| **Espressif ESP-VoCat v1.2 (experimental)** | ESP32-S3-WROOM-1-N16R16VA | 1.85" 360×360 round ST77916 LCD, touch | 16 MB / 16 MB octal | [Product](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp-vocat/user_guide_v1.2.html), [setup](echoear-setup.md#espressif-esp-vocat-v12) | — |
 | **Espressif ESP32-S3-BOX-3** | ESP32-S3 | 2.4" 320×240 LCD, touch | 16 MB / 16 MB | [Espressif BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/esp-box-3), [ESP-BOX](https://github.com/espressif/esp-box) | — |
 | **ALIENTEK ATK-DNESP32S3-BOX V1.1** | ESP32-S3 | 2.4" 320×240 LCD | 16 MB / 8 MB | [xiaozhi-esp32 board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/alientek/atk-dnesp32s3-box) | — |
 | **ALIENTEK ATK-DNESP32S3-BOX2** (experimental) | ESP32-S3 | 2.4" 320×240 LCD | 16 MB / 8 MB | [xiaozhi-esp32 board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/alientek/atk-dnesp32s3-box2-wifi), [setup](atk-dnesp32s3-box2.md) | — |
@@ -95,9 +95,9 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-LCD-3.5** | ESP32-S3 | 3.5" 320×480 LCD (ST7796), touch | 16 MB / 8 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-3.5), [xiaozhi-esp32 board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/waveshare/esp32-s3-touch-lcd-3.5) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-3.5.htm) |
 | **DFRobot UNIHIKER K10** | ESP32-S3 | 2.8" 240×320 LCD (ILI9341), no touch | 16 MB / 8 MB | [K10 setup](dfrobot-unihiker-k10.md) | [DFRobot](https://www.dfrobot.com/product-2904.html), [distributors](https://www.unihiker.com/distributors) |
 
-The experimental [OSTB EchoEar-2ST port](ostb-echoear-2st.md) targets the
-measured 16 MB flash / 8 MB PSRAM unit. Its hardware and validation limits
-are documented separately; this is not a generic ESP-VoCat profile.
+The experimental [OSTB EchoEar-2ST port](echoear-setup.md#ostb-echoear-2st) targets the
+measured 16 MB flash / 8 MB PSRAM unit. The shared setup guide lists the
+separate hardware maps, build profiles, and validation results for both boards.
 
 The [Waveshare 1.85B port](waveshare-s3-185b.md) has its own pin map and
 BQ27220 gauge; the similarly named 1.85C profile is not interchangeable.
@@ -190,7 +190,7 @@ a USB power-up then stays dark until a key, an unplug or the 2 h limit.
 | Over-the-air updates | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | On (checked on one unit) | Off | Off | Off | On | On | On | On | On | On | On | On | On | On | On | On | On | On | On | Off | Off | On | On | On | Off | On | On (unverified) | On | On | Off | On | On | On | On | On | Off | On | On (unverified) | On | On | On | On | On | On (unverified) | On | On (unverified) | On | On | On | Off |
 | Buttons | BOOT | BOOT | BOOT | BOOT | BOOT | BOOT | BtnA | Top | BOOT | BOOT (talk/setup), PWR (tap: next page, hold: turn the screen) | Green | Green | Green | AI (talk/setup); Up/Down wake | Centre (talk), dial | XIAO BOOT (talk/setup) | XIAO BOOT (talk/setup), hardware mute | PWR (talk), BOOT | BOOT (talk), PWR | Hold face (talk), BOOT | Hold face (talk), BOOT, PWR | BOOT | BOOT (talk), hold face (talk) | BOOT, PWR (talk), KEY (talk) on top | BOOT (talk), PWR | Two | BOOT (talk), PWR | BOOT (talk), PWR | BOOT (talk), PWR | Wheel (hold to talk, click to sleep/wake, turn to review) | Front (talk), side (menu), PWR | Front (talk), side (menu), PWR | GO/Space (talk), Esc/Enter/arrows (menu) | Front (talk/pairing) | BOOT/CONFIG (talk) | Yellow top-left (talk), blue top-right (speaker), red bottom-left (power) | Top-left (talk), top-right (speaker), power | USR1 (talk/setup), USR2 (screen) | PWR (talk), RST | PWR (talk), RST | Touch BtnB (talk), PWR | BOOT (talk) | BOOT | BOOT or on-screen mic (talk) | BOOT (talk), Vol+/Vol- (menu) | BOOT (flash only) | Screen only | BOOT (talk), PWR | OK (talk), UP/DOWN (menu) | Touch; bottom power button | Front pad (talk), recessed BOOT (recovery) | K0 (talk), K1 (menu) | M (talk), R (menu), L (speaker), Q (power) | BOOT (talk), PWR | BOOT (talk), VOL- and VOL+ (menu) | BOOT (talk) | BOOT (talk/pairing) | Screen mic (talk); BOOT inside the case | BOOT (talk), PWR (hardware) | BOOT (talk) | A (talk), B (menu), BOOT (wake from power off) | BOOT (confirm/wake) | BOOT |
 
-*ESP-VoCat v1.2 entries describe the experimental firmware profile. See the [validation notes](esp-vocat-1-2.md).
+*ESP-VoCat v1.2 entries describe the experimental firmware profile. See the [validation notes](echoear-setup.md#vocat-v12-validation).
 
 *Sticky entries describe an experimental Muse port, not Seeed's factory
 firmware. On one unit the display, touch, voice notes/CJK replies, SHT40,
@@ -201,7 +201,7 @@ provided; factory-equivalent low-power behaviour is not claimed.
 
 *EchoEar-2ST entries describe the one measured unit, tested on hardware for
 pairing, touch, recording and playback, sleep and wake, and reconnect. See
-[validation limits](ostb-echoear-2st.md#validation).
+[validation limits](echoear-setup.md#echoear-2st-validation).
 
 *TriviaPOD entries describe one unit, running the StopWatch's board file
 and controls (M5Stack hasn't published a pin map). Display, touch, the three
@@ -981,10 +981,10 @@ options and what is still to check.
 ## OSTB EchoEar-2ST
 
 Experimental port for the measured 16 MB / 8 MB unit. Hold the screen
-microphone to talk and release it to send; press the screen when the Muse app
-requests pairing confirmation. The bottom button controls physical power.
+microphone to talk and release it to send. Tap **Confirm** on the device when
+the Muse app requests pairing confirmation. The bottom button controls physical power.
 Firmware power-off is unsupported; battery telemetry, IMU and SD are unverified.
-See [EchoEar setup](ostb-echoear-2st.md) for pins, builds and validation limits.
+See [EchoEar setup](echoear-setup.md#ostb-echoear-2st) for pins, builds and validation limits.
 
 ## VIEWE SmartRing-Plus
 

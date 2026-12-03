@@ -275,7 +275,7 @@ with the full UI and one without (lvgl is the usual offender), delete both and b
 `tools/muse/board.sh build ostb-echoear-2st` uses the measured ESP32-S3 rev 0.2 unit
 with 16 MB DIO flash and 8 MB octal PSRAM at 80 MHz. Native USB Serial/JTAG
 (`303a:1001`) is shared by several boards, so it does not identify the model
-on its own. [EchoEar setup](devices/ostb-echoear-2st.md) records its pin map
+on its own. [EchoEar setup](devices/echoear-setup.md#ostb-echoear-2st) records its pin map
 and limits. The bottom button controls physical power; GPIO0 is not a talk
 button. Talking and pairing confirmation use the touch screen. There's no
 software power-off, so Settings has no Power off option.
