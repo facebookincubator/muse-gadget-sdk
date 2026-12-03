@@ -306,10 +306,12 @@ static bool forget_owner_links(void) { s_owner_forgets++; return true; }
 static int s_owner_wipes;
 static bool s_wipe_asked_paired;       /* the first since the counters were reset: the pairing still there */
 static bool s_wipe_after_disconnect;   /* the last: the old session gone */
-static void owner_data_forget(const char *why) {
+static bool s_wipe_unrecorded;         /* its NVS mark can't be written */
+static bool owner_data_forget(const char *why) {
     (void)why;
     if (!s_owner_wipes++) s_wipe_asked_paired = has("refresh_token");
     s_wipe_after_disconnect = s_disconnects > 0;
+    return !s_wipe_unrecorded;
 }
 static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false; }
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
@@ -694,6 +696,14 @@ static void explicit_unpairs_keep_wifi(void) {
           "node.unpaired kept the owner's apps and files");
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
+
+    // A wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
+    paired_device();
+    s_wipe_unrecorded = true;
+    on_unpair();
+    s_wipe_unrecorded = false;
+    CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "an unrecorded wipe let the unpair go ahead");
+    expect_pairing_kept("unrecorded wipe");
 
     // device.unpair clears before acknowledging, through the same helper.
     paired_device();

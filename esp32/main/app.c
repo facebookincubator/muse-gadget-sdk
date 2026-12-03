@@ -844,10 +844,10 @@ static void owner_wipe_retire(void) {
 // their apps, files and clips, the phones bonded over BLE and the hand-set Muse server, VM and token. Never on a
 // rollback.
 // keep_phone (the commit): the phone that just set the gadget up keeps its bond, the earlier phones' bonds go;
-// if it can't be told apart, every bond goes. False: the hand-set Muse server/token wasn't erased, so the owner
-// change isn't clean and its mark stays (the next boot retries).
+// if it can't be told apart, every bond goes. False: the hand-set Muse server/token wasn't erased or the owner data
+// wipe wasn't recorded, so the owner change isn't clean and its mark stays (the next boot retries).
 static bool owner_change_forget(const char *why, bool keep_phone) {
-    owner_data_forget(why);
+    bool wiped = owner_data_forget(why);   // false: its mark wasn't recorded, so this one stays
     if (!keep_phone || !ble_server_forget_bonds_but_connected()) ble_server_forget_bonds();
 #if CONFIG_MUSE_ENABLED
     bool ok = muse_settings_forget_server();
@@ -855,7 +855,7 @@ static bool owner_change_forget(const char *why, bool keep_phone) {
     bool ok = true;
 #endif
     if (!ok) ESP_LOGE(TAG, "owner change not clean (%s): the hand-set Muse token wasn't erased", why);
-    return ok;
+    return ok && wiped;
 }
 
 static void owner_wipe_replay(void) {
@@ -2208,8 +2208,14 @@ static bool reset_setup_with_gate_held(const char *source,
     ESP_LOGI(TAG, "%s - reset setup", source);
     setup_stage_set("reset");
     // The owner's apps, files and clips go on every build, recorded before the pairing's erase: a power cut between
-    // the two still wipes them (owner_data.h).
-    owner_data_forget(source);
+    // the two still wipes them (owner_data.h). Not recorded: no reset.
+    if (!owner_data_forget(source)) {
+        ESP_LOGE(TAG, "%s - the owner data wipe wasn't recorded; reset aborted", source);
+        ui_set_status("error_storage");
+        led_status_set_state(LED_STATE_ERROR);
+        ble_server_send_status("error_storage");
+        return false;
+    }
     if (!setup_wipe_to_clean(scope)) {
         ESP_LOGE(TAG, "%s - setup deletion failed; reset aborted", source);
         ui_set_status("error_storage");
@@ -2668,7 +2674,11 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     // gate stays reserved across the worker handoff, so no setup writer can
     // recreate credentials before the delayed disconnect and reboot.
     if (action == WS_CONTROL_UNPAIR) {
-        owner_data_forget("server unpair");   // before the pairing's erase, as a reset does
+        if (!owner_data_forget("server unpair")) {   // before the pairing's erase, as a reset does
+            operation_gate_give();
+            free_ws_control_args(args);
+            return command_error("storage_error", "failed to record the owner data wipe");
+        }
         if (!clear_setup_credentials(SETUP_RESET_KEEP_WIFI)) {
             operation_gate_give();
             free_ws_control_args(args);

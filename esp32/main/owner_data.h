@@ -41,9 +41,11 @@
  * at the next boot, before it mounts them. Any other is erased here on a
  * low-priority task, a sector at a time, skipping blank ones. A failure is
  * logged and the mark stays for the next boot. Never waits on flash. Call it
- * before the pairing's erase and again once the old session is gone.
+ * before the pairing's erase and again once the old session is gone. false:
+ * a mark couldn't be recorded (the wipe still starts); a reset doesn't go
+ * ahead without it.
  */
-void owner_data_forget(const char *why);
+bool owner_data_forget(const char *why);
 
 /* At boot, after NVS and before anything mounts these partitions: a wipe the
  * last run left marked starts again. */

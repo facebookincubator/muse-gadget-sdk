@@ -72,13 +72,13 @@ class OwnerDataWipe(unittest.TestCase):
                      str(ROOT / "main/owner_data.c"), str(ROOT / "tests/owner_data_harness.c"), "-o", str(exe)],
                     capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
-                ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60,
-                                     env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
-                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-                self.assertTrue(ran.stdout.endswith("ok\n"), ran.stdout)
-                apps_off = "CONFIG_MUSE_WASM_APPS" not in options
-                if apps_off and "CONFIG_MUSE_AVATAR_SYNC" not in options:
-                    self.assertIn("a reset wipes apps=1 files=1", ran.stdout)
+                for args in ([], ["lookup"]):
+                    ran = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60,
+                                         env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
+                    self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                    self.assertTrue(ran.stdout.endswith("ok\n"), ran.stdout)
+                    if not args and not options:
+                        self.assertIn("a reset wipes apps=1 files=1 mg_queue=1", ran.stdout)
 
 
 if __name__ == "__main__":

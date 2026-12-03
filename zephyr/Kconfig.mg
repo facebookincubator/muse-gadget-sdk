@@ -331,7 +331,7 @@ config MG_CLIP_STORE
 	bool
 	default y if MG_AUDIO_QUEUE
 	default y if $(dt_nodelabel_enabled,audio_queue_partition)
-	default y if BOOTLOADER_MCUBOOT && $(dt_nodelabel_enabled,slot1_partition)
+	default y if $(dt_nodelabel_enabled,slot1_partition)
 	help
 	  The board has a place an image with MG_AUDIO_QUEUE keeps offline
 	  clips. An owner change marks their erase on every build: one without

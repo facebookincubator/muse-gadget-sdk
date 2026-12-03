@@ -328,7 +328,7 @@ static bool owner_change_forget(const char *why, bool keep_phone) {
 static void owner_wipe_retire(void) { if (s_owner_wipe_retire) { s_owner_wipe_retire = false; config_erase_key(OWNER_WIPE_KEY); } }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
 static int owner_wipes;
-static void owner_data_forget(const char *why) { (void)why; owner_wipes++; }
+static bool owner_data_forget(const char *why) { (void)why; owner_wipes++; return true; }
 
 @COMMIT@
 

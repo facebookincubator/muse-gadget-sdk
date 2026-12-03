@@ -52,6 +52,8 @@ static bool s_table_8mb;               /* partitions_muse_8mb.csv: no apps, file
 static const char *s_fail_label;       /* erasing this partition's second sector fails */
 static bool s_fail_stuck;              /* ... reports success but leaves the bytes */
 static bool s_task_fails;              /* xTaskCreate fails: a power cut before the erase, for the test */
+static const char *s_lookup_fails;     /* looking this partition up fails (no memory for the iterator) */
+static bool s_nvs_fails;               /* NVS writes fail */
 static unsigned s_tasks, s_apps_forgets, s_queue_forgets;
 static void (*s_on_erase)(const char *label);
 
@@ -67,14 +69,19 @@ static bool owner_part(const char *label) {
     return !strcmp(label, "apps") || !strcmp(label, "files") || !strcmp(label, "mg_queue");
 }
 
-const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_partition_subtype_t subtype,
-                                                const char *label) {
+esp_err_t esp_partition_find_first_err(esp_partition_type_t type, esp_partition_subtype_t subtype, const char *label,
+                                       const esp_partition_t **partition) {
+    *partition = NULL;
+    if (s_lookup_fails && !strcmp(s_lookup_fails, label)) return ESP_ERR_NO_MEM;
     for (size_t i = 0; i < NPARTS; i++) {
         const esp_partition_t *p = &s_parts[i].p;
         if (s_table_8mb && owner_part(p->label)) continue;
-        if (p->type == type && p->subtype == subtype && !strcmp(p->label, label)) return p;
+        if (p->type == type && p->subtype == subtype && !strcmp(p->label, label)) {
+            *partition = p;
+            return ESP_OK;
+        }
     }
-    return NULL;
+    return ESP_ERR_NOT_FOUND;
 }
 
 static struct part *of(const esp_partition_t *p) {
@@ -135,6 +142,7 @@ static struct entry *find(const char *ns, const char *key) {
 }
 
 static esp_err_t set(nvs_handle_t h, const char *key, uint32_t value, int width) {
+    if (s_nvs_fails) return ESP_FAIL;
     struct entry *e = find(s_open[h], key);
     for (size_t i = 0; !e && i < 8; i++) {
         if (!s_nvs[i].used) e = &s_nvs[i];
@@ -201,8 +209,8 @@ static void owned(void) {
         s_parts[i].erases = 0;
         memcpy(s_before[i], s_parts[i].bytes, SIZE);
     }
-    s_fail_label = NULL;
-    s_fail_stuck = s_task_fails = s_table_8mb = false;
+    s_fail_label = s_lookup_fails = NULL;
+    s_fail_stuck = s_task_fails = s_table_8mb = s_nvs_fails = false;
     s_tasks = s_apps_forgets = s_queue_forgets = 0;
     s_on_erase = NULL;
 }
@@ -271,7 +279,7 @@ static void expect_wiped(const char *label, bool raw) {
 
 static void a_reset_wipes_every_owner_partition(void) {
     owned();
-    owner_data_forget("BLE unpair");
+    assert(owner_data_forget("BLE unpair"));
     assert(s_apps_forgets == (APPS_RAW ? 0 : 1));
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW && !FILES_LATER);
@@ -366,11 +374,39 @@ static void an_unpair_during_a_wipe_joins_it(void) {
 static void a_table_without_them_has_nothing_to_wipe(void) {
     owned();
     s_table_8mb = true;
-    owner_data_forget("BLE unpair");
+    assert(owner_data_forget("BLE unpair"));
     owner_data_resume();
     assert(s_tasks == 0 && !apps_marked() && !queue_marked() && s_queue_forgets == 0);
     for (size_t i = 0; i < NPARTS; i++) assert(s_parts[i].erases == 0);
     printf("an 8 MB table: nothing to wipe\n");
+}
+
+/* A partition whose lookup fails is never taken for one the table doesn't have. */
+static void a_failed_lookup_is_not_an_absent_partition(void) {
+    owned();
+    s_lookup_fails = APPS_RAW ? "apps" : "mg_queue";
+    assert(owner_data_forget("BLE unpair"));
+    assert(APPS_RAW ? kept("apps") && apps_marked() : queue_marked() == UINT32_MAX);
+    others_kept();
+    s_lookup_fails = NULL;
+    owner_data_resume();
+    expect_wiped("apps", APPS_RAW);
+    expect_wiped("mg_queue", QUEUE_RAW);
+    assert(!apps_marked());
+    others_kept();
+    printf("a failed lookup keeps the mark until a boot can wipe\n");
+}
+
+/* A mark NVS can't hold: the caller hears it (a reset doesn't go ahead), and the wipe still runs. */
+static void an_unrecorded_wipe_says_so(void) {
+    owned();
+    s_nvs_fails = true;
+    assert(!owner_data_forget("BLE unpair"));
+    s_nvs_fails = false;
+    expect_wiped("apps", APPS_RAW);
+    expect_wiped("files", APPS_RAW && !FILES_LATER);
+    others_kept();
+    printf("an unrecorded wipe is reported\n");
 }
 
 static void a_boot_without_a_mark_erases_nothing(void) {
@@ -381,7 +417,12 @@ static void a_boot_without_a_mark_erases_nothing(void) {
     printf("a boot with no wipe owed erases nothing\n");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "lookup")) {   /* its own run: the queue's mark stays set where its owner has it */
+        a_failed_lookup_is_not_an_absent_partition();
+        printf("ok\n");
+        return 0;
+    }
     a_reset_wipes_every_owner_partition();
 #if APPS_RAW || QUEUE_RAW
     a_failed_erase_keeps_its_mark_for_the_next_boot(false);
@@ -390,6 +431,7 @@ int main(void) {
     an_unpair_during_a_wipe_joins_it();
 #endif
     a_table_without_them_has_nothing_to_wipe();
+    an_unrecorded_wipe_says_so();
     a_boot_without_a_mark_erases_nothing();
     printf("ok\n");
     return 0;

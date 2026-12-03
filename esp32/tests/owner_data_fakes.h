@@ -25,6 +25,8 @@
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL (-1)
+#define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_NOT_FOUND 0x105
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
 
 #define ESP_LOGI(tag, fmt, ...) fprintf(stderr, "I %s: " fmt "\n", tag, ##__VA_ARGS__)
@@ -48,8 +50,8 @@ typedef struct {
     uint32_t erase_size;
     char label[17];
 } esp_partition_t;
-const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_partition_subtype_t subtype,
-                                                const char *label);
+esp_err_t esp_partition_find_first_err(esp_partition_type_t type, esp_partition_subtype_t subtype, const char *label,
+                                       const esp_partition_t **partition);
 esp_err_t esp_partition_read(const esp_partition_t *p, size_t offset, void *dst, size_t size);
 esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t offset, size_t size);
 

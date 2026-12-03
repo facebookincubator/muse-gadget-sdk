@@ -60,10 +60,10 @@ static const struct {
     unsigned bit;
     const char *label;
     esp_partition_subtype_t subtype;
-} k_parts[] = {
+} k_parts[] = {   /* the clips first: a queue forget is quick, and a new owner's clips come soon after */
+    {P_QUEUE, "mg_queue", (esp_partition_subtype_t)0x4D},   /* partitions_muse.csv */
     {P_APPS, "apps", ESP_PARTITION_SUBTYPE_DATA_LITTLEFS},
     {P_FILES, "files", ESP_PARTITION_SUBTYPE_DATA_LITTLEFS},
-    {P_QUEUE, "mg_queue", (esp_partition_subtype_t)0x4D},   /* partitions_muse.csv */
 };
 
 static atomic_uint s_asked;                    /* partitions to wipe, taken by the task */
@@ -75,14 +75,17 @@ static const char *_Atomic s_why;              /* the last forget's, for the que
 static atomic_bool s_files_busy;
 #endif
 
-static const esp_partition_t *find(unsigned bit)
+/* ESP_ERR_NOT_FOUND only when the table has no such partition; any other error (an allocation that failed) is
+ * never taken for that. */
+static esp_err_t find(unsigned bit, const esp_partition_t **p)
 {
+    *p = NULL;
     for (size_t i = 0; i < sizeof(k_parts) / sizeof(k_parts[0]); i++) {
         if (k_parts[i].bit == bit) {
-            return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, k_parts[i].subtype, k_parts[i].label);
+            return esp_partition_find_first_err(ESP_PARTITION_TYPE_DATA, k_parts[i].subtype, k_parts[i].label, p);
         }
     }
-    return NULL;
+    return ESP_ERR_NOT_FOUND;
 }
 
 static bool commit(nvs_handle_t h, esp_err_t err)
@@ -180,14 +183,15 @@ static void wipe(unsigned asked, uint32_t *buf)
             continue;
         }
 #endif
-        const esp_partition_t *p = find(k_parts[i].bit);
-        if (!p || erase(p, &erased, buf)) {
+        const esp_partition_t *p;
+        esp_err_t err = find(k_parts[i].bit, &p);
+        if (err == ESP_ERR_NOT_FOUND || (err == ESP_OK && erase(p, &erased, buf))) {
             wiped |= k_parts[i].bit;
 #ifdef FILES_AT_BOOT
             if (k_parts[i].bit == P_FILES) atomic_store(&s_files_busy, false);   /* not before they're gone */
 #endif
         } else {
-            ESP_LOGE(TAG, "\"%s\" not wiped: the next boot tries again", k_parts[i].label);
+            ESP_LOGE(TAG, "\"%s\" not wiped (%d): the next boot tries again", k_parts[i].label, err);
         }
     }
     /* The marks go only once everything they cover is blank. */
@@ -224,15 +228,17 @@ static void start(unsigned ask)
     }
 }
 
-void owner_data_forget(const char *why)
+bool owner_data_forget(const char *why)
 {
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_forget_all();   /* its mark first, then apps and files through LittleFS */
 #endif
+    bool recorded = true;
     unsigned ask = 0;
+    const esp_partition_t *p;
 #ifdef WIPE_APPS
-    if (find(P_APPS) || find(P_FILES)) {
-        if (!mark_apps(true)) ESP_LOGW(TAG, "apps' wipe not recorded (%s)", why);
+    if (find(P_APPS, &p) != ESP_ERR_NOT_FOUND || find(P_FILES, &p) != ESP_ERR_NOT_FOUND) {
+        recorded = mark_apps(true);
 #ifdef FILES_AT_BOOT
         ask |= P_APPS;
 #else
@@ -240,17 +246,19 @@ void owner_data_forget(const char *why)
 #endif
     }
 #endif
-    const esp_partition_t *queue = find(P_QUEUE);
-    if (queue) {
-        if (!mark_queue((uint32_t)queue->size)) ESP_LOGW(TAG, "clips' wipe not recorded (%s)", why);
+    esp_err_t queue = find(P_QUEUE, &p);
+    if (queue != ESP_ERR_NOT_FOUND) {   /* a lookup that failed marks it all */
+        recorded = mark_queue(queue == ESP_OK ? (uint32_t)p->size : UINT32_MAX) && recorded;
         ask |= P_QUEUE;
     }
-    if (!ask) return;
+    if (!recorded) ESP_LOGE(TAG, "the last owner's wipe couldn't be recorded (%s)", why);
+    if (!ask) return recorded;
 #ifdef QUEUE_OWNED
     atomic_store(&s_why, why);
 #endif
     ESP_LOGI(TAG, "wiping the last owner's partitions in the background (%s)", why);
     start(ask);
+    return recorded;
 }
 
 void owner_data_resume(void)
