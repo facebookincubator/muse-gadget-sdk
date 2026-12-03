@@ -811,8 +811,9 @@ static void keyboard_buttons(unsigned ev)
     else if (ev & MUSE_BTN_ENTER) muse_menu_key(MUSE_MENU_SELECT);
 }
 
-/* "@pair.pending" on the console when Muse Link setup starts waiting for the
- * confirmation press, once per wait: a test rig answers ">pair.confirm". */
+/* "@pair.pending" on the console when Muse Link setup's prompt is on show,
+ * waiting for the confirmation press, once per wait: a test rig answers
+ * ">pair.confirm". */
 #define PAIR_AUTO_DELAY_US (6 * 1000000LL)
 static void announce_confirm(bool confirm)
 {
@@ -877,15 +878,15 @@ bool muse_input_charged_hold(void)
 static void watcher_buttons(unsigned ev)
 {
     static muse_wheel_t wheel;
-    static int64_t press_us, press_from_us;   /* the press's edge, and where it began (s_key_from_us then) */
+    static int64_t press_us, press_from_us;   /* the press's edge, and where it began (s_down_from_us then) */
     bool down = wheel.down;
     if (ev & MUSE_BTN_TALK_PRESS) down = true;
     else if (ev & MUSE_BTN_TALK_RELEASE) down = false;   /* let go before the hold timer runs */
     if (down && !wheel.down) {
         press_us = esp_timer_get_time();
-        press_from_us = s_key_from_us;
+        press_from_us = s_down_from_us;   /* the wheel's, or a touch's on the face from its touch-down */
     }
-    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_key_from_us);   /* one press, any press */
+    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_down_from_us);   /* one press, any press */
     bool asleep = muse_state_asleep();
     uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -951,7 +952,7 @@ static void check_sleep(void)
     muse_ble_status_t ble;
     muse_ble_status(&ble);
     bool confirm = muse_link_state() == MUSE_LINK_CONFIRM;
-    announce_confirm(confirm);
+    announce_confirm(confirm && muse_link_prompt_armed());   /* once on the screen, where a press can confirm it */
     bool prompt = ble.passkey || confirm;
     if (prompt) {
         set_asleep(false, "pairing");

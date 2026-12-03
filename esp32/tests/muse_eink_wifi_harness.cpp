@@ -201,6 +201,8 @@ struct Panel {
 static Panel s_display;
 static bool present_image() { return false; }
 static void present() { if (during_present) during_present(); }
+static struct { bool confirm; } s_face;   /* no pairing prompt on these pages */
+static void muse_link_prompt_shown() {}
 #include "wifi_draw.inc"
 static void render_page() {
     draw(InputSnapshot{});

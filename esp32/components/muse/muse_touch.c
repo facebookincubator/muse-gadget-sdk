@@ -137,13 +137,14 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     int64_t now = esp_timer_get_time();
     s_lvgl_read_t = now;
     s_board_read(indev, data);
+    /* Where the panel's touches begin: its own read, never a bench press laid over it. */
+    muse_input_touch_read(data->state == LV_INDEV_STATE_PRESSED, now);
     int x = 0, y = 0;
     portENTER_CRITICAL(&s_press_mux);
     int scripted = muse_touch_script_at(&s_press, now, &x, &y);
     portEXIT_CRITICAL(&s_press_mux);
     s_real = scripted < 0;   /* this read's touch: the panel's, or a bench press */
     if (scripted >= 0) {
-        muse_input_touch_read(scripted != 0, now);
         user_touch(scripted != 0);
         data->state = scripted ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
         data->point.x = (int32_t)x;
@@ -151,7 +152,6 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
         data->continue_reading = false;
         return;   /* not the phone's: no sample for the sink */
     }
-    muse_input_touch_read(data->state == LV_INDEV_STATE_PRESSED, now);   /* where the panel's touches begin */
     user_touch(data->state == LV_INDEV_STATE_PRESSED);   /* a UI stream's touch too: the phone's picture takes it */
     if (passcode_owns()) {
         hold_back();

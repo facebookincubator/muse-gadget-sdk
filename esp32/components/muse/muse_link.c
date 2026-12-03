@@ -207,7 +207,13 @@ bool muse_link_confirm_dismiss(void)
 
 bool muse_link_bench_confirm(void)
 {
-    return press(esp_timer_get_time(), true);   /* made now */
+    /* Made now: it confirms a prompt on show; one not on the screen yet confirms nothing and says so (false), so a
+     * test rig presses again rather than counting it. */
+    int64_t now = esp_timer_get_time();
+    if (muse_link_state() == MUSE_LINK_CONFIRM && !began_after_prompt(now)) {
+        return false;
+    }
+    return press(now, true);
 }
 
 void muse_link_reset_setup(void)

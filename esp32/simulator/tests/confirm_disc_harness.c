@@ -139,14 +139,23 @@ static void go_dark(void)
     assert(s_dark && !lv_obj_has_flag(s_cover, LV_OBJ_FLAG_HIDDEN));
 }
 
-/* The chrome's next 4 Hz pass (the card, its Confirm and whether it's on show). */
-static void chrome(void)
+/* The chrome's next 4 Hz pass (the card, its Confirm and whether it's on show), and with `drawn` the frame it draws
+ * going to the panel (a prompt on show arms then). */
+static void chrome_pass(bool drawn)
 {
     static float now = 1.0f;
     now += 1.0f;
     update_chrome(now);
     lv_obj_update_layout(lv_screen_active());
     lv_obj_update_layout(lv_layer_top());
+    if (drawn) {
+        lv_refr_now(NULL);
+    }
+}
+
+static void chrome(void)
+{
+    chrome_pass(true);
 }
 
 static void disc_center(int *x, int *y)
@@ -267,6 +276,28 @@ int main(int argc, char **argv)
         touch(x, y, true);
         touch(x, y, false);
         assert(confirms == 0);
+        tap(x, y);
+        assert(confirms == 1);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+        chrome();
+    }
+
+    /* The card is on show but its frame hasn't gone to the panel yet (the old frame still shows): a tap then confirms
+     * nothing, a first setup or a re-setup; once the frame is drawn, the next tap does. */
+    for (int set_up = 0; set_up < 2; set_up++) {
+        sim_services_set_paired(set_up);
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome();
+        disc_center(&x, &y);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+        chrome();
+        confirms = 0;
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome_pass(false);
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_SETUP);
+        tap(x, y);
+        assert(confirms == 0);
+        lv_refr_now(NULL);
         tap(x, y);
         assert(confirms == 1);
         sim_services_set_link_state(MUSE_LINK_ONLINE);

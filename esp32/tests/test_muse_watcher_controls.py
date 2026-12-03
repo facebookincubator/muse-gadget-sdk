@@ -299,7 +299,8 @@ enum { MUSE_PASS_WHY_TALK };
 static void muse_passcode_request_keypad(int why) { (void)why; }
 /* `confirm`: the next press confirms; `armed`: a pairing prompt, armed at armed_at_us, waits for a press, which
  * confirms it only if it began after then (muse_link.c); one that began before is the prompt's and confirms nothing.
- * s_key_from_us: where this poll's key press began (muse_input.c's input task: three polls back). */
+ * s_key_from_us: where this poll's key press began (muse_input.c's input task: three polls back); s_down_from_us:
+ * where the talk press being handled began (the key's, or a touch's from its touch-down). */
 static int64_t armed_at_us, s_key_from_us, s_down_from_us;
 static bool muse_link_confirm_press(int64_t from_us) {
     if (confirm || (armed && from_us >= armed_at_us)) {
@@ -337,7 +338,7 @@ static void watcher_camera_preview_toggle(void) { cameras++; }
 ''' + watcher + r'''
 static void input(unsigned ev, uint32_t now) {
     tick = now;
-    s_key_from_us = (int64_t)now * 1000 - 30000;
+    s_key_from_us = s_down_from_us = (int64_t)now * 1000 - 30000;
     watcher_buttons(ev);
 }
 static void routing(void) {
@@ -380,6 +381,20 @@ static void late_prompt(void) {
     input(2, 1100);
     input(1, 2000); input(0, 2400); input(2, 2500);
     assert(confirmations == 1 && talks == 1 && releases == 1);
+}
+/* A touch on the face's talk region that began before a pairing prompt, handed over after it (LVGL stalled): it
+ * counts from its touch-down, not from this poll, and confirms nothing; a new touch confirms. */
+static void touch_talk(void) {
+    muse_review_init();
+    armed = true; armed_at_us = 1000000;
+    tick = 1200; s_key_from_us = 1170000; s_down_from_us = 900000;
+    watcher_buttons(1);
+    assert(!confirmations && armed && !talks);
+    input(2, 1300);
+    tick = 2000; s_key_from_us = 1970000; s_down_from_us = 1950000;
+    watcher_buttons(1);
+    assert(confirmations == 1 && !armed && !talks);
+    input(2, 2100);
 }
 /* Let go on the very poll the hold would start: a click, not a press and release. */
 static void threshold(void) {
@@ -427,6 +442,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "threshold")) threshold();
     else if (!strcmp(argv[1], "empty")) nothing_to_review();
     else if (!strcmp(argv[1], "late")) late_prompt();
+    else if (!strcmp(argv[1], "touch")) touch_talk();
     else return 2;
     return 0;
 }
@@ -485,6 +501,11 @@ int main(int argc, char **argv) {
     def test_hold_started_before_a_pairing_prompt_confirms_nothing_and_the_next_press_does(self):
         for binary in (self.binary, self.camera_binary):
             result = subprocess.run([str(binary), "late"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_face_touch_begun_before_a_pairing_prompt_confirms_nothing(self):
+        for binary in (self.binary, self.camera_binary):
+            result = subprocess.run([str(binary), "touch"], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_nothing_to_review_keeps_an_error_caption(self):

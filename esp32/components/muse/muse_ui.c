@@ -275,6 +275,19 @@ static void ring_fill(uint8_t *row, int x, int w, int a, int b, bool swapped)
     while (p < e) *p++ = px;   /* exactly 0xE1C7 on the panel */
 }
 
+/* The setup prompt's card is on show (update_chrome): it arms once LVGL has sent the frame drawing it to the panel,
+ * not when it's unhidden, so a press made while the old frame still showed confirms nothing (muse_link.c). */
+static bool s_prompt_drawing;
+
+static void on_refr_ready(lv_event_t *e)
+{
+    (void)e;
+    if (s_prompt_drawing) {
+        s_prompt_drawing = false;
+        muse_link_prompt_shown();
+    }
+}
+
 static void on_flush_start(lv_event_t *e)
 {
     bool ring = muse_mic_ring_on();
@@ -2786,6 +2799,7 @@ static void build_overlays(void)
     /* The mic ring (muse_mic_ring.h): painted into every area on its way to
      * the panel, over everything LVGL draws (on_flush_start). */
     lv_display_add_event_cb(lv_display_get_default(), on_flush_start, LV_EVENT_FLUSH_START, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_refr_ready, LV_EVENT_REFR_READY, NULL);
     s_mic_ring_ready = true;
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_ui_init();   /* Live call subtitles: their band, below the ring */
@@ -3238,9 +3252,9 @@ static void update_chrome(float now)
     covered |= muse_subs_band_drawn();
 #endif
     atomic_store(&s_ask_shown, ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
-    if (confirm && !upd && !let_go && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) {
-        muse_link_prompt_shown();   /* the setup prompt is on show: it arms (a press from now on may confirm it) */
-    }
+    /* The setup prompt on show arms once the frame drawing it has gone to the panel (on_refr_ready). */
+    s_prompt_drawing = confirm && !upd && !let_go && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) &&
+                       !muse_link_prompt_armed();
 
     bool speaker = muse_settings_speaker_on();   /* also set from settings, the phone and serial */
     if (s_speaker && (int)speaker != s_shown_speaker) {

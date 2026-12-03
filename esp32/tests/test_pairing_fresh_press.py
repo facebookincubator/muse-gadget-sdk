@@ -433,7 +433,10 @@ static void dark_screen_wakes(void) {
 /* The bench (>pair.confirm, the auto-confirm) presses now, as the key does, in any build, a re-setup included. */
 static void bench(void) {
     reset();
-    prompt(1000);
+    clock_us = 1000 * 1000; prompt_up();   /* on its way to the screen */
+    clock_us = 1100 * 1000;
+    assert(!muse_link_bench_confirm() && !confirms && pending);   /* not shown yet: none */
+    prompt_shows();
     clock_us = 1300 * 1000;
     assert(muse_link_bench_confirm() && confirms == 1);
 }
@@ -655,7 +658,7 @@ class PairingFreshPress(unittest.TestCase):
     def test_an_early_press_on_a_dark_screen_wakes_it(self):
         self.run_case("dark")
 
-    def test_the_bench_confirms_in_a_release_build_too(self):
+    def test_the_bench_confirms_a_prompt_on_show_and_says_none_before_in_a_release_build_too(self):
         self.run_case("bench", "muse_rel")
 
     def test_link_button_reports_when_its_press_began_and_a_prompt_takes_its_press(self):
