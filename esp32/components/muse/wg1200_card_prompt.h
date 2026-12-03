@@ -105,7 +105,10 @@ static inline bool wg1200_card_prompt_apply(char *cur, size_t cap, bool append, 
 /* The template a swipe uses: the stored one, else WG1200_CARD_PROMPT_DEFAULT. */
 void wg1200_card_prompt_get(char *out, size_t cap);
 
-/* Handles card.prompt=…, card.prompt+=… and card.prompt? from the Companion
- * BLE service or the USB console. True when `cmd` was one of them; *result is
- * then the short answer the caller reports ("ok: 612 chars" or an error). */
+/* Handles card.prompt=…, card.prompt+=… and card.prompt? from the USB
+ * console. True when `cmd` was one of them; *result is then the short answer
+ * the caller reports ("ok: 612 chars" or an error). */
 bool wg1200_card_prompt_command(const char *cmd, const char *value, const char **result);
+
+/* Back to the built-in template: a Muse reset forgets a custom one. */
+void wg1200_card_prompt_reset(void);

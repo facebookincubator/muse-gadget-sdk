@@ -64,6 +64,11 @@ static bool save_custom(const char *text)
     return err == ESP_OK;
 }
 
+void wg1200_card_prompt_reset(void)
+{
+    (void)save_custom("");
+}
+
 void wg1200_card_prompt_get(char *out, size_t cap)
 {
     load_custom(out, cap);

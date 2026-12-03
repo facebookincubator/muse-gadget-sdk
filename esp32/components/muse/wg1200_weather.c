@@ -35,6 +35,7 @@
 #include "driver/spi_master.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_partition.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -1538,9 +1539,19 @@ static void load_initial_region(bool stock_nvs_mounted)
 
 static void sync_factory_nvs_readonly(void)
 {
-    /* Temporarily mount stock WeatherXM "nvs" without erasing on error, read
-     * region/station/rain settings read-only, then immediately unmount it. */
-    bool stock_nvs_mounted = (__real_nvs_flash_init_partition("nvs") == ESP_OK);
+    /* Mount stock WeatherXM "nvs" through a copy of its partition flagged
+     * read-only: NVS then never repairs or erases anything on it, and the
+     * partition layer refuses every write. Read region/station/rain settings,
+     * then unmount it. */
+    static esp_partition_t stock_ro;
+    const esp_partition_t *stock = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                            ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    bool stock_nvs_mounted = false;
+    if (stock) {
+        stock_ro = *stock;
+        stock_ro.readonly = true;
+        stock_nvs_mounted = nvs_flash_init_partition_ptr(&stock_ro) == ESP_OK;
+    }
     load_initial_region(stock_nvs_mounted);
     init_rain_tracking_state(stock_nvs_mounted);
     if (stock_nvs_mounted) {

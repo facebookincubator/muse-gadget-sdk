@@ -14,7 +14,7 @@
 
 """Host test for the WG1200 swipe-down card prompt template
 (components/muse/wg1200_card_prompt.h): placeholder filling and the chunked
-card.prompt= / card.prompt+= rules shared by USB and BLE.
+card.prompt= / card.prompt+= rules of the USB console.
 """
 
 from __future__ import annotations

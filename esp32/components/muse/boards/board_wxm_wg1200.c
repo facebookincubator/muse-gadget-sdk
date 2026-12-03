@@ -105,7 +105,6 @@ static lv_indev_t *s_indev;
 static SemaphoreHandle_t s_lv_lock;
 static SemaphoreHandle_t s_started;
 static esp_err_t s_start_err;
-static bool s_touch_was_pressed;
 static muse_gpio_button_t s_btn_top;
 static bool s_bl_ready;
 
@@ -598,7 +597,6 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     }
     uint8_t points = buf[0] & 0x0F;
     if (points == 0 || points > 2) {
-        s_touch_was_pressed = false;
         return;
     }
     uint16_t raw_x = ((uint16_t)(buf[1] & 0x0F) << 8) | buf[2];
@@ -615,13 +613,6 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.x = x;
     data->point.y = y;
     data->state = LV_INDEV_STATE_PRESSED;
-
-    if (!s_touch_was_pressed && muse_link_state() == MUSE_LINK_CONFIRM) {
-        if (muse_link_talk_press()) {
-            ESP_LOGI(TAG, "pairing confirmed by screen tap");
-        }
-    }
-    s_touch_was_pressed = true;
 }
 
 static esp_err_t display_init(void)
@@ -703,10 +694,6 @@ static unsigned poll_buttons(void)
     unsigned ev = muse_gpio_button_poll(&s_btn_top);
 
     if (ev & MUSE_BTN_TALK_PRESS) {
-        if (muse_link_state() == MUSE_LINK_CONFIRM && muse_link_talk_press()) {
-            ESP_LOGI(TAG, "pairing confirmed by top button");
-            return 0;
-        }
         return MUSE_BTN_AUX_PRESS;
     }
     if (ev & MUSE_BTN_TALK_RELEASE) {

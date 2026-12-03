@@ -31,6 +31,7 @@
 #   - ota_1           (0x820000, 4 MB)   - Muse Gadget firmware
 
 set -euo pipefail
+umask 077   # backups hold the unit's certificate, NVS and NVS key: private
 
 CMD=${1:-help}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -128,6 +129,7 @@ case "$CMD" in
         activate_idf
         TARGET_PORT=$(resolve_port "${2:-}")
         mkdir -p "$BACKUP_DIR"
+        chmod 700 "$BACKUP_DIR"
         echo "Backing up WG1200 identity and boot partitions from $TARGET_PORT to $BACKUP_DIR..."
         backup_region 0x000000 0x16000 "$BACKUP_DIR/low_flash_0x0_to_0x16000.bin"
         backup_region 0x00C000 0x01000 "$BACKUP_DIR/partition-table.bin"

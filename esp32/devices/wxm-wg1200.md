@@ -92,8 +92,8 @@ in [`wxm_boot_mgr.c`](../components/muse/wxm_boot_mgr.c)) to an isolated 64 KB
 Never run `idf.py flash` or `erase-flash` on a production WG1200: `idf.py flash`
 targets `bootloader` (`0x0`) and `factory` (`0x20000`). Both
 `tools/muse/board.sh flash wg1200` and `tools/wg1200_dualboot.sh install` write
-only `0x00C000`, `0x013000` and `0x820000`, and [`ota.c`](../main/ota.c) refuses
-OTA writes into `ota_0` or `factory`.
+only `0x00C000`, `0x013000` and `0x820000`, and Muse's over-the-air update is
+off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable).
 
 ## Build and flash
 
@@ -120,8 +120,8 @@ Web Bluetooth with nothing installed locally.
 - **Install and updates:** retail owners install WeatherXM's signed release
   from [muse.weatherxm.com](https://muse.weatherxm.com/) over USB-C, and
   install a newer release the same way. Muse's over-the-air update does not
-  apply on the WG1200: from `ota_1` the next update slot is `ota_0`, and
-  [`ota.c`](../main/ota.c) refuses updates that target `ota_0` or `factory`.
+  apply on the WG1200: from `ota_1` the next update slot is `ota_0`, so it is
+  off on this board.
 - **Open / permanent-unlock path (in preparation):** WeatherXM-signed dual-boot
   builds are one option, intended for owners who want to preserve the
   signed-firmware trust model on the WeatherXM network. WeatherXM is separately
@@ -203,12 +203,13 @@ mode).
 - **Top button (`GPIO38`):** short press sleeps or wakes the screen; double
   press toggles BLE setup; hold **5 s and release** to reset Muse pairing and
   Wi-Fi; hold **10 s** to reboot into stock WeatherXM firmware.
-- **Touchscreen:** tap to confirm pairing or dismiss an image/alert card; swipe
-  left from Muse's face to open **Settings** (`Weather`, `WeatherXM`, `Wi-Fi`,
-  `Muse`, `Bluetooth`, `Sound`, `Sleep`); swipe down on Muse's face to request
-  a `480×480` hourly forecast card scored against live station telemetry
-  (customizable over USB/BLE via `card.prompt=…`, with fallback location
-  `CONFIG_MUSE_WG1200_FORECAST_LOCATION` when no station GPS fix is cached).
+- **Touchscreen:** tap **Confirm** to pair; tap to dismiss an image/alert card;
+  swipe left from Muse's face to open **Settings** (`Weather`, `WeatherXM`,
+  `Wi-Fi`, `Muse`, `Bluetooth`, `Sound`, `Sleep`); swipe down on Muse's face to
+  request a `480×480` hourly forecast card scored against live station
+  telemetry (its prompt is customizable over USB via `card.prompt=…` until a
+  Muse reset, with fallback location `CONFIG_MUSE_WG1200_FORECAST_LOCATION`
+  when no station GPS fix is cached).
 - **Gadget commands (`link.register`):**
   - `sensors.read`: indoor `barometric_pressure` (`hPa`) and
     `gateway_temperature` (`C`, console internal temperature)

@@ -71,13 +71,7 @@ esp_err_t __wrap_nvs_flash_init_partition(const char *partition_label)
     if (!partition_label || strcmp(partition_label, NVS_DEFAULT_PART_NAME) == 0) {
         partition_label = MUSE_NVS_PART;
     }
-    esp_err_t err = __real_nvs_flash_init_partition(partition_label);
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "erasing isolated %s partition (WeatherXM nvs untouched)", partition_label);
-        ESP_ERROR_CHECK(nvs_flash_erase_partition(partition_label));
-        err = __real_nvs_flash_init_partition(partition_label);
-    }
-    return err;
+    return __real_nvs_flash_init_partition(partition_label);
 }
 
 esp_err_t __wrap_nvs_flash_init(void)

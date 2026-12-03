@@ -109,6 +109,7 @@
 #include "muse_settings.h"
 #include "muse_ui.h"
 #include "wxm_boot_mgr.h"
+#include "wg1200_card_prompt.h"
 #include "wg1200_weather.h"
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -2583,6 +2584,9 @@ static bool reset_setup_checked(const char *source, setup_reset_scope_t scope,
 #if CONFIG_MUSE_ENABLED
     // ...and turns Developer mode off.
     muse_settings_factory_reset();
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wg1200_card_prompt_reset();   // ...and forgets a custom swipe-down card prompt.
 #endif
     if (answer) answer(true);
     // Keep the gate reserved until reboot so no setup writer can recreate

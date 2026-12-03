@@ -174,12 +174,17 @@ typedef int esp_err_t;
         )
         (out_dir / "esp_partition.h").write_text(
             """#pragma once
+#include <stdbool.h>
 #include <stdint.h>
 typedef struct {
     char label[17];
     uint32_t address;
     uint32_t size;
+    bool readonly;
 } esp_partition_t;
+#define ESP_PARTITION_TYPE_DATA 1
+#define ESP_PARTITION_SUBTYPE_DATA_NVS 2
+const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label);
 """,
             encoding="utf-8",
         )
@@ -225,6 +230,7 @@ static void xSemaphoreGive(SemaphoreHandle_t m) {{ (void)m; }}
 static bool s_stock_nvs_mounted = false;
 static int s_stock_nvs_init_calls = 0;
 static int s_stock_nvs_deinit_calls = 0;
+static bool s_stock_nvs_readonly = false;
 static bool s_muse_has_region = false;
 static uint8_t s_muse_region_u8 = 0;
 static char s_stock_freq_name[16] = "US915";
@@ -235,11 +241,18 @@ static bool s_stock_has_daily = true;
 #define HANDLE_MUSE_NVS 10U
 #define HANDLE_STOCK_NVS 20U
 
-esp_err_t __real_nvs_flash_init_partition(const char *partition_label) {{
-    if (!partition_label || strcmp(partition_label, "nvs") != 0) {{
+static const esp_partition_t s_part_stock_nvs = {{ "nvs", 0xF000, 0x4000, false }};
+const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label) {{
+    return type == ESP_PARTITION_TYPE_DATA && subtype == ESP_PARTITION_SUBTYPE_DATA_NVS &&
+           label && strcmp(label, "nvs") == 0 ? &s_part_stock_nvs : NULL;
+}}
+
+esp_err_t nvs_flash_init_partition_ptr(const esp_partition_t *partition) {{
+    if (!partition || strcmp(partition->label, "nvs") != 0) {{
         return ESP_ERR_INVALID_ARG;
     }}
     s_stock_nvs_init_calls++;
+    s_stock_nvs_readonly = partition->readonly;
     s_stock_nvs_mounted = true;
     return ESP_OK;
 }}
@@ -344,8 +357,8 @@ static esp_err_t sx1262_spi_rx(uint8_t *rx, size_t len) {{
 }}
 
 /* Simulated partition boot manager state */
-static esp_partition_t s_part_factory = {{ "factory", 0x10000, 0x3F0000 }};
-static esp_partition_t s_part_ota0 = {{ "ota_0", 0x400000, 0x3F0000 }};
+static esp_partition_t s_part_factory = {{ "factory", 0x10000, 0x3F0000, false }};
+static esp_partition_t s_part_ota0 = {{ "ota_0", 0x400000, 0x3F0000, false }};
 static bool s_sim_factory_present = true;
 static bool s_sim_ota0_present = true;
 static int s_boot_calls = 0;
@@ -530,6 +543,7 @@ cJSON *test_run_factory_nvs_sync(void) {{
     s_stock_nvs_mounted = false;
     s_stock_nvs_init_calls = 0;
     s_stock_nvs_deinit_calls = 0;
+    s_stock_nvs_readonly = false;
 
     sync_factory_nvs_readonly();
 
@@ -537,6 +551,7 @@ cJSON *test_run_factory_nvs_sync(void) {{
     cJSON_AddNumberToObject(res, "init_calls", s_stock_nvs_init_calls);
     cJSON_AddNumberToObject(res, "deinit_calls", s_stock_nvs_deinit_calls);
     cJSON_AddBoolToObject(res, "still_mounted", s_stock_nvs_mounted);
+    cJSON_AddBoolToObject(res, "mounted_readonly", s_stock_nvs_readonly);
     cJSON_AddStringToObject(res, "region", wg1200_weather_region_name(s_state.region));
     cJSON_AddNumberToObject(res, "freq_hz", s_state.freq_hz);
     cJSON_AddNumberToObject(res, "paired_station_id", (double)s_paired_station_id);
@@ -997,6 +1012,9 @@ int main(int argc, char **argv) {{
     def test_factory_nvs_mounts_reads_and_unmounts_cleanly(self) -> None:
         res = self.run_harness("factory_nvs")
         self.assertEqual(res["init_calls"], 1)
+        # WeatherXM's nvs is mounted through a read-only partition record, so
+        # NVS can't repair or erase anything on it.
+        self.assertTrue(res["mounted_readonly"])
         self.assertEqual(res["deinit_calls"], 1)
         self.assertFalse(res["still_mounted"])
         self.assertEqual(res["region"], "US 915 MHz")
