@@ -20,6 +20,8 @@
 #include <string.h>
 
 #include "esp_http_client.h"
+#include "esp_random.h"
+#include "freertos/task.h"
 #include "muse_account_api.h"
 #include "vm_api.h"
 #include "vm_connect.h"
@@ -35,6 +37,7 @@ typedef struct {
     const char *body;
     size_t split_at;
     const char *date;   // a Date header, or NULL
+    const char *retry_after;   // a Retry-After header, or NULL
     const char *location;   // a 3xx's Location, or NULL
     bool before_headers;    // err comes before any answer: the status stays the last one
 } fake_response_t;
@@ -70,6 +73,18 @@ static unsigned g_auth_fail_mask;   // bit n: the nth Authorization set fails
 static unsigned g_auth_sets;
 static int g_live_clients;
 static int g_max_redirection_count;   // the last client's config
+static int g_delays_ms[MAX_FAKE_REQUESTS];   // each vTaskDelay, in ms (pdMS_TO_TICKS is 1:1 here)
+static int g_delay_count;
+static uint32_t g_random;   // what esp_random() returns
+
+void vTaskDelay(int ticks) {
+    if (g_delay_count < MAX_FAKE_REQUESTS) g_delays_ms[g_delay_count] = ticks;
+    g_delay_count++;
+}
+
+uint32_t esp_random(void) {
+    return g_random;
+}
 
 static void fail_at(const char *file, int line, const char *fmt, ...) {
     va_list ap;
@@ -109,6 +124,9 @@ static void fake_reset(void) {
     g_auth_fail_mask = 0;
     g_auth_sets = 0;
     g_live_clients = 0;
+    memset(g_delays_ms, 0, sizeof(g_delays_ms));
+    g_delay_count = 0;
+    g_random = 0;
 }
 
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, int len) {
@@ -229,6 +247,13 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
             esp_http_client_event_t event = {
                 .event_id = HTTP_EVENT_ON_HEADER, .user_data = client->config.user_data,
                 .header_key = "Date", .header_value = response.date, .client = client,
+            };
+            CHECK(client->config.event_handler(&event) == ESP_OK, "header handler failed");
+        }
+        if (response.retry_after && client->config.event_handler) {
+            esp_http_client_event_t event = {
+                .event_id = HTTP_EVENT_ON_HEADER, .user_data = client->config.user_data,
+                .header_key = "Retry-After", .header_value = response.retry_after, .client = client,
             };
             CHECK(client->config.event_handler(&event) == ESP_OK, "header handler failed");
         }
@@ -894,6 +919,79 @@ static void test_fetch_vms_retries_temporary_http_errors(void) {
     vm_list_free(vms, count);
 }
 
+// Each wait is drawn from the upper half of its backoff, so devices that
+// failed together spread out.
+static void test_retry_waits_are_jittered(void) {
+    static const struct { uint32_t random; int want[3]; } cases[] = {
+        {0, {250, 500, 1000}},           // the bottom of each half
+        {250, {500, 750, 1250}},         // 250 % 251, % 501, % 1001
+        {1000, {497, 999, 2000}},        // 1000 % 251 = 247, % 501 = 499, % 1001 = 1000
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_reset();
+        g_random = cases[i].random;
+        vm_info_t vms[VM_API_MAX_VMS] = {0};
+        fake_queue_response(500, "");
+        fake_queue_response(502, "");
+        fake_queue_connect_failure();
+        fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+
+        int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+
+        CHECK(count == 1, "case %zu: count=%d", i, count);
+        CHECK(g_delay_count == 3, "case %zu: waits=%d", i, g_delay_count);
+        for (int n = 0; n < 3; n++) {
+            CHECK(g_delays_ms[n] == cases[i].want[n], "case %zu wait %d: %d ms, want %d", i, n,
+                  g_delays_ms[n], cases[i].want[n]);
+        }
+        vm_list_free(vms, count);
+    }
+}
+
+// A 429 or 503's Retry-After lengthens the wait; one past MAX_RETRY_AFTER_S
+// ends the retries, and any other status's is ignored.
+static void test_retry_after_is_honored(void) {
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "3";
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "0";   // none: the backoff
+    fake_queue_response(500, "");
+    g_responses[g_response_count - 1].retry_after = "9";   // not a 429 or 503
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+
+    CHECK(count == 1, "count=%d", count);
+    CHECK(g_delay_count == 3 && g_delays_ms[0] == 3000 && g_delays_ms[1] == 500 && g_delays_ms[2] == 1000,
+          "waits=%d: %d %d %d", g_delay_count, g_delays_ms[0], g_delays_ms[1], g_delays_ms[2]);
+    vm_list_free(vms, count);
+
+    fake_reset();
+    vm_device_tokens_t tokens = {0};
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "11";
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "a long wait fails now");
+    CHECK(g_request_count == 1 && g_delay_count == 0, "requests=%d waits=%d", g_request_count, g_delay_count);
+    expect_empty_tokens(&tokens);
+
+    fake_reset();
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "10";   // the limit itself is waited out
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_delay_count == 1 && g_delays_ms[0] == 10000, "count=%d wait=%d", count, g_delays_ms[0]);
+    vm_list_free(vms, count);
+
+    CHECK(vm_api_parse_retry_after("120") == 120, "delta-seconds");
+    CHECK(vm_api_parse_retry_after("999999999") == 86400, "capped at a day");
+    static const char *const ignored[] = {NULL, "", "-1", "1.5", " 5", "5 ", "1234567890",
+                                          "Wed, 21 Oct 2026 07:28:00 GMT"};
+    for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
+        CHECK(vm_api_parse_retry_after(ignored[i]) == 0, "ignored %zu taken", i);
+    }
+}
+
 static void expect_fetch_failure_for_body(const char *body) {
     fake_reset();
     vm_info_t vms[VM_API_MAX_VMS] = {0};
@@ -1164,6 +1262,8 @@ int main(void) {
     RUN_TEST(test_fetch_vms_auth_failure_is_not_retried);
     RUN_TEST(test_fetch_vms_retries_transient_failures_and_resets_response);
     RUN_TEST(test_fetch_vms_retries_temporary_http_errors);
+    RUN_TEST(test_retry_waits_are_jittered);
+    RUN_TEST(test_retry_after_is_honored);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);
     RUN_TEST(test_each_entry_keeps_its_own_token);

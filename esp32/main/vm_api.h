@@ -52,6 +52,14 @@ typedef struct {
 // anything else.
 int64_t vm_api_parse_http_date(const char *s);
 
+// A Retry-After header's delta-seconds (capped at a day); 0 for none, an
+// HTTP-date or anything else.
+unsigned vm_api_parse_retry_after(const char *s);
+
+// A wait at a random point in [ms/2, ms], so devices that failed together
+// don't retry in the same instant.
+uint32_t vm_api_jittered_ms(uint32_t ms);
+
 typedef enum {
     VM_TOKEN_REFRESH_NONE = 0,
     VM_TOKEN_REFRESH_ACCESS_TOKEN,

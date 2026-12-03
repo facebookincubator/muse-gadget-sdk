@@ -27,6 +27,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "cJSON.h"
+#include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -41,9 +42,13 @@ static char s_sdk_token[64];
 // Retry transient network/DNS failures. The first DNS query after WiFi gets
 // an IP often loses to a race (DHCP hands DNS via DNS option, but the lwIP
 // resolver may not be ready yet — symptom: getaddrinfo returns EAI_FAIL).
-// Backoff doubles between the four attempts: 500ms, 1s, 2s.
+// Backoff doubles between the four attempts: 500ms, 1s, 2s, each waited out
+// at a random point in its upper half (vm_api_jittered_ms()).
 #define MAX_FETCH_ATTEMPTS 4
 #define INITIAL_BACKOFF_MS 500
+// A 429 or 503 whose Retry-After is longer than this isn't retried here: the
+// caller's own schedule comes back to it later.
+#define MAX_RETRY_AFTER_S 10
 #define MAX_REDIRECTS 5   // followed within the origin, per attempt
 
 typedef struct {
@@ -51,6 +56,7 @@ typedef struct {
     size_t len;
     size_t cap;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
+    unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
 } resp_buf_t;
 
@@ -120,6 +126,22 @@ static __attribute__((noinline)) bool redirect_within_origin(esp_http_client_han
            && http_origin(client, after, sizeof(after)) && strcasecmp(before, after) == 0;
 }
 
+uint32_t vm_api_jittered_ms(uint32_t ms) {
+    uint32_t half = ms / 2;
+    return ms - half + (half ? esp_random() % (half + 1) : 0);
+}
+
+unsigned vm_api_parse_retry_after(const char *s) {
+    // Delta-seconds only (RFC 9110 10.2.3); an HTTP-date form is ignored.
+    if (!s || !*s || strlen(s) > 9) return 0;
+    unsigned v = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        v = v * 10 + (unsigned)(*p - '0');
+    }
+    return v > 86400 ? 86400 : v;
+}
+
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
     if (evt->event_id == HTTP_EVENT_REDIRECT && r) {
@@ -130,6 +152,11 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
         && strcasecmp(evt->header_key, "Date") == 0) {
         int64_t t = vm_api_parse_http_date(evt->header_value);
         r->date_s = t >= HTTP_DATE_AFTER ? t : 0;
+        return ESP_OK;
+    }
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key
+        && strcasecmp(evt->header_key, "Retry-After") == 0) {
+        r->retry_after_s = vm_api_parse_retry_after(evt->header_value);
         return ESP_OK;
     }
     if (evt->event_id != HTTP_EVENT_ON_DATA || !r) return ESP_OK;
@@ -249,6 +276,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
         }
         resp->len = 0;   // the 3xx's own body
         resp->date_s = 0;
+        resp->retry_after_s = 0;
     }
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
@@ -313,9 +341,18 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
             return VM_API_ERR_FAILED;
         }
         if (attempt < MAX_FETCH_ATTEMPTS) {
-            ESP_LOGW(TAG, "attempt %d failed (status=%d), retry in %d ms",
-                     attempt, status, backoff_ms);
-            vTaskDelay(pdMS_TO_TICKS(backoff_ms));
+            uint32_t wait_ms = vm_api_jittered_ms((uint32_t)backoff_ms);
+            unsigned retry_after_s = (status == 429 || status == 503) ? resp->retry_after_s : 0;
+            if (retry_after_s > MAX_RETRY_AFTER_S) {
+                ESP_LOGW(TAG, "HTTP %d asks to wait %us; not retrying now", status, retry_after_s);
+                free(resp->buf);
+                resp->buf = NULL;
+                return VM_API_ERR_FAILED;
+            }
+            if (retry_after_s * 1000u > wait_ms) wait_ms = retry_after_s * 1000u;
+            ESP_LOGW(TAG, "attempt %d failed (status=%d), retry in %u ms",
+                     attempt, status, (unsigned)wait_ms);
+            vTaskDelay(pdMS_TO_TICKS(wait_ms));
             backoff_ms *= 2;
         } else {
             ESP_LOGE(TAG, "all %d attempts failed (last status=%d)",

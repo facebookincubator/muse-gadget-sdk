@@ -79,6 +79,8 @@ class LinkVmApiAuthHarnessTest(unittest.TestCase):
                 str(ROOT / "tests" / "host_compat.h"),
                 "-std=c11",
                 "-D_GNU_SOURCE",
+                "-DLINK_FAKE_CUSTOM_TASKS",
+                "-DLINK_FAKE_CUSTOM_RANDOM",
                 "-Wall",
                 "-Wextra",
                 "-g",
