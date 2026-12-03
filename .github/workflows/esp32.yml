@@ -458,15 +458,15 @@ jobs:
           - board: muse-waveshare-s3-206-avatars
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-206;devices/sdkconfig.muse-avatar-rendering"
+          - board: muse-wxm-wg1200
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200"
           - board: muse-esp-vocat-1-2
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-esp-vocat-1-2"
           - board: muse-esp-vocat-1-2-apps
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-esp-vocat-1-2;devices/sdkconfig.muse-apps"
-          - board: muse-wxm-wg1200
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
