@@ -999,6 +999,26 @@ bool ble_server_send_pairing_status(const char *status, uint32_t generation) {
     return generation != 0 && send_status(status, generation);
 }
 
+bool ble_server_send_pairing_status_reason(const char *status, const char *reason,
+                                           uint32_t generation) {
+    if (!status || generation == 0) return false;
+    if (!reason || !*reason) return send_status(status, generation);
+    cJSON *plain = cJSON_CreateObject();
+    char *json = NULL;
+    if (plain && cJSON_AddStringToObject(plain, "type", "status")
+        && cJSON_AddStringToObject(plain, "status", status)
+        && cJSON_AddStringToObject(plain, "reason", reason)) {
+        json = cJSON_PrintUnformatted(plain);
+    }
+    cJSON_Delete(plain);
+    // Out of memory for the reason: the status alone still tells the app.
+    bool sent = json && ble_server_send_encrypted_json(json, generation);
+    cJSON_free(json);
+    if (!sent) return send_status(status, generation);
+    ESP_LOGI(TAG, "status: %s (%s)", status, reason);
+    return true;
+}
+
 void ble_server_send_chunked(const char *data) {
     if (!s_tx_mutex || s_shutting_down) return;
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
