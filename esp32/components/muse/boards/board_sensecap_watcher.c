@@ -59,6 +59,7 @@
 #include "muse_board.h"
 #include "muse_press_order.h"
 #include "muse_touch_cache.h"
+#include "muse_lcd_touch_report.h"
 #include "muse_settings.h"
 #include "muse_lcd_bands.h"
 #include "muse_lvgl_hold.h"
@@ -222,7 +223,7 @@ static const char *TAG = "board";
 #define DEBOUNCE_SAMPLES 3
 #define TURN_COUNTS 2      /* encoder quarter-steps that make a turn */
 #define TP_LIFT_MS 40      /* touch reads empty this long before the finger counts as lifted */
-#define TP_POLL_MS 10      /* between touch polls while a finger is down */
+#define TP_POLL_MS 10      /* between touch polls while a finger is down or not yet lifted */
 #define TP_IDLE_POLL_MS 20 /* and while not */
 #define WAIT_DEBOUNCE_MS 10 /* wait_buttons() mid-debounce: the awake poll */
 #define WAIT_BUSY_MS 50    /* ... and with EXP_INT already low: as often as it polled before */
@@ -590,20 +591,19 @@ static void poll_touch(void *arg)
         }
         uint32_t seq = muse_link_prompt_seq();   /* before the read: no finger in it, none after this showing */
         uint8_t n = 0;
-        bool ok = esp_lcd_touch_read_data(tp) == ESP_OK;
-        if (ok) {
-            esp_lcd_touch_get_data(tp, &p, &n, 1);
-        }
+        /* A status with the touch firmware not yet running (after the panel's power-up) is no read at all; one with
+         * nothing to report is a read with no finger (muse_lcd_touch_report.h). */
+        bool ok = muse_lcd_touch_fetch(tp, &p, &n, 1) == MUSE_LCD_REPORT_NEW;
         int64_t now = esp_timer_get_time();
         taskENTER_CRITICAL(&s_tp_lock);
         if (n) {
             s_tp_point = p;
         }
         muse_touch_cache_poll(&s_tp_cache, ok, n, now, TP_LIFT_MS, seq);
-        bool down = s_tp_cache.down;
+        bool held = muse_touch_cache_held(&s_tp_cache);   /* its lift needs polls close together */
         taskEXIT_CRITICAL(&s_tp_lock);
         /* Sooner when a prompt arms and the last poll was before it (tp_read). */
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(down ? TP_POLL_MS : TP_IDLE_POLL_MS));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(held ? TP_POLL_MS : TP_IDLE_POLL_MS));
     }
 }
 
@@ -617,7 +617,15 @@ static esp_err_t tp_read(esp_lcd_touch_handle_t tp, esp_lcd_touch_point_data_t *
     points[0] = s_tp_point;
     *count = s_tp_cache.down;
     uint32_t up_seq = s_tp_cache.up_seq, read_seq = s_tp_cache.read_seq;
+    lv_indev_t *indev = lv_indev_active();   /* LVGL's read of this panel, or NULL (the arming's) */
+    bool lost = s_tp_cache.lost && indev;
+    if (lost) {
+        s_tp_cache.lost = false;
+    }
     taskEXIT_CRITICAL(&s_tp_lock);
+    if (lost) {
+        lv_indev_wait_release(indev);   /* ended by failed polls: no click */
+    }
     /* The last poll's, not a read now: it counts as up only after the showing read before that poll, and the touch
      * counts as read under a showing only once a poll under it has worked (the keys don't wait for it). */
     muse_input_touch_cached(up_seq, read_seq);

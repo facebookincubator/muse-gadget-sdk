@@ -203,6 +203,14 @@ static int esp_lcd_touch_get_data(int touch, esp_lcd_touch_point_data_t *point, 
     *point = (esp_lcd_touch_point_data_t){x_sample, 170};
     return ESP_OK;
 }
+/* muse_lcd_touch_report.h's read over these (test_pairing_fresh_press's touch_reports runs the real one's frames). */
+typedef enum { MUSE_LCD_REPORT_NEW, MUSE_LCD_REPORT_SAME, MUSE_LCD_REPORT_FAILED } muse_lcd_report_t;
+static muse_lcd_report_t muse_lcd_touch_fetch(int tp, esp_lcd_touch_point_data_t *p, uint8_t *count, int max) {
+    *count = 0;
+    if (esp_lcd_touch_read_data(tp) != ESP_OK) return MUSE_LCD_REPORT_FAILED;
+    esp_lcd_touch_get_data(tp, p, count, max);
+    return MUSE_LCD_REPORT_NEW;
+}
 ''' + function(board, 'touch_read') + r'''
 int main(void)
 {

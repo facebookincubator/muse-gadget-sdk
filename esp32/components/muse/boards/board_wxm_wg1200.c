@@ -611,29 +611,48 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(disp);
 }
 
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TOUCH_LOST_READS 3
+
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
     static uint16_t s_last_x = 0;
     static uint16_t s_last_y = 0;
+    static bool s_down, s_gone;   /* a press ended as lost, its finger not yet read up */
+    static int s_failed;
 
     data->point.x = s_last_x;
     data->point.y = s_last_y;
-    data->state = LV_INDEV_STATE_RELEASED;
-    if (!s_tp_dev || !wg1200_i2c_lock(15)) {
-        muse_input_touch_unread();   /* not read: no lift either */
-        return;
-    }
-    uint8_t reg = 0x02;
+    data->state = s_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    esp_err_t err = ESP_FAIL;
     uint8_t buf[5] = {0};
-    esp_err_t err = i2c_master_transmit_receive(s_tp_dev, &reg, 1, buf, sizeof(buf), 20);
-    wg1200_i2c_unlock();
-    if (err != ESP_OK) {
-        muse_input_touch_unread();
-        return;
+    if (s_tp_dev && wg1200_i2c_lock(15)) {
+        uint8_t reg = 0x02;
+        err = i2c_master_transmit_receive(s_tp_dev, &reg, 1, buf, sizeof(buf), 20);
+        wg1200_i2c_unlock();
     }
     uint8_t points = buf[0] & 0x0F;
-    if (points == 0 || points > 2) {
+    if (err == ESP_OK && points > 2) {
+        err = ESP_ERR_INVALID_RESPONSE;   /* more points than the FT6336U has: a corrupt frame, a read that failed */
+    }
+    if (err != ESP_OK) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a release; the press stays */
+        if (s_down && ++s_failed >= TOUCH_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            s_down = false;
+            s_gone = true;
+            data->state = LV_INDEV_STATE_RELEASED;
+        }
+        return;
+    }
+    s_failed = 0;
+    if (points && s_gone) {
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+        return;
+    }
+    if (points == 0) {
+        s_down = s_gone = false;
+        data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
     uint16_t raw_x = ((uint16_t)(buf[1] & 0x0F) << 8) | buf[2];
@@ -647,6 +666,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 
     s_last_x = x;
     s_last_y = y;
+    s_down = true;
     data->point.x = x;
     data->point.y = y;
     data->state = LV_INDEV_STATE_PRESSED;

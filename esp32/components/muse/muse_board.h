@@ -170,11 +170,12 @@ typedef struct {
      * so the chip can light-sleep. Buttons still wake it. NULL: LVGL keeps
      * running. */
     void (*display_pause)(bool pause);
-    /* FreeInk boards (CONFIG_MUSE_UI_FREEINK): the touch point while a
-     * finger is down, in screen coordinates (width x height, as above).
-     * FreeInk drives the panel, so these boards leave display_start and the
-     * display hooks above NULL. */
-    bool (*touch_read)(int16_t *x, int16_t *y);
+    /* FreeInk boards (CONFIG_MUSE_UI_FREEINK): 1 and the touch point while a
+     * finger is down, in screen coordinates (width x height, as above); 0
+     * with none; negative when the read failed (neither: a held press stays
+     * until reads in a row fail). FreeInk drives the panel, so these boards
+     * leave display_start and the display hooks above NULL. */
+    int (*touch_read)(int16_t *x, int16_t *y);
     /*
      * Video (CONFIG_MUSE_VIDEO): draws a rectangle (end exclusive) straight
      * to the panel, bypassing LVGL, in pieces of `rows` rows that
