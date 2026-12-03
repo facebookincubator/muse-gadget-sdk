@@ -36,6 +36,7 @@
 #include "freertos/task.h"
 #include "hal/gpio_ll.h"
 #include "muse_crashrec.h"
+#include "muse_restart.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "soc/gpio_sig_map.h"
@@ -310,7 +311,8 @@ static void wxm_boot_worker_task(void *arg)
              part->label, (unsigned long)part->address);
     vTaskDelay(pdMS_TO_TICKS(100));
     wxm_prepare_safe_restart_gpios();
-    esp_restart();
+    muse_restart_soon(MUSE_RESTART_OTHER);   /* a planned restart, on muse_restart's task */
+    vTaskDelete(NULL);
 }
 
 esp_err_t wxm_boot_to_partition(const esp_partition_t *part)
@@ -327,8 +329,7 @@ esp_err_t wxm_boot_to_partition(const esp_partition_t *part)
     muse_state_set_caption("BOOTING %s...", part->label);
 
     /* Allocate internal-RAM task stack dynamically on demand: saves 4 KB of
-     * permanent .bss, gives esp_restart() shutdown handlers 6 KB of stack,
-     * and avoids static TCB reuse hazards on vTaskDelete(NULL). */
+     * permanent .bss and avoids static TCB reuse hazards on vTaskDelete(NULL). */
     if (xTaskCreate(wxm_boot_worker_task, "wxm_boot", WXM_BOOT_TASK_STACK_BYTES,
                     (void *)part, 10, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Failed to spawn wxm_boot_worker_task");
