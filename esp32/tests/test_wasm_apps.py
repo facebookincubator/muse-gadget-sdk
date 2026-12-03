@@ -440,7 +440,7 @@ class WasmAppsTest(unittest.TestCase):
         app = read("main/app.c")
         unpair = app[app.index("if (action == WS_CONTROL_UNPAIR) {"):]
         unpair = unpair[:unpair.index('xTaskCreate(ws_control_task')]
-        self.assertLess(unpair.index("owner_data_forget("), unpair.index("clear_setup_credentials("))
+        self.assertLess(unpair.index("owner_data_forget_making_room("), unpair.index("clear_setup_credentials("))
 
     def test_a_wipe_root_that_cant_be_opened_isnt_wiped(self):
         sweep = function(read("components/muse_apps/muse_apps_flash.c"), "static bool sweep(")
