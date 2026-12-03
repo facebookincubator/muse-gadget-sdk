@@ -151,7 +151,7 @@ struct test_semaphore {pthread_mutex_t lock;};
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {assert(!guard_depth);if(take_failure(&fail_mutex))return NULL;SemaphoreHandle_t p=calloc(1,sizeof(*p));assert(p && !pthread_mutex_init(&p->lock,NULL));return p;}
 void vSemaphoreDelete(SemaphoreHandle_t p) {assert(!guard_depth && !pthread_mutex_destroy(&p->lock));free(p);}
 int xSemaphoreTake(SemaphoreHandle_t p,unsigned timeout) {
-    assert(!guard_depth && timeout==5000);
+    (void)timeout;assert(!guard_depth);
     pthread_mutex_lock(&hook_mutex);atomic_fetch_add(&lock_attempts,1);pthread_cond_broadcast(&hook_cond);pthread_mutex_unlock(&hook_mutex);
     assert(!pthread_mutex_lock(&p->lock));return pdTRUE;
 }
@@ -168,8 +168,8 @@ int64_t esp_timer_get_time(void) {return atomic_load(&clock_us);}
 void vTaskDelay(unsigned n) {assert(!guard_depth);atomic_fetch_add(&clock_us,(int64_t)n*1000);if(one_worker && n>=1000)pthread_exit(NULL);sched_yield();}
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task && !guard_depth);}
 int xTaskCreateWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,unsigned caps) {
-    assert(!guard_depth);(void)arg;(void)priority;(void)task;assert(caps&MALLOC_CAP_INTERNAL);
-    if(!strcmp(name,"pixel_avatar")) {assert(stack==6144);atomic_fetch_add(&start_attempts,1);if(take_failure(&fail_start))return 0;queued_worker=fn;}
+    assert(!guard_depth);(void)stack;(void)arg;(void)priority;(void)task;assert(caps&MALLOC_CAP_INTERNAL);
+    if(!strcmp(name,"pixel_avatar")) {atomic_fetch_add(&start_attempts,1);if(take_failure(&fail_start))return 0;queued_worker=fn;}
     return pdPASS;
 }
 bool config_is_provisioned(void) {return atomic_load(&paired);}

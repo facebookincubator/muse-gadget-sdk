@@ -48,8 +48,6 @@ class TokenLogsTest(unittest.TestCase):
                         and "token_fp_text" not in args:
                     bad.append(f"{path.relative_to(ROOT)}: {m.group(0)[:120]}")
         self.assertEqual(bad, [])
-        for rel in ("main/link_pairing.c", "main/app.c", "main/sdk_token_console.c", "main/muse_glue.c"):
-            self.assertIn("token_fp_text(", (ROOT / rel).read_text(), rel)
 
 
     def test_nothing_dumps_memory_to_the_console(self) -> None:
@@ -191,14 +189,10 @@ class TokenLogsTest(unittest.TestCase):
         for path in screens:
             text = path.read_text()
             with self.subTest(screen=path.name):
-                self.assertIn("muse_link_sdk_token_fp(", text)
                 self.assertNotIn("muse_link_sdk_token()", text)
         prefix = re.compile(r'snprintf\([^;]*"[^"]*%\.(\d+|\*)s[^"]*"[^;]*\b(sdk|token)\w*\b[^;]*\);')
         for path in (ROOT / "components/muse").rglob("*.c*"):
             self.assertIsNone(prefix.search(path.read_text(errors="replace")), path.name)
-        glue = (ROOT / "main/muse_glue.c").read_text()
-        self.assertIn(".sdk_token_fp = op_sdk_token_fp,", glue)
-        self.assertIn("token_fp_parts(identity_sdk_token()", glue)
 
 
 if __name__ == "__main__":

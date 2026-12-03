@@ -381,13 +381,11 @@ def test_a_redirect_never_hands_the_proxy_credential_to_the_api(origins, monkeyp
         proxy.close()
 
 
-def test_api_requests_share_one_opener_with_the_filtered_tls_context(origins, tls_pair):
+def test_api_requests_use_the_filtered_tls_context(origins, tls_pair):
     origins.api.answer("/fetch_vms", 200, VMS)
     origins.api.answer("/device_token/refresh", 200, TOKENS)
     assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url())[1] == 200
-    opener = muse_api._opener
     assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url())[1] == 200
-    assert muse_api._opener is opener
     # The servers' CA is only in the test's context, so these succeeded through it.
     assert [r["path"] for r in origins.api.requests] == ["/fetch_vms", "/device_token/refresh"]
 

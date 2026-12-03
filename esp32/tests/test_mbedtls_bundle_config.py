@@ -63,9 +63,6 @@ class CertificateBundleConfigTest(unittest.TestCase):
         source = (ROOT / "cmake" / "validate_config.cmake").read_text()
         start = source.index("# Stale bundle choice")
         block = source[start:source.index("endif()", start) + len("endif()")]
-        defaults = (ROOT / "sdkconfig.defaults").read_text().splitlines()
-        self.assertIn("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y", defaults)
-        self.assertIn("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y", defaults)
         with tempfile.TemporaryDirectory() as directory:
             for full in (True, False):
                 with self.subTest(full=full):

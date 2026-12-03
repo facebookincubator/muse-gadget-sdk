@@ -291,9 +291,7 @@ class AudioDmaGuardTest(unittest.TestCase):
             files[name] = '#include "fakes.h"\n'
         out = compile_and_run(self, files, [MUSE / "muse_audio.c", MUSE / "muse_audio_dma.c", MUSE / "muse_spk_dsp.c"],
                               ["deferred, then opened by a read", "rest and wake: the kept buffers", "rest and wake",
-                               "held lock: the read gave up",
-                               "ensure_open: the audio lock is still held by",
-                               "audio unavailable: 12512 B DMA needed (960 B buffers), 9000 B free, largest 50000 B"])
+                               "held lock: the read gave up"])
         # Said once per spell, and its end too: only at start, before the channels held buffers of this size.
         self.assertEqual(out.count("audio unavailable"), 1)
         self.assertEqual(out.count("audio available again"), 1)

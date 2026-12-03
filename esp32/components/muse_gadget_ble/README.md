@@ -1488,7 +1488,8 @@ A token refresh never changes it; reset or clear erases it.
   factory-test service doesn't notify the gadget's presses outside its open
   window. Identity and status reads, touch events and coordinates, and the
   writes stay as they are; test, bench and automation builds are unchanged
-  (`tests/test_owner_reads.py` lists every such read).
+  (`test_mg_ble`, `test_factory_test_access` and `tests/test_owner_reads.py`
+  cover them).
 - **Logs** never show a token or K: lengths and the first 4 bytes of a
   token's SHA-256 at most.
 

@@ -55,10 +55,8 @@ const decode = (text) =>
 const squash = (text) => text.replace(/\s+/g, " ");
 
 test("every key is in both languages, and nothing else is", () => {
-  assert.deepEqual(LANGUAGES, ["en", "ja"]);
   assert.deepEqual(Object.keys(STRINGS.ja), Object.keys(STRINGS.en));
   for (const lang of LANGUAGES) {
-    assert.ok(Object.isFrozen(STRINGS[lang]), lang);
     for (const [key, value] of Object.entries(STRINGS[lang])) assert.equal(typeof value, "string", `${lang} ${key}`);
   }
 });

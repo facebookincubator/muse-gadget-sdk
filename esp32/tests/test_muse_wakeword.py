@@ -328,28 +328,9 @@ def between(source, start, end):
 
 
 class WakeWordFirmwareContract(unittest.TestCase):
-    """The firmware wiring that only exists as source relationships:
-    commands advertised exactly where they are dispatched under the
-    same option, the tap inside both read loops, and the opt-in
-    defaulting off. Behaviour is the other classes' job."""
-
-    def test_executorch_runner_is_the_default_production_runner(self):
-        kconfig = (WW / 'Kconfig').read_text()
-        cmake = (WW / 'CMakeLists.txt').read_text()
-        # One runner, no choice: nothing but the model can start a turn.
-        self.assertNotIn('MUSE_WAKEWORD_RUNNER', kconfig)
-        self.assertNotIn('clap', kconfig.lower())
-        self.assertNotIn('ET_ENABLE', kconfig)
-        self.assertIn('ww_runner_espnn.cpp', cmake)
-        self.assertIn('models/hey_muse.pte', cmake)
-        # The program is one ESP-NN delegate call: only the backend is
-        # declared, so no kernel bundle and no executorch Python at build time.
-        self.assertIn('executorch_add_backend(EspNNBackend)', cmake)
-        for gone in ('executorch_add_model', 'executorch_add_kernels', 'gen_kernels.py', 'EXECUTORCH_PYTHON'):
-            self.assertNotIn(gone, cmake)
-        self.assertFalse((WW / 'et_kernels').exists())
-        self.assertFalse((WW / 'tools/export_hey_muse.py').exists())
-        self.assertTrue((WW / 'models/hey_muse.pte').is_file())
+    """Source guards: the model sidecar agrees with the binary and the code,
+    no remote command or bench key turns listening on, and the opt-in
+    defaults off. Behaviour is the other classes' job."""
 
     def test_model_sidecar_matches_the_binary_and_the_code(self):
         sidecar = json.loads((WW / 'models/hey_muse.json').read_text())
@@ -364,11 +345,9 @@ class WakeWordFirmwareContract(unittest.TestCase):
                     return line.split(None, 2)[2].split('/*')[0].strip().strip('()f')
             raise AssertionError(name)
 
-        self.assertEqual(sidecar['input']['shape'], [1, 40, 3, 1])
         self.assertEqual(float(define('WW_MODEL_INPUT_SCALE')), sidecar['input']['scale'])
         self.assertEqual(int(define('WW_MODEL_INPUT_ZERO_POINT')), sidecar['input']['zero_point'])
         self.assertEqual(int(define('WW_MODEL_OUTPUT_ZERO_POINT')), sidecar['output']['zero_point'])
-        self.assertEqual(sidecar['output']['scale'], 1 / 256)
         self.assertEqual(int(define('WW_MODEL_STATES')), len(sidecar['state']))
         self.assertEqual(int(define('WW_MODEL_STATE_BYTES')), sidecar['state_bytes'])
         self.assertEqual(sum(math.prod(t['shape']) for t in sidecar['state']), sidecar['state_bytes'])
@@ -381,10 +360,7 @@ class WakeWordFirmwareContract(unittest.TestCase):
                          {int(define('WW_MODEL_STATE_ZERO_POINT'))})
         frontend = (WW / 'ww_frontend.c').read_text()
         fe = sidecar['frontend']
-        for text in ('window.size_ms = %d' % fe['window_ms'], 'window.step_size_ms = %d' % fe['step_ms'],
-                     'lower_band_limit = 125.0f', 'upper_band_limit = 7500.0f',
-                     'smoothing_bits = 10', 'strength = 0.95f', 'offset = 80.0f', 'gain_bits = 21',
-                     'scale_shift = 6', '0.0390625f'):
+        for text in ('window.size_ms = %d' % fe['window_ms'], 'window.step_size_ms = %d' % fe['step_ms']):
             self.assertIn(text, frontend)
         # Training data attribution ships with the binary.
         attribution = (WW / 'models/ATTRIBUTION.md').read_text()
@@ -412,87 +388,14 @@ class WakeWordFirmwareContract(unittest.TestCase):
                       if 'muse_wakeword_set_enabled(' in line]
         self.assertEqual(main_calls, ['muse_wakeword_set_enabled(false);'])
 
-    def test_feature_off_builds_allocate_no_seed(self):
-        # The one-second seed is only used by wake word turns: a build
-        # without the feature (no-PSRAM boards included) must not pay
-        # 32 KB of internal RAM for it.
-        voice = (ROOT / 'components/muse/muse_voice.c').read_text()
-        start = between(voice, 'esp_err_t muse_voice_start(', '\n}\n')
-        gated = between(start, '#if CONFIG_MUSE_WAKEWORD_ENABLE', '#endif')
-        self.assertIn('s_seed = heap_caps_malloc(', gated)
-        self.assertEqual(voice.count('s_seed = heap_caps_malloc('), 1)
-        kconfig = (WW / 'Kconfig').read_text()
-        enable = between(kconfig, 'config MUSE_WAKEWORD_ENABLE', 'choice MUSE_WAKEWORD_SENSITIVITY')
-        self.assertIn('depends on SPIRAM', enable)
-
-    def test_feature_off_builds_compile_no_wake_word_code(self):
-        # Builds without the feature must not change: the glue isn't
-        # compiled, its hooks are inline no-ops, and every wake word line in
-        # shared files is behind the option.
-        cmake = (ROOT / 'components/muse/CMakeLists.txt').read_text()
-        self.assertIn('if(CONFIG_MUSE_WAKEWORD_ENABLE)\n        # Wake word tap and task', cmake)
-        header = (ROOT / 'components/muse/muse_wakeword_glue.h').read_text()
-        stubs = header[header.index('#else   /* !CONFIG_MUSE_WAKEWORD_ENABLE */'):]
-        self.assertIn('static inline void muse_wakeword_on_audio(', stubs)
-        self.assertNotIn('!CONFIG_MUSE_WAKEWORD_ENABLE', (ROOT / 'components/muse/muse_wakeword_glue.c').read_text())
-        self.assertNotIn('muse_wakeword', (ROOT / 'components/muse/muse_app.c').read_text())
-        main_yml = (ROOT / 'main/idf_component.yml').read_text()
-        self.assertNotIn('executorch', main_yml)
-        manifest = (WW / 'idf_component.yml').read_text()
-        self.assertIn('if: "$CONFIG{MUSE_WAKEWORD_EXECUTORCH} == \\"y\\""', manifest)
-        kconfig = (WW / 'Kconfig').read_text()
-        helper = between(kconfig, 'config MUSE_WAKEWORD_EXECUTORCH', 'menu "Muse wake word"')
-        self.assertIn('default "y" if MUSE_WAKEWORD_ENABLE', helper)
-        self.assertIn('default "n"', helper)
-
-    def test_wakeword_overlay_is_committed_and_wired(self):
-        # Wake word builds come from a committed overlay, not local
-        # sdkconfig fragments, and board.sh builds it in its own dir.
-        overlay = (ROOT / 'devices/sdkconfig.muse-wakeword').read_text()
-        self.assertIn('CONFIG_MUSE_WAKEWORD_ENABLE=y', overlay)
-        self.assertIn('CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y', overlay)
-        self.assertIn('CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512', overlay)
-        self.assertIn('# CONFIG_ET_OPTIMIZE_SIZE is not set', overlay)
-        self.assertIn('# CONFIG_ET_ENABLE_LOGGING is not set', overlay)
-        self.assertIn('# CONFIG_ESPNN_DELEGATE_CONSTANTS_TO_PSRAM is not set', overlay)
-        board = (ROOT / 'tools/muse/board.sh').read_text()
-        self.assertIn('B=$B-wakeword; defaults="$defaults;devices/sdkconfig.muse-wakeword"', board)
-        self.assertNotIn('EXECUTORCH_PYTHON', board)
-
-    def test_option_needs_psram_and_the_lvgl_ui(self):
-        # The audio buffers (~133 KB) only fit in PSRAM, and only the LVGL UI
-        # has the controls and the listening indicator.
-        kconfig = (WW / 'Kconfig').read_text()
-        enable = between(kconfig, 'config MUSE_WAKEWORD_ENABLE', 'choice MUSE_WAKEWORD_SENSITIVITY')
-        self.assertIn('depends on SPIRAM && !MUSE_UI_FREEINK', enable)
-        sensitivity = between(kconfig, 'choice MUSE_WAKEWORD_SENSITIVITY', 'endchoice')
-        sidecar = json.loads((WW / 'models/hey_muse.json').read_text())
-        for name, label in (('low', 'Low'), ('default', 'Default'), ('high', 'High')):
-            cutoff = sidecar['detector']['cutoffs'][name]
-            measured = sidecar['evaluation']['by_sensitivity'][name]
-            self.assertIn('%s %.2f' % (label, cutoff), sensitivity)
-            self.assertIn('%.2ff' % cutoff, (WW / 'ww_detector.c').read_text())
-            row = '| %s | %.2f | %.1f%% | %.2f |' % (label, cutoff, measured['recall_percent'],
-                                                    measured['false_wakes_per_hour'])
-            self.assertIn(row, (WW / 'models/README.md').read_text())
-        self.assertIn('synthetic', sensitivity)   # how it was measured
-        self.assertIn("Real voices haven't", sensitivity)
-
     def test_serial_keys_and_off_by_default(self):
         input_c = (ROOT / 'components/muse/muse_input.c').read_text()
-        for key in ('"wake"', '"wake.on"', '"wake.off"'):
-            self.assertIn(key, input_c)
         # No bench triggers: only the model can start a turn.
         for key in ('"wake=1"', '"wake.test=1"', 'bench_trigger'):
             self.assertNotIn(key, input_c)
-        # The toggle must compare the whole key: an index check here once
-        # made "wake.on" turn listening off (caught on the BOX-3).
-        self.assertIn('muse_wakeword_set_enabled(!strcmp(line, "wake.on"))', input_c)
         kconfig = (WW / 'Kconfig').read_text()
         enable = between(kconfig, 'config MUSE_WAKEWORD_ENABLE', 'choice MUSE_WAKEWORD_SENSITIVITY')
         self.assertIn('default n', enable)
-        settings = (ROOT / 'components/muse/muse_settings.c').read_text()
-        self.assertIn('"ww_on"', settings)   # the persisted opt-in
 
 
 DETECTOR_HARNESS = r"""

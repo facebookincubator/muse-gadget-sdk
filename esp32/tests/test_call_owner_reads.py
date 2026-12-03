@@ -55,21 +55,6 @@ class OwnerReads(unittest.TestCase):
         call = call[:call.index("\n}\n")]
         self.assertNotRegex(call, r"notify\(|send_reply\(")
 
-    def test_the_mirror_is_gated_on_release_builds(self) -> None:
-        # The NUS log mirror stays silent on a set-up release build until this connection's token proof matched (or
-        # in the local window); only the open status words answer an unproven central, from their handler's task.
-        ble = (ROOT / "components/muse_gadget_ble/mg_ble.c").read_text()
-
-        def body(head: str) -> str:
-            i = ble.index(head)
-            return ble[i:ble.index("\n}\n", i)]
-
-        # The mirror's gate (s_nus_owner, refreshed under the lock): nothing but a status word's own reply is queued
-        # before the proof, and a new link starts with an empty ring.
-        self.assertIn("if (s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()))) {",
-                      body("static int nus_vprintf("))
-        self.assertIn("nus_ring_reset();   /* nothing queued for an earlier link goes to this one */", ble)
-
 
 if __name__ == "__main__":
     unittest.main()

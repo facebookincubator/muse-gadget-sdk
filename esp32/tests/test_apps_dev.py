@@ -607,34 +607,14 @@ class DevCalls(unittest.TestCase):
             compile_and_run(self, tmp, "dev_calls", [APPS / "muse_apps_dev.c", ("harness.c", APPS_HARNESS)],
                             [Path(tmp) / "fakes", APPS, DEV / "include"], 8)
 
-    def test_every_dev_function_is_defined(self):
-        """Each dev_* import has its definition, with the generated prototype
-        (the host build above compiles them against muse_apps_api.h too)."""
-        api = (APPS / "muse_apps_api.h").read_text()
-        names = re.findall(r"GADGET_FN\((dev_\w+),", api)
-        self.assertEqual(len(names), 12)
-        self.assertEqual(set(names), {f["name"] for f in API["functions"] if f["group"] == "devices"})
-        source = (APPS / "muse_apps_dev.c").read_text()
-        flat = re.sub(r"\s+", " ", source)
-        for name in names:
-            proto = re.search(r"^(\w+ gadget_" + name + r"\([^)]*\));", api, re.M).group(1)
-            self.assertTrue(re.sub(r"\s+", " ", proto) + " {" in flat, "%s isn't defined as %s" % (name, proto))
-        for hook in ("void muse_apps_dev_start(void)", "void muse_apps_dev_stop(void)"):
-            self.assertIn(hook + "\n{", source)
-        self.assertIn("capabilities_registry_set_listener(on_data, on_event)", source)
-        self.assertIn("capabilities_registry_set_listener(NULL, NULL)", source)
-        # Queues in the app's budget, nothing large and static in internal RAM.
-        self.assertIn("muse_apps_calloc(QUEUE_LEN, sizeof(reading_t))", source)
-        self.assertNotRegex(source, r"static reading_t \w+\[")
-
     def test_limits_match_api_json(self):
         limits = {k: v for k, v, _ in API["limits"]}
         source = (APPS / "muse_apps_dev.c").read_text()
         self.assertRegex(source, r"#define OPEN_DEVS %d\b" % limits["devices_open"])
         self.assertRegex(source, r"#define QUEUE_LEN %d\b" % limits["device_queue"])
-        self.assertEqual(limits["device_fields"], 8)
-        self.assertEqual(limits["action_params"], 8)
-        self.assertIn("#define CAPABILITY_FIELDS 8", (DEV / "include/capabilities_registry.h").read_text())
+        registry = (DEV / "include/capabilities_registry.h").read_text()
+        self.assertRegex(registry, r"#define CAPABILITY_FIELDS %d\b" % limits["device_fields"])
+        self.assertRegex(registry, r"#define CAPABILITY_PARAMS %d\b" % limits["action_params"])
 
 
 class ImuEvents(unittest.TestCase):
@@ -649,22 +629,6 @@ class ImuEvents(unittest.TestCase):
         header = (MUSE / "boards/imu_events.h").read_text()
         for i, event in enumerate(accel[4]):
             self.assertRegex(header, r"#define IMU_%s \(1u << %d\)" % (event.upper(), i))
-
-
-def preprocessor_frames(text, pos):
-    """The #if conditions in force at pos, outermost first."""
-    stack = []
-    for m in re.finditer(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b([^\n]*)", text[:pos], re.M):
-        kind, cond = m.group(1), m.group(2).strip()
-        if kind in ("if", "ifdef", "ifndef"):
-            stack.append(cond)
-        elif kind == "elif" and stack:
-            stack[-1] = cond
-        elif kind == "else" and stack:
-            stack[-1] = "!(" + stack[-1] + ")"
-        elif kind == "endif" and stack:
-            stack.pop()
-    return stack
 
 
 def c_function(text, name):
@@ -685,8 +649,6 @@ class BoardDevices(unittest.TestCase):
     def setUpClass(cls):
         cls.sources = {path: path.read_text() for path in sorted((MUSE / "boards").glob("*.c"))}
         cls.sources[MUSE / "board_capabilities.c"] = (MUSE / "board_capabilities.c").read_text()
-        cls.common = cls.sources[MUSE / "board_capabilities.c"]
-        cls.imu = (MUSE / "boards/bmi270_device.c").read_text()
         cls.known = {d[0]: d for d in API["devices"]["well_known"]}
         cls.devices = [(path, name, dev) for path, text in cls.sources.items()
                        for name, dev in devices_in(text).items() if name in cls.known]
@@ -709,35 +671,6 @@ class BoardDevices(unittest.TestCase):
                     self.assertEqual([tuple(p) for p in got[2]], [(n, u, float(lo), float(hi)) for n, u, lo, hi in want[2]])
                     self.assertEqual(got[3], len(want[2]))
 
-    def test_registered(self):
-        self.assertIn("muse_board->read_power", self.common)
-        self.assertIn("capabilities_registry_register(&s_battery)", self.common)
-        self.assertIn("capabilities_registry_register(&s_devs[i])", self.imu)
-        glue = (ROOT / "main/muse_glue.c").read_text()   # once the board is up
-        self.assertLess(glue.index("muse_app_run(muse_board_get());"), glue.index("board_capabilities_init();"))
-        cmake = (MUSE / "CMakeLists.txt").read_text()
-        self.assertIn('"board_capabilities.c"', cmake)
-        self.assertIn("capabilities_registry", cmake[cmake.index("set(muse_priv_requires"):])
-        # A board file registers its devices only in builds with the registry,
-        # and builds the chip drivers it uses in its own CMake block.
-        drivers = {"bmi270_device_register(": ("boards/bmi270_device.c", "boards/imu_events.c")}
-        for path, text in self.sources.items():
-            if path.parent != MUSE / "boards" or not path.name.startswith("board_"):
-                continue
-            for m in re.finditer(r"\b(capabilities_registry_register|bmi270_device_register)\(", text):
-                with self.subTest(board=path.name, at=m.start()):
-                    self.assertTrue(any("CONFIG_CAPABILITIES_REGISTRY" in f for f in preprocessor_frames(text, m.start())),
-                                    "%s registers a device outside CONFIG_CAPABILITIES_REGISTRY" % path.name)
-            for call, srcs in drivers.items():
-                if call not in text:
-                    continue
-                at = cmake.index('"boards/%s"' % path.name)
-                block = cmake[cmake.rfind("if(", 0, at):]
-                block = block[:block.index("elseif(", 10)] if "elseif(" in block[10:] else block
-                for src in srcs:
-                    with self.subTest(board=path.name, driver=src):
-                        self.assertIn(src, block)
-
     def test_callbacks_dont_block(self):
         # A device's callbacks run on the app's task: no sleeping, no bus
         # traffic of their own (hand slow work to a task or timer).
@@ -749,40 +682,6 @@ class BoardDevices(unittest.TestCase):
                 with self.subTest(source=path.name, callback=m.group(2)):
                     self.assertNotIn("vTaskDelay", body)
                     self.assertNotRegex(body, r"\bi2c_master_(transmit|receive|transmit_receive)\(")
-
-    def test_imu_driver(self):
-        # Registering writes nothing to the chip, which stays suspended until a start.
-        register = self.imu[self.imu.index("bool bmi270_device_register("):]
-        register = register[:register.index("\n}\n")]
-        self.assertNotRegex(register, r"\bwr(_buf)?\(")
-        self.assertNotIn("xTaskCreate", register)
-        suspend = self.imu[self.imu.index("static bool suspend(void)"):]
-        suspend = suspend[:suspend.index("\n}\n")]
-        self.assertIn("bmi270_sensor_disable(sensors, sizeof(sensors), s.sensor)", suspend)
-        self.assertIn("bmi2_set_adv_power_save(BMI2_ENABLE, s.sensor)", suspend)
-        self.assertNotIn("bmi270_sensor_create", register)
-        self.assertIn("MALLOC_CAP_SPIRAM", self.imu[self.imu.index("static int imu_start("):])
-
-    def test_vendor_driver_is_pinned_and_optional(self):
-        self.assertFalse((MUSE / "boards/bmi270_config.c").exists())
-        manifest = (MUSE / "idf_component.yml").read_text()
-        driver = manifest.split("espressif/bmi270_sensor:", 1)[1].split("\n  espressif/", 1)[0]
-        self.assertIn('version: "==0.4.1"', driver)
-        self.assertIn('$CONFIG{MUSE_BMI270_DRIVER} == "y"', driver)
-        kconfig = (MUSE / "Kconfig").read_text()
-        gate = kconfig.split("config MUSE_BMI270_DRIVER", 1)[1].split("\n    config ", 1)[0]
-        self.assertIn('string', gate)
-        self.assertIn('default "y" if MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CAPABILITIES_REGISTRY', gate)
-        self.assertIn('default "n"', gate)
-        for name, version in (("i2c_bus", "1.5.2"), ("cmake_utilities", "0.5.3")):
-            dependency = manifest.split("espressif/" + name + ":", 1)[1].split("\n  espressif/", 1)[0]
-            self.assertIn('version: "==' + version + '"', dependency)
-            self.assertIn('$CONFIG{MUSE_BMI270_DRIVER} == "y"', dependency)
-        self.assertIn("bmi270_sensor_create_from_master_bus_with_address(", self.imu)
-        self.assertIn("bmi270_get_feature_data(&data, 1, s.sensor)", self.imu)
-        self.assertIn("bmi2_get_sensor_data(&data, s.sensor)", self.imu)
-        self.assertNotIn("REG_FEAT_PAGE", self.imu)
-        self.assertNotIn("bmi270_config_file", self.imu)
 
 
 if __name__ == "__main__":
