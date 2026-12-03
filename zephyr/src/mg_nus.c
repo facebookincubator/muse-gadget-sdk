@@ -429,9 +429,7 @@ static void run_cmd(const char *cmd)
 		reply("%s", cmd);
 	} else if (strcmp(cmd, "pair confirm") == 0) {
 		/* The bench console's >pair.confirm, for boards without one. */
-		bool confirmed = mg_setup_confirm_pending() && mg_setup_button(false);
-
-		reply("pair confirm %s", confirmed ? "confirmed" : "none");
+		reply("pair confirm %s", mg_setup_bench_press());
 	} else if (strcmp(cmd, "safe next") == 0 || strcmp(cmd, "reset next") == 0) {
 		/* SAFE (reason bench) or the setup reset hold at the next boot,
 		 * as the button's boot hold would; restarts now. */
