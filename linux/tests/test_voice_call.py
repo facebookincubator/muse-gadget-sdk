@@ -70,8 +70,13 @@ async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="homelink
     frame = await vm.next_frame()
     assert frame.stream_id == request.stream_id and not frame.value.end_body
     start = json.loads(frame.value.data)
-    assert start["device"] == "mcu-wearable"
-    assert start["device_id"] == device_id
+    # The whole record: no device class, so Muse keeps a call's opening (#344).
+    expected = {"type": "hatch.voice.call.start", "call_id": start["call_id"],
+                "device_id": device_id, "call_media_type": "audio",
+                "proactive_greeting_enabled": False}
+    if "thread_id" in start:
+        expected["thread_id"] = start["thread_id"]
+    assert start == expected
     assert parse_qs(urlsplit(request.value.path).query) == {"call_id": [start["call_id"]]}
     assert start["type"] == "hatch.voice.call.start"
     offer = await next_event(vm)
