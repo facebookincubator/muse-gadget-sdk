@@ -54,6 +54,8 @@ bool mg_tp_change_data_type(uint8_t type);
 /* A client write on Data (plaintext, or opened from Encrypted Data). */
 void mg_tp_data_rx(const uint8_t *buf, size_t len);
 bool mg_tp_running(void);
+/* A send test is running: it has the Data notifications. */
+bool mg_tp_sending(void);
 /* Disconnected: stop without a report. */
 void mg_tp_reset(void);
 void mg_tp_init(void);

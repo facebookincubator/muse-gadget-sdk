@@ -26,6 +26,7 @@ place.
 |---|---|
 | [`mgcommands.h`](mgcommands.h) | The musegadgets BLE protocol: advertising, the GATT service (Control and Data), the required standard services (Battery, Device Information, Nordic UART), commands, push-to-talk, audio formats and playback, video, UI and still image streams, UI input, the token proof, recovery mode, the device session (the gadget's own VM session through the phone), the clock, haptics, link modes, offline clips and the legacy skills. |
 | [`UI.md`](UI.md) | UI streaming: a phone's screen or a web page on a gadget at the panel's own size, frames only on change with progressive refinement, the square-to-disc warp, and the gadget's touch back (touch events and HID over GATT). |
+| [`PIXEL_AVATAR.md`](PIXEL_AVATAR.md) | The pixel avatar pack (MSPIX01): its binary layout and bounds, the compiler's inputs and outputs, and how a gadget binds, installs and restores a pack. |
 | [`VIDEO.md`](VIDEO.md) | Video from a phone to a gadget's display: the frame format both transports share, the Wi-Fi protocol, the encoder settings (round-display mask, intra refresh, prebuilt clips), the decoder's optimizations, measured numbers, and video over this protocol (mg_command_stream_video). |
 | [`test-vectors/mg-token-proof-v1.json`](test-vectors/mg-token-proof-v1.json) | Token proof vectors, from [`test-vectors/mg_token_proof_ref.py`](test-vectors/mg_token_proof_ref.py) (Python standard library only; run it to check the file). |
 | [`test-vectors/mg-session-v1.json`](test-vectors/mg-session-v1.json) | Device session exchanges byte for byte, from [`test-vectors/mg_session_ref.py`](test-vectors/mg_session_ref.py), a reference device in Python. |
@@ -131,8 +132,10 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   `device_family: "gadget"` (link.register), and so does the Linux client:
   every ESP32 build, the Home Link builds without BLE gadget audio, the
   Wi-Fi-only builds and the C5 DevKitC-1 build included. Only firmware Muse
-  ships for its own Home Link products, which isn't built from this SDK (no
-  capability bit 1, not a `MuseGadget-*` device), registers `"link"`. A set-up device keeps its node id (Node ids,
+  ships for its own Home Link products (no capability bit 1, not a
+  `MuseGadget-*` device) registers `"link"`; built on this SDK, it names
+  that family with `MUSE_DEVICE_FAMILY` (ESP32
+  `docs/product-integration.md`), which no build of the SDK itself sets. A set-up device keeps its node id (Node ids,
   below). `model_id` is the board's own lowercase id on every build (ESP32
   `CONFIG_MUSE_DEVICE_MODEL_ID` from the board's overlay; `DEVICE.md`). A
   catalog product code appears only in the advertised name, never as the

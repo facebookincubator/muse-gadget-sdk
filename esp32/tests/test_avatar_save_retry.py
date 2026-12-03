@@ -98,6 +98,10 @@ static void *heap_caps_calloc(size_t n, size_t size, unsigned caps) { (void)caps
 static void heap_caps_free(void *p) { free(p); }
 void *muse_webp_malloc(size_t n) { return malloc(n); }
 void muse_webp_free(void *p) { free(p); }
+size_t avatar_webp_peak_bytes(void) { return 0; }
+static void *request_alloc(size_t n) { return malloc(n); }
+#define AVATAR_WORKSPACE (16u * 1024u)
+static size_t allocation_budget(size_t pending) { (void)pending; return AVATAR_PEAK; }
 static char vm_revision[32] = "100";
 static bool vm_304;
 static uint16_t vm_pixel = 0x1234;
@@ -114,8 +118,9 @@ static avatar_response_t *get(const char *path, const char *const *headers, size
 }
 void avatar_request_release(avatar_response_t *r) { if (r) { free(r->body); free(r); } }
 static uint8_t *fetch_webp(const char *path, const char *known, char etag[96], bool *unchanged, bool *pending,
-                           unsigned *retry_after, unsigned generation, size_t *len) {
+                           unsigned *retry_after, unsigned generation, size_t *len, size_t *budget) {
     (void)path, (void)pending, (void)retry_after, (void)generation;
+    *budget = AVATAR_PEAK;
     if (vm_304 && known[0]) { *unchanged = true; return NULL; }
     strcpy(etag, "\"still-1\"");
     *len = 16;
@@ -375,7 +380,7 @@ class AvatarSaveRetry(unittest.TestCase):
             "static int cache_loadable(", "static bool cache_load(", "static bool cache_proceed(",
             "static bool cache_there(", "static bool cache_opens(", "static void cached_identity(",
             "static bool cache_write(", "static bool cache_save(", "static bool cache_retry(",
-            "static bool sync_once("))
+            "static int decode_still(", "static bool sync_once("))
         cjson = require_cjson(cjson_dir()) / "cJSON.c"
         cls.tmp = tempfile.TemporaryDirectory()
         stage = Path(cls.tmp.name)

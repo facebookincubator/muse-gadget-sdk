@@ -892,7 +892,7 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn('nvs_get_u8(s_nvs, "apps_on", &b)', settings)
         self.assertIn("static bool s_apps_on;", settings)
         self.assertIn('save_u8("apps_on", on);', function(settings, "void muse_settings_set_apps_on("))
-        self.assertIn("esp_restart();", function(settings, "void muse_settings_set_apps_on("))
+        self.assertIn("muse_restart_soon(MUSE_RESTART_OTHER);", function(settings, "void muse_settings_set_apps_on("))
         apps = read("components/muse_apps/muse_apps.c")
         self.assertIn("if (!muse_settings_apps_on()) {", function(apps, "void muse_apps_advertise(")[:120])
         command = function(apps, "cJSON *muse_apps_command(")
@@ -946,6 +946,10 @@ class WasmAppsTest(unittest.TestCase):
         what the VM has, even when a failed save had another queued behind it."""
         files = read("components/muse_apps/muse_apps_files.c")
         self.assertIn("sizes_saved(j->gen, j->name, ok, j->data_len);", function(files, "static void save_run("))
+        # Rechecked on the worker, after the loads and saves queued before it have counted.
+        run = function(files, "static void save_run(")
+        self.assertLess(run.index("if (!sizes_room(j->gen, j->name, j->data_len)) {"),
+                        run.index("muse_apps_vm_fetch(&f)"))
         self.assertIn("sizes_saved(j->gen, j->name, false, 0);", function(files, "static void save_drop("))
         self.assertIn("e->saved = ok ? (uint32_t)len : e->saved;", function(files, "static void sizes_saved("))
         self.assertIn("e->size = e->saved;", function(files, "static void sizes_settle("))
@@ -959,7 +963,7 @@ class WasmAppsTest(unittest.TestCase):
         self.assertNotIn("sizes_saved(", save)
         # A stopped app's saves and loads still out don't count for the next one.
         self.assertIn("s_sizes_gen++;", function(files, "void muse_apps_files_stop("))
-        for f in ("static void sizes_saved(", "static void sizes_note("):
+        for f in ("static void sizes_saved(", "static bool sizes_note("):
             self.assertIn("gen == s_sizes_gen ?", function(files, f))
 
     def test_one_button_doing_both_is_one_button(self):

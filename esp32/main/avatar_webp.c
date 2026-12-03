@@ -19,22 +19,34 @@
 
 typedef union { max_align_t alignment; size_t bytes; } allocation_t;
 static atomic_size_t s_live, s_peak;
+static atomic_bool s_refused;   /* an allocation refused since the decode began */
 static size_t s_limit;
 size_t avatar_webp_live_bytes(void) { return atomic_load(&s_live); }
+size_t avatar_webp_peak_bytes(void) { return atomic_load(&s_peak); }
+size_t muse_webp_size(const void *p) { return p ? ((const allocation_t *)p - 1)->bytes : 0; }
 void avatar_webp_set_budget(size_t bytes) { s_limit = bytes; }
 
 void *muse_webp_malloc(size_t bytes) {
     if (!bytes || bytes > SIZE_MAX - sizeof(allocation_t)) return NULL;
     size_t need = bytes + sizeof(allocation_t), used = atomic_load(&s_live);
     do {
-        if (used > s_limit || need > s_limit - used) return NULL;
+        if (used > s_limit || need > s_limit - used) { atomic_store(&s_refused, true); return NULL; }
     } while (!atomic_compare_exchange_weak(&s_live, &used, used + need));
 #ifdef ESP_PLATFORM
+    size_t available = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    if (available <= AVATAR_WEBP_RESERVE_BYTES || need > available - AVATAR_WEBP_RESERVE_BYTES) {
+        atomic_fetch_sub(&s_live, need); atomic_store(&s_refused, true); return NULL;
+    }
     allocation_t *a = heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Other tasks may consume PSRAM after admission. Give this allocation
+     * back rather than taking the reserve; callers retain/retry old content. */
+    if (a && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AVATAR_WEBP_RESERVE_BYTES) {
+        heap_caps_free(a); a = NULL;
+    }
 #else
     allocation_t *a = malloc(need);
 #endif
-    if (!a) { atomic_fetch_sub(&s_live, need); return NULL; }
+    if (!a) { atomic_fetch_sub(&s_live, need); atomic_store(&s_refused, true); return NULL; }
     a->bytes = need;
     size_t peak = atomic_load(&s_peak);
     while (peak < used + need && !atomic_compare_exchange_weak(&s_peak, &peak, used + need)) {}
@@ -50,7 +62,11 @@ void muse_webp_free(void *p) {
     if (!p) return;
     allocation_t *a = (allocation_t *)p - 1;
     atomic_fetch_sub(&s_live, a->bytes);
+#ifdef ESP_PLATFORM
+    heap_caps_free(a);
+#else
     free(a);
+#endif
 }
 
 bool avatar_webp_decode(const uint8_t *bytes, size_t len, int max_edge,
@@ -72,6 +88,7 @@ bool avatar_webp_decode(const uint8_t *bytes, size_t len, int max_edge,
     size_t bpp = cfg.input.has_alpha ? 4 : 2;
     s_limit = budget;
     atomic_store(&s_peak, atomic_load(&s_live));
+    atomic_store(&s_refused, false);
     uint8_t *pixels = muse_webp_malloc((size_t)w * h * bpp);
     if (!pixels) { out->error = "no_memory"; return false; }
     cfg.options.use_scaling = 1;
@@ -89,7 +106,8 @@ bool avatar_webp_decode(const uint8_t *bytes, size_t len, int max_edge,
     out->peak_bytes = atomic_load(&s_peak);
     if (status != VP8_STATUS_OK) {
         muse_webp_free(pixels);
-        out->error = status == VP8_STATUS_OUT_OF_MEMORY ? "no_memory" : "decode_failed";
+        /* libwebp reports some refused allocations (the lossy rescaler's) as USER_ABORT. */
+        out->error = status == VP8_STATUS_OUT_OF_MEMORY || atomic_load(&s_refused) ? "no_memory" : "decode_failed";
         return false;
     }
     if (cfg.input.has_alpha) {

@@ -134,6 +134,56 @@ class VersionCmakeTest(unittest.TestCase):
         self.assertEqual(out, "WC6")   # a build directory's own config wins
 
 
+class ProjectVersionTest(unittest.TestCase):
+    """muse_version_setup() in a project: the SDK's own, or one that includes it."""
+
+    def setUp(self) -> None:
+        if shutil.which("cmake") is None or shutil.which("git") is None:
+            self.skipTest("cmake or git unavailable")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.sdk = Path(self.tmp.name) / "sdk"
+        self.sdk.mkdir()
+        (self.sdk / "version.txt").write_text("1.2.3\n")
+        for args in (["init", "-q"], ["add", "."],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init"]):
+            subprocess.run(["git", "-C", str(self.sdk), *args], check=True)
+        self.sha = subprocess.run(["git", "-C", str(self.sdk), "rev-parse", "--short=8", "HEAD"], check=True,
+                                  text=True, stdout=subprocess.PIPE).stdout.strip()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def project_version(self, source: Path, *defines: str) -> str:
+        """PROJECT_VER after the SDK's setup, or "" when it's left to ESP-IDF."""
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.16)\n"
+            "project(probe NONE)\n"
+            f'set(GADGET_SOURCE_DIR "{self.sdk}")\n'
+            f'include("{ROOT / "cmake" / "version.cmake"}")\n'
+            "muse_version_setup()\n"
+            'file(WRITE "${CMAKE_BINARY_DIR}/ver.txt" "${PROJECT_VER}")\n')
+        build = Path(self.tmp.name) / f"build-{source.name}-{len(defines)}"
+        proc = subprocess.run(["cmake", "-S", str(source), "-B", str(build), *defines], text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return (build / "ver.txt").read_text()
+
+    def test_the_sdks_own_build_carries_its_commit(self) -> None:
+        self.assertEqual(self.project_version(self.sdk), f"1.2.3+g{self.sha}")
+
+    def test_a_product_keeps_its_own_version_txt(self) -> None:
+        product = Path(self.tmp.name) / "product"
+        product.mkdir()
+        (product / "version.txt").write_text("4.5.6\n")
+        self.assertEqual(self.project_version(product), "")   # ESP-IDF reads 4.5.6 itself
+        self.assertEqual(self.project_version(product, "-DPROJECT_VER=7.8.9"), "7.8.9")
+
+    def test_a_product_without_one_takes_the_sdks(self) -> None:
+        product = Path(self.tmp.name) / "bare"
+        product.mkdir()
+        self.assertEqual(self.project_version(product), f"1.2.3+g{self.sha}")
+
+
 class OtaVersionGateTest(unittest.TestCase):
     def test_gate(self) -> None:
         cc = shlex.split(os.environ.get("CC", "cc"))

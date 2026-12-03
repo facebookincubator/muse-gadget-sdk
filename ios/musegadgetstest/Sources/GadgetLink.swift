@@ -82,6 +82,23 @@ enum Mg {
     static func u32(_ b: [UInt8], _ o: Int) -> Int64 {
         Int64(b[o]) | Int64(b[o + 1]) << 8 | Int64(b[o + 2]) << 16 | Int64(b[o + 3]) << 24
     }
+
+    /* device_action throughput_test (mgcommands.h, Throughput test) */
+    static let deviceActionThroughputTest: UInt8 = 11
+    static let typeThroughputTest: UInt8 = 20
+
+    /* A throughput test packet of n bytes (4 or more), as the firmware makes them: the sequence (uint32 LE),
+     * then (seq + i) & 0xFF at byte i. */
+    static func benchPacket(_ seq: Int, _ n: Int) -> Data {
+        Data((0..<n).map { i in UInt8(truncatingIfNeeded: i < 4 ? seq >> (8 * i) : seq + i) })
+    }
+
+    /* The gadget's report at the end of a throughput test ([device_action, throughput_test, stop] then bytes,
+     * packets, ms and gaps as uint32 LE: 19 bytes): [bytes, packets, ms, gaps], or nil for any other message. */
+    static func benchReport(_ v: [UInt8]) -> [Int64]? {
+        guard v.count >= 19, v[0] == cmdDeviceAction, v[1] == deviceActionThroughputTest, v[2] == 0 else { return nil }
+        return [u32(v, 3), u32(v, 7), u32(v, 11), u32(v, 15)]
+    }
 }
 
 /*
@@ -135,6 +152,9 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
      * the gadget shows video (one without video never reports capabilities). */
     var benchSecs = 0
     private var benchOn = false, benchRefused = false   /* a test running; the gadget refused its start (under lock) */
+    private var benchRuns = 0, benchRun = 0   /* bench runs started; the one taking the gadget's report, 0 none (under lock) */
+    private var benchGotReport: [Int64]? = nil   /* the gadget's report of that run (under lock) */
+    private static let benchReportWaitMs: Int64 = 3000   /* after the phone's last write */
     private var maxAhead: Int64 = 16384
     private var bufferSize: Int64 = 65536
     private var lastRecv: Int64 = -1, lastRecvMs: Int64 = 0
@@ -769,9 +789,18 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
             }
             return
         }
-        if cmd == 30 && v.count >= 19 && v[1] == 11 {
-            let bytes = Mg.u32(v, 3), packets = Mg.u32(v, 7), ms = Mg.u32(v, 11), gaps = Mg.u32(v, 15)
-            mlog("bench: gadget got \(bytes) bytes, \(packets) packets in \(ms) ms = \(bytes * 8 / max(1, ms)) kb/s, gaps \(gaps)")
+        if let tp = Mg.benchReport(v) {
+            lock.lock()
+            let waiting = benchRun != 0
+            if waiting {
+                benchGotReport = tp
+                lock.broadcast()
+            }
+            lock.unlock()
+            if !waiting {
+                mlog("bench: " + Self.benchGot(tp))   /* a test the bench isn't waiting for */
+            }
+            return
         }
         if cmd == Mg.cmdStreamAudio && v.count >= 2 {
             if v[1] == 5 && v.count >= 10 {
@@ -1094,16 +1123,24 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         Thread.detachNewThread { [self] in
             Thread.sleep(forTimeInterval: 1.5)
             lock.lock()
-            let per0 = per, control0 = control, data0 = data, same = epoch == ep
+            let per0 = per, control0 = control, data0 = data
+            let same = epoch == ep && per0 != nil && control0 != nil && data0 != nil
+            benchRuns += 1
+            let run = benchRuns
             if same {
                 benchOn = true
                 benchRefused = false
+                benchRun = run
+                benchGotReport = nil
             }
             lock.unlock()
             guard same, let p = per0, let c = control0, let d = data0 else { return }
             defer {
                 lock.lock()
                 benchOn = false
+                if benchRun == run {   /* a later run on a new connection has its own */
+                    benchRun = 0
+                }
                 lock.unlock()
             }
             func refused() -> Bool {
@@ -1112,28 +1149,40 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
                 return benchRefused
             }
             let n = max(4, min(writeMax, p.maximumWriteValueLength(for: .withoutResponse)))   /* the sequence number */
-            let start = Data([Mg.cmdDeviceAction, 11, 2, UInt8(secs & 0xff), UInt8((secs >> 8) & 0xff)])
-            guard writeData(p, c, start, epoch: ep), writeData(p, c, Data([Mg.cmdChangeDataType, 20]), epoch: ep) else {
+            let start = Data([Mg.cmdDeviceAction, Mg.deviceActionThroughputTest, 2, UInt8(secs & 0xff),
+                              UInt8((secs >> 8) & 0xff)])
+            let select = Data([Mg.cmdChangeDataType, Mg.typeThroughputTest])
+            guard writeData(p, c, start, epoch: ep), writeData(p, c, select, epoch: ep) else {
                 mlog("bench: the start wasn't written")
                 return
             }
             let t0 = nowMs(), end = t0 + Int64(secs) * 1000
             var bytes = 0, seq = 0
             while nowMs() < end && !refused() {
-                var b = Data(count: n)
-                for i in 0..<n {
-                    b[i] = i < 4 ? UInt8((seq >> (8 * i)) & 0xff) : UInt8((seq + i - 4) & 0xff)
-                }
-                if !writeData(p, d, b, epoch: ep) {
+                if !writeData(p, d, Mg.benchPacket(seq, n), epoch: ep) {
                     break
                 }
                 bytes += n
                 seq += 1
             }
             let ms = nowMs() - t0
-            mlog(refused() ? "bench: the gadget refused the test (busy)"
-                 : "bench: phone wrote \(bytes) bytes in \(ms) ms = \(Int64(bytes) * 8 / max(1, ms)) kb/s")
+            if refused() {
+                mlog("bench: the gadget refused the test (busy)")
+                return
+            }
+            /* The gadget reports once its own clock runs out. */
+            let until = Date(timeIntervalSinceNow: Double(Self.benchReportWaitMs) / 1000)
+            lock.lock()
+            while benchGotReport == nil && benchRun == run && epoch == ep && lock.wait(until: until) {}
+            let got = benchRun == run ? benchGotReport : nil
+            lock.unlock()
+            mlog("bench: phone wrote \(bytes) bytes in \(ms) ms = \(Int64(bytes) * 8 / max(1, ms)) kb/s; "
+                 + (got.map(Self.benchGot) ?? "no report from the gadget"))
         }
+    }
+
+    private static func benchGot(_ r: [Int64]) -> String {
+        "gadget got \(r[0]) bytes, \(r[1]) packets in \(r[2]) ms = \(r[0] * 8 / max(1, r[2])) kb/s, gaps \(r[3])"
     }
 
     /* bands: horizontal bands, each its own stream (VP_TILES); vp8: VP8 (data type 25), else H.264. */
