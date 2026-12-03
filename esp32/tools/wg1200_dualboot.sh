@@ -30,15 +30,16 @@
 #   - otadata         (0x013000, 8 KB)   - boot selector (ota_1 <-> ota_0/factory)
 #   - ota_1           (0x820000, 4 MB)   - Muse Gadget firmware
 #
-# Before its first write, every command reads the unit's partition table and
-# stops unless it is the stock WG1200 table, or that table with muse_nvs.
+# Every command that writes to the unit (and backup, before it saves anything)
+# first reads its partition table and stops unless it is the stock WG1200
+# table, or that table with muse_nvs.
 
 set -euo pipefail
 umask 077   # backups hold the unit's certificate, NVS and NVS key: private
 
 CMD=${1:-help}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-CHECKOUT=$(cd "$ROOT/.." && pwd -P)
+CHECKOUT=$(cd -P "$ROOT/.." && pwd)
 # board.sh's build directory for the options set (MUSE_BENCH=1: the -bench one).
 BUILD_DIR=${BUILD_DIR:-$("$ROOT/tools/muse/board.sh" dir wg1200)}
 BACKUP_DIR=${BACKUP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/muse-gadgets/wg1200-backups}
@@ -78,10 +79,63 @@ check_build_dir() {
     fi
 }
 
+# Whether the partition table in file $1 is partitions_wg1200_dualboot.csv's:
+# with $2 = installed only the whole dual-boot table, otherwise also the stock
+# WG1200 table (the CSV without muse_nvs). Entries are compared whole, flags
+# included, in any order. On a mismatch it prints what it found.
+table_matches() {
+    python3 - "$1" "$ROOT/partitions_wg1200_dualboot.csv" "$2" << 'PY'
+import hashlib, struct, sys
+
+TYPES = {"app": 0x00, "data": 0x01}
+SUBTYPES = {
+    0x00: {"factory": 0x00, "test": 0x20, **{f"ota_{n}": 0x10 + n for n in range(16)}},
+    0x01: {"ota": 0x00, "phy": 0x01, "nvs": 0x02, "coredump": 0x03, "nvs_keys": 0x04,
+           "efuse": 0x05, "undefined": 0x06, "fat": 0x81, "spiffs": 0x82, "littlefs": 0x83},
+}
+FLAGS = {"encrypted": 1, "readonly": 2}
+
+def number(text):
+    scale = {"K": 1 << 10, "M": 1 << 20}.get(text[-1:].upper(), 1)
+    return int(text[:-1] if scale > 1 else text, 0) * scale
+
+layout = []   # (label, type, subtype, offset, size, flags), as gen_esp32part writes them
+for line in open(sys.argv[2]):
+    fields = [f.strip() for f in line.split("#", 1)[0].split(",")] + [""]
+    if len(fields) < 6:
+        continue
+    label, ptype, subtype, offset, size, flags = fields[:6]
+    ptype = TYPES[ptype] if ptype in TYPES else number(ptype)
+    names = SUBTYPES.get(ptype, {})
+    subtype = names[subtype] if subtype in names else number(subtype or "0x06")   # blank: undefined
+    flags = sum(FLAGS[f.strip()] for f in flags.split(":") if f.strip())
+    layout.append((label, ptype, subtype, number(offset), number(size), flags))
+
+table = open(sys.argv[1], "rb").read()
+found, md5, entry = [], hashlib.md5(), b""
+for at in range(0, len(table), 32):
+    entry = table[at:at + 32]
+    if entry[:2] == b"\xaa\x50":
+        ptype, subtype, offset, size = struct.unpack_from("<BBII", entry, 2)
+        label = entry[12:28].split(b"\0", 1)[0].decode("ascii", "replace")
+        found.append((label, ptype, subtype, offset, size, struct.unpack_from("<I", entry, 28)[0]))
+        md5.update(entry)
+    elif entry[:2] == b"\xeb\xeb" and entry[16:] == md5.digest():
+        continue
+    else:
+        break   # the 0xFF end, or not a partition table
+
+wanted = [layout] if sys.argv[3] == "installed" else [[p for p in layout if p[0] != "muse_nvs"], layout]
+if entry != b"\xff" * 32 or sorted(found) not in [sorted(w) for w in wanted]:
+    shown = ", ".join(f"{p[0]} {p[3]:#x}+{p[4]:#x}" for p in found) if entry == b"\xff" * 32 else ""
+    sys.exit("found: " + (shown or "no valid partition table"))
+PY
+}
+
 # The partition table on the unit, read before anything is written: the stock
-# WG1200 table (partitions_wg1200_dualboot.csv without muse_nvs) or, once Muse
-# is installed, the whole dual-boot table. Any other board, or a WG1200 laid
-# out some other way, gets nothing written.
+# WG1200 table or, once Muse is installed, the dual-boot one ($1 = installed:
+# only that). Any other board, or a WG1200 laid out some other way, gets
+# nothing written.
 check_layout() {
     local table
     table=$(mktemp)
@@ -91,51 +145,13 @@ check_layout() {
         echo "Error: could not read the partition table on $TARGET_PORT; nothing written." >&2
         exit 1
     fi
-    if ! python3 - "$table" "$ROOT/partitions_wg1200_dualboot.csv" << 'PY'
-import hashlib, struct, sys
-
-TYPES = {"app": 0x00, "data": 0x01}
-SUBTYPES = {
-    0x00: {"factory": 0x00, "test": 0x20, **{f"ota_{n}": 0x10 + n for n in range(16)}},
-    0x01: {"ota": 0x00, "phy": 0x01, "nvs": 0x02, "coredump": 0x03, "nvs_keys": 0x04,
-           "efuse": 0x05, "undefined": 0x06, "fat": 0x81, "spiffs": 0x82, "littlefs": 0x83},
-}
-
-def number(text):
-    scale = {"K": 1 << 10, "M": 1 << 20}.get(text[-1:].upper(), 1)
-    return int(text[:-1] if scale > 1 else text, 0) * scale
-
-layout = []   # (label, type, subtype, offset, size), as gen_esp32part writes them
-for line in open(sys.argv[2]):
-    fields = [f.strip() for f in line.split("#", 1)[0].split(",")]
-    if len(fields) < 5:
-        continue
-    label, ptype, subtype, offset, size = fields[:5]
-    ptype = TYPES[ptype] if ptype in TYPES else number(ptype)
-    names = SUBTYPES.get(ptype, {})
-    subtype = names[subtype] if subtype in names else number(subtype or "0x06")   # blank: undefined
-    layout.append((label, ptype, subtype, number(offset), number(size)))
-
-table = open(sys.argv[1], "rb").read()
-found, md5, entry = [], hashlib.md5(), b""
-for at in range(0, len(table), 32):
-    entry = table[at:at + 32]
-    if entry[:2] == b"\xaa\x50":
-        ptype, subtype, offset, size = struct.unpack_from("<BBII", entry, 2)
-        found.append((entry[12:28].split(b"\0", 1)[0].decode("ascii", "replace"), ptype, subtype, offset, size))
-        md5.update(entry)
-    elif entry[:2] == b"\xeb\xeb" and entry[16:] == md5.digest():
-        continue
-    else:
-        break   # the 0xFF end, or not a partition table
-
-stock = [p for p in layout if p[0] != "muse_nvs"]
-if found not in (stock, layout) or entry != b"\xff" * 32:
-    sys.exit("isn't a WG1200: no stock WG1200 partition table at 0xC000")
-PY
-    then
+    if ! table_matches "$table" "${1:-}"; then
         rm -f "$table"
-        echo "Error: the board on $TARGET_PORT has no WG1200 partition table; nothing written. With several boards attached, pass the WG1200's port." >&2
+        if [ "${1:-}" = installed ]; then
+            echo "Error: the board on $TARGET_PORT has no WG1200 dual-boot partition table (not a WG1200, or Muse isn't installed on it); nothing written." >&2
+        else
+            echo "Error: the board on $TARGET_PORT has no WG1200 partition table; nothing written. With several boards attached, pass the WG1200's port." >&2
+        fi
         exit 1
     fi
     rm -f "$table"
@@ -205,11 +221,9 @@ backup_region() {
     local offset=$1
     local size=$2
     local out=$3
-    if [ -e "$out" ]; then chmod 600 "$out"; fi   # an older backup's file
-    python3 -m esptool --chip esp32s3 -p "$TARGET_PORT" -b "$BAUD" --no-stub read_flash \
-        "$offset" "$size" "$out"
-    if [ "$(wc -c < "$out" | tr -d ' ')" != "$((size))" ]; then
-        echo "Error: $out is not $((size)) bytes; backup incomplete." >&2
+    if ! python3 -m esptool --chip esp32s3 -p "$TARGET_PORT" -b "$BAUD" --no-stub read_flash \
+        "$offset" "$size" "$out" || [ "$(wc -c < "$out" | tr -d ' ')" != "$((size))" ]; then
+        echo "Error: reading $offset failed; incomplete backup left in ${out%/*}." >&2
         exit 1
     fi
 }
@@ -219,17 +233,28 @@ case "$CMD" in
         check_backup_dir
         activate_idf
         TARGET_PORT=$(resolve_port "${2:-}")
+        check_layout
         mkdir -p "$BACKUP_DIR"
         chmod 700 "$BACKUP_DIR"
-        echo "Backing up WG1200 identity and boot partitions from $TARGET_PORT to $BACKUP_DIR..."
-        backup_region 0x000000 0x16000 "$BACKUP_DIR/low_flash_0x0_to_0x16000.bin"
-        backup_region 0x00C000 0x01000 "$BACKUP_DIR/partition-table.bin"
-        backup_region 0x00D000 0x02000 "$BACKUP_DIR/esp_secure_cert.bin"
-        backup_region 0x00F000 0x04000 "$BACKUP_DIR/nvs.bin"
-        backup_region 0x013000 0x02000 "$BACKUP_DIR/otadata.bin"
-        backup_region 0x015000 0x01000 "$BACKUP_DIR/phy_init.bin"
-        backup_region 0xC20000 0x01000 "$BACKUP_DIR/nvs_key.bin"
-        echo "Backup saved in $BACKUP_DIR"
+        # A new directory each time, so no backup replaces another unit's or an
+        # earlier one; it keeps its .partial suffix until every read succeeded.
+        SAVED="$BACKUP_DIR/$(date -u +%Y%m%dT%H%M%SZ)"
+        if [ -e "$SAVED" ] || [ -e "$SAVED.partial" ]; then
+            echo "Error: a backup from this second exists; run the backup again." >&2
+            exit 1
+        fi
+        OUT="$SAVED.partial"
+        mkdir "$OUT"
+        echo "Backing up WG1200 identity and boot partitions from $TARGET_PORT to $SAVED..."
+        backup_region 0x000000 0x16000 "$OUT/low_flash_0x0_to_0x16000.bin"
+        backup_region 0x00C000 0x01000 "$OUT/partition-table.bin"
+        backup_region 0x00D000 0x02000 "$OUT/esp_secure_cert.bin"
+        backup_region 0x00F000 0x04000 "$OUT/nvs.bin"
+        backup_region 0x013000 0x02000 "$OUT/otadata.bin"
+        backup_region 0x015000 0x01000 "$OUT/phy_init.bin"
+        backup_region 0xC20000 0x01000 "$OUT/nvs_key.bin"
+        mv "$OUT" "$SAVED"
+        echo "Backup saved in $SAVED"
         ;;
 
     build)
@@ -248,6 +273,10 @@ case "$CMD" in
         TARGET_PORT=$(resolve_port "${2:-}")
         if [ ! -f "$BUILD_DIR/muse-gadget.bin" ]; then
             echo "Error: $BUILD_DIR/muse-gadget.bin not found. Run '$0 build' (or 'tools/muse/board.sh build wg1200') first." >&2
+            exit 1
+        fi
+        if ! table_matches "$BUILD_DIR/partition_table/partition-table.bin" installed; then
+            echo "Error: $BUILD_DIR/partition_table/partition-table.bin isn't the WG1200 dual-boot table; build it with 'tools/muse/board.sh build wg1200'." >&2
             exit 1
         fi
         IMAGE_TO_FLASH=$(sign_if_key_set)
@@ -294,7 +323,7 @@ PY
         check_build_dir
         activate_idf
         TARGET_PORT=$(resolve_port "${2:-}")
-        check_layout
+        check_layout installed
         mkdir -p "$BUILD_DIR"
         OTADATA_OTA1="$BUILD_DIR/otadata_ota1.bin"
         make_otadata_slot 1 "$OTADATA_OTA1"

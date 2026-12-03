@@ -63,14 +63,16 @@ OTHER_S3 = [
 ]
 
 
-def partition_table(rows, md5=True) -> bytes:
+def partition_table(rows, md5=True, flags=None) -> bytes:
     """The table as ESP-IDF's gen_esp32part.py writes it: 32-byte entries,
-    then the MD5 entry, padded with 0xFF."""
-    out = b"".join(struct.pack("<2sBBII16sI", b"\xaa\x50", t, st, off, size, label.encode(), 0)
+    then the MD5 entry, padded with 0xFF. FLAGS maps a label to its flags."""
+    out = b"".join(struct.pack("<2sBBII16sI", b"\xaa\x50", t, st, off, size, label.encode(),
+                               (flags or {}).get(label, 0))
                    for label, t, st, off, size in rows)
     if md5:
         out += b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(out).digest()
     return out + b"\xff" * (0x1000 - len(out))
+
 
 BACKUP_REGIONS = [
     ("0x000000", 0x16000, "low_flash_0x0_to_0x16000.bin"),
@@ -131,7 +133,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.backup_dir = self.tmp / "backup"
         self.build_dir = self.tmp / "build"
         (self.build_dir / "partition_table").mkdir(parents=True)
-        (self.build_dir / "partition_table/partition-table.bin").write_bytes(b"pt")
+        (self.build_dir / "partition_table/partition-table.bin").write_bytes(partition_table(DUAL_BOOT))
         (self.build_dir / "muse-gadget.bin").write_bytes(b"unsigned")
         self.key = self.tmp / "key.pem"
         self.key.write_text("fake key\n")
@@ -158,7 +160,7 @@ exec "{real}" "$@"
         path.write_text(body)
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
-    def run_script(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    def run_script(self, *args: str, script: Path = SCRIPT, **env: str) -> subprocess.CompletedProcess[str]:
         full_env = {
             **os.environ,
             "PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
@@ -174,7 +176,7 @@ exec "{real}" "$@"
         if "WXM_SIGNING_KEY" not in env:
             full_env.pop("WXM_SIGNING_KEY", None)
         return subprocess.run(
-            ["/bin/bash", str(SCRIPT), *args], env=full_env, capture_output=True, text=True,
+            ["/bin/bash", str(script), *args], env=full_env, capture_output=True, text=True,
         )
 
     def calls(self, tool: str) -> list[list[str]]:
@@ -190,23 +192,44 @@ exec "{real}" "$@"
     def test_backup_reads_each_region_in_its_own_call(self) -> None:
         result = self.run_script("backup", PORT)
         self.assertEqual(result.returncode, 0, result.stderr)
+        [saved] = self.backup_dir.iterdir()
+        check, *regions = self.read_regions()
+        self.assertEqual(check[:2], ["0x00C000", "0x1000"])   # the unit's table, before anything is saved
         self.assertEqual(
-            self.read_regions(),
-            [[offset, f"0x{size:05x}", str(self.backup_dir / name)] for offset, size, name in BACKUP_REGIONS],
+            [[offset, size, Path(out).name] for offset, size, out in regions],
+            [[offset, f"0x{size:05x}", name] for offset, size, name in BACKUP_REGIONS],
         )
         for call in self.calls("esptool"):
             self.assertEqual(call[:call.index("read_flash")],
                              ["--chip", "esp32s3", "-p", PORT, "-b", "460800", "--no-stub"])
         self.assertEqual(
-            {p.name: p.stat().st_size for p in self.backup_dir.iterdir()},
+            {p.name: p.stat().st_size for p in saved.iterdir()},
             {name: size for _, size, name in BACKUP_REGIONS},
         )
 
     def test_backup_stops_at_the_first_failed_read(self) -> None:
         result = self.run_script("backup", PORT, STUB_FAIL_READ_AT="0x00F000")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual([r[0] for r in self.read_regions()], ["0x000000", "0x00C000", "0x00D000", "0x00F000"])
+        self.assertEqual([r[0] for r in self.read_regions()[1:]], ["0x000000", "0x00C000", "0x00D000", "0x00F000"])
         self.assertNotIn("Backup saved", result.stdout)
+        [left] = self.backup_dir.iterdir()
+        self.assertTrue(left.name.endswith(".partial"), left.name)
+
+    def test_a_backup_never_replaces_an_earlier_one(self) -> None:
+        earlier = self.backup_dir / "20260101T000000Z"
+        earlier.mkdir(parents=True)
+        (earlier / "esp_secure_cert.bin").write_bytes(b"another unit")
+        result = self.run_script("backup", PORT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((earlier / "esp_secure_cert.bin").read_bytes(), b"another unit")
+        self.assertEqual(len(list(self.backup_dir.iterdir())), 2)
+
+    def test_another_board_is_never_backed_up(self) -> None:
+        self.table.write_bytes(partition_table(OTHER_S3))
+        result = self.run_script("backup", PORT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.read_regions()), 1)
+        self.assertFalse(self.backup_dir.exists())
 
     def test_signed_install_writes_only_the_signed_image_path(self) -> None:
         result = self.run_script("install", PORT, WXM_SIGNING_KEY=str(self.key))
@@ -240,11 +263,13 @@ exec "{real}" "$@"
 
 
     def test_nothing_is_written_to_a_board_without_a_wg1200_table(self) -> None:
+        stock = partition_table(STOCK)
         tables = {
             "another S3": partition_table(OTHER_S3),
             "blank flash": b"\xff" * 0x1000,
             "not a table": b"\xa5" * 0x1000,
-            "bad checksum": partition_table(STOCK)[:0x135] + b"\x00" + partition_table(STOCK)[0x136:],
+            "bad checksum": stock[:0x135] + b"\x00" + stock[0x136:],
+            "read-only nvs": partition_table(STOCK, flags={"nvs": 2}),
         }
         for name, table in tables.items():
             for command in ("install", "boot-muse", "boot-weatherxm"):
@@ -257,9 +282,14 @@ exec "{real}" "$@"
                     self.assertIn("nothing written", result.stderr)
 
     def test_a_stock_or_dual_boot_wg1200_is_written(self) -> None:
-        for name, table in (("stock", partition_table(STOCK)), ("dual-boot", partition_table(DUAL_BOOT)),
-                            ("no checksum", partition_table(STOCK, md5=False))):
-            for command in ("install", "boot-muse"):
+        tables = {   # name: (the unit's table, whether Muse is installed)
+            "stock": (partition_table(STOCK), False),
+            "no checksum": (partition_table(STOCK, md5=False), False),
+            "dual-boot": (partition_table(DUAL_BOOT), True),
+            "another order": (partition_table(list(reversed(DUAL_BOOT))), True),
+        }
+        for name, (table, installed) in tables.items():
+            for command in ("install", "boot-weatherxm", "boot-muse")[:3 if installed else 2]:
                 with self.subTest(table=name, command=command):
                     self.log.write_text("")
                     self.table.write_bytes(table)
@@ -268,34 +298,44 @@ exec "{real}" "$@"
                     self.assertEqual(len(self.writes()), 1)
                     self.assertEqual(self.read_regions()[0][:2], ["0x00C000", "0x1000"])
 
+    def test_boot_muse_needs_muse_installed(self) -> None:
+        result = self.run_script("boot-muse", PORT)   # a stock unit
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.writes(), [])
+        self.assertIn("Muse isn't installed", result.stderr)
+
+    def test_install_writes_only_the_dual_boot_table(self) -> None:
+        for name, rows in (("another S3's", OTHER_S3), ("the stock", STOCK)):
+            with self.subTest(build_table=name):
+                self.log.write_text("")
+                (self.build_dir / "partition_table/partition-table.bin").write_bytes(partition_table(rows))
+                result = self.run_script("install", PORT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls("esptool"), [])
+                self.assertIn("isn't the WG1200 dual-boot table", result.stderr)
+
     def test_backups_default_to_a_private_directory_outside_the_checkout(self) -> None:
         home = self.tmp / "home"
         home.mkdir()
-        env = {k: v for k, v in os.environ.items() if k != "XDG_DATA_HOME"}
+        env = {k: v for k, v in os.environ.items() if k not in ("XDG_DATA_HOME", "BACKUP_DIR", "PORT")}
         env.update(PATH=f"{self.stubs}{os.pathsep}{os.environ['PATH']}", STUB_LOG=str(self.log),
-                   HOME=str(home), BUILD_DIR=str(self.build_dir))
+                   STUB_TABLE=str(self.table), HOME=str(home), BUILD_DIR=str(self.build_dir))
         result = subprocess.run(["/bin/bash", str(SCRIPT), "backup", PORT], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         backups = home / ".local/share/muse-gadgets/wg1200-backups"
-        self.assertEqual({p.name for p in backups.iterdir()}, {name for _, _, name in BACKUP_REGIONS})
-        self.assertEqual(stat.S_IMODE(backups.stat().st_mode), 0o700)
-        for p in backups.iterdir():
+        [saved] = backups.iterdir()
+        self.assertEqual({p.name for p in saved.iterdir()}, {name for _, _, name in BACKUP_REGIONS})
+        for d in (backups, saved):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700, d)
+        for p in saved.iterdir():
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p.name)
-        self.assertFalse((ROOT.parent / "backups/wg1200_stock_backup").exists())
-
-    def test_an_earlier_backups_files_become_private(self) -> None:
-        self.backup_dir.mkdir()
-        old = self.backup_dir / "esp_secure_cert.bin"
-        old.write_bytes(b"old")
-        old.chmod(0o644)
-        result = self.run_script("backup", PORT)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(stat.S_IMODE(old.stat().st_mode), 0o600)
+        self.assertTrue(all(Path(r[2]).is_relative_to(backups) for r in self.read_regions()[1:]))
 
     def test_a_backup_directory_in_the_checkout_is_refused(self) -> None:
         link = self.tmp / "link-into-checkout"
         link.symlink_to(ROOT.parent)
-        for where in (ROOT.parent / "backups/wg1200_stock_backup", ROOT / "backups", link / "backups"):
+        unique = f"refused-{os.getpid()}-{self.tmp.name}"
+        for where in (ROOT.parent / "backups" / unique, ROOT / unique, link / unique):
             with self.subTest(where=str(where)):
                 self.log.write_text("")
                 result = self.run_script("backup", PORT, BACKUP_DIR=str(where))
@@ -303,6 +343,13 @@ exec "{real}" "$@"
                 self.assertIn("inside the checkout", result.stderr)
                 self.assertEqual(self.calls("esptool"), [])
                 self.assertFalse(where.exists())
+        # Run through a link to the checkout's esp32/: still the same checkout.
+        (self.tmp / "esp32-link").symlink_to(ROOT)
+        where = ROOT.parent / "backups" / unique
+        result = self.run_script("backup", PORT, script=self.tmp / "esp32-link/tools/wg1200_dualboot.sh",
+                                 BACKUP_DIR=str(where))
+        self.assertIn("inside the checkout", result.stderr)
+        self.assertFalse(where.exists())
 
     def test_a_build_directory_git_tracks_is_refused(self) -> None:
         inside = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--is-inside-work-tree"],
@@ -332,7 +379,7 @@ class BoardShHandoffTest(unittest.TestCase):
             shutil.copy2(ROOT / rel, self.root / rel)
         for build in ("build-muse-wxm-wg1200", "build-muse-wxm-wg1200-bench"):
             (self.root / build / "partition_table").mkdir(parents=True)
-            (self.root / build / "partition_table/partition-table.bin").write_bytes(b"pt")
+            (self.root / build / "partition_table/partition-table.bin").write_bytes(partition_table(DUAL_BOOT))
             (self.root / build / "muse-gadget.bin").write_bytes(build.encode())
         stubs = self.tmp / "stubs"
         stubs.mkdir()
