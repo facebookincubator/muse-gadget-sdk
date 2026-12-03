@@ -1498,7 +1498,10 @@ need too:
   keeps the mark and boot starts the erase over (`mg_setup_clips_resume()`,
   after the update's slot check; not in SAFE mode); a clip store that
   didn't mount keeps it too, never taken for a build without one
-  (`mg_clips_owed_step()`, host `test_clips_owed`). If a firmware update
+  (`mg_clips_owed_step()`, host `test_clips_owed`). A build without the
+  queue on a board with a clip store (`CONFIG_MG_CLIP_STORE`) stores the
+  mark too and keeps it, so the next image with the queue erases the store
+  before listing a clip. If a firmware update
   holds the slot at the owner change, or takes it during the erase, the
   mark stays and the erase runs when the queue takes the slot back (at
   boot or once the new image is kept). A new clip's header is written

@@ -221,7 +221,7 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(commit.index('bool links = owner_change_forget("Link setup", true);'),
                         commit.index("s_owner_wipe_retire = forgot && links;"))
         forget = fn(APP, "static bool owner_change_forget(const char *why, bool keep_phone) {")
-        self.assertIn("#if CONFIG_MUSE_WASM_APPS\n    muse_apps_forget_all();\n#endif\n"
+        self.assertIn("    bool wiped = owner_data_forget(why);   // false: its mark wasn't recorded, so this one stays\n"
                       "    if (!keep_phone || !ble_server_forget_bonds_but_connected()) ble_server_forget_bonds();\n"
                       "#if CONFIG_MUSE_ENABLED\n    bool ok = muse_settings_forget_server();", forget)
         # An unpair and a reset still forget every bond (forget_owner_links is unchanged).

@@ -160,6 +160,7 @@ static bool config_unpair(void) {
     complete = false;
     return true;
 }
+static bool owner_data_forget(const char *why) { (void)why; return true; }   /* test_owner_data.py */
 typedef enum {
     SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY,
 } setup_reset_scope_t;

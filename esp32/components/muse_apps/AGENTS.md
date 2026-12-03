@@ -255,7 +255,11 @@ on during flash operations, otherwise internal RAM. Unpairing wipes files.
 
 Both partitions are in every 16 MB Muse table, even without apps: OTA keeps
 the installed table. A board with an older table keeps apps in memory until
-restart and has no file storage; 8 MB tables have neither partition.
+restart and has no file storage; 8 MB tables have neither partition. So every
+build wipes both when the gadget changes hands, apps or not
+(`main/owner_data.c`): without apps they are erased raw, and the store's
+`forget` mark stays in NVS until they are blank, so an apps image flashed
+meanwhile wipes them before showing either.
 
 ## Commands and bench tools
 

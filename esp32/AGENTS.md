@@ -660,7 +660,13 @@ pairing (`muse_ble_gate.c`, `tests/test_muse_ble_gate.py`). The USB console
 no window, set up or not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
 and the Muse server, VM and device token set by hand
-(`tests/test_link_reset_forgets_pairings.py`). The factory-test service
+(`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
+files and offline clips on every build, with or without apps, the avatar or
+the queue (`main/owner_data.c`, `tests/test_owner_data.py`): marked in NVS
+before the pairing's erase (no reset without the mark) and asked again once
+the old session is gone,
+erased a sector at a time in the background, and finished by the next boot
+of whichever image if cut short. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
@@ -1252,8 +1258,8 @@ its constants.
   After the commit `mg_glue_setup_changed()` drops a token proof made with
   the old key, and on Muse boards the VM session reconnects with the new
   pair. A committed re-setup is an owner change: the last owner's passcode,
-  face and offline clips go (`passcode_forget()`), and so do their apps,
-  the Muse server, VM and token set by hand, and the earlier phones' bonds
+  face and offline clips go (`passcode_forget()`), and so do their apps and
+  files (`owner_data_forget()`), the Muse server, VM and token set by hand, and the earlier phones' bonds
   (`owner_change_forget()`; the phone that just set the gadget up keeps its
   own, `ble_server_forget_bonds_but_connected()`). The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the

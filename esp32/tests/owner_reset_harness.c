@@ -182,6 +182,8 @@ static void vTaskDelay(int ms) {
 static void wifi_known_init(void) { ++wifi_started; }
 static void identity_init(void) { ++identity_started; }
 static void muse_boot_mark(const char *what) { (void)what; }   // boot timing marks only
+// The owner data wipe (test_owner_data.py runs it): resumed before networking.
+static void owner_data_resume(void) { CHECK(!wifi_started && !identity_started); }
 #include "owner_reset_boot.inc"
 
 static void reboot_ram(void) {
