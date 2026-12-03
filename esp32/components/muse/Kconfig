@@ -298,6 +298,10 @@ menu "Muse"
                 No panel, touch, keys or codec: the UI draws into PSRAM and
                 tools/muse/mirror.py shows it and gives it touch, keys and
                 sound. Size and shape: Muse mirror menu (components/muse_mirror).
+
+        config MUSE_BOARD_OPENGND_SKU01
+            bool "OpenGND S1 (ESP32-S3-N16R8, 320x240 touch LCD, rotary crown, ES8311+ES7210)"
+            depends on IDF_TARGET_ESP32S3
     endchoice
 
     config MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
@@ -390,6 +394,7 @@ menu "Muse"
         default "spotpear_esp32_ai_128" if MUSE_BOARD_SPOTPEAR_ESP32_AI_128
         default "waveshare_s3_lcd_35" if MUSE_BOARD_WAVESHARE_S3_LCD_35
         default "virtual_display" if MUSE_BOARD_VIRTUAL_DISPLAY
+        default "opengnd_sku01" if MUSE_BOARD_OPENGND_SKU01
         default "none"
 
     # E-paper boards draw Muse with FreeInk (components/muse/eink/) instead
