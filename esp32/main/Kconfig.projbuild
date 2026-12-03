@@ -150,13 +150,15 @@ menu "ESP32 Device SDK"
     config HOMEHUB_OTA_ENABLED
         bool "Enable OTA firmware updates"
         default n
+        # The WG1200's next update slot from ota_1 is WeatherXM's ota_0.
+        depends on !MUSE_BOARD_WXM_WG1200
         help
             Allow firmware updates during BLE setup. When disabled, update
             requests are skipped without downloading, even when force is
             requested.
             Optional OTA parameters in Wi-Fi setup are ignored so provisioning
             can finish normally. Builds that ship updates enable this
-            explicitly.
+            explicitly. Not available on the WeatherXM WG1200.
 
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
@@ -935,6 +937,9 @@ menu "ESP32 Device SDK"
     config HOMEHUB_NVS_ENCRYPTION
         bool "Encrypt NVS with an HMAC-derived key"
         default n
+        # The WG1200 mounts its own muse_nvs partition in plaintext
+        # (components/muse/wxm_boot_mgr.c), so the option couldn't apply.
+        depends on !MUSE_BOARD_WXM_WG1200
         select NVS_ENCRYPTION
         select NVS_SEC_KEY_PROTECT_USING_HMAC
         help
@@ -944,7 +949,7 @@ menu "ESP32 Device SDK"
             still be set, the application generates a key automatically.
             Boards with no HMAC key and a locked eFuse fall back to plaintext
             NVS. When this option is off, NVS is always plaintext regardless
-            of eFuse state.
+            of eFuse state. Not available on the WeatherXM WG1200.
 
     config HOMEHUB_PAIRING_EFUSE_AUTH
         bool "Enable manufacturer eFuse pairing attestation"
