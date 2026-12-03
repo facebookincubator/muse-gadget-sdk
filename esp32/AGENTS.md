@@ -688,6 +688,10 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   turns included.
 - The voice session never sends `link.register`: Link's own control
   connection keeps the device's registration.
+- The admission record names no device class, on any board: Muse's wearable
+  class (`mcu-wearable`) drops speech it takes as not addressed to it, which
+  loses a call's opening sentences (#344). Spoken turns outside calls still
+  send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`).
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
