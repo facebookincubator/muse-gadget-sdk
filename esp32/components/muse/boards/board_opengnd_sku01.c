@@ -81,6 +81,7 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
+#include "muse_restart.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 
@@ -355,8 +356,10 @@ static _Noreturn void soft_reboot(void)
     rwdt_disarm();
     restore_native_usj_phy_with_se0_detach();
     esp_rom_delay_us(20000);
-    esp_restart();
-    for (;;) {}
+    muse_restart_soon(MUSE_RESTART_OTHER);
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
 }
 
 static void power_supervisor_task(void *arg)
