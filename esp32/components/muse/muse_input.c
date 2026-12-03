@@ -128,11 +128,17 @@
 #endif
 
 static atomic_uint s_touch_talk_events;
-/* Where presses began, for the pairing prompt (muse_link_confirm_press's from_us, esp_timer's clock): when the touch
- * panel was last read with no touch (muse_input_touch_read) and so where the touch now down began (taken at its
- * touch-down); where this poll's key presses began (input task, press_from) and the talk press being handled. */
+/* Where presses began, for the pairing prompt (muse_link_confirm_press's from_us, esp_timer's clock): each touch
+ * source's last read (the panel, muse_input_touch_read; the cable mirror's pointer, muse_input_pointer_read): whether
+ * it was down, and when it last read no touch; where the touch now down began (taken at its touch-down); where this
+ * poll's key presses began (input task, press_from) and the talk press being handled. */
+enum { TOUCH_PANEL, TOUCH_POINTER, TOUCH_SOURCES };
 static portMUX_TYPE s_touch_mux = portMUX_INITIALIZER_UNLOCKED;
-static int64_t s_touch_up_us, s_touch_down_from_us;
+static struct {
+    bool seen, down;
+    int64_t up_us;
+} s_touch_src[TOUCH_SOURCES];
+static int64_t s_touch_down_from_us;
 static int64_t s_key_from_us, s_down_from_us;
 /* The console's key=: a press of a board button, as poll_buttons reports it
  * (its release comes a poll later). Never a hold: a power key's long press
@@ -207,27 +213,54 @@ void muse_input_press(muse_press_t src)
     }
 }
 
+static void touch_source_read(int src, bool down, int64_t read_us)
+{
+    portENTER_CRITICAL(&s_touch_mux);
+    s_touch_src[src].seen = true;
+    s_touch_src[src].down = down;
+    if (!down) {
+        s_touch_src[src].up_us = read_us;
+    }
+    portEXIT_CRITICAL(&s_touch_mux);
+}
+
 void muse_input_touch_read(bool down, int64_t read_us)
 {
-    if (!down) {
-        portENTER_CRITICAL(&s_touch_mux);
-        s_touch_up_us = read_us;
-        portEXIT_CRITICAL(&s_touch_mux);
+    touch_source_read(TOUCH_PANEL, down, read_us);
+}
+
+void muse_input_pointer_read(bool down, int64_t read_us)
+{
+    touch_source_read(TOUCH_POINTER, down, read_us);
+}
+
+/* Where the touch going down now began: the sources down at their last read (the earliest of them), else every
+ * source read so far (a board's read callback asks before its own read is counted). Under s_touch_mux. */
+static int64_t touch_from_locked(void)
+{
+    int64_t from = INT64_MAX;
+    for (int pass = 0; pass < 2 && from == INT64_MAX; pass++) {
+        for (int i = 0; i < TOUCH_SOURCES; i++) {
+            if (s_touch_src[i].seen && (pass || s_touch_src[i].down) && s_touch_src[i].up_us < from) {
+                from = s_touch_src[i].up_us;
+            }
+        }
     }
+    return from == INT64_MAX ? 0 : from;
 }
 
 int64_t muse_input_touch_from_us(void)
 {
     portENTER_CRITICAL(&s_touch_mux);
-    int64_t up = s_touch_up_us;
+    int64_t from = touch_from_locked();
     portEXIT_CRITICAL(&s_touch_mux);
-    return up;
+    return from;
 }
 
 void muse_input_touch_down(void)
 {
     portENTER_CRITICAL(&s_touch_mux);
-    s_touch_down_from_us = s_touch_up_us;
+    s_touch_down_from_us = touch_from_locked();
     portEXIT_CRITICAL(&s_touch_mux);
 }
 
@@ -377,7 +410,11 @@ static bool (*s_console_hook)(const char *line);
 void muse_input_inject(unsigned events)
 {
     if (events & MUSE_BTN_TALK_PRESS) {
-        muse_input_touch_down();
+        /* The mirror's key, pressed in the viewer now. */
+        int64_t now = esp_timer_get_time();
+        portENTER_CRITICAL(&s_touch_mux);
+        s_touch_down_from_us = now;
+        portEXIT_CRITICAL(&s_touch_mux);
     }
     atomic_fetch_or(&s_touch_talk_events, events);
     if (s_input) xTaskNotifyGive(s_input);

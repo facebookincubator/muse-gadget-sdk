@@ -224,12 +224,14 @@ unsigned muse_pmu_poll_key(void)
         return 0;
     }
     int64_t before = read_us;
-    read_us = at;
     sts &= PKEY_ALL;
     if (!sts) {
+        read_us = at;
         return 0;
     }
-    wr(REG_INTSTS2, sts);   /* write-1-to-clear */
+    if (wr(REG_INTSTS2, sts) == ESP_OK) {   /* write-1-to-clear */
+        read_us = at;   /* a failed clear leaves them latched: read again, they count from the read before */
+    }
 
     unsigned ev = 0;
     if (sts & PKEY_NEG_EDGE) {

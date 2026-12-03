@@ -33,6 +33,7 @@
 #include "driver/spi_master.h"
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
+#include "esp_timer.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
@@ -46,6 +47,7 @@
 #include "muse_board.h"
 #include "muse_mem.h"
 #include "muse_lvgl_hold.h"
+#include "muse_press_from.h"
 
 static const char *TAG = "board";
 
@@ -300,12 +302,21 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
+/* A key event waits in the TCA8418's FIFO, read one per poll: it went down after the last read that found the FIFO
+ * empty, less the controller's own debounce (well under this), however many polls it waited (where its press began,
+ * for the pairing prompt: muse_input_press_from). */
+#define KEY_DEBOUNCE_US (50 * 1000)
+
 static unsigned poll_buttons(void)
 {
+    static int64_t empty_us;   /* when the last read that found the key FIFO empty began */
+    int64_t at = esp_timer_get_time();
     muse_gpio_button_poll(&s_talk);
     unsigned ev = 0;
     /* One queued key per tick preserves a rapid press/release as separate edges. */
-    if (gpio_get_level(KEY_IRQ) == 0) {
+    if (gpio_get_level(KEY_IRQ) != 0) {
+        empty_us = at;   /* nothing queued since the FIFO was last emptied */
+    } else {
         uint8_t status = 0, event = 0;
         if (key_read(0x02, &status) != ESP_OK || (status & 0x08)) {
             /* Lost events must not leave a talk/reset button held forever. */
@@ -315,6 +326,9 @@ static unsigned poll_buttons(void)
             }
             key_write(0x02, 0x1f);
         } else if (key_read(0x04, &event) == ESP_OK) {
+            if (event & 0x80) {
+                muse_input_press_from(empty_us - KEY_DEBOUNCE_US);
+            }
             switch (event & 0x7f) {
             case 68: s_space = (event & 0x80) != 0; break;
             /* Arrow legends share punctuation keys; no Fn is needed in this
@@ -328,7 +342,10 @@ static unsigned poll_buttons(void)
             case 67: if (event & 0x80) ev |= MUSE_BTN_ENTER; break;
             default: break;
             }
-            if (!event) key_write(0x02, 0x01);
+            if (!event) {
+                empty_us = at;
+                key_write(0x02, 0x01);
+            }
         } else {
             s_space = false;
         }

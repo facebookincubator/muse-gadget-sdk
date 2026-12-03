@@ -111,6 +111,7 @@ void muse_link_set_prompt_ui(void);
 void muse_link_prompt_shown(void);
 bool muse_link_prompt_armed(void);
 void muse_input_touch_read(bool down, int64_t read_us);
+void muse_input_pointer_read(bool down, int64_t read_us);
 int64_t muse_input_touch_from_us(void);
 void muse_input_touch_down(void);
 void muse_input_press_from(int64_t from_us);
@@ -277,6 +278,32 @@ static void stalled_touch(void) {
     clock_us = 3400 * 1000; assert(muse_link_confirm_key_press(muse_input_touch_from_us()) && confirms == 1);
 }
 
+/* The cable mirror's pointer is its own touch source: on a board with no panel (the virtual display) its tap on
+ * Confirm confirms; with a panel too, a finger held on the panel from before the prompt still confirms nothing while
+ * the pointer reads no touch. */
+static void mirror_pointer(void) {
+    reset();
+    clock_us = 990 * 1000; muse_input_pointer_read(false, clock_us);
+    prompt(1000);
+    clock_us = 1200 * 1000; muse_input_pointer_read(false, clock_us);
+    clock_us = 1230 * 1000; muse_input_pointer_read(true, clock_us);
+    assert(muse_link_confirm_key_press(muse_input_touch_from_us()) && confirms == 1);
+
+    reset();
+    touch_read(990, false);
+    touch_read(995, true);     /* the finger goes down on the panel */
+    prompt(1000);
+    for (int64_t ms = 1010; ms < 1300; ms += 30) {
+        touch_read(ms, true);
+        clock_us = ms * 1000; muse_input_pointer_read(false, clock_us);
+    }
+    clock_us = 1300 * 1000;
+    assert(muse_link_confirm_key_press(muse_input_touch_from_us()) && !confirms && pending);
+    touch_read(1330, false);
+    touch_read(1360, true);
+    assert(muse_link_confirm_key_press(muse_input_touch_from_us()) && confirms == 1);
+}
+
 /* Before the prompt's first frame (it isn't armed yet): a key's edge, a touch's down and a confirm key's press
  * confirm nothing and never talk, held on into the prompt and let go there; the next press, once it shows,
  * confirms. */
@@ -421,6 +448,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "screen")) screen_taps();
     else if (!strcmp(argv[1], "held")) held_face();
     else if (!strcmp(argv[1], "stalled_touch")) stalled_touch();
+    else if (!strcmp(argv[1], "mirror")) mirror_pointer();
     else if (!strcmp(argv[1], "first_frame")) before_the_first_frame();
     else if (!strcmp(argv[1], "resetup")) resetup_one_press();
     else if (!strcmp(argv[1], "resetup_talk")) resetup_talk_dismisses();
@@ -558,7 +586,7 @@ class PairingFreshPress(unittest.TestCase):
         code += block(board, "#define DEBOUNCE_SAMPLES", "#define DEBOUNCE_POLL_MS")
         code += block(board, "static bool raw_pressed(", "\nvoid muse_gpio_buttons_wait(")
         code += block(source, "/* Where presses began, for the pairing prompt", "/* The console's key=")
-        code += block(source, "void muse_input_touch_read(", "void muse_input_touch_talk(")
+        code += block(source, "static void touch_source_read(", "void muse_input_touch_talk(")
         code += block(source, "/* Talk button: push-to-talk", "\n/* Keyboard menus")
         code += block(link, "/* The prompt now up: whether it's armed", "muse_link_state_t muse_link_state(void)")
         code += block(link, "static bool press(int64_t from_us", "\nvoid muse_link_reset_setup(")
@@ -605,6 +633,9 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_a_touch_from_before_the_prompt_read_after_a_ui_stall_confirms_nothing(self):
         self.run_case("stalled_touch")
+
+    def test_the_mirror_pointer_is_its_own_touch_source(self):
+        self.run_case("mirror")
 
     def test_a_press_before_the_prompts_first_frame_confirms_nothing(self):
         self.run_case("first_frame")

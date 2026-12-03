@@ -269,6 +269,9 @@ extern bool sim_release;
  * timer. The wired console's arm (arm_gen) needs no press. */
 static struct mg_upd upd;
 static K_MUTEX_DEFINE(upd_lock);
+/* The prompt now asking was armed (prompt_arm_fn() ran after its target was set): a press takes only an armed
+ * prompt, so one weighed against an earlier prompt's arm never confirms a newer target. Under upd_lock. */
+static bool prompt_armed;
 static atomic_t arm_gen;
 static int64_t arm_until;
 
@@ -287,6 +290,7 @@ static void prompt_arm_fn(struct k_work *w)
 	if (mg_upd_prompting(&upd, mg_transport_conn_gen(), k_uptime_get())) {
 		mg_button_arm_prompt();
 		mg_led_set(MG_LED_UPDATE_PROMPT, true);
+		prompt_armed = true;
 	}
 	k_mutex_unlock(&upd_lock);
 }
@@ -323,6 +327,9 @@ static int upd_write(uint32_t gen, const struct mg_upd_req *r, const char **why)
 	k_mutex_lock(&upd_lock, K_FOREVER);
 	int rc = mg_upd_write(&upd, gen, k_uptime_get(), r, &started);
 
+	if (started) {
+		prompt_armed = false;   /* a new target: no press counts until its own arm */
+	}
 	*why = upd.why;
 	k_mutex_unlock(&upd_lock);
 	if (started) {
@@ -480,8 +487,8 @@ void mg_ota_link_ended(void)
 bool mg_ota_prompt_take(bool real, bool injected_counts)
 {
 	k_mutex_lock(&upd_lock, K_FOREVER);
-	bool took = mg_upd_press(&upd, mg_transport_conn_gen(), k_uptime_get(), real,
-				 injected_counts);
+	bool took = prompt_armed && mg_upd_press(&upd, mg_transport_conn_gen(), k_uptime_get(), real,
+						 injected_counts);
 
 	k_mutex_unlock(&upd_lock);
 	if (!took) {

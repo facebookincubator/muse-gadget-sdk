@@ -59,8 +59,9 @@ static bool muse_link_confirm_key_press(int64_t from_us) { return muse_link_conf
 #define portENTER_CRITICAL(m) ((void)(m))
 #define portEXIT_CRITICAL(m) ((void)(m))
 static int s_touch_mux;
-static int64_t s_touch_up_us, s_touch_down_from_us, s_down_from_us;
-static int64_t muse_input_touch_from_us(void) { return s_touch_up_us; }
+static int64_t s_touch_down_from_us, s_down_from_us;
+static int64_t touch_from_locked(void) { return 0; }
+static int64_t muse_input_touch_from_us(void) { return touch_from_locked(); }
 static bool muse_state_asleep(void) { return false; }
 static bool muse_menu_is_open(void) { return false; }
 #define MUSE_PASS_WHY_TALK 2

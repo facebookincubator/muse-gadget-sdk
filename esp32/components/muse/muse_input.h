@@ -134,6 +134,8 @@ void muse_input_touch_down(void);
  * the from_us of a touch's press on the pairing prompt (muse_link_confirm_press). */
 void muse_input_touch_read(bool down, int64_t read_us);
 int64_t muse_input_touch_from_us(void);
+/* The same, for the cable mirror's pointer (muse_mirror.c): its touches begin after its own last read with none. */
+void muse_input_pointer_read(bool down, int64_t read_us);
 /* A board's press sources: muse_input_press_from(). */
 #include "muse_press_from.h"
 /* No person in the loop: a test or automation image (a bench image is both) takes injected input for every human

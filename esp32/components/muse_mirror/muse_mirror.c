@@ -21,6 +21,7 @@
 #include "muse_state.h"
 #include "muse_ui.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include <string.h>
 
 #define KEYS 11
@@ -62,7 +63,9 @@ static void flush_start(lv_event_t *e) {
 static void pointer_read(lv_indev_t *indev, lv_indev_data_t *data) {
     (void)indev;
     int x, y; bool down;
+    int64_t at = esp_timer_get_time();
     data->continue_reading = muse_mirror_pointer_read(&x, &y, &down);
+    muse_input_pointer_read(down, at);   /* where its touches begin, for the pairing prompt */
     data->point.x = x; data->point.y = y;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }

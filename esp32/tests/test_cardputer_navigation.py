@@ -47,6 +47,7 @@ class CardputerNavigation(unittest.TestCase):
         enums = re.search(r'typedef enum \{.*?\} muse_menu_key_t;', menu_header, re.S)[0]
         items = re.search(r'typedef enum \{.*?\} item_t;', menu, re.S)[0]
         views = re.search(r'typedef enum \{\s*VIEW_CLOSED.*?\} view_t;', menu, re.S)[0]
+        debounce = re.search(r'^#define KEY_DEBOUNCE_US .*', board, re.M)[0]
         source = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -54,7 +55,11 @@ class CardputerNavigation(unittest.TestCase):
 #include <stdlib.h>
 #define ESP_OK 0
 #define KEY_IRQ 11
-''' + defines + '\n' + enums + '\n' + items + '\n' + views + r'''
+''' + defines + '\n' + enums + '\n' + items + '\n' + views + '\n' + debounce + r'''
+/* The clock, and where the last key press poll_buttons() reported began (muse_input_press_from). */
+static int64_t now_us, press_from = INT64_MAX;
+static int64_t esp_timer_get_time(void) { return now_us; }
+static void muse_input_press_from(int64_t from_us) { press_from = from_us; }
 static struct { bool pressed; } s_talk;
 static bool s_space, s_talk_down;
 static uint8_t raw, status;
@@ -107,6 +112,24 @@ static void keyboard_test(void) {
     status = 0;
     assert(key(42 | 0x80) == 0); /* Unmapped character has no action. */
 }
+/* Keys queued in the FIFO before a prompt and read one per poll after it: the Enter at the back went down after the
+ * last read that found the FIFO empty, never three polls before it was read. */
+static void fifo_test(void) {
+    status = 0;
+    now_us = 1000000; irq = 1; assert(poll_buttons() == 0);   /* empty at 1 s */
+    const uint8_t queued[] = {2 | 0x80, 2, 3 | 0x80, 3};
+    for (int i = 0; i < 4; ++i) { now_us += 10000; key(queued[i]); }
+    now_us += 10000; press_from = INT64_MAX;
+    assert(key(67 | 0x80) == MUSE_BTN_ENTER);
+    assert(press_from <= 1000000);
+    now_us += 10000; key(67);
+    now_us += 10000; key(0);   /* drained: empty at this read */
+    int64_t emptied = now_us;
+    now_us += 400000; press_from = INT64_MAX;
+    assert(key(67 | 0x80) == MUSE_BTN_ENTER);
+    assert(press_from <= emptied && press_from > 1000000);
+    key(67); key(0);
+}
 static void menu_test(void) {
     handle(MUSE_MENU_BACK); assert(s_view == VIEW_LIST);
     handle(MUSE_MENU_UP); assert(s_sel == ITEM_COUNT - 1);
@@ -158,6 +181,7 @@ int main(int argc, char **argv) {
     case 0: keyboard_test(); break;
     case 1: menu_test(); break;
     case 2: values_test(); break;
+    case 3: fifo_test(); break;
     default: return 2;
     }
     return 0;
@@ -181,3 +205,6 @@ int main(int argc, char **argv) {
 
     def test_bidirectional_values(self):
         subprocess.run([str(self.binary), '2'], check=True)
+
+    def test_a_key_queued_before_a_prompt_counts_from_when_the_fifo_was_last_empty(self):
+        subprocess.run([str(self.binary), '3'], check=True)

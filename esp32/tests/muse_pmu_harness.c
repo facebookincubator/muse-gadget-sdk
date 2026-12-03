@@ -227,6 +227,19 @@ static void key_press_counts_from_the_read_before(void)
     s_now_us = 3040000;
     assert(muse_pmu_poll_key() == MUSE_PMU_KEY_PRESS);
     assert(s_press_from <= 3020000 && s_press_from > 1000000);
+    /* A clear that fails leaves the edge latched: read again later, it still counts from before its first read. */
+    s_regs[REG_INTSTS2] = 0;
+    s_now_us = 4000000;
+    assert(muse_pmu_poll_key() == 0);
+    s_regs[REG_INTSTS2] = 0x02;
+    s_fail_write = REG_INTSTS2;
+    s_now_us = 4020000;
+    assert(muse_pmu_poll_key() == MUSE_PMU_KEY_PRESS);
+    s_fail_write = -1;
+    s_now_us = 6000000;
+    s_press_from = INT64_MAX;
+    assert(muse_pmu_poll_key() == MUSE_PMU_KEY_PRESS);
+    assert(s_press_from <= 4000000);
 }
 
 int main(int argc, char **argv)
