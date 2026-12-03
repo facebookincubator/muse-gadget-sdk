@@ -52,7 +52,6 @@ static const char IP_EVENT[] = "IP_EVENT";
 enum { WIFI_EVENT_STA_START = 2, WIFI_EVENT_STA_CONNECTED = 4, WIFI_EVENT_STA_DISCONNECTED = 5 };
 enum { IP_EVENT_STA_GOT_IP = 0 };
 enum {
-    WIFI_REASON_MIC_FAILURE = 14,
     WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT = 15,
     WIFI_REASON_BEACON_TIMEOUT = 200,
     WIFI_REASON_NO_AP_FOUND = 201,
@@ -180,12 +179,16 @@ int main(void) {
     CHECK(strcmp(join_failure_name(false), "wrong_password") == 0);
     disconnect(WIFI_REASON_NO_AP_FOUND);
     CHECK(strcmp(join_failure_name(true), "wrong_password") == 0);
+    // A retry that joins took the password: out of time after it, the
+    // address is what was missing, not what an earlier attempt said.
+    event_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, NULL);
+    CHECK(strcmp(join_failure_name(true), "no_ip") == 0);
+    disconnect(WIFI_REASON_BEACON_TIMEOUT);
     static const struct { uint8_t reason; const char *name; } reasons[] = {
         {WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD, "not_found"},
         {WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD, "unsupported_security"},
         {WIFI_REASON_AUTH_FAIL, "wrong_password"},
         {WIFI_REASON_HANDSHAKE_TIMEOUT, "wrong_password"},
-        {WIFI_REASON_MIC_FAILURE, "wrong_password"},
     };
     for (unsigned i = 0; i < sizeof(reasons) / sizeof(reasons[0]); i++) {
         atomic_store(&s_join_failure, 0);

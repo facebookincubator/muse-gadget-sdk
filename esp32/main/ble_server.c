@@ -1012,11 +1012,26 @@ bool ble_server_send_pairing_status_reason(const char *status, const char *reaso
     }
     cJSON_Delete(plain);
     // Out of memory for the reason: the status alone still tells the app.
-    bool sent = json && ble_server_send_encrypted_json(json, generation);
+    if (!json) return send_status(status, generation);
+    if (!s_tx_mutex || s_shutting_down) {
+        cJSON_free(json);
+        return false;
+    }
+    bool sent = false;
+    xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
+    uint32_t record_generation = 0;
+    char *encrypted = link_pairing_encrypt_json(json, generation, &record_generation);
+    if (encrypted) {
+        snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
+        sent = send_chunked_locked(encrypted, record_generation);
+        free(encrypted);
+    } else {
+        ESP_LOGW(TAG, "plaintext status suppressed: %s", status);
+    }
+    xSemaphoreGive(s_tx_mutex);
     cJSON_free(json);
-    if (!sent) return send_status(status, generation);
-    ESP_LOGI(TAG, "status: %s (%s)", status, reason);
-    return true;
+    if (sent) ESP_LOGI(TAG, "status: %s (%s)", status, reason);
+    return sent;
 }
 
 void ble_server_send_chunked(const char *data) {

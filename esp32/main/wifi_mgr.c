@@ -271,7 +271,6 @@ static join_failure_t join_failure_of(uint8_t reason) {
     case WIFI_REASON_AUTH_FAIL:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_HANDSHAKE_TIMEOUT:
-    case WIFI_REASON_MIC_FAILURE:
         return JOIN_FAILURE_WRONG_PASSWORD;
     default:
         return JOIN_FAILURE_UNKNOWN;
@@ -296,7 +295,12 @@ static void event_handler(void *arg, esp_event_base_t base,
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         // Don't auto-connect — wait for explicit wifi_mgr_connect() call.
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
-        if (s_connecting) atomic_store(&s_join_associated, true);
+        if (s_connecting) {
+            // Joined: the network is there and took the password, whatever an
+            // earlier attempt's reason said.
+            atomic_store(&s_join_failure, (int)JOIN_FAILURE_UNKNOWN);
+            atomic_store(&s_join_associated, true);
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *ev =
             (const wifi_event_sta_disconnected_t *)data;
