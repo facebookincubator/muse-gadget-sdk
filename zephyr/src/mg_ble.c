@@ -975,6 +975,7 @@ void mg_transport_disconnect(void)
 struct tx_item {
 	void *fifo_reserved;
 	uint32_t gen; /* conn_gen when it was queued */
+	uint32_t ord; /* its number on its characteristic (mg_transport_notify_next()) */
 	uint8_t ch;
 	uint16_t len;
 	uint8_t data[MAX_ATT];
@@ -990,6 +991,83 @@ bool mg_transport_tx_pending(void)
 	return !k_fifo_is_empty(&tx_fifo);
 }
 static atomic_t urgent_busy;
+
+/* What became of each characteristic's notifications
+ * (mg_transport_notify_went()): numbered as queued (ord_last: the last
+ * given), the last that went out (sent_ord: its sent callback came), and the
+ * one range followed per characteristic, with whether one of it was dropped.
+ * Those handed to the stack and not sent yet, in the order they were handed
+ * (the stack completes them in that order on the one ATT bearer): flying.
+ * went_lock keeps each step whole (the callers' threads, the TX thread, the
+ * stack's sent callback). */
+static struct k_spinlock went_lock;
+static uint32_t ord_last[MG_ATT_CHAN_COUNT];
+static uint32_t sent_ord[MG_ATT_CHAN_COUNT];
+static uint32_t follow_first[MG_ATT_CHAN_COUNT];
+static bool follow_dropped[MG_ATT_CHAN_COUNT];
+static struct k_work *follow_work[MG_ATT_CHAN_COUNT];
+static struct {
+	uint8_t ch;
+	uint32_t ord;
+} flying[TX_INFLIGHT];
+static unsigned int fly_head, fly_n;
+
+static bool followed(uint8_t ch, uint32_t ord)
+{
+	return follow_work[ch] != NULL && (int32_t)(ord - follow_first[ch]) >= 0;
+}
+
+/* One of them won't go out (called with went_lock held): the work it
+ * follows, if any, to submit once the lock is let go. */
+static struct k_work *went_drop_locked(uint8_t ch, uint32_t ord)
+{
+	if (!followed(ch, ord)) {
+		return NULL;
+	}
+	follow_dropped[ch] = true;
+	return follow_work[ch];
+}
+
+static void went_drop(const struct tx_item *it)
+{
+	k_spinlock_key_t key = k_spin_lock(&went_lock);
+	struct k_work *w = went_drop_locked(it->ch, it->ord);
+
+	k_spin_unlock(&went_lock, key);
+	if (w) {
+		k_work_submit_to_queue(mg_app_wq(), w);
+	}
+}
+
+uint32_t mg_transport_notify_next(enum mg_att_chan ch)
+{
+	k_spinlock_key_t key = k_spin_lock(&went_lock);
+	uint32_t next = ord_last[ch] + 1;
+
+	k_spin_unlock(&went_lock, key);
+	return next;
+}
+
+void mg_transport_notify_follow(enum mg_att_chan ch, uint32_t first, struct k_work *w)
+{
+	k_spinlock_key_t key = k_spin_lock(&went_lock);
+
+	follow_first[ch] = first;
+	follow_dropped[ch] = false;
+	follow_work[ch] = w;
+	k_spin_unlock(&went_lock, key);
+}
+
+int mg_transport_notify_went(enum mg_att_chan ch, uint32_t first, uint32_t last)
+{
+	k_spinlock_key_t key = k_spin_lock(&went_lock);
+	int rc = first != follow_first[ch] || follow_dropped[ch] ? -EIO
+		 : (int32_t)(sent_ord[ch] - last) >= 0	       ? 1
+								       : 0;
+
+	k_spin_unlock(&went_lock, key);
+	return rc;
+}
 
 static void tx_free(struct tx_item *it)
 {
@@ -1271,7 +1349,12 @@ int mg_transport_notify(enum mg_att_chan ch, const uint8_t *buf, size_t len, k_t
 	it->ch = ch;
 	it->len = len;
 	memcpy(it->data, buf, len);
+	/* Numbered and queued in one step: in the order of their numbers. */
+	k_spinlock_key_t key = k_spin_lock(&went_lock);
+
+	it->ord = ++ord_last[ch];
 	k_fifo_put(&tx_fifo, it);
+	k_spin_unlock(&went_lock, key);
 	return 0;
 }
 
@@ -1302,7 +1385,11 @@ int mg_transport_notify_urgent(enum mg_att_chan ch, const uint8_t *buf, size_t l
 	it->ch = ch;
 	it->len = len;
 	memcpy(it->data, buf, len);
+	k_spinlock_key_t key = k_spin_lock(&went_lock);
+
+	it->ord = ++ord_last[ch];
 	k_queue_prepend(&tx_fifo._queue, it);
+	k_spin_unlock(&went_lock, key);
 	return 0;
 }
 
@@ -1311,6 +1398,7 @@ static void tx_flush(void)
 	struct tx_item *it;
 
 	while ((it = k_fifo_get(&tx_fifo, K_NO_WAIT)) != NULL) {
+		went_drop(it); /* its link ended */
 		tx_free(it);
 	}
 }
@@ -1319,6 +1407,23 @@ static void sent_cb(struct bt_conn *conn, void *user_data)
 {
 	ARG_UNUSED(conn);
 	if ((atomic_val_t)(uintptr_t)user_data == atomic_get(&inflight_gen)) {
+		struct k_work *went = NULL;
+		k_spinlock_key_t wkey = k_spin_lock(&went_lock);
+
+		if (fly_n > 0) {
+			/* The oldest one handed to the stack went out. */
+			uint8_t fch = flying[fly_head].ch;
+			uint32_t ford = flying[fly_head].ord;
+
+			fly_head = (fly_head + 1) % TX_INFLIGHT;
+			fly_n--;
+			sent_ord[fch] = ford;
+			went = followed(fch, ford) ? follow_work[fch] : NULL;
+		}
+		k_spin_unlock(&went_lock, wkey);
+		if (went) {
+			k_work_submit_to_queue(mg_app_wq(), went);
+		}
 		atomic_clear(&tx_stalled);
 		k_sem_give(&inflight);
 		att_event(MG_ATT_NOTIFY_COMPLETED, "a notification completed");
@@ -1342,6 +1447,26 @@ static void tx_conn_reset(void)
 	k_sem_reset(&inflight);
 	for (int i = 0; i < TX_INFLIGHT; i++) {
 		k_sem_give(&inflight);
+	}
+	/* The earlier connection's still in flight never went out here. */
+	struct k_work *went[MG_ATT_CHAN_COUNT] = {0};
+	k_spinlock_key_t key = k_spin_lock(&went_lock);
+
+	while (fly_n > 0) {
+		uint8_t fch = flying[fly_head].ch;
+		struct k_work *w = went_drop_locked(fch, flying[fly_head].ord);
+
+		if (w) {
+			went[fch] = w;
+		}
+		fly_head = (fly_head + 1) % TX_INFLIGHT;
+		fly_n--;
+	}
+	k_spin_unlock(&went_lock, key);
+	for (int i = 0; i < MG_ATT_CHAN_COUNT; i++) {
+		if (went[i]) {
+			k_work_submit_to_queue(mg_app_wq(), went[i]);
+		}
 	}
 }
 
@@ -1368,6 +1493,7 @@ static void tx_thread(void *a, void *b, void *c)
 		}
 
 		int64_t since = k_uptime_get();
+		bool handed = false; /* to the stack: its sent callback says when it went out */
 
 		while (conn) {
 			struct bt_gatt_notify_params p = {
@@ -1402,8 +1528,26 @@ static void tx_thread(void *a, void *b, void *c)
 				atomic_inc(&notify_dropped);
 				break;
 			}
+			/* In flight before it's handed over: its sent callback
+			 * may come before bt_gatt_notify_cb() returns. */
+			k_spinlock_key_t wkey = k_spin_lock(&went_lock);
+
+			flying[(fly_head + fly_n) % TX_INFLIGHT].ch = it->ch;
+			flying[(fly_head + fly_n) % TX_INFLIGHT].ord = it->ord;
+			fly_n++;
+			k_spin_unlock(&went_lock, wkey);
 			int err = it->len + 3 > bt_gatt_get_mtu(conn) ? -EMSGSIZE
 								      : bt_gatt_notify_cb(conn, &p);
+
+			if (err) {
+				/* Not handed over: out of flight again (the
+				 * newest, as nothing else was handed meanwhile). */
+				wkey = k_spin_lock(&went_lock);
+				fly_n--;
+				k_spin_unlock(&went_lock, wkey);
+			} else {
+				handed = true;
+			}
 
 			if (err == -ENOMEM || err == -ENOBUFS) {
 				k_sem_give(&inflight);
@@ -1433,6 +1577,9 @@ static void tx_thread(void *a, void *b, void *c)
 		}
 		if (conn) {
 			bt_conn_unref(conn);
+		}
+		if (!handed) {
+			went_drop(it); /* queued for a link that ended, stalled, or refused */
 		}
 		if (k_sem_count_get(&inflight) == TX_INFLIGHT) {
 			/* Nothing of ours in flight (sent, or this one dropped):

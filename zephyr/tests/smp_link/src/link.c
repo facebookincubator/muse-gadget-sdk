@@ -310,11 +310,11 @@ static void rx_fn(void *a, void *b, void *c)
 			break;
 		case T_PRESS:
 			printk("SIM: link: a press: %s\n",
-			       mg_ota_prompt_take(true, false) ? "confirmed the update" : "no prompt");
+			       mg_ota_prompt_take(true, false, 1) ? "confirmed the update" : "no prompt");
 			break;
 		case T_INJECTED:
 			printk("SIM: link: an injected press: %s\n",
-			       mg_ota_prompt_take(false, !sim_release) ? "confirmed the update"
+			       mg_ota_prompt_take(false, !sim_release, 0) ? "confirmed the update"
 								       : "not a confirm");
 			break;
 		case T_STATUS:

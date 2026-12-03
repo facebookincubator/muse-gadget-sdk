@@ -108,6 +108,9 @@ static inline bool mg_led_update_cue_shows(uint32_t flags)
 }
 /* The capture's pattern (solid; live capture and offline recording alike). */
 const struct mg_led_pattern *mg_led_capture_pattern(void);
+/* The confirm prompts' cues: Link setup's and the update's. */
+const struct mg_led_pattern *mg_led_setup_prompt_pattern(void);
+const struct mg_led_pattern *mg_led_update_prompt_pattern(void);
 /* Total length of a pattern (one cycle) in ms. */
 uint32_t mg_led_pattern_ms(const struct mg_led_pattern *p);
 /* Whether the LED is on t ms into the pattern (a once pattern is dark

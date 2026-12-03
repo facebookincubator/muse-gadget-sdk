@@ -442,8 +442,7 @@ class FirmwareContractTest(unittest.TestCase):
         press = re.search(r"#if defined\(CONFIG_MG_AUTOMATION\)(?: \|\| defined\(CONFIG_MG_BENCH_MODE\))?\n"
                           r"(.*?)#else\n(.*?)#endif", bench, re.S)
         self.assertIsNotNone(press, "the press sits behind CONFIG_MG_AUTOMATION")
-        self.assertIn("mg_setup_confirm_pending() && mg_setup_button(false)", press.group(1))   # injected: never real
-        self.assertIn('"@pair.confirm %s\\n", confirmed ? "confirmed" : "none"', press.group(1))
+        self.assertIn('"@pair.confirm %s\\n", mg_setup_bench_press()', press.group(1))   # injected: never real
         self.assertNotIn("mg_setup_button(", press.group(2))
         self.assertIn('"@pair.confirm disabled\\n"', press.group(2))
         setup = (ZEPHYR / "src" / "mg_setup.c").read_text()

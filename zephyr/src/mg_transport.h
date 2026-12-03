@@ -36,10 +36,26 @@ enum mg_att_chan {
 /*
  * Queues one notification. Notifications go out in the order they are
  * queued, across all characteristics. Returns -ENOMEM if no buffer freed up
- * within wait, -ENOTCONN without a subscribed client. Implemented by
- * mg_ble.c (and by fakes in the unit tests).
+ * within wait, -ENOTCONN without a subscribed client; 0 once it is in the
+ * queue, which is not yet sent (mg_transport_notify_went() says when it
+ * went out). Implemented by mg_ble.c (and by fakes in the unit tests).
  */
 int mg_transport_notify(enum mg_att_chan ch, const uint8_t *buf, size_t len, k_timeout_t wait);
+/* Each characteristic's notifications are numbered as they are queued
+ * (from 1, per characteristic, so no other's come between): the number the
+ * next one on ch gets. They go out in that order (but for the urgent ones
+ * below, all on Control). */
+uint32_t mg_transport_notify_next(enum mg_att_chan ch);
+/* Follows ch's notifications numbered first and on (one range per
+ * characteristic: a new call replaces it): w is submitted to the app work
+ * queue each time one of them went out or was dropped. w NULL: none. */
+void mg_transport_notify_follow(enum mg_att_chan ch, uint32_t first, struct k_work *w);
+/* What became of ch's notifications first..last, first as given to
+ * mg_transport_notify_follow(): 1 every one went out (the stack's sent
+ * callback: the link layer took it, not merely queued), -EIO one was
+ * dropped (a stalled link, refused by the stack, its link ended), 0 some
+ * are still on their way. */
+int mg_transport_notify_went(enum mg_att_chan ch, uint32_t first, uint32_t last);
 /* Ahead of everything queued (the token proof's answers):
  * at the queue's head, from a buffer held back for it when the
  * others are taken; waits at most 800 ms for one when that's in use too. */

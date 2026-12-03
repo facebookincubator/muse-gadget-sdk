@@ -19,6 +19,7 @@
 #include <zephyr/kernel.h>
 
 #include "mg_app.h"
+#include "mg_button.h"
 #include "mg_audio.h"
 #include "mg_boot.h"
 #include "mg_connparam.h"
@@ -70,8 +71,18 @@ void mg_health_peer_bound_clear(const char *why)
 	ARG_UNUSED(why);
 }
 
-void mg_button_flush_injected(void)
+void mg_button_flush_injected(enum mg_button_prompt p)
 {
+	ARG_UNUSED(p);
+}
+
+/* No LED tick or input stream here: the link's press is one made while the
+ * prompt's cue showed, its key seen up there. */
+bool mg_button_press_counts(enum mg_button_prompt p, uint32_t up_show)
+{
+	ARG_UNUSED(p);
+	ARG_UNUSED(up_show);
+	return true;
 }
 
 void mg_led_set(uint32_t flag, bool on)

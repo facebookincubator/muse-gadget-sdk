@@ -27,6 +27,7 @@
 #include <zephyr/settings/settings.h>
 
 #include "host_fakes.h"
+#include "mg_button.h"
 #include "mg_core.h"
 #include "mg_led.h"
 #include "mg_session.h"
@@ -74,10 +75,8 @@ static struct k_work_delayable *works[16];
 static int nworks;
 static uint32_t work_seq;
 
-void k_work_init_delayable(struct k_work_delayable *dw, k_work_handler_t handler)
+static void work_register(struct k_work_delayable *dw)
 {
-	memset(dw, 0, sizeof(*dw));
-	dw->work.handler = handler;
 	for (int i = 0; i < nworks; i++) {
 		if (works[i] == dw) {
 			return;
@@ -86,8 +85,16 @@ void k_work_init_delayable(struct k_work_delayable *dw, k_work_handler_t handler
 	works[nworks++] = dw;
 }
 
+void k_work_init_delayable(struct k_work_delayable *dw, k_work_handler_t handler)
+{
+	memset(dw, 0, sizeof(*dw));
+	dw->work.handler = handler;
+	work_register(dw);
+}
+
 int k_work_reschedule(struct k_work_delayable *dw, k_timeout_t delay)
 {
+	work_register(dw); /* K_WORK_DELAYABLE_DEFINE's */
 	dw->pending = true;
 	dw->due = host_now_ms + delay.ms;
 	dw->seq = ++work_seq;
@@ -118,6 +125,10 @@ uint32_t k_uptime_get_32(void)
 }
 
 int host_null_work_submits;
+bool host_hold_work;
+int64_t host_busy_until;
+static struct k_work *held_work[8];
+static int nheld_work;
 
 int k_work_submit_to_queue(struct k_work_q *q, struct k_work *w)
 {
@@ -126,13 +137,39 @@ int k_work_submit_to_queue(struct k_work_q *q, struct k_work *w)
 		host_null_work_submits++;
 		return -EINVAL;
 	}
+	if (host_hold_work) {
+		for (int i = 0; i < nheld_work; i++) {
+			if (held_work[i] == w) {
+				return 0; /* already queued */
+			}
+		}
+		if (nheld_work < (int)ARRAY_SIZE(held_work)) {
+			held_work[nheld_work++] = w;
+		}
+		return 1;
+	}
 	w->handler(w);
 	return 1;
 }
 
+void host_release_work(void)
+{
+	host_hold_work = false;
+	for (int i = 0; i < nheld_work; i++) {
+		held_work[i]->handler(held_work[i]);
+	}
+	nheld_work = 0;
+}
+
 int k_msgq_put(struct k_msgq *q, const void *data, k_timeout_t timeout)
 {
-	(void)timeout;
+	if (q->used == q->max_msgs && timeout.ms != 0 && host_hold_work) {
+		/* It waits: the consumer runs once its queue is free. */
+		if (host_now_ms < host_busy_until) {
+			host_now_ms = host_busy_until;
+		}
+		host_release_work();
+	}
 	if (q->used == q->max_msgs) {
 		return -ENOMSG;
 	}
@@ -372,6 +409,8 @@ bool host_pair_led;
 bool host_encrypted = true;
 int host_notify_skip;
 int host_notify_fail;
+int host_notify_wait_ms;
+int host_sw0_interrupt; /* shim/zephyr/drivers/gpio.h */
 bool host_notify_unsubscribed;
 static struct k_work_q app_q;
 
@@ -391,14 +430,64 @@ static void note(uint8_t ch, const uint8_t *buf, size_t len)
 	}
 }
 
+/* The transport's numbering and sent callbacks (mg_transport_notify_went()):
+ * each notification goes out as it's queued, unless host_notify_hold keeps
+ * Link setup's queued (host_notify_send() lets them go). */
+bool host_notify_hold;
+static uint32_t ord_last[MG_ATT_CHAN_COUNT], sent_ord[MG_ATT_CHAN_COUNT];
+static uint32_t follow_first[MG_ATT_CHAN_COUNT];
+static bool follow_dropped[MG_ATT_CHAN_COUNT];
+static struct k_work *follow_work[MG_ATT_CHAN_COUNT];
+
 int mg_transport_notify(enum mg_att_chan ch, const uint8_t *buf, size_t len, k_timeout_t wait)
 {
 	(void)wait;
 	if (len + 3 > (size_t)host_mtu) {
 		return -EMSGSIZE;
 	}
+	host_now_ms += host_notify_wait_ms; /* it waited that long for a buffer */
 	note(ch, buf, len);
+	ord_last[ch]++;
+	if (!(host_notify_hold && ch == MG_ATT_SETUP)) {
+		sent_ord[ch] = ord_last[ch]; /* out at once: nothing waits to be told */
+	}
 	return 0;
+}
+
+uint32_t mg_transport_notify_next(enum mg_att_chan ch)
+{
+	return ord_last[ch] + 1;
+}
+
+void mg_transport_notify_follow(enum mg_att_chan ch, uint32_t first, struct k_work *w)
+{
+	follow_first[ch] = first;
+	follow_dropped[ch] = false;
+	follow_work[ch] = w;
+}
+
+int mg_transport_notify_went(enum mg_att_chan ch, uint32_t first, uint32_t last)
+{
+	return first != follow_first[ch] || follow_dropped[ch] ? -EIO
+	       : (int32_t)(sent_ord[ch] - last) >= 0	     ? 1
+							     : 0;
+}
+
+void host_notify_send(int n, bool drop)
+{
+	const enum mg_att_chan ch = MG_ATT_SETUP;
+
+	while (n-- > 0 && sent_ord[ch] != ord_last[ch]) {
+		uint32_t ord = ++sent_ord[ch];
+		bool f = follow_work[ch] && (int32_t)(ord - follow_first[ch]) >= 0;
+
+		if (drop && f) {
+			follow_dropped[ch] = true;
+		}
+		if (f) {
+			k_work_submit_to_queue(mg_app_wq(), follow_work[ch]);
+		}
+	}
 }
 
 uint16_t mg_transport_att_mtu(void)
@@ -467,8 +556,9 @@ int host_proof_challenges; /* mg_core_proof_challenge */
 /* mg_button.c's, where a test links it (test_button): the prompts arm the
  * button's queue here. */
 int host_button_flushes;
-__attribute__((weak)) void mg_button_flush_injected(void)
+__attribute__((weak)) void mg_button_flush_injected(enum mg_button_prompt p)
 {
+	(void)p;
 	host_button_flushes++;
 }
 
@@ -493,16 +583,17 @@ void mg_core_link_refresh(void)
 	host_link_refreshes++;
 }
 
+/* mg_led.c's, where a test links it (test_button). */
 int host_led_events[4];
 
-void mg_led_event(enum mg_led_event e)
+__attribute__((weak)) void mg_led_event(enum mg_led_event e)
 {
 	if ((unsigned int)e < 4) {
 		host_led_events[e]++;
 	}
 }
 
-void mg_led_set(uint32_t flag, bool on)
+__attribute__((weak)) void mg_led_set(uint32_t flag, bool on)
 {
 	if (flag == MG_LED_PAIR_PENDING) {
 		host_pair_led = on;

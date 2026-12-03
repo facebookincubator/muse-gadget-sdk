@@ -23,6 +23,7 @@
 #include "mg_evt_policy.h"
 #include "mg_core.h"
 #include "mg_button.h"
+#include "mg_input_policy.h"
 #include "mg_mic_gain.h"
 
 #include <errno.h>
@@ -135,11 +136,21 @@ void mg_core_wake_word(void)
 #if defined(CONFIG_MG_DFU) && defined(CONFIG_MG_UPDATE_KEY)
 /* A board's dedicated update key answers the update prompt with one press,
  * like the talk button (no hold, nothing pre-armed). A board with one calls
- * mg_core_update_key() from its key's input callback. */
+ * mg_core_update_key() from its key's input callback, for its presses and
+ * releases: it only records the key's order and queues the press
+ * (mg_button_update_key()), so the callback never waits. Like the talk
+ * button's, a real press counts only while the LED shows the update cue,
+ * and only if the key was seen up while it showed (checked in
+ * mg_ota_prompt_take(), under the update lock, on the app work queue). */
 void mg_core_update_key(bool pressed, bool real)
 {
-	if (pressed) {
-		(void)mg_ota_prompt_take(real, MG_INJECTED_COUNTS);
+	mg_button_update_key(pressed, real);
+}
+
+void mg_core_update_press(bool real, uint32_t up_show)
+{
+	if (mg_led_update_cue_showing()) {
+		(void)mg_ota_prompt_take(real, MG_INJECTED_COUNTS, up_show);
 	}
 }
 #endif
@@ -1201,11 +1212,6 @@ static bool route_held(void)
 	return true;
 }
 
-void mg_core_button(bool pressed)
-{
-	mg_core_button_ev(pressed, k_uptime_get(), true, true);
-}
-
 #if defined(CONFIG_ZTEST)
 /* mg_owner_reads.h's test seam: the release rule, starting as the build's. */
 bool mg_test_owner_release = !IS_ENABLED(CONFIG_MG_AUTOMATION) && !IS_ENABLED(CONFIG_MG_BENCH_MODE);
@@ -1218,12 +1224,7 @@ __weak bool mg_board_press_take(bool real, bool injected_counts)
 	return false;
 }
 
-void mg_core_button_from(bool pressed, int64_t at_ms, bool real)
-{
-	mg_core_button_ev(pressed, at_ms, real, true);
-}
-
-static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm);
+static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm, uint32_t up_show);
 
 #if defined(CONFIG_MG_TAP_TO_TALK)
 /* Tap to talk (CONFIG_MG_TAP_TO_TALK): the physical button's events mapped
@@ -1241,7 +1242,7 @@ static void tap_end(int64_t at_ms, const char *why)
 	tap.latched = false;
 	(void)k_work_cancel_delayable(&tap_max_work);
 	LOG_INF("tap to talk: turn ended (%s)", why);
-	button_at(false, at_ms, true, true);
+	button_at(false, at_ms, true, true, 0);
 }
 
 static void tap_max_fn(struct k_work *w)
@@ -1275,7 +1276,7 @@ static void tap_reset(void)
 	tap_drop();
 }
 
-void mg_core_button_ev(bool pressed, int64_t at_ms, bool real, bool after_arm)
+void mg_core_button_ev(bool pressed, int64_t at_ms, bool real, bool after_arm, uint32_t up_show)
 {
 	if (pressed) {
 		if (tap.latched) {
@@ -1284,7 +1285,7 @@ void mg_core_button_ev(bool pressed, int64_t at_ms, bool real, bool after_arm)
 			return;
 		}
 		tap.swallow = false;
-		button_at(true, at_ms, real, after_arm);
+		button_at(true, at_ms, real, after_arm, up_show);
 		return;
 	}
 	if (tap.swallow) {
@@ -1299,22 +1300,22 @@ void mg_core_button_ev(bool pressed, int64_t at_ms, bool real, bool after_arm)
 		LOG_INF("tap to talk: turn on; the next press ends it");
 		return;
 	}
-	button_at(false, at_ms, real, after_arm);
+	button_at(false, at_ms, real, after_arm, up_show);
 }
 #else
 static void tap_reset(void)
 {
 }
 
-void mg_core_button_ev(bool pressed, int64_t at_ms, bool real, bool after_arm)
+void mg_core_button_ev(bool pressed, int64_t at_ms, bool real, bool after_arm, uint32_t up_show)
 {
-	button_at(pressed, at_ms, real, after_arm);
+	button_at(pressed, at_ms, real, after_arm, up_show);
 }
 #endif
 
-static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm)
+static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm, uint32_t up_show)
 {
-	ARG_UNUSED(at_ms); /* a setup confirm takes the press whenever it began */
+	ARG_UNUSED(at_ms); /* never a time: counters (after_arm, up_show) decide a confirm */
 	/* The release of a press that answered the update prompt is swallowed,
 	 * before anything compares button states (it once left a latch that ate
 	 * the next turn's release). */
@@ -1326,13 +1327,18 @@ static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm)
 		return;
 	}
 	/* One press answers the update prompt (ours, or a board's own), in
-	 * SAFE too. Only a press queued after the prompt was armed counts
-	 * (after_arm, mg_button.c), and only while the LED shows the update cue:
-	 * a pending setup confirm takes the press first, so a setup-prompt press
-	 * never approves a hidden update. */
-	if (pressed && after_arm && !mg_setup_confirm_pending() && mg_led_update_cue_showing() && (
+	 * SAFE too, only while the LED shows the update cue (a pending setup
+	 * confirm takes the press first, so a setup-prompt press never approves
+	 * a hidden update): a real one only if its key was seen up while the
+	 * cue showed (up_show; mg_ota_prompt_take() checks it again under its
+	 * lock), an injected one only if queued after the newest prompt was put
+	 * up (after_arm, mg_button.c; mg_input_press_counts()). */
+	if (pressed &&
+	    mg_input_press_counts(real, after_arm,
+				  mg_button_press_counts(MG_BUTTON_PROMPT_UPDATE, up_show)) &&
+	    !mg_setup_confirm_pending() && mg_led_update_cue_showing() && (
 #if defined(CONFIG_MG_DFU)
-			       mg_ota_prompt_take(real, MG_INJECTED_COUNTS) ||
+			       mg_ota_prompt_take(real, MG_INJECTED_COUNTS, up_show) ||
 #endif
 			       mg_board_press_take(real, MG_INJECTED_COUNTS))) {
 		LOG_INF("press confirmed the firmware update");
@@ -1363,7 +1369,10 @@ static void button_at(bool pressed, int64_t at_ms, bool real, bool after_arm)
 
 	if (pressed) {
 		postroll_end_now(); /* the last turn's post-roll gives way */
-		if (mg_setup_button_at(real, after_arm)) {
+		bool setup_ok = mg_input_press_counts(
+			real, after_arm, mg_button_press_counts(MG_BUTTON_PROMPT_SETUP, up_show));
+
+		if (mg_setup_button_at(real, setup_ok)) {
 			/* Link setup took it (one press confirms, or a press
 			 * before its prompt is up); the release is swallowed too. */
 			c.button = false;
@@ -1539,13 +1548,18 @@ void mg_core_connected(void)
 
 void mg_core_disconnected(void)
 {
-	/* A held injected press (a bench-mode image's Nordic UART "talk down")
+	/* A held scripted press (a bench-mode image's Nordic UART "talk down")
 	 * is released when its link drops, as its release would be: its central
 	 * can't send "talk up" any more, and a bench unit with no hand on it
 	 * would keep the turn and the microphone open (and record offline) for
-	 * good. A real press is untouched. */
-	if (c.button && c.button_injected) {
-		button_at(false, k_uptime_get(), false, true);
+	 * good. The button's merge says whose press it is (mg_button_link_ended()
+	 * lets go of it there too, and drops one still queued); a real press,
+	 * and the bench console's d (its console is still there to send u), are
+	 * untouched. */
+	bool scripted = mg_button_link_ended();
+
+	if (scripted && c.button && c.button_injected) {
+		button_at(false, k_uptime_get(), false, true, 0);
 	}
 	c.update_press = false; /* no release of it comes after the link */
 #if defined(CONFIG_MG_DFU)
