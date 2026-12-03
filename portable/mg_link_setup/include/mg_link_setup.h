@@ -56,7 +56,7 @@ extern "C" {
  * taken (within its window; error_storage also ends the connection 500 ms
  * later, as the reference firmware).
  *
- * Memory: mgls_t (36 B on a 32-bit target: Arm Cortex-M, RV32; 48 B on a 64-bit host) is all the permanent RAM. Everything else, the
+ * Memory: mgls_t (40 B on a 32-bit target: Arm Cortex-M, RV32; 48 B on a 64-bit host) is all the permanent RAM. Everything else, the
  * session keys included, lives in a workspace the firmware lends through
  * borrow() only while the setup service is in use: from the first RX write
  * until the session can't continue (a plaintext-only exchange, a timeout or
@@ -216,10 +216,10 @@ typedef struct mgls_config {
 	 * (mgls_dismiss(), or the talk key through mgls_press_key(), at mgls_poll() times), MGLS_NO_PROMPT if none on
 	 * this connection. False: the hello gets error_operation_in_progress in plaintext and shows nothing. A hello on
 	 * the prompt's connection while it is up is never refused and never asks: it takes the prompt over (it stays on
-	 * screen, the one press confirms the newest hello); one from another connection is busy (mgls_conn_rx()). A
-	 * release build returns since_ms >= MGLS_RESETUP_PROMPT_MS, and requires it: mgls_init() refuses a config without
-	 * it (MGLS_E_CONFIG, every hello refused). Test, bench and automation builds (MGLS_RELEASE 0) may leave it NULL
-	 * or pass MGLS_HOOK_TEST_DEFAULT(may_prompt): every hello goes on. */
+	 * screen; only a press that began after the newest hello's prompt armed confirms it); one from another connection
+	 * is busy (mgls_conn_rx()). A release build returns since_ms >= MGLS_RESETUP_PROMPT_MS, and requires it:
+	 * mgls_init() refuses a config without it (MGLS_E_CONFIG, every hello refused). Test, bench and automation builds
+	 * (MGLS_RELEASE 0) may leave it NULL or pass MGLS_HOOK_TEST_DEFAULT(may_prompt): every hello goes on. */
 	bool (*may_prompt)(void *ctx, uint32_t since_ms);
 	/* Set only by a board whose only key is its talk key: whether it is in setup mode now (booted with that key held,
 	 * into its normal firmware; never SAFE). Setup mode ends at the confirmed re-setup (MGLS_EV_CONFIRMED) or 5 min
@@ -313,6 +313,7 @@ typedef struct mgls {
 	uint8_t refused;    /* mgls_init() refused the config (MGLS_E_CONFIG): every hello gets error_pairing_unavailable */
 	uint16_t conn;      /* the connection followed (mgls_conn_*(); 0 with the plain calls) */
 	uint32_t prompt_at; /* when it was dismissed */
+	uint32_t armed_at;  /* when the prompt's current session armed (mgls_poll()'s clock): a press must begin after it */
 } mgls_t;
 
 /* ---- API ---------------------------------------------------------------- */
@@ -378,8 +379,8 @@ bool mgls_idle(const mgls_t *s);
 
 enum mgls_press {
 	MGLS_PRESS_NONE = 0,   /* no pairing waits: the press is the firmware's */
-	MGLS_PRESS_IGNORED,    /* a pairing waits but its prompt isn't up yet: swallow the press */
-	MGLS_PRESS_CONFIRMING, /* the prompt is up: the next mgls_poll() sends pairing_confirmed */
+	MGLS_PRESS_IGNORED,    /* a pairing waits but its prompt isn't armed, or the press began before it armed: swallowed */
+	MGLS_PRESS_CONFIRMING, /* the prompt is armed: the next mgls_poll() sends pairing_confirmed */
 	MGLS_PRESS_DISMISSED,  /* the talk key on a re-setup prompt: it dismissed the prompt (no talk turn) */
 };
 
@@ -390,22 +391,21 @@ enum mgls_key {
 };
 
 /*
- * A key was pressed. While the prompt is up (from the first mgls_poll()
- * after confirm_required went out) one press confirms a first setup, any
- * key; a re-setup only from a key that isn't the talk key (MGLS_KEY_OTHER):
- * the talk key dismisses a re-setup prompt instead (MGLS_PRESS_DISMISSED).
- * No hold, no press time and no edge check, whenever the press began.
- * Before the prompt is up it's swallowed, not remembered. While the result
- * is not MGLS_PRESS_NONE the press must not do anything else (push-to-talk,
- * menus). A board whose only key is the talk key re-sets up only in setup
- * mode: it sets config setup_mode(), and in setup mode reports that key as
- * MGLS_KEY_OTHER.
+ * A key was pressed. from_ms is when the key was last read up before this press, on mgls_poll()'s clock (the
+ * debounce's last up sample, not when the press was reported). One press that began at or after the prompt armed
+ * (the first mgls_poll() after this session's confirm_required went out, a takeover's included) confirms a first
+ * setup, any key; a re-setup only from a key that isn't the talk key (MGLS_KEY_OTHER): the talk key dismisses a
+ * re-setup prompt instead (MGLS_PRESS_DISMISSED), whenever it began. No hold and no press time. A press already down
+ * or debouncing when the prompt armed, one while a hello that took the prompt over is answered, and one before the
+ * prompt is up are swallowed (MGLS_PRESS_IGNORED), never remembered: the user presses again. While the result is not
+ * MGLS_PRESS_NONE the press must not do anything else (push-to-talk, menus). A board whose only key is the talk key
+ * re-sets up only in setup mode: it sets config setup_mode(), and in setup mode reports that key as MGLS_KEY_OTHER.
  */
-enum mgls_press mgls_press_key(mgls_t *s, enum mgls_key key);
+enum mgls_press mgls_press_key(mgls_t *s, enum mgls_key key, uint32_t from_ms);
 
-/* mgls_press_key(s, MGLS_KEY_TALK): a press of the talk key. A board with a dedicated confirm key reports it with
- * mgls_press_key(s, MGLS_KEY_OTHER). */
-enum mgls_press mgls_press(mgls_t *s);
+/* mgls_press_key(s, MGLS_KEY_TALK, from_ms): a press of the talk key. A board with a dedicated confirm key reports it
+ * with mgls_press_key(s, MGLS_KEY_OTHER, from_ms). */
+enum mgls_press mgls_press(mgls_t *s, uint32_t from_ms);
 
 /* The prompt dismissed, a first setup's or a re-setup's: pairing_confirm_timeout from the next mgls_poll(), a drop,
  * MGLS_EV_CONFIRM_TIMEOUT; the stored set stays (the phone can start again). Only the back gesture (a swipe, or a
@@ -415,14 +415,16 @@ enum mgls_press mgls_press(mgls_t *s);
  * dismissed one; false with no prompt up or once it confirmed. */
 bool mgls_dismiss(mgls_t *s);
 
-/* A tap on the on-screen Confirm disc while mgls_confirm_armed(): confirms a first setup or a re-setup from the
- * next mgls_poll(). False: nothing armed. */
-bool mgls_confirm_gesture(mgls_t *s);
+/* A tap on the on-screen Confirm disc: confirms a first setup or a re-setup from the next mgls_poll(). from_ms is when
+ * the screen last read no touch before this tap (mgls_poll()'s clock); as a key press, only a touch that began at or
+ * after the prompt armed confirms. False: nothing armed (no prompt, or a hello that took it over is answered), or
+ * the touch began before the arm; not remembered: the user taps again. */
+bool mgls_confirm_gesture(mgls_t *s, uint32_t from_ms);
 
-/* The prompt is up: confirm_required went out, and a press confirms (now, or once a hello that took the prompt over
- * reaches its own confirm_required, without the prompt leaving the screen). The UI shows the pairing prompt while
- * this is true: from MGLS_EV_CONFIRM_ARMED until MGLS_EV_CONFIRMED, MGLS_EV_CONFIRM_TIMEOUT or
- * MGLS_EV_SESSION_ENDED (a takeover sends none of these). */
+/* The prompt is up: confirm_required went out, and a press that began after it armed confirms. A hello that takes the
+ * prompt over keeps it on screen, but a press while that hello is answered is swallowed until its own
+ * confirm_required goes out and arms. The UI shows the pairing prompt while this is true: from MGLS_EV_CONFIRM_ARMED
+ * until MGLS_EV_CONFIRMED, MGLS_EV_CONFIRM_TIMEOUT or MGLS_EV_SESSION_ENDED (a takeover sends none of these). */
 bool mgls_confirm_armed(const mgls_t *s);
 
 /* A pairing session is in progress (pairing_ready sent, not yet provisioned
@@ -454,7 +456,8 @@ size_t mgls_adv_build(uint8_t *out, size_t cap, bool set_up);
 size_t mgls_format_name(char *out, size_t cap, const char *model, const uint8_t bd_addr[6]);
 
 #if defined(MGLS_ENABLE_SIMULATED_PRESS)
-/* Bench builds only (a console ">pair.confirm"): as mgls_press_key(s, MGLS_KEY_OTHER). */
+/* Bench builds only (a console ">pair.confirm"): a press of a key that isn't the talk key, beginning now (the last
+ * mgls_poll()'s time): mgls_press_key(s, MGLS_KEY_OTHER, now). */
 enum mgls_press mgls_simulated_press(mgls_t *s);
 #endif
 

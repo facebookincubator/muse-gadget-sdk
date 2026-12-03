@@ -60,9 +60,9 @@ enum phase {
 };
 
 #define F_CONNECTED  0x01u
-#define F_ARMED      0x02u /* confirm_required went out: the press confirms */
+#define F_ARMED      0x02u /* confirm_required went out (at armed_at): a press that began since confirms */
 #define F_PT_BLOCKED 0x04u /* plaintext ignored after pairing_ready (until disconnect) */
-#define F_PRESS      0x08u /* a press waits for the next poll */
+#define F_PRESS      0x08u /* a press that began since the arm waits for the next poll (only while armed) */
 #define F_DISC       0x10u /* a disconnect is due at disc_at */
 #define F_DEADLINE   0x20u /* the phase deadline runs */
 #define F_RESETUP    0x40u /* this session sets up a gadget that is set up (no ota_url; may_prompt()) */
@@ -307,8 +307,9 @@ static void set_deadline(mgls_t *s, uint32_t ms)
 }
 
 /* Forgets the session's keys and phase (link_pairing.c reset_locked()). takeover: a valid new hello on the prompt's
- * own connection takes over the prompt that is up: it stays up (no session_ended, a press made meanwhile kept for the
- * new session). Otherwise a prompt that is up ends with it, in any phase (session_ended). */
+ * own connection takes over the prompt that is up: it stays up (no session_ended). Otherwise a prompt that is up ends
+ * with it, in any phase (session_ended). A press waiting for the next poll never outlives its session: only a press
+ * that begins after the new session's arm confirms it. */
 static void wipe_session(mgls_t *s, bool takeover)
 {
 	bool active = (s->phase != PH_IDLE && s->phase != PH_DONE) || (s->flags & F_SHOWN) != 0;
@@ -322,7 +323,7 @@ static void wipe_session(mgls_t *s, bool takeover)
 		s->ws->tx_ctr = 0;
 	}
 	s->phase = PH_IDLE;
-	s->flags &= (uint8_t)~(F_ARMED | F_DEADLINE | F_RESETUP | (keep ? 0u : (F_PRESS | F_SHOWN)));
+	s->flags &= (uint8_t)~(F_ARMED | F_DEADLINE | F_RESETUP | F_PRESS | (keep ? 0u : F_SHOWN));
 	if (active && !keep) {
 		event(s, MGLS_EV_SESSION_ENDED);
 	}
@@ -354,7 +355,8 @@ static void arm(mgls_t *s)
 	if (s->phase != PH_CONFIRM_REQUIRED || !(s->flags & F_CONNECTED)) {
 		return;
 	}
-	s->flags &= (uint8_t)~F_DEADLINE; /* no timer on the prompt: a press, a dismiss or the phone ends it */
+	s->flags &= (uint8_t)~(F_DEADLINE | F_PRESS); /* no timer on the prompt: a press, a dismiss or the phone ends it */
+	s->armed_at = s->now; /* a press confirms only if it began at or after this poll (mgls_press_key()) */
 	if (s->flags & F_SHOWN) {
 		s->flags |= F_ARMED; /* a takeover's: the prompt never left the screen */
 		LOG(s, "prompt taken over");
@@ -915,7 +917,7 @@ static enum status handle_hello(mgls_t *s, const char *base)
 	}
 	/* Every hello starts over (on the prompt's connection it takes the prompt over). A set-up gadget takes it too
 	 * (contract 7). From here a failure (keygen, random, the key agreement, the transcript) ends the session and any
-	 * prompt it took over (reset_session(): session_ended, no press kept). */
+	 * prompt it took over (reset_session(): session_ended). */
 	advance_gen(s);
 	wipe_session(s, true);
 #if defined(MGLS_TEST_HOOKS)
@@ -1268,7 +1270,7 @@ static void dispatch(mgls_t *s, char *base, size_t len, bool decrypted)
 			(void)send_status(s, err, 0, AFTER_NONE);
 			if (s->flags & F_SHOWN) {
 				/* A takeover refused before it changed anything: the prompt it tried to take over ends
-				 * (session_ended), so no press is kept for a hello that never ran. */
+				 * (session_ended), so no prompt is left up for a hello that never ran. */
 				LOG(s, "invalid hello on the prompt's connection: prompt ended");
 				reset_session(s);
 			}
@@ -1598,11 +1600,9 @@ void mgls_poll(mgls_t *s, uint32_t now_ms)
 		arm(s);
 	}
 	if (ws != NULL && ws->tx_kind == TXK_NONE && (s->flags & F_PRESS)) {
+		s->flags &= (uint8_t)~F_PRESS;
 		if (s->phase == PH_CONFIRM_REQUIRED && (s->flags & F_ARMED) && (s->flags & F_CONNECTED)) {
-			s->flags &= (uint8_t)~F_PRESS;
 			confirm(s);
-		} else if (!(s->flags & F_SHOWN)) {
-			s->flags &= (uint8_t)~F_PRESS; /* nothing to confirm; while a takeover's hello runs it waits */
 		}
 	}
 	ws = s->ws;
@@ -1630,9 +1630,9 @@ bool mgls_idle(const mgls_t *s)
 			      (ws->rx_state == RXS_IDLE || ws->rx_state == RXS_ASSEMBLING));
 }
 
-enum mgls_press mgls_press(mgls_t *s)
+enum mgls_press mgls_press(mgls_t *s, uint32_t from_ms)
 {
-	return mgls_press_key(s, MGLS_KEY_TALK);
+	return mgls_press_key(s, MGLS_KEY_TALK, from_ms);
 }
 
 /* The gadget holds a set (set_up()), so a prompt that is up is a re-setup's whatever its session's phase. No hook:
@@ -1642,7 +1642,14 @@ static bool holds_set(const mgls_t *s)
 	return s->cfg->set_up == NULL || s->cfg->set_up(s->cfg->ctx);
 }
 
-enum mgls_press mgls_press_key(mgls_t *s, enum mgls_key key)
+/* A press or touch may confirm: the prompt is armed (this session's confirm_required went out) and the input was
+ * last read up at or after that arm, so the press began after the prompt it confirms was there. */
+static bool fresh(const mgls_t *s, uint32_t from_ms)
+{
+	return (s->flags & F_ARMED) && s->phase == PH_CONFIRM_REQUIRED && due(from_ms, s->armed_at);
+}
+
+enum mgls_press mgls_press_key(mgls_t *s, enum mgls_key key, uint32_t from_ms)
 {
 	if ((s->flags & F_SHOWN) && key != MGLS_KEY_OTHER && holds_set(s)) {
 		/* A re-setup is never confirmed by the talk key; it dismisses the prompt (no talk turn), so whoever raised
@@ -1650,7 +1657,13 @@ enum mgls_press mgls_press_key(mgls_t *s, enum mgls_key key)
 		return mgls_dismiss(s) ? MGLS_PRESS_DISMISSED : MGLS_PRESS_IGNORED;
 	}
 	if (s->flags & F_SHOWN) {
-		s->flags |= F_PRESS; /* one press confirms a first setup, any key; after a takeover, the newest hello */
+		if (!fresh(s, from_ms)) {
+			/* Down or debouncing when this prompt armed, or while a hello that took it over is answered: swallowed,
+			 * never kept for a later arm. */
+			LOG(s, "press ignored: it began before the prompt armed");
+			return MGLS_PRESS_IGNORED;
+		}
+		s->flags |= F_PRESS; /* one press confirms a first setup, any key */
 		return MGLS_PRESS_CONFIRMING;
 	}
 	if (s->phase != PH_CONFIRM_REQUIRED) {
@@ -1665,7 +1678,7 @@ bool mgls_dismiss(mgls_t *s)
 	if (!(s->flags & F_SHOWN)) {
 		return false;
 	}
-	if ((s->flags & F_PRESS) && s->phase == PH_CONFIRM_REQUIRED && (s->flags & F_ARMED)) {
+	if (s->flags & F_PRESS) {
 		return false; /* the press came first: it confirms at the next poll */
 	}
 	if (holds_set(s)) {
@@ -1673,14 +1686,13 @@ bool mgls_dismiss(mgls_t *s)
 		s->prompted = 1;
 	}
 	LOG(s, "prompt dismissed");
-	s->flags &= (uint8_t)~F_PRESS; /* a press kept for a takeover's hello goes with the prompt */
 	set_deadline(s, 0); /* the next mgls_poll() ends it, in any phase: the sealed status (if it has keys), a drop */
 	return true;
 }
 
-bool mgls_confirm_gesture(mgls_t *s)
+bool mgls_confirm_gesture(mgls_t *s, uint32_t from_ms)
 {
-	if (!mgls_confirm_armed(s)) {
+	if (!fresh(s, from_ms)) {
 		return false;
 	}
 	s->flags |= F_PRESS;
@@ -1691,7 +1703,7 @@ bool mgls_confirm_gesture(mgls_t *s)
 enum mgls_press mgls_simulated_press(mgls_t *s)
 {
 	LOG(s, "simulated press");
-	return mgls_press_key(s, MGLS_KEY_OTHER); /* the bench's confirm, never the talk key's dismiss */
+	return mgls_press_key(s, MGLS_KEY_OTHER, s->now); /* the bench's confirm, never the talk key's dismiss */
 }
 #endif
 

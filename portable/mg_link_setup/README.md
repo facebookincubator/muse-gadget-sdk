@@ -40,7 +40,7 @@ guide.
 ## API in one screen
 
 ```c
-static mgls_t setup;                 /* 36 B on 32-bit: all the permanent state */
+static mgls_t setup;                 /* 40 B on 32-bit: all the permanent state */
 static const mgls_config_t cfg = {   /* in flash: identity + callbacks */
 	.bd_addr = addr, .firmware_version = "1.2.3", .mgcommands = 1,
 	.borrow = lend_ws, .release = return_ws,          /* the workspace */
@@ -59,9 +59,10 @@ mgls_connected(&setup, now_ms);                /* any connection */
 mgls_mtu_changed(&setup, mtu);
 mgls_rx(&setup, data, len);                    /* RX characteristic write */
 mgls_poll(&setup, now_ms);                     /* main loop, <= 50 ms apart while !mgls_idle() */
-if (mgls_press_key(&setup, MGLS_KEY_TALK) != MGLS_PRESS_NONE) {} /* a key: not push-to-talk then */
-mgls_press_key(&setup, MGLS_KEY_OTHER);        /* a key that isn't the talk key (a re-setup's confirm) */
-mgls_confirm_gesture(&setup);                  /* a tap on the Confirm disc */
+if (mgls_press_key(&setup, MGLS_KEY_TALK, up_ms) != MGLS_PRESS_NONE) {} /* a key: not push-to-talk then */
+mgls_press_key(&setup, MGLS_KEY_OTHER, up_ms); /* a key that isn't the talk key (a re-setup's confirm) */
+mgls_confirm_gesture(&setup, up_ms);           /* a tap on the Confirm disc */
+                                               /* up_ms: when the key or touch was last read up, mgls_poll()'s clock */
 mgls_dismiss(&setup);                          /* "Not now": the back gesture */
 mgls_confirm_armed(&setup);                    /* the UI shows "Tap to pair" / "Press <key> to pair" */
 mgls_disconnected(&setup);
@@ -83,7 +84,7 @@ measured 403 B and 1,396 B).
 
 | | Bytes |
 |---|---|
-| `mgls_t` (permanent) | 36 on rv32 / Cortex-M |
+| `mgls_t` (permanent) | 40 on rv32 / Cortex-M |
 | `mgtp_t` (permanent, or per connection) | 40 |
 | `mglss_t` (optional store) | 16 |
 | static data (the RNG hook) | 12 |
@@ -137,7 +138,10 @@ tests/run.sh          # strict -Werror build, unit tests in four builds,
   a RAM flash): the vector session byte for byte; whole setups at MTU 23,
   185, 247 and 498; a prompt with no timer and the confirmed-idle timeout;
   presses before the prompt is up (the poll after it went out) swallowed,
-  one press in its very millisecond confirming, an answer sent before that
+  one press that began in its very millisecond confirming, a press or tap
+  that began before it armed (down or debouncing at the arm, a stalled
+  report, across the clock's wrap) or while a hello that took it over was
+  answered swallowed and never kept, an answer sent before that
   poll keeping the prompt; the back gesture dismissing it; the talk key
   dismissing a re-setup prompt and a one-key board refusing a re-setup
   outside setup mode; a hello taking its own connection's prompt over and

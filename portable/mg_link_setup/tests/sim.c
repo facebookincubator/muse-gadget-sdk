@@ -20,7 +20,8 @@
  * test_e2e.py (the phone). Commands, one per line:
  *
  *   connect T | disconnect | mtu N | rx HEX | poll T | simpress
- *   press (mgls_press: the talk key) | presskey other|talk | gesture (mgls_confirm_gesture) | dismiss
+ *   press [FROM] (mgls_press: the talk key) | presskey other|talk [FROM] | gesture [FROM] (mgls_confirm_gesture)
+ *   (FROM: when the key or touch was last read up before the press; the current time when left out) | dismiss
  *   promptgap MS|off (may_prompt) | setupmode 0|1 (a one-key board: setup_mode() set, answering this)
  *   setuphook off|on (the set_up hook NULL or set)
  *   badconfig (mgls_init() again without set_up: "R init RC"; the core then refuses every hello)
@@ -384,6 +385,13 @@ static const mgtp_platform_t TP = {NULL, tp_get_k, sim_random, tp_send, tp_clear
 
 /* ---- main ---------------------------------------------------------------- */
 
+/* A press's FROM ("press [FROM]", "presskey KEY [FROM]", "gesture [FROM]"): when the key or touch was last read up
+ * before it. Left out, the press begins now (the last poll's or connect's time). */
+static uint32_t press_from(const char *arg)
+{
+	return *arg != '\0' ? (uint32_t)strtoul(arg, NULL, 10) : g.now;
+}
+
 static void after_call(void)
 {
 	if (g.disc_req) {
@@ -468,8 +476,16 @@ int main(int argc, char **argv)
 			g.now = (uint32_t)strtoul(arg, NULL, 10);
 			mgls_poll(&g.setup, g.now);
 		} else if (strcmp(line, "presskey") == 0) {
+			char *from = strchr(arg, ' ');
+
+			if (from) {
+				*from++ = '\0';
+			} else {
+				from = arg + strlen(arg);
+			}
 			printf("R press %d\n",
-			       (int)mgls_press_key(&g.setup, strcmp(arg, "talk") == 0 ? MGLS_KEY_TALK : MGLS_KEY_OTHER));
+			       (int)mgls_press_key(&g.setup, strcmp(arg, "talk") == 0 ? MGLS_KEY_TALK : MGLS_KEY_OTHER,
+						   press_from(from)));
 		} else if (strcmp(line, "setupmode") == 0) {
 			g_setup_mode = atoi(arg) != 0;
 			g_setup_mode_at = g.now;
@@ -485,11 +501,11 @@ int main(int argc, char **argv)
 		} else if (strcmp(line, "disconnect2") == 0) {
 			mgls_conn_disconnected(&g.setup, 2);
 		} else if (strcmp(line, "press") == 0) {
-			printf("R press %d\n", (int)mgls_press(&g.setup));
+			printf("R press %d\n", (int)mgls_press(&g.setup, press_from(arg)));
 		} else if (strcmp(line, "dismiss") == 0) {
 			printf("R dismiss %d\n", mgls_dismiss(&g.setup) ? 1 : 0);
 		} else if (strcmp(line, "gesture") == 0) {
-			printf("R gesture %d\n", mgls_confirm_gesture(&g.setup) ? 1 : 0);
+			printf("R gesture %d\n", mgls_confirm_gesture(&g.setup, press_from(arg)) ? 1 : 0);
 		} else if (strcmp(line, "simpress") == 0) {
 #if defined(MGLS_ENABLE_SIMULATED_PRESS)
 			printf("R press %d\n", (int)mgls_simulated_press(&g.setup));

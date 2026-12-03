@@ -1065,7 +1065,7 @@ static void test_init_hooks(void)
 	CHECK(mgls_init(&s, &c) == MGLS_OK);
 	CHECK(!c.set_up(NULL) && c.may_prompt(NULL, 0));
 #endif
-	CHECK(sizeof(mgls_t) <= 48); /* 36 B on 32-bit targets: refused took padding */
+	CHECK(sizeof(mgls_t) <= 48); /* 40 B on 32-bit targets: refused took padding */
 }
 
 int main(void)

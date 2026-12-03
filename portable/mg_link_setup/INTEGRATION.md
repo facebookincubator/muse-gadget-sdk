@@ -144,24 +144,32 @@ Advertising (contract 2):
 
 ## 5. The press and the UI (R3)
 
-- Wire every key to `mgls_press_key(s, key)`: the talk key as
-  `MGLS_KEY_TALK` (`mgls_press(s)` is that), any other key (a dedicated
-  confirm key) as `MGLS_KEY_OTHER`; on a buttonless gadget a deliberate,
-  documented input such as a tap on a dedicated screen, never "confirm on
-  connect". One press confirms: no hold, no minimum or maximum press time,
-  no edge check:
-  - `MGLS_PRESS_CONFIRMING`: the prompt is up; the next `mgls_poll()` sends
-    `pairing_confirmed`.
+- Wire every key to `mgls_press_key(s, key, from_ms)`: the talk key as
+  `MGLS_KEY_TALK` (`mgls_press(s, from_ms)` is that), any other key (a
+  dedicated confirm key) as `MGLS_KEY_OTHER`; on a buttonless gadget a
+  deliberate, documented input such as a tap on a dedicated screen, never
+  "confirm on connect". `from_ms` is when the key was last read up before
+  this press, on `mgls_poll()`'s clock: the debounce's last up sample, not
+  when the press was reported. One press confirms: no hold, no minimum or
+  maximum press time, but only a press that began at or after the prompt
+  armed. A press already down or debouncing when the prompt arms never
+  confirms, however late the debounce or a stalled input task reports it:
+  the user releases and presses again.
+  - `MGLS_PRESS_CONFIRMING`: the prompt is armed and the press began since;
+    the next `mgls_poll()` sends `pairing_confirmed`.
   - `MGLS_PRESS_DISMISSED`: the talk key on a re-setup prompt, which it
-    only dismisses (below).
-  - `MGLS_PRESS_IGNORED`: a pairing waits but its prompt isn't up yet.
-    Not remembered: press again.
+    only dismisses (below), whenever it began.
+  - `MGLS_PRESS_IGNORED`: a pairing waits but its prompt isn't armed (not
+    up yet, or a hello that took it over is still being answered), or the
+    press began before it armed. Not remembered: press again.
   - Whatever is not `MGLS_PRESS_NONE` makes the press the setup's: no
     push-to-talk, menu or wake action. `MGLS_PRESS_NONE`: it is the
     firmware's.
 - **Touch:** a tap on the on-screen Confirm disc (its hit area the disc, its
   ring and a margin of 10 % of the screen's size around them) calls
-  `mgls_confirm_gesture()`; a tap elsewhere does nothing.
+  `mgls_confirm_gesture(s, from_ms)`, `from_ms` when the screen last read no
+  touch before this tap; as for a key, a touch that began before the prompt
+  armed doesn't confirm (false: tap again). A tap elsewhere does nothing.
 - **Re-setup of a set-up gadget:** set `set_up(ctx)` in the config (true
   while the gadget holds a set; `mglss_set_up()` with the store of section
   7). It is also true while a slot couldn't be read: a slot it couldn't
@@ -190,7 +198,8 @@ Advertising (contract 2):
   stored set kept; the phone can start again. No tap dismisses.
 - **The re-setup prompt's rate:** a hello on the prompt's own connection
   while it is up takes the prompt over (it stays on screen, now that
-  hello's; the one press confirms it); with `mgls_conn_*()` and
+  hello's; a press while that hello is answered is swallowed, and one press
+  after its prompt armed confirms it); with `mgls_conn_*()` and
   `notify_to` a write from another connection while a setup runs gets
   `error_operation_in_progress` and changes nothing. A release build sets
   `may_prompt(ctx, since_ms)`, asked for a new prompt only, with how long
@@ -211,8 +220,8 @@ Advertising (contract 2):
 - `MGLS_EV_NO_SDK_TOKEN`: show or log that the gadget holds no SDK token
   (it still pairs far enough for the app to say so).
 - Bench builds only, with `MGLS_ENABLE_SIMULATED_PRESS`: a console line
-  `>pair.confirm` calls `mgls_simulated_press()` (it confirms what is
-  armed, a re-setup included) and answers `@pair.confirm confirmed` or `@pair.confirm none`;
+  `>pair.confirm` calls `mgls_simulated_press()` (a press beginning now: it
+  confirms what is armed, a re-setup included) and answers `@pair.confirm confirmed` or `@pair.confirm none`;
   print `@pair.pending` on `MGLS_EV_CONFIRM_ARMED`. `esp32/tools/mg_confirm.py`
   and `mg_ble_client.py setup --confirm-serial` then drive setup unattended.
   Never define it in a shipping profile.
@@ -227,7 +236,7 @@ Advertising (contract 2):
 
 | | rv32 / Cortex-M |
 |---|---|
-| permanent: `mgls_t` + `mgtp_t` (+ `mglss_t`) + 12 B static | 36 + 40 (+ 16) + 12 B |
+| permanent: `mgls_t` + `mgtp_t` (+ `mglss_t`) + 12 B static | 40 + 40 (+ 16) + 12 B |
 | lent workspace, default limits | 4,564 B |
 | stack: `mgls_poll()` (hello, P-256) / `mgtp_rx()` / `mgls_rx()` | 960-992 / 712-800 / 40-80 B worst case, plus the deepest callback (QEMU measured 1,040 B for the hello with its callbacks) |
 
@@ -345,7 +354,7 @@ prefix at most (`protocols/README.md`).
 |---|---|---|---|
 | R1 | advertising and classification | `mgls_adv_build()` / `mgls_adv_flags()` (bit 1 gadget, bit 0 set up); `device_info` `wifi:"none"`, `mgcommands:1` | advertise Link setup (0x02) until set up, rotate with the gadget advertisement from one address; 0x03 if kept after setup |
 | R2 | developer mode | nothing on the device (community `pairing_auth:"none"`) | none |
-| R3 | button press | `confirm_press` only; the prompt up from the first poll after `confirm_required` went out, with no timer; one press or tap confirms a first setup, any key; a re-setup never by the talk key, which dismisses it (no hold, no press time, no edge check); a tap elsewhere does nothing; `MGLS_PRESS_IGNORED` before; `mgls_dismiss()` ends it; simulated press only with the default-off define | every key to `mgls_press_key()` (the talk key `MGLS_KEY_TALK`, another `MGLS_KEY_OTHER`); `set_up()`; a tap on the Confirm disc to `mgls_confirm_gesture()`; the back gesture to `mgls_dismiss()`; the prompt on the events; never push-to-talk while pending; the bench console |
+| R3 | button press | `confirm_press` only; the prompt up from the first poll after `confirm_required` went out, with no timer; one press or tap that began at or after the prompt armed (its `from_ms`) confirms a first setup, any key; a re-setup never by the talk key, which dismisses it (no hold, no press time); a press already down or debouncing at the arm, one while a takeover's hello is answered and a tap elsewhere do nothing, never remembered; `MGLS_PRESS_IGNORED` before; `mgls_dismiss()` ends it; simulated press only with the default-off define | every key to `mgls_press_key()` with when the key was last read up (the talk key `MGLS_KEY_TALK`, another `MGLS_KEY_OTHER`); `set_up()`; a tap on the Confirm disc to `mgls_confirm_gesture()` with when the screen last read no touch; the back gesture to `mgls_dismiss()`; the prompt on the events; never push-to-talk while pending; the bench console |
 | R4 | SDK token, device token | `sdk_token` in `pairing_confirmed` from the getter (absent: no field + `MGLS_EV_NO_SDK_TOKEN`); one `commit()` of tokens + K + markers before `auth_ok`; `error_storage` on failure; tokens never logged | the SDK token source; `commit()` / `erase()` (`mgls_store.h`); the token proof handler; show "no SDK token" |
 | R5 | names | `mgls_format_name()`: `MuseGadget-<Model>-XXXXXX` (`MG-` deferred) | the scan response (the name fits in 31 bytes with 7 to spare for a 22-char name) |
 | R6 | re-provisioning | hello accepted while set up (a hello on the prompt's connection takes it over; another connection's gets `error_operation_in_progress` while a setup runs; on a release build a new prompt within 10 s after a dismiss on the same connection gets it too; a one-key board outside setup mode answers `error_pairing_unavailable`); confirmed by the Confirm disc or a key that isn't the talk key; `ota_url` ignored; atomic replace (old K refused, old token gone); abandoned or failed: the old set stays; one provision per session (a second gets `error_pairing_confirm_required`; a retry after a failure is taken) | keep the service registered after setup; `set_up()`; `may_prompt()` on a release build; `mgtp_reset()` on `MGLS_EV_PROVISIONED`; `setup_mode()` on a one-key board; hold-to-reset and `clear` still erase |
