@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.meta.muse.giga.preflight</string>
+<key>CFBundleName</key><string>GIGA setup preflight</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Read GIGA device information and test the local setup handshake. This test does not confirm or provision pairing.</string>
+<key>NSBluetoothPeripheralUsageDescription</key><string>Test the local GIGA setup handshake without enrolling a device.</string>
+</dict></plist>
