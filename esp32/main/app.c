@@ -781,7 +781,8 @@ static void session_tokens_lock_give(void);
 // settings' live copy of the server, VM and device token set by hand, once the
 // pairing's erase is verified (reset_setup_with_gate_held, the server's
 // device.unpair). Their NVS records went before it, on every image, Muse UI or
-// not (owner_data_forget()). A failed setup's own clean-up leaves them.
+// not (owner_data_forget()). A failed setup's own clean-up leaves them, unless
+// it was a re-setup whose old setup couldn't be put back (setup_fail_for_session).
 /* False: the hand-set Muse server/token wasn't erased. */
 static bool forget_owner_links(void) {
     ble_server_forget_bonds();
