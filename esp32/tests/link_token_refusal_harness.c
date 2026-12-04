@@ -294,6 +294,7 @@ static int64_t s_last_vm_auth_refresh_attempt_us = 0;
 static int64_t s_last_vm_auth_refusal_us = 0;
 static int64_t s_last_link_session_retry_us = 0;
 static int64_t s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+static atomic_uint s_link_refresh_ended_s;
 static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
@@ -405,6 +406,7 @@ static void paired_device(void) {
     s_fetch_takes_us = 0;
     s_last_link_session_retry_us = 0;
     s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    atomic_store(&s_link_refresh_ended_s, 0);
     s_random = 0;
     s_ble_connected = s_gate_busy = s_task_create_fails = false;
     s_noise_running = true;
@@ -753,8 +755,10 @@ static void server_backoffs_are_spread(void) {
 // In an outage a failing attempt (fetch timeouts) can outlast its backoff: the
 // next retry waits from the attempt's end, or the spread is lost and the next
 // heartbeat retries at once.
+static void put_device_key(void);
 static void retries_wait_from_a_slow_attempts_end(void) {
     paired_device();
+    put_device_key();   // the bound VM retry is a keyed device's
     s_fetch_rc = VM_API_ERR_FAILED;
     s_fetch_takes_us = 4 * 15 * 1000000LL;   // four timed-out fetches
 
