@@ -40,6 +40,7 @@ static const char *TAG = "link.wifi";
 #define BIT_CONNECTED   BIT0
 #define BIT_FAIL        BIT1
 #define BIT_GOT_IP      BIT2
+#define BIT_CANCEL      BIT3    // wifi_mgr_cancel_join()
 
 #define MAX_CACHED_SCANS 25
 // Raw per-BSSID records to pull before collapsing to one entry per SSID.
@@ -58,6 +59,8 @@ static portMUX_TYPE s_join_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_join_ssid[33];
 static bool s_keep_connected = false;    // true once we've ever had a successful association
 static atomic_bool s_connect_pending = ATOMIC_VAR_INIT(false);
+// wifi_mgr_scan() is inside the driver's blocking scan (wifi_mgr_cancel_join()).
+static atomic_bool s_scanning = ATOMIC_VAR_INIT(false);
 // Not joined or joining: nothing for wifi_mgr_connect() to tear down first.
 static atomic_bool s_sta_idle = ATOMIC_VAR_INIT(true);
 static int s_retry = 0;
@@ -459,7 +462,7 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     strlcpy(s_join_ssid, ssid, sizeof(s_join_ssid));
     portEXIT_CRITICAL(&s_join_lock);
     s_reconnect_backoff_ms = RECONNECT_BACKOFF_MIN_MS;
-    xEventGroupClearBits(s_events, BIT_CONNECTED | BIT_FAIL | BIT_GOT_IP);
+    xEventGroupClearBits(s_events, BIT_CONNECTED | BIT_FAIL | BIT_GOT_IP | BIT_CANCEL);
 
     // esp_wifi_set_config returns ESP_ERR_WIFI_STATE while the STA is still
     // tearing down a prior association; poll briefly instead of failing the
@@ -485,10 +488,17 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     TickType_t remaining = elapsed < timeout_ticks
                            ? timeout_ticks - elapsed : 0;
     EventBits_t bits = xEventGroupWaitBits(
-        s_events, BIT_GOT_IP | BIT_FAIL,
+        s_events, BIT_GOT_IP | BIT_FAIL | BIT_CANCEL,
         pdFALSE, pdFALSE, remaining);
     connected = (bits & BIT_GOT_IP) != 0;
-    if (!connected && have_bssid) {
+    if (!connected && (bits & BIT_CANCEL)) {
+        // Cancelled: stop the driver's attempt too, so its late disconnect
+        // isn't counted against whatever joins next. Not a retry of this one.
+        s_connecting = false;
+        esp_wifi_disconnect();
+    }
+    // A cancelled attempt says nothing about the cached BSSID: keep it.
+    if (!connected && have_bssid && !(bits & BIT_CANCEL)) {
         // Cached BSSID didn't work — invalidate so next attempt does a full
         // scan (AP may have changed channel or gone away).
         portENTER_CRITICAL(&s_bssid_lock);
@@ -527,6 +537,14 @@ bool wifi_mgr_get_connected_channel(uint8_t *channel) {
     }
     *channel = ap.primary;
     return true;
+}
+
+void wifi_mgr_cancel_join(void) {
+    if (!s_inited) return;
+    // Unconditionally: a connect clears the bit as it starts, so one set
+    // early is only lost, and the caller asks again.
+    xEventGroupSetBits(s_events, BIT_CANCEL);
+    if (atomic_load(&s_scanning)) esp_wifi_scan_stop();
 }
 
 void wifi_mgr_disconnect(void) {
@@ -591,7 +609,9 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
         ESP_LOGI(TAG, "starting wifi scan (country=%s ch=%d-%d%s)...",
                  cc.cc, cc.schan, cc.schan + cc.nchan - 1, which);
     }
+    atomic_store(&s_scanning, true);
     esp_err_t err = esp_wifi_scan_start(&sc, true);
+    atomic_store(&s_scanning, false);
     if (atomic_load_explicit(&s_connect_pending, memory_order_acquire)) {
         ESP_LOGI(TAG, "scan cancelled for pending wifi connect");
         esp_wifi_clear_ap_list();
