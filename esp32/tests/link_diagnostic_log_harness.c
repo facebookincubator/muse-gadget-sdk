@@ -82,6 +82,17 @@ void *heap_caps_malloc(size_t size, int caps) {
     return allocation;
 }
 
+void *heap_caps_malloc_prefer(size_t size, size_t num, ...) {
+    va_list caps;
+    va_start(caps, num);
+    void *allocation = NULL;
+    for (size_t i = 0; i < num && !allocation; i++) {
+        allocation = heap_caps_malloc(size, va_arg(caps, int));
+    }
+    va_end(caps);
+    return allocation;
+}
+
 size_t heap_caps_get_free_size(int caps) { (void)caps; return 0; }
 size_t heap_caps_get_minimum_free_size(int caps) { (void)caps; return 0; }
 size_t heap_caps_get_largest_free_block(int caps) { (void)caps; return 0; }

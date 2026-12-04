@@ -2982,7 +2982,9 @@ For app authoring and the guide to send Muse, see
   costs the task that logs it about 0.9 KB of stack on an S3 (ESP-IDF's
   formatting), where each mirror's own copy used to make it 1.6 KB. A new log
   mirror adds a `log_tee_sink_t` rather than a hook of its own, and never
-  formats a line into a buffer on the caller's stack.
+  formats a line into a buffer on the caller's stack. (The cable mirror's
+  session and the power-test image still take the console over with their
+  own hook while they run.)
 - The BLE gadget profiles (every overlay that turns on
   `CONFIG_MUSE_GADGET_BLE_AUDIO`: the `-gadget` overlays, the C6's BLE-only
   one, `sdkconfig.muse-video-ble`) share three settings other boards don't

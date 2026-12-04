@@ -59,8 +59,12 @@ static void hand_out(const char *format, va_list args)
         return;
     }
     /* Like the stdout lock every console line already takes, wait while another task has its line: the tee holds
-     * its lock only to format a line and copy it, never across I/O, so no line is lost to another task's. */
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+     * its lock only to format a line and copy it, never across I/O, so no line is lost to another task's. (A wait
+     * cut short, xTaskAbortDelay, owns nothing: the console only.) */
+    if (xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        atomic_fetch_add_explicit(&s_missed, 1, memory_order_relaxed);
+        return;
+    }
     int full = vsnprintf(s_buf, s_buf_bytes, format, args);
     if (full > 0) {
         size_t len = (size_t)full < s_buf_bytes ? (size_t)full : s_buf_bytes - 1;
@@ -110,10 +114,9 @@ static bool start(void)
 
 bool log_tee_add(const log_tee_sink_t *sink)
 {
-    if (!sink || !sink->line || !sink->line_bytes || !start()) {
+    if (!sink || !sink->line || !sink->line_bytes || !start() || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
         return false;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
     int n = atomic_load_explicit(&s_count, memory_order_relaxed);
     bool ok = n < SINKS;
     for (int i = 0; i < n; i++) {
@@ -124,10 +127,7 @@ bool log_tee_add(const log_tee_sink_t *sink)
     }
     if (ok && sink->line_bytes > s_buf_bytes) {
         /* Under the lock, so no line is being formatted into the old one. */
-        char *buf = heap_caps_malloc(sink->line_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!buf) {
-            buf = heap_caps_malloc(sink->line_bytes, MALLOC_CAP_8BIT);
-        }
+        char *buf = heap_caps_malloc_prefer(sink->line_bytes, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
         ok = buf != NULL;
         if (ok) {
             free(s_buf);

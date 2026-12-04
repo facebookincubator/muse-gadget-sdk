@@ -18,7 +18,6 @@
 #include "mg_linkpol.h"
 #include "mg_smp_gate.h"
 
-#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
