@@ -13,8 +13,9 @@
 # limitations under the License.
 
 """The log tee (components/log_tee): the log mirrors' one hook. Many tasks logging at once each get every line to
-every sink that wants it, whole, once and in order; a line logged from inside the logger, from an interrupt or
-during a reset never deadlocks or tears the line being handed out, and is counted when no sink could take it."""
+every sink that wants it, whole, once and in order; a line logged from inside the logger or from an interrupt never
+deadlocks or tears the line being handed out, and is counted when no sink could take it; a line from before a
+reset is turned away by its sink."""
 
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ class LogTeeTest(unittest.TestCase):
             ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300,
                                  env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"})
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-            self.assertIn("log tee: 8 tasks x 3000 lines, missed 3", ran.stdout)
+            self.assertIn("log tee: 8 tasks x 3000 lines, missed 2", ran.stdout)
 
     def test_no_data_races(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

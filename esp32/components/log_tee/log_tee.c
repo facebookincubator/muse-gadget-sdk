@@ -28,11 +28,6 @@
 #include "freertos/task.h"
 
 #define SINKS 4
-/* A holder only formats a line and copies it (tens of microseconds). A longer wait means it was preempted, and a
- * task that logs while holding its own lock (the BLE worker's mg_lock) must not wait behind it longer than a
- * console line takes to print. */
-#define WAIT_MS 20
-
 static atomic_int s_state;   /* 0 not started, 1 starting, 2 running */
 static SemaphoreHandle_t s_lock;
 static char *s_buf;          /* the line, under s_lock */
@@ -59,11 +54,13 @@ static void hand_out(const char *format, va_list args)
     /* No waiting in an interrupt, a critical section or with the scheduler stopped; and a line logged from
      * inside a sink (this task holds the lock) would overwrite the line being handed out. */
     if (!xPortCanYield() || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING
-        || xSemaphoreGetMutexHolder(s_lock) == xTaskGetCurrentTaskHandle()
-        || xSemaphoreTake(s_lock, pdMS_TO_TICKS(WAIT_MS)) != pdTRUE) {
+        || xSemaphoreGetMutexHolder(s_lock) == xTaskGetCurrentTaskHandle()) {
         atomic_fetch_add_explicit(&s_missed, 1, memory_order_relaxed);
         return;
     }
+    /* Like the stdout lock every console line already takes, wait while another task has its line: the tee holds
+     * its lock only to format a line and copy it, never across I/O, so no line is lost to another task's. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
     int full = vsnprintf(s_buf, s_buf_bytes, format, args);
     if (full > 0) {
         size_t len = (size_t)full < s_buf_bytes ? (size_t)full : s_buf_bytes - 1;

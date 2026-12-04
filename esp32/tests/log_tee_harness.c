@@ -15,7 +15,7 @@
  */
 
 /* The log tee (components/log_tee) on threads: many tasks logging at once, logging from inside the logger,
- * from an interrupt, a reset between a line's arrival and its delivery, and a holder stalled past the wait. FreeRTOS mutexes are pthread mutexes with an owner and
+ * from an interrupt, and a reset between a line's arrival and its delivery. FreeRTOS mutexes are pthread mutexes with an owner and
  * timed takes; a task is a thread; ticks are milliseconds. */
 
 #include <errno.h>
@@ -212,8 +212,6 @@ static atomic_int g_any_inside;
 static size_t g_buf_bytes = 160;   /* the tee's buffer: the largest line_bytes added so far */
 
 static atomic_int g_generation;     /* a reset's count: a line keeps the one it came in with (wanted_a) */
-static atomic_int g_stall_ms;       /* sink A holds the lock this long on its next "stall" line */
-static atomic_int g_stalling;       /* sink A is inside its stall */
 
 static void take(seen_t *s, const char *text, size_t len, size_t full)
 {
@@ -258,11 +256,6 @@ static bool wanted_a(uint32_t *token)
 
 static void line_a(const char *text, size_t len, size_t full, uint32_t token)
 {
-    if (strstr(text, "stall:") && atomic_load(&g_stall_ms)) {
-        atomic_store(&g_stalling, 1);
-        usleep((useconds_t)atomic_exchange(&g_stall_ms, 0) * 1000);
-        atomic_store(&g_stalling, 0);
-    }
     if (token != (uint32_t)atomic_load(&g_generation)) {
         g_a.stale++;
         return;
@@ -396,20 +389,6 @@ static void test_logging_from_an_interrupt(void)
     CHECK(console_count("isr: no waiting here") == 1, "the interrupt's line didn't reach the console");
 }
 
-static void *one_line(void *arg)
-{
-    log_line("I (1) wait: %s\n", (const char *)arg);
-    return NULL;
-}
-
-static void wait_for_stall(void)
-{
-    for (int i = 0; i < 2000 && !atomic_load(&g_stalling); i++) {
-        usleep(1000);
-    }
-    CHECK(atomic_load(&g_stalling), "the stalling line never reached the sink");
-}
-
 static void test_a_reset_while_a_line_waits(void)
 {
     /* A line comes in (A stamps it with the generation), then a reset happens before A gets it (B, first in line,
@@ -426,24 +405,6 @@ static void test_a_reset_while_a_line_waits(void)
     CHECK(g_a.other == a + 1 && strstr(g_a.last, "after the reset"), "a line after the reset was lost");
 }
 
-static void test_the_wait_runs_out(void)
-{
-    /* A holder stalled past the tee's wait (20 ms; here 300): the line goes to the console without the sinks,
-     * and is counted. */
-    int a = g_a.other;
-    uint32_t missed = log_tee_missed();
-    atomic_store(&g_stall_ms, 300);
-    pthread_t holder, waiter;
-    pthread_create(&holder, NULL, one_line, "stall: holds the lock too long");
-    wait_for_stall();
-    pthread_create(&waiter, NULL, one_line, "logged during a stuck sink");
-    pthread_join(waiter, NULL);
-    pthread_join(holder, NULL);
-    CHECK(g_a.other == a + 1 && strstr(g_a.last, "holds the lock too long"), "the stalling line itself was lost");
-    CHECK(log_tee_missed() == missed + 1, "the line given up on wasn't counted");
-    CHECK(console_count("logged during a stuck sink") == 1, "the line given up on didn't reach the console");
-}
-
 int main(void)
 {
     g_console = calloc(1, CONSOLE_BYTES + 1);
@@ -454,7 +415,6 @@ int main(void)
     test_logging_from_a_sink();
     test_logging_from_an_interrupt();
     test_a_reset_while_a_line_waits();
-    test_the_wait_runs_out();
     printf("log tee: %d tasks x %d lines, missed %u\n", TASKS, LINES, (unsigned)log_tee_missed());
     return 0;
 }

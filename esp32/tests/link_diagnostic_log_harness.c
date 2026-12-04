@@ -404,7 +404,9 @@ static void test_clear_resets_history_and_keeps_capture_active(void) {
     diagnostic_log_snapshot_free(&snapshot);
 }
 
-static void test_clear_discards_in_flight_capture(void) {
+static void test_clear_from_the_console_wipes_its_line(void) {
+    // The sinks have the line before the console prints it: a reset the
+    // console runs (a slow console, a reset meanwhile) wipes it.
     clear_console();
     char long_value[900];
     memset(long_value, 'L', sizeof(long_value) - 1);
@@ -472,7 +474,7 @@ int main(void) {
     test_nonblocking_drop_and_snapshot_allocation_failure();
     test_whole_line_wrap_and_long_line_marker();
     test_clear_resets_history_and_keeps_capture_active();
-    test_clear_discards_in_flight_capture();
+    test_clear_from_the_console_wipes_its_line();
     test_clear_while_a_line_waits_for_the_tee();
     test_lines_the_tee_missed_are_reported();
     return 0;

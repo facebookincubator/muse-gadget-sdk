@@ -33,9 +33,10 @@ extern "C" {
  */
 typedef struct {
     size_t line_bytes;   /* the longest line it takes, NUL included: the shared buffer is the largest asked for */
-    /* On the logging task as the line comes in, before it waits for the lock or is formatted: false, it doesn't
-     * want this line. *token goes back to line() with the line: what the sink must still find when it arrives
-     * (a reset or a new connection can come in between, while the line waits). NULL: every line, token 0. */
+    /* As the line comes in, before it waits for the lock or is formatted, in whatever context logged it (an
+     * interrupt included: lock-free reads only): false, it doesn't want this line. *token goes back to line() with
+     * the line: what the sink must still find when it arrives (a reset or a new connection can come in between,
+     * while the line waits). NULL: every line, token 0. */
     bool (*wanted)(uint32_t *token);
     /* One line: text, NUL-terminated, len characters, where len is bounded by the shared buffer (the largest
      * line_bytes added), not this sink's own; full is the whole line's length (full > len: cut). Runs on the
@@ -48,8 +49,9 @@ typedef struct {
  * sink gets nothing. Task context. */
 bool log_tee_add(const log_tee_sink_t *sink);
 
-/* Lines a sink wanted but never got: logged from an interrupt, a critical section or with the scheduler stopped,
- * from inside a sink, or after waiting 20 ms for the lock (its holder preempted). The console printed them all. */
+/* Lines a sink wanted but never got: logged from an interrupt, a critical section or with the scheduler stopped
+ * (the tee takes no lock there; the console path is ESP-IDF's, as before), or from inside a sink. The console got
+ * them all. */
 uint32_t log_tee_missed(void);
 
 #ifdef __cplusplus
