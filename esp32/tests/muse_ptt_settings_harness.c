@@ -67,7 +67,12 @@ esp_err_t nvs_commit(nvs_handle_t h) {
     ++commits; return ESP_OK;
 }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
-static void changed(muse_setting_t what) { assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER); ++notices; }
+int xSemaphoreTake(SemaphoreHandle_t h, TickType_t t) { (void)h; (void)t; return 1; }   /* one thread here */
+int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }
+static void changed(muse_setting_t what) {
+    assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER || what==MUSE_SETTING_HATCH);
+    ++notices;
+}
 /* A boot's view: the RAM defaults again (a fresh process), the NVS as it was left. */
 static void boot(void) { s.mic_gain=MUSE_MIC_GAIN_TUNED; assert(muse_settings_init()==ESP_OK); }
 /* The stored mic gain is the user's: every value boots as stored, and a fresh NVS boots at the default. */
