@@ -19,6 +19,7 @@
 #include "mg_smp_gate.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -202,7 +203,7 @@ static portMUX_TYPE s_nus_mux = portMUX_INITIALIZER_UNLOCKED;
 /* The Nordic UART log mirror (its ring, filled by the logger, drained by the worker). */
 static char *s_nus_ring;
 static size_t s_nus_head, s_nus_len;
-static uint32_t s_nus_gen;                 /* +1 each time the ring is emptied (a new link): a drain's copy is stale */
+static _Atomic uint32_t s_nus_gen;   /* +1 each time the ring is emptied (a new link): a drain's copy, a waiting line, is stale */
 static void nus_ring_reset(void);
 static volatile uint8_t s_nus_inflight;    /* NUS notifies in the stack (mg_nus.h: at most MG_NUS_INFLIGHT_MAX) */
 static volatile uint32_t s_nus_dropped;    /* log lines with no room in the ring (the status line's nus_dropped) */
@@ -4363,7 +4364,7 @@ static bool nus_gate(void)
 /* As the line comes in, before it waits for the log tee's lock: the link's ring generation goes with it. */
 static bool nus_wanted(uint32_t *gen)
 {
-    *gen = s_nus_gen;
+    *gen = atomic_load_explicit(&s_nus_gen, memory_order_relaxed);
     return nus_gate();
 }
 

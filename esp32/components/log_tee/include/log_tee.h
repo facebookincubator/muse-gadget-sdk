@@ -43,13 +43,13 @@ typedef struct {
     void (*line)(const char *text, size_t len, size_t full, uint32_t token);
 } log_tee_sink_t;
 
-/* Adds a sink (at most four; the same one again is a no-op) and installs the hook with the first. The tee keeps
- * the pointer: the descriptor must live for good (a static). False when full or out of memory: that sink gets
- * nothing. Task context. */
+/* Adds a sink (at most four; the same one again is a no-op). The hook is in place before the first add returns.
+ * The tee keeps the pointer: the descriptor must live for good (a static). False when full or out of memory: that
+ * sink gets nothing. Task context. */
 bool log_tee_add(const log_tee_sink_t *sink);
 
-/* Lines a sink wanted but never got: logged from an interrupt, a critical section or with the scheduler
- * stopped, from inside a sink, or after waiting a second for the lock. The console printed them all. */
+/* Lines a sink wanted but never got: logged from an interrupt, a critical section or with the scheduler stopped,
+ * from inside a sink, or after waiting 20 ms for the lock (its holder preempted). The console printed them all. */
 uint32_t log_tee_missed(void);
 
 #ifdef __cplusplus

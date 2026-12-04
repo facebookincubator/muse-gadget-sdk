@@ -111,7 +111,7 @@ void app_main(void) {
 #if CONFIG_HOMEHUB_SUPPORT_BUG_REPORT
     if (!diagnostic_log_init()) {
         ESP_LOGW("link.main",
-                 "support log capture disabled: PSRAM unavailable");
+                 "support log capture disabled: no PSRAM or no memory");
     }
 #endif
     if (!link_events_init()) {

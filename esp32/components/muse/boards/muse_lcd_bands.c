@@ -545,7 +545,7 @@ static void send_band_pieces(const band_t *b, int *k)
  * fill (the conversion, the subtitles, the call controls and stats overlays, the ring and the dot, the shadow
  * compare's model) and the tearing line's log. -fstack-usage on the S3: send_bands 144 + send_windows 304
  * + fill_win 112 + the controls overlay 160 + muse_call_rrect 176 = 896 B to the deepest draw; a log line from
- * there (esp_log 96, the log tee's hook 96, then vsnprintf and the stdio lock; the line itself goes to the tee's
+ * there (esp_log 96, the log tee's hook 112, then vsnprintf and the stdio lock; the line itself goes to the tee's
  * own buffer, log_tee.h) is about 0.9 KB more, and an interrupt's frame on top. 2560 overflowed (the W175, a
  * call's first controls draw over windowed video logged from inside the fill, when a log line cost 1.6 KB);
  * 4096 leaves about 1.7 KB past that worst case. No draw logs from the fill now (muse_call's shown_down_log only

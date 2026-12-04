@@ -142,7 +142,7 @@ class NusRingAcrossALink(unittest.TestCase):
             i = ble.index(head)
             return ble[i:ble.index("\n}\n", i) + 3]
         decl = "".join(l + "\n" for l in ble.splitlines()
-                       if l.startswith(("static uint32_t s_nus_gen;", "#define NUS_RING ")))
+                       if l.startswith(("static uint32_t s_nus_gen;", "static _Atomic uint32_t s_nus_gen;", "#define NUS_RING ")))
         conn = ble[ble.index("    case BLE_GAP_EVENT_CONNECT:"):]
         conn = conn[:conn.index("        break;")]
         if "static void nus_ring_reset(void)\n{" in ble:
@@ -152,6 +152,7 @@ class NusRingAcrossALink(unittest.TestCase):
             self.assertIn("s_nus_len = 0;   /* nothing queued for an earlier link goes to this one */", conn)
             reset = "static void nus_ring_reset(void) { s_nus_len = 0; }\n"
         drv = r"""
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

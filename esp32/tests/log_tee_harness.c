@@ -15,7 +15,7 @@
  */
 
 /* The log tee (components/log_tee) on threads: many tasks logging at once, logging from inside the logger,
- * from an interrupt, and a reset holding the tee off. FreeRTOS mutexes are pthread mutexes with an owner and
+ * from an interrupt, a reset between a line's arrival and its delivery, and a holder stalled past the wait. FreeRTOS mutexes are pthread mutexes with an owner and
  * timed takes; a task is a thread; ticks are milliseconds. */
 
 #include <errno.h>
@@ -273,6 +273,9 @@ static void line_a(const char *text, size_t len, size_t full, uint32_t token)
 static void line_b(const char *text, size_t len, size_t full, uint32_t token)
 {
     CHECK(token == 7, "B's token didn't come back with its line");
+    if (strstr(text, "reset:")) {
+        atomic_fetch_add(&g_generation, 1);   /* a reset after the line came in (A took its token), before A has it */
+    }
     take(&g_b, text, len, full);
 }
 
@@ -409,33 +412,27 @@ static void wait_for_stall(void)
 
 static void test_a_reset_while_a_line_waits(void)
 {
-    /* A line comes in, then waits for the lock (a sink holds it); a reset happens meanwhile. The line reaches the
-     * sink with the generation it came in with, and is turned away: nothing logged before a reset lands after it. */
-    int a = g_a.other, stale = g_a.stale;
+    /* A line comes in (A stamps it with the generation), then a reset happens before A gets it (B, first in line,
+     * resets): A turns it away. Nothing logged before a reset lands after it. */
+    int a = g_a.other, stale = g_a.stale, b = g_b.other;
     uint32_t missed = log_tee_missed();
-    atomic_store(&g_stall_ms, 300);
-    pthread_t holder, waiter;
-    pthread_create(&holder, NULL, one_line, "stall: holds the lock");
-    wait_for_stall();
-    pthread_create(&waiter, NULL, one_line, "came in before the reset");
-    usleep(100 * 1000);
-    atomic_fetch_add(&g_generation, 1);
-    pthread_join(holder, NULL);
-    pthread_join(waiter, NULL);
-    CHECK(g_a.stale == stale + 2, "the lines from before the reset weren't turned away (%d)", g_a.stale - stale);
+    log_line("I (1) reset: came in before the reset\n");
+    CHECK(g_b.other == b + 1, "B didn't get the line");
+    CHECK(g_a.stale == stale + 1, "the line from before the reset wasn't turned away");
     CHECK(g_a.other == a, "a line from before the reset was taken after it: %s", g_a.last);
-    CHECK(log_tee_missed() == missed, "a line that only waited was missed");
-    CHECK(console_count("came in before the reset") == 1, "the waiting line didn't reach the console");
+    CHECK(log_tee_missed() == missed, "a sink's own refusal counted as missed");
+    CHECK(console_count("came in before the reset") == 1, "the line didn't reach the console");
     log_line("I (1) wait: after the reset\n");
     CHECK(g_a.other == a + 1 && strstr(g_a.last, "after the reset"), "a line after the reset was lost");
 }
 
 static void test_the_wait_runs_out(void)
 {
-    /* Held past the tee's wait: the line goes to the console without the sinks, and is counted. */
+    /* A holder stalled past the tee's wait (20 ms; here 300): the line goes to the console without the sinks,
+     * and is counted. */
     int a = g_a.other;
     uint32_t missed = log_tee_missed();
-    atomic_store(&g_stall_ms, 1300);
+    atomic_store(&g_stall_ms, 300);
     pthread_t holder, waiter;
     pthread_create(&holder, NULL, one_line, "stall: holds the lock too long");
     wait_for_stall();

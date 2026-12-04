@@ -28,7 +28,10 @@
 #include "freertos/task.h"
 
 #define SINKS 4
-#define WAIT_MS 1000   /* a holder only formats a line and copies it: far less, unless something is badly wrong */
+/* A holder only formats a line and copies it (tens of microseconds). A longer wait means it was preempted, and a
+ * task that logs while holding its own lock (the BLE worker's mg_lock) must not wait behind it longer than a
+ * console line takes to print. */
+#define WAIT_MS 20
 
 static atomic_int s_state;   /* 0 not started, 1 starting, 2 running */
 static SemaphoreHandle_t s_lock;
@@ -84,13 +87,23 @@ static int tee_vprintf(const char *format, va_list args)
     return console(format, args);
 }
 
+/* The lock, and the hook (passing every line to the console while there are no sinks), before any add returns. */
 static bool start(void)
 {
     int expected = 0;
     if (atomic_compare_exchange_strong(&s_state, &expected, 1)) {
         s_lock = xSemaphoreCreateMutex();
-        atomic_store(&s_state, s_lock ? 2 : 0);
-        return s_lock != NULL;
+        if (!s_lock) {
+            atomic_store(&s_state, 0);
+            return false;
+        }
+        /* The console stays the default until the swap returns what was installed before. */
+        vprintf_like_t previous = esp_log_set_vprintf(tee_vprintf);
+        if (previous && previous != tee_vprintf) {
+            atomic_store_explicit(&s_console, previous, memory_order_release);
+        }
+        atomic_store(&s_state, 2);
+        return true;
     }
     while (atomic_load(&s_state) == 1) {
         vTaskDelay(1);
@@ -130,13 +143,6 @@ bool log_tee_add(const log_tee_sink_t *sink)
         atomic_store_explicit(&s_count, n + 1, memory_order_release);
     }
     xSemaphoreGive(s_lock);
-    if (ok && n == 0) {
-        /* The console stays the default until the swap returns what was installed before. */
-        vprintf_like_t previous = esp_log_set_vprintf(tee_vprintf);
-        if (previous && previous != tee_vprintf) {
-            atomic_store_explicit(&s_console, previous, memory_order_release);
-        }
-    }
     return ok;
 }
 
