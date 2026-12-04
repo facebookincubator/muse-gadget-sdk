@@ -104,6 +104,7 @@ typedef struct {
     double panel_w_mm;
     bool touch_talk;        /* on-screen mic supplies talk edges, alone or beside a talk button */
     bool keyboard;          /* dedicated menu navigation keys */
+    bool pairing_on_screen; /* pairing is confirmed only with the on-screen Confirm, never a talk press */
     bool app_touch_exit; /* show a firmware-owned Close control in the app view */
     const char *talk_button;    /* where the buttons are, for captions: "top" */
     const char *aux_button;     /* "bottom" */
