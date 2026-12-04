@@ -1604,3 +1604,68 @@ def test_main_saves_the_proxy_before_the_service_starts():
     assert order == sorted(order)
     uninstall = text.split("\nuninstall() {", 1)[1].split("\n}\n", 1)[0]
     assert "\n    remove_proxy\n" in uninstall
+
+
+# --- Chimera userland ----------------------------------------------------------
+
+# chimerautils' stat, from FreeBSD: -f takes the format, and there is no -c.
+BSD_STAT = """#!/bin/sh
+for arg in "$@"; do
+    case "$arg" in -c*) echo "stat: illegal option -- c" >&2
+        echo "usage: stat [-FHLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file|handle ...]" >&2
+        exit 1 ;;
+    esac
+done
+exec /usr/bin/stat "$@"
+"""
+
+
+def root_only_dir(tmp_path, path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "stat").write_text(BSD_STAT)
+    (bin_dir / "stat").chmod(0o755)
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+SYSTEM_PYTHON="{sys.executable}" PATH="{bin_dir}:$PATH"
+root_only_dir "{path}" && echo yes || echo no
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_prefix_directories_are_judged_alike_on_a_bsd_userland(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    (tmp_path / "link").symlink_to("/")
+    assert root_only_dir(tmp_path, "/") == "yes"
+    assert root_only_dir(tmp_path, shared) == "no"
+    assert root_only_dir(tmp_path, tmp_path / "link") == "no"
+
+
+@pytest.mark.parametrize("conf,admin", [("permit nopass nobody\n", True), ("permit :wheel\n", False)])
+def test_doas_rights_in_a_root_only_config_are_named(tmp_path, conf, admin):
+    doas_conf = tmp_path / "doas.conf"
+    doas_conf.write_text(conf)
+    doas_conf.chmod(0)
+    script = f"""
+source "{INSTALL_SH}"
+DOAS_CONF="{doas_conf}" ELEVATE=doas ASSUME_YES=1 RUN_AS=nobody
+# Only root can read the config.
+as_root() {{ chmod 600 "$DOAS_CONF"; "$@"; local status=$?; chmod 000 "$DOAS_CONF"; return $status; }}
+choose_account
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert ("administrator (doas) rights" in result.stdout) == admin
+
+
+def test_every_init_starts_musegadget_after_bluez():
+    data = INSTALL_SH.parent / "src/musegadget/data"
+    assert re.search(r"^After=.*\bbluetooth\.target\b", (data / "musegadget.service").read_text(), re.M)
+    assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
+    assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
+                     (data / "musegadget.dinit").read_text(), re.M)

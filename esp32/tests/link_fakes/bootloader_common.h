@@ -17,6 +17,17 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
+
+/* esp_flash_partitions.h's otadata entry. */
+typedef struct {
+    uint32_t ota_seq;
+    uint8_t seq_label[20];
+    uint32_t ota_state;
+    uint32_t crc;
+} esp_ota_select_entry_t;
+
+bool bootloader_common_ota_select_valid(const esp_ota_select_entry_t *s);
 
 typedef struct esp_image_header_t esp_image_header_t;
 
