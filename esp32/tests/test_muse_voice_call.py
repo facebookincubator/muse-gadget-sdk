@@ -689,6 +689,12 @@ class VoicePeCallLoop(unittest.TestCase):
         self.run_case(9, self.ble_binary)    # the link drops as the press ends: idle, not 60 s of thinking
         self.run_case(10, self.ble_binary)   # still linked: thinking
 
+    def test_only_audio_before_the_release_decides_tap_or_note(self):
+        self.run_case(14)   # 280 ms held: a call, though the tail makes the capture longer than 300 ms
+        self.run_case(15)   # 500 ms held: a voice note, not a call
+        self.run_case(14, self.ble_binary)
+        self.run_case(15, self.ble_binary)
+
     def test_mute_during_capture_drops_that_chunk(self):
         self.run_case(0)
 

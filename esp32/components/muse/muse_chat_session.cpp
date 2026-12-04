@@ -147,11 +147,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 #define TEXT_CHARS_PER_S 16                /* speaker off: reading pace, a little over speech */
 #define TEXT_HOLD_S 2                      /* speaker off: how long a message's last lines stay up */
 
-/* The VM closes an idle chat WebSocket after about 10 s (seen as a steady
- * 9.5 s from subscribe to "server closed"). Ping well inside that window or
- * the socket is already dead when a turn arrives, and the turn's first write
- * stalls until the I/O timeout. */
-#define PING_US (5 * 1000000LL)
+#define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
 #define IDLE_CLOSE_US (10 * 60 * 1000000LL)
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
@@ -1206,11 +1202,6 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
 #if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
     tls_resume_offer(cfg);
 #endif
-    /* The hotspot's DNS often answers with IPv6 first, which this build
-     * cannot route: the station gets an IPv4 address only. Pin the chat
-     * connection to IPv4, or every turn spends seconds on an unreachable
-     * AAAA before falling back. */
-    cfg.addr_family = ESP_TLS_AF_INET;
     int64_t t0 = now_us();
     if (network_proxy_tls_connect(s_host, strlen(s_host), NOISE_PORT, &cfg, c.tls) != 1) {
         snprintf(err, err_cap, "Can't reach %s", s_host);

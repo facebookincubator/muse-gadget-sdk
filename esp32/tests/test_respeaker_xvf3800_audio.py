@@ -113,22 +113,21 @@ static bool mutex_null;
 static int mutex_create_calls, bus_new_calls;
 static int bus_error, add_error_at, bus_add_calls;
 static int device_addresses[2];
-static script_t version_script, gpi_script;
+static script_t version_script, gpo_script, gpi_script;
 static script_t *pending_script;
-static int pending_resource, pending_attempt, pending_len;
+static int pending_resource, pending_attempt, pending_len, last_read_resource;
 static bool pending_receive;
-static uint8_t gpi_values[5];
+static uint8_t gpo_values[5];   /* X0D11, X0D30 (latched mute), X0D31, X0D33, X0D39 */
+static uint8_t gpi_values[3];   /* X1D09 (Mute button, high when released), X1D13, X1D34 */
 static int boot_waits;
 static int amp_attempts;
 static uint8_t amp_values[32];
 static int ring_power_attempts;
 static uint8_t ring_power_values[16];
-static int volume_attempts;
-static uint8_t volume_levels[64];
 static int led_effect_calls, led_brightness_calls, led_colour_calls, led_ring_calls;
 static uint8_t led_ring_buf[48];
 static int codec_calls, codec_error_at;
-static uint8_t codec_regs[64], codec_vals[64];
+static uint8_t codec_regs[1024], codec_vals[1024];
 static int i2s_new_calls, i2s_new_error, i2s_mode_calls, i2s_mode_error_on;
 static int tx_enable_calls, tx_enable_error, rx_enable_calls, rx_enable_error, rx_disable_calls;
 static int i2s_read_calls, read_error;
@@ -165,14 +164,16 @@ esp_err_t i2c_master_bus_add_device(void *handle, const i2c_device_config_t *cfg
 }
 
 static script_t *script_for(uint8_t resource) {
-    return resource == XVF3800_RES_APP ? &version_script : &gpi_script;
+    if (resource == XVF3800_RES_APP) return &version_script;
+    return resource == XVF3800_RES_IO ? &gpi_script : &gpo_script;
 }
 
 esp_err_t i2c_master_transmit(void *handle, const uint8_t *data, size_t len, int timeout) {
     (void)timeout;
     assert(locked);
     if (handle == &codec) {
-        assert(len == 2 && codec_calls < 64);
+        /* The codec is set up only once the XMOS has answered VERSION. */
+        assert(len == 2 && codec_calls < 1024 && version_script.receives > 0);
         codec_regs[codec_calls] = data[0];
         codec_vals[codec_calls] = data[1];
         codec_calls++;
@@ -180,7 +181,7 @@ esp_err_t i2c_master_transmit(void *handle, const uint8_t *data, size_t len, int
     }
     assert(handle == &xmos);
     if (len == 3 && (data[1] & 0x80)) {
-        pending_resource = data[0];
+        pending_resource = last_read_resource = data[0];
         pending_len = data[2];
         pending_script = script_for(data[0]);
         pending_attempt = pending_script->attempts++;
@@ -198,9 +199,6 @@ esp_err_t i2c_master_transmit(void *handle, const uint8_t *data, size_t len, int
             assert(data[3] == XVF3800_GPO_LED_PWR && ring_power_attempts < 16);
             ring_power_values[ring_power_attempts++] = data[4];
         }
-    } else if (data[0] == XVF3800_RES_APP && (data[1] == 11 || data[1] == 12) && data[2] == 1) {
-        assert(volume_attempts < 64);
-        volume_levels[volume_attempts++] = data[3];
     } else if (data[0] == XVF3800_RES_GPO && data[1] == XVF3800_LED_EFFECT_CMD) {
         led_effect_calls++;
     } else if (data[0] == XVF3800_RES_GPO && data[1] == XVF3800_LED_BRIGHTNESS_CMD) {
@@ -227,8 +225,10 @@ esp_err_t i2c_master_receive(void *handle, uint8_t *data, size_t len, int timeou
     data[0] = pending_attempt < READ_ATTEMPTS ? (uint8_t)pending_script->status[pending_attempt] : 0;
     if (pending_resource == XVF3800_RES_APP) {
         for (int i = 0; i < 3; i++) data[i + 1] = version_script.version[i];
-    } else {
+    } else if (pending_resource == XVF3800_RES_IO) {
         for (size_t i = 0; i + 1 < len && i < sizeof(gpi_values); i++) data[i + 1] = gpi_values[i];
+    } else {
+        for (size_t i = 0; i + 1 < len && i < sizeof(gpo_values); i++) data[i + 1] = gpo_values[i];
     }
     return pending_attempt < READ_ATTEMPTS ? pending_script->rx_errors[pending_attempt] : ESP_OK;
 }
@@ -289,21 +289,37 @@ esp_err_t i2s_channel_write(void *handle, const void *pcm, size_t len, size_t *g
     return write_error;
 }
 
+/* The seven codec writes from `base`: page 0, both DAC volumes, then the
+ * headphone and line-out stages, all powered and unmuted at one gain. Returns
+ * the output level in 0.5 dB steps relative to the DAC's 0 dB. */
+static int codec_level(int base) {
+    static const uint8_t regs[] = {0x00, 0x2B, 0x2C, 0x33, 0x41, 0x56, 0x5D};
+    assert(codec_calls == base + 7);
+    for (int i = 0; i < 7; i++) assert(codec_regs[base + i] == regs[i]);
+    assert(codec_vals[base] == 0 && codec_vals[base + 1] == codec_vals[base + 2]);
+    assert((codec_vals[base + 3] & 0x0F) == 0x0D && (codec_vals[base + 4] & 0x0F) == 0x0D);
+    assert((codec_vals[base + 5] & 0x0F) == 0x0B && (codec_vals[base + 6] & 0x0F) == 0x0B);
+    int gain = codec_vals[base + 3] >> 4;
+    for (int i = 4; i < 7; i++) assert(codec_vals[base + i] >> 4 == gain);
+    assert(gain <= 9);
+    return 2 * gain - (codec_vals[base + 1] & 0x7F);
+}
+static bool dac_muted(int base) { return codec_vals[base + 1] & 0x80; }
+
 static void expect_init(void) {
     assert(voice_board_init() == ESP_OK);
     assert(mutex_create_calls == 1 && bus_new_calls == 1);
     assert(bus_add_calls == 2 && device_addresses[0] == 0x2c && device_addresses[1] == 0x18);
     assert(version_script.attempts >= 1 && version_script.receives >= 1 && !pending_receive && !locked);
-    assert(codec_calls == 7 && codec_regs[0] == 0x00 && codec_regs[1] == 0x2B && codec_regs[2] == 0x2C);
+    assert(codec_level(0) <= 0 && !dac_muted(0));   /* outputs up, no louder than the DAC's 0 dB */
     assert(amp_attempts == 1 && amp_values[0] == 1);
     assert(i2s_new_calls == 1 && i2s_mode_calls == 2 && tx_enable_calls == 1);
-    assert(volume_attempts == 2 && volume_levels[0] == 5 && volume_levels[1] == 5);
     assert(!voice_board_echo_cancelled() && voice_board_dial_steps() == 0);
 }
 
 static void expect_failed_safe(void) {
-    int xmos_calls = version_script.attempts + gpi_script.attempts + amp_attempts +
-                     ring_power_attempts + volume_attempts;
+    int xmos_calls = version_script.attempts + gpo_script.attempts + gpi_script.attempts +
+                     amp_attempts + ring_power_attempts;
     int codec_before = codec_calls;
     int writes_before = write_calls;
     int16_t pcm[4] = {42, 42, 42, 42};
@@ -317,8 +333,8 @@ static void expect_failed_safe(void) {
     voice_board_amp(false);
     voice_board_set_volume(50);
     assert(voice_board_muted());
-    assert(version_script.attempts + gpi_script.attempts + amp_attempts +
-               ring_power_attempts + volume_attempts == xmos_calls);
+    assert(version_script.attempts + gpo_script.attempts + gpi_script.attempts + amp_attempts +
+               ring_power_attempts == xmos_calls);
     assert(codec_calls == codec_before && write_calls == writes_before && !locked);
 }
 
@@ -391,31 +407,38 @@ int main(int argc, char **argv) {
         expect_failed_safe();
     } else if (!strcmp(scenario, "mute")) {
         expect_init();
-        int before = gpi_script.attempts;
-        gpi_values[0] = 0;
-        assert(voice_board_muted() && gpi_script.attempts == before + 1);
+        /* The latched X0D30 is the state, not the Mute button's level: muted
+         * with the button released, unmuted while it is held down. */
+        int before = gpo_script.attempts;
+        gpo_values[1] = 1;
         gpi_values[0] = 1;
-        assert(!voice_board_muted() && gpi_script.attempts == before + 2);
-        before = gpi_script.attempts;
+        assert(voice_board_muted() && gpo_script.attempts == before + 1);
+        assert(last_read_resource == XVF3800_RES_GPO);
+        gpo_values[1] = 0;
         gpi_values[0] = 0;
-        gpi_script.status[before] = 64;
-        assert(voice_board_muted() && gpi_script.attempts == before + 2);
-        for (int i = 0; i < READ_ATTEMPTS; i++) gpi_script.rx_errors[i] = ESP_FAIL;
-        before = gpi_script.attempts;
-        assert(voice_board_muted() && gpi_script.attempts == before + 5);
+        assert(!voice_board_muted() && gpo_script.attempts == before + 2);
+        before = gpo_script.attempts;
+        gpo_values[1] = 1;
+        gpo_script.status[before] = 64;
+        assert(voice_board_muted() && gpo_script.attempts == before + 2);
+        gpo_values[1] = 0;
+        for (int i = 0; i < READ_ATTEMPTS; i++) gpo_script.rx_errors[i] = ESP_FAIL;
+        before = gpo_script.attempts;
+        assert(voice_board_muted() && gpo_script.attempts == before + 5);
         for (int i = 0; i < READ_ATTEMPTS; i++) {
-            gpi_script.rx_errors[i] = 0;
-            gpi_script.status[i] = 1;
+            gpo_script.rx_errors[i] = 0;
+            gpo_script.status[i] = 1;
         }
-        before = gpi_script.attempts;
-        assert(voice_board_muted() && gpi_script.attempts == before + 1 && !locked);
+        before = gpo_script.attempts;
+        assert(voice_board_muted() && gpo_script.attempts == before + 1 && !locked);
+        assert(gpi_script.attempts == 0);
     } else if (!strcmp(scenario, "amp")) {
         expect_init();
-        int reads = gpi_script.attempts;
+        int reads = gpo_script.attempts;
         voice_board_amp(true);
         voice_board_amp(false);
         assert(amp_attempts == 3 && amp_values[1] == 0 && amp_values[2] == 1 && !locked);
-        assert(gpi_script.attempts == reads + 1);
+        assert(gpo_script.attempts == reads + 1);
     } else if (!strcmp(scenario, "led")) {
         expect_init();
         assert(xvf3800_ring_power(true) == ESP_OK && ring_power_values[0] == 1);
@@ -475,19 +498,29 @@ int main(int argc, char **argv) {
         assert(voice_board_speaker_write(mixed, 0) == ESP_OK);
     } else if (!strcmp(scenario, "volume")) {
         expect_init();
-        int before = volume_attempts;
+        /* 0% is the DAC's mute; 1..100% only ever get louder, from near
+         * silence (30 dB or more down) to the output stages' gain at the top. */
+        int base = codec_calls;
+        voice_board_set_volume(0);
+        codec_level(base);
+        assert(dac_muted(base));
+        int level = -1000;
+        for (int percent = 1; percent <= 100; percent++) {
+            base = codec_calls;
+            voice_board_set_volume(percent);
+            int now = codec_level(base);
+            assert(!dac_muted(base) && now >= level);
+            if (percent == 1) assert(now <= -60);
+            level = now;
+        }
+        assert(level > 0);
+        base = codec_calls;
         voice_board_set_volume(-10);
-        assert(volume_attempts == before + 2 && volume_levels[before] == 0 && volume_levels[before + 1] == 0);
-        before = volume_attempts;
-        voice_board_set_volume(60);
-        assert(volume_levels[before] == 5 && volume_levels[before + 1] == 5);
-        before = volume_attempts;
-        voice_board_set_volume(1);
-        assert(volume_levels[before] == 0 && volume_levels[before + 1] == 0);
-        before = volume_attempts;
+        codec_level(base);
+        assert(dac_muted(base));
+        base = codec_calls;
         voice_board_set_volume(110);
-        assert(volume_levels[before] == 9 && volume_levels[before + 1] == 9);
-        assert(!locked);
+        assert(codec_level(base) == level && !dac_muted(base) && !locked);
     } else {
         assert(false);
     }

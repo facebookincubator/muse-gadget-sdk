@@ -36,9 +36,9 @@ minimum version of 1.0.9, but VERSION alone does not establish the interface,
 channel routing or image family.
 
 The ESP32 supplies the I2S clocks at 16 kHz with stereo 32-bit Philips slots.
-Capture uses the right ASR slot. The driver does not reset XMOS, rewrite
-output routes, save XMOS configuration or claim verified echo cancellation.
-Flashing the XIAO does not update XMOS.
+Capture uses the left slot; firmware 1.0.7 and later carry ASR beam 0 on both.
+The driver does not reset XMOS, rewrite output routes, save XMOS configuration
+or claim verified echo cancellation. Flashing the XIAO does not update XMOS.
 
 | Signal | XIAO GPIO |
 |---|---|
@@ -92,24 +92,23 @@ setup. With the XIAO silver label facing you and USB-C at the top, BOOT is the
 small button marked **B** to the right of USB-C. **R** resets the ESP32.
 
 - Hold XIAO BOOT to record and release to send a voice note.
-- Tap it for under a second to start a live voice call (the overlay enables
-  `CONFIG_MUSE_REALTIME_VOICE`); tap again to hang up.
+- Tap it (release within 0.3 s) to start a live voice call (the overlay
+  enables `CONFIG_MUSE_REALTIME_VOICE`); tap again to hang up.
 - The 12-LED ring shows the status: orange breathing while advertising, blue
   while Wi-Fi and the session come up, green for a few seconds when connected,
   then dark; yellow blinks when the link drops and red blinks on an error.
-- The larger board's hardware mute is read through X0D30. Muted or unreadable
-  audio is dropped after every capture chunk as well as before a turn.
+- The larger board's hardware mute is read through X0D30, the latched state
+  the Mute button toggles. Muted or unreadable audio is dropped after every
+  capture chunk as well as before a turn.
 - While hardware mute is active, XIAO BOOT keeps its setup role. A five-second
   hold forgets pairing and Wi-Fi.
 - X0D31 controls the amplifier, active low. Initialization turns it off.
-- Volume uses only the AIC3104's digital mute and attenuation registers. It
-  does not enable analog boost or rewrite output routes.
+- Volume spreads 1-100% evenly in dB from -36 dB (DAC attenuation) to +9 dB
+  (the AIC3104 output stages' gain), the range of Seeed's
+  [volume example](https://wiki.seeedstudio.com/respeaker_xvf3800_xiao_volume/);
+  0% mutes the DAC. It does not rewrite output routes.
 - Calls remain half duplex because this profile does not claim a verified AEC
   playback-reference route.
-
-The chat socket pings every 5 s, below the VM's roughly 10 s idle close, and
-the overlay caps the TCP MSS at 1200 bytes for uplinks that blackhole full-size
-segments.
 
 ## Troubleshooting
 
@@ -119,14 +118,13 @@ segments.
 | No sound | JST speaker seated; amp X0D31 low; volume; log `XVF3800 firmware 1.0.9` |
 | Ring stays dark | I2C wiring on GPIO5/6; log `LED status ready: XVF3800 12-LED ring` |
 | No pairing | Developer mode; 2.4 GHz Wi-Fi; valid SDK token; press BOOT |
-| Button not detected | The overlay uses XIAO BOOT on GPIO0, active low. A Grove Button on GPIO1 is active high and powered from GPIO4; see the commented lines in the overlay |
+| Button not detected | The overlay uses XIAO BOOT on GPIO0, active low. For an active-high button module set `CONFIG_HOMEHUB_BUTTON_ACTIVE_HIGH`, and `CONFIG_HOMEHUB_BUTTON_POWER_GPIO` if a GPIO powers it |
 | Mic silent | Try the other I2S slot (`s_raw[2 * i + 1]`) in `voice_board_xvf3800.c` |
 
 Useful log lines:
 
 ```
 link.xvf3800: XVF3800 firmware 1.0.9; 16 kHz I2S slave, ESP32 is master
-link.xvf3800: AIC3104 outputs powered (DAC 0 dB, HP + line out)
 link.led: LED status ready: XVF3800 12-LED ring (I2C 0x2c)
 link.voice: ready
 link.ble: advertising as MuseGadget-xvf3800-XXXXXX
@@ -139,7 +137,7 @@ conversion, mute and amplifier policy, volume and failure behavior.
 
 On one unit with the 1.0.9 I2S-slave image, pairing and Wi-Fi join, the ring's
 status colours, hold-to-record with an audible reply on the JST speaker, and
-tap-to-call with tap-to-hang-up were checked. Mute during capture and a
-long-idle reconnect were not re-checked for this change. Clean builds do not
-establish audible channel content, timing or echo cancellation, which remains
-unverified.
+tap-to-call with tap-to-hang-up were checked. Mute during capture, the volume
+range and a long-idle reconnect were not re-checked for this change. Clean
+builds do not establish audible channel content, timing or echo cancellation,
+which remains unverified.

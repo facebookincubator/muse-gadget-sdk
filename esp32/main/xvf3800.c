@@ -142,10 +142,12 @@ esp_err_t xvf3800_version(uint8_t out[3]) {
 }
 
 bool xvf3800_muted(void) {
-    // X1D09 is the first of the three GPIs; it is high when the button is out.
-    uint8_t gpi[3] = {0};
-    if (xvf3800_read(XVF3800_RES_IO, 0, gpi, sizeof(gpi)) != ESP_OK) return true;
-    return gpi[0] == 0;
+    // The latched mute is X0D30, the second GPO_READ_VALUES byte (X0D11, X0D30,
+    // X0D31, X0D33, X0D39): high mutes the mics and lights the red LED. The
+    // Mute button (GPI X1D09) only toggles it, so its level is not the state.
+    uint8_t gpo[5] = {0};
+    if (xvf3800_read(XVF3800_RES_GPO, 0, gpo, sizeof(gpo)) != ESP_OK) return true;
+    return gpo[1] != 0;
 }
 
 esp_err_t xvf3800_amp_enable(bool on) {
@@ -186,13 +188,6 @@ esp_err_t xvf3800_led_ring(const uint8_t *rgb, size_t leds) {
     return xvf3800_write(XVF3800_RES_GPO, 19, buf, leds * 4);
 }
 
-esp_err_t xvf3800_volume(uint8_t level) {
-    if (level > 9) level = 9;
-    esp_err_t err = xvf3800_write(XVF3800_RES_APP, 11, &level, 1);  // headphones
-    if (err == ESP_OK) err = xvf3800_write(XVF3800_RES_APP, 12, &level, 1);  // line out
-    return err;
-}
-
 esp_err_t xvf3800_codec_write(uint8_t reg, uint8_t val) {
     if (!s_ready || !s_codec) return ESP_ERR_INVALID_STATE;
     uint8_t buf[2] = {reg, val};
@@ -205,22 +200,28 @@ esp_err_t xvf3800_codec_write(uint8_t reg, uint8_t val) {
     return err;
 }
 
-esp_err_t xvf3800_codec_init(void) {
-    // Seeed's I2C playback example: DAC at 0 dB, and both the headphone and
-    // line outputs powered and unmuted. Without this the JST speaker stays
-    // silent even though the I2S stream is correct.
-    static const uint8_t init[][2] = {
+esp_err_t xvf3800_codec_level(uint8_t dac_atten, bool dac_mute, uint8_t out_gain_db) {
+    // TLV320AIC3104 page 0: DAC volume 0x2B/0x2C (bit 7 mutes, bits 6-0
+    // attenuate in 0.5 dB steps); HPLOUT/HPROUT 0x33/0x41 and LOP 0x56/0x5D
+    // (bits 7-4 gain 0-9 dB, low bits unmute and power the stage), the
+    // registers and values of Seeed's XVF3800 volume example.
+    if (dac_atten > 0x7F) dac_atten = 0x7F;
+    if (out_gain_db > 9) out_gain_db = 9;
+    uint8_t dac = (uint8_t)((dac_mute ? 0x80 : 0) | dac_atten);
+    uint8_t hp = (uint8_t)((out_gain_db << 4) | 0x0D);
+    uint8_t lop = (uint8_t)((out_gain_db << 4) | 0x0B);
+    const uint8_t regs[][2] = {
         {0x00, 0x00},  // page 0
-        {0x2B, 0x00},  // left DAC volume: 0 dB
-        {0x2C, 0x00},  // right DAC volume: 0 dB
-        {0x33, 0x0D},  // HPLOUT: 0 dB, unmuted, powered
-        {0x41, 0x0D},  // HPROUT: the same
-        {0x56, 0x0B},  // left line out: 0 dB, unmuted, powered
-        {0x5D, 0x0B},  // right line out: the same
+        {0x2B, dac},   // left DAC
+        {0x2C, dac},   // right DAC
+        {0x33, hp},    // HPLOUT
+        {0x41, hp},    // HPROUT
+        {0x56, lop},   // left line out
+        {0x5D, lop},   // right line out
     };
     esp_err_t err = ESP_OK;
-    for (size_t i = 0; i < sizeof(init) / sizeof(init[0]) && err == ESP_OK; i++) {
-        err = xvf3800_codec_write(init[i][0], init[i][1]);
+    for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]) && err == ESP_OK; i++) {
+        err = xvf3800_codec_write(regs[i][0], regs[i][1]);
     }
     return err;
 }

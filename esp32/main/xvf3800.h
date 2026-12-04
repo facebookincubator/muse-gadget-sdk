@@ -74,13 +74,13 @@ esp_err_t xvf3800_led_brightness(uint8_t brightness);
 // Per-LED colours, 3 bytes per LED, `leds` <= 12.
 esp_err_t xvf3800_led_ring(const uint8_t *rgb, size_t leds);
 
-// AIC3104 headphone and line-out level, 0..9.
-esp_err_t xvf3800_volume(uint8_t level);
-
 // The AIC3104 codec sits on the same I2C bus at 0x18. Its output stages are
 // powered down after reset, so a board that plays audio has to bring them up.
 esp_err_t xvf3800_codec_write(uint8_t reg, uint8_t val);
-esp_err_t xvf3800_codec_init(void);
+// Sets the output level and powers and unmutes the headphone and line-out
+// stages: DAC attenuation in 0.5 dB steps (0..127), the DAC's mute, and the
+// output stages' gain in dB (0..9).
+esp_err_t xvf3800_codec_level(uint8_t dac_atten, bool dac_mute, uint8_t out_gain_db);
 
 // Firmware version: MAJOR, MINOR, PATCH.
 esp_err_t xvf3800_version(uint8_t out[3]);

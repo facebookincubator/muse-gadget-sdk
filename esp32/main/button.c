@@ -44,7 +44,7 @@ static const char *TAG = "link.button";
 #define LONG_PRESS_MS      5000
 #define SHORT_PRESS_MAX_MS 1000
 #define DOUBLE_CLICK_MS    400
-#define POLL_MS            20
+#define POLL_MS            50
 
 static button_read_cb s_read = NULL;
 static button_cb s_short_press_cb = NULL;
@@ -198,27 +198,8 @@ static bool button_raw_down(void) {
     return gpio_get_level(BTN_GPIO) == BTN_PRESSED_LEVEL;
 }
 
-void button_safe_entry_watch(void) {
-    // The way into SAFE (muse_bootguard.h) from the boot's start: the button
-    // is read raw before button_init() runs, once BLE is up.
-    gpio_config_t cfg = {
-        .pin_bit_mask = (1ULL << BTN_GPIO),
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    if (gpio_config(&cfg) == ESP_OK) {
-        muse_bootguard_entry_watch(button_raw_down);
-    }
-}
-
-bool button_init(button_cb on_short_press, button_cb on_double_press,
-                 button_cb on_long_press) {
-    s_short_press_cb = on_short_press;
-    s_double_press_cb = on_double_press;
-    s_long_press_cb = on_long_press;
-
+// The button's input, pulled to its released level, and the module's supply.
+static esp_err_t button_gpio_config(void) {
 #ifdef BTN_POWER_GPIO
     // Some button modules (for example Grove Button) take VCC from a GPIO.
     gpio_config_t power_cfg = {
@@ -227,14 +208,6 @@ bool button_init(button_cb on_short_press, button_cb on_double_press,
     };
     if (gpio_config(&power_cfg) == ESP_OK) gpio_set_level(BTN_POWER_GPIO, 1);
 #endif
-
-    if (s_read) {
-        xTaskCreate(button_task, "btn", 4096, NULL, 2, NULL);
-        ESP_LOGI(TAG, "button ready (tap=retry wifi, 2x=rescan, hold %ds=reset setup)",
-                 LONG_PRESS_MS / 1000);
-        return true;
-    }
-
     gpio_config_t cfg = {
         .pin_bit_mask = (1ULL << BTN_GPIO),
         .mode = GPIO_MODE_INPUT,
@@ -247,7 +220,31 @@ bool button_init(button_cb on_short_press, button_cb on_double_press,
 #endif
         .intr_type = GPIO_INTR_DISABLE,
     };
-    esp_err_t err = gpio_config(&cfg);
+    return gpio_config(&cfg);
+}
+
+void button_safe_entry_watch(void) {
+    // The way into SAFE (muse_bootguard.h) from the boot's start: the button
+    // is read raw before button_init() runs, once BLE is up.
+    if (button_gpio_config() == ESP_OK) {
+        muse_bootguard_entry_watch(button_raw_down);
+    }
+}
+
+bool button_init(button_cb on_short_press, button_cb on_double_press,
+                 button_cb on_long_press) {
+    s_short_press_cb = on_short_press;
+    s_double_press_cb = on_double_press;
+    s_long_press_cb = on_long_press;
+
+    if (s_read) {
+        xTaskCreate(button_task, "btn", 4096, NULL, 2, NULL);
+        ESP_LOGI(TAG, "button ready (tap=retry wifi, 2x=rescan, hold %ds=reset setup)",
+                 LONG_PRESS_MS / 1000);
+        return true;
+    }
+
+    esp_err_t err = button_gpio_config();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "gpio config failed: %s", esp_err_to_name(err));
         return false;
