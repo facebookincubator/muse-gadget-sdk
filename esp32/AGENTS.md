@@ -3022,6 +3022,12 @@ For app authoring and the guide to send Muse, see
   connect. If you need one, select the full bundle in menuconfig
   (Component config > mbedTLS > Certificates > Certificate Bundle
   Configuration).
+- Wi-Fi OTA downloads with ESP-IDF's HTTP client and OTA writes (`ota.c`),
+  HTTPS only: it refuses a URL that isn't `https://`, follows redirects itself
+  and checks each is https before opening it (REFUSED, logged on `link.ota`).
+  A download that gets no bytes for 30 s, or isn't done in 10 minutes, is
+  given up: FAILED with the reason, and the update slot and the setup waiting
+  on it are free again.
 - Edit per-build settings with `idf.py -B <dir> menuconfig` (under "ESP32
   Device SDK"). Don't commit a generated `sdkconfig`: it's gitignored for a reason.
 - The e-ink UI's task stack (`muse_eink`) must be in internal RAM: Settings'
@@ -3107,12 +3113,10 @@ For app authoring and the guide to send Muse, see
   a web updater (Firmware update over BLE, above).
   `CONFIG_MUSE_GADGET_WIFI_OTA_SAME_BOARD`
   (default n) takes them again, for this board's image only: its
-  board description, read from the download's first bytes (the HTTP
-  client's ON_DATA events, matched against ESP-IDF's own read of the app
-  description), must name the same product code and board profile before
-  `esp_https_ota_perform` (esp_ota_begin and the first write); ESP-IDF's
-  chip id check (on the first 1 KB, before its first write) and the RSA
-  check at the end stay (`tests/test_link_ota.py`). A Home Link build (no
+  board description, in the download's first bytes, must name the same
+  product code and board profile before `esp_ota_begin` and the first
+  write; `esp_ota_end` still checks the chip, its revision, the SHA-256 and
+  the RSA signature before the image can boot (`tests/test_link_ota.py`). A Home Link build (no
   musegadgets BLE audio) reads those first bytes too and refuses an image
   for another device model (`CONFIG_MUSE_DEVICE_MODEL_ID`) before the first
   write, so one S3 Home Link board's image never lands on another; an image
