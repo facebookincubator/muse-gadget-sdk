@@ -353,7 +353,8 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
              'caption_not_utf8', 'hang_up_while_connecting', 'ptt_input_suppressed',
-             'ptt_input_suppressed_other', 'hands_free_input_suppressed', 'ptt_gate_dropped']
+             'ptt_input_suppressed_other', 'hands_free_input_suppressed', 'ptt_gate_dropped',
+             'suppressed_turns']
 
     @classmethod
     def setUpClass(cls):
@@ -434,6 +435,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_gate_reports_a_dropped_hold_once(self):
         self.run_case('ptt_gate_dropped')
+
+    def test_suppression_retires_only_that_items_caller_turn(self):
+        self.run_case('suppressed_turns')
 
     def test_ptt_server_hold_and_hands_free_status(self):
         self.run_case('ptt_server_hold')

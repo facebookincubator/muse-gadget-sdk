@@ -800,9 +800,11 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   answer; the gadget has no approval card. When Muse drops your latest
   hold's input unanswered (`hatch.voice.input_suppressed` for its item:
   side speech, or committed input a lost provider session held), the call
-  goes back to READY and the caption asks you to say it again for a few
-  seconds (`muse_vc_reply_gate_take_dropped`); hands-free calls stay silent,
-  since suppressing side speech is normal there.
+  goes back to READY and the caption asks you to say it again until your
+  next press, or for a few seconds (`muse_vc_reply_gate_take_dropped`);
+  hands-free calls stay silent, since suppressing side speech is normal
+  there. On any call the suppression retires that input's own caller turn,
+  never another item's or a delayed alias.
 - On boards with the full LVGL UI (the e-paper UI keeps THINKING), a call
   shows WORKING (the thinking avatar's working variant) when nothing is
   playing, the caller isn't holding or talking, and Muse still has a caller

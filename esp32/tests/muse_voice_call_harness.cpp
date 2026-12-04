@@ -3147,9 +3147,10 @@ static std::string ev_committed(const char *item)
 }
 
 /* Muse drops what a hold said (input_suppressed for its item: side speech,
- * or committed input a dead provider session held): the caller is asked to
- * say it again, once however often it's repeated, nothing of it plays, the
- * call is READY again (not waiting for a reply) and still ends when idle. */
+ * or committed input a dead provider session held), after its turn opened:
+ * the caller is asked to say it again, once however often it's repeated,
+ * the turn retires (not WORKING), nothing of it plays, the call is READY
+ * again and still ends when idle. */
 static void ptt_input_suppressed(void)
 {
     int64_t id = ptt_live_call();
@@ -3160,10 +3161,10 @@ static void ptt_input_suppressed(void)
     muse_voice_call_set_talking(false);
     poll(150, 10000);
     line(id, ev_committed("i1"));
-    line(id, cavd_id(8000, "p1"));      /* a reply that waits for i1's turn */
+    line(id, ev_turn("s1", "i1"));
     poll();
     muse_voice_call_ptt_status_t st = ptt_status();
-    assert(st.live && st.heard && !st.sending && !st.reply_open);
+    assert(st.live && st.heard && !st.sending && !st.reply_open && st.working);
     assert(no_event());
     line(id, ev_suppressed("i1"));
     poll();
@@ -3171,14 +3172,14 @@ static void ptt_input_suppressed(void)
     st = ptt_status();
     assert(st.live && !st.heard && !st.sending && !st.reply_open && !st.reply_done && !st.working);
     line(id, ev_suppressed("i1"));      /* a repeat: no second cue */
-    line(id, ev_turn("s1", "i1"));      /* too late: nothing of it plays */
-    line(id, cavd_id(8000, "p1"));
+    line(id, ev_turn("s1", "i1"));      /* its turn again: a repeat, it stays retired */
+    line(id, cavd_id(8000, "p1"));      /* nothing of it plays */
     line(id, cavd_id(8000, "p2"));
     poll();
     assert(heard_peak() == 0);
     assert(no_event());
-    assert(!ptt_status().reply_open);
-    line(id, ev_settled("s1"));         /* the late turn retires: nothing keeps the call busy */
+    st = ptt_status();
+    assert(!st.reply_open && !st.working);
     for (int i = 0; i < 60 * 25 && !count("end_call"); i++) {
         poll(1, 40000);
     }
@@ -3187,6 +3188,48 @@ static void ptt_input_suppressed(void)
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
     assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
+}
+
+/* input_suppressed retires only the named item's own caller turn: never
+ * another item's, and never a delayed alias (older work reporting back on
+ * an item whose caller turn already settled). */
+static void suppressed_turns(void)
+{
+    int64_t id = live_call();
+    line(id, ev_turn("s1", "i1"));
+    line(id, "{\"type\":\"response.created\",\"event_id\":\"e\",\"response\":{\"id\":\"r1\",\"submission_message_id\":\"s1\"}}");
+    line(id, "{\"type\":\"response.done\",\"event_id\":\"e\",\"response\":{\"id\":\"r1\",\"status\":\"completed\"}}");
+    line(id, ev_turn("s2", "i2"));
+    line(id, "{\"type\":\"response.created\",\"event_id\":\"e\",\"response\":{\"id\":\"r2\",\"submission_message_id\":\"s2\"}}");
+    line(id, "{\"type\":\"response.done\",\"event_id\":\"e\",\"response\":{\"id\":\"r2\",\"status\":\"completed\"}}");
+    poll();
+    assert(muse_voice_call_working());    /* s1 and s2 open */
+    line(id, ev_suppressed("i9"));        /* no turn of its own */
+    line(id, ev_suppressed("i2"));        /* s2 retires, s1 stays */
+    poll();
+    assert(muse_voice_call_working());
+    line(id, ev_turn("s2", "i2"));        /* a repeat of the retired turn */
+    line(id, ev_suppressed("i1"));        /* s1 retires too */
+    poll();
+    assert(!muse_voice_call_working());
+    /* A delayed alias: i3's caller turn settled, its result reports back. */
+    line(id, ev_turn("s3", "i3"));
+    line(id, "{\"type\":\"response.created\",\"event_id\":\"e\",\"response\":{\"id\":\"r3\",\"submission_message_id\":\"s3\"}}");
+    line(id, "{\"type\":\"response.done\",\"event_id\":\"e\",\"response\":{\"id\":\"r3\",\"status\":\"completed\"}}");
+    line(id, ev_settled("s3"));
+    line(id, ev_turn("s3b", "i3"));
+    poll();
+    assert(muse_voice_call_working());
+    line(id, ev_suppressed("i3"));        /* the alias stays */
+    poll();
+    assert(muse_voice_call_working());
+    line(id, ev_settled("s3b"));
+    poll();
+    assert(!muse_voice_call_working());
+    assert(no_event());
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
 /* Only the latest hold's own item cues: an older hold's item, an item that
@@ -3320,7 +3363,7 @@ int main(int argc, char **argv)
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
                                     caption_not_utf8, hang_up_while_connecting, ptt_input_suppressed,
                                     ptt_input_suppressed_other, hands_free_input_suppressed,
-                                    ptt_gate_dropped };
+                                    ptt_gate_dropped, suppressed_turns };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

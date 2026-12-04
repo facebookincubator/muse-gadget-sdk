@@ -1445,6 +1445,38 @@ static bool settled_before(const muse_vc_turns_t *t, const muse_vc_event_t *ev)
     return false;
 }
 
+/* Moves active turn `at` to the settled ring. */
+static void retire_at(muse_vc_turns_t *t, int at)
+{
+    t->settled[t->settled_next] = t->active[at];
+    t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
+    if (t->n_settled < MUSE_VC_MAX_TURNS) {
+        t->n_settled++;
+    }
+    memmove(&t->active[at], &t->active[at + 1], (size_t)(t->n_active - at - 1) * sizeof(t->active[0]));
+    t->n_active--;
+}
+
+/* input_suppressed ended the caller's turn for `item`: retires that item's
+ * own caller turn, the first one that named it, if it's still active. A
+ * delayed alias (a later turn for an item an earlier turn named, older work
+ * reporting back) and other items' turns stay. Returns true if one retired. */
+static bool retire_suppressed(muse_vc_turns_t *t, const char *item)
+{
+    for (int i = 0; i < t->n_settled; i++) {
+        if (!strcmp(t->settled[i].item, item)) {
+            return false;   /* its caller turn already settled: what's open is an alias */
+        }
+    }
+    for (int i = 0; i < t->n_active; i++) {
+        if (!strcmp(t->active[i].item, item)) {
+            retire_at(t, i);
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Retires every active turn except those for item `keep` (NULL keeps none). */
 static void settle_all(muse_vc_turns_t *t, const char *keep)
 {
@@ -1550,6 +1582,16 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
         if (c->speaking && ends_speech(c, ev)) {
             c->speaking = false;
             c->speaking_item[0] = '\0';
+        }
+        if (ev->kind == MUSE_VC_EV_INPUT_SUPPRESSED) {
+            /* Muse ended the caller's turn for that input and won't answer
+             * it: its turn retires, so the call doesn't show WORKING or stay
+             * busy waiting for a reply that never comes. */
+            char item[MUSE_VC_TURN_ID_MAX];
+            if (take_id(ev->item_id, item, sizeof(item)) && retire_suppressed(c->turns, item) &&
+                c->awaiting_reply && !strcmp(item, c->reply_item)) {
+                c->awaiting_reply = false;
+            }
         }
         muse_vc_call_activity(c, now_us);
         return 0;
