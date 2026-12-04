@@ -177,7 +177,7 @@ class LinkOtaTest(unittest.TestCase):
         self.assertEqual(len(plain), 5, out)
         self.assertIn("from ota.example.com:8080/fw/update.bin (query dropped)", plain[0])
         redirects = [l for l in out.splitlines() if "Wi-Fi OTA refused: a redirect left https" in l]
-        self.assertEqual(len(redirects), 2, out)
+        self.assertEqual(len(redirects), 3, out)   # off https twice, and two Locations
         self.assertIn("from example.com/update.bin", redirects[0])
         for secret in ("secret-token-value", "sig=", "user:pw", "frag"):
             self.assertNotIn(secret, out)
@@ -202,7 +202,7 @@ class LinkOtaTest(unittest.TestCase):
         self.assertIn("OTA harness passed", out)
         self.assertIn("Wi-Fi OTA refused before writing: not an app image", out)
         self.assertIn("Wi-Fi OTA refused before writing: built for another chip revision", out)
-        self.assertNotIn("cdn.example.com/update.bin?", out)
+        self.assertNotIn("sig=1", out)
 
     def test_url_for_log(self) -> None:
         with tempfile.TemporaryDirectory() as name:

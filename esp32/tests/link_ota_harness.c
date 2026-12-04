@@ -145,6 +145,8 @@ static void *pending_arg;
 /* What a download did: requests opened, OTA writes begun, finished (esp_ota_end)
  * and aborted, boot partitions set, restarts, HTTP clients cleaned up. */
 static int opens, begins, finishes, aborts, boots, reboots, cleanups, redirections;
+/* The client's read timeout at the last header read and the first body read. */
+static int header_timeout_ms, body_timeout_ms;
 static esp_err_t finish_result;
 
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
@@ -206,6 +208,7 @@ static void make_own_image(void) {
 typedef struct {
     int status;
     const char *location;   /* a redirect's target */
+    const char *location2;  /* a second Location header */
     const char *body;       /* a redirect's body, read with its headers */
     int64_t header_us;      /* how long the headers take */
     bool stalls;            /* the body stops coming after stall_at bytes */
@@ -272,10 +275,13 @@ int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
         now_us += (int64_t)c->timeout_ms * 1000;
         return -1;
     }
+    header_timeout_ms = c->timeout_ms;
     now_us += a->header_us;
-    if (a->location) {
+    const char *locations[] = { a->location, a->location2 };
+    for (int i = 0; i < 2; i++) {
+        if (!locations[i]) continue;
         esp_http_client_event_t ev = { .event_id = HTTP_EVENT_ON_HEADER, .user_data = c->user, .client = c,
-                                       .header_key = "location", .header_value = a->location };
+                                       .header_key = "location", .header_value = locations[i] };
         c->handler(&ev);
     }
     if (a->body) {
@@ -288,7 +294,7 @@ int esp_http_client_get_status_code(esp_http_client_handle_t c) {
     return c->answer ? c->answer->status : 0;
 }
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
-    assert(c->open && c->answer->location);
+    assert(c->open && c->answer->location && !c->answer->location2);
     redirections++;
     if (client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
         && strncasecmp(c->answer->location, "https://", 8) != 0) {
@@ -313,6 +319,7 @@ esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t c, int timeout
 int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
     const answer_t *a = c->answer;
     assert(c->open && a->status == 200 && len > 0);
+    if (c->sent == 0 && !body_timeout_ms) body_timeout_ms = c->timeout_ms;
     int got = 0;
     if (c->cached_len) {
         got = (size_t)len < c->cached_len ? len : (int)c->cached_len;
@@ -404,6 +411,7 @@ static const char *expected_url = "https://example.com/update.bin";
 static ota_result_t run(const char *url, bool force) {
     record[0] = '\0';
     opens = begins = finishes = aborts = boots = reboots = cleanups = redirections = callbacks = 0;
+    header_timeout_ms = body_timeout_ms = 0;
     ota_start(url, force, on_result, &callbacks);
     if (pending_task) {
         TaskFunction_t task = pending_task;
@@ -564,8 +572,16 @@ static void check_esp_https_ota_parity(void) {
     make_own_image();
     serve((answer_t){ .status = 200, .header_us = 15 * 1000000LL });
     assert(run(expected_url, false) == OTA_RESULT_APPLIED);
+    assert(header_timeout_ms == 30000 && body_timeout_ms == 10000);   /* headers 30 s, body reads 10 s */
     serve((answer_t){ .status = 200, .header_us = 35 * 1000000LL });
     assert(run(expected_url, false) == OTA_RESULT_FAILED && begins == 0);
+    /* A redirect with two Locations (ESP-IDF would join them), or with none. */
+    serve((answer_t){ .status = 302, .location = "http://cdn.example.com/a?sig=1",
+                      .location2 = "https://cdn.example.com/update.bin" });
+    assert(run(expected_url, false) == OTA_RESULT_REFUSED && redirections == 0);
+    serve((answer_t){ .status = 302 });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "the server redirected without a location") == 0 && redirections == 0);
     /* A page that isn't an app image, even forced: refused before anything
      * is erased or written. */
     memset(image, '<', sizeof(image));

@@ -254,7 +254,7 @@ static bool is_https(const char *url) {
 }
 
 // Why a download ended early.
-enum { OTA_STOP_NONE, OTA_STOP_STALLED, OTA_STOP_DEADLINE, OTA_STOP_LOST };
+enum { OTA_STOP_NONE, OTA_STOP_STALLED, OTA_STOP_DEADLINE, OTA_STOP_LOST, OTA_STOP_NO_LOCATION };
 
 typedef struct {
     char *url;
@@ -262,7 +262,8 @@ typedef struct {
     ota_status_cb cb;
     void *user;
     bool left_https;        // a redirect went somewhere other than https
-    bool location_https;    // this response's Location header is https
+    bool location_seen;     // this response has a Location header
+    bool location_https;    // ...exactly one, and it's https
     int read_timeout_ms;    // per socket read, before the deadline clamps it
     int stop;               // OTA_STOP_*
     int64_t deadline_us;    // the whole download's
@@ -336,7 +337,7 @@ static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
     switch (evt->event_id) {
         case HTTP_EVENT_HEADERS_SENT:
             ESP_LOGI(TAG, "%s request headers sent", phase);
-            if (ctx) ctx->location_https = false;   // a new response
+            if (ctx) ctx->location_seen = ctx->location_https = false;   // a new response
             break;
         case HTTP_EVENT_ON_HEADER:
 #if CONFIG_HOMEHUB_DEV_BUILD
@@ -346,8 +347,10 @@ static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
             if (ctx) {
                 // A redirect's target is checked here, before ESP-IDF sees it
                 // (its own refusal logs the whole Location, query included).
+                // A second Location is refused too: ESP-IDF joins them.
                 if (evt->header_key && strcasecmp(evt->header_key, "Location") == 0) {
-                    ctx->location_https = is_https(evt->header_value);
+                    ctx->location_https = !ctx->location_seen && is_https(evt->header_value);
+                    ctx->location_seen = true;
                 }
                 clamp_read_timeout(ctx, evt->client);
             }
@@ -446,6 +449,11 @@ static esp_err_t open_following_redirects(ota_ctx_t *ctx, esp_http_client_handle
         bool redirect = *status == 301 || *status == 302 || *status == 303
                      || *status == 307 || *status == 308;
         if (!redirect || hops == OTA_MAX_REDIRECTS) return ESP_OK;
+        if (!ctx->location_seen) {
+            esp_http_client_close(client);
+            ctx->stop = OTA_STOP_NO_LOCATION;
+            return ESP_FAIL;
+        }
         if (!ctx->location_https) {   // checked before ESP-IDF follows it
             esp_http_client_close(client);
             ctx->left_https = true;
@@ -516,6 +524,9 @@ static void stop_reason(const ota_ctx_t *ctx, char *msg, size_t cap, const char 
             break;
         case OTA_STOP_LOST:
             snprintf(msg, cap, "download failed: the connection ended");
+            break;
+        case OTA_STOP_NO_LOCATION:
+            snprintf(msg, cap, "the server redirected without a location");
             break;
         default:
             snprintf(msg, cap, "%s", otherwise);
