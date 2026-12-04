@@ -36,6 +36,7 @@
 #if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
 #include "freertos/idf_additions.h"
 #endif
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_attr.h"
@@ -215,6 +216,10 @@ static int64_t s_last_vm_auth_refusal_us = 0;
 // When a Link heartbeat last retried a paired device's missing VM session
 // (Muse keeps its own session: muse_keep_vm_session()).
 static int64_t s_last_link_session_retry_us = 0;
+static int64_t s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+// Uptime, in seconds, when a VM credential refresh last ended: the heartbeat's
+// retry waits from it too (finish_vm_auth_refresh_task()).
+static atomic_uint s_link_refresh_ended_s = ATOMIC_VAR_INIT(0);
 #endif
 // Uptime of the last proactive-refresh attempt. 0 = none this boot, so the
 // first one falls due once uptime alone exceeds the interval.
@@ -380,6 +385,15 @@ static void tunnel_ensure_started(void) {
 #endif
 }
 
+// A wait of us plus a random part of its quarter, for the retries that reach
+// Muse's servers. Devices that lose a server together (a deploy, an outage)
+// start their backoffs in the same instant, and fixed steps would bring the
+// whole fleet back together at each one. Never shorter than us.
+static int64_t jittered_us(int64_t us) {
+    uint32_t quarter_ms = (uint32_t)(us / 4000);
+    return us + (int64_t)(esp_random() % (quarter_ms + 1)) * 1000;
+}
+
 // Deliberately does NOT touch s_vm_auth_refusals. This runs whenever a pair is
 // stored, including the 200-with-a-dead-token case, so resetting the refusal
 // count here would cancel the backoff on every cycle of exactly the loop it
@@ -402,7 +416,8 @@ static void auth_lock_give(void) {
 }
 
 // Count one refusal of freshly-obtained VM credentials and widen the floor
-// between refresh attempts accordingly: 1m/2m/4m/8m/16m/30m.
+// between refresh attempts accordingly: 1m/2m/4m/8m/16m/30m, each up to a
+// quarter longer (jittered_us()).
 // note_vm_credentials_accepted() drops it back to 1m.
 //
 // A separate counter is needed because note_access_token_fresh() zeroes
@@ -424,6 +439,7 @@ static void count_vm_auth_refusal_unlocked(void) {
     if (interval > VM_AUTH_REFRESH_MAX_INTERVAL_US) {
         interval = VM_AUTH_REFRESH_MAX_INTERVAL_US;
     }
+    interval = jittered_us(interval);
     s_vm_auth_refresh_interval_us = interval;
     s_last_vm_auth_refresh_attempt_us = esp_timer_get_time();
     s_last_vm_auth_refusal_us = s_last_vm_auth_refresh_attempt_us;
@@ -1788,12 +1804,13 @@ static config_device_key_state_t load_vm_binding(char *bound_vm_id, size_t cap) 
 
 static void note_bound_vm_unavailable_with_gate_held(void) {
     int64_t interval = s_bound_vm_retry_interval_us;
-    s_bound_vm_retry_at_us = esp_timer_get_time() + interval;
+    int64_t wait = jittered_us(interval);
+    s_bound_vm_retry_at_us = esp_timer_get_time() + wait;
     s_bound_vm_retry_interval_us = interval * 2 > BOUND_VM_RETRY_MAX_INTERVAL_US
                                    ? BOUND_VM_RETRY_MAX_INTERVAL_US
                                    : interval * 2;
     ESP_LOGW(TAG, "bound VM unavailable; retrying in %llds",
-             (long long)(interval / 1000000));
+             (long long)(wait / 1000000));
 }
 
 static void note_bound_vm_connected_with_gate_held(void) {
@@ -1902,12 +1919,18 @@ static void retry_bound_vm_if_due_with_gate_held(void) {
         return;
     }
     // Hold the next attempt off even if this one fails before it learns
-    // whether the bound VM is listed (fetch_vms down, say).
-    s_bound_vm_retry_at_us = esp_timer_get_time() + s_bound_vm_retry_interval_us;
+    // whether the bound VM is listed (fetch_vms down, say), counted from the
+    // attempt's end: a failing fetch can outlast the wait.
+    int64_t wait = jittered_us(s_bound_vm_retry_interval_us);
+    int64_t armed = esp_timer_get_time() + wait;
+    s_bound_vm_retry_at_us = armed;
     ESP_LOGI(TAG, "retrying the bound VM");
     if (connect_preferred_vm_with_gate_held(0)) {
         ui_set_status("auth_ok");
         led_status_set_state(LED_STATE_AUTH_OK);
+    } else if (s_bound_vm_retry_at_us == armed) {
+        // It failed before learning (no note_bound_vm_unavailable_with_gate_held()).
+        s_bound_vm_retry_at_us = esp_timer_get_time() + wait;
     }
 }
 
@@ -1915,6 +1938,11 @@ static void finish_vm_auth_refresh_task(void) {
     auth_lock_take();
     s_vm_auth_refresh_pending = false;
     auth_lock_give();
+#if !CONFIG_MUSE_ENABLED
+    // Link's heartbeat retry waits from a refresh's end, not from asking for
+    // it: a failing one (fetch timeouts) can outlast the wait.
+    atomic_store(&s_link_refresh_ended_s, (unsigned)(esp_timer_get_time() / 1000000));
+#endif
 }
 
 static void vm_auth_refresh_task(void *arg) {
@@ -4162,8 +4190,11 @@ static void muse_keep_vm_session(void) {
     led_status_set_state(connected ? LED_STATE_AUTH_OK : LED_STATE_ERROR);
     operation_gate_give();
     if (!connected) {
-        ESP_LOGW(TAG, "no VM session; retrying in %llds", (long long)(backoff / 1000000));
-        next_try = now + backoff;
+        // From the attempt's end: in an outage the attempt itself (fetch
+        // timeouts) outlasts the wait, and the next heartbeat would retry at once.
+        int64_t wait = jittered_us(backoff);
+        ESP_LOGW(TAG, "no VM session; retrying in %llds", (long long)(wait / 1000000));
+        next_try = esp_timer_get_time() + wait;
         backoff = backoff * 2 > MUSE_VM_RETRY_MAX_US ? MUSE_VM_RETRY_MAX_US : backoff * 2;
     }
 }
@@ -5420,12 +5451,15 @@ void app_run(void) {
         // it. It keeps its own floor: a fetch that succeeds without starting a
         // session (an empty VM list) clears the scheduler's. The refusal
         // backoff still paces the refreshes.
+        // The wait runs from the later of its last ask and a refresh's end.
         int64_t now_us = esp_timer_get_time();
+        unsigned since_refresh_s = (unsigned)(now_us / 1000000) - atomic_load(&s_link_refresh_ended_s);
         if (!noise_ctrl_is_running() && wifi_mgr_is_connected()
             && config_is_provisioned() && config_setup_complete()
-            && now_us - s_last_link_session_retry_us
-                   >= VM_AUTH_REFRESH_RETRY_INTERVAL_US) {
+            && now_us - s_last_link_session_retry_us >= s_link_session_retry_wait_us
+            && since_refresh_s >= s_link_session_retry_wait_us / 1000000) {
             s_last_link_session_retry_us = now_us;
+            s_link_session_retry_wait_us = jittered_us(VM_AUTH_REFRESH_RETRY_INTERVAL_US);
             schedule_vm_auth_refresh();
         }
 #endif

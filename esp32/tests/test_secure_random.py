@@ -46,6 +46,7 @@ sys.path.insert(0, str(TESTS))
 # a security draw goes through secure_random(); anything else is added here
 # with its reason.
 NOT_SECURITY = {
+    "main/app.c": "the server retries' jitter (jittered_us()): timing only",
     "components/muse/muse_voice_call.cpp":
         "the call's id: a name the end-call repeats so it can't end a newer call; sent inside the session",
     "components/muse/muse_chat_link.c": "request ids: names, sent inside the encrypted session",
