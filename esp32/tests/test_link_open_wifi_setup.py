@@ -57,6 +57,8 @@ static void reset(void) {
     g_endpoints_ok = true;
     g_complete_ok = true;
     g_vm_ok = true;
+    g_connected = true;
+    g_set_up = false;
     g_remember_ok = true;
     g_network_open = true;
     g_reaches_muse = true;
@@ -128,6 +130,43 @@ static int staging(void) {
     provision("pw", "https://fw.example/device.bin", NULL);
     EXPECT(has("set:ssid") && find("set:ssid") < find("ota_start"), "an update round keeps its network");
     EXPECT(has("drop") && !has("put_back"), "and doesn't put the old list back");
+    // One that can't start its update (Wi-Fi gone before it could) puts it back.
+    reset();
+    g_connected = false;
+    provision("pw", "https://fw.example/device.bin", NULL);
+    EXPECT(has("status:ota_wifi_required") && !has("ota_start"), "no update started");
+    EXPECT(find("set:ssid") < find("put_back") && !has("drop"), "the saved networks go back");
+    EXPECT(find("put_back") < find("ungate"), "under the operation gate");
+
+    // A set-up gadget whose setup again fails after the join (its old setup
+    // stays) leaves the network it joined, so its saved networks come back
+    // with their own proxies. One that commits stays on it.
+    reset();
+    g_set_up = true;
+    g_tokens_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(find("put_back") < find("wifi_disconnect") && find("wifi_disconnect") < find("ungate"),
+           "a failed re-setup leaves the network it joined");
+    reset();
+    g_set_up = true;
+    g_reaches_muse = false;
+    provision("", NULL, NULL);
+    EXPECT(has("fail:wifi:wifi_failed") && has("wifi_disconnect"), "and so does a captive portal's");
+    reset();
+    g_set_up = true;
+    provision("pw", NULL, NULL);
+    EXPECT(has("setup_complete") && !has("wifi_disconnect"), "a setup that commits stays on its network");
+    // Not set up: the failure's own wipe disconnects (setup_fail_for_session), not this.
+    reset();
+    g_tokens_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(!has("wifi_disconnect"), "nothing extra for a device not set up");
+    // A join that failed has nothing to leave.
+    reset();
+    g_set_up = true;
+    g_network_open = false;
+    provision("", NULL, NULL);
+    EXPECT(!has("wifi_connect") && !has("wifi_disconnect"), "never joined, never left");
     return 0;
 }
 

@@ -55,6 +55,9 @@ int network_proxy_open(const network_proxy_config_t *proxy, const char *host,
 // doesn't. Closes the connection.
 bool network_proxy_reaches(const network_proxy_config_t *proxy, const char *host,
                            int port, int timeout_ms);
+// Whether a literal IPv4 or IPv6 address is on the internet: not local
+// (network_proxy_local_host()), unspecified, "this network" or shared (100.64/10).
+bool network_proxy_internet_address(const char *text);
 
 #ifdef __cplusplus
 }

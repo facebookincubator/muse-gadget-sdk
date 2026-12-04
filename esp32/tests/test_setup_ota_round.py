@@ -47,6 +47,7 @@ FUNCTIONS = (
     "static bool store_device_key_binding(",
     "static bool save_setup_endpoints(",
     "static bool save_setup_wifi(",
+    "static void put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",
     "static bool open_wifi_reaches_muse(",
     "static void on_provision(",
@@ -145,7 +146,11 @@ void led_status_set_state(led_state_t s) { (void)s; }
 static bool wifi_mgr_connect(const char *ssid, const char *pw, int timeout) {
     (void)ssid; (void)pw; (void)timeout; ev("wifi_connect"); return true;
 }
-static bool wifi_mgr_is_connected(void) { return true; }
+static bool g_connected = true;   /* Wi-Fi up after the join */
+static bool g_set_up;             /* a set-up gadget set up again: its old setup stays on failure */
+static bool wifi_mgr_is_connected(void) { return g_connected; }
+static __attribute__((unused)) void wifi_mgr_disconnect(void) { ev("wifi_disconnect"); }
+static __attribute__((unused)) bool config_setup_complete(void) { return g_set_up; }
 static void setup_fail_for_session(const char *stage, const char *status, uint32_t g) {
     (void)g;
     char e[48];
@@ -305,6 +310,8 @@ static void reset(bool pending) {
     g_endpoints_ok = true;
     g_complete_ok = true;
     g_vm_ok = true;
+    g_connected = true;
+    g_set_up = false;
     g_remember_ok = true;
     g_network_open = true;
     g_reaches_muse = true;

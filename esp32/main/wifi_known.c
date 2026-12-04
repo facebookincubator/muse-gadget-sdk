@@ -105,7 +105,10 @@ static void free_json_text(char *text) {
     cJSON_free(text);
 }
 
-static void load_locked(wifi_known_list_t *list) {
+// Loads the list. False when part of it couldn't be read (no memory, or a
+// read that failed): a list saved from it would drop the networks it
+// missed, so update() and wifi_known_snapshot() take none.
+static bool load_locked(wifi_known_list_t *list) {
     memset(list, 0, sizeof(*list));
     char ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
     char pass[WIFI_KNOWN_PASS_MAX + 1] = {0};
@@ -122,8 +125,9 @@ static void load_locked(wifi_known_list_t *list) {
     if (!json) {
         if (list->count) list->nets[0].proxy.type = NETWORK_PROXY_INVALID;
         ESP_LOGW(TAG, "no memory for the other saved networks");
-        return;
+        return false;
     }
+    bool whole = true;
     if (list->count && config_key_lookup(PROXY_KEY) != CONFIG_KEY_NOT_FOUND) {
         cJSON *proxy = config_get_str(PROXY_KEY, json, PROXY_JSON_MAX) ? cJSON_Parse(json) : NULL;
         cJSON *owner = cJSON_GetObjectItemCaseSensitive(proxy, "ssid");
@@ -158,9 +162,13 @@ static void load_locked(wifi_known_list_t *list) {
             ESP_LOGW(TAG, "ignoring unreadable saved networks");
         }
         delete_json(root);
+    } else if (config_key_lookup(OTHERS_KEY) != CONFIG_KEY_NOT_FOUND) {
+        whole = false;   // there, but it couldn't be read
+        ESP_LOGW(TAG, "couldn't read the other saved networks");
     }
     wipe(json, OTHERS_JSON_MAX);
     free(json);
+    return whole;
 }
 
 // Writes a value unless NVS already has it; *changed says which.
@@ -234,15 +242,18 @@ static bool save_locked(wifi_known_list_t *list) {
     if (!put(SSID_KEY, first->ssid, &moved)) ok = false;
     // The saved channel was the previous first network's.
     if (moved && !config_erase_key(CHANNEL_KEY)) ok = false;
+    // The first network's proxy goes with the password it was saved with: one
+    // being dropped goes before the password changes, one being set after it,
+    // so a power cut between the two never leaves a proxy (and its username
+    // and password) on the other kind of network (wifi_known_join_proxy()).
+    if (first->proxy.type == NETWORK_PROXY_OFF && !config_erase_key(PROXY_KEY)) ok = false;
     if (!put(PASSWORD_KEY, first->password, NULL)) ok = false;
     if (first->hidden ? !put(HIDDEN_KEY, "1", NULL)
                       : !config_erase_key(HIDDEN_KEY)) {
         ok = false;
     }
 
-    if (first->proxy.type == NETWORK_PROXY_OFF) {
-        if (!config_erase_key(PROXY_KEY)) ok = false;
-    } else {
+    if (first->proxy.type != NETWORK_PROXY_OFF) {
         cJSON *proxy = network_proxy_json(&first->proxy);
         bool built = proxy && cJSON_AddStringToObject(proxy, "ssid", first->ssid);
         char *text = built ? cJSON_PrintUnformatted(proxy) : NULL;
@@ -266,7 +277,7 @@ static bool save_locked(wifi_known_list_t *list) {
 
 int wifi_known_load(wifi_known_list_t *list) {
     lock();
-    load_locked(list);
+    (void)load_locked(list);
     unlock();
     return list->count;
 }
@@ -281,10 +292,14 @@ static bool update(void (*edit)(const wifi_known_list_t *cur,
         return false;
     }
     lock();
-    load_locked(&lists[0]);
-    memset(&lists[1], 0, sizeof(lists[1]));
-    edit(&lists[0], &lists[1], arg);
-    bool ok = save_locked(&lists[1]);
+    bool ok = load_locked(&lists[0]);
+    if (ok) {
+        memset(&lists[1], 0, sizeof(lists[1]));
+        edit(&lists[0], &lists[1], arg);
+        ok = save_locked(&lists[1]);
+    } else {
+        ESP_LOGW(TAG, "the saved networks couldn't all be read; not changing them");
+    }
     unlock();
     wipe(lists, 2 * sizeof(*lists));
     free(lists);
@@ -366,7 +381,14 @@ bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *out) {
 
 wifi_known_list_t *wifi_known_snapshot(void) {
     wifi_known_list_t *list = malloc(sizeof(*list));
-    if (list) wifi_known_load(list);
+    if (!list) return NULL;
+    lock();
+    bool whole = load_locked(list);
+    unlock();
+    if (!whole) {
+        wifi_known_drop(list);
+        return NULL;
+    }
     return list;
 }
 
@@ -407,8 +429,8 @@ bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *proxy)
     wifi_known_list_t *list = malloc(sizeof(*list));
     if (!list) return false;
     lock();
-    load_locked(list);
-    int at = find(list, ssid);
+    bool whole = load_locked(list);
+    int at = whole ? find(list, ssid) : -1;
     bool ok = false;
     if (at >= 0) {
         list->nets[at].proxy = *proxy;

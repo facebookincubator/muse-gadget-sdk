@@ -69,7 +69,8 @@ bool wifi_known_forget_all(void);
 // Clears the passwords from a list before it goes out of scope.
 void wifi_known_wipe(wifi_known_list_t *list);
 
-// A copy of the saved networks to put back later (NULL without memory):
+// A copy of the saved networks to put back later (NULL without memory, or
+// when part of the list can't be read):
 // wifi_known_put_back() saves the list as it was then and frees the copy,
 // wifi_known_drop() only frees it.
 wifi_known_list_t *wifi_known_snapshot(void);

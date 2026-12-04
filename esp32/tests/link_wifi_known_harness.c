@@ -50,6 +50,8 @@ static char s_pending_key[KEY_BYTES];
 static char s_pending_value[VALUE_BYTES];
 static int s_writes;
 static int s_locked;
+static int s_commit_budget = -1;   // commits left before the power goes (-1: never)
+static const char *s_unreadable;   // a key whose value can't be read
 
 // ---- Fakes ------------------------------------------------------------------
 
@@ -106,6 +108,8 @@ static void fake_reset(void) {
     memset(s_entries, 0, sizeof(s_entries));
     s_pending_set = s_pending_erase = false;
     s_writes = 0;
+    s_commit_budget = -1;
+    s_unreadable = NULL;
     CHECK(config_resume_owner_reset(), "fresh device boot");
 }
 
@@ -136,6 +140,7 @@ esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value,
     (void)handle;
     const char *value = fake_get(key);
     if (!value) return ESP_ERR_NVS_NOT_FOUND;
+    if (out_value && s_unreadable && !strcmp(key, s_unreadable)) return ESP_FAIL;
     size_t required = strlen(value) + 1;
     if (!out_value) {
         *length = required;
@@ -168,6 +173,11 @@ esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key) {
 
 esp_err_t nvs_commit(nvs_handle_t handle) {
     (void)handle;
+    if (s_commit_budget == 0) {   // the power went: nothing more reaches the flash
+        s_pending_set = s_pending_erase = false;
+        return ESP_OK;
+    }
+    if (s_commit_budget > 0 && (s_pending_set || s_pending_erase)) s_commit_budget--;
     if (s_pending_set) {
         fake_put(s_pending_key, s_pending_value);
         s_writes++;
@@ -500,8 +510,48 @@ static void test_put_back_restores_the_list(void) {
     wifi_known_drop(wifi_known_snapshot());
 }
 
+// A power cut at any point while a secured network with a proxy is saved
+// open never leaves the open network with that proxy (its username and
+// password would go out over it).
+static void test_power_cut_never_pairs_a_proxy_with_an_open_network(void) {
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                     .port = 3128, .username = "agent", .password = "secret"};
+    for (int cut = 0; cut < 16; cut++) {
+        fake_reset();
+        remember("Home", "home-pass", 0);
+        remember("Office", "wifi1", 0);
+        CHECK(wifi_known_set_proxy("Office", &proxy), "proxy");
+        s_commit_budget = cut;
+        (void)wifi_known_remember("Office", "", -1);
+        s_commit_budget = -1;   // power back: boot reads what reached the flash
+        load();
+        for (int i = 0; i < s_list.count; i++) {
+            const wifi_known_net_t *n = &s_list.nets[i];
+            CHECK(!(!strcmp(n->ssid, "Office") && !n->password[0] && n->proxy.type != NETWORK_PROXY_OFF),
+                  "cut after %d writes: open Office kept the secured one's proxy", cut);
+        }
+    }
+}
+
+// A list that can't all be read is never saved over: the networks that
+// couldn't be read would be lost.
+static void test_a_list_partly_unreadable_is_left_alone(void) {
+    fake_reset();
+    remember("A", "pa", 0);
+    remember("B", "pb", 0);
+    s_unreadable = "wifi_others";
+    CHECK(!wifi_known_remember("C", "pc", 0), "remembering over an unreadable list fails");
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_SOCKS5, .host = "p.example", .port = 1080};
+    CHECK(!wifi_known_set_proxy("B", &proxy), "and so does setting a proxy");
+    CHECK(wifi_known_snapshot() == NULL, "no copy to put back later");
+    s_unreadable = NULL;
+    expect_order((const char *[]){"B", "A"}, 2);
+}
+
 int main(void) {
     wifi_known_init();
+    test_power_cut_never_pairs_a_proxy_with_an_open_network();
+    test_a_list_partly_unreadable_is_left_alone();
     test_put_back_restores_the_list();
     test_proxy_follows_its_network();
     test_proxy_stays_with_its_auth();

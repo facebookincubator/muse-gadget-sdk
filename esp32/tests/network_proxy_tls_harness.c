@@ -110,6 +110,7 @@ int main(int argc, char **argv) {
     const char *host = argv[2], *mode = argv[5];
     int port = atoi(argv[3]), ms = atoi(argv[4]);
     if (!strcmp(mode, "local")) return network_proxy_local_host(host) ? 0 : 3;
+    if (!strcmp(mode, "internet")) return network_proxy_internet_address(host) ? 0 : 3;
     if (!strcmp(mode, "reach")) {
         network_proxy_get_active(&config);
         bool reached = network_proxy_reaches(&config, host, port, ms);

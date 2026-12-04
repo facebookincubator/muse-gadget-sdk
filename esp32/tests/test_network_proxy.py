@@ -317,6 +317,22 @@ class NetworkProxy(unittest.TestCase):
             port = closed.getsockname()[1]
         self.assert_exit(self.client(self.config(port), host="api.example", mode="reach"), 1)
 
+    def test_internet_address_policy(self):
+        # What a direct reachability check accepts as the host's address: one
+        # on the internet, never a portal's own (shared 100.64/10 and "this
+        # network" 0/8 included, which the proxy routing above leaves alone).
+        for address in ("203.0.113.8", "8.8.8.8", "2001:db8::8", "::ffff:203.0.113.8"):
+            with self.subTest(address=address):
+                self.assert_exit(self.client({"type": "off"}, host=address, mode="internet"), 0)
+        for address in ("10.2.3.4", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.8",
+                        "100.64.0.1", "100.127.255.254", "0.0.0.0", "0.1.2.3", "::", "::1",
+                        "fe80::1", "fd00::1", "::ffff:100.64.0.1", "::ffff:10.0.0.1", "api.example"):
+            with self.subTest(address=address):
+                self.assert_exit(self.client({"type": "off"}, host=address, mode="internet"), 3)
+        for edge in ("100.63.255.255", "100.128.0.1"):
+            with self.subTest(edge=edge):
+                self.assert_exit(self.client({"type": "off"}, host=edge, mode="internet"), 0)
+
     def test_local_destination_policy(self):
         for local in ("localhost", "localhost.", "printer", "ball.local", "ball.LOCAL.",
                       "127.0.0.1", "10.2.3.4", "172.16.1.1", "172.31.255.255", "192.168.1.4",
