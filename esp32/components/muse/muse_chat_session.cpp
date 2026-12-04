@@ -149,6 +149,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
+#define PROBE_IDLE_US (5 * 1000000LL)      /* a turn on a connection this quiet pings it first */
+#define PROBE_US (2 * 1000000LL)           /* ... and replaces it if nothing comes back this soon */
 #define IDLE_CLOSE_US (10 * 60 * 1000000LL)
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
 #define AUTO_RETRY_MAX_US (120 * 1000000LL)
@@ -224,6 +226,7 @@ struct conn_t {
 
 static conn_t s_conn;
 static bool s_connected;
+static uint32_t s_connections;     /* connections made: a changed count means s_conn was replaced */
 static muse_hatch_vm_t s_vm;       /* cached per-VM credentials */
 static bool s_vm_direct;           /* s_vm.vm_token is the device token itself */
 /* How to authenticate on s_vm: a keyed device's VM gets the device-key
@@ -1259,6 +1262,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     c.next_id = 1;
     c.last_rx_us = c.last_ping_us = c.last_use_us = now_us();
     s_connected = true;
+    s_connections++;
     if (!open_subscription()) {
         strlcpy(err, "Subscribe failed", err_cap);
         return false;
@@ -3024,20 +3028,29 @@ static bool on_frame(const DecodedServiceFrame &f)
  * by drop_connection(). Never erases the device key. */
 static noise_device_key_auth_result_t s_device_close = NOISE_DEVICE_KEY_AUTH_OK;
 
+/* Whether reading the socket waits for local room: TCP pushes back on the VM. */
+static bool reads_held(void)
+{
+    /* The MP3 buffer is nearly full. */
+    if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
+        return true;
+    }
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (muse_voice_call_rx_full()) {
+        return true;   /* the voice task is behind on the call's audio */
+    }
+#endif
+    return false;
+}
+
 /* Handles whatever the server sent. Returns false if the connection failed. */
 static bool poll_socket(void)
 {
     static HeaderView hdrs[16];
     for (int budget = 0; budget < 8; budget++) {
-        /* Hold off while the MP3 buffer is nearly full: TCP pushes back on the VM. */
-        if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
+        if (reads_held()) {
             return true;
         }
-#if CONFIG_MUSE_REALTIME_VOICE
-        if (muse_voice_call_rx_full()) {
-            return true;   /* the voice task is behind on the call's audio */
-        }
-#endif
         ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false);
         if (n == -2) {
             return true;
@@ -3103,19 +3116,17 @@ static void drop_connection(const char *why)
  * that drops quiet flows, a roam) still looks connected: a turn on it stalls
  * until a send times out or DEAD_US passes, and fails. Before a turn or a call
  * uses one that has been silent PROBE_IDLE_US, it's pinged; nothing back within
- * PROBE_US and it's replaced. The mic fills the turn's backlog meanwhile.
+ * PROBE_US and it's replaced. The mic fills the turn's backlog meanwhile. Not
+ * while reads wait for local room: the silence is ours, not the network's.
  */
-#define PROBE_IDLE_US (5 * 1000000LL)
-#define PROBE_US (2 * 1000000LL)
-
 static bool connection_answers(void)
 {
     int64_t sent = now_us();
-    if (sent - s_conn.last_rx_us < PROBE_IDLE_US) {
+    if (sent - s_conn.last_rx_us < PROBE_IDLE_US || reads_held()) {
         return true;
     }
     s_conn.last_ping_us = sent;
-    bool ok = ws_send_ping(s_conn.tls);
+    bool pinged = ws_send_ping(s_conn.tls), ok = pinged;
     while (ok && now_us() - sent < PROBE_US) {
         ok = poll_socket() && s_connected;
         if (ok && s_conn.last_rx_us >= sent) {
@@ -3124,7 +3135,7 @@ static bool connection_answers(void)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     if (s_connected) {
-        drop_connection(ok ? "no answer to a ping" : "receive failed");
+        drop_connection(!pinged ? "ping failed" : ok ? "no answer to a ping" : "receive failed");
     }
     return false;
 }
@@ -3251,8 +3262,20 @@ static void handle(const cmd_t &cmd)
             xQueueSend(s_events, &ev, 0);
             break;
         }
+        uint32_t connection = s_connections;
         if (!turn_start(cmd.gen, false)) {
             muse_options_result(s_option_send->generation, MUSE_OPTIONS_STALE, false, "Reconnect and continue in the Muse app.");
+            break;
+        }
+        if (s_connections != connection) {
+            /* The connection was gone and was replaced: what Muse said meanwhile
+             * never arrived, so the answer isn't sent, as after any lost connection. */
+            muse_options_result(s_option_send->generation, MUSE_OPTIONS_UNCERTAIN, false,
+                                "Check the Muse app before answering again.");
+            ev_t ev = {};
+            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.gen = cmd.gen;
+            xQueueSend(s_events, &ev, 0);
             break;
         }
         char interaction[40];

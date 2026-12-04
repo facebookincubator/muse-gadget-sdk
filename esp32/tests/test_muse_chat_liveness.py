@@ -13,8 +13,9 @@
 # limitations under the License.
 
 """A turn on a chat connection the network forgot while idle (a hotspot or carrier NAT dropping quiet
-flows) goes out on a fresh connection instead of failing. Runs the real ensure_connected() from
-muse_chat_session.cpp against a fake socket whose peer answers pings or has gone silent."""
+flows) goes out on a fresh connection instead of failing, and a live one is kept. Runs the real
+ensure_connected() and connection_answers() from muse_chat_session.cpp against a fake socket whose peer
+answers pings or has gone silent."""
 
 import os
 import shlex
@@ -52,13 +53,15 @@ static void vTaskDelay(int ms) { clock_us += ms * 1000LL; }
 #define ESP_LOGW(...) ((void)0)
 
 /* The peer on the current connection: answers a ping after pong_us, or never (the flow is gone). */
-static bool peer_answers;
+static bool peer_answers, held;
+static bool reads_held(void) { return held; }
 static int64_t pong_us, ping_at = -1;
 static int pings, connects, drops;
 static esp_tls_t tls;
 static bool ws_send_ping(esp_tls_t *) { pings++; ping_at = clock_us; return true; }
 static bool poll_socket(void)
 {
+    if (held) return true;   /* reads wait for local room: nothing is read */
     if (peer_answers && ping_at >= 0 && clock_us - ping_at >= pong_us) {
         s_conn.last_rx_us = clock_us;
         ping_at = -1;
@@ -86,7 +89,8 @@ static bool connect_once(char *, size_t, int *status)
 '''
 
 MAIN = r'''
-/* argv: seconds silent before the turn, whether the old flow still answers, its pong delay in ms. */
+/* argv: seconds silent before the turn, whether the old flow still answers, its pong delay in ms,
+ * whether reads wait for local room (a call's replies backed up). */
 int main(int, char **argv)
 {
     clock_us = 1000000;
@@ -94,6 +98,7 @@ int main(int, char **argv)
     clock_us += (int64_t)atoi(argv[1]) * 1000000;
     peer_answers = atoi(argv[2]);
     pong_us = (int64_t)atoi(argv[3]) * 1000;
+    held = atoi(argv[4]);
     int64_t t0 = clock_us;
     bool ok = ensure_connected();
     printf("%d %d %d %d %lld\n", ok, connects, pings, drops, (long long)((clock_us - t0) / 1000));
@@ -106,11 +111,11 @@ class ChatLiveness(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        constants = ''.join(line + '\n' for line in source.splitlines() if line.startswith('#define PROBE_'))
         connect = source[source.index('static bool ensure_connected(void)'):source.index('/* ---- Resampling')]
-        probe = source.find('#define PROBE_IDLE_US')   # absent before the fix: a silent connection was used as is
-        probe = source[source.rindex('/*', 0, probe):source.index('/* A realtime call')] if probe >= 0 else \
-            'static bool connection_answers(void) { return true; }\n'
-        code = 'static bool connection_answers(void);\n' + connect + probe
+        answers = source.index('static bool connection_answers(void)\n{')
+        answers = source[source.rindex('/*', 0, answers):source.index('/* A realtime call', answers)]
+        code = constants + 'static bool connection_answers(void);\n' + connect + answers
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         out = Path(cls.tmp.name)
@@ -124,8 +129,8 @@ class ChatLiveness(unittest.TestCase):
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
 
-    def turn(self, silent_s: int, answers: bool, pong_ms: int = 100):
-        ran = run_child([str(self.binary), str(silent_s), str(int(answers)), str(pong_ms)],
+    def turn(self, silent_s: int, answers: bool, pong_ms: int = 100, held: bool = False):
+        ran = run_child([str(self.binary), str(silent_s), str(int(answers)), str(pong_ms), str(int(held))],
                         capture_output=True, text=True, env=ENV)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         ok, connects, pings, drops, waited_ms = map(int, ran.stdout.split())
@@ -142,6 +147,11 @@ class ChatLiveness(unittest.TestCase):
         self.assertTrue(got['ok'])
         self.assertEqual((got['connects'], got['pings'], got['drops']), (1, 1, 0))
         self.assertLess(got['waited_ms'], 400)
+
+    def test_a_connection_whose_reads_wait_for_local_room_is_kept(self):
+        # A call's replies backed up on the device: the silence is ours, so the call isn't dropped.
+        got = self.turn(250, answers=False, held=True)
+        self.assertEqual((got['ok'], got['connects'], got['drops']), (True, 1, 0))
 
     def test_a_connection_heard_from_just_now_is_used_without_a_ping(self):
         got = self.turn(2, answers=False)
