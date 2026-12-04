@@ -115,7 +115,6 @@
 #include "muse_settings.h"
 #include "muse_ui.h"
 #include "wxm_boot_mgr.h"
-#include "wg1200_card_prompt.h"
 #include "wg1200_weather.h"
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -779,9 +778,10 @@ static void session_tokens_lock_give(void);
 #endif
 
 // Unpairs and resets also clear the phones bonded over BLE and the Muse
-// server, VM and device token set by hand, once the pairing's erase is
-// verified (reset_setup_with_gate_held, the server's device.unpair). A failed
-// setup's own clean-up leaves them.
+// settings' live copy of the server, VM and device token set by hand, once the
+// pairing's erase is verified (reset_setup_with_gate_held, the server's
+// device.unpair). Their NVS records went before it, on every image, Muse UI or
+// not (owner_data_forget()). A failed setup's own clean-up leaves them.
 /* False: the hand-set Muse server/token wasn't erased. */
 static bool forget_owner_links(void) {
     ble_server_forget_bonds();
@@ -856,6 +856,30 @@ static void setup_disconnect_to_clean(void) {
 static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     setup_disconnect_to_clean();
     return clear_setup_credentials(scope);
+}
+
+// The owner data wipe goes before the pairing's erase (owner_data.h). An NVS too full to take its marks still takes
+// erases: the pairing's credentials go first, and the entries they free take the marks. The setup marker stays
+// meanwhile, so boot finishes a power cut from here as an unpair cut short, the wipe with it. False: not recorded,
+// and the reset doesn't go ahead (after a full NVS the credentials are gone and the marker stays for boot; after
+// any other failure the pairing stays). locks_held: the caller holds the token locks (a revoked token's unpair),
+// so none is taken here.
+static bool owner_data_forget_making_room(const char *source, bool locks_held) {
+    if (owner_data_forget(source)) return true;
+    if (!owner_data_short_of_room()) return false;   // any other failure keeps the pairing
+    ESP_LOGW(TAG, "%s - no room for the owner data wipe: the pairing's credentials go first", source);
+    if (locks_held) return config_clear_pairing() && owner_data_forget(source);
+    auth_lock_take();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    session_tokens_lock_take();   // no token refresh lands between the erase and the restart
+#endif
+    bool cleared = config_clear_pairing();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (cleared) s_session_tokens_held = true;
+    session_tokens_lock_give();
+#endif
+    auth_lock_give();
+    return cleared && owner_data_forget(source);
 }
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -1429,8 +1453,11 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
-    owner_data_forget(context);   // before the pairing's erase: the deferred unpair may not come before a restart
-    if (!config_unpair()) {
+    // Before the pairing's erase: the deferred unpair may not come before a restart. Not recorded even with the
+    // credentials gone: the setup marker stays, and boot finishes the unpair with the wipe.
+    if (!owner_data_forget_making_room(context, true)) {
+        ESP_LOGE(TAG, "%s: the owner data wipe wasn't recorded; boot finishes the unpair", context);
+    } else if (!config_unpair()) {
         ESP_LOGE(TAG, "%s: pairing credential deletion could not be verified",
                  context);
     }
@@ -2580,9 +2607,9 @@ static bool reset_setup_with_gate_held(const char *source,
                                        setup_reset_scope_t scope) {
     ESP_LOGI(TAG, "%s - reset setup", source);
     setup_stage_set("reset");
-    // The owner's apps, files and clips go on every build, recorded before the pairing's erase: a power cut between
-    // the two still wipes them (owner_data.h). Not recorded: no reset.
-    if (!owner_data_forget(source)) {
+    // The owner's apps, files, clips and records go on every build, recorded before the pairing's erase: a power cut
+    // between the two still wipes them (owner_data.h). Not recorded: no reset.
+    if (!owner_data_forget_making_room(source, false)) {
         ESP_LOGE(TAG, "%s - the owner data wipe wasn't recorded; reset aborted", source);
         ui_set_status("error_storage");
         led_status_set_state(LED_STATE_ERROR);
@@ -2613,6 +2640,11 @@ static bool reset_setup_with_gate_held(const char *source,
     return true;
 }
 
+static void restart_after_setup_reset(void) {
+    stack_monitor_record(NULL);
+    muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
+}
+
 static void on_unpair(void) {
     if (!operation_gate_take(0, "BLE unpair")) {
         ble_server_send_status("error_operation_in_progress");
@@ -2620,6 +2652,12 @@ static void on_unpair(void) {
     }
     if (!reset_setup_with_gate_held("BLE unpair", SETUP_RESET_KEEP_WIFI)) {
         operation_gate_give();
+        return;
+    }
+    if (owner_data_restart_owed()) {
+        // The avatar had the last owner's files mounted: closed to it now, they're erased at the next boot, before
+        // it mounts them. Restart before a new owner can set the gadget up (the gate stays held until then).
+        restart_after_setup_reset();
         return;
     }
 
@@ -2934,11 +2972,6 @@ static void finish_precleared_setup_reset_with_gate_held(const char *source) {
     finish_setup_reset_with_gate_held();
 }
 
-static void restart_after_setup_reset(void) {
-    stack_monitor_record(NULL);
-    muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
-}
-
 // setup_gen (optional): reset only if no setup committed since it was read.
 // answer (optional) hears the result before any restart. restart false: a
 // success leaves the restart to the caller, the operation gate still held for it.
@@ -2971,9 +3004,6 @@ static bool reset_setup_checked(const char *source, setup_reset_scope_t scope,
 #if CONFIG_MUSE_ENABLED
     // ...and turns Developer mode off.
     muse_settings_factory_reset();
-#endif
-#if CONFIG_MUSE_BOARD_WXM_WG1200
-    wg1200_card_prompt_reset();   // ...and forgets a custom swipe-down card prompt.
 #endif
     if (answer) answer(true);
     // Keep the gate reserved until reboot so no setup writer can recreate
@@ -3063,7 +3093,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     // gate stays reserved across the worker handoff, so no setup writer can
     // recreate credentials before the delayed disconnect and reboot.
     if (action == WS_CONTROL_UNPAIR) {
-        if (!owner_data_forget("server unpair")) {   // before the pairing's erase, as a reset does
+        if (!owner_data_forget_making_room("server unpair", false)) {   // before the pairing's erase, as a reset does
             operation_gate_give();
             free_ws_control_args(args);
             return command_error("storage_error", "failed to record the owner data wipe");

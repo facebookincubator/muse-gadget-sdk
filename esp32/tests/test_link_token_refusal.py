@@ -52,6 +52,7 @@ FUNCTIONS = (
     "static void setup_stage_set(",
     "static bool clear_setup_credentials(",
     "static bool setup_wipe_to_clean(",
+    "static bool owner_data_forget_making_room(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",

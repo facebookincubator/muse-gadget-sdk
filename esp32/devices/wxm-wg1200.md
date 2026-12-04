@@ -207,9 +207,10 @@ mode).
   swipe left from Muse's face to open **Settings** (`Weather`, `WeatherXM`,
   `Wi-Fi`, `Muse`, `Bluetooth`, `Sound`, `Sleep`); swipe down on Muse's face to
   request a `480×480` hourly forecast card scored against live station
-  telemetry (its prompt is customizable over USB via `card.prompt=…` until a
-  Muse reset, with fallback location `CONFIG_MUSE_WG1200_FORECAST_LOCATION`
-  when no station GPS fix is cached).
+  telemetry (its prompt is customizable over the USB console via
+  `card.prompt=…`, not Bluetooth, until an unpair or reset, with fallback
+  location `CONFIG_MUSE_WG1200_FORECAST_LOCATION` when no station GPS fix is
+  cached; an unpair or reset also forgets the cached fix and the day's rain).
 - **Gadget commands (`link.register`):**
   - `sensors.read`: indoor `barometric_pressure` (`hPa`) and
     `gateway_temperature` (`C`, console internal temperature)
