@@ -650,7 +650,8 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     // (wifi_mgr_connect), and the probe and the scan below follow. The cap
     // leaves time for a slow DHCP: a shorter one re-triggered the connect
     // while DHCP was still running.
-    if (mode == JOIN_ANY && wifi_mgr_has_cached_ap(list->nets[0].ssid, WIFI_QUICK_MIN_RSSI)) {
+    if (mode == JOIN_ANY && wifi_mgr_has_cached_ap(list->nets[0].ssid, list->nets[0].password,
+                                                   WIFI_QUICK_MIN_RSSI)) {
         restore_wifi_channel_hint(list->nets[0].ssid);
         // Neither tries nor tried[]: the probe and the scan below count what
         // they find, so a miss away from home is still "not nearby", and the

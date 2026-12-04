@@ -55,7 +55,8 @@ int wifi_known_load(wifi_known_list_t *list);
 
 // Puts a network first, adding it or moving it up, and drops the oldest
 // beyond WIFI_KNOWN_MAX. hidden: 1 or 0 sets the flag, -1 keeps the saved
-// one (0 for a new network).
+// one (0 for a new network). A saved network keeps its proxy, unless its
+// password came or went (an open network now, or the reverse).
 bool wifi_known_remember(const char *ssid, const char *password, int hidden);
 
 // Forgets one network. If it was first, the next one takes its place.

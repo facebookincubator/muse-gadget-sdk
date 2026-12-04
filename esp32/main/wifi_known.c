@@ -67,6 +67,12 @@ static bool valid(const char *ssid, const char *password) {
            && strlen(password ? password : "") <= WIFI_KNOWN_PASS_MAX;
 }
 
+// Whether a network's password came or went: an open network under the name
+// of a secured one, or the reverse. Its proxy doesn't carry over (below).
+static bool auth_changed(const char *was, const char *now) {
+    return (was && was[0]) != (now && now[0]);
+}
+
 static int find(const wifi_known_list_t *list, const char *ssid) {
     for (int i = 0; i < list->count; i++) {
         if (strcmp(list->nets[i].ssid, ssid) == 0) return i;
@@ -298,7 +304,12 @@ static void edit_remember(const wifi_known_list_t *cur,
     bool hidden = r->hidden < 0 ? at >= 0 && cur->nets[at].hidden
                                 : r->hidden != 0;
     append(next, r->ssid, r->password, hidden);
-    if (at >= 0) next->nets[0].proxy = cur->nets[at].proxy;
+    // A proxy set up for the network with a password (or without) stays
+    // with that one: its username and password must not go out over the
+    // other, which nobody set a proxy up for.
+    if (at >= 0 && !auth_changed(cur->nets[at].password, r->password)) {
+        next->nets[0].proxy = cur->nets[at].proxy;
+    }
     for (int i = 0; i < cur->count; i++) {
         int before = next->count;
         append(next, cur->nets[i].ssid, cur->nets[i].password,

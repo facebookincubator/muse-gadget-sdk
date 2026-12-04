@@ -445,9 +445,43 @@ static void test_proxy_follows_its_network(void) {
     CHECK(wifi_known_forget("Office") && load() == 1, "forget removes network and proxy");
 }
 
+// A proxy set up for a network with a password stays with that network: the
+// same name without one (an open lookalike, or the network opened up) gets no
+// proxy, so the proxy's username and password never go out over it. And the
+// reverse.
+static void test_proxy_stays_with_its_auth(void) {
+    fake_reset();
+    remember("Office", "wifi1", 0);
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                     .port = 3128, .username = "agent", .password = "secret"};
+    CHECK(wifi_known_set_proxy("Office", &proxy), "set proxy");
+    network_proxy_config_t got;
+    CHECK(wifi_known_join_proxy("Office", "wifi1", &got) && got.port == 3128, "same password: its proxy");
+    CHECK(wifi_known_join_proxy("Office", "rotated", &got) && !strcmp(got.password, "secret"),
+          "a new password, still secured: its proxy");
+    CHECK(!wifi_known_join_proxy("Office", "", &got) && got.type == NETWORK_PROXY_OFF,
+          "joined open: no proxy");
+    CHECK(!wifi_known_join_proxy("Elsewhere", "x", &got) && got.type == NETWORK_PROXY_OFF, "unknown: none");
+    remember("Office", "", -1);
+    CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_OFF, "saved open: proxy dropped");
+    CHECK(!fake_get("wifi_proxy"), "its credentials are gone from storage");
+    // The other way: an open network's proxy doesn't follow it to a password.
+    CHECK(wifi_known_set_proxy("Office", &proxy), "proxy on the open network");
+    CHECK(wifi_known_join_proxy("Office", "", &got) && got.port == 3128, "open join: its proxy");
+    CHECK(!wifi_known_join_proxy("Office", "wifi1", &got), "secured join: none");
+    remember("Office", "wifi1", -1);
+    CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_OFF, "saved secured: proxy dropped");
+    // A network further down the list keeps its own when another changes.
+    CHECK(wifi_known_set_proxy("Office", &proxy), "proxy again");
+    remember("Home", "wifi2", 0);
+    remember("Home", "", 0);
+    CHECK(load() == 2 && s_list.nets[1].proxy.port == 3128, "Office's proxy untouched");
+}
+
 int main(void) {
     wifi_known_init();
     test_proxy_follows_its_network();
+    test_proxy_stays_with_its_auth();
     test_empty_and_round_trip();
     test_legacy_single_network();
     test_remember_reorders_and_caps();
