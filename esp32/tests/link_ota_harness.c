@@ -148,6 +148,7 @@ static void *pending_arg;
 static int opens, begins, finishes, aborts, boots, reboots, cleanups, redirections;
 /* The client's read timeout at the last header read and the first body read. */
 static int header_timeout_ms, body_timeout_ms;
+static int64_t last_data_us;   /* when the body's last bytes came */
 static esp_err_t finish_result;
 
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
@@ -218,6 +219,7 @@ typedef struct {
     int64_t overshoot_us;   /* how far past its timeout a trickled read runs (bytes inside one TLS record) */
     size_t pause_at;        /* the body pauses after this many bytes ... */
     int64_t pause_us;       /* ... for this long, then carries on */
+    int64_t pause_late_us;  /* the bytes before the pause come this far into their read */
 } answer_t;
 #define TRICKLE_US (9 * 1000000LL)
 #define MAX_ANSWERS 8
@@ -289,9 +291,12 @@ int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
                                        .header_key = "location", .header_value = locations[i] };
         c->handler(&ev);
     }
-    if (a->body) {
+    if (a->body) {   /* ESP-IDF raises ON_DATA for it as it reads the headers */
         c->cached = a->body;
         c->cached_len = strlen(a->body);
+        esp_http_client_event_t ev = { .event_id = HTTP_EVENT_ON_DATA, .user_data = c->user, .client = c,
+                                       .data = (void *)a->body, .data_len = (int)c->cached_len };
+        c->handler(&ev);
     }
     return a->status == 200 ? IMAGE_BYTES : 0;
 }
@@ -325,6 +330,7 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
     const answer_t *a = c->answer;
     assert(c->open && a->status == 200 && len > 0);
     if (c->sent == 0 && !body_timeout_ms) body_timeout_ms = c->timeout_ms;
+    int64_t read_start = now_us;
     int got = 0;
     if (c->cached_len) {
         got = (size_t)len < c->cached_len ? len : (int)c->cached_len;
@@ -336,9 +342,10 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
         int64_t wait_us = (int64_t)c->timeout_ms * 1000;
         if (a->pause_us && c->sent == a->pause_at && c->paused_us < a->pause_us) {
             int64_t rest = a->pause_us - c->paused_us;
-            if (wait_us <= rest) {   /* this read times out in the pause */
-                now_us += wait_us;
-                c->paused_us += wait_us;
+            int64_t left = read_start + wait_us - now_us;   /* this read's wait still to run */
+            if (left <= rest) {   /* this read times out in the pause */
+                now_us += left;
+                c->paused_us += left;
                 return got ? got : -ESP_ERR_HTTP_EAGAIN;
             }
             now_us += rest;          /* the bytes come back inside this read */
@@ -351,9 +358,12 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
         size_t n = IMAGE_BYTES - c->sent;
         if ((size_t)(len - got) < n) n = (size_t)(len - got);
         if (a->stalls && a->stall_at - c->sent < n) n = a->stall_at - c->sent;
-        if (a->pause_us && c->paused_us < a->pause_us && c->sent < a->pause_at && a->pause_at - c->sent < n) {
+        bool to_pause = false;
+        if (a->pause_us && c->paused_us < a->pause_us && c->sent < a->pause_at && a->pause_at - c->sent <= n) {
             n = a->pause_at - c->sent;
+            to_pause = true;
         }
+        if (to_pause) now_us += a->pause_late_us;
         if (a->trickles) {
             now_us += TRICKLE_US;
             n = 1;
@@ -361,6 +371,7 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
         memcpy(buffer + got, image + c->sent, n);
         c->sent += n;
         got += (int)n;
+        last_data_us = now_us;
         http_event(c, HTTP_EVENT_ON_DATA, buffer + got - n, (int)n);
     }
     return got;
@@ -630,6 +641,19 @@ static void check_pauses(void) {
     assert(begins == 1 && aborts == 1 && boots == 0 && reboots == 0);
     assert(now_us - start <= 31 * 1000000LL);
     serve((answer_t){ .status = 200, .pause_at = 1000, .pause_us = 25 * 1000000LL });
+    assert(run(expected_url, false) == OTA_RESULT_APPLIED);
+    /* The bytes before the pause come 4 s into their read: the stall is still
+     * reported 30 s after them, not at the next whole read. */
+    serve((answer_t){ .status = 200, .pause_at = 1000, .pause_us = 60 * 1000000LL,
+                      .pause_late_us = 4 * 1000000LL });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "download stalled: no data for 30 s") == 0);
+    assert(now_us - last_data_us <= 30 * 1000000LL + 1000);
+    /* A redirect's body doesn't start the next hops' stall clock: two more
+     * hops whose headers take 20 s each still get their 30 s apiece. */
+    serve((answer_t){ .status = 302, .location = "https://example.com/a", .body = "<html>moved</html>" });
+    serve((answer_t){ .status = 302, .location = "https://example.com/b", .header_us = 20 * 1000000LL });
+    serve((answer_t){ .status = 200, .header_us = 20 * 1000000LL });
     assert(run(expected_url, false) == OTA_RESULT_APPLIED);
     /* The version gate compares the image's own bytes: the same version,
      * with characters the log shows as '?', is not newer. */

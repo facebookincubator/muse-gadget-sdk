@@ -273,7 +273,8 @@ typedef struct {
     int read_timeout_ms;    // per socket read, before the deadline clamps it
     int stop;               // OTA_STOP_*
     int64_t deadline_us;    // the whole download's
-    int64_t progress_us;    // when the last body bytes came (HTTP_EVENT_ON_DATA); 0 before the body
+    bool in_body;           // the final response's body is being read
+    int64_t progress_us;    // when the last body bytes came (HTTP_EVENT_ON_DATA)
 } ota_ctx_t;
 
 // Parse a leading "[v]MAJOR.MINOR.PATCH" into three components. Non-numeric
@@ -334,7 +335,7 @@ static bool request_is_https(esp_http_client_handle_t client) {
 // client raises an event after each socket read.
 static void clamp_read_timeout(const ota_ctx_t *ctx, esp_http_client_handle_t client) {
     int64_t end_us = ctx->deadline_us;
-    if (ctx->progress_us && ctx->progress_us + OTA_STALL_MS * 1000LL < end_us) {
+    if (ctx->in_body && ctx->progress_us + OTA_STALL_MS * 1000LL < end_us) {
         end_us = ctx->progress_us + OTA_STALL_MS * 1000LL;
     }
     int64_t left_ms = (end_us - esp_timer_get_time()) / 1000;
@@ -368,7 +369,8 @@ static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
             break;
         case HTTP_EVENT_ON_DATA:
             if (ctx) {
-                ctx->progress_us = esp_timer_get_time();
+                // A redirect's body, read with its headers, isn't the image's.
+                if (ctx->in_body) ctx->progress_us = esp_timer_get_time();
                 clamp_read_timeout(ctx, evt->client);
             }
             break;
@@ -611,6 +613,7 @@ static void ota_task(void *arg) {
     // The image's first bytes (its header, app description and board
     // description: muse_image_id.h), checked before anything is written.
     ctx->progress_us = esp_timer_get_time();
+    ctx->in_body = true;
     int head = read_full(ctx, client, buf, MUSE_IMAGE_HEAD_BYTES);
     if (head < (int)MUSE_IMAGE_HEAD_BYTES) {
         stop_reason(ctx, msg, sizeof(msg), "could not read the image's description");
