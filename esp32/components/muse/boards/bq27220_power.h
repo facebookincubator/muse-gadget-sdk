@@ -24,7 +24,7 @@
  * https://www.ti.com/lit/ug/sluubd4a/sluubd4a.pdf
  * No control commands, unsealing, calibration or capacity writes here.
  */
-static inline esp_err_t waveshare_185b_gauge_word(i2c_master_dev_handle_t gauge,
+static inline esp_err_t muse_bq27220_gauge_word(i2c_master_dev_handle_t gauge,
                                                uint8_t reg, uint16_t *value)
 {
     uint8_t data[2];
@@ -35,7 +35,7 @@ static inline esp_err_t waveshare_185b_gauge_word(i2c_master_dev_handle_t gauge,
     return err;
 }
 
-static inline esp_err_t waveshare_185b_read_power(i2c_master_dev_handle_t gauge,
+static inline esp_err_t muse_bq27220_read_power(i2c_master_dev_handle_t gauge,
                                                bool usb, muse_power_t *out)
 {
     /* A failed/partial read must clear the previous sample, never become 0%.
@@ -44,17 +44,17 @@ static inline esp_err_t waveshare_185b_read_power(i2c_master_dev_handle_t gauge,
     *out = (muse_power_t){ .battery_pct = -1, .usb = usb };
     if (!gauge) return ESP_ERR_INVALID_STATE;
     uint16_t status, operation, mv, soc, current;
-    esp_err_t err = waveshare_185b_gauge_word(gauge, 0x0a, &status);
+    esp_err_t err = muse_bq27220_gauge_word(gauge, 0x0a, &status);
     if (err != ESP_OK) return err;
     if (!(status & (1u << 3))) return ESP_OK;  /* BATTPRES */
-    err = waveshare_185b_gauge_word(gauge, 0x3a, &operation);
+    err = muse_bq27220_gauge_word(gauge, 0x3a, &operation);
     if (err != ESP_OK) return err;
     if (!(operation & (1u << 5)) || (operation & (1u << 10))) {
         return ESP_ERR_INVALID_STATE;  /* not INITCOMP, or CFGUPDATE */
     }
-    if ((err = waveshare_185b_gauge_word(gauge, 0x08, &mv)) != ESP_OK ||
-        (err = waveshare_185b_gauge_word(gauge, 0x2c, &soc)) != ESP_OK ||
-        (err = waveshare_185b_gauge_word(gauge, 0x0c, &current)) != ESP_OK) {
+    if ((err = muse_bq27220_gauge_word(gauge, 0x08, &mv)) != ESP_OK ||
+        (err = muse_bq27220_gauge_word(gauge, 0x2c, &soc)) != ESP_OK ||
+        (err = muse_bq27220_gauge_word(gauge, 0x0c, &current)) != ESP_OK) {
         return err;
     }
     if (soc > 100 || mv < 2000 || mv > 5000) return ESP_ERR_INVALID_RESPONSE;

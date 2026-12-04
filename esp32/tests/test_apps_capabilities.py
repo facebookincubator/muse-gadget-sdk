@@ -57,14 +57,16 @@ def prelude():
 static const char api_text[] = ''' + json.dumps(API_TEXT) + r''';
 #define api_capabilities_json_start ((const uint8_t *)api_text)
 #define api_capabilities_json_end ((const uint8_t *)api_text + sizeof(api_text))
-static const struct { const char *name; bool touch; } board = {"Test board", true}, *muse_board = &board;
+static struct { const char *name; bool app_touch_exit; bool touch; } board = {
+    .name = "Test board", .touch = true,
+}, *muse_board = &board;
 static bool round_screen;
 static bool api_only;
 static int device_count = 1;
 static size_t budget = 1310720;
 static void muse_app_view_size(int *w, int *h, bool *round) { *w = 240; *h = 240; *round = round_screen; }
-static unsigned muse_app_view_buttons_present(void) { return (1u << 1) | (1u << 2); }
-static int muse_app_view_exit_button(void) { return 1; }
+static unsigned muse_app_view_buttons_present(void) { return board.app_touch_exit ? 0 : (1u << 1) | (1u << 2); }
+static int muse_app_view_exit_button(void) { return board.app_touch_exit ? 0 : 1; }
 static size_t muse_apps_mem_budget(void) { assert(!api_only); return budget; }
 static const char *muse_apps_device_dir(void) { return "workspace/gadgets/devices/test"; }
 static bool muse_settings_apps_on(void) { return true; }
@@ -112,6 +114,19 @@ int main(void) {
         self.assertEqual(result[1]['capabilities']['devices'], [])
         self.assertEqual(result[1]['capabilities']['board']['safe_inset'], 35)
         self.assertEqual(result[1]['capabilities']['wasm']['budget_kb'], 0)
+
+    def test_screen_only_talk_advertises_press_to_exit(self):
+        result = self.run_c(prelude() + r'''
+int main(void) {
+    board.app_touch_exit = true;
+    cJSON *d = cJSON_CreateObject(); assert(muse_apps_add_capabilities(d));
+    char *s = cJSON_PrintUnformatted(d); puts(s); free(s); cJSON_Delete(d);
+}
+''')
+        board = result[0]["capabilities"]["board"]
+        self.assertEqual(board["buttons"], [])
+        self.assertEqual(board["exit_press"], "Close")
+        self.assertNotIn("exit_hold", board)
 
     def test_chunked_api_and_invalid_parts(self):
         result = self.run_c(prelude() + r'''

@@ -13,7 +13,7 @@ limitations under the License.
 
 # BMI270 capability adapter
 
-`bmi270_device.c` exposes `accel`, `gyro` and `steps` to the capability
+`bmi270_device.c` exposes `accel`, `gyro`, `steps` and `orientation` to the capability
 registry. Espressif's pinned **`bmi270_sensor` 0.4.1** owns the low-level
 Bosch driver and Base firmware; the SDK no longer carries a configuration
 blob or programs feature-page registers itself.
@@ -49,8 +49,8 @@ changing ESP-IDF. The adapter also pins `i2c_bus` 1.5.2 and
 - Boot does an ID-only probe. Vendor initialization/configuration upload
   occurs on the adapter worker at first use, never in an app callback.
 - Base firmware provides steps. Circle/Toy firmware is not used: those
-  feature sets cannot be combined with Base. Existing tap/double-tap/shake
-  and face-up/down events remain software-derived while accel is open.
+  feature sets cannot be combined with Base. The shared detector derives tap, double-tap, shake and the six held
+  orientations from screen-relative readings while accel is open.
 - The worker configures 100 Hz sampling, +/-8 g and +/-2000 deg/s, converts
   raw readings to units/screen axes, and pushes at the requested rate.
 - Closing all devices disables the sensors and step feature, restores
