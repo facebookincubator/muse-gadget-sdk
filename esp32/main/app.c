@@ -1079,6 +1079,12 @@ static void pair_lock_give(void) {}
 
 static void setup_fail_for_session(const char *stage, const char *status,
                                    uint32_t session_generation) {
+    bool wifi_only = strcmp(stage, "wifi") == 0;
+    // Why the join failed, read before anything below joins Wi-Fi again.
+    const char *reason = "";
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    if (wifi_only) reason = wifi_mgr_last_join_failure();
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // Setting a set-up gadget up again (its re-provisioning journal is open):
     // the old setup comes back, and the device stays set up and connected as
@@ -1131,11 +1137,11 @@ static void setup_fail_for_session(const char *stage, const char *status,
     led_status_set_state(LED_STATE_ERROR);
     setup_window_lock_give();
     if (session_generation != 0) {
-        ble_server_send_pairing_status(reported_status, session_generation);
+        ble_server_send_pairing_status_reason(reported_status, cleared ? reason : "",
+                                              session_generation);
     } else {
         ble_server_send_status(reported_status);
     }
-    bool wifi_only = strcmp(stage, "wifi") == 0;
     if (wifi_only) {
         setup_window_lock_take();
         if (!link_pairing_extend_provisioning_deadline(session_generation)) {
