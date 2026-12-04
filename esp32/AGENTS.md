@@ -1062,8 +1062,8 @@ the design, the Wi-Fi protocol and the numbers.
   the decode tasks' stacks in main SRAM (`MALLOC_CAP_DMA`): the S31 also
   hands out LP RAM as heap once main SRAM runs low, several times slower, so
   keep anything per-frame out of plain internal `malloc`. The decode and show
-  tasks take about 9 KB of internal RAM once the first stream starts (they
-  stay for good), and the second band's task 6 KB more once a two-band stream
+  tasks take about 11 KB of internal RAM from the first stream until they
+  retire, and the second band's task 6 KB more once a two-band stream
   first asks for it. The decoders' two small per-macroblock blocks go in main
   SRAM only while 32 KB stays free past them, else PSRAM (no measurable cost:
   30.7 ms for a small UI P frame either way). Each stream logs `memory
@@ -3071,7 +3071,7 @@ For app authoring and the guide to send Muse, see
   (`devices/sdkconfig.muse-m5stack-stopwatch-video-ble`: `swdraw` 3 KB,
   1.7 KB used at worst, and `CONFIG_MUSE_STACKS_IN_PSRAM`, which the
   StopWatch's PSRAM code and data allow). Without them it idles at 18.6 KB of
-  internal RAM free, largest block 7.9 KB, under the ~9 KB the video
+  internal RAM free, largest block 7.9 KB, under the ~11 KB the video
   tasks take. `tests/test_muse_stack.py` holds the floor for both video
   builds (draw threads ≤ 3 KB, app stacks in PSRAM), so it can't regress
   silently.
