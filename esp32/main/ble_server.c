@@ -570,9 +570,11 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                          && cJSON_IsString(rt) && rt->valuestring && *rt->valuestring
                          && cJSON_IsString(tt) && tt->valuestring
                          && strcmp(tt->valuestring, "device") == 0;
+        // The password is a string, which may be empty: an open network
+        // has none.
         bool wifi_ok = cJSON_IsString(s) && cJSON_IsString(p)
                        && s->valuestring && p->valuestring
-                       && *s->valuestring && *p->valuestring;
+                       && *s->valuestring;
         // A gadget whose Wi-Fi is optional or absent provisions tokens only
         // when ssid and password are both absent or empty.
         bool token_only = wifi != LINK_WIFI_REQUIRED

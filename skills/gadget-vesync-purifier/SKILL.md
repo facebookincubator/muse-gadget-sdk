@@ -64,4 +64,4 @@ After any write, wait briefly — cloud state lags — then re-read the device s
 ## Sources
 
 - [pyvesync on PyPI](https://pypi.org/project/pyvesync/) — the Python library documenting the VeSync cloud API, login flow, device list, and purifier controls this skill is built on. Checked against pyvesync 3.5.1, the version pinned by the Home Assistant VeSync integration (Home Assistant 2026.11.1), through which this skill's device validation was read.
-- [VeSync official site](https://www.vesync.com) and [Levoit official site](https://levoit.com) — model identification, model families (Core, Vital, EverestAir), and manufacturer-stated capabilities for each purifier model.
+- [VeSync site](https://www.vesync.com) and [Levoit site](https://levoit.com) — model identification, model families (Core, Vital, EverestAir), and manufacturer-stated capabilities for each purifier model.

@@ -181,7 +181,10 @@ To reset the device and set it up again, hold the button for 5 seconds.
 
 On the experimental EchoEar-2ST, press the screen to confirm pairing; after
 pairing, hold the screen microphone to record and release it to send. See
-[EchoEar setup](devices/ostb-echoear-2st.md) for its controls and validation limits.
+[EchoEar setup](devices/echoear-setup.md#ostb-echoear-2st) for its controls and validation limits.
+On the ESP-VoCat v1.2, use the on-screen Confirm control to pair,
+and hold the screen microphone or the front pad to talk. See
+[VoCat setup](devices/echoear-setup.md#espressif-esp-vocat-v12).
 
 Pairing requires an explicit press on the device, and every setup creates
 a fresh encrypted session. Because these are community devices, pairing has no
@@ -308,7 +311,8 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Waveshare ESP32-S3-Touch-AMOLED-2.06 | UI, touch, push-to-talk, settings, images (unverified) | [S3 2.06 setup](devices/waveshare-s3-206.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.43C | UI, push-to-talk, settings, images (touch, mics and battery unverified) | [1.43C notes](devices/README.md#waveshare-esp32-s3-touch-amoled-143c) |
 | Espressif ESP-Mosaico (experimental) | UI, touch, AI-button push-to-talk, settings, battery; builds with ESP-IDF master and installs through Vibe Mode | [Setup](devices/README.md#espressif-esp-mosaico-experimental) |
-| OSTB EchoEar-2ST (experimental) | UI, touch microphone and pairing confirmation, local audio | [EchoEar setup](devices/ostb-echoear-2st.md) |
+| OSTB EchoEar-2ST (experimental) | UI, touch microphone and pairing confirmation, local audio | [EchoEar setup](devices/echoear-setup.md#ostb-echoear-2st) |
+| Espressif ESP-VoCat v1.2 (experimental) | UI, screen and front-pad push-to-talk, on-screen Confirm, local audio, battery telemetry | [ESP-VoCat v1.2 setup](devices/echoear-setup.md#espressif-esp-vocat-v12) |
 | Espressif ESP32-S3-BOX-3 | UI, touch, push-to-talk, settings, images | [BOX-3 setup](devices/esp32-s3-box-3.md) |
 | ALIENTEK ATK-DNESP32S3-BOX V1.1 | UI, push-to-talk, two-key menu, images | `tools/muse/board.sh build atk-box`, see [setup](devices/atk-dnesp32s3-box.md) |
 | ALIENTEK ATK-DNESP32S3-BOX2 (experimental) | UI, push-to-talk, menu, speaker and power keys, turns over with the box (battery unverified) | `tools/muse/board.sh build atk-box2`, see [setup](devices/atk-dnesp32s3-box2.md) |
@@ -323,6 +327,7 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack TriviaPOD (experimental) | UI, touch, push-to-talk, settings; sleep, wake and battery unverified | `tools/muse/board.sh build triviapod` |
+| [Seeed Wio Tracker L2 (IPS, experimental)](devices/seeed-wio-tracker-l2.md) | Touch UI, U/B push-to-talk, ES8311 speaker and ES7243E mic (hardware verification pending) | `tools/muse/board.sh build l2` |
 | [Seeed XIAO ESP32-S3 1.47 Touch Display](devices/seeed-xiao-s3-147.md) | UI, USR1 push-to-talk, touch, settings, images; PDM mic, no speaker | `tools/muse/board.sh build xiao147` |
 | M5Stack CoreS3 | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack CoreS3 Lite | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -433,7 +438,7 @@ To let Muse run a small app of its own on a board's screen,
 build it with `MUSE_APPS=1 tools/muse/board.sh build <board>`: Muse writes a
 WebAssembly app on its VM, and the board's `app.run` command loads it and runs
 it in place of the face, with LVGL widgets, the buttons and touch, the chat
-and the board's sensors (apps API 1.2, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md)).
+and the board's sensors (apps API 1.3, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md)).
 `app.install` keeps an app on the board, for its launcher (Apps, in Settings).
 [`components/muse_apps/sdk/README.md`](components/muse_apps/sdk/README.md) shows how to write one and how to ask Muse
 for one, and [`AGENTS.md`](AGENTS.md#webassembly-apps) how it works.
@@ -662,7 +667,7 @@ their upstream licenses:
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
-- [`components/muse/boards/ostb_echoear_display_init.h`](components/muse/boards/ostb_echoear_display_init.h),
+- [`components/muse/boards/echoear_display_init.h`](components/muse/boards/echoear_display_init.h),
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
 - [`main/epd_ssd1677.c`](main/epd_ssd1677.c), the reTerminal Sticky SSD1677
@@ -694,6 +699,10 @@ their upstream licenses:
 - The GC9107 initialization sequence in
   [`components/muse/boards/board_m5stack_atoms3.c`](components/muse/boards/board_m5stack_atoms3.c),
   from M5GFX's `Panel_GC9107` (LovyanGFX), is FreeBSD. See
+  [`devices/licenses/LovyanGFX.txt`](devices/licenses/LovyanGFX.txt).
+- The NV3031B initialization sequence in
+  [`components/muse/boards/board_seeed_wio_tracker_l2.c`](components/muse/boards/board_seeed_wio_tracker_l2.c),
+  from LovyanGFX's `Panel_NV3031B`, is FreeBSD. See
   [`devices/licenses/LovyanGFX.txt`](devices/licenses/LovyanGFX.txt).
 - The AXS15231B initialization sequence in
   [`components/muse/boards/board_guition_jc3248w535.c`](components/muse/boards/board_guition_jc3248w535.c),

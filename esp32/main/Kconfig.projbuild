@@ -160,6 +160,19 @@ menu "ESP32 Device SDK"
             can finish normally. Builds that ship updates enable this
             explicitly. Not available on the WeatherXM WG1200.
 
+    config HOMEHUB_OTA_BOOT
+        bool "Run control-session OTA updates in a boot of their own"
+        depends on HOMEHUB_OTA_ENABLED
+        default n
+        help
+            A product's remote update command (app_start_remote_ota) keeps
+            the request in retained RAM, replies "restarting" and restarts,
+            and the next boot runs the update before the control session, BLE
+            or the tunnel take any memory (ota.h). An update that does not
+            install is reported by the next request. BLE setup updates, and
+            an image still pending verification, run in the session as
+            before.
+
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
         default n
@@ -955,7 +968,7 @@ menu "ESP32 Device SDK"
         bool "Enable manufacturer eFuse pairing attestation"
         default n
         help
-            Enable official v5 pairing with a protected manufacturer P-256 key.
+            Enable manufacturer-attested v5 pairing with a protected P-256 key.
             Requires hardware Secure Boot. An exactly unused key block selects
             explicit community v5 pairing; any malformed or unusable key fails
             closed. With this off, all pairing is community v5 with fresh ECDH
@@ -966,7 +979,7 @@ menu "ESP32 Device SDK"
         range 1 1
         default 1
         help
-            Public-key epoch for official eFuse attestation only. Community
+            Public-key epoch for manufacturer eFuse attestation only. Community
             pairing always advertises epoch zero and has no manufacturer key.
 
     config HOMEHUB_PAIRING_ECDSA_EFUSE_BLOCK
