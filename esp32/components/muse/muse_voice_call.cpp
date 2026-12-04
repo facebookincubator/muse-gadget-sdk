@@ -1131,6 +1131,14 @@ static void on_line(void *ctx, const char *line, size_t len)
         if (ev.kind == MUSE_VC_EV_SPEECH_STARTED) {
             s_st |= ST_HEARD;
         }
+        if (muse_vc_reply_gate_take_dropped(s_gate)) {
+            /* Muse dropped what the last hold said (side speech, or input a
+             * dead provider session held) and won't answer it: nothing is
+             * coming, so the voice task stops waiting and asks again. */
+            s_st &= ~ST_HEARD;
+            ESP_LOGI(TAG, "input dropped by Muse: asking the caller to say it again");
+            emit(MUSE_VOICE_CALL_EV_SAY_AGAIN, nullptr);
+        }
         if (muse_vc_reply_gate_done(s_gate, &ev)) {
             s_st |= ST_REPLY_DONE;   /* this reply's own turn or response, never an older one's */
         }

@@ -1084,6 +1084,13 @@ uint8_t muse_vc_reply_gate_take_flush(muse_vc_reply_gate_t *g)
     return f;
 }
 
+bool muse_vc_reply_gate_take_dropped(muse_vc_reply_gate_t *g)
+{
+    bool d = g->dropped;
+    g->dropped = false;
+    return d;
+}
+
 const char *muse_vc_reply_gate_open_response(const muse_vc_reply_gate_t *g)
 {
     return g->response[0] && g->response_open ? g->response : NULL;
@@ -1113,6 +1120,7 @@ void muse_vc_reply_gate_press(muse_vc_reply_gate_t *g)
 {
     gate_silence(g);
     g->item[0] = '\0';
+    g->dropped = false;
     g->n_hold = 0;
     g->hold_full = false;
     g->hold_last[0] = '\0';
@@ -1322,8 +1330,13 @@ void muse_vc_reply_gate_event(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev
         break;
     case MUSE_VC_EV_INPUT_SUPPRESSED:
         if (g->item[0] && take_id(ev->item_id, item, sizeof(item)) && !strcmp(item, g->item)) {
-            /* Side speech: no turn, nothing for it plays. */
+            /* Side speech, or committed input Muse abandoned: no turn,
+             * nothing for it plays. If it was what the latest hold said,
+             * the caller has to say it again. */
             gate_silence(g);
+            if (!strcmp(item, g->hold_last)) {
+                g->dropped = true;
+            }
             g->item[0] = '\0';
         }
         break;

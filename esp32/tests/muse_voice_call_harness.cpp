@@ -1823,6 +1823,7 @@ static void ptt_waiting(void)
     line(id, cavd_id(8000, "q1"));
     poll();
     assert(heard_peak() == 0);
+    expect_event(MUSE_VOICE_CALL_EV_SAY_AGAIN);   /* that hold's input was dropped */
     /* Too much before the turn: dropped whole, reported. */
     muse_voice_call_set_talking(true);
     held(3200);
@@ -3134,6 +3135,167 @@ static void hands_free_playout(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+static bool no_event(void)
+{
+    char text[96];
+    return next_event(text, sizeof(text)) == MUSE_VOICE_CALL_EV_NONE;
+}
+
+static std::string ev_committed(const char *item)
+{
+    return std::string("{\"type\":\"input_audio_buffer.committed\",\"event_id\":\"e\",\"item_id\":\"") + item + "\"}";
+}
+
+/* Muse drops what a hold said (input_suppressed for its item: side speech,
+ * or committed input a dead provider session held): the caller is asked to
+ * say it again, once however often it's repeated, nothing of it plays, the
+ * call is READY again (not waiting for a reply) and still ends when idle. */
+static void ptt_input_suppressed(void)
+{
+    int64_t id = ptt_live_call();
+    muse_voice_call_set_talking(true);
+    held(8000);
+    poll(10, 10000);
+    line(id, ev_speech("i1"));
+    muse_voice_call_set_talking(false);
+    poll(150, 10000);
+    line(id, ev_committed("i1"));
+    line(id, cavd_id(8000, "p1"));      /* a reply that waits for i1's turn */
+    poll();
+    muse_voice_call_ptt_status_t st = ptt_status();
+    assert(st.live && st.heard && !st.sending && !st.reply_open);
+    assert(no_event());
+    line(id, ev_suppressed("i1"));
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_SAY_AGAIN);
+    st = ptt_status();
+    assert(st.live && !st.heard && !st.sending && !st.reply_open && !st.reply_done && !st.working);
+    line(id, ev_suppressed("i1"));      /* a repeat: no second cue */
+    line(id, ev_turn("s1", "i1"));      /* too late: nothing of it plays */
+    line(id, cavd_id(8000, "p1"));
+    line(id, cavd_id(8000, "p2"));
+    poll();
+    assert(heard_peak() == 0);
+    assert(no_event());
+    assert(!ptt_status().reply_open);
+    line(id, ev_settled("s1"));         /* the late turn retires: nothing keeps the call busy */
+    for (int i = 0; i < 60 * 25 && !count("end_call"); i++) {
+        poll(1, 40000);
+    }
+    assert(count("end_call") == 1);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
+}
+
+/* Only the latest hold's own item cues: an older hold's item, an item that
+ * hold never spoke and an earlier item of the same hold don't, and the
+ * latest hold's reply still plays. */
+static void ptt_input_suppressed_other(void)
+{
+    int64_t id = ptt_live_call();
+    muse_voice_call_set_talking(true);
+    held(8000);
+    poll(10, 10000);
+    line(id, ev_speech("i1"));
+    muse_voice_call_set_talking(false);
+    poll(150, 10000);
+    line(id, ev_turn("s1", "i1"));
+    line(id, cavd_id(8000, "p1"));
+    poll();
+    assert(heard_peak() > 7000);
+    muse_voice_call_set_talking(true);
+    held(8000);
+    poll(10, 10000);
+    line(id, ev_speech("i2"));
+    line(id, ev_speech("i3"));          /* the hold's second item, its latest */
+    muse_voice_call_set_talking(false);
+    poll(150, 10000);
+    line(id, ev_suppressed("i1"));      /* the older hold's */
+    line(id, ev_suppressed("unknown")); /* never spoken */
+    line(id, ev_suppressed("i2"));      /* this hold's, but not its latest */
+    poll();
+    assert(no_event());
+    assert(ptt_status().heard);
+    line(id, ev_turn("s3", "i3"));
+    line(id, cavd_id(5000, "p3"));
+    poll();
+    int peak = heard_peak();
+    assert(peak > 4500 && peak < 5100);
+    assert(no_event());
+    ptt_hang_up(id);
+}
+
+/* Hands-free: the classifier suppressing side speech is normal and the call
+ * says nothing about it. */
+static void hands_free_input_suppressed(void)
+{
+    int64_t id = live_call();
+    line(id, ev_speech("tv"));
+    line(id, ev_committed("tv"));
+    line(id, ev_suppressed("tv"));
+    poll();
+    line(id, ev_suppressed("tv"));
+    poll();
+    assert(no_event());
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* The gate's cue, directly: once per suppression of the latest hold's
+ * current item; a press drops a cue not yet taken. */
+static void ptt_gate_dropped(void)
+{
+    muse_session_call_wake();   /* (a pure gate case: the harness expects the session woken) */
+    static muse_vc_reply_gate_t g;
+    muse_vc_reply_gate_init(&g);
+    gate_ev(&g, MUSE_VC_EV_INPUT_SUPPRESSED, "item-A");      /* nothing spoken yet */
+    assert(!muse_vc_reply_gate_take_dropped(&g));
+    muse_vc_reply_gate_press(&g);
+    gate_ev(&g, MUSE_VC_EV_SPEECH_STARTED, "item-A");
+    assert(gate_audio(&g, "a1") == MUSE_VC_GATE_HOLD);
+    gate_ev(&g, MUSE_VC_EV_INPUT_SUPPRESSED, "item-A");
+    assert(muse_vc_reply_gate_take_dropped(&g));
+    assert(!muse_vc_reply_gate_take_dropped(&g));           /* taken once */
+    assert(!muse_vc_reply_gate_waiting(&g) && gate_audio(&g, "a1") == MUSE_VC_GATE_DROP);
+    gate_ev(&g, MUSE_VC_EV_INPUT_SUPPRESSED, "item-A");      /* a repeat */
+    assert(!muse_vc_reply_gate_take_dropped(&g));
+    /* Confirmed and answering: its suppression still cues (the turn is gone). */
+    gate_ev(&g, MUSE_VC_EV_SPEECH_STARTED, "item-B");
+    gate_ev(&g, MUSE_VC_EV_TURN_STARTED, "item-B", "sB");
+    assert(gate_audio(&g, "b1") == MUSE_VC_GATE_PLAY);
+    gate_ev(&g, MUSE_VC_EV_INPUT_SUPPRESSED, "item-B");
+    assert(muse_vc_reply_gate_take_dropped(&g) && !muse_vc_reply_gate_playing(&g));
+    /* A press before the cue is taken drops it. */
+    muse_vc_reply_gate_press(&g);
+    gate_ev(&g, MUSE_VC_EV_SPEECH_STARTED, "item-C");
+    gate_ev(&g, MUSE_VC_EV_INPUT_SUPPRESSED, "item-C");
+    muse_vc_reply_gate_press(&g);
+    assert(!muse_vc_reply_gate_take_dropped(&g));
+    gate_ev(&g, MUSE_VC_EV_INPUT_SUPPRESSED, "item-C");      /* the previous hold's */
+    assert(!muse_vc_reply_gate_take_dropped(&g));
+    /* Older work adopted once the latest hold's reply finished: it's the
+     * current item, but not what the caller just said, so no cue. */
+    muse_vc_reply_gate_press(&g);
+    gate_ev(&g, MUSE_VC_EV_SPEECH_STARTED, "item-D");
+    gate_ev(&g, MUSE_VC_EV_TURN_STARTED, "item-D", "sD");
+    gate_response(&g, MUSE_VC_EV_RESPONSE_CREATED, "mD");
+    assert(gate_audio(&g, "d1") == MUSE_VC_GATE_PLAY);
+    gate_response(&g, MUSE_VC_EV_RESPONSE_DONE, "mD");
+    muse_vc_reply_gate_press(&g);
+    gate_ev(&g, MUSE_VC_EV_SPEECH_STARTED, "item-E");
+    gate_ev(&g, MUSE_VC_EV_TURN_STARTED, "item-E", "sE");
+    gate_response(&g, MUSE_VC_EV_RESPONSE_CREATED, "mE");
+    assert(gate_audio(&g, "e1") == MUSE_VC_GATE_PLAY);
+    gate_response(&g, MUSE_VC_EV_RESPONSE_DONE, "mE");
+    gate_ev(&g, MUSE_VC_EV_TURN_STARTED, "item-D", "sD2");
+    assert(muse_vc_reply_gate_captions(&g) && gate_audio(&g, "d2") == MUSE_VC_GATE_PLAY);   /* adopted */
+    gate_ev(&g, MUSE_VC_EV_INPUT_SUPPRESSED, "item-D");
+    assert(!muse_vc_reply_gate_take_dropped(&g));
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -3156,7 +3318,9 @@ int main(int argc, char **argv)
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
-                                    caption_not_utf8, hang_up_while_connecting };
+                                    caption_not_utf8, hang_up_while_connecting, ptt_input_suppressed,
+                                    ptt_input_suppressed_other, hands_free_input_suppressed,
+                                    ptt_gate_dropped };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

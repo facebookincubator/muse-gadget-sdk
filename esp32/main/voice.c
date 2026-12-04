@@ -299,6 +299,10 @@ static void run_call(void) {
                 live = true;
                 led_status_set_voice(LED_VOICE_LISTENING);
                 break;
+            case MUSE_VOICE_CALL_EV_SAY_AGAIN:
+                // Push-to-talk calls only; this board has no caption to ask on.
+                ESP_LOGI(TAG, "call: Muse dropped the input");
+                break;
             case MUSE_VOICE_CALL_EV_ENDED:
                 ESP_LOGI(TAG, "call: %s", text);
                 ended = true;

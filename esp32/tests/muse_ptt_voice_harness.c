@@ -109,6 +109,8 @@ static muse_mode_t mode;
 static int mode_sets;
 static int64_t first_mode_us = -1;
 static char caption[400];
+static char caption_after_cue[400], caption_after_hint[400];   /* scenario 29 */
+static bool say_again_event;   /* scenario 29: Muse dropped the hold's input */
 static jmp_buf finish;
 static int injected_pending;   /* 1: an injected press is held back, delivered by deliver_injected() */
 static muse_input_event_t injected;
@@ -325,7 +327,7 @@ bool muse_voice_call_working(void) { return working; }
 void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
     *s=(muse_voice_call_ptt_status_t){.connecting=!ready_event,.live=ready_event,.talking=held,
         .capture=held&&!need_end&&!hold_status,.hold=hold_status,
-        .sending=delivered>0 && frame<(scenario==1?18:14),.heard=scenario==1,
+        .sending=delivered>0 && frame<(scenario==1?18:14),.heard=scenario==1 || (scenario==29 && !say_again_event),
         .reply_done=reply_done,.working=working};
 }
 bool muse_voice_call_audio(const int16_t *p,size_t n) {
@@ -387,7 +389,10 @@ muse_voice_call_ev_t muse_voice_call_event(char *p,size_t n) {
     if (scenario>=12 && scenario<=14 && frame==4 && !ended_event) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
-    if (!ended_event && ((need_end && scenario!=7) || (frame>=(scenario==1?22:16) && scenario!=7) || (scenario==3 && frame==2))) {
+    if(scenario==29 && frame==15 && !say_again_event) {
+        say_again_event=true; return MUSE_VOICE_CALL_EV_SAY_AGAIN;
+    }
+    if (!ended_event && ((need_end && scenario!=7) || (frame>=(scenario==1?22:scenario==29?300:16) && scenario!=7) || (scenario==3 && frame==2))) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
     return MUSE_VOICE_CALL_EV_NONE;
@@ -406,6 +411,11 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     ++frame; clock_us+=scenario==141?0:scenario==22?1000:20000; assert(frame<1200);
     if (frame==1 && first_read_us) clock_us=before+first_read_us;
     if(scenario==141 && frame==2) push(MUSE_PTT_UP);
+    if(scenario==29) {   /* a hold Muse drops (input_suppressed): the cue, then READY's caption */
+        if(frame==2) push(MUSE_PTT_UP);
+        if(frame==20) snprintf(caption_after_cue,sizeof(caption_after_cue),"%s",caption);
+        if(frame==280) snprintf(caption_after_hint,sizeof(caption_after_hint),"%s",caption);
+    }
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if(scenario==188 && (frame==2 || frame==5 || frame==8)) {   /* a hands-free turn whose backlog overload lost */
         int16_t seed[MUSE_AUDIO_CHUNK]={0};
@@ -1664,6 +1674,18 @@ int main(int argc,char **argv) {
         return 0;
     }
 #endif
+    if(scenario==29) {
+        /* Muse dropped the hold's input: no more waiting for a reply (READY),
+         * the caller is asked to say it again, and after a few seconds READY's
+         * own caption comes back. */
+        run_call(true,0);
+        assert(say_again_event && views[14]==MUSE_VOICE_VIEW_THINKING);
+        assert(views[16]==MUSE_VOICE_VIEW_READY && views[100]==MUSE_VOICE_VIEW_READY);
+        assert(!strcmp(caption_after_cue,"Didn't catch that. Say it again."));
+        assert(!strcmp(caption_after_hint,"Hold yellow to talk"));
+        assert(!ends && !held && !muse_voice_in_call());
+        return 0;
+    }
     if(scenario==141) {
         /* The goodbye a remote end plays: 3 s of it before the delayed
          * ENDED event, not a 2 s tail. */
