@@ -59,6 +59,7 @@ typedef uint32_t EventBits_t;
 #define BIT0 0x01
 #define BIT1 0x02
 #define BIT2 0x04
+#define BIT3 0x08
 EventGroupHandle_t xEventGroupCreate(void);
 EventBits_t xEventGroupSetBits(EventGroupHandle_t g, EventBits_t bits);
 EventBits_t xEventGroupClearBits(EventGroupHandle_t g, EventBits_t bits);
