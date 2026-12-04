@@ -48,7 +48,7 @@ The pan/tilt servos dynamically reflect Muse's conversational state while stayin
 - **Listening (`MUSE_MODE_LISTENING`):** Tilts slightly upward toward the user (`Pitch +25`) with gentle nodding.
 - **Thinking (`MUSE_MODE_THINKING`):** Curious tilted head posture (`Yaw ±25`, `Pitch +20 ± 12`) simulating active contemplation.
 - **Speaking (`MUSE_MODE_SPEAKING`):** Conversational nodding and tilting modulated in real time by voice energy levels (`muse_state_level()`).
-- **Pitch Stall Protection:** Polls SCS0009 feedback (position, load, and current) during pitch motion and dynamically tightens runtime limits if a mechanical stall is detected.
+- **Pitch Stall Protection:** Polls SCS0009 feedback (position, load, and current) during pitch motion and dynamically tightens runtime limits if a mechanical stall is detected inside the fixed window. Every goal is clamped to that window (pitch 636–880, yaw 200–720) where it is sent.
 
 ### 2. Auto-Torque Battery Conservation
 Feetech bus servos consume ~300–500 mA when holding PID position. To ensure long battery runtime and prevent servo heating:
@@ -56,6 +56,7 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 - Released servos stop drawing holding current (servo power stays on).
 - Active torque instantly re-engages the moment the user initiates listening, thinking, or speaking.
 - On low battery (≤ 20% or ≤ 3500 mV on battery power), servo torque is released and base LEDs turn off automatically.
+- While the screen is asleep (or the robot is powering off), torque is released and the LEDs are off, and nothing is written to the servos or LEDs until it wakes.
 
 ### 3. Base RGB LED Ring (12x WS2812C)
 - **Idle:** Off to conserve battery (saves ~80 mA).

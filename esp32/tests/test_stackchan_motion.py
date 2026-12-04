@@ -49,7 +49,6 @@ HEADER = r"""
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
-#include <semaphore.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -104,7 +103,18 @@ static write_t g_writes[100000];
 static int g_nwrites;
 static pthread_t g_task_thread;
 static bool g_task_started, g_parked, g_preempt;
-static sem_t g_go, g_done, g_notify;
+/* Counting semaphores from a mutex and a condition (macOS has no unnamed POSIX ones). */
+typedef struct { pthread_mutex_t m; pthread_cond_t c; int n; } sem_t;
+static sem_t g_go = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0 },
+             g_done = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0 },
+             g_notify = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0 };
+static void sem_post(sem_t *s) { pthread_mutex_lock(&s->m); s->n++; pthread_cond_signal(&s->c); pthread_mutex_unlock(&s->m); }
+static void sem_wait(sem_t *s) {
+    pthread_mutex_lock(&s->m);
+    while (!s->n) pthread_cond_wait(&s->c, &s->m);
+    s->n--;
+    pthread_mutex_unlock(&s->m);
+}
 static void record(int kind, int id, int value) {
     assert(g_nwrites < (int)(sizeof(g_writes) / sizeof(g_writes[0])));
     bool from_task = g_task_started && pthread_equal(pthread_self(), g_task_thread);
@@ -191,7 +201,6 @@ static esp_err_t muse_pmu_power_off(void) { g_writes_at_pmu_off = g_nwrites; ret
 CASES = r"""
 static void *task_main(void *arg) { stackchan_motion_task(arg); return NULL; }
 static void start(void) {
-    sem_init(&g_go, 0, 0); sem_init(&g_done, 0, 0); sem_init(&g_notify, 0, 0);
     s_servos_ready = true;
     s_py32_dev = (i2c_master_dev_handle_t)1;
     s_pmu = true;
