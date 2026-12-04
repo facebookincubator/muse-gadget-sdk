@@ -110,6 +110,16 @@ static const char *TAG = "muse_video";
 #define VIDEO_CPU_MHZ 160
 #endif
 #define AU_MAX (128 * 1024)
+/* The most reference frames a stream may ask the decoder to keep. The
+ * avatar clips keep one (muse_avatar_motion.c); a phone camera's encoder
+ * uses a handful. Past this the SPS is refused before the DPB is sized
+ * (h264bsdSetMaxReferences), instead of the DPB growing to whatever the
+ * stream declares. */
+#define VIDEO_MAX_REFS 4
+/* PSRAM kept free past a stream's bounded worst case (video_mem_fits):
+ * the reserve the avatar paths keep, halved -- a stream that cannot fit
+ * is refused whole instead of dying piecemeal mid-allocation. */
+#define VIDEO_RESERVE (512 * 1024)
 #define BIG_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define SHOW_STACK 3072
 #define UI_POKE_US 1000000             /* keeps the screen on while a UI stream is on */
@@ -2836,6 +2846,48 @@ static void on_progress1(void *ctx, const muse_pic_t *pic, int rows)
     sl->rows1 = rows;
 }
 
+/* One DPB picture's bytes at a band's coded size: h264bsdInitDpb's own
+ * formula (picSizeInMbs * 384 + 47). */
+static size_t video_pic_bytes(int w, int h)
+{
+    return (size_t)((w + 15) / 16) * ((h + 15) / 16) * 384 + 47;
+}
+
+/* A stream's bounded worst case in PSRAM, and whether it fits. Each
+ * decoder's DPB holds VIDEO_MAX_REFS + 1 pictures of its band (the
+ * no-reorder size, at the 60/40 tile split the sender is told), and a
+ * UI stream adds the frame-buffer set muse_ui_fb_begin will ask for.
+ * A reordering stream's DPB is sized by its SPS past this estimate;
+ * its pictures are still allocated one by one and a failure drops the
+ * stream, as today -- what this refuses is a stream whose bounded part
+ * alone cannot fit. VP8 is not gated: its pools are libvpx's, not
+ * tinyh264's DPB. */
+static bool video_mem_fits(void)
+{
+    if (s_params.codec != MUSE_VIDEO_CODEC_H264) {
+        return true;
+    }
+    int w = s_params.width, h = s_params.height;
+    size_t need;
+    if (s_params.tiles == 2) {
+        int top = h * TILE_SPLIT_PCT / 100;
+        need = (VIDEO_MAX_REFS + 1) * (video_pic_bytes(w, top) + video_pic_bytes(w, h - top));
+    } else {
+        need = (VIDEO_MAX_REFS + 1) * video_pic_bytes(w, h);
+    }
+    if (s_ui && s_hq) {
+        size_t px = (size_t)w * h;
+        need += px * 2 + px + px / 4 + px / 4 + (size_t)((w + 15) / 16) * ((h + 15) / 16);
+    }
+    size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (free < need + VIDEO_RESERVE) {
+        ESP_LOGW(TAG, "stream needs %u B (+%u B reserve), %u B free", (unsigned)need, (unsigned)VIDEO_RESERVE,
+                 (unsigned)free);
+        return false;
+    }
+    return true;
+}
+
 /*
  * The bottom band: its own decoder, so the two halves of a frame decode at
  * once (each core about half the work). Its picture buffers live until the
@@ -2860,7 +2912,13 @@ static void band_task(void *arg)
         if (!dec || gen != j->gen) {
             muse_vdec_close(dec);
             gen = j->gen;
-            dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+            dec = NULL;
+            if (video_mem_fits()) {
+                dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+                if (dec) {
+                    muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
+                }
+            }
         }
         j->ok = j->got = false;
         if (dec) {
@@ -3050,8 +3108,13 @@ static void decode_task(void *arg)
             s_dec_holds = false;
             gen = s_gen;
             dec = NULL;
-            if (!dec) {
+            if (!video_mem_fits()) {
+                ESP_LOGE(TAG, "stream refused: its bounded worst case does not fit in free PSRAM");
+            } else {
                 dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+                if (dec) {
+                    muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
+                }
             }
             s_dec_holds = dec != NULL;
             if (!dec) {
