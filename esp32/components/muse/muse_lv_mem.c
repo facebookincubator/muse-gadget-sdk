@@ -23,7 +23,9 @@
 #include <stdlib.h>
 
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "lvgl.h"
+#include "sdkconfig.h"
 #include "src/stdlib/lv_mem.h"
 
 #define LV_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
@@ -48,35 +50,49 @@ void lv_mem_remove_pool(lv_mem_pool_t pool)
     LV_UNUSED(pool);
 }
 
+#if CONFIG_SPIRAM
 /* Main SRAM kept free when a block falls back to it: Wi-Fi and the DMA
  * bounce buffers live there (the note at the top of this file). The same
- * floor the H.264 hot allocator keeps (H264BSD_HOT_FLOOR). */
+ * floor the H.264 hot allocator keeps (H264BSD_HOT_FLOOR). Counted and taken
+ * in the heaps malloc() uses: the DMA reserve (main.c) is never LVGL's.
+ * Without PSRAM main SRAM is LVGL's only heap, so no floor: a refused block
+ * is an LVGL assert, which aborts (LV_ASSERT_HANDLER, CMakeLists.txt). */
 #define LV_INTERNAL_FLOOR (32 * 1024)
+#define LV_INTERNAL_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT | MALLOC_CAP_8BIT)
 
 static bool lv_internal_has_room(size_t size)
 {
-    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= size + LV_INTERNAL_FLOOR;
+    return heap_caps_get_free_size(LV_INTERNAL_CAPS) >= size + LV_INTERNAL_FLOOR;
 }
+#endif
 
 void *lv_malloc_core(size_t size)
 {
     void *p = heap_caps_malloc(size, LV_CAPS);
-    if (p) {
-        return p;
+#if CONFIG_SPIRAM
+    if (!p && lv_internal_has_room(size)) {
+        p = heap_caps_malloc(size, LV_INTERNAL_CAPS);
     }
-    /* PSRAM could not hold it: internal RAM only while the floor stays
-     * free past the block, else fail like any allocator out of memory. */
-    return lv_internal_has_room(size) ? heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
+    return p;
+#else
+    return p ? p : malloc(size);
+#endif
 }
 
 void *lv_realloc_core(void *p, size_t new_size)
 {
     void *q = heap_caps_realloc(p, new_size, LV_CAPS);
-    if (q) {
-        return q;
+#if CONFIG_SPIRAM
+    /* A block already in main SRAM shrinks in place whatever is free. NULL
+     * leaves the old block untouched, as a failed realloc does. */
+    bool shrink = p && !esp_ptr_external_ram(p) && new_size <= heap_caps_get_allocated_size(p);
+    if (!q && (shrink || lv_internal_has_room(new_size))) {
+        q = heap_caps_realloc(p, new_size, LV_INTERNAL_CAPS);
     }
-    /* NULL leaves the old block untouched, as a failed realloc does. */
-    return lv_internal_has_room(new_size) ? realloc(p, new_size) : NULL;
+    return q;
+#else
+    return q ? q : realloc(p, new_size);
+#endif
 }
 
 void lv_free_core(void *p)
