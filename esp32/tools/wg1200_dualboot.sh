@@ -32,7 +32,8 @@
 #
 # Every command that writes to the unit (and backup, before it saves anything)
 # first reads its partition table and stops unless it is the stock WG1200
-# table, or that table with muse_nvs.
+# table, or that table with muse_nvs. install also stops, before esptool runs,
+# unless each file it writes fits where it goes.
 
 set -euo pipefail
 umask 077   # backups hold the unit's certificate, NVS and NVS key: private
@@ -130,6 +131,18 @@ if entry != b"\xff" * 32 or sorted(found) not in [sorted(w) for w in wanted]:
     shown = ", ".join(f"{p[0]} {p[3]:#x}+{p[4]:#x}" for p in found) if entry == b"\xff" * 32 else ""
     sys.exit("found: " + (shown or "no valid partition table"))
 PY
+}
+
+# Stops unless file $1 is no bigger than $2 bytes, the room at its offset: an
+# image past ota_1's end would overwrite nvs_key at 0xC20000, a table past its
+# sector esp_secure_cert at 0xD000.
+check_fits() {
+    local size
+    size=$(wc -c < "$1" | tr -d ' ')
+    if [ "$size" -gt "$(($2))" ]; then
+        echo "Error: $1 is $size bytes, more than the $3 holds ($(($2)) bytes); nothing written." >&2
+        exit 1
+    fi
 }
 
 # The partition table on the unit, read before anything is written: the stock
@@ -279,7 +292,9 @@ case "$CMD" in
             echo "Error: $BUILD_DIR/partition_table/partition-table.bin isn't the WG1200 dual-boot table; build it with 'tools/muse/board.sh build wg1200'." >&2
             exit 1
         fi
+        check_fits "$BUILD_DIR/partition_table/partition-table.bin" 0x1000 "partition table's sector at 0xC000"
         IMAGE_TO_FLASH=$(sign_if_key_set)
+        check_fits "$IMAGE_TO_FLASH" 0x400000 "ota_1 partition at 0x820000"
         OTADATA_OTA1="$BUILD_DIR/otadata_ota1.bin"
         make_otadata_slot 1 "$OTADATA_OTA1"
         check_layout
