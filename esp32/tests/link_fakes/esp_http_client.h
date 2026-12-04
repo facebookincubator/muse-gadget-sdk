@@ -90,5 +90,6 @@ int esp_http_client_read(esp_http_client_handle_t client, char *buffer, int len)
 bool esp_http_client_is_complete_data_received(esp_http_client_handle_t client);
 esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t client, int timeout_ms);
 esp_err_t esp_http_client_close(esp_http_client_handle_t client);
+esp_err_t esp_http_client_clear_response_buffer(esp_http_client_handle_t client);
 
 const char *esp_err_to_name(esp_err_t err);

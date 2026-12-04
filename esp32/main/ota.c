@@ -103,8 +103,11 @@ void ota_url_for_log(const char *url, char *out, size_t cap) {
         snprintf(out, cap, "(no URL)");
         return;
     }
-    const char *p = strstr(url, "://");
-    p = p ? p + 3 : strncmp(url, "//", 2) == 0 ? url + 2 : url;   // scheme-relative: "//host/..."
+    // A scheme ends before the first '/', '?' or '#'; a "://" later (in a query) isn't one.
+    const char *colon = strchr(url, ':');
+    const char *p = colon && colon < url + strcspn(url, "/?#") && strncmp(colon, "://", 3) == 0 ? colon + 3
+                    : strncmp(url, "//", 2) == 0 ? url + 2   // scheme-relative: "//host/..."
+                    : url;
     size_t auth_len = strcspn(p, "/?#");
     const char *host = p;
     for (size_t i = 0; i < auth_len; i++) {
@@ -227,13 +230,15 @@ bool ota_installed_by_vibe_mode(void) {
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "muse_image_id.h"
+#include "bootloader_common.h"
 
 // A server that stops sending, or trickles, doesn't hold the update slot (and
-// the setup operation waiting on its result): one socket read waits at most
-// OTA_READ_TIMEOUT_MS, the download is given up once no body bytes have come
-// for OTA_STALL_MS, and it has OTA_DEADLINE_MS in all. The deadline is checked
-// between socket reads of the headers and body; bytes trickled inside one
-// TLS record or one header line are bounded by the read timeout alone.
+// the setup operation waiting on its result): one socket read of the body
+// waits at most OTA_READ_TIMEOUT_MS (connecting and reading headers,
+// OTA_STALL_MS, as before), the download is given up once no body bytes have
+// come for OTA_STALL_MS, and it has OTA_DEADLINE_MS in all. The deadline is
+// checked between socket reads of the headers and body; bytes trickled inside
+// one TLS record or one header line are bounded by the read timeout alone.
 #define OTA_READ_TIMEOUT_MS        10000
 #define OTA_STALL_MS               30000
 #define OTA_DEADLINE_MS            (10 * 60 * 1000)
@@ -257,6 +262,8 @@ typedef struct {
     ota_status_cb cb;
     void *user;
     bool left_https;        // a redirect went somewhere other than https
+    bool location_https;    // this response's Location header is https
+    int read_timeout_ms;    // per socket read, before the deadline clamps it
     int stop;               // OTA_STOP_*
     int64_t deadline_us;    // the whole download's
     int64_t progress_us;    // when the last body bytes came
@@ -319,7 +326,7 @@ static bool request_is_https(esp_http_client_handle_t client) {
 // same). The client raises an event after each socket read.
 static void clamp_read_timeout(const ota_ctx_t *ctx, esp_http_client_handle_t client) {
     int64_t left_ms = (ctx->deadline_us - esp_timer_get_time()) / 1000;
-    int timeout_ms = left_ms < 1 ? 1 : left_ms < OTA_READ_TIMEOUT_MS ? (int)left_ms : OTA_READ_TIMEOUT_MS;
+    int timeout_ms = left_ms < 1 ? 1 : left_ms < ctx->read_timeout_ms ? (int)left_ms : ctx->read_timeout_ms;
     esp_http_client_set_timeout_ms(client, timeout_ms);
 }
 
@@ -329,13 +336,21 @@ static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
     switch (evt->event_id) {
         case HTTP_EVENT_HEADERS_SENT:
             ESP_LOGI(TAG, "%s request headers sent", phase);
+            if (ctx) ctx->location_https = false;   // a new response
             break;
         case HTTP_EVENT_ON_HEADER:
 #if CONFIG_HOMEHUB_DEV_BUILD
             ESP_LOGI(TAG, "%s response header: %s", phase,
                      evt->header_key ? evt->header_key : "<unknown>");
 #endif
-            if (ctx) clamp_read_timeout(ctx, evt->client);
+            if (ctx) {
+                // A redirect's target is checked here, before ESP-IDF sees it
+                // (its own refusal logs the whole Location, query included).
+                if (evt->header_key && strcasecmp(evt->header_key, "Location") == 0) {
+                    ctx->location_https = is_https(evt->header_value);
+                }
+                clamp_read_timeout(ctx, evt->client);
+            }
             break;
         case HTTP_EVENT_ON_DATA:
             if (ctx) {
@@ -422,6 +437,8 @@ static esp_err_t open_following_redirects(ota_ctx_t *ctx, esp_http_client_handle
             ctx->stop = OTA_STOP_DEADLINE;
             return ESP_FAIL;
         }
+        ctx->read_timeout_ms = OTA_STALL_MS;   // connecting and the headers
+        clamp_read_timeout(ctx, client);
         esp_err_t err = esp_http_client_open(client, 0);
         if (err != ESP_OK) return err;
         if (esp_http_client_fetch_headers(client) < 0) return ESP_FAIL;
@@ -429,8 +446,16 @@ static esp_err_t open_following_redirects(ota_ctx_t *ctx, esp_http_client_handle
         bool redirect = *status == 301 || *status == 302 || *status == 303
                      || *status == 307 || *status == 308;
         if (!redirect || hops == OTA_MAX_REDIRECTS) return ESP_OK;
+        if (!ctx->location_https) {   // checked before ESP-IDF follows it
+            esp_http_client_close(client);
+            ctx->left_https = true;
+            return ESP_FAIL;
+        }
         err = esp_http_client_set_redirection(client);
         esp_http_client_close(client);
+        // The 3xx's body, read with its headers, isn't the next response's
+        // (ESP-IDF keeps it across a close).
+        esp_http_client_clear_response_buffer(client);
 #ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
         if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) ctx->left_https = true;
 #endif
@@ -557,6 +582,8 @@ static void ota_task(void *arg) {
         snprintf(msg, sizeof(msg), "server answered HTTP %d", status);
         goto done;
     }
+    ctx->read_timeout_ms = OTA_READ_TIMEOUT_MS;   // the body
+    clamp_read_timeout(ctx, client);
 
     // The image's first bytes (its header, app description and board
     // description: muse_image_id.h), checked before anything is written.
@@ -566,10 +593,9 @@ static void ota_task(void *arg) {
         stop_reason(ctx, msg, sizeof(msg), "could not read the image's description");
         goto done;
     }
-    memcpy(new_version, buf + HEAD_VERSION, sizeof(new_version) - 1);
+    size_t version_len = 0;   // printable only: it's the server's until checked
+    put(new_version, sizeof(new_version), &version_len, buf + HEAD_VERSION, strnlen(buf + HEAD_VERSION, 32));
     memcpy(new_sha, buf + HEAD_ELF_SHA, sizeof(new_sha));
-    offered = new_version;
-    ESP_LOGI(TAG, "incoming version=%s", new_version);
 
 #if OTA_IMAGE_HEAD
     // The image must be this board's (the same-board opt-in) or, on a Home
@@ -580,11 +606,11 @@ static void ota_task(void *arg) {
         muse_image_verdict_t v = muse_image_check((const uint8_t *)buf, (size_t)head, true, &info);
         bool refuse = v != MUSE_IMAGE_OK;
 #else
-        // A Home Link build refuses only what it knows is wrong: another chip
-        // or another device model. An image without a model (an older build)
-        // installs as before.
+        // A Home Link build refuses what it knows is wrong: not an app image,
+        // another chip or another device model. An image without a model (an
+        // older build) installs as before.
         muse_image_verdict_t v = muse_image_check_model((const uint8_t *)buf, (size_t)head, &info);
-        bool refuse = v == MUSE_IMAGE_WRONG_CHIP || v == MUSE_IMAGE_WRONG_MODEL;
+        bool refuse = v == MUSE_IMAGE_NOT_APP || v == MUSE_IMAGE_WRONG_CHIP || v == MUSE_IMAGE_WRONG_MODEL;
 #endif
         if (refuse) {
             char who[112];
@@ -603,6 +629,16 @@ static void ota_task(void *arg) {
 #endif
     }
 #endif
+    offered = new_version;
+    ESP_LOGI(TAG, "incoming version=%s", new_version);
+    // The chip revision esp_https_ota checked before writing (esp_ota_end
+    // checks it again).
+    if (!bootloader_common_check_chip_revision_validity((const esp_image_header_t *)buf, true)) {
+        ESP_LOGW(TAG, "Wi-Fi OTA refused before writing: built for another chip revision, from %s", from);
+        result = OTA_RESULT_REFUSED;
+        snprintf(msg, sizeof(msg), "refused: built for another chip revision");
+        goto done;
+    }
 
     if (!ctx->force && !version_is_newer(new_version, running)) {
         ESP_LOGW(TAG, "skipping: %s not newer than %s", new_version, running);

@@ -109,6 +109,7 @@ esp_err_t esp_ota_get_state_partition(const esp_partition_t *partition,
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "stack_monitor.h"
+#include "bootloader_common.h"
 
 /* NVS: just the update record. */
 static char record[128];
@@ -143,7 +144,7 @@ static TaskFunction_t pending_task;
 static void *pending_arg;
 /* What a download did: requests opened, OTA writes begun, finished (esp_ota_end)
  * and aborted, boot partitions set, restarts, HTTP clients cleaned up. */
-static int opens, begins, finishes, aborts, boots, reboots, cleanups;
+static int opens, begins, finishes, aborts, boots, reboots, cleanups, redirections;
 static esp_err_t finish_result;
 
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
@@ -205,6 +206,8 @@ static void make_own_image(void) {
 typedef struct {
     int status;
     const char *location;   /* a redirect's target */
+    const char *body;       /* a redirect's body, read with its headers */
+    int64_t header_us;      /* how long the headers take */
     bool stalls;            /* the body stops coming after stall_at bytes */
     size_t stall_at;
     bool trickles;          /* a byte every TRICKLE_US */
@@ -230,6 +233,10 @@ struct fake_esp_http_client {
     const answer_t *answer;
     size_t sent;
     bool open;
+    /* Body bytes read with the headers, handed to the next reads, kept
+     * across a close as ESP-IDF keeps them. */
+    const char *cached;
+    size_t cached_len;
 };
 
 static void http_event(esp_http_client_handle_t c, esp_http_client_event_id_t id, const void *data, int len) {
@@ -259,14 +266,30 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t c, int write_len) {
     return ESP_OK;
 }
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
+    const answer_t *a = c->answer;
     assert(c->open);
-    return c->answer->status == 200 ? IMAGE_BYTES : 0;
+    if (a->header_us > (int64_t)c->timeout_ms * 1000) {   /* one socket read times out */
+        now_us += (int64_t)c->timeout_ms * 1000;
+        return -1;
+    }
+    now_us += a->header_us;
+    if (a->location) {
+        esp_http_client_event_t ev = { .event_id = HTTP_EVENT_ON_HEADER, .user_data = c->user, .client = c,
+                                       .header_key = "location", .header_value = a->location };
+        c->handler(&ev);
+    }
+    if (a->body) {
+        c->cached = a->body;
+        c->cached_len = strlen(a->body);
+    }
+    return a->status == 200 ? IMAGE_BYTES : 0;
 }
 int esp_http_client_get_status_code(esp_http_client_handle_t c) {
     return c->answer ? c->answer->status : 0;
 }
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
     assert(c->open && c->answer->location);
+    redirections++;
     if (client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
         && strncasecmp(c->answer->location, "https://", 8) != 0) {
         return ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
@@ -291,6 +314,12 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
     const answer_t *a = c->answer;
     assert(c->open && a->status == 200 && len > 0);
     int got = 0;
+    if (c->cached_len) {
+        got = (size_t)len < c->cached_len ? len : (int)c->cached_len;
+        memcpy(buffer, c->cached, (size_t)got);
+        c->cached += got;
+        c->cached_len -= (size_t)got;
+    }
     while (got < len && c->sent < IMAGE_BYTES) {
         int64_t wait_us = (int64_t)c->timeout_ms * 1000;
         if ((a->stalls && c->sent >= a->stall_at) || (a->trickles && wait_us < TRICKLE_US)) {
@@ -317,6 +346,17 @@ bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c) {
 esp_err_t esp_http_client_close(esp_http_client_handle_t c) {
     c->open = false;
     return ESP_OK;
+}
+esp_err_t esp_http_client_clear_response_buffer(esp_http_client_handle_t c) {
+    c->cached_len = 0;
+    return ESP_OK;
+}
+
+/* The chip revision check before writing. */
+static bool revision_fails;
+bool bootloader_common_check_chip_revision_validity(const esp_image_header_t *image_header, bool check_max_revision) {
+    assert(image_header && check_max_revision);
+    return !revision_fails;
 }
 esp_err_t esp_http_client_cleanup(esp_http_client_handle_t c) {
     cleanups++;
@@ -363,7 +403,7 @@ static const char *expected_url = "https://example.com/update.bin";
  * installed one's). */
 static ota_result_t run(const char *url, bool force) {
     record[0] = '\0';
-    opens = begins = finishes = aborts = boots = reboots = cleanups = callbacks = 0;
+    opens = begins = finishes = aborts = boots = reboots = cleanups = redirections = callbacks = 0;
     ota_start(url, force, on_result, &callbacks);
     if (pending_task) {
         TaskFunction_t task = pending_task;
@@ -492,6 +532,7 @@ static void check_https_only(void) {
         assert(run(expected_url, false) == OTA_RESULT_REFUSED);
         assert(strcmp(last_detail, "refused: a redirect left https") == 0);
         assert(opens == 1 && begins == 0 && record[0] == '\0');
+        assert(redirections == 0);   /* never handed to the HTTP client */
     }
     client_refuses_downgrade = true;
     /* Redirects that stay on https install. */
@@ -506,6 +547,38 @@ static void check_https_only(void) {
     for (int i = 0; i < 6; i++) serve((answer_t){ .status = 302, .location = "https://cdn.example.com/next" });
     assert(run(expected_url, false) == OTA_RESULT_FAILED);
     assert(strcmp(last_detail, "server answered HTTP 302") == 0 && opens == 6 && begins == 0);
+}
+
+/* What esp_https_ota did before writing, and what it allowed. */
+static void check_esp_https_ota_parity(void) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    /* A redirect within the origin whose body came with its headers: the
+     * image that follows is the image, not that body. */
+    make_own_image();
+    serve((answer_t){ .status = 302, .location = "https://example.com/update.bin?v=2",
+                      .body = "<html><body>Moved</body></html>" });
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == OTA_RESULT_APPLIED);
+    assert(redirections == 1 && begins == 1 && reboots == 1);
+    /* Headers that take 15 s still arrive (as before); after 30 s, given up. */
+    make_own_image();
+    serve((answer_t){ .status = 200, .header_us = 15 * 1000000LL });
+    assert(run(expected_url, false) == OTA_RESULT_APPLIED);
+    serve((answer_t){ .status = 200, .header_us = 35 * 1000000LL });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED && begins == 0);
+    /* A page that isn't an app image, even forced: refused before anything
+     * is erased or written. */
+    memset(image, '<', sizeof(image));
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, true) == OTA_RESULT_REFUSED);
+    assert(strcmp(last_detail, "refused: not an app image") == 0 && begins == 0);
+    /* Another chip revision's image: refused before writing. */
+    make_own_image();
+    revision_fails = true;
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == OTA_RESULT_REFUSED);
+    assert(strcmp(last_detail, "refused: built for another chip revision") == 0 && begins == 0);
+    revision_fails = false;
 }
 
 /* A server that answers and then stops sending, or trickles, never holds the
@@ -672,6 +745,7 @@ int main(void) {
     attempt("1000.0.0", false, OTA_RESULT_APPLIED);
     attempt("1.0.1", true, OTA_RESULT_APPLIED);
     check_https_only();
+    check_esp_https_ota_parity();
     check_stalls();
     check_record();
     check_claim();

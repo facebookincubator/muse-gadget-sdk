@@ -192,6 +192,18 @@ class LinkOtaTest(unittest.TestCase):
         self.assertEqual(out.count("download stalled: no data for 30 s, from example.com/update.bin"), 2, out)
         self.assertEqual(out.count("download took longer than 10 min, from example.com/update.bin"), 1, out)
 
+    def test_wifi_ota_keeps_what_esp_https_ota_checked(self) -> None:
+        # The download replaced ESP-IDF's esp_https_ota: a redirect's body
+        # never becomes the image's start, headers get the 30 s they had, a
+        # page that isn't an app image (even forced) and another chip
+        # revision's image are refused before anything is erased or written,
+        # and a redirect off https is refused before ESP-IDF sees it.
+        out = self.harness(True)
+        self.assertIn("OTA harness passed", out)
+        self.assertIn("Wi-Fi OTA refused before writing: not an app image", out)
+        self.assertIn("Wi-Fi OTA refused before writing: built for another chip revision", out)
+        self.assertNotIn("cdn.example.com/update.bin?", out)
+
     def test_url_for_log(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
@@ -219,6 +231,7 @@ int main(void) {
         "//user:password@cdn.example.com/fw.bin",
         "///user:password@cdn.example.com/fw.bin",
         "http:/user:password@cdn.example.com/fw.bin",
+        "//user:password@cdn.example.com/fw.bin?next=https://other.example/x",
     };
     for (unsigned i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         char out[96];
@@ -244,7 +257,9 @@ int main(void) {
         self.assertEqual(out[6], "cdn.example.com/fw.bin")
         self.assertEqual(out[7], "/<29 chars>/fw.bin")
         self.assertEqual(out[8], "http:/<29 chars>/fw.bin")
-        self.assertEqual(out[9], "cdn....")
+        # A "://" in the query isn't the scheme's.
+        self.assertEqual(out[9], "cdn.example.com/fw.bin (query dropped)")
+        self.assertEqual(out[10], "cdn....")
 
     def test_start_owns_url_and_reports_synchronous_failures_once(self) -> None:
         # Shared BLE transfers its operation gate to this callback, including
