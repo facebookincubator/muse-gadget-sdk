@@ -623,7 +623,7 @@ class MgBleTest(unittest.TestCase):
         status = status[:status.index('mg_ble_reply_stats(false, replies, sizeof(replies));')]
         self.assertIn("p->live && visible", status)
         self.assertIn('if (!visible) {\n            ESP_LOGI(TAG, "output: %s", mg_proto_output_state(p));', status)
-        self.assertIn("if (n > 0 && nus_tag_allowed(line)) {", ble)   # console output open for automation
+        self.assertIn("    if (!nus_tag_allowed(text)) {\n        return;\n    }", ble)   # console output open for automation
         self.assertIn('(s_capture.requested || held_capture) && capture_visible ? "push-to-talk capture"', ble)
         self.assertIn("if (!quiet) {\n            mg_ble_link_activity();", voice_ble)
         self.assertIn("if (down && sent && !quiet) {", voice_ble)

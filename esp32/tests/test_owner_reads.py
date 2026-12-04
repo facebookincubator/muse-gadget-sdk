@@ -43,8 +43,8 @@ class EveryOwnerContentRead(unittest.TestCase):
     def test_the_log_mirror(self) -> None:
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("s_nus_owner = !NUS_MIRROR_RELEASE || !s_set_up || mg_proto_proof_matched(&s_proto);", ble)
-        self.assertIn("if (s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()))) {",
-                      body(ble, "static int nus_vprintf("))
+        self.assertIn("return s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()));",
+                      body(ble, "static bool nus_wanted("))
         # Identity and status stay open: only status, version, guard? and ota? reply to an unproven central, from the
         # handler's own task; a new link starts with an empty ring.
         acc = body(ble, "static int nus_access(")

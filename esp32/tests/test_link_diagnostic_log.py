@@ -48,8 +48,11 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
                 str(ROOT / "tests" / "link_fakes"),
                 "-I",
                 str(ROOT / "main"),
+                "-I",
+                str(ROOT / "components" / "log_tee" / "include"),
                 str(ROOT / "tests" / "link_diagnostic_log_harness.c"),
                 str(ROOT / "main" / "diagnostic_log.c"),
+                str(ROOT / "components" / "log_tee" / "log_tee.c"),
                 "-o",
                 str(binary),
             ]

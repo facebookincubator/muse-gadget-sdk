@@ -28,6 +28,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_partition.h"
+#include "log_tee.h"
 #include "secure_random.h"
 #include "mg_unlock.h"
 #include "mg_voice.h"
@@ -4294,7 +4295,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
 
 /* ---- Nordic UART: log mirror ------------------------------------------- */
 
-static vprintf_like_t s_prev_vprintf;
+/* Its lines come from the log tee (log_tee.h): formatted once, off the logging task's stack. */
 
 /* The log line's tag is on the allowlist. Lines look like "I (123) tag: text". */
 static bool nus_tag_allowed(const char *line)
@@ -4352,37 +4353,39 @@ static void nus_ring_reset(void)
     portEXIT_CRITICAL(&s_nus_mux);
 }
 
-static int nus_vprintf(const char *fmt, va_list args)
+/* Before the line is formatted, on the logging task: is anyone to get it? */
+static bool nus_wanted(void)
 {
-    va_list copy;
-    va_copy(copy, args);
-    int r = s_prev_vprintf ? s_prev_vprintf(fmt, args) : vprintf(fmt, args);
     TaskHandle_t reply = s_nus_reply_task;
-    if (s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()))) {
-        char line[NUS_LINE];
-        int n = vsnprintf(line, sizeof(line), fmt, copy);
-        if (n > 0 && nus_tag_allowed(line)) {
-            size_t len = n < (int)sizeof(line) ? (size_t)n : sizeof(line) - 1;
-            if (n >= (int)sizeof(line)) {
-                /* Cut: still one line (a heartbeat could run into the next line's text). */
-                line[len - 2] = '~';
-                line[len - 1] = '\n';
-            }
-            /* Strip colour codes' escape byte so the line reads as text. */
-            portENTER_CRITICAL(&s_nus_mux);
-            if (NUS_RING - s_nus_len >= len) {
-                for (size_t i = 0; i < len; i++) {
-                    s_nus_ring[(s_nus_head + s_nus_len++) % NUS_RING] = line[i] == 0x1b ? ' ' : line[i];
-                }
-            } else {
-                s_nus_dropped++;   /* never waits: the line is gone, and counted */
-            }
-            portEXIT_CRITICAL(&s_nus_mux);
-        }
-    }
-    va_end(copy);
-    return r;
+    return s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()));
 }
+
+static void nus_line(const char *text, size_t len, size_t full)
+{
+    if (!nus_tag_allowed(text)) {
+        return;
+    }
+    /* Cut at NUS_LINE: still one line (a heartbeat could run into the next line's text). */
+    bool cut = full >= NUS_LINE;
+    size_t n = cut ? NUS_LINE - 1 : len;
+    portENTER_CRITICAL(&s_nus_mux);
+    if (NUS_RING - s_nus_len >= n) {
+        for (size_t i = 0; i < n; i++) {
+            char c = cut && i == n - 2 ? '~' : cut && i == n - 1 ? '\n' : text[i];
+            /* Strip colour codes' escape byte so the line reads as text. */
+            s_nus_ring[(s_nus_head + s_nus_len++) % NUS_RING] = c == 0x1b ? ' ' : c;
+        }
+    } else {
+        s_nus_dropped++;   /* never waits: the line is gone, and counted */
+    }
+    portEXIT_CRITICAL(&s_nus_mux);
+}
+
+static const log_tee_sink_t s_nus_sink = {
+    .line_bytes = NUS_LINE,
+    .wanted = nus_wanted,
+    .line = nus_line,
+};
 
 /* Sends what's queued for NUS, a notification at a time, within its budget
  * (mg_nus.h: two in the stack, and the protocol's msys reserve left free);
@@ -4399,7 +4402,7 @@ static bool nus_drain(void)
         return false;
     }
     if (!s_nus_sub || conn == BLE_HS_CONN_HANDLE_NONE) {
-        nus_ring_reset();   /* an unproven central's ring holds only its own status replies (nus_vprintf) */
+        nus_ring_reset();   /* an unproven central's ring holds only its own status replies (nus_wanted) */
         return false;
     }
     uint16_t mtu = ble_att_mtu(conn);
@@ -6070,8 +6073,9 @@ void mg_ble_init(const mg_ble_platform_t *platform)
 #endif
 
     s_nus_ring = heap_caps_malloc(NUS_RING, MALLOC_CAP_8BIT);
-    if (s_nus_ring) {
-        s_prev_vprintf = esp_log_set_vprintf(nus_vprintf);
+    if (s_nus_ring && !log_tee_add(&s_nus_sink)) {
+        free(s_nus_ring);   /* no line would reach it */
+        s_nus_ring = NULL;
     }
     /* Each notification would log a line at info; audio sends dozens a second. */
     esp_log_level_set("NimBLE", ESP_LOG_WARN);

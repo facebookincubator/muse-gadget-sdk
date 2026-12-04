@@ -24,6 +24,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log_write.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 #define CONSOLE_BYTES (128 * 1024)
 
@@ -31,14 +32,19 @@ static bool g_fail_heap;
 static bool g_fail_mutex;
 static bool g_force_writer_contention;
 static bool g_clear_during_console;
+static bool g_in_isr;
 static int g_heap_calls;
 static int g_last_caps;
 static size_t g_last_size;
-static int g_lock_depth;
+static int g_lock_depth;          // the support log's ring mutex
+static int g_tee_depth;           // the log tee's mutex
 static int g_writer_take_count;
 static int g_snapshot_take_count;
 static int g_give_count;
-static int g_mutex_token;
+static int g_mutexes_created;
+static int g_ring_mutex;          // the first mutex created: diagnostic_log_init's own
+static int g_tee_mutex;           // the second: the log tee's
+static int g_task;
 static int g_install_count;
 static bool g_reenter_install;
 static bool g_nested_init_result;
@@ -80,11 +86,21 @@ size_t heap_caps_get_minimum_free_size(int caps) { (void)caps; return 0; }
 size_t heap_caps_get_largest_free_block(int caps) { (void)caps; return 0; }
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {
-    return g_fail_mutex ? NULL : &g_mutex_token;
+    if (g_fail_mutex) return NULL;
+    CHECK(g_mutexes_created < 2, "a third mutex");
+    return ++g_mutexes_created == 1 ? &g_ring_mutex : &g_tee_mutex;
 }
 
+void vSemaphoreDelete(SemaphoreHandle_t semaphore) { (void)semaphore; }
+
 BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t wait_ticks) {
-    CHECK(semaphore == &g_mutex_token, "unexpected mutex");
+    if (semaphore == &g_tee_mutex) {
+        CHECK(wait_ticks != 0, "the tee never tries its lock without waiting");
+        CHECK(g_tee_depth == 0, "recursive tee lock");
+        g_tee_depth++;
+        return pdTRUE;
+    }
+    CHECK(semaphore == &g_ring_mutex, "unexpected mutex");
     if (wait_ticks == 0) {
         g_writer_take_count++;
         if (g_force_writer_contention) return pdFALSE;
@@ -98,12 +114,26 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t wait_ticks) {
 }
 
 BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore) {
-    CHECK(semaphore == &g_mutex_token, "unexpected mutex");
+    if (semaphore == &g_tee_mutex) {
+        CHECK(g_tee_depth == 1, "tee unlock without lock");
+        g_tee_depth--;
+        return pdTRUE;
+    }
+    CHECK(semaphore == &g_ring_mutex, "unexpected mutex");
     CHECK(g_lock_depth == 1, "unlock without lock");
     g_lock_depth--;
     g_give_count++;
     return pdTRUE;
 }
+
+void *xSemaphoreGetMutexHolder(SemaphoreHandle_t semaphore) {
+    int depth = semaphore == &g_tee_mutex ? g_tee_depth : g_lock_depth;
+    return depth ? &g_task : NULL;
+}
+
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &g_task; }
+BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
+bool xPortCanYield(void) { return !g_in_isr; }
 
 static int console_vprintf(const char *format, va_list args) {
     size_t available = CONSOLE_BYTES - g_console_len;
@@ -392,6 +422,27 @@ static void test_clear_discards_in_flight_capture(void) {
     diagnostic_log_snapshot_free(&snapshot);
 }
 
+static void test_lines_the_tee_missed_are_reported(void) {
+    // A line logged where nothing may wait (an interrupt) reaches the console
+    // but not the ring: the report says history may be missing it.
+    clear_console();
+    g_in_isr = true;
+    emit_log("E (1004) link.app: logged from an interrupt\n");
+    g_in_isr = false;
+    CHECK(strstr(g_console, "logged from an interrupt") != NULL,
+          "the interrupt's line didn't reach the console");
+    diagnostic_log_snapshot_t snapshot = take_snapshot();
+    CHECK(strstr(snapshot.data, "logged from an interrupt") == NULL,
+          "a line from an interrupt entered the ring");
+    CHECK(snapshot.dropped_lines == 1 && snapshot.truncated,
+          "the missed line wasn't reported: dropped %u",
+          (unsigned)snapshot.dropped_lines);
+    diagnostic_log_snapshot_free(&snapshot);
+    diagnostic_log_clear();
+    check_empty_snapshot();
+    CHECK(g_tee_depth == 0, "tee lock left held");
+}
+
 int main(void) {
     test_init_failures_and_install_once();
     test_console_tee_and_normalized_capture();
@@ -399,5 +450,6 @@ int main(void) {
     test_whole_line_wrap_and_long_line_marker();
     test_clear_resets_history_and_keeps_capture_active();
     test_clear_discards_in_flight_capture();
+    test_lines_the_tee_missed_are_reported();
     return 0;
 }
