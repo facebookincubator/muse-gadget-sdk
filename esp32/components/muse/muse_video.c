@@ -44,6 +44,7 @@
 
 #include "muse_vdec.h"
 #include "muse_vgate.h"
+#include "muse_video_admit.h"
 #if CONFIG_MUSE_VIDEO_SIMD_MC
 #include "h264bsd_reconstruct.h"   /* h264bsdPieState() */
 #endif
@@ -111,14 +112,14 @@ static const char *TAG = "muse_video";
 #endif
 #define AU_MAX (128 * 1024)
 /* The most reference frames a stream may ask the decoder to keep. The
- * avatar clips keep one (muse_avatar_motion.c); a phone camera's encoder
- * uses a handful. Past this the SPS is refused before the DPB is sized
- * (h264bsdSetMaxReferences), instead of the DPB growing to whatever the
- * stream declares. */
+ * avatar clips keep one (muse_avatar_motion.c), the apps send one; a phone's
+ * hardware encoder may declare a few. A stream past this ends with a reason
+ * (muse_video_admit.h); the decoders refuse such a sequence parameter set
+ * too (h264bsdSetMaxReferences). */
 #define VIDEO_MAX_REFS 4
-/* PSRAM kept free past a stream's bounded worst case (video_mem_fits):
- * the reserve the avatar paths keep, halved -- a stream that cannot fit
- * is refused whole instead of dying piecemeal mid-allocation. */
+/* PSRAM kept free past what a stream's decoders take (muse_video_admit.h):
+ * the reserve the avatar paths keep, halved. A stream that can't fit ends
+ * with a reason instead of failing mid-allocation. */
 #define VIDEO_RESERVE (512 * 1024)
 #define BIG_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define SHOW_STACK 3072
@@ -2846,48 +2847,6 @@ static void on_progress1(void *ctx, const muse_pic_t *pic, int rows)
     sl->rows1 = rows;
 }
 
-/* One DPB picture's bytes at a band's coded size: h264bsdInitDpb's own
- * formula (picSizeInMbs * 384 + 47). */
-static size_t video_pic_bytes(int w, int h)
-{
-    return (size_t)((w + 15) / 16) * ((h + 15) / 16) * 384 + 47;
-}
-
-/* A stream's bounded worst case in PSRAM, and whether it fits. Each
- * decoder's DPB holds VIDEO_MAX_REFS + 1 pictures of its band (the
- * no-reorder size, at the 60/40 tile split the sender is told), and a
- * UI stream adds the frame-buffer set muse_ui_fb_begin will ask for.
- * A reordering stream's DPB is sized by its SPS past this estimate;
- * its pictures are still allocated one by one and a failure drops the
- * stream, as today -- what this refuses is a stream whose bounded part
- * alone cannot fit. VP8 is not gated: its pools are libvpx's, not
- * tinyh264's DPB. */
-static bool video_mem_fits(void)
-{
-    if (s_params.codec != MUSE_VIDEO_CODEC_H264) {
-        return true;
-    }
-    int w = s_params.width, h = s_params.height;
-    size_t need;
-    if (s_params.tiles == 2) {
-        int top = h * TILE_SPLIT_PCT / 100;
-        need = (VIDEO_MAX_REFS + 1) * (video_pic_bytes(w, top) + video_pic_bytes(w, h - top));
-    } else {
-        need = (VIDEO_MAX_REFS + 1) * video_pic_bytes(w, h);
-    }
-    if (s_ui && s_hq) {
-        size_t px = (size_t)w * h;
-        need += px * 2 + px + px / 4 + px / 4 + (size_t)((w + 15) / 16) * ((h + 15) / 16);
-    }
-    size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (free < need + VIDEO_RESERVE) {
-        ESP_LOGW(TAG, "stream needs %u B (+%u B reserve), %u B free", (unsigned)need, (unsigned)VIDEO_RESERVE,
-                 (unsigned)free);
-        return false;
-    }
-    return true;
-}
-
 /*
  * The bottom band: its own decoder, so the two halves of a frame decode at
  * once (each core about half the work). Its picture buffers live until the
@@ -2912,12 +2871,11 @@ static void band_task(void *arg)
         if (!dec || gen != j->gen) {
             muse_vdec_close(dec);
             gen = j->gen;
-            dec = NULL;
-            if (video_mem_fits()) {
-                dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
-                if (dec) {
-                    muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
-                }
+            /* The decode task admitted the whole stream, both bands, before
+             * this job (muse_video_admit.h). */
+            dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+            if (dec) {
+                muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
             }
         }
         j->ok = j->got = false;
@@ -3066,6 +3024,7 @@ static void decode_task(void *arg)
     int64_t stat_t = 0;
     uint32_t dec_us_sum = 0, dec_us_max = 0, dec_n = 0, bytes = 0;
     uint32_t avg_ms = 0, rx_last = 0;
+    bool admitted = false;   /* the stream's memory was checked (muse_video_admit.h) */
     for (;;) {
         if (!s_streaming) {
             if (dec) {
@@ -3095,6 +3054,7 @@ static void decode_task(void *arg)
             continue;
         }
         if (!dec || gen != s_gen) {
+            bool replaced = dec != NULL;
             if (dec) {
                 /* A new stream replaced this one: the show task may still
                  * hold its pictures, as when the stream stops. */
@@ -3105,16 +3065,15 @@ static void decode_task(void *arg)
                 xSemaphoreGive(s_slots);
             }
             muse_vdec_close(dec);
+            if (replaced) {
+                band_close();   /* its bottom band's pictures too, before the new stream's room is counted */
+            }
             s_dec_holds = false;
             gen = s_gen;
-            dec = NULL;
-            if (!video_mem_fits()) {
-                ESP_LOGE(TAG, "stream refused: its bounded worst case does not fit in free PSRAM");
-            } else {
-                dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
-                if (dec) {
-                    muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
-                }
+            admitted = false;
+            dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+            if (dec) {
+                muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
             }
             s_dec_holds = dec != NULL;
             if (!dec) {
@@ -3272,6 +3231,43 @@ static void decode_task(void *arg)
                        (bands == 2 && muse_vdec_may_realloc(dec, s_au + 4 + len0, (uint32_t)n - 4 - len0));
         if (reset) {
             xSemaphoreTake(s_slots, portMAX_DELAY);
+        }
+        /* The stream's own sequence parameter sets, one per band: once, before
+         * either band's decoder takes its pictures, whether both fit; and
+         * every time, whether they ask for more references than we keep. */
+        if (reset && s_params.codec == MUSE_VIDEO_CODEC_H264) {
+            muse_vadmit_info_t ai;
+            size_t free_now = admitted ? 0 : heap_caps_get_free_size(BIG_CAPS);
+            muse_vadmit_t v = muse_video_admit(bands == 2 ? s_au + 4 : s_au, len0, bands == 2 ? s_au + 4 + len0 : NULL,
+                                               bands == 2 ? (uint32_t)n - 4 - len0 : 0, VIDEO_MAX_REFS, !admitted,
+                                               free_now, VIDEO_RESERVE, &ai);
+            if (v == MUSE_VADMIT_OK && !admitted) {
+                ESP_LOGI(TAG, "stream admitted: %u reference frames, decoders %u B, PSRAM %u B free", ai.refs,
+                         (unsigned)ai.need, (unsigned)free_now);
+            }
+            admitted |= v != MUSE_VADMIT_WAIT;
+            if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) {
+                bool mem = v == MUSE_VADMIT_MEMORY;
+                if (mem) {
+                    ESP_LOGE(TAG, "stream refused: its decoders need %u B (+%u B reserve), PSRAM %u B free",
+                             (unsigned)ai.need, (unsigned)VIDEO_RESERVE, (unsigned)free_now);
+                } else {
+                    ESP_LOGE(TAG, "stream refused: %u reference frames, at most %u", ai.refs, (unsigned)VIDEO_MAX_REFS);
+                }
+                if (s_call) {
+                    s_call_fail = mem ? "Video unavailable: low memory" : "Video unavailable: unsupported stream";
+                }
+                s_vl.refused = mem ? "no memory for the stream's pictures" : "more reference frames than supported";
+                if (s_tp && s_tp->stop) {
+                    s_tp->stop();
+                }
+                s_streaming = false;
+                muse_vgate_lost(&gate);
+                s_dropped++;
+                xSemaphoreGive(s_slots);
+                xSemaphoreGive(s_slots);   /* the one reset took */
+                continue;
+            }
         }
         slot_t *sl = &s_slot[next_slot];
         sl->dec_index = ++s_dec_index;

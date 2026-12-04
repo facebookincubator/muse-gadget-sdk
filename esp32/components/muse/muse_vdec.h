@@ -23,6 +23,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -96,6 +97,17 @@ muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h);
 bool muse_vdec_may_realloc(const muse_vdec_t *d, const uint8_t *buf, uint32_t len);
 /* Optional H.264 reference-frame limit; no effect on VP8. Set before decode. */
 void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs);
+/* What an H.264 sequence parameter set asks a decoder from muse_vdec_open for. */
+typedef struct {
+    unsigned refs;                   /* num_ref_frames */
+    unsigned width_mbs, height_mbs;  /* the coded picture, macroblocks */
+    size_t bytes;                    /* all the decoder allocates for it: max(refs, 1) + 1 pictures (no output reordering) */
+} muse_vdec_needs_t;
+/* The first sequence parameter set in an access unit (start codes, or one
+ * NAL unit without one, as a bottom band may come), read without touching
+ * au. False: none in it, or one that doesn't parse (the decoder refuses that
+ * one itself). */
+bool muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
 void muse_vdec_close(muse_vdec_t *d);
 bool muse_vdec_has(uint8_t codec);
 /* Whether a w x h stream of codec has room to decode now (true on every board with PSRAM): a stream start

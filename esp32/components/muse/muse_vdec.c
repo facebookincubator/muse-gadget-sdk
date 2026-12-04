@@ -27,7 +27,12 @@
 #include "muse_mem.h"   /* MUSE_SIMD_CAPS: main SRAM for what the SIMD code touches */
 #endif
 #endif
+#include "h264bsd_byte_stream.h"
 #include "h264bsd_decoder.h"
+#include "h264bsd_macroblock_layer.h"
+#include "h264bsd_nal_unit.h"
+#include "h264bsd_seq_param_set.h"
+#include "h264bsd_util.h"
 #include "muse_vdec_same.h"
 #if CONFIG_MUSE_VIDEO_VP8
 #include "vpx/vp8dx.h"
@@ -195,6 +200,70 @@ muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h)
 void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
 {
     if (d && d->h264) h264bsdSetMaxReferences(d->h264, (u32)max_refs);
+}
+
+/* The longest sequence parameter set read: one with every field at its widest
+ * (255 offsets for reference frames, a VUI with HRD) is under 1.2 KB. */
+#define SPS_MAX 2048
+
+static bool sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)
+{
+    if (!len || len > SPS_MAX) {
+        return false;
+    }
+    u8 *copy = malloc(len);   /* the parse takes emulation prevention bytes out in place */
+    if (!copy) {
+        return false;
+    }
+    memcpy(copy, nal, len);
+    strmData_t strm;
+    nalUnit_t unit;
+    seqParamSet_t sps;
+    u32 read;
+    memset(&sps, 0, sizeof(sps));
+    bool ok = h264bsdExtractNalUnit(copy, len, &strm, &read) == HANTRO_OK &&
+              h264bsdDecodeNalUnit(&strm, &unit) == HANTRO_OK && unit.nalUnitType == NAL_SEQ_PARAM_SET &&
+              h264bsdDecodeSeqParamSet(&strm, &sps) == HANTRO_OK;
+    FREE(sps.offsetForRefFrame);
+    FREE(sps.vuiParameters);
+    free(copy);
+    if (!ok) {
+        return false;
+    }
+    /* h264bsdInitDpb's pictures (no output reordering: the references and the
+     * one decoding), h264bsdActivateParamSets' entry and slice group map word
+     * per macroblock, and under 4 KB besides (the parameter sets and their
+     * kept copies, the DPB's lists, the macroblock layer). */
+    size_t mbs = (size_t)sps.picWidthInMbs * sps.picHeightInMbs;
+    size_t pics = (sps.numRefFrames > 1 ? sps.numRefFrames : 1) + 1;
+    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps.picWidthInMbs, sps.picHeightInMbs,
+                                pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) +
+                                    mbs * (sizeof(mbStorage_t) + sizeof(u32)) + 4096 };
+    return true;
+}
+
+bool muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out)
+{
+    /* No start code first: one NAL unit to tinyh264 (muse_vdec_may_realloc). */
+    if (len && (len <= 3 || au[0] || au[1] || (au[2] & 0xfe))) {
+        return (au[0] & 0x1f) == NAL_SEQ_PARAM_SET && sps_needs(au, len, out);
+    }
+    for (uint32_t i = 0; i + 3 < len; i++) {
+        if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
+            if ((au[i + 3] & 0x1f) == NAL_SEQ_PARAM_SET) {
+                uint32_t end = i + 4;
+                while (end + 2 < len && !(au[end] == 0 && au[end + 1] == 0 && au[end + 2] == 1)) {
+                    end++;
+                }
+                if (end + 2 >= len) {
+                    end = len;
+                }
+                return sps_needs(au + i, end - i, out);
+            }
+            i += 2;
+        }
+    }
+    return false;
 }
 
 void muse_vdec_close(muse_vdec_t *d)
