@@ -4293,8 +4293,8 @@ static void test_cmdq_full_refusals(void)
         nbusy += note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400");
     }
     CHECK(nbusy == MG_CMDQ_REFUSALS && p.cmdq.n == 0 && p.cmdq.used == 0);
-    /* Ends past the queue's room are never refused: a haptic stop and a video stop wait whole in reserved places
-     * and run in their turn. */
+    /* Ends past the queue's room are never refused: a haptic stop and a video stop wait in places of their own and
+     * run in their turn. */
     notify_fails = true;
     write_hex(&p, MG_CH_CONTROL, "0a");
     uint32_t r0 = p.cmdq.refused;
@@ -6888,6 +6888,51 @@ static void test_reply_sizes(void)
     mg_proto_disconnect(&p);
 }
 
+/* Ends have places of their own past the command queue's room: with every refusal's place taken too, a haptic stop
+ * still reaches the motor and an audio stop (its trailing parameters ignored) is still answered, each in its turn. */
+static void test_ends_have_their_own_places(void)
+{
+    static mg_proto_t p;
+    static uint8_t big[480];
+    full_proto(&p);
+    call_ready(&p);
+    mg_proto_set_mtu(&p, 517);
+    memset(big, 0xff, sizeof(big));
+    big[0] = mg_command_subtitle;
+    big[1] = mg_subtitle_words;
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    for (int k = 0; k < 8 && !p.cmdq.refused; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+    }
+    for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    write_hex(&p, MG_CH_CONTROL, "3f ff");   /* past the refusals too: dropped */
+    CHECK(p.cmdq.refusals == MG_CMDQ_REFUSALS);
+    uint32_t refused = p.cmdq.refused;
+    hap_last_n = 0;
+    write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop, motor 0 */
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01 aa bb cc dd ee ff 00 11 22 33 44 55 66 77 88 99");   /* stop_streaming drop */
+    CHECK(p.cmdq.refused == refused && p.cmdq.ends == 2 && hap_last_n == 0);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(hap_last_n == 2 && hap_last[0] == mg_device_action_haptic_stop && p.cmdq.n == 0 && p.cmdq.ends == 0);
+    bool answered = false;
+    for (int i = 0; i < nnotes; i++) {
+        answered |= note_is_quiet(i, MG_CH_CONTROL, "1d 03 01");
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 1e 01 0400") && !note_is_quiet(i, MG_CH_CONTROL, "19 1d 01 0400"));
+    }
+    CHECK(answered);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS ends past a full queue: places of their own, each run in its turn\n");
+    }
+}
+
 /* Below MG_MIN_ATT_MTU (before the exchange: 23), a reply that doesn't fit MTU - 3 waits whole, and the
  * replies after it, in order; nothing is cut short. The exchange sends them, whole. */
 static void test_reply_mtu_hold(void)
@@ -9063,6 +9108,7 @@ int main(void)
     test_minrise_reply();
     test_reply_sizes();
     test_reply_mtu_hold();
+    test_ends_have_their_own_places();
     test_reply_outbox_whole();
     test_output_proof();
     test_stream_proof();

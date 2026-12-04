@@ -571,17 +571,20 @@ typedef struct {
  * the answers of the commands before it, never ahead. Past those, a command is
  * dropped unanswered. Both counted, never expected. A command that ends what
  * the client started (a stream's stop, a haptic stop, a call's end) is not
- * refused for room: it waits whole in one of those places. A stop_mic never
+ * refused for room: it waits in places of its own (MG_CMDQ_ENDS), what its
+ * handler reads of it kept. A stop_mic never
  * waits: the capture ends when it arrives, and a start_mic waiting before it
  * is refused busy in its turn. */
 #define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
 #define MG_CMDQ_REFUSALS 16
+#define MG_CMDQ_ENDS 4
 typedef struct mg_cmd mg_cmd_t;  /* one waiting command, or a refusal (mg_proto.c) */
 typedef struct {
     mg_cmd_t *head, *tail;       /* oldest first */
     uint16_t used;               /* bytes held, bookkeeping included */
     uint8_t n, most;             /* commands and refusals waiting; the most ever (a bench line) */
     uint8_t refusals;            /* refusals waiting (MG_CMDQ_REFUSALS at most) */
+    uint8_t ends;                /* ends waiting past the room (MG_CMDQ_ENDS at most) */
     uint32_t refused;            /* commands refused busy for want of room, or dropped past the refusals (never expected) */
     bool running;                /* running one now: its own replies don't run the next */
 } mg_cmdq_t;

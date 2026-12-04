@@ -540,36 +540,41 @@ struct mg_cmd {
     uint32_t seq;                /* its arrival (in_seq) */
     uint16_t len;
     bool refused;
-    bool reserved;               /* in one of the MG_CMDQ_REFUSALS places (a refusal, or an end past the room) */
+    uint8_t place;               /* past the room: MG_CMD_REFUSAL or MG_CMD_END (else 0) */
     uint8_t d[];
 };
-#define MG_CMDQ_END_MAX 16   /* an end that long waits whole in a reserved place; one longer is any command */
+enum { MG_CMD_REFUSAL = 1, MG_CMD_END = 2 };
+#define MG_CMDQ_END_MAX 16   /* the longest haptic stop kept (its own parser takes 3 bytes) */
 
 /* A command that ends what the client started (a stream, a haptic pattern, a call): refused for room, it would leave
- * that running, so it waits whole in a reserved place instead. Its own handler still parses it. (stop_mic never
- * waits: command_in_order.) */
-static bool cmd_ends(const uint8_t *d, size_t n)
+ * that running, so it waits in a place of its own instead. Returns the bytes of it its handler reads (the rest,
+ * ignored as every receiver ignores them, not kept), 0 for any other command. (stop_mic never waits:
+ * command_in_order.) */
+static size_t cmd_end_keep(const uint8_t *d, size_t n)
 {
-    if (n > MG_CMDQ_END_MAX) {
-        return false;
+    if (n < 2) {
+        return 0;
     }
     switch (d[0]) {
     case mg_command_stream_audio:
-        return n >= 2 && d[1] == mg_stream_audio_stop_streaming;
+        return d[1] == mg_stream_audio_stop_streaming ? (n < 3 ? n : 3) : 0;   /* [.., action] */
     case mg_command_stream_video:
-        return n >= 2 && d[1] == mg_stream_video_stop_streaming;
+        return d[1] == mg_stream_video_stop_streaming ? 2 : 0;
     case mg_command_device_action:
-        return n >= 2 && d[1] == mg_device_action_haptic_stop;
+        return d[1] == mg_device_action_haptic_stop && n <= MG_CMDQ_END_MAX ? n : 0;   /* its parser is exact */
     case mg_command_live_call:
-        return n >= 2 && (d[1] == mg_live_call_state_idle || d[1] == mg_live_call_state_ended ||
-                          d[1] == mg_live_call_state_failed);
+        if (d[1] == mg_live_call_state_failed) {
+            return n < 3 ? n : 3;   /* [.., reason] */
+        }
+        return d[1] == mg_live_call_state_idle || d[1] == mg_live_call_state_ended ? 2 : 0;
     default:
-        return false;
+        return 0;
     }
 }
-#define MG_CMDQ_RESERVED_COST (sizeof(mg_cmd_t) + MG_CMDQ_END_MAX)   /* a refusal (1 byte) or an end */
-_Static_assert(MG_CMDQ_BYTES + MG_CMDQ_REFUSALS * MG_CMDQ_RESERVED_COST <= UINT16_MAX &&
-                   MG_CMDQ_BYTES / sizeof(mg_cmd_t) + MG_CMDQ_REFUSALS <= UINT8_MAX,
+_Static_assert(MG_CMDQ_BYTES + MG_CMDQ_REFUSALS * (sizeof(mg_cmd_t) + 1) +
+                       MG_CMDQ_ENDS * (sizeof(mg_cmd_t) + MG_CMDQ_END_MAX) <=
+                   UINT16_MAX &&
+                   MG_CMDQ_BYTES / sizeof(mg_cmd_t) + MG_CMDQ_REFUSALS + MG_CMDQ_ENDS <= UINT8_MAX,
                "mg_cmdq_t.used and .n hold a full queue");
 
 static void cmd_free(mg_cmd_t *c)
@@ -590,6 +595,7 @@ static void cmdq_reset(mg_proto_t *p)
     q->used = 0;
     q->n = 0;
     q->refusals = 0;
+    q->ends = 0;
 }
 
 /* Runs the commands that waited, in order, while the reply outbox and the kept in-line answers are empty. */
@@ -610,9 +616,8 @@ static void cmdq_run(mg_proto_t *p)
         q->n--;
         uint32_t was = p->in_seq;
         p->in_seq = c->seq;   /* as it arrived */
-        if (c->reserved) {
-            q->refusals--;
-        }
+        q->refusals -= c->place == MG_CMD_REFUSAL;
+        q->ends -= c->place == MG_CMD_END;
         if (c->refused) {
             send_error(p, c->d[0], mg_error_code_busy);
         } else {
@@ -656,28 +661,31 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
     }
     size_t cost = sizeof(mg_cmd_t) + n;
     mg_cmd_t *c = q->used + cost <= MG_CMDQ_BYTES ? malloc(cost) : NULL;
-    bool reserved = !c, refused = false;
-    if (reserved) {
-        /* No room (never expected): an end waits whole in a reserved place, anything else's busy waits its turn
-         * there, behind the commands before it. */
-        refused = !cmd_ends(d, n);
-        if (refused) {
-            q->refused++;
-            n = 1;   /* a refusal keeps its command byte */
-            cost = sizeof(mg_cmd_t) + n;
-        }
-        c = q->refusals < MG_CMDQ_REFUSALS ? malloc(cost) : NULL;
+    bool refused = false;
+    uint8_t place = 0;
+    if (!c) {
+        /* No room (never expected): an end waits in a place of its own; anything else's busy waits its turn in a
+         * refusal's place, behind the commands before it. */
+        size_t keep = cmd_end_keep(d, n);
+        place = keep ? MG_CMD_END : MG_CMD_REFUSAL;
+        refused = !keep;
+        n = keep ? keep : 1;   /* a refusal keeps its command byte */
+        cost = sizeof(mg_cmd_t) + n;
+        bool free_place = keep ? q->ends < MG_CMDQ_ENDS : q->refusals < MG_CMDQ_REFUSALS;
+        c = free_place ? malloc(cost) : NULL;
         if (!c) {
-            q->refused += !refused;
+            q->refused++;
             return;   /* no place left either: dropped, counted */
         }
-        q->refusals++;
+        q->refused += refused;
+        q->ends += keep != 0;
+        q->refusals += !keep;
     }
     c->next = NULL;
     c->seq = seq;
     c->len = (uint16_t)n;
     c->refused = refused;
-    c->reserved = reserved;
+    c->place = place;
     memcpy(c->d, d, n);
     if (q->tail) {
         q->tail->next = c;
@@ -2749,7 +2757,7 @@ static void cmd_stream_audio(mg_proto_t *p, const uint8_t *a, size_t n)
         }
         /* A stop while a kept one plays out (or has just finished) is owed its own answer too. */
         bool owing = pl->state == MG_PLAY_DRAINING || pl->state == MG_PLAY_DONE;
-        p->stops_owed = owing && p->stops_owed < UINT8_MAX ? (uint8_t)(p->stops_owed + 1) : 1;
+        p->stops_owed = !owing ? 1 : p->stops_owed < UINT8_MAX ? (uint8_t)(p->stops_owed + 1) : UINT8_MAX;
         mg_play_stop(pl, action == mg_stream_audio_buffer_keep);
         if (pl->state == MG_PLAY_IDLE) {
             rx_audio_ended(p, false);
