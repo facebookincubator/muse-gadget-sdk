@@ -385,7 +385,8 @@ static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
 typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
 static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
-static void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) wifi_known_list_t *s_ota_wifi_before;   /* never set: no setup here */
 static int wifi_checks, statuses, callbacks;
 static bool wifi_mgr_is_connected(void) { wifi_checks++; return false; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t generation) {
@@ -466,7 +467,8 @@ static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
 typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
 static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
-static void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) wifi_known_list_t *s_ota_wifi_before;   /* never set: no setup here */
 static int statuses;
 static bool wifi_mgr_is_connected(void) { assert(!"a refused OTA never asks for Wi-Fi"); return true; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {

@@ -49,6 +49,7 @@ FUNCTIONS = (
     "static bool save_setup_wifi(",
     "static void put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",
+    "static void ble_ota_status(const ota_event_t *ev, void *user) {",
     "static void on_provision(",
 )
 
@@ -128,6 +129,7 @@ static bool operation_gate_take(TickType_t wait, const char *op) { (void)wait; (
 static void operation_gate_give(void) { ev("ungate"); }
 static bool link_pairing_provisioning_session_valid(uint32_t g) { return g != 0; }
 static bool require_provisioning_pairing_session(uint32_t g) { return g != 0; }
+static bool link_pairing_session_is_current(uint32_t g) { return g != 0; }
 static void setup_stage_set(const char *s) { (void)s; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
     (void)g;
@@ -212,10 +214,28 @@ static bool accept_pairing_credentials(const char *a, const char *r, const char 
     return true;
 }
 bool ota_is_enabled(void) { return g_ota_enabled; }
+static int g_ota_result = -1;   /* <0: the update runs on (g_ota_cb finishes it); else it ends at once so */
+static ota_status_cb g_ota_cb;
+static void *g_ota_user;
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
-    (void)url; (void)force; (void)cb; (void)user; ev("ota_start");
+    (void)url; (void)force; ev("ota_start");
+    g_ota_cb = cb;
+    g_ota_user = user;
+    if (g_ota_result >= 0) {
+        ota_event_t e = {.result = (ota_result_t)g_ota_result};
+        cb(&e, user);
+    }
 }
-static void ble_ota_status(const ota_event_t *e, void *user) { (void)e; (void)user; }
+/* The OTA boot (#605): a restart that runs the update before anything else. */
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user) {
+    (void)url; (void)force; (void)cb; (void)user; ev("ota_boot_restart");
+}
+static __attribute__((unused)) void ota_finish(ota_result_t result) {
+    ota_event_t e = {.result = result};
+    g_ota_cb(&e, g_ota_user);
+}
+static wifi_known_list_t *s_ota_wifi_before;
+static void ble_ota_status(const ota_event_t *ev, void *user);
 #if !PAIR_THEN_RESTART
 static bool connect_preferred_vm_with_gate_held(uint32_t g) { (void)g; ev("connect_vm"); return g_vm_ok; }
 #endif
@@ -307,6 +327,7 @@ static void reset(bool pending) {
     g_connected = true;
     g_set_up = false;
     g_join_ok = true;
+    g_ota_result = -1;
     g_remember_ok = true;
     g_network_open = true;
     atomic_store(&s_ota_pending_verify, pending);

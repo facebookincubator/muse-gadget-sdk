@@ -60,6 +60,7 @@ static void reset(void) {
     g_connected = true;
     g_set_up = false;
     g_join_ok = true;
+    g_ota_result = -1;
     atomic_store(&s_link_wifi_left, false);
     g_remember_ok = true;
     g_network_open = true;
@@ -122,11 +123,35 @@ static int staging(void) {
     EXPECT(has("fail:storage:error_storage") && has("put_back"), "saving fails: put back");
     EXPECT(!has("store_tokens") && !has("setup_complete"), "and the setup goes no further");
 
-    // A setup-time update round keeps the network the new image joins.
+    // A setup-time update round keeps the network the new image joins: the
+    // copy waits for the update, and goes once the image installs.
     reset();
     provision("pw", "https://fw.example/device.bin", NULL);
-    EXPECT(has("set:ssid") && find("set:ssid") < find("ota_start"), "an update round keeps its network");
-    EXPECT(has("drop") && !has("put_back"), "and doesn't put the old list back");
+    EXPECT(has("set:ssid") && find("set:ssid") < find("ota_start"), "an update round saves its network");
+    EXPECT(!has("drop") && !has("put_back"), "the copy waits for the update");
+    // In this session, the OTA boot (#605) on or off: no restart before the
+    // update, so the copy is still here for its outcome.
+    EXPECT(!has("ota_boot_restart"), "a setup's update runs in the session");
+    ota_finish(OTA_RESULT_APPLIED);
+    EXPECT(has("drop") && !has("put_back") && has("status:ota_applied") && !has("ungate"),
+           "an image that installs joins it (the gate held into its restart)");
+    // One that doesn't install, the OTA task unable to start included (as
+    // after BLE leaves too little memory), puts the saved networks back
+    // before the phone hears, and the gate goes after.
+    reset();
+    g_ota_result = OTA_RESULT_FAILED;
+    provision("pw", "https://fw.example/device.bin", NULL);
+    EXPECT(find("ota_start") < find("put_back") && find("put_back") < find("status:ota_failed")
+           && find("status:ota_failed") < find("ungate") && !has("drop"),
+           "an update that fails at once: the saved networks go back");
+    reset();
+    provision("pw", "https://fw.example/device.bin", NULL);
+    ota_finish(OTA_RESULT_REFUSED);
+    EXPECT(has("put_back") && !has("drop") && has("ungate"), "so does an image refused later");
+    reset();
+    g_ota_result = OTA_RESULT_APPLIED;
+    provision("pw", "https://fw.example/device.bin", NULL);
+    EXPECT(has("drop") && !has("put_back"), "an image installed at once keeps it too");
     // One that can't start its update (Wi-Fi gone before it could) puts it back.
     reset();
     g_connected = false;

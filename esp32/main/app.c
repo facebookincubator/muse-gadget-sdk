@@ -2010,12 +2010,18 @@ static void schedule_vm_auth_refresh(void) {
 
 static void ble_ota_status(const ota_event_t *ev, void *user);
 
+// A setup-time update's copy of the saved networks from before the setup
+// saved its own: ble_ota_status() keeps that network if the update installs
+// (the new image joins it) and puts the copy back otherwise. Owned with the
+// operation gate.
+static wifi_known_list_t *s_ota_wifi_before;
+
 // Caller owns the operation gate. False leaves it with the caller; true
 // consumes it, either releasing on refusal or transferring to ble_ota_status.
 // The transfer happens BEFORE ota_start, whose terminal callback may be inline.
 // wifi_before (NULL: none): the saved networks before a setup saved the one it
-// joined, put back if no update starts and kept if one does: the new image
-// joins that network.
+// joined, put back if no update starts, else handed to ble_ota_status with
+// the gate (s_ota_wifi_before).
 static bool start_wifi_join_ota_if_requested(const char *url, bool force,
                                              uint32_t session_generation,
                                              wifi_known_list_t **wifi_before) {
@@ -2052,7 +2058,7 @@ static bool start_wifi_join_ota_if_requested(const char *url, bool force,
         return true;
     }
     if (wifi_before) {
-        wifi_known_drop(*wifi_before);   // the new image joins the network saved
+        s_ota_wifi_before = *wifi_before;
         *wifi_before = NULL;
     }
     // Keep setup, unpair/reset and rollback out for the entire asynchronous
@@ -2789,6 +2795,16 @@ static void on_get_device_info(void) {
 
 static void ble_ota_status(const ota_event_t *ev, void *user) {
     uint32_t session_generation = (uint32_t)(uintptr_t)user;
+    // A setup's update: an image that installs joins the network the setup
+    // saved; one that doesn't (a download that failed, an OTA task that
+    // couldn't start) leaves the saved networks as they were, before the
+    // phone hears of it.
+    if (ev->result == OTA_RESULT_APPLIED) {
+        wifi_known_drop(s_ota_wifi_before);
+        s_ota_wifi_before = NULL;
+    } else {
+        put_back_setup_wifi(&s_ota_wifi_before);
+    }
     const char *status;
     switch (ev->result) {
         case OTA_RESULT_APPLIED:
