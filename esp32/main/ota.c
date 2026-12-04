@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static const char *TAG __attribute__((unused)) = "link.ota";   // a build may compile its logs out
 
@@ -233,12 +234,18 @@ bool ota_installed_by_vibe_mode(void) {
 #define OTA_HTTP_TX_BUFFER_BYTES   4096
 #define OTA_USER_AGENT_BYTES       64
 
+// Every Wi-Fi OTA download is HTTPS, from the URL it's given through every
+// redirect, as vm_api.c's and image_fetch.c's downloads are.
+static bool is_https(const char *url) {
+    return url && strncasecmp(url, "https://", 8) == 0;
+}
 
 typedef struct {
     char *url;
     bool force;
     ota_status_cb cb;
     void *user;
+    bool left_https;   // a request of the download (a redirect's) wasn't https
 #if OTA_IMAGE_HEAD
     // The download's first bytes, as the HTTP client delivers them
     // (HTTP_EVENT_ON_DATA), for the image check before anything is written.
@@ -292,14 +299,22 @@ static void emit(ota_ctx_t *ctx, ota_result_t result, const char *detail,
     ctx->cb(&ev, ctx->user);
 }
 
+// The URL the client's current request went to is https. get_url truncates;
+// the scheme is all that's needed.
+static bool request_is_https(esp_http_client_handle_t client) {
+    char url[16];
+    return esp_http_client_get_url(client, url, sizeof(url)) == ESP_OK && is_https(url);
+}
+
 static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
     const char *phase = "ota download";
-#if OTA_IMAGE_HEAD
     ota_ctx_t *ctx = (ota_ctx_t *)evt->user_data;
-#endif
     switch (evt->event_id) {
         case HTTP_EVENT_HEADERS_SENT:
             ESP_LOGI(TAG, "%s request headers sent", phase);
+            // Every request, each redirect's too: ota_task refuses the
+            // download before reading its image if one wasn't https.
+            if (ctx && !request_is_https(evt->client)) ctx->left_https = true;
 #if OTA_IMAGE_HEAD
             if (ctx) ctx->head_n = 0;   // a new request (a redirect): its body starts again
 #endif
@@ -417,6 +432,24 @@ static const char *who_short(const muse_image_info_t *info) {
 #endif
 #endif
 
+// A redirect that left https (to http or any other scheme), seen by ESP-IDF's
+// own redirect check or by ours on each request: refused before any of the
+// image is read or written. True if it refused (and reported it).
+static bool refuse_if_left_https(ota_ctx_t *ctx, esp_err_t begin_err,
+                                 esp_https_ota_handle_t handle, const char *running) {
+    bool left = ctx->left_https;
+#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+    left = left || begin_err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
+#endif
+    if (!left) return false;
+    char target[128];
+    ota_url_for_log(ctx->url, target, sizeof(target));
+    ESP_LOGW(TAG, "Wi-Fi OTA refused: a redirect left https, from %s", target);
+    if (begin_err == ESP_OK && handle) esp_https_ota_abort(handle);
+    emit(ctx, OTA_RESULT_REFUSED, "refused: a redirect left https", NULL, running);
+    return true;
+}
+
 // Streaming OTA on a dedicated task (callers are often on the WS event-handler
 // or BLE-host thread, which must not block). Reads the incoming descriptor,
 // applies the version gate, then downloads/verifies/installs and reboots.
@@ -441,9 +474,7 @@ static void ota_task(void *arg) {
         .max_redirection_count = OTA_MAX_REDIRECTS,
         .buffer_size_tx = OTA_HTTP_TX_BUFFER_BYTES,
         .event_handler = ota_http_event_handler,
-#if OTA_IMAGE_HEAD
         .user_data = ctx,
-#endif
     };
     esp_https_ota_config_t ota_cfg = {
         .http_config = &http_cfg,
@@ -451,6 +482,7 @@ static void ota_task(void *arg) {
 
     esp_https_ota_handle_t handle = NULL;
     esp_err_t err = esp_https_ota_begin(&ota_cfg, &handle);
+    if (refuse_if_left_https(ctx, err, handle, running)) goto done;
     if (err != ESP_OK || !handle) {
         char msg[96];
         snprintf(msg, sizeof(msg), "begin failed: %s", esp_err_to_name(err));
@@ -520,6 +552,7 @@ static void ota_task(void *arg) {
         goto done;
     }
 
+    if (refuse_if_left_https(ctx, ESP_OK, handle, running)) goto done;
     while ((err = esp_https_ota_perform(handle)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
         // streaming; yield briefly between reads
         vTaskDelay(pdMS_TO_TICKS(1));
@@ -581,8 +614,27 @@ done:
     vTaskDelete(NULL);
 }
 
+// A URL that isn't https://: refused at once, nothing downloaded.
+static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
+    if (!url || !*url || is_https(url)) return false;
+    char target[128];
+    ota_url_for_log(url, target, sizeof(target));
+    ESP_LOGW(TAG, "OTA refused: the URL isn't https://, from %s", target);
+    if (cb) {
+        ota_event_t ev = {
+            .result = OTA_RESULT_REFUSED,
+            .detail = "refused: the URL must be https://",
+            .new_version = NULL,
+            .running_version = esp_app_get_description()->version,
+        };
+        cb(&ev, user);
+    }
+    return true;
+}
+
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     if (refuse_by_policy(url, cb, user)) return;
+    if (refuse_unless_https(url, cb, user)) return;
     ota_ctx_t *ctx = url && *url ? calloc(1, sizeof(*ctx)) : NULL;
     if (ctx) {
         ctx->url = strdup(url);

@@ -158,9 +158,19 @@ void esp_restart(void) { reboots++; }
 void stack_monitor_record(stack_monitor_t *state) { (void)state; }
 const char *esp_err_to_name(esp_err_t err) { (void)err; return "fake error"; }
 
+/* The URL of the HTTP client's current request: the one it was given, or a
+ * redirect's. */
+static char request_url[128];
+esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, int len) {
+    (void)client;
+    snprintf(url, (size_t)len, "%s", request_url);
+    return ESP_OK;
+}
+
 #if IMAGE_HEAD
 /* The HTTP client's side: the event handler esp_https_ota hands it, which
- * sees each response body's bytes (HTTP_EVENT_ON_DATA) as they're read. */
+ * sees each request go out (HTTP_EVENT_HEADERS_SENT) and each response body's
+ * bytes (HTTP_EVENT_ON_DATA) as they're read. */
 static esp_http_client_event_cb_t http_cb;
 static void *http_user;
 static int http_status;
@@ -168,16 +178,21 @@ int esp_http_client_get_status_code(esp_http_client_handle_t client) {
     (void)client;
     return http_status;
 }
-#endif
-#if STREAMS
-static uint8_t streamed[1024];   /* the image's first 1 KB, as get_img_desc reads it */
-static bool redirect_first;      /* a 302 with a body before the image */
-static const uint8_t *image_model;   /* the board description's device model (8 bytes), or none */
 static void http_event(esp_http_client_event_id_t id, const void *data, int len) {
     esp_http_client_event_t ev = { .event_id = id, .user_data = http_user,
                                    .data = (void *)data, .data_len = len };
     http_cb(&ev);
 }
+/* esp_https_ota_begin follows one redirect here, to this URL, as an HTTP
+ * client without a scheme check of its own would; or fails as ESP-IDF's own
+ * check does (ESP_ERR_HTTP_REDIRECT_DOWNGRADE). */
+static const char *redirect_to;
+static esp_err_t begin_result = ESP_OK;
+#endif
+#if STREAMS
+static uint8_t streamed[1024];   /* the image's first 1 KB, as get_img_desc reads it */
+static bool redirect_first;      /* a 302 with a body before the image */
+static const uint8_t *image_model;   /* the board description's device model (8 bytes), or none */
 
 /* The image the server sends: a header naming `chip`, incoming's
  * description (version, ELF SHA-256) and a board description, or none. */
@@ -208,12 +223,24 @@ static const char *expected_url = "https://example.com/update.bin";
 esp_err_t esp_https_ota_begin(const esp_https_ota_config_t *config,
                              esp_https_ota_handle_t *handle) {
     assert(strcmp(config->http_config->url, expected_url) == 0);
+    snprintf(request_url, sizeof(request_url), "%s", config->http_config->url);
+    starts++;
 #if IMAGE_HEAD
     http_cb = config->http_config->event_handler;
     http_user = config->http_config->user_data;
     assert(http_cb && http_user);
+    if (redirect_to) {
+        http_status = 302;
+        http_event(HTTP_EVENT_HEADERS_SENT, NULL, 0);
+        snprintf(request_url, sizeof(request_url), "%s", redirect_to);
+        http_status = 200;
+        http_event(HTTP_EVENT_HEADERS_SENT, NULL, 0);
+    }
+    if (begin_result != ESP_OK) {
+        *handle = NULL;
+        return begin_result;
+    }
 #endif
-    starts++;
     *handle = &incoming;
     return ESP_OK;
 }
@@ -348,6 +375,57 @@ static void check_claim(void) {
     assert(ota_owner() == OTA_OWNER_NONE && ota_claim(OTA_OWNER_BLE));
     ota_release(OTA_OWNER_BLE);
     finish_result = ESP_OK;
+}
+#endif
+
+#if IMAGE_HEAD
+/* One download through the task; returns how it ended. */
+static ota_result_t run_once(const char *url) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    record[0] = '\0';
+    starts = downloads = finishes = aborts = reboots = callbacks = 0;
+    ota_start(url, false, on_result, &callbacks);
+    if (pending_task) {
+        TaskFunction_t task = pending_task;
+        pending_task = NULL;
+        task(pending_arg);
+    }
+    assert(callbacks == 1 && ota_owner() == OTA_OWNER_NONE);
+    return last_result;
+}
+
+/* Every Wi-Fi OTA downloads over https, through every redirect. */
+static void check_https_only(void) {
+    /* A URL that isn't https://: refused at once, no task, nothing downloaded. */
+    static const char *const plain[] = {
+        "http://user:pw@ota.example.com:8080/fw/update.bin?sig=secret-token-value#frag",
+        "HTTP://example.com/update.bin", "ftp://example.com/update.bin", "example.com/update.bin",
+        "https:/example.com/update.bin",
+    };
+    for (unsigned i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) {
+        assert(run_once(plain[i]) == OTA_RESULT_REFUSED);
+        assert(strcmp(last_detail, "refused: the URL must be https://") == 0);
+        assert(starts == 0);
+    }
+    /* A redirect to http, followed by the HTTP client: refused before the
+     * image is read, nothing written, no record, no reboot. */
+    redirect_to = "http://cdn.example.com/update.bin";
+    assert(run_once(expected_url) == OTA_RESULT_REFUSED);
+    assert(strcmp(last_detail, "refused: a redirect left https") == 0);
+    assert(starts == 1 && downloads == 0 && finishes == 0 && aborts == 1 && reboots == 0);
+    assert(record[0] == '\0');
+    /* ESP-IDF's own refusal of that redirect: the same report. */
+    redirect_to = NULL;
+    begin_result = ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
+    assert(run_once(expected_url) == OTA_RESULT_REFUSED);
+    assert(strcmp(last_detail, "refused: a redirect left https") == 0);
+    assert(starts == 1 && downloads == 0 && finishes == 0 && reboots == 0);
+    begin_result = ESP_OK;
+    /* A redirect that stays on https installs. */
+    redirect_to = "HTTPS://cdn.example.com/update.bin";
+    assert(run_once(expected_url) == OTA_RESULT_APPLIED);
+    assert(downloads == 1 && reboots == 1);
+    redirect_to = NULL;
 }
 #endif
 
@@ -501,6 +579,9 @@ int main(void) {
     attempt("1.2.0+g1234abcd", false, OTA_RESULT_SKIPPED);   /* the same image */
     attempt("1000.0.0", false, OTA_RESULT_APPLIED);
     attempt("1.0.1", true, OTA_RESULT_APPLIED);
+#if IMAGE_HEAD
+    check_https_only();
+#endif
     check_record();
     check_claim();
     finish_result = ESP_FAIL;

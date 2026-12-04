@@ -24,7 +24,8 @@ typedef enum {
     OTA_RESULT_SKIPPED,   // OTA disabled or incoming image not newer; not installed
     OTA_RESULT_FAILED,    // download / verification / flash error
     OTA_RESULT_UNSUPPORTED, // this build takes no Wi-Fi OTA (ota_wifi_refused); nothing downloaded
-    OTA_RESULT_REFUSED,   // the image isn't this board's (chip or board description); nothing written
+    OTA_RESULT_REFUSED,   // the image isn't this board's (chip or board description), or the URL
+                          // or a redirect isn't https; nothing written
 } ota_result_t;
 
 typedef struct {
@@ -83,7 +84,9 @@ ota_owner_t ota_owner(void);
 // A build that refuses Wi-Fi OTA (ota_wifi_refused) reports UNSUPPORTED the
 // same way, and logs it. With the same-board opt-in, the image's first bytes
 // (its header and board description) are checked before esp_ota_begin and
-// the first write: another chip's or board's image is REFUSED.
+// the first write: another chip's or board's image is REFUSED. So is a URL
+// that isn't https://, at once, and a download a redirect took off https,
+// before any of its image is read.
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
 
 // Before an update switches the boot partition, ota_start records the image it
