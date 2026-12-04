@@ -49,6 +49,7 @@
 
 #define MAX_KEYS 32
 static struct { bool used; char key[16]; char value[256]; } s_nvs[MAX_KEYS];
+static int s_nvs_room;   /* entries the NVS holds; 0: no limit */
 
 static int nvs_find(const char *key) {
     for (int i = 0; i < MAX_KEYS; i++) {
@@ -93,8 +94,16 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     *len = need;
     return ESP_OK;
 }
+static int nvs_used(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_KEYS; i++) n += s_nvs[i].used;
+    return n;
+}
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
-    (void)h; nvs_put(key, value); return ESP_OK;
+    (void)h;
+    if (s_nvs_room && nvs_used() >= s_nvs_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write needs an entry */
+    nvs_put(key, value);
+    return ESP_OK;
 }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
     (void)h;
@@ -301,11 +310,17 @@ static const char *s_setup_stage = "idle";
 // harness checks.
 static void pair_lock_take(void) {}
 static void pair_lock_give(void) {}
-static void passcode_forget(const char *why) { (void)why; }
+// The passcode and face go once the pairing's erase is verified (passcode_forget in app.c; the record's own erase
+// is owner_data_forget_lock, tests/test_owner_data.py): counted here.
+static int s_passcode_forgets;
+static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; return true; }
 // Every unpair and reset also clears the bonded phones and the Muse server, VM and device token set by
 // hand (forget_owner_links in app.c, its own test test_link_reset_forgets_pairings.py): counted here.
 static int s_owner_forgets;
-static bool forget_owner_links(void) { s_owner_forgets++; return true; }
+static void forget_owner_links(void) { s_owner_forgets++; }
+// Muse's own Wi-Fi copy, with a reset that forgets Wi-Fi (its erase: tests/test_owner_data.py): counted here.
+static int s_wifi_copy_forgets;
+static bool owner_data_forget_wifi(void) { s_wifi_copy_forgets++; return true; }
 // And the owner's apps, files and clips on every build (main/owner_data.c, its own test test_owner_data.py): asked
 // for before the pairing's erase, so a power cut between them still wipes them, and again once the old session is
 // gone, so nothing it asked for meanwhile stays.
@@ -329,10 +344,6 @@ static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
 }
-#if MUSE_BUILD
-static void muse_settings_factory_reset(void) {}
-#endif
-
 #include "app_token_paths.inc"
 
 #if !MUSE_BUILD
@@ -378,7 +389,7 @@ static void reset_counters(void) {
     s_fetches = s_refreshes = s_mints = s_connects = 0;
     s_windows_opened = s_restarts = s_disconnects = s_finished_resets = 0;
     s_ble_disconnects = s_tasks_started = 0;
-    s_owner_forgets = s_owner_wipes = 0;
+    s_owner_forgets = s_owner_wipes = s_wifi_copy_forgets = s_passcode_forgets = 0;
 }
 
 static void paired_device(void) {
@@ -748,6 +759,7 @@ static void explicit_unpairs_keep_wifi(void) {
     on_unpair();
     CHECK(s_disconnects == 1 && s_finished_resets == 1, "BLE unpair did not reset");
     CHECK(s_owner_forgets == 1, "BLE unpair kept the bonds and Muse settings");
+    CHECK(s_wifi_copy_forgets == 0, "BLE unpair forgot Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "BLE unpair kept the owner's apps and files");
     expect_pairing_gone("BLE unpair");
@@ -762,7 +774,8 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
 
-    // NVS too full for the wipe's mark: the pairing's credentials go first, and the unpair goes ahead.
+    // NVS too full for the wipe's mark: the last owner's entries a set-up gadget can do without (the refresh token
+    // among them) make room, and the unpair goes ahead.
     paired_device();
     s_wipe_needs_room = true;
     on_unpair();
@@ -771,18 +784,27 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("full NVS");
     expect_wifi_kept("full NVS");
 
-    // A full NVS that still can't take the mark stops the unpair, and the setup marker stays: the next boot finishes
-    // it as an unpair cut short, with the wipe.
+    // Still no room even so: the unpair stops, and the gadget stays set up as boot sees it (the setup marker, the
+    // access token and Wi-Fi kept), so the owner resets again; boot never unpairs it with their data left.
     paired_device();
     s_wipe_full = true;
     on_unpair();
     s_wipe_full = false;
     CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "a full NVS's unrecorded wipe let the unpair go ahead");
-    CHECK(has("setup_complete") && !has("refresh_token"), "a full NVS left no unpair for boot to finish");
-    int wipes = s_owner_wipes;
+    CHECK(has("setup_complete") && has("access_token"), "a full NVS's refused unpair left the gadget half unpaired");
+    expect_wifi_kept("refused full-NVS unpair");
     boot();
-    CHECK(!s_boot_setup_complete && !has("setup_complete") && s_owner_wipes > wipes,
-          "boot didn't finish the unpair with the wipe");
+    CHECK(s_boot_setup_complete, "boot unpaired a gadget whose reset was refused");
+
+    // A full NVS with nothing to mark (a table without the owner partitions, a WG1200's): the reset's own record
+    // finds room among the last owner's entries, and the unpair goes ahead.
+    paired_device();
+    s_nvs_room = nvs_used();
+    on_unpair();
+    s_nvs_room = 0;
+    CHECK(s_finished_resets == 1 && strcmp(s_status, "error_storage"), "a full NVS stopped the unpair");
+    expect_pairing_gone("full NVS, nothing to mark");
+    expect_wifi_kept("full NVS, nothing to mark");
 
     // Any other wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
     paired_device();
@@ -822,6 +844,7 @@ static void user_factory_reset_forgets_wifi(void) {
     on_button_long_press();
     CHECK(s_restarts == 1 && s_finished_resets == 1, "5 s hold did not reset");
     CHECK(s_owner_forgets == 1, "5 s hold kept the bonds and Muse settings");
+    CHECK(s_wifi_copy_forgets == 1, "5 s hold kept Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "5 s hold kept the owner's apps and files");
     expect_pairing_gone("5 s hold");
@@ -888,14 +911,30 @@ static void reboot_handles_each_state(void) {
     CHECK(!s_base_url[0], "endpoints restored without pairing");
 
     // An unpair cut short by power loss after erasing the credentials leaves
-    // only the marker: boot finishes the unpair, so pairing is possible again.
+    // only the marker: boot finishes the unpair as a reset does, so pairing is possible again: the owner's data
+    // recorded first, then their passcode, face, bonded phones and hand-set Muse server, and a restart if the avatar's
+    // files closed (before the avatar uses them).
     paired_device();
     CHECK(config_clear_pairing(), "fixture");
-    s_owner_wipes = 0;
+    s_owner_wipes = s_passcode_forgets = s_owner_forgets = s_restarts = 0;
+    s_restart_owed = true;
     boot();
     CHECK(!s_boot_setup_complete && !has("setup_complete"), "stuck paired without credentials");
     CHECK(s_owner_wipes == 1, "an unpair cut short kept the owner's apps and files");
+    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "an unpair cut short kept the owner's passcode or bonds");
+    CHECK(s_restarts == 1, "an unpair cut short left the avatar's files closed with no restart");
+    s_restart_owed = false;
     expect_wifi_kept("interrupted unpair");
+
+    // One whose wipe can't be recorded keeps the setup for the next boot: never unpaired with the owner's data left.
+    paired_device();
+    CHECK(config_clear_pairing(), "fixture");
+    s_wipe_unrecorded = true;
+    s_passcode_forgets = 0;
+    boot();
+    CHECK(s_boot_setup_complete && has("setup_complete") && s_passcode_forgets == 0,
+          "an unpair cut short finished with the owner data wipe unrecorded");
+    s_wipe_unrecorded = false;
 
     // A half-written pair (tokens, no Wi-Fi, no marker) is cleared.
     paired_device();
@@ -911,13 +950,14 @@ static void reboot_handles_each_state(void) {
     // Muse forgot its only network after pairing: unpair so it can pair again.
     paired_device();
     CHECK(config_erase_key("ssid"), "fixture");
-    s_owner_wipes = 0;
+    s_owner_wipes = s_passcode_forgets = 0;
     boot();
 #if WIFI_WITHOUT_PAIRING
     CHECK(!s_boot_setup_complete && !has("access_token") && !has("setup_complete"),
           "Muse without Wi-Fi stays stuck paired");
     CHECK(has("password") && has("wifi_others"), "unpair erased Wi-Fi keys");
     CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "unpaired without Wi-Fi, the owner's apps and files kept");
+    CHECK(s_passcode_forgets == 1, "unpaired without Wi-Fi, the owner's passcode kept");
 #else
     CHECK(s_boot_setup_complete && has("access_token"), "Link without saved Wi-Fi unpaired");
     CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");

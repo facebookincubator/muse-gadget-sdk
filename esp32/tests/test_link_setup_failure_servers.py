@@ -15,7 +15,8 @@
 server addresses as they were before it (main/app.c's
 setup_fail_for_session): a re-setup's rollback brings the old ones back,
 in RAM too, before the old setup's tokens are used again; a first setup's
-wipe leaves the defaults. On the host, with the real setters and
+wipe leaves the defaults. A re-setup whose rollback fails is wiped too, and
+the last owner's things go with it as at any unpair. On the host, with the real setters and
 muse_server_hosts.h: a release build puts a stored server it doesn't allow
 back as the default."""
 
@@ -57,8 +58,12 @@ static const char *TAG = "t";
 #define LED_STATE_ERROR 1
 #define CONFIRM_TO_IDLE 0
 static char stored_api[256], stored_noise[256];
-static bool journal_open, rolled_back, wiped;
+static bool journal_open, rolled_back, wiped, rollback_fails, wipe_unrecorded;
 static int disconnects, releases;
+/* The last owner's things (owner_data.c, the passcode, the bonds and hand-set token): asked for before the
+ * pairing's erase, the rest after it. */
+static int owner_wipes, passcode_forgets, owner_links;
+static bool owner_wipe_before_erase;
 static bool config_get_str(const char *key, char *out, size_t cap) {
     const char *v = !strcmp(key, "api_url_v2") ? stored_api : !strcmp(key, "noise_host") ? stored_noise : "";
     snprintf(out, cap, "%s", v);
@@ -68,6 +73,7 @@ static bool config_erase_key(const char *key) { (void)key; return true; }
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's mark, erased by a failed setup */
 static bool config_reprovision_open(void) { return journal_open; }
 static bool config_reprovision_rollback(void) {
+    if (rollback_fails) return false;   /* e.g. NVS too full to put a key back */
     /* The old setup's servers come back in the store. */
     snprintf(stored_api, sizeof(stored_api), "https://old-api.example");
     snprintf(stored_noise, sizeof(stored_noise), "old-noise.example");
@@ -90,6 +96,14 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     wiped = true;
     return true;
 }
+static bool owner_data_forget_making_room(const char *why, bool forget_wifi, bool locks_held) {
+    (void)why; (void)forget_wifi; (void)locks_held;
+    owner_wipes++;
+    owner_wipe_before_erase = !wiped;
+    return !wipe_unrecorded;
+}
+static bool passcode_forget(const char *why) { (void)why; assert(wiped); passcode_forgets++; return true; }
+static void forget_owner_links(void) { assert(wiped); owner_links++; }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; }
@@ -114,7 +128,8 @@ static void new_setup_live(void) {
     vm_api_set_base_url(stored_api);
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
-    rolled_back = wiped = false;
+    rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
+    owner_wipes = passcode_forgets = owner_links = 0;
 }
 
 int main(void) {
@@ -127,6 +142,22 @@ int main(void) {
         setup_fail_for_session(stages[i], "auth_failed", 1);
         assert(rolled_back && !wiped && releases == 1);
         assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
+        assert(owner_wipes == 0 && passcode_forgets == 0 && owner_links == 0);   /* the owner keeps the gadget */
+        /* A re-setup whose old setup can't be put back: the gadget ends up with no owner, so the last one's things
+         * go as at any unpair, the wipe recorded before the pairing's erase. */
+        new_setup_live();
+        journal_open = true;
+        rollback_fails = true;
+        setup_fail_for_session(stages[i], "auth_failed", 1);
+        assert(wiped && !stored_api[0] && !stored_noise[0]);
+        assert(owner_wipes == 1 && owner_wipe_before_erase && passcode_forgets == 1 && owner_links == 1);
+        /* ...and one whose wipe can't be recorded keeps the pairing (its journal open for the next boot), never an
+         * unpaired gadget with the last owner's things left. */
+        new_setup_live();
+        journal_open = true;
+        rollback_fails = wipe_unrecorded = true;
+        setup_fail_for_session(stages[i], "auth_failed", 1);
+        assert(!wiped && stored_api[0] && journal_open && passcode_forgets == 0 && owner_links == 0);
 #endif
         /* A first setup: wiped, and the defaults in RAM. */
         new_setup_live();
@@ -134,6 +165,7 @@ int main(void) {
         setup_fail_for_session(stages[i], "auth_failed", 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
         assert(!strcmp(s_api_base, VM_API_DEFAULT_BASE_URL) && !strcmp(s_noise_host, NOISE_DEFAULT_HOST));
+        assert(owner_wipes == 0);   /* no owner before it */
     }
     puts("setup failure: servers restored, stored and in RAM");
     return 0;

@@ -5591,15 +5591,20 @@ static bool queue_wipe_mark(uint32_t to)
     return err == ESP_OK;
 }
 
+/* Only NVS saying there's no mark means none: one it couldn't read is the whole partition owed. */
 static uint32_t queue_wipe_marked(void)
 {
     nvs_handle_t h;
     uint32_t to = 0;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u32(h, NVS_QUEUE_WIPE, &to);
+    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_u32(h, NVS_QUEUE_WIPE, &to);
         nvs_close(h);
     }
-    return to;
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return 0;
+    }
+    return err == ESP_OK ? to : UINT32_MAX;
 }
 
 #if CONFIG_MUSE_GADGET_BLE_QUEUE
