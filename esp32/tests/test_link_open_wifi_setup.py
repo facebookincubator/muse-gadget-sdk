@@ -59,6 +59,7 @@ static void reset(void) {
     g_vm_ok = true;
     g_connected = true;
     g_set_up = false;
+    atomic_store(&s_link_wifi_left, false);
     g_remember_ok = true;
     g_network_open = true;
     atomic_store(&s_ota_pending_verify, false);
@@ -80,8 +81,7 @@ static void expect_saved_networks_untouched(const char *what) {
 
 static int staging(void) {
     // A setup that completes keeps the network it joined: saved once the
-    // join (and an open network's check) passed, ahead of the tokens as
-    // before, and kept at the commit.
+    // join holds, ahead of the tokens as before, and kept at the commit.
     reset();
     provision("pw", NULL, NULL);
     EXPECT(has("setup_complete") && has("set:ssid"), "a setup saves its network");
@@ -143,6 +143,7 @@ static int staging(void) {
     provision("pw", NULL, NULL);
     EXPECT(find("put_back") < find("wifi_disconnect") && find("wifi_disconnect") < find("ungate"),
            "a failed re-setup leaves the network it joined");
+    EXPECT(atomic_load(&s_link_wifi_left), "and asks Link's heartbeat to rejoin the saved ones");
 #if !PAIR_THEN_RESTART
     reset();
     g_set_up = true;
@@ -153,7 +154,8 @@ static int staging(void) {
     reset();
     g_set_up = true;
     provision("pw", NULL, NULL);
-    EXPECT(has("setup_complete") && !has("wifi_disconnect"), "a setup that commits stays on its network");
+    EXPECT(has("setup_complete") && !has("wifi_disconnect") && !atomic_load(&s_link_wifi_left),
+           "a setup that commits stays on its network");
     // Not set up: the failure's own wipe disconnects (setup_fail_for_session), not this.
     reset();
     g_tokens_ok = false;

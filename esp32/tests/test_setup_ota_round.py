@@ -121,6 +121,7 @@ static __attribute__((unused)) bool g_vm_ok = true;   /* (no VM check in a pair-
 static bool g_remember_ok = true;
 static bool g_network_open = true;   /* what a scan says of the network (wifi_mgr_network_open) */
 static atomic_bool s_ota_pending_verify;
+static atomic_bool s_link_wifi_left;
 static char g_status[48];
 
 static bool operation_gate_take(TickType_t wait, const char *op) { (void)wait; (void)op; ev("gate"); return true; }

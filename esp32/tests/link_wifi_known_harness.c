@@ -533,6 +533,36 @@ static void test_power_cut_never_pairs_a_proxy_with_an_open_network(void) {
     }
 }
 
+// Nor when a failed setup puts back an open network with a proxy of its own
+// over the secured one setup saved with another: the secured one's proxy
+// never ends up beside the open network.
+static void test_power_cut_putting_back_never_pairs_the_wrong_proxy(void) {
+    network_proxy_config_t own = {.type = NETWORK_PROXY_HTTP, .host = "own.example",
+                                   .port = 8080, .username = "guest", .password = "guestpw"};
+    network_proxy_config_t secured = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                       .port = 3128, .username = "agent", .password = "secret"};
+    for (int cut = 0; cut < 16; cut++) {
+        fake_reset();
+        remember("Home", "home-pass", 0);
+        remember("Office", "", 0);
+        CHECK(wifi_known_set_proxy("Office", &own), "own proxy");
+        wifi_known_list_t *before = wifi_known_snapshot();
+        CHECK(before != NULL, "copy");
+        remember("Office", "wifi1", -1);
+        CHECK(wifi_known_set_proxy("Office", &secured), "secured proxy");
+        s_commit_budget = cut;
+        (void)wifi_known_put_back(before);
+        s_commit_budget = -1;
+        load();
+        for (int i = 0; i < s_list.count; i++) {
+            const wifi_known_net_t *n = &s_list.nets[i];
+            CHECK(!(!strcmp(n->ssid, "Office") && !n->password[0] && n->proxy.type != NETWORK_PROXY_OFF
+                    && !strcmp(n->proxy.host, "proxy.example")),
+                  "cut after %d writes: open Office got the secured one's proxy", cut);
+        }
+    }
+}
+
 // A list that can't all be read is never saved over: the networks that
 // couldn't be read would be lost.
 static void test_a_list_partly_unreadable_is_left_alone(void) {
@@ -546,11 +576,28 @@ static void test_a_list_partly_unreadable_is_left_alone(void) {
     CHECK(wifi_known_snapshot() == NULL, "no copy to put back later");
     s_unreadable = NULL;
     expect_order((const char *[]){"B", "A"}, 2);
+
+    // A first network's password that can't be read isn't an open network's:
+    // saved back, the secured network would become an open one.
+    s_unreadable = "password";
+    CHECK(wifi_known_snapshot() == NULL, "no copy with the password missing");
+    CHECK(!wifi_known_remember("C", "pc", 0), "nor a save over it");
+    s_unreadable = NULL;
+    load();
+    CHECK(s_list.count == 2 && !strcmp(s_list.nets[0].password, "pb"), "B keeps its password");
+
+    // Forgetting every network needs nothing read.
+    s_unreadable = "wifi_others";
+    CHECK(wifi_known_forget_all(), "forget all over an unreadable list");
+    s_unreadable = NULL;
+    load();
+    CHECK(s_list.count == 0, "all forgotten");
 }
 
 int main(void) {
     wifi_known_init();
     test_power_cut_never_pairs_a_proxy_with_an_open_network();
+    test_power_cut_putting_back_never_pairs_the_wrong_proxy();
     test_a_list_partly_unreadable_is_left_alone();
     test_put_back_restores_the_list();
     test_proxy_follows_its_network();

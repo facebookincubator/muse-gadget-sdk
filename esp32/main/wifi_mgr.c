@@ -37,6 +37,8 @@
 
 static const char *TAG = "link.wifi";
 
+#define SSID_MAX 32   // bytes in an 802.11 network name
+
 #define BIT_CONNECTED   BIT0
 #define BIT_FAIL        BIT1
 #define BIT_GOT_IP      BIT2
@@ -592,6 +594,8 @@ esp_netif_t *wifi_mgr_get_netif(void) {
 int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
                   const char *target_ssid) {
     if (!s_inited || !out || max_entries <= 0) return 0;
+    // A name longer than 802.11 allows names no network, and goes to no driver.
+    if (target_ssid && strnlen(target_ssid, SSID_MAX + 1) > SSID_MAX) return 0;
 
     // The driver refuses to scan while a join is winding down
     // (wifi_mgr_disconnect() during a reconnect attempt); give it a moment.
@@ -760,6 +764,7 @@ static int scan_auth(const char *ssid) {
 }
 
 bool wifi_mgr_network_open(const char *ssid) {
+    if (!ssid || !*ssid || strnlen(ssid, SSID_MAX + 1) > SSID_MAX) return false;   // no such network
     if (!ssid || !ssid[0] || !s_cache_mutex) return false;
     int cached = cached_scan_auth(ssid);
     if (cached >= 0 && cached != WIFI_AUTH_OPEN) return false;

@@ -110,11 +110,17 @@ static void free_json_text(char *text) {
 // missed, so update() and wifi_known_snapshot() take none.
 static bool load_locked(wifi_known_list_t *list) {
     memset(list, 0, sizeof(*list));
+    bool whole = true;
     char ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
     char pass[WIFI_KNOWN_PASS_MAX + 1] = {0};
     char hidden[2] = {0};
     if (config_get_str(SSID_KEY, ssid, sizeof(ssid)) && ssid[0]) {
-        if (!config_get_str(PASSWORD_KEY, pass, sizeof(pass))) pass[0] = '\0';
+        if (!config_get_str(PASSWORD_KEY, pass, sizeof(pass))) {
+            pass[0] = '\0';
+            // None saved is an open network; one there that couldn't be read
+            // isn't, and saved back it would make it one.
+            if (config_key_lookup(PASSWORD_KEY) != CONFIG_KEY_NOT_FOUND) whole = false;
+        }
         append(list, ssid, pass,
                config_get_str(HIDDEN_KEY, hidden, sizeof(hidden))
                && hidden[0] == '1');
@@ -127,7 +133,6 @@ static bool load_locked(wifi_known_list_t *list) {
         ESP_LOGW(TAG, "no memory for the other saved networks");
         return false;
     }
-    bool whole = true;
     if (list->count && config_key_lookup(PROXY_KEY) != CONFIG_KEY_NOT_FOUND) {
         cJSON *proxy = config_get_str(PROXY_KEY, json, PROXY_JSON_MAX) ? cJSON_Parse(json) : NULL;
         cJSON *owner = cJSON_GetObjectItemCaseSensitive(proxy, "ssid");
@@ -242,11 +247,20 @@ static bool save_locked(wifi_known_list_t *list) {
     if (!put(SSID_KEY, first->ssid, &moved)) ok = false;
     // The saved channel was the previous first network's.
     if (moved && !config_erase_key(CHANNEL_KEY)) ok = false;
-    // The first network's proxy goes with the password it was saved with: one
-    // being dropped goes before the password changes, one being set after it,
-    // so a power cut between the two never leaves a proxy (and its username
-    // and password) on the other kind of network (wifi_known_join_proxy()).
-    if (first->proxy.type == NETWORK_PROXY_OFF && !config_erase_key(PROXY_KEY)) ok = false;
+    // The first network's proxy goes with the password it was saved with. It
+    // goes before the password changes whenever it is dropped or the network
+    // changes kind (open, or not), and the new one is written after, so a
+    // power cut between the two never leaves a proxy (and its username and
+    // password) on the other kind of network (wifi_known_join_proxy()).
+    char stored[WIFI_KNOWN_PASS_MAX + 1] = {0};
+    bool stored_read = config_get_str(PASSWORD_KEY, stored, sizeof(stored))
+                       || config_key_lookup(PASSWORD_KEY) == CONFIG_KEY_NOT_FOUND;
+    bool kind_changes = !stored_read || auth_changed(stored, first->password);
+    wipe(stored, sizeof(stored));
+    if ((first->proxy.type == NETWORK_PROXY_OFF || moved || kind_changes)
+        && !config_erase_key(PROXY_KEY)) {
+        ok = false;
+    }
     if (!put(PASSWORD_KEY, first->password, NULL)) ok = false;
     if (first->hidden ? !put(HIDDEN_KEY, "1", NULL)
                       : !config_erase_key(HIDDEN_KEY)) {
@@ -356,15 +370,13 @@ bool wifi_known_forget(const char *ssid) {
     return update(edit_forget, ssid);
 }
 
-static void edit_clear(const wifi_known_list_t *cur,
-                       wifi_known_list_t *next, const void *arg) {
-    (void)cur;
-    (void)next;
-    (void)arg;
-}
-
+// Needs nothing read: it works on a list that can't be.
 bool wifi_known_forget_all(void) {
-    return update(edit_clear, NULL);
+    wifi_known_list_t none = {0};
+    lock();
+    bool ok = save_locked(&none);
+    unlock();
+    return ok;
 }
 
 bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *out) {

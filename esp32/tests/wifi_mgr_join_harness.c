@@ -233,8 +233,10 @@ static int by_rssi(const void *a, const void *b) {
     return ((const wifi_ap_record_t *)b)->rssi - ((const wifi_ap_record_t *)a)->rssi;
 }
 
+static int s_scans;
 esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *sc, bool block) {
     (void)block;
+    s_scans++;
     s_nscan = 0;
     for (int i = 0; i < s_nap; i++) {
         fake_ap_t *a = &s_aps[i];
@@ -378,6 +380,15 @@ int main(int argc, char **argv) {
         CHECK(wifi_mgr_scan_and_merge_cache() >= 1);
         s_aps[s_nap - 1].present = false;
         CHECK(wifi_mgr_network_open("cafe2"));
+        // A name longer than 802.11 allows is no network, and never reaches the driver.
+        char long_name[40];
+        memset(long_name, 'A', 33);
+        long_name[33] = '\0';
+        int scans = s_scans;
+        CHECK(!wifi_mgr_network_open(long_name));
+        wifi_scan_entry_t seen[4];
+        CHECK(wifi_mgr_scan(seen, 4, 0, long_name) == 0);
+        CHECK(s_scans == scans);
         printf("PASS network_open\n");
     } else {
         return 2;

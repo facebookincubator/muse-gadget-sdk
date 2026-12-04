@@ -236,6 +236,9 @@ static atomic_bool s_gadget_clear_pending = ATOMIC_VAR_INIT(false);
 static atomic_uint s_gadget_clear_gen = ATOMIC_VAR_INIT(0);
 #endif
 static atomic_bool s_token_revoked_reset_pending = ATOMIC_VAR_INIT(false);
+// A failed setup left the network it joined (on_provision): Link's heartbeat
+// rejoins the saved networks (link_keep_wifi), as Muse's keeper does.
+static __attribute__((unused)) atomic_bool s_link_wifi_left = ATOMIC_VAR_INIT(false);
 // When a keyed device next retries its bound VM after fetch_vms left it out;
 // 0 when no retry is pending. Both are touched only with the operation gate
 // held.
@@ -738,11 +741,11 @@ static bool remember_joined_wifi(const char *ssid, const char *password) {
 // Saves the network a setup joined, with the proxy the setup sent (else the
 // one it kept, wifi_known_remember()) and its channel. *before gets the saved
 // networks as they were, for on_provision to put back (done:) if the setup
-// doesn't commit: refused credentials or a VM that can't be reached leave the
-// saved networks as they were, and so does a join that fails or an open
-// network that doesn't reach Muse, which never get here. (Saved before the
-// tokens, as before: a power cut between the two must not leave the tokens
-// beside another network for the boot to promote, setup_boot.h.)
+// doesn't commit: refused credentials or a VM that can't be reached (an open
+// network behind a captive portal, say) leave the saved networks as they
+// were, and a join that fails never gets here. (Saved before the tokens, as
+// before: a power cut between the two must not leave the tokens beside
+// another network for the boot to promote, setup_boot.h.)
 static bool save_setup_wifi(const char *ssid, const char *password,
                             const network_proxy_config_t *proxy, wifi_known_list_t **before) {
     *before = wifi_known_snapshot();
@@ -2512,11 +2515,14 @@ done:
     // networks go back to what they were.
     put_back_setup_wifi(&wifi_before);
     // A set-up gadget whose setup again failed after joining (its old setup
-    // restored) leaves the network it joined for it: Muse's keeper joins the
-    // saved ones again, with their own proxies. (A device not set up was
-    // disconnected by the failure's wipe.)
+    // restored) leaves the network it joined for it: Muse's keeper (Link's
+    // heartbeat without the UI) joins the saved ones again, with their own
+    // proxies. (A device not set up was disconnected by the failure's wipe.)
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
-    if (joined && config_setup_complete()) wifi_mgr_disconnect();
+    if (joined && config_setup_complete()) {
+        wifi_mgr_disconnect();
+        atomic_store(&s_link_wifi_left, true);
+    }
 #endif
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE && !PAIR_THEN_RESTART
     noise_ctrl_set_node_id(identity_node_id());   // the id in use, set up or not
@@ -4147,6 +4153,11 @@ static void link_keep_wifi(void) {
     static bool joined_once;
     static int64_t next_try;
     static int64_t backoff = LINK_WIFI_RETRY_MIN_US;
+    if (atomic_exchange(&s_link_wifi_left, false)) {
+        joined_once = false;   // wifi_mgr won't reconnect after a disconnect
+        next_try = 0;
+        backoff = LINK_WIFI_RETRY_MIN_US;
+    }
     if (wifi_mgr_is_connected()) {
         joined_once = true;
         backoff = LINK_WIFI_RETRY_MIN_US;
