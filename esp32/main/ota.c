@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static const char *TAG __attribute__((unused)) = "link.ota";   // a build may compile its logs out
 
@@ -47,9 +48,6 @@ static const char *TAG __attribute__((unused)) = "link.ota";   // a build may co
 #endif
 // Either check reads the download's first bytes (muse_image_id.h).
 #define OTA_IMAGE_HEAD (OTA_SAME_BOARD || OTA_MODEL_CHECK)
-#if OTA_IMAGE_HEAD
-#include "muse_image_id.h"
-#endif
 
 static int s_ota_owner;   // ota_owner_t, changed only by compare-and-swap
 
@@ -106,7 +104,7 @@ void ota_url_for_log(const char *url, char *out, size_t cap) {
         return;
     }
     const char *p = strstr(url, "://");
-    p = p ? p + 3 : url;
+    p = p ? p + 3 : strncmp(url, "//", 2) == 0 ? url + 2 : url;   // scheme-relative: "//host/..."
     size_t auth_len = strcspn(p, "/?#");
     const char *host = p;
     for (size_t i = 0; i < auth_len; i++) {
@@ -125,7 +123,8 @@ void ota_url_for_log(const char *url, char *out, size_t cap) {
         size_t seg = strcspn(path + i, "/?#");
         bool tokenish = seg >= 32;
         for (size_t k = 0; tokenish && k < seg; k++) tokenish = token_char(path[i + k]);
-        if (tokenish) {
+        // A segment with an '@' may be userinfo the authority didn't take.
+        if (tokenish || memchr(path + i, '@', seg)) {
             char masked[24];
             int m = snprintf(masked, sizeof(masked), "<%u chars>", (unsigned)seg);
             fits = put(out, cap, &len, masked, (size_t)m);
@@ -222,29 +221,45 @@ bool ota_installed_by_vibe_mode(void) {
 #include <stdlib.h>
 
 #include "esp_system.h"
-#include "esp_https_ota.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "muse_image_id.h"
 
-#define OTA_HTTP_TIMEOUT_MS        30000
+// A server that stops sending, or trickles, doesn't hold the update slot (and
+// the setup operation waiting on its result): one socket read waits at most
+// OTA_READ_TIMEOUT_MS, the download is given up once no body bytes have come
+// for OTA_STALL_MS, and it has OTA_DEADLINE_MS in all. The deadline is checked
+// between socket reads of the headers and body; bytes trickled inside one
+// TLS record or one header line are bounded by the read timeout alone.
+#define OTA_READ_TIMEOUT_MS        10000
+#define OTA_STALL_MS               30000
+#define OTA_DEADLINE_MS            (10 * 60 * 1000)
 #define OTA_MAX_REDIRECTS          5
 #define OTA_HTTP_TX_BUFFER_BYTES   4096
+#define OTA_CHUNK_BYTES            2048   // read and written at a time
 #define OTA_USER_AGENT_BYTES       64
 
+// Every Wi-Fi OTA download is HTTPS, from the URL it's given through every
+// redirect.
+static bool is_https(const char *url) {
+    return url && strncasecmp(url, "https://", 8) == 0;
+}
+
+// Why a download ended early.
+enum { OTA_STOP_NONE, OTA_STOP_STALLED, OTA_STOP_DEADLINE, OTA_STOP_LOST };
 
 typedef struct {
     char *url;
     bool force;
     ota_status_cb cb;
     void *user;
-#if OTA_IMAGE_HEAD
-    // The download's first bytes, as the HTTP client delivers them
-    // (HTTP_EVENT_ON_DATA), for the image check before anything is written.
-    uint16_t head_n;
-    uint8_t head[MUSE_IMAGE_HEAD_BYTES];
-#endif
+    bool left_https;        // a redirect went somewhere other than https
+    int stop;               // OTA_STOP_*
+    int64_t deadline_us;    // the whole download's
+    int64_t progress_us;    // when the last body bytes came
 } ota_ctx_t;
 
 // Parse a leading "[v]MAJOR.MINOR.PATCH" into three components. Non-numeric
@@ -292,45 +307,42 @@ static void emit(ota_ctx_t *ctx, ota_result_t result, const char *detail,
     ctx->cb(&ev, ctx->user);
 }
 
+// The URL the client's current request goes to is https. get_url truncates;
+// the scheme is all that's needed.
+static bool request_is_https(esp_http_client_handle_t client) {
+    char url[16];
+    return esp_http_client_get_url(client, url, sizeof(url)) == ESP_OK && is_https(url);
+}
+
+// The next socket read waits at most the time left before the deadline, so a
+// trickling server can't hold a single read past it (image_fetch.c does the
+// same). The client raises an event after each socket read.
+static void clamp_read_timeout(const ota_ctx_t *ctx, esp_http_client_handle_t client) {
+    int64_t left_ms = (ctx->deadline_us - esp_timer_get_time()) / 1000;
+    int timeout_ms = left_ms < 1 ? 1 : left_ms < OTA_READ_TIMEOUT_MS ? (int)left_ms : OTA_READ_TIMEOUT_MS;
+    esp_http_client_set_timeout_ms(client, timeout_ms);
+}
+
 static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
     const char *phase = "ota download";
-#if OTA_IMAGE_HEAD
     ota_ctx_t *ctx = (ota_ctx_t *)evt->user_data;
-#endif
     switch (evt->event_id) {
         case HTTP_EVENT_HEADERS_SENT:
             ESP_LOGI(TAG, "%s request headers sent", phase);
-#if OTA_IMAGE_HEAD
-            if (ctx) ctx->head_n = 0;   // a new request (a redirect): its body starts again
-#endif
             break;
-#if OTA_IMAGE_HEAD
-        case HTTP_EVENT_ON_DATA: {
-            // Only the image's own body: not a redirect's or an error page's.
-            int status = esp_http_client_get_status_code(evt->client);
-            if (ctx && status >= 200 && status < 300 && evt->data && evt->data_len > 0
-                && ctx->head_n < sizeof(ctx->head)) {
-                size_t k = sizeof(ctx->head) - ctx->head_n;
-                if ((size_t)evt->data_len < k) k = (size_t)evt->data_len;
-                memcpy(ctx->head + ctx->head_n, evt->data, k);
-                ctx->head_n = (uint16_t)(ctx->head_n + k);
-            }
-            break;
-        }
-#endif
         case HTTP_EVENT_ON_HEADER:
 #if CONFIG_HOMEHUB_DEV_BUILD
             ESP_LOGI(TAG, "%s response header: %s", phase,
                      evt->header_key ? evt->header_key : "<unknown>");
 #endif
+            if (ctx) clamp_read_timeout(ctx, evt->client);
             break;
-        case HTTP_EVENT_REDIRECT: {
-            esp_http_client_redirect_event_data_t *redirect =
-                (esp_http_client_redirect_event_data_t *)evt->data;
-            ESP_LOGI(TAG, "%s redirect status=%d", phase,
-                     redirect ? redirect->status_code : 0);
+        case HTTP_EVENT_ON_DATA:
+            if (ctx) {
+                ctx->progress_us = esp_timer_get_time();
+                clamp_read_timeout(ctx, evt->client);
+            }
             break;
-        }
         case HTTP_EVENT_ERROR:
             ESP_LOGW(TAG, "%s http event error", phase);
             break;
@@ -386,7 +398,7 @@ void ota_verify_forget(void) {
     config_erase_key(OTA_VERIFY_KEY);
 }
 
-#if OTA_IMAGE_HEAD
+// esp_app_desc_t's version and ELF SHA-256 in the image's first bytes.
 #ifdef ESP_PLATFORM
 _Static_assert(offsetof(esp_app_desc_t, version) == 16, "esp_app_desc_t.version");
 _Static_assert(offsetof(esp_app_desc_t, app_elf_sha256) == 144, "esp_app_desc_t.app_elf_sha256");
@@ -394,32 +406,103 @@ _Static_assert(offsetof(esp_app_desc_t, app_elf_sha256) == 144, "esp_app_desc_t.
 #define HEAD_VERSION (MUSE_IMAGE_APP_DESC_OFFSET + 16)
 #define HEAD_ELF_SHA (MUSE_IMAGE_APP_DESC_OFFSET + 144)
 
-static muse_image_verdict_t image_verdict(const ota_ctx_t *ctx, const esp_app_desc_t *desc,
-                                          muse_image_info_t *info) {
-    if (ctx->head_n < MUSE_IMAGE_HEAD_BYTES
-        || memcmp(ctx->head + HEAD_VERSION, desc->version, sizeof(desc->version)) != 0
-        || memcmp(ctx->head + HEAD_ELF_SHA, desc->app_elf_sha256, sizeof(desc->app_elf_sha256)) != 0) {
-        memset(info, 0, sizeof(*info));
-        ESP_LOGW(TAG, "the download's first bytes weren't seen whole (%u bytes)", (unsigned)ctx->head_n);
-        return MUSE_IMAGE_SHORT;
-    }
-#if OTA_SAME_BOARD
-    return muse_image_check(ctx->head, ctx->head_n, true, info);
-#else
-    return muse_image_check_model(ctx->head, ctx->head_n, info);
-#endif
-}
-
 #if OTA_SAME_BOARD
 static const char *who_short(const muse_image_info_t *info) {
     return info->product_code[0] ? info->product_code : info->board_id;
 }
 #endif
-#endif
 
-// Streaming OTA on a dedicated task (callers are often on the WS event-handler
-// or BLE-host thread, which must not block). Reads the incoming descriptor,
-// applies the version gate, then downloads/verifies/installs and reboots.
+// Opens the URL, following up to OTA_MAX_REDIRECTS redirects, and checks
+// each one is https before it's opened: ESP-IDF refuses one that isn't
+// itself (v6.0.3), and this holds whatever the HTTP client does. Leaves
+// *status at the final answer's.
+static esp_err_t open_following_redirects(ota_ctx_t *ctx, esp_http_client_handle_t client, int *status) {
+    for (int hops = 0;; hops++) {
+        if (esp_timer_get_time() >= ctx->deadline_us) {
+            ctx->stop = OTA_STOP_DEADLINE;
+            return ESP_FAIL;
+        }
+        esp_err_t err = esp_http_client_open(client, 0);
+        if (err != ESP_OK) return err;
+        if (esp_http_client_fetch_headers(client) < 0) return ESP_FAIL;
+        *status = esp_http_client_get_status_code(client);
+        bool redirect = *status == 301 || *status == 302 || *status == 303
+                     || *status == 307 || *status == 308;
+        if (!redirect || hops == OTA_MAX_REDIRECTS) return ESP_OK;
+        err = esp_http_client_set_redirection(client);
+        esp_http_client_close(client);
+#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+        if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) ctx->left_https = true;
+#endif
+        if (err == ESP_OK && !request_is_https(client)) ctx->left_https = true;
+        if (ctx->left_https) return ESP_FAIL;
+        if (err != ESP_OK) return err;
+    }
+}
+
+// Reads up to `len` bytes of the body, waiting through read timeouts while
+// bytes keep coming. Returns how many, 0 at its end, or -1 once no bytes have
+// come for OTA_STALL_MS, the deadline has passed or the connection failed
+// (ctx->stop says which).
+static int read_body(ota_ctx_t *ctx, esp_http_client_handle_t client, char *buf, int len) {
+    for (;;) {
+        int64_t now = esp_timer_get_time();
+        if (now >= ctx->deadline_us) {
+            ctx->stop = OTA_STOP_DEADLINE;
+            return -1;
+        }
+        if (now - ctx->progress_us >= OTA_STALL_MS * 1000LL) {
+            ctx->stop = OTA_STOP_STALLED;
+            return -1;
+        }
+        int n = esp_http_client_read(client, buf, len);
+        if (n > 0) {
+            ctx->progress_us = esp_timer_get_time();
+            return n;
+        }
+        if (n == 0) return 0;
+        if (n != -ESP_ERR_HTTP_EAGAIN) {
+            ctx->stop = OTA_STOP_LOST;
+            return -1;
+        }
+    }
+}
+
+// Exactly `len` bytes of the body, or fewer at its end or when read_body
+// gives up.
+static int read_full(ota_ctx_t *ctx, esp_http_client_handle_t client, char *buf, int len) {
+    int got = 0;
+    while (got < len) {
+        int n = read_body(ctx, client, buf + got, len - got);
+        if (n <= 0) break;
+        got += n;
+    }
+    return got;
+}
+
+// The reason a download that ended early gives, else `otherwise`.
+static void stop_reason(const ota_ctx_t *ctx, char *msg, size_t cap, const char *otherwise) {
+    switch (ctx->stop) {
+        case OTA_STOP_STALLED:
+            snprintf(msg, cap, "download stalled: no data for %d s", OTA_STALL_MS / 1000);
+            break;
+        case OTA_STOP_DEADLINE:
+            snprintf(msg, cap, "download took longer than %d min", OTA_DEADLINE_MS / 60000);
+            break;
+        case OTA_STOP_LOST:
+            snprintf(msg, cap, "download failed: the connection ended");
+            break;
+        default:
+            snprintf(msg, cap, "%s", otherwise);
+            break;
+    }
+}
+
+// The download on a dedicated task (callers are often on the WS event-handler
+// or BLE-host thread, which must not block): ESP-IDF's HTTP client and OTA
+// writes. Reads the image's first bytes, checks them and the version, then
+// writes, verifies, installs and reboots. Every way out reports once and frees
+// the update slot, except an installed update's, which the restart ends.
 static void ota_task(void *arg) {
     ota_ctx_t *ctx = (ota_ctx_t *)arg;
     char running[sizeof(esp_app_get_description()->version) + 1];
@@ -428,80 +511,89 @@ static void ota_task(void *arg) {
     char user_agent[OTA_USER_AGENT_BYTES];
     snprintf(user_agent, sizeof(user_agent), "HatchLink/%s", running);
     ESP_LOGI(TAG, "begin OTA (force=%d, running=%s)", ctx->force, running);
+    log_request_headers("ota download", "GET", ctx->url, user_agent);
 
-    const char *ota_url = ctx->url;
-    log_request_headers("ota download", "GET", ota_url, user_agent);
-
+    ctx->deadline_us = esp_timer_get_time() + OTA_DEADLINE_MS * 1000LL;
     esp_http_client_config_t http_cfg = {
-        .url = ota_url,
+        .url = ctx->url,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .user_agent = user_agent,
-        .timeout_ms = OTA_HTTP_TIMEOUT_MS,
+        .timeout_ms = OTA_READ_TIMEOUT_MS,
         .keep_alive_enable = true,
-        .max_redirection_count = OTA_MAX_REDIRECTS,
+        .disable_auto_redirect = true,   // open_following_redirects
         .buffer_size_tx = OTA_HTTP_TX_BUFFER_BYTES,
         .event_handler = ota_http_event_handler,
-#if OTA_IMAGE_HEAD
         .user_data = ctx,
-#endif
     };
-    esp_https_ota_config_t ota_cfg = {
-        .http_config = &http_cfg,
-    };
+    esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
+    char *buf = malloc(OTA_CHUNK_BYTES);
+    const esp_partition_t *target = NULL;
+    esp_ota_handle_t update = 0;
+    bool writing = false;
+    ota_result_t result = OTA_RESULT_FAILED;
+    char msg[96] = "out of memory";
+    char new_version[33] = "";
+    uint8_t new_sha[32];
+    const char *offered = NULL;
+    char from[128];
+    ota_url_for_log(ctx->url, from, sizeof(from));
+    if (!client || !buf) goto done;
 
-    esp_https_ota_handle_t handle = NULL;
-    esp_err_t err = esp_https_ota_begin(&ota_cfg, &handle);
-    if (err != ESP_OK || !handle) {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "begin failed: %s", esp_err_to_name(err));
-        ESP_LOGE(TAG, "%s", msg);
-        emit(ctx, OTA_RESULT_FAILED, msg, NULL, running);
+    int status = 0;
+    esp_err_t err = open_following_redirects(ctx, client, &status);
+    if (ctx->left_https) {
+        ESP_LOGW(TAG, "Wi-Fi OTA refused: a redirect left https, from %s", from);
+        result = OTA_RESULT_REFUSED;
+        snprintf(msg, sizeof(msg), "refused: a redirect left https");
         goto done;
     }
-
-    esp_app_desc_t new_desc;
-    err = esp_https_ota_get_img_desc(handle, &new_desc);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "could not read image descriptor: %s",
-                 esp_err_to_name(err));
-        esp_https_ota_abort(handle);
-        emit(ctx, OTA_RESULT_FAILED, "could not read image descriptor", NULL, running);
+        char failed[64];
+        snprintf(failed, sizeof(failed), "could not connect: %s", esp_err_to_name(err));
+        stop_reason(ctx, msg, sizeof(msg), failed);
         goto done;
     }
-    char new_version[sizeof(new_desc.version) + 1];
-    memcpy(new_version, new_desc.version, sizeof(new_desc.version));
-    new_version[sizeof(new_desc.version)] = '\0';
+    if (status != 200) {
+        snprintf(msg, sizeof(msg), "server answered HTTP %d", status);
+        goto done;
+    }
+
+    // The image's first bytes (its header, app description and board
+    // description: muse_image_id.h), checked before anything is written.
+    ctx->progress_us = esp_timer_get_time();
+    int head = read_full(ctx, client, buf, MUSE_IMAGE_HEAD_BYTES);
+    if (head < (int)MUSE_IMAGE_HEAD_BYTES) {
+        stop_reason(ctx, msg, sizeof(msg), "could not read the image's description");
+        goto done;
+    }
+    memcpy(new_version, buf + HEAD_VERSION, sizeof(new_version) - 1);
+    memcpy(new_sha, buf + HEAD_ELF_SHA, sizeof(new_sha));
+    offered = new_version;
     ESP_LOGI(TAG, "incoming version=%s", new_version);
 
 #if OTA_IMAGE_HEAD
-    // Before esp_https_ota_perform (esp_ota_begin and the first write): the
-    // image must be this board's (the same-board opt-in) or, on a Home Link
-    // build, not another device model's. get_img_desc read its first 1 KB,
-    // which the HTTP client also handed the event handler; the copy must
-    // match what ESP-IDF read (its version and ELF SHA-256), or it isn't
-    // trusted.
+    // The image must be this board's (the same-board opt-in) or, on a Home
+    // Link build, not another device model's.
     {
         muse_image_info_t info;
-        muse_image_verdict_t v = image_verdict(ctx, &new_desc, &info);
 #if OTA_SAME_BOARD
+        muse_image_verdict_t v = muse_image_check((const uint8_t *)buf, (size_t)head, true, &info);
         bool refuse = v != MUSE_IMAGE_OK;
 #else
         // A Home Link build refuses only what it knows is wrong: another chip
         // or another device model. An image without a model (an older build)
-        // or whose first bytes weren't seen installs as before.
+        // installs as before.
+        muse_image_verdict_t v = muse_image_check_model((const uint8_t *)buf, (size_t)head, &info);
         bool refuse = v == MUSE_IMAGE_WRONG_CHIP || v == MUSE_IMAGE_WRONG_MODEL;
 #endif
         if (refuse) {
-            char who[112], target[128];
+            char who[112];
             muse_image_describe(&info, who, sizeof(who));
-            ota_url_for_log(ctx->url, target, sizeof(target));
             ESP_LOGW(TAG, "Wi-Fi OTA refused before writing: %s (offered %s; this is chip %u, %s %s), from %s",
                      muse_image_verdict_text(v), who, (unsigned)muse_board_desc.chip_id,
-                     muse_board_desc.product_code, muse_board_desc.board_id, target);
-            esp_https_ota_abort(handle);
-            char msg[96];
+                     muse_board_desc.product_code, muse_board_desc.board_id, from);
+            result = OTA_RESULT_REFUSED;
             snprintf(msg, sizeof(msg), "refused: %s", muse_image_verdict_text(v));
-            emit(ctx, OTA_RESULT_REFUSED, msg, new_version, running);
             goto done;
         }
 #if OTA_SAME_BOARD
@@ -514,66 +606,67 @@ static void ota_task(void *arg) {
 
     if (!ctx->force && !version_is_newer(new_version, running)) {
         ESP_LOGW(TAG, "skipping: %s not newer than %s", new_version, running);
-        esp_https_ota_abort(handle);
-        emit(ctx, OTA_RESULT_SKIPPED, "image not newer than running version",
-             new_version, running);
+        result = OTA_RESULT_SKIPPED;
+        snprintf(msg, sizeof(msg), "image not newer than running version");
         goto done;
     }
 
-    while ((err = esp_https_ota_perform(handle)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
-        // streaming; yield briefly between reads
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
+    // esp_ota_write checks the image's first byte; esp_ota_end verifies the
+    // whole image (chip, revision, SHA-256, and the signature when signing is
+    // enabled) before it can boot.
+    target = esp_ota_get_next_update_partition(NULL);
+    err = target ? esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &update) : ESP_FAIL;
     if (err != ESP_OK) {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "download failed: %s", esp_err_to_name(err));
-        ESP_LOGE(TAG, "%s", msg);
-        esp_https_ota_abort(handle);
-        emit(ctx, OTA_RESULT_FAILED, msg, new_version, running);
+        snprintf(msg, sizeof(msg), "could not start writing: %s", esp_err_to_name(err));
         goto done;
     }
-    if (!esp_https_ota_is_complete_data_received(handle)) {
-        ESP_LOGE(TAG, "incomplete image received");
-        esp_https_ota_abort(handle);
-        emit(ctx, OTA_RESULT_FAILED, "incomplete image received", new_version, running);
+    writing = true;
+    for (int n = head; n > 0; n = read_body(ctx, client, buf, OTA_CHUNK_BYTES)) {
+        err = esp_ota_write(update, buf, (size_t)n);
+        if (err != ESP_OK) {
+            snprintf(msg, sizeof(msg), "write failed: %s", esp_err_to_name(err));
+            goto done;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));   // yield between chunks
+    }
+    if (ctx->stop != OTA_STOP_NONE || !esp_http_client_is_complete_data_received(client)) {
+        stop_reason(ctx, msg, sizeof(msg), "incomplete image received");
         goto done;
     }
 
     // The next boot holds this image to the health check (app.c), so record it
-    // before finish() can switch the boot partition.
-    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    // before the boot partition is switched.
     char record[OTA_VERIFY_LEN + 1];
-    if (target) {
-        ota_verify_format(target->address, new_desc.app_elf_sha256, record);
-    }
-    if (!target || !config_set_str(OTA_VERIFY_KEY, record)) {
-        ESP_LOGE(TAG, "could not record the update for its health check");
-        esp_https_ota_abort(handle);
-        emit(ctx, OTA_RESULT_FAILED, "could not record the update", new_version, running);
+    ota_verify_format(target->address, new_sha, record);
+    if (!config_set_str(OTA_VERIFY_KEY, record)) {
+        snprintf(msg, sizeof(msg), "could not record the update");
         goto done;
     }
-
-    // finish() validates SHA-256 + signature (when enabled) and sets the boot
-    // partition. Do NOT abort after calling finish.
-    err = esp_https_ota_finish(handle);
+    err = esp_ota_end(update);   // the handle is spent either way
+    writing = false;
+    if (err == ESP_OK) err = esp_ota_set_boot_partition(target);
     if (err != ESP_OK) {
         ota_verify_forget();
-        char msg[96];
         snprintf(msg, sizeof(msg), "verify/finish failed: %s", esp_err_to_name(err));
-        ESP_LOGE(TAG, "%s", msg);
-        emit(ctx, OTA_RESULT_FAILED, msg, new_version, running);
         goto done;
     }
-
     ESP_LOGI(TAG, "applied %s -> %s, rebooting", running, new_version);
-    emit(ctx, OTA_RESULT_APPLIED, "applied", new_version, running);
-    // Let any status notification flush before the reboot tears down the link.
-    // The slot's claim (ota_claim) isn't given back: the restart ends it.
-    vTaskDelay(pdMS_TO_TICKS(750));
-    stack_monitor_record(NULL);
-    muse_restart(MUSE_RESTART_OTA);
+    result = OTA_RESULT_APPLIED;
+    snprintf(msg, sizeof(msg), "applied");
 
 done:
+    if (writing) esp_ota_abort(update);
+    if (client) esp_http_client_cleanup(client);
+    free(buf);
+    if (result == OTA_RESULT_FAILED) ESP_LOGE(TAG, "%s, from %s", msg, from);
+    emit(ctx, result, msg, offered, running);
+    if (result == OTA_RESULT_APPLIED) {
+        // Let any status notification flush before the reboot tears down the
+        // link. The slot's claim (ota_claim) isn't given back: the restart ends it.
+        vTaskDelay(pdMS_TO_TICKS(750));
+        stack_monitor_record(NULL);
+        muse_restart(MUSE_RESTART_OTA);
+    }
     ota_release(OTA_OWNER_WIFI);   // a failed or skipped download: the slot is free again
     free(ctx->url);
     free(ctx);
@@ -581,8 +674,27 @@ done:
     vTaskDelete(NULL);
 }
 
+// A URL that isn't https://: refused at once, nothing downloaded.
+static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
+    if (!url || !*url || is_https(url)) return false;
+    char target[128];
+    ota_url_for_log(url, target, sizeof(target));
+    ESP_LOGW(TAG, "OTA refused: the URL isn't https://, from %s", target);
+    if (cb) {
+        ota_event_t ev = {
+            .result = OTA_RESULT_REFUSED,
+            .detail = "refused: the URL must be https://",
+            .new_version = NULL,
+            .running_version = esp_app_get_description()->version,
+        };
+        cb(&ev, user);
+    }
+    return true;
+}
+
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     if (refuse_by_policy(url, cb, user)) return;
+    if (refuse_unless_https(url, cb, user)) return;
     ota_ctx_t *ctx = url && *url ? calloc(1, sizeof(*ctx)) : NULL;
     if (ctx) {
         ctx->url = strdup(url);

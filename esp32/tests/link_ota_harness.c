@@ -48,12 +48,11 @@ static void on_result(const ota_event_t *event, void *user) {
                     && CONFIG_HOMEHUB_OTA_ENABLED)
 /* A Home Link build: ota.c reads the download's first bytes for the device model check too. */
 #define IMAGE_HEAD (SAME_BOARD || (!CONFIG_MUSE_GADGET_BLE_AUDIO && CONFIG_HOMEHUB_OTA_ENABLED))
-/* The test sends real image heads (a board description) to a Home Link build: LINK_MODEL_TEST,
- * with this build's model in muse_image_id.c (MUSE_DEVICE_MODEL_HASH). */
+/* The test sends image heads with this build's model to a Home Link build: LINK_MODEL_TEST,
+ * with the model in muse_image_id.c (MUSE_DEVICE_MODEL_HASH). */
 #ifndef LINK_MODEL_TEST
 #define LINK_MODEL_TEST 0
 #endif
-#define STREAMS (SAME_BOARD || LINK_MODEL_TEST)
 
 #if CONFIG_HOMEHUB_OTA_ENABLED || VIBE_MODE_BUILD
 #include "esp_ota_ops.h"
@@ -104,7 +103,10 @@ esp_err_t esp_ota_get_state_partition(const esp_partition_t *partition,
 #endif
 
 #if CONFIG_HOMEHUB_OTA_ENABLED
-#include "esp_https_ota.h"
+#include <stdlib.h>
+#include <strings.h>
+#include "esp_http_client.h"
+#include "esp_timer.h"
 #include "freertos/task.h"
 #include "stack_monitor.h"
 
@@ -139,7 +141,9 @@ void *esp_crt_bundle_attach;
 static esp_app_desc_t incoming = { .version = "1.0.1" };
 static TaskFunction_t pending_task;
 static void *pending_arg;
-static int starts, downloads, finishes, aborts, reboots;
+/* What a download did: requests opened, OTA writes begun, finished (esp_ota_end)
+ * and aborted, boot partitions set, restarts, HTTP clients cleaned up. */
+static int opens, begins, finishes, aborts, boots, reboots, cleanups;
 static esp_err_t finish_result;
 
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
@@ -158,38 +162,24 @@ void esp_restart(void) { reboots++; }
 void stack_monitor_record(stack_monitor_t *state) { (void)state; }
 const char *esp_err_to_name(esp_err_t err) { (void)err; return "fake error"; }
 
-#if IMAGE_HEAD
-/* The HTTP client's side: the event handler esp_https_ota hands it, which
- * sees each response body's bytes (HTTP_EVENT_ON_DATA) as they're read. */
-static esp_http_client_event_cb_t http_cb;
-static void *http_user;
-static int http_status;
-int esp_http_client_get_status_code(esp_http_client_handle_t client) {
-    (void)client;
-    return http_status;
-}
-#endif
-#if STREAMS
-static uint8_t streamed[1024];   /* the image's first 1 KB, as get_img_desc reads it */
-static bool redirect_first;      /* a 302 with a body before the image */
-static const uint8_t *image_model;   /* the board description's device model (8 bytes), or none */
-static void http_event(esp_http_client_event_id_t id, const void *data, int len) {
-    esp_http_client_event_t ev = { .event_id = id, .user_data = http_user,
-                                   .data = (void *)data, .data_len = len };
-    http_cb(&ev);
-}
+/* The clock, moved on by the server's waits. */
+static int64_t now_us = 1000000;
+int64_t esp_timer_get_time(void) { return now_us; }
 
-/* The image the server sends: a header naming `chip`, incoming's
- * description (version, ELF SHA-256) and a board description, or none. */
+/* The image the server sends: a header naming `chip`, incoming's description
+ * (version, ELF SHA-256) and a board description, or none; then filler. */
+#define IMAGE_BYTES 5000
+static uint8_t image[IMAGE_BYTES];
+static const uint8_t *image_model;   /* the board description's device model (8 bytes), or none */
 static void make_image(uint16_t chip, const char *product, const char *board, uint8_t flags) {
-    memset(streamed, 0x5a, sizeof(streamed));
-    streamed[0] = 0xE9;
-    streamed[12] = (uint8_t)chip;
-    streamed[13] = (uint8_t)(chip >> 8);
+    memset(image, 0x5a, sizeof(image));
+    image[0] = 0xE9;
+    image[12] = (uint8_t)chip;
+    image[13] = (uint8_t)(chip >> 8);
     const uint32_t app_magic = 0xABCD5432u;
-    memcpy(streamed + 32, &app_magic, 4);
-    memcpy(streamed + 32 + 16, incoming.version, sizeof(incoming.version));
-    memcpy(streamed + 32 + 144, incoming.app_elf_sha256, sizeof(incoming.app_elf_sha256));
+    memcpy(image + 32, &app_magic, 4);
+    memcpy(image + 32 + 16, incoming.version, sizeof(incoming.version));
+    memcpy(image + 32 + 144, incoming.app_elf_sha256, sizeof(incoming.app_elf_sha256));
     if (product) {
         muse_board_desc_t d = { .magic = MUSE_BOARD_DESC_MAGIC, .layout = 1, .flags = flags, .chip_id = chip };
         snprintf(d.product_code, sizeof(d.product_code), "%s", product);
@@ -198,90 +188,203 @@ static void make_image(uint16_t chip, const char *product, const char *board, ui
             d.flags |= MUSE_BOARD_DESC_F_MODEL;
             memcpy(d.model_hash, image_model, sizeof(d.model_hash));
         }
-        memcpy(streamed + MUSE_IMAGE_BOARD_DESC_OFFSET, &d, sizeof(d));
+        memcpy(image + MUSE_IMAGE_BOARD_DESC_OFFSET, &d, sizeof(d));
     }
 }
+/* This build's own image: this board's on the same-board opt-in, else one
+ * without a board description (an older build's), which a Home Link build takes. */
+static void make_own_image(void) {
+#if SAME_BOARD
+    make_image(9, "W175", "waveshare_s3_175c", 3);
+#else
+    make_image(9, NULL, NULL, 0);
 #endif
+}
 
-static const char *expected_url = "https://example.com/update.bin";
+/* The server: one answer per request, in order. */
+typedef struct {
+    int status;
+    const char *location;   /* a redirect's target */
+    bool stalls;            /* the body stops coming after stall_at bytes */
+    size_t stall_at;
+    bool trickles;          /* a byte every TRICKLE_US */
+} answer_t;
+#define TRICKLE_US (9 * 1000000LL)
+#define MAX_ANSWERS 8
+static answer_t answers[MAX_ANSWERS];
+static int answer_count, answer_next;
+static char opened[MAX_ANSWERS][128];   /* each request's URL */
+/* The client refuses a redirect from https to anything else, as ESP-IDF
+ * v6.0.3's does; false models one that follows it. */
+static bool client_refuses_downgrade = true;
+static void serve(answer_t a) {
+    assert(answer_count < MAX_ANSWERS);
+    answers[answer_count++] = a;
+}
 
-esp_err_t esp_https_ota_begin(const esp_https_ota_config_t *config,
-                             esp_https_ota_handle_t *handle) {
-    assert(strcmp(config->http_config->url, expected_url) == 0);
-#if IMAGE_HEAD
-    http_cb = config->http_config->event_handler;
-    http_user = config->http_config->user_data;
-    assert(http_cb && http_user);
-#endif
-    starts++;
-    *handle = &incoming;
+struct fake_esp_http_client {
+    char url[128];
+    int timeout_ms;
+    esp_http_client_event_cb_t handler;
+    void *user;
+    const answer_t *answer;
+    size_t sent;
+    bool open;
+};
+
+static void http_event(esp_http_client_handle_t c, esp_http_client_event_id_t id, const void *data, int len) {
+    esp_http_client_event_t ev = { .event_id = id, .user_data = c->user, .data = (void *)data,
+                                   .data_len = len, .client = c };
+    if (c->handler) c->handler(&ev);
+}
+
+esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config) {
+    assert(config->disable_auto_redirect && config->timeout_ms > 0);
+    esp_http_client_handle_t c = calloc(1, sizeof(*c));
+    assert(c);
+    snprintf(c->url, sizeof(c->url), "%s", config->url);
+    c->timeout_ms = config->timeout_ms;
+    c->handler = config->event_handler;
+    c->user = config->user_data;
+    return c;
+}
+esp_err_t esp_http_client_open(esp_http_client_handle_t c, int write_len) {
+    assert(write_len == 0 && !c->open && answer_next < answer_count);
+    snprintf(opened[answer_next], sizeof(opened[0]), "%s", c->url);
+    c->answer = &answers[answer_next++];
+    c->sent = 0;
+    c->open = true;
+    opens++;
+    http_event(c, HTTP_EVENT_HEADERS_SENT, NULL, 0);
+    return ESP_OK;
+}
+int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
+    assert(c->open);
+    return c->answer->status == 200 ? IMAGE_BYTES : 0;
+}
+int esp_http_client_get_status_code(esp_http_client_handle_t c) {
+    return c->answer ? c->answer->status : 0;
+}
+esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
+    assert(c->open && c->answer->location);
+    if (client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
+        && strncasecmp(c->answer->location, "https://", 8) != 0) {
+        return ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
+    }
+    snprintf(c->url, sizeof(c->url), "%s", c->answer->location);
+    return ESP_OK;
+}
+esp_err_t esp_http_client_get_url(esp_http_client_handle_t c, char *url, int len) {
+    snprintf(url, (size_t)len, "%s", c->url);
+    return ESP_OK;
+}
+esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t c, int timeout_ms) {
+    assert(timeout_ms > 0);
+    c->timeout_ms = timeout_ms;
+    return ESP_OK;
+}
+/* Like the real client: keeps reading until it has `len` bytes or the body
+ * ends, raising an event after each socket read (which may change the
+ * timeout), and stops at a socket read that times out: with what it has, or
+ * -ESP_ERR_HTTP_EAGAIN if nothing. */
+int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
+    const answer_t *a = c->answer;
+    assert(c->open && a->status == 200 && len > 0);
+    int got = 0;
+    while (got < len && c->sent < IMAGE_BYTES) {
+        int64_t wait_us = (int64_t)c->timeout_ms * 1000;
+        if ((a->stalls && c->sent >= a->stall_at) || (a->trickles && wait_us < TRICKLE_US)) {
+            now_us += wait_us;
+            return got ? got : -ESP_ERR_HTTP_EAGAIN;
+        }
+        size_t n = IMAGE_BYTES - c->sent;
+        if ((size_t)(len - got) < n) n = (size_t)(len - got);
+        if (a->stalls && a->stall_at - c->sent < n) n = a->stall_at - c->sent;
+        if (a->trickles) {
+            now_us += TRICKLE_US;
+            n = 1;
+        }
+        memcpy(buffer + got, image + c->sent, n);
+        c->sent += n;
+        got += (int)n;
+        http_event(c, HTTP_EVENT_ON_DATA, buffer + got - n, (int)n);
+    }
+    return got;
+}
+bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c) {
+    return c->sent == IMAGE_BYTES;
+}
+esp_err_t esp_http_client_close(esp_http_client_handle_t c) {
+    c->open = false;
+    return ESP_OK;
+}
+esp_err_t esp_http_client_cleanup(esp_http_client_handle_t c) {
+    cleanups++;
+    free(c);
     return ESP_OK;
 }
 
-esp_err_t esp_https_ota_get_img_desc(esp_https_ota_handle_t handle,
-                                    esp_app_desc_t *desc) {
-    assert(handle == &incoming);
-#if STREAMS
-    if (redirect_first) {   /* its body is not the image's */
-        http_status = 302;
-        http_event(HTTP_EVENT_HEADERS_SENT, NULL, 0);
-        static const uint8_t page[400] = { 0xE9 };
-        http_event(HTTP_EVENT_ON_DATA, page, sizeof(page));
-    }
-    http_status = 200;
-    http_event(HTTP_EVENT_HEADERS_SENT, NULL, 0);
-    for (int off = 0; off < (int)sizeof(streamed); off += 150) {   /* in pieces, as TLS reads come */
-        int n = (int)sizeof(streamed) - off < 150 ? (int)sizeof(streamed) - off : 150;
-        http_event(HTTP_EVENT_ON_DATA, streamed + off, n);
-    }
-#endif
-    *desc = incoming;
+/* Flash: esp_ota_write must be handed the image, in order. */
+static size_t written;
+static bool write_fails, boot_fails;
+esp_err_t esp_ota_begin(const esp_partition_t *partition, size_t image_size, esp_ota_handle_t *out_handle) {
+    assert(partition == esp_ota_get_next_update_partition(NULL) && image_size == OTA_WITH_SEQUENTIAL_WRITES);
+    begins++;
+    written = 0;
+    *out_handle = 7;
     return ESP_OK;
 }
-
-esp_err_t esp_https_ota_perform(esp_https_ota_handle_t handle) {
-    assert(handle == &incoming);
-    downloads++;
+esp_err_t esp_ota_write(esp_ota_handle_t handle, const void *data, size_t size) {
+    assert(handle == 7 && written + size <= IMAGE_BYTES && memcmp(data, image + written, size) == 0);
+    if (write_fails) return ESP_FAIL;
+    written += size;
     return ESP_OK;
 }
-
-bool esp_https_ota_is_complete_data_received(esp_https_ota_handle_t handle) {
-    assert(handle == &incoming);
-    return true;
-}
-
-esp_err_t esp_https_ota_finish(esp_https_ota_handle_t handle) {
-    assert(handle == &incoming);
+esp_err_t esp_ota_end(esp_ota_handle_t handle) {
+    assert(handle == 7 && written == IMAGE_BYTES);
     finishes++;
     return finish_result;
 }
-
-esp_err_t esp_https_ota_abort(esp_https_ota_handle_t handle) {
-    assert(handle == &incoming);
+esp_err_t esp_ota_abort(esp_ota_handle_t handle) {
+    assert(handle == 7);
     aborts++;
     return ESP_OK;
+}
+esp_err_t esp_ota_set_boot_partition(const esp_partition_t *partition) {
+    assert(partition == esp_ota_get_next_update_partition(NULL));
+    boots++;
+    return boot_fails ? ESP_FAIL : ESP_OK;
+}
+
+static const char *expected_url = "https://example.com/update.bin";
+
+/* One download, from the answers queued with serve(); how it ended. It
+ * always reports once and frees the update slot (a restart would end an
+ * installed one's). */
+static ota_result_t run(const char *url, bool force) {
+    record[0] = '\0';
+    opens = begins = finishes = aborts = boots = reboots = cleanups = callbacks = 0;
+    ota_start(url, force, on_result, &callbacks);
+    if (pending_task) {
+        TaskFunction_t task = pending_task;
+        pending_task = NULL;
+        task(pending_arg);
+        assert(cleanups == 1);
+    }
+    answer_count = answer_next = 0;
+    assert(callbacks == 1 && ota_owner() == OTA_OWNER_NONE);
+    return last_result;
 }
 
 static void attempt(const char *version, bool force, ota_result_t expected) {
     snprintf(incoming.version, sizeof(incoming.version), "%s", version);
-#if SAME_BOARD
-    make_image(9, "W175", "waveshare_s3_175c", 3);   /* this board's */
-#endif
-    record[0] = '\0';
-    starts = downloads = finishes = aborts = reboots = callbacks = 0;
-    ota_start("https://example.com/update.bin", force, on_result, &callbacks);
-    assert(callbacks == 0);
-    assert(pending_task);
-    TaskFunction_t task = pending_task;
-    pending_task = NULL;
-    task(pending_arg);
-    assert(callbacks == 1);
-    assert(last_result == expected);
-    assert(starts == 1);
-    assert(downloads == (expected != OTA_RESULT_SKIPPED));
-    assert(finishes == (expected != OTA_RESULT_SKIPPED));
-    assert(aborts == (expected == OTA_RESULT_SKIPPED));
-    assert(reboots == (expected == OTA_RESULT_APPLIED));
+    make_own_image();
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, force) == expected);
+    assert(opens == 1);
+    bool wrote = expected != OTA_RESULT_SKIPPED;
+    assert(begins == wrote && finishes == wrote && aborts == 0);
+    assert(boots == (expected == OTA_RESULT_APPLIED) && reboots == (expected == OTA_RESULT_APPLIED));
     /* Only an applied update leaves a record, naming its partition and image. */
     assert((record[0] != '\0') == (expected == OTA_RESULT_APPLIED));
 }
@@ -305,15 +408,27 @@ static void check_record(void) {
     memset(running.app_elf_sha256, 0, sizeof(running.app_elf_sha256));
     running_part = &ota_0;
 
-    /* No record, no install: finish() never switches the boot partition. */
+    /* A write that fails: dropped, nothing recorded. */
+    write_fails = true;
+    make_own_image();
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED && strstr(last_detail, "write failed"));
+    assert(begins == 1 && aborts == 1 && finishes == 0 && boots == 0 && record[0] == '\0');
+    write_fails = false;
+    /* Verified but not made the boot image: the record is forgotten. */
+    boot_fails = true;
+    make_own_image();
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED && strstr(last_detail, "verify/finish failed"));
+    assert(finishes == 1 && boots == 1 && aborts == 0 && reboots == 0 && record[0] == '\0');
+    boot_fails = false;
+
+    /* No record, no install: the boot partition is never switched. */
     record_set_fails = true;
-    starts = downloads = finishes = aborts = reboots = callbacks = 0;
-    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
-    TaskFunction_t task = pending_task;
-    pending_task = NULL;
-    task(pending_arg);
-    assert(callbacks == 1 && last_result == OTA_RESULT_FAILED);
-    assert(finishes == 0 && aborts == 1 && reboots == 0);
+    make_own_image();
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(begins == 1 && finishes == 0 && aborts == 1 && boots == 0 && reboots == 0);
     record_set_fails = false;
 }
 
@@ -322,7 +437,7 @@ static void check_claim(void) {
     assert(ota_owner() == OTA_OWNER_NONE);
     assert(ota_claim(OTA_OWNER_BLE) && ota_claim(OTA_OWNER_BLE));   /* its holder may claim again */
     callbacks = 0;
-    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    ota_start(expected_url, false, on_result, &callbacks);
     assert(!pending_task);   /* refused at once: no download task, nothing queued */
     assert(callbacks == 1 && last_result == OTA_RESULT_FAILED);
     assert(strstr(last_detail, "busy"));
@@ -331,23 +446,93 @@ static void check_claim(void) {
     ota_release(OTA_OWNER_BLE);
     /* A download holds it until it ends; the Bluetooth update is refused meanwhile. */
     snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    make_own_image();
+    serve((answer_t){ .status = 200 });
     finish_result = ESP_FAIL;
     callbacks = 0;
-    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    ota_start(expected_url, false, on_result, &callbacks);
     assert(pending_task && ota_owner() == OTA_OWNER_WIFI);
     assert(!ota_claim(OTA_OWNER_BLE));
     TaskFunction_t task = pending_task;
     pending_task = NULL;
     /* A second Wi-Fi OTA meanwhile: refused at once, the first keeps the slot. */
-    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    ota_start(expected_url, false, on_result, &callbacks);
     assert(!pending_task && callbacks == 1 && last_result == OTA_RESULT_FAILED && strstr(last_detail, "busy"));
     assert(ota_owner() == OTA_OWNER_WIFI);
     callbacks = 0;
     task(pending_arg);   /* fails: the slot is free again */
+    answer_count = answer_next = 0;
     assert(callbacks == 1 && last_result == OTA_RESULT_FAILED);
     assert(ota_owner() == OTA_OWNER_NONE && ota_claim(OTA_OWNER_BLE));
     ota_release(OTA_OWNER_BLE);
     finish_result = ESP_OK;
+}
+
+/* Every Wi-Fi OTA downloads over https, through every redirect. */
+static void check_https_only(void) {
+    /* A URL that isn't https://: refused at once, no task, nothing downloaded. */
+    static const char *const plain[] = {
+        "http://user:pw@ota.example.com:8080/fw/update.bin?sig=secret-token-value#frag",
+        "HTTP://example.com/update.bin", "ftp://example.com/update.bin", "example.com/update.bin",
+        "https:/example.com/update.bin",
+    };
+    for (unsigned i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) {
+        assert(run(plain[i], false) == OTA_RESULT_REFUSED);
+        assert(strcmp(last_detail, "refused: the URL must be https://") == 0);
+        assert(opens == 0);
+    }
+    /* A redirect off https, refused by the HTTP client or followed by one that
+     * doesn't: never opened, nothing written. */
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    for (int follows = 0; follows <= 1; follows++) {
+        client_refuses_downgrade = !follows;
+        make_own_image();
+        serve((answer_t){ .status = 302, .location = "http://cdn.example.com/update.bin" });
+        serve((answer_t){ .status = 200 });
+        assert(run(expected_url, false) == OTA_RESULT_REFUSED);
+        assert(strcmp(last_detail, "refused: a redirect left https") == 0);
+        assert(opens == 1 && begins == 0 && record[0] == '\0');
+    }
+    client_refuses_downgrade = true;
+    /* Redirects that stay on https install. */
+    make_own_image();
+    serve((answer_t){ .status = 302, .location = "HTTPS://cdn.example.com/a" });
+    serve((answer_t){ .status = 307, .location = "https://cdn.example.com/update.bin" });
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == OTA_RESULT_APPLIED);
+    assert(opens == 3 && strcmp(opened[2], "https://cdn.example.com/update.bin") == 0);
+    assert(begins == 1 && reboots == 1);
+    /* Five redirects are followed, not a sixth. */
+    for (int i = 0; i < 6; i++) serve((answer_t){ .status = 302, .location = "https://cdn.example.com/next" });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "server answered HTTP 302") == 0 && opens == 6 && begins == 0);
+}
+
+/* A server that answers and then stops sending, or trickles, never holds the
+ * update slot: the download is given up and reported, the slot is free again,
+ * and nothing it sent is installed. */
+static void check_stalls(void) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    make_own_image();
+    /* 200, then nothing. */
+    int64_t start = now_us;
+    serve((answer_t){ .status = 200, .stalls = true, .stall_at = 0 });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "download stalled: no data for 30 s") == 0);
+    assert(begins == 0 && reboots == 0);
+    assert(now_us - start <= 40 * 1000000LL);   /* the stall limit and one read's wait */
+    /* Partway through the image: what was written is dropped. */
+    serve((answer_t){ .status = 200, .stalls = true, .stall_at = 3000 });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "download stalled: no data for 30 s") == 0);
+    assert(begins == 1 && aborts == 1 && finishes == 0 && boots == 0 && reboots == 0 && record[0] == '\0');
+    /* A byte every 9 s, each inside one read's wait, runs into the deadline. */
+    start = now_us;
+    serve((answer_t){ .status = 200, .trickles = true });
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "download took longer than 10 min") == 0);
+    assert(begins == 0 && reboots == 0);
+    assert(now_us - start <= (10 * 60 + 10) * 1000000LL);   /* not one read's wait past it */
 }
 #endif
 
@@ -385,26 +570,21 @@ static void check_vibe_mode(void) {
 #endif
 }
 
-#if STREAMS
+#if SAME_BOARD || LINK_MODEL_TEST
 /* One attempt with a real image head (the same-board opt-in, or a Home Link
- * build's model check): the check runs before esp_https_ota_perform
- * (esp_ota_begin and the first write), so a refused image never reaches flash. */
+ * build's model check): the check runs before esp_ota_begin and the first
+ * write, so a refused image never reaches flash. */
+static bool redirect_first;   /* an https redirect before the image */
 static void same_board_attempt(uint16_t chip, const char *product, const char *board, uint8_t flags,
                                ota_result_t expected, const char *detail) {
     snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
     memset(incoming.app_elf_sha256, 0x3c, sizeof(incoming.app_elf_sha256));
     make_image(chip, product, board, flags);
-    record[0] = '\0';
-    starts = downloads = finishes = aborts = reboots = callbacks = 0;
-    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
-    assert(pending_task);
-    TaskFunction_t task = pending_task;
-    pending_task = NULL;
-    task(pending_arg);
-    assert(callbacks == 1 && last_result == expected);
-    assert(starts == 1);
-    assert(downloads == (expected == OTA_RESULT_APPLIED));   /* no esp_ota_begin, no write */
-    assert(aborts == (expected != OTA_RESULT_APPLIED));
+    if (redirect_first) serve((answer_t){ .status = 302, .location = "https://cdn.example.com/update.bin" });
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == expected);
+    assert(begins == (expected == OTA_RESULT_APPLIED));   /* no esp_ota_begin, no write */
+    assert(aborts == 0);
     assert(reboots == (expected == OTA_RESULT_APPLIED));
     if (detail) {
         assert(strstr(last_detail, detail));
@@ -425,21 +605,11 @@ static void check_same_board(void) {
     same_board_attempt(9, NULL, NULL, 0, OTA_RESULT_REFUSED, "no board description");
     same_board_attempt(9, "W175", "waveshare_s3_175c", 1, OTA_RESULT_REFUSED, "no Bluetooth update");
     same_board_attempt(9, "W175", "waveshare_s3_175c", 3, OTA_RESULT_APPLIED, NULL);
-    /* A redirect's body before the image's doesn't count as the image. */
+    /* After a redirect, the image is checked the same way. */
     redirect_first = true;
     same_board_attempt(9, "W175", "waveshare_s3_175c", 3, OTA_RESULT_APPLIED, NULL);
     same_board_attempt(23, "", "none", 0, OTA_RESULT_REFUSED, "another chip");
     redirect_first = false;
-    /* What the client delivered must be what ESP-IDF read: else refused. */
-    make_image(9, "W175", "waveshare_s3_175c", 3);
-    streamed[32 + 144] ^= 1;
-    record[0] = '\0';
-    starts = downloads = finishes = aborts = reboots = callbacks = 0;
-    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
-    TaskFunction_t task = pending_task;
-    pending_task = NULL;
-    task(pending_arg);
-    assert(callbacks == 1 && last_result == OTA_RESULT_REFUSED && downloads == 0 && aborts == 1);
 }
 #endif
 
@@ -459,7 +629,7 @@ static void check_link_model(void) {
     image_model = NULL;
     same_board_attempt(9, "", "none", 0, OTA_RESULT_APPLIED, NULL);     /* no model: an older image */
     same_board_attempt(9, NULL, NULL, 0, OTA_RESULT_APPLIED, NULL);     /* no board description at all */
-    /* A redirect's body before the image's doesn't count as the image. */
+    /* After a redirect, the image is checked the same way. */
     redirect_first = true;
     image_model = other_model;
     same_board_attempt(9, "", "none", MUSE_BOARD_DESC_F_MODEL, OTA_RESULT_REFUSED, "another device model");
@@ -478,7 +648,7 @@ int main(void) {
     assert(callbacks == 1 && last_result == OTA_RESULT_UNSUPPORTED);
     assert(strstr(last_detail, "unsupported"));
 #if CONFIG_HOMEHUB_OTA_ENABLED
-    assert(!pending_task && starts == 0 && ota_owner() == OTA_OWNER_NONE);
+    assert(!pending_task && opens == 0 && ota_owner() == OTA_OWNER_NONE);
 #endif
     ota_start("https://example.com/update.bin", false, NULL, NULL);
     puts("OTA harness passed");
@@ -501,6 +671,8 @@ int main(void) {
     attempt("1.2.0+g1234abcd", false, OTA_RESULT_SKIPPED);   /* the same image */
     attempt("1000.0.0", false, OTA_RESULT_APPLIED);
     attempt("1.0.1", true, OTA_RESULT_APPLIED);
+    check_https_only();
+    check_stalls();
     check_record();
     check_claim();
     finish_result = ESP_FAIL;
