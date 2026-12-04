@@ -152,6 +152,13 @@ static int staging(void) {
     g_ota_result = OTA_RESULT_APPLIED;
     provision("pw", "https://fw.example/device.bin", NULL);
     EXPECT(has("drop") && !has("put_back"), "an image installed at once keeps it too");
+    // An image no newer than the running one: the next round goes on with
+    // the network, as before.
+    reset();
+    g_ota_result = OTA_RESULT_SKIPPED;
+    provision("pw", "https://fw.example/device.bin", NULL);
+    EXPECT(has("status:ota_skipped") && has("drop") && !has("put_back") && has("ungate"),
+           "an update skipped as current keeps the network");
     // One that can't start its update (Wi-Fi gone before it could) puts it back.
     reset();
     g_connected = false;

@@ -2796,10 +2796,10 @@ static void on_get_device_info(void) {
 static void ble_ota_status(const ota_event_t *ev, void *user) {
     uint32_t session_generation = (uint32_t)(uintptr_t)user;
     // A setup's update: an image that installs joins the network the setup
-    // saved; one that doesn't (a download that failed, an OTA task that
-    // couldn't start) leaves the saved networks as they were, before the
-    // phone hears of it.
-    if (ev->result == OTA_RESULT_APPLIED) {
+    // saved, and one already current (skipped) goes on with it as before;
+    // one that fails (a download or check, an OTA task that couldn't start)
+    // leaves the saved networks as they were, before the phone hears of it.
+    if (ev->result == OTA_RESULT_APPLIED || ev->result == OTA_RESULT_SKIPPED) {
         wifi_known_drop(s_ota_wifi_before);
         s_ota_wifi_before = NULL;
     } else {
