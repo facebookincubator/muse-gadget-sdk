@@ -904,8 +904,10 @@ time.
   such as a call's backed-up replies). Hotspots and carrier NATs can forget a
   quiet connection between the 20 s keepalives; the session used to keep using
   it until a send timed out or 60 s passed, and failed the turn. A picker answer
-  isn't sent on the replacement: what Muse said meanwhile never arrived, so
-  the question says to check the Muse app, as after any lost connection.
+  isn't sent if the question changed during the check: the phone answered it,
+  or the connection was replaced (what Muse said meanwhile never arrived, so
+  the question says to check the Muse app, as after any lost connection). A
+  hang-up while the session connects or checks places no call.
 
 ## Video from a phone
 

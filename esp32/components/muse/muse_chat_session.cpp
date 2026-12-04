@@ -226,7 +226,6 @@ struct conn_t {
 
 static conn_t s_conn;
 static bool s_connected;
-static uint32_t s_connections;     /* connections made: a changed count means s_conn was replaced */
 static muse_hatch_vm_t s_vm;       /* cached per-VM credentials */
 static bool s_vm_direct;           /* s_vm.vm_token is the device token itself */
 /* How to authenticate on s_vm: a keyed device's VM gets the device-key
@@ -1262,7 +1261,6 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     c.next_id = 1;
     c.last_rx_us = c.last_ping_us = c.last_use_us = now_us();
     s_connected = true;
-    s_connections++;
     if (!open_subscription()) {
         strlcpy(err, "Subscribe failed", err_cap);
         return false;
@@ -3262,16 +3260,17 @@ static void handle(const cmd_t &cmd)
             xQueueSend(s_events, &ev, 0);
             break;
         }
-        uint32_t connection = s_connections;
         if (!turn_start(cmd.gen, false)) {
             muse_options_result(s_option_send->generation, MUSE_OPTIONS_STALE, false, "Reconnect and continue in the Muse app.");
             break;
         }
-        if (s_connections != connection) {
-            /* The connection was gone and was replaced: what Muse said meanwhile
-             * never arrived, so the answer isn't sent, as after any lost connection. */
-            muse_options_result(s_option_send->generation, MUSE_OPTIONS_UNCERTAIN, false,
-                                "Check the Muse app before answering again.");
+        muse_options_t now;
+        if (!muse_options_snapshot(&now) || now.generation != s_option_send->generation ||
+            now.status != MUSE_OPTIONS_SENDING) {
+            /* While turn_start() checked the connection, the question changed: the
+             * phone answered it, or the connection was gone and was replaced (what
+             * Muse said meanwhile never arrived; muse_options_disconnected() said
+             * to check the Muse app). Its state says so; the answer isn't sent. */
             ev_t ev = {};
             ev.type = MUSE_HATCH_EV_ERROR;
             ev.gen = cmd.gen;
