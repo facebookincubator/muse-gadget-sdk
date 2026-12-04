@@ -1699,6 +1699,11 @@ void mgds_nudge(mgds_t *t)
 	nudge_flush(t);
 }
 
+bool mgds_clear_owed(const mgds_t *t)
+{
+	return clr_taken(t) || t->state == S_CLEAR_WAIT || t->state == S_CLEARING;
+}
+
 void mgds_clear_done(mgds_t *t, bool erased)
 {
 	if (t->state == S_CLEAR_WAIT) {

@@ -38,7 +38,6 @@ import json
 import os
 import queue
 import random
-import re
 import shlex
 import shutil
 import struct
@@ -48,11 +47,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-
-try:
-    import kconfiglib
-except ImportError:
-    kconfiglib = None
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components" / "muse_gadget_ble"
@@ -1689,33 +1683,6 @@ class ConfirmedAtHealthy(unittest.TestCase):
         run = app[app.index("run_ble_standalone(void) {"):]
         run = run[:run.index("bool setup_complete")]
         self.assertLess(run.index("#if CONFIG_MUSE_GADGET_BLE_SMP"), run.index("esp_ota_mark_app_valid_cancel_rollback"))
-
-
-@unittest.skipIf(kconfiglib is None, "ESP-IDF's esp-idf-kconfig package is required")
-class SmpBoardsTest(unittest.TestCase):
-    """The real MUSE_GADGET_BLE_SMP stanza, its board symbols stubbed."""
-
-    def smp(self, board: str, enable: bool) -> str:
-        source = (ROOT / "components/muse_gadget_ble/Kconfig").read_text()
-        match = re.search(r"(?ms)^    config MUSE_GADGET_BLE_SMP\n.*?(?=^    (?:config|choice|menu|endmenu)|\Z)",
-                          source)
-        self.assertIsNotNone(match)
-        external = ("MUSE_GADGET_BLE_AUDIO", "MUSE_BOARD_ESP_MOSAICO", "MUSE_BOARD_WXM_WG1200", "MUSE_BOARD_OTHER")
-        text = 'mainmenu "BLE update boards"\n' + "".join('config %s\n    bool "%s"\n' % (n, n) for n in external)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "Kconfig"
-            path.write_text(text + match.group())
-            config = kconfiglib.Kconfig(str(path), warn=False)
-            config.syms["MUSE_GADGET_BLE_AUDIO"].set_value(2)
-            config.syms[board].set_value(2)
-            if enable:
-                config.syms["MUSE_GADGET_BLE_SMP"].set_value(2)
-            return config.syms["MUSE_GADGET_BLE_SMP"].str_value
-
-    def test_the_wg1200_never_updates_into_weatherxms_slot(self) -> None:
-        # From the WG1200's ota_1 the next update slot is stock WeatherXM's ota_0.
-        self.assertEqual(self.smp("MUSE_BOARD_WXM_WG1200", enable=True), "n")
-        self.assertEqual(self.smp("MUSE_BOARD_OTHER", enable=False), "y")
 
 
 if __name__ == "__main__":

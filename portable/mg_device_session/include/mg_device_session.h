@@ -630,6 +630,10 @@ bool mgds_busy(const mgds_t *t); /* owes frames, holds storage or deferred work 
  * (return MGDS_CLEAR_PENDING and start that erase after it), and a setup commit waits for it too (else the old erase
  * wipes the new pair). Call it from the context that calls mgds_rx() / mgds_poll(). */
 void mgds_clear_done(mgds_t *t, bool erased);
+/* A sealed clear was taken and its answer hasn't gone out yet: waiting for what goes out before it, for the erase, or
+ * part way out (the stack refusing it). False once it's out or the session ended. A board that restarts after the
+ * clear waits for this. */
+bool mgds_clear_owed(const mgds_t *t);
 /* The keepalive (mgcommands.h, Credit): one credit for what the device owes (messages it took whole
  * whose credit the stack had no buffer for; a message still arriving earns none until its end), or [session, credit,
  * 0] when it owes none, on a session the client reported open (state open, after the hello and credentials). Credit

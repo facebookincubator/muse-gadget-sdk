@@ -139,7 +139,7 @@ cJSON *wg1200_weather_sensors_command(void);
  * Not a Muse command: switching takes the gadget off Muse until someone
  * switches it back, so only the device itself does it.
  */
-cJSON *wg1200_boot_weatherxm_command(void);
+cJSON *wg1200_boot_weatherxm_command(const cJSON *params);
 
 #ifdef __cplusplus
 }

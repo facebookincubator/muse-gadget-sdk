@@ -90,9 +90,8 @@ in [`wxm_boot_mgr.c`](../components/muse/wxm_boot_mgr.c)) to an isolated 64 KB
 Never run `idf.py flash` or `erase-flash` on a production WG1200: `idf.py flash`
 targets `bootloader` (`0x0`) and `factory` (`0x20000`). Both
 `tools/muse/board.sh flash wg1200` and `tools/wg1200_dualboot.sh install` write
-only `0x00C000`, `0x013000` and `0x820000`, and Muse's over-the-air updates are
-off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` and BLE's `CONFIG_MUSE_GADGET_BLE_SMP`
-are unavailable).
+only `0x00C000`, `0x013000` and `0x820000`, and Muse's over-the-air update is
+off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable).
 
 ## Build and flash
 

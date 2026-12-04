@@ -208,6 +208,7 @@ static void ctlq_reset(mg_ctlq_t *q)
 {
     q->used = 0;
     q->n = 0;
+    q->mtu_wait = false;
 }
 
 static size_t ctlq_head_len(const mg_ctlq_t *q)
@@ -231,12 +232,23 @@ static bool ctlq_flush(mg_proto_t *p)
     while (q->n) {
         size_t len = ctlq_head_len(q);
         if (len > link_max(p)) {
-            return false;   /* waits whole for the MTU exchange */
-        }
-        if (!raw(p, MG_CH_CONTROL, q->buf + 2, len)) {
+            /* Waits whole for the MTU exchange, MG_CTLQ_MTU_WAIT_MS at most: on a link that never raises it the
+             * replies that can't fit are dropped (counted), so those after them still go. */
+            uint32_t t = now_ms(p);
+            if (!q->mtu_wait) {
+                q->mtu_wait = true;
+                q->mtu_since = t;
+            }
+            if (t - q->mtu_since < MG_CTLQ_MTU_WAIT_MS) {
+                return false;
+            }
+            q->dropped++;   /* (mtu_wait stays: the over-long ones right behind it go the same way) */
+        } else if (!raw(p, MG_CH_CONTROL, q->buf + 2, len)) {
             return false;
+        } else {
+            p->ctl_sent++;
+            q->mtu_wait = false;
         }
-        p->ctl_sent++;
         q->used = (uint16_t)(q->used - (2 + len));
         memmove(q->buf, q->buf + 2 + len, q->used);
         q->n--;
@@ -251,11 +263,13 @@ static bool ctlq_room(const mg_ctlq_t *q, unsigned recs, size_t bytes)
 }
 
 /* An in-line command's answer (p->inl) the outbox can't take now, or any reply while such answers wait: kept, in
- * order (inlq). The last place is for a throughput report, the answer a client waits for. */
+ * order (inlq). The last place is for a throughput report, the answer a client waits for, and the one before it for
+ * in-line answers: other replies never take those. */
 static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     bool report = n == MG_TP_REPORT_LEN && d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test;
-    if (p->inlq.n >= MG_INLQ_MAX - !report || n > MG_INLQ_MSG) {
+    unsigned places = report ? MG_INLQ_MAX : p->inl ? MG_INLQ_MAX - 1 : MG_INLQ_MAX - 2;
+    if (p->inlq.n >= places || n > MG_INLQ_MSG) {
         p->inlq.dropped++;   /* never expected */
         return false;
     }
@@ -269,13 +283,13 @@ static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
 static bool inlq_out(mg_proto_t *p);
 static bool outbox_put(mg_proto_t *p, const uint8_t *d, size_t n);
 
-/* A reply, in order: behind the in-line answers kept for room, whoever sends it. */
+/* A reply, in order: behind the in-line answers kept for room, whoever sends it (one sent while they drain too). */
 static bool send_control(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     if (!p->connected) {
         return false;
     }
-    if (p->inlq.n && !inlq_out(p)) {
+    if ((p->inlq.n || p->inlq.draining) && !inlq_out(p)) {
         return inl_keep(p, d, n);   /* behind the in-line answers still kept */
     }
     return outbox_put(p, d, n);
@@ -355,18 +369,28 @@ static bool send_data(mg_proto_t *p, const uint8_t *d, size_t n)
     return raw(p, MG_CH_DATA, d, n);
 }
 
-/* The kept in-line answers into the outbox, in order, as it has room. True when none is left. */
+/* The kept in-line answers into the outbox, in order, as it has room. True when none is left. Sending can send
+ * more (the proof answer's timeout ends streams, whose stops are replies): those join the kept answers' tail, so
+ * they go after them and a drain never runs inside a drain. */
 static bool inlq_out(mg_proto_t *p)
 {
+    if (p->inlq.draining) {
+        return false;
+    }
+    p->inlq.draining = true;
     ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
     while (p->inlq.n && p->connected && ctlq_room(&p->ctlq, 1, p->inlq.len[p->inlq.head])) {
+        uint8_t m[MG_INLQ_MSG];
+        size_t len = p->inlq.len[p->inlq.head];
+        memcpy(m, p->inlq.msg[p->inlq.head], len);
+        p->inlq.head = (uint8_t)((p->inlq.head + 1) % MG_INLQ_MAX);   /* off before it goes, as cmdq_run */
+        p->inlq.n--;
         bool inl = p->inl;
         p->inl = false;
-        outbox_put(p, p->inlq.msg[p->inlq.head], p->inlq.len[p->inlq.head]);
+        outbox_put(p, m, len);
         p->inl = inl;
-        p->inlq.head = (uint8_t)((p->inlq.head + 1) % MG_INLQ_MAX);
-        p->inlq.n--;
     }
+    p->inlq.draining = false;
     return !p->inlq.n;
 }
 
@@ -487,14 +511,17 @@ static bool cmd_never_held(const uint8_t *d, size_t n)
     return d[0] == mg_command_token_proof || d[0] == mg_command_session || mg_proto_host_command(d, n);
 }
 
-/* One waiting command, as it arrived. */
+/* One waiting command, as it arrived; or a refusal: d[0] its command byte, answered busy in its turn. */
 struct mg_cmd {
     mg_cmd_t *next;
     uint32_t seq;                /* its arrival (in_seq) */
     uint16_t len;
+    bool refused;
     uint8_t d[];
 };
-_Static_assert(MG_CMDQ_BYTES <= UINT16_MAX && MG_CMDQ_BYTES / sizeof(mg_cmd_t) <= UINT8_MAX,
+#define MG_CMDQ_REFUSAL_COST (sizeof(mg_cmd_t) + 1)
+_Static_assert(MG_CMDQ_BYTES + MG_CMDQ_REFUSALS * MG_CMDQ_REFUSAL_COST <= UINT16_MAX &&
+                   MG_CMDQ_BYTES / sizeof(mg_cmd_t) + MG_CMDQ_REFUSALS <= UINT8_MAX,
                "mg_cmdq_t.used and .n hold a full queue");
 
 static void cmd_free(mg_cmd_t *c)
@@ -514,6 +541,7 @@ static void cmdq_reset(mg_proto_t *p)
     q->tail = NULL;
     q->used = 0;
     q->n = 0;
+    q->refusals = 0;
 }
 
 /* Runs the commands that waited, in order, while the reply outbox and the kept in-line answers are empty. */
@@ -534,7 +562,12 @@ static void cmdq_run(mg_proto_t *p)
         q->n--;
         uint32_t was = p->in_seq;
         p->in_seq = c->seq;   /* as it arrived */
-        command(p, c->d, c->len);
+        if (c->refused) {
+            q->refusals--;
+            send_error(p, c->d[0], mg_error_code_busy);
+        } else {
+            command(p, c->d, c->len);
+        }
         p->in_seq = was;
         cmd_free(c);
     }
@@ -563,15 +596,23 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
         return;
     }
     size_t cost = sizeof(mg_cmd_t) + n;
-    mg_cmd_t *c = cost <= (size_t)(MG_CMDQ_BYTES - q->used) ? malloc(cost) : NULL;
-    if (!c) {
+    mg_cmd_t *c = q->used + cost <= MG_CMDQ_BYTES ? malloc(cost) : NULL;
+    bool refused = !c;
+    if (refused) {
+        /* No room: its busy waits its turn, behind the commands before it (never expected). */
         q->refused++;
-        send_error(p, d[0], mg_error_code_busy);   /* never run ahead of the ones before it (never expected) */
-        return;
+        cost = MG_CMDQ_REFUSAL_COST;
+        c = q->refusals < MG_CMDQ_REFUSALS ? malloc(cost) : NULL;
+        if (!c) {
+            return;   /* past the refusals too: dropped, counted */
+        }
+        q->refusals++;
+        n = 1;
     }
     c->next = NULL;
     c->seq = seq;
     c->len = (uint16_t)n;
+    c->refused = refused;
     memcpy(c->d, d, n);
     if (q->tail) {
         q->tail->next = c;
@@ -3918,7 +3959,8 @@ static void cmd_token_proof(mg_proto_t *p, const uint8_t *a, size_t n)
 
 bool mg_proto_clear_owed(const mg_proto_t *p)
 {
-    return session_supported(p) && mg_session_clear_owed(&p->session);
+    return (session_supported(p) && mg_session_clear_owed(&p->session)) ||
+           (creds_supported(p) && p->creds && mgds_clear_owed(p->creds));
 }
 
 void mg_proto_clear_done(mg_proto_t *p, bool erased)

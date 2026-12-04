@@ -1452,7 +1452,9 @@ its constants.
   MTU - 3 without a word, so `raw()` refuses one (`link_refused`, never
   expected); a reply longer than MTU - 3 (before the exchange the MTU is
   23) waits whole in the outbox, with everything after it in order, until
-  the MTU rises (`held_mtu`); the token proof answer (50 B) likewise. The
+  the MTU rises (`held_mtu`), 5 s at most (`MG_CTLQ_MTU_WAIT_MS`: then it is
+  dropped, counted, and the replies after it go); the token proof answer
+  (50 B) waits for the MTU too. The
   counts (outbox drops, MTU holds, length refusals, commands refused at the
   full command queue, capture controls past the capture outbox, device session
   answers dropped, touch events refused) are on the BLE console's `status`
@@ -1466,9 +1468,10 @@ its constants.
   then every line in order). **Replies never dropped** (mgcommands.h
   ordering; a gadget's mic error under request_status bursts): while the
   outbox holds anything, a client's Control command that answers through it
-  waits as a command (`mg_cmdq_t`, in order, whole at any length; refused busy
-  past 1 KB waiting) and runs once the outbox and the kept in-line answers are
-  empty, so one command's answer always fits; a token proof and the
+  waits as a command (`mg_cmdq_t`, in order, whole at any length; past 1 KB
+  waiting, refused busy in its turn) and runs once the outbox and the kept
+  in-line answers are empty, so one command's answer always fits; a token
+  proof and the
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V
   anchor, a flush, a throughput start or stop), whose answers wait in order

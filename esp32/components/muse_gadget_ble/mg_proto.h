@@ -522,12 +522,15 @@ typedef struct {
  * line; never expected). */
 #define MG_CTLQ_MAX 16
 #define MG_CTLQ_RING 1024
+#define MG_CTLQ_MTU_WAIT_MS 5000   /* a reply longer than MTU - 3 waits this long for the exchange, then is dropped */
 typedef struct {
     uint8_t buf[MG_CTLQ_RING];   /* [uint16_t len LE, len bytes] records, oldest first */
     uint16_t used;               /* bytes of buf in use */
     uint8_t n, most;             /* records waiting; most: the most ever (a bench line) */
     uint16_t most_bytes;         /* the most bytes ever waiting (a bench line) */
-    uint32_t dropped;            /* replies that found no room (never expected) */
+    bool mtu_wait;               /* the head waits for the MTU exchange, since mtu_since */
+    uint32_t mtu_since;
+    uint32_t dropped;            /* replies that found no room, or no MTU exchange in time (never expected) */
     uint32_t held_mtu;           /* replies that waited for the MTU exchange (longer than MTU - 3) */
 } mg_ctlq_t;
 _Static_assert(MG_CTLQ_RING <= UINT16_MAX, "mg_ctlq_t.used is 16-bit");
@@ -560,16 +563,20 @@ typedef struct {
  * the Data writes (mg_proto_host_command): waiting while the Data after them
  * went ahead would undo them. Their answers wait in order in inlq when the
  * outbox is full. A command waits whole, whatever its length (subtitle words
- * run to 480 bytes), each in its own allocation, MG_CMDQ_BYTES in all; one that
- * finds no room is refused busy, never run ahead of the commands before it
- * (counted, never expected). */
+ * run to 480 bytes), each in its own allocation, MG_CMDQ_BYTES in all. One that
+ * finds no room is refused busy in its turn: a small record of it waits in the
+ * queue (MG_CMDQ_REFUSALS of them past MG_CMDQ_BYTES), so its busy goes after
+ * the answers of the commands before it, never ahead. Past those, a command is
+ * dropped unanswered. Both counted, never expected. */
 #define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
-typedef struct mg_cmd mg_cmd_t;  /* one waiting command (mg_proto.c) */
+#define MG_CMDQ_REFUSALS 16
+typedef struct mg_cmd mg_cmd_t;  /* one waiting command, or a refusal (mg_proto.c) */
 typedef struct {
     mg_cmd_t *head, *tail;       /* oldest first */
     uint16_t used;               /* bytes held, bookkeeping included */
-    uint8_t n, most;             /* commands waiting; the most ever (a bench line) */
-    uint32_t refused;            /* commands refused busy for want of room (never expected) */
+    uint8_t n, most;             /* commands and refusals waiting; the most ever (a bench line) */
+    uint8_t refusals;            /* refusals waiting (MG_CMDQ_REFUSALS at most) */
+    uint32_t refused;            /* commands refused busy for want of room, or dropped past the refusals (never expected) */
     bool running;                /* running one now: its own replies don't run the next */
 } mg_cmdq_t;
 
@@ -714,6 +721,7 @@ typedef struct {
      * run's packets wait for them (its change_data_type is one). */
     struct {
         uint8_t n, head;
+        bool draining;           /* inlq_out() running: a reply sent meanwhile joins the tail */
         uint8_t len[MG_INLQ_MAX];
         uint8_t msg[MG_INLQ_MAX][MG_INLQ_MSG];
         uint32_t dropped;        /* more than MG_INLQ_MAX waiting (never expected) */
@@ -869,7 +877,8 @@ bool mg_proto_proof_matched(const mg_proto_t *p);
 /* The erase proof_clear_async started has ended: erased or not (the sealed clear's answer, in either session
  * kind). Under the gadget lock, as mgds_rx()/mgds_poll() are. */
 void mg_proto_clear_done(mg_proto_t *p, bool erased);
-/* The device session still owes a sealed clear's answer (mg_session_clear_owed). */
+/* The device session or the credentials-only session still owes a sealed clear's answer (mg_session_clear_owed,
+ * mgds_clear_owed). */
 bool mg_proto_clear_owed(const mg_proto_t *p);
 /* This connection may change the gadget (power off, the offline queue's erase,
  * a firmware update): not set up (no proof key), or its token proof matched.

@@ -904,6 +904,9 @@ bool mg_session_send(mg_session_t *s, const uint8_t *msg, size_t len)
 
 void mg_session_request(mg_session_t *s, bool open)
 {
+    if (open && clear_taken(s)) {
+        return;   /* the session ends once the clear's answer is out: never ask for an open it would refuse */
+    }
     s->open_request = open ? 1 : 0;
     mg_session_pump(s);
 }

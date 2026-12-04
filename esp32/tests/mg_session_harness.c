@@ -1340,6 +1340,11 @@ static void test_sealed_clear(void)
         CHECK(proto.session.clr_due && proto.session.out_off != 0);
         int states_before = states;
         nnotes = 0;
+        mg_proto_session_request(&proto, true);   /* the gadget's own ask: not for a session that is ending */
+        for (int i = 0; i < nnotes; i++) {
+            CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_open_request));
+        }
+        CHECK(proto.session.open_request != 1);
         state(closes ? mg_session_state_closed : mg_session_state_open, 2);
         CHECK(closes ? states == states_before + 1 && proto.session.out_off == 0
                      : states == states_before && proto.session.out_off != 0);
@@ -2296,6 +2301,28 @@ static void test_creds_sealed_clear(void)
         }
         CHECK(is_clear_answer(0, (uint8_t)erased));
     }
+    /* A stack that refuses the answer past the restart's delay (SETUP_RESTART_DELAY_MS): the clear is owed until
+     * the answer is out, so the board's restart waits for it (mg_ble_proof_clear_owed); then it is not. */
+    async_clear = false;
+    creds_setup(247);
+    prove();
+    s_hello(4096, 4096);
+    for (int i = 0; i < 50 && mg_proto_session_pump(&proto); i++) {
+    }
+    CHECK(!mg_proto_clear_owed(&proto));
+    proof_clears = 0;
+    notify_budget = 0;
+    nnotes = 0;
+    s_clear(0, false);
+    for (int i = 0; i < 20; i++) {
+        now_ms += 100;
+        (void)mg_proto_session_pump(&proto);
+    }
+    CHECK(proof_clears == 1 && nnotes == 0 && mg_proto_clear_owed(&proto));
+    notify_budget = -1;
+    for (int i = 0; i < 50 && mg_proto_session_pump(&proto); i++) {
+    }
+    CHECK(is_clear_answer(0, 1) && !mg_proto_clear_owed(&proto));
     if (!failures) {
         printf("PASS creds sealed clear: declared, the unsealed token_proof clear refused, the answer from the erase\n");
     }

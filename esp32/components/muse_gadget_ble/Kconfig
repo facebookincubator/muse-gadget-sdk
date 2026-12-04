@@ -383,8 +383,6 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
 
     config MUSE_GADGET_BLE_SMP
         bool "Firmware updates over BLE (MCUmgr SMP)"
-        # The WG1200's next update slot from ota_1 is WeatherXM's ota_0.
-        depends on !MUSE_BOARD_WXM_WG1200
         default y if MUSE_GADGET_BLE_AUDIO && !MUSE_BOARD_ESP_MOSAICO
         default n
         help
@@ -399,8 +397,7 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
             confirm); a test image that never gets there boots the old one
             again. Answers in every mode, SAFE included: it is the BLE
             recovery tier. Needs two OTA slots (partitions_muse*.csv): off
-            on the ESP-Mosaico, which updates through ESP-Iris over USB, and
-            unavailable on the WeatherXM WG1200, whose other slot is WeatherXM's.
+            on the ESP-Mosaico, which updates through ESP-Iris over USB.
             Reads (echo, image state, params) are open. An upload, image
             state write, reset or erase needs no phone or token: a
             connection whose token proof matched, the wired console's
