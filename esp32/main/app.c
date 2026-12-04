@@ -2283,7 +2283,8 @@ static void on_provision(const char *ssid, const char *password,
     if (session_generation == 0) return;
     // The saved networks before this setup saved its own, until it commits.
     wifi_known_list_t *wifi_before = NULL;
-    // Joined a network for this setup, which hasn't committed.
+    // Left the network it was on to join one for this setup, which hasn't
+    // committed (a join leaves it first, whether or not the join holds).
     bool joined = false;
     if (!operation_gate_take(0, "BLE provision")) {
         ble_server_send_pairing_status("error_operation_in_progress", session_generation);
@@ -2363,11 +2364,11 @@ static void on_provision(const char *ssid, const char *password,
         setup_fail_for_session("wifi", "wifi_failed", session_generation);
         goto done;
     }
+    joined = true;
     if (!wifi_mgr_connect(ssid, password, WIFI_CONNECT_TIMEOUT_MS)) {
         setup_fail_for_session("wifi", "wifi_failed", session_generation);
         goto done;
     }
-    joined = true;
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     // The proxy this setup sent, in use from here (wifi_mgr_connect put the
     // saved network's in use). An open network that doesn't reach Muse (a
@@ -2514,10 +2515,11 @@ done:
     // A setup that saved its network and then didn't commit: the saved
     // networks go back to what they were.
     put_back_setup_wifi(&wifi_before);
-    // A set-up gadget whose setup again failed after joining (its old setup
-    // restored) leaves the network it joined for it: Muse's keeper (Link's
-    // heartbeat without the UI) joins the saved ones again, with their own
-    // proxies. (A device not set up was disconnected by the failure's wipe.)
+    // A set-up gadget whose setup again failed once it tried a network (its
+    // old setup restored) leaves that one: Muse's keeper (Link's heartbeat
+    // without the UI) joins the saved ones again, with their own proxies, as
+    // wifi_mgr no longer reconnects. (A device not set up was disconnected by
+    // the failure's wipe.)
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
     if (joined && config_setup_complete()) {
         wifi_mgr_disconnect();

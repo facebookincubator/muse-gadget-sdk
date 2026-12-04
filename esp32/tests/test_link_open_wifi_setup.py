@@ -59,6 +59,7 @@ static void reset(void) {
     g_vm_ok = true;
     g_connected = true;
     g_set_up = false;
+    g_join_ok = true;
     atomic_store(&s_link_wifi_left, false);
     g_remember_ok = true;
     g_network_open = true;
@@ -161,7 +162,15 @@ static int staging(void) {
     g_tokens_ok = false;
     provision("pw", NULL, NULL);
     EXPECT(!has("wifi_disconnect"), "nothing extra for a device not set up");
-    // A join that failed has nothing to leave.
+    // A join that fails left the network it was on all the same (wifi_mgr
+    // leaves it first): the saved ones are joined again.
+    reset();
+    g_set_up = true;
+    g_join_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(has("fail:wifi:wifi_failed") && has("wifi_disconnect") && atomic_load(&s_link_wifi_left),
+           "a wrong password on a re-setup: back to the saved networks");
+    // One refused before any join touched nothing.
     reset();
     g_set_up = true;
     g_network_open = false;

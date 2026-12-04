@@ -111,15 +111,18 @@ static void free_json_text(char *text) {
 static bool load_locked(wifi_known_list_t *list) {
     memset(list, 0, sizeof(*list));
     bool whole = true;
+    bool pass_unknown = false;   // the first network's password couldn't be read
     char ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
     char pass[WIFI_KNOWN_PASS_MAX + 1] = {0};
     char hidden[2] = {0};
-    if (config_get_str(SSID_KEY, ssid, sizeof(ssid)) && ssid[0]) {
+    bool have_first = config_get_str(SSID_KEY, ssid, sizeof(ssid));
+    if (!have_first && config_key_lookup(SSID_KEY) != CONFIG_KEY_NOT_FOUND) whole = false;
+    if (have_first && ssid[0]) {
         if (!config_get_str(PASSWORD_KEY, pass, sizeof(pass))) {
             pass[0] = '\0';
             // None saved is an open network; one there that couldn't be read
             // isn't, and saved back it would make it one.
-            if (config_key_lookup(PASSWORD_KEY) != CONFIG_KEY_NOT_FOUND) whole = false;
+            if (config_key_lookup(PASSWORD_KEY) != CONFIG_KEY_NOT_FOUND) pass_unknown = true;
         }
         append(list, ssid, pass,
                config_get_str(HIDDEN_KEY, hidden, sizeof(hidden))
@@ -173,7 +176,10 @@ static bool load_locked(wifi_known_list_t *list) {
     }
     wipe(json, OTHERS_JSON_MAX);
     free(json);
-    return whole;
+    // Loaded as none, an unread password would pass for an open network's:
+    // its proxy can't be used either way (wifi_known_join_proxy()).
+    if (pass_unknown && list->count) list->nets[0].proxy.type = NETWORK_PROXY_INVALID;
+    return whole && !pass_unknown;
 }
 
 // Writes a value unless NVS already has it; *changed says which.
@@ -257,11 +263,16 @@ static bool save_locked(wifi_known_list_t *list) {
                        || config_key_lookup(PASSWORD_KEY) == CONFIG_KEY_NOT_FOUND;
     bool kind_changes = !stored_read || auth_changed(stored, first->password);
     wipe(stored, sizeof(stored));
+    // Either write failing stops the one after it.
     if ((first->proxy.type == NETWORK_PROXY_OFF || moved || kind_changes)
         && !config_erase_key(PROXY_KEY)) {
-        ok = false;
+        ESP_LOGW(TAG, "saving the Wi-Fi networks failed");
+        return false;
     }
-    if (!put(PASSWORD_KEY, first->password, NULL)) ok = false;
+    if (!put(PASSWORD_KEY, first->password, NULL)) {
+        ESP_LOGW(TAG, "saving the Wi-Fi networks failed");
+        return false;
+    }
     if (first->hidden ? !put(HIDDEN_KEY, "1", NULL)
                       : !config_erase_key(HIDDEN_KEY)) {
         ok = false;

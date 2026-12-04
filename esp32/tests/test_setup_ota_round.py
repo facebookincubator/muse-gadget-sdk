@@ -142,8 +142,9 @@ static void setup_window_lock_give(void) {}
 static void ui_set_status(const char *s) { (void)s; }
 static void ui_set_wifi(const char *s) { (void)s; }
 void led_status_set_state(led_state_t s) { (void)s; }
+static bool g_join_ok = true;
 static bool wifi_mgr_connect(const char *ssid, const char *pw, int timeout) {
-    (void)ssid; (void)pw; (void)timeout; ev("wifi_connect"); return true;
+    (void)ssid; (void)pw; (void)timeout; ev("wifi_connect"); return g_join_ok;
 }
 static bool g_connected = true;   /* Wi-Fi up after the join */
 static bool g_set_up;             /* a set-up gadget set up again: its old setup stays on failure */
@@ -305,6 +306,7 @@ static void reset(bool pending) {
     g_vm_ok = true;
     g_connected = true;
     g_set_up = false;
+    g_join_ok = true;
     g_remember_ok = true;
     g_network_open = true;
     atomic_store(&s_ota_pending_verify, pending);
