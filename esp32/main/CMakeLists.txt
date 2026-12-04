@@ -158,10 +158,13 @@ if(CONFIG_MUSE_ENABLED)
     list(APPEND GADGET_SRCS "muse_glue.c")
 endif()
 
-# First, so its retained record leads RTC no-init memory ahead of ota.c's: an
-# image that a rollback or OTA moves to reads the crash record at that address.
+# Just before ota.c: libmain's objects link in this order (main.c pulls this
+# one in), so ota.c's retained OTA boot request links after the crash record and
+# does not move it. An image that an OTA or rollback moves to reads the record
+# at the address the last one wrote it.
 if(CONFIG_HOMEHUB_ERROR_REPORT)
-    list(PREPEND GADGET_SRCS "error_report.c")
+    list(FIND GADGET_SRCS "ota.c" ota_index)
+    list(INSERT GADGET_SRCS ${ota_index} "error_report.c")
 endif()
 
 if(CONFIG_MUSE_GADGET_BLE_AUDIO)

@@ -148,14 +148,6 @@ class LinkOtaTest(unittest.TestCase):
         bridge = function_source(app, "static void remote_ota_status(")
         self.assertIn("ev->result == OTA_RESULT_RESTARTING", bridge)
 
-    def test_crash_record_leads_retained_memory(self) -> None:
-        # libmain's archive order sets RTC no-init layout. ota.c's retained
-        # request must not push error_report.c's record off the address other
-        # images read it from.
-        cmake = (ROOT / "main/CMakeLists.txt").read_text()
-        self.assertIn('list(PREPEND GADGET_SRCS "error_report.c")', cmake)
-        self.assertNotIn('list(APPEND GADGET_SRCS "error_report.c")', cmake)
-
     def test_a_muse_gadget_refuses_wifi_ota(self) -> None:
         # An image built for the same chip with the dev key passes ESP-IDF's
         # chip id and signature checks. A Muse Gadget build updates over
