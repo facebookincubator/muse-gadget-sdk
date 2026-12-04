@@ -34,7 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 APPS = ROOT / "components/muse_apps/sdk"
 COMPONENT = ROOT / "components/muse_apps"
 EXAMPLES = ["components/muse_apps/sdk/examples/hello.c", "components/muse_apps/sdk/examples/stopwatch.c", "components/muse_apps/sdk/examples/chat.c", "components/muse_apps/sdk/examples/dashboard.c",
-            "components/muse_apps/sdk/examples/canvas_effects.c", "components/muse_apps/sdk/examples/timer.c"]
+            "components/muse_apps/sdk/examples/canvas_effects.c", "components/muse_apps/sdk/examples/timer.c",
+            "components/muse_apps/sdk/examples/orientation_test.c"]
 
 
 def read(path):

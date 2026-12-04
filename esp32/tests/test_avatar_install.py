@@ -538,6 +538,10 @@ class SameConfiguration(unittest.TestCase):
             avatar.build_candidate(str(self.src), "s3", os.path.join(self.tmp, "work"))
         self.assertEqual(self.seen["sdkconfig"], yours)
 
+    def test_echoear_compatibility_aliases_resolve_one_running_profile(self):
+        for name, key in (("Espressif ESP-VoCat v1.2", "esp-vocat-1.2"), ("OSTB EchoEar-2ST", "echoear")):
+            self.assertEqual(avatar.running_board({"board": name}), key)
+
     def test_profile_env_follows_board_sh(self):
         # board.sh's own build directory code, run in bash with every combination of the options it or avatar.py
         # reads (and each one alone at 0 and empty), names the directory build_dir does whenever board.sh builds it.
