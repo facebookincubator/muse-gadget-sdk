@@ -1082,7 +1082,8 @@ static void setup_fail_for_session(const char *stage, const char *status,
     // the old setup comes back, and the device stays set up and connected as
     // it was (protocols/README.md, Gadget setup v2). If the old values can't
     // be put back, it ends up clean, never with parts of two setups.
-    bool restored = config_reprovision_open() && config_reprovision_rollback();
+    bool resetup = config_reprovision_open();
+    bool restored = resetup && config_reprovision_rollback();
     // An owner change marked before a commit that then failed (commit_setup): the owner who keeps the gadget is
     // never wiped by it at the next boot. Not journaled, so the rollback doesn't take it.
     (void)config_erase_key(OWNER_WIPE_KEY);
@@ -1102,7 +1103,7 @@ static void setup_fail_for_session(const char *stage, const char *status,
         session_tokens_release();
     }
 #else
-    bool restored = false;
+    bool resetup = false, restored = false;
 #endif
     if (!restored) {
         ESP_LOGW(TAG, "pairing failed at stage '%s' (%s); wiping partial state for clean re-pair",
@@ -1111,7 +1112,16 @@ static void setup_fail_for_session(const char *stage, const char *status,
     // The operation gate still belongs to this worker, so a replacement
     // request cannot have stored credentials. Roll back this worker's partial
     // state even when its BLE session has already gone away.
+    // A re-setup whose old setup couldn't be put back leaves the gadget with no owner: the last one's things go as
+    // at any unpair, the wipe recorded before the pairing's erase (reset_setup_with_gate_held()). A first setup's
+    // failure had no owner to forget.
+    bool forgot = !resetup || restored || owner_data_forget_making_room(stage, false, false);
     bool cleared = restored || setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI);
+    if (resetup && !restored && cleared) {
+        passcode_forget(stage);
+        forgot = forget_owner_links() && forgot;
+    }
+    cleared = cleared && forgot;   // not all forgotten: reported as a storage error
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
     // Any failure: the servers in RAM are the stored ones again (the old
     // setup's, or the defaults after the wipe).
