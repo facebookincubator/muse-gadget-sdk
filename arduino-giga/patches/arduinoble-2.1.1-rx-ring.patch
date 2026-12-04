@@ -1,0 +1,27 @@
+--- a/src/utility/HCICordioTransport.h
++++ b/src/utility/HCICordioTransport.h
+@@ -26,6 +26,15 @@
+ 
+ #include "HCITransport.h"
+ 
++// Muse GIGA target: the receive ring holds raw controller data until the
++// sketch's next BLE.poll(); handleRxData() drops a whole chunk that does not
++// fit. 256 bytes drop a phone's second full-MTU write when it lands before the
++// next poll. The build sets MG_GIGA_BLE_RX_RING; RingBufferN<N> keeps an
++// element count, so it holds exactly N bytes.
++#ifndef MG_GIGA_BLE_RX_RING
++#define MG_GIGA_BLE_RX_RING 256
++#endif
++
+ class HCICordioTransportClass : public HCITransportInterface {
+ public:
+   HCICordioTransportClass();
+@@ -51,7 +60,7 @@
+ 
+ private:
+   bool _begun;
+-  RingBufferN<256> _rxBuf;
++  RingBufferN<MG_GIGA_BLE_RX_RING> _rxBuf;
+ };
+ 
+ #endif
