@@ -283,14 +283,18 @@ esp_err_t __real_nvs_open_from_partition(const char *part_name,
     return ESP_OK;
 }}
 
+/* Muse's own namespace: none until Muse's first boot here makes it; an owner's wipe erases keys, never it. */
+static bool s_muse_ns = true;
 static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out) {{
-    (void)mode;
     if (!ns || strcmp(ns, "wxm_weather") != 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (!s_muse_ns && mode == NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
+    s_muse_ns = true;
     *out = HANDLE_MUSE_NVS;
     return ESP_OK;
 }}
 
 static void nvs_close(nvs_handle_t h) {{ (void)h; }}
+static esp_err_t nvs_commit(nvs_handle_t h) {{ (void)h; return ESP_OK; }}
 
 static esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out) {{
     if (h == HANDLE_MUSE_NVS && strcmp(key, "region") == 0 && s_muse_has_region) {{
@@ -536,7 +540,8 @@ cJSON *test_run_station_filter(void) {{
     return res;
 }}
 
-cJSON *test_run_factory_nvs_sync(void) {{
+cJSON *test_run_factory_nvs_sync(bool muse_ns) {{
+    s_muse_ns = muse_ns;   /* false: Muse's first boot here */
     memset(&s_state, 0, sizeof(s_state));
     memset(&s_rain_rtc, 0, sizeof(s_rain_rtc));
     s_paired_station_id = 0;
@@ -621,7 +626,7 @@ void test_weather_mark_missing(void);
 void test_boot_configure(bool factory_ok, bool ota0_ok);
 int test_boot_calls(void);
 const char *test_booted_label(void);
-cJSON *test_run_factory_nvs_sync(void);
+cJSON *test_run_factory_nvs_sync(bool muse_ns);
 cJSON *test_run_sx1262_cs_guard(void);
 cJSON *test_run_station_filter(void);
 cJSON *test_run_rain_warm_restart(void);
@@ -705,8 +710,8 @@ int main(int argc, char **argv) {{
         free(s);
         return 0;
     }}
-    if (strcmp(argv[1], "factory_nvs") == 0) {{
-        cJSON *res = test_run_factory_nvs_sync();
+    if (strcmp(argv[1], "factory_nvs") == 0 || strcmp(argv[1], "factory_nvs_later") == 0) {{
+        cJSON *res = test_run_factory_nvs_sync(strcmp(argv[1], "factory_nvs_later") == 0);
         char *out = cJSON_PrintUnformatted(res);
         puts(out ? out : "{{}}");
         free(out);
@@ -1012,6 +1017,14 @@ int main(int argc, char **argv) {{
         self.assertEqual(int(res["paired_station_id"]), 0x1234ABCD)
         self.assertEqual(res["tz_offset_hours"], -5)
         self.assertAlmostEqual(res["daily_rain_mm"], 2.5)
+
+    def test_a_cold_boot_after_an_owner_change_never_takes_back_the_stock_days_rain(self) -> None:
+        # Muse's first boot here seeded its day's rain from stock (above); an owner change erased Muse's copy. A later
+        # cold boot reads stock again for the station's region and pairing, but not the last owner's day.
+        res = self.run_harness("factory_nvs_later")
+        self.assertEqual(res["region"], "US 915 MHz")
+        self.assertEqual(int(res["paired_station_id"]), 0x1234ABCD)
+        self.assertEqual(res["daily_rain_mm"], 0)
 
     def test_neighbor_station_cannot_take_over_before_paired_reports(self) -> None:
         res = self.run_harness("station_filter")

@@ -178,6 +178,8 @@ static bool forget_mark(bool on, bool *no_room) {
     return err == ESP_OK;
 }
 
+// Only NVS saying there's no mark (no namespace, no key) means none: a mark it couldn't read is a wipe owed, so the
+// last owner's apps and files are never shown for a read that failed.
 static bool forget_marked(void) {
     nvs_handle_t h;
     uint8_t v = 0;
@@ -186,10 +188,11 @@ static bool forget_marked(void) {
     while ((err = nvs_open(NVS_SPACE, NVS_READONLY, &h)) == ESP_ERR_NVS_NOT_INITIALIZED) {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    if (err != ESP_OK) return false;   // never marked
-    bool marked = nvs_get_u8(h, NVS_FORGET, &v) == ESP_OK && v;
+    if (err == ESP_ERR_NVS_NOT_FOUND) return false;   // never marked
+    if (err != ESP_OK) return true;
+    err = nvs_get_u8(h, NVS_FORGET, &v);
     nvs_close(h);
-    return marked;
+    return err != ESP_ERR_NVS_NOT_FOUND && (err != ESP_OK || v);
 }
 
 // A partition that's there but didn't mount: whatever it holds is still there.

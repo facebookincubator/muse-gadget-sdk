@@ -244,9 +244,7 @@ int main(int argc,char **argv) {
     s.developer=false;
     assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
     muse_settings_set_developer(true);
-    muse_settings_factory_reset();
-    assert(!muse_settings_developer() && !dev_saved && closes==1);
-    s.developer=false;
-    assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
+    muse_settings_forget_owner();   /* an owner change: off at once; main/owner_data.c erases its record */
+    assert(!muse_settings_developer());
     return 0;
 }
