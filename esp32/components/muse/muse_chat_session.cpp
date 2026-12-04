@@ -1267,9 +1267,12 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     return true;
 }
 
+/* Whether s_conn still answers; if not, it is dropped. Below poll_socket(). */
+static bool connection_answers(void);
+
 static bool ensure_connected(void)
 {
-    if (s_connected) {
+    if (s_connected && connection_answers()) {
         return true;
     }
     if (kNoNet || !muse_hatch_configured() || !muse_wifi_connected()) {
@@ -3093,6 +3096,37 @@ static void drop_connection(const char *why)
         return;
     }
     muse_hatch_report(MUSE_HATCH_UNTESTED, "");
+}
+
+/*
+ * A connection the network forgot while idle (a phone hotspot or carrier NAT
+ * that drops quiet flows, a roam) still looks connected: a turn on it stalls
+ * until a send times out or DEAD_US passes, and fails. Before a turn or a call
+ * uses one that has been silent PROBE_IDLE_US, it's pinged; nothing back within
+ * PROBE_US and it's replaced. The mic fills the turn's backlog meanwhile.
+ */
+#define PROBE_IDLE_US (5 * 1000000LL)
+#define PROBE_US (2 * 1000000LL)
+
+static bool connection_answers(void)
+{
+    int64_t sent = now_us();
+    if (sent - s_conn.last_rx_us < PROBE_IDLE_US) {
+        return true;
+    }
+    s_conn.last_ping_us = sent;
+    bool ok = ws_send_ping(s_conn.tls);
+    while (ok && now_us() - sent < PROBE_US) {
+        ok = poll_socket() && s_connected;
+        if (ok && s_conn.last_rx_us >= sent) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_connected) {
+        drop_connection(ok ? "no answer to a ping" : "receive failed");
+    }
+    return false;
 }
 
 /* A realtime call is starting, running or ending. */

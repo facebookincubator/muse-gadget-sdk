@@ -888,6 +888,21 @@ wakes, if its connection survived. A late reply that arrives during another
 turn follows that turn's usual rules, and only one request is remembered at a
 time.
 
+## Phone hotspots
+
+- Every build caps TCP segments at 1200 bytes (`CONFIG_LWIP_TCP_MSS`,
+  `sdkconfig.defaults`). lwIP sends IPv4 without DF and has no path MTU
+  discovery, so on a path narrower than 1480 bytes (a phone hotspot on an
+  IPv6-only carrier, a VPN) a full-size segment is fragmented. Some networks
+  drop IP fragments, and then uploads stall (`send failed`) while small frames
+  still pass. 1200 fits any such path; `cmake/validate_config.cmake`
+  stops a build whose generated sdkconfig is older.
+- Before a turn or a call uses the voice session after 5 s with nothing
+  received, it pings; nothing back within 2 s and it connects afresh, while the
+  mic fills the turn's backlog. Hotspots and carrier NATs can forget a quiet
+  connection between the 20 s keepalives; the session used to keep using it
+  until a send timed out or 60 s passed, and failed the turn.
+
 ## Video from a phone
 
 `MUSE_VIDEO=1 tools/muse/board.sh build|flash <board>` (overlay
