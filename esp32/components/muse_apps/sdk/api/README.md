@@ -43,9 +43,10 @@ whose immediate-mode canvas and raw VM requests are gone.
 
 1.3 added the `accel` events `tilt_left`, `tilt_right`, `upright` and
 `upside_down`, and the `orientation` device. It also changed `accel` on every
-BMI270 board, the StopWatch included: the pose held when an app opens `accel`
-still sends no event, but if the gadget is at a diagonal then, the first pose
-it settles in now sends one (`face_up` or `face_down` included).
+BMI270 board, the StopWatch included: the pose held when `accel` starts (an
+app's first `dev_open` or `dev_read` of it) still sends no event, but if the
+gadget is at a diagonal then, the first pose it settles in now sends one
+(`face_up` or `face_down` included).
 
 ## Changing the API
 
