@@ -28,7 +28,7 @@ typedef struct {
     uint32_t window[2][32];
     unsigned samples;
     bool calibrated;
-    int64_t baseline_q8[2];
+    uint32_t reference[2], benchmark_min[2], benchmark_max[2];
     uint32_t noise[2];
     two_pad_phase_t phase;
     unsigned origin;
@@ -38,4 +38,4 @@ typedef struct {
 } two_pad_gestures_t;
 
 void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal, const uint32_t raw[2],
-                    int64_t now, bool gap, muse_capacitive_frame_t *out);
+                    const uint32_t benchmark[2], int64_t now, bool gap, muse_capacitive_frame_t *out);

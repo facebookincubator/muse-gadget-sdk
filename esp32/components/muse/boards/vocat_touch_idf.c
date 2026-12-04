@@ -26,9 +26,9 @@
 typedef struct {
     int64_t at_us;
     uint32_t sequence;
-    uint32_t raw[2];
+    uint32_t raw[2], benchmark[2];
 #if CONFIG_MUSE_VOCAT_TOUCH_TRACE
-    uint32_t smooth[2], benchmark[2];
+    uint32_t smooth[2];
 #endif
 } scan_t;
 
@@ -40,7 +40,7 @@ static const gpio_num_t pads[] = {GPIO_NUM_7, GPIO_NUM_6};
 static const two_pad_calibration_t calibration = { .press = {2800, 10500}, .gain = {4900, 15900}, .swipe_travel_pct = 25 };
 static touch_channel_handle_t channel[2];
 static QueueHandle_t scans;
-static int64_t settle_until;
+
 static uint32_t scan_number, last_received;
 static two_pad_gestures_t gestures;
 
@@ -55,10 +55,11 @@ static bool IRAM_ATTR scan_done(touch_sensor_handle_t sensor, const touch_scan_d
         /* S3 touch v2 has one sample configuration. A failed pair still
          * consumes its sequence number so the task sees the discontinuity. */
         if (touch_channel_read_data(channel[i], TOUCH_CHAN_DATA_TYPE_RAW, &scan.raw[i]) != ESP_OK ||
-            !scan.raw[i]) return false;
+            touch_channel_read_data(channel[i], TOUCH_CHAN_DATA_TYPE_BENCHMARK, &scan.benchmark[i]) != ESP_OK)
+            return false;
 #if CONFIG_MUSE_VOCAT_TOUCH_TRACE
         touch_channel_read_data(channel[i], TOUCH_CHAN_DATA_TYPE_SMOOTH, &scan.smooth[i]);
-        touch_channel_read_data(channel[i], TOUCH_CHAN_DATA_TYPE_BENCHMARK, &scan.benchmark[i]);
+
 #endif
     }
     BaseType_t wake = pdFALSE;
@@ -94,7 +95,6 @@ esp_err_t vocat_touch_init(void)
         err = touch_sensor_enable(sensor);
         enabled = err == ESP_OK;
     }
-    settle_until = esp_timer_get_time() + 3500000;
     if (err == ESP_OK) err = touch_sensor_start_continuous_scanning(sensor);
     if (err != ESP_OK) {
         if (enabled) touch_sensor_disable(sensor);
@@ -114,23 +114,27 @@ bool vocat_touch_poll(muse_capacitive_frame_t *frame)
     if (xQueueReceive(scans, &scan, 0) != pdTRUE) return false;
     bool gap = scan.sequence != last_received + 1;
     last_received = scan.sequence;
-    if (scan.at_us < settle_until) {
-        *frame = (muse_capacitive_frame_t){ .at_us = scan.at_us };
-        return true;
-    }
     bool ready = gestures.calibrated;
-    two_pad_update(&gestures, &calibration, scan.raw, scan.at_us, gap, frame);
+    if (scan.raw[0] && scan.raw[1] && scan.benchmark[0] && scan.benchmark[1]) {
+        two_pad_update(&gestures, &calibration, scan.raw, scan.benchmark, scan.at_us, gap, frame);
+    } else {
+        gestures.samples = 0;
+        /* Force a gap on the next valid pair, even across consecutive zeros. */
+        last_received = scan.sequence - 1;
+        *frame = (muse_capacitive_frame_t){ .at_us = scan.at_us, .slider_position = gestures.display_pos,
+            .slider_held = gestures.phase != PAD_IDLE && gestures.phase != PAD_WAIT_LIFT };
+    }
     if (!ready && gestures.calibrated) {
         ESP_LOGI(TAG, "baseline A/B=%ld/%ld noise=%lu/%lu",
-                 (long)(gestures.baseline_q8[0] / 256), (long)(gestures.baseline_q8[1] / 256),
+                 (long)gestures.reference[0], (long)gestures.reference[1],
                  (unsigned long)gestures.noise[0], (unsigned long)gestures.noise[1]);
     }
 #if CONFIG_MUSE_VOCAT_TOUCH_TRACE
     unsigned events = 0;
     for (unsigned i = 0; i < frame->count; i++) events |= 1u << frame->events[i];
-    ESP_LOGI(TAG, "scan %"PRIu32" %"PRId64" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %u %u %u",
+    ESP_LOGI(TAG, "scan %"PRIu32" %"PRId64" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32" %u %u %u %u",
              scan.sequence, scan.at_us, scan.raw[0], scan.raw[1], scan.smooth[0], scan.smooth[1],
-             scan.benchmark[0], scan.benchmark[1], (unsigned)gestures.phase, (unsigned)frame->slider_position, events);
+             scan.benchmark[0], scan.benchmark[1], (unsigned)gestures.phase, (unsigned)frame->slider_position, events, (unsigned)gestures.calibrated);
 #endif
     return true;
 }

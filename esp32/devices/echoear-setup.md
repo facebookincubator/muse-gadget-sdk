@@ -150,13 +150,13 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
   The [Capacitive Touch Test app](../components/muse_apps/sdk/examples/capacitive_touch_test.c)
   shows a dot that follows the estimated position and displays the latest event.
   VoCat reads both pads on one scan. Presses and position follow the raw
-  count's rise above its resting baseline. At boot, after 3.5 seconds of
-  settling, 32 consecutive quiet paired scans establish the per-pad median
-  and noise floor. Keep both pads clear at startup. Idle readings track
-  subsequent drift. Enable `MUSE_VOCAT_TOUCH_TRACE` in a diagnostic build
+  count's rise above its per-pad hardware benchmark. At boot, 32 consecutive
+  quiet paired scans verify benchmark stability and estimate noise. Keep both
+  pads clear at startup. Each contact latches the idle benchmark until lift.
+  Enable `MUSE_VOCAT_TOUCH_TRACE` in a diagnostic build
   to log sequence, microseconds, raw A/B, smoothed A/B, benchmark A/B,
   gesture state, estimated position (0–10000), and an emitted-event bitmask
-  (bits follow the event order above) for scan replay.
+  (bits follow the event order above), and calibration-ready flag for scan replay.
 - **Wake word.** The wake-word build uses the existing “Hey Muse” overlay.
   Check both microphone levels before testing recognition and idle power.
 

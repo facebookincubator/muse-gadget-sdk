@@ -352,10 +352,11 @@ static void dismiss_on_a_touch_board(void) {
 static two_pad_gestures_t gesture;
 static const two_pad_calibration_t cal = { .press = {2800,10500}, .gain = {4900,15900}, .swipe_travel_pct = 25 };
 
+static uint32_t pad_benchmark[2];
 static unsigned scan(int ms, unsigned a, unsigned b, bool gap) {
     clock_us += (int64_t)ms * 1000;
     const uint32_t raw[] = {40000 + a, 50000 + b};
-    two_pad_update(&gesture, &cal, raw, clock_us, gap, &next_frame);
+    two_pad_update(&gesture, &cal, raw, pad_benchmark, clock_us, gap, &next_frame);
     frame_ready = true;
     return poll_capacitive_input();
 }
@@ -365,6 +366,7 @@ static void cap_reset(void) {
     board.app_touch_exit = true;
     board.poll_capacitive_touch = fake_capacitive_touch;
     gesture = (two_pad_gestures_t){0};
+    pad_benchmark[0] = 40000; pad_benchmark[1] = 50000;
     s_capacitive_talk_edges = 0;
     s_capacitive_talk_down = false;
     capacitive_stop(NULL);
@@ -504,13 +506,23 @@ static void vocat_baseline(void) {
     for (unsigned i=0; i<31; ++i) scan(6,0,0,false);
     scan(6,5000,8000,false);
     assert(!gesture.calibrated);
+    pad_benchmark[0] += 45; pad_benchmark[1] += 600;
     for (unsigned i=0; i<31; ++i) scan(6,45,600,false);
     scan(6,45,600,true);
     assert(!gesture.calibrated);
     for (unsigned i=0; i<31; ++i) scan(6,45,600,false);
-    assert(gesture.calibrated && gesture.baseline_q8[1]/256 == 50600);
-    for (unsigned i=0; i<512; ++i) scan(6,60,900,false);
-    assert(gesture.phase == PAD_IDLE && gesture.baseline_q8[1]/256 > 50850);
+    assert(gesture.calibrated && gesture.reference[1] == 50600);
+    pad_benchmark[1] += 300;
+    scan(6,60,900,false);
+    assert(gesture.phase == PAD_IDLE && gesture.reference[1] == 50900);
+    scan(6,5000,900,false);
+    pad_benchmark[0] += 4500;
+    scan(180,5000,900,false);
+    assert(gesture.phase == PAD_BUTTON && gesture.reference[0] == 40045);
+    lift();
+    pad_benchmark[0] = 40000;
+    scan(6,0,900,false);
+    assert(gesture.phase == PAD_IDLE && gesture.reference[0] == 40000);
 }
 
 static void vocat_cap_position(void) {

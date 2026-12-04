@@ -45,7 +45,7 @@ static void learn_baseline(two_pad_gestures_t *s, const two_pad_calibration_t *c
         for (unsigned j = 0; j < 32; ++j) v[j] = difference(v[j], median);
         qsort(v, 32, sizeof(*v), compare_u32);
         s->noise[i] = 1 + 6 * midpoint(v[15], v[16]);
-        s->baseline_q8[i] = (int64_t)median * 256;
+        if (s->benchmark_max[i] - s->benchmark_min[i] > cal->press[i] / 4) return;
     }
     s->calibrated = true;
 }
@@ -58,19 +58,30 @@ static void button_edge(muse_capacitive_frame_t *out, unsigned pad, bool down)
 }
 
 void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal, const uint32_t raw[2],
-                    int64_t now, bool gap, muse_capacitive_frame_t *out)
+                    const uint32_t benchmark[2], int64_t now, bool gap, muse_capacitive_frame_t *out)
 {
     *out = (muse_capacitive_frame_t){ .at_us = now };
     if (!s->calibrated) {
         if (gap) s->samples = 0;
-        for (unsigned i = 0; i < 2; ++i) s->window[i][s->samples] = raw[i];
+        for (unsigned i = 0; i < 2; ++i) {
+            if (!benchmark[i] || difference(raw[i], benchmark[i]) > cal->press[i] / 4) {
+                s->samples = 0;
+                return;
+            }
+            if (!s->samples || benchmark[i] < s->benchmark_min[i]) s->benchmark_min[i] = benchmark[i];
+            if (!s->samples || benchmark[i] > s->benchmark_max[i]) s->benchmark_max[i] = benchmark[i];
+            s->window[i][s->samples] = raw[i];
+            s->reference[i] = benchmark[i];
+        }
         if (++s->samples == 32) learn_baseline(s, cal);
         return;
     }
     uint32_t rise[2], weight[2];
     bool strong = false, visible = false;
     for (unsigned i = 0; i < 2; ++i) {
-        uint32_t base = s->baseline_q8[i] / 256;
+        /* Retain the reference used at onset through the final lift scan. */
+        if (s->phase == PAD_IDLE) s->reference[i] = benchmark[i];
+        uint32_t base = s->reference[i];
         uint32_t delta = raw[i] > base ? raw[i] - base : 0;
         rise[i] = delta > s->noise[i] ? delta - s->noise[i] : 0;
         weight[i] = (uint64_t)rise[i] * 10000 / cal->gain[i];
@@ -87,12 +98,7 @@ void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal, con
         else if (now - s->last_seen_us >= LIFT_DEBOUNCE_US) s->phase = PAD_IDLE;
         return;
     }
-    if (s->phase == PAD_IDLE && !strong) {
-        for (unsigned i = 0; i < 2; ++i) {
-            s->baseline_q8[i] += ((int64_t)raw[i] * 256 - s->baseline_q8[i]) / 128;
-        }
-        return;
-    }
+    if (s->phase == PAD_IDLE && !strong) return;
     if (!visible) {
         if (now - s->last_seen_us < LIFT_DEBOUNCE_US) {
             out->slider_held = true;
