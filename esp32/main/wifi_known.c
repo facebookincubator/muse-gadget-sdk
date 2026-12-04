@@ -381,12 +381,15 @@ bool wifi_known_forget(const char *ssid) {
     return update(edit_forget, ssid);
 }
 
-// Needs nothing read: it works on a list that can't be.
+// Needs nothing read: it works on a list that can't be. (On the heap, as
+// every list here: callers' stacks are small.)
 bool wifi_known_forget_all(void) {
-    wifi_known_list_t none = {0};
+    wifi_known_list_t *none = calloc(1, sizeof(*none));
+    if (!none) return false;
     lock();
-    bool ok = save_locked(&none);
+    bool ok = save_locked(none);
     unlock();
+    free(none);
     return ok;
 }
 
