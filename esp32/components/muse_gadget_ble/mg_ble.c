@@ -2825,7 +2825,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
 #endif
     uint8_t cmd[2];
     uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);   /* its first bytes name it */
-    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_host_command(cmd, cn)) {
+    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_at_write(cmd, cn)) {
         /*
          * change_data_type picks which stream the Data writes after it
          * belong to (video and audio playback interleaved), so it must take
@@ -2843,6 +2843,10 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
          * still sends a send test's packets, the answers kept for room (inlq) and any reply the stack refused.
          * Every Control write carries its arrival (seq): a start the worker runs later leaves a selector sent
          * after it alone. (mg_proto_host_command)
+         *
+         * And a stop_mic: the capture ends when it's written, never queued behind other writes nor lost to a full
+         * worker queue (which drops a write); a start_mic written before it that the worker runs later never runs
+         * (mg_proto, by arrival). (mg_proto_at_write)
          */
         uint16_t n = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, s_rx, sizeof(s_rx), &n) == 0 && n) {
