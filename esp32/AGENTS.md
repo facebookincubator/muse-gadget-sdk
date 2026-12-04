@@ -1470,9 +1470,9 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, in order, whole at any length; past 1 KB
   waiting, refused busy in its turn, except an end: stop_mic, a stream's
-  stop or a call's end is never refused) and runs once the outbox, the kept
-  in-line answers and any owed stream stop (`end_owed_*`: a stop that found
-  no room) are out, so one command's answer always fits; a token
+  stop or a call's end is never refused) and runs once the outbox and the
+  kept in-line answers (where a stream's stop that finds no room also waits,
+  in its turn, never dropped) are out, so one command's answer always fits; a token
   proof and the
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V

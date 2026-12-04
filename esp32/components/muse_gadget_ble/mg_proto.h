@@ -61,6 +61,8 @@ bool mg_tp_account(mg_tp_count_t *c, const uint8_t *buf, size_t len, uint32_t no
 /* [device_action, throughput_test, 0, bytes, packets, ms, gaps]: 19 bytes. */
 #define MG_TP_REPORT_LEN 19
 #define MG_INLQ_MAX 8                   /* in-line answers kept for room, and the replies behind them (inlq) */
+#define MG_INLQ_STOPS 4                 /* places past MG_INLQ_MAX only a stream's stop_streaming takes */
+#define MG_INLQ_SLOTS (MG_INLQ_MAX + MG_INLQ_STOPS)
 #define MG_TP_RUNS 4                    /* throughput runs remembered by arrival (tp.runs) */
 typedef struct {
     uint32_t from, to;                  /* the arrivals of its start and its end (UINT32_MAX: running) */
@@ -662,10 +664,6 @@ typedef struct {
     bool audio_paused;           /* ...and a Live call's reply stream waits for it, its audio kept (mg_proto_play_held) */
     bool turn;                   /* a push-to-talk turn holds the speaker: playback waits, starts are taken */
     uint8_t stops_owed;          /* client stop_streaming answers owed for the playing stream (each answered once) */
-    /* Stream stops sent that found no room (the outbox full and the kept answers' places taken): owed, in
-     * order, before any waiting command runs, until the stack takes them or the link ends. */
-    uint8_t end_owed_audio, end_owed_action;
-    bool end_owed_video;
     bool barge_paused;           /* a talk press's touch-down holds the reply until tap or turn (mg_proto_barge_pause) */
     uint32_t barge_ms;           /* ...since when (MG_PROTO_BARGE_PAUSE_MAX_MS) */
     bool claim_deferred;         /* the turn's claim waits for its release (a held turn, mg_proto_turn_hold) */
@@ -726,14 +724,16 @@ typedef struct {
 
     /* The answers of commands applied in line with the Data (mg_proto_host_command) that found the reply outbox
      * full or these waiting: kept in order until it has room (such a command can't wait in mg_cmdq_t), and any
-     * reply sent meanwhile, behind them (never in their last two places: inl_keep). A send run's packets wait for
-     * them (its change_data_type is one). */
+     * reply sent meanwhile, behind them (never in their last two places: inl_keep). A stream's stop_streaming
+     * that finds no room in the outbox is kept here too, in its turn, in places of its own: the client learns
+     * every end. A send run's packets wait for them (its change_data_type is one). */
     struct {
         uint8_t n, head;
+        uint8_t stops;           /* of n, stream stops (MG_INLQ_STOPS at most) */
         bool draining;           /* inlq_out() running: a reply sent meanwhile joins the tail */
-        uint8_t len[MG_INLQ_MAX];
-        uint8_t msg[MG_INLQ_MAX][MG_INLQ_MSG];
-        uint32_t dropped;        /* more than MG_INLQ_MAX waiting (never expected) */
+        uint8_t len[MG_INLQ_SLOTS];
+        uint8_t msg[MG_INLQ_SLOTS][MG_INLQ_MSG];
+        uint32_t dropped;        /* no place left (never expected) */
     } inlq;
 
     /* What the client's Data writes carry (mg_data_type_t): the stream that's

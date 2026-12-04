@@ -4271,9 +4271,9 @@ static void test_cmdq_full_refusals(void)
         nbusy += note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400");
     }
     CHECK(nbusy == MG_CMDQ_REFUSALS && p.cmdq.n == 0 && p.cmdq.used == 0);
-    /* A stop_mic past the queue's room is never refused: it waits in a reserved place and ends the capture in its
-     * turn. With no place left either, it ends the capture at once, and a start_mic still waiting before it is
-     * refused, never run after it. */
+    /* Ends past the queue's room are never refused: a stop_mic (its trailing bytes ignored) and a haptic stop wait in
+     * reserved places and run in their turn. With no place left, a stop_mic ends the capture at once, and a
+     * start_mic still waiting before it is refused, never run after it. */
     for (int full = 0; full < 2; full++) {
         write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: capturing */
         CHECK(capturing);
@@ -4285,21 +4285,39 @@ static void test_cmdq_full_refusals(void)
         }
         uint32_t r0 = p.cmdq.refused;
         for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
-            mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* until one is refused: full */
+            mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* until one is refused */
         }
+        r0 = p.cmdq.refused;
+        for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+            write_hex(&p, MG_CH_CONTROL, "3f ff");   /* small ones until one is refused: no byte of room left */
+        }
+        CHECK(p.cmdq.refused == r0 + 1);
         for (int k = 0; full && k < MG_CMDQ_REFUSALS; k++) {
             mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* every reserved place taken */
         }
         uint32_t refused = p.cmdq.refused;
-        write_hex(&p, MG_CH_CONTROL, "02");   /* stop_mic */
-        CHECK(full ? !capturing && p.cmdq.refused > refused : capturing && p.cmdq.refused == refused);
+        clear_notes();
+        if (!full) {
+            write_hex(&p, MG_CH_CONTROL, "02 00 00 00 00 00 00 00 00 00");   /* stop_mic, trailing bytes */
+            write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop */
+            CHECK(capturing && p.cmdq.refused == refused);
+        } else {
+            write_hex(&p, MG_CH_CONTROL, "02");   /* stop_mic */
+            CHECK(!capturing && p.cmdq.refused > refused);
+        }
         notify_fails = false;
         for (int i = 0; i < 8; i++) {
             mg_proto_capture_pump(&p);
         }
         CHECK(!capturing && p.cmdq.n == 0);
+        for (int i = 0; i < nnotes; i++) {
+            CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 02 01 0400") && !note_is_quiet(i, MG_CH_CONTROL, "19 1e 01 0400"));
+        }
     }
-
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
+    }
 }
 
 /* A link that ends with replies in the outbox, in-line answers kept and commands waiting: none of it reaches the next
@@ -4389,11 +4407,11 @@ static void test_no_subscription_low_mtu(void)
         mg_proto_capture_pump(&p);
     }
     CHECK(p.ctlq.n > 0 && p.ctlq.dropped == dropped);   /* still waiting for the exchange */
-    for (int i = 0; i < 40 && (p.ctlq.n || p.cmdq.n); i++) {
-        now += MG_CTLQ_MTU_WAIT_MS;
+    now += 200;   /* past the deadline: the capabilities dropped, the command behind them answered */
+    for (int i = 0; i < 4; i++) {
         mg_proto_capture_pump(&p);
     }
-    CHECK(!p.ctlq.n && !p.cmdq.n && p.ctlq.dropped > dropped && p.link_refused == 0);
+    CHECK(!p.ctlq.n && !p.cmdq.n && p.ctlq.dropped == dropped + 1 && p.link_refused == 0);
     for (int i = 0; i < nnotes; i++) {
         CHECK(notes[i].len <= 20);
     }
@@ -8629,21 +8647,22 @@ static void test_proof_timeout_stops(void)
         if (where == 0) {
             uint32_t dropped = p.inlq.dropped;
             write_hex(&p, MG_CH_CONTROL, "08");   /* its drain reaches the timeout; the stack still full */
-            unsigned last = (p.inlq.head + p.inlq.n - 1) % MG_INLQ_MAX;
-            CHECK(p.inlq.n == MG_INLQ_MAX - 1 && p.inlq.len[last] == 5 &&
-                  p.inlq.msg[last][1] == mg_command_change_data_type);
-            CHECK(p.inlq.dropped == dropped + 2 && p.end_owed_audio == 1 && p.end_owed_video);   /* no place: owed */
+            unsigned last = (p.inlq.head + p.inlq.n - 1) % MG_INLQ_SLOTS;
+            CHECK(p.inlq.n == MG_INLQ_MAX - 1 + 2 && p.inlq.stops == 2 && p.inlq.len[last] == 5 &&
+                  p.inlq.msg[last][1] == mg_command_change_data_type);   /* the answer kept, behind both stops */
+            CHECK(p.inlq.dropped == dropped);
             write_hex(&p, MG_CH_CONTROL, "0a");   /* a command meanwhile waits for them */
             cs_slots = 1000, cs_inflight = 0;
             for (int i = 0; i < 8; i++) {
                 mg_proto_capture_pump(&p);
             }
-            int errs = 0, last_err = -1, astop = -1, vstop = -1, status = -1;
+            int errs = 0, last_err = -1, astop = -1, vstop = -1, status = -1, err_before_stops = 0;
             for (int i = 0; i < cs_nctl; i++) {
                 if (cs_ctl[i].len == 5 && cs_ctl[i].m[0] == mg_command_error &&
                     cs_ctl[i].m[1] == mg_command_change_data_type) {
                     errs++;
                     last_err = i;
+                    err_before_stops += astop < 0;
                 }
                 if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_audio &&
                     cs_ctl[i].m[1] == mg_stream_audio_stop_streaming) {
@@ -8657,8 +8676,10 @@ static void test_proof_timeout_stops(void)
                     status = i;   /* request_status' first line */
                 }
             }
-            CHECK(errs == MG_CTLQ_MAX + MG_INLQ_MAX - 1 && astop > last_err && vstop > astop && status > vstop);
-            CHECK(!p.end_owed_audio && !p.end_owed_video && !p.inlq.n && !p.cmdq.n);
+            /* the outbox's 16 and the 6 kept, the stops in their turn, the in-line answer, then the command */
+            CHECK(errs == MG_CTLQ_MAX + MG_INLQ_MAX - 1 && err_before_stops == MG_CTLQ_MAX + MG_INLQ_MAX - 2);
+            CHECK(vstop > astop && last_err > vstop && status > last_err);
+            CHECK(!p.inlq.n && !p.inlq.stops && !p.cmdq.n);
         } else {
             cs_slots = 1000, cs_inflight = 0;   /* the stack takes everything again */
             for (int i = 0; i < 8; i++) {
