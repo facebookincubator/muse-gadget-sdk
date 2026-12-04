@@ -4152,6 +4152,23 @@ static void test_replies_keep_order_behind_kept_answers(void)
         mg_proto_capture_pump(&p);
         mg_proto_disconnect(&p);
     }
+    /* Unsolicited replies never take the kept places in-line answers need: battery reports stop at MG_INLQ_MAX - 2
+     * (the rest counted), and an in-line answer after them is still kept. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    backpressure(&p, 2);
+    ble_control_hex(&p, "08");
+    uint32_t dropped = p.inlq.dropped;
+    for (int i = 0; i < MG_INLQ_MAX; i++) {
+        mg_proto_report_battery(&p);
+    }
+    CHECK(p.inlq.n == MG_INLQ_MAX - 2 && p.inlq.dropped == dropped + 3);
+    ble_control_hex(&p, "08");
+    CHECK(p.inlq.n == MG_INLQ_MAX - 1);
+    notify_fails = false;
+    mg_proto_disconnect(&p);
 
     static const mg_subs_caps_t caps = { .flags = 0x0c, .lines = 2, .chars_per_line = 26, .max_words_bytes = 480 };
     mg_proto_config_t scfg = { .subtitles = &caps };
