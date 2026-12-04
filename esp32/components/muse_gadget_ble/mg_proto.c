@@ -278,6 +278,12 @@ static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
 {
     bool report = n == MG_TP_REPORT_LEN && d[0] == mg_command_device_action && d[1] == mg_device_action_throughput_test;
     bool stop = is_stream_stop(d, n);
+    unsigned tail = (p->inlq.head + p->inlq.n + MG_INLQ_SLOTS - 1) % MG_INLQ_SLOTS;
+    if (stop && p->inlq.n && p->inlq.len[tail] == n && !memcmp(p->inlq.msg[tail], d, n) &&
+        p->inlq.rep[tail] < UINT8_MAX) {
+        p->inlq.rep[tail]++;   /* the same stop again, right behind it: one more copy, no place */
+        return true;
+    }
     unsigned places = report ? MG_INLQ_MAX : p->inl ? MG_INLQ_MAX - 1 : MG_INLQ_MAX - 2;
     if ((stop ? p->inlq.stops >= MG_INLQ_STOPS : (unsigned)(p->inlq.n - p->inlq.stops) >= places) || n > MG_INLQ_MSG) {
         p->inlq.dropped++;   /* never expected */
@@ -286,6 +292,7 @@ static bool inl_keep(mg_proto_t *p, const uint8_t *d, size_t n)
     unsigned i = (p->inlq.head + p->inlq.n) % MG_INLQ_SLOTS;
     memcpy(p->inlq.msg[i], d, n);
     p->inlq.len[i] = (uint8_t)n;
+    p->inlq.rep[i] = 1;
     p->inlq.n++;
     p->inlq.stops += stop;
     return true;
@@ -396,9 +403,13 @@ static bool inlq_out(mg_proto_t *p)
         uint8_t m[MG_INLQ_MSG];
         size_t len = p->inlq.len[p->inlq.head];
         memcpy(m, p->inlq.msg[p->inlq.head], len);
-        p->inlq.head = (uint8_t)((p->inlq.head + 1) % MG_INLQ_SLOTS);   /* off before it goes, as cmdq_run */
-        p->inlq.n--;
-        p->inlq.stops -= is_stream_stop(m, len);
+        if (p->inlq.rep[p->inlq.head] > 1) {
+            p->inlq.rep[p->inlq.head]--;   /* one copy off before it goes */
+        } else {
+            p->inlq.head = (uint8_t)((p->inlq.head + 1) % MG_INLQ_SLOTS);   /* off before it goes, as cmdq_run */
+            p->inlq.n--;
+            p->inlq.stops -= is_stream_stop(m, len);
+        }
         outbox_put(p, m, len);
     }
     p->inl = inl;
@@ -532,33 +543,31 @@ struct mg_cmd {
     bool reserved;               /* in one of the MG_CMDQ_REFUSALS places (a refusal, or an end past the room) */
     uint8_t d[];
 };
-/* A command that ends what the client started (refused, it would leave that running): the bytes its handler reads,
- * the rest ignored as every receiver ignores them (mgcommands.h); 0 for any other, or one its handler refuses. */
-static size_t cmd_end_len(const uint8_t *d, size_t n)
+#define MG_CMDQ_END_MAX 16   /* an end that long waits whole in a reserved place; one longer is any command */
+
+/* A command that ends what the client started (a stream, a haptic pattern, a call): refused for room, it would leave
+ * that running, so it waits whole in a reserved place instead. Its own handler still parses it. (stop_mic never
+ * waits: command_in_order.) */
+static bool cmd_ends(const uint8_t *d, size_t n)
 {
+    if (n > MG_CMDQ_END_MAX) {
+        return false;
+    }
     switch (d[0]) {
-    case mg_command_stop_mic:
-        return 1;
     case mg_command_stream_audio:
-        return n >= 3 && d[1] == mg_stream_audio_stop_streaming &&
-                       (d[2] == mg_stream_audio_buffer_keep || d[2] == mg_stream_audio_buffer_drop)
-                   ? 3
-                   : 0;
+        return n >= 2 && d[1] == mg_stream_audio_stop_streaming;
     case mg_command_stream_video:
-        return n >= 2 && d[1] == mg_stream_video_stop_streaming ? 2 : 0;
+        return n >= 2 && d[1] == mg_stream_video_stop_streaming;
     case mg_command_device_action:
-        return n >= 3 && d[1] == mg_device_action_haptic_stop ? 3 : 0;
+        return n >= 2 && d[1] == mg_device_action_haptic_stop;
     case mg_command_live_call:
-        if (n < 2 || (d[1] != mg_live_call_state_idle && d[1] != mg_live_call_state_ended &&
-                      d[1] != mg_live_call_state_failed)) {
-            return 0;
-        }
-        return n >= 3 && d[1] == mg_live_call_state_failed ? 3 : 2;   /* (failed: its reason) */
+        return n >= 2 && (d[1] == mg_live_call_state_idle || d[1] == mg_live_call_state_ended ||
+                          d[1] == mg_live_call_state_failed);
     default:
-        return 0;
+        return false;
     }
 }
-#define MG_CMDQ_RESERVED_COST (sizeof(mg_cmd_t) + 3)   /* a refusal (1 byte) or an end (3 at most) */
+#define MG_CMDQ_RESERVED_COST (sizeof(mg_cmd_t) + MG_CMDQ_END_MAX)   /* a refusal (1 byte) or an end */
 _Static_assert(MG_CMDQ_BYTES + MG_CMDQ_REFUSALS * MG_CMDQ_RESERVED_COST <= UINT16_MAX &&
                    MG_CMDQ_BYTES / sizeof(mg_cmd_t) + MG_CMDQ_REFUSALS <= UINT8_MAX,
                "mg_cmdq_t.used and .n hold a full queue");
@@ -636,33 +645,31 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
         command_now(p, d, n, seq, inl);
         return;
     }
+    if (d[0] == mg_command_stop_mic) {
+        /* The mic stops when asked, never behind replies (stop_mic answers nothing): a start_mic still waiting
+         * before it is refused busy in its turn, never run after it. */
+        for (mg_cmd_t *w = q->head; w; w = w->next) {
+            w->refused |= w->d[0] == mg_command_start_mic;
+        }
+        command_now(p, d, n, seq, false);
+        return;
+    }
     size_t cost = sizeof(mg_cmd_t) + n;
     mg_cmd_t *c = q->used + cost <= MG_CMDQ_BYTES ? malloc(cost) : NULL;
     bool reserved = !c, refused = false;
     if (reserved) {
         /* No room (never expected): an end waits whole in a reserved place, anything else's busy waits its turn
          * there, behind the commands before it. */
-        size_t end = cmd_end_len(d, n);
-        bool ends = end != 0;
-        refused = !ends;
-        n = ends ? end : 1;   /* an end keeps what its handler reads; a refusal its command byte */
-        cost = sizeof(mg_cmd_t) + n;
+        refused = !cmd_ends(d, n);
         if (refused) {
             q->refused++;
+            n = 1;   /* a refusal keeps its command byte */
+            cost = sizeof(mg_cmd_t) + n;
         }
         c = q->refusals < MG_CMDQ_REFUSALS ? malloc(cost) : NULL;
         if (!c) {
-            if (ends) {
-                /* No place left: it ends now, and nothing waiting before it may start again what it ended. */
-                for (mg_cmd_t *w = q->head; w; w = w->next) {
-                    if (!w->refused && !cmd_end_len(w->d, w->len)) {
-                        w->refused = true;
-                        q->refused++;
-                    }
-                }
-                command_now(p, d, n, seq, false);
-            }
-            return;   /* (anything else: dropped, counted) */
+            q->refused += !refused;
+            return;   /* no place left either: dropped, counted */
         }
         q->refusals++;
     }
@@ -2456,7 +2463,7 @@ static void flight_check(mg_proto_t *p)
     }
 }
 
-static void send_buffer_update(mg_proto_t *p)
+static bool send_buffer_update(mg_proto_t *p)
 {
     /* Credits, then queued ms (mgcommands.h, A/V sync): the audio held ahead
      * of the speaker, output path included (0xffff unknown). */
@@ -2473,7 +2480,9 @@ static void send_buffer_update(mg_proto_t *p)
         p->update_seq = p->ctl_sent;
         p->update_owed = false;
         flight_sent(p, rx, avail);
+        return true;
     }
+    return false;
 }
 
 static void send_stop(mg_proto_t *p, uint8_t action)
@@ -3549,9 +3558,7 @@ void mg_proto_stream_tick(mg_proto_t *p)
     mg_play_t *pl = p->cfg.play;
     if (p->flush_update_owed && p->connected) {
         /* A flush's update (stream or not: the client asked): first, as the flush's answer. */
-        uint32_t sent = p->ctl_sent;
-        send_buffer_update(p);
-        if (p->ctl_sent != sent) {
+        if (send_buffer_update(p)) {
             p->flush_update_owed = false;   /* sent (a refusal leaves it owed for the next tick) */
         }
     }

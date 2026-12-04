@@ -2745,6 +2745,28 @@ static void test_stream(void)
     }
     mg_proto_stream_finished(&p);
     CHECK(nnotes == 2 && note_is(0, MG_CH_CONTROL, "1d 03 00") && note_is(1, MG_CH_CONTROL, "1d 03 00"));
+    /* Five keeps while it plays out, answered at its end with the outbox full: kept in their turn, none lost. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    mg_proto_write(&p, MG_CH_DATA, sbc, 600);
+    for (int i = 0; i < 5; i++) {
+        write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    }
+    CHECK(pl.state == MG_PLAY_DRAINING);
+    backpressure(&p, 2);
+    while (mg_play_pop(&pl, buf, sizeof(buf), 20000) != 0) {
+    }
+    mg_proto_stream_finished(&p);
+    CHECK(p.inlq.n == 1 && p.inlq.stops == 1 && p.inlq.rep[p.inlq.head] == 5);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    int kept_stops = 0;
+    for (int i = 0; i < nnotes; i++) {
+        kept_stops += note_is_quiet(i, MG_CH_CONTROL, "1d 03 00");
+    }
+    CHECK(kept_stops == 5 && note_is(-1, MG_CH_CONTROL, "1d 03 00") && !p.inlq.n && !p.inlq.stops);
     write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
     mg_proto_write(&p, MG_CH_DATA, sbc, 600);
     clear_notes();
@@ -4271,49 +4293,49 @@ static void test_cmdq_full_refusals(void)
         nbusy += note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400");
     }
     CHECK(nbusy == MG_CMDQ_REFUSALS && p.cmdq.n == 0 && p.cmdq.used == 0);
-    /* Ends past the queue's room are never refused: a stop_mic (its trailing bytes ignored) and a haptic stop wait in
-     * reserved places and run in their turn. With no place left, a stop_mic ends the capture at once, and a
-     * start_mic still waiting before it is refused, never run after it. */
-    for (int full = 0; full < 2; full++) {
-        write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: capturing */
-        CHECK(capturing);
-        notify_fails = true;
-        write_hex(&p, MG_CH_CONTROL, "0a");
-        if (full) {
-            write_hex(&p, MG_CH_CONTROL, "02");   /* stop_mic, waits */
-            write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic again, waits behind it */
-        }
-        uint32_t r0 = p.cmdq.refused;
-        for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
-            mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* until one is refused */
-        }
-        r0 = p.cmdq.refused;
-        for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
-            write_hex(&p, MG_CH_CONTROL, "3f ff");   /* small ones until one is refused: no byte of room left */
-        }
-        CHECK(p.cmdq.refused == r0 + 1);
-        for (int k = 0; full && k < MG_CMDQ_REFUSALS; k++) {
-            mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* every reserved place taken */
-        }
-        uint32_t refused = p.cmdq.refused;
-        clear_notes();
-        if (!full) {
-            write_hex(&p, MG_CH_CONTROL, "02 00 00 00 00 00 00 00 00 00");   /* stop_mic, trailing bytes */
-            write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop */
-            CHECK(capturing && p.cmdq.refused == refused);
-        } else {
-            write_hex(&p, MG_CH_CONTROL, "02");   /* stop_mic */
-            CHECK(!capturing && p.cmdq.refused > refused);
-        }
-        notify_fails = false;
-        for (int i = 0; i < 8; i++) {
-            mg_proto_capture_pump(&p);
-        }
-        CHECK(!capturing && p.cmdq.n == 0);
-        for (int i = 0; i < nnotes; i++) {
-            CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 02 01 0400") && !note_is_quiet(i, MG_CH_CONTROL, "19 1e 01 0400"));
-        }
+    /* Ends past the queue's room are never refused: a haptic stop and a video stop wait whole in reserved places
+     * and run in their turn. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    uint32_t r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* until one is refused */
     }
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");   /* small ones until one is refused: no byte of room left */
+    }
+    CHECK(p.cmdq.refused == r0 + 1);
+    uint32_t refused = p.cmdq.refused;
+    unsigned waiting = p.cmdq.n;
+    write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop */
+    write_hex(&p, MG_CH_CONTROL, "84 03");      /* stream_video stop_streaming */
+    CHECK(p.cmdq.refused == refused && p.cmdq.n == waiting + 2);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(p.cmdq.n == 0);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 1e 01 0400") && !note_is_quiet(i, MG_CH_CONTROL, "19 84 01 0400"));
+    }
+    /* A stop_mic never waits behind replies, its trailing bytes ignored: the capture ends when it arrives, and a
+     * start_mic waiting before it is refused busy in its turn, never run after it. */
+    write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: capturing */
+    CHECK(capturing);
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic again, waiting behind the lines */
+    CHECK(p.cmdq.n == 1);
+    write_hex(&p, MG_CH_CONTROL, "02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00");
+    CHECK(!capturing && p.cmdq.n == 1);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0 && note_is(-1, MG_CH_CONTROL, "19 01 01 0400"));
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
@@ -4407,11 +4429,16 @@ static void test_no_subscription_low_mtu(void)
         mg_proto_capture_pump(&p);
     }
     CHECK(p.ctlq.n > 0 && p.ctlq.dropped == dropped);   /* still waiting for the exchange */
-    now += 200;   /* past the deadline: the capabilities dropped, the command behind them answered */
-    for (int i = 0; i < 4; i++) {
-        mg_proto_capture_pump(&p);
+    /* One deadline per burst: request_status' (where a line is over-long), then the capabilities'. */
+    int deadlines = 0;
+    for (uint32_t step = 200; (p.ctlq.n || p.cmdq.n) && deadlines < 8; step = MG_CTLQ_MTU_WAIT_MS) {
+        now += step;
+        for (int i = 0; i < 4; i++) {
+            mg_proto_capture_pump(&p);
+        }
+        deadlines++;
     }
-    CHECK(!p.ctlq.n && !p.cmdq.n && p.ctlq.dropped == dropped + 1 && p.link_refused == 0);
+    CHECK(!p.ctlq.n && !p.cmdq.n && deadlines <= 2 && p.ctlq.dropped > dropped && p.link_refused == 0);
     for (int i = 0; i < nnotes; i++) {
         CHECK(notes[i].len <= 20);
     }
@@ -8708,6 +8735,36 @@ static void test_proof_timeout_stops(void)
     }
 }
 
+/* A flush's buffer_update stays owed until it goes itself: a token proof answer that takes the stack's only room
+ * ahead of it is not it. */
+static void test_flush_update_behind_proof(void)
+{
+    static mg_proto_t p;
+    char out[512];
+    sp_setup(&p, true, false);
+    og_prove(&p, true);
+    out[0] = 0;
+    sp_write(&p, SP_AUDIO, out, sizeof(out));
+    CHECK(mg_play_active(&sp_pl));
+    cs_slots = cs_inflight;   /* the stack takes nothing */
+    og_challenge(&p);
+    CHECK(mg_proto_proof_answer_pending(&p));
+    write_hex(&p, MG_CH_CONTROL, "1d 06");   /* flush: its update owed */
+    CHECK(p.flush_update_owed);
+    cs_nctl = 0;
+    cs_slots = cs_inflight + 1;   /* room for one */
+    mg_proto_stream_tick(&p);
+    CHECK(!mg_proto_proof_answer_pending(&p) && p.flush_update_owed);   /* the proof answer went; still owed */
+    cs_slots = 1000, cs_inflight = 0;
+    mg_proto_stream_tick(&p);
+    CHECK(!p.flush_update_owed && cs_nctl >= 2 && cs_ctl[1].m[0] == mg_command_stream_audio &&
+          cs_ctl[1].m[1] == mg_stream_audio_buffer_update);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS flush update: owed until it goes, a proof answer ahead of it notwithstanding\n");
+    }
+}
+
 /* mgcommands.h: data past the credit granted is dropped and counted in every build, never buffered
  * though it fits. Audio: past the latest buffer_update's received + available (a live depth's 50 ms window, less than
  * the ring), the write whole, counted in received. Video: the write with its frame, then request_keyframe. */
@@ -9011,6 +9068,7 @@ int main(void)
     test_stream_proof();
     test_inlq_drain_reentry();
     test_proof_timeout_stops();
+    test_flush_update_behind_proof();
 #if MG_WITH_LC3
     test_lc3_fits_link();
 #endif

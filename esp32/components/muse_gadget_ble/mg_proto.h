@@ -570,10 +570,10 @@ typedef struct {
  * queue (MG_CMDQ_REFUSALS of them past MG_CMDQ_BYTES), so its busy goes after
  * the answers of the commands before it, never ahead. Past those, a command is
  * dropped unanswered. Both counted, never expected. A command that ends what
- * the client started (stop_mic, a stream's stop, a call's end) is never
- * refused: it waits whole in one of those places, and with none left it runs
- * at once and every command still waiting that isn't an end is refused, so
- * nothing queued before it starts again what it ended. */
+ * the client started (a stream's stop, a haptic stop, a call's end) is not
+ * refused for room: it waits whole in one of those places. A stop_mic never
+ * waits: the capture ends when it arrives, and a start_mic waiting before it
+ * is refused busy in its turn. */
 #define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
 #define MG_CMDQ_REFUSALS 16
 typedef struct mg_cmd mg_cmd_t;  /* one waiting command, or a refusal (mg_proto.c) */
@@ -732,6 +732,7 @@ typedef struct {
         uint8_t stops;           /* of n, stream stops (MG_INLQ_STOPS at most) */
         bool draining;           /* inlq_out() running: a reply sent meanwhile joins the tail */
         uint8_t len[MG_INLQ_SLOTS];
+        uint8_t rep[MG_INLQ_SLOTS];  /* copies of it to send (a stop answered once per client stop: send_stops) */
         uint8_t msg[MG_INLQ_SLOTS][MG_INLQ_MSG];
         uint32_t dropped;        /* no place left (never expected) */
     } inlq;

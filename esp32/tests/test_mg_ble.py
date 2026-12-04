@@ -506,7 +506,8 @@ class MgBleTest(unittest.TestCase):
                              "PASS queues across links: outbox, kept answers and waiting commands end with their link",
                              "PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped",
                              "PASS kept answers drain once: a reply sent meanwhile (a stream's stop at the proof timeout) goes after them",
-                             "PASS proof timeout: the stops it causes are never in line; one busy, ahead of them"):
+                             "PASS proof timeout: the stops it causes are never in line; one busy, ahead of them",
+                             "PASS flush update: owed until it goes, a proof answer ahead of it notwithstanding"):
                     self.assertIn(line, out)
                 # The held live turn: a press in the connect
                 # burst is held, SBC 16 kHz, and goes live once proven and ready; not by +3 s it's a valid
