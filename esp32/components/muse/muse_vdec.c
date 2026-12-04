@@ -53,6 +53,7 @@ struct muse_vdec {
     int same_next;
     const u8 *prev_out;   /* the previous picture h264bsdDecode returned */
     uint32_t prev_seq;
+    bool no_mem;          /* the last decode failed for memory */
 #if CONFIG_MUSE_VIDEO_VP8
     vpx_codec_ctx_t vp8;
     bool vp8_open;
@@ -232,21 +233,34 @@ static bool sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)
     }
     /* h264bsdInitDpb's pictures (no output reordering: the references and the
      * one decoding), h264bsdActivateParamSets' entry and slice group map word
-     * per macroblock, and under 4 KB besides (the parameter sets and their
-     * kept copies, the DPB's lists, the macroblock layer). */
+     * per macroblock, the decoder itself, and under 4 KB besides (the
+     * parameter sets and their kept copies, the DPB's lists, the macroblock
+     * layer). */
     size_t mbs = (size_t)sps.picWidthInMbs * sps.picHeightInMbs;
     size_t pics = (sps.numRefFrames > 1 ? sps.numRefFrames : 1) + 1;
-    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps.picWidthInMbs, sps.picHeightInMbs,
-                                pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) +
-                                    mbs * (sizeof(mbStorage_t) + sizeof(u32)) + 4096 };
+    *out = (muse_vdec_needs_t){ sps.numRefFrames, pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) +
+                                                      mbs * (sizeof(mbStorage_t) + sizeof(u32)) + sizeof(storage_t) +
+                                                      sizeof(struct muse_vdec) + 4096 };
     return true;
+}
+
+static void needs_max(muse_vdec_needs_t *acc, bool *any, const muse_vdec_needs_t *n)
+{
+    acc->refs = *any && acc->refs > n->refs ? acc->refs : n->refs;
+    acc->bytes = *any && acc->bytes > n->bytes ? acc->bytes : n->bytes;
+    *any = true;
 }
 
 bool muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out)
 {
+    bool any = false;
+    muse_vdec_needs_t n;
     /* No start code first: one NAL unit to tinyh264 (muse_vdec_may_realloc). */
     if (len && (len <= 3 || au[0] || au[1] || (au[2] & 0xfe))) {
-        return (au[0] & 0x1f) == NAL_SEQ_PARAM_SET && sps_needs(au, len, out);
+        if ((au[0] & 0x1f) == NAL_SEQ_PARAM_SET && sps_needs(au, len, &n)) {
+            needs_max(out, &any, &n);
+        }
+        return any;
     }
     for (uint32_t i = 0; i + 3 < len; i++) {
         if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
@@ -258,12 +272,14 @@ bool muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out
                 if (end + 2 >= len) {
                     end = len;
                 }
-                return sps_needs(au + i, end - i, out);
+                if (sps_needs(au + i, end - i, &n)) {
+                    needs_max(out, &any, &n);
+                }
             }
             i += 2;
         }
     }
-    return false;
+    return any;
 }
 
 void muse_vdec_close(muse_vdec_t *d)
@@ -421,6 +437,7 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t
      * damaged bytes that parse as one never take over (VIDEO.md, Trust). */
     h264bsdAllowParamSetChange(d->h264, idr);
     u32 rc = h264bsdDecode(d->h264, (u8 *)buf, len, &p, &w, &h);
+    d->no_mem = rc == H264BSD_MEMALLOC_ERROR;
     if (rc == H264BSD_PIC_RDY && p) {
         muse_vcrop_t c = h264_window(d, (int)w, (int)h);
         h264_pic(pic, p, (int)w, (int)h, &c);
@@ -478,8 +495,7 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t
 
 bool muse_vdec_no_memory(const muse_vdec_t *d)
 {
-    (void)d;
-    return false;
+    return d && d->no_mem;
 }
 
 bool muse_vdec_fits(uint8_t codec, int w, int h)

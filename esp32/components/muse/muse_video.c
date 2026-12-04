@@ -173,6 +173,7 @@ typedef struct {
     slot_t *sl;
     uint32_t gen;
     volatile bool ok, got;
+    volatile bool no_mem;              /* no decoder, or its decode failed for memory */
     volatile uint32_t us;              /* its decode time */
     volatile int h;                    /* its picture's rows */
 } band_job_t;
@@ -2847,6 +2848,24 @@ static void on_progress1(void *ctx, const muse_pic_t *pic, int rows)
     sl->rows1 = rows;
 }
 
+/* A decoder couldn't take the memory its stream's sequence parameter set
+ * asks for (a fragmented heap, the stream's own size): every picture would
+ * wait for a keyframe that can't decode either. Ended, and said. */
+static void end_for_memory(void)
+{
+    ESP_LOGE(TAG, "no memory for the decoder at the stream's size: internal %u free, largest %u; PSRAM %u free, "
+             "largest %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(BIG_CAPS),
+             (unsigned)heap_caps_get_largest_free_block(BIG_CAPS));
+    if (s_call) s_call_fail = "Video unavailable: low memory";
+    s_vl.refused = "no memory at the stream's own size";
+    if (s_tp && s_tp->stop) {
+        s_tp->stop();
+    }
+    s_streaming = false;
+}
+
 /*
  * The bottom band: its own decoder, so the two halves of a frame decode at
  * once (each core about half the work). Its picture buffers live until the
@@ -2879,6 +2898,7 @@ static void band_task(void *arg)
             }
         }
         j->ok = j->got = false;
+        j->no_mem = dec == NULL;
         if (dec) {
             muse_vdec_set_progress(dec, on_progress1, j->sl);
             muse_pic_t pic;
@@ -2887,6 +2907,7 @@ static void band_task(void *arg)
             j->us = (uint32_t)(esp_timer_get_time() - t0);
             j->got = rc == MUSE_VDEC_PICTURE;
             j->ok = rc != MUSE_VDEC_ERROR;
+            j->no_mem = !j->ok && muse_vdec_no_memory(dec);
             j->h = j->got ? pic.h : 0;
             if (j->got) {
                 j->sl->p1 = pic;
@@ -3024,7 +3045,7 @@ static void decode_task(void *arg)
     int64_t stat_t = 0;
     uint32_t dec_us_sum = 0, dec_us_max = 0, dec_n = 0, bytes = 0;
     uint32_t avg_ms = 0, rx_last = 0;
-    bool admitted = false;   /* the stream's memory was checked (muse_video_admit.h) */
+    size_t admitted[2] = { 0, 0 };   /* each band's decoder memory admitted for the stream (muse_video_admit.h) */
     for (;;) {
         if (!s_streaming) {
             if (dec) {
@@ -3070,7 +3091,7 @@ static void decode_task(void *arg)
             }
             s_dec_holds = false;
             gen = s_gen;
-            admitted = false;
+            admitted[0] = admitted[1] = 0;
             dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
             if (dec) {
                 muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
@@ -3232,25 +3253,26 @@ static void decode_task(void *arg)
         if (reset) {
             xSemaphoreTake(s_slots, portMAX_DELAY);
         }
-        /* The stream's own sequence parameter sets, one per band: once, before
-         * either band's decoder takes its pictures, whether both fit; and
-         * every time, whether they ask for more references than we keep. */
+        /* The stream's own sequence parameter sets, each band's, before the
+         * decoders see them: whether what they ask beyond what the stream was
+         * admitted for fits, and whether they ask for more references than
+         * the decoders keep. */
         if (reset && s_params.codec == MUSE_VIDEO_CODEC_H264) {
             muse_vadmit_info_t ai;
-            size_t free_now = admitted ? 0 : heap_caps_get_free_size(BIG_CAPS);
+            size_t free_now = heap_caps_get_free_size(BIG_CAPS);
+            bool first = !admitted[0] && !admitted[1];
             muse_vadmit_t v = muse_video_admit(bands == 2 ? s_au + 4 : s_au, len0, bands == 2 ? s_au + 4 + len0 : NULL,
-                                               bands == 2 ? (uint32_t)n - 4 - len0 : 0, VIDEO_MAX_REFS, !admitted,
+                                               bands == 2 ? (uint32_t)n - 4 - len0 : 0, VIDEO_MAX_REFS, admitted,
                                                free_now, VIDEO_RESERVE, &ai);
-            if (v == MUSE_VADMIT_OK && !admitted) {
-                ESP_LOGI(TAG, "stream admitted: %u reference frames, decoders %u B, PSRAM %u B free", ai.refs,
-                         (unsigned)ai.need, (unsigned)free_now);
+            if (v == MUSE_VADMIT_OK && ai.grow) {
+                ESP_LOGI(TAG, "stream %s: %u reference frames, decoders %u B, PSRAM %u B free",
+                         first ? "admitted" : "grows", ai.refs, (unsigned)ai.need, (unsigned)free_now);
             }
-            admitted |= v != MUSE_VADMIT_WAIT;
-            if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) {
+            if ((v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) && gen == s_gen) {
                 bool mem = v == MUSE_VADMIT_MEMORY;
                 if (mem) {
-                    ESP_LOGE(TAG, "stream refused: its decoders need %u B (+%u B reserve), PSRAM %u B free",
-                             (unsigned)ai.need, (unsigned)VIDEO_RESERVE, (unsigned)free_now);
+                    ESP_LOGE(TAG, "stream refused: its decoders need %u B more (+%u B reserve), PSRAM %u B free",
+                             (unsigned)ai.grow, (unsigned)VIDEO_RESERVE, (unsigned)free_now);
                 } else {
                     ESP_LOGE(TAG, "stream refused: %u reference frames, at most %u", ai.refs, (unsigned)VIDEO_MAX_REFS);
                 }
@@ -3262,6 +3284,9 @@ static void decode_task(void *arg)
                     s_tp->stop();
                 }
                 s_streaming = false;
+            }
+            if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) {
+                /* (a frame of a stream already replaced: dropped, the next one opens) */
                 muse_vgate_lost(&gate);
                 s_dropped++;
                 xSemaphoreGive(s_slots);
@@ -3318,18 +3343,8 @@ static void decode_task(void *arg)
         bool got = rc == MUSE_VDEC_PICTURE;
         bool ok = rc != MUSE_VDEC_ERROR;
         int h = got ? pic.h : 0;
-        if (!ok && muse_vdec_no_memory(dec)) {
-            /* The stream's own size (its SPS, an iPhone's padded picture) needs more internal RAM than is
-             * free: every picture would wait for a keyframe that can't decode either. Ended, and said. */
-            ESP_LOGE(TAG, "no memory for the decoder at the stream's size: internal %u free, largest %u",
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-            if (s_call) s_call_fail = "Video unavailable: low memory";
-            s_vl.refused = "no memory at the stream's own size";
-            if (s_tp && s_tp->stop) {
-                s_tp->stop();
-            }
-            s_streaming = false;
+        if (!ok && muse_vdec_no_memory(dec) && gen == s_gen) {
+            end_for_memory();
         }
         if (bands == 2) {
             xSemaphoreTake(s_band_done, portMAX_DELAY);   /* the bottom band */
@@ -3337,6 +3352,9 @@ static void decode_task(void *arg)
             s_band_n++;
             got = got && s_band.got;
             ok = ok && s_band.ok;
+            if (s_band.no_mem && s_streaming && gen == s_gen) {
+                end_for_memory();   /* the bottom band's decoder: no memory for its pictures */
+            }
             if (reset) {
                 xSemaphoreGive(s_slots);
             }
