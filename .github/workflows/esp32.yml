@@ -461,6 +461,12 @@ jobs:
           - board: muse-wxm-wg1200
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200"
+          - board: muse-opengnd-sku01
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-opengnd-sku01"
+          - board: muse-m5stack-stackchan
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stackchan"
           - board: muse-seeed-wio-tracker-l2
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2"

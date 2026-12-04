@@ -327,6 +327,7 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | [Seeed XIAO ESP32-S3 1.47 Touch Display](devices/seeed-xiao-s3-147.md) | UI, USR1 push-to-talk, touch, settings, images; PDM mic, no speaker | `tools/muse/board.sh build xiao147` |
 | M5Stack CoreS3 | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack CoreS3 Lite | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
+| M5Stack Stack-Chan | UI, touch, PWR push-to-talk, settings, images, pan/tilt head and base LEDs | `tools/muse/board.sh build stackchan`, see [setup](devices/m5stack-stackchan.md) |
 | Guition JC3248W535 | UI, touch, settings, images, speaker; push-to-talk with an added PDM or I2S mic | `tools/muse/board.sh build jc3248w535` |
 | Waveshare ESP32-S3-Touch-LCD-7 | UI, touch, settings, images; no built-in audio | `tools/muse/board.sh build lcd7` |
 | Waveshare ESP32-S3-Touch-LCD-1.28 | UI, touch, settings, images; no built-in audio | `tools/muse/board.sh build lcd128` |
@@ -348,6 +349,7 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Waveshare ESP32-S3-Touch-LCD-3.5 (UI) | UI, touch, BOOT push-to-talk, settings, images | `tools/muse/board.sh build s3lcd35` |
 | DFRobot UNIHIKER K10 | UI, A push-to-talk, B menu, RGB status LEDs | [K10 setup](devices/dfrobot-unihiker-k10.md), `tools/muse/board.sh build k10` |
 | WeatherXM WG1200 | 4" 480×480 touch UI, text replies, buzzer, BMP390 + SX1262 LoRa weather sensors, images, dual-boot | [WG1200 setup](devices/wxm-wg1200.md), `tools/muse/board.sh build wg1200` |
+| OpenGND S1 | UI, touch, knob push-to-talk, volume crown, battery | `tools/muse/board.sh build opengnd-sku01` |
 
 See [`devices/`](devices) for each board's hardware, features, and where to
 buy one.
@@ -702,6 +704,10 @@ their upstream licenses:
   [`components/muse/boards/board_guition_jc3248w535.c`](components/muse/boards/board_guition_jc3248w535.c),
   Arduino_GFX 1.4.9's `axs15231b_init_operations`, is BSD-2-Clause. See
   [`devices/licenses/Arduino_GFX.txt`](devices/licenses/Arduino_GFX.txt).
+- The pitch stall protection in
+  [`components/muse/boards/board_m5stack_stackchan.c`](components/muse/boards/board_m5stack_stackchan.c),
+  adapted from M5Stack's StackChan firmware (`hal_servo.cpp`), is MIT. See
+  [`devices/licenses/StackChan.txt`](devices/licenses/StackChan.txt).
 - [`components/esp_lcd_gc9107`](components/esp_lcd_gc9107), Espressif's GC9107
   panel driver 2.0.0 from the ESP Component Registry with one change to build
   on ESP-IDF 6, is Apache-2.0 under Espressif's copyright. See

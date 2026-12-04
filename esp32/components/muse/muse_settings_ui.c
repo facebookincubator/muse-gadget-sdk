@@ -3062,7 +3062,7 @@ void muse_settings_ui_trigger_wg1200_weather_card(void)
     char telemetry[256];
     format_wg1200_telemetry(telemetry, sizeof(telemetry));
 
-    /* The template set over USB or BLE (card.prompt=…), else the built-in
+    /* The template set over the USB console (card.prompt=…), else the built-in
      * one: the live readings pick which forecast to trust, and what the user
      * has told Muse overrides every default but the delivery. */
     char *tpl = malloc(WG1200_CARD_PROMPT_MAX + 1);

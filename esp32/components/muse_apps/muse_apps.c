@@ -2087,9 +2087,9 @@ cJSON *muse_apps_command(const char *command, cJSON *params, const char *request
 
 /* ---- From the store's task (muse_apps_store.c) ---------------------------------------------------- */
 
-void muse_apps_forget_all(void)
+bool muse_apps_forget_all(void)
 {
-    muse_apps_store_forget_all();
+    return muse_apps_store_forget_all();
 }
 
 void muse_apps_vm_changed(void)

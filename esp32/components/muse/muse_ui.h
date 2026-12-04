@@ -43,6 +43,9 @@ void muse_ui_app_brightness(int pct);
 bool muse_ui_face_active(void);
 /* From any task: a vertical volume drag owns the current touch (no hold PTT). */
 bool muse_ui_volume_swiping(void);
+/* From any task, without waiting: the next frame shows the vertical volume
+ * indicator for a board's own volume control (a rotary crown). */
+void muse_ui_show_volume_hint(int volume);
 
 /* The face has the v1.0 home's screen hold region:
  * set once the UI is up, then constant. */

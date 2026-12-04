@@ -227,6 +227,186 @@ int main(void) {
         self.assertEqual(text.strip(), "[NEWLINK\n]", r.stdout)   # the new link gets its own reply, and only that
         self.assertEqual(n, "8")
 
+
+class CommandsThatDecideTheDataApplyInLine(unittest.TestCase):
+    """mg_ble.c's GATT write callback (mg_access, compiled from the glue itself with the real mg_proto_host_command
+    and mg_proto.h; the stack, the lock and the proto's entry points faked): a Control write whose first two bytes
+    name a command applied in line with the Data (the selector, an A/V anchor, a flush, a throughput test's start or
+    stop) is handed to the proto on the BLE host task, whole and numbered, before the callback returns, whatever its
+    length, so it takes effect between the Data writes around it; every other Control write goes to the worker."""
+
+    DRIVER = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mg_proto.h"
+#define CONFIG_MUSE_GADGET_BLE_SESSION 1
+#define CONFIG_MUSE_GADGET_BLE_VIDEO 0
+/* NimBLE */
+#define BLE_ATT_MTU_MAX 527
+#define BLE_GATT_ACCESS_OP_WRITE_CHR 1
+#define BLE_ATT_ERR_INSUFFICIENT_AUTHOR 0x08
+#define BLE_ATT_ERR_UNLIKELY 0x0e
+#define BLE_ATT_ERR_INSUFFICIENT_RES 0x11
+struct os_mbuf { uint8_t d[BLE_ATT_MTU_MAX]; uint16_t n; };
+#define OS_MBUF_PKTLEN(om) ((om)->n)
+struct ble_gatt_access_ctxt { uint8_t op; struct os_mbuf *om; };
+static int ble_hs_mbuf_to_flat(const struct os_mbuf *om, void *flat, uint16_t max, uint16_t *out) {
+    if (om->n > max) return 1;
+    memcpy(flat, om->d, om->n);
+    *out = om->n;
+    return 0;
+}
+static int os_mbuf_copydata(const struct os_mbuf *om, int off, int len, void *dst) {
+    if (off + len > om->n) return -1;
+    memcpy(dst, om->d + off, (size_t)len);
+    return 0;
+}
+static int64_t esp_timer_get_time(void) { return 1; }
+@EV@
+/* FreeRTOS: the worker's queue, which this test never runs */
+#define pdTRUE 1
+static ev_t inbox[4];
+static int queued;
+static int xQueueSend(void *q, const void *item, int wait) {
+    (void)q; (void)wait;
+    if (queued == 4) return 0;
+    memcpy(&inbox[queued++], item, sizeof(ev_t));
+    return pdTRUE;
+}
+static void *s_events;
+static int64_t s_last_rx_us;
+static struct { bool (*muse_gatt_refused)(void); } s_platform;
+static bool s_ready = true;
+static uint16_t s_conn = 1;
+static uint32_t s_conn_gen = 1;
+static mg_proto_t s_proto;
+static int locks, kicks, arrived;
+static void mg_lock(void) { locks++; }
+static void mg_unlock(void) { locks--; }
+static void kick(void) { kicks++; }
+/* The proto: what it was handed on this (the BLE host) task, in order. */
+typedef struct { mg_ch_t ch; size_t len; uint32_t seq; uint8_t head[2]; bool locked; } applied_t;
+static applied_t applied[4];
+static int napplied;
+void mg_proto_write_at(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len, uint32_t seq) {
+    (void)p;
+    if (napplied == 4) return;
+    applied_t a = { ch, len, seq, { data[0], len > 1 ? data[1] : 0 }, locks > 0 };
+    applied[napplied++] = a;
+}
+void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len) {
+    mg_proto_write_at(p, ch, data, len, 0);
+}
+void mg_proto_arrived(mg_proto_t *p, uint32_t seq) { (void)p; (void)seq; arrived++; }
+@HOST@
+@SESSION@
+@ACCESS@
+static void reset(void) {
+    for (int i = 0; i < queued; i++) free(inbox[i].data);
+    queued = napplied = arrived = 0;
+}
+static int write_(mg_ch_t ch, const uint8_t *d, uint16_t n) {
+    struct os_mbuf om;
+    memcpy(om.d, d, n);
+    om.n = n;
+    struct ble_gatt_access_ctxt ctxt = { BLE_GATT_ACCESS_OP_WRITE_CHR, &om };
+    return mg_access(s_conn, 0, &ctxt, (void *)(uintptr_t)ch);
+}
+static const uint16_t LENS[] = { 2, 17, MG_WRITE_MAX };   /* a short write, one past 16, the longest a client writes */
+/* One Control write: 1 handed to the proto in line (whole, numbered, under the lock, nothing queued), 0 queued whole
+ * for the worker (nothing handed in line), -1 anything else. */
+static int control(uint8_t b0, uint8_t b1, uint16_t n) {
+    uint8_t d[MG_WRITE_MAX];
+    for (int i = 0; i < n; i++) d[i] = (uint8_t)(i * 7 + 3);
+    d[0] = b0;
+    d[1] = b1;
+    reset();
+    if (write_(MG_CH_CONTROL, d, n) != 0 || locks) return -1;
+    if (napplied == 1 && !queued && applied[0].ch == MG_CH_CONTROL && applied[0].len == n && applied[0].seq
+        && applied[0].head[0] == b0 && applied[0].head[1] == b1 && applied[0].locked) return 1;
+    if (!napplied && queued == 1 && inbox[0].type == EV_WRITE && inbox[0].ch == MG_CH_CONTROL && inbox[0].len == n
+        && inbox[0].seq && arrived == 1 && !memcmp(inbox[0].data, d, n)) return 0;
+    return -1;
+}
+int main(void) {
+    /* Each command that decides the Data, short and long, then a Data write: the command is in effect (handed
+     * to the proto) before the callback returns, and so before the Data after it. */
+    static const uint8_t named[][2] = {
+        { mg_command_change_data_type, mg_data_type_video_h264 },
+        { mg_command_stream_audio, mg_stream_audio_video_anchor },
+        { mg_command_stream_audio, mg_stream_audio_flush },
+        { mg_command_device_action, mg_device_action_throughput_test },
+    };
+    int named_ok = 0;
+    for (size_t c = 0; c < sizeof(named) / sizeof(named[0]); c++) {
+        for (size_t l = 0; l < sizeof(LENS) / sizeof(LENS[0]); l++) {
+            if (control(named[c][0], named[c][1], LENS[l]) != 1) {
+                printf("named %u,%u len %u: not in line\n", named[c][0], named[c][1], LENS[l]);
+                continue;
+            }
+            uint8_t data[100] = { 0 };
+            (void)write_(MG_CH_DATA, data, sizeof(data));
+            if (napplied == 2 && applied[0].ch == MG_CH_CONTROL && applied[1].ch == MG_CH_DATA
+                && applied[1].len == sizeof(data) && !queued) named_ok++;
+        }
+    }
+    /* Every first two bytes (the session's own on-host messages aside), at each length: in line exactly when
+     * mg_proto_host_command names it, queued whole for the worker otherwise. */
+    int inl = 0, worker = 0, wrong = 0;
+    for (int b0 = 0; b0 < 256; b0++) {
+        if (b0 == mg_command_session) continue;
+        for (int b1 = 0; b1 < 256; b1++) {
+            const uint8_t head[2] = { (uint8_t)b0, (uint8_t)b1 };
+            int want = mg_proto_host_command(head, sizeof(head)) ? 1 : 0;
+            for (size_t l = 0; l < sizeof(LENS) / sizeof(LENS[0]); l++) {
+                int got = control((uint8_t)b0, (uint8_t)b1, LENS[l]);
+                if (got != want) {
+                    if (wrong++ < 5) printf("%d,%d len %u: %d, want %d\n", b0, b1, LENS[l], got, want);
+                } else if (got) {
+                    inl++;
+                } else {
+                    worker++;
+                }
+            }
+        }
+    }
+    reset();
+    printf("named %d inline %d worker %d wrong %d\n", named_ok, inl, worker, wrong);
+    return 0;
+}
+"""
+
+    def test_in_line_whatever_the_length(self) -> None:
+        ble = (MG / "mg_ble.c").read_text()
+        proto = (MG / "mg_proto.c").read_text()
+
+        def fn(src: str, head: str, start: str | None = None) -> str:
+            i = src.index(start or head)
+            return src[i:src.index("\n}\n", src.index(head, i)) + 3]
+        ev = ble[ble.index("typedef enum {\n    EV_WRITE,"):ble.index("} ev_t;\n") + len("} ev_t;\n")]
+        src = (self.DRIVER.replace("@EV@", ev)
+               .replace("@HOST@", fn(proto, "bool mg_proto_host_command(const uint8_t *d, size_t n)\n{"))
+               .replace("@SESSION@", fn(ble, "static bool session_on_host(uint8_t sub)\n{"))
+               .replace("@ACCESS@", fn(ble, "static int mg_access(uint16_t conn,", start="#define MG_WRITE_MAX ")))
+        _, defs, incs = codec_build(False)   # mg_proto.h's codec headers
+        with tempfile.TemporaryDirectory(prefix="mg-inline-") as t:
+            drv = Path(t, "inline.c")
+            drv.write_text(src)
+            out = compile_and_run(self, [drv], defs, [MG, MG / "include", ROOT / "components/muse_vstream/include",
+                                                      PROTOCOLS, *SEAL_INCS, *incs],
+                                  extra=["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"])
+        last = out.strip().splitlines()[-1]
+        named, inl, worker, wrong = (int(x) for x in re.fullmatch(r"named (\d+) inline (\d+) worker (\d+) wrong (\d+)",
+                                                                   last).groups())
+        self.assertEqual(named, 4 * 3, out)   # each named command, at each length, ahead of the Data after it
+        self.assertEqual(wrong, 0, out)
+        self.assertGreaterEqual(inl, named, out)
+        self.assertGreater(worker, 0, out)
+
+
 class MgBleTest(unittest.TestCase):
     def test_protocol_queue_and_routing(self) -> None:
         # The token proof's crypto is the host reference here; test_mg_token_proof

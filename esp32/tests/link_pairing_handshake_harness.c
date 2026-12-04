@@ -536,8 +536,123 @@ static void token_fingerprints_show_no_characters(void) {
     assert(token_fp_parts(FAKE_SDK_TOKEN, &len, hex) && len == 48 && strstr(fp, hex));   /* what Settings shows */
 }
 
-int main(void) {
+/* The record counter. The phone's records are built here as it builds them: sealed under the session's receive key
+ * at the counter the gadget expects next, then given another "counter" label, so the label alone can be wrong. */
+static cJSON *record_at(uint64_t sealed_at, cJSON *label) {
+    const char *plain = "{\"action\":\"pairing_client_finished\"}";
+    uint8_t cipher[128], tag[16];
+    assert(aes_gcm_encrypt(s_rx_key, (const uint8_t *)plain, strlen(plain), 0, sealed_at, cipher, tag));
+    char *envelope = make_envelope("action", sealed_at, cipher, strlen(plain), tag);
+    assert(envelope);
+    cJSON *j = cJSON_Parse(envelope);
+    free(envelope);
+    assert(j);
+    if (label) assert(cJSON_ReplaceItemInObject(j, "counter", label));
+    return j;
+}
+static bool record_accepted(cJSON *j) {
+    char *plain = (char *)1;
+    const char *err = link_pairing_decrypt_command(j, &plain);
+    cJSON_Delete(j);
+    if (err) {
+        assert(strcmp(err, "error_pairing_decrypt") == 0 && !plain);
+        return false;
+    }
+    assert(plain);
+    free(plain);
+    return true;
+}
+/* A new session whose records up to `next` were accepted. */
+static void session_expecting(uint64_t next) {
+    accept(true);
+    for (uint64_t i = 0; i < next; i++) assert(record_accepted(record_at(i, NULL)));
+}
+/* The record sealed at `next` is accepted with its own label and refused with `label`. */
+static void refused_label(uint64_t next, cJSON *label) {
+    char *shown = cJSON_PrintUnformatted(label);
+    assert(shown);
+    session_expecting(next + 1);
+    session_expecting(next);
+    bool accepted = record_accepted(record_at(next, label));
+    if (accepted) fprintf(stderr, "counter %s accepted with %" PRIu64 " next\n", shown, next);
+    free(shown);
+    assert(!accepted);
+}
+static cJSON *text_label(const char *format, uint64_t next) {
+    char digits[24], text[64];
+    snprintf(digits, sizeof(digits), "%" PRIu64, next);
+    snprintf(text, sizeof(text), format, digits);
+    return cJSON_CreateString(text);
+}
+/* k * 2^64 + next in decimal (next < 4): what a wrapping parser reads as `next`. */
+static cJSON *wrapped_label(const char *k_times_2_64, uint64_t next) {
+    char text[32];
+    snprintf(text, sizeof(text), "%s", k_times_2_64);
+    text[strlen(text) - 1] += (char)next;
+    return cJSON_CreateString(text);
+}
+static const char *const NOT_DECIMAL[] = {"", "+%s", "-%s", " %s", "%s ", "%s.0", "%se0", "0x%s"};
+static const char *const PAST_UINT64[] = {"18446744073709551616", "36893488147419103232", "184467440737095516160"};
+
+static void counter_not_decimal(void) {
+    for (uint64_t next = 0; next < 2; next++) {
+        refused_label(next, cJSON_CreateNumber((double)next));
+        for (size_t i = 0; i < sizeof(NOT_DECIMAL) / sizeof(NOT_DECIMAL[0]); i++) {
+            refused_label(next, text_label(NOT_DECIMAL[i], next));
+        }
+    }
+}
+static void counter_past_uint64(void) {
+    for (uint64_t next = 0; next < 2; next++) {
+        for (size_t i = 0; i < sizeof(PAST_UINT64) / sizeof(PAST_UINT64[0]); i++) {
+            refused_label(next, wrapped_label(PAST_UINT64[i], next));
+        }
+    }
+}
+static void counter_not_next(void) {
+    for (uint64_t next = 0; next < 3; next++) {
+        if (next) refused_label(next, text_label("%s", next - 1));   // one already taken
+        refused_label(next, text_label("%s", next + 1));             // one ahead
+        refused_label(next, cJSON_CreateString("18446744073709551615"));
+    }
+}
+/* A refused record ends the session: the record after it is refused too, and a session whose first record was
+ * refused never counts as finished. */
+static void refused_ends_session(void) {
+    for (uint64_t next = 0; next < 2; next++) {
+        cJSON *labels[] = {cJSON_CreateNumber((double)next), text_label("+%s", next),
+                           wrapped_label(PAST_UINT64[0], next), text_label("%s", next + 1)};
+        for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+            char *shown = cJSON_PrintUnformatted(labels[i]);
+            assert(shown);
+            fprintf(stderr, "refusing counter %s with %" PRIu64 " next\n", shown, next);
+            free(shown);
+            session_expecting(next);
+            assert(!record_accepted(record_at(next, labels[i])));
+            if (next == 0) assert(!link_pairing_handle_client_finished());
+            assert(!record_accepted(record_at(next + 1, NULL)));
+        }
+    }
+}
+
+int main(int argc, char **argv) {
     assert(psa_crypto_init()==PSA_SUCCESS);
+    if (argc > 1) {
+        static const struct { const char *name; void (*run)(void); } scenarios[] = {
+            {"counter-not-decimal", counter_not_decimal}, {"counter-past-uint64", counter_past_uint64},
+            {"counter-not-next", counter_not_next}, {"refused-ends-session", refused_ends_session},
+        };
+        for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
+            if (strcmp(argv[1], scenarios[i].name) == 0) {
+                reboot(0);
+                scenarios[i].run();
+                printf("ok %s\n", scenarios[i].name);
+                return 0;
+            }
+        }
+        fprintf(stderr, "unknown scenario %s\n", argv[1]);
+        return 2;
+    }
     token_fingerprints_show_no_characters();
     reboot(0);
     reject_auth_selection(true);
