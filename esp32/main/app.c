@@ -3104,6 +3104,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
 // on the gadget profiles (muse_wdt.h), and a request's timeout bounds each of
 // its reads, not the whole request. Its requests (up to three, with a
 // refresh) and their retries share this budget, so the answer comes promptly.
+// Without the memory for that task it says so, never answering in place.
 #define LIST_VMS_BUDGET_MS 10000
 
 typedef struct {
@@ -3179,10 +3180,8 @@ static cJSON *list_vms_command(const char *request_id,
     }
     free(req);
     cJSON_Delete(async);
-    // No memory for a task of its own: answer here, still within the budget.
-    cJSON *result = list_vms_with_gate_held();
     operation_gate_give();
-    return result;
+    return command_error("out_of_memory", "failed to start the VM list");
 }
 
 #if CONFIG_HOMEHUB_SUPPORT_BUG_REPORT

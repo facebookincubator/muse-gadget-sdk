@@ -746,16 +746,17 @@ static void list_vms_answers_off_the_session_task(void) {
     CHECK(s_refreshes == 1 && s_refresh_budget_ms == s_fetch_budget_ms && s_fetch_budget_ms > 0,
           "refresh budget %u ms, fetch %u ms", (unsigned)s_refresh_budget_ms, (unsigned)s_fetch_budget_ms);
 
-    // No memory for a task: it answers in place, still within the budget.
+    // No memory for a task: it says so, and fetches nothing on the session's task.
     paired_device();
-    s_fetch_budget_ms = 0;
     s_task_create_fails = true;
     takes = s_gate_takes; gives = s_gate_gives;
     answer = list_vms_command("req-3", 9);
-    CHECK(answer && cJSON_IsTrue(cJSON_GetObjectItem(answer, "ok")), "no answer without a task");
+    cJSON *error = answer ? cJSON_GetObjectItem(answer, "error") : NULL;
+    cJSON *code = error ? cJSON_GetObjectItem(error, "code") : NULL;
+    CHECK(answer && !cJSON_IsTrue(cJSON_GetObjectItem(answer, "ok")) && cJSON_IsString(code)
+          && !strcmp(code->valuestring, "out_of_memory"), "no task, yet an answer other than out_of_memory");
     cJSON_Delete(answer);
-    CHECK(s_fetch_budget_ms > 0 && s_fetch_budget_ms <= watchdog_ms * 3 / 4 && s_budget_ms == 0,
-          "in place: budget %u ms", (unsigned)s_fetch_budget_ms);
+    CHECK(s_fetches == 0 && s_refreshes == 0, "fetched on the session's task: %d", s_fetches);
     CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "the operation gate kept");
     s_task_create_fails = false;
 
