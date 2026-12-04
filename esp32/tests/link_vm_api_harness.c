@@ -214,12 +214,6 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     return client;
 }
 
-esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t client, int timeout_ms) {
-    CHECK(client != NULL, "client is required");
-    client->config.timeout_ms = timeout_ms;
-    return ESP_OK;
-}
-
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t client,
                                      const char *key, const char *value) {
     CHECK(client != NULL, "client is required");

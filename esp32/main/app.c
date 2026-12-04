@@ -3128,11 +3128,6 @@ static cJSON *list_vms_with_gate_held(void) {
     config_device_key_state_t binding =
         load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
 
-    // The list goes in the payload: link.result carries only ok, payload
-    // and error (wrap_result_json()), so a list beside them never reached
-    // the VM.
-    cJSON *result = cJSON_CreateObject();
-    cJSON_AddBoolToObject(result, "ok", true);
     cJSON *arr = cJSON_CreateArray();
     for (int i = 0; i < count; i++) {
         cJSON *item = cJSON_CreateObject();
@@ -3149,11 +3144,24 @@ static cJSON *list_vms_with_gate_held(void) {
         cJSON_AddBoolToObject(item, "is_current", is_current);
         cJSON_AddItemToArray(arr, item);
     }
-    cJSON *payload = cJSON_CreateObject();
-    if (!payload || !cJSON_AddItemToObject(payload, "vms", arr)) cJSON_Delete(arr);
-    if (payload && !cJSON_AddItemToObject(result, "payload", payload)) cJSON_Delete(payload);
     vm_list_free(vms, count);
-    return result;
+
+    // The list goes in the payload: link.result carries only ok, payload
+    // and error (wrap_result_json()), so a list beside them never reached
+    // the VM.
+    cJSON *result = cJSON_CreateObject();
+    cJSON *payload = cJSON_CreateObject();
+    if (arr && payload && cJSON_AddItemToObject(payload, "vms", arr)) {
+        arr = NULL;
+        if (result && cJSON_AddItemToObject(result, "payload", payload)) {
+            payload = NULL;
+            if (cJSON_AddBoolToObject(result, "ok", true)) return result;
+        }
+    }
+    cJSON_Delete(arr);
+    cJSON_Delete(payload);
+    cJSON_Delete(result);
+    return command_error("out_of_memory", "failed to build the VM list");
 }
 
 // Holds the operation gate list_vms_command() took, and gives it back.
@@ -3164,7 +3172,7 @@ static void list_vms_task(void *arg) {
     noise_ctrl_send_command_result(req->session_generation, req->request_id, result);
     free(req);
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static cJSON *list_vms_command(const char *request_id,
@@ -3179,7 +3187,9 @@ static cJSON *list_vms_command(const char *request_id,
         req->session_generation = session_generation;
         memcpy(req->request_id, request_id ? request_id : "", id_len);
         req->request_id[id_len] = '\0';
-        if (xTaskCreate(list_vms_task, "list_vms", 8192, req, 4, NULL) == pdPASS) {
+        // Its stack in PSRAM on boards short of internal RAM, like the Muse VM
+        // lookup's: it writes NVS when it refreshes the token (helper_task.h).
+        if (helper_task_create(list_vms_task, "list_vms", 8192, req, 4, NULL) == pdPASS) {
             return async;
         }
     }
