@@ -111,7 +111,10 @@ static const char *TAG = "muse_video";
 #endif
 #define AU_MAX (128 * 1024)
 #define BIG_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-#define SHOW_STACK 3072
+/* 3 KB overflowed on the Waveshare 1.75C's BLE video build (s3-video), each
+ * time the mic ring changed in a Live call with video: ring_check() draws
+ * the last picture again (draw_frame) and logs it on this stack. */
+#define SHOW_STACK 5120
 #define UI_POKE_US 1000000             /* keeps the screen on while a UI stream is on */
 #define SHOW_LEAD_US 8000            /* paced pictures go to the panel this early (show_task) */
 #define STALL_US 2500000             /* no picture for this long: the UI gets the screen back (show_task) */
@@ -3590,7 +3593,7 @@ static bool start_tasks_locked(void)
     }
     /* The decode task first: its 6-8 KB stack needs the largest block of
      * internal RAM, and on the StopWatch at a stream's start that block is
-     * barely big enough (~7 KB). The show task's 3 KB fits a smaller one;
+     * barely big enough (~7 KB). The show task's 5 KB fits a smaller one;
      * created first, it carved the big block and the decoder never started
      * (every start_video answered busy). */
     if (!s_dec_task && !start_decode_task(decode_task, "video_dec", &s_dec_task, DECODE_CORE)) {
