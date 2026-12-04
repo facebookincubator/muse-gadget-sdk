@@ -771,7 +771,8 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
 
-    // NVS too full for the wipe's mark: the pairing's credentials go first, and the unpair goes ahead.
+    // NVS too full for the wipe's mark: the last owner's entries a set-up gadget can do without (the refresh token
+    // among them) make room, and the unpair goes ahead.
     paired_device();
     s_wipe_needs_room = true;
     on_unpair();
@@ -780,18 +781,17 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("full NVS");
     expect_wifi_kept("full NVS");
 
-    // A full NVS that still can't take the mark stops the unpair, and the setup marker stays: the next boot finishes
-    // it as an unpair cut short, with the wipe.
+    // Still no room even so: the unpair stops, and the gadget stays set up as boot sees it (the setup marker, the
+    // access token and Wi-Fi kept), so the owner resets again; boot never unpairs it with their data left.
     paired_device();
     s_wipe_full = true;
     on_unpair();
     s_wipe_full = false;
     CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "a full NVS's unrecorded wipe let the unpair go ahead");
-    CHECK(has("setup_complete") && !has("refresh_token"), "a full NVS left no unpair for boot to finish");
-    int wipes = s_owner_wipes;
+    CHECK(has("setup_complete") && has("access_token"), "a full NVS's refused unpair left the gadget half unpaired");
+    expect_wifi_kept("refused full-NVS unpair");
     boot();
-    CHECK(!s_boot_setup_complete && !has("setup_complete") && s_owner_wipes > wipes,
-          "boot didn't finish the unpair with the wipe");
+    CHECK(s_boot_setup_complete, "boot unpaired a gadget whose reset was refused");
 
     // A full NVS with nothing to mark (a table without the owner partitions, a WG1200's): the reset's own record
     // finds room among the last owner's entries, and the unpair goes ahead.

@@ -552,8 +552,7 @@ static const char *const WIFI_KEYS[] = {
 #define WIFI_KEY_COUNT (sizeof(WIFI_KEYS) / sizeof(WIFI_KEYS[0]))
 
 static bool finish_owner_reset(owner_reset_t scope) {
-    // The intent is already durable (or there was no room for it:
-    // finish_owner_reset_making_room). An older writer may still be inside NVS;
+    // The intent is already durable. An older writer may still be inside NVS;
     // leave the intent for retry/boot instead of racing its eventual commit.
     if (atomic_load(&s_config_writers) != 0) return false;
     const char *intent_keys[] = {OWNER_RESET_KEY};
@@ -587,44 +586,21 @@ bool config_resume_owner_reset(void) {
     return true;
 }
 
-// NVS with no room for the intent. Erases take none, so the last owner's
-// entries make it, each step leaving a power cut no worse than boot finishes on
-// its own, and the intent goes in as soon as it fits:
-//  1. what boot decides nothing by: the avatar face (often the largest entry),
-//     the account name, the SDK hint and avatar sync's VM; the gadget stays set
-//     up, so a power cut leaves the owner a gadget to reset again;
-//  2. in a factory reset, the saved Wi-Fi, which nothing guards: a power cut
-//     leaves a set-up gadget without it, kept or unpaired at boot;
-//  3. the pairing's credentials, the setup marker kept: boot finishes an unpair.
-// The binding goes only after all of them, as in finish_owner_reset(). Still no
-// room: the reset finishes without its intent. A power cut from step 3 on can
-// then leave the device key, which the next setup replaces, as after any unpair.
-static bool finish_owner_reset_making_room(owner_reset_t scope, const char *value) {
-    static const char *const extras[] = {"username", "pair_sdk_hint", "avatar_vm"};
-    ESP_LOGW(TAG, "NVS full: the last owner's entries make room for the reset's record");
-    esp_err_t err = ESP_ERR_NVS_NOT_ENOUGH_SPACE;
-    for (int step = 1; step <= 3 && err == ESP_ERR_NVS_NOT_ENOUGH_SPACE; step++) {
-        bool freed = true;
-        if (step == 1) {
-            (void)config_erase_face();   // best effort, as config_clear_pairing() takes it
-            freed = clear_and_verify(extras, sizeof(extras) / sizeof(extras[0]));
-        } else if (step == 2) {
-            if (scope != OWNER_RESET_FORGET_WIFI) continue;
-            freed = clear_and_verify(WIFI_KEYS, WIFI_KEY_COUNT);
-        } else {
-            freed = config_clear_pairing();
-        }
-        if (!freed) return false;
-        err = write_str(OWNER_RESET_KEY, value);
-    }
-    if (err == ESP_OK) {
-        if (read_owner_reset() != scope) return false;
-    } else if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE) {
-        ESP_LOGW(TAG, "no room for the reset's record even so: finishing without it");
-    } else {
-        return false;
-    }
-    return finish_owner_reset(scope);
+bool config_make_room_for_reset(bool forget_wifi) {
+    // Only entries whose loss leaves boot seeing the same set-up gadget: it
+    // reads the setup marker, the access token, the network's name and a
+    // gadget's proof key (setup_boot.h), all kept, and the re-provisioning
+    // journal is left alone. A power cut from here leaves the owner a gadget to
+    // reset again, never an unpaired one that kept their data.
+    static const char *const keys[] = {"username", "pair_sdk_hint", "avatar_vm", "refresh_token"};
+    static const char *const wifi[] = {"password", "wifi_others", "wifi_proxy", "wifi_channel", "wifi_hidden"};
+    // A writer already inside NVS could put one back after its erase.
+    if (atomic_load(&s_config_writers) != 0) return false;
+    ESP_LOGW(TAG, "NVS full: erasing the last owner's entries a set-up gadget can do without");
+    (void)config_erase_face();   // best effort, as config_clear_pairing() takes it
+    bool ok = clear_and_verify(keys, sizeof(keys) / sizeof(keys[0]));
+    if (forget_wifi) ok = clear_and_verify(wifi, sizeof(wifi) / sizeof(wifi[0])) && ok;
+    return ok;
 }
 
 static bool begin_owner_reset(owner_reset_t requested) {
@@ -635,7 +611,9 @@ static bool begin_owner_reset(owner_reset_t requested) {
     owner_reset_t scope = previous == OWNER_RESET_FORGET_WIFI ? previous : requested;
     const char *value = scope == OWNER_RESET_FORGET_WIFI ? "forget_wifi" : "keep_wifi";
     esp_err_t err = write_str(OWNER_RESET_KEY, value);
-    if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE) return finish_owner_reset_making_room(scope, value);
+    if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE && config_make_room_for_reset(scope == OWNER_RESET_FORGET_WIFI)) {
+        err = write_str(OWNER_RESET_KEY, value);   // still no room: no reset, and nothing it guards has gone
+    }
     if (err != ESP_OK || read_owner_reset() != scope) return false;
     return finish_owner_reset(scope);
 }

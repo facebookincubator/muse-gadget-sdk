@@ -22,6 +22,7 @@
 #define config_store_init config_store_init_inner
 #include "../main/config_store.c"
 #undef config_store_init
+#include "../main/setup_boot.h"
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL line %d: %s (event=%d fail=%d cut=%d)\n", \
@@ -449,32 +450,52 @@ static void scope_and_unauthenticated_cleanup(void) {
     CHECK(config_clear_device_key());
     CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT);
 }
-/* An NVS with no room for one more entry. With the last owner's avatar face or account name to erase (extras), the
- * reset's record fits before any credential goes; with nothing but credentials, Wi-Fi and the binding, they make
- * the room. */
-static void full_nvs_fixture(bool full, bool immediate, bool extras) {
+/* An NVS with no room for one more entry, holding the last owner's avatar face too (FACE), or none of the entries a
+ * set-up gadget can do without (BARE: no face, account name, SDK hint or refresh token). */
+enum { FACE, PLAIN, BARE };
+static void full_nvs_fixture(bool full, bool immediate, int kind) {
     fixture(full, immediate);
     entry_t *e;
-    if (extras) {
+    if (kind == FACE) {
         face_written = true;
         put("rec", "the last owner's face");   // the avatar face's record (CONFIG_STORE_FACE_NS)
-    } else {
-        if ((e = lookup("username"))) memset(e, 0, sizeof(*e));
-        if ((e = lookup("pair_sdk_hint"))) memset(e, 0, sizeof(*e));
+    }
+    if (kind == BARE) {
+        static const char *const spare[] = {"username", "pair_sdk_hint", "refresh_token"};
+        for (size_t i = 0; i < COUNT(spare); ++i) if ((e = lookup(spare[i]))) memset(e, 0, sizeof(*e));
     }
     capacity = used();
 }
-/* Every reset on it finishes, and a power cut anywhere in it leaves either the old owner's set-up gadget (the reset
- * didn't happen: they reset again) or no more of their data than boot clears on its own: with extras, nothing at
- * all; without, at most the device key, which the next setup replaces, never their Wi-Fi in a factory reset. */
-static void full_nvs(bool full, bool immediate, bool extras) {
-    full_nvs_fixture(full, immediate, extras);
-    CHECK(reset_owner());
+/* What boot's own setup check (setup_boot.h) makes of what's on disk, on a Muse build (Wi-Fi without pairing). */
+static setup_boot_action_t boot_action(void) {
+    bool provisioned = config_is_provisioned();
+    bool absent = !provisioned && !lookup("access_token") && !lookup("auth_token");
+    return setup_boot_action(lookup("setup_complete") != NULL, provisioned, lookup("ssid") != NULL, absent, false,
+                             true, false, config_wifi_skipped(), false);
+}
+/* Every reset on it finishes, but one with nothing to spare (a keep-Wi-Fi reset on BARE), which is refused with
+ * nothing gone. A power cut anywhere leaves either the reset done (boot finishes it from its record) or the old
+ * owner's gadget still set up as boot sees it, never one it unpairs on its own with their data left. */
+static void full_nvs(bool full, bool immediate, int kind) {
+    full_nvs_fixture(full, immediate, kind);
+    bool refused = !full && kind == BARE;
+    CHECK(reset_owner() == !refused);
     int total = commits;
+    if (refused) {
+        CHECK(lookup("access_token") && lookup("setup_complete") && lookup("password") && !lookup("owner_reset"));
+        invariant();
+        reboot_ram();
+        CHECK(boot());
+        CHECK(boot_action() == SETUP_BOOT_KEEP);   // still the owner's, set up: they reset again
+        capacity++;                                // once anything else frees an entry
+        CHECK(reset_owner());
+        complete();
+        return;
+    }
     complete();
     CHECK(!lookup("rec") && !lookup("username"));
     for (int n = 1; n <= total; ++n) {
-        full_nvs_fixture(full, immediate, extras);
+        full_nvs_fixture(full, immediate, kind);
         cut_at = n;
         if (!setjmp(cut)) { reset_owner(); CHECK(false); }
         invariant();
@@ -482,16 +503,31 @@ static void full_nvs(bool full, bool immediate, bool extras) {
         CHECK(boot());
         if (all_absent(credentials, COUNT(credentials)) && all_absent(binding_keys, COUNT(binding_keys))) {
             complete();                                   // the record made it: boot finished the reset
-        } else if (lookup("access_token") && lookup("setup_complete")) {
-            CHECK(reset_owner());                         // still set up: the owner resets again
-            complete();
         } else {
-            CHECK(!extras);                               // with extras the record always comes first
-            CHECK(config_unpair());                       // boot's unpair cut short (setup_boot.h)
-            CHECK(all_absent(credentials, COUNT(credentials)));
-            for (size_t i = 0; i < COUNT(wifi_keys); ++i) CHECK((lookup(wifi_keys[i]) == NULL) == full);
+            CHECK(boot_action() == SETUP_BOOT_KEEP);      // still set up: the owner resets again
+            CHECK(reset_owner());
+            complete();
         }
         ++cuts_checked;
+    }
+}
+
+/* A Wi-Fi writer already inside NVS when a reset on a full NVS needs room: nothing is erased under it (it could put
+ * an entry back), the reset waits for the next try, and the gadget stays set up. */
+static void full_reset_during_config_write(void) {
+    CHECK(atomic_load(&s_config_writers) == 1);
+    CHECK(!reset_owner());
+    CHECK(lookup("password") && lookup("refresh_token") && lookup("access_token") && lookup("setup_complete"));
+    invariant();
+}
+static void full_nvs_with_a_writer_inside(void) {
+    for (int immediate = 0; immediate < 2; ++immediate) {
+        full_nvs_fixture(true, immediate, PLAIN);
+        before_open = full_reset_during_config_write;
+        CHECK(!config_set_str("password", "old-writer-finishes-late"));   // no room for it either
+        CHECK(atomic_load(&s_config_writers) == 0);
+        CHECK(reset_owner());
+        complete();
     }
 }
 
@@ -502,9 +538,11 @@ int main(void) {
         failure_matrix(full, immediate, true);
     }
     for (int full = 0; full < 2; ++full) for (int immediate = 0; immediate < 2; ++immediate) {
-        full_nvs(full, immediate, true);
-        full_nvs(full, immediate, false);
+        full_nvs(full, immediate, FACE);
+        full_nvs(full, immediate, PLAIN);
+        full_nvs(full, immediate, BARE);
     }
+    full_nvs_with_a_writer_inside();
     overlapping_wifi_writers();
     unauthenticated_failure_matrix(false);
     unauthenticated_failure_matrix(true);
