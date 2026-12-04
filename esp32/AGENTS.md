@@ -75,7 +75,8 @@ before adding a feature to one.
 | Waveshare ESP32-S3-Touch-AMOLED-1.43C | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-143c` | `tools/muse/board.sh build 143c` |
 | Espressif ESP-Mosaico (experimental; ESP-IDF master, see `devices/README.md`) | `esp32s31` | `devices/sdkconfig.muse;devices/sdkconfig.muse-esp-mosaico;devices/sdkconfig.muse-esp-mosaico-iris` | `tools/muse/board.sh build mosaico` |
 | Waveshare ESP32-S3-Touch-AMOLED-2.06 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-206` | `tools/muse/board.sh build s3-206` |
-| OSTB EchoEar-2ST (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-ostb-echoear-2st` | `tools/muse/board.sh build echoear` |
+| OSTB EchoEar-2ST (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-ostb-echoear-2st` | `tools/muse/board.sh build ostb-echoear-2st` |
+| Espressif ESP-VoCat v1.2 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-esp-vocat-1-2` | `tools/muse/board.sh build esp-vocat-1.2` |
 | Espressif ESP32-S3-BOX-3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3` | `tools/muse/board.sh build box3` |
 | ALIENTEK ATK-DNESP32S3-BOX V1.1 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-atk-dnesp32s3-box` | `tools/muse/board.sh build atk-box` |
 | ALIENTEK ATK-DNESP32S3-BOX2 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-atk-dnesp32s3-box2` | `tools/muse/board.sh build atk-box2` |
@@ -202,7 +203,7 @@ controls and unverified hardware behavior.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|echoear|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -275,10 +276,10 @@ with the full UI and one without (lvgl is the usual offender), delete both and b
 
 ### OSTB EchoEar-2ST (experimental)
 
-`tools/muse/board.sh build echoear` uses the measured ESP32-S3 rev 0.2 unit
+`tools/muse/board.sh build ostb-echoear-2st` uses the measured ESP32-S3 rev 0.2 unit
 with 16 MB DIO flash and 8 MB octal PSRAM at 80 MHz. Native USB Serial/JTAG
 (`303a:1001`) is shared by several boards, so it does not identify the model
-on its own. [EchoEar setup](devices/ostb-echoear-2st.md) records its pin map
+on its own. [EchoEar setup](devices/echoear-setup.md#ostb-echoear-2st) records its pin map
 and limits. The bottom button controls physical power; GPIO0 is not a talk
 button. Talking and pairing confirmation use the touch screen. There's no
 software power-off, so Settings has no Power off option.
@@ -368,7 +369,7 @@ flash size and status backend.
    | `boot` (`BOOT` on the C6 1.8 since the v1.0 UI) | Waveshare ESP32-C6-Touch-AMOLED-1.8 or 2.06, the ESP32-S3-Touch-AMOLED-1.75, 1.8, 2.06, 1.43C or 1.43, the LilyGO T-Display-S3 AMOLED 1.75, the Elecrow CrowPanel Advance 4.3, the Guition JC3248W535, the Waveshare ESP32-S3-Touch-LCD-1.85B or 3.49, the VN ESP32-S3 1.83-inch NV3023, the Deotaland RoRoLee, the Waveshare ESP32-S3-Touch-LCD-1.9, the Waveshare ESP32-S3-Touch-LCD-3.5, the Espressif ESP32-S3-BOX-3, the Freenove FNK0104B or the SpotPear ESP32-AI-1.28 v1.0 — tell the C6 boards by their target (`esp32c6`), and each board by the `muse: board:` line a reset logs |
    | `BOOT` | Waveshare ESP32-S3-Touch-LCD-1.46 or 1.85C, or the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 — tell the P4 by its target (`esp32p4`), and the S3 boards by the `muse: board:` line a reset logs |
    | `screen` | Waveshare ESP32-S3-Touch-LCD-7 or ESP32-S3-Touch-LCD-1.28 — tell them apart by the `muse: board:` line a reset logs |
-   | `screen microphone` | OSTB EchoEar-2ST or VIEWE SmartRing-Plus — tell them apart by the `muse: board:` line a reset logs |
+   | `screen microphone` | OSTB EchoEar-2ST, Espressif ESP-VoCat v1.2, or VIEWE SmartRing-Plus — tell them apart by the `muse: board:` line a reset logs |
    | `middle` | M5Stack Core2 |
    | `ok` | FoloToy AI Passport |
    | `AI` | Espressif ESP-Mosaico |
@@ -527,7 +528,7 @@ its animation (`jollybot.gif`, and `happy_anim.c/.h` made from it by
 
 Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `main/pixel_font.c` (BSD-2-Clause, Adafruit),
-`components/muse/boards/ostb_echoear_display_init.h` (MIT, 78/xiaozhi-esp32),
+`components/muse/boards/echoear_display_init.h` (MIT, 78/xiaozhi-esp32),
 `components/muse/boards/viewe_smartring_display_init.h` (Apache-2.0, VIEWE),
 `components/muse/boards/waveshare_s3_185b_init.h` (Apache-2.0, Waveshare),
 `components/esp_lcd_gc9107` (Apache-2.0, Espressif),
@@ -582,6 +583,9 @@ EchoEar-2ST confirms pending pairing with an explicit screen press; hold the
 on-screen microphone to record and release it to send once paired. It has no
 physical talk/setup button, so the GPIO button reset gesture does not apply.
 The VIEWE SmartRing-Plus works the same way; its BOOT button is inside the case.
+ESP-VoCat v1.2 confirms with the on-screen Confirm control, and records
+from the screen microphone or the front pad. A wake from either logs
+`screen microphone`.
 
 On boards with the full UI, a test rig confirms a pairing over the serial
 console instead of a finger on the button: see Automated setup tests under

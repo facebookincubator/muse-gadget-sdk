@@ -64,7 +64,12 @@ enum { MUSE_MENU_SELECT, MUSE_PTT_DOWN, MUSE_PTT_UP };
 static int downs, ups;
 static void post(int type, bool wake) { (void)wake; downs += type == MUSE_PTT_DOWN; ups += type == MUSE_PTT_UP; }
 static int fake_mic(void) { return 0; }
-static struct { int (*audio_init)(void), (*mic_init)(void); bool keyboard, touch; const char *talk_button; } board = {
+static struct {
+    int (*audio_init)(void), (*mic_init)(void);
+    bool keyboard, touch;
+    const char *talk_button;
+    bool app_touch_exit;
+} board = {
     .mic_init = fake_mic, .talk_button = "boot" }, *muse_board = &board;
 static bool s_talk_down;
 static int64_t s_talk_released_us;
@@ -105,6 +110,7 @@ bool muse_link_prompt_armed(void) { return prompt_armed; }
 static uint32_t s_down_seq;
 static const char *TAG = "muse_link";
 #define ESP_LOGI(tag, ...) ((void)(tag))
+#define ESP_LOGD(tag, ...) ((void)(tag))
 /* Link's prompt comes (the state becomes MUSE_LINK_CONFIRM), then its first frame on the screen arms it. */
 static void prompt_up(void) { pending = armed = true; prompt_armed = false; }
 static void prompt_shows(void) { prompt_seq++; prompt_armed = true; }
@@ -332,6 +338,128 @@ static void dismiss_on_a_touch_board(void) {
     assert(confirms == 1 && dismisses == 1);
 }
 
+#if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
+static unsigned sample_pads(bool front, bool rear) {
+    s_controller_down = (front ? MUSE_PAD_FRONT : 0) | (rear ? MUSE_PAD_REAR : 0);
+    poll_head_pads();
+    clock_us += 60000;
+    poll_head_pads();
+    return poll_head_pads();
+}
+
+static unsigned sample_boot(int pin_level) {
+    level = pin_level;
+    unsigned events = 0;
+    for (int i = 0; i < DEBOUNCE_SAMPLES; i++) events |= poll_buttons();
+    return events;
+}
+
+static void vocat_pads(void) {
+    reset();
+    board.app_touch_exit = true;
+
+    /* Hold the front pad to talk, and release it to send. The rear pad does neither. */
+    unsigned talk = head_pads_input(sample_pads(true, false));
+    assert(talk == MUSE_BTN_TALK_PRESS);
+    talk_button(talk);
+    assert(downs == 1 && s_talk_down && !ups);
+    talk = head_pads_input(sample_pads(true, true));
+    assert(talk == 0 && downs == 1 && s_talk_down);
+    talk = head_pads_input(sample_pads(false, true));
+    assert(talk == MUSE_BTN_TALK_RELEASE);
+    talk_button(talk);
+    assert(ups == 1 && !s_talk_down);
+    talk = head_pads_input(sample_pads(false, false));
+    assert(talk == 0 && ups == 1 && downs == 1 && !s_talk_down);
+
+    /* A pad press during pairing is the screen microphone: it does not confirm. */
+    reset();
+    prompt(1000);
+    talk = head_pads_input(sample_pads(true, false));
+    assert(talk == MUSE_BTN_TALK_PRESS);
+    talk_button(talk);
+    talk = head_pads_input(sample_pads(false, true));
+    talk_button(talk);
+    talk = head_pads_input(sample_pads(false, false));
+    talk_button(talk);
+    assert(pending && !confirms && !downs && !ups);
+    assert(sample_boot(0) == 0 && pending && !confirms); /* recessed BOOT */
+    assert(muse_link_confirm_key_press() && confirms == 1);
+    assert(sample_boot(1) == 0);
+}
+
+/* With no head_pads subscriber the default input route delivers both PTT edges. */
+static void vocat_pad_default_talk(void) {
+    reset();
+    board.app_touch_exit = true;
+    unsigned talk = head_pads_input(sample_pads(true, false));
+    assert(talk == MUSE_BTN_TALK_PRESS && pad_event_count == 0 && !downs && !ups);
+    talk_button(talk);
+    assert(downs == 1);
+    talk_button(head_pads_input(sample_pads(false, false)));
+    assert(ups == 1);
+}
+
+/* Edges closer than the debounce window, forever: one poll still returns. */
+static void vocat_pad_chatter(void) {
+    reset();
+    chatter_on = 1;
+    chatter_sample = (pad_sample_t){clock_us, MUSE_PAD_FRONT};
+    (void)poll_head_pads();
+    chatter_on = 0;
+}
+
+static void vocat_pad_app_events(void) {
+    reset();
+    board.app_touch_exit = true;
+    assert(head_pads_start(NULL, 0) == 0);
+    assert(head_pads_input(sample_pads(true, false)) == 0);
+    assert(head_pads_input(sample_pads(true, true)) == 0);
+    assert(head_pads_input(sample_pads(false, true)) == 0);
+    assert(head_pads_input(sample_pads(false, false)) == 0);
+    assert(pad_event_count == 4 && !downs && !ups);
+    assert(!strcmp(pad_events[0], "front_press"));
+    assert(!strcmp(pad_events[1], "rear_press"));
+    assert(!strcmp(pad_events[2], "front_release"));
+    assert(!strcmp(pad_events[3], "rear_release"));
+
+    head_pads_stop(NULL);
+    unsigned press = MUSE_BTN_TALK_PRESS, release = MUSE_BTN_TALK_RELEASE;
+    assert(pad_and_screen_talk(0, press) == press);
+    assert(pad_and_screen_talk(press, release) == 0);
+    assert(pad_and_screen_talk(release, 0) == release);
+    assert(head_pads_input(sample_pads(true, false)) == press);
+    assert(head_pads_start(NULL, 0) == 0);
+    assert(head_pads_input(sample_pads(false, false)) == release);
+    assert(pad_event_count == 4);
+
+    /* A complete tap during an input-task delay still produces both edges. */
+    samples[0] = (pad_sample_t){clock_us, MUSE_PAD_FRONT};
+    samples[1] = (pad_sample_t){clock_us + 20000, 0};
+    n_samples = 2;
+    clock_us += 100000;
+    assert(poll_head_pads() == MUSE_PAD_FRONT);
+    assert(poll_head_pads() == 0);
+
+    /* A delayed interrupt can name the next scanned channel. Its snapshot
+     * still describes both pads. Duplicate callbacks add no change. */
+    next_sample = n_samples = 0;
+    touch_active_event_data_t event = {.chan_id = GPIO_NUM_6, .status_mask = 1u << GPIO_NUM_7};
+    pad_changed(NULL, &event, NULL);
+    pad_changed(NULL, &event, NULL);
+    assert(n_samples == 1 && samples[0].down == MUSE_PAD_FRONT);
+    clock_us += 20000;
+    event.status_mask = 1u << GPIO_NUM_6;
+    event.chan_id = GPIO_NUM_7;
+    pad_changed(NULL, &event, NULL);
+    assert(n_samples == 2 && samples[1].down == MUSE_PAD_REAR);
+    clock_us += 20000;
+    event.status_mask = 0;
+    pad_changed(NULL, &event, NULL);
+    assert(n_samples == 3 && samples[2].down == 0 && !s_controller_down);
+}
+#endif
+
 /* The bench (>pair.confirm, the auto-confirm) presses as the key does, in
  * any build, a re-setup included. */
 static void bench(void) {
@@ -355,8 +483,81 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "resetup_talk")) resetup_talk_dismisses();
     else if (!strcmp(argv[1], "dismiss")) dismiss_on_a_touch_board();
     else if (!strcmp(argv[1], "bench")) bench();
+#if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
+    else if (!strcmp(argv[1], "vocat_pads")) vocat_pads();
+    else if (!strcmp(argv[1], "vocat_pad_talk")) vocat_pad_default_talk();
+    else if (!strcmp(argv[1], "vocat_pad_chatter")) vocat_pad_chatter();
+    else if (!strcmp(argv[1], "vocat_pad_app_events")) vocat_pad_app_events();
+#endif
     else return 2;
     return 0;
+}
+'''
+
+VOCAT_PAD_FAKES = r'''
+#define MUSE_BTN_ENTER (1u << 8)
+#define MUSE_PAD_FRONT (1u << 0)
+#define MUSE_PAD_REAR (1u << 1)
+static const char *pad_events[4];
+static unsigned pad_event_count;
+typedef struct capability capability_t;
+struct capability {
+    const char *name, *desc;
+    const char *const *events;
+    unsigned n_events;
+    int (*start)(const capability_t *dev, int rate_hz);
+    void (*stop)(const capability_t *dev);
+};
+static void capabilities_registry_register(const capability_t *dev) { (void)dev; }
+static void capabilities_registry_event(const capability_t *dev, int event) {
+    assert(event >= 0 && (unsigned)event < dev->n_events);
+    assert(pad_event_count < sizeof(pad_events) / sizeof(pad_events[0]));
+    pad_events[pad_event_count++] = dev->events[event];
+}
+#include <stdatomic.h>
+#define IRAM_ATTR
+#define pdFALSE 0
+#define pdTRUE 1
+#define GPIO_NUM_6 6
+#define GPIO_NUM_7 7
+typedef int BaseType_t;
+typedef void *touch_sensor_handle_t;
+typedef struct { int chan_id; unsigned status_mask; } touch_active_event_data_t;
+
+static bool s_pads_ready = true;
+static atomic_uint s_controller_down;
+typedef struct { int64_t at_us; unsigned down; } pad_sample_t;
+static pad_sample_t samples[4];
+static unsigned next_sample, n_samples;
+/* When set, the queue never empties: each take is another edge 1 ms later. */
+static int chatter_on;
+static pad_sample_t chatter_sample;
+#define s_pad_queue samples
+static BaseType_t xQueueSendFromISR(pad_sample_t *q, const pad_sample_t *sample, BaseType_t *wake) {
+    (void)wake;
+    assert(n_samples < sizeof samples / sizeof samples[0]);
+    q[n_samples++] = *sample;
+    return pdTRUE;
+}
+static int uxQueueMessagesWaiting(pad_sample_t *q) {
+    (void)q;
+    return chatter_on ? 1 : (int)(n_samples - next_sample);
+}
+static int xQueuePeek(pad_sample_t *q, pad_sample_t *out, int timeout) {
+    (void)timeout;
+    if (chatter_on) { *out = chatter_sample; return 1; }
+    if (next_sample == n_samples) return 0;
+    *out = q[next_sample];
+    return 1;
+}
+static void xQueueReceive(pad_sample_t *q, pad_sample_t *out, int timeout) {
+    assert(xQueuePeek(q, out, timeout));
+    if (chatter_on) {
+        chatter_sample.at_us += 1000;
+        chatter_sample.down ^= MUSE_PAD_FRONT;
+        return;
+    }
+    next_sample++;
 }
 '''
 
@@ -478,11 +679,19 @@ class PairingFreshPress(unittest.TestCase):
         board = (MUSE / "muse_board.c").read_text()
         source = (MUSE / "muse_input.c").read_text()
         link = (MUSE / "muse_link.c").read_text()
+        echoear = (MUSE / "boards/board_echoear.c").read_text()
+        capabilities = (MUSE / "board_capabilities.c").read_text()
         code = MUSE_HARNESS
         code += block(board, "#define DEBOUNCE_SAMPLES", "#define DEBOUNCE_POLL_MS")
         code += block(board, "static bool raw_pressed(", "\nvoid muse_gpio_buttons_wait(")
         code += block(source, "/* Talk button: push-to-talk", "\n/* Keyboard menus")
         code += block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
+        code += "\n#if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2\n" + VOCAT_PAD_FAKES
+        code += block(echoear, "static bool IRAM_ATTR pad_changed(", "static esp_err_t output_pin(")
+        code += block(echoear, "static unsigned poll_head_pads(", "static esp_err_t read_power")
+        code += block(echoear, "static unsigned poll_buttons(", "/* Both variants")
+        code += block(capabilities, "static const char *const s_head_pad_events[]", "void board_capabilities_init(")
+        code += block(source, "static unsigned head_pads_input(", "\n#endif\n\n/* Talk button: push-to-talk") + "\n#endif\n"
         code += MUSE_CASES
         (out / "muse.c").write_text(code)
         flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-g",
@@ -490,6 +699,8 @@ class PairingFreshPress(unittest.TestCase):
         subprocess.run([*cls.cc, *flags, str(out / "muse.c"), "-o", str(out / "muse")], check=True)
         subprocess.run([*cls.cc, *flags, "-DRELEASE_BUILD", str(out / "muse.c"), "-o", str(out / "muse_rel")],
                        check=True)
+        subprocess.run([*cls.cc, *flags, "-DRELEASE_BUILD", "-DCONFIG_MUSE_BOARD_ESP_VOCAT_1_2=1", "-DCONFIG_MUSE_APP_VIEW=1",
+                        str(out / "muse.c"), "-o", str(out / "vocat")], check=True)
         (out / "inc").mkdir()
         for name in ("driver/gpio.h", "freertos/FreeRTOS.h", "freertos/task.h", "esp_log.h", "esp_timer.h",
                      "muse_bootguard.h", "muse_local_press.h", "sdkconfig.h"):   # sdkconfig: no BLE gadget here
@@ -502,8 +713,8 @@ class PairingFreshPress(unittest.TestCase):
                         str(out / "button_harness.c"), "-o", str(out / "button")], check=True)
         cls.out = out
 
-    def run_case(self, case, exe="muse"):
-        result = subprocess.run([str(self.out / exe), case], capture_output=True, text=True)
+    def run_case(self, case, exe="muse", timeout=None):
+        result = subprocess.run([str(self.out / exe), case], capture_output=True, text=True, timeout=timeout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_press_begun_just_before_the_prompt_confirms(self):
@@ -538,6 +749,18 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_the_back_gesture_dismisses(self):
         self.run_case("dismiss")
+
+    def test_vocat_pads_are_independent_and_cannot_approve_pairing(self):
+        self.run_case("vocat_pads", "vocat")
+
+    def test_unclaimed_front_pad_sends_both_talk_edges(self):
+        self.run_case("vocat_pad_talk", "vocat")
+
+    def test_vocat_pad_chatter_returns(self):
+        self.run_case("vocat_pad_chatter", "vocat", timeout=2)
+
+    def test_vocat_apps_receive_independent_pad_edges(self):
+        self.run_case("vocat_pad_app_events", "vocat")
 
     def test_the_bench_confirms_in_a_release_build_too(self):
         self.run_case("bench", "muse_rel")

@@ -1,0 +1,38 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ESP32-S3-WROOM-1-N16R16VA. ESP-IDF detects the 16 MB octal PSRAM.
+# Load after sdkconfig.muse for the shared 16 MB partition table.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-esp-vocat-1-2"
+CONFIG_MUSE_DEVICE_MODEL_NAME="Espressif ESP-VoCat v1.2"
+CONFIG_MUSE_DEVICE_GUIDE="devices/guides/esp-vocat-1-2.md"
+CONFIG_MUSE_BOARD_ESP_VOCAT_1_2=y
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+# Native USB leaves the default UART0 pins available for the backlight and LED.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=n
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+# Keep flash writes safe on PSRAM stacks and spare internal RAM for audio and
+# networking. The Muse VM lookup needs a contiguous 8 KiB stack.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION=n
+# The CST816S can be asleep when its driver is created.
+CONFIG_ESP_LCD_TOUCH_CST816S_DISABLE_READ_ID=y

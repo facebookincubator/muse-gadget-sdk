@@ -59,33 +59,28 @@ static float norm3(const float v[3])
 void imu_events_init(imu_events_t *s)
 {
     memset(s, 0, sizeof(*s));
-    s->face = 2;
     s->settle_n = -1;
 }
 
-static unsigned face(imu_events_t *s, float motion)
+static unsigned orientation(struct imu_axis_pose *pose, float gravity, bool still,
+                            unsigned positive, unsigned negative)
 {
-    float z = s->grav[2];
-    if (fabsf(z) < TILTED_Z) {
-        s->face = 0;
-        s->face_n = 0;
+    if (fabsf(gravity) < TILTED_Z) {
+        pose->settled = 0;
+        pose->samples = 0;
         return 0;
     }
-    int cand = 0;
-    if (motion < FLAT_STILL_G && fabsf(norm3(s->grav) - 1.0f) < 0.2f) {
-        cand = z > FLAT_Z ? 1 : z < -FLAT_Z ? -1 : 0;
-    }
-    if (!cand || cand != s->face_cand) {
-        s->face_cand = cand;
-        s->face_n = 0;
+    int candidate = 0;
+    if (still && fabsf(gravity) > FLAT_Z) candidate = gravity > 0 ? 1 : -1;
+    if (!candidate || candidate != pose->candidate) {
+        pose->candidate = candidate;
+        pose->samples = 0;
         return 0;
     }
-    if (++s->face_n < FLAT_N || s->face == cand) {
-        return 0;
-    }
-    bool first = s->face == 2;
-    s->face = cand;
-    return first ? 0 : cand > 0 ? IMU_FACE_UP : IMU_FACE_DOWN;
+    if (pose->settled == candidate || ++pose->samples < FLAT_N) return 0;
+    bool initial = pose->settled == 2;
+    pose->settled = candidate;
+    return initial ? 0 : candidate > 0 ? positive : negative;
 }
 
 static unsigned shake(imu_events_t *s, float motion)
@@ -171,6 +166,18 @@ unsigned imu_events_feed(imu_events_t *s, const float a[3])
     if (!s->primed) {
         memcpy(s->grav, a, sizeof(s->grav));
         memcpy(s->prev, a, sizeof(s->prev));
+        /* The pose already held when accel opens is not an event, including
+         * when the first sample is only past the tilted threshold. A diagonal,
+         * with no single dominant axis, has no startup pose. */
+        int dom = 0;
+        for (int i = 1; i < 3; i++) {
+            if (fabsf(a[i]) > fabsf(a[dom])) dom = i;
+        }
+        bool dominant = true;
+        for (int i = 0; i < 3; i++) {
+            if (i != dom && fabsf(a[dom]) - fabsf(a[i]) < 0.1f) dominant = false;
+        }
+        if (dominant && fabsf(a[dom]) > TILTED_Z) s->pose[dom].settled = 2;
         s->primed = true;
         return 0;
     }
@@ -185,7 +192,10 @@ unsigned imu_events_feed(imu_events_t *s, const float a[3])
         s->grav[i] += k * lin[i];
         s->prev[i] = a[i];
     }
-    unsigned ev = face(s, motion);
+    bool still = motion < FLAT_STILL_G && fabsf(norm3(s->grav) - 1.0f) < 0.2f;
+    unsigned ev = orientation(&s->pose[2], s->grav[2], still, IMU_FACE_UP, IMU_FACE_DOWN);
+    ev |= orientation(&s->pose[0], s->grav[0], still, IMU_TILT_LEFT, IMU_TILT_RIGHT);
+    ev |= orientation(&s->pose[1], s->grav[1], still, IMU_UPRIGHT, IMU_UPSIDE_DOWN);
     if (s->quiet_after > 0) {
         s->quiet_after--;
         s->quiet_n = 0;
