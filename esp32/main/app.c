@@ -3132,19 +3132,26 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     return command_ok_accepted();
 }
 
-static cJSON *list_vms_command(void) {
-    bool locked = false;
-    if (s_operation_gate) {
-        if (!operation_gate_take(0, "device.list_vms")) {
-            return command_error("busy", "another operation is active");
-        }
-        locked = true;
-    }
+// device.list_vms answers from a task of its own: commands arrive on the Link
+// session's task, which the gadget watchdog panics after 15 s without a feed
+// on the gadget profiles (muse_wdt.h), and a request's timeout bounds each of
+// its reads, not the whole request. No request or retry wait of it starts
+// past this budget, so the answer comes promptly.
+// Without the memory for that task it says so, never answering in place.
+#define LIST_VMS_BUDGET_MS 10000
 
+typedef struct {
+    noise_ctrl_session_generation_t session_generation;
+    char request_id[];
+} list_vms_request_t;
+
+// Caller holds the operation gate.
+static cJSON *list_vms_with_gate_held(void) {
     vm_info_t vms[VM_API_MAX_VMS];
+    vm_api_budget_begin(LIST_VMS_BUDGET_MS);
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
     if (count <= 0) {
-        if (locked) operation_gate_give();
         return command_error("fetch_failed", "failed to fetch VMs");
     }
 
@@ -3154,8 +3161,6 @@ static cJSON *list_vms_command(void) {
     config_device_key_state_t binding =
         load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
 
-    cJSON *result = cJSON_CreateObject();
-    cJSON_AddBoolToObject(result, "ok", true);
     cJSON *arr = cJSON_CreateArray();
     for (int i = 0; i < count; i++) {
         cJSON *item = cJSON_CreateObject();
@@ -3172,10 +3177,59 @@ static cJSON *list_vms_command(void) {
         cJSON_AddBoolToObject(item, "is_current", is_current);
         cJSON_AddItemToArray(arr, item);
     }
-    cJSON_AddItemToObject(result, "vms", arr);
     vm_list_free(vms, count);
-    if (locked) operation_gate_give();
-    return result;
+
+    // The list goes in the payload: link.result carries only ok, payload
+    // and error (wrap_result_json()), so a list beside them never reached
+    // the VM.
+    cJSON *result = cJSON_CreateObject();
+    cJSON *payload = cJSON_CreateObject();
+    if (arr && payload && cJSON_AddItemToObject(payload, "vms", arr)) {
+        arr = NULL;
+        if (result && cJSON_AddItemToObject(result, "payload", payload)) {
+            payload = NULL;
+            if (cJSON_AddBoolToObject(result, "ok", true)) return result;
+        }
+    }
+    cJSON_Delete(arr);
+    cJSON_Delete(payload);
+    cJSON_Delete(result);
+    return command_error("out_of_memory", "failed to build the VM list");
+}
+
+// Holds the operation gate list_vms_command() took, and gives it back.
+static void list_vms_task(void *arg) {
+    list_vms_request_t *req = (list_vms_request_t *)arg;
+    cJSON *result = list_vms_with_gate_held();
+    operation_gate_give();
+    noise_ctrl_send_command_result(req->session_generation, req->request_id, result);
+    free(req);
+    stack_monitor_record(NULL);
+    helper_task_delete(NULL);
+}
+
+static cJSON *list_vms_command(const char *request_id,
+                               noise_ctrl_session_generation_t session_generation) {
+    if (s_operation_gate && !operation_gate_take(0, "device.list_vms")) {
+        return command_error("busy", "another operation is active");
+    }
+    size_t id_len = request_id ? strlen(request_id) : 0;
+    list_vms_request_t *req = malloc(sizeof(*req) + id_len + 1);
+    cJSON *async = cJSON_CreateObject();
+    if (req && async && cJSON_AddBoolToObject(async, "_async", true)) {
+        req->session_generation = session_generation;
+        memcpy(req->request_id, request_id ? request_id : "", id_len);
+        req->request_id[id_len] = '\0';
+        // Its stack in PSRAM on boards short of internal RAM, like the Muse VM
+        // lookup's: it writes NVS when it refreshes the token (helper_task.h).
+        if (helper_task_create(list_vms_task, "list_vms", 8192, req, 4, NULL) == pdPASS) {
+            return async;
+        }
+    }
+    free(req);
+    cJSON_Delete(async);
+    operation_gate_give();
+    return command_error("out_of_memory", "failed to start the VM list");
 }
 
 #if CONFIG_HOMEHUB_SUPPORT_BUG_REPORT
@@ -3402,7 +3456,7 @@ static cJSON *on_ws_command(
     // these go to the account API and the gadget's own TLS session, which
     // stay out of its image (AGENTS.md, BLE only), so they're unsupported.
     if (strcmp(command, "device.list_vms") == 0) {
-        return list_vms_command();
+        return list_vms_command(request_id, session_generation);
     }
     if (strcmp(command, "device.set_vm") == 0) {
         cJSON *refused = refuse_vm_change_if_bound();
