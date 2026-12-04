@@ -32,7 +32,7 @@ CONFIG_HOMEHUB_VOICE=y
 CONFIG_HOMEHUB_VOICE_BOARD_RESPEAKER_XVF3800=y
 CONFIG_HOMEHUB_BLE_NAME_SUFFIX="-xvf3800"
 # Talk button: the XIAO's own BOOT button on GPIO0, active low with the
-# internal pull-up. Hold it to record a voice note; a tap starts a live call.
+# internal pull-up. Hold it to record a voice note.
 CONFIG_HOMEHUB_BUTTON_GPIO=0
 CONFIG_HOMEHUB_BUTTON_LABEL="BOOT"
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
@@ -45,7 +45,3 @@ CONFIG_SPIRAM_MODE_QUAD=n
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
-# Live voice calls: a tap starts a call and Muse's spoken audio plays on the
-# JST speaker. Holding the button still sends a text-reply voice note.
-CONFIG_MUSE_REALTIME_VOICE=y
-CONFIG_MUSE_REALTIME_VOICE_GREETING=y

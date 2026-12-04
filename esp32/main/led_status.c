@@ -514,8 +514,12 @@ static bool led_hw_init(void) {
 // The XVF3800 drives the 12 WS2812 LEDs itself; this backend sends it colours.
 static int s_connected_frames = 0;
 static int s_effect = -1;
+static bool s_ring_powered;
 
 static void ring_effect(int effect) {
+    // The XMOS may still be booting at led_hw_init(): ask for ring power again
+    // once it answers.
+    if (!s_ring_powered) s_ring_powered = xvf3800_ring_power(true) == ESP_OK;
     if (effect != s_effect && xvf3800_led_effect((uint8_t)effect) == ESP_OK) {
         s_effect = effect;
     }
@@ -553,7 +557,7 @@ static bool led_hw_init(void) {
         ESP_LOGE(TAG, "XVF3800 I2C init failed");
         return false;
     }
-    (void)xvf3800_ring_power(true);
+    s_ring_powered = xvf3800_ring_power(true) == ESP_OK;
     (void)xvf3800_led_brightness(128);
     (void)xvf3800_led_colour(0, 0, 0);
     ring_effect(XVF3800_LED_SOLID);

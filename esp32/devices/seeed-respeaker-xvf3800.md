@@ -16,9 +16,9 @@ limitations under the License.
 
 # Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental)
 
-This Link-only voice profile adds push-to-talk voice notes and live voice
-calls. Hold XIAO BOOT to record and release to send; tap it to start or end a
-call. Replies appear as text in the Muse app. The XVF3800's 12-LED ring shows
+This Link-only voice profile adds push-to-talk voice notes, and live voice
+calls when built with them. Hold XIAO BOOT to record and release to send.
+Replies appear as text in the Muse app. The XVF3800's 12-LED ring shows
 the status colours, and the larger board's mute switch and amplifier stay
 under the XVF3800's control.
 
@@ -92,8 +92,9 @@ setup. With the XIAO silver label facing you and USB-C at the top, BOOT is the
 small button marked **B** to the right of USB-C. **R** resets the ESP32.
 
 - Hold XIAO BOOT to record and release to send a voice note.
-- Tap it (release within 0.3 s) to start a live voice call (the overlay
-  enables `CONFIG_MUSE_REALTIME_VOICE`); tap again to hang up.
+- With live voice calls built in (`CONFIG_MUSE_REALTIME_VOICE`, off by
+  default), tap it (release within 0.3 s) to start a call; tap again to hang
+  up.
 - The 12-LED ring shows the status: orange breathing while advertising, blue
   while Wi-Fi and the session come up, green for a few seconds when connected,
   then dark; yellow blinks when the link drops and red blinks on an error.

@@ -196,8 +196,7 @@ voice note that Muse answers in the app, and the dial sets the speaker volume
 `tools/board.sh seeed-respeaker-xvf3800 build` builds a Link-only voice profile
 for the XIAO ESP32-S3 SKU. XVF3800 needs its 16 kHz I2S-slave firmware at the
 1.0.9 baseline. It uses XIAO BOOT for pairing and push-to-talk: hold to send a
-voice note, tap to start a live call. The XVF3800's 12-LED ring shows the
-status colours. See the [XVF3800 guide](devices/seeed-respeaker-xvf3800.md) for
+voice note. The XVF3800's 12-LED ring shows the status colours. See the [XVF3800 guide](devices/seeed-respeaker-xvf3800.md) for
 firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
@@ -692,7 +691,7 @@ The device still needs to be paired once for its token.
 `CONFIG_MUSE_REALTIME_VOICE` (off by default, "Live voice calls with Muse"
 under Muse in menuconfig) adds calls beside voice notes on boards with Muse's
 own voice session: the full-UI boards with PSRAM and the Voice PE (and
-reSpeaker Lite) builds. On StopWatch (and the TriviaPOD, which shares its
+reSpeaker Lite and XVF3800) builds. On StopWatch (and the TriviaPOD, which shares its
 board file and controls), hold yellow to talk or interrupt, release
 to keep the call open, and tap blue to hang up; voice notes are an explicit
 Sound setting. The StopWatch's yellow key is its talk button and blue its
