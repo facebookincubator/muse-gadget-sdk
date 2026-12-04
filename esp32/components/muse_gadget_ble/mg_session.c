@@ -721,6 +721,9 @@ static void on_clear(mg_session_t *s, const uint8_t *p, size_t n)
         s->ctl_len[to] = s->ctl_len[from];
     }
     s->ctl_count = keep;
+    if (s->open_request == 1) {
+        s->open_request = -1;   /* an open asked for and not yet out: this session is ending */
+    }
     s->clr_pending = true;
     clear_now(s);
 }

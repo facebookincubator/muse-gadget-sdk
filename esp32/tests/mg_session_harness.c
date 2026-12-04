@@ -1336,8 +1336,10 @@ static void test_sealed_clear(void)
         CHECK(mg_proto_session_send(&proto, sid(), big, sizeof(big)));
         (void)mg_proto_session_pump(&proto);
         notify_budget = 0;
+        mg_proto_session_request(&proto, true);   /* the stack refuses it: an open owed before the clear */
+        CHECK(proto.session.open_request == 1);
         s_clear(0, false);
-        CHECK(proto.session.clr_due && proto.session.out_off != 0);
+        CHECK(proto.session.clr_due && proto.session.out_off != 0 && proto.session.open_request != 1);
         int states_before = states;
         nnotes = 0;
         mg_proto_session_request(&proto, true);   /* the gadget's own ask: not for a session that is ending */
@@ -1364,6 +1366,9 @@ static void test_sealed_clear(void)
             }
         }
         CHECK(closes ? !refused3 && data_end < 0 : refused3 && data_end >= 0 && data_end < answer);
+        for (int i = 0; i < nnotes; i++) {
+            CHECK(!(notes[i].d[0] == mg_command_session && notes[i].d[1] == mg_session_open_request));
+        }
         CHECK(!proto.session.hello && !proto.session.clr_due && !mg_proto_session_open(&proto) && proof_clears == 1);
         CHECK(is_clear_answer(0, 1) && clear_answer_counter(0) == dc_next + 1);
     }

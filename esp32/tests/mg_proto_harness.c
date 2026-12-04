@@ -4241,7 +4241,9 @@ static void test_cmdq_full_refusals(void)
     int inval[2] = { -1, -1 }, ninval = 0, busy = -1, nbusy = 0, capsat = -1;
     for (int i = 0; i < nnotes; i++) {
         if (note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0200")) {
-            if (ninval < 2) inval[ninval] = i;
+            if (ninval < 2) {
+                inval[ninval] = i;
+            }
             ninval++;
         } else if (note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400")) {
             busy = i;
@@ -4340,7 +4342,7 @@ static void test_no_subscription_low_mtu(void)
         ble_control_hex(&p, "08");
         now += 50;
         mg_proto_capture_pump(&p);
-        CHECK(p.ctlq.n <= MG_CTLQ_MAX && p.inlq.n <= MG_INLQ_MAX && p.cmdq.n <= 255);
+        CHECK(p.ctlq.n <= MG_CTLQ_MAX && p.inlq.n <= MG_INLQ_MAX && p.cmdq.used <= 2 * MG_CMDQ_BYTES);
     }
     CHECK(nnotes == 0);
     mg_proto_disconnect(&p);
@@ -4371,6 +4373,16 @@ static void test_no_subscription_low_mtu(void)
         CHECK(notes[i].len <= 20);
     }
     CHECK(note_is(-1, MG_CH_CONTROL, "19 3f 01 0100"));
+    /* A later over-long reply, the outbox empty since, waits afresh: the exchange then sends it. */
+    dropped = p.ctlq.dropped;
+    write_hex(&p, MG_CH_CONTROL, "84 00");
+    now += 1;
+    mg_proto_capture_pump(&p);
+    CHECK(p.ctlq.n == 1 && p.ctlq.dropped == dropped);
+    clear_notes();
+    mg_proto_set_mtu(&p, MG_MIN_ATT_MTU);
+    mg_proto_capture_pump(&p);
+    CHECK(!p.ctlq.n && nnotes == 1 && notes[0].d[0] == mg_command_stream_video);
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped\n");
@@ -8551,6 +8563,65 @@ static void test_inlq_drain_reentry(void)
     }
 }
 
+/* The proof answer's timeout ends the streams from wherever it's reached; their stops are the device's own replies,
+ * never in line: an in-line answer keeps its place even when the timeout fires inside its own drain, and the busy
+ * that replaces the answer goes once, ahead of the stops. */
+static void test_proof_timeout_stops(void)
+{
+    static mg_proto_t p;
+    char out[512];
+    for (int where = 0; where < 2; where++) {   /* 0 inside an in-line answer's drain, 1 the worker's own pump */
+        sp_setup(&p, true, false);
+        og_prove(&p, true);
+        out[0] = 0;
+        sp_write(&p, SP_AUDIO, out, sizeof(out));
+        sp_write(&p, SP_VIDEO, out, sizeof(out));
+        CHECK(mg_play_active(&sp_pl) && p.video.active);
+        cs_slots = cs_inflight;   /* the stack takes nothing */
+        for (int i = 0; i < 32 && p.ctlq.n < MG_CTLQ_MAX; i++) {
+            write_hex(&p, MG_CH_CONTROL, "08");
+        }
+        for (int i = 0; where == 0 && i < MG_INLQ_MAX - 2; i++) {
+            write_hex(&p, MG_CH_CONTROL, "08");   /* six kept: the in-line place is the next */
+        }
+        og_challenge(&p);
+        now += MG_PROOF_ANSWER_MS + 1;
+        cs_nctl = 0;
+        if (where == 0) {
+            uint32_t dropped = p.inlq.dropped;
+            write_hex(&p, MG_CH_CONTROL, "08");   /* its drain reaches the timeout; the stack still full */
+            unsigned last = (p.inlq.head + p.inlq.n - 1) % MG_INLQ_MAX;
+            CHECK(p.inlq.n == MG_INLQ_MAX - 1 && p.inlq.len[last] == 5 &&
+                  p.inlq.msg[last][1] == mg_command_change_data_type);
+            CHECK(p.inlq.dropped == dropped + 2);   /* the two stops, counted (never expected) */
+        } else {
+            cs_slots = 1000, cs_inflight = 0;   /* the stack takes everything again */
+            for (int i = 0; i < 8; i++) {
+                mg_proto_capture_pump(&p);
+            }
+            int busy = 0, first_busy = -1, astop = -1;
+            for (int i = 0; i < cs_nctl; i++) {
+                if (cs_ctl[i].len == 5 && cs_ctl[i].m[0] == mg_command_error &&
+                    cs_ctl[i].m[1] == mg_command_token_proof) {
+                    busy++;
+                    if (first_busy < 0) {
+                        first_busy = i;
+                    }
+                }
+                if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_audio &&
+                    cs_ctl[i].m[1] == mg_stream_audio_stop_streaming) {
+                    astop = i;
+                }
+            }
+            CHECK(busy == 1 && astop > first_busy && !mg_play_active(&sp_pl));
+        }
+        mg_proto_disconnect(&p);
+    }
+    if (!failures) {
+        printf("PASS proof timeout: the stops it causes are never in line; one busy, ahead of them\n");
+    }
+}
+
 /* mgcommands.h: data past the credit granted is dropped and counted in every build, never buffered
  * though it fits. Audio: past the latest buffer_update's received + available (a live depth's 50 ms window, less than
  * the ring), the write whole, counted in received. Video: the write with its frame, then request_keyframe. */
@@ -8853,6 +8924,7 @@ int main(void)
     test_output_proof();
     test_stream_proof();
     test_inlq_drain_reentry();
+    test_proof_timeout_stops();
 #if MG_WITH_LC3
     test_lc3_fits_link();
 #endif

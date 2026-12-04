@@ -202,8 +202,9 @@ static bool send_control_now(mg_proto_t *p, const uint8_t *d, size_t n)
  * refuses (request_status's lines, a call start, settings, errors) waits
  * here whole, in order, behind the token proof answer, and goes as the stack
  * takes it (every pump). One longer than the link's ATT payload waits for the
- * MTU exchange (and the replies after it, in order). One that finds no room
- * is counted (ctlq.dropped, on the console's status line). */
+ * MTU exchange (and the replies after it, in order), MG_CTLQ_MTU_WAIT_MS at
+ * most. One that finds no room, or no exchange in time, is counted
+ * (ctlq.dropped, on the console's status line). */
 static void ctlq_reset(mg_ctlq_t *q)
 {
     q->used = 0;
@@ -220,6 +221,7 @@ static bool ctlq_flush(mg_proto_t *p)
 {
     mg_ctlq_t *q = &p->ctlq;
     if (!q->n) {
+        q->mtu_wait = false;   /* a timeout belongs to the replies it timed: a later one waits afresh */
         return true;
     }
     if (!p->connected) {
@@ -378,6 +380,8 @@ static bool inlq_out(mg_proto_t *p)
         return false;
     }
     p->inlq.draining = true;
+    bool inl = p->inl;
+    p->inl = false;   /* what the drain sends, or makes send, is no in-line command's answer */
     ctlq_flush(p);   /* the replies before them, as the stack takes them: room */
     while (p->inlq.n && p->connected && ctlq_room(&p->ctlq, 1, p->inlq.len[p->inlq.head])) {
         uint8_t m[MG_INLQ_MSG];
@@ -385,11 +389,9 @@ static bool inlq_out(mg_proto_t *p)
         memcpy(m, p->inlq.msg[p->inlq.head], len);
         p->inlq.head = (uint8_t)((p->inlq.head + 1) % MG_INLQ_MAX);   /* off before it goes, as cmdq_run */
         p->inlq.n--;
-        bool inl = p->inl;
-        p->inl = false;
         outbox_put(p, m, len);
-        p->inl = inl;
     }
+    p->inl = inl;
     p->inlq.draining = false;
     return !p->inlq.n;
 }
@@ -3851,12 +3853,18 @@ static bool proof_flush(mg_proto_t *p)
     }
     if (!p->proof_out.busy && now_ms(p) - p->proof_out.since_ms >= MG_PROOF_ANSWER_MS) {
         proof_reset(p);   /* the client never saw this nonce: a confirm for it is refused */
-        streams_end_unproven(p, false);   /* a re-proof that can't complete */
         uint8_t m[5] = { mg_command_error, mg_command_token_proof, mg_error_data_code, mg_error_code_busy, 0 };
         mg_token_proof_wipe(p->proof_out.msg, sizeof(p->proof_out.msg));
         memcpy(p->proof_out.msg, m, sizeof(m));
         p->proof_out.len = sizeof(m);
-        p->proof_out.busy = true;
+        p->proof_out.busy = true;   /* handled before the stops below: their sends come back here */
+        bool inl = p->inl;
+        p->inl = false;   /* the stops are the device's own, whatever command is running */
+        streams_end_unproven(p, false);   /* a re-proof that can't complete; its stops go after the busy */
+        p->inl = inl;
+        if (!p->proof_out.len) {
+            return true;   /* the busy went out ahead of the first stop */
+        }
     }
     if (p->proof_out.len > link_max(p) || !raw(p, MG_CH_CONTROL, p->proof_out.msg, p->proof_out.len)) {
         return false;

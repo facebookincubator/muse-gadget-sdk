@@ -60,7 +60,7 @@ void mg_tp_fill(uint8_t *buf, size_t len, uint32_t seq);
 bool mg_tp_account(mg_tp_count_t *c, const uint8_t *buf, size_t len, uint32_t now_ms);
 /* [device_action, throughput_test, 0, bytes, packets, ms, gaps]: 19 bytes. */
 #define MG_TP_REPORT_LEN 19
-#define MG_INLQ_MAX 8                   /* in-line answers kept for room (inlq) */
+#define MG_INLQ_MAX 8                   /* in-line answers kept for room, and the replies behind them (inlq) */
 #define MG_TP_RUNS 4                    /* throughput runs remembered by arrival (tp.runs) */
 typedef struct {
     uint32_t from, to;                  /* the arrivals of its start and its end (UINT32_MAX: running) */
@@ -517,9 +517,9 @@ typedef struct {
  * actions, UI input, a pending video request: 120 B), with the proof result and spare: 16 records. A reply
  * longer than the link's ATT payload (MTU - 3: before the MTU exchange, or
  * under MG_MIN_ATT_MTU) waits whole, and everything after it, until the MTU
- * rises; NimBLE would cut it short (a truncated reply parses as valid). A
- * reply that finds no room is counted (dropped, on the console's status
- * line; never expected). */
+ * rises, MG_CTLQ_MTU_WAIT_MS at most; NimBLE would cut it short (a truncated
+ * reply parses as valid). A reply that finds no room, or no exchange in time,
+ * is counted (dropped, on the console's status line; never expected). */
 #define MG_CTLQ_MAX 16
 #define MG_CTLQ_RING 1024
 #define MG_CTLQ_MTU_WAIT_MS 5000   /* a reply longer than MTU - 3 waits this long for the exchange, then is dropped */
@@ -717,8 +717,9 @@ typedef struct {
     } tp;
 
     /* The answers of commands applied in line with the Data (mg_proto_host_command) that found the reply outbox
-     * full or these waiting: kept in order until it has room (such a command can't wait in mg_cmdq_t). A send
-     * run's packets wait for them (its change_data_type is one). */
+     * full or these waiting: kept in order until it has room (such a command can't wait in mg_cmdq_t), and any
+     * reply sent meanwhile, behind them (never in their last two places: inl_keep). A send run's packets wait for
+     * them (its change_data_type is one). */
     struct {
         uint8_t n, head;
         bool draining;           /* inlq_out() running: a reply sent meanwhile joins the tail */
