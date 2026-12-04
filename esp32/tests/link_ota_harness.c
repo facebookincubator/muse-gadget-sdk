@@ -358,12 +358,37 @@ static int notified;
 static bool notify_times_out;
 static jmp_buf blocked;
 #if !VIBE_MODE_BUILD
+#include "bootloader_common.h"
+/* otadata, read plainly (never mapped): the running slot's entry in the first
+ * copy, in this state. The CRC stands in as 1. */
 static esp_ota_img_states_t boot_running_state = ESP_OTA_IMG_VALID;
-esp_err_t esp_ota_get_state_partition(const esp_partition_t *partition,
-                                      esp_ota_img_states_t *state) {
-    assert(partition == running_part);
-    *state = boot_running_state;
+static bool otadata_read_fails;
+static const esp_partition_t otadata_part = {
+    .type = ESP_PARTITION_TYPE_DATA, .subtype = ESP_PARTITION_SUBTYPE_DATA_OTA,
+    .address = 0xd000, .label = "otadata", .erase_size = 0x1000 };
+const esp_partition_t *esp_partition_find_first(esp_partition_type_t type,
+                                                esp_partition_subtype_t subtype,
+                                                const char *label) {
+    assert(type == ESP_PARTITION_TYPE_DATA && subtype == ESP_PARTITION_SUBTYPE_DATA_OTA && !label);
+    return &otadata_part;
+}
+uint8_t esp_ota_get_app_partition_count(void) { return 2; }
+esp_err_t esp_partition_read(const esp_partition_t *partition, size_t src_offset, void *dst,
+                             size_t size) {
+    assert(partition == &otadata_part && size == sizeof(esp_ota_select_entry_t));
+    if (otadata_read_fails) return -1;
+    esp_ota_select_entry_t entry;
+    memset(&entry, 0xff, sizeof(entry));
+    if (src_offset == 0) {
+        entry.ota_seq = running_part == &ota_0 ? 1 : 2;
+        entry.ota_state = boot_running_state;
+        entry.crc = 1;
+    }
+    memcpy(dst, &entry, size);
     return ESP_OK;
+}
+bool bootloader_common_ota_select_valid(const esp_ota_select_entry_t *s) {
+    return s->ota_seq != UINT32_MAX && s->crc == 1;
 }
 #endif
 
@@ -508,6 +533,14 @@ static void runs_in_session(void) {
     run_pending_task();
     assert(callbacks == 1 && last_result == OTA_RESULT_APPLIED && starts == 1);
     boot_running_state = ESP_OTA_IMG_VALID;
+    /* So would one whose state can't be read. */
+    otadata_read_fails = true;
+    reset_counts();
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(callbacks == 0 && !ota_boot_requested() && reboots == 0);
+    run_pending_task();
+    assert(callbacks == 1 && last_result == OTA_RESULT_APPLIED && starts == 1);
+    otadata_read_fails = false;
 #endif
     /* Another update holds the updater: refused as busy, no restart. */
     assert(ota_claim(OTA_OWNER_BLE));

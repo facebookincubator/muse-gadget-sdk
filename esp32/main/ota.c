@@ -631,6 +631,9 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
 #if CONFIG_HOMEHUB_OTA_BOOT
 // The OTA boot (ota.h): a remote update restarts and runs first thing in the
 // next boot, before anything else takes memory.
+#include "bootloader_common.h"   // bootloader_common_ota_select_valid()
+#include "esp_partition.h"
+
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
 #if CONFIG_SOC_RTC_FAST_MEM_SUPPORTED || CONFIG_SOC_RTC_SLOW_MEM_SUPPORTED
@@ -693,12 +696,37 @@ static void save_boot_record(uint32_t magic, bool force, ota_result_t result,
     s_boot_record.checksum = boot_record_checksum();
 }
 
-// A restart before the running image is marked valid would roll it back.
-static bool running_image_pending_verify(void) {
+// Whether a restart could roll the running image back: otadata still holds
+// PENDING_VERIFY for it. Plain reads, as app.c's
+// running_image_rollback_pending(): the caller can be the control session's
+// task, whose stack may be in PSRAM, where a flash mapping (as in
+// esp_ota_get_state_partition) asserts (muse_stack.h). A read that fails
+// counts as yes, so the update then runs in this session.
+static bool restart_may_roll_back(void) {
     const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t state;
-    return running && esp_ota_get_state_partition(running, &state) == ESP_OK
-           && state == ESP_OTA_IMG_PENDING_VERIFY;
+    if (!running) return true;
+    if (running->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MIN
+        || running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
+        return false;   // a factory or test app: nothing to roll back to
+    }
+    const esp_partition_t *otadata =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    uint8_t slots = esp_ota_get_app_partition_count();
+    if (!otadata || slots == 0) return true;
+    int slot = running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
+    for (int i = 0; i < 2; i++) {
+        esp_ota_select_entry_t entry;
+        if (esp_partition_read(otadata, (size_t)i * otadata->erase_size, &entry, sizeof(entry))
+            != ESP_OK) {
+            return true;
+        }
+        if (bootloader_common_ota_select_valid(&entry)
+            && (int)((entry.ota_seq - 1) % slots) == slot
+            && entry.ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
@@ -725,7 +753,7 @@ void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
         return;
     }
     if (!url || !*url || strlen(url) >= OTA_BOOT_TEXT_BYTES
-        || running_image_pending_verify() || ota_wifi_refused()
+        || restart_may_roll_back() || ota_wifi_refused()
         || !ota_claim(OTA_OWNER_WIFI)) {
         // ota_start() reports an empty URL, a refusal or a busy updater. One
         // too long to keep, or a running image a restart would roll back,

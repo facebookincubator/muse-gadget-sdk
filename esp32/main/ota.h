@@ -93,8 +93,9 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
 // from ota_boot_run() before anything else takes memory. That attempt has no
 // caller to report to: when it does not install, the next call reports its
 // outcome instead of restarting again. Runs in this session like ota_start()
-// while the running image is PENDING_VERIFY (a restart would roll it back),
-// while another update holds the updater, or where Wi-Fi OTA is refused.
+// while a restart could roll the running image back (PENDING_VERIFY, or
+// otadata that can't be read), while another update holds the updater, where
+// Wi-Fi OTA is refused, or for a URL of 1024 bytes or more.
 // Without CONFIG_HOMEHUB_OTA_BOOT, the same as ota_start().
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user);
 
