@@ -87,8 +87,8 @@ static const char *TAG = "muse_video";
  * takes internal memory that can be LP RAM, part of the heap on the S31
  * (CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP) and many times slower: once
  * SRAM ran low, a band decoding there took 250-450 ms instead of 15.
- * MALLOC_CAP_DMA is what main SRAM has and LP RAM doesn't. The tasks live
- * for good, so nothing deletes them. */
+ * MALLOC_CAP_DMA is what main SRAM has and LP RAM doesn't. The tasks retire
+ * 15 s after the last stream (retire_tasks). */
 #define VIDEO_DEC_STACK_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA)
 /* Bands decoded in parallel (muse_video_params_t.tiles): one per core,
  * where the picture is big enough to need both. */
@@ -111,9 +111,10 @@ static const char *TAG = "muse_video";
 #endif
 #define AU_MAX (128 * 1024)
 #define BIG_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-/* 3 KB overflowed on the Waveshare 1.75C's BLE video build (s3-video), each
- * time the mic ring changed in a Live call with video: ring_check() draws
- * the last picture again (draw_frame) and logs it on this stack. */
+/* 3 KB overflowed on the Waveshare 1.75C's BLE video build (s3-video) when
+ * the mic ring changed in a Live call with video: ring_check() logs its
+ * redraw on this stack, and the log sinks take ~1.6 KB (the redraw's fill
+ * runs on lcd_send). 5 KB peaked at 3,064 B used over a 5-minute call. */
 #define SHOW_STACK 5120
 #define UI_POKE_US 1000000             /* keeps the screen on while a UI stream is on */
 #define SHOW_LEAD_US 8000            /* paced pictures go to the panel this early (show_task) */
@@ -286,7 +287,7 @@ static muse_video_params_t s_params;
 static TaskHandle_t s_dec_task;
 /*
  * The tasks retire when no stream has been on for VIDEO_RETIRE_US: their
- * stacks (6 KB each of main SRAM for the decode tasks, 3 KB for the show
+ * stacks (6 KB each of main SRAM for the decode tasks, 5 KB for the show
  * task) are what the S3 runs short of between streams. The show task deletes
  * the parked decode tasks (s_dec_parked, s_band_parked: blocked with their
  * decoders closed) and then itself, under s_task_lock, which start_tasks
