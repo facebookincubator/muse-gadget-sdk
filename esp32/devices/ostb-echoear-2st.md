@@ -23,7 +23,7 @@ audio. The observed memory differs from the generic N32R8 box label; check
 the actual hardware before using this profile. It does not claim compatibility
 with all EchoEar variants or stock ESP-VoCat hardware.
 
-References: [official product](https://docs.yishierniao.cn/details/ai/echoear-2st/product.html)
+References: [product page](https://docs.yishierniao.cn/details/ai/echoear-2st/product.html)
 and [user guide](https://docs.yishierniao.cn/details/ai/echoear-2st/user_guide.html).
 The [public ESP-VoCat source](https://github.com/78/xiaozhi-esp32/blob/0d576d3d4c049c6f55eaf879725dc23e516511b4/main/boards/espressif/esp-vocat/esp_vocat.cc)
 supplies the 184-command ST77916 initialization table, whose functional

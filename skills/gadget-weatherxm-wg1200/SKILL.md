@@ -47,5 +47,4 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 ## Sources
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/)
-- [Muse × WeatherXM WG1200 Dual-Boot Web Flasher](https://muse.weatherxm.com/) ([WeatherXM/muse-gadget-sdk](https://github.com/WeatherXM/muse-gadget-sdk))
 - [WeatherXM WG1200 setup guide](../../esp32/devices/wxm-wg1200.md)

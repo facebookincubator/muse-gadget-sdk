@@ -20,7 +20,7 @@ Basic board support for the UNIHIKER K10: ESP32-S3, 16 MB flash, 8 MB octal
 PSRAM and a 2.8-inch 240x320 ILI9341 display. This port uses the SDK's existing
 pairing, Wi-Fi, voice-input, reply-caption and menu flows.
 
-- [Official product and purchase](https://www.dfrobot.com/product-2904.html)
+- [Product and purchase page](https://www.dfrobot.com/product-2904.html)
 - [Global distributors](https://www.unihiker.com/distributors)
 - [DFRobot Arduino sources](https://github.com/DFRobot/framework-arduinounihiker)
 - [Hardware schematic](https://www.unihiker.com/wiki/K10/HardwareReference/img/hardwarereference_onboard/UnihikerK10Schematic.pdf)

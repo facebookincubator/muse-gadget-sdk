@@ -27,6 +27,7 @@
 #include <time.h>
 
 #include "boards/board_wxm_wg1200.h"
+#include "muse_owner_keys.h"
 #include "wg1200_gps.h"
 #include "wxm_boot_mgr.h"
 
@@ -698,17 +699,6 @@ typedef struct {
     float cached;
 } daily_precip_nvs_blob_t;
 
-/* The station's last valid GPS fix. The station reports one only when asked,
- * and asking takes WeatherXM's signed ack, so keep whatever arrives. */
-#define STATION_GPS_NVS_MAGIC                   0x57584750U /* 'WXGP' */
-
-typedef struct {
-    uint32_t magic;
-    uint32_t station_id;
-    double lat;
-    double lon;
-} station_gps_nvs_blob_t;
-
 /* Retain daily rain across warm reboots / OTA / dual-boot switches. The
  * rain-rate tip times are esp_timer seconds, which restart from zero at boot,
  * so a restore clears them (init_rain_tracking_state). */
@@ -891,29 +881,24 @@ static void save_daily_precip_muse_nvs(void)
         .cached = s_rain_rtc.daily_precip_cached,
     };
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "wx_daily", &blob, sizeof(blob));
+    if (nvs_open(WG1200_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, WG1200_KEY_DAILY, &blob, sizeof(blob));
         nvs_commit(h);
         nvs_close(h);
     }
 }
 
+/* The station's last valid fix (wg1200_gps.h). The station reports one only when asked, and asking takes
+ * WeatherXM's signed ack, so keep whatever valid one arrives. */
 static void load_station_gps_muse_nvs(void)
 {
-    station_gps_nvs_blob_t blob = {0};
-    size_t sz = sizeof(blob);
-    nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READONLY, &h) != ESP_OK) {
-        return;
-    }
-    if (nvs_get_blob(h, "wx_gps", &blob, &sz) == ESP_OK && sz == sizeof(blob) &&
-        blob.magic == STATION_GPS_NVS_MAGIC) {
+    double lat = 0.0, lon = 0.0;
+    if (wg1200_gps_load(&lat, &lon)) {
         s_state.gps_valid = true;
-        s_state.gps_lat = blob.lat;
-        s_state.gps_lon = blob.lon;
-        ESP_LOGI(TAG, "Station GPS from muse_nvs: %.4f, %.4f", blob.lat, blob.lon);
+        s_state.gps_lat = lat;
+        s_state.gps_lon = lon;
+        ESP_LOGI(TAG, "Station GPS from muse_nvs: %.4f, %.4f", lat, lon);
     }
-    nvs_close(h);
 }
 
 /* Decodes the RMC sentence in a WEATHER_GPS_SIGNED packet: pl[25] is its
@@ -937,23 +922,11 @@ static void handle_ws1001_gps(const uint8_t *pl, uint8_t bare_len, uint32_t stat
     s_state.gps_valid = true;
     s_state.gps_lat = lat;
     s_state.gps_lon = lon;
+    if (moved) {
+        (void)wg1200_gps_save(station_id, lat, lon);   /* under the lock: an unpair's forget never comes between */
+    }
     xSemaphoreGive(s_state_mutex);
     ESP_LOGI(TAG, "WS1001[0x%08lX] GPS fix: %.4f, %.4f", (unsigned long)station_id, lat, lon);
-
-    if (moved) {
-        station_gps_nvs_blob_t blob = {
-            .magic = STATION_GPS_NVS_MAGIC,
-            .station_id = station_id,
-            .lat = lat,
-            .lon = lon,
-        };
-        nvs_handle_t h = 0;
-        if (nvs_open("wxm_weather", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_blob(h, "wx_gps", &blob, sizeof(blob));
-            nvs_commit(h);
-            nvs_close(h);
-        }
-    }
 }
 
 static void update_daily_precip_locked(float cml_val, uint32_t pkt_sta_id)
@@ -1443,8 +1416,8 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
     bool loaded = false;
 
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_blob(h, "wx_daily", &blob, &sz) == ESP_OK &&
+    if (nvs_open(WG1200_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_blob(h, WG1200_KEY_DAILY, &blob, &sz) == ESP_OK &&
             sz == sizeof(blob) && blob.magic == DAILY_PRECIP_NVS_MAGIC &&
             !isnan(blob.baseline_cml) && blob.baseline_cml >= 0.0f) {
             loaded = true;
@@ -1456,7 +1429,7 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
         nvs_handle_t fh = 0;
         sz = sizeof(blob);
         if (__real_nvs_open_from_partition("nvs", "settings", NVS_READONLY, &fh) == ESP_OK) {
-            if (nvs_get_blob(fh, "wx_daily", &blob, &sz) == ESP_OK &&
+            if (nvs_get_blob(fh, WG1200_KEY_DAILY, &blob, &sz) == ESP_OK &&
                 sz == sizeof(blob) && blob.magic == DAILY_PRECIP_NVS_MAGIC &&
                 !isnan(blob.baseline_cml) && blob.baseline_cml >= 0.0f) {
                 loaded = true;
@@ -1484,7 +1457,7 @@ static void load_initial_region(bool stock_nvs_mounted)
 
     /* 1. Check muse_nvs first (via wrapped nvs_open) */
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_open(WG1200_NS, NVS_READONLY, &h) == ESP_OK) {
         uint8_t reg_u8 = 0;
         if (nvs_get_u8(h, "region", &reg_u8) == ESP_OK && reg_u8 < WG1200_REGION_COUNT) {
             region = (wg1200_weather_region_t)reg_u8;
@@ -1593,6 +1566,26 @@ esp_err_t wg1200_weather_init(void)
     return ESP_OK;
 }
 
+void wg1200_weather_forget_owner(void)
+{
+    if (s_state_mutex) {
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    }
+    s_state.gps_valid = false;
+    s_state.gps_lat = 0.0;
+    s_state.gps_lon = 0.0;
+    /* The day's rain starts again from the station's next report; a warm restart doesn't bring it back. */
+    s_rain_rtc.daily_current_day_idx = -1;
+    s_rain_rtc.daily_station_id = 0;
+    s_rain_rtc.daily_baseline_cml = NAN;
+    s_rain_rtc.daily_accum_rollover = 0.0f;
+    s_rain_rtc.daily_precip_cached = 0.0f;
+    s_state.rain_daily_mm = 0.0f;
+    if (s_state_mutex) {
+        xSemaphoreGive(s_state_mutex);
+    }
+}
+
 void wg1200_weather_get_state(wg1200_weather_state_t *out)
 {
     if (!out) return;
@@ -1625,7 +1618,7 @@ esp_err_t wg1200_weather_set_region(wg1200_weather_region_t region)
     }
 
     nvs_handle_t h = 0;
-    if (nvs_open("wxm_weather", NVS_READWRITE, &h) == ESP_OK) {
+    if (nvs_open(WG1200_NS, NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u8(h, "region", (uint8_t)region);
         nvs_commit(h);
         nvs_close(h);

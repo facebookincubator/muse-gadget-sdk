@@ -312,13 +312,19 @@ static bool forget_owner_links(void) { s_owner_forgets++; return true; }
 static int s_owner_wipes;
 static bool s_wipe_asked_paired;       /* the first since the counters were reset: the pairing still there */
 static bool s_wipe_after_disconnect;   /* the last: the old session gone */
-static bool s_wipe_unrecorded;         /* its NVS mark can't be written */
+static bool s_wipe_unrecorded;         /* its NVS mark can't be written (NVS broken) */
+static bool s_wipe_needs_room;         /* NVS full until the pairing's credentials free their entries */
+static bool s_wipe_full;               /* NVS full whatever goes */
 static bool owner_data_forget(const char *why) {
     (void)why;
     if (!s_owner_wipes++) s_wipe_asked_paired = has("refresh_token");
     s_wipe_after_disconnect = s_disconnects > 0;
-    return !s_wipe_unrecorded;
+    return !s_wipe_unrecorded && !s_wipe_full && !(s_wipe_needs_room && has("refresh_token"));
 }
+static bool owner_data_short_of_room(void) { return s_wipe_full || (s_wipe_needs_room && has("refresh_token")); }
+// The avatar had the last owner's files mounted at the wipe: they go at the next boot (owner_data.h).
+static bool s_restart_owed;
+static bool owner_data_restart_owed(void) { return s_restart_owed; }
 static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false; }
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
@@ -756,13 +762,44 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
 
-    // A wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
+    // NVS too full for the wipe's mark: the pairing's credentials go first, and the unpair goes ahead.
+    paired_device();
+    s_wipe_needs_room = true;
+    on_unpair();
+    s_wipe_needs_room = false;
+    CHECK(s_finished_resets == 1 && s_owner_forgets == 1, "a full NVS stopped the unpair");
+    expect_pairing_gone("full NVS");
+    expect_wifi_kept("full NVS");
+
+    // A full NVS that still can't take the mark stops the unpair, and the setup marker stays: the next boot finishes
+    // it as an unpair cut short, with the wipe.
+    paired_device();
+    s_wipe_full = true;
+    on_unpair();
+    s_wipe_full = false;
+    CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "a full NVS's unrecorded wipe let the unpair go ahead");
+    CHECK(has("setup_complete") && !has("refresh_token"), "a full NVS left no unpair for boot to finish");
+    int wipes = s_owner_wipes;
+    boot();
+    CHECK(!s_boot_setup_complete && !has("setup_complete") && s_owner_wipes > wipes,
+          "boot didn't finish the unpair with the wipe");
+
+    // Any other wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
     paired_device();
     s_wipe_unrecorded = true;
     on_unpair();
     s_wipe_unrecorded = false;
     CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "an unrecorded wipe let the unpair go ahead");
     expect_pairing_kept("unrecorded wipe");
+
+    // Files the avatar still had mounted go at the next boot: the gadget restarts before a new owner sets it up.
+    paired_device();
+    s_restart_owed = true;
+    on_unpair();
+    s_restart_owed = false;
+    CHECK(s_finished_resets == 1 && s_restarts == 1 && s_windows_opened == 0,
+          "BLE unpair took a new owner with the last one's files still mounted");
+    expect_pairing_gone("restart owed");
 
     // device.unpair clears before acknowledging, through the same helper.
     paired_device();

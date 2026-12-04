@@ -113,6 +113,13 @@ esp_err_t wg1200_weather_init(void);
 void wg1200_weather_get_state(wg1200_weather_state_t *out);
 
 /**
+ * The gadget changed hands (main/owner_data.c, which erases their NVS copies):
+ * forgets the station's GPS fix and the day's rain, so the next owner's
+ * forecast waits for the station's own fix.
+ */
+void wg1200_weather_forget_owner(void);
+
+/**
  * Change the active SX1262 LoRa listening region (persisted in muse_nvs).
  */
 esp_err_t wg1200_weather_set_region(wg1200_weather_region_t region);

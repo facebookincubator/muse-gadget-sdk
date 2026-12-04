@@ -87,8 +87,10 @@ cJSON *muse_apps_command(const char *command, cJSON *params, const char *request
 bool muse_apps_console(const char *line);
 
 /* The gadget was unpaired: removes every installed app and file, so the next
- * owner's gadget doesn't carry the last one's. */
-void muse_apps_forget_all(void);
+ * owner's gadget doesn't carry the last one's. false: its mark, which a
+ * restart before the wipe is done needs, wasn't recorded (the wipe still
+ * starts). */
+bool muse_apps_forget_all(void);
 
 /* The gadget is moving to another VM: the running app stops, so one VM's
  * app doesn't carry on with the next VM. */

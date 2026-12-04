@@ -27,12 +27,14 @@
  * that went dark under the setup card, the waking tap lands on the sleep
  * cover and confirms nothing; the next tap, once lit, confirms. The asking
  * update card never goes dark. An injected touch (a bench press: muse_touch_real() false) confirms nothing, a
- * setup's, a re-setup's or the update's, in a release build (this one: no test or automation image). Built with
- * CONFIG_MUSE_GADGET_BLE_AUDIO, the BLE gadget's UI; its update and press
- * state are the fakes below.
+ * setup's, a re-setup's or the update's, in a release build (this one: no test or automation image). While the
+ * video view is open over the update card, the card isn't on show: neither its tap nor the board's key confirms the
+ * update. Built with CONFIG_MUSE_GADGET_BLE_AUDIO, the BLE gadget's UI, and CONFIG_MUSE_VIDEO; their update, press
+ * and video state are the fakes below.
  */
 #undef NDEBUG
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
+#define CONFIG_MUSE_VIDEO 1
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -74,6 +76,12 @@ bool mg_ble_ptt_ready(void) { return false; }
 bool muse_local_press_prompting(void) { return s_prompting; }
 bool muse_local_press_note(const char *what) { (void)what; if (!s_prompting) return false; notes++; s_prompting = false; return true; }
 void muse_local_press_cancel(const char *what) { (void)what; if (s_prompting) { cancels++; s_prompting = false; } }
+
+/* The video view: open, but this frame not drawn (a call's calling screen or a stall over it), so the frame goes on
+ * to the chrome as on the gadget. */
+static bool video_open;
+bool muse_video_is_open(void) { return video_open; }
+bool muse_video_tick(void) { return false; }
 
 static lv_point_t finger;
 static bool down;
@@ -336,6 +344,21 @@ int main(int argc, char **argv)
     tap(x, y);
     assert(notes == 3 && cancels == 1 && confirms == 0 && s_prompting);
     touch_real = true;
+    /* The video view open over the asking card (it writes the panel past LVGL): the card is still LVGL's, but not on
+     * show. A tap on its Confirm confirms nothing, and the board's key gets no on-show card to confirm
+     * (muse_ui_update_prompt_shown, muse_local_press's set_shown hook). Once the view closes, the tap confirms. */
+    video_open = true;
+    chrome();
+    assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_UPDATE);
+    assert(!muse_ui_update_prompt_shown());
+    disc_center(&x, &y);
+    tap(x, y);
+    assert(notes == 3 && cancels == 1 && confirms == 0 && s_prompting);
+    video_open = false;
+    chrome();
+    assert(muse_ui_update_prompt_shown());
+    tap(x, y);
+    assert(notes == 4 && cancels == 1 && confirms == 0 && !s_prompting);
     puts("PASS confirm disc");
     return 0;
 }
