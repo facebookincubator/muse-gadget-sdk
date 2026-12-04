@@ -323,7 +323,7 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     assert(prompt_generation != 0 && link_pairing_session_is_current(prompt_generation));
     assert(!link_pairing_confirm_active_session(test_now)); // Early press before the prompt.
     uint32_t record_generation = 0;
-    char *status = link_pairing_encrypt_status("confirm_required", prompt_generation,
+    char *status = link_pairing_encrypt_status("confirm_required", NULL, prompt_generation,
                                               &record_generation);
     assert(status); free(status);
     assert(link_pairing_arm_confirmation(prompt_generation));
@@ -331,10 +331,10 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     assert(old_generation != 0 && old_generation != prompt_generation);
     assert(!link_pairing_reset_session(prompt_generation));
     assert(!link_pairing_arm_confirmation(prompt_generation));
-    assert(!link_pairing_encrypt_status("confirm_required", prompt_generation, NULL));
+    assert(!link_pairing_encrypt_status("confirm_required", NULL, prompt_generation, NULL));
     assert(s_tx_counter == 1); // Rejected late prompt must not consume a nonce.
     assert(link_pairing_record_session_is_current(record_generation));
-    status = link_pairing_encrypt_status("pairing_confirmed", old_generation, NULL);
+    status = link_pairing_encrypt_status("pairing_confirmed", NULL, old_generation, NULL);
     assert(status); free(status);
     assert(s_tx_counter == 2);
 
@@ -342,7 +342,7 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     link_pairing_mark_provisioning_active();
     assert(link_pairing_provisioning_session_valid(0));
     assert(!link_pairing_reset_session(old_generation));
-    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", old_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", NULL, old_generation, NULL));
     assert(link_pairing_record_session_is_current(record_generation));
     old_generation = link_pairing_session_generation();
 
@@ -352,7 +352,7 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     assert(current_generation != 0 && current_generation != old_generation);
     assert(!link_pairing_session_is_current(old_generation));
     assert(!link_pairing_record_session_is_current(record_generation));
-    assert(!link_pairing_encrypt_status("pairing_confirmed", old_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirmed", NULL, old_generation, NULL));
     assert(s_tx_counter == 0);
     assert(!link_pairing_reset_session(old_generation));
     assert(!link_pairing_arm_confirmation(prompt_generation));
@@ -361,14 +361,14 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     // Explicit reset/disconnect invalidates the token before another hello.
     link_pairing_reset();
     assert(!link_pairing_session_is_current(current_generation));
-    assert(!link_pairing_encrypt_status("pairing_confirmed", current_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirmed", NULL, current_generation, NULL));
     assert(!link_pairing_reset_session(current_generation));
 
     // Expiry clears keys, but its own timeout can still close that connection.
     accept(true);
     current_generation = link_pairing_session_generation();
     test_now += PAIRING_CLIENT_FINISHED_TIMEOUT_US + 1;
-    assert(!link_pairing_encrypt_status("pairing_confirmed", current_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirmed", NULL, current_generation, NULL));
     assert(s_state == PAIRING_IDLE);
     assert(link_pairing_reset_session(current_generation));
     assert(!link_pairing_reset_session(current_generation));
@@ -413,7 +413,7 @@ static void bad_takeover_hello_changes_nothing(void) {
     reject_takeover(j, "error_pairing_invalid_hello");
     assert(link_pairing_session_is_current(prompt) && link_pairing_session_generation() == prompt);
     assert(link_pairing_confirmation_required() && s_confirmation_armed && memcmp(rx, s_rx_key, sizeof(rx)) == 0);
-    char *status = link_pairing_encrypt_status("error_pairing_invalid_hello", 0, NULL);
+    char *status = link_pairing_encrypt_status("error_pairing_invalid_hello", NULL, 0, NULL);
     assert(status); free(status);
     // Fails after the wipe: no radio at its first security draw.
     j = hello(5, PAIRING_COMMUNITY_AUTH);
@@ -495,12 +495,12 @@ static void provisioning_and_scan_work_cannot_cross_sessions(void) {
 
 static void pairing_confirmed_carries_sdk_token(void) {
     static const char token[] = "mgst_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    char *plain = status_plain_json("pairing_confirmed");
+    char *plain = status_plain_json("pairing_confirmed", NULL);
     assert(plain && !strstr(plain, "sdk_token"));
     free(plain);
 
     link_pairing_init("node-test", "device-test", "00:11:22:33:44:55", "0.2.1", token);
-    plain = status_plain_json("pairing_confirmed");
+    plain = status_plain_json("pairing_confirmed", NULL);
     cJSON *json = cJSON_Parse(plain);
     assert(json);
     assert(strcmp(cJSON_GetObjectItem(json, "type")->valuestring, "status") == 0);
@@ -508,11 +508,24 @@ static void pairing_confirmed_carries_sdk_token(void) {
     assert(strcmp(cJSON_GetObjectItem(json, "sdk_token")->valuestring, token) == 0);
     cJSON_Delete(json);
     free(plain);
-    plain = status_plain_json("confirm_required");
+    plain = status_plain_json("confirm_required", NULL);
     assert(plain && !strstr(plain, "sdk_token"));
     free(plain);
-    plain = status_plain_json("auth_ok");
+    plain = status_plain_json("auth_ok", NULL);
     assert(plain && !strstr(plain, "sdk_token"));
+    free(plain);
+    // wifi_failed's reason rides in the same record; none, no field.
+    plain = status_plain_json("wifi_failed", "wrong_password");
+    json = cJSON_Parse(plain);
+    assert(json);
+    assert(strcmp(cJSON_GetObjectItem(json, "type")->valuestring, "status") == 0);
+    assert(strcmp(cJSON_GetObjectItem(json, "status")->valuestring, "wifi_failed") == 0);
+    assert(strcmp(cJSON_GetObjectItem(json, "reason")->valuestring, "wrong_password") == 0);
+    assert(!cJSON_GetObjectItem(json, "sdk_token"));
+    cJSON_Delete(json);
+    free(plain);
+    plain = status_plain_json("wifi_failed", "");
+    assert(plain && !strstr(plain, "reason"));
     free(plain);
     reboot(0);
 }

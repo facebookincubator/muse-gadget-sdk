@@ -166,9 +166,10 @@ int main(void) {
     // Associated, and then time ran out: no address.
     event_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, NULL);
     CHECK(strcmp(join_failure_name(true), "no_ip") == 0);
-    // A drop the driver can't explain ends the association and says nothing.
+    // A drop the driver can't explain ends the association and says nothing,
+    // out of time or not: something was heard back.
     disconnect(WIFI_REASON_BEACON_TIMEOUT);
-    CHECK(strcmp(join_failure_name(true), "timeout") == 0);
+    CHECK(strcmp(join_failure_name(true), "") == 0);
     CHECK(strcmp(join_failure_name(false), "") == 0);
     // Over the retries, the most telling reason stays.
     disconnect(WIFI_REASON_NO_AP_FOUND);
@@ -195,6 +196,22 @@ int main(void) {
         disconnect(reasons[i].reason);
         CHECK(strcmp(join_failure_name(false), reasons[i].name) == 0);
     }
+#if CONFIG_MUSE_ENABLED
+    // The firmware's own RSSI floor ending a fast scan says nothing about the
+    // network: the full scan that follows is what counts.
+    static const uint8_t floor_reasons[] = {WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD, WIFI_REASON_NO_AP_FOUND};
+    for (unsigned i = 0; i < sizeof(floor_reasons); i++) {
+        atomic_store(&s_join_failure, 0);
+        s_cfg.sta.threshold.rssi = FAST_SCAN_MIN_RSSI;
+        disconnect(floor_reasons[i]);
+        CHECK(s_cfg.sta.threshold.rssi == 0);   // the floor was dropped
+        CHECK(strcmp(join_failure_name(true), "timeout") == 0);
+        disconnect(WIFI_REASON_BEACON_TIMEOUT);
+        CHECK(strcmp(join_failure_name(true), "") == 0);
+        disconnect(floor_reasons[i]);   // no floor now: the network isn't there
+        CHECK(strcmp(join_failure_name(false), "not_found") == 0);
+    }
+#endif
     // Once joined, a drop is the reconnect's business, not a join's reason.
     s_connecting = false;
     s_keep_connected = true;

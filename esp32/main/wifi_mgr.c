@@ -248,7 +248,8 @@ static bool unpin_bssid(uint8_t reason) {
 // device up, the more telling the higher: over a join's retries the highest
 // stays (a wrong password can also end one attempt as "not found").
 typedef enum {
-    JOIN_FAILURE_UNKNOWN = 0,
+    JOIN_FAILURE_UNKNOWN = 0,     // no attempt has ended: nothing heard back
+    JOIN_FAILURE_UNEXPLAINED,     // one ended for a reason that says none of the below
     JOIN_FAILURE_NOT_FOUND,
     JOIN_FAILURE_UNSUPPORTED_SECURITY,
     JOIN_FAILURE_WRONG_PASSWORD,
@@ -273,7 +274,7 @@ static join_failure_t join_failure_of(uint8_t reason) {
     case WIFI_REASON_HANDSHAKE_TIMEOUT:
         return JOIN_FAILURE_WRONG_PASSWORD;
     default:
-        return JOIN_FAILURE_UNKNOWN;
+        return JOIN_FAILURE_UNEXPLAINED;
     }
 }
 
@@ -287,7 +288,8 @@ static const char *join_failure_name(bool waited_out) {
     default: break;
     }
     if (!waited_out) return "";
-    return atomic_load(&s_join_associated) ? "no_ip" : "timeout";
+    if (atomic_load(&s_join_associated)) return "no_ip";
+    return atomic_load(&s_join_failure) == JOIN_FAILURE_UNKNOWN ? "timeout" : "";
 }
 
 static void event_handler(void *arg, esp_event_base_t base,
@@ -324,7 +326,9 @@ static void event_handler(void *arg, esp_event_base_t base,
         bool floor_dropped = event && drop_rssi_floor(event->reason);
         if (s_connecting) {
             atomic_store(&s_join_associated, false);
-            int failure = event ? (int)join_failure_of(event->reason) : 0;
+            // Not when the firmware's own RSSI floor ended a fast scan: that
+            // says nothing about the network, and a full scan follows.
+            int failure = event && !floor_dropped ? (int)join_failure_of(event->reason) : 0;
             if (failure > atomic_load(&s_join_failure)) atomic_store(&s_join_failure, failure);
             // Initial connect: retry up to MAX_INITIAL_RETRY, then fail.
             // Dropping the RSSI floor starts a fresh scan, not a retry.
