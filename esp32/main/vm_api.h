@@ -60,11 +60,13 @@ unsigned vm_api_parse_retry_after(const char *s);
 // together don't retry in the same instant. Never shorter than ms.
 uint32_t vm_api_jittered_ms(uint32_t ms);
 
-// Bounds every vm_api call the calling task makes until vm_api_budget_end():
-// requests, retries and their waits all end within ms of now, failing (never
-// as an auth failure) where they wouldn't. For a caller on a watched task,
-// such as a command on the Link session's (muse_wdt.h). Other tasks' calls
-// are unaffected.
+// Bounds the vm_api calls the calling task makes until vm_api_budget_end(),
+// for an answer someone is waiting on (device.list_vms): no request starts,
+// and no retry waits, past ms from now, and each request's timeout is what is
+// left. The call fails then, never as an auth failure. ESP-IDF applies a
+// timeout to each read and write, so a server trickling its answer can still
+// run past it: not for a watched task. One budget at a time (its callers hold
+// the operation gate); other tasks' calls are unaffected.
 void vm_api_budget_begin(uint32_t ms);
 void vm_api_budget_end(void);
 
