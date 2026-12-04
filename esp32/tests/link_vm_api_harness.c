@@ -22,6 +22,7 @@
 #include "esp_http_client.h"
 #include "muse_account_api.h"
 #include "vm_api.h"
+#include "network_proxy.h"
 #include "vm_connect.h"
 
 #define MAX_FAKE_RESPONSES 16
@@ -1135,7 +1136,72 @@ static void test_find_helpers_handle_empty_inputs(void) {
         printf("ok %s\n", #fn); \
     } while (0)
 
+// The TCP check vm_api_host_reachable() makes (network_proxy_reaches): what it asked for.
+static char g_reach_host[256];
+static int g_reach_port, g_reach_calls, g_reach_fail_first;
+bool fake_network_proxy_reaches(const network_proxy_config_t *p, const char *host, int port, int timeout_ms) {
+    CHECK(p && p->type == NETWORK_PROXY_OFF && timeout_ms > 0, "the proxy in use, with a timeout");
+    copy_cstr(g_reach_host, sizeof(g_reach_host), host);
+    g_reach_port = port;
+    return ++g_reach_calls > g_reach_fail_first;
+}
+
+// Any answer from the API counts (without a credential, a 401), and nothing
+// secret goes with the request.
+static void test_reachable_takes_any_answer_and_sends_no_credential(void) {
+    fake_queue_response(401, "");
+    CHECK(vm_api_reachable(NULL), "a 401 is an answer");
+    CHECK(g_request_count == 1, "one request, count=%d", g_request_count);
+    expect_url(&g_requests[0], "/fetch_vms");
+    CHECK(!strncmp(g_requests[0].url, "https://api.muse.ai/", 20), "the default API, url=%s", g_requests[0].url);
+    CHECK(g_requests[0].authorization[0] == '\0', "no Authorization header");
+    CHECK(g_requests[0].body[0] == '\0', "no body");
+    // The setup's own API base when this build allows it, else the default.
+    fake_reset();
+    fake_queue_response(404, "");
+    CHECK(vm_api_reachable("https://hatch-api.meta.ai"), "a 404 is an answer");
+    CHECK(!strncmp(g_requests[0].url, "https://hatch-api.meta.ai/", 26), "its base, url=%s", g_requests[0].url);
+    fake_reset();
+    fake_queue_response(200, "{}");
+    CHECK(vm_api_reachable("https://custom-api.example.com"), "answered");
+    CHECK(!strncmp(g_requests[0].url, "https://api.muse.ai/", 20), "a base not allowed: the default");
+}
+
+// No answer (a captive portal: the TLS handshake fails, or nothing connects):
+// not reachable, after a few tries for a lookup that lost to the resolver's start.
+static void test_reachable_needs_an_answer(void) {
+    fake_queue_connect_failure();
+    fake_queue_connect_failure();
+    fake_queue_connect_failure();
+    fake_queue_response(401, "");   // never asked for
+    CHECK(!vm_api_reachable(NULL), "no answer");
+    CHECK(g_request_count == 3, "three tries, count=%d", g_request_count);
+    fake_reset();
+    fake_queue_connect_failure();
+    fake_queue_response(401, "");
+    CHECK(vm_api_reachable(NULL), "the second try answered");
+}
+
+static void test_host_reachable_connects_to_the_api_host(void) {
+    g_reach_calls = g_reach_fail_first = 0;
+    CHECK(vm_api_host_reachable(NULL), "reached");
+    CHECK(!strcmp(g_reach_host, "api.muse.ai") && g_reach_port == 443, "host %s port %d", g_reach_host, g_reach_port);
+    g_reach_calls = 0;
+    CHECK(vm_api_host_reachable("https://hatch-api.meta.ai"), "reached");
+    CHECK(!strcmp(g_reach_host, "hatch-api.meta.ai") && g_reach_port == 443, "host %s", g_reach_host);
+    g_reach_calls = 0;
+    g_reach_fail_first = 1;
+    CHECK(vm_api_host_reachable(NULL) && g_reach_calls == 2, "a second try");
+    g_reach_calls = 0;
+    g_reach_fail_first = 99;
+    CHECK(!vm_api_host_reachable(NULL) && g_reach_calls == 3, "three tries, then not reachable");
+    CHECK(g_request_count == 0, "no HTTP request");
+}
+
 int main(void) {
+    RUN_TEST(test_reachable_takes_any_answer_and_sends_no_credential);
+    RUN_TEST(test_reachable_needs_an_answer);
+    RUN_TEST(test_host_reachable_connects_to_the_api_host);
     RUN_TEST(test_mint_success_uses_headers_and_escaped_body);
     RUN_TEST(test_mint_bad_inputs_do_not_send_http);
     RUN_TEST(test_oversized_authorization_does_not_send_http);

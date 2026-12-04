@@ -207,3 +207,30 @@ next:
     if (!ok) { close(fd); return -1; }
     return fd;
 }
+
+
+bool network_proxy_reaches(const network_proxy_config_t *p, const char *host, int port, int timeout_ms) {
+    int fd = network_proxy_open(p, host, port, timeout_ms);
+    if (fd < 0) return false;
+    bool local = network_proxy_local_host(host);
+    bool ok = !local && p->type != NETWORK_PROXY_OFF;   // through the proxy: its tunnel got there
+    if (!local && p->type == NETWORK_PROXY_OFF) {
+        // Connected straight to the address the lookup gave for a name on the
+        // internet: one of the network's own (network_proxy_local_host()) is
+        // what a captive portal answers every name with.
+        struct sockaddr_storage peer;
+        socklen_t len = sizeof(peer);
+        char text[46] = {0};   // INET6_ADDRSTRLEN, which lwIP leaves out without IPv6
+        const void *addr = NULL;
+        if (getpeername(fd, (struct sockaddr *)&peer, &len) == 0) {
+            if (peer.ss_family == AF_INET) addr = &((struct sockaddr_in *)&peer)->sin_addr;
+#if !defined(LWIP_IPV6) || LWIP_IPV6
+            else if (peer.ss_family == AF_INET6) addr = &((struct sockaddr_in6 *)&peer)->sin6_addr;
+#endif
+        }
+        ok = addr && inet_ntop(peer.ss_family, addr, text, sizeof(text)) && !network_proxy_local_host(text);
+    }
+    if (local) ok = true;   // a host on the network itself (a development server) is expected there
+    close(fd);
+    return ok;
+}

@@ -73,6 +73,14 @@ Gadgets add:
   - `none`: must be absent or empty, else the device answers
     `error_wifi_unsupported` and stores nothing.
 
+  An empty `password` joins only a network the device's own scan shows open:
+  no access point under that name asks for a password (in the scan the app
+  listed, or a scan for that name when the list didn't have it). An open
+  network then has to reach Muse (a captive portal's network doesn't). Either
+  failing answers `wifi_failed`, as a failed join does: the app can send
+  another network. A setup that fails leaves the device's saved networks as
+  they were.
+
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,
   and a re-setup (below) ignores `ota_url` whatever its Wi-Fi.

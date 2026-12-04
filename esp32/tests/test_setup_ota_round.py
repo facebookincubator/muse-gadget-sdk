@@ -39,6 +39,20 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "main" / "app.c"
 
 
+# What on_provision() needs of app.c besides itself.
+FUNCTIONS = (
+    "static esp_err_t running_image_rollback_pending(",
+    "static bool commit_pending_image_on_this_stack(",
+    "static bool commit_pending_image(",
+    "static bool store_device_key_binding(",
+    "static bool save_setup_endpoints(",
+    "static bool save_setup_wifi(",
+    "static bool start_wifi_join_ota_if_requested(",
+    "static bool open_wifi_reaches_muse(",
+    "static void on_provision(",
+)
+
+
 def function_source(source: str, signature: str) -> str:
     start = source.index(signature)
     brace = source.index("{", start)
@@ -53,7 +67,8 @@ def function_source(source: str, signature: str) -> str:
     raise AssertionError(f"Unclosed function: {signature}")
 
 
-HARNESS = r'''
+# The fakes on_provision() runs against (test_link_open_wifi_setup.py uses them too).
+FAKES = r'''
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -101,6 +116,11 @@ static bool g_attestation_supported = true;
 static bool g_commit_ok = true;
 static bool g_tokens_ok = true;
 static bool g_endpoints_ok = true;
+static bool g_complete_ok = true;
+static __attribute__((unused)) bool g_vm_ok = true;   /* (no VM check in a pair-then-restart build) */
+static bool g_remember_ok = true;
+static bool g_network_open = true;   /* what a scan says of the network (wifi_mgr_network_open) */
+static bool g_reaches_muse = true;   /* whether Muse answers through the network joined */
 static atomic_bool s_ota_pending_verify;
 static char g_status[48];
 
@@ -145,8 +165,24 @@ static bool config_erase_key(const char *key) {
     ev(e);
     return true;
 }
-static void remember_joined_wifi(const char *ssid, const char *pw) {
-    (void)ssid; (void)pw; ev("set:ssid"); ev("set:password");
+static bool remember_joined_wifi(const char *ssid, const char *pw) {
+    (void)ssid; (void)pw;
+    if (!g_remember_ok) return false;
+    ev("set:ssid"); ev("set:password");
+    return true;
+}
+/* The saved networks (wifi_known.h): a copy taken, put back or dropped. */
+typedef struct { int count; } wifi_known_list_t;
+static wifi_known_list_t g_saved_copy;
+static wifi_known_list_t *wifi_known_snapshot(void) { ev("snapshot"); return &g_saved_copy; }
+static bool wifi_known_put_back(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("put_back"); return true; }
+static void wifi_known_drop(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("drop"); }
+static bool wifi_mgr_network_open(const char *ssid) { (void)ssid; ev("open_check"); return g_network_open; }
+static __attribute__((unused)) bool vm_api_reachable(const char *base) {
+    (void)base; ev("probe_tls"); return g_reaches_muse;
+}
+static __attribute__((unused)) bool vm_api_host_reachable(const char *base) {
+    (void)base; ev("probe_tcp"); return g_reaches_muse;
 }
 static bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
     (void)ssid; (void)p; ev("set:proxy"); return true;
@@ -182,9 +218,14 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
 }
 static void ble_ota_status(const ota_event_t *e, void *user) { (void)e; (void)user; }
 #if !PAIR_THEN_RESTART
-static bool connect_preferred_vm_with_gate_held(uint32_t g) { (void)g; ev("connect_vm"); return true; }
+static bool connect_preferred_vm_with_gate_held(uint32_t g) { (void)g; ev("connect_vm"); return g_vm_ok; }
 #endif
-static bool complete_setup_and_stop_ble(const char *r, uint32_t g) { (void)r; (void)g; ev("setup_complete"); return true; }
+static bool complete_setup_and_stop_ble(const char *r, uint32_t g) {
+    (void)r; (void)g;
+    if (!g_complete_ok) return false;
+    ev("setup_complete");
+    return true;
+}
 /* The running app and otadata's two copies, as the bootloader keeps them:
  * PENDING_VERIFY until committed, whoever installed it (a Bluetooth update
  * leaves the Wi-Fi health-check flag alone). */
@@ -225,7 +266,7 @@ static void set_running_state(int state) {
     g_otadata_copy[0].ota_state = (uint32_t)state;
     g_otadata_copy[0].crc = 1;
 }
-static bool running_pending(void) { return g_otadata_copy[0].ota_state == ESP_OTA_IMG_PENDING_VERIFY; }
+static __attribute__((unused)) bool running_pending(void) { return g_otadata_copy[0].ota_state == ESP_OTA_IMG_PENDING_VERIFY; }
 static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) {
     ev("commit_image");
     if (g_commit_ok && g_mark_holds && g_otadata_copy[0].ota_seq == 1) g_otadata_copy[0].ota_state = ESP_OTA_IMG_VALID;
@@ -240,7 +281,9 @@ static void muse_restart_soon_after(int why, int ms) { (void)why; (void)ms; ev("
 #endif
 
 @FUNCTIONS@
+'''
 
+SCENARIOS = r'''
 // ---- Scenarios -------------------------------------------------------------------
 
 static device_key_binding_t key(device_vm_kind_t kind) {
@@ -260,6 +303,11 @@ static void reset(bool pending) {
     g_commit_ok = true;
     g_tokens_ok = true;
     g_endpoints_ok = true;
+    g_complete_ok = true;
+    g_vm_ok = true;
+    g_remember_ok = true;
+    g_network_open = true;
+    g_reaches_muse = true;
     atomic_store(&s_ota_pending_verify, pending);
     set_running_state(pending ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID);
     g_running.subtype = ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
@@ -456,16 +504,8 @@ class SetupOtaRoundTest(unittest.TestCase):
 
     def test_ota_round_stores_nothing_and_pairing_commits_the_image_first(self) -> None:
         app = APP.read_text()
-        functions = "\n".join(function_source(app, signature) for signature in (
-            "static esp_err_t running_image_rollback_pending(",
-            "static bool commit_pending_image_on_this_stack(",
-            "static bool commit_pending_image(",
-            "static bool store_device_key_binding(",
-            "static bool save_setup_endpoints(",
-            "static bool start_wifi_join_ota_if_requested(",
-            "static void on_provision(",
-        ))
-        source = HARNESS.replace("@FUNCTIONS@", functions)
+        functions = "\n".join(function_source(app, signature) for signature in FUNCTIONS)
+        source = (FAKES + SCENARIOS).replace("@FUNCTIONS@", functions)
         for restart in ("0", "1"):  # control-only, and Muse (pairs then restarts)
             with self.subTest(pair_then_restart=restart):
                 out = self.compile_and_run(source, [f"-DPAIR_THEN_RESTART={restart}"])

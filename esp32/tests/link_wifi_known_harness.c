@@ -478,8 +478,31 @@ static void test_proxy_stays_with_its_auth(void) {
     CHECK(load() == 2 && s_list.nets[1].proxy.port == 3128, "Office's proxy untouched");
 }
 
+// A setup puts the saved networks back as they were when it doesn't commit.
+static void test_put_back_restores_the_list(void) {
+    fake_reset();
+    remember("Home", "home-pass", 0);
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_SOCKS5, .host = "proxy.example",
+                                     .port = 1080, .username = "agent", .password = "secret"};
+    CHECK(wifi_known_set_proxy("Home", &proxy), "proxy");
+    remember("Office", "office-pass", 1);
+    wifi_known_list_t *before = wifi_known_snapshot();
+    CHECK(before && before->count == 2, "snapshot");
+    remember("Home", "", 0);   // the same name, open: replaces the secured profile
+    remember("Cafe", "", 0);
+    expect_order((const char *[]){"Cafe", "Home", "Office"}, 3);
+    CHECK(wifi_known_put_back(before), "put back");
+    expect_order((const char *[]){"Office", "Home"}, 2);
+    CHECK(!strcmp(s_list.nets[1].password, "home-pass") && s_list.nets[1].proxy.port == 1080
+          && !strcmp(s_list.nets[1].proxy.password, "secret"), "the secured profile and its proxy are back");
+    CHECK(s_list.nets[0].hidden, "flags too");
+    CHECK(wifi_known_put_back(NULL), "nothing to put back");
+    wifi_known_drop(wifi_known_snapshot());
+}
+
 int main(void) {
     wifi_known_init();
+    test_put_back_restores_the_list();
     test_proxy_follows_its_network();
     test_proxy_stays_with_its_auth();
     test_empty_and_round_trip();

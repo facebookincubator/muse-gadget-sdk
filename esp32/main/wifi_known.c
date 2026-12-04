@@ -364,6 +364,44 @@ bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *out) {
     return at >= 0;
 }
 
+wifi_known_list_t *wifi_known_snapshot(void) {
+    wifi_known_list_t *list = malloc(sizeof(*list));
+    if (list) wifi_known_load(list);
+    return list;
+}
+
+static void edit_put_back(const wifi_known_list_t *cur,
+                          wifi_known_list_t *next, const void *arg) {
+    (void)cur;
+    memcpy(next, arg, sizeof(*next));
+}
+
+bool wifi_known_put_back(wifi_known_list_t *snapshot) {
+    if (!snapshot) return true;
+    bool ok = update(edit_put_back, snapshot);
+    wifi_known_drop(snapshot);
+    return ok;
+}
+
+void wifi_known_drop(wifi_known_list_t *snapshot) {
+    if (!snapshot) return;
+    wifi_known_wipe(snapshot);
+    free(snapshot);
+}
+
+bool wifi_known_join_proxy(const char *ssid, const char *password, network_proxy_config_t *out) {
+    memset(out, 0, sizeof(*out));
+    wifi_known_list_t *list = malloc(sizeof(*list));
+    if (!list) { out->type = NETWORK_PROXY_INVALID; return false; }
+    wifi_known_load(list);
+    int at = find(list, ssid);
+    bool same = at >= 0 && !auth_changed(list->nets[at].password, password);
+    if (same) *out = list->nets[at].proxy;
+    wifi_known_wipe(list);
+    free(list);
+    return same;
+}
+
 bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *proxy) {
     if (!ssid || !network_proxy_valid(proxy)) return false;
     wifi_known_list_t *list = malloc(sizeof(*list));

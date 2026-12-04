@@ -71,6 +71,17 @@ void vm_api_set_sdk_token(const char *sdk_token);
 // Caller must vm_list_free() the array entries when done.
 int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max);
 
+// Whether Muse's API (base_url, else the default) answers through the network
+// joined and the proxy in use: a TLS connection its certificate checks out on
+// gets any HTTP answer. A network behind a captive portal gives an address but
+// not this. Sends no credential; takes up to about 20 s.
+bool vm_api_reachable(const char *base_url);
+
+// The same without TLS, where a TLS handshake doesn't fit beside Bluetooth: a
+// TCP connection to the API's host (through the proxy in use), at an address
+// on the internet (network_proxy_reaches()).
+bool vm_api_host_reachable(const char *base_url);
+
 // Exchange a user/session token for a short-lived device token pair.
 // Returns 0 on success, VM_API_ERR_REVOKED on 401, VM_API_ERR_AUTH on 403, or
 // VM_API_ERR_FAILED.

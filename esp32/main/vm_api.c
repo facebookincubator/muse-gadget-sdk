@@ -175,9 +175,9 @@ static char *str_dup(const cJSON *item) {
     return strdup(item->valuestring);
 }
 
-static int http_json(const char *url, esp_http_client_method_t method,
-                     const char *auth_header, const char *body,
-                     resp_buf_t *resp, int *status_out) {
+static int http_json_timed(const char *url, esp_http_client_method_t method,
+                           const char *auth_header, const char *body,
+                           resp_buf_t *resp, int *status_out, int timeout_ms) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
     *resp = (resp_buf_t){0};
     *status_out = 0;
@@ -185,7 +185,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_config_t cfg = {
         .url = url,
         .method = method,
-        .timeout_ms = 15000,
+        .timeout_ms = timeout_ms,
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
         .event_handler = http_event_handler,
@@ -275,6 +275,12 @@ static int http_json(const char *url, esp_http_client_method_t method,
         return VM_API_ERR_FAILED;
     }
     return 0;
+}
+
+static int http_json(const char *url, esp_http_client_method_t method,
+                     const char *auth_header, const char *body,
+                     resp_buf_t *resp, int *status_out) {
+    return http_json_timed(url, method, auth_header, body, resp, status_out, 15000);
 }
 
 static bool http_status_retryable(int status) {
@@ -383,6 +389,65 @@ static char *make_refresh_bearer(const char *refresh_token) {
     raw = raw ? raw + 1 : refresh_token;
     if (!*raw) return NULL;
     return make_auth_header("Bearer hatch_refresh:", raw, "refresh token");
+}
+
+// The API base a probe tries: the one given if this build allows it, else
+// the default (as vm_api_set_base_url()).
+static const char *probe_base(const char *base_url) {
+    return base_url && *base_url && muse_server_api_allowed(base_url) ? base_url : VM_API_DEFAULT_BASE_URL;
+}
+
+// Tries a probe up to three times: the first lookup right after a join can
+// lose to the resolver's start (see MAX_FETCH_ATTEMPTS).
+#define PROBE_ATTEMPTS 3
+#define PROBE_TIMEOUT_MS 5000
+
+bool vm_api_reachable(const char *base_url) {
+    char url[320];
+    snprintf(url, sizeof(url), "%s%s", probe_base(base_url), FETCH_PATH);
+    int backoff_ms = INITIAL_BACKOFF_MS;
+    for (int attempt = 1; attempt <= PROBE_ATTEMPTS; attempt++) {
+        resp_buf_t resp = {0};
+        int status = 0;
+        // No credential: any answer (a 401 here) came from the API over a
+        // connection its certificate checked out on.
+        (void)http_json_timed(url, HTTP_METHOD_GET, NULL, NULL, &resp, &status, PROBE_TIMEOUT_MS);
+        free(resp.buf);
+        if (status > 0) return true;
+        if (attempt < PROBE_ATTEMPTS) {
+            vTaskDelay(pdMS_TO_TICKS(backoff_ms));
+            backoff_ms *= 2;
+        }
+    }
+    ESP_LOGW(TAG, "the Muse API didn't answer");
+    return false;
+}
+
+bool vm_api_host_reachable(const char *base_url) {
+    // https://host[:port][/path]
+    const char *base = probe_base(base_url);
+    const char *start = strstr(base, "://");
+    start = start ? start + 3 : base;
+    size_t len = strcspn(start, ":/");
+    char host[256];
+    if (len == 0 || len >= sizeof(host)) return false;
+    memcpy(host, start, len);
+    host[len] = '\0';
+    int port = start[len] == ':' ? atoi(start + len + 1) : 443;
+    network_proxy_config_t proxy;
+    network_proxy_get_active(&proxy);
+    bool ok = false;
+    int backoff_ms = INITIAL_BACKOFF_MS;
+    for (int attempt = 1; attempt <= PROBE_ATTEMPTS && !ok; attempt++) {
+        ok = network_proxy_reaches(&proxy, host, port, PROBE_TIMEOUT_MS);
+        if (!ok && attempt < PROBE_ATTEMPTS) {
+            vTaskDelay(pdMS_TO_TICKS(backoff_ms));
+            backoff_ms *= 2;
+        }
+    }
+    network_proxy_wipe(&proxy, sizeof(proxy));
+    if (!ok) ESP_LOGW(TAG, "the Muse API's host can't be reached");
+    return ok;
 }
 
 int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {

@@ -727,10 +727,29 @@ done:
 // A network the phone set up, just joined: first among the saved networks,
 // alongside the others rather than in place of them. One the phone's scan
 // didn't show must hide its name.
-static void remember_joined_wifi(const char *ssid, const char *password) {
+static bool remember_joined_wifi(const char *ssid, const char *password) {
     if (!wifi_known_remember(ssid, password, !wifi_mgr_cached_scan_has(ssid))) {
         ESP_LOGW(TAG, "failed to save wifi network");
+        return false;
     }
+    return true;
+}
+
+// Saves the network a setup joined, with the proxy the setup sent (else the
+// one it kept, wifi_known_remember()) and its channel. *before gets the saved
+// networks as they were, for on_provision to put back (done:) if the setup
+// doesn't commit: refused credentials or a VM that can't be reached leave the
+// saved networks as they were, and so does a join that fails or an open
+// network that doesn't reach Muse, which never get here. (Saved before the
+// tokens, as before: a power cut between the two must not leave the tokens
+// beside another network for the boot to promote, setup_boot.h.)
+static bool save_setup_wifi(const char *ssid, const char *password,
+                            const network_proxy_config_t *proxy, wifi_known_list_t **before) {
+    *before = wifi_known_snapshot();
+    if (!*before) return false;
+    if (!remember_joined_wifi(ssid, password) || (proxy && !wifi_known_set_proxy(ssid, proxy))) return false;
+    persist_connected_wifi_channel();
+    return true;
 }
 
 static void disconnect_vm_transports(void) {
@@ -2226,6 +2245,25 @@ static void provision_token_only_with_gate_held(const char *access_token,
 }
 #endif
 
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+// Whether Muse can be reached through the open network setup just joined.
+// Where a TLS handshake fits beside Bluetooth, Muse's API must answer over a
+// connection its certificate checks out on. A board with the full UI can't
+// hold one with Bluetooth up (PAIR_THEN_RESTART): there the API's host must
+// take a TCP connection at an address on the internet, which the lookups of
+// a network behind a captive portal don't give. (After its restart such a
+// board says "Can't reach Muse" if Muse still doesn't answer.)
+static bool open_wifi_reaches_muse(const char *api_url_v2) {
+#if PAIR_THEN_RESTART
+    bool ok = vm_api_host_reachable(api_url_v2);
+#else
+    bool ok = vm_api_reachable(api_url_v2);
+#endif
+    if (!ok) ESP_LOGW(TAG, "the open network joined doesn't reach Muse (a sign-in page?): not keeping it");
+    return ok;
+}
+#endif
+
 static void on_provision(const char *ssid, const char *password,
                          const char *access_token,
                          const char *refresh_token,
@@ -2239,6 +2277,8 @@ static void on_provision(const char *ssid, const char *password,
                          const device_key_binding_t *device_key,
                          uint32_t session_generation) {
     if (session_generation == 0) return;
+    // The saved networks before this setup saved its own, until it commits.
+    wifi_known_list_t *wifi_before = NULL;
     if (!operation_gate_take(0, "BLE provision")) {
         ble_server_send_pairing_status("error_operation_in_progress", session_generation);
         return;
@@ -2309,26 +2349,40 @@ static void on_provision(const char *ssid, const char *password,
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     ui_set_status("wifi_connecting");
     led_status_set_state(LED_STATE_WIFI_CONNECTING);
+    // No password only for a network the scan shows open (the Muse apps send
+    // none for an open network they listed): a join without one takes an
+    // open access point named like a secured network too.
+    if (!*password && !wifi_mgr_network_open(ssid)) {
+        ESP_LOGW(TAG, "no password for a network that isn't open: not joining it");
+        setup_fail_for_session("wifi", "wifi_failed", session_generation);
+        goto done;
+    }
     if (!wifi_mgr_connect(ssid, password, WIFI_CONNECT_TIMEOUT_MS)) {
         setup_fail_for_session("wifi", "wifi_failed", session_generation);
         goto done;
     }
     if (!require_provisioning_pairing_session(session_generation)) goto done;
+    // The proxy this setup sent, in use from here (wifi_mgr_connect put the
+    // saved network's in use).
+    if (proxy) network_proxy_set_active(proxy);
+    // An open network counts only once Muse can be reached through it: one
+    // behind a captive portal gives an address and nothing more.
+    if (!*password && !open_wifi_reaches_muse(api_url_v2)) {
+        setup_fail_for_session("wifi", "wifi_failed", session_generation);
+        goto done;
+    }
 
     ble_server_send_pairing_status("wifi_connected", session_generation);
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     ui_set_wifi(ssid);
     ui_set_status("wifi_connected");
     led_status_set_state(LED_STATE_WIFI_CONNECTED);
-    remember_joined_wifi(ssid, password);
-    if (proxy) {
-        if (!wifi_known_set_proxy(ssid, proxy)) {
-            setup_fail_for_session("storage", "error_storage", session_generation);
-            goto done;
-        }
-        network_proxy_set_active(proxy);
+    // The network joins the saved ones, first; a setup that doesn't commit
+    // puts them back as they were (done:).
+    if (!save_setup_wifi(ssid, password, proxy, &wifi_before)) {
+        setup_fail_for_session("storage", "error_storage", session_generation);
+        goto done;
     }
-    persist_connected_wifi_channel();
 
     // A setup-time OTA round stops here, with only Wi-Fi saved. The phone
     // pairs again on the new image, so nothing from this round (tokens, a
@@ -2339,10 +2393,12 @@ static void on_provision(const char *ssid, const char *password,
     // An update would restart the device with its journal open, undoing the
     // new setup: setting a set-up gadget up again ignores ota_url.
     if (!reprovisioning && start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)) {
+        wifi_known_drop(wifi_before);   // the new image joins the network saved
         return;  // the update consumed the operation gate; do not give it twice
     }
 #else
     if (start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)) {
+        wifi_known_drop(wifi_before);   // the new image joins the network saved
         return;  // the update consumed the operation gate; do not give it twice
     }
 #endif
@@ -2413,6 +2469,8 @@ static void on_provision(const char *ssid, const char *password,
                                session_generation);
         goto done;
     }
+    wifi_known_drop(wifi_before);   // committed: its network stays
+    wifi_before = NULL;
     s_consumed_session = session_generation;
 #if !PAIR_THEN_RESTART
     // Sessions that ran on the old setup (its tokens, its device key binding)
@@ -2438,6 +2496,8 @@ static void on_provision(const char *ssid, const char *password,
         setup_fail_for_session("storage", "error_storage", session_generation);
         goto done;
     }
+    wifi_known_drop(wifi_before);   // committed: its network stays
+    wifi_before = NULL;
 #endif
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
@@ -2448,6 +2508,11 @@ static void on_provision(const char *ssid, const char *password,
 #endif  // !CONFIG_MUSE_GADGET_BLE_STANDALONE
 
 done:
+    // A setup that saved its network and then didn't commit: the saved
+    // networks go back to what they were.
+    if (wifi_before && !wifi_known_put_back(wifi_before)) {
+        ESP_LOGW(TAG, "couldn't put the saved Wi-Fi networks back");
+    }
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE && !PAIR_THEN_RESTART
     noise_ctrl_set_node_id(identity_node_id());   // the id in use, set up or not
 #endif
@@ -4710,6 +4775,7 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     (void)accept_pairing_credentials;
     (void)complete_setup_and_stop_ble;
     (void)remember_joined_wifi;
+    (void)save_setup_wifi;
     // Nor its VM commands (on_ws_command): the phone picks the VM.
     (void)list_vms_command;
     (void)json_strdup_string;
