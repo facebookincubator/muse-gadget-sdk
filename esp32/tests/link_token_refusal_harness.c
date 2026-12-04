@@ -184,7 +184,13 @@ static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
 static bool noise_ctrl_is_running(void) { return s_noise_running; }
-static void muse_keep_vm_session(void) {}
+// muse_keep_vm_session()'s and the bound VM retry's: no session to resume, none up.
+static volatile bool s_muse_resume_vm;
+static char s_ui_wifi[48] = "down";
+static bool noise_ctrl_reconnect(const char *ssid) { (void)ssid; return false; }
+static bool noise_ctrl_is_connected(void) { return false; }
+#define LED_STATE_WIFI_CONNECTED 2
+#define LED_STATE_AUTH_OK 3
 
 static SemaphoreHandle_t s_operation_gate = (SemaphoreHandle_t)1;
 static bool s_gate_busy;
@@ -213,6 +219,7 @@ static void noise_ctrl_set_host(const char *host) {
 static int s_fetch_rc, s_refresh_rc, s_mint_rc;
 static int s_fetch_vm_count = 1;  // VMs a successful fetch lists
 static int s_fetches, s_refreshes, s_mints, s_connects;
+static int64_t s_fetch_takes_us;   // how long a fetch runs (an outage's timeouts)
 static const char *s_issued_access = "access-2";
 static const char *s_issued_refresh = "refresh-2";
 
@@ -227,6 +234,7 @@ static char s_vm_name[] = "vm";
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
     (void)access;
     s_fetches++;
+    s_now += s_fetch_takes_us;
     if (s_fetch_rc != 0) return s_fetch_rc;
     if (s_fetch_vm_count == 0) return 0;
     CHECK(max > 0, "fetch max");
@@ -394,6 +402,7 @@ static void paired_device(void) {
     nvs_put("setup_complete", "1");
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
+    s_fetch_takes_us = 0;
     s_last_link_session_retry_us = 0;
     s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_random = 0;
@@ -741,6 +750,59 @@ static void server_backoffs_are_spread(void) {
     s_random = 0;
 }
 
+// In an outage a failing attempt (fetch timeouts) can outlast its backoff: the
+// next retry waits from the attempt's end, or the spread is lost and the next
+// heartbeat retries at once.
+static void retries_wait_from_a_slow_attempts_end(void) {
+    paired_device();
+    s_fetch_rc = VM_API_ERR_FAILED;
+    s_fetch_takes_us = 4 * 15 * 1000000LL;   // four timed-out fetches
+
+    // A keyed device's bound VM retry, on both builds.
+    s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
+    s_bound_vm_retry_at_us = s_now;
+    retry_bound_vm_if_due_with_gate_held();
+    int fetched = s_fetches;
+    CHECK(fetched > 0, "bound VM retry did not fetch");
+    s_now += 1000000LL;
+    retry_bound_vm_if_due_with_gate_held();
+    CHECK(s_fetches == fetched, "bound VM retried right after a slow failing attempt");
+    s_now += BOUND_VM_RETRY_MIN_INTERVAL_US;
+    retry_bound_vm_if_due_with_gate_held();
+    CHECK(s_fetches > fetched, "bound VM never retried");
+    note_bound_vm_connected_with_gate_held();
+
+#if MUSE_BUILD
+    // Muse keeps its own session from the heartbeat.
+    s_noise_running = true;
+    app_tick();   // a running session resets the keeper's backoff
+    s_noise_running = false;
+    fetched = s_fetches;
+    app_tick();
+    CHECK(s_fetches > fetched, "Muse did not try its VM session");
+    fetched = s_fetches;
+    s_now += 1000000LL;
+    app_tick();
+    CHECK(s_fetches == fetched, "Muse retried at once after a slow failing attempt");
+    s_now += MUSE_VM_RETRY_MIN_US;
+    app_tick();
+    CHECK(s_fetches > fetched, "Muse never retried");
+#else
+    // Link's heartbeat asks for a refresh, which fails slowly.
+    s_noise_running = false;
+    int started = s_tasks_started;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "Link heartbeat did not retry");
+    s_now += 1000000LL;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "Link retried at once after a slow failing refresh");
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    app_tick();
+    CHECK(s_tasks_started == started + 2, "Link never retried");
+#endif
+    s_fetch_takes_us = 0;
+}
+
 // The device key and its VM binding: an owner unpair or factory reset clears
 // them; a revoked token, an unauthenticated server signal, never does.
 static void put_device_key(void) {
@@ -968,6 +1030,7 @@ int main(void) {
     scheduled_refresh_retries_a_refusal_after_its_backoff();
     link_heartbeat_retries_a_disconnected_pairing();
     server_backoffs_are_spread();
+    retries_wait_from_a_slow_attempts_end();
     explicit_unpairs_keep_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();
