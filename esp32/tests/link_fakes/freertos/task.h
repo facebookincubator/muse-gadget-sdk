@@ -27,6 +27,9 @@ BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
                        unsigned priority, TaskHandle_t *out_handle);
 void vTaskDelete(TaskHandle_t task);
 void vTaskDelay(int ticks);
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+void xTaskNotifyGive(TaskHandle_t task);
+unsigned ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t ticks);
 #else
 static inline void vTaskDelay(int ticks) {
     (void)ticks;

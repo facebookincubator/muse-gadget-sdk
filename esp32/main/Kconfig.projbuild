@@ -160,6 +160,19 @@ menu "ESP32 Device SDK"
             can finish normally. Builds that ship updates enable this
             explicitly. Not available on the WeatherXM WG1200.
 
+    config HOMEHUB_OTA_BOOT
+        bool "Run control-session OTA updates in a boot of their own"
+        depends on HOMEHUB_OTA_ENABLED
+        default n
+        help
+            A product's remote update command (app_start_remote_ota) keeps
+            the request in retained RAM, replies "restarting" and restarts,
+            and the next boot runs the update before the control session, BLE
+            or the tunnel take any memory (ota.h). An update that does not
+            install is reported by the next request. BLE setup updates, and
+            an image still pending verification, run in the session as
+            before.
+
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
         default n

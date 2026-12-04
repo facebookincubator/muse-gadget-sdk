@@ -480,7 +480,9 @@ static void remote_ota_status(const ota_event_t *ev, void *unused) {
     (void)unused;
     ota_status_cb cb = s_remote_ota_cb;
     void *user = s_remote_ota_user;
-    bool rebooting = ev->result == OTA_RESULT_APPLIED;
+    // Installed, or restarting into the OTA boot (CONFIG_HOMEHUB_OTA_BOOT):
+    // either way the device restarts holding the gate.
+    bool rebooting = ev->result == OTA_RESULT_APPLIED || ev->result == OTA_RESULT_RESTARTING;
     s_remote_ota_cb = NULL;
     s_remote_ota_user = NULL;
     // Forward while still exclusive: a reentrant start/reset cannot acquire
@@ -493,7 +495,8 @@ bool app_start_remote_ota(const char *url, bool force, ota_status_cb cb, void *u
     if (!operation_gate_take(0, "remote OTA")) return false;
     s_remote_ota_cb = cb;
     s_remote_ota_user = user;
-    ota_start(url, force, remote_ota_status, NULL);
+    // With CONFIG_HOMEHUB_OTA_BOOT, restarts and runs it in a boot of its own.
+    ota_start_or_restart(url, force, remote_ota_status, NULL);
     // The callback may already have run; do not access its context again.
     return true;
 }
@@ -4637,6 +4640,27 @@ static void ota_verify_task(void *arg) {
     vTaskDelete(NULL);
 }
 
+#if CONFIG_HOMEHUB_OTA_BOOT
+// Joins Wi-Fi for the boot a remote update restarted into (ota.h), which runs
+// the update with nothing else started.
+static bool join_wifi_for_ota_boot(void) {
+    ESP_LOGI(TAG, "OTA boot: joining wifi for the requested update");
+    led_status_set_state(LED_STATE_WIFI_CONNECTING);
+    bool joined;
+    if (CONFIG_HOMEHUB_WIFI_SSID[0]) {
+        restore_wifi_channel_hint(CONFIG_HOMEHUB_WIFI_SSID);
+        joined = wifi_mgr_connect(CONFIG_HOMEHUB_WIFI_SSID, CONFIG_HOMEHUB_WIFI_PASSWORD,
+                                  WIFI_CONNECT_TIMEOUT_MS);
+    } else {
+        char ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
+        joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, JOIN_ANY, true, ssid)
+                 == APP_WIFI_JOINED;
+    }
+    heap_snapshot("OTA boot");
+    return joined;
+}
+#endif
+
 // ---- Heap snapshot helper ---------------------------------------------------
 
 static void heap_snapshot(const char *label) {
@@ -4982,6 +5006,12 @@ void app_run(void) {
 #if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
     // SNTP plus the NVS time floor, for attestation checks.
     noise_device_key_time_init();
+#endif
+
+#if CONFIG_HOMEHUB_OTA_BOOT
+    // A remote update restarted the device to run here, before the control
+    // session, BLE or the tunnel take any memory. Does not return.
+    if (ota_boot_requested()) ota_boot_run(join_wifi_for_ota_boot);
 #endif
 
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);
