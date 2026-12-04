@@ -236,6 +236,9 @@ static atomic_bool s_gadget_clear_pending = ATOMIC_VAR_INIT(false);
 static atomic_uint s_gadget_clear_gen = ATOMIC_VAR_INIT(0);
 #endif
 static atomic_bool s_token_revoked_reset_pending = ATOMIC_VAR_INIT(false);
+// A failed setup left the network it joined (on_provision): Link's heartbeat
+// rejoins the saved networks (link_keep_wifi), as Muse's keeper does.
+static __attribute__((unused)) atomic_bool s_link_wifi_left = ATOMIC_VAR_INIT(false);
 // When a keyed device next retries its bound VM after fetch_vms left it out;
 // 0 when no retry is pending. Both are touched only with the operation gate
 // held.
@@ -653,7 +656,8 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     // (wifi_mgr_connect), and the probe and the scan below follow. The cap
     // leaves time for a slow DHCP: a shorter one re-triggered the connect
     // while DHCP was still running.
-    if (mode == JOIN_ANY && wifi_mgr_has_cached_ap(list->nets[0].ssid, WIFI_QUICK_MIN_RSSI)) {
+    if (mode == JOIN_ANY && wifi_mgr_has_cached_ap(list->nets[0].ssid, list->nets[0].password,
+                                                   WIFI_QUICK_MIN_RSSI)) {
         restore_wifi_channel_hint(list->nets[0].ssid);
         // Neither tries nor tried[]: the probe and the scan below count what
         // they find, so a miss away from home is still "not nearby", and the
@@ -729,10 +733,38 @@ done:
 // A network the phone set up, just joined: first among the saved networks,
 // alongside the others rather than in place of them. One the phone's scan
 // didn't show must hide its name.
-static void remember_joined_wifi(const char *ssid, const char *password) {
+static bool remember_joined_wifi(const char *ssid, const char *password) {
     if (!wifi_known_remember(ssid, password, !wifi_mgr_cached_scan_has(ssid))) {
         ESP_LOGW(TAG, "failed to save wifi network");
+        return false;
     }
+    return true;
+}
+
+// Saves the network a setup joined, with the proxy the setup sent (else the
+// one it kept, wifi_known_remember()) and its channel. *before gets the saved
+// networks as they were, for on_provision to put back (done:) if the setup
+// doesn't commit: refused credentials or a VM that can't be reached (an open
+// network behind a captive portal, say) leave the saved networks as they
+// were, and a join that fails never gets here. (Saved before the tokens, as
+// before: a power cut between the two must not leave the tokens beside
+// another network for the boot to promote, setup_boot.h.)
+static bool save_setup_wifi(const char *ssid, const char *password,
+                            const network_proxy_config_t *proxy, wifi_known_list_t **before) {
+    *before = wifi_known_snapshot();
+    if (!*before) return false;
+    if (!remember_joined_wifi(ssid, password) || (proxy && !wifi_known_set_proxy(ssid, proxy))) return false;
+    persist_connected_wifi_channel();
+    return true;
+}
+
+// Puts the saved networks back as they were before a setup that didn't
+// commit saved its own (save_setup_wifi), and frees the copy.
+static void put_back_setup_wifi(wifi_known_list_t **before) {
+    if (*before && !wifi_known_put_back(*before)) {
+        ESP_LOGW(TAG, "couldn't put the saved Wi-Fi networks back");
+    }
+    *before = NULL;
 }
 
 static void disconnect_vm_transports(void) {
@@ -1978,11 +2010,21 @@ static void schedule_vm_auth_refresh(void) {
 
 static void ble_ota_status(const ota_event_t *ev, void *user);
 
+// A setup-time update's copy of the saved networks from before the setup
+// saved its own: ble_ota_status() keeps that network if the update installs
+// (the new image joins it) and puts the copy back otherwise. Owned with the
+// operation gate.
+static wifi_known_list_t *s_ota_wifi_before;
+
 // Caller owns the operation gate. False leaves it with the caller; true
 // consumes it, either releasing on refusal or transferring to ble_ota_status.
 // The transfer happens BEFORE ota_start, whose terminal callback may be inline.
+// wifi_before (NULL: none): the saved networks before a setup saved the one it
+// joined, put back if no update starts, else handed to ble_ota_status with
+// the gate (s_ota_wifi_before).
 static bool start_wifi_join_ota_if_requested(const char *url, bool force,
-                                             uint32_t session_generation) {
+                                             uint32_t session_generation,
+                                             wifi_known_list_t **wifi_before) {
     // A client-supplied update must not interrupt setup when OTA is disabled,
     // nor on a Muse Gadget, which updates over Bluetooth (ota.h).
     if (!url || !*url) return false;
@@ -1993,11 +2035,13 @@ static bool start_wifi_join_ota_if_requested(const char *url, bool force,
     if (!ota_is_enabled()) return false;
     if (!session_generation
         || !link_pairing_provisioning_session_valid(session_generation)) {
+        if (wifi_before) put_back_setup_wifi(wifi_before);
         operation_gate_give();
         return true;
     }
     if (!wifi_mgr_is_connected()) {
         ble_server_send_pairing_status("ota_wifi_required", session_generation);
+        if (wifi_before) put_back_setup_wifi(wifi_before);
         operation_gate_give();
         return true;
     }
@@ -2009,8 +2053,13 @@ static bool start_wifi_join_ota_if_requested(const char *url, bool force,
     if (current) ui_set_status("ota_starting");
     setup_window_lock_give();
     if (!current) {
+        if (wifi_before) put_back_setup_wifi(wifi_before);
         operation_gate_give();
         return true;
+    }
+    if (wifi_before) {
+        s_ota_wifi_before = *wifi_before;
+        *wifi_before = NULL;
     }
     // Keep setup, unpair/reset and rollback out for the entire asynchronous
     // install. A disconnect may suppress replies, but cannot free this gate.
@@ -2241,6 +2290,11 @@ static void on_provision(const char *ssid, const char *password,
                          const device_key_binding_t *device_key,
                          uint32_t session_generation) {
     if (session_generation == 0) return;
+    // The saved networks before this setup saved its own, until it commits.
+    wifi_known_list_t *wifi_before = NULL;
+    // Left the network it was on to join one for this setup, which hasn't
+    // committed (a join leaves it first, whether or not the join holds).
+    bool joined = false;
     if (!operation_gate_take(0, "BLE provision")) {
         ble_server_send_pairing_status("error_operation_in_progress", session_generation);
         return;
@@ -2311,26 +2365,37 @@ static void on_provision(const char *ssid, const char *password,
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     ui_set_status("wifi_connecting");
     led_status_set_state(LED_STATE_WIFI_CONNECTING);
+    // No password only for a network the scan shows open (the Muse apps send
+    // none for an open network they listed): a join without one takes an
+    // open access point named like a secured network too.
+    if (!*password && !wifi_mgr_network_open(ssid)) {
+        ESP_LOGW(TAG, "no password for a network that isn't open: not joining it");
+        setup_fail_for_session("wifi", "wifi_failed", session_generation);
+        goto done;
+    }
+    joined = true;
     if (!wifi_mgr_connect(ssid, password, WIFI_CONNECT_TIMEOUT_MS)) {
         setup_fail_for_session("wifi", "wifi_failed", session_generation);
         goto done;
     }
     if (!require_provisioning_pairing_session(session_generation)) goto done;
+    // The proxy this setup sent, in use from here (wifi_mgr_connect put the
+    // saved network's in use). An open network that doesn't reach Muse (a
+    // captive portal's) fails the VM check below where the board has one,
+    // and isn't kept (done:); nothing stricter runs before it.
+    if (proxy) network_proxy_set_active(proxy);
 
     ble_server_send_pairing_status("wifi_connected", session_generation);
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     ui_set_wifi(ssid);
     ui_set_status("wifi_connected");
     led_status_set_state(LED_STATE_WIFI_CONNECTED);
-    remember_joined_wifi(ssid, password);
-    if (proxy) {
-        if (!wifi_known_set_proxy(ssid, proxy)) {
-            setup_fail_for_session("storage", "error_storage", session_generation);
-            goto done;
-        }
-        network_proxy_set_active(proxy);
+    // The network joins the saved ones, first; a setup that doesn't commit
+    // puts them back as they were (done:).
+    if (!save_setup_wifi(ssid, password, proxy, &wifi_before)) {
+        setup_fail_for_session("storage", "error_storage", session_generation);
+        goto done;
     }
-    persist_connected_wifi_channel();
 
     // A setup-time OTA round stops here, with only Wi-Fi saved. The phone
     // pairs again on the new image, so nothing from this round (tokens, a
@@ -2340,11 +2405,11 @@ static void on_provision(const char *ssid, const char *password,
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // An update would restart the device with its journal open, undoing the
     // new setup: setting a set-up gadget up again ignores ota_url.
-    if (!reprovisioning && start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)) {
+    if (!reprovisioning && start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation, &wifi_before)) {
         return;  // the update consumed the operation gate; do not give it twice
     }
 #else
-    if (start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)) {
+    if (start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation, &wifi_before)) {
         return;  // the update consumed the operation gate; do not give it twice
     }
 #endif
@@ -2415,6 +2480,9 @@ static void on_provision(const char *ssid, const char *password,
                                session_generation);
         goto done;
     }
+    wifi_known_drop(wifi_before);   // committed: its network stays
+    wifi_before = NULL;
+    joined = false;
     s_consumed_session = session_generation;
 #if !PAIR_THEN_RESTART
     // Sessions that ran on the old setup (its tokens, its device key binding)
@@ -2440,6 +2508,9 @@ static void on_provision(const char *ssid, const char *password,
         setup_fail_for_session("storage", "error_storage", session_generation);
         goto done;
     }
+    wifi_known_drop(wifi_before);   // committed: its network stays
+    wifi_before = NULL;
+    joined = false;
 #endif
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
@@ -2450,6 +2521,20 @@ static void on_provision(const char *ssid, const char *password,
 #endif  // !CONFIG_MUSE_GADGET_BLE_STANDALONE
 
 done:
+    // A setup that saved its network and then didn't commit: the saved
+    // networks go back to what they were.
+    put_back_setup_wifi(&wifi_before);
+    // A set-up gadget whose setup again failed once it tried a network (its
+    // old setup restored) leaves that one: Muse's keeper (Link's heartbeat
+    // without the UI) joins the saved ones again, with their own proxies, as
+    // wifi_mgr no longer reconnects. (A device not set up was disconnected by
+    // the failure's wipe.)
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    if (joined && config_setup_complete()) {
+        wifi_mgr_disconnect();
+        atomic_store(&s_link_wifi_left, true);
+    }
+#endif
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE && !PAIR_THEN_RESTART
     noise_ctrl_set_node_id(identity_node_id());   // the id in use, set up or not
 #endif
@@ -2710,6 +2795,16 @@ static void on_get_device_info(void) {
 
 static void ble_ota_status(const ota_event_t *ev, void *user) {
     uint32_t session_generation = (uint32_t)(uintptr_t)user;
+    // A setup's update: an image that installs joins the network the setup
+    // saved, and one already current (skipped) goes on with it as before;
+    // one that fails (a download or check, an OTA task that couldn't start)
+    // leaves the saved networks as they were, before the phone hears of it.
+    if (ev->result == OTA_RESULT_APPLIED || ev->result == OTA_RESULT_SKIPPED) {
+        wifi_known_drop(s_ota_wifi_before);
+        s_ota_wifi_before = NULL;
+    } else {
+        put_back_setup_wifi(&s_ota_wifi_before);
+    }
     const char *status;
     switch (ev->result) {
         case OTA_RESULT_APPLIED:
@@ -2755,7 +2850,7 @@ static void on_ble_ota(const char *url, bool force, uint32_t session_generation)
     }
     if (ota_wifi_refused()) {   // a Muse Gadget updates over Bluetooth (ota.h)
         ota_log_refusal("Link's device.ota", url, NULL);
-    } else if (start_wifi_join_ota_if_requested(url, force, session_generation)) {
+    } else if (start_wifi_join_ota_if_requested(url, force, session_generation, NULL)) {
         return;
     }
 
@@ -4079,6 +4174,11 @@ static void link_keep_wifi(void) {
     static bool joined_once;
     static int64_t next_try;
     static int64_t backoff = LINK_WIFI_RETRY_MIN_US;
+    if (atomic_exchange(&s_link_wifi_left, false)) {
+        joined_once = false;   // wifi_mgr won't reconnect after a disconnect
+        next_try = 0;
+        backoff = LINK_WIFI_RETRY_MIN_US;
+    }
     if (wifi_mgr_is_connected()) {
         joined_once = true;
         backoff = LINK_WIFI_RETRY_MIN_US;
@@ -4733,6 +4833,8 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     (void)accept_pairing_credentials;
     (void)complete_setup_and_stop_ble;
     (void)remember_joined_wifi;
+    (void)save_setup_wifi;
+    (void)put_back_setup_wifi;
     // Nor its VM commands (on_ws_command): the phone picks the VM.
     (void)list_vms_command;
     (void)json_strdup_string;

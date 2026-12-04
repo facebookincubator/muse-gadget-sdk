@@ -225,8 +225,10 @@ error) after the keeper writes and reads back the value. Headless boards answer
 `saved` after readback; the change applies to subsequent cloud connections.
 
 The encrypted BLE `provision_v2` object optionally accepts the same `proxy`
-object. An absent field preserves the saved setting for that SSID; an explicit
-`{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
+object. An absent field preserves the saved setting for that SSID, unless the
+network's password came or went (an open network now, or the reverse): a
+proxy stays with the network it was set up for, so that one gets none. An
+explicit `{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
 Wi-Fi or credentials change. The Muse phone app needs its own change to send
 this field. An `api_url`, `api_url_v2` or `noise_host` other than the Muse
 app's produces `error_invalid_host`, also before anything changes, unless the
