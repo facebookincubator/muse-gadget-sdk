@@ -526,7 +526,7 @@ static bool hardware_sign_hash(const uint8_t hash[HASH_BYTES],
 }
 #endif
 
-// Only a protected manufacturer key signs an official v5 transcript. Signing
+// Only a protected manufacturer key signs a manufacturer-attested v5 transcript. Signing
 // errors never select community authentication; the mode is fixed before hello.
 static bool sign_transcript_ecdsa(uint8_t out_sig[PAIRING_SIG_BYTES]) {
     if (pairing_signer() != PAIRING_SIGNER_EFUSE) return false;
