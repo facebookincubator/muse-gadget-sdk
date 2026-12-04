@@ -44,7 +44,10 @@ class EveryOwnerContentRead(unittest.TestCase):
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("s_nus_owner = !NUS_MIRROR_RELEASE || !s_set_up || mg_proto_proof_matched(&s_proto);", ble)
         self.assertIn("return s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()));",
-                      body(ble, "static bool nus_wanted("))
+                      body(ble, "static bool nus_gate("))
+        # A line that waited for the log tee is checked again with the ring held: the link that wanted it may be
+        # gone, and a new, unproven central connected.
+        self.assertIn("if (gen != s_nus_gen || !nus_gate()) {", body(ble, "static void nus_line("))
         # Identity and status stay open: only status, version, guard? and ota? reply to an unproven central, from the
         # handler's own task; a new link starts with an empty ring.
         acc = body(ble, "static int nus_access(")

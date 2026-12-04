@@ -4353,14 +4353,21 @@ static void nus_ring_reset(void)
     portEXIT_CRITICAL(&s_nus_mux);
 }
 
-/* Before the line is formatted, on the logging task: is anyone to get it? */
-static bool nus_wanted(void)
+/* On the logging task: does this line go to the mirror? */
+static bool nus_gate(void)
 {
     TaskHandle_t reply = s_nus_reply_task;
     return s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()));
 }
 
-static void nus_line(const char *text, size_t len, size_t full)
+/* As the line comes in, before it waits for the log tee's lock: the link's ring generation goes with it. */
+static bool nus_wanted(uint32_t *gen)
+{
+    *gen = s_nus_gen;
+    return nus_gate();
+}
+
+static void nus_line(const char *text, size_t len, size_t full, uint32_t gen)
 {
     if (!nus_tag_allowed(text)) {
         return;
@@ -4369,6 +4376,12 @@ static void nus_line(const char *text, size_t len, size_t full)
     bool cut = full >= NUS_LINE;
     size_t n = cut ? NUS_LINE - 1 : len;
     portENTER_CRITICAL(&s_nus_mux);
+    /* Checked again with the ring held: while the line waited, the link that wanted it can have ended, and a new,
+     * unproven central connected and subscribed. */
+    if (gen != s_nus_gen || !nus_gate()) {
+        portEXIT_CRITICAL(&s_nus_mux);
+        return;
+    }
     if (NUS_RING - s_nus_len >= n) {
         for (size_t i = 0; i < n; i++) {
             char c = cut && i == n - 2 ? '~' : cut && i == n - 1 ? '\n' : text[i];
@@ -4402,7 +4415,7 @@ static bool nus_drain(void)
         return false;
     }
     if (!s_nus_sub || conn == BLE_HS_CONN_HANDLE_NONE) {
-        nus_ring_reset();   /* an unproven central's ring holds only its own status replies (nus_wanted) */
+        nus_ring_reset();   /* an unproven central's ring holds only its own status replies (nus_gate) */
         return false;
     }
     uint16_t mtu = ble_att_mtu(conn);

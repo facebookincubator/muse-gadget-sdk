@@ -203,12 +203,17 @@ typedef struct {
     int next[TASKS];                 /* each task's lines arrive in order, each once */
     int lines;
     int other;                       /* lines not from the concurrency test */
+    int stale;                       /* lines turned away: they came in before a reset */
     char last[512];
 } seen_t;
 
 static seen_t g_a, g_b;
 static atomic_int g_any_inside;
 static size_t g_buf_bytes = 160;   /* the tee's buffer: the largest line_bytes added so far */
+
+static atomic_int g_generation;     /* a reset's count: a line keeps the one it came in with (wanted_a) */
+static atomic_int g_stall_ms;       /* sink A holds the lock this long on its next "stall" line */
+static atomic_int g_stalling;       /* sink A is inside its stall */
 
 static void take(seen_t *s, const char *text, size_t len, size_t full)
 {
@@ -244,18 +249,50 @@ static void take(seen_t *s, const char *text, size_t len, size_t full)
     atomic_fetch_sub(&g_any_inside, 1);
 }
 
-static void line_a(const char *text, size_t len, size_t full) { take(&g_a, text, len, full); }
-static void line_b(const char *text, size_t len, size_t full) { take(&g_b, text, len, full); }
+/* A: every line, stamped with the generation it came in with; a line from before a reset is turned away. */
+static bool wanted_a(uint32_t *token)
+{
+    *token = (uint32_t)atomic_load(&g_generation);
+    return true;
+}
+
+static void line_a(const char *text, size_t len, size_t full, uint32_t token)
+{
+    if (strstr(text, "stall:") && atomic_load(&g_stall_ms)) {
+        atomic_store(&g_stalling, 1);
+        usleep((useconds_t)atomic_exchange(&g_stall_ms, 0) * 1000);
+        atomic_store(&g_stalling, 0);
+    }
+    if (token != (uint32_t)atomic_load(&g_generation)) {
+        g_a.stale++;
+        return;
+    }
+    take(&g_a, text, len, full);
+}
+
+static void line_b(const char *text, size_t len, size_t full, uint32_t token)
+{
+    CHECK(token == 7, "B's token didn't come back with its line");
+    take(&g_b, text, len, full);
+}
 
 /* B only wants the even tasks' lines, and the lines of tasks that aren't test tasks. */
 static __thread int t_id = -1;
-static bool wanted_b(void) { return t_id < 0 || t_id % 2 == 0; }
+static bool wanted_b(uint32_t *token)
+{
+    *token = 7;
+    return t_id < 0 || t_id % 2 == 0;
+}
 
-static const log_tee_sink_t g_sink_a = {.line_bytes = 512, .wanted = NULL, .line = line_a};
+static const log_tee_sink_t g_sink_a = {.line_bytes = 512, .wanted = wanted_a, .line = line_a};
 static const log_tee_sink_t g_sink_b = {.line_bytes = 160, .wanted = wanted_b, .line = line_b};
 
-static bool never(void) { return false; }
-static void unused_line(const char *t, size_t l, size_t f) { (void)t; (void)l; (void)f; CHECK(0, "an unwanted sink got a line"); }
+static bool never(uint32_t *token) { (void)token; return false; }
+static void unused_line(const char *t, size_t l, size_t f, uint32_t k)
+{
+    (void)t; (void)l; (void)f; (void)k;
+    CHECK(0, "an unwanted sink got a line");
+}
 static const log_tee_sink_t g_spare[3] = {
     {.line_bytes = 64, .wanted = never, .line = unused_line},
     {.line_bytes = 64, .wanted = never, .line = unused_line},
@@ -362,28 +399,52 @@ static void *one_line(void *arg)
     return NULL;
 }
 
-static void test_a_reset_holds_the_sinks_off(void)
+static void wait_for_stall(void)
 {
+    for (int i = 0; i < 2000 && !atomic_load(&g_stalling); i++) {
+        usleep(1000);
+    }
+    CHECK(atomic_load(&g_stalling), "the stalling line never reached the sink");
+}
+
+static void test_a_reset_while_a_line_waits(void)
+{
+    /* A line comes in, then waits for the lock (a sink holds it); a reset happens meanwhile. The line reaches the
+     * sink with the generation it came in with, and is turned away: nothing logged before a reset lands after it. */
+    int a = g_a.other, stale = g_a.stale;
+    uint32_t missed = log_tee_missed();
+    atomic_store(&g_stall_ms, 300);
+    pthread_t holder, waiter;
+    pthread_create(&holder, NULL, one_line, "stall: holds the lock");
+    wait_for_stall();
+    pthread_create(&waiter, NULL, one_line, "came in before the reset");
+    usleep(100 * 1000);
+    atomic_fetch_add(&g_generation, 1);
+    pthread_join(holder, NULL);
+    pthread_join(waiter, NULL);
+    CHECK(g_a.stale == stale + 2, "the lines from before the reset weren't turned away (%d)", g_a.stale - stale);
+    CHECK(g_a.other == a, "a line from before the reset was taken after it: %s", g_a.last);
+    CHECK(log_tee_missed() == missed, "a line that only waited was missed");
+    CHECK(console_count("came in before the reset") == 1, "the waiting line didn't reach the console");
+    log_line("I (1) wait: after the reset\n");
+    CHECK(g_a.other == a + 1 && strstr(g_a.last, "after the reset"), "a line after the reset was lost");
+}
+
+static void test_the_wait_runs_out(void)
+{
+    /* Held past the tee's wait: the line goes to the console without the sinks, and is counted. */
     int a = g_a.other;
     uint32_t missed = log_tee_missed();
-    CHECK(log_tee_lock(), "lock refused");
-    pthread_t t;
-    pthread_create(&t, NULL, one_line, "logged during a reset");
-    usleep(200 * 1000);
-    CHECK(g_a.other == a, "a line reached a sink while the tee was held");
-    log_tee_unlock();
-    pthread_join(t, NULL);
-    CHECK(g_a.other == a + 1 && strstr(g_a.last, "logged during a reset"), "the waiting line was lost");
-    CHECK(log_tee_missed() == missed, "a line that only waited was missed");
-
-    /* Held past the tee's wait: the line goes to the console without the sinks, and is counted. */
-    CHECK(log_tee_lock(), "lock refused");
-    pthread_create(&t, NULL, one_line, "logged during a stuck reset");
-    pthread_join(t, NULL);
-    log_tee_unlock();
-    CHECK(g_a.other == a + 1, "a sink got a line it waited too long for");
+    atomic_store(&g_stall_ms, 1300);
+    pthread_t holder, waiter;
+    pthread_create(&holder, NULL, one_line, "stall: holds the lock too long");
+    wait_for_stall();
+    pthread_create(&waiter, NULL, one_line, "logged during a stuck sink");
+    pthread_join(waiter, NULL);
+    pthread_join(holder, NULL);
+    CHECK(g_a.other == a + 1 && strstr(g_a.last, "holds the lock too long"), "the stalling line itself was lost");
     CHECK(log_tee_missed() == missed + 1, "the line given up on wasn't counted");
-    CHECK(console_count("logged during a stuck reset") == 1, "the line given up on didn't reach the console");
+    CHECK(console_count("logged during a stuck sink") == 1, "the line given up on didn't reach the console");
 }
 
 int main(void)
@@ -395,7 +456,8 @@ int main(void)
     test_logging_from_the_console();
     test_logging_from_a_sink();
     test_logging_from_an_interrupt();
-    test_a_reset_holds_the_sinks_off();
+    test_a_reset_while_a_line_waits();
+    test_the_wait_runs_out();
     printf("log tee: %d tasks x %d lines, missed %u\n", TASKS, LINES, (unsigned)log_tee_missed());
     return 0;
 }

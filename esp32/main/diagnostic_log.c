@@ -39,6 +39,7 @@ static SemaphoreHandle_t s_lock = NULL;
 static atomic_bool s_installed = ATOMIC_VAR_INIT(false);
 static atomic_flag s_initializing = ATOMIC_FLAG_INIT;
 static atomic_uint_fast32_t s_dropped_lines = ATOMIC_VAR_INIT(0);
+static atomic_uint_fast32_t s_generation = ATOMIC_VAR_INIT(0);
 
 static bool should_capture_record(const char *record) {
     const char *tag = record ? strchr(record, ')') : NULL;
@@ -115,10 +116,18 @@ static void append_record_locked(const char *text, size_t n, bool truncated) {
     put_locked("\n", 1, false);
 }
 
+// The line's capture generation, taken as the line comes in (before it waits
+// for the log tee's lock): a setup reset can clear the ring while it waits.
+static bool line_wanted(uint32_t *token) {
+    *token = (uint32_t)atomic_load_explicit(&s_generation, memory_order_acquire);
+    return true;
+}
+
 // A log line from the log tee (log_tee.h): formatted once, off the logging
-// task's stack. Runs with the tee's lock held, so a reset that takes that lock
-// (diagnostic_log_clear) never sees a line logged before it land after it.
-static void capture_line(const char *text, size_t len, size_t full) {
+// task's stack. Only a line that began in the current capture generation is
+// kept, so nothing logged before a reset lands after it.
+static void capture_line(const char *text, size_t len, size_t full,
+                         uint32_t generation) {
     if (!should_capture_record(text)) return;
     bool truncated = false;
     size_t n = record_length(text, len, full, &truncated);
@@ -127,14 +136,16 @@ static void capture_line(const char *text, size_t len, size_t full) {
             &s_dropped_lines, 1, memory_order_relaxed);
         return;
     }
-    if (truncated) s_truncated_lines++;
-    append_record_locked(text, n, truncated);
+    if (generation == (uint32_t)atomic_load_explicit(&s_generation, memory_order_relaxed)) {
+        if (truncated) s_truncated_lines++;
+        append_record_locked(text, n, truncated);
+    }
     xSemaphoreGive(s_lock);
 }
 
 static const log_tee_sink_t s_sink = {
     .line_bytes = DIAGNOSTIC_LOG_RECORD_BYTES,
-    .wanted = NULL,
+    .wanted = line_wanted,
     .line = capture_line,
 };
 
@@ -182,20 +193,17 @@ bool diagnostic_log_init(void) {
 
 void diagnostic_log_clear(void) {
     if (!atomic_load_explicit(&s_installed, memory_order_acquire)) return;
-    // With the tee's lock no line is being captured: one logged before the
-    // reset is in the ring and goes with it, never into the fresh history.
-    bool held = log_tee_lock();
-    if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        memset(s_ring, 0, DIAGNOSTIC_LOG_CAPACITY_BYTES);
-        s_head = 0;
-        s_len = 0;
-        s_overwritten_lines = 0;
-        s_truncated_lines = 0;
-        s_missed_base = log_tee_missed();
-        atomic_store_explicit(&s_dropped_lines, 0, memory_order_relaxed);
-        xSemaphoreGive(s_lock);
-    }
-    if (held) log_tee_unlock();
+    if (xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) return;
+
+    atomic_fetch_add_explicit(&s_generation, 1, memory_order_release);
+    memset(s_ring, 0, DIAGNOSTIC_LOG_CAPACITY_BYTES);
+    s_head = 0;
+    s_len = 0;
+    s_overwritten_lines = 0;
+    s_truncated_lines = 0;
+    s_missed_base = log_tee_missed();
+    atomic_store_explicit(&s_dropped_lines, 0, memory_order_relaxed);
+    xSemaphoreGive(s_lock);
 }
 
 bool diagnostic_log_snapshot(diagnostic_log_snapshot_t *snapshot) {

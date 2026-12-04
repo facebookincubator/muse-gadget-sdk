@@ -44,8 +44,9 @@ static void hand_out(const char *format, va_list args)
 {
     int n = atomic_load_explicit(&s_count, memory_order_acquire);
     unsigned wanted = 0;
+    uint32_t token[SINKS] = {0};
     for (int i = 0; i < n; i++) {
-        if (!s_sinks[i]->wanted || s_sinks[i]->wanted()) {
+        if (!s_sinks[i]->wanted || s_sinks[i]->wanted(&token[i])) {
             wanted |= 1u << i;
         }
     }
@@ -65,15 +66,14 @@ static void hand_out(const char *format, va_list args)
         size_t len = (size_t)full < s_buf_bytes ? (size_t)full : s_buf_bytes - 1;
         for (int i = 0; i < n; i++) {
             if (wanted & (1u << i)) {
-                s_sinks[i]->line(s_buf, len, (size_t)full);
+                s_sinks[i]->line(s_buf, len, (size_t)full, token[i]);
             }
         }
     }
     xSemaphoreGive(s_lock);
 }
 
-/* The hook: the sinks get the line first (a reset that holds the lock can't be passed by a line logged before
- * it while the console is slow), then the console prints it as it always did. */
+/* The hook: the sinks get the line, then the console prints it as it always did. */
 static int tee_vprintf(const char *format, va_list args)
 {
     va_list copy;
@@ -138,20 +138,6 @@ bool log_tee_add(const log_tee_sink_t *sink)
         }
     }
     return ok;
-}
-
-bool log_tee_lock(void)
-{
-    if (atomic_load(&s_state) != 2) {
-        return false;
-    }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    return true;
-}
-
-void log_tee_unlock(void)
-{
-    xSemaphoreGive(s_lock);
 }
 
 uint32_t log_tee_missed(void)

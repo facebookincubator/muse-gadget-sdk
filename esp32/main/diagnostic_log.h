@@ -43,8 +43,7 @@ bool diagnostic_log_init(void);
 
 // Clears retained records and counters while keeping capture installed. Safe
 // before initialization or when capture is unavailable. Call from task context
-// after stopping the old setup's transports; waits for the log tee's lock and
-// the capture mutex.
+// after stopping the old setup's transports; waits for the capture mutex.
 void diagnostic_log_clear(void);
 
 // Copies the current oldest-to-newest complete-line tail into PSRAM. The caller

@@ -33,6 +33,7 @@ static bool g_fail_mutex;
 static bool g_force_writer_contention;
 static bool g_clear_during_console;
 static bool g_in_isr;
+static bool g_clear_while_waiting;   // a reset runs while a line waits for the tee
 static int g_heap_calls;
 static int g_last_caps;
 static size_t g_last_size;
@@ -96,6 +97,10 @@ void vSemaphoreDelete(SemaphoreHandle_t semaphore) { (void)semaphore; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t wait_ticks) {
     if (semaphore == &g_tee_mutex) {
         CHECK(wait_ticks != 0, "the tee never tries its lock without waiting");
+        if (g_clear_while_waiting) {
+            g_clear_while_waiting = false;
+            diagnostic_log_clear();
+        }
         CHECK(g_tee_depth == 0, "recursive tee lock");
         g_tee_depth++;
         return pdTRUE;
@@ -422,6 +427,24 @@ static void test_clear_discards_in_flight_capture(void) {
     diagnostic_log_snapshot_free(&snapshot);
 }
 
+static void test_clear_while_a_line_waits_for_the_tee(void) {
+    // A line came in before a setup reset but waited for the tee's lock while
+    // the reset cleared the ring: it must not land in the fresh history.
+    clear_console();
+    g_clear_while_waiting = true;
+    emit_log("W (1005) link.app: logged before the reset\n");
+    CHECK(!g_clear_while_waiting, "the reset didn't run while the line waited");
+    CHECK(strstr(g_console, "logged before the reset") != NULL,
+          "the waiting line didn't reach the console");
+    check_empty_snapshot();
+    const char *expected = "I (1006) link.app: logged after the reset\n";
+    emit_log("%s", expected);
+    diagnostic_log_snapshot_t snapshot = take_snapshot();
+    CHECK(strcmp(snapshot.data, expected) == 0,
+          "capture after the reset: %s", snapshot.data);
+    diagnostic_log_snapshot_free(&snapshot);
+}
+
 static void test_lines_the_tee_missed_are_reported(void) {
     // A line logged where nothing may wait (an interrupt) reaches the console
     // but not the ring: the report says history may be missing it.
@@ -450,6 +473,7 @@ int main(void) {
     test_whole_line_wrap_and_long_line_marker();
     test_clear_resets_history_and_keeps_capture_active();
     test_clear_discards_in_flight_capture();
+    test_clear_while_a_line_waits_for_the_tee();
     test_lines_the_tee_missed_are_reported();
     return 0;
 }

@@ -33,22 +33,20 @@ extern "C" {
  */
 typedef struct {
     size_t line_bytes;   /* the longest line it takes, NUL included: the shared buffer is the largest asked for */
-    /* A cheap check on the logging task before the line is formatted (NULL: every line). */
-    bool (*wanted)(void);
-    /* One line: text, NUL-terminated, len characters; full is the whole line's length (full > len: cut).
-     * Runs on the logging task with the tee's lock held: copy what it keeps, never block, never log. */
-    void (*line)(const char *text, size_t len, size_t full);
+    /* On the logging task as the line comes in, before it waits for the lock or is formatted: false, it doesn't
+     * want this line. *token goes back to line() with the line: what the sink must still find when it arrives
+     * (a reset or a new connection can come in between, while the line waits). NULL: every line, token 0. */
+    bool (*wanted)(uint32_t *token);
+    /* One line: text, NUL-terminated, len characters, where len is bounded by the shared buffer (the largest
+     * line_bytes added), not this sink's own; full is the whole line's length (full > len: cut). Runs on the
+     * logging task with the tee's lock held: copy what it keeps, never block, never log. */
+    void (*line)(const char *text, size_t len, size_t full, uint32_t token);
 } log_tee_sink_t;
 
-/* Adds a sink (at most four; the same one again is a no-op) and installs the hook with the first. False when
- * full or out of memory: that sink gets nothing. Task context. */
+/* Adds a sink (at most four; the same one again is a no-op) and installs the hook with the first. The tee keeps
+ * the pointer: the descriptor must live for good (a static). False when full or out of memory: that sink gets
+ * nothing. Task context. */
 bool log_tee_add(const log_tee_sink_t *sink);
-
-/* Holds every sink off until log_tee_unlock(): once it returns no line is being handed out, and none is until
- * the unlock (a reset that must not keep a line logged before it). False if the tee isn't running (nothing to
- * unlock). Task context, never from a sink. */
-bool log_tee_lock(void);
-void log_tee_unlock(void);
 
 /* Lines a sink wanted but never got: logged from an interrupt, a critical section or with the scheduler
  * stopped, from inside a sink, or after waiting a second for the lock. The console printed them all. */
