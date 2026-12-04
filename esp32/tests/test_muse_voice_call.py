@@ -352,7 +352,7 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_paced_ack_only', 'ptt_stop_paced_ack_eof', 'ptt_stop_paced_eof_ack', 'ptt_stop_paced_output_only',
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
-             'caption_not_utf8']
+             'caption_not_utf8', 'hang_up_while_connecting']
 
     @classmethod
     def setUpClass(cls):
@@ -616,6 +616,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_hang_up_before_start(self):
         self.run_case('hang_up_before_start')
+
+    def test_hang_up_while_connecting(self):
+        self.run_case('hang_up_while_connecting')
 
     def test_long_line(self):
         self.run_case('long_line')
