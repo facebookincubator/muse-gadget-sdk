@@ -110,6 +110,7 @@ BOARDS = {
     "Waveshare ESP32-C6-Touch-AMOLED-1.8": "c6",
     "Waveshare ESP32-S3-Touch-AMOLED-1.8": "s3-18",
     "Waveshare ESP32-C6-Touch-AMOLED-2.06": "c6-206",
+    "Seeed Wio Tracker L2": "l2",
     "Seeed SenseCAP Watcher": "watcher",
     "M5Stack StickS3": "sticks3",
     "Elecrow CrowPanel Advance 4.3 V1.3": "crowpanel-43",
@@ -139,7 +140,7 @@ BOARDS = {
     "WeatherXM WG1200": "wg1200",
     "OpenGND S1": "opengnd-sku01",
 }
-CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "xiao147", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
+CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
 # A board.sh case line: alias) profile=...; ...;;
 BOARD_LINE = re.compile(r"^\s*([\w.-]+)\)\s+profile=([\w.-]+);([^\n]*?);;", re.M)
 

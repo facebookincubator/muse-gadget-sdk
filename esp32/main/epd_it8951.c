@@ -376,7 +376,7 @@ static esp_err_t it8951_init(void) {
     gpio_set_level(PIN_RESET, 1);
     vTaskDelay(pdMS_TO_TICKS(10));
     err = wait_ready(10000);
-    // The official E1003 display initialization sets the TCON VCOM to 1400.
+    // Seeed's E1003 display initialization sets the TCON VCOM to 1400.
     if (err == ESP_OK) err = command(0x0039);
     if (err == ESP_OK) err = data_word(2);
     if (err == ESP_OK) err = data_word(1400);
