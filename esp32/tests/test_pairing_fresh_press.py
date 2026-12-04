@@ -350,13 +350,13 @@ static void dismiss_on_a_touch_board(void) {
 
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
 static two_pad_gestures_t gesture;
-static const two_pad_calibration_t cal = { .press = {2800,10500}, .gain = {4900,15900}, .swipe_travel_pct = 25 };
+#include "boards/vocat_touch_profile.h"
 
 static uint32_t pad_benchmark[2];
 static unsigned scan(int ms, unsigned a, unsigned b, bool gap) {
     clock_us += (int64_t)ms * 1000;
     const uint32_t raw[] = {40000 + a, 50000 + b};
-    two_pad_update(&gesture, &cal, raw, pad_benchmark, clock_us, gap, &next_frame);
+    two_pad_update(&gesture, &vocat_pad_calibration, &two_pad_default_policy, raw, pad_benchmark, clock_us, gap, &next_frame);
     frame_ready = true;
     return poll_capacitive_input();
 }
@@ -376,13 +376,13 @@ static void cap_reset(void) {
     for (unsigned i = 0; i < 32; ++i) scan(6, i%3, i%5, false);
     assert(gesture.calibrated);
 }
-static unsigned lift(void) { return scan(30,0,0,false); }
+static unsigned lift(void) { scan(20,0,0,false); return scan(40,0,0,false); }
 
 static void vocat_pads(void) {
     cap_reset();
     prompt(1000);
     scan(10,4900,2000,false);
-    unsigned down = scan(180,4900,2000,false);
+    unsigned down = scan(500,4900,2000,false);
     assert(down == MUSE_BTN_TALK_PRESS);
     talk_button(down);
     assert(scan(20,500,14000,false) == 0);
@@ -420,12 +420,12 @@ static void vocat_cap_app_events(void) {
     scan(15,4500,1000,false);
     capacitive_stop(NULL);
     capacitive_start(NULL,0);
-    scan(180,4500,1000,false);
+    scan(500,4500,1000,false);
     lift();
     assert(cap_event_count == 2 && volume_changes == 0);
     capacitive_stop(NULL);
     scan(15,4500,1000,false);
-    assert(scan(180,4500,1000,false) == MUSE_BTN_TALK_PRESS);
+    assert(scan(500,4500,1000,false) == MUSE_BTN_TALK_PRESS);
     capacitive_start(NULL,0);
     assert(lift() == MUSE_BTN_TALK_RELEASE && cap_event_count == 2);
 }
@@ -441,7 +441,7 @@ static void vocat_pad_controls(void) {
     assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
            !strcmp(cap_events[1], "pad_b_release"));
     scan(10, 4900, 5500, false);
-    scan(180, 4900, 5500, false);
+    scan(500, 4900, 5500, false);
     assert(cap_event_count == 3 && !strcmp(cap_events[2], "pad_a_press"));
     scan(50, 300, 14000, false);
     scan(60, 4900, 5500, false);
@@ -489,15 +489,93 @@ static void vocat_cap_fast(void) {
     scan(10,2200,300,false);
     scan(5,0,0,false); /* brief loss between electrodes */
     scan(8,200,7500,false);
-    scan(15,3200,500,false); /* return without lifting */
+    assert(cap_event_count == 0); /* flick commits at lift */
     lift();
     assert(cap_event_count == 1 && !strcmp(cap_events[0],"swipe_a_to_b"));
+    scan(10,2200,300,false);
+    scan(15,200,7500,false);
+    scan(15,3200,500,false); /* return without lifting: position only */
+    lift();
+    assert(cap_event_count == 1);
     flick(true);
     assert(cap_event_count == 2 && !strcmp(cap_events[1],"swipe_b_to_a"));
     scan(10,2200,300,false);
     scan(10,200,7500,true); /* missing observations */
     lift();
     assert(cap_event_count == 2);
+}
+
+/* A short, off-center traverse may only span 30%-70% of the estimated axis. */
+static void vocat_partial_axis(void) {
+    cap_reset();
+    capacitive_start(NULL,25);
+    scan(20, 3430, 4770, false);
+    scan(20, 2450, 7950, false);
+    scan(20, 1470, 11130, false);
+    assert(next_frame.slider_held && !cap_event_count);
+    lift();
+    assert(cap_event_count == 1 && !strcmp(cap_events[0], "swipe_a_to_b"));
+
+    scan(20, 2450, 7950, false); /* centered throughout a pressure increase */
+    scan(60, 4900, 15900, false);
+    scan(550, 4900, 15900, false);
+    lift();
+    assert(cap_event_count == 1);
+}
+
+static void vocat_flick_duration(void) {
+    cap_reset();
+    capacitive_start(NULL,25);
+    for (int duration = 300; duration <= 301; ++duration) {
+        scan(20, 4000, 20, false);
+        for (int elapsed = 20; elapsed < 300; elapsed += 20) {
+            scan(20, 4000 - elapsed * 10, 20 + elapsed * 36, false);
+        }
+        scan(duration - 280, 50, 12000, false);
+        assert(cap_event_count == (unsigned)(duration - 300));
+        lift();
+        assert(cap_event_count == 1 && !strcmp(cap_events[0], "swipe_a_to_b"));
+    }
+}
+
+static void vocat_button_timing(void) {
+    cap_reset();
+    capacitive_start(NULL,0);
+    scan(20, 3600, 1800, false);
+    scan(100, 5200, 2200, false); /* increasing stationary pressure */
+    scan(499, 5210, 2250, false);
+    assert(!cap_event_count);
+    scan(1, 5205, 2240, false);
+    assert(cap_event_count == 1 && !strcmp(cap_events[0], "pad_a_press"));
+    scan(20,0,0,false);
+    scan(39,0,0,false);
+    assert(next_frame.slider_held && cap_event_count == 1);
+    scan(1,0,0,false);
+    assert(!next_frame.slider_held && cap_event_count == 2 && !strcmp(cap_events[1], "pad_a_release"));
+
+    scan(20,3600,1800,false); /* a single firm sample cannot generate a tap */
+    lift();
+    assert(cap_event_count == 2);
+}
+
+static void vocat_approach_and_gap(void) {
+    cap_reset();
+    capacitive_start(NULL,25);
+    scan(20, 900, 0, false); /* internal reference freezes below public contact */
+    assert(gesture.phase == PAD_APPROACH && !next_frame.slider_held);
+    pad_benchmark[0] += 900;
+    scan(20, 900, 0, false);
+    scan(40, 900, 0, false);
+    assert(gesture.phase == PAD_IDLE && gesture.reference[0] == pad_benchmark[0]);
+
+    scan(20, 4900, 0, false);
+    scan(20, 4900, 0, false);
+    uint32_t invalid[] = {0,50000};
+    two_pad_update(&gesture, &vocat_pad_calibration, &two_pad_default_policy,
+                   invalid, pad_benchmark, clock_us, false, &next_frame);
+    scan(600, 4900, 0, false);
+    lift();
+    assert(!cap_event_count && gesture.phase == PAD_IDLE);
 }
 
 static void vocat_baseline(void) {
@@ -517,7 +595,7 @@ static void vocat_baseline(void) {
     assert(gesture.phase == PAD_IDLE && gesture.reference[1] == 50900);
     scan(6,5000,900,false);
     pad_benchmark[0] += 4500;
-    scan(180,5000,900,false);
+    scan(500,5000,900,false);
     assert(gesture.phase == PAD_BUTTON && gesture.reference[0] == 40045);
     lift();
     pad_benchmark[0] = 40000;
@@ -576,6 +654,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "vocat_cap_swipes")) vocat_cap_swipes();
     else if (!strcmp(argv[1], "vocat_cap_app_events")) vocat_cap_app_events();
     else if (!strcmp(argv[1], "vocat_cap_position")) vocat_cap_position();
+    else if (!strcmp(argv[1], "vocat_partial_axis")) vocat_partial_axis();
+    else if (!strcmp(argv[1], "vocat_flick_duration")) vocat_flick_duration();
+    else if (!strcmp(argv[1], "vocat_button_timing")) vocat_button_timing();
+    else if (!strcmp(argv[1], "vocat_approach_and_gap")) vocat_approach_and_gap();
     else if (!strcmp(argv[1], "vocat_baseline")) vocat_baseline();
     else if (!strcmp(argv[1], "vocat_pad_controls")) vocat_pad_controls();
     else if (!strcmp(argv[1], "vocat_cap_guards")) vocat_cap_guards();
@@ -847,6 +929,18 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_cap_position_stream_is_separate_from_gesture_events(self):
         self.run_case("vocat_cap_position", "vocat")
+
+    def test_partial_axis_flick_and_centered_squeeze(self):
+        self.run_case("vocat_partial_axis", "vocat")
+
+    def test_flick_duration_excludes_the_release_debounce(self):
+        self.run_case("vocat_flick_duration", "vocat")
+
+    def test_firm_scan_count_hold_plateau_and_release_debounce(self):
+        self.run_case("vocat_button_timing", "vocat")
+
+    def test_weak_approach_rearms_and_invalid_scan_cancels_pending(self):
+        self.run_case("vocat_approach_and_gap", "vocat")
 
     def test_baseline_rejects_unstable_and_incomplete_windows(self):
         self.run_case("vocat_baseline", "vocat")

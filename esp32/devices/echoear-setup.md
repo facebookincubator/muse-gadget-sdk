@@ -142,9 +142,9 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
   The app receives `EV_DEV_EVENT` for `pad_a_press`, `pad_a_release`,
   `pad_b_press`, `pad_b_release`, `swipe_a_to_b`, and
   `swipe_b_to_a`. A contact is a button, one swipe, or a drag.
-  A hold commits after 180 ms of stationary contact and stays pressed until
-  lift, even if the finger moves. A quick pass between pads emits one swipe
-  per contact. Slow travel streams position. Lift to start another gesture.
+  A hold sends button-down after 500 ms of steady pressure and button-up on lift.
+  A stationary tap sends both edges on lift. A one-way flick lasting up to 300 ms
+  sends one swipe after 40 ms clear. Slow passes and reversals stream position. Lift to start another gesture.
   Tap **Close** at
   the top of the screen to return the controls to the system.
   The [Capacitive Touch Test app](../components/muse_apps/sdk/examples/capacitive_touch_test.c)
@@ -152,11 +152,22 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
   VoCat reads both pads on one scan. Presses and position follow the raw
   count's rise above its per-pad hardware benchmark. At boot, 32 consecutive
   quiet paired scans verify benchmark stability and estimate noise. Keep both
-  pads clear at startup. Each contact latches the idle benchmark until lift.
+  pads clear at startup. The first weak rise freezes the idle baseline. Raw rise
+  above that baseline, after subtracting boot noise, is divided by each pad's
+  gain. The shared policy uses 12.5% of gain to freeze, 25% for contact,
+  and 50% for a button. A pad needs 60% of the combined signal to dominate.
+  Movement needs a rising opposite pad and a 15-point shift. A flick needs
+  a change of dominance and at least 25 points of travel.
+  Board gains, controller thresholds, charge cycles (2000), and measurement
+  interval (5000 µs) are in `vocat_touch_profile.h`. The observed two-pad
+  rate was about 46 Hz. App publication is independently rate-limited.
   Enable `MUSE_VOCAT_TOUCH_TRACE` in a diagnostic build
   to log sequence, microseconds, raw A/B, smoothed A/B, benchmark A/B,
   gesture state, estimated position (0–10000), and an emitted-event bitmask
   (bits follow the event order above), and calibration-ready flag for scan replay.
+  Diagnostics also log periodic scan intervals and sequence gaps. From `esp32/`
+  run `python3 tools/muse/replay_vocat_touch.py scans.csv > comparison.csv`
+  to compare recorded events with this firmware on a host with a C compiler.
 - **Wake word.** The wake-word build uses the existing “Hey Muse” overlay.
   Check both microphone levels before testing recognition and idle power.
 
