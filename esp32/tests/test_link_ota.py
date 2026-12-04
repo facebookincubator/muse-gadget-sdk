@@ -209,6 +209,9 @@ int main(void) {
         "",
         "https://cdn.example.com/" "0123456789012345678901234567890123456789012345678901234567890123456789"
         "/0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.bin",
+        "//user:password@cdn.example.com/fw.bin",
+        "///user:password@cdn.example.com/fw.bin",
+        "http:/user:password@cdn.example.com/fw.bin",
     };
     for (unsigned i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         char out[96];
@@ -230,7 +233,11 @@ int main(void) {
         self.assertEqual(out[5], "cdn.example.com/<70 chars>/0123456789.0123456789.0123456789.0123456789.0123456789"
                                  ".0123456789...")
         self.assertEqual(len(out[5]), 95)
-        self.assertEqual(out[6], "cdn....")
+        # Userinfo stays out wherever it sits: a scheme-relative authority, or a path segment.
+        self.assertEqual(out[6], "cdn.example.com/fw.bin")
+        self.assertEqual(out[7], "/<29 chars>/fw.bin")
+        self.assertEqual(out[8], "http:/<29 chars>/fw.bin")
+        self.assertEqual(out[9], "cdn....")
 
     def test_start_owns_url_and_reports_synchronous_failures_once(self) -> None:
         # Shared BLE transfers its operation gate to this callback, including

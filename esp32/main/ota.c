@@ -107,7 +107,7 @@ void ota_url_for_log(const char *url, char *out, size_t cap) {
         return;
     }
     const char *p = strstr(url, "://");
-    p = p ? p + 3 : url;
+    p = p ? p + 3 : strncmp(url, "//", 2) == 0 ? url + 2 : url;   // scheme-relative: "//host/..."
     size_t auth_len = strcspn(p, "/?#");
     const char *host = p;
     for (size_t i = 0; i < auth_len; i++) {
@@ -126,7 +126,8 @@ void ota_url_for_log(const char *url, char *out, size_t cap) {
         size_t seg = strcspn(path + i, "/?#");
         bool tokenish = seg >= 32;
         for (size_t k = 0; tokenish && k < seg; k++) tokenish = token_char(path[i + k]);
-        if (tokenish) {
+        // A segment with an '@' may be userinfo the authority didn't take.
+        if (tokenish || memchr(path + i, '@', seg)) {
             char masked[24];
             int m = snprintf(masked, sizeof(masked), "<%u chars>", (unsigned)seg);
             fits = put(out, cap, &len, masked, (size_t)m);
@@ -234,8 +235,15 @@ bool ota_installed_by_vibe_mode(void) {
 #define OTA_HTTP_TX_BUFFER_BYTES   4096
 #define OTA_USER_AGENT_BYTES       64
 
+// ESP-IDF's HTTP client refuses a redirect from https to anything else before
+// following it (ESP_ERR_HTTP_REDIRECT_DOWNGRADE, v6.0.3); esp_https_ota
+// follows redirects through it, so an OTA build needs it.
+#ifndef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+#error "Wi-Fi OTA needs an ESP-IDF whose HTTP client refuses redirects off https (v6.0.3 or later)"
+#endif
+
 // Every Wi-Fi OTA download is HTTPS, from the URL it's given through every
-// redirect, as vm_api.c's and image_fetch.c's downloads are.
+// redirect.
 static bool is_https(const char *url) {
     return url && strncasecmp(url, "https://", 8) == 0;
 }
@@ -432,16 +440,13 @@ static const char *who_short(const muse_image_info_t *info) {
 #endif
 #endif
 
-// A redirect that left https (to http or any other scheme), seen by ESP-IDF's
-// own redirect check or by ours on each request: refused before any of the
-// image is read or written. True if it refused (and reported it).
+// A redirect that left https (to http or any other scheme), refused by
+// ESP-IDF before it was followed or caught by our check on each request:
+// refused before any of the image is read or written. True if it refused
+// (and reported it).
 static bool refuse_if_left_https(ota_ctx_t *ctx, esp_err_t begin_err,
                                  esp_https_ota_handle_t handle, const char *running) {
-    bool left = ctx->left_https;
-#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
-    left = left || begin_err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
-#endif
-    if (!left) return false;
+    if (!ctx->left_https && begin_err != ESP_ERR_HTTP_REDIRECT_DOWNGRADE) return false;
     char target[128];
     ota_url_for_log(ctx->url, target, sizeof(target));
     ESP_LOGW(TAG, "Wi-Fi OTA refused: a redirect left https, from %s", target);
@@ -552,7 +557,6 @@ static void ota_task(void *arg) {
         goto done;
     }
 
-    if (refuse_if_left_https(ctx, ESP_OK, handle, running)) goto done;
     while ((err = esp_https_ota_perform(handle)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
         // streaming; yield briefly between reads
         vTaskDelay(pdMS_TO_TICKS(1));

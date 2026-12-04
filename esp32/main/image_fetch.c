@@ -795,6 +795,10 @@ static esp_err_t open_following_redirects(fetch_t *f, int *status) {
         if (!redirect || i == FETCH_MAX_REDIRECTS) return ESP_OK;
         err = esp_http_client_set_redirection(f->http);
         esp_http_client_close(f->http);
+#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+        // ESP-IDF's own check (v6.0.3) refuses it before following it.
+        if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) f->left_https = true;
+#endif
         if (err != ESP_OK) return err;
         if (!still_https(f)) {
             f->left_https = true;
@@ -1031,7 +1035,7 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         log_memory("image download refused");
         atomic_store(&s_busy, false);
         *code = "out_of_memory";
-        *message = "not enough free memory for an HTTPS download";
+        *message = "not enough free memory for an HTTPS download: draw_file takes a file from the VM";
         return false;
     }
 

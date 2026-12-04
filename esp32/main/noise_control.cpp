@@ -2097,8 +2097,8 @@ static char *build_register_json(void) {
                  "baseline "
                  "(not progressive) JPEG, shrunk 1/2, 1/4 or 1/8 on the "
                  "device if needed and centred across, or raw RGB565 (high "
-                 "byte first, %d bytes per row).%s Replies when the image is "
-                 "drawn. Hides the "
+                 "byte first, %d bytes per row).%s Replies when the image "
+                 "is drawn. Hides the "
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE
                  "avatar until display.show_animation, a tap or the talk button. "
                  "Some Muse screens are round and cut off the corners, so keep "

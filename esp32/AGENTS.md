@@ -3020,7 +3020,8 @@ For app authoring and the guide to send Muse, see
 - Downloads from a URL are HTTPS only. `display.draw_url` and Wi-Fi OTA
   refuse a URL that isn't `https://`, and a redirect that leaves https, before
   reading any of the file (`image_fetch.c`, `ota.c`; OTA reports REFUSED and
-  logs why on `link.ota`).
+  logs why on `link.ota`). ESP-IDF v6.0.3's HTTP client refuses such a
+  redirect before following it, and Wi-Fi OTA builds require that.
 - Edit per-build settings with `idf.py -B <dir> menuconfig` (under "ESP32
   Device SDK"). Don't commit a generated `sdkconfig`: it's gitignored for a reason.
 - The e-ink UI's task stack (`muse_eink`) must be in internal RAM: Settings'

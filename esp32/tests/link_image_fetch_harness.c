@@ -172,6 +172,9 @@ typedef struct {
 static response_t g_responses[MAX_RESPONSES];
 static int g_response_count;
 static int g_opens;
+// The client refuses an https origin's redirect off https, as ESP-IDF v6.0.3's
+// does; false models a client that follows it.
+static bool g_client_refuses_downgrade = true;
 static int g_min_timeout_seen;
 static int64_t g_max_timeout_overrun_us;
 
@@ -244,6 +247,10 @@ int esp_http_client_get_status_code(esp_http_client_handle_t c) {
 
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
     CHECK(c->open && c->resp->location, "no Location to follow");
+    if (g_client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
+        && strncasecmp(c->resp->location, "https://", 8) != 0) {
+        return ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
+    }
     snprintf(c->url, sizeof(c->url), "%s", c->resp->location);
     return ESP_OK;
 }
@@ -673,13 +680,18 @@ static void test_a_url_that_isnt_https_is_refused(void) {
     CHECK(g_result.ok, "an https download after the refusals: %s", g_result.message);
 }
 
+// Refused before the next open, whether the client refuses it itself or follows it.
 static void test_https_redirect_to_http_is_refused(void) {
-    reset_server();
-    add_response((response_t){.status = 301, .location = "http://192.168.1.1/admin"});
-    fetch("https://host/img");
-    CHECK(g_stack == 8192, "https fetch should get the TLS stack, got %u", g_stack);
-    expect_failure("redirect left https");
-    CHECK(g_opens == 1, "downgrade must not be followed: %d opens", g_opens);
+    for (int follows = 0; follows <= 1; follows++) {
+        reset_server();
+        g_client_refuses_downgrade = !follows;
+        add_response((response_t){.status = 301, .location = "http://192.168.1.1/admin"});
+        fetch("https://host/img");
+        CHECK(g_stack == 8192, "https fetch should get the TLS stack, got %u", g_stack);
+        expect_failure("redirect left https");
+        CHECK(g_opens == 1, "downgrade must not be followed: %d opens", g_opens);
+    }
+    g_client_refuses_downgrade = true;
 }
 
 static void test_scheme_check_ignores_case(void) {
