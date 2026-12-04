@@ -3403,6 +3403,21 @@ Users never see the name Hatch.
 
 Where the ESP32 firmware adds to or departs from the common gadget behavior:
 
+- **A peer resizing a connection under queued output:** lwIP sizes a new
+  segment with `MIN(pcb->mss, snd_wnd_max / 2)`, never rebuilds what is
+  queued, and asserts in `tcp_write()` (`mss_local is too small`) when the
+  queued tail no longer fits; with assertions on, as ESP-IDF ships them, the
+  chip reboots. The peer controls both inputs: the maximum-segment-size
+  option, which lwIP's parser takes from any segment and not only a SYN
+  (`core/tcp_in.c`, `tcp_parseopt`), and the advertised window, where a
+  handshake with no window at all is followed by a small one.
+  `main/lwip_hooks/tcp_resize_guard.h` refuses the first and ignores the
+  second, before lwIP reads either; ESP-IDF compiles the hooks in
+  `main/lwip_hooks/gadget_hooks.h` into lwIP itself
+  (`ESP_IDF_LWIP_HOOK_FILENAME`, `main/CMakeLists.txt`), and
+  `tests/test_lwip_tcp_options.py` runs the exact ESP-IDF lwIP on the host to
+  check them. Drop the hook once lwIP keeps that assertion's invariant
+  itself.
 - **Barge-in pause lapse:** the reply muted at a talk press's touch-down
   resumes on a tap and ends at the turn's claim; a pause that neither ends
   (a press the voice task never decided) lapses after 1.5 s
