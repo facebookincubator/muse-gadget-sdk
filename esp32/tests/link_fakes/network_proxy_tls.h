@@ -27,6 +27,3 @@ static inline int network_proxy_tls_connect(const char *h, int n, int port, cons
 }
 static inline void network_proxy_wipe_fake(void *p, unsigned n) { memset(p, 0, n); }
 #define network_proxy_wipe network_proxy_wipe_fake
-// vm_api_host_reachable()'s TCP check: a harness that builds vm_api.c answers it.
-bool fake_network_proxy_reaches(const network_proxy_config_t *p, const char *host, int port, int timeout_ms);
-#define network_proxy_reaches fake_network_proxy_reaches

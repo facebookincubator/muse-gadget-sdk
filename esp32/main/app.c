@@ -2265,25 +2265,6 @@ static void provision_token_only_with_gate_held(const char *access_token,
 }
 #endif
 
-#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
-// Whether Muse can be reached through the open network setup just joined.
-// Where a TLS handshake fits beside Bluetooth, Muse's API must answer over a
-// connection its certificate checks out on. A board with the full UI can't
-// hold one with Bluetooth up (PAIR_THEN_RESTART): there the API's host must
-// take a TCP connection at an address on the internet, which the lookups of
-// a network behind a captive portal don't give. (After its restart such a
-// board says "Can't reach Muse" if Muse still doesn't answer.)
-static bool open_wifi_reaches_muse(const char *api_url_v2) {
-#if PAIR_THEN_RESTART
-    bool ok = vm_api_host_reachable(api_url_v2);
-#else
-    bool ok = vm_api_reachable(api_url_v2);
-#endif
-    if (!ok) ESP_LOGW(TAG, "the open network joined doesn't reach Muse (a sign-in page?): not keeping it");
-    return ok;
-}
-#endif
-
 static void on_provision(const char *ssid, const char *password,
                          const char *access_token,
                          const char *refresh_token,
@@ -2386,14 +2367,10 @@ static void on_provision(const char *ssid, const char *password,
     joined = true;
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     // The proxy this setup sent, in use from here (wifi_mgr_connect put the
-    // saved network's in use).
+    // saved network's in use). An open network that doesn't reach Muse (a
+    // captive portal's) fails the VM check below where the board has one,
+    // and isn't kept (done:); nothing stricter runs before it.
     if (proxy) network_proxy_set_active(proxy);
-    // An open network counts only once Muse can be reached through it: one
-    // behind a captive portal gives an address and nothing more.
-    if (!*password && !open_wifi_reaches_muse(api_url_v2)) {
-        setup_fail_for_session("wifi", "wifi_failed", session_generation);
-        goto done;
-    }
 
     ble_server_send_pairing_status("wifi_connected", session_generation);
     if (!require_provisioning_pairing_session(session_generation)) goto done;

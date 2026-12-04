@@ -16,14 +16,14 @@
 
 Runs app.c's real on_provision() against test_setup_ota_round's recording fakes:
 
-- A setup saves the network it joined only once nothing short of its commit
-  can fail, and puts the saved networks back if the commit doesn't hold. A
-  join that fails, credentials refused or a VM that can't be reached leave the
-  saved networks as they were.
+- A setup saves the network it joined once the join holds and puts the saved
+  networks back if it doesn't commit: credentials refused or a VM that can't
+  be reached leave them as they were, and a join that fails saves nothing.
 - A setup with no password joins only a network the scan shows open.
-- An open network counts only once Muse answers through it (a TLS check where
-  one fits beside Bluetooth, else a TCP one): a captive portal's network
-  fails the Wi-Fi step, and the phone can pick another.
+- An open network goes through the same steps as a secured one: one that
+  doesn't reach Muse (a captive portal's) fails the setup's own VM check where
+  the board has one, and isn't kept. No check of its own, stricter than
+  that, can strand a setup that would work.
 """
 
 from __future__ import annotations
@@ -61,7 +61,6 @@ static void reset(void) {
     g_set_up = false;
     g_remember_ok = true;
     g_network_open = true;
-    g_reaches_muse = true;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 }
@@ -71,11 +70,8 @@ static void provision(const char *password, const char *ota_url, const network_p
                  "https://api.example", "https://api-v2.example", "noise.example", proxy, NULL, 7);
 }
 
-#if PAIR_THEN_RESTART
-#define PROBE "probe_tcp"   /* no TLS beside Bluetooth on these boards */
-#else
-#define PROBE "probe_tls"
-#endif
+static char g_secured_events[64][48];
+static int g_secured_n;
 
 static void expect_saved_networks_untouched(const char *what) {
     EXPECT(!has("set:ssid") && !has("set:password") && !has("set:proxy") && !has("set:wifi_channel"), what);
@@ -147,11 +143,13 @@ static int staging(void) {
     provision("pw", NULL, NULL);
     EXPECT(find("put_back") < find("wifi_disconnect") && find("wifi_disconnect") < find("ungate"),
            "a failed re-setup leaves the network it joined");
+#if !PAIR_THEN_RESTART
     reset();
     g_set_up = true;
-    g_reaches_muse = false;
+    g_vm_ok = false;
     provision("", NULL, NULL);
-    EXPECT(has("fail:wifi:wifi_failed") && has("wifi_disconnect"), "and so does a captive portal's");
+    EXPECT(has("fail:vm:auth_failed") && has("wifi_disconnect"), "and so does a captive portal's");
+#endif
     reset();
     g_set_up = true;
     provision("pw", NULL, NULL);
@@ -178,10 +176,10 @@ static int empty_password(void) {
     EXPECT(has("open_check") && has("fail:wifi:wifi_failed"), "no password for a secured network");
     EXPECT(!has("wifi_connect") && !has("store_tokens"), "not joined");
     expect_saved_networks_untouched("not joined: nothing saved");
-    // A password: no scan check, no reachability check.
+    // A password: no scan check.
     reset();
     provision("pw", NULL, NULL);
-    EXPECT(!has("open_check") && !has("probe_tls") && !has("probe_tcp"), "a secured network needs neither");
+    EXPECT(!has("open_check"), "a secured network needs none");
     // An open network the scan shows open joins.
     reset();
     provision("", NULL, NULL);
@@ -191,30 +189,35 @@ static int empty_password(void) {
 
 static int captive_portal(void) {
     network_proxy_config_t proxy = { .type = NETWORK_PROXY_HTTP, .host = "proxy.example", .port = 3128 };
-    // An open network that doesn't reach Muse (a captive portal): the Wi-Fi
-    // step fails, so the phone can pick another, and nothing is saved.
+    // Past the scan check, an open network takes exactly the steps a secured
+    // one does: no gate of its own that a network Muse works through (a
+    // proxy, a portal already signed in) could fail.
     reset();
-    g_reaches_muse = false;
-    provision("", NULL, NULL);
-    EXPECT(has("wifi_connect") && has(PROBE) && find("wifi_connect") < find(PROBE), "checked once joined");
-    EXPECT(has("fail:wifi:wifi_failed") && !has("status:wifi_connected"), "reported as the Wi-Fi failing");
-    EXPECT(!has("store_tokens") && !has("setup_complete"), "the setup goes no further");
-    expect_saved_networks_untouched("captive portal: nothing saved");
-    // An open network Muse answers through sets up and is saved.
-    reset();
-    provision("", NULL, NULL);
-    EXPECT(has(PROBE) && find(PROBE) < find("status:wifi_connected"), "checked before it counts as connected");
-    EXPECT(has("setup_complete") && has("set:ssid"), "an open network that reaches Muse sets up");
-    // The proxy the setup sent is in use for the check, and saved with the network.
+    provision("pw", NULL, &proxy);
+    g_secured_n = g_n;
+    memcpy(g_secured_events, g_events, sizeof(g_events));
     reset();
     provision("", NULL, &proxy);
-    EXPECT(find("proxy_live") < find(PROBE), "the check goes through the setup's proxy");
-    EXPECT(find("set:ssid") < find("set:proxy") && find("set:proxy") < find("setup_complete"),
-           "the proxy is saved with the network");
+    int open_n = 0;
+    bool same = true;
+    for (int i = 0; i < g_n; i++) {
+        if (!strcmp(g_events[i], "open_check")) continue;
+        same = same && open_n < g_secured_n && !strcmp(g_events[i], g_secured_events[open_n]);
+        open_n++;
+    }
+    EXPECT(same && open_n == g_secured_n, "an open network: the secured one's steps, nothing more");
+    EXPECT(has("setup_complete") && find("set:ssid") < find("set:proxy"), "and it sets up, its proxy saved with it");
+#if !PAIR_THEN_RESTART
+    EXPECT(find("proxy_live") < find("connect_vm"), "the setup's proxy is in use for the VM check");
+    // One that doesn't reach Muse (a captive portal's) fails that check and
+    // isn't kept.
     reset();
-    g_reaches_muse = false;
+    g_vm_ok = false;
     provision("", NULL, &proxy);
-    EXPECT(!has("set:proxy"), "a failed check saves no proxy");
+    EXPECT(has("status:wifi_connected") && has("fail:vm:auth_failed"), "the VM check fails it");
+    EXPECT(find("set:ssid") < find("put_back") && !has("drop") && !has("setup_complete"),
+           "and the network goes back out");
+#endif
     return 0;
 }
 
@@ -268,7 +271,7 @@ class LinkOpenWifiSetupTest(unittest.TestCase):
     def test_no_password_only_for_a_network_the_scan_shows_open(self) -> None:
         self.run_case("empty_password")
 
-    def test_an_open_network_must_reach_muse(self) -> None:
+    def test_an_open_network_takes_the_same_steps_as_a_secured_one(self) -> None:
         self.run_case("captive_portal")
 
 

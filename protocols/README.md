@@ -75,11 +75,11 @@ Gadgets add:
 
   An empty `password` joins only a network the device's own scan shows open:
   no access point under that name asks for a password, in a scan for that
-  name (or, when none answers it, in the scan the app listed). An open network
-  then has to reach Muse (a captive portal's network doesn't). Either failing
-  answers `wifi_failed`, as a failed join does: the app can send another
+  name (or, when none answers it, in the scan the app listed). Otherwise the
+  device answers `wifi_failed`, as for a failed join: the app can send another
   network. A setup that fails puts the device's saved networks back as they
-  were (a power cut mid-setup can leave the new network saved).
+  were (a power cut mid-setup can leave the new network saved), so an open
+  network that doesn't reach Muse isn't kept where the setup checks the VM.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,

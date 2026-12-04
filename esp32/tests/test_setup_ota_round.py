@@ -49,7 +49,6 @@ FUNCTIONS = (
     "static bool save_setup_wifi(",
     "static void put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",
-    "static bool open_wifi_reaches_muse(",
     "static void on_provision(",
 )
 
@@ -121,7 +120,6 @@ static bool g_complete_ok = true;
 static __attribute__((unused)) bool g_vm_ok = true;   /* (no VM check in a pair-then-restart build) */
 static bool g_remember_ok = true;
 static bool g_network_open = true;   /* what a scan says of the network (wifi_mgr_network_open) */
-static bool g_reaches_muse = true;   /* whether Muse answers through the network joined */
 static atomic_bool s_ota_pending_verify;
 static char g_status[48];
 
@@ -183,12 +181,6 @@ static wifi_known_list_t *wifi_known_snapshot(void) { ev("snapshot"); return &g_
 static bool wifi_known_put_back(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("put_back"); return true; }
 static void wifi_known_drop(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("drop"); }
 static bool wifi_mgr_network_open(const char *ssid) { (void)ssid; ev("open_check"); return g_network_open; }
-static __attribute__((unused)) bool vm_api_reachable(const char *base) {
-    (void)base; ev("probe_tls"); return g_reaches_muse;
-}
-static __attribute__((unused)) bool vm_api_host_reachable(const char *base) {
-    (void)base; ev("probe_tcp"); return g_reaches_muse;
-}
 static bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
     (void)ssid; (void)p; ev("set:proxy"); return true;
 }
@@ -314,7 +306,6 @@ static void reset(bool pending) {
     g_set_up = false;
     g_remember_ok = true;
     g_network_open = true;
-    g_reaches_muse = true;
     atomic_store(&s_ota_pending_verify, pending);
     set_running_state(pending ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID);
     g_running.subtype = ESP_PARTITION_SUBTYPE_APP_OTA_MIN;

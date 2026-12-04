@@ -49,15 +49,6 @@ bool network_proxy_local_host(const char *host);
 // to direct egress when a configured proxy refuses or cannot be reached.
 int network_proxy_open(const network_proxy_config_t *proxy, const char *host,
                        int port, int timeout_ms);
-// Whether a TCP connection reaches host:port through the proxy (direct when it
-// is off), and, direct, at an address on the internet: a network behind a
-// captive portal, which answers every lookup with an address of its own,
-// doesn't. Closes the connection.
-bool network_proxy_reaches(const network_proxy_config_t *proxy, const char *host,
-                           int port, int timeout_ms);
-// Whether a literal IPv4 or IPv6 address is on the internet: not local
-// (network_proxy_local_host()), unspecified, "this network" or shared (100.64/10).
-bool network_proxy_internet_address(const char *text);
 
 #ifdef __cplusplus
 }
