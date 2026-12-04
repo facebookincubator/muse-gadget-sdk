@@ -197,6 +197,7 @@ const esp_partition_t *esp_partition_find_first(int type, int subtype, const cha
 #include <stdlib.h>
 #include <string.h>
 
+#include "muse_owner_keys.h"
 #include "wg1200_weather.h"
 #include "wxm_boot_mgr.h"
 

@@ -28,6 +28,7 @@ import datetime
 import hashlib
 import io
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -1221,6 +1222,77 @@ def test_openrc_proxy_accepts_the_installers_own_conf_d_file(tmp_path):
                                  'check_proxy_confd; echo "carried on"', openrc=True)
     assert result.returncode == 0, result.stderr
     assert "carried on" in result.stdout
+
+
+# main()'s first step that changes the system, install_packages, only notes that it was reached and stops the
+# installer. Shell functions, not files on PATH, so nothing on the host can stand in for them.
+def stub_steps(tmp_path, uname=None):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    stubs = f'LOGS="{logs}"\n'
+    stubs += 'install_packages() { echo "install_packages" >>"$LOGS/changes"; exit 1; }\n'
+    stubs += "sudo() { return 1; }\n"   # elevation is as_root's, which runs directly
+    if uname:
+        stubs += f"uname() {{ echo {uname}; }}\n"
+    return stubs
+
+
+def run_main(tmp_path, args, *, uname=None):
+    """Runs install.sh's main() as on an OpenRC system, in run_proxy's sandbox, up to install_packages."""
+    tools = stub_steps(tmp_path, uname)
+    account = "nobody" if os.geteuid() == 0 else pwd.getpwuid(os.geteuid()).pw_name
+    command = " ".join(shlex.quote(arg) for arg in [*args, "--yes", "--run-as", account])
+    result = run_proxy(tmp_path, f'{tools}main {command}; echo "carried on"', openrc=True)
+    changes = tmp_path / "logs" / "changes"
+    return result, changes.read_text().splitlines() if changes.exists() else []
+
+
+def written(tmp_path):
+    """Every file under tmp_path but the stubs' log, with its contents."""
+    return {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*")
+            if p.is_file() and p.relative_to(tmp_path).parts[0] != "logs"}
+
+
+@pytest.fixture
+def host_checks_out(tmp_path_factory):
+    # main() checks the system it runs on, through its /etc/os-release.
+    tmp_path = tmp_path_factory.mktemp("check-system")
+    probe = run_proxy(tmp_path, f'{stub_steps(tmp_path)}check_system; echo "carried on"', openrc=True)
+    if "carried on" not in probe.stdout:
+        pytest.skip(f"install.sh doesn't install on this host: {probe.stderr.strip()}")
+
+
+OWN_CONFD = "# Written by the musegadget installer (--proxy).\nhttps_proxy='http://old.example:3128'\n"
+
+
+@pytest.mark.parametrize("confd,args,refusal", [
+    ('rc_need="net.wlan0"\n', ["--proxy", PROXY], "wasn't written by this installer"),
+    ("# Written by the musegadget installer (--proxy).\nhttps_proxy='socks5://proxy.example:1080'\n", [],
+     "is not valid"),
+    (None, ["--proxy", PROXY], "runs on Linux"),
+], ids=["conf.d file of your own", "tampered saved proxy", "not Linux"])
+def test_openrc_install_stops_before_changing_anything(tmp_path, host_checks_out, confd, args, refusal):
+    confd_path = tmp_path / "conf.d-musegadget"
+    if confd is not None:
+        confd_path.write_text(confd)
+    before = written(tmp_path)
+    result, changes = run_main(tmp_path, args, uname="Darwin" if refusal == "runs on Linux" else None)
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert refusal in result.stderr
+    assert changes == []
+    assert written(tmp_path) == before
+    assert "p%40ss" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("confd", [None, OWN_CONFD], ids=["no conf.d file", "the installer's own"])
+def test_openrc_install_with_a_proxy_carries_on_to_the_packages(tmp_path, host_checks_out, confd):
+    confd_path = tmp_path / "conf.d-musegadget"
+    if confd is not None:
+        confd_path.write_text(confd)
+    result, changes = run_main(tmp_path, ["--proxy", PROXY])
+    assert changes == ["install_packages"], result.stdout + result.stderr
+    assert "carried on" not in result.stdout   # the stub stopped it there
+    assert written(tmp_path) == ({"conf.d-musegadget": confd.encode()} if confd else {})
 
 
 def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):

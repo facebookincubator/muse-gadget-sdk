@@ -11,11 +11,14 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""An unpair or reset wipes the last owner's apps, files and offline clips on
-every build (main/owner_data.c), with or without apps, the avatar or the
-offline queue: tests/owner_data_harness.c on a fake 16 MB Muse table, once per
-build. Only those partitions change; a failed erase or a power cut leaves the
-mark the next image reads, and the next boot finishes the wipe."""
+"""An unpair or reset wipes the last owner's apps, files, offline clips and
+NVS records (a hand-set Muse server, VM and token, a WG1200's card prompt,
+station fix and rain) on every build (main/owner_data.c), with or without the
+Muse UI, apps, the avatar or the offline queue: tests/owner_data_harness.c on
+a fake 16 MB Muse table and NVS, once per build. Only those change; a failed
+erase or a power cut leaves the mark the next image reads, and the next boot
+finishes the wipe. Files the avatar has mounted close at once and go at the
+next boot; a full NVS still takes the marks."""
 
 from __future__ import annotations
 
@@ -36,10 +39,11 @@ BUILDS = {
     "BLE audio": ["CONFIG_MUSE_GADGET_BLE_AUDIO"],
     "avatar": ["CONFIG_MUSE_AVATAR_SYNC"],
     "apps and avatar": ["CONFIG_MUSE_WASM_APPS", "CONFIG_MUSE_AVATAR_SYNC"],
+    "WG1200": ["CONFIG_MUSE_BOARD_WXM_WG1200"],
 }
 
 HEADERS = ["esp_log.h", "esp_partition.h", "nvs.h", "freertos/FreeRTOS.h", "freertos/task.h", "muse_apps.h",
-           "mg_glue.h"]
+           "mg_glue.h", "muse_avatar.h", "wg1200_weather.h"]
 
 
 def define(path: str, name: str) -> str:
@@ -68,11 +72,14 @@ class OwnerDataWipe(unittest.TestCase):
                 exe = stage / "owner_data"
                 built = subprocess.run(
                     [*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", *marks,
-                     "-I", tmp, "-I", str(ROOT / "tests"), "-I", str(ROOT / "main"),
-                     str(ROOT / "main/owner_data.c"), str(ROOT / "tests/owner_data_harness.c"), "-o", str(exe)],
+                     "-include", str(ROOT / "tests/host_compat.h"),
+                     "-I", tmp, "-I", str(ROOT / "tests"), "-I", str(ROOT / "main"), "-I", str(ROOT / "components/muse"),
+                     str(ROOT / "main/owner_data.c"), str(ROOT / "components/muse/wg1200_card_prompt.c"),
+                     str(ROOT / "components/muse/wg1200_station_gps.c"), str(ROOT / "tests/owner_data_harness.c"),
+                     "-o", str(exe)],
                     capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
-                for args in ([], ["lookup"]):
+                for args in ([], ["lookup"], ["mounted"], ["boot"]):   # each its own run, as a boot is
                     ran = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60,
                                          env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
                     self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
