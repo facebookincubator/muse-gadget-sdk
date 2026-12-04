@@ -695,6 +695,10 @@ class VoicePeCallLoop(unittest.TestCase):
         self.run_case(14, self.ble_binary)
         self.run_case(15, self.ble_binary)
 
+    def test_a_capture_cut_short_before_the_release_is_no_tap(self):
+        self.run_case(16)
+        self.run_case(16, self.ble_binary)
+
     def test_mute_during_capture_drops_that_chunk(self):
         self.run_case(0)
 

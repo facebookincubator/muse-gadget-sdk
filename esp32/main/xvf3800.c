@@ -188,15 +188,21 @@ esp_err_t xvf3800_led_ring(const uint8_t *rgb, size_t leds) {
     return xvf3800_write(XVF3800_RES_GPO, 19, buf, leds * 4);
 }
 
-esp_err_t xvf3800_codec_write(uint8_t reg, uint8_t val) {
-    if (!s_ready || !s_codec) return ESP_ERR_INVALID_STATE;
+// The caller holds s_lock.
+static esp_err_t codec_send(uint8_t reg, uint8_t val) {
     uint8_t buf[2] = {reg, val};
-    xSemaphoreTake(s_lock, portMAX_DELAY);
     esp_err_t err = i2c_master_transmit(s_codec, buf, sizeof(buf), 100);
-    xSemaphoreGive(s_lock);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "codec 0x%02x=0x%02x: %s", reg, val, esp_err_to_name(err));
     }
+    return err;
+}
+
+esp_err_t xvf3800_codec_write(uint8_t reg, uint8_t val) {
+    if (!s_ready || !s_codec) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t err = codec_send(reg, val);
+    xSemaphoreGive(s_lock);
     return err;
 }
 
@@ -204,7 +210,9 @@ esp_err_t xvf3800_codec_level(uint8_t dac_atten, bool dac_mute, uint8_t out_gain
     // TLV320AIC3104 page 0: DAC volume 0x2B/0x2C (bit 7 mutes, bits 6-0
     // attenuate in 0.5 dB steps); HPLOUT/HPROUT 0x33/0x41 and LOP 0x56/0x5D
     // (bits 7-4 gain 0-9 dB, low bits unmute and power the stage), the
-    // registers and values of Seeed's XVF3800 volume example.
+    // registers and values of Seeed's XVF3800 volume example. One lock over
+    // the whole update, so two setters can't leave the channels apart.
+    if (!s_ready || !s_codec) return ESP_ERR_INVALID_STATE;
     if (dac_atten > 0x7F) dac_atten = 0x7F;
     if (out_gain_db > 9) out_gain_db = 9;
     uint8_t dac = (uint8_t)((dac_mute ? 0x80 : 0) | dac_atten);
@@ -220,8 +228,10 @@ esp_err_t xvf3800_codec_level(uint8_t dac_atten, bool dac_mute, uint8_t out_gain
         {0x5D, lop},   // right line out
     };
     esp_err_t err = ESP_OK;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
     for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]) && err == ESP_OK; i++) {
-        err = xvf3800_codec_write(regs[i][0], regs[i][1]);
+        err = codec_send(regs[i][0], regs[i][1]);
     }
+    xSemaphoreGive(s_lock);
     return err;
 }

@@ -108,7 +108,7 @@ typedef struct {
     uint8_t version[3];
 } script_t;
 
-static int locked, bus, xmos, codec, rx, tx, lock;
+static int locked, bus, xmos, codec, rx, tx, lock, lock_epoch;
 static bool mutex_null;
 static int mutex_create_calls, bus_new_calls;
 static int bus_error, add_error_at, bus_add_calls;
@@ -120,7 +120,7 @@ static bool pending_receive;
 static uint8_t gpo_values[5];   /* X0D11, X0D30 (latched mute), X0D31, X0D33, X0D39 */
 static uint8_t gpi_values[3];   /* X1D09 (Mute button, high when released), X1D13, X1D34 */
 static int boot_waits;
-static int amp_attempts;
+static int amp_attempts, amp_error;
 static uint8_t amp_values[32];
 static int ring_power_attempts;
 static uint8_t ring_power_values[16];
@@ -128,6 +128,7 @@ static int led_effect_calls, led_brightness_calls, led_colour_calls, led_ring_ca
 static uint8_t led_ring_buf[48];
 static int codec_calls, codec_error_at;
 static uint8_t codec_regs[1024], codec_vals[1024];
+static int codec_epoch[1024];   /* which hold of the lock each codec write ran under */
 static int i2s_new_calls, i2s_new_error, i2s_mode_calls, i2s_mode_error_on;
 static int tx_enable_calls, tx_enable_error, rx_enable_calls, rx_enable_error, rx_disable_calls;
 static int i2s_read_calls, read_error;
@@ -142,6 +143,7 @@ void xSemaphoreTake(SemaphoreHandle_t h, uint32_t timeout) {
     (void)timeout;
     assert(h == &lock && !locked);
     locked = 1;
+    lock_epoch++;
 }
 void xSemaphoreGive(SemaphoreHandle_t h) { assert(h == &lock && locked); locked = 0; }
 void vTaskDelay(uint32_t ms) {
@@ -159,8 +161,9 @@ esp_err_t i2c_master_bus_add_device(void *handle, const i2c_device_config_t *cfg
     assert(bus_add_calls < 2);
     device_addresses[bus_add_calls] = cfg->device_address;
     bus_add_calls++;
+    if (add_error_at == bus_add_calls) return ESP_FAIL;
     *device = cfg->device_address == 0x2c ? &xmos : &codec;
-    return add_error_at == bus_add_calls ? ESP_FAIL : ESP_OK;
+    return ESP_OK;
 }
 
 static script_t *script_for(uint8_t resource) {
@@ -176,6 +179,7 @@ esp_err_t i2c_master_transmit(void *handle, const uint8_t *data, size_t len, int
         assert(len == 2 && codec_calls < 1024 && version_script.receives > 0);
         codec_regs[codec_calls] = data[0];
         codec_vals[codec_calls] = data[1];
+        codec_epoch[codec_calls] = lock_epoch;
         codec_calls++;
         return codec_error_at == codec_calls ? ESP_FAIL : ESP_OK;
     }
@@ -195,6 +199,7 @@ esp_err_t i2c_master_transmit(void *handle, const uint8_t *data, size_t len, int
         if (data[3] == XVF3800_GPO_AMP) {
             assert(amp_attempts < 32);
             amp_values[amp_attempts++] = data[4];
+            return amp_error;
         } else {
             assert(data[3] == XVF3800_GPO_LED_PWR && ring_power_attempts < 16);
             ring_power_values[ring_power_attempts++] = data[4];
@@ -289,13 +294,13 @@ esp_err_t i2s_channel_write(void *handle, const void *pcm, size_t len, size_t *g
     return write_error;
 }
 
-/* The seven codec writes from `base`: page 0, both DAC volumes, then the
- * headphone and line-out stages, all powered and unmuted at one gain. Returns
- * the output level in 0.5 dB steps relative to the DAC's 0 dB. */
+/* The seven codec writes from `base`, under one hold of the lock: page 0, both
+ * DAC volumes, then the headphone and line-out stages, all powered and unmuted
+ * at one gain. Returns the output level in 0.5 dB steps relative to the DAC's 0 dB. */
 static int codec_level(int base) {
     static const uint8_t regs[] = {0x00, 0x2B, 0x2C, 0x33, 0x41, 0x56, 0x5D};
     assert(codec_calls == base + 7);
-    for (int i = 0; i < 7; i++) assert(codec_regs[base + i] == regs[i]);
+    for (int i = 0; i < 7; i++) assert(codec_regs[base + i] == regs[i] && codec_epoch[base + i] == codec_epoch[base]);
     assert(codec_vals[base] == 0 && codec_vals[base + 1] == codec_vals[base + 2]);
     assert((codec_vals[base + 3] & 0x0F) == 0x0D && (codec_vals[base + 4] & 0x0F) == 0x0D);
     assert((codec_vals[base + 5] & 0x0F) == 0x0B && (codec_vals[base + 6] & 0x0F) == 0x0B);
@@ -311,7 +316,8 @@ static void expect_init(void) {
     assert(mutex_create_calls == 1 && bus_new_calls == 1);
     assert(bus_add_calls == 2 && device_addresses[0] == 0x2c && device_addresses[1] == 0x18);
     assert(version_script.attempts >= 1 && version_script.receives >= 1 && !pending_receive && !locked);
-    assert(codec_level(0) <= 0 && !dac_muted(0));   /* outputs up, no louder than the DAC's 0 dB */
+    codec_level(0);   /* outputs up, */
+    assert(dac_muted(0));   /* silent until voice.c applies the stored volume */
     assert(amp_attempts == 1 && amp_values[0] == 1);
     assert(i2s_new_calls == 1 && i2s_mode_calls == 2 && tx_enable_calls == 1);
     assert(!voice_board_echo_cancelled() && voice_board_dial_steps() == 0);
@@ -392,6 +398,20 @@ int main(int argc, char **argv) {
     } else if (!strcmp(scenario, "mutex_failure")) {
         mutex_null = true;
         assert(voice_board_init() == ESP_ERR_NO_MEM && bus_add_calls == 0);
+        expect_failed_safe();
+    } else if (!strcmp(scenario, "amp_failure")) {
+        /* Audio needs the amplifier under control: no I2S, no codec. */
+        amp_error = ESP_FAIL;
+        assert(voice_board_init() == ESP_FAIL && amp_attempts == 5 && i2s_new_calls == 0 && codec_calls == 0);
+        expect_failed_safe();
+    } else if (!strcmp(scenario, "codec_missing")) {
+        /* ...and the codec: the ring can still use the XMOS, audio can't. */
+        add_error_at = 2;
+        assert(voice_board_init() == ESP_ERR_INVALID_STATE && i2s_new_calls == 0 && codec_calls == 0);
+        expect_failed_safe();
+    } else if (!strcmp(scenario, "codec_failure")) {
+        codec_error_at = 2;
+        assert(voice_board_init() == ESP_FAIL && i2s_new_calls == 0 && codec_calls == 2);
         expect_failed_safe();
     } else if (!strcmp(scenario, "i2s_new_failure")) {
         i2s_new_error = ESP_FAIL;
@@ -545,6 +565,9 @@ COMMON_SCENARIOS = (
     "i2s_new_failure",
     "i2s_mode_failure",
     "i2s_enable_failure",
+    "amp_failure",
+    "codec_missing",
+    "codec_failure",
     "led",
     "capture",
     "capture_error",

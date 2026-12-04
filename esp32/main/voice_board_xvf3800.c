@@ -184,7 +184,18 @@ esp_err_t voice_board_init(void) {
     }
     ESP_LOGI(TAG, "XVF3800 firmware %u.%u.%u; 16 kHz I2S slave, ESP32 is master",
              version[0], version[1], version[2]);
-    (void)xvf3800_amp_enable(false);
+    err = xvf3800_amp_enable(false);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "amplifier: %s", esp_err_to_name(err));
+        return err;
+    }
+    // The AIC3104's output stages are down after reset: power them up, muted
+    // until voice.c applies the stored volume, or the JST speaker stays silent.
+    err = xvf3800_codec_level(0x7F, true, 0);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "AIC3104: %s", esp_err_to_name(err));
+        return err;
+    }
 
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan.dma_desc_num = 6;
@@ -213,9 +224,6 @@ esp_err_t voice_board_init(void) {
     }
 
     s_audio_ready = true;
-    // The AIC3104's output stages are down after reset: power them up or the
-    // JST speaker stays silent. voice.c applies the stored volume next.
-    voice_board_set_volume(60);
     ESP_LOGI(TAG, "reSpeaker XVF3800 audio ready; XIAO BOOT is push-to-talk");
     return ESP_OK;
 }

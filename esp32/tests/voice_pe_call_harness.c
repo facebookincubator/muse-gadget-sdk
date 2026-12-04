@@ -103,6 +103,7 @@ static bool s_muted;
 static bool s_read_muted;   /* the switch was on when the last capture finished */
 static int s_reads, s_mute_on_read = -1, s_mute_after_read = -1;
 static int s_release_on_read = -1;   /* the button is let go while this chunk is captured (the button task's call) */
+static int s_fail_on_read = -1;      /* this chunk's read fails (the I2S read times out) */
 static bool on_press(bool pressed);
 static char s_seq[512];               /* D down, U up, B begin, A audio, E end: what the client side saw, in order */
 static void seq(char c) { size_t n = strlen(s_seq); if (n + 1 < sizeof(s_seq)) { s_seq[n] = c; s_seq[n + 1] = 0; } }
@@ -114,6 +115,10 @@ size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak)
 {
     s_now += 20000;   /* the read blocks for the chunk */
     s_reads++;
+    if (s_reads == s_fail_on_read) {
+        *peak = 0;
+        return 0;
+    }
     if (s_reads == s_mute_on_read) {
         s_muted = true;   /* the switch goes on while this chunk is captured */
     }
@@ -302,6 +307,17 @@ int main(int argc, char **argv)
             assert(!s_call_starts && s_turn_ends == 1 && !s_turn_cancels);
         }
         printf("ok %s\n", which == 14 ? "280 ms + tail: a call" : "500 ms: a note");
+        return 0;
+    } else if (which == 16) {
+        /* A Wi-Fi press whose 5th read fails while the button is still down: a failed turn, not a
+         * tap, so no call and no note. */
+        s_fail_on_read = 5;
+        s_mute_on_read = 60;
+        atomic_store(&s_ready, true);
+        assert(on_press(true));
+        assert(!run_turn());
+        assert(!s_call_starts && !s_turn_ends && s_turn_cancels == 1 && s_led_voice == LED_VOICE_ERROR);
+        printf("ok a failed capture is no tap\n");
         return 0;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     } else if (which >= 2 && which <= 4) {
