@@ -19,7 +19,8 @@
 const two_pad_policy_t two_pad_default_policy = {
     .freeze = 125, .contact = 250, .button = 500, .steady_tolerance = 150,
     .dominance = 600, .motion_travel = 150, .crossing_travel = 250,
-    .button_scans = 2, .hold_us = 500000, .flick_us = 300000, .lift_us = 40000,
+    .button_scans = 2, .hold_us = 350000, .tap_max_us = 500000,
+    .flick_us = 300000, .lift_us = 40000,
 };
 
 enum { PAD_A, PAD_B, NO_PAD, SCALE = 1000 };
@@ -183,7 +184,7 @@ static void report_lift(const two_pad_gestures_t *s, const two_pad_policy_t *p,
     int64_t duration = s->last_qualified_us - s->first_qualified_us;
     if (s->phase == PAD_BUTTON) {
         button_edge(out, s->origin, false);
-    } else if (s->phase == PAD_PENDING && s->tap && duration < p->hold_us) {
+    } else if (s->phase == PAD_PENDING && s->tap && duration < p->tap_max_us) {
         button_edge(out, s->origin, true);
         button_edge(out, s->origin, false);
     } else if (s->phase == PAD_CROSSED && duration <= p->flick_us) {

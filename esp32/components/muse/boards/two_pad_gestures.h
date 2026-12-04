@@ -27,7 +27,7 @@ typedef struct {
     unsigned freeze, contact, button, steady_tolerance;
     unsigned dominance, motion_travel, crossing_travel;
     unsigned button_scans;
-    int64_t hold_us, flick_us, lift_us;
+    int64_t hold_us, tap_max_us, flick_us, lift_us;
 } two_pad_policy_t;
 
 extern const two_pad_policy_t two_pad_default_policy;

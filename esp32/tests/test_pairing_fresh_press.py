@@ -543,7 +543,7 @@ static void vocat_button_timing(void) {
     capacitive_start(NULL,0);
     scan(20, 3600, 1800, false);
     scan(100, 5200, 2200, false); /* increasing stationary pressure */
-    scan(499, 5210, 2250, false);
+    scan(349, 5210, 2250, false);
     assert(!cap_event_count);
     scan(1, 5205, 2240, false);
     assert(cap_event_count == 1 && !strcmp(cap_events[0], "pad_a_press"));
@@ -556,6 +556,14 @@ static void vocat_button_timing(void) {
     scan(20,3600,1800,false); /* a single firm sample cannot generate a tap */
     lift();
     assert(cap_event_count == 2);
+
+    scan(20, 3600, 1800, false);
+    scan(200, 5200, 2200, false); /* reset the plateau timer */
+    scan(250, 5210, 2250, false);
+    assert(cap_event_count == 2);
+    lift(); /* A 450 ms contact with no steady hold is still a tap. */
+    assert(cap_event_count == 4 && !strcmp(cap_events[2], "pad_a_press") &&
+           !strcmp(cap_events[3], "pad_a_release"));
 }
 
 static void vocat_approach_and_gap(void) {

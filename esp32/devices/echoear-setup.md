@@ -142,7 +142,7 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
   The app receives `EV_DEV_EVENT` for `pad_a_press`, `pad_a_release`,
   `pad_b_press`, `pad_b_release`, `swipe_a_to_b`, and
   `swipe_b_to_a`. A contact is a button, one swipe, or a drag.
-  A hold sends button-down after 500 ms of steady pressure and button-up on lift.
+  A hold sends button-down after 350 ms of steady pressure and button-up on lift.
   A stationary tap sends both edges on lift. A one-way flick lasting up to 300 ms
   sends one swipe after 40 ms clear. Slow passes and reversals stream position. Lift to start another gesture.
   Tap **Close** at

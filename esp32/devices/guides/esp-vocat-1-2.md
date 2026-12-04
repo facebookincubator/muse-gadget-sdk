@@ -20,7 +20,7 @@ two microphones. The screen shows Muse's avatar and replies.
 - Hold the on-screen microphone or the front pad to record a voice note.
   Keep the pads clear for the first few seconds after power-on while they
   learn the idle readings. A stationary front-pad hold starts recording
-  after about half a second of steady pressure and stays active until lift.
+  after 350 ms of steady pressure and stays active until lift.
   Release to send. A front-pad press also wakes the screen.
 - Flick front to back and lift to raise volume one step, or back to front to lower it.
   The slider follows slow passes and out-and-back strokes without changing volume.
