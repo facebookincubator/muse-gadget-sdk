@@ -348,7 +348,8 @@ static int owner_wipes;
 static bool owner_data_forget(const char *why) { (void)why; owner_wipes++; return true; }
 /* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
  * then the pairing's erase. */
-static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void)) {
+static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
+    (void)forget_wifi;
     return owner_data_forget(why) && erase_pairing();
 }
 /* An owner change that closed the avatar's files until the next boot (owner_data.h): the gadget restarts. */
@@ -1414,7 +1415,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         endpoints = ("static void vm_api_set_base_url(const char *url) { (void)url; }\n"
                      "static void noise_ctrl_set_host(const char *host) { (void)host; }\n"
                      + save_signature + " {" + _function_body(app, save_signature) + "}\n")
-        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    bool have_key",
+        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    config_key_lookup_t key",
                               '    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')
         gate = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // A set-up gadget being set up again",
                         "#if CONFIG_MUSE_GADGET_BLE_STANDALONE\n    // wifi \"none\"")

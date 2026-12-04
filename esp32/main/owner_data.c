@@ -41,6 +41,9 @@
 #if CONFIG_MUSE_PHOTO_NOTES
 #include "muse_settings.h"
 #endif
+#if CONFIG_MUSE_ENABLED
+#include "muse_clock.h"
+#endif
 
 /* Partitions this image erases itself: the rest have an owner here (owner_data.h). */
 #if !CONFIG_MUSE_WASM_APPS
@@ -204,7 +207,8 @@ static void wipe(unsigned asked, uint32_t *buf)
         if (err == ESP_ERR_NOT_FOUND || (err == ESP_OK && erase(p, &erased, buf))) {
             wiped |= k_parts[i].bit;
         } else {
-            ESP_LOGE(TAG, "\"%s\" not wiped (%d): the next boot tries again", k_parts[i].label, err);
+            ESP_LOGE(TAG, "\"%s\" not wiped (%d): the next boot tries again",
+                     k_parts[i].label ? k_parts[i].label : "coredump", err);
         }
     }
     /* The marks go only once everything they cover is blank. */
@@ -292,6 +296,9 @@ bool owner_data_forget(const char *why)
 #endif
 #if CONFIG_MUSE_PHOTO_NOTES
     muse_settings_set_photo_notes(false);
+#endif
+#if CONFIG_MUSE_ENABLED
+    muse_clock_forget_owner();   /* its copy first: a later clock update could store it again */
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     wg1200_weather_forget_owner();   /* its copies first: the weather task can't write them back once erased */

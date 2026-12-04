@@ -39,6 +39,10 @@
 #define MUSE_SETTINGS_KEY_SSID "ssid"
 #define MUSE_SETTINGS_KEY_PASS "pass"
 
+/* muse_clock.c: the owner's UTC offset, from their phone. */
+#define MUSE_CLOCK_NS "muse_clock"
+#define MUSE_CLOCK_KEY_OFFSET "off"
+
 /* The WeatherXM WG1200's Muse-side records, in the Muse's own NVS partition
  * (wxm_boot_mgr.c): the station's last GPS fix (wg1200_station_gps.c), the
  * day's rain (wg1200_weather.c) and the custom card prompt
@@ -50,14 +54,14 @@
 
 /* {namespace, key} initializer lists. */
 
-/* Before the pairing's erase (main/owner_data.c): these go even if the reset then fails. Also the owner's clock
- * offset (muse_clock.c) and the HID keymap their phone set (mg_ble.c). */
+/* Before the pairing's erase (main/owner_data.c): these go even if the reset then fails. Also the HID keymap the
+ * owner's phone set (mg_ble.c's NVS_NS and NVS_HID_MAP). */
 #define MUSE_OWNER_KEYS                                                                     \
     {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_HOST}, {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_VM},     \
         {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_TOKEN},                                          \
         {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_DEVELOPER},                                      \
         {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_WAKEWORD},                                       \
-        {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PHOTO_NOTES}, {"muse_clock", "off"},             \
+        {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PHOTO_NOTES}, {MUSE_CLOCK_NS, MUSE_CLOCK_KEY_OFFSET}, \
         {"mg", "hid_map"}, {WG1200_NS, WG1200_KEY_GPS}, {WG1200_NS, WG1200_KEY_DAILY},        \
         {WG1200_NS, WG1200_KEY_CARD_PROMPT}
 

@@ -43,11 +43,11 @@ BUILDS = {
     "avatar": ["CONFIG_MUSE_AVATAR_SYNC"],
     "apps and avatar": ["CONFIG_MUSE_WASM_APPS", "CONFIG_MUSE_AVATAR_SYNC"],
     "WG1200": ["CONFIG_MUSE_BOARD_WXM_WG1200"],
-    "wake word and photo notes": ["CONFIG_MUSE_WAKEWORD_ENABLE", "CONFIG_MUSE_PHOTO_NOTES"],
+    "Muse UI, wake word and photo notes": ["CONFIG_MUSE_ENABLED", "CONFIG_MUSE_WAKEWORD_ENABLE", "CONFIG_MUSE_PHOTO_NOTES"],
 }
 
 HEADERS = ["esp_log.h", "esp_partition.h", "nvs.h", "freertos/FreeRTOS.h", "freertos/task.h", "muse_apps.h",
-           "mg_glue.h", "muse_avatar.h", "wg1200_weather.h", "muse_wakeword_glue.h", "muse_settings.h"]
+           "mg_glue.h", "muse_avatar.h", "wg1200_weather.h", "muse_wakeword_glue.h", "muse_settings.h", "muse_clock.h"]
 
 
 def define(path: str, name: str) -> str:
@@ -83,6 +83,8 @@ class OwnerDataWipe(unittest.TestCase):
             f"-DQUEUE_NS={define('components/muse_gadget_ble/mg_ble.c', 'NVS_NS')}",
             f"-DQUEUE_KEY={define('components/muse_gadget_ble/mg_ble.c', 'NVS_QUEUE_WIPE')}",
             f"-DCORE_NS={define('main/owner_data.c', 'CORE_NS')}",
+            f"-DHID_NS={define('components/muse_gadget_ble/mg_ble.c', 'NVS_NS')}",
+            f"-DHID_KEY={define('components/muse_gadget_ble/mg_ble.c', 'NVS_HID_MAP')}",
             f"-DCORE_KEY={define('main/owner_data.c', 'CORE_KEY')}",
         ]
         for build, options in BUILDS.items():

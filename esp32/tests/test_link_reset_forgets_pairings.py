@@ -111,8 +111,8 @@ class ResetsForgetPairings(unittest.TestCase):
         # Every bond NimBLE's NVS namespace holds goes, whichever image wrote it: BLE on or off, and on an image that
         # keeps its own bonds in RAM only (a later image that reads the namespace would bring them back).
         ble = (ROOT / "main" / "ble_server.c").read_text()
-        head = "void ble_server_forget_bonds(void) {"
-        fn = head + _function_body(ble, head) + "}\n"
+        fn = "".join(h + _function_body(ble, h) + "}\n"
+                     for h in ("static void forget_stored_bonds(void) {", "void ble_server_forget_bonds(void) {"))
         harness = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -178,8 +178,9 @@ int main(void) {
         # A committed re-setup forgets every bonded phone but the connected one (the new owner's, by identity
         # address); with no connected phone, or a bond it couldn't erase, the caller forgets them all.
         ble = (ROOT / "main" / "ble_server.c").read_text()
-        head = "bool ble_server_forget_bonds_but_connected(void) {"
-        fn = head + _function_body(ble, head) + "}\n"
+        fn = "".join(h + _function_body(ble, h) + "}\n"
+                     for h in ("static void forget_stored_bonds(void) {",
+                               "bool ble_server_forget_bonds_but_connected(void) {"))
         harness = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -194,6 +195,19 @@ int main(void) {
 static const char *TAG = "t";
 typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;
 struct ble_gap_conn_desc { ble_addr_t peer_id_addr; };
+typedef int esp_err_t;
+typedef unsigned nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
+#define ESP_OK 0
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
+static int stored_bonds = 2;   /* an earlier image's, in NimBLE's NVS namespace */
+static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    (void)ns; (void)mode; *h = 1; return ESP_OK;
+}
+static esp_err_t nvs_erase_all(nvs_handle_t h) { (void)h; stored_bonds = 0; return ESP_OK; }
+static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
 static bool started = true, store_fails, unpair_fails;
 static uint16_t s_conn_handle = 1;
 static ble_addr_t bonds[4];
@@ -231,6 +245,8 @@ int main(void) {
     set_bonds();
     assert(ble_server_forget_bonds_but_connected());
     assert(nbonds == 1 && bonds[0].val[0] == 0xB);   /* the new owner's phone keeps its bond; the others go */
+    /* An image keeping its bonds in RAM leaves no earlier image's in NVS either; one keeping them there just did. */
+    assert(stored_bonds == (CONFIG_BT_NIMBLE_NVS_PERSIST ? 2 : 0));
     set_bonds();
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;   /* no phone connected: nothing done, the caller forgets them all */
     assert(!ble_server_forget_bonds_but_connected() && nbonds == 3);
@@ -247,13 +263,15 @@ int main(void) {
     return 0;
 }
 '''.replace("@FN@", fn)
-        with tempfile.TemporaryDirectory() as tmp:
-            src, exe = Path(tmp) / "bonds.c", str(Path(tmp) / "bonds")
-            src.write_text(harness)
-            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                            "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
-            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
-        self.assertIn("PASS keep the new phone", out)
+        for persist in (0, 1):
+            with self.subTest(nvs_persist=persist), tempfile.TemporaryDirectory() as tmp:
+                src, exe = Path(tmp) / "bonds.c", str(Path(tmp) / "bonds")
+                src.write_text(harness)
+                subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                                "-Wno-unused-function", f"-DCONFIG_BT_NIMBLE_NVS_PERSIST={persist}",
+                                "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
+                out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+            self.assertIn("PASS keep the new phone", out)
 
 
 if __name__ == "__main__":

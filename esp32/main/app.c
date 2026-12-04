@@ -1129,7 +1129,8 @@ static void setup_fail_for_session(const char *stage, const char *status,
     // at any unpair, the wipe recorded before the pairing's erase (reset_setup_with_gate_held()). A first setup's
     // failure had no owner to forget.
     bool forgot = !resetup || restored || owner_data_forget_making_room(stage, false, false);
-    bool cleared = restored || setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI);
+    // Not recorded: the pairing stays, the journal still open for the next boot's recovery (a storage error).
+    bool cleared = restored || (forgot && setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI));
     if (resetup && !restored && cleared) {
         forgot = passcode_forget(stage) && forgot;
         forget_owner_links();
@@ -2676,9 +2677,10 @@ static bool reset_setup_with_gate_held(const char *source,
 // A boot that finds an owner change a power cut stopped (an unpair cut short, a setup with no saved Wi-Fi or no
 // proof key) finishes it as a reset does: the last owner's data recorded before the pairing's erase, then, once that
 // erase is verified, their passcode, face, bonded phones and hand-set Muse server, and a restart if the avatar's
-// files closed. False: the wipe wasn't recorded or the erase not verified, so the setup stays for the next boot.
-static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void)) {
-    if (!owner_data_forget_making_room(why, false, false)) {
+// files closed. forget_wifi: erase_pairing forgets Link's Wi-Fi, so Muse's own copy goes too. False: the wipe wasn't
+// recorded or the erase not verified, so the setup stays for the next boot.
+static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
+    if (!owner_data_forget_making_room(why, forget_wifi, false)) {
         ESP_LOGE(TAG, "%s: the owner data wipe wasn't recorded; the setup stays", why);
         return false;
     }
@@ -4726,15 +4728,16 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     // from Wi-Fi firmware, which left no key) can't pass the token proof and
     // would refuse setup again, so start over.
     bool setup_complete = config_setup_complete();
-    bool have_key = config_key_lookup("mg_proof_k") == CONFIG_KEY_FOUND;
+    config_key_lookup_t key = config_key_lookup("mg_proof_k");
+    bool have_key = key == CONFIG_KEY_FOUND;
     bool partial = setup_complete
-        ? !have_key
+        ? key == CONFIG_KEY_NOT_FOUND   // a read error never clears an owner's setup
         : have_key || config_is_provisioned() || config_wifi_skipped();
     if (partial) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d); clearing for a fresh setup",
                  setup_complete, have_key);
         if (setup_complete) {   // it had an owner
-            setup_complete = !boot_forget_owner("set up with no proof key", config_clear_unfinished_setup);
+            setup_complete = !boot_forget_owner("set up with no proof key", config_clear_unfinished_setup, true);
         } else if (!config_clear_unfinished_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
@@ -4949,13 +4952,14 @@ void app_run(void) {
     // An owner change whose cleanup a power cut stopped (OWNER_WIPE_KEY): due if its setup committed (no journal
     // left open); a setup rolled back here never changed hands.
     bool owner_wipe = config_key_lookup(OWNER_WIPE_KEY) != CONFIG_KEY_NOT_FOUND;   // a mark it can't read is owed
-    bool rolled_back = config_reprovision_open();
-    if (config_reprovision_recover() == CONFIG_RECOVER_RESTORED) (void)config_erase_key("mg_q_forget");
+    bool rolled_back = config_reprovision_open();   // a journal marker it can't read counts as open
+    bool restored = config_reprovision_recover() == CONFIG_RECOVER_RESTORED;
+    if (restored) (void)config_erase_key("mg_q_forget");
     if (owner_wipe && !rolled_back) {
         s_owner_wipe_due = true;   // run once Muse is up (owner_wipe_replay)
-    } else if (owner_wipe) {
-        (void)config_erase_key(OWNER_WIPE_KEY);
-    }
+    } else if (owner_wipe && restored) {
+        (void)config_erase_key(OWNER_WIPE_KEY);   // the old setup is back: it never changed hands
+    }   // else the journal couldn't be read or put back: the mark stays for a boot that can tell
     muse_boot_mark("reprovision");   /* flash work before BLE: its own mark in the boot's marks line */
 #endif
     wifi_known_init();
@@ -5118,11 +5122,11 @@ void app_run(void) {
             break;
         case SETUP_BOOT_FINISH_UNPAIR:
             ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
-            setup_complete = !boot_forget_owner("an unpair cut short", config_unpair);
+            setup_complete = !boot_forget_owner("an unpair cut short", config_unpair, false);
             break;
         case SETUP_BOOT_CLEAR_NO_WIFI:
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
-            if (boot_forget_owner("no saved Wi-Fi", config_unpair)) {
+            if (boot_forget_owner("no saved Wi-Fi", config_unpair, false)) {
                 setup_complete = false;
                 provisioned = false;
             }
@@ -5136,7 +5140,7 @@ void app_run(void) {
     // run_ble_standalone() does for the BLE-only gadget).
     if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
         ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
-        if (boot_forget_owner("set up with no proof key", config_clear_unfinished_setup)) {
+        if (boot_forget_owner("set up with no proof key", config_clear_unfinished_setup, true)) {
             setup_complete = false;
             provisioned = config_is_provisioned();
         }

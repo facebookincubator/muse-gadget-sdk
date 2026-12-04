@@ -129,6 +129,7 @@ class LinkWg1200CommandsTest(unittest.TestCase):
         init_rain_fn = extract_c_block(
             weather_src, "static void init_rain_tracking_state("
         )
+        save_daily_fn = extract_c_block(weather_src, "static void save_daily_precip_muse_nvs(")
         load_region_fn = extract_c_block(
             weather_src, "static void load_initial_region("
         )
@@ -410,7 +411,21 @@ esp_err_t wxm_boot_to_partition(const esp_partition_t *part) {{
 {region_tables_span}
 {rain_types_span}
 
+/* Muse's own day's rain, as save_daily_precip_muse_nvs() writes it. */
+static daily_precip_nvs_blob_t s_muse_daily;
+static bool s_muse_has_daily;
+static esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len) {{
+    if (h != HANDLE_MUSE_NVS || strcmp(key, "wx_daily") != 0 || len != sizeof(s_muse_daily)) return ESP_FAIL;
+    memcpy(&s_muse_daily, v, len);
+    s_muse_has_daily = true;
+    return ESP_OK;
+}}
 static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {{
+    if (h == HANDLE_MUSE_NVS && s_muse_has_daily && strcmp(key, "wx_daily") == 0 && *len >= sizeof(s_muse_daily)) {{
+        memcpy(out, &s_muse_daily, sizeof(s_muse_daily));
+        *len = sizeof(s_muse_daily);
+        return ESP_OK;
+    }}
     if (h == HANDLE_STOCK_NVS && s_stock_nvs_mounted && s_stock_has_daily &&
         strcmp(key, "wx_daily") == 0 && *len >= sizeof(daily_precip_nvs_blob_t)) {{
         daily_precip_nvs_blob_t b = {{
@@ -434,6 +449,7 @@ static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t
 {sx_read_cmd_fn}
 {reset_rate_fn}
 {get_precip_rate_fn}
+{save_daily_fn}
 {init_rain_fn}
 {load_region_fn}
 {sync_factory_nvs_fn}
@@ -540,8 +556,13 @@ cJSON *test_run_station_filter(void) {{
     return res;
 }}
 
-cJSON *test_run_factory_nvs_sync(bool muse_ns) {{
+cJSON *test_run_factory_nvs_sync(bool muse_ns, bool again) {{
     s_muse_ns = muse_ns;   /* false: Muse's first boot here */
+    s_muse_has_daily = false;   /* none of Muse's own: never saved, or an owner change erased it */
+    if (again) {{   /* the first boot, then a cold boot (RTC RAM lost) before any weather update */
+        memset(&s_rain_rtc, 0, sizeof(s_rain_rtc));
+        sync_factory_nvs_readonly();
+    }}
     memset(&s_state, 0, sizeof(s_state));
     memset(&s_rain_rtc, 0, sizeof(s_rain_rtc));
     s_paired_station_id = 0;
@@ -626,7 +647,7 @@ void test_weather_mark_missing(void);
 void test_boot_configure(bool factory_ok, bool ota0_ok);
 int test_boot_calls(void);
 const char *test_booted_label(void);
-cJSON *test_run_factory_nvs_sync(bool muse_ns);
+cJSON *test_run_factory_nvs_sync(bool muse_ns, bool again);
 cJSON *test_run_sx1262_cs_guard(void);
 cJSON *test_run_station_filter(void);
 cJSON *test_run_rain_warm_restart(void);
@@ -710,8 +731,10 @@ int main(int argc, char **argv) {{
         free(s);
         return 0;
     }}
-    if (strcmp(argv[1], "factory_nvs") == 0 || strcmp(argv[1], "factory_nvs_later") == 0) {{
-        cJSON *res = test_run_factory_nvs_sync(strcmp(argv[1], "factory_nvs_later") == 0);
+    if (strcmp(argv[1], "factory_nvs") == 0 || strcmp(argv[1], "factory_nvs_later") == 0
+        || strcmp(argv[1], "factory_nvs_again") == 0) {{
+        cJSON *res = test_run_factory_nvs_sync(strcmp(argv[1], "factory_nvs_later") == 0,
+                                               strcmp(argv[1], "factory_nvs_again") == 0);
         char *out = cJSON_PrintUnformatted(res);
         puts(out ? out : "{{}}");
         free(out);
@@ -1025,6 +1048,12 @@ int main(int argc, char **argv) {{
         self.assertEqual(res["region"], "US 915 MHz")
         self.assertEqual(int(res["paired_station_id"]), 0x1234ABCD)
         self.assertEqual(res["daily_rain_mm"], 0)
+
+    def test_the_day_seeded_from_stock_survives_a_second_cold_boot(self) -> None:
+        # Muse's first boot keeps the stock day's rain as its own at once: a cold boot before the next weather update
+        # still has it.
+        res = self.run_harness("factory_nvs_again")
+        self.assertAlmostEqual(res["daily_rain_mm"], 2.5)
 
     def test_neighbor_station_cannot_take_over_before_paired_reports(self) -> None:
         res = self.run_harness("station_filter")

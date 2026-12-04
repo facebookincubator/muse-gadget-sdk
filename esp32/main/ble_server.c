@@ -1801,17 +1801,10 @@ bool ble_server_is_started(void) {
     return s_started && !s_shutting_down;
 }
 
-void ble_server_forget_bonds(void) {
-    if (ble_server_is_started()) {
-        int rc = ble_store_clear();
-        ESP_LOGI(TAG, "forgot all bonded phones (rc=%d)", rc);
-#if CONFIG_BT_NIMBLE_NVS_PERSIST
-        return;   // the store is NimBLE's NVS namespace: cleared
-#endif
-    }
-    // NimBLE's NVS namespace, whichever image wrote it: with BLE off, or with this image keeping its bonds in RAM only
-    // (an earlier image's would come back with a later one that reads them). Never written: nothing to erase, and
-    // opening it to write would take an entry.
+// NimBLE's NVS namespace, whichever image wrote it: with BLE off, or with this image keeping its bonds in RAM only (an
+// earlier image's would come back with a later one that reads them). Never written: nothing to erase, and opening it
+// to write would take an entry.
+static void forget_stored_bonds(void) {
     nvs_handle_t h;
     esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
     if (err == ESP_ERR_NVS_NOT_FOUND) return;
@@ -1829,6 +1822,17 @@ void ble_server_forget_bonds(void) {
     } else {
         ESP_LOGE(TAG, "couldn't forget bonded phones: %s", esp_err_to_name(err));
     }
+}
+
+void ble_server_forget_bonds(void) {
+    if (ble_server_is_started()) {
+        int rc = ble_store_clear();
+        ESP_LOGI(TAG, "forgot all bonded phones (rc=%d)", rc);
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+        return;   // the store is NimBLE's NVS namespace: cleared
+#endif
+    }
+    forget_stored_bonds();
 }
 
 bool ble_server_forget_bonds_but_connected(void) {
@@ -1849,6 +1853,9 @@ bool ble_server_forget_bonds_but_connected(void) {
         dropped++;
     }
     ESP_LOGI(TAG, "forgot %d bonded phone(s); the connected one keeps its bond", dropped);
+#if !CONFIG_BT_NIMBLE_NVS_PERSIST
+    forget_stored_bonds();   // an earlier image's: this one's store is RAM, the connected phone's bond with it
+#endif
     return true;
 }
 

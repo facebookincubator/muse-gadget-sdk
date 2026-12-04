@@ -1434,6 +1434,7 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
         nvs_commit(h);
         nvs_close(h);
     }
+    bool from_stock = false;
     if (!loaded && stock_nvs_mounted && first_boot) {
         nvs_handle_t fh = 0;
         sz = sizeof(blob);
@@ -1441,7 +1442,7 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
             if (nvs_get_blob(fh, WG1200_KEY_DAILY, &blob, &sz) == ESP_OK &&
                 sz == sizeof(blob) && blob.magic == DAILY_PRECIP_NVS_MAGIC &&
                 !isnan(blob.baseline_cml) && blob.baseline_cml >= 0.0f) {
-                loaded = true;
+                loaded = from_stock = true;
             }
             nvs_close(fh);
         }
@@ -1456,6 +1457,7 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
         ESP_LOGI(TAG, "Restored daily rain from NVS (day=%ld, sta=0x%08lX, baseline=%.2f, daily=%.2f mm)",
                  (long)blob.day_idx, (unsigned long)blob.station_id,
                  blob.baseline_cml, blob.cached);
+        if (from_stock) save_daily_precip_muse_nvs();   /* Muse's own from here: a later cold boot reads it */
     }
 }
 

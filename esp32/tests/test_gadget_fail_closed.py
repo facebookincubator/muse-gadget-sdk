@@ -65,7 +65,7 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
         tail = boot[clear:]
         # Not an owner reset: the device key stays for the next pairing.
-        self.assertLess(tail.index('boot_forget_owner("set up with no proof key", config_clear_unfinished_setup)'),
+        self.assertLess(tail.index('boot_forget_owner("set up with no proof key", config_clear_unfinished_setup, true)'),
                         tail.index("setup_complete = false;"))
         # The commit stores the key before the marker, which goes last (commit_setup).
         commit = fn(APP, "static bool commit_setup(void) {")
@@ -242,11 +242,13 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertIn("if (!muse_passcode_platform_save(&s_p.rec)) {\n        if (s_store_failed_ms < 0)", pc)
         self.assertIn("return erased;", fn((ROOT / "main" / "mg_face.c").read_text(), "bool mg_face_forget(const char *why)\n{"))
         run = APP[APP.index("void app_run(void) {"):]
-        recover = 'if (config_reprovision_recover() == CONFIG_RECOVER_RESTORED) (void)config_erase_key("mg_q_forget");'
+        recover = 'bool restored = config_reprovision_recover() == CONFIG_RECOVER_RESTORED;'
         self.assertLess(run.index("bool owner_wipe = config_key_lookup(OWNER_WIPE_KEY) != CONFIG_KEY_NOT_FOUND;"),
                         run.index(recover))
         self.assertLess(run.index("bool rolled_back = config_reprovision_open();"), run.index(recover))
         self.assertIn("if (owner_wipe && !rolled_back) {\n        s_owner_wipe_due = true;", run)
+        # Dropped only once the old setup is confirmed back: a journal it can't read or restore keeps the mark.
+        self.assertIn("} else if (owner_wipe && restored) {\n        (void)config_erase_key(OWNER_WIPE_KEY);", run)
         rp = fn(APP, "static void owner_wipe_replay(void) {")
         self.assertIn('bool links = owner_change_forget("an owner change cut short", false);   // no phone to keep at boot\n'
                       '    s_owner_wipe_retire = forgot && links;', rp)

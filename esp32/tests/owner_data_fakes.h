@@ -95,3 +95,4 @@ bool muse_avatar_files_mounted(void);
 void wg1200_weather_forget_owner(void);
 void muse_wakeword_set_enabled(bool on);
 void muse_settings_set_photo_notes(bool on);
+void muse_clock_forget_owner(void);

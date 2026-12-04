@@ -69,6 +69,7 @@ static bool s_erase_fails;             /* NVS erases fail */
 static bool s_files_mounted;           /* the avatar has "files" mounted */
 static const char *s_unreadable;       /* reading this NVS key fails (it's there, but can't be read) */
 static bool s_listening, s_photo_notes; /* the wake word's microphone and photo notes' camera, live */
+static int s_clock_offset;              /* the clock's live UTC offset, from the owner's phone */
 static unsigned s_tasks, s_apps_forgets, s_queue_forgets, s_weather_forgets;
 static void (*s_on_erase)(const char *label);
 
@@ -267,9 +268,11 @@ static atomic_uint s_setup_gen;
 static unsigned s_face_forgets;
 static inline bool mg_face_forget(const char *why) { (void)why; s_face_forgets++; return true; }
 static inline bool config_erase_key(const char *key) { (void)key; return true; }
+static inline void muse_passcode_forget(const char *why) { (void)why; }   /* the live lock (Muse UI builds) */
 #include "app_passcode_forget.inc"
 void muse_wakeword_set_enabled(bool on) { s_listening = on; }
 void muse_settings_set_photo_notes(bool on) { s_photo_notes = on; }
+void muse_clock_forget_owner(void) { s_clock_offset = 0; }
 bool mg_glue_queue_forget(const char *why) { assert(why); s_queue_forgets++; return true; }
 bool muse_avatar_files_mounted(void) { return s_files_mounted; }
 void wg1200_weather_forget_owner(void) { s_weather_forgets++; }
@@ -294,6 +297,7 @@ static void owned(void) {
     s_files_mounted = false;
     s_unreadable = NULL;
     s_listening = s_photo_notes = false;
+    s_clock_offset = 0;
     s_tasks = s_apps_forgets = s_queue_forgets = s_weather_forgets = s_face_forgets = 0;
     s_on_erase = NULL;
 }
@@ -366,14 +370,15 @@ static void records(void) {
     put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_DEVELOPER, 1);
     put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_WAKEWORD, 1);
     put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PHOTO_NOTES, 1);
-    put_u8("muse_clock", "off", 60);
+    put_u8(MUSE_CLOCK_NS, MUSE_CLOCK_KEY_OFFSET, 60);
     static const uint8_t keymap[8] = {2};
-    assert(nvs_open("mg", NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, "hid_map", keymap, sizeof(keymap)) == ESP_OK);
+    assert(nvs_open(HID_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, HID_KEY, keymap, sizeof(keymap)) == ESP_OK);
 }
 
 static bool opt_ins(void) {
     return find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_DEVELOPER) || find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_WAKEWORD) ||
-           find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PHOTO_NOTES) || find("muse_clock", "off") || find("mg", "hid_map");
+           find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PHOTO_NOTES) || find(MUSE_CLOCK_NS, MUSE_CLOCK_KEY_OFFSET) ||
+           find(HID_NS, HID_KEY);
 }
 
 static bool custom_prompt(void) {
@@ -734,12 +739,13 @@ static void the_wifi_copy_goes_with_forgotten_wifi(void) {
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_PHOTO_NOTES
 /* The always-on wake word stops listening and photo notes stop taking photos at the owner change itself, not at
- * the next boot. */
+ * the next boot; the clock forgets the owner's UTC offset then too. */
 static void the_mic_and_camera_stop_at_once(void) {
     owned();
     s_listening = s_photo_notes = true;
+    s_clock_offset = -480;
     assert(owner_data_forget("BLE unpair"));
-    assert(!s_listening && !s_photo_notes);
+    assert(!s_listening && !s_photo_notes && s_clock_offset == 0);
     printf("the microphone and camera stop at once\n");
 }
 #endif

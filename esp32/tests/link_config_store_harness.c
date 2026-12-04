@@ -215,6 +215,10 @@ static void test_lookup_is_tri_state(void) {
     s_open_error = ESP_FAIL;
     CHECK(config_key_lookup("device_state") == CONFIG_KEY_LOOKUP_ERROR,
           "open failure must not collapse to NOT_FOUND");
+
+    s_open_error = ESP_ERR_NVS_NOT_FOUND;   /* a fresh partition: the namespace was never written */
+    CHECK(config_key_lookup("device_state") == CONFIG_KEY_NOT_FOUND,
+          "a namespace never written must be NOT_FOUND, not an error a boot takes for an owed mark");
 }
 
 static void test_erase_propagates_commit_failure(void) {
