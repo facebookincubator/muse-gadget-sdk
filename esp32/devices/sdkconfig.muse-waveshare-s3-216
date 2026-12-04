@@ -15,7 +15,7 @@
 # Waveshare ESP32-S3-Touch-AMOLED-2.16: 16 MB flash, 8 MB octal PSRAM.
 #
 # Pin/fact sources:
-#  - Waveshare official manual: https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-2.16
+#  - Waveshare manual: https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-2.16
 #    (LCD QSPI CS=12 SCLK=38 D0-D3=4,5,6,7 RST=39; shared I2C SCL=14 SDA=15;
 #    touch CST9220 INT=11 RST=40; IMU INT1=17 INT2=21; RTC INT=13;
 #    I2S MCLK=42 BCLK=9 LRCK=45 SPK=8 MIC=10 PA_CTRL=46; KEY3=GPIO18;

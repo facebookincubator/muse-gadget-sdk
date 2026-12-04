@@ -955,7 +955,7 @@ menu "ESP32 Device SDK"
         bool "Enable manufacturer eFuse pairing attestation"
         default n
         help
-            Enable official v5 pairing with a protected manufacturer P-256 key.
+            Enable manufacturer-attested v5 pairing with a protected P-256 key.
             Requires hardware Secure Boot. An exactly unused key block selects
             explicit community v5 pairing; any malformed or unusable key fails
             closed. With this off, all pairing is community v5 with fresh ECDH
@@ -966,7 +966,7 @@ menu "ESP32 Device SDK"
         range 1 1
         default 1
         help
-            Public-key epoch for official eFuse attestation only. Community
+            Public-key epoch for manufacturer eFuse attestation only. Community
             pairing always advertises epoch zero and has no manufacturer key.
 
     config HOMEHUB_PAIRING_ECDSA_EFUSE_BLOCK
