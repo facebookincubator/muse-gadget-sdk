@@ -1812,7 +1812,7 @@ static void chart_guard(lv_event_t *e)
     }
 }
 
-/* LVGL 9.5 divides by a vertical slider's track (its height less the top and
+/* LVGL (9.5 and 9.6) divides by a vertical slider's track (its height less the top and
  * bottom padding) when a pointer drags or lets go of it. With no track there's
  * no value to work out, so skip that. */
 static void slider_guard(lv_event_t *e)

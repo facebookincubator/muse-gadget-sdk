@@ -439,9 +439,11 @@ elseif(CONFIG_MUSE_ENABLED)
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,
     # which its Kconfig can't do. Abort, so the panic handler prints a backtrace
     # and reboots. PUBLIC reaches LVGL and every file that includes lvgl.h.
+    # (LVGL 9.6 takes the header for it as LV_ASSERT_CUSTOM_INCLUDE.)
     idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
     target_compile_definitions(${lvgl_lib} PUBLIC
-        "LV_ASSERT_HANDLER_INCLUDE=<stdlib.h>"
+        "LV_ASSERT_USE_CUSTOM_INCLUDE=1"
+        "LV_ASSERT_CUSTOM_INCLUDE=<stdlib.h>"
         "LV_ASSERT_HANDLER=abort()\;")
     if(CONFIG_LV_USE_PROFILER)
         # LV_PROFILER_INCLUDE names muse_lv_profiler.h: LVGL and everything

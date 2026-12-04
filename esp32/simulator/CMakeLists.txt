@@ -16,6 +16,11 @@ cmake_minimum_required(VERSION 3.24)
 
 project(muse_ui_simulator VERSION 0.1.0 LANGUAGES C)
 
+# LVGL 9.6 deprecates the generic flag calls (lv_obj_add_flag and the rest) in
+# favour of per-flag setters, which the UI hasn't moved to yet: keep those
+# warnings visible without failing -Werror builds until it does.
+add_compile_options(-Wno-error=deprecated-declarations)
+
 if(WIN32 OR NOT UNIX)
     message(FATAL_ERROR "The UI simulator currently supports Linux and macOS")
 endif()
@@ -38,7 +43,7 @@ option(MUSE_SIM_SANITIZERS "Build the simulator with AddressSanitizer and Undefi
 option(MUSE_SIM_WARNINGS_AS_ERRORS "Treat simulator warnings as errors" OFF)
 option(MUSE_SIM_EMOJI "Show emoji in captions, as CONFIG_MUSE_EMOJI does" OFF)
 
-set(MUSE_SIM_LVGL_VERSION "9.5.0")
+set(MUSE_SIM_LVGL_VERSION "9.6.0")
 set(MUSE_SIM_SDL_MIN_VERSION "2.0.18")
 set(MUSE_SIM_SDL_FETCH_VERSION "2.32.10")
 
@@ -94,7 +99,7 @@ if(NOT MUSE_SIM_SDL_TARGET)
     set(MUSE_SIM_SDL_TARGET SDL2::SDL2-static)
 endif()
 
-# The UI depends on LVGL 9.5 private APIs and on the fonts, SDL driver, and
+# The UI depends on LVGL 9.6 private APIs and on the fonts, SDL driver, and
 # renderer settings in this directory's lv_conf.h. Use the pinned source by
 # default so an exact-version system package with a different configuration
 # cannot be selected accidentally. Turning dependency fetching off explicitly
@@ -110,7 +115,7 @@ if(NOT MUSE_SIM_FETCH_DEPS)
                           "lvgl=${MUSE_SIM_LVGL_VERSION}")
         if(MUSE_SIM_SYSTEM_LVGL_FOUND)
             foreach(_include_dir IN LISTS MUSE_SIM_SYSTEM_LVGL_INCLUDE_DIRS)
-                if(EXISTS "${_include_dir}/src/draw/lv_image_decoder_private.h" AND
+                if(EXISTS "${_include_dir}/src/image/lv_image_decoder_private.h" AND
                    EXISTS "${_include_dir}/src/misc/lv_area_private.h")
                     set(MUSE_SIM_LVGL_TARGET PkgConfig::MUSE_SIM_SYSTEM_LVGL)
                     break()
@@ -133,7 +138,7 @@ else()
     FetchContent_Declare(
         lvgl
         URL "https://github.com/lvgl/lvgl/archive/refs/tags/v${MUSE_SIM_LVGL_VERSION}.tar.gz"
-        URL_HASH "SHA256=34a955cdf3a2d005507b704e87357af669a114523b6d3f77b5344fdc68717bc6"
+        URL_HASH "SHA256=b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df"
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(lvgl)

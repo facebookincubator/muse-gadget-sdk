@@ -22,8 +22,7 @@
 #include <stdlib.h>
 
 #include "esp_heap_caps.h"
-#include "lvgl.h"
-#include "src/stdlib/lv_mem.h"
+#include "lvgl.h"   /* LVGL 9.6 declares the lv_*_core hooks in its public lv_mem.h */
 
 #define LV_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 

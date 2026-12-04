@@ -82,8 +82,8 @@ def lvgl_ttf():
     d = os.environ.get("LVGL_DIR")
     cands = [d] if d else []
     cands += glob.glob(os.path.join(ESP32, "managed_components", "lvgl__lvgl"))
-    cands += glob.glob(os.path.expanduser("~/Library/Caches/Espressif/ComponentManager/*/lvgl__lvgl_9.5.0_*"))
-    cands += glob.glob(os.path.expanduser("~/.cache/Espressif/ComponentManager/*/lvgl__lvgl_9.5.0_*"))
+    cands += glob.glob(os.path.expanduser("~/Library/Caches/Espressif/ComponentManager/*/lvgl__lvgl_9.6.0*"))
+    cands += glob.glob(os.path.expanduser("~/.cache/Espressif/ComponentManager/*/lvgl__lvgl_9.6.0*"))
     for c in cands:
         p = os.path.join(c, "scripts", "built_in_font", "Montserrat-Medium.ttf")
         if os.path.isfile(p):
