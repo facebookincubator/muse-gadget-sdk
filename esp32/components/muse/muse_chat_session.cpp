@@ -3264,16 +3264,24 @@ static void handle(const cmd_t &cmd)
             muse_options_result(s_option_send->generation, MUSE_OPTIONS_STALE, false, "Reconnect and continue in the Muse app.");
             break;
         }
+        /* While turn_start() checked the connection, the question may have
+         * changed: the phone answered it, or the connection was gone and was
+         * replaced (what Muse said meanwhile never arrived, so
+         * muse_options_disconnected() said to check the Muse app). Or a press
+         * came, as when Muse is busy. Then the answer isn't sent. */
         muse_options_t now;
-        if (!muse_options_snapshot(&now) || now.generation != s_option_send->generation ||
-            now.status != MUSE_OPTIONS_SENDING) {
-            /* While turn_start() checked the connection, the question changed: the
-             * phone answered it, or the connection was gone and was replaced (what
-             * Muse said meanwhile never arrived; muse_options_disconnected() said
-             * to check the Muse app). Its state says so; the answer isn't sent. */
+        bool changed = !muse_options_snapshot(&now) || now.generation != s_option_send->generation ||
+                       now.status != MUSE_OPTIONS_SENDING;
+        if (changed || cmd.gen != s_gen.load()) {
+            if (!changed) {
+                muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse is busy. Try again.");
+            }
             ev_t ev = {};
             ev.type = MUSE_HATCH_EV_ERROR;
             ev.gen = cmd.gen;
+            if (changed && now.status == MUSE_OPTIONS_UNCERTAIN) {
+                strlcpy(ev.text, "LOST CONNECTION TO MUSE", sizeof(ev.text));
+            }
             xQueueSend(s_events, &ev, 0);
             break;
         }
