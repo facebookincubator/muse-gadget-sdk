@@ -4271,10 +4271,35 @@ static void test_cmdq_full_refusals(void)
         nbusy += note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400");
     }
     CHECK(nbusy == MG_CMDQ_REFUSALS && p.cmdq.n == 0 && p.cmdq.used == 0);
-    mg_proto_disconnect(&p);
-    if (!failures) {
-        printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
+    /* A stop_mic past the queue's room is never refused: it waits in a reserved place and ends the capture in its
+     * turn. With no place left either, it ends the capture at once, and a start_mic still waiting before it is
+     * refused, never run after it. */
+    for (int full = 0; full < 2; full++) {
+        write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: capturing */
+        CHECK(capturing);
+        notify_fails = true;
+        write_hex(&p, MG_CH_CONTROL, "0a");
+        if (full) {
+            write_hex(&p, MG_CH_CONTROL, "02");   /* stop_mic, waits */
+            write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic again, waits behind it */
+        }
+        uint32_t r0 = p.cmdq.refused;
+        for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+            mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* until one is refused: full */
+        }
+        for (int k = 0; full && k < MG_CMDQ_REFUSALS; k++) {
+            mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* every reserved place taken */
+        }
+        uint32_t refused = p.cmdq.refused;
+        write_hex(&p, MG_CH_CONTROL, "02");   /* stop_mic */
+        CHECK(full ? !capturing && p.cmdq.refused > refused : capturing && p.cmdq.refused == refused);
+        notify_fails = false;
+        for (int i = 0; i < 8; i++) {
+            mg_proto_capture_pump(&p);
+        }
+        CHECK(!capturing && p.cmdq.n == 0);
     }
+
 }
 
 /* A link that ends with replies in the outbox, in-line answers kept and commands waiting: none of it reaches the next
@@ -4383,6 +4408,19 @@ static void test_no_subscription_low_mtu(void)
     mg_proto_set_mtu(&p, MG_MIN_ATT_MTU);
     mg_proto_capture_pump(&p);
     CHECK(!p.ctlq.n && nnotes == 1 && notes[0].d[0] == mg_command_stream_video);
+    /* So does one after a battery report that flushed an expired over-long reply (dropped) and went itself. */
+    mg_proto_set_mtu(&p, 23);
+    write_hex(&p, MG_CH_CONTROL, "84 00");
+    mg_proto_capture_pump(&p);
+    now += MG_CTLQ_MTU_WAIT_MS;
+    dropped = p.ctlq.dropped;
+    clear_notes();
+    mg_proto_report_battery(&p);
+    CHECK(p.ctlq.dropped == dropped + 1 && !p.ctlq.n && nnotes == 1 && notes[0].d[0] == mg_command_device_action);
+    write_hex(&p, MG_CH_CONTROL, "84 00");
+    now += 1;
+    mg_proto_capture_pump(&p);
+    CHECK(p.ctlq.n == 1 && p.ctlq.dropped == dropped + 1);
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped\n");
@@ -8564,8 +8602,9 @@ static void test_inlq_drain_reentry(void)
 }
 
 /* The proof answer's timeout ends the streams from wherever it's reached; their stops are the device's own replies,
- * never in line: an in-line answer keeps its place even when the timeout fires inside its own drain, and the busy
- * that replaces the answer goes once, ahead of the stops. */
+ * never in line: an in-line answer keeps its place even when the timeout fires inside its own drain, the stops
+ * that find no room are owed and go once the stack takes them, and the busy that replaces the answer goes once,
+ * ahead of the stops. */
 static void test_proof_timeout_stops(void)
 {
     static mg_proto_t p;
@@ -8593,7 +8632,33 @@ static void test_proof_timeout_stops(void)
             unsigned last = (p.inlq.head + p.inlq.n - 1) % MG_INLQ_MAX;
             CHECK(p.inlq.n == MG_INLQ_MAX - 1 && p.inlq.len[last] == 5 &&
                   p.inlq.msg[last][1] == mg_command_change_data_type);
-            CHECK(p.inlq.dropped == dropped + 2);   /* the two stops, counted (never expected) */
+            CHECK(p.inlq.dropped == dropped + 2 && p.end_owed_audio == 1 && p.end_owed_video);   /* no place: owed */
+            write_hex(&p, MG_CH_CONTROL, "0a");   /* a command meanwhile waits for them */
+            cs_slots = 1000, cs_inflight = 0;
+            for (int i = 0; i < 8; i++) {
+                mg_proto_capture_pump(&p);
+            }
+            int errs = 0, last_err = -1, astop = -1, vstop = -1, status = -1;
+            for (int i = 0; i < cs_nctl; i++) {
+                if (cs_ctl[i].len == 5 && cs_ctl[i].m[0] == mg_command_error &&
+                    cs_ctl[i].m[1] == mg_command_change_data_type) {
+                    errs++;
+                    last_err = i;
+                }
+                if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_audio &&
+                    cs_ctl[i].m[1] == mg_stream_audio_stop_streaming) {
+                    astop = i;
+                }
+                if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_video &&
+                    cs_ctl[i].m[1] == mg_stream_video_stop_streaming) {
+                    vstop = i;
+                }
+                if (status < 0 && cs_ctl[i].m[0] == mg_command_change_data_type) {
+                    status = i;   /* request_status' first line */
+                }
+            }
+            CHECK(errs == MG_CTLQ_MAX + MG_INLQ_MAX - 1 && astop > last_err && vstop > astop && status > vstop);
+            CHECK(!p.end_owed_audio && !p.end_owed_video && !p.inlq.n && !p.cmdq.n);
         } else {
             cs_slots = 1000, cs_inflight = 0;   /* the stack takes everything again */
             for (int i = 0; i < 8; i++) {

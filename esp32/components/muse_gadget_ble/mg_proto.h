@@ -567,7 +567,11 @@ typedef struct {
  * finds no room is refused busy in its turn: a small record of it waits in the
  * queue (MG_CMDQ_REFUSALS of them past MG_CMDQ_BYTES), so its busy goes after
  * the answers of the commands before it, never ahead. Past those, a command is
- * dropped unanswered. Both counted, never expected. */
+ * dropped unanswered. Both counted, never expected. A command that ends what
+ * the client started (stop_mic, a stream's stop, a call's end) is never
+ * refused: it waits whole in one of those places, and with none left it runs
+ * at once and every command still waiting that isn't an end is refused, so
+ * nothing queued before it starts again what it ended. */
 #define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
 #define MG_CMDQ_REFUSALS 16
 typedef struct mg_cmd mg_cmd_t;  /* one waiting command, or a refusal (mg_proto.c) */
@@ -658,6 +662,10 @@ typedef struct {
     bool audio_paused;           /* ...and a Live call's reply stream waits for it, its audio kept (mg_proto_play_held) */
     bool turn;                   /* a push-to-talk turn holds the speaker: playback waits, starts are taken */
     uint8_t stops_owed;          /* client stop_streaming answers owed for the playing stream (each answered once) */
+    /* Stream stops sent that found no room (the outbox full and the kept answers' places taken): owed, in
+     * order, before any waiting command runs, until the stack takes them or the link ends. */
+    uint8_t end_owed_audio, end_owed_action;
+    bool end_owed_video;
     bool barge_paused;           /* a talk press's touch-down holds the reply until tap or turn (mg_proto_barge_pause) */
     uint32_t barge_ms;           /* ...since when (MG_PROTO_BARGE_PAUSE_MAX_MS) */
     bool claim_deferred;         /* the turn's claim waits for its release (a held turn, mg_proto_turn_hold) */
