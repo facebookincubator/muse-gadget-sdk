@@ -430,7 +430,7 @@ class VoiceCallSession(unittest.TestCase):
              'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
              'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
-             'hands_free_input_suppressed', 'ptt_gate_dropped']
+             'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -524,6 +524,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_gate_reports_a_dropped_hold_once(self):
         self.run_case('ptt_gate_dropped')
+
+    def test_suppression_retires_only_that_items_caller_turn(self):
+        self.run_case('suppressed_turns')
 
     def test_ptt_server_hold_and_hands_free_status(self):
         self.run_case('ptt_server_hold')
