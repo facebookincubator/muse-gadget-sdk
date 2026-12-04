@@ -77,6 +77,10 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
 typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
 static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
 static void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+/* A build without CONFIG_HOMEHUB_OTA_BOOT: the remote bridge's start is ota_start(). */
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user) {
+    ota_start(url, force, cb, user);
+}
 static void ble_ota_status(const ota_event_t *, void *);
 #include "app_ota.inc"
 
