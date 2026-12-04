@@ -467,6 +467,9 @@ jobs:
           - board: muse-m5stack-stackchan
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stackchan"
+          - board: muse-seeed-wio-tracker-l2
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2"
           - board: muse-esp-vocat-1-2
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-esp-vocat-1-2"
