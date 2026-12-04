@@ -3102,8 +3102,8 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
 // device.list_vms answers from a task of its own: commands arrive on the Link
 // session's task, which the gadget watchdog panics after 15 s without a feed
 // on the gadget profiles (muse_wdt.h), and a request's timeout bounds each of
-// its reads, not the whole request. Its requests (up to three, with a
-// refresh) and their retries share this budget, so the answer comes promptly.
+// its reads, not the whole request. No request or retry wait of it starts
+// past this budget, so the answer comes promptly.
 // Without the memory for that task it says so, never answering in place.
 #define LIST_VMS_BUDGET_MS 10000
 
@@ -3128,6 +3128,9 @@ static cJSON *list_vms_with_gate_held(void) {
     config_device_key_state_t binding =
         load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
 
+    // The list goes in the payload: link.result carries only ok, payload
+    // and error (wrap_result_json()), so a list beside them never reached
+    // the VM.
     cJSON *result = cJSON_CreateObject();
     cJSON_AddBoolToObject(result, "ok", true);
     cJSON *arr = cJSON_CreateArray();
@@ -3146,7 +3149,9 @@ static cJSON *list_vms_with_gate_held(void) {
         cJSON_AddBoolToObject(item, "is_current", is_current);
         cJSON_AddItemToArray(arr, item);
     }
-    cJSON_AddItemToObject(result, "vms", arr);
+    cJSON *payload = cJSON_CreateObject();
+    if (!payload || !cJSON_AddItemToObject(payload, "vms", arr)) cJSON_Delete(arr);
+    if (payload && !cJSON_AddItemToObject(result, "payload", payload)) cJSON_Delete(payload);
     vm_list_free(vms, count);
     return result;
 }

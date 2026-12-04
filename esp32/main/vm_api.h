@@ -62,11 +62,12 @@ uint32_t vm_api_jittered_ms(uint32_t ms);
 
 // Bounds the vm_api calls the calling task makes until vm_api_budget_end(),
 // for an answer someone is waiting on (device.list_vms): no request starts,
-// and no retry waits, past ms from now, and each request's timeout is what is
-// left. The call fails then, never as an auth failure. ESP-IDF applies a
-// timeout to each read and write, so a server trickling its answer can still
-// run past it: not for a watched task. One budget at a time (its callers hold
-// the operation gate); other tasks' calls are unaffected.
+// and no retry waits, past ms from now; the call fails then, never as an auth
+// failure. A request already started keeps its own timeout (a refresh cut
+// short could lose the tokens issued in its place), and ESP-IDF applies that
+// to each read and write, so it doesn't bound a call in time: not for a
+// watched task. One budget at a time (its callers hold the operation gate);
+// other tasks' calls are unaffected.
 void vm_api_budget_begin(uint32_t ms);
 void vm_api_budget_end(void);
 

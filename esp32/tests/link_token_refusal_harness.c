@@ -726,7 +726,8 @@ static void list_vms_answers_off_the_session_task(void) {
     CHECK(answer && cJSON_IsTrue(cJSON_GetObjectItem(answer, "_async")), "list_vms answered on the session task");
     cJSON_Delete(answer);
     CHECK(s_tasks_started == 1, "no task of its own: %d", s_tasks_started);
-    cJSON *vms = s_sent_result ? cJSON_GetObjectItem(s_sent_result, "vms") : NULL;
+    cJSON *payload = s_sent_result ? cJSON_GetObjectItem(s_sent_result, "payload") : NULL;
+    cJSON *vms = payload ? cJSON_GetObjectItem(payload, "vms") : NULL;   // link.result carries only the payload
     CHECK(s_sent_result && cJSON_IsTrue(cJSON_GetObjectItem(s_sent_result, "ok"))
           && vms && vms->child && !vms->child->next, "the late answer has no VMs");
     CHECK(!strcmp(s_sent_request_id, "req-1") && s_sent_generation == 7, "answered %s/%llu",

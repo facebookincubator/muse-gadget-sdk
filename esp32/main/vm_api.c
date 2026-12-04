@@ -54,7 +54,9 @@ static char s_sdk_token[64];
 #define MAX_RETRY_WAIT_MS 10000
 #define REQUEST_TIMEOUT_MS 15000
 // Under a caller's budget (vm_api_budget_begin()), no request starts with less
-// than this left, and no wait leaves less for the request after it.
+// than this left, and no wait leaves less for the request after it. A request
+// once started keeps its own timeout: cut short, a refresh could lose the
+// tokens the server has just issued in its place.
 #define MIN_REQUEST_MS 2000
 #define MAX_REDIRECTS 5   // followed within the origin, per attempt
 
@@ -153,12 +155,6 @@ static uint32_t budget_left_ms(void) {
     return left_us > 0 ? (uint32_t)(left_us / 1000) : 0;
 }
 
-// A request's timeout: its own, or what is left of the budget if that's less.
-static int request_timeout_ms(void) {
-    uint32_t left = budget_left_ms();
-    return left < REQUEST_TIMEOUT_MS ? (int)left : REQUEST_TIMEOUT_MS;
-}
-
 uint32_t vm_api_jittered_ms(uint32_t ms) {
     uint32_t half = ms / 2;
     return ms + (half ? esp_random() % (half + 1) : 0);
@@ -245,7 +241,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_config_t cfg = {
         .url = url,
         .method = method,
-        .timeout_ms = request_timeout_ms(),
+        .timeout_ms = REQUEST_TIMEOUT_MS,
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
         .event_handler = http_event_handler,
@@ -309,7 +305,6 @@ static int http_json(const char *url, esp_http_client_method_t method,
             unfollowed = true;
             break;
         }
-        esp_http_client_set_timeout_ms(client, request_timeout_ms());
         resp->len = 0;   // the 3xx's own body
         resp->date_s = 0;
         resp->retry_after_s = 0;

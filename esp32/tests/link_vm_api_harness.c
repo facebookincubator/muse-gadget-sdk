@@ -1086,58 +1086,54 @@ static void test_retry_after_is_honored(void) {
     }
 }
 
-// Under a caller's budget (vm_api_budget_begin(): device.list_vms, on a task a
-// 15 s watchdog panics), a call's requests and waits all end within it.
+// Under a caller's budget (vm_api_budget_begin(): device.list_vms), no request
+// starts and no retry waits past it; a request in flight keeps its own
+// timeout, so a refresh is never cut short after the server issued new tokens.
 static void test_a_budget_bounds_requests_and_waits(void) {
     static const char ok[] = "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}";
     vm_info_t vms[VM_API_MAX_VMS] = {0};
 
-    // A server that never answers: the request times out with the budget,
-    // not after its own 15 s, and nothing is retried.
+    // A server that never answers: the request keeps its own timeout, and
+    // with the budget spent nothing is retried.
     fake_queue_response(200, ok);
     g_responses[g_response_count - 1].stall_ms = 60000;
-    int64_t start = g_now_us;
     vm_api_budget_begin(10000);
     int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
     vm_api_budget_end();
     CHECK(count == VM_API_ERR_FAILED && g_request_count == 1, "stall: count=%d requests=%d", count, g_request_count);
-    CHECK(g_timeouts_ms[0] == 10000, "timeout %d ms", g_timeouts_ms[0]);
-    CHECK(g_now_us - start <= 10000 * 1000LL, "stall took %lld ms", (long long)((g_now_us - start) / 1000));
+    CHECK(g_timeouts_ms[0] == 15000, "timeout %d ms", g_timeouts_ms[0]);
 
-    // Each request's timeout is what is left; a wait must leave room for the
-    // request after it (2 s), so a Retry-After that would fit the call's own
-    // waits ends it under the budget.
+    // A wait must leave room for the request after it (2 s), so a
+    // Retry-After that would fit the call's own waits ends it under the budget.
     fake_reset();
     fake_queue_response(429, "");
     g_responses[g_response_count - 1].retry_after = "3";
     fake_queue_response(503, "");
     g_responses[g_response_count - 1].retry_after = "6";
-    start = g_now_us;
+    int64_t start = g_now_us;
     vm_api_budget_begin(10000);
     count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
     vm_api_budget_end();
     CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1 && g_delays_ms[0] == 3000,
           "budget: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
-    CHECK(g_timeouts_ms[0] == 10000 && g_timeouts_ms[1] == 7000, "timeouts %d %d", g_timeouts_ms[0], g_timeouts_ms[1]);
     CHECK(g_now_us - start <= 10000 * 1000LL, "took %lld ms", (long long)((g_now_us - start) / 1000));
 
-    // One that fits is waited, and the request after it gets what is left.
+    // One that fits is waited.
     fake_reset();
     fake_queue_response(429, "");
     g_responses[g_response_count - 1].retry_after = "3";
     fake_queue_response(503, "");
     g_responses[g_response_count - 1].retry_after = "4";
     fake_queue_response(200, ok);
-    start = g_now_us;
     vm_api_budget_begin(10000);
     count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
     vm_api_budget_end();
-    CHECK(count == 1 && g_request_count == 3 && g_timeouts_ms[2] == 3000,
+    CHECK(count == 1 && g_request_count == 3 && g_timeouts_ms[2] == 15000,
           "fits: count=%d requests=%d timeout=%d", count, g_request_count, g_timeouts_ms[2]);
     vm_list_free(vms, count);
 
-    // The budget covers every call until it ends: a refresh after a slow
-    // fetch gets only what is left, and none with under 2 s.
+    // The budget covers every call until it ends: no refresh starts with
+    // under 2 s left.
     fake_reset();
     vm_device_tokens_t tokens = {0};
     vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
@@ -1151,7 +1147,21 @@ static void test_a_budget_bounds_requests_and_waits(void) {
     CHECK(g_request_count == 1, "requests=%d", g_request_count);
     expect_empty_tokens(&tokens);
 
-    // Once it ends, a call has its own timeout again.
+    // A refresh that starts in time and answers past the budget still gets
+    // its tokens: the server has already replaced the old ones.
+    fake_reset();
+    fake_queue_response(401, "");
+    g_responses[g_response_count - 1].stall_ms = 7000;
+    fake_queue_response(200, "{\"access_token\":\"a2\",\"refresh_token\":\"r2\",\"expires_in\":3600}");
+    g_responses[g_response_count - 1].stall_ms = 5000;
+    vm_api_budget_begin(10000);
+    CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_AUTH, "refused fetch");
+    int rc = vm_api_refresh_device_token(NULL, "refresh", "id", &tokens, &method);
+    vm_api_budget_end();
+    CHECK(rc == 0 && tokens.access_token && !strcmp(tokens.access_token, "a2"), "late refresh: rc=%d", rc);
+    vm_device_tokens_free(&tokens);
+
+    // Once it ends, a call has no budget.
     fake_reset();
     fake_queue_response(200, ok);
     count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
