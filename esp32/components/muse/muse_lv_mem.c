@@ -19,6 +19,7 @@
  * ESP-IDF puts every allocation under 16 KB in internal RAM, and a few hundred
  * settings widgets would starve Wi-Fi and the display's DMA bounce buffers.
  */
+#include <stdbool.h>
 #include <stdlib.h>
 
 #include "esp_heap_caps.h"
@@ -47,16 +48,35 @@ void lv_mem_remove_pool(lv_mem_pool_t pool)
     LV_UNUSED(pool);
 }
 
+/* Main SRAM kept free when a block falls back to it: Wi-Fi and the DMA
+ * bounce buffers live there (the note at the top of this file). The same
+ * floor the H.264 hot allocator keeps (H264BSD_HOT_FLOOR). */
+#define LV_INTERNAL_FLOOR (32 * 1024)
+
+static bool lv_internal_has_room(size_t size)
+{
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= size + LV_INTERNAL_FLOOR;
+}
+
 void *lv_malloc_core(size_t size)
 {
     void *p = heap_caps_malloc(size, LV_CAPS);
-    return p ? p : malloc(size);
+    if (p) {
+        return p;
+    }
+    /* PSRAM could not hold it: internal RAM only while the floor stays
+     * free past the block, else fail like any allocator out of memory. */
+    return lv_internal_has_room(size) ? heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
 }
 
 void *lv_realloc_core(void *p, size_t new_size)
 {
     void *q = heap_caps_realloc(p, new_size, LV_CAPS);
-    return q ? q : realloc(p, new_size);
+    if (q) {
+        return q;
+    }
+    /* NULL leaves the old block untouched, as a failed realloc does. */
+    return lv_internal_has_room(new_size) ? realloc(p, new_size) : NULL;
 }
 
 void lv_free_core(void *p)
