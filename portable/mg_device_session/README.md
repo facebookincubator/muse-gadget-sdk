@@ -139,7 +139,8 @@ when the answer's turn comes: behind credentials part way out (they are read fro
 part-way is sealed under them). A port whose erase runs elsewhere (a flash erase off this context) returns
 `MGDS_CLEAR_PENDING` from `clear()` and calls `mgds_clear_done(t, erased)` when it ends: once what went out before
 the clear is out the session holds until then (every session frame `invalid_value`, no data out), then the answer
-reports the real result. `mgds_clear_done()` carries no handle (it completes whichever clear is pending now), so
+reports the real result; `mgds_clear_owed(t)` is true from the clear until its answer is out (a board's restart
+waits for it). `mgds_clear_done()` carries no handle (it completes whichever clear is pending now), so
 such a port runs one erase at a time, bound to its session: after `mgds_reset()` an erase still running belongs to
 no session and isn't reported, a newer `clear()` waits for it, and so does a setup commit (the old erase would wipe
 the new pair). At its turn both answers are sealed (without `MGDS_KEEP_KEYS`, before the erase), the
