@@ -362,24 +362,25 @@ bool config_get_str(const char *key, char *out, size_t buf_size) {
     return err == ESP_OK;
 }
 
-static bool write_str(const char *key, const char *value) {
+static esp_err_t write_str(const char *key, const char *value) {
     nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return false;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
     }
-    esp_err_t err = nvs_set_str(h, key, value);
+    err = nvs_set_str(h, key, value);
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
     nvs_close(h);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "set %s failed: %s", key, esp_err_to_name(err));
-        return false;
+        return err;
     }
 #if CONFIG_MUSE_PIXEL_AVATAR
     pixel_owner_changed(key); /* committed owner boundary, not a speculative VM switch */
 #endif
-    return true;
+    return ESP_OK;
 }
 
 bool config_set_str(const char *key, const char *value) {
@@ -388,7 +389,7 @@ bool config_set_str(const char *key, const char *value) {
     // defers cleanup, or we observe reset and never start an NVS write.
     atomic_fetch_add(&s_config_writers, 1);
     bool ok = !atomic_load(&s_owner_reset_blocked)
-        && !atomic_load(&s_owner_reset_reboot_required) && write_str(key, value);
+        && !atomic_load(&s_owner_reset_reboot_required) && write_str(key, value) == ESP_OK;
     atomic_fetch_sub(&s_config_writers, 1);
     return ok;
 }
@@ -544,21 +545,23 @@ static owner_reset_t read_owner_reset(void) {
     return OWNER_RESET_ERROR;
 }
 
+static const char *const WIFI_KEYS[] = {
+    "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden",
+    "wifi_proxy", "setup_wifi",
+};
+#define WIFI_KEY_COUNT (sizeof(WIFI_KEYS) / sizeof(WIFI_KEYS[0]))
+
 static bool finish_owner_reset(owner_reset_t scope) {
-    // The intent is already durable. An older writer may still be inside NVS;
+    // The intent is already durable (or there was no room for it:
+    // finish_owner_reset_making_room). An older writer may still be inside NVS;
     // leave the intent for retry/boot instead of racing its eventual commit.
     if (atomic_load(&s_config_writers) != 0) return false;
-    static const char *const wifi_keys[] = {
-        "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden",
-        "wifi_proxy", "setup_wifi",
-    };
     const char *intent_keys[] = {OWNER_RESET_KEY};
     // No part of the binding may disappear until ALL credential state is
     // durably gone and read back absent. Each phase is repeatable after a cut.
     // Keep the scope marker until Wi-Fi (if requested) and the binding are gone.
     if (!config_unpair()
-        || (scope == OWNER_RESET_FORGET_WIFI
-            && !clear_and_verify(wifi_keys, sizeof(wifi_keys) / sizeof(wifi_keys[0])))
+        || (scope == OWNER_RESET_FORGET_WIFI && !clear_and_verify(WIFI_KEYS, WIFI_KEY_COUNT))
         || !clear_and_verify(DEVICE_KEY_KEYS, DEVICE_KEY_KEY_COUNT)
         || !clear_and_verify(intent_keys, 1)) {
         return false;
@@ -584,6 +587,46 @@ bool config_resume_owner_reset(void) {
     return true;
 }
 
+// NVS with no room for the intent. Erases take none, so the last owner's
+// entries make it, each step leaving a power cut no worse than boot finishes on
+// its own, and the intent goes in as soon as it fits:
+//  1. what boot decides nothing by: the avatar face (often the largest entry),
+//     the account name, the SDK hint and avatar sync's VM; the gadget stays set
+//     up, so a power cut leaves the owner a gadget to reset again;
+//  2. in a factory reset, the saved Wi-Fi, which nothing guards: a power cut
+//     leaves a set-up gadget without it, kept or unpaired at boot;
+//  3. the pairing's credentials, the setup marker kept: boot finishes an unpair.
+// The binding goes only after all of them, as in finish_owner_reset(). Still no
+// room: the reset finishes without its intent. A power cut from step 3 on can
+// then leave the device key, which the next setup replaces, as after any unpair.
+static bool finish_owner_reset_making_room(owner_reset_t scope, const char *value) {
+    static const char *const extras[] = {"username", "pair_sdk_hint", "avatar_vm"};
+    ESP_LOGW(TAG, "NVS full: the last owner's entries make room for the reset's record");
+    esp_err_t err = ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+    for (int step = 1; step <= 3 && err == ESP_ERR_NVS_NOT_ENOUGH_SPACE; step++) {
+        bool freed = true;
+        if (step == 1) {
+            (void)config_erase_face();   // best effort, as config_clear_pairing() takes it
+            freed = clear_and_verify(extras, sizeof(extras) / sizeof(extras[0]));
+        } else if (step == 2) {
+            if (scope != OWNER_RESET_FORGET_WIFI) continue;
+            freed = clear_and_verify(WIFI_KEYS, WIFI_KEY_COUNT);
+        } else {
+            freed = config_clear_pairing();
+        }
+        if (!freed) return false;
+        err = write_str(OWNER_RESET_KEY, value);
+    }
+    if (err == ESP_OK) {
+        if (read_owner_reset() != scope) return false;
+    } else if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE) {
+        ESP_LOGW(TAG, "no room for the reset's record even so: finishing without it");
+    } else {
+        return false;
+    }
+    return finish_owner_reset(scope);
+}
+
 static bool begin_owner_reset(owner_reset_t requested) {
     atomic_store(&s_owner_reset_blocked, true);
     owner_reset_t previous = read_owner_reset();
@@ -591,7 +634,9 @@ static bool begin_owner_reset(owner_reset_t requested) {
     // A retry must not narrow an interrupted factory reset to keep-Wi-Fi.
     owner_reset_t scope = previous == OWNER_RESET_FORGET_WIFI ? previous : requested;
     const char *value = scope == OWNER_RESET_FORGET_WIFI ? "forget_wifi" : "keep_wifi";
-    if (!write_str(OWNER_RESET_KEY, value) || read_owner_reset() != scope) return false;
+    esp_err_t err = write_str(OWNER_RESET_KEY, value);
+    if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE) return finish_owner_reset_making_room(scope, value);
+    if (err != ESP_OK || read_owner_reset() != scope) return false;
     return finish_owner_reset(scope);
 }
 
@@ -604,14 +649,10 @@ bool config_clear_setup(void) {
 }
 
 bool config_clear_unfinished_setup(void) {
-    static const char *const keys[] = {
-        "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden",
-        "wifi_proxy", "setup_wifi",
-    };
     // The marker last, as config_unpair() does: Wi-Fi and tokens without it
     // never read as a finished setup.
     return config_clear_pairing()
-        && clear_and_verify(keys, sizeof(keys) / sizeof(keys[0]))
+        && clear_and_verify(WIFI_KEYS, WIFI_KEY_COUNT)
         && config_clear_setup_complete();
 }
 

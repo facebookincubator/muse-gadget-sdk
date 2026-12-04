@@ -668,8 +668,9 @@ apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
 The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
 and token, a WG1200's card prompt, station fix and rain) are erased and read
 back. The partitions are marked in NVS before the pairing's erase (no reset
-without the mark; with NVS too full for it, the pairing's credentials go first
-to make room), asked again once the old session is gone, erased a sector at a
+without the mark; with NVS too full for it or for the reset's own record, the
+last owner's other entries, then the pairing's credentials, go first to make
+room), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
 short. On avatar builds without apps the files close to the avatar until the
 next boot (erased at once unless it has them mounted, else at that boot before

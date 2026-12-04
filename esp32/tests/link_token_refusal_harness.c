@@ -49,6 +49,7 @@
 
 #define MAX_KEYS 32
 static struct { bool used; char key[16]; char value[256]; } s_nvs[MAX_KEYS];
+static int s_nvs_room;   /* entries the NVS holds; 0: no limit */
 
 static int nvs_find(const char *key) {
     for (int i = 0; i < MAX_KEYS; i++) {
@@ -93,8 +94,16 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     *len = need;
     return ESP_OK;
 }
+static int nvs_used(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_KEYS; i++) n += s_nvs[i].used;
+    return n;
+}
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
-    (void)h; nvs_put(key, value); return ESP_OK;
+    (void)h;
+    if (s_nvs_room && nvs_used() >= s_nvs_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write needs an entry */
+    nvs_put(key, value);
+    return ESP_OK;
 }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
     (void)h;
@@ -783,6 +792,16 @@ static void explicit_unpairs_keep_wifi(void) {
     boot();
     CHECK(!s_boot_setup_complete && !has("setup_complete") && s_owner_wipes > wipes,
           "boot didn't finish the unpair with the wipe");
+
+    // A full NVS with nothing to mark (a table without the owner partitions, a WG1200's): the reset's own record
+    // finds room among the last owner's entries, and the unpair goes ahead.
+    paired_device();
+    s_nvs_room = nvs_used();
+    on_unpair();
+    s_nvs_room = 0;
+    CHECK(s_finished_resets == 1 && strcmp(s_status, "error_storage"), "a full NVS stopped the unpair");
+    expect_pairing_gone("full NVS, nothing to mark");
+    expect_wifi_kept("full NVS, nothing to mark");
 
     // Any other wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
     paired_device();

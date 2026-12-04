@@ -52,6 +52,8 @@ static const char *const wifi_keys[] = {
 static const char *const binding_keys[] = {
     "dev_key", "dev_key_id", "bound_vm_id", "bound_vm_kind",
 };
+static int capacity;          /* entries the NVS holds; 0: no limit */
+static bool face_written;     /* the avatar face's own namespace holds its record */
 static entry_t *lookup(const char *key) {
     for (size_t i = 0; i < COUNT(disk); ++i)
         if (strcmp(disk[i].key, key) == 0) return &disk[i];
@@ -109,7 +111,7 @@ static void apply(void) {
 esp_err_t nvs_flash_init(void) { return ESP_OK; }
 esp_err_t nvs_flash_init_partition(const char *part) { (void)part; return ESP_OK; }
 esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
-    if (strcmp(ns, CONFIG_STORE_FACE_NS) == 0) return ESP_ERR_NVS_NOT_FOUND;   // never written here
+    if (strcmp(ns, CONFIG_STORE_FACE_NS) == 0 && !face_written) return ESP_ERR_NVS_NOT_FOUND;   // never written
     if (before_open) {
         void (*hook)(void) = before_open;
         before_open = NULL;
@@ -136,9 +138,15 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     *len = n;
     return ESP_OK;
 }
+static int used(void) {
+    int n = 0;
+    for (size_t i = 0; i < COUNT(disk); ++i) n += disk[i].key[0] != 0;
+    return n;
+}
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
     (void)h;
     if (fault('s')) return ESP_FAIL;
+    if (capacity && used() >= capacity) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   // a write needs an entry first
     snprintf(pending_key, sizeof(pending_key), "%s", key);
     snprintf(pending_value, sizeof(pending_value), "%s", value);
     pending_erase = false;
@@ -212,6 +220,8 @@ static bool boot(void) {
 static void fixture(bool full, bool immediate) {
     memset(disk, 0, sizeof(disk));
     namespace_exists = false;
+    capacity = 0;
+    face_written = false;
     full_scope = full;
     write_through = immediate;
     reboot_ram();
@@ -439,11 +449,61 @@ static void scope_and_unauthenticated_cleanup(void) {
     CHECK(config_clear_device_key());
     CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT);
 }
+/* An NVS with no room for one more entry. With the last owner's avatar face or account name to erase (extras), the
+ * reset's record fits before any credential goes; with nothing but credentials, Wi-Fi and the binding, they make
+ * the room. */
+static void full_nvs_fixture(bool full, bool immediate, bool extras) {
+    fixture(full, immediate);
+    entry_t *e;
+    if (extras) {
+        face_written = true;
+        put("rec", "the last owner's face");   // the avatar face's record (CONFIG_STORE_FACE_NS)
+    } else {
+        if ((e = lookup("username"))) memset(e, 0, sizeof(*e));
+        if ((e = lookup("pair_sdk_hint"))) memset(e, 0, sizeof(*e));
+    }
+    capacity = used();
+}
+/* Every reset on it finishes, and a power cut anywhere in it leaves either the old owner's set-up gadget (the reset
+ * didn't happen: they reset again) or no more of their data than boot clears on its own: with extras, nothing at
+ * all; without, at most the device key, which the next setup replaces, never their Wi-Fi in a factory reset. */
+static void full_nvs(bool full, bool immediate, bool extras) {
+    full_nvs_fixture(full, immediate, extras);
+    CHECK(reset_owner());
+    int total = commits;
+    complete();
+    CHECK(!lookup("rec") && !lookup("username"));
+    for (int n = 1; n <= total; ++n) {
+        full_nvs_fixture(full, immediate, extras);
+        cut_at = n;
+        if (!setjmp(cut)) { reset_owner(); CHECK(false); }
+        invariant();
+        reboot_ram();
+        CHECK(boot());
+        if (all_absent(credentials, COUNT(credentials)) && all_absent(binding_keys, COUNT(binding_keys))) {
+            complete();                                   // the record made it: boot finished the reset
+        } else if (lookup("access_token") && lookup("setup_complete")) {
+            CHECK(reset_owner());                         // still set up: the owner resets again
+            complete();
+        } else {
+            CHECK(!extras);                               // with extras the record always comes first
+            CHECK(config_unpair());                       // boot's unpair cut short (setup_boot.h)
+            CHECK(all_absent(credentials, COUNT(credentials)));
+            for (size_t i = 0; i < COUNT(wifi_keys); ++i) CHECK((lookup(wifi_keys[i]) == NULL) == full);
+        }
+        ++cuts_checked;
+    }
+}
+
 int main(void) {
     for (int full = 0; full < 2; ++full) for (int immediate = 0; immediate < 2; ++immediate) {
         cut_matrix(full, immediate);
         failure_matrix(full, immediate, false);
         failure_matrix(full, immediate, true);
+    }
+    for (int full = 0; full < 2; ++full) for (int immediate = 0; immediate < 2; ++immediate) {
+        full_nvs(full, immediate, true);
+        full_nvs(full, immediate, false);
     }
     overlapping_wifi_writers();
     unauthenticated_failure_matrix(false);

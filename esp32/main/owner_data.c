@@ -284,9 +284,9 @@ bool owner_data_forget(const char *why)
     bool erased = forget_keys();
     bool recorded = true, short_of_room = false;
 #if CONFIG_MUSE_WASM_APPS
-    recorded = muse_apps_forget_all();   /* its mark first, then apps and files through LittleFS */
+    recorded = muse_apps_forget_all(&short_of_room);   /* its mark first, then apps and files through LittleFS */
 #endif
-    bool others = erased && recorded;    /* nothing but a full NVS failed */
+    bool others = erased && (recorded || short_of_room);   /* nothing but a full NVS failed */
     unsigned ask = 0;
     const esp_partition_t *p;
 #ifdef WIPE_APPS
