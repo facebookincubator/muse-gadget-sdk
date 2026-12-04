@@ -59,6 +59,7 @@ typedef enum {
     MUSE_VOICE_CALL_EV_RESUME,
     MUSE_VOICE_CALL_EV_ENDED,     /* text: why. Nothing more comes for this call */
     MUSE_VOICE_CALL_EV_REPLY_START, /* hands-free pose cue, before speaker-timed words */
+    MUSE_VOICE_CALL_EV_SAY_AGAIN, /* push-to-talk: Muse dropped the last hold's input unanswered */
 } muse_voice_call_ev_t;
 
 /* Set up, on Wi-Fi and with the session started: a tap can start a call. */

@@ -78,6 +78,7 @@ static const muse_lang_entry_t MESSAGES[] = {
     { "No Wi-Fi", "Không có Wi-Fi" },
     { "Can't reach Muse", "Không kết nối được Muse" },
     { "Didn't catch that", "Chưa nghe rõ, nói lại nhé" },
+    { "Didn't catch that. Say it again.", "Chưa nghe rõ, nói lại nhé" },
     { "Audio didn't start", "Lỗi khởi động âm thanh" },
     /* Notes saved to send later */
     { "Couldn't save the note", "Không lưu được tin nhắn" },
@@ -279,6 +280,7 @@ static const muse_lang_entry_t MESSAGES[] = {
     { "NO REPLY FROM MUSE", "O MUSE NÃO RESPONDEU" },
     { "DIDN'T CATCH THAT", "NÃO ENTENDI, FALE DE NOVO" },
     { "Didn't catch that", "NÃO ENTENDI, FALE DE NOVO" },
+    { "Didn't catch that. Say it again.", "NÃO ENTENDI, FALE DE NOVO" },
     { "MUSE STOPPED LISTENING", "O MUSE PAROU DE OUVIR" },
     { "MUSE COULDN'T LISTEN", "O MUSE NÃO CONSEGUIU OUVIR" },
     { "MUSE DIDN'T TAKE IT", "O MUSE NÃO RECEBEU" },
