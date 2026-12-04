@@ -3099,6 +3099,11 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     return command_ok_accepted();
 }
 
+// device.list_vms answers on the Link session's task, which the gadget
+// watchdog panics after 15 s without a feed (muse_wdt.h): its requests (up to
+// three, with a refresh) and their retries all end within this.
+#define LIST_VMS_BUDGET_MS 10000
+
 static cJSON *list_vms_command(void) {
     bool locked = false;
     if (s_operation_gate) {
@@ -3109,7 +3114,9 @@ static cJSON *list_vms_command(void) {
     }
 
     vm_info_t vms[VM_API_MAX_VMS];
+    vm_api_budget_begin(LIST_VMS_BUDGET_MS);
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
     if (count <= 0) {
         if (locked) operation_gate_give();
         return command_error("fetch_failed", "failed to fetch VMs");

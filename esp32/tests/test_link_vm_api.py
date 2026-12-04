@@ -81,6 +81,7 @@ class LinkVmApiAuthHarnessTest(unittest.TestCase):
                 "-D_GNU_SOURCE",
                 "-DLINK_FAKE_CUSTOM_TASKS",
                 "-DLINK_FAKE_CUSTOM_RANDOM",
+                "-DLINK_FAKE_CUSTOM_TIMER",
                 "-Wall",
                 "-Wextra",
                 "-g",

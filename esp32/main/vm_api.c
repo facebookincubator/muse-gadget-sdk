@@ -28,6 +28,7 @@
 #include "esp_log.h"
 #include "cJSON.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -47,9 +48,14 @@ static char s_sdk_token[64];
 #define MAX_FETCH_ATTEMPTS 4
 #define INITIAL_BACKOFF_MS 500
 // The most one call waits between its attempts, in all (it can hold the
-// operation gate meanwhile). A 429 or 503 whose Retry-After doesn't fit in
-// what is left isn't retried here: the caller's own schedule comes back to it.
+// operation gate meanwhile). A wait that doesn't fit in what is left, a 429 or
+// 503's Retry-After included, ends the call: the caller's own schedule comes
+// back to it.
 #define MAX_RETRY_WAIT_MS 10000
+#define REQUEST_TIMEOUT_MS 15000
+// Under a caller's budget (vm_api_budget_begin()), no request starts with less
+// than this left, and no wait leaves less for the request after it.
+#define MIN_REQUEST_MS 2000
 #define MAX_REDIRECTS 5   // followed within the origin, per attempt
 
 typedef struct {
@@ -125,6 +131,32 @@ static __attribute__((noinline)) bool redirect_within_origin(esp_http_client_han
     return http_origin(client, before, sizeof(before))
            && esp_http_client_set_redirection(client) == ESP_OK
            && http_origin(client, after, sizeof(after)) && strcasecmp(before, after) == 0;
+}
+
+// The task whose vm_api calls are bounded by s_budget_end_us (NULL: none).
+static TaskHandle_t s_budget_task;
+static int64_t s_budget_end_us;
+
+void vm_api_budget_begin(uint32_t ms) {
+    s_budget_end_us = esp_timer_get_time() + (int64_t)ms * 1000;
+    s_budget_task = xTaskGetCurrentTaskHandle();
+}
+
+void vm_api_budget_end(void) {
+    s_budget_task = NULL;
+}
+
+// What is left of the calling task's budget, in ms; UINT32_MAX with none.
+static uint32_t budget_left_ms(void) {
+    if (!s_budget_task || s_budget_task != xTaskGetCurrentTaskHandle()) return UINT32_MAX;
+    int64_t left_us = s_budget_end_us - esp_timer_get_time();
+    return left_us > 0 ? (uint32_t)(left_us / 1000) : 0;
+}
+
+// A request's timeout: its own, or what is left of the budget if that's less.
+static int request_timeout_ms(void) {
+    uint32_t left = budget_left_ms();
+    return left < REQUEST_TIMEOUT_MS ? (int)left : REQUEST_TIMEOUT_MS;
 }
 
 uint32_t vm_api_jittered_ms(uint32_t ms) {
@@ -213,7 +245,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
     esp_http_client_config_t cfg = {
         .url = url,
         .method = method,
-        .timeout_ms = 15000,
+        .timeout_ms = request_timeout_ms(),
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
         .event_handler = http_event_handler,
@@ -270,11 +302,14 @@ static int http_json(const char *url, esp_http_client_method_t method,
         err = esp_http_client_perform(client);
         *status_out = esp_http_client_get_status_code(client);
         if (!resp->redirected) break;
-        // A 3xx whose body didn't all arrive is still a redirect: not followed.
-        if (err != ESP_OK || hops == MAX_REDIRECTS || !redirect_within_origin(client)) {
+        // A 3xx whose body didn't all arrive is still a redirect: not followed;
+        // nor one there's no time left in the budget to follow.
+        if (err != ESP_OK || hops == MAX_REDIRECTS || budget_left_ms() < MIN_REQUEST_MS
+            || !redirect_within_origin(client)) {
             unfollowed = true;
             break;
         }
+        esp_http_client_set_timeout_ms(client, request_timeout_ms());
         resp->len = 0;   // the 3xx's own body
         resp->date_s = 0;
         resp->retry_after_s = 0;
@@ -315,7 +350,7 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
                                   const char *auth_header, const char *body,
                                   resp_buf_t *resp, int *status_out) {
     int backoff_ms = INITIAL_BACKOFF_MS;
-    uint32_t left_ms = MAX_RETRY_WAIT_MS;
+    uint32_t waited_ms = 0;
     int status = 0;
     if (status_out) *status_out = 0;
 
@@ -324,6 +359,10 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
         resp->buf = NULL;
         resp->len = 0;
         resp->cap = 0;
+        if (budget_left_ms() < MIN_REQUEST_MS) {
+            ESP_LOGW(TAG, "no time left in the caller's budget for a request");
+            return VM_API_ERR_FAILED;
+        }
 
         int rc = http_json(url, method, auth_header, body, resp, &status);
         if (status_out) *status_out = status;
@@ -346,25 +385,29 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
             uint32_t wait_ms = vm_api_jittered_ms((uint32_t)backoff_ms);
             unsigned retry_after_s = (status == 429 || status == 503) ? resp->retry_after_s : 0;
             uint32_t retry_after_ms = retry_after_s * 1000u;   // at most a day's
-            if (left_ms == 0 || retry_after_ms > left_ms) {
-                if (retry_after_s) {
-                    ESP_LOGW(TAG, "HTTP %d asks to wait %us with %u ms left; not retrying now",
-                             status, retry_after_s, (unsigned)left_ms);
-                } else {
-                    ESP_LOGW(TAG, "HTTP %d with this call's waits used up; not retrying now", status);
-                }
-                free(resp->buf);
-                resp->buf = NULL;
-                return VM_API_ERR_FAILED;
-            }
             if (retry_after_ms && retry_after_ms >= wait_ms) {
                 // Devices told the same number come back spread over the
                 // quarter after it (a second at least), not all on it.
                 uint32_t spread_ms = retry_after_ms / 4 > 1000 ? retry_after_ms / 4 : 1000;
                 wait_ms = retry_after_ms + esp_random() % (spread_ms + 1);
             }
-            if (wait_ms > left_ms) wait_ms = left_ms;   // never under the Retry-After: that fits
-            left_ms -= wait_ms;
+            // A wait that doesn't fit ends the call rather than being cut
+            // short: shortened, it would bunch devices at the limit, or retry
+            // sooner than its backoff.
+            uint32_t left_ms = MAX_RETRY_WAIT_MS - waited_ms;
+            uint32_t budget_ms = budget_left_ms();
+            if (budget_ms != UINT32_MAX) {
+                budget_ms = budget_ms > MIN_REQUEST_MS ? budget_ms - MIN_REQUEST_MS : 0;
+                if (budget_ms < left_ms) left_ms = budget_ms;
+            }
+            if (wait_ms > left_ms) {
+                ESP_LOGW(TAG, "HTTP %d: the next wait (%u ms) doesn't fit in the %u ms left; not retrying now",
+                         status, (unsigned)wait_ms, (unsigned)left_ms);
+                free(resp->buf);
+                resp->buf = NULL;
+                return VM_API_ERR_FAILED;
+            }
+            waited_ms += wait_ms;
             ESP_LOGW(TAG, "attempt %d failed (status=%d), retry in %u ms",
                      attempt, status, (unsigned)wait_ms);
             vTaskDelay(pdMS_TO_TICKS(wait_ms));

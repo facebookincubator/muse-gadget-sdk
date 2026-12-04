@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cJSON.h"
 #include "config_store.h"
 #include "setup_boot.h"
 #include "vm_connect.h"
@@ -211,6 +212,11 @@ static void noise_ctrl_set_host(const char *host) {
 static int s_fetch_rc, s_refresh_rc, s_mint_rc;
 static int s_fetch_vm_count = 1;  // VMs a successful fetch lists
 static int s_fetches, s_refreshes, s_mints, s_connects;
+// The vm_api budget in force (vm_api_budget_begin(); 0: none), and at the last
+// fetch and refresh.
+static uint32_t s_budget_ms, s_fetch_budget_ms, s_refresh_budget_ms;
+void vm_api_budget_begin(uint32_t ms) { s_budget_ms = ms; }
+void vm_api_budget_end(void) { s_budget_ms = 0; }
 static const char *s_issued_access = "access-2";
 static const char *s_issued_refresh = "refresh-2";
 
@@ -225,6 +231,7 @@ static char s_vm_name[] = "vm";
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
     (void)access;
     s_fetches++;
+    s_fetch_budget_ms = s_budget_ms;
     if (s_fetch_rc != 0) return s_fetch_rc;
     if (s_fetch_vm_count == 0) return 0;
     CHECK(max > 0, "fetch max");
@@ -256,6 +263,7 @@ int vm_api_refresh_device_token(const char *access, const char *refresh, const c
     (void)access; (void)refresh; (void)node;
     *method = VM_TOKEN_REFRESH_REFRESH_TOKEN;
     s_refreshes++;
+    s_refresh_budget_ms = s_budget_ms;
     return issue(s_refresh_rc, tokens);
 }
 int vm_api_mint_device_token(const char *source, const char *node, vm_device_tokens_t *tokens) {
@@ -688,6 +696,31 @@ static void link_heartbeat_retries_a_disconnected_pairing(void) {
 #endif
 }
 
+// device.list_vms answers on the Link session's task, which a 15 s watchdog
+// panics on the gadget profiles: its fetch, and the refresh a refused token
+// needs, run under a budget well inside that, ended with the command.
+static void list_vms_fits_the_session_watchdog(void) {
+    const uint32_t watchdog_ms = 15000;
+    paired_device();
+    s_fetch_budget_ms = s_refresh_budget_ms = 0;
+    cJSON *listed = list_vms_command();
+    CHECK(listed && cJSON_IsTrue(cJSON_GetObjectItem(listed, "ok")), "list_vms failed");
+    cJSON_Delete(listed);
+    CHECK(s_fetch_budget_ms > 0 && s_fetch_budget_ms <= watchdog_ms * 3 / 4,
+          "fetch budget %u ms", (unsigned)s_fetch_budget_ms);
+    CHECK(s_budget_ms == 0, "the budget outlived the command");
+
+    paired_device();
+    s_fetch_budget_ms = s_refresh_budget_ms = 0;
+    s_fetch_rc = VM_API_ERR_AUTH;
+    listed = list_vms_command();
+    CHECK(listed && !cJSON_IsTrue(cJSON_GetObjectItem(listed, "ok")), "a refused fetch listed VMs");
+    cJSON_Delete(listed);
+    CHECK(s_refreshes == 1 && s_refresh_budget_ms == s_fetch_budget_ms && s_fetch_budget_ms > 0,
+          "refresh budget %u ms, fetch %u ms", (unsigned)s_refresh_budget_ms, (unsigned)s_fetch_budget_ms);
+    CHECK(s_budget_ms == 0, "the budget outlived the command");
+}
+
 // The device key and its VM binding: an owner unpair or factory reset clears
 // them; a revoked token, an unauthenticated server signal, never does.
 static void put_device_key(void) {
@@ -914,6 +947,7 @@ int main(void) {
     scheduled_refresh_is_not_blocked_by_its_own_stamp();
     scheduled_refresh_retries_a_refusal_after_its_backoff();
     link_heartbeat_retries_a_disconnected_pairing();
+    list_vms_fits_the_session_watchdog();
     explicit_unpairs_keep_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();

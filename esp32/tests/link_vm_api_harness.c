@@ -40,6 +40,7 @@ typedef struct {
     const char *retry_after;   // a Retry-After header, or NULL
     const char *location;   // a 3xx's Location, or NULL
     bool before_headers;    // err comes before any answer: the status stays the last one
+    int stall_ms;           // the server answers this late: past the client's timeout, it times out
 } fake_response_t;
 
 typedef struct {
@@ -76,10 +77,17 @@ static int g_max_redirection_count;   // the last client's config
 static int g_delays_ms[MAX_FAKE_REQUESTS];   // each vTaskDelay, in ms (pdMS_TO_TICKS is 1:1 here)
 static int g_delay_count;
 static uint32_t g_random;   // what esp_random() returns
+static int64_t g_now_us;    // the clock: waits and stalls move it
+static int g_timeouts_ms[MAX_FAKE_REQUESTS];   // each request's client timeout
+
+int64_t esp_timer_get_time(void) {
+    return g_now_us;
+}
 
 void vTaskDelay(int ticks) {
     if (g_delay_count < MAX_FAKE_REQUESTS) g_delays_ms[g_delay_count] = ticks;
     g_delay_count++;
+    g_now_us += (int64_t)ticks * 1000;
 }
 
 uint32_t esp_random(void) {
@@ -127,6 +135,8 @@ static void fake_reset(void) {
     memset(g_delays_ms, 0, sizeof(g_delays_ms));
     g_delay_count = 0;
     g_random = 0;
+    memset(g_timeouts_ms, 0, sizeof(g_timeouts_ms));
+    vm_api_budget_end();
 }
 
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, int len) {
@@ -204,6 +214,12 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     return client;
 }
 
+esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t client, int timeout_ms) {
+    CHECK(client != NULL, "client is required");
+    client->config.timeout_ms = timeout_ms;
+    return ESP_OK;
+}
+
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t client,
                                      const char *key, const char *value) {
     CHECK(client != NULL, "client is required");
@@ -236,8 +252,14 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
         CHECK(g_request_count < MAX_FAKE_REQUESTS, "too many fake requests");
         client->process_again = false;
         fake_response_t response = g_responses[g_response_index++];
+        g_timeouts_ms[g_request_count] = client->config.timeout_ms;
         g_requests[g_request_count++] = client->request;
         client->location = response.location;
+        if (response.stall_ms > client->config.timeout_ms) {
+            g_now_us += (int64_t)client->config.timeout_ms * 1000;
+            return ESP_FAIL;   // timed out before any answer
+        }
+        g_now_us += (int64_t)response.stall_ms * 1000;
         if (response.before_headers) {
             return response.err;   // ESP-IDF keeps the previous status
         }
@@ -989,7 +1011,6 @@ static void test_retry_after_is_honored(void) {
     static const struct { const char *retry_after; uint32_t random; int want_ms; } spread[] = {
         {"2", 1500, 2499},    // 1500 % 1001
         {"8", 1500, 9500},    // 1500 % 2001
-        {"9", 2250, 10000},   // 9000 + 2250, held to the budget
     };
     for (size_t i = 0; i < sizeof(spread) / sizeof(spread[0]); i++) {
         fake_reset();
@@ -1002,6 +1023,29 @@ static void test_retry_after_is_honored(void) {
               "spread %zu: count=%d wait=%d", i, count, g_delays_ms[0]);
         vm_list_free(vms, count);
     }
+
+    // A spread that doesn't fit the call's waits ends it: not cut to the limit,
+    // where every device would come back together.
+    fake_reset();
+    g_random = 2250;
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "9";   // 9000 + 2250
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 1 && g_delay_count == 0,
+          "past the limit: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+
+    // Nor is a later backoff cut to what is left: a 500 after a long
+    // Retry-After isn't retried a millisecond later.
+    fake_reset();
+    g_random = 999;
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "9";   // 9000 + 999: 1 ms left
+    fake_queue_response(500, "");                          // 1000 + 498 doesn't fit
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1 && g_delays_ms[0] == 9999,
+          "under the backoff: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
 
     // A Retry-After under the backoff changes nothing: the backoff is waited.
     fake_reset();
@@ -1040,6 +1084,79 @@ static void test_retry_after_is_honored(void) {
     for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
         CHECK(vm_api_parse_retry_after(ignored[i]) == 0, "ignored %zu taken", i);
     }
+}
+
+// Under a caller's budget (vm_api_budget_begin(): device.list_vms, on a task a
+// 15 s watchdog panics), a call's requests and waits all end within it.
+static void test_a_budget_bounds_requests_and_waits(void) {
+    static const char ok[] = "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}";
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+
+    // A server that never answers: the request times out with the budget,
+    // not after its own 15 s, and nothing is retried.
+    fake_queue_response(200, ok);
+    g_responses[g_response_count - 1].stall_ms = 60000;
+    int64_t start = g_now_us;
+    vm_api_budget_begin(10000);
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 1, "stall: count=%d requests=%d", count, g_request_count);
+    CHECK(g_timeouts_ms[0] == 10000, "timeout %d ms", g_timeouts_ms[0]);
+    CHECK(g_now_us - start <= 10000 * 1000LL, "stall took %lld ms", (long long)((g_now_us - start) / 1000));
+
+    // Each request's timeout is what is left; a wait must leave room for the
+    // request after it (2 s), so a Retry-After that would fit the call's own
+    // waits ends it under the budget.
+    fake_reset();
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "3";
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "6";
+    start = g_now_us;
+    vm_api_budget_begin(10000);
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1 && g_delays_ms[0] == 3000,
+          "budget: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+    CHECK(g_timeouts_ms[0] == 10000 && g_timeouts_ms[1] == 7000, "timeouts %d %d", g_timeouts_ms[0], g_timeouts_ms[1]);
+    CHECK(g_now_us - start <= 10000 * 1000LL, "took %lld ms", (long long)((g_now_us - start) / 1000));
+
+    // One that fits is waited, and the request after it gets what is left.
+    fake_reset();
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "3";
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "4";
+    fake_queue_response(200, ok);
+    start = g_now_us;
+    vm_api_budget_begin(10000);
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
+    CHECK(count == 1 && g_request_count == 3 && g_timeouts_ms[2] == 3000,
+          "fits: count=%d requests=%d timeout=%d", count, g_request_count, g_timeouts_ms[2]);
+    vm_list_free(vms, count);
+
+    // The budget covers every call until it ends: a refresh after a slow
+    // fetch gets only what is left, and none with under 2 s.
+    fake_reset();
+    vm_device_tokens_t tokens = {0};
+    vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+    fake_queue_response(500, "");
+    g_responses[g_response_count - 1].stall_ms = 8500;
+    vm_api_budget_begin(10000);
+    CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "slow fetch");
+    CHECK(vm_api_refresh_device_token("access", "refresh", "id", &tokens, &method) == VM_API_ERR_FAILED,
+          "a refresh with no time left was tried");
+    vm_api_budget_end();
+    CHECK(g_request_count == 1, "requests=%d", g_request_count);
+    expect_empty_tokens(&tokens);
+
+    // Once it ends, a call has its own timeout again.
+    fake_reset();
+    fake_queue_response(200, ok);
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_timeouts_ms[0] == 15000, "after: count=%d timeout=%d", count, g_timeouts_ms[0]);
+    vm_list_free(vms, count);
 }
 
 static void expect_fetch_failure_for_body(const char *body) {
@@ -1314,6 +1431,7 @@ int main(void) {
     RUN_TEST(test_fetch_vms_retries_temporary_http_errors);
     RUN_TEST(test_retry_waits_are_jittered);
     RUN_TEST(test_retry_after_is_honored);
+    RUN_TEST(test_a_budget_bounds_requests_and_waits);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);
     RUN_TEST(test_each_entry_keeps_its_own_token);

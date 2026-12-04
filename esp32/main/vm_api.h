@@ -60,6 +60,14 @@ unsigned vm_api_parse_retry_after(const char *s);
 // together don't retry in the same instant. Never shorter than ms.
 uint32_t vm_api_jittered_ms(uint32_t ms);
 
+// Bounds every vm_api call the calling task makes until vm_api_budget_end():
+// requests, retries and their waits all end within ms of now, failing (never
+// as an auth failure) where they wouldn't. For a caller on a watched task,
+// such as a command on the Link session's (muse_wdt.h). Other tasks' calls
+// are unaffected.
+void vm_api_budget_begin(uint32_t ms);
+void vm_api_budget_end(void);
+
 typedef enum {
     VM_TOKEN_REFRESH_NONE = 0,
     VM_TOKEN_REFRESH_ACCESS_TOKEN,
