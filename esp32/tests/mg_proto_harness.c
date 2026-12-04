@@ -4466,6 +4466,14 @@ static void test_no_subscription_low_mtu(void)
     now += 1;
     mg_proto_capture_pump(&p);
     CHECK(p.ctlq.n == 1 && p.ctlq.dropped == dropped + 1);
+    /* An exchange that still can't carry it keeps its deadline. */
+    now += MG_CTLQ_MTU_WAIT_MS - 100;
+    mg_proto_set_mtu(&p, 40);
+    mg_proto_capture_pump(&p);
+    CHECK(p.ctlq.n == 1 && p.ctlq.dropped == dropped + 1);
+    now += 200;
+    mg_proto_capture_pump(&p);
+    CHECK(!p.ctlq.n && p.ctlq.dropped == dropped + 2);
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped\n");
@@ -6911,6 +6919,11 @@ static void test_ends_have_their_own_places(void)
     write_hex(&p, MG_CH_CONTROL, "3f ff");   /* past the refusals too: dropped */
     CHECK(p.cmdq.refusals == MG_CMDQ_REFUSALS);
     uint32_t refused = p.cmdq.refused;
+    for (int k = 0; k < MG_CMDQ_ENDS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "1e 11");   /* haptic_stop without its motor: ends nothing, takes no end's place */
+    }
+    CHECK(p.cmdq.ends == 0 && p.cmdq.refused == refused + MG_CMDQ_ENDS);
+    refused = p.cmdq.refused;
     hap_last_n = 0;
     write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop, motor 0 */
     write_hex(&p, MG_CH_CONTROL, "1d 03 01 aa bb cc dd ee ff 00 11 22 33 44 55 66 77 88 99");   /* stop_streaming drop */

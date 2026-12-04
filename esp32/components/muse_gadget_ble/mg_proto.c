@@ -544,24 +544,27 @@ struct mg_cmd {
     uint8_t d[];
 };
 enum { MG_CMD_REFUSAL = 1, MG_CMD_END = 2 };
-#define MG_CMDQ_END_MAX 16   /* the longest haptic stop kept (its own parser takes 3 bytes) */
+#define MG_CMDQ_END_MAX 3   /* the longest end kept */
 
-/* A command that ends what the client started (a stream, a haptic pattern, a call): refused for room, it would leave
- * that running, so it waits in a place of its own instead. Returns the bytes of it its handler reads (the rest,
- * ignored as every receiver ignores them, not kept), 0 for any other command. (stop_mic never waits:
- * command_in_order.) */
+/* A valid command that ends what the client started (a stream, a haptic pattern, a call): refused for room, it would
+ * leave that running, so it waits in a place of its own instead. Returns the bytes of it its handler reads (the rest,
+ * ignored as every receiver ignores them, not kept); 0 for any other command, or one its handler would refuse (it
+ * ends nothing: refused like any other, never taking an end's place). (stop_mic never waits: command_in_order.) */
 static size_t cmd_end_keep(const uint8_t *d, size_t n)
 {
     if (n < 2) {
         return 0;
     }
     switch (d[0]) {
-    case mg_command_stream_audio:
-        return d[1] == mg_stream_audio_stop_streaming ? (n < 3 ? n : 3) : 0;   /* [.., action] */
+    case mg_command_stream_audio:   /* [.., action] */
+        return d[1] == mg_stream_audio_stop_streaming && n >= 3 &&
+                       (d[2] == mg_stream_audio_buffer_keep || d[2] == mg_stream_audio_buffer_drop)
+                   ? 3
+                   : 0;
     case mg_command_stream_video:
         return d[1] == mg_stream_video_stop_streaming ? 2 : 0;
-    case mg_command_device_action:
-        return d[1] == mg_device_action_haptic_stop && n <= MG_CMDQ_END_MAX ? n : 0;   /* its parser is exact */
+    case mg_command_device_action:   /* [.., motor]: its parser takes exactly that */
+        return d[1] == mg_device_action_haptic_stop && n == 3 ? 3 : 0;
     case mg_command_live_call:
         if (d[1] == mg_live_call_state_failed) {
             return n < 3 ? n : 3;   /* [.., reason] */
@@ -1800,9 +1803,6 @@ void mg_proto_set_mtu(mg_proto_t *p, uint16_t mtu)
     }
     bool changed = mtu != p->mtu;
     p->mtu = mtu;
-    if (changed) {
-        p->ctlq.mtu_wait = false;   /* an exchange: what still can't fit waits afresh */
-    }
     /* What waited for the exchange (longer than MTU - 3: the token proof
      * answer, replies) goes now, whole and in order; the commands that
      * waited behind it run from the next pump (the worker's, not the
