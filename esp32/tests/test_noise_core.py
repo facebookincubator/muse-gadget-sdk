@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -23,8 +24,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
-from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_crypto  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,71 +33,28 @@ COMPONENT = ROOT / "components" / "noise_core"
 EMBEDDED_CXX_FLAGS = ["-fno-exceptions", "-fno-rtti"]
 
 
+# For other modules' PSA Crypto builds (test_secure_random): host_crypto.py's.
 def _cxx_command() -> list[str]:
-    cmd = shlex.split(os.environ.get("CXX", "c++"))
-    if not cmd or shutil.which(cmd[0]) is None:
-        raise unittest.SkipTest("C++ compiler not available")
-    return cmd
+    return host_crypto.cxx_command()
 
 
 def _psa_crypto_flags(cxx: list[str], tmp: Path) -> list[str]:
-    flags: list[str] | None = None
-    if shutil.which("pkg-config") is not None:
-        proc = subprocess.run(
-            ["pkg-config", "--cflags", "--libs", "mbedcrypto"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if proc.returncode == 0:
-            flags = shlex.split(proc.stdout)
-    if flags is None:
-        flags = ["-lmbedcrypto"]
-
-    probe = tmp / "psa_crypto_probe"
-    probe_proc = run_child(
-        [
-            *cxx,
-            "-x",
-            "c++",
-            "-std=c++17",
-            "-o",
-            str(probe),
-            "-",
-            *flags,
-        ],
-        input=(
-            "#include <psa/crypto.h>\n"
-            "int main() { return psa_crypto_init() == PSA_SUCCESS ? 0 : 1; }\n"
-        ),
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if probe_proc.returncode != 0:
-        raise unittest.SkipTest(
-            "PSA Crypto development headers/libraries not available: "
-            + probe_proc.stderr.strip()
-        )
-    return flags
+    return host_crypto.psa_crypto_flags(cxx, tmp)
+APACHE_HEADER = (ROOT / "main" / "noise_control.cpp").read_text().split("*/", 1)[0] + "*/"
+BUILT_SOURCES = (
+    "ClientSession", "DeviceAuthInitiator", "InitiatorHandshake", "PrivateAuth",
+    "PsaCryptoBackend", "ServiceCodec", "Status", "Transport", "TransportFrameCodec",
+)
 
 
 class NoiseCoreCompileTest(unittest.TestCase):
     def test_imported_core_compiles_and_links_with_psa_crypto(self) -> None:
-        cxx = _cxx_command()
+        cxx = host_crypto.cxx_command()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            psa_crypto_flags = _psa_crypto_flags(cxx, tmp)
+            psa_crypto_flags = host_crypto.psa_crypto_flags(cxx, tmp)
             binary = tmp / "noise_core_harness"
-            srcs = [
-                COMPONENT / "src" / "ClientSession.cpp",
-                COMPONENT / "src" / "InitiatorHandshake.cpp",
-                COMPONENT / "src" / "PsaCryptoBackend.cpp",
-                COMPONENT / "src" / "ServiceCodec.cpp",
-                COMPONENT / "src" / "Status.cpp",
-                COMPONENT / "src" / "Transport.cpp",
-                COMPONENT / "src" / "TransportFrameCodec.cpp",
-            ]
+            srcs = [COMPONENT / "src" / f"{name}.cpp" for name in BUILT_SOURCES]
             compile_cmd = [
                 *cxx,
                 "-std=c++17",
@@ -144,7 +102,7 @@ class NoiseCoreCompileTest(unittest.TestCase):
         """cacophony's Noise_XX_25519_AESGCM_SHA256 vector and RFC 7748 through
         the backend, with X25519 from PSA and from HACL* (NOISE_CORE_X25519_HACL,
         built from ESP-IDF's Everest copy, so it needs IDF_PATH)."""
-        cxx = _cxx_command()
+        cxx = host_crypto.cxx_command()
         cc = shlex.split(os.environ.get("CC", "cc"))
         if not shutil.which(cc[0]):
             self.skipTest("C compiler not available")
@@ -156,7 +114,7 @@ class NoiseCoreCompileTest(unittest.TestCase):
             self.skipTest(f"no HACL* Curve25519 in {idf_path}")
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            flags = _psa_crypto_flags(cxx, tmp)
+            flags = host_crypto.psa_crypto_flags(cxx, tmp)
             for mode in ("psa", "hacl"):
                 extra: list[str] = []
                 if mode == "hacl":
@@ -191,6 +149,55 @@ class NoiseCoreCompileTest(unittest.TestCase):
                     self.assertRegex(run.stdout, r"@x25519 \S+: (\d+)/\1 checks pass")
                     if mode == "hacl":
                         self.assertRegex(run.stdout, r"@x25519 .*incl\. 1,000 iterations")
+
+
+class NoiseSourcesTest(unittest.TestCase):
+    """Invariants of the noise_core sources."""
+
+    def vendored_files(self) -> list[Path]:
+        return sorted((COMPONENT / "include").rglob("*.h")) + sorted((COMPONENT / "src").glob("*.cpp"))
+
+    def test_vendored_sources_carry_the_apache_header(self) -> None:
+        files = self.vendored_files()
+        self.assertGreater(len(files), 20)
+        for path in files:
+            text = path.read_text()
+            with self.subTest(path=path.name):
+                self.assertTrue(text.startswith(APACHE_HEADER + "\n"), path)
+                self.assertNotIn("Confidential", text)
+                self.assertNotIn("proprietary", text)
+
+    def test_every_xplat_include_is_vendored(self) -> None:
+        include_roots = [COMPONENT / "include"]
+        for path in self.vendored_files():
+            for header in re.findall(r"#include <(xplat/[^>]+)>", path.read_text()):
+                with self.subTest(path=path.name, header=header):
+                    self.assertTrue(any((root / header).is_file() for root in include_roots))
+
+    def test_component_builds_list_every_vendored_source(self) -> None:
+        core_cmake = (COMPONENT / "CMakeLists.txt").read_text()
+        for name in BUILT_SOURCES:
+            self.assertIn(f'"src/{name}.cpp"', core_cmake)
+        # mbedtls 4 has no legacy API; the backend is vendored but not built.
+        self.assertNotIn("MbedtlsCryptoBackend", core_cmake)
+        # Attestation verifiers are products' components, not the SDK's.
+        self.assertEqual([d.name for d in (ROOT / "components").iterdir()
+                          if d.is_dir() and "attestation" in d.name], [])
+
+    def test_small_buffer_and_psa_fixes_stay(self) -> None:
+        # ClientSession small-buffer path: the next frame is sized to the
+        # caller's buffer instead of requiring the 64 KiB maximum.
+        session = (COMPONENT / "src" / "ClientSession.cpp").read_text()
+        self.assertRegex(
+            session,
+            r"std::min\(\s*websocketPayloadScratchAndOut\.size\(\) - Transport::kTagSize,"
+            r"\s*OrderedTransportFramer::kMaxEncodedFrameSize\)",
+        )
+        # PSA empty spans map to a valid address, never nullptr.
+        psa = (COMPONENT / "src" / "PsaCryptoBackend.cpp").read_text()
+        self.assertIn("return bytes.empty() ? &kEmptyData : bytes.data();", psa)
+        self.assertIn("return bytes.empty() ? &emptyOutput : bytes.data();", psa)
+
 
 if __name__ == "__main__":
     unittest.main()

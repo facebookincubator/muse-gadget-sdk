@@ -96,6 +96,7 @@ before adding a feature to one.
 | Seeed XIAO ESP32-S3 1.47 Touch Display | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-s3-147` | `tools/muse/board.sh build xiao147` |
 | M5Stack CoreS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cores3` | `tools/muse/board.sh build cores3` |
 | M5Stack CoreS3 Lite | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cores3lite` | `tools/muse/board.sh build cores3lite` |
+| M5Stack Stack-Chan | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stackchan` | `tools/muse/board.sh build stackchan` |
 | Freenove FNK0104B | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-fnk0104b` | `tools/muse/board.sh build fnk0104b` |
 | VN ESP32-S3 1.83-inch NV3023 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-vn-s3-183` | `tools/muse/board.sh build vn183` |
 | Guition JC3248W535 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-guition-jc3248w535` | `tools/muse/board.sh build jc3248w535` |
@@ -116,6 +117,7 @@ before adding a feature to one.
 | Waveshare ESP32-S3-Touch-LCD-3.5 (UI) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-lcd-35` | `tools/muse/board.sh build s3lcd35` |
 | DFRobot UNIHIKER K10 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10` | `tools/muse/board.sh build k10` |
 | WeatherXM WG1200 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200` | `tools/muse/board.sh build wg1200` |
+| OpenGND S1 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-opengnd-sku01` | `tools/muse/board.sh build opengnd-sku01` |
 
 The default profile expects the C5 DevKitC-1: an addressable status LED on
 GPIO27, the BOOT button on GPIO28 (active low), 8 MB flash and quad PSRAM.
@@ -200,7 +202,7 @@ controls and unverified hardware behavior.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/`, logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -554,6 +556,16 @@ The status LED (or the edge bars or avatar on display boards) shows the state:
 | yellow, blinking | VM switching or connection lost |
 | purple | unpaired |
 | red, blinking | error |
+| purple, blinking | the VM no longer knows this device's key, or this board can't use it: pair again |
+| yellow, slow breathing | the VM is locked; unlock it from the owner's phone |
+| red, slow blink | the VM refused this device's session |
+| yellow, short flashes | the VM's device sign-in service is unavailable |
+| red, two flashes | the VM could not prove it holds the device key |
+| red, three flashes | the VM's attestation did not verify |
+
+The last six apply only to a device paired with a device key (a build with
+`CONFIG_HOMEHUB_DEVICE_KEY_AUTH`, off by default); it keeps retrying in every
+one of them.
 
 Button (BOOT on the dev boards):
 
@@ -656,12 +668,18 @@ no window, set up or not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
 and the Muse server, VM and device token set by hand
 (`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
-files and offline clips on every build, with or without apps, the avatar or
-the queue (`main/owner_data.c`, `tests/test_owner_data.py`): marked in NVS
-before the pairing's erase (no reset without the mark) and asked again once
-the old session is gone,
-erased a sector at a time in the background, and finished by the next boot
-of whichever image if cut short. The factory-test service
+files, offline clips and NVS records on every build, with or without the UI,
+apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
+The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
+and token, a WG1200's card prompt, station fix and rain) are erased and read
+back. The partitions are marked in NVS before the pairing's erase (no reset
+without the mark; with NVS too full for it, the pairing's credentials go first
+to make room), asked again once the old session is gone, erased a sector at a
+time in the background, and finished by the next boot of whichever image if cut
+short. On avatar builds without apps the files close to the avatar until the
+next boot (erased at once unless it has them mounted, else at that boot before
+it mounts them), and a BLE unpair restarts before a new owner can set the
+gadget up. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).

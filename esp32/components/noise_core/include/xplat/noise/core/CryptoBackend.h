@@ -57,6 +57,13 @@ class CryptoBackend {
       ConstByteSpan suffix,
       ByteSpan digest32) noexcept = 0;
 
+  virtual Status HmacSha256(
+      ConstByteSpan /*key*/,
+      Span<const ConstByteSpan> /*inputs*/,
+      ByteSpan /*digest32*/) noexcept {
+    return Status::Unavailable();
+  }
+
   virtual Status HkdfSha256(
       ConstByteSpan salt,
       ConstByteSpan ikm,
@@ -70,6 +77,13 @@ class CryptoBackend {
       ConstByteSpan plaintext,
       ByteSpan ciphertextAndTagOut) noexcept = 0;
 
+  // `plaintextOut` may be disjoint from `ciphertextAndTag`, start at the same
+  // address (in place), or start before it and overlap it (the core does this
+  // when a caller decrypts msg2 into its own receive buffer). The core never
+  // passes an output that starts inside the ciphertext after its first byte.
+  // Software mbedtls GCM and PSA with caller-buffer copying support all three;
+  // PSA built with MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS (ESP-IDF) does not
+  // promise the overlapping cases, so such callers should keep msg2 separate.
   virtual Status Aes256GcmOpen(
       ConstByteSpan key32,
       ConstByteSpan nonce12,

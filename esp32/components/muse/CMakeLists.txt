@@ -266,6 +266,8 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "boards/board_seeed_xiao_s3_147.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORES3 OR CONFIG_MUSE_BOARD_M5STACK_CORES3LITE)
         list(APPEND srcs "boards/board_m5stack_cores3.c")
+    elseif(CONFIG_MUSE_BOARD_M5STACK_STACKCHAN)
+        list(APPEND srcs "boards/board_m5stack_stackchan.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORE2)
         list(APPEND srcs "boards/board_m5stack_core2.c")
     elseif(CONFIG_MUSE_BOARD_FNK0104B)
@@ -289,6 +291,7 @@ if(CONFIG_MUSE_ENABLED)
             "boards/board_wxm_wg1200.c"
             "wxm_boot_mgr.c"
             "wg1200_card_prompt.c"
+            "wg1200_station_gps.c"
             "wg1200_weather.c")
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_P4_LCD35)
         list(APPEND srcs "boards/board_waveshare_p4_lcd35.c")
@@ -303,6 +306,8 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "boards/board_waveshare_s3_lcd19.c")
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35)
         list(APPEND srcs "boards/board_waveshare_s3_lcd_35.c")
+    elseif(CONFIG_MUSE_BOARD_OPENGND_SKU01)
+        list(APPEND srcs "boards/board_opengnd_sku01.c")
     endif()
     if(CONFIG_MUSE_VIDEO OR CONFIG_MUSE_AVATAR_ANIMATIONS)
         list(APPEND srcs "muse_vdec.c")
@@ -374,7 +379,7 @@ set(muse_priv_requires
     muse_restart secure_random
     esp_timer esp_driver_usb_serial_jtag esp_psram nvs_flash esp_pm esp_event esp_netif
     bt esp-tls mbedtls esp_app_format esp_http_client network_proxy
-    noise_core minimp3 muse_vstream tinyh264 libvpx_vp8 muse_mirror muse_gadget_ble capabilities_registry
+    noise_core noise_device_key_auth minimp3 muse_vstream tinyh264 libvpx_vp8 muse_mirror muse_gadget_ble capabilities_registry
     esp_lcd esp_adc esp_driver_i2s esp_driver_ledc esp_driver_spi esp_driver_uart esp_wifi
     esp_driver_pcnt efuse bootloader_support app_update esp_partition esp_mm
     # The Sticky's microSD (CONFIG_MUSE_STICKY_SD). Requirements are resolved

@@ -16,17 +16,25 @@
 
 /*
  * main/owner_data.c on a fake 16 MB Muse table (partitions_muse.csv, every
- * partition 16 KB here) holding a previous owner's data: what an unpair or a
- * reset leaves on each build (tests/test_owner_data.py sets the build's
- * options in sdkconfig.h). The marks are looked up under the names the apps'
- * store and the offline queue read (STORE_NS/STORE_KEY, QUEUE_NS/QUEUE_KEY).
+ * partition 16 KB here) and NVS holding a previous owner's data: what an
+ * unpair or a reset leaves on each build (tests/test_owner_data.py sets the
+ * build's options in sdkconfig.h). The marks are looked up under the names the
+ * apps' store and the offline queue read (STORE_NS/STORE_KEY,
+ * QUEUE_NS/QUEUE_KEY). The WG1200's card prompt and station fix are written
+ * and read back through their own stores (wg1200_card_prompt.c,
+ * wg1200_station_gps.c), the Muse server, VM and token set by hand where
+ * muse_settings.c keeps them.
  */
 
 #include <assert.h>
+#include <math.h>
 #include <string.h>
 
+#include "muse_owner_keys.h"
 #include "owner_data.h"
 #include "owner_data_fakes.h"
+#include "wg1200_card_prompt.h"
+#include "wg1200_gps.h"
 
 #define SECTOR 4096u
 #define SIZE (4 * SECTOR)
@@ -54,7 +62,10 @@ static bool s_fail_stuck;              /* ... reports success but leaves the byt
 static bool s_task_fails;              /* xTaskCreate fails: a power cut before the erase, for the test */
 static const char *s_lookup_fails;     /* looking this partition up fails (no memory for the iterator) */
 static bool s_nvs_fails;               /* NVS writes fail */
-static unsigned s_tasks, s_apps_forgets, s_queue_forgets;
+static bool s_erase_fails;             /* NVS erases fail */
+static bool s_apps_mark_fails;         /* the apps' store can't record its mark */
+static bool s_files_mounted;           /* the avatar has "files" mounted */
+static unsigned s_tasks, s_apps_forgets, s_queue_forgets, s_weather_forgets;
 static void (*s_on_erase)(const char *label);
 
 static struct part *part(const char *label) {
@@ -112,19 +123,28 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t offset, siz
     return ESP_OK;
 }
 
-/* NVS: a few entries, each a namespace, a key and its value. */
+/* NVS: entries, each a namespace, a key and its value; s_room of them fit (fewer: a fuller NVS). */
+#define NVS_SLOTS 16
 static struct entry {
     char ns[16], key[16];
-    uint32_t value;
-    int width;   /* 1: u8, 4: u32 */
+    nvs_type_t type;
+    uint8_t value[WG1200_CARD_PROMPT_MAX + 1];
+    size_t len;
     bool used;
-} s_nvs[8];
+} s_nvs[NVS_SLOTS];
+static size_t s_room = NVS_SLOTS;
 static const char *s_open[64];   /* each handle's namespace */
 static int s_nopen;
 
+static size_t used(void) {
+    size_t n = 0;
+    for (size_t i = 0; i < NVS_SLOTS; i++) n += s_nvs[i].used;
+    return n;
+}
+
 esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out) {
     bool known = false;
-    for (size_t i = 0; i < 8; i++) known |= s_nvs[i].used && !strcmp(s_nvs[i].ns, ns);
+    for (size_t i = 0; i < NVS_SLOTS; i++) known |= s_nvs[i].used && !strcmp(s_nvs[i].ns, ns);
     if (mode == NVS_READONLY && !known) return ESP_ERR_NVS_NOT_FOUND;
     *out = s_nopen++ % 64;
     s_open[*out] = ns;
@@ -135,45 +155,70 @@ void nvs_close(nvs_handle_t h) { (void)h; }
 esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
 
 static struct entry *find(const char *ns, const char *key) {
-    for (size_t i = 0; i < 8; i++) {
+    for (size_t i = 0; i < NVS_SLOTS; i++) {
         if (s_nvs[i].used && !strcmp(s_nvs[i].ns, ns) && !strcmp(s_nvs[i].key, key)) return &s_nvs[i];
     }
     return NULL;
 }
 
-static esp_err_t set(nvs_handle_t h, const char *key, uint32_t value, int width) {
+static esp_err_t set(nvs_handle_t h, const char *key, nvs_type_t type, const void *value, size_t len) {
     if (s_nvs_fails) return ESP_FAIL;
+    assert(len <= sizeof(s_nvs[0].value));
+    if (used() >= s_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write takes an entry before the old one goes */
     struct entry *e = find(s_open[h], key);
-    for (size_t i = 0; !e && i < 8; i++) {
+    for (size_t i = 0; !e && i < NVS_SLOTS; i++) {
         if (!s_nvs[i].used) e = &s_nvs[i];
     }
     assert(e);
     snprintf(e->ns, sizeof(e->ns), "%s", s_open[h]);
     snprintf(e->key, sizeof(e->key), "%s", key);
-    e->value = value;
-    e->width = width;
+    e->type = type;
+    memcpy(e->value, value, len);
+    e->len = len;
     e->used = true;
     return ESP_OK;
 }
 
-static esp_err_t get(nvs_handle_t h, const char *key, uint32_t *out, int width) {
+static esp_err_t get(nvs_handle_t h, const char *key, nvs_type_t type, void *out, size_t *len) {
     struct entry *e = find(s_open[h], key);
     if (!e) return ESP_ERR_NVS_NOT_FOUND;
-    assert(e->width == width);   /* read back as it was written */
-    *out = e->value;
+    assert(e->type == type);   /* read back as it was written */
+    if (*len < e->len) return ESP_ERR_NVS_INVALID_LENGTH;
+    memcpy(out, e->value, e->len);
+    *len = e->len;
     return ESP_OK;
 }
 
-esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v) { return set(h, key, v, 1); }
-esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t v) { return set(h, key, v, 4); }
+esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v) { return set(h, key, NVS_TYPE_U8, &v, 1); }
+esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t v) { return set(h, key, NVS_TYPE_U32, &v, 4); }
 esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out) {
-    uint32_t v = 0;
-    esp_err_t err = get(h, key, &v, 1);
-    *out = (uint8_t)v;
-    return err;
+    size_t n = 1;
+    return get(h, key, NVS_TYPE_U8, out, &n);
 }
-esp_err_t nvs_get_u32(nvs_handle_t h, const char *key, uint32_t *out) { return get(h, key, out, 4); }
+esp_err_t nvs_get_u32(nvs_handle_t h, const char *key, uint32_t *out) {
+    size_t n = 4;
+    return get(h, key, NVS_TYPE_U32, out, &n);
+}
+esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *v) {
+    return set(h, key, NVS_TYPE_STR, v, strlen(v) + 1);
+}
+esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
+    return get(h, key, NVS_TYPE_STR, out, len);
+}
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len) {
+    return set(h, key, NVS_TYPE_BLOB, v, len);
+}
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
+    return get(h, key, NVS_TYPE_BLOB, out, len);
+}
+esp_err_t nvs_find_key(nvs_handle_t h, const char *key, nvs_type_t *out_type) {
+    struct entry *e = find(s_open[h], key);
+    if (!e) return ESP_ERR_NVS_NOT_FOUND;
+    if (out_type) *out_type = e->type;
+    return ESP_OK;
+}
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
+    if (s_erase_fails) return ESP_FAIL;
     struct entry *e = find(s_open[h], key);
     if (!e) return ESP_ERR_NVS_NOT_FOUND;
     e->used = false;
@@ -192,8 +237,10 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, unsigned stack, void
 void vTaskDelete(TaskHandle_t task) { (void)task; }
 void vTaskDelay(int ticks) { assert(ticks > 0); }   /* the rest of the system runs between sectors */
 
-void muse_apps_forget_all(void) { s_apps_forgets++; }
+bool muse_apps_forget_all(void) { s_apps_forgets++; return !s_apps_mark_fails; }
 bool mg_glue_queue_forget(const char *why) { assert(why); s_queue_forgets++; return true; }
+bool muse_avatar_files_mounted(void) { return s_files_mounted; }
+void wg1200_weather_forget_owner(void) { s_weather_forgets++; }
 
 /* ---- the previous owner's flash ---- */
 
@@ -203,6 +250,7 @@ static uint8_t s_before[NPARTS][SIZE];
 static void owned(void) {
     s_nopen = 0;
     memset(s_nvs, 0, sizeof(s_nvs));
+    s_room = NVS_SLOTS;
     for (size_t i = 0; i < NPARTS; i++) {
         for (size_t b = 0; b < SIZE; b++) s_parts[i].bytes[b] = (uint8_t)(i * 31 + b);
         if (owner_part(s_parts[i].p.label)) memset(s_parts[i].bytes + SIZE - SECTOR, 0xFF, SECTOR);
@@ -210,8 +258,9 @@ static void owned(void) {
         memcpy(s_before[i], s_parts[i].bytes, SIZE);
     }
     s_fail_label = s_lookup_fails = NULL;
-    s_fail_stuck = s_task_fails = s_table_8mb = s_nvs_fails = false;
-    s_tasks = s_apps_forgets = s_queue_forgets = 0;
+    s_fail_stuck = s_task_fails = s_table_8mb = s_nvs_fails = s_erase_fails = false;
+    s_apps_mark_fails = s_files_mounted = false;
+    s_tasks = s_apps_forgets = s_queue_forgets = s_weather_forgets = 0;
     s_on_erase = NULL;
 }
 
@@ -238,12 +287,53 @@ static void others_kept(void) {
 
 static bool apps_marked(void) {
     struct entry *e = find(STORE_NS, STORE_KEY);
-    return e && e->width == 1 && e->value;
+    return e && e->type == NVS_TYPE_U8 && e->value[0];
 }
 
 static uint32_t queue_marked(void) {
     struct entry *e = find(QUEUE_NS, QUEUE_KEY);
-    return e && e->width == 4 ? e->value : 0;
+    uint32_t to = 0;
+    if (e && e->type == NVS_TYPE_U32) memcpy(&to, e->value, sizeof(to));
+    return to;
+}
+
+/* ---- the previous owner's records beside the pairing ---- */
+
+static void put_str(const char *ns, const char *key, const char *value) {
+    nvs_handle_t h;
+    assert(nvs_open(ns, NVS_READWRITE, &h) == ESP_OK && nvs_set_str(h, key, value) == ESP_OK);
+}
+
+/* A WG1200 owner's custom card prompt, its station's fix and the day's rain, and a Muse server, VM and token
+ * set by hand (which a later Muse image reads, and whose token wins over a new pairing's account). */
+static void records(void) {
+    const char *answer = NULL;
+    assert(wg1200_card_prompt_command("card.prompt", "the last owner's card at {location}", &answer));
+    assert(answer && !strncmp(answer, "ok", 2));
+    assert(wg1200_gps_save(0x1234ABCDu, 37.9807, 23.7108));
+    nvs_handle_t h;
+    static const uint8_t rain[24] = {1};
+    assert(nvs_open(WG1200_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, WG1200_KEY_DAILY, rain, 24) == ESP_OK);
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_HOST, "other.example.com");
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_VM, "vm-b");
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_TOKEN, "tok-5");
+}
+
+static bool custom_prompt(void) {
+    char text[WG1200_CARD_PROMPT_MAX + 1];
+    wg1200_card_prompt_get(text, sizeof(text));
+    return strcmp(text, WG1200_CARD_PROMPT_DEFAULT) != 0;
+}
+
+/* What a boot restores: wg1200_weather.c sends this fix with every forecast swipe. */
+static bool station_fix(void) {
+    double lat = 0, lon = 0;
+    return wg1200_gps_load(&lat, &lon);
+}
+
+static bool hand_set_muse(void) {
+    return find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_HOST) || find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_VM) ||
+           find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_TOKEN);
 }
 
 #if CONFIG_MUSE_WASM_APPS
@@ -257,14 +347,14 @@ static uint32_t queue_marked(void) {
 #define QUEUE_RAW 1
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC && !CONFIG_MUSE_WASM_APPS
-#define FILES_LATER 1   /* the avatar may have files mounted: erased at the next boot */
+#define FILES_LIVE 1   /* the avatar mounts files: closed to it at once, erased once it can't be reading them */
 #else
-#define FILES_LATER 0
+#define FILES_LIVE 0
 #endif
 
-#if FILES_LATER
-static void files_busy(const char *label) {
-    assert(owner_data_files_busy() == !!strcmp(label, "mg_queue"));   /* until files are done */
+#if FILES_LIVE
+static void files_closed(const char *label) {
+    if (!strcmp(label, "files")) assert(owner_data_files_busy());   /* never read or mounted while they go */
 }
 #endif
 
@@ -279,36 +369,128 @@ static void expect_wiped(const char *label, bool raw) {
 
 static void a_reset_wipes_every_owner_partition(void) {
     owned();
+#if FILES_LIVE
+    s_on_erase = files_closed;
+#endif
     assert(owner_data_forget("BLE unpair"));
     assert(s_apps_forgets == (APPS_RAW ? 0 : 1));
     expect_wiped("apps", APPS_RAW);
-    expect_wiped("files", APPS_RAW && !FILES_LATER);
+    expect_wiped("files", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
     assert(s_queue_forgets == (QUEUE_RAW ? 0 : 1));
     others_kept();
-    assert(apps_marked() == (bool)FILES_LATER);   /* kept until files go too */
+    assert(!apps_marked());   /* gone with them, or never set here (the apps' store keeps its own) */
     assert(queue_marked() == (QUEUE_RAW ? 0 : SIZE));
+    /* The avatar's files stay closed to it until the next boot, which comes before a new owner. */
+    assert(owner_data_restart_owed() == (bool)FILES_LIVE);
+#if FILES_LIVE
+    assert(owner_data_files_busy());
+#endif
     printf("a reset wipes apps=%d files=%d mg_queue=%d, nothing else\n", blank("apps"), blank("files"),
            blank("mg_queue"));
-#if FILES_LATER
-    /* The next boot erases files before the avatar mounts them: it doesn't while they go. */
-    s_on_erase = files_busy;
-    owner_data_resume();
-    assert(blank("files") && !apps_marked() && !owner_data_files_busy());
-    others_kept();
-    printf("the next boot wipes files\n");
-    /* One that fails keeps them closed to the avatar for that boot, and the next boot tries again. */
+}
+
+/* The records an owner keeps in NVS beside the pairing go on every build, whatever wrote them, and nothing else
+ * there: a boot after the reset has no station fix to send, the prompt is the default and no hand-set token
+ * wins over the next owner's pairing. */
+static void the_last_owners_records_go(void) {
     owned();
-    owner_data_forget("BLE unpair");
+    records();
+    put_str(WG1200_NS, "region", "1");   /* the station's radio region: the hardware's, not the owner's */
+    assert(custom_prompt() && station_fix() && hand_set_muse());
+    assert(owner_data_forget("server unpair"));
+    assert(!custom_prompt() && !station_fix() && !hand_set_muse() && !find(WG1200_NS, WG1200_KEY_DAILY));
+    assert(find(WG1200_NS, "region"));
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    assert(s_weather_forgets == 1);   /* and the weather task's own copies */
+#endif
+    printf("the last owner's records go: card prompt, station fix, rain, hand-set Muse server, VM and token\n");
+}
+
+/* One NVS won't erase stops the reset, as an unrecorded mark does. */
+static void a_record_that_stays_stops_the_reset(void) {
+    owned();
+    records();
+    s_erase_fails = true;
+    assert(!owner_data_forget("BLE unpair") && !owner_data_short_of_room());
+    s_erase_fails = false;
+    printf("a record that stays stops the reset\n");
+}
+
+/* An NVS too full for one more entry still takes the wipe's marks: the records go first and make the room. */
+static void a_full_nvs_still_records_the_wipe(void) {
+    owned();
+    records();
+    s_room = used();
+    assert(owner_data_forget("BLE unpair"));
+    assert(!custom_prompt() && !station_fix() && !hand_set_muse());
+    expect_wiped("apps", APPS_RAW);
+    expect_wiped("mg_queue", QUEUE_RAW);
+    assert(queue_marked() == (QUEUE_RAW ? 0 : SIZE));
+    /* With nothing of the owner's to erase it can't, and says it's NVS that is full: the caller makes room. */
+    owned();
+    s_room = used();
+    assert(!owner_data_forget("BLE unpair") && owner_data_short_of_room());
+    printf("a full NVS still records the wipe\n");
+}
+
+/* A fix the station can't have reported is never kept: NaN, infinities, off the globe, the "no fix" 0,0. */
+static void a_fix_off_the_globe_is_never_kept(void) {
+    owned();
+    const double bad[][2] = {{NAN, 23.7}, {37.9, INFINITY}, {91.0, 0.5}, {10.0, -180.5}, {0.0, 0.0}};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        assert(!wg1200_gps_save(1, bad[i][0], bad[i][1]));
+    }
+    assert(!station_fix());
+    printf("a fix off the globe is never kept\n");
+}
+
+#if CONFIG_MUSE_WASM_APPS
+/* The apps' store's own mark, unrecorded, stops the reset too; its wipe still starts. */
+static void an_unrecorded_apps_mark_stops_the_reset(void) {
+    owned();
+    s_apps_mark_fails = true;
+    assert(!owner_data_forget("BLE unpair") && !owner_data_short_of_room());
+    assert(s_apps_forgets == 1);
+    s_apps_mark_fails = false;
+    printf("an unrecorded apps mark stops the reset\n");
+}
+#endif
+
+#if FILES_LIVE
+/* Files the avatar has mounted are closed to it at once and can't be erased under it: they stay marked for the
+ * next boot, and a restart is owed before a new owner. */
+static void mounted_files_close_at_once(void) {
+    owned();
+    s_files_mounted = true;
+    assert(owner_data_forget("BLE unpair"));
+    assert(owner_data_files_busy() && owner_data_restart_owed());
+    assert(kept("files") && part("files")->erases == 0 && blank("apps") && apps_marked());
+    /* The second forget once the old session is gone (finish_setup_reset): still nothing under the mount. */
+    assert(owner_data_forget("unpaired"));
+    assert(kept("files") && apps_marked() && owner_data_files_busy());
+    printf("mounted files close at once and stay marked for the next boot\n");
+}
+
+/* The next boot (its own process: nothing of the last run's RAM) erases them before the avatar mounts them,
+ * closed while they go, and opens them once they're blank and unmarked; one that fails keeps them closed until a
+ * boot finishes it. */
+static void the_next_boot_wipes_marked_files(void) {
+    owned();
+    nvs_handle_t h;
+    assert(nvs_open(STORE_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, STORE_KEY, 1) == ESP_OK);
     s_fail_label = "files";
     owner_data_resume();
     assert(!blank("files") && apps_marked() && owner_data_files_busy());
     s_fail_label = NULL;
+    s_on_erase = files_closed;
     owner_data_resume();
-    assert(blank("files") && !apps_marked() && !owner_data_files_busy());
-    printf("a failed files erase keeps them closed until a boot finishes it\n");
-#endif
+    assert(blank("files") && blank("apps") && !apps_marked() && !owner_data_files_busy());
+    assert(!owner_data_restart_owed());
+    others_kept();
+    printf("the next boot wipes marked files, closed until they're gone\n");
 }
+#endif
 
 #if APPS_RAW || QUEUE_RAW
 static void a_failed_erase_keeps_its_mark_for_the_next_boot(bool stuck) {
@@ -401,10 +583,10 @@ static void a_failed_lookup_is_not_an_absent_partition(void) {
 static void an_unrecorded_wipe_says_so(void) {
     owned();
     s_nvs_fails = true;
-    assert(!owner_data_forget("BLE unpair"));
+    assert(!owner_data_forget("BLE unpair") && !owner_data_short_of_room());   /* broken, not full */
     s_nvs_fails = false;
     expect_wiped("apps", APPS_RAW);
-    expect_wiped("files", APPS_RAW && !FILES_LATER);
+    expect_wiped("files", APPS_RAW);
     others_kept();
     printf("an unrecorded wipe is reported\n");
 }
@@ -423,7 +605,28 @@ int main(int argc, char **argv) {
         printf("ok\n");
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "mounted")) {   /* its own run: a forget closes files for the rest of it */
+#if FILES_LIVE
+        mounted_files_close_at_once();
+#endif
+        printf("ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "boot")) {   /* a boot with a wipe the last run marked */
+#if FILES_LIVE
+        the_next_boot_wipes_marked_files();
+#endif
+        printf("ok\n");
+        return 0;
+    }
     a_reset_wipes_every_owner_partition();
+    the_last_owners_records_go();
+    a_record_that_stays_stops_the_reset();
+    a_full_nvs_still_records_the_wipe();
+    a_fix_off_the_globe_is_never_kept();
+#if CONFIG_MUSE_WASM_APPS
+    an_unrecorded_apps_mark_stops_the_reset();
+#endif
 #if APPS_RAW || QUEUE_RAW
     a_failed_erase_keeps_its_mark_for_the_next_boot(false);
     a_failed_erase_keeps_its_mark_for_the_next_boot(true);

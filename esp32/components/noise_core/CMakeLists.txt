@@ -14,7 +14,9 @@
 
 set(srcs
     "src/ClientSession.cpp"
+    "src/DeviceAuthInitiator.cpp"
     "src/InitiatorHandshake.cpp"
+    "src/PrivateAuth.cpp"
     "src/PsaCryptoBackend.cpp"
     "src/ServiceCodec.cpp"
     "src/Status.cpp"

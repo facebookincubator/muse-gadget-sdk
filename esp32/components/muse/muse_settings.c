@@ -30,11 +30,12 @@
 #endif
 
 #include "muse_link.h"
+#include "muse_owner_keys.h"
 #include "muse_server_hosts.h"
 
 static const char *TAG = "muse_settings";
 
-#define NS "muse"
+#define NS MUSE_SETTINGS_NS
 #define DEFAULT_HOST "hatch.metaaivm.com"
 #define TEXT_SIZE_KEY "text_sz5"     /* MUSE_TEXT_*; "text_size" had three */
 #define TEXT_SIZE_UNSET 0xff
@@ -217,13 +218,13 @@ esp_err_t muse_settings_init(void)
 #endif
     load_str("ssid", s.ssid, sizeof(s.ssid));
     load_str("pass", s.pass, sizeof(s.pass));
-    load_str("host", s.host, sizeof(s.host));
+    load_str(MUSE_SETTINGS_KEY_HOST, s.host, sizeof(s.host));
     if (!muse_server_noise_allowed(s.host)) {
         /* Saved by firmware that allowed it: this build uses the default. */
         strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
     }
-    load_str("vm", s.vm, sizeof(s.vm));
-    load_str("token", s.token, sizeof(s.token));
+    load_str(MUSE_SETTINGS_KEY_VM, s.vm, sizeof(s.vm));
+    load_str(MUSE_SETTINGS_KEY_TOKEN, s.token, sizeof(s.token));
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
@@ -360,9 +361,9 @@ bool muse_settings_forget_server(void)
     nvs_handle_t h;
     bool ok = nvs_open(NS, NVS_READWRITE, &h) == ESP_OK;
     if (ok) {
-        bool host = forget_erased(nvs_erase_key(h, "host"));
-        bool vm = forget_erased(nvs_erase_key(h, "vm"));
-        bool token = forget_erased(nvs_erase_key(h, "token"));
+        bool host = forget_erased(nvs_erase_key(h, MUSE_SETTINGS_KEY_HOST));
+        bool vm = forget_erased(nvs_erase_key(h, MUSE_SETTINGS_KEY_VM));
+        bool token = forget_erased(nvs_erase_key(h, MUSE_SETTINGS_KEY_TOKEN));
         ok = host && vm && token;
         ok = nvs_commit(h) == ESP_OK && ok;
         nvs_close(h);
@@ -638,7 +639,7 @@ bool muse_settings_set_hatch_host(const char *host)
     }
     LOCKED({
         strlcpy(s.host, host && host[0] ? host : DEFAULT_HOST, sizeof(s.host));
-        save_str("host", s.host);
+        save_str(MUSE_SETTINGS_KEY_HOST, s.host);
     });
     notify(MUSE_SETTING_HATCH);
     return true;
@@ -648,7 +649,7 @@ void muse_settings_set_hatch_vm(const char *vm)
 {
     LOCKED({
         strlcpy(s.vm, vm ? vm : "", sizeof(s.vm));
-        save_str("vm", s.vm);
+        save_str(MUSE_SETTINGS_KEY_VM, s.vm);
     });
     notify(MUSE_SETTING_HATCH);
 }
@@ -664,7 +665,7 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
         } else {
             memcpy(s.token + have, token, add);
             s.token[have + add] = '\0';
-            save_str("token", s.token);
+            save_str(MUSE_SETTINGS_KEY_TOKEN, s.token);
         }
     });
     if (err == ESP_OK) {

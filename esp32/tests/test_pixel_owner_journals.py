@@ -161,6 +161,7 @@ class PixelOwnerJournals(unittest.TestCase):
             '-include', str(cls.stage / 'sdkconfig.h'), '-I', str(cls.stage),
             '-I', str(ROOT / 'tests/link_fakes'), '-I', str(ROOT / 'main'), '-I', str(MUSE),
             str(cls.stage / 'test.c'), str(ROOT / 'main/config_store.c'),
+            str(ROOT / 'main/device_key.c'), str(ROOT / 'tests/link_fakes/cJSON.c'),   # the stored device key's encoding
             str(MUSE / 'muse_pixel_art.c'), '-o', str(cls.exe),
         ], capture_output=True, text=True)
         if built.returncode:

@@ -632,7 +632,9 @@ BUTTON_FAKES = r'''
 #pragma once
 #include <stdint.h>
 #define CONFIG_HOMEHUB_BUTTON_GPIO 0
+#ifndef CONFIG_HOMEHUB_VOICE
 #define CONFIG_HOMEHUB_VOICE 0
+#endif
 typedef int esp_err_t;
 #define ESP_OK 0
 typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en, intr_type; } gpio_config_t;
@@ -766,6 +768,95 @@ class PairingFreshPress(unittest.TestCase):
     def test_link_button_reports_when_its_short_press_began_and_a_prompt_takes_its_press(self):
         result = subprocess.run([str(self.out / "button")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+# A screenless BLE audio board's button (CONFIG_MUSE_GADGET_BLE_AUDIO without the Muse UI, a voice board's talk
+# key): the GPIO's own down edge is the gadget's key press that opens a client's start_mic (mg_ble_press).
+BLE_BUTTON_HARNESS = r'''
+#include <assert.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "fakes.h"
+#include "stack_monitor.h"
+static int64_t clock_us, end_us, down_from_us, down_to_us;
+static jmp_buf done;
+int64_t esp_timer_get_time(void) { return clock_us; }
+int gpio_get_level(int gpio) { (void)gpio; return clock_us >= down_from_us && clock_us < down_to_us ? 0 : 1; }
+void vTaskDelay(int ticks) { clock_us += (int64_t)ticks * 1000; if (clock_us >= end_us) longjmp(done, 1); }
+void stack_monitor_poll(stack_monitor_t *s) { (void)s; }
+/* mg_ble.h: each press it's told of */
+static int presses, talks, longs;
+static uint8_t press_src;
+static int64_t press_at_us;
+void mg_ble_press(uint8_t src) { presses++; press_src = src; press_at_us = clock_us; }
+#include "button.c"
+static bool on_talk(bool down) { talks += down; return true; }
+static void on_long(void) { longs++; }
+static void on_tap(void) {}
+/* The button down from `from` to `to` (ms; equal: never), polled until `end`. */
+static void run(int64_t from, int64_t to, int64_t end) {
+    presses = talks = longs = 0;
+    press_src = MG_PRESS_SRC_NONE;
+    press_at_us = -1;
+    down_from_us = from * 1000; down_to_us = to * 1000; clock_us = 0; end_us = end * 1000;
+    if (!setjmp(done)) button_task(NULL);
+}
+static bool at_edge(int64_t from) { return press_at_us >= from * 1000 && press_at_us < (from + POLL_MS) * 1000; }
+int main(void) {
+    s_short_press_cb = on_tap; s_double_press_cb = on_tap; s_long_press_cb = on_long;
+    /* Never pressed: no press. */
+    run(0, 0, 3000);
+    assert(presses == 0);
+    /* A tap: one press, at its down edge, the gadget's own key (a physical source start_mic counts). */
+    run(1010, 1150, 3000);
+    assert(presses == 1 && at_edge(1010));
+    assert(press_src == MG_PRESS_SRC_KEY && mg_press_src_physical(press_src));
+    /* Held past 5 s (the setup reset): the one press, at its edge; none while held or at the release. */
+    run(1010, 7010, 8000);
+    assert(presses == 1 && at_edge(1010) && longs == 1);
+    /* The talk key (the voice's press callback takes it, no tap or hold): still the gadget's press. */
+    button_set_press_cb(on_talk);
+    run(1010, 2010, 3000);
+    assert(presses == 1 && at_edge(1010) && talks == 1);
+    puts("ok");
+    return 0;
+}
+'''
+
+
+class AScreenlessBoardsKeyOpensStartMic(unittest.TestCase):
+    """On a screenless BLE audio board nothing else tells mg_ble of a press, so a proven start_mic was answered
+    press_required forever on a release image: main/button.c's real GPIO edge is that press (as muse_glue's press hook
+    is on Muse boards), once per press, and only an edge of the button itself."""
+
+    def test_the_buttons_own_press_edge(self):
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or not shutil.which(cc[0]):
+            self.skipTest("C compiler unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            inc = out / "inc"
+            for name in ("driver/gpio.h", "freertos/FreeRTOS.h", "freertos/task.h", "esp_log.h", "esp_timer.h",
+                         "muse_bootguard.h", "muse_local_press.h"):
+                (inc / name).parent.mkdir(parents=True, exist_ok=True)
+                (inc / name).write_text('#include "fakes.h"\n')
+            (inc / "sdkconfig.h").write_text("#pragma once\n#define CONFIG_MUSE_GADGET_BLE_AUDIO 1\n"
+                                             "#define CONFIG_MUSE_ENABLED 0\n#include \"fakes.h\"\n")
+            (inc / "mg_ble.h").write_text("#pragma once\n#include <stdint.h>\nvoid mg_ble_press(uint8_t src);\n")
+            (inc / "fakes.h").write_text(BUTTON_FAKES)
+            (out / "h.c").write_text(BLE_BUTTON_HARNESS)
+            # The fakes first (mg_ble.h), then button.c's own directory and the real mg_press_src.h.
+            r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                "-Wno-unused-parameter", "-g", "-fsanitize=address,undefined",
+                                "-DCONFIG_HOMEHUB_VOICE=1", "-I", str(inc), "-I", str(ROOT / "main"),
+                                "-I", str(ROOT / "components/muse_gadget_ble/include"), str(out / "h.c"),
+                                "-o", str(out / "h")], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(out / "h")], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout.strip(), "ok")
 
 
 if __name__ == "__main__":

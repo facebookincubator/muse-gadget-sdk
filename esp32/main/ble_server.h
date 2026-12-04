@@ -22,6 +22,10 @@
 #include "sdkconfig.h"
 #include "network_proxy.h"
 
+#include "device_key.h"
+
+// device_key is NULL when provision_v2 carried no device key fields; the
+// callee must not keep the pointer.
 typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *access_token,
                                  const char *refresh_token,
@@ -32,8 +36,11 @@ typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *api_url_v2,
                                  const char *noise_host,
                                  const network_proxy_config_t *proxy,
+                                 const device_key_binding_t *device_key,
                                  uint32_t session_generation);
-typedef void (*ble_ota_cb)(const char *url, bool force);
+// The worker must recheck this originating confirmed/provisioning generation
+// after taking the operation gate; never resolve it to the current BLE client.
+typedef void (*ble_ota_cb)(const char *url, bool force, uint32_t session_generation);
 typedef void (*ble_simple_cb)(void);
 
 typedef struct {

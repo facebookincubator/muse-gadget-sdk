@@ -36,6 +36,11 @@ code under a host harness:
 
 The first two are run by tests/test_link_vm_api.py and this module; the third by
 tests/test_link_noise_session.py.
+
+A device with a device key is also bound to one VM: it connects to the
+fetch_vms entry for its bound vm_id or to nothing. link_vm_connect_harness.c
+runs that selection (vm_find_bound); tests/test_link_transport_contract.py pins
+the app wiring.
 """
 
 from __future__ import annotations

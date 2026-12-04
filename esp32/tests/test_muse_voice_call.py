@@ -704,6 +704,7 @@ class VoiceCallWiring(unittest.TestCase):
         require_cjson(JSON_SRC)
         inc = ['-I', str(FAKES / 'session'), '-I', str(FAKES), '-I', str(JSON_SRC), '-I', str(TESTS / 'link_fakes'),
                '-I', str(TESTS), '-I', str(MUSE), '-I', str(ROOT / 'components/noise_core/include'),
+               '-I', str(ROOT / 'components/noise_device_key_auth/include'),
                '-I', str(ROOT / 'components/minimp3/include')]
         command = [*CXX, '-std=gnu++17', *WARN, *([] if calls else ['-DMUSE_TEST_CALLS_OFF']), *inc,
                    '-include', str(TESTS / 'host_compat.h'), *extra, str(MUSE / 'muse_chat_session.cpp')]

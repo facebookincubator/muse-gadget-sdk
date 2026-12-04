@@ -58,7 +58,9 @@ class NodeIdHarnessTest(unittest.TestCase):
                  "-I", str(ROOT / "tests/identity_fakes"), "-I", str(ROOT / "tests/link_fakes"),
                  "-I", str(ROOT / "main"),
                  str(ROOT / "tests/link_node_id_harness.c"), str(ROOT / "main/identity.c"),
-                 str(ROOT / "main/config_store.c"), "-o", str(binary)],
+                 str(ROOT / "main/config_store.c"), str(ROOT / "main/device_key.c"),
+                 str(ROOT / "tests/link_fakes/cJSON.c"),
+                 "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(binary)], capture_output=True, text=True)

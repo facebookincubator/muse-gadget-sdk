@@ -217,6 +217,48 @@ class LinkEncryptedPairingContractTest(unittest.TestCase):
         self.assertLess(scan.index("link_pairing_session_generation()"),
                         scan.index("link_pairing_session_confirmed()"))
         self.assertNotIn("ble_server_send_chunked(json)", scan)
+    def test_provision_v2_device_key_is_validated_before_setup_starts(self) -> None:
+        ble = BLE_SERVER_C.read_text()
+        dispatch = _function_body(ble, "static void dispatch_command_ex(")
+        worker = _function_body(ble, "static void provision_task(")
+        block = dispatch[
+            dispatch.index('decrypted && strcmp(act, "provision_v2") == 0') :
+            dispatch.index('} else if (strcmp(act, "get_device_info") == 0)')
+        ]
+
+        # device_key, device_key_id, vm_id and vm_kind are all-or-none; the
+        # parser and its malformed cases run in device_key_harness.c.
+        self.assertIn("device_key_parse_provision(root, &a->device_key)", block)
+        invalid = _function_body(block, "if (device_key_fields == DEVICE_KEY_FIELDS_INVALID)")
+        self.assertIn('ble_server_send_status("error_invalid_device_key")', invalid)
+        self.assertIn("return;", invalid)
+        self.assertLess(block.index("device_key_fields == DEVICE_KEY_FIELDS_INVALID"),
+                        block.index("link_pairing_mark_provisioning_active()"))
+        self.assertLess(block.index("device_key_fields == DEVICE_KEY_FIELDS_INVALID"),
+                        block.index("helper_task_create(provision_task"))
+        self.assertIn("a->has_device_key = device_key_fields == DEVICE_KEY_FIELDS_VALID",
+                      block)
+        # No copy of the key on the BLE host stack; the worker's copy is wiped
+        # on every exit, like the token strings.
+        self.assertNotIn("device_key_binding_t device_key;", block)
+        # The OTA URL copy failing, a token copy failing, and the task not starting.
+        self.assertEqual(
+            block.count("mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key))"), 3)
+        self.assertIn("a->has_device_key ? &a->device_key : NULL", worker)
+        self.assertIn("mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key))",
+                      worker)
+        self.assertNotIn("error_invalid_device_key",
+                         _function_body(ble, "static bool plaintext_status_allowed("))
+
+    def test_device_key_material_is_never_logged(self) -> None:
+        for path in (APP_C, BLE_SERVER_C, ROOT / "main" / "config_store.c",
+                     ROOT / "main" / "device_key.c"):
+            for call in re.findall(r"ESP_LOG[EWIDV]\((.*?)\);", path.read_text(), re.S):
+                self.assertIsNone(
+                    re.search(r"->key(_id)?\b|key(_id)?_b64|valuestring", call),
+                    msg=f"{path.name} logs key material: {call}",
+                )
+
 
 
 if __name__ == "__main__":

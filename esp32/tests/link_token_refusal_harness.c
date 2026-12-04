@@ -30,6 +30,8 @@
 #include <string.h>
 
 #include "config_store.h"
+#include "setup_boot.h"
+#include "vm_connect.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "vm_api.h"
@@ -287,6 +289,10 @@ static uint8_t s_vm_auth_refusals = 0;
 static bool s_vm_auth_refresh_pending = false;
 static atomic_bool s_setup_reset_pending;
 static atomic_bool s_unpair_pending;
+static atomic_bool s_token_revoked_reset_pending;
+static atomic_bool s_ota_pending_verify;
+static int64_t s_bound_vm_retry_at_us = 0;
+static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
 static const char *s_setup_stage = "idle";
 
@@ -306,13 +312,19 @@ static bool forget_owner_links(void) { s_owner_forgets++; return true; }
 static int s_owner_wipes;
 static bool s_wipe_asked_paired;       /* the first since the counters were reset: the pairing still there */
 static bool s_wipe_after_disconnect;   /* the last: the old session gone */
-static bool s_wipe_unrecorded;         /* its NVS mark can't be written */
+static bool s_wipe_unrecorded;         /* its NVS mark can't be written (NVS broken) */
+static bool s_wipe_needs_room;         /* NVS full until the pairing's credentials free their entries */
+static bool s_wipe_full;               /* NVS full whatever goes */
 static bool owner_data_forget(const char *why) {
     (void)why;
     if (!s_owner_wipes++) s_wipe_asked_paired = has("refresh_token");
     s_wipe_after_disconnect = s_disconnects > 0;
-    return !s_wipe_unrecorded;
+    return !s_wipe_unrecorded && !s_wipe_full && !(s_wipe_needs_room && has("refresh_token"));
 }
+static bool owner_data_short_of_room(void) { return s_wipe_full || (s_wipe_needs_room && has("refresh_token")); }
+// The avatar had the last owner's files mounted at the wipe: they go at the next boot (owner_data.h).
+static bool s_restart_owed;
+static bool owner_data_restart_owed(void) { return s_restart_owed; }
 static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false; }
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
@@ -336,6 +348,7 @@ static void app_tick(void) {
 
 static bool s_boot_setup_complete, s_boot_provisioned;
 static void boot(void) {
+    CHECK(config_resume_owner_reset(), "boot owner-reset resume");
     s_vm_auth_refusals = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_last_vm_auth_refresh_attempt_us = 0;
@@ -343,6 +356,7 @@ static void boot(void) {
     s_vm_auth_refresh_pending = false;
     atomic_store(&s_setup_reset_pending, false);
     atomic_store(&s_unpair_pending, false);
+    atomic_store(&s_token_revoked_reset_pending, false);
     s_base_url[0] = s_noise_host[0] = '\0';
 #include "app_boot_setup.inc"
     s_boot_setup_complete = setup_complete;
@@ -369,6 +383,7 @@ static void reset_counters(void) {
 
 static void paired_device(void) {
     memset(s_nvs, 0, sizeof(s_nvs));
+    CHECK(config_resume_owner_reset(), "fresh device boot");
     nvs_put("ssid", "home");
     nvs_put("password", "wifi-secret");
     nvs_put("wifi_channel", "6");
@@ -432,8 +447,9 @@ static void revoked_refresh_unpairs_but_keeps_wifi(void) {
     CHECK(s_refreshes == 1, "refresh not attempted");
     expect_pairing_gone("refresh revoked");
     expect_wifi_kept("refresh revoked");
-    CHECK(atomic_load(&s_unpair_pending), "unpair not handed to the app task");
-    CHECK(!atomic_load(&s_setup_reset_pending), "a revoked token asked for a factory reset");
+    CHECK(atomic_load(&s_token_revoked_reset_pending), "unpair not handed to the app task");
+    CHECK(!atomic_load(&s_setup_reset_pending) && !atomic_load(&s_unpair_pending),
+          "a revoked token asked for a factory reset or an owner unpair");
     CHECK(!strcmp(s_status, "auth_failed"), "status=%s", s_status);
     CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "a revoked token's unpair kept the owner's apps and files");
 
@@ -480,7 +496,7 @@ static void revoked_mint_unpairs_but_keeps_wifi(void) {
     CHECK(s_mints == 1 && !has("access_token") && !has("setup_complete"),
           "revoked mint source kept");
     expect_wifi_kept("mint revoked");
-    CHECK(atomic_load(&s_unpair_pending), "unpair not handed to the app task");
+    CHECK(atomic_load(&s_token_revoked_reset_pending), "unpair not handed to the app task");
 
     // A legacy auth_token is migrated the same way.
     paired_device();
@@ -490,7 +506,7 @@ static void revoked_mint_unpairs_but_keeps_wifi(void) {
     CHECK(!ensure_access_token_ready_with_gate_held(false, true), "mint reported ok");
     CHECK(!has("auth_token") && !has("setup_complete"), "revoked legacy token kept");
     expect_wifi_kept("legacy mint revoked");
-    CHECK(atomic_load(&s_unpair_pending), "unpair not handed to the app task");
+    CHECK(atomic_load(&s_token_revoked_reset_pending), "unpair not handed to the app task");
 }
 
 // A 403 on the refresh does not prove the credential is dead: keep everything
@@ -504,8 +520,8 @@ static void refused_refresh_keeps_everything_and_backs_off(void) {
     CHECK(s_refreshes == 1, "refresh not attempted");
     expect_pairing_kept("refresh refused");
     expect_wifi_kept("refresh refused");
-    CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_setup_reset_pending),
-          "a 403 asked for a reset");
+    CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_setup_reset_pending)
+          && !atomic_load(&s_token_revoked_reset_pending), "a 403 asked for a reset");
     CHECK(s_vm_auth_refusals == 1, "refusal not counted for backoff");
     app_tick();
     CHECK(s_restarts == 0 && s_disconnects == 0, "a 403 reset the device");
@@ -545,7 +561,7 @@ static void transient_failures_change_nothing(void) {
     CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) == VM_API_ERR_AUTH, "fetch rc");
     CHECK(s_refreshes == 1, "refresh not attempted");
     CHECK(s_vm_auth_refusals == 0, "a 5xx counted as a refusal");
-    CHECK(!atomic_load(&s_unpair_pending), "a 5xx asked for an unpair");
+    CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_token_revoked_reset_pending), "a 5xx asked for an unpair");
     expect_pairing_kept("refresh network failure");
     expect_wifi_kept("refresh network failure");
 
@@ -558,7 +574,7 @@ static void transient_failures_change_nothing(void) {
         int before = s_refreshes;
         CHECK(ensure_access_token_ready_with_gate_held(false, true), "stale token not kept");
         CHECK(s_refreshes == before + 1, "proactive refresh not attempted");
-        CHECK(!atomic_load(&s_unpair_pending), "proactive refresh asked for an unpair");
+        CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_token_revoked_reset_pending), "proactive refresh asked for an unpair");
         expect_pairing_kept("proactive refresh refused");
     }
 }
@@ -570,7 +586,7 @@ static void refused_mint_keeps_its_token_and_backs_off(void) {
     CHECK(!ensure_access_token_ready_with_gate_held(false, true), "mint reported ok");
     CHECK(s_mints == 1 && has("access_token") && has("setup_complete"),
           "a 403 mint erased its source token");
-    CHECK(!atomic_load(&s_unpair_pending), "a 403 mint asked for an unpair");
+    CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_token_revoked_reset_pending), "a 403 mint asked for an unpair");
     // The heartbeat calls back within seconds: no new mint until the backoff ends.
     s_now += 5 * 1000000LL;
     CHECK(!ensure_access_token_ready_with_gate_held(false, true), "backoff");
@@ -678,6 +694,55 @@ static void link_heartbeat_retries_a_disconnected_pairing(void) {
 #endif
 }
 
+// The device key and its VM binding: an owner unpair or factory reset clears
+// them; a revoked token, an unauthenticated server signal, never does.
+static void put_device_key(void) {
+    device_key_binding_t binding;
+    memset(&binding, 0x11, sizeof(binding));
+    snprintf(binding.vm_id, sizeof(binding.vm_id), "%s", "vm-1");
+    binding.vm_kind = DEVICE_VM_KIND_ATTESTED;
+    snprintf(binding.vm_kind_name, sizeof(binding.vm_kind_name), "%s", "attested");
+    CHECK(config_set_device_key(&binding), "device key fixture");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "device key fixture");
+}
+
+static void device_key_follows_only_owner_resets(void) {
+    paired_device();
+    put_device_key();
+    s_fetch_rc = VM_API_ERR_AUTH;
+    s_refresh_rc = VM_API_ERR_REVOKED;
+    vm_info_t vms[1];
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) == VM_API_ERR_AUTH, "fetch rc");
+    app_tick();
+    expect_pairing_gone("revoked token with a device key");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT,
+          "a revoked token erased the device key");
+
+    paired_device();
+    put_device_key();
+    on_unpair();
+    expect_wifi_kept("BLE unpair with a device key");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT,
+          "BLE unpair kept the device key");
+
+    paired_device();
+    put_device_key();
+    on_button_long_press();
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT,
+          "factory reset kept the device key");
+
+    // Boot cleanup is housekeeping, not an owner reset.
+    paired_device();
+    put_device_key();
+    CHECK(config_erase_key("ssid"), "fixture");
+    CHECK(config_erase_key("setup_complete"), "fixture");
+    reset_counters();
+    boot();
+    CHECK(!s_boot_provisioned, "partial setup kept");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT,
+          "boot cleanup erased the device key");
+}
+
 static void explicit_unpairs_keep_wifi(void) {
     paired_device();
     on_unpair();
@@ -697,13 +762,44 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
 
-    // A wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
+    // NVS too full for the wipe's mark: the pairing's credentials go first, and the unpair goes ahead.
+    paired_device();
+    s_wipe_needs_room = true;
+    on_unpair();
+    s_wipe_needs_room = false;
+    CHECK(s_finished_resets == 1 && s_owner_forgets == 1, "a full NVS stopped the unpair");
+    expect_pairing_gone("full NVS");
+    expect_wifi_kept("full NVS");
+
+    // A full NVS that still can't take the mark stops the unpair, and the setup marker stays: the next boot finishes
+    // it as an unpair cut short, with the wipe.
+    paired_device();
+    s_wipe_full = true;
+    on_unpair();
+    s_wipe_full = false;
+    CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "a full NVS's unrecorded wipe let the unpair go ahead");
+    CHECK(has("setup_complete") && !has("refresh_token"), "a full NVS left no unpair for boot to finish");
+    int wipes = s_owner_wipes;
+    boot();
+    CHECK(!s_boot_setup_complete && !has("setup_complete") && s_owner_wipes > wipes,
+          "boot didn't finish the unpair with the wipe");
+
+    // Any other wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
     paired_device();
     s_wipe_unrecorded = true;
     on_unpair();
     s_wipe_unrecorded = false;
     CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "an unrecorded wipe let the unpair go ahead");
     expect_pairing_kept("unrecorded wipe");
+
+    // Files the avatar still had mounted go at the next boot: the gadget restarts before a new owner sets it up.
+    paired_device();
+    s_restart_owed = true;
+    on_unpair();
+    s_restart_owed = false;
+    CHECK(s_finished_resets == 1 && s_restarts == 1 && s_windows_opened == 0,
+          "BLE unpair took a new owner with the last one's files still mounted");
+    expect_pairing_gone("restart owed");
 
     // device.unpair clears before acknowledging, through the same helper.
     paired_device();
@@ -755,9 +851,11 @@ static void user_factory_reset_forgets_wifi(void) {
     // A factory reset queued beside an unpair wins.
     paired_device();
     atomic_store(&s_unpair_pending, true);
+    atomic_store(&s_token_revoked_reset_pending, true);
     atomic_store(&s_setup_reset_pending, true);
     app_tick();
-    CHECK(s_restarts == 1 && !atomic_load(&s_unpair_pending), "both resets ran");
+    CHECK(s_restarts == 1 && !atomic_load(&s_unpair_pending)
+          && !atomic_load(&s_token_revoked_reset_pending), "both resets ran");
     expect_wifi_gone("factory reset beside an unpair");
 
     // After it, the device boots unprovisioned.
@@ -832,7 +930,7 @@ static void revoked_mint_while_pairing_leaves_cleanup_to_setup_failure(void) {
     s_mint_rc = VM_API_ERR_REVOKED;
     s_setup_stage = "auth";
     CHECK(!accept_pairing_credentials("sdk-token", NULL, "user2"), "mint refused");
-    CHECK(!atomic_load(&s_unpair_pending), "pairing session asked for an unpair");
+    CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_token_revoked_reset_pending), "pairing session asked for an unpair");
     CHECK(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI), "setup failure");
     expect_wifi_kept("refused mint while pairing");
 }
@@ -855,6 +953,7 @@ int main(void) {
     link_heartbeat_retries_a_disconnected_pairing();
     explicit_unpairs_keep_wifi();
     user_factory_reset_forgets_wifi();
+    device_key_follows_only_owner_resets();
     reboot_handles_each_state();
     revoked_mint_while_pairing_leaves_cleanup_to_setup_failure();
     puts("token refusal harness: PASS");

@@ -35,6 +35,19 @@ typedef enum {
     LED_STATE_WS_DISCONNECTED,
     LED_STATE_UNPAIRED,
     LED_STATE_ERROR,
+    // Device-key session failures (none erases the key; the device keeps retrying).
+    // The VM does not know the key (close 4404) or revoked it (4410): re-pair.
+    LED_STATE_DEVICE_RELINK_NEEDED,
+    // The VM's device store is locked until the owner unlocks it (4423).
+    LED_STATE_DEVICE_WAITING_UNLOCK,
+    // The VM refused the device session (4403).
+    LED_STATE_DEVICE_REJECTED,
+    // The VM's auth service is unavailable (4503).
+    LED_STATE_DEVICE_AUTH_UNAVAILABLE,
+    // The VM could not prove it holds the device key.
+    LED_STATE_VM_PROOF_MISMATCH,
+    // The VM's attestation did not verify.
+    LED_STATE_ATTESTATION_FAILED,
 } led_state_t;
 
 bool led_status_init(void);
