@@ -216,6 +216,8 @@ typedef struct {
     size_t stall_at;
     bool trickles;          /* a byte every TRICKLE_US */
     int64_t overshoot_us;   /* how far past its timeout a trickled read runs (bytes inside one TLS record) */
+    size_t pause_at;        /* the body pauses after this many bytes ... */
+    int64_t pause_us;       /* ... for this long, then carries on */
 } answer_t;
 #define TRICKLE_US (9 * 1000000LL)
 #define MAX_ANSWERS 8
@@ -242,6 +244,7 @@ struct fake_esp_http_client {
      * across a close as ESP-IDF keeps them. */
     const char *cached;
     size_t cached_len;
+    int64_t paused_us;   /* how long the pause has lasted */
 };
 
 static void http_event(esp_http_client_handle_t c, esp_http_client_event_id_t id, const void *data, int len) {
@@ -331,6 +334,16 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
     }
     while (got < len && c->sent < IMAGE_BYTES) {
         int64_t wait_us = (int64_t)c->timeout_ms * 1000;
+        if (a->pause_us && c->sent == a->pause_at && c->paused_us < a->pause_us) {
+            int64_t rest = a->pause_us - c->paused_us;
+            if (wait_us <= rest) {   /* this read times out in the pause */
+                now_us += wait_us;
+                c->paused_us += wait_us;
+                return got ? got : -ESP_ERR_HTTP_EAGAIN;
+            }
+            now_us += rest;          /* the bytes come back inside this read */
+            c->paused_us = a->pause_us;
+        }
         if ((a->stalls && c->sent >= a->stall_at) || (a->trickles && wait_us < TRICKLE_US)) {
             now_us += wait_us + (a->trickles ? a->overshoot_us : 0);
             return got ? got : -ESP_ERR_HTTP_EAGAIN;
@@ -338,6 +351,9 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
         size_t n = IMAGE_BYTES - c->sent;
         if ((size_t)(len - got) < n) n = (size_t)(len - got);
         if (a->stalls && a->stall_at - c->sent < n) n = a->stall_at - c->sent;
+        if (a->pause_us && c->paused_us < a->pause_us && c->sent < a->pause_at && a->pause_at - c->sent < n) {
+            n = a->pause_at - c->sent;
+        }
         if (a->trickles) {
             now_us += TRICKLE_US;
             n = 1;
@@ -597,6 +613,34 @@ static void check_esp_https_ota_parity(void) {
     assert(run(expected_url, false) == OTA_RESULT_REFUSED);
     assert(strcmp(last_detail, "refused: built for another chip revision") == 0 && begins == 0);
     revision_fails = false;
+}
+
+/* A pause in the body: given up once no bytes have come for 30 s, counted
+ * from the bytes themselves, not from when a read returned them; a shorter
+ * pause installs. */
+static void check_pauses(void) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    make_own_image();
+    /* 1000 bytes, then 35 s of nothing, then the rest: a read that returned
+     * those bytes on a timeout doesn't restart the 30 s. */
+    serve((answer_t){ .status = 200, .pause_at = 1000, .pause_us = 35 * 1000000LL });
+    int64_t start = now_us;
+    assert(run(expected_url, false) == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "download stalled: no data for 30 s") == 0);
+    assert(begins == 1 && aborts == 1 && boots == 0 && reboots == 0);
+    assert(now_us - start <= 31 * 1000000LL);
+    serve((answer_t){ .status = 200, .pause_at = 1000, .pause_us = 25 * 1000000LL });
+    assert(run(expected_url, false) == OTA_RESULT_APPLIED);
+    /* The version gate compares the image's own bytes: the same version,
+     * with characters the log shows as '?', is not newer. */
+    char saved[sizeof(running.version)];
+    memcpy(saved, running.version, sizeof(saved));
+    snprintf(running.version, sizeof(running.version), "%s", "1.2.3-\xce\xb2");
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1.2.3-\xce\xb2");
+    make_own_image();
+    serve((answer_t){ .status = 200 });
+    assert(run(expected_url, false) == OTA_RESULT_SKIPPED);
+    memcpy(running.version, saved, sizeof(saved));
 }
 
 /* A server that answers and then stops sending, or trickles, never holds the
@@ -1043,6 +1087,7 @@ int main(void) {
     check_https_only();
     check_esp_https_ota_parity();
     check_stalls();
+    check_pauses();
     check_record();
     check_claim();
     finish_result = ESP_FAIL;

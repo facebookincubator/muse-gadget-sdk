@@ -88,7 +88,10 @@ static bool token_char(char c) {
 // Appends [p, p + n) to out (at *len), printable only; false once full.
 static bool put(char *out, size_t cap, size_t *len, const char *p, size_t n) {
     for (size_t i = 0; i < n; i++) {
-        if (*len + 1 >= cap) return false;
+        if (*len + 1 >= cap) {
+            out[*len] = '\0';
+            return false;
+        }
         char c = p[i];
         out[(*len)++] = c >= 0x20 && c < 0x7F ? c : '?';
     }
@@ -236,9 +239,12 @@ bool ota_installed_by_vibe_mode(void) {
 // the setup operation waiting on its result): one socket read of the body
 // waits at most OTA_READ_TIMEOUT_MS (connecting and reading headers,
 // OTA_STALL_MS, as before), the download is given up once no body bytes have
-// come for OTA_STALL_MS, and it has OTA_DEADLINE_MS in all. The deadline is
-// checked between socket reads of the headers and body; bytes trickled inside
-// one TLS record or one header line are bounded by the read timeout alone.
+// come for OTA_STALL_MS, and it has OTA_DEADLINE_MS in all. Both are checked
+// between socket reads and bound each read's wait. Not bounded: a server that
+// keeps sending bytes that never finish the headers, a chunk header or one TLS
+// record holds one ESP-IDF call past the deadline (ESP-IDF 6.0.3 ignores a
+// parser error while reading headers); the OTA boot's backstop
+// (OTA_BOOT_TIMEOUT_MS) ends that boot anyway.
 #define OTA_READ_TIMEOUT_MS        10000
 #define OTA_STALL_MS               30000
 #define OTA_DEADLINE_MS            (10 * 60 * 1000)
@@ -267,7 +273,7 @@ typedef struct {
     int read_timeout_ms;    // per socket read, before the deadline clamps it
     int stop;               // OTA_STOP_*
     int64_t deadline_us;    // the whole download's
-    int64_t progress_us;    // when the last body bytes came
+    int64_t progress_us;    // when the last body bytes came (HTTP_EVENT_ON_DATA); 0 before the body
 } ota_ctx_t;
 
 // Parse a leading "[v]MAJOR.MINOR.PATCH" into three components. Non-numeric
@@ -322,11 +328,16 @@ static bool request_is_https(esp_http_client_handle_t client) {
     return esp_http_client_get_url(client, url, sizeof(url)) == ESP_OK && is_https(url);
 }
 
-// The next socket read waits at most the time left before the deadline, so a
-// trickling server can't hold a single read past it (image_fetch.c does the
-// same). The client raises an event after each socket read.
+// The next socket read waits at most the time left before the deadline, and,
+// once the body has started, before the stall limit, so a trickling server
+// can't hold a single read past either (image_fetch.c does the same). The
+// client raises an event after each socket read.
 static void clamp_read_timeout(const ota_ctx_t *ctx, esp_http_client_handle_t client) {
-    int64_t left_ms = (ctx->deadline_us - esp_timer_get_time()) / 1000;
+    int64_t end_us = ctx->deadline_us;
+    if (ctx->progress_us && ctx->progress_us + OTA_STALL_MS * 1000LL < end_us) {
+        end_us = ctx->progress_us + OTA_STALL_MS * 1000LL;
+    }
+    int64_t left_ms = (end_us - esp_timer_get_time()) / 1000;
     int timeout_ms = left_ms < 1 ? 1 : left_ms < ctx->read_timeout_ms ? (int)left_ms : ctx->read_timeout_ms;
     esp_http_client_set_timeout_ms(client, timeout_ms);
 }
@@ -488,11 +499,11 @@ static int read_body(ota_ctx_t *ctx, esp_http_client_handle_t client, char *buf,
             ctx->stop = OTA_STOP_STALLED;
             return -1;
         }
+        clamp_read_timeout(ctx, client);
+        // A read that returns bytes after a timeout doesn't count as progress:
+        // only the bytes' own arrival does (the ON_DATA event).
         int n = esp_http_client_read(client, buf, len);
-        if (n > 0) {
-            ctx->progress_us = esp_timer_get_time();
-            return n;
-        }
+        if (n > 0) return n;
         if (n == 0) return 0;
         if (n != -ESP_ERR_HTTP_EAGAIN) {
             ctx->stop = OTA_STOP_LOST;
@@ -568,7 +579,8 @@ static void ota_task(void *arg) {
     bool writing = false;
     ota_result_t result = OTA_RESULT_FAILED;
     char msg[96] = "out of memory";
-    char new_version[33] = "";
+    char new_version[33] = "";   // printable, for logs and the report
+    char raw_version[33] = "";   // as the image has it, for the version gate
     uint8_t new_sha[32];
     const char *offered = NULL;
     char from[128];
@@ -604,8 +616,9 @@ static void ota_task(void *arg) {
         stop_reason(ctx, msg, sizeof(msg), "could not read the image's description");
         goto done;
     }
+    memcpy(raw_version, buf + HEAD_VERSION, sizeof(raw_version) - 1);
     size_t version_len = 0;   // printable only: it's the server's until checked
-    put(new_version, sizeof(new_version), &version_len, buf + HEAD_VERSION, strnlen(buf + HEAD_VERSION, 32));
+    put(new_version, sizeof(new_version), &version_len, raw_version, strlen(raw_version));
     memcpy(new_sha, buf + HEAD_ELF_SHA, sizeof(new_sha));
 
 #if OTA_IMAGE_HEAD
@@ -651,7 +664,7 @@ static void ota_task(void *arg) {
         goto done;
     }
 
-    if (!ctx->force && !version_is_newer(new_version, running)) {
+    if (!ctx->force && !version_is_newer(raw_version, running)) {
         ESP_LOGW(TAG, "skipping: %s not newer than %s", new_version, running);
         result = OTA_RESULT_SKIPPED;
         snprintf(msg, sizeof(msg), "image not newer than running version");

@@ -222,7 +222,8 @@ class LinkOtaTest(unittest.TestCase):
         # free again, so setup and the next update aren't held.
         out = self.harness(True)
         self.assertIn("OTA harness passed", out)
-        self.assertEqual(out.count("download stalled: no data for 30 s, from example.com/update.bin"), 2, out)
+        # After 200 with nothing, partway through, and a 35 s pause in the body.
+        self.assertEqual(out.count("download stalled: no data for 30 s, from example.com/update.bin"), 3, out)
         self.assertEqual(out.count("download took longer than 10 min, from example.com/update.bin"), 1, out)
 
     def test_wifi_ota_keeps_what_esp_https_ota_checked(self) -> None:
