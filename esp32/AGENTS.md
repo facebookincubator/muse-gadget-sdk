@@ -1474,7 +1474,7 @@ its constants.
   outbox and the kept in-line answers (where a stream's stop that finds no
   room also waits, in its turn) are out, so one command's answer always fits;
   a stop_mic never waits (the capture ends when it arrives; a start_mic
-  waiting before it is refused busy); a token
+  waiting before it never runs, unanswered); a token
   proof and the
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V

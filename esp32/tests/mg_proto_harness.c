@@ -4293,35 +4293,8 @@ static void test_cmdq_full_refusals(void)
         nbusy += note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400");
     }
     CHECK(nbusy == MG_CMDQ_REFUSALS && p.cmdq.n == 0 && p.cmdq.used == 0);
-    /* Ends past the queue's room are never refused: a haptic stop and a video stop wait in places of their own and
-     * run in their turn. */
-    notify_fails = true;
-    write_hex(&p, MG_CH_CONTROL, "0a");
-    uint32_t r0 = p.cmdq.refused;
-    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
-        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);   /* until one is refused */
-    }
-    r0 = p.cmdq.refused;
-    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
-        write_hex(&p, MG_CH_CONTROL, "3f ff");   /* small ones until one is refused: no byte of room left */
-    }
-    CHECK(p.cmdq.refused == r0 + 1);
-    uint32_t refused = p.cmdq.refused;
-    unsigned waiting = p.cmdq.n;
-    write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop */
-    write_hex(&p, MG_CH_CONTROL, "84 03");      /* stream_video stop_streaming */
-    CHECK(p.cmdq.refused == refused && p.cmdq.n == waiting + 2);
-    notify_fails = false;
-    clear_notes();
-    for (int i = 0; i < 8; i++) {
-        mg_proto_capture_pump(&p);
-    }
-    CHECK(p.cmdq.n == 0);
-    for (int i = 0; i < nnotes; i++) {
-        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 1e 01 0400") && !note_is_quiet(i, MG_CH_CONTROL, "19 84 01 0400"));
-    }
     /* A stop_mic never waits behind replies, its trailing bytes ignored: the capture ends when it arrives, and a
-     * start_mic waiting before it is refused busy in its turn, never run after it. */
+     * start_mic waiting before it never runs after it, unanswered (as a call ignores one). */
     write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: capturing */
     CHECK(capturing);
     notify_fails = true;
@@ -4335,7 +4308,11 @@ static void test_cmdq_full_refusals(void)
     for (int i = 0; i < 8; i++) {
         mg_proto_capture_pump(&p);
     }
-    CHECK(!capturing && p.cmdq.n == 0 && note_is(-1, MG_CH_CONTROL, "19 01 01 0400"));
+    CHECK(!capturing && p.cmdq.n == 0);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!(notes[i].ch == MG_CH_CONTROL && notes[i].len >= 2 && notes[i].d[0] == mg_command_error &&
+                notes[i].d[1] == mg_command_start_mic));
+    }
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
@@ -6920,9 +6897,10 @@ static void test_ends_have_their_own_places(void)
     CHECK(p.cmdq.refusals == MG_CMDQ_REFUSALS);
     uint32_t refused = p.cmdq.refused;
     for (int k = 0; k < MG_CMDQ_ENDS; k++) {
-        write_hex(&p, MG_CH_CONTROL, "1e 11");   /* haptic_stop without its motor: ends nothing, takes no end's place */
+        write_hex(&p, MG_CH_CONTROL, "1e 11");      /* haptic_stop without its motor: ends nothing */
+        write_hex(&p, MG_CH_CONTROL, "1e 11 01");   /* nor with a motor it hasn't: neither takes an end's place */
     }
-    CHECK(p.cmdq.ends == 0 && p.cmdq.refused == refused + MG_CMDQ_ENDS);
+    CHECK(p.cmdq.ends == 0 && p.cmdq.refused == refused + 2 * MG_CMDQ_ENDS);
     refused = p.cmdq.refused;
     hap_last_n = 0;
     write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop, motor 0 */

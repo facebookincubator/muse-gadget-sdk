@@ -540,6 +540,7 @@ struct mg_cmd {
     uint32_t seq;                /* its arrival (in_seq) */
     uint16_t len;
     bool refused;
+    bool dropped;                /* a start_mic a later stop_mic ended before it ran: nothing, no answer */
     uint8_t place;               /* past the room: MG_CMD_REFUSAL or MG_CMD_END (else 0) */
     uint8_t d[];
 };
@@ -550,22 +551,28 @@ enum { MG_CMD_REFUSAL = 1, MG_CMD_END = 2 };
  * leave that running, so it waits in a place of its own instead. Returns the bytes of it its handler reads (the rest,
  * ignored as every receiver ignores them, not kept); 0 for any other command, or one its handler would refuse (it
  * ends nothing: refused like any other, never taking an end's place). (stop_mic never waits: command_in_order.) */
-static size_t cmd_end_keep(const uint8_t *d, size_t n)
+static size_t cmd_end_keep(const mg_proto_t *p, const uint8_t *d, size_t n)
 {
     if (n < 2) {
         return 0;
     }
     switch (d[0]) {
     case mg_command_stream_audio:   /* [.., action] */
-        return d[1] == mg_stream_audio_stop_streaming && n >= 3 &&
+        return p->cfg.play && d[1] == mg_stream_audio_stop_streaming && n >= 3 &&
                        (d[2] == mg_stream_audio_buffer_keep || d[2] == mg_stream_audio_buffer_drop)
                    ? 3
                    : 0;
     case mg_command_stream_video:
-        return d[1] == mg_stream_video_stop_streaming ? 2 : 0;
-    case mg_command_device_action:   /* [.., motor]: its parser takes exactly that */
-        return d[1] == mg_device_action_haptic_stop && n == 3 ? 3 : 0;
+        return p->cfg.video && d[1] == mg_stream_video_stop_streaming ? 2 : 0;
+    case mg_command_device_action:   /* [.., motor]: as mgh_parse_stop() takes it */
+        return haptic_offered(p) && d[1] == mg_device_action_haptic_stop && n == 3 &&
+                       (d[2] == 0 || d[2] == MG_HAPTIC_MOTOR_ALL)
+                   ? 3
+                   : 0;
     case mg_command_live_call:
+        if (!p->cfg.live_call) {
+            return 0;
+        }
         if (d[1] == mg_live_call_state_failed) {
             return n < 3 ? n : 3;   /* [.., reason] */
         }
@@ -623,7 +630,7 @@ static void cmdq_run(mg_proto_t *p)
         q->ends -= c->place == MG_CMD_END;
         if (c->refused) {
             send_error(p, c->d[0], mg_error_code_busy);
-        } else {
+        } else if (!c->dropped) {
             command(p, c->d, c->len);
         }
         p->in_seq = was;
@@ -655,9 +662,10 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
     }
     if (d[0] == mg_command_stop_mic) {
         /* The mic stops when asked, never behind replies (stop_mic answers nothing): a start_mic still waiting
-         * before it is refused busy in its turn, never run after it. */
+         * before it never runs, and answers nothing either, as if it had started and stopped (and as a call
+         * ignores one). */
         for (mg_cmd_t *w = q->head; w; w = w->next) {
-            w->refused |= w->d[0] == mg_command_start_mic;
+            w->dropped |= w->d[0] == mg_command_start_mic;
         }
         command_now(p, d, n, seq, false);
         return;
@@ -669,7 +677,7 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
     if (!c) {
         /* No room (never expected): an end waits in a place of its own; anything else's busy waits its turn in a
          * refusal's place, behind the commands before it. */
-        size_t keep = cmd_end_keep(d, n);
+        size_t keep = cmd_end_keep(p, d, n);
         place = keep ? MG_CMD_END : MG_CMD_REFUSAL;
         refused = !keep;
         n = keep ? keep : 1;   /* a refusal keeps its command byte */
@@ -688,6 +696,7 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
     c->seq = seq;
     c->len = (uint16_t)n;
     c->refused = refused;
+    c->dropped = false;
     c->place = place;
     memcpy(c->d, d, n);
     if (q->tail) {

@@ -574,7 +574,7 @@ typedef struct {
  * refused for room: it waits in places of its own (MG_CMDQ_ENDS), what its
  * handler reads of it kept. A stop_mic never
  * waits: the capture ends when it arrives, and a start_mic waiting before it
- * is refused busy in its turn. */
+ * never runs (no answer, as a call ignores one). */
 #define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
 #define MG_CMDQ_REFUSALS 16
 #define MG_CMDQ_ENDS 4
