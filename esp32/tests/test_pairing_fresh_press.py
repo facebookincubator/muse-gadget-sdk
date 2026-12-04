@@ -28,8 +28,12 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -694,8 +698,7 @@ class PairingFreshPress(unittest.TestCase):
         code += block(source, "static unsigned head_pads_input(", "\n#endif\n\n/* Talk button: push-to-talk") + "\n#endif\n"
         code += MUSE_CASES
         (out / "muse.c").write_text(code)
-        flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-g",
-                 "-fsanitize=address,undefined"]
+        flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-g", *sanitizer_flags()]
         subprocess.run([*cls.cc, *flags, str(out / "muse.c"), "-o", str(out / "muse")], check=True)
         subprocess.run([*cls.cc, *flags, "-DRELEASE_BUILD", str(out / "muse.c"), "-o", str(out / "muse_rel")],
                        check=True)
@@ -849,7 +852,7 @@ class AScreenlessBoardsKeyOpensStartMic(unittest.TestCase):
             (out / "h.c").write_text(BLE_BUTTON_HARNESS)
             # The fakes first (mg_ble.h), then button.c's own directory and the real mg_press_src.h.
             r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                                "-Wno-unused-parameter", "-g", "-fsanitize=address,undefined",
+                                "-Wno-unused-parameter", "-g", *sanitizer_flags(),
                                 "-DCONFIG_HOMEHUB_VOICE=1", "-I", str(inc), "-I", str(ROOT / "main"),
                                 "-I", str(ROOT / "components/muse_gadget_ble/include"), str(out / "h.c"),
                                 "-o", str(out / "h")], capture_output=True, text=True)
