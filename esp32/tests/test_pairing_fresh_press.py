@@ -54,17 +54,26 @@ static int64_t clock_us;
 static int level;                       /* the button's pin */
 static int gpio_get_level(gpio_num_t gpio) { (void)gpio; return level; }
 static int64_t esp_timer_get_time(void) { return clock_us; }
-static bool muse_state_asleep(void) { return false; }
+static bool asleep, menu_open, passcode_cover;
+static int wakes;
+static bool muse_state_asleep(void) { return asleep; }
 static void muse_state_set_asleep(bool on) { (void)on; }
 static void muse_state_poke(void) {}
-static bool muse_menu_is_open(void) { return false; }
+static bool muse_menu_is_open(void) { return menu_open; }
 static void muse_menu_key(int key) { (void)key; }
-static void set_asleep(bool on, const char *why) { (void)on; (void)why; }
+static void set_asleep(bool on, const char *why) {
+    (void)why;
+    if (asleep && !on) wakes++;
+    asleep = on;
+}
+static bool muse_passcode_ui_covering(void) { return passcode_cover; }
 enum { MUSE_MENU_SELECT, MUSE_PTT_DOWN, MUSE_PTT_UP };
 static int downs, ups;
 static void post(int type, bool wake) { (void)wake; downs += type == MUSE_PTT_DOWN; ups += type == MUSE_PTT_UP; }
 static int fake_mic(void) { return 0; }
+#include "muse_capacitive_touch.h"
 static struct {
+    bool (*poll_capacitive_touch)(muse_capacitive_frame_t *);
     int (*audio_init)(void), (*mic_init)(void);
     bool keyboard, touch;
     const char *talk_button;
@@ -140,6 +149,7 @@ static void reset(void) {
     memset(&btn, 0, sizeof(btn)); level = 1; board.touch = false;
     s_talk_down = false; s_talk_released_us = 0;
     pending = armed = set_up = setup_mode = false; confirms = downs = ups = dismisses = 0;
+    asleep = menu_open = passcode_cover = false; wakes = 0;
     run(0, 50); talk_button(MUSE_BTN_TALK_RELEASE);   /* clear talk_input's swallow */
     s_talk_released_us = 0;
 }
@@ -339,125 +349,191 @@ static void dismiss_on_a_touch_board(void) {
 }
 
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
-static unsigned sample_pads(bool front, bool rear) {
-    s_controller_down = (front ? MUSE_PAD_FRONT : 0) | (rear ? MUSE_PAD_REAR : 0);
-    poll_head_pads();
-    clock_us += 60000;
-    poll_head_pads();
-    return poll_head_pads();
+static two_pad_gestures_t gesture;
+static const two_pad_calibration_t cal = { .press = {2800,10500}, .gain = {4900,15900}, .swipe_travel_pct = 25 };
+
+static unsigned scan(int ms, unsigned a, unsigned b, bool gap) {
+    clock_us += (int64_t)ms * 1000;
+    const uint32_t raw[] = {40000 + a, 50000 + b};
+    two_pad_update(&gesture, &cal, raw, clock_us, gap, &next_frame);
+    frame_ready = true;
+    return poll_capacitive_input();
 }
 
-static unsigned sample_boot(int pin_level) {
-    level = pin_level;
-    unsigned events = 0;
-    for (int i = 0; i < DEBOUNCE_SAMPLES; i++) events |= poll_buttons();
-    return events;
+static void cap_reset(void) {
+    reset();
+    board.app_touch_exit = true;
+    board.poll_capacitive_touch = fake_capacitive_touch;
+    gesture = (two_pad_gestures_t){0};
+    s_capacitive_talk_edges = 0;
+    s_capacitive_talk_down = false;
+    capacitive_stop(NULL);
+    cap_event_count = volume_changes = call_volume_changes = 0;
+    owner_call = false;
+    volume = call_volume = 50;
+    for (unsigned i = 0; i < 32; ++i) scan(6, i%3, i%5, false);
+    assert(gesture.calibrated);
 }
+static unsigned lift(void) { return scan(30,0,0,false); }
 
 static void vocat_pads(void) {
-    reset();
-    board.app_touch_exit = true;
-
-    /* Hold the front pad to talk, and release it to send. The rear pad does neither. */
-    unsigned talk = head_pads_input(sample_pads(true, false));
-    assert(talk == MUSE_BTN_TALK_PRESS);
-    talk_button(talk);
-    assert(downs == 1 && s_talk_down && !ups);
-    talk = head_pads_input(sample_pads(true, true));
-    assert(talk == 0 && downs == 1 && s_talk_down);
-    talk = head_pads_input(sample_pads(false, true));
-    assert(talk == MUSE_BTN_TALK_RELEASE);
-    talk_button(talk);
-    assert(ups == 1 && !s_talk_down);
-    talk = head_pads_input(sample_pads(false, false));
-    assert(talk == 0 && ups == 1 && downs == 1 && !s_talk_down);
-
-    /* A pad press during pairing is the screen microphone: it does not confirm. */
-    reset();
+    cap_reset();
     prompt(1000);
-    talk = head_pads_input(sample_pads(true, false));
-    assert(talk == MUSE_BTN_TALK_PRESS);
-    talk_button(talk);
-    talk = head_pads_input(sample_pads(false, true));
-    talk_button(talk);
-    talk = head_pads_input(sample_pads(false, false));
-    talk_button(talk);
-    assert(pending && !confirms && !downs && !ups);
-    assert(sample_boot(0) == 0 && pending && !confirms); /* recessed BOOT */
-    assert(muse_link_confirm_key_press() && confirms == 1);
-    assert(sample_boot(1) == 0);
+    scan(10,4900,2000,false);
+    unsigned down = scan(180,4900,2000,false);
+    assert(down == MUSE_BTN_TALK_PRESS);
+    talk_button(down);
+    assert(scan(20,500,14000,false) == 0);
+    assert(scan(30,50,12000,true) == 0);
+    unsigned up = lift();
+    assert(up == MUSE_BTN_TALK_RELEASE);
+    talk_button(up);
+    assert(pending && !confirms && !downs && !volume_changes);
 }
 
-/* With no head_pads subscriber the default input route delivers both PTT edges. */
-static void vocat_pad_default_talk(void) {
-    reset();
-    board.app_touch_exit = true;
-    unsigned talk = head_pads_input(sample_pads(true, false));
-    assert(talk == MUSE_BTN_TALK_PRESS && pad_event_count == 0 && !downs && !ups);
-    talk_button(talk);
-    assert(downs == 1);
-    talk_button(head_pads_input(sample_pads(false, false)));
-    assert(ups == 1);
+static void flick(bool reverse) {
+    scan(20,reverse ? 200 : 2100,reverse ? 7800 : 600,false);
+    scan(12,1300,3200,false);
+    scan(12,reverse ? 2100 : 200,reverse ? 600 : 7800,false);
+    lift();
 }
 
-/* Edges closer than the debounce window, forever: one poll still returns. */
-static void vocat_pad_chatter(void) {
-    reset();
-    chatter_on = 1;
-    chatter_sample = (pad_sample_t){clock_us, MUSE_PAD_FRONT};
-    (void)poll_head_pads();
-    chatter_on = 0;
+static void vocat_cap_swipes(void) {
+    cap_reset();
+    flick(false);
+    assert(volume == 56 && volume_changes == 1 && !s_capacitive_talk_edges);
+    owner_call = true;
+    flick(true);
+    assert(call_volume == 44 && call_volume_changes == 1);
 }
 
-static void vocat_pad_app_events(void) {
-    reset();
-    board.app_touch_exit = true;
-    assert(head_pads_start(NULL, 0) == 0);
-    assert(head_pads_input(sample_pads(true, false)) == 0);
-    assert(head_pads_input(sample_pads(true, true)) == 0);
-    assert(head_pads_input(sample_pads(false, true)) == 0);
-    assert(head_pads_input(sample_pads(false, false)) == 0);
-    assert(pad_event_count == 4 && !downs && !ups);
-    assert(!strcmp(pad_events[0], "front_press"));
-    assert(!strcmp(pad_events[1], "rear_press"));
-    assert(!strcmp(pad_events[2], "front_release"));
-    assert(!strcmp(pad_events[3], "rear_release"));
-
-    head_pads_stop(NULL);
-    unsigned press = MUSE_BTN_TALK_PRESS, release = MUSE_BTN_TALK_RELEASE;
-    assert(pad_and_screen_talk(0, press) == press);
-    assert(pad_and_screen_talk(press, release) == 0);
-    assert(pad_and_screen_talk(release, 0) == release);
-    assert(head_pads_input(sample_pads(true, false)) == press);
-    assert(head_pads_start(NULL, 0) == 0);
-    assert(head_pads_input(sample_pads(false, false)) == release);
-    assert(pad_event_count == 4);
-
-    /* A complete tap during an input-task delay still produces both edges. */
-    samples[0] = (pad_sample_t){clock_us, MUSE_PAD_FRONT};
-    samples[1] = (pad_sample_t){clock_us + 20000, 0};
-    n_samples = 2;
-    clock_us += 100000;
-    assert(poll_head_pads() == MUSE_PAD_FRONT);
-    assert(poll_head_pads() == 0);
-
-    /* A delayed interrupt can name the next scanned channel. Its snapshot
-     * still describes both pads. Duplicate callbacks add no change. */
-    next_sample = n_samples = 0;
-    touch_active_event_data_t event = {.chan_id = GPIO_NUM_6, .status_mask = 1u << GPIO_NUM_7};
-    pad_changed(NULL, &event, NULL);
-    pad_changed(NULL, &event, NULL);
-    assert(n_samples == 1 && samples[0].down == MUSE_PAD_FRONT);
-    clock_us += 20000;
-    event.status_mask = 1u << GPIO_NUM_6;
-    event.chan_id = GPIO_NUM_7;
-    pad_changed(NULL, &event, NULL);
-    assert(n_samples == 2 && samples[1].down == MUSE_PAD_REAR);
-    clock_us += 20000;
-    event.status_mask = 0;
-    pad_changed(NULL, &event, NULL);
-    assert(n_samples == 3 && samples[2].down == 0 && !s_controller_down);
+static void vocat_cap_app_events(void) {
+    cap_reset();
+    assert(capacitive_start(NULL,0) == 0);
+    scan(10,4500,1000,false);
+    scan(15,4500,1000,false);
+    lift();
+    assert(cap_event_count == 2 && !strcmp(cap_events[0],"pad_a_press") &&
+           !strcmp(cap_events[1],"pad_a_release"));
+    scan(15,4500,1000,false);
+    capacitive_stop(NULL);
+    capacitive_start(NULL,0);
+    scan(180,4500,1000,false);
+    lift();
+    assert(cap_event_count == 2 && volume_changes == 0);
+    capacitive_stop(NULL);
+    scan(15,4500,1000,false);
+    assert(scan(180,4500,1000,false) == MUSE_BTN_TALK_PRESS);
+    capacitive_start(NULL,0);
+    assert(lift() == MUSE_BTN_TALK_RELEASE && cap_event_count == 2);
 }
+
+static void vocat_pad_controls(void) {
+    cap_reset();
+    capacitive_start(NULL, 25);
+    for (int i = 0; i < 100; ++i) scan(6, 450, 1300, false);
+    assert(!cap_event_count && !next_frame.slider_held);
+    scan(10, 300, 14000, false);
+    scan(30, 300, 14000, false);
+    lift();
+    assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
+           !strcmp(cap_events[1], "pad_b_release"));
+    scan(10, 4900, 5500, false);
+    scan(180, 4900, 5500, false);
+    assert(cap_event_count == 3 && !strcmp(cap_events[2], "pad_a_press"));
+    scan(50, 300, 14000, false);
+    scan(60, 4900, 5500, false);
+    lift();
+    assert(cap_event_count == 4 && !strcmp(cap_events[3], "pad_a_release"));
+    capacitive_stop(NULL);
+    scan(6, 4500, 500, false);
+    scan(20, 4500, 500, false);
+    assert(lift() == MUSE_BTN_TALK_PRESS);
+    assert(poll_capacitive_input() == MUSE_BTN_TALK_RELEASE);
+    assert(pad_and_screen_talk(0, MUSE_BTN_TALK_PRESS) == MUSE_BTN_TALK_PRESS);
+    assert(pad_and_screen_talk(MUSE_BTN_TALK_PRESS, MUSE_BTN_TALK_RELEASE) == 0);
+    assert(pad_and_screen_talk(MUSE_BTN_TALK_RELEASE, 0) == MUSE_BTN_TALK_RELEASE);
+}
+
+static void vocat_cap_guards(void) {
+    cap_reset();
+    asleep = true;
+    flick(false);
+    assert(!volume_changes && !wakes);
+    asleep = false;
+    menu_open = true;
+    flick(false);
+    menu_open = false;
+    passcode_cover = true;
+    flick(false);
+    passcode_cover = false;
+    prompt(1000);
+    flick(false);
+    assert(!volume_changes && !confirms);
+}
+
+static void vocat_cap_drag(void) {
+    cap_reset();
+    capacitive_start(NULL,25);
+    for (int i=0; i<=20; ++i) scan(20, 2700-i*130, 1000+i*390,false);
+    assert(next_frame.slider_held && next_frame.slider_position > 8000);
+    lift();
+    assert(!cap_event_count && !volume_changes);
+}
+
+static void vocat_cap_fast(void) {
+    cap_reset();
+    capacitive_start(NULL,25);
+    scan(10,2200,300,false);
+    scan(5,0,0,false); /* brief loss between electrodes */
+    scan(8,200,7500,false);
+    scan(15,3200,500,false); /* return without lifting */
+    lift();
+    assert(cap_event_count == 1 && !strcmp(cap_events[0],"swipe_a_to_b"));
+    flick(true);
+    assert(cap_event_count == 2 && !strcmp(cap_events[1],"swipe_b_to_a"));
+    scan(10,2200,300,false);
+    scan(10,200,7500,true); /* missing observations */
+    lift();
+    assert(cap_event_count == 2);
+}
+
+static void vocat_baseline(void) {
+    cap_reset();
+    gesture = (two_pad_gestures_t){0};
+    for (unsigned i=0; i<31; ++i) scan(6,0,0,false);
+    scan(6,5000,8000,false);
+    assert(!gesture.calibrated);
+    for (unsigned i=0; i<31; ++i) scan(6,45,600,false);
+    scan(6,45,600,true);
+    assert(!gesture.calibrated);
+    for (unsigned i=0; i<31; ++i) scan(6,45,600,false);
+    assert(gesture.calibrated && gesture.baseline_q8[1]/256 == 50600);
+    for (unsigned i=0; i<512; ++i) scan(6,60,900,false);
+    assert(gesture.phase == PAD_IDLE && gesture.baseline_q8[1]/256 > 50850);
+}
+
+static void vocat_cap_position(void) {
+    cap_reset();
+    cap_sample_count = 0;
+    assert(capacitive_start(NULL, 0) == 0);
+    board_capabilities_capacitive_sample(true, 2500, 10000);
+    float values[2];
+    assert(capacitive_read(NULL, values) == 2 && values[0] == 1 && values[1] == 25);
+    assert(cap_sample_count == 0);
+    assert(capacitive_start(NULL, 25) == 0);
+    board_capabilities_capacitive_sample(true, 6000, 20000);
+    assert(cap_sample_count == 1 && cap_sample_values[0] == 1 && cap_sample_values[1] == 60);
+    board_capabilities_capacitive_sample(true, 9000, 30000);
+    assert(cap_sample_count == 1);
+    board_capabilities_capacitive_sample(false, 9000, 40000);
+    assert(cap_sample_count == 2 && cap_sample_values[0] == 0 && cap_sample_values[1] == 0);
+    board_capabilities_capacitive_sample(false, 0, 100000);
+    assert(cap_sample_count == 2 && cap_event_count == 0 && volume_changes == 0);
+    capacitive_stop(NULL);
+}
+
+
 #endif
 
 /* The bench (>pair.confirm, the auto-confirm) presses as the key does, in
@@ -485,81 +561,79 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "bench")) bench();
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
     else if (!strcmp(argv[1], "vocat_pads")) vocat_pads();
-    else if (!strcmp(argv[1], "vocat_pad_talk")) vocat_pad_default_talk();
-    else if (!strcmp(argv[1], "vocat_pad_chatter")) vocat_pad_chatter();
-    else if (!strcmp(argv[1], "vocat_pad_app_events")) vocat_pad_app_events();
+    else if (!strcmp(argv[1], "vocat_cap_swipes")) vocat_cap_swipes();
+    else if (!strcmp(argv[1], "vocat_cap_app_events")) vocat_cap_app_events();
+    else if (!strcmp(argv[1], "vocat_cap_position")) vocat_cap_position();
+    else if (!strcmp(argv[1], "vocat_baseline")) vocat_baseline();
+    else if (!strcmp(argv[1], "vocat_pad_controls")) vocat_pad_controls();
+    else if (!strcmp(argv[1], "vocat_cap_guards")) vocat_cap_guards();
+    else if (!strcmp(argv[1], "vocat_cap_drag")) vocat_cap_drag();
+    else if (!strcmp(argv[1], "vocat_cap_fast")) vocat_cap_fast();
 #endif
     else return 2;
     return 0;
 }
 '''
 
-VOCAT_PAD_FAKES = r'''
+VOCAT_CAPACITIVE_FAKES = r'''
+#include <stdatomic.h>
+#include "muse_call_controls.h"
 #define MUSE_BTN_ENTER (1u << 8)
-#define MUSE_PAD_FRONT (1u << 0)
-#define MUSE_PAD_REAR (1u << 1)
-static const char *pad_events[4];
-static unsigned pad_event_count;
+#define GPIO_NUM_0 0
+static const char *cap_events[8];
+static unsigned cap_event_count;
+static unsigned volume_changes, call_volume_changes;
+static int volume, call_volume;
+static bool owner_call;
+static float cap_sample_values[2];
+static unsigned cap_sample_count;
+static muse_capacitive_frame_t next_frame;
+
+static int muse_settings_volume(void) { return volume; }
+static void muse_settings_set_volume(int next) { volume = next; volume_changes++; }
+static bool muse_call_owner_active(void) { return owner_call; }
+static int muse_call_volume(void) { return call_volume; }
+static void muse_call_volume_key(int steps) {
+    call_volume = muse_call_volume_step(call_volume, steps);
+    call_volume_changes++;
+}
+static bool frame_ready;
+static bool fake_capacitive_touch(muse_capacitive_frame_t *out) {
+    if (!frame_ready) return false;
+    frame_ready = false;
+    *out = next_frame;
+    return true;
+}
+
+typedef struct {
+    const char *name, *unit;
+    float min, max;
+} capability_field_t;
 typedef struct capability capability_t;
 struct capability {
     const char *name, *desc;
+    const capability_field_t *fields;
+    unsigned n_fields, rate;
+    int (*read)(const capability_t *, float *);
     const char *const *events;
     unsigned n_events;
     int (*start)(const capability_t *dev, int rate_hz);
     void (*stop)(const capability_t *dev);
 };
 static void capabilities_registry_register(const capability_t *dev) { (void)dev; }
+static void capabilities_registry_push(const capability_t *dev, const float *values, int count) {
+    assert(!strcmp(dev->name, "capacitive_touch") && count == 2);
+    cap_sample_count++;
+    memcpy(cap_sample_values, values, sizeof cap_sample_values);
+}
 static void capabilities_registry_event(const capability_t *dev, int event) {
+    assert(!strcmp(dev->name, "capacitive_touch"));
     assert(event >= 0 && (unsigned)event < dev->n_events);
-    assert(pad_event_count < sizeof(pad_events) / sizeof(pad_events[0]));
-    pad_events[pad_event_count++] = dev->events[event];
-}
-#include <stdatomic.h>
-#define IRAM_ATTR
-#define pdFALSE 0
-#define pdTRUE 1
-#define GPIO_NUM_6 6
-#define GPIO_NUM_7 7
-typedef int BaseType_t;
-typedef void *touch_sensor_handle_t;
-typedef struct { int chan_id; unsigned status_mask; } touch_active_event_data_t;
-
-static bool s_pads_ready = true;
-static atomic_uint s_controller_down;
-typedef struct { int64_t at_us; unsigned down; } pad_sample_t;
-static pad_sample_t samples[4];
-static unsigned next_sample, n_samples;
-/* When set, the queue never empties: each take is another edge 1 ms later. */
-static int chatter_on;
-static pad_sample_t chatter_sample;
-#define s_pad_queue samples
-static BaseType_t xQueueSendFromISR(pad_sample_t *q, const pad_sample_t *sample, BaseType_t *wake) {
-    (void)wake;
-    assert(n_samples < sizeof samples / sizeof samples[0]);
-    q[n_samples++] = *sample;
-    return pdTRUE;
-}
-static int uxQueueMessagesWaiting(pad_sample_t *q) {
-    (void)q;
-    return chatter_on ? 1 : (int)(n_samples - next_sample);
-}
-static int xQueuePeek(pad_sample_t *q, pad_sample_t *out, int timeout) {
-    (void)timeout;
-    if (chatter_on) { *out = chatter_sample; return 1; }
-    if (next_sample == n_samples) return 0;
-    *out = q[next_sample];
-    return 1;
-}
-static void xQueueReceive(pad_sample_t *q, pad_sample_t *out, int timeout) {
-    assert(xQueuePeek(q, out, timeout));
-    if (chatter_on) {
-        chatter_sample.at_us += 1000;
-        chatter_sample.down ^= MUSE_PAD_FRONT;
-        return;
-    }
-    next_sample++;
+    assert(cap_event_count < sizeof(cap_events) / sizeof(cap_events[0]));
+    cap_events[cap_event_count++] = dev->events[event];
 }
 '''
+
 
 # The Link button (boards without the Muse UI): its short press is reported
 # after the release, with when the button was last seen up before the press.
@@ -686,15 +760,15 @@ class PairingFreshPress(unittest.TestCase):
         code += block(board, "static bool raw_pressed(", "\nvoid muse_gpio_buttons_wait(")
         code += block(source, "/* Talk button: push-to-talk", "\n/* Keyboard menus")
         code += block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
-        code += "\n#if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2\n" + VOCAT_PAD_FAKES
-        code += block(echoear, "static bool IRAM_ATTR pad_changed(", "static esp_err_t output_pin(")
-        code += block(echoear, "static unsigned poll_head_pads(", "static esp_err_t read_power")
+        code += "\n#if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2\n" + VOCAT_CAPACITIVE_FAKES
         code += block(echoear, "static unsigned poll_buttons(", "/* Both variants")
-        code += block(capabilities, "static const char *const s_head_pad_events[]", "void board_capabilities_init(")
-        code += block(source, "static unsigned head_pads_input(", "\n#endif\n\n/* Talk button: push-to-talk") + "\n#endif\n"
+        code += block(capabilities, "static const char *const s_capacitive_events[]", "void board_capabilities_init(")
+        code += "#define CONFIG_MUSE_GADGET_BLE_LIVE_CALL 1\n"
+        code += (MUSE / "boards/two_pad_gestures.c").read_text().replace('#include "two_pad_gestures.h"', '#include "boards/two_pad_gestures.h"')
+        code += block(source, "/* Capacitive gesture routing.", "\n#endif\n\n/* Talk button: push-to-talk") + "\n#endif\n"
         code += MUSE_CASES
         (out / "muse.c").write_text(code)
-        flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-g",
+        flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-g", "-I", str(MUSE),
                  "-fsanitize=address,undefined"]
         subprocess.run([*cls.cc, *flags, str(out / "muse.c"), "-o", str(out / "muse")], check=True)
         subprocess.run([*cls.cc, *flags, "-DRELEASE_BUILD", str(out / "muse.c"), "-o", str(out / "muse_rel")],
@@ -750,17 +824,32 @@ class PairingFreshPress(unittest.TestCase):
     def test_the_back_gesture_dismisses(self):
         self.run_case("dismiss")
 
-    def test_vocat_pads_are_independent_and_cannot_approve_pairing(self):
+    def test_vocat_hold_releases_on_lift_and_cannot_approve_pairing(self):
         self.run_case("vocat_pads", "vocat")
 
-    def test_unclaimed_front_pad_sends_both_talk_edges(self):
-        self.run_case("vocat_pad_talk", "vocat")
+    def test_unclaimed_swipes_route_to_volume(self):
+        self.run_case("vocat_cap_swipes", "vocat")
 
-    def test_vocat_pad_chatter_returns(self):
-        self.run_case("vocat_pad_chatter", "vocat", timeout=2)
+    def test_claimed_cap_distinguishes_swipes_and_button_edges(self):
+        self.run_case("vocat_cap_app_events", "vocat")
 
-    def test_vocat_apps_receive_independent_pad_edges(self):
-        self.run_case("vocat_pad_app_events", "vocat")
+    def test_cap_position_stream_is_separate_from_gesture_events(self):
+        self.run_case("vocat_cap_position", "vocat")
+
+    def test_baseline_rejects_unstable_and_incomplete_windows(self):
+        self.run_case("vocat_baseline", "vocat")
+
+    def test_hover_taps_hold_through_movement_and_screen_handoff(self):
+        self.run_case("vocat_pad_controls", "vocat")
+
+    def test_swipes_stay_quiet_asleep_and_a_front_press_wakes(self):
+        self.run_case("vocat_cap_guards", "vocat")
+
+    def test_a_slow_drag_emits_no_button_events(self):
+        self.run_case("vocat_cap_drag", "vocat")
+
+    def test_flick_crosses_below_press_threshold_once_and_rejects_gaps(self):
+        self.run_case("vocat_cap_fast", "vocat")
 
     def test_the_bench_confirms_in_a_release_build_too(self):
         self.run_case("bench", "muse_rel")
