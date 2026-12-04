@@ -107,8 +107,7 @@ attached that could be the WG1200, pass its port or USB serial number
 - Retail WG1200 units enforce RSA-3072 Secure Boot V2 (eFuse) and boot only
   app images signed with WeatherXM's production key, which is not published.
   An unsigned or self-signed build of this source does not boot on them.
-- WeatherXM distributes its own signed firmware through its flasher at
-  [muse.weatherxm.com](https://muse.weatherxm.com/).
+- WeatherXM distributes its own signed firmware.
 - Unfused development units boot an unsigned build. On a unit fused with your
   own key, `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`
   signs the image before writing it.

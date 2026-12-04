@@ -39,7 +39,7 @@ avatar/voice/settings UI on boards with a display.
 ## Supported boards
 
 Board overlays live in `devices/`, which has a `README.md` listing each board's
-hardware, features, and where to buy it, and an `AGENTS.md` recipe for adding
+hardware, features, and product page, and an `AGENTS.md` recipe for adding
 one. Its Vendor sources table lists each vendor's code for its boards: read it
 before adding a feature to one.
 
