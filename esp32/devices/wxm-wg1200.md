@@ -96,7 +96,9 @@ first write, every `wg1200_dualboot.sh` command that writes reads the unit's
 partition table at `0x00C000` and stops unless it is the stock table above
 (without `muse_nvs`) or the dual-boot one (`boot-muse`: only the dual-boot
 one): other ESP32-S3 boards share the WG1200's USB IDs. `install` also checks
-that the table it writes is the dual-boot one. With more than one board
+that the table it writes is the dual-boot one, and before esptool runs, that
+the image it writes (signed, if signing) fits `ota_1`'s 4 MB and the table its
+4 KB sector: either one longer would run into `nvs_key` or `esp_secure_cert`. With more than one board
 attached that could be the WG1200, pass its port or USB serial number
 (`tools/muse/board.sh flash wg1200 PORT`).
 
