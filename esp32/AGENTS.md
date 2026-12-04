@@ -2976,6 +2976,15 @@ For app authoring and the guide to send Muse, see
   stock panic handler, so it is unavailable with
   `CONFIG_ESP_PANIC_HANDLER_IRAM`. A BLE-only gadget sends it over the device
   session, under the same rule: after the VM confirmed its registration.
+- The support log (`main/diagnostic_log.c`) and the Nordic UART log mirror
+  take their lines from one ESP log hook, `components/log_tee`: it formats
+  each line once, into a buffer of its own, and hands it to them. A log line
+  costs the task that logs it about 0.9 KB of stack on an S3 (ESP-IDF's
+  formatting), where each mirror's own copy used to make it 1.6 KB. A new log
+  mirror adds a `log_tee_sink_t` rather than a hook of its own, and never
+  formats a line into a buffer on the caller's stack. (The cable mirror's
+  session and the power-test image still take the console over with their
+  own hook while they run.)
 - The BLE gadget profiles (every overlay that turns on
   `CONFIG_MUSE_GADGET_BLE_AUDIO`: the `-gadget` overlays, the C6's BLE-only
   one, `sdkconfig.muse-video-ble`) share three settings other boards don't

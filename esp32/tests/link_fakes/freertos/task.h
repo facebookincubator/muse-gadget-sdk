@@ -21,6 +21,13 @@
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
 
+#define taskSCHEDULER_SUSPENDED 0
+#define taskSCHEDULER_NOT_STARTED 1
+#define taskSCHEDULER_RUNNING 2
+
+BaseType_t xTaskGetSchedulerState(void);
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+
 #ifdef LINK_FAKE_CUSTOM_TASKS
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
                        unsigned stack_depth, void *params,

@@ -142,7 +142,7 @@ class NusRingAcrossALink(unittest.TestCase):
             i = ble.index(head)
             return ble[i:ble.index("\n}\n", i) + 3]
         decl = "".join(l + "\n" for l in ble.splitlines()
-                       if l.startswith(("static uint32_t s_nus_gen;", "#define NUS_RING ")))
+                       if l.startswith(("static uint32_t s_nus_gen;", "static _Atomic uint32_t s_nus_gen;", "#define NUS_RING ")))
         conn = ble[ble.index("    case BLE_GAP_EVENT_CONNECT:"):]
         conn = conn[:conn.index("        break;")]
         if "static void nus_ring_reset(void)\n{" in ble:
@@ -152,6 +152,7 @@ class NusRingAcrossALink(unittest.TestCase):
             self.assertIn("s_nus_len = 0;   /* nothing queued for an earlier link goes to this one */", conn)
             reset = "static void nus_ring_reset(void) { s_nus_len = 0; }\n"
         drv = r"""
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -623,7 +624,7 @@ class MgBleTest(unittest.TestCase):
         status = status[:status.index('mg_ble_reply_stats(false, replies, sizeof(replies));')]
         self.assertIn("p->live && visible", status)
         self.assertIn('if (!visible) {\n            ESP_LOGI(TAG, "output: %s", mg_proto_output_state(p));', status)
-        self.assertIn("if (n > 0 && nus_tag_allowed(line)) {", ble)   # console output open for automation
+        self.assertIn("    if (!nus_tag_allowed(text)) {\n        return;\n    }", ble)   # console output open for automation
         self.assertIn('(s_capture.requested || held_capture) && capture_visible ? "push-to-talk capture"', ble)
         self.assertIn("if (!quiet) {\n            mg_ble_link_activity();", voice_ble)
         self.assertIn("if (down && sent && !quiet) {", voice_ble)
