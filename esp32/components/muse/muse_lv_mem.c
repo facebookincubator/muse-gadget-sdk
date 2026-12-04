@@ -27,6 +27,9 @@
 #include "lvgl.h"
 #include "sdkconfig.h"
 #include "src/stdlib/lv_mem.h"
+#if CONFIG_SPIRAM
+#include "esp_psram.h"
+#endif
 
 #define LV_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
@@ -53,16 +56,25 @@ void lv_mem_remove_pool(lv_mem_pool_t pool)
 #if CONFIG_SPIRAM
 /* Main SRAM kept free when a block falls back to it: Wi-Fi and the DMA
  * bounce buffers live there (the note at the top of this file). The same
- * floor the H.264 hot allocator keeps (H264BSD_HOT_FLOOR). Counted and taken
- * in the heaps malloc() uses: the DMA reserve (main.c) is never LVGL's.
- * Without PSRAM main SRAM is LVGL's only heap, so no floor: a refused block
- * is an LVGL assert, which aborts (LV_ASSERT_HANDLER, CMakeLists.txt). */
+ * floor the H.264 hot allocator keeps (H264BSD_HOT_FLOOR). Counted as they
+ * see it: DMA-capable and malloc()'s, so not the DMA reserve (main.c), RTC/LP
+ * RAM or the P4's scratchpad. A block falls back to malloc()'s heaps. Without
+ * PSRAM (or when it didn't start: CONFIG_SPIRAM_IGNORE_NOTFOUND) main SRAM is
+ * LVGL's only heap, so no floor: a refused block is an LVGL assert, which
+ * aborts (LV_ASSERT_HANDLER, CMakeLists.txt). */
 #define LV_INTERNAL_FLOOR (32 * 1024)
 #define LV_INTERNAL_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT | MALLOC_CAP_8BIT)
+#define LV_FLOOR_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT | MALLOC_CAP_DMA)
 
-static bool lv_internal_has_room(size_t size)
+/* Whether main SRAM keeps the floor once a block takes grow more bytes of it
+ * (0: a block in it shrinks, or stays). */
+static bool lv_internal_has_room(size_t grow)
 {
-    return heap_caps_get_free_size(LV_INTERNAL_CAPS) >= size + LV_INTERNAL_FLOOR;
+    if (!grow || !esp_psram_is_initialized()) {
+        return true;
+    }
+    size_t left = heap_caps_get_free_size(LV_FLOOR_CAPS);
+    return left >= LV_INTERNAL_FLOOR && left - LV_INTERNAL_FLOOR >= grow;
 }
 #endif
 
@@ -83,13 +95,15 @@ void *lv_realloc_core(void *p, size_t new_size)
 {
     void *q = heap_caps_realloc(p, new_size, LV_CAPS);
 #if CONFIG_SPIRAM
-    /* A block already in main SRAM shrinks in place whatever is free. NULL
-     * leaves the old block untouched, as a failed realloc does. */
-    bool shrink = p && !esp_ptr_external_ram(p) && new_size <= heap_caps_get_allocated_size(p);
-    if (!q && (shrink || lv_internal_has_room(new_size))) {
-        q = heap_caps_realloc(p, new_size, LV_INTERNAL_CAPS);
+    if (q) {
+        return q;   /* (p may be gone: moved to PSRAM) */
     }
-    return q;
+    /* PSRAM couldn't take it, and p is as it was. A block already in main
+     * SRAM costs it only what it grows by (nothing when it shrinks); one in
+     * PSRAM, all of it. NULL leaves p untouched, as a failed realloc does. */
+    size_t old = p && !esp_ptr_external_ram(p) ? heap_caps_get_allocated_size(p) : 0;
+    return lv_internal_has_room(new_size > old ? new_size - old : 0) ? heap_caps_realloc(p, new_size, LV_INTERNAL_CAPS)
+                                                                     : NULL;
 #else
     return q ? q : realloc(p, new_size);
 #endif
