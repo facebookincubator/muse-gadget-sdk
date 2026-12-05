@@ -879,35 +879,6 @@ static bool has_needle(const slot_t *scale)
     return false;
 }
 
-/* A decoded image: RGB565, or RGB565A8 when it has transparency, after this
- * header in one PSRAM block, charged to the budget while an object shows it. */
-typedef struct {
-    lv_image_dsc_t dsc;
-    uint32_t pixels;
-    size_t bytes;
-} image_t;
-#define IMAGE_HEAD ((sizeof(image_t) + 7) & ~(size_t)7)
-
-/* LVGL 9.6 steps a transformed image's source coordinate in 32 bits
- * (lv_draw_sw_transform.c: `(xs_step * x_abs) >> 8`), while the interval that
- * decides a row is wholly inside the source is worked out in 64. A heavy
- * enough downscale of a large source overflows the step, and the renderer
- * reads outside the image: with the step 65536 * 256 / scale and x reaching
- * the source's own extent, the product stays in range while
- * scale * 256 > extent. Keep a factor of two in hand for a rotation, which
- * makes both steps non-zero, so: scale * 128 > extent. LVGL 9.5 worked out
- * the same coordinate from the destination's width, which is small after a
- * downscale, and didn't overflow. */
-static uint32_t image_scale_floor(uint32_t extent_px)
-{
-    return extent_px / 128 + 1;
-}
-
-static uint32_t image_extent(const image_t *img)
-{
-    return img->dsc.header.w > img->dsc.header.h ? img->dsc.header.w : img->dsc.header.h;
-}
-
 #define ONLY(t)                             \
     do {                                    \
         if (s->type != (t)) {               \
@@ -1167,17 +1138,13 @@ static int32_t widget_set(slot_t *s, int32_t prop, int32_t v)
         table_refund(s, lv_table_get_row_count(o), (uint32_t)v);
         lv_table_set_column_count(o, (uint32_t)v);
         return 0;
-    case GADGET_P_IMAGE_SCALE: {
+    case GADGET_P_IMAGE_SCALE:
         ONLY(GADGET_W_IMAGE);
         if (v < 1 || v > 10000) {
             return GADGET_ERR_ARG;
         }
-        uint32_t scale = (uint32_t)(v * 256 / 100 > 0 ? v * 256 / 100 : 1);
-        const image_t *img = s->ext;
-        uint32_t floor = image_scale_floor(img ? image_extent(img) : 0);
-        lv_image_set_scale(o, scale > floor ? scale : floor);
+        lv_image_set_scale(o, (uint32_t)(v * 256 / 100 > 0 ? v * 256 / 100 : 1));
         return 0;
-    }
     case GADGET_P_OFFSET_X: ONLY(GADGET_W_IMAGE); lv_image_set_offset_x(o, clamp(v, -32767, 32767)); return 0;
     case GADGET_P_OFFSET_Y: ONLY(GADGET_W_IMAGE); lv_image_set_offset_y(o, clamp(v, -32767, 32767)); return 0;
     case GADGET_P_INNER_ALIGN:
@@ -1440,6 +1407,15 @@ static int32_t text_set(slot_t *s, int32_t prop, const char *text)
 }
 
 /* ---- Images ---------------------------------------------------------------------------------- */
+
+/* A decoded image: RGB565, or RGB565A8 when it has transparency, after this
+ * header in one PSRAM block, charged to the budget while an object shows it. */
+typedef struct {
+    lv_image_dsc_t dsc;
+    uint32_t pixels;
+    size_t bytes;
+} image_t;
+#define IMAGE_HEAD ((sizeof(image_t) + 7) & ~(size_t)7)
 
 static image_t *image_new(uint32_t w, uint32_t h, bool alpha)
 {

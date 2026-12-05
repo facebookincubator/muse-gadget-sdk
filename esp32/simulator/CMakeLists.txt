@@ -147,6 +147,14 @@ else()
     FetchContent_MakeAvailable(lvgl)
     set(MUSE_SIM_LVGL_TARGET lvgl::lvgl)
 
+    # The firmware's fix for LVGL 9.6's image transform reads, so the
+    # simulator renders and its sanitizer tests see what a board does.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
+    muse_lvgl_transform_fix_file("${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c"
+                                 "${CMAKE_BINARY_DIR}/lvgl_transform_fix" MUSE_SIM_LVGL_TRANSFORM_FIXED)
+    muse_lvgl_transform_fix_target(lvgl "${MUSE_SIM_LVGL_TRANSFORM_FIXED}"
+                                   "${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c")
+
     # Both LVGL's SDL display driver and its SDL2 OS abstraction include SDL
     # headers while LVGL itself is compiled.
     target_link_libraries(lvgl PRIVATE ${MUSE_SIM_SDL_TARGET})
@@ -408,6 +416,24 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SANITIZERS)
         target_compile_options(muse_ring_clip_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(muse_ring_clip_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    # An image scaled far down is read inside itself (LVGL 9.6's row walk,
+    # cmake/lvgl_transform_fix.cmake). Worth the sanitizers: unpatched, the
+    # first case reads about 120 KB before the image.
+    add_executable(muse_image_transform_test tests/image_transform_harness.c)
+    target_link_libraries(muse_image_transform_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET}
+                          Threads::Threads m)
+    target_compile_options(muse_image_transform_test PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME muse_image_transform COMMAND muse_image_transform_test)
+    set_tests_properties(muse_image_transform PROPERTIES TIMEOUT 120)
+    if(APPLE)
+        target_link_libraries(muse_image_transform_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
+    endif()
+    if(MUSE_SIM_SANITIZERS)
+        target_compile_options(muse_image_transform_test PRIVATE -fsanitize=address,undefined
+                               -fno-omit-frame-pointer)
+        target_link_options(muse_image_transform_test PRIVATE -fsanitize=address,undefined
+                            -fno-omit-frame-pointer)
     endif()
     add_test(
         NAME muse_simulator_headless
