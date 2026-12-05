@@ -455,9 +455,11 @@ elseif(CONFIG_MUSE_ENABLED)
     # a warning in the adapter, not an error. Here rather than in the
     # application's CMakeLists.txt, so a product that builds these components
     # through cmake/project.cmake (docs/product-integration.md) gets it too.
-    idf_build_get_property(_muse_components BUILD_COMPONENTS)
-    if(espressif__esp_lvgl_adapter IN_LIST _muse_components)
-        idf_component_get_property(_muse_adapter_lib espressif__esp_lvgl_adapter COMPONENT_LIB)
-        target_compile_options(${_muse_adapter_lib} PRIVATE -Wno-error=cpp)
+    if(COMMAND idf_build_get_property)   # not when tests/ read this file with plain CMake
+        idf_build_get_property(_muse_components BUILD_COMPONENTS)
+        if(espressif__esp_lvgl_adapter IN_LIST _muse_components)
+            idf_component_get_property(_muse_adapter_lib espressif__esp_lvgl_adapter COMPONENT_LIB)
+            target_compile_options(${_muse_adapter_lib} PRIVATE -Wno-error=cpp)
+        endif()
     endif()
 endif()
