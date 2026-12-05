@@ -96,7 +96,7 @@ bool muse_restart_boot_intentional(muse_restart_why_t *why, uint32_t *core)
     if (core) {
         *core = s_core;
     }
-    return s_marked && (s_chip_reason == ESP_RST_SW || s_chip_reason == ESP_RST_WDT);
+    return s_marked && muse_restart_reason_ends_restart(s_chip_reason);
 }
 
 void muse_restart_boot_describe(char *buf, size_t cap)
@@ -109,7 +109,7 @@ void muse_restart_boot_describe(char *buf, size_t cap)
 #else
     int raw1 = -1;
 #endif
-    if (s_marked && (s_chip_reason == ESP_RST_SW || s_chip_reason == ESP_RST_WDT)) {
+    if (s_marked && muse_restart_reason_ends_restart(s_chip_reason)) {
         snprintf(buf, cap, "intentional restart (%s, from core %u)%s; chip: %s, raw 0x%02x/0x%02x",
                  muse_restart_why_name(s_why), (unsigned)s_core,
                  s_chip_reason == ESP_RST_WDT ? ", completed by esp_restart()'s RTC watchdog" : "",

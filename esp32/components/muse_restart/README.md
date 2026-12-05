@@ -84,5 +84,10 @@ and ESP-Iris's crash count stayed 0. A panic's restart still goes through
 `esp_restart_noos()` and may read as a watchdog reset (0x10); the panic's own
 record says what happened.
 
+Only the S31 takes an RTC watchdog reset after the marker for the planned
+restart (`MUSE_RESTART_WDT_ENDS_RESTART`). Other chips' `esp_restart()` resets
+the chip itself, so there that reset is a restart that hung on its way down,
+and it is reported as a watchdog.
+
 Tests: `tests/test_muse_restart.py` (the marker, the reason with and without
-it, and the wiring: the wrap, planned restarts marked, failure restarts plain).
+it on the S31 and on the other chips, and the wiring: the wrap, planned restarts marked, failure restarts plain).
