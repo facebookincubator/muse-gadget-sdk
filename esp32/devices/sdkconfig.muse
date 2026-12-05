@@ -62,8 +62,11 @@ CONFIG_LV_USE_ASSERT_NULL=y
 CONFIG_LV_USE_ASSERT_MALLOC=y
 # The handler's header now comes from LV_ASSERT_CUSTOM_INCLUDE (above). Clear
 # 9.5's key as well: a build directory made on 9.5 keeps its value, and 9.6
-# answers it with a deprecation #warning that -Werror makes fatal.
+# answers it with a deprecation #warning that -Werror makes fatal. A build
+# directory that holds some other value of its own keeps it, so silence that
+# warning too: the key reaches nothing this firmware needs any more.
 CONFIG_LV_ASSERT_HANDLER_INCLUDE=""
+CONFIG_LV_DISABLE_ASSERT_HANDLER_INCLUDE_WARNING=y
 # LVGL 9.6's Kconfig rounds colour mixes down (0); 9.5 rounded to nearest
 # (128) for 16-bit colour. Keep 9.5's.
 CONFIG_LV_COLOR_MIX_ROUND_OFS=128
