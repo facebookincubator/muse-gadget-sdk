@@ -42,12 +42,13 @@ typedef struct {
     unsigned samples;
     bool calibrated;
     uint32_t reference[2], noise[2];
+    unsigned benchmark_lag_pads;
     two_pad_phase_t phase;
     int64_t first_qualified_us, last_qualified_us, quiet_since_us, steady_since_us;
     unsigned origin, start_position, destination_at_start;
     unsigned furthest_position, origin_at_furthest;
     unsigned firm_scans, steady_strength;
-    bool tap;
+    bool tap_qualified;
     uint32_t display_pos;
 } two_pad_gestures_t;
 

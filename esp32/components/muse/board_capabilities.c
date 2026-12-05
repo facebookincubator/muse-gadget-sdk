@@ -68,7 +68,8 @@ static const char *const s_capacitive_events[] = {
 
 static atomic_uint s_capacitive_session;
 static atomic_uint s_capacitive_rate;
-/* Zero is idle, otherwise the current position plus one. */
+/* Only the owning subscription can read a cached sample. Zero is idle. */
+static atomic_uint s_capacitive_position_session;
 static atomic_uint s_capacitive_position;
 
 static const capability_field_t s_capacitive_fields[] = {
@@ -76,10 +77,18 @@ static const capability_field_t s_capacitive_fields[] = {
     {"position", "%", 0, 100},
 };
 
+unsigned board_capabilities_capacitive_session(void)
+{
+    unsigned session = atomic_load(&s_capacitive_session);
+    return (session & 1u) ? session : 0;
+}
+
 static int capacitive_read(const capability_t *dev, float *values)
 {
     (void)dev;
-    unsigned position = atomic_load(&s_capacitive_position);
+    unsigned owner = atomic_load(&s_capacitive_position_session);
+    unsigned position = owner && owner == board_capabilities_capacitive_session()
+        ? atomic_load(&s_capacitive_position) : 0;
     values[0] = position != 0;
     values[1] = position ? (position - 1) * (100.0f / MUSE_CAPACITIVE_POSITION_MAX) : 0;
     return 2;
@@ -102,12 +111,6 @@ static void capacitive_stop(const capability_t *dev)
     if (session & 1u) atomic_store(&s_capacitive_session, session + 1);
 }
 
-unsigned board_capabilities_capacitive_session(void)
-{
-    unsigned session = atomic_load(&s_capacitive_session);
-    return (session & 1u) ? session : 0;
-}
-
 static const capability_t s_capacitive_touch = {
     .name = "capacitive_touch",
     .desc = "Capacitive button and swipe events, with live slider position from pad A (0%) to pad B (100%).",
@@ -119,6 +122,7 @@ static const capability_t s_capacitive_touch = {
     .n_events = sizeof(s_capacitive_events) / sizeof(s_capacitive_events[0]),
     .start = capacitive_start,
     .stop = capacitive_stop,
+    .subscription_session = board_capabilities_capacitive_session,
 };
 
 void board_capabilities_register_capacitive_touch(void)
@@ -129,21 +133,24 @@ void board_capabilities_register_capacitive_touch(void)
 void board_capabilities_capacitive_event(unsigned session, muse_capacitive_event_t event)
 {
     if (session && session == board_capabilities_capacitive_session()) {
-        capabilities_registry_event(&s_capacitive_touch, event);
+        capabilities_registry_event_for_session(&s_capacitive_touch, event, session);
     }
 }
 
-void board_capabilities_capacitive_sample(bool held, uint32_t position, int64_t now_us)
+void board_capabilities_capacitive_sample(unsigned owner, bool held, uint32_t position, int64_t now_us)
 {
     static unsigned last_session;
     static bool last_held;
     static int64_t last_us;
+    unsigned session = board_capabilities_capacitive_session();
+    if (!owner || owner != session) return;
+
     if (position > MUSE_CAPACITIVE_POSITION_MAX) position = MUSE_CAPACITIVE_POSITION_MAX;
     atomic_store(&s_capacitive_position, held ? position + 1 : 0);
+    atomic_store(&s_capacitive_position_session, owner);
 
-    unsigned session = board_capabilities_capacitive_session();
     unsigned rate = atomic_load(&s_capacitive_rate);
-    if (!session || !rate) {
+    if (!rate) {
         last_session = 0;
         return;
     }
@@ -152,7 +159,7 @@ void board_capabilities_capacitive_sample(bool held, uint32_t position, int64_t 
 
     float values[2];
     capacitive_read(&s_capacitive_touch, values);
-    capabilities_registry_push(&s_capacitive_touch, values, 2);
+    capabilities_registry_push_for_session(&s_capacitive_touch, values, 2, owner);
     last_session = session;
     last_held = held;
     last_us = now_us;

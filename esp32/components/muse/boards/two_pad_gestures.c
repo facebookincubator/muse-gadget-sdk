@@ -24,6 +24,7 @@ const two_pad_policy_t two_pad_default_policy = {
 };
 
 enum { PAD_A, PAD_B, NO_PAD, SCALE = 1000 };
+enum { BOTH_PADS = (1u << PAD_A) | (1u << PAD_B) };
 
 static int compare_u32(const void *left, const void *right)
 {
@@ -95,11 +96,21 @@ static pad_signal_t measure(const two_pad_gestures_t *s, const two_pad_calibrati
     return m;
 }
 
-static void follow_benchmark(two_pad_gestures_t *s, const uint32_t benchmark[2])
+static void follow_quiet_benchmark(two_pad_gestures_t *s, const uint32_t raw[2],
+                                  const uint32_t benchmark[2], const two_pad_calibration_t *cal,
+                                  const two_pad_policy_t *p)
 {
-    s->reference[0] = benchmark[0];
-    s->reference[1] = benchmark[1];
-    s->phase = PAD_IDLE;
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned pad = 1u << i;
+        if (benchmark[i] > s->reference[i] && benchmark[i] > raw[i]) {
+            uint32_t lag = benchmark[i] - raw[i];
+            /* After a button gesture even a small residual rise can mask the next tap. */
+            if ((s->benchmark_lag_pads & pad) ? lag > s->noise[i]
+                    : (uint64_t)lag * SCALE >= (uint64_t)cal->gain[i] * p->freeze) continue;
+        }
+        s->reference[i] = benchmark[i];
+        s->benchmark_lag_pads &= ~pad;
+    }
 }
 
 static void begin_contact(two_pad_gestures_t *s, const pad_signal_t *m, int64_t now)
@@ -109,7 +120,7 @@ static void begin_contact(two_pad_gestures_t *s, const pad_signal_t *m, int64_t 
     s->origin = NO_PAD;
     s->first_qualified_us = now;
     s->firm_scans = 0;
-    s->tap = false;
+    s->tap_qualified = false;
     s->display_pos = m->position * (MUSE_CAPACITIVE_POSITION_MAX / SCALE);
 }
 
@@ -171,20 +182,22 @@ static void track_button(two_pad_gestures_t *s, const two_pad_policy_t *p, const
     }
     if (s->firm_scans < p->button_scans) ++s->firm_scans;
     if (s->firm_scans < p->button_scans) return;
-    s->tap = true;
+    s->tap_qualified = true;
     if (now - s->steady_since_us >= p->hold_us) {
         button_edge(out, s->origin, true);
         s->phase = PAD_BUTTON;
     }
 }
 
-static void report_lift(const two_pad_gestures_t *s, const two_pad_policy_t *p,
+static void report_lift(two_pad_gestures_t *s, const two_pad_policy_t *p,
                         muse_capacitive_frame_t *out)
 {
     int64_t duration = s->last_qualified_us - s->first_qualified_us;
     if (s->phase == PAD_BUTTON) {
+        s->benchmark_lag_pads = BOTH_PADS;
         button_edge(out, s->origin, false);
-    } else if (s->phase == PAD_PENDING && s->tap && duration < p->tap_max_us) {
+    } else if (s->phase == PAD_PENDING && s->tap_qualified && duration < p->tap_max_us) {
+        s->benchmark_lag_pads |= 1u << s->origin;
         button_edge(out, s->origin, true);
         button_edge(out, s->origin, false);
     } else if (s->phase == PAD_CROSSED && duration <= p->flick_us) {
@@ -211,7 +224,8 @@ void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal,
     }
     if (gap || !valid) {
         s->quiet_since_us = -1;
-        if (s->phase != PAD_BUTTON) s->phase = PAD_WAIT_LIFT;
+        /* Cancel reported gestures that have not committed a button hold. */
+        if (public_contact(s->phase) && s->phase != PAD_BUTTON) s->phase = PAD_WAIT_LIFT;
     }
     out->slider_held = public_contact(s->phase);
     if (out->slider_held) out->slider_position = s->display_pos;
@@ -219,13 +233,15 @@ void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal,
 
     pad_signal_t m = measure(s, cal, p, raw);
     if (s->phase == PAD_IDLE && m.strongest < p->freeze) {
-        follow_benchmark(s, benchmark);
+        follow_quiet_benchmark(s, raw, benchmark, cal, p);
         return;
     }
     if (s->phase == PAD_IDLE) {
         s->phase = PAD_APPROACH;
         s->quiet_since_us = -1;
     }
+    /* Benchmark agreement can clear an approach before contact qualifies.
+     * A reported contact must lift against the frozen reference instead. */
     bool settled_approach = s->phase == PAD_APPROACH && m.strongest < p->contact &&
         difference(raw[0], benchmark[0]) <= s->noise[0] &&
         difference(raw[1], benchmark[1]) <= s->noise[1];
@@ -234,7 +250,8 @@ void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal,
         if (s->quiet_since_us < 0) s->quiet_since_us = now;
         if (now - s->quiet_since_us >= p->lift_us) {
             report_lift(s, p, out);
-            follow_benchmark(s, benchmark);
+            follow_quiet_benchmark(s, raw, benchmark, cal, p);
+            s->phase = PAD_IDLE;
             out->slider_held = false;
             out->slider_position = 0;
         }

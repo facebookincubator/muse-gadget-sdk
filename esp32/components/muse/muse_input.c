@@ -732,7 +732,9 @@ static unsigned poll_capacitive_input(void)
         for (unsigned j = 0; j < frame.count; j++) capacitive_input_event(frame.events[j]);
         s_capacitive_busy = frame.slider_held;
 #if CONFIG_MUSE_APP_VIEW
-        board_capabilities_capacitive_sample(frame.slider_held, frame.slider_position, frame.at_us);
+        board_capabilities_capacitive_sample(s_capacitive_app_session, frame.slider_held,
+                                            frame.slider_position, frame.at_us);
+        if (!frame.slider_held) s_capacitive_app_session = 0;
 #endif
     }
 

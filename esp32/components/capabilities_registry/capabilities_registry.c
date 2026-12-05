@@ -128,16 +128,27 @@ void capabilities_registry_set_listener(capability_data_fn data, capability_even
 
 void capabilities_registry_push(const capability_t *dev, const float *values, int n)
 {
+    capabilities_registry_push_for_session(dev, values, n, 0);
+}
+
+void capabilities_registry_push_for_session(const capability_t *dev, const float *values, int n,
+                                            unsigned session)
+{
     capability_data_fn fn = atomic_load(&s_data);
     if (fn && dev && values && n > 0) {
-        fn(dev, now_us(), values, n > CAPABILITY_FIELDS ? CAPABILITY_FIELDS : n);
+        fn(dev, now_us(), values, n > CAPABILITY_FIELDS ? CAPABILITY_FIELDS : n, session);
     }
 }
 
 void capabilities_registry_event(const capability_t *dev, int event)
 {
+    capabilities_registry_event_for_session(dev, event, 0);
+}
+
+void capabilities_registry_event_for_session(const capability_t *dev, int event, unsigned session)
+{
     capability_event_fn fn = atomic_load(&s_event);
     if (fn && dev && event >= 0 && event < dev->n_events) {
-        fn(dev, event);
+        fn(dev, event, session);
     }
 }

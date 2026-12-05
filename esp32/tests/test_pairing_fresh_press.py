@@ -584,6 +584,54 @@ static void vocat_approach_and_gap(void) {
     scan(600, 4900, 0, false);
     lift();
     assert(!cap_event_count && gesture.phase == PAD_IDLE);
+
+    cap_reset();
+    capacitive_start(NULL, 25);
+    scan(22, 900, 0, false);
+    assert(gesture.phase == PAD_APPROACH && !next_frame.slider_held);
+    pad_benchmark[0] += 900;
+    scan(22, 900, 0, true);
+    scan(22, 900, 0, false);
+    scan(22, 900, 0, false);
+    assert(gesture.phase == PAD_IDLE && gesture.reference[0] == pad_benchmark[0]);
+    scan(22, 900, 11000, false);
+    scan(22, 900, 11000, false);
+    scan(22, 900, 0, false);
+    scan(44, 900, 0, false);
+    assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
+           !strcmp(cap_events[1], "pad_b_release"));
+}
+
+static void vocat_idle_gap_then_tap(void) {
+    cap_reset();
+    capacitive_start(NULL, 25);
+
+    scan(22, 0, 0, true);
+    assert(gesture.phase == PAD_IDLE);
+    scan(22, 0, 11000, false); /* the tap starts within the lift debounce window */
+    assert(next_frame.began && next_frame.slider_held);
+    scan(22, 0, 11000, false);
+    lift();
+    assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
+           !strcmp(cap_events[1], "pad_b_release"));
+
+    scan(22, 0, 11000, true); /* the first valid scan after a gap sees the tap */
+    assert(next_frame.began && next_frame.slider_held);
+    scan(22, 0, 11000, false);
+    lift();
+    assert(cap_event_count == 4 && !strcmp(cap_events[2], "pad_b_press") &&
+           !strcmp(cap_events[3], "pad_b_release"));
+
+    const uint32_t invalid[] = {0, 50000};
+    clock_us += 22000;
+    two_pad_update(&gesture, &vocat_pad_calibration, &two_pad_default_policy,
+                   invalid, pad_benchmark, clock_us, false, &next_frame);
+    assert(gesture.phase == PAD_IDLE && !next_frame.slider_held);
+    scan(22, 0, 11000, false);
+    scan(22, 0, 11000, false);
+    lift();
+    assert(cap_event_count == 6 && !strcmp(cap_events[4], "pad_b_press") &&
+           !strcmp(cap_events[5], "pad_b_release"));
 }
 
 static void vocat_baseline(void) {
@@ -603,32 +651,164 @@ static void vocat_baseline(void) {
     assert(gesture.phase == PAD_IDLE && gesture.reference[1] == 50900);
     scan(6,5000,900,false);
     pad_benchmark[0] += 4500;
-    scan(500,5000,900,false);
+    assert(scan(500,5000,900,false) == MUSE_BTN_TALK_PRESS);
     assert(gesture.phase == PAD_BUTTON && gesture.reference[0] == 40045);
-    lift();
+    pad_benchmark[0] = 45000;
+    assert(scan(20,5000,900,true) == 0);
+    assert(scan(550,5000,900,false) == 0);
+    assert(gesture.phase == PAD_BUTTON && gesture.reference[0] == 40045);
+    assert(lift() == MUSE_BTN_TALK_RELEASE);
     pad_benchmark[0] = 40000;
-    scan(6,0,900,false);
+    assert(scan(6,0,900,false) == 0);
     assert(gesture.phase == PAD_IDLE && gesture.reference[0] == 40000);
+}
+
+static void vocat_benchmark_follows_contact(void) {
+    cap_reset();
+    capacitive_start(NULL,25);
+    scan(22,0,6500,false);
+    assert(next_frame.slider_held && !cap_event_count);
+
+    for (unsigned i = 1; i <= 25; ++i) {
+        pad_benchmark[1] = 50000 + 260 * i;
+        scan(22,0,6500,false);
+    }
+    /* A stationary contact still owns the slider after the benchmark catches up. */
+    for (unsigned i = 0; i < 40; ++i) {
+        scan(22,0,6500,false);
+        assert(next_frame.slider_held && gesture.reference[1] == 50000 && !cap_event_count);
+    }
+    lift();
+    assert(gesture.phase == PAD_IDLE && !next_frame.slider_held && !cap_event_count);
+}
+
+static void vocat_check_benchmark_lag(unsigned rise, unsigned lag) {
+    cap_reset();
+    capacitive_start(NULL, 25);
+    scan(22, 0, rise, false);
+    scan(350, 0, rise, false);
+    assert(cap_event_count == 1 && !strcmp(cap_events[0], "pad_b_press"));
+    pad_benchmark[1] = 50000 + rise;
+    scan(22, 0, rise, false);
+    pad_benchmark[1] = 50000 + lag;
+    lift();
+    assert(gesture.reference[1] == 50000);
+    assert(cap_event_count == 2 && !strcmp(cap_events[1], "pad_b_release"));
+
+    scan(22, 0, rise, false);
+    scan(22, 0, rise, false);
+    lift();
+    assert(cap_event_count == 4 && !strcmp(cap_events[2], "pad_b_press") &&
+           !strcmp(cap_events[3], "pad_b_release"));
+    pad_benchmark[1] = 50100;
+    scan(22, 0, 100, false);
+    assert(gesture.reference[1] == 50100 && !next_frame.slider_held);
+}
+
+static void vocat_benchmark_lags_after_lift(void) {
+    vocat_check_benchmark_lag(11000, 11000);
+    vocat_check_benchmark_lag(8100, 1500);
+
+    cap_reset();
+    capacitive_start(NULL, 25);
+    scan(22, 4900, 1950, false);
+    scan(350, 4900, 1950, false);
+    assert(cap_event_count == 1 && !strcmp(cap_events[0], "pad_a_press"));
+    /* A front hold can also raise the rear benchmark. */
+    pad_benchmark[1] += 1950;
+    scan(22, 4900, 1950, false);
+    lift();
+    assert(cap_event_count == 2 && !strcmp(cap_events[1], "pad_a_release"));
+
+    scan(22, 0, 8500, false);
+    scan(22, 0, 8500, false);
+    lift();
+    assert(cap_event_count == 4 && !strcmp(cap_events[2], "pad_b_press") &&
+           !strcmp(cap_events[3], "pad_b_release"));
+
+    cap_reset();
+    capacitive_start(NULL, 25);
+    scan(22, 0, 8500, false);
+    scan(22, 0, 8500, false);
+    pad_benchmark[1] += 768;
+    lift();
+    assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
+           !strcmp(cap_events[1], "pad_b_release"));
+    scan(22, 0, 8200, false);
+    scan(22, 0, 8200, false);
+    lift();
+    assert(cap_event_count == 4 && !strcmp(cap_events[2], "pad_b_press") &&
+           !strcmp(cap_events[3], "pad_b_release"));
+}
+
+static void vocat_boot_relearns_idle(void) {
+    cap_reset();
+    capacitive_start(NULL, 25);
+    scan(22, 1600, 0, false);
+    pad_benchmark[0] = 41600;
+    scan(600, 1600, 0, false);
+    assert(next_frame.slider_held && !cap_event_count && gesture.reference[0] == 40000);
+
+    /* A reboot starts with a zeroed recognizer and a new hardware benchmark. */
+    gesture = (two_pad_gestures_t){0};
+    for (unsigned i = 0; i < 31; ++i) scan(22, 1600, 0, false);
+    assert(!gesture.calibrated);
+    scan(22, 1600, 0, false);
+    assert(gesture.calibrated && gesture.reference[0] == 41600);
+    scan(22, 1600, 11000, false);
+    scan(22, 1600, 11000, false);
+    scan(22, 1600, 0, false);
+    scan(44, 1600, 0, false);
+    assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
+           !strcmp(cap_events[1], "pad_b_release"));
 }
 
 static void vocat_cap_position(void) {
     cap_reset();
     cap_sample_count = 0;
     assert(capacitive_start(NULL, 0) == 0);
-    board_capabilities_capacitive_sample(true, 2500, 10000);
+    unsigned owner = board_capabilities_capacitive_session();
+    board_capabilities_capacitive_sample(owner, true, 2500, 10000);
     float values[2];
     assert(capacitive_read(NULL, values) == 2 && values[0] == 1 && values[1] == 25);
     assert(cap_sample_count == 0);
     assert(capacitive_start(NULL, 25) == 0);
-    board_capabilities_capacitive_sample(true, 6000, 20000);
+    board_capabilities_capacitive_sample(owner, true, 6000, 20000);
     assert(cap_sample_count == 1 && cap_sample_values[0] == 1 && cap_sample_values[1] == 60);
-    board_capabilities_capacitive_sample(true, 9000, 30000);
+    board_capabilities_capacitive_sample(owner, true, 9000, 30000);
     assert(cap_sample_count == 1);
-    board_capabilities_capacitive_sample(false, 9000, 40000);
+    board_capabilities_capacitive_sample(owner, false, 9000, 40000);
     assert(cap_sample_count == 2 && cap_sample_values[0] == 0 && cap_sample_values[1] == 0);
-    board_capabilities_capacitive_sample(false, 0, 100000);
+    board_capabilities_capacitive_sample(owner, false, 0, 100000);
     assert(cap_sample_count == 2 && cap_event_count == 0 && volume_changes == 0);
     capacitive_stop(NULL);
+}
+
+static void vocat_cap_position_handoff(void) {
+    cap_reset();
+    cap_sample_count = 0;
+    scan(22,4900,0,false);
+    assert(scan(350,4900,0,false) == MUSE_BTN_TALK_PRESS);
+    capacitive_start(NULL,25);
+    scan(50,4900,0,false);
+    float values[2];
+    assert(capacitive_read(NULL, values) == 2 && values[0] == 0 && values[1] == 0);
+    assert(lift() == MUSE_BTN_TALK_RELEASE && cap_sample_count == 0 && cap_event_count == 0);
+
+    scan(22,0,11000,false);
+    assert(cap_sample_count == 1 && cap_sample_values[0] == 1 && cap_sample_values[1] == 100);
+    capacitive_stop(NULL);
+    capacitive_start(NULL,25);
+    assert(capacitive_read(NULL, values) == 2 && values[0] == 0 && values[1] == 0);
+    scan(50,0,11000,false);
+    assert(lift() == 0 && cap_sample_count == 1 && cap_event_count == 0);
+
+    scan(22,0,11000,false);
+    assert(cap_sample_count == 2 && cap_sample_values[0] == 1);
+    scan(22,0,11000,false);
+    assert(lift() == 0 && cap_sample_count > 2 && cap_sample_values[0] == 0);
+    assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
+           !strcmp(cap_events[1], "pad_b_release"));
 }
 
 
@@ -662,11 +842,16 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "vocat_cap_swipes")) vocat_cap_swipes();
     else if (!strcmp(argv[1], "vocat_cap_app_events")) vocat_cap_app_events();
     else if (!strcmp(argv[1], "vocat_cap_position")) vocat_cap_position();
+    else if (!strcmp(argv[1], "vocat_cap_position_handoff")) vocat_cap_position_handoff();
     else if (!strcmp(argv[1], "vocat_partial_axis")) vocat_partial_axis();
     else if (!strcmp(argv[1], "vocat_flick_duration")) vocat_flick_duration();
     else if (!strcmp(argv[1], "vocat_button_timing")) vocat_button_timing();
     else if (!strcmp(argv[1], "vocat_approach_and_gap")) vocat_approach_and_gap();
+    else if (!strcmp(argv[1], "vocat_idle_gap_then_tap")) vocat_idle_gap_then_tap();
     else if (!strcmp(argv[1], "vocat_baseline")) vocat_baseline();
+    else if (!strcmp(argv[1], "vocat_benchmark_follows_contact")) vocat_benchmark_follows_contact();
+    else if (!strcmp(argv[1], "vocat_benchmark_lags_after_lift")) vocat_benchmark_lags_after_lift();
+    else if (!strcmp(argv[1], "vocat_boot_relearns_idle")) vocat_boot_relearns_idle();
     else if (!strcmp(argv[1], "vocat_pad_controls")) vocat_pad_controls();
     else if (!strcmp(argv[1], "vocat_cap_guards")) vocat_cap_guards();
     else if (!strcmp(argv[1], "vocat_cap_drag")) vocat_cap_drag();
@@ -721,15 +906,19 @@ struct capability {
     unsigned n_events;
     int (*start)(const capability_t *dev, int rate_hz);
     void (*stop)(const capability_t *dev);
+    unsigned (*subscription_session)(void);
 };
 static void capabilities_registry_register(const capability_t *dev) { (void)dev; }
-static void capabilities_registry_push(const capability_t *dev, const float *values, int count) {
+static void capabilities_registry_push_for_session(const capability_t *dev, const float *values,
+                                                   int count, unsigned session) {
     assert(!strcmp(dev->name, "capacitive_touch") && count == 2);
+    assert(session && dev->subscription_session() == session);
     cap_sample_count++;
     memcpy(cap_sample_values, values, sizeof cap_sample_values);
 }
-static void capabilities_registry_event(const capability_t *dev, int event) {
+static void capabilities_registry_event_for_session(const capability_t *dev, int event, unsigned session) {
     assert(!strcmp(dev->name, "capacitive_touch"));
+    assert(session && dev->subscription_session() == session);
     assert(event >= 0 && (unsigned)event < dev->n_events);
     assert(cap_event_count < sizeof(cap_events) / sizeof(cap_events[0]));
     cap_events[cap_event_count++] = dev->events[event];
@@ -938,6 +1127,9 @@ class PairingFreshPress(unittest.TestCase):
     def test_cap_position_stream_is_separate_from_gesture_events(self):
         self.run_case("vocat_cap_position", "vocat")
 
+    def test_slider_position_stays_with_the_contact_owner(self):
+        self.run_case("vocat_cap_position_handoff", "vocat")
+
     def test_partial_axis_flick_and_centered_squeeze(self):
         self.run_case("vocat_partial_axis", "vocat")
 
@@ -950,8 +1142,20 @@ class PairingFreshPress(unittest.TestCase):
     def test_weak_approach_rearms_and_invalid_scan_cancels_pending(self):
         self.run_case("vocat_approach_and_gap", "vocat")
 
+    def test_idle_scan_gaps_do_not_consume_the_next_tap(self):
+        self.run_case("vocat_idle_gap_then_tap", "vocat")
+
     def test_baseline_rejects_unstable_and_incomplete_windows(self):
         self.run_case("vocat_baseline", "vocat")
+
+    def test_slider_stays_held_when_the_benchmark_follows_a_finger(self):
+        self.run_case("vocat_benchmark_follows_contact", "vocat")
+
+    def test_lagging_benchmark_does_not_hide_the_tap_after_a_hold(self):
+        self.run_case("vocat_benchmark_lags_after_lift", "vocat")
+
+    def test_boot_and_fresh_benchmark_recover_a_stuck_slider(self):
+        self.run_case("vocat_boot_relearns_idle", "vocat")
 
     def test_hover_taps_hold_through_movement_and_screen_handoff(self):
         self.run_case("vocat_pad_controls", "vocat")

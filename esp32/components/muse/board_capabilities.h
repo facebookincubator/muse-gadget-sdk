@@ -35,7 +35,7 @@ void board_capabilities_init(void);
 void board_capabilities_register_capacitive_touch(void);
 unsigned board_capabilities_capacitive_session(void);
 void board_capabilities_capacitive_event(unsigned session, muse_capacitive_event_t event);
-void board_capabilities_capacitive_sample(bool held, uint32_t position, int64_t now_us);
+void board_capabilities_capacitive_sample(unsigned owner, bool held, uint32_t position, int64_t now_us);
 
 #ifdef __cplusplus
 }

@@ -180,13 +180,18 @@ static void on_timer(void *arg)
     }
 }
 
-static void on_data(const capability_t *dev, int64_t t_us, const float *values, int n)
+static bool session_matches(const capability_t *dev, unsigned session)
+{
+    return !session || (dev->subscription_session && dev->subscription_session() == session);
+}
+
+static void on_data(const capability_t *dev, int64_t t_us, const float *values, int n, unsigned session)
 {
     int32_t handle = 0, waiting = 0;
     int64_t arm_us = 0;
     taskENTER_CRITICAL(&s_lock);
     slot_t *s = slot_of(dev);
-    if (s && s->queue) {
+    if (s && s->queue && session_matches(dev, session)) {
         reading_t *r = &s->queue[(s->head + s->count) % QUEUE_LEN];
         if (s->count == QUEUE_LEN) {
             s->head = (s->head + 1) % QUEUE_LEN;   /* full: that was the oldest */
@@ -221,18 +226,28 @@ static void on_data(const capability_t *dev, int64_t t_us, const float *values, 
     }
 }
 
-static void on_event(const capability_t *dev, int event)
+static void on_event(const capability_t *dev, int event, unsigned session)
 {
     int32_t handle = 0;
     taskENTER_CRITICAL(&s_lock);
     slot_t *s = slot_of(dev);
-    if (s) {
+    if (s && session_matches(dev, session)) {
         handle = s->handle;
     }
     taskEXIT_CRITICAL(&s_lock);
     if (handle) {
-        muse_apps_post(GADGET_EV_DEV_EVENT, handle, event);
+        muse_apps_post_for_device_session(event, handle, session);
     }
+}
+
+bool muse_apps_dev_session_current(int32_t device, unsigned session)
+{
+    const capability_t *dev = dev_of(device);
+    if (!dev) return false;
+    taskENTER_CRITICAL(&s_lock);
+    bool current = slot_of(dev) && session_matches(dev, session);
+    taskEXIT_CRITICAL(&s_lock);
+    return current;
 }
 
 /* App task: the slot goes first, so a reading pushed meanwhile finds nothing,
