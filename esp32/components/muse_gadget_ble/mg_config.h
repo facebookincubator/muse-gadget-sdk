@@ -44,6 +44,16 @@
 #endif
 #endif
 
+/* Opus: CELT-only packets, 16 kHz mono, 20 ms, 16 kb/s CBR (mg_opus.h), for
+ * capture and playback. */
+#ifndef MG_WITH_OPUS
+#ifdef CONFIG_MUSE_GADGET_BLE_OPUS
+#define MG_WITH_OPUS 1
+#else
+#define MG_WITH_OPUS 0
+#endif
+#endif
+
 /* The 24 kHz gate: LC3 at 24 kHz listed (playback, and capture where the bus
  * takes it) only once the board's check has passed (encode/decode time,
  * the mic filter on real audio): new apps ask for 24 kHz whenever listed. */

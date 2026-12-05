@@ -664,6 +664,7 @@ static void capq_pass(mg_capq_t *q)
             c->passed = true;
             if (c->fb) {
                 q->rfb = c->fb;
+                q->rone = c->one;
             }
         }
     }
@@ -812,6 +813,7 @@ static bool capture_pump(mg_proto_t *p, bool worker)
             }
             if (c->fb && !c->passed) {
                 q->rfb = c->fb;
+                q->rone = c->one;
             }
             if (c->end) {
                 q->ends_sent++;
@@ -850,6 +852,9 @@ static bool capture_pump(mg_proto_t *p, bool worker)
         size_t fb = q->rfb ? q->rfb : 1;
         size_t payload = mg_proto_data_payload(p);
         size_t chunk = payload / fb * fb;
+        if (q->rone && chunk > fb) {
+            chunk = fb;   /* Opus: raw packets, one per notification (mgcommands.h, audio_opus) */
+        }
         if (!chunk) {
             /* MTU below MG_MIN_ATT_MTU: no frame fits a notification. */
             while (q->wseq != q->rseq && (!q->nctl || q->ctl[0].at != q->rseq) && capq_drop_oldest(q)) {
@@ -907,6 +912,8 @@ static bool capq_control(mg_proto_t *p, const uint8_t *m, size_t n, uint16_t fb,
     c->at = q->wseq;
     c->queued_ms = now_ms(p);
     c->fb = fb;
+    /* A label's codec: Opus packets go one per notification. */
+    c->one = fb && n >= 2 && m[0] == mg_command_change_data_type && m[1] == mg_data_type_audio_opus;
     c->len = (uint8_t)n;
     c->end = end;
     memcpy(c->msg, m, n);

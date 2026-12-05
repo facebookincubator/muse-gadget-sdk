@@ -129,6 +129,9 @@
 #include "mg_minrise.h"   /* >ptt.minrise (the bench guard) */
 #include "mg_voice.h"
 #endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+#include "mg_opus_bench.h"   /* >opus.bench */
+#endif
 #if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL
 #include "mg_ble.h"
 #endif
@@ -2105,6 +2108,19 @@ static bool console_command(char *line, bool whole)
     }
     if (!strcmp(line, "review.close")) {
         muse_review_close();
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+    /* opus.bench, opus.bench=dump: Opus's encoder and decoder timed on a
+     * generated signal (mg_opus_bench.h), on their own task; the result is
+     * one @opus.bench line. Cable console only (ble_console in main/mg_glue.c
+     * doesn't pass it): a diagnostic, it sends nothing and never takes the mic. */
+    if (!strcmp(line, "opus.bench") || !strcmp(line, "opus.bench=dump")) {
+        if (!mg_opus_bench_start(line[10] == '=')) {
+            printf("@opus.bench busy or no memory\n");
+            fflush(stdout);
+        }
         return true;
     }
 #endif
