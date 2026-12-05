@@ -153,21 +153,33 @@ class LinkErrorReportHarnessTest(unittest.TestCase):
 
 
 class LinkErrorReportResetTest(unittest.TestCase):
-    def test_factory_reset_drops_a_waiting_report(self) -> None:
+    def test_factory_reset_and_unpair_drop_a_waiting_report(self) -> None:
         source = (ROOT / "main" / "app.c").read_text()
         start = source.index("static bool reset_setup_with_gate_held(")
         body = source[start : source.index("\n}\n", start)]
-        # After the wipe, which stops the control task, and only for a reset
-        # that forgets everything: one that keeps something (an unpair keeps
-        # Wi-Fi) leaves the device with its owner.
+        # After the wipe, which stops the control task, for every reset but a
+        # refused token's: a factory reset and an unpair (which keeps Wi-Fi) may
+        # hand the device on; a refused token leaves it with its owner.
         drop = re.search(
             r"#if CONFIG_HOMEHUB_ERROR_REPORT\n(?:\s*//.*\n)*"
-            r"\s*if \(scope == SETUP_RESET_(?!KEEP_)[A-Z_]+\) error_report_discard\(\);\n"
+            r"\s*if \(scope != SETUP_RESET_KEEP_DEVICE_KEY\) error_report_discard\(\);\n"
             r"#endif\n",
             body,
         )
         self.assertIsNotNone(drop, body)
         self.assertLess(body.index("setup_wipe_to_clean(scope)"), drop.start())
+        self.assertLess(drop.end(), body.index("finish_setup_reset_with_gate_held()"))
+
+    def test_server_unpair_drops_a_waiting_report(self) -> None:
+        source = (ROOT / "main" / "app.c").read_text()
+        start = source.index("static void finish_precleared_setup_reset_with_gate_held(")
+        body = source[start : source.index("\n}\n", start)]
+        # device.unpair erased its credentials before answering; this finishes
+        # it once the control task has stopped (setup_disconnect_to_clean()).
+        drop = re.search(r"#if CONFIG_HOMEHUB_ERROR_REPORT\n(?:\s*//.*\n)*"
+                         r"\s*error_report_discard\(\);\n#endif\n", body)
+        self.assertIsNotNone(drop, body)
+        self.assertLess(body.index("setup_disconnect_to_clean()"), drop.start())
         self.assertLess(drop.end(), body.index("finish_setup_reset_with_gate_held()"))
 
 

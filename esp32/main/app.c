@@ -2747,9 +2747,11 @@ static bool reset_setup_with_gate_held(const char *source,
         return false;
     }
 #if CONFIG_HOMEHUB_ERROR_REPORT
-    // A factory reset forgets everything, and the device may change hands.
-    // The wipe has stopped the control task, so nothing is sending it.
-    if (scope == SETUP_RESET_FORGET_WIFI) error_report_discard();
+    // A factory reset or an unpair: the device may change hands, so a waiting
+    // crash report doesn't go to whoever pairs it next. A refused token's
+    // reset keeps it, since the device stays with its owner. The wipe has
+    // stopped the control task, so nothing is sending it.
+    if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
 #endif
     finish_setup_reset_with_gate_held();
     return true;
@@ -3084,6 +3086,11 @@ static void finish_precleared_setup_reset_with_gate_held(const char *source) {
     setup_stage_set("reset");
     setup_disconnect_to_clean();
     passcode_forget(source);   // the pairing's erase was verified before this ran
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    // An unpair, as in reset_setup_with_gate_held(): a waiting crash report
+    // doesn't go to whoever pairs the device next. The control task has stopped.
+    error_report_discard();
+#endif
     finish_setup_reset_with_gate_held();
 }
 
