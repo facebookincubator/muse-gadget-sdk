@@ -55,7 +55,13 @@ echo "wrote $OUT"
 # horned O and U, and U+1EA0-1EF9. LVGL's Montserrat has ASCII.
 VI="0xC0-0xC3,0xC8-0xCA,0xCC-0xCD,0xD2-0xD5,0xD9-0xDA,0xDD,0xE0-0xE3,0xE8-0xEA,0xEC-0xED,0xF2-0xF5,0xF9-0xFA,0xFD"
 VI="$VI,0x102-0x103,0x110-0x111,0x128-0x129,0x168-0x169,0x1A0-0x1A1,0x1AF-0x1B0,0x1EA0-0x1EF9"
-cp "$HERE/managed_components/lvgl__lvgl/scripts/built_in_font/Montserrat-Medium.ttf" "$TMP/"
+# LVGL 9.6 keeps its font sources in scripts/generators/built_in_font; 9.5 and
+# older in scripts/built_in_font. The file itself is the same.
+LV="$HERE/managed_components/lvgl__lvgl/scripts"
+MONT="$LV/generators/built_in_font/Montserrat-Medium.ttf"
+[ -f "$MONT" ] || MONT="$LV/built_in_font/Montserrat-Medium.ttf"
+[ -f "$MONT" ] || { echo "no Montserrat-Medium.ttf under $LV" >&2; exit 1; }
+cp "$MONT" "$TMP/"
 for PX in 12 14 20 28; do
     OUT="$HERE/components/muse/fonts/muse_font_vi_$PX.c"
     (cd "$TMP" && npx -y lv_font_conv@1.5.3 --font Montserrat-Medium.ttf --size "$PX" --bpp 4 \

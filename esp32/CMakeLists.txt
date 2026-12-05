@@ -17,11 +17,3 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/project.cmake")
 project(muse-gadget)
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/validate_config.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/esp_lvgl_adapter_fix.cmake")   # its pause handshake (AGENTS.md)
-# esp_lvgl_adapter 0.6.4's ESP32-P4 PPA bridge includes LVGL's public headers
-# from src/, which LVGL 9.6 deprecates with a #warning: keep that a warning in
-# the adapter, not an error.
-idf_build_get_property(_muse_components BUILD_COMPONENTS)
-if(espressif__esp_lvgl_adapter IN_LIST _muse_components)
-    idf_component_get_property(_muse_adapter_lib espressif__esp_lvgl_adapter COMPONENT_LIB)
-    target_compile_options(${_muse_adapter_lib} PRIVATE -Wno-error=cpp)
-endif()

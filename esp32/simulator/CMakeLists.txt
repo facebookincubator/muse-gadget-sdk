@@ -103,7 +103,10 @@ endif()
 # renderer settings in this directory's lv_conf.h. Use the pinned source by
 # default so an exact-version system package with a different configuration
 # cannot be selected accidentally. Turning dependency fetching off explicitly
-# opts into a compatible system LVGL build.
+# opts into a compatible system LVGL build: one whose private headers sit
+# beside its public ones in LVGL's own source layout, which LVGL 9.6's install
+# rules (env_support/cmake/install.cmake) do not produce, so an installed 9.6
+# package is refused here rather than failing later on a missing header.
 if(NOT MUSE_SIM_FETCH_DEPS)
     find_package(lvgl ${MUSE_SIM_LVGL_VERSION} EXACT CONFIG QUIET)
     if(TARGET lvgl::lvgl)

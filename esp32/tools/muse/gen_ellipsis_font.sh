@@ -27,7 +27,10 @@ if [ -z "${LVGL_DIR:-}" ]; then
         "$HOME"/Library/Caches/Espressif/ComponentManager/*/lvgl__lvgl_9.6.0* \
         "$HOME"/.cache/Espressif/ComponentManager/*/lvgl__lvgl_9.6.0* 2>/dev/null | head -1)
 fi
-TTF="$LVGL_DIR/scripts/built_in_font/Montserrat-Medium.ttf"
+# LVGL 9.6 keeps its font sources in scripts/generators/built_in_font; 9.5 and
+# older in scripts/built_in_font. The file itself is the same.
+TTF="$LVGL_DIR/scripts/generators/built_in_font/Montserrat-Medium.ttf"
+[ -f "$TTF" ] || TTF="$LVGL_DIR/scripts/built_in_font/Montserrat-Medium.ttf"
 [ -f "$TTF" ] || { echo "no Montserrat-Medium.ttf under LVGL_DIR=$LVGL_DIR" >&2; exit 1; }
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

@@ -54,10 +54,16 @@ CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_DEFAULT_MONTSERRAT_20=y
 CONFIG_LV_THEME_DEFAULT_DARK=y
 # LVGL's asserts, on as LVGL 9.5 had them (9.6 turns them all off by default):
-# a failed allocation or a NULL argument aborts with a backtrace.
+# a failed allocation aborts with a backtrace, as does a NULL argument where
+# LVGL still asserts on one (9.6 answers most of those with LV_CHECK_ARG,
+# which returns instead; see the check settings below).
 CONFIG_LV_USE_ASSERT=y
 CONFIG_LV_USE_ASSERT_NULL=y
 CONFIG_LV_USE_ASSERT_MALLOC=y
+# The handler's header now comes from LV_ASSERT_CUSTOM_INCLUDE (above). Clear
+# 9.5's key as well: a build directory made on 9.5 keeps its value, and 9.6
+# answers it with a deprecation #warning that -Werror makes fatal.
+CONFIG_LV_ASSERT_HANDLER_INCLUDE=""
 # LVGL 9.6's Kconfig rounds colour mixes down (0); 9.5 rounded to nearest
 # (128) for 16-bit colour. Keep 9.5's.
 CONFIG_LV_COLOR_MIX_ROUND_OFS=128
