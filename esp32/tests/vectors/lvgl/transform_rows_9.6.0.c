@@ -223,3 +223,44 @@ static void al88_row_fast(const uint8_t * src, int32_t src_stride,
         }
     }
 }
+
+static void transform_safe_interval(int32_t base, int32_t step, int32_t lo, int32_t hi,
+                                    int32_t x_from, int32_t x_to, int32_t * res_from, int32_t * res_to)
+{
+    int32_t xa = x_from;
+    int32_t xb = x_to;
+
+    /* Solve lo <= base + ((step * x) >> 8) <= hi.
+     * As `>> 8` is a floor operation:
+     *    floor(t / 256) >= k  <=>  t >= 256 * k
+     *    floor(t / 256) <= k  <=>  t <= 256 * k + 255  */
+    /*Multiply instead of shifting: the difference can be negative and
+     *left shifting a negative value is undefined behavior*/
+    int64_t lo_n = (int64_t)(lo - base) * 256;
+    int64_t hi_n = (int64_t)(hi - base) * 256 + 255;
+
+    if(step == 0) {
+        if(lo_n > 0 || hi_n < 0) xb = xa;
+    }
+    else if(step > 0) {
+        int64_t from = lo_n > 0 ? (lo_n + step - 1) / step : -((-lo_n) / step);     /* ceil(lo_n / step) */
+        int64_t to = hi_n >= 0 ? hi_n / step : -((-hi_n + step - 1) / step);        /* floor(hi_n / step) */
+        if(from > x_to) from = x_to;
+        if(to < x_from - 1) to = x_from - 1;
+        if((int32_t)from > xa) xa = (int32_t)from;
+        if((int32_t)(to + 1) < xb) xb = (int32_t)(to + 1);
+    }
+    else {
+        int64_t step_p = -(int64_t)step;
+        int64_t to = lo_n <= 0 ? (-lo_n) / step_p : -((lo_n + step_p - 1) / step_p);     /* floor(lo_n / step) */
+        int64_t from = hi_n <= 0 ? ((-hi_n) + step_p - 1) / step_p : -(hi_n / step_p);   /* ceil(hi_n / step) */
+        if(from > x_to) from = x_to;
+        if(to < x_from - 1) to = x_from - 1;
+        if((int32_t)from > xa) xa = (int32_t)from;
+        if((int32_t)(to + 1) < xb) xb = (int32_t)(to + 1);
+    }
+
+    if(xb < xa) xb = xa;
+    *res_from = xa;
+    *res_to = xb;
+}

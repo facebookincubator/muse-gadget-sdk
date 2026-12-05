@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# LVGL 9.6.0 reads outside a transformed image's source.
+# LVGL 9.6.0 reads and writes outside a transformed image's row.
 #
 # lv_draw_sw_transform.c works out in 64-bit arithmetic which part of a row
 # is wholly inside the source (transform_safe_interval), then walks that part
@@ -24,6 +24,11 @@
 # every colour format, and a fault when the address is not mapped). LVGL 9.5
 # took the coordinate from the destination's width, which is small after a
 # downscale, and stayed in range.
+#
+# The interval itself is narrowed to int32_t afterwards with only its upper
+# end clamped, so an interval that starts far below the row wraps into a large
+# positive x; the checked part of the row before it then runs past the
+# destination's width and writes outside it.
 #
 # Clamping the scales the firmware sets is not enough: LVGL itself computes a
 # scale for LV_IMAGE_ALIGN_STRETCH/CONTAIN/COVER, the same walk serves object
@@ -40,6 +45,16 @@ set(MUSE_LVGL_TRANSFORM_FIX_VERSION "9.6.0")
 
 # Rewrites lv_draw_sw_transform.c's text (code) into out_var. Pure CMake, so
 # the host test runs it with `cmake -P`.
+# How many times `needle` occurs in `text` (a list would split on its `;`).
+function(muse_lvgl_transform_count text needle out_var)
+    string(LENGTH "${text}" whole)
+    string(REPLACE "${needle}" "" without "${text}")
+    string(LENGTH "${without}" rest)
+    string(LENGTH "${needle}" size)
+    math(EXPR count "(${whole} - ${rest}) / ${size}")
+    set(${out_var} "${count}" PARENT_SCOPE)
+endfunction()
+
 function(muse_lvgl_transform_fix_text code out_var)
     # Every row walk in the file, interior and checked alike, in both axes.
     set(found 0)
@@ -53,6 +68,29 @@ function(muse_lvgl_transform_fix_text code out_var)
         math(EXPR found "${found} + ${n}")
         string(REPLACE "${old}" "${new}" code "${code}")
     endforeach()
+    # The interval those walks are trusted inside is worked out in 64 bits and
+    # then narrowed to int32_t. Its lower endpoint is clamped from above only,
+    # so a very negative one wraps into a large positive x: the checked part of
+    # the row before it then runs past the destination's width and writes
+    # outside it. Clamp both endpoints to the row, in 64 bits, before narrowing.
+    set(interval_old "        if(from > x_to) from = x_to;
+        if(to < x_from - 1) to = x_from - 1;")
+    set(interval_new "        if(from < x_from) from = x_from;
+        if(from > x_to) from = x_to;
+        if(to < (int64_t)x_from - 1) to = (int64_t)x_from - 1;
+        if(to > (int64_t)x_to) to = (int64_t)x_to;")
+    muse_lvgl_transform_count("${code}" "${interval_old}" interval_count)
+    if(interval_count GREATER 0)
+        string(REPLACE "${interval_old}" "${interval_new}" code "${code}")
+        muse_lvgl_transform_count("${code}" "${interval_new}" fixed_interval_count)
+        if(NOT fixed_interval_count EQUAL interval_count)
+            message(FATAL_ERROR
+                "LVGL transform fix: ${fixed_interval_count} of ${interval_count} interval clamps rewritten. "
+                "Upstream changed transform_safe_interval: re-check it and update or drop "
+                "cmake/lvgl_transform_fix.cmake (esp32/AGENTS.md, Configuration gotchas).")
+        endif()
+    endif()
+    set(MUSE_LVGL_TRANSFORM_FIX_INTERVALS "${interval_count}" PARENT_SCOPE)
     if(found EQUAL 0)
         message(FATAL_ERROR
             "LVGL transform fix: no row walk to widen. Upstream changed the walk, or widened it "
@@ -74,6 +112,13 @@ endfunction()
 function(muse_lvgl_transform_fix_file src dir out_var)
     file(READ "${src}" code)
     muse_lvgl_transform_fix_text("${code}" code)
+    # 9.6.0 has two interval clamps, one for each sign of the step.
+    if(NOT MUSE_LVGL_TRANSFORM_FIX_INTERVALS EQUAL 2)
+        message(FATAL_ERROR
+            "LVGL transform fix: ${src} has ${MUSE_LVGL_TRANSFORM_FIX_INTERVALS} interval clamps, not 2. LVGL "
+            "isn't ${MUSE_LVGL_TRANSFORM_FIX_VERSION} any more: re-check transform_safe_interval and update or "
+            "drop cmake/lvgl_transform_fix.cmake (esp32/AGENTS.md, Configuration gotchas).")
+    endif()
     # 17 walks an axis in LVGL 9.6.0: another number means another file.
     if(NOT MUSE_LVGL_TRANSFORM_FIX_WALKS EQUAL 34)
         message(FATAL_ERROR

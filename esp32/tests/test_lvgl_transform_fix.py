@@ -15,8 +15,11 @@
 """LVGL 9.6.0 walks a transformed image's source row with
 `base + ((step * x_abs) >> 8)` in int32_t, after working out in int64_t which
 part of the row is inside the source. A large image at a small scale overflows
-that product and the renderer reads outside the image. The build compiles a
-copy of lv_draw_sw_transform.c whose walks keep the product wide
+that product and the renderer reads outside the image. The same interval is
+narrowed to int32_t with only its upper end clamped, so one starting far below
+the row wraps into a large positive x and the checked part of the row before it
+writes past the destination. The build compiles a copy of
+lv_draw_sw_transform.c that keeps the product wide and clamps both endpoints
 (cmake/lvgl_transform_fix.cmake); the simulator's muse_image_transform test
 renders such an image under AddressSanitizer.
 
@@ -79,7 +82,22 @@ class LvglTransformFix(unittest.TestCase):
         """Only the width of the product differs: the same source pixel, every coordinate in range."""
         back = re.sub(r"\(\(int32_t\)\(\(\(int64_t\)((?:xs|ys)_step) \* x_abs\) >> 8\)\)", r"((\1 * x_abs) >> 8)",
                       self.fixed.read_text())
+        back = back.replace("        if(from < x_from) from = x_from;\n", "")
+        back = back.replace("        if(to < (int64_t)x_from - 1) to = (int64_t)x_from - 1;\n"
+                            "        if(to > (int64_t)x_to) to = (int64_t)x_to;\n",
+                            "        if(to < x_from - 1) to = x_from - 1;\n")
         self.assertEqual(back, VECTOR.read_text())
+
+    def test_the_interval_cannot_narrow_outside_the_row(self) -> None:
+        """Both endpoints are clamped to the row in 64 bits, before the cast to int32_t."""
+        upstream = VECTOR.read_text()
+        fixed = self.fixed.read_text()
+        clamps = upstream.count("if(from > x_to) from = x_to;")
+        self.assertGreater(clamps, 0, "the vector no longer holds transform_safe_interval")
+        self.assertEqual(fixed.count("if(from < x_from) from = x_from;"), clamps)
+        self.assertEqual(fixed.count("if(to > (int64_t)x_to) to = (int64_t)x_to;"), clamps)
+        for cast in re.findall(r"\(int32_t\)(from|to \+ 1)", fixed):
+            self.assertIn(cast.split()[0], ("from", "to"))
 
     def test_the_edit_refuses_text_it_was_not_made_for(self) -> None:
         """Applied twice, or to an upstream that widened the walk itself, it stops the build."""
