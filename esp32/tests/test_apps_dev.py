@@ -81,15 +81,12 @@ static const capability_t *got_dev;
 static int64_t got_t;
 static float got_v[CAPABILITY_FIELDS + 2];
 static int got_n, got_event = -1, data_calls, event_calls;
-static unsigned got_session;
-static void on_data(const capability_t *d, int64_t t_us, const float *v, int n, unsigned session)
+static void on_data(const capability_t *d, int64_t t_us, const float *v, int n)
 {
     got_dev = d; got_t = t_us; got_n = n; data_calls++;
-    got_session = session;
     memcpy(got_v, v, sizeof(float) * n);
 }
-static void on_event(const capability_t *d, int e, unsigned session)
-{ got_dev = d; got_event = e; got_session = session; event_calls++; }
+static void on_event(const capability_t *d, int e) { got_dev = d; got_event = e; event_calls++; }
 
 int main(int argc, char **argv)
 {
@@ -148,19 +145,16 @@ int main(int argc, char **argv)
         capabilities_registry_set_listener(on_data, on_event);
         capabilities_registry_push(&devs[0], v, 2);
         assert(data_calls == 1 && got_dev == &devs[0] && got_n == 2 && got_v[1] == 2 && got_t > 0);
-        assert(got_session == 0);
-        capabilities_registry_push_for_session(&devs[0], v, CAPABILITY_FIELDS + 2, 7);
-        assert(data_calls == 2 && got_n == CAPABILITY_FIELDS && got_v[7] == 8 && got_session == 7);
+        capabilities_registry_push(&devs[0], v, CAPABILITY_FIELDS + 2);
+        assert(data_calls == 2 && got_n == CAPABILITY_FIELDS && got_v[7] == 8);
         capabilities_registry_push(&devs[0], v, 0);
         capabilities_registry_push(&devs[0], NULL, 2);
         assert(data_calls == 2);
         capabilities_registry_event(&devs[0], 1);
-        assert(event_calls == 1 && got_event == 1 && got_session == 0);
-        capabilities_registry_event_for_session(&devs[0], 0, 7);
-        assert(event_calls == 2 && got_event == 0 && got_session == 7);
+        assert(event_calls == 1 && got_event == 1);
         capabilities_registry_event(&devs[0], 2);
         capabilities_registry_event(&devs[0], -1);
-        assert(event_calls == 2);
+        assert(event_calls == 1);
         capabilities_registry_set_listener(NULL, NULL);
         capabilities_registry_push(&devs[0], v, 2);
         assert(data_calls == 2);
@@ -224,15 +218,8 @@ bool muse_apps_device_allowed(const char *name)
 { for (int i = 0; i < 8 && allowed[i]; i++) if (!strcmp(allowed[i], name)) return true; return false; }
 
 static int posts, post_type[512], post_a[512], post_b[512];
-static unsigned post_session[512];
 bool muse_apps_post(int type, int a, int b)
 { assert(posts < 512); post_type[posts] = type; post_a[posts] = a; post_b[posts++] = b; return true; }
-bool muse_apps_post_for_device_session(int event, int device, unsigned session)
-{
-    assert(posts < 512);
-    post_session[posts] = session;
-    return muse_apps_post(GADGET_EV_DEV_EVENT, device, event);
-}
 
 static long live_bytes;
 static int allocs;
@@ -291,11 +278,8 @@ typedef struct { int32_t t_ms, count; float v[8]; } reading_t;
 static void push(int dev, float x)
 {
     float v[3] = {x, 0, 0};
-    data_fn(&devs[dev], now_us, v, 3, 0);
+    data_fn(&devs[dev], now_us, v, 3);
 }
-
-static unsigned stream_session;
-static unsigned current_stream_session(void) { return stream_session; }
 
 int main(int argc, char **argv)
 {
@@ -383,16 +367,16 @@ int main(int argc, char **argv)
         assert(gadget_dev_take(NULL, 1, r, sizeof(r)) == 64 && r[0].v[0] == 106 && r[63].v[0] == 169);
         for (int i = 1; i < posts; i++) assert(post_type[i] != GADGET_EV_DEV_DATA || post_a[i] == 1);
         /* Not open: pushes go nowhere. */
-        data_fn(&devs[2], now_us, reading, 3, 0);
+        data_fn(&devs[2], now_us, reading, 3);
         assert(gadget_dev_take(NULL, 3, r, sizeof(r)) == 0);
     } else if (test == 5) {   /* events, only for an open device */
         assert(gadget_dev_open(NULL, 1, 0) == 0);
-        event_fn(&devs[0], 2, 0);
+        event_fn(&devs[0], 2);
         assert(posts == 1 && post_type[0] == GADGET_EV_DEV_EVENT && post_a[0] == 1 && post_b[0] == 2);
-        event_fn(&devs[2], 0, 0);
+        event_fn(&devs[2], 0);
         assert(posts == 1);
         assert(gadget_dev_close(NULL, 1) == 0 && stops[0] == 1);
-        event_fn(&devs[0], 2, 0);
+        event_fn(&devs[0], 2);
         push(0, 1);
         assert(posts == 1);
         assert(gadget_dev_close(NULL, 1) == 0 && stops[0] == 1);   /* closing twice stops once */
@@ -438,31 +422,6 @@ int main(int argc, char **argv)
         assert(gadget_dev_close(NULL, 3) == 0 && stops[2] == stopped + 1);
         assert(gadget_dev_close(NULL, 3) == 0 && stops[2] == stopped + 1);
         muse_apps_dev_stop();
-    } else if (test == 8) {   /* delayed contact data and events belong to the original subscription */
-        devs[0].subscription_session = current_stream_session;
-        assert(gadget_dev_open(NULL, 1, 25) == 0);
-        stream_session = 1;
-        data_fn(&devs[0], now_us, reading, 3, 1);
-        assert(gadget_dev_take(NULL, 1, r, sizeof(r)) == 1);
-        int queued = posts;
-        event_fn(&devs[0], 2, 1);
-        assert(posts == queued + 1 && post_type[queued] == GADGET_EV_DEV_EVENT &&
-               post_a[queued] == 1 && post_b[queued] == 2 && post_session[queued] == 1);
-        assert(muse_apps_dev_session_current(post_a[queued], post_session[queued]));
-        assert(gadget_dev_close(NULL, 1) == 0);
-        assert(!muse_apps_dev_session_current(post_a[queued], post_session[queued]));
-        assert(gadget_dev_open(NULL, 1, 25) == 0);
-        stream_session = 3;
-        assert(!muse_apps_dev_session_current(post_a[queued], post_session[queued]));
-        event_fn(&devs[0], 2, 1);
-        assert(posts == queued + 1);
-        event_fn(&devs[0], 2, 3);
-        assert(posts == queued + 2 && post_type[queued + 1] == GADGET_EV_DEV_EVENT &&
-               post_session[queued + 1] == 3 && muse_apps_dev_session_current(1, 3));
-        data_fn(&devs[0], now_us, reading, 3, 1);
-        assert(gadget_dev_take(NULL, 1, r, sizeof(r)) == 0);
-        data_fn(&devs[0], now_us, reading, 3, 3);
-        assert(gadget_dev_take(NULL, 1, r, sizeof(r)) == 1);
     }
     return 0;
 }
@@ -666,7 +625,7 @@ class DevCalls(unittest.TestCase):
                 (Path(tmp) / "fakes" / name).parent.mkdir(parents=True, exist_ok=True)
                 (Path(tmp) / "fakes" / name).write_text(text)
             compile_and_run(self, tmp, "dev_calls", [APPS / "muse_apps_dev.c", ("harness.c", APPS_HARNESS)],
-                            [Path(tmp) / "fakes", APPS, DEV / "include"], 9)
+                            [Path(tmp) / "fakes", APPS, DEV / "include"], 8)
 
     def test_limits_match_api_json(self):
         limits = {k: v for k, v, _ in API["limits"]}

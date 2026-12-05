@@ -906,19 +906,15 @@ struct capability {
     unsigned n_events;
     int (*start)(const capability_t *dev, int rate_hz);
     void (*stop)(const capability_t *dev);
-    unsigned (*subscription_session)(void);
 };
 static void capabilities_registry_register(const capability_t *dev) { (void)dev; }
-static void capabilities_registry_push_for_session(const capability_t *dev, const float *values,
-                                                   int count, unsigned session) {
+static void capabilities_registry_push(const capability_t *dev, const float *values, int count) {
     assert(!strcmp(dev->name, "capacitive_touch") && count == 2);
-    assert(session && dev->subscription_session() == session);
     cap_sample_count++;
     memcpy(cap_sample_values, values, sizeof cap_sample_values);
 }
-static void capabilities_registry_event_for_session(const capability_t *dev, int event, unsigned session) {
+static void capabilities_registry_event(const capability_t *dev, int event) {
     assert(!strcmp(dev->name, "capacitive_touch"));
-    assert(session && dev->subscription_session() == session);
     assert(event >= 0 && (unsigned)event < dev->n_events);
     assert(cap_event_count < sizeof(cap_events) / sizeof(cap_events[0]));
     cap_events[cap_event_count++] = dev->events[event];

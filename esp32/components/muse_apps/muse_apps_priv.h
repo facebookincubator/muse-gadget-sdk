@@ -82,7 +82,6 @@ bool muse_apps_device_allowed(const char *name);
 /* An event for on_event, from any task. False if the queue is full and it was
  * dropped (the app is behind). */
 bool muse_apps_post(int type, int a, int b);
-bool muse_apps_post_for_device_session(int event, int device, unsigned session);
 
 /* A line in the app's log (app.logs) and the console. */
 void muse_apps_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -133,7 +132,6 @@ void muse_apps_exit(void);
 void muse_apps_ui_start(void);
 void muse_apps_chat_start(void);
 void muse_apps_dev_start(void);
-bool muse_apps_dev_session_current(int32_t device, unsigned session);
 /* The app has stopped (no more callbacks; LVGL's lock not held; the view
  * still open). Free what the app held. */
 void muse_apps_ui_stop(void);

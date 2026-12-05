@@ -107,7 +107,6 @@ typedef struct {
 
 typedef struct {
     int type, a, b;
-    unsigned device_session;
 } input_t;
 
 #define EV_WAKE 0   /* only wakes the task: a request, or an operation finished */
@@ -238,13 +237,7 @@ const char *muse_apps_name(void)
 
 bool muse_apps_post(int type, int a, int b)
 {
-    input_t in = {.type = type, .a = a, .b = b};
-    return s_inputs && xQueueSend(s_inputs, &in, 0) == pdTRUE;
-}
-
-bool muse_apps_post_for_device_session(int event, int device, unsigned session)
-{
-    input_t in = {.type = GADGET_EV_DEV_EVENT, .a = device, .b = event, .device_session = session};
+    input_t in = {type, a, b};
     return s_inputs && xQueueSend(s_inputs, &in, 0) == pdTRUE;
 }
 
@@ -815,12 +808,6 @@ void muse_apps_reply(const muse_apps_origin_t *o, cJSON *result)
 __attribute__((weak)) void muse_apps_ui_start(void) {}
 __attribute__((weak)) void muse_apps_chat_start(void) {}
 __attribute__((weak)) void muse_apps_dev_start(void) {}
-__attribute__((weak)) bool muse_apps_dev_session_current(int32_t device, unsigned session)
-{
-    (void)device;
-    (void)session;
-    return false;
-}
 __attribute__((weak)) void muse_apps_ui_stop(void) {}
 __attribute__((weak)) void muse_apps_canvas_stop(void) {}
 __attribute__((weak)) void muse_apps_chat_stop(void) {}
@@ -1665,7 +1652,6 @@ static void turn(void)
     /* At most a queue's worth a turn: input that keeps coming (a held touch)
      * mustn't keep stops, timers and frames waiting. */
     for (int k = 0; k < INPUT_QUEUE_LEN && s_app.running && xQueueReceive(s_inputs, &in, 0); k++) {
-        if (in.device_session && !muse_apps_dev_session_current(in.a, in.device_session)) continue;
         if (in.type != EV_WAKE && !deliver(in.type, in.a, in.b)) {
             return;
         }

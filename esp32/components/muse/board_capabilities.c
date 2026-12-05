@@ -122,7 +122,6 @@ static const capability_t s_capacitive_touch = {
     .n_events = sizeof(s_capacitive_events) / sizeof(s_capacitive_events[0]),
     .start = capacitive_start,
     .stop = capacitive_stop,
-    .subscription_session = board_capabilities_capacitive_session,
 };
 
 void board_capabilities_register_capacitive_touch(void)
@@ -133,7 +132,7 @@ void board_capabilities_register_capacitive_touch(void)
 void board_capabilities_capacitive_event(unsigned session, muse_capacitive_event_t event)
 {
     if (session && session == board_capabilities_capacitive_session()) {
-        capabilities_registry_event_for_session(&s_capacitive_touch, event, session);
+        capabilities_registry_event(&s_capacitive_touch, event);
     }
 }
 
@@ -159,7 +158,7 @@ void board_capabilities_capacitive_sample(unsigned owner, bool held, uint32_t po
 
     float values[2];
     capacitive_read(&s_capacitive_touch, values);
-    capabilities_registry_push_for_session(&s_capacitive_touch, values, 2, owner);
+    capabilities_registry_push(&s_capacitive_touch, values, 2);
     last_session = session;
     last_held = held;
     last_us = now_us;

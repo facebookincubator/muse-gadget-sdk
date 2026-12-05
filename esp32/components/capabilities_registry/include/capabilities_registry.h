@@ -78,8 +78,6 @@ struct capability {
     /* Run an action: 0 or more, or negative on failure. */
     int (*call)(const capability_t *dev, int action, const float *params, int n_params, const char *text);
 
-    /* Optional, lock-free identity for input tied to an open subscription. */
-    unsigned (*subscription_session)(void);
     void *ctx;                      /* the driver's own */
 };
 
@@ -93,18 +91,13 @@ const capability_t *capabilities_registry_find(const char *name);
 
 /* Where pushed readings and events go: one consumer (the apps runtime).
  * Called on the driver's task: copy and return. */
-typedef void (*capability_data_fn)(const capability_t *dev, int64_t t_us, const float *values, int n,
-                                   unsigned session);
-typedef void (*capability_event_fn)(const capability_t *dev, int event, unsigned session);
+typedef void (*capability_data_fn)(const capability_t *dev, int64_t t_us, const float *values, int n);
+typedef void (*capability_event_fn)(const capability_t *dev, int event);
 void capabilities_registry_set_listener(capability_data_fn data, capability_event_fn event);
 
 /* For drivers, while started: a reading, or an event (its index in events). */
 void capabilities_registry_push(const capability_t *dev, const float *values, int n);
-/* Enqueue only if this session is still current when the consumer accepts it. */
-void capabilities_registry_push_for_session(const capability_t *dev, const float *values, int n,
-                                            unsigned session);
 void capabilities_registry_event(const capability_t *dev, int event);
-void capabilities_registry_event_for_session(const capability_t *dev, int event, unsigned session);
 
 #ifdef __cplusplus
 }
