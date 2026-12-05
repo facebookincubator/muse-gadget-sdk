@@ -741,8 +741,12 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (ok) goto done;
     }
 
+    // Networks no scan shows, asked for by name: the hidden ones, and the one
+    // joined last, whose visibility firmware before the saved-network list
+    // never stored (it always joined by name), so a hidden one it set up reads
+    // as visible. Found only by name, it's saved as hidden from then on.
     for (int k = 0; k < list->count && tries < WIFI_JOIN_TRIES; k++) {
-        if (!list->nets[k].hidden || tried[k]) continue;
+        if ((!list->nets[k].hidden && k != 0) || tried[k]) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
         if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, list->nets[k].ssid);
