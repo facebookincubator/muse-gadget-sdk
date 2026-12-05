@@ -79,7 +79,7 @@ Use the matching device skill for model compatibility, setup, safety and support
 - [WeatherXM WG1200](gadget-weatherxm-wg1200/SKILL.md) — outdoor LoRa weather telemetry, indoor pressure, sky-camera checks and 480x480 display cards.
 - [Tuya cloud devices](gadget-tuya-cloud-devices/SKILL.md) — cloud only; needs internet and a Tuya end-user API key: status, confirmed control, weather, stats and snapshots.
 - [SinricPro cloud devices](gadget-sinricpro-cloud-devices/SKILL.md) — cloud only; needs internet and a SinricPro API key: state, actions, scenes and schedules.
-- [Xiaomi Mijia cloud devices](gadget-xiaomi-mijia-cloud-devices/SKILL.md) — cloud only; needs internet, a Linux Home Link and a Mi Home QR login: status, capped changes with confirmation codes, scenes; locks status-only.
+- [Xiaomi Mijia cloud devices](gadget-xiaomi-mijia-cloud-devices/SKILL.md) — cloud only; needs internet, a Linux Home Link and a mainland China Mi Home account: status, capped changes with confirmation codes, scenes; locks status-only.
 
 ## Read-only network and camera access
 
