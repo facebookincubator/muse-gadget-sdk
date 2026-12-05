@@ -439,13 +439,32 @@ elseif(CONFIG_MUSE_ENABLED)
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,
     # which its Kconfig can't do. Abort, so the panic handler prints a backtrace
     # and reboots. PUBLIC reaches LVGL and every file that includes lvgl.h.
+    # (LVGL 9.6 takes the header for it as LV_ASSERT_CUSTOM_INCLUDE.)
     idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
     target_compile_definitions(${lvgl_lib} PUBLIC
-        "LV_ASSERT_HANDLER_INCLUDE=<stdlib.h>"
+        "LV_ASSERT_USE_CUSTOM_INCLUDE=1"
+        "LV_ASSERT_CUSTOM_INCLUDE=<stdlib.h>"
         "LV_ASSERT_HANDLER=abort()\;")
     if(CONFIG_LV_USE_PROFILER)
         # LV_PROFILER_INCLUDE names muse_lv_profiler.h: LVGL and everything
         # that includes lvgl.h needs to find it.
         target_include_directories(${lvgl_lib} PUBLIC "${COMPONENT_DIR}/lvprof")
+    endif()
+    # LVGL 9.6 reads outside a transformed image (cmake/lvgl_transform_fix.cmake).
+    # Here rather than in the application's CMakeLists.txt, so a product that
+    # builds these components through cmake/project.cmake
+    # (docs/product-integration.md) is fixed too.
+    include("${COMPONENT_DIR}/../../cmake/lvgl_transform_fix.cmake")
+    # esp_lvgl_adapter 0.6.4's ESP32-P4 PPA bridge includes LVGL's public
+    # headers from src/, which LVGL 9.6 deprecates with a #warning: keep that
+    # a warning in the adapter, not an error. Here rather than in the
+    # application's CMakeLists.txt, so a product that builds these components
+    # through cmake/project.cmake (docs/product-integration.md) gets it too.
+    if(COMMAND idf_build_get_property)   # not when tests/ read this file with plain CMake
+        idf_build_get_property(_muse_components BUILD_COMPONENTS)
+        if(espressif__esp_lvgl_adapter IN_LIST _muse_components)
+            idf_component_get_property(_muse_adapter_lib espressif__esp_lvgl_adapter COMPONENT_LIB)
+            target_compile_options(${_muse_adapter_lib} PRIVATE -Wno-error=cpp)
+        endif()
     endif()
 endif()

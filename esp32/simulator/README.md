@@ -65,7 +65,7 @@ cmake --build esp32/simulator/build --parallel
 
 CMake uses a compatible system SDL2 when available and otherwise downloads
 the pinned SDL 2.32.10 archive. By default it always downloads pinned LVGL
-9.5.0 because the production UI needs version-specific private APIs and the
+9.6.0 because the production UI needs version-specific private APIs and the
 fonts and drivers enabled by this simulator's configuration. Set
 `-DMUSE_SIM_FETCH_DEPS=OFF` only when both compatible system packages are
 available and LVGL was built with that configuration. After one successful
