@@ -144,6 +144,17 @@ if(NOT MUSE_SIM_FETCH_DEPS)
                 "LVGL ${MUSE_SIM_LVGL_VERSION} with the simulator configuration "
                 "was not found and MUSE_SIM_FETCH_DEPS is OFF")
     endif()
+    # A system library is already compiled, so the build cannot apply the
+    # firmware's fix for LVGL 9.6's image transform reads to it
+    # (cmake/lvgl_transform_fix.cmake); the simulator would then render
+    # differently from a board, and its sanitizer tests would fault.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
+    if(MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_TRANSFORM_FIX_VERSION)
+        message(FATAL_ERROR
+                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform fix: "
+                "build with MUSE_SIM_FETCH_DEPS=ON until LVGL widens the walk itself "
+                "(cmake/lvgl_transform_fix.cmake)")
+    endif()
 else()
     set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)
     set(LV_BUILD_SET_CONFIG_OPTS OFF CACHE BOOL "" FORCE)

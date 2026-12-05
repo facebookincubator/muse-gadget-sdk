@@ -450,6 +450,11 @@ elseif(CONFIG_MUSE_ENABLED)
         # that includes lvgl.h needs to find it.
         target_include_directories(${lvgl_lib} PUBLIC "${COMPONENT_DIR}/lvprof")
     endif()
+    # LVGL 9.6 reads outside a transformed image (cmake/lvgl_transform_fix.cmake).
+    # Here rather than in the application's CMakeLists.txt, so a product that
+    # builds these components through cmake/project.cmake
+    # (docs/product-integration.md) is fixed too.
+    include("${COMPONENT_DIR}/../../cmake/lvgl_transform_fix.cmake")
     # esp_lvgl_adapter 0.6.4's ESP32-P4 PPA bridge includes LVGL's public
     # headers from src/, which LVGL 9.6 deprecates with a #warning: keep that
     # a warning in the adapter, not an error. Here rather than in the
