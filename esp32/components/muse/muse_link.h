@@ -82,6 +82,12 @@ typedef struct {
     bool (*ble_started)(void);
     bool (*hatch_linked)(void);                   /* paired to a Muse account */
     bool (*token_stored)(void);                   /* a device token is stored (set up), read fresh */
+    /* Set up, read fresh and failing closed (Link setup's marker or device token, or either unreadable): what
+     * Muse's phone setup gates its Wi-Fi and account writes on. */
+    bool (*set_up_or_unreadable)(void);
+    /* The app's setup-operation gate (Link setup, Reset pairing and the joins take it): waits up to wait_ms. */
+    bool (*setup_gate_take)(int wait_ms);
+    void (*setup_gate_give)(void);
     const char *(*sdk_token)(void);               /* the maker's SDK token, or NULL */
     bool (*sdk_token_set)(const char *token);     /* stores it and restarts; false if invalid */
     bool (*sdk_token_changed)(void);              /* paired with another token: pair again to use this one */
@@ -152,6 +158,14 @@ bool muse_link_hatch_linked(void);
 /* A device token is stored: the gadget has been set up with the Muse app
  * (cached, refreshed at most every 2 s; else the home says "Not set up"). */
 bool muse_link_token_stored(void);
+/* Set up, for an ownership gate: read fresh, and a store that can't be read
+ * counts as set up (no Link: set up). */
+bool muse_link_set_up_or_unreadable(void);
+/* The app's setup-operation gate, from a task that may wait (never the
+ * NimBLE host): true once held, for up to wait_ms; with no Link, nothing to
+ * take. Each take that returned true is given back. */
+bool muse_link_setup_gate_take(int wait_ms);
+void muse_link_setup_gate_give(void);
 const char *muse_link_sdk_token(void);
 bool muse_link_sdk_token_set(const char *token);
 bool muse_link_sdk_token_changed(void);
@@ -168,7 +182,8 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
  * never confirms a re-setup outside setup mode: its press dismisses the
  * prompt (no talk turn). Home Link counts only one that began after its
  * prompt. released_us is when the key was last let go (esp_timer's clock), or
- * 0 if the caller doesn't track it; muse_link_talk_press() passes 0. */
+ * 0 if the caller doesn't track it; muse_link_talk_press() passes 0. With a
+ * prompt up, a press on a sleeping screen (any of these) only wakes it. */
 bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq);
 bool muse_link_talk_press(void);
 /* The pairing prompt's showings, counted: bumped as each prompt arms, when it
@@ -179,10 +194,15 @@ bool muse_link_talk_press(void);
  * nothing else but wake a dark screen (ordering, not time). */
 uint32_t muse_link_prompt_seq(void);
 bool muse_link_prompt_armed(void);
-/* Once, before any prompt: a screen draws the prompt (muse_ui.c); each prompt
+/* Once, before any prompt: a screen draws the prompt (muse_ui.c, the e-paper UI); each prompt
  * then arms at its first showing, which the UI reports. */
 void muse_link_set_prompt_ui(void);
 void muse_link_prompt_shown(void);
+/* The prompt is up but not on show (the passkey replaced it on its card,
+ * another view covers it, the screen went dark): disarmed, so no press
+ * confirms it until it shows again, and a press that went down while it was
+ * hidden never does (it arms again with a new showing). */
+void muse_link_prompt_hidden(void);
 /* A confirm key's press (Enter, a second key) or a tap on the prompt's
  * Confirm disc, now: confirms a first setup or a re-setup. */
 bool muse_link_confirm_key_press(void);

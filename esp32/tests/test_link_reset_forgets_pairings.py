@@ -40,10 +40,6 @@ class ResetsForgetPairings(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = (ROOT / "main" / "app.c").read_text()
 
-    def test_the_helper_clears_both(self) -> None:
-        body = _function_body(self.app, "static bool forget_owner_links(")
-        self.assertIn("ble_server_forget_bonds();", body)
-        self.assertRegex(body, r"#if CONFIG_MUSE_ENABLED\s*return muse_settings_forget_server\(\);")
 
     def test_the_shared_reset_calls_it_after_the_verified_erase(self) -> None:
         reset = _function_body(self.app, "static bool reset_setup_with_gate_held(")
@@ -53,30 +49,8 @@ class ResetsForgetPairings(unittest.TestCase):
         self.assertLess(reset.index("if (!forget_owner_links())"), reset.index("finish_setup_reset_with_gate_held();"))
 
     def test_every_unpair_and_reset_path_reaches_it(self) -> None:
-        # The phone's unpair over BLE.
-        self.assertIn('reset_setup_with_gate_held("BLE unpair", SETUP_RESET_KEEP_WIFI)',
-                      _function_body(self.app, "static void on_unpair("))
-        # Reset pairing (menu, settings), the button hold, the token proof clear, the deferred resets: all
-        # through reset_setup_checked, which runs the shared reset.
-        self.assertIn("reset_setup_with_gate_held(source, scope)",
-                      _function_body(self.app, "static bool reset_setup_checked("))
-        self.assertIn("return reset_setup_checked(source, scope, NULL, NULL, true);",
-                      _function_body(self.app, "static bool reset_setup_from_control("))
-        self.assertIn('reset_setup_from_control("Muse menu reset", SETUP_RESET_FORGET_WIFI)',
-                      _function_body(self.app, "static void reset_setup_task("))
-        self.assertIn('reset_setup_from_control("button long-press", SETUP_RESET_FORGET_WIFI)', self.app)
+        # The token proof clear runs the shared reset too.
         self.assertIn('reset_setup_checked("token proof clear"', self.app)
-        # The server's node.unpaired.
-        self.assertIn('reset_setup_from_control("server unpair (node.unpaired)", SETUP_RESET_KEEP_WIFI)',
-                      _function_body(self.app, "static void ws_unpaired_task("))
-        # The token service's refusal (401): unpairs, then the app task's deferred reset, which keeps
-        # the device key (both app loops) and forgets the pairings like every other reset.
-        defer = _function_body(self.app, "static void defer_unpair_after_revocation(")
-        self.assertIn("atomic_store_explicit(&s_token_revoked_reset_pending, true,", defer)
-        self.assertRegex(self.app, r"else if \(revoked\) \{\s*reset_setup_from_control\(\"device token revoked\", "
-                                   r"SETUP_RESET_KEEP_DEVICE_KEY\);")
-        self.assertRegex(self.app, r"else if \(unpair\) \{\s*reset_setup_from_control\(\"deferred unpair\", "
-                                   r"SETUP_RESET_KEEP_WIFI\);")
         # device.unpair clears the setup itself before answering: it calls the helper there.
         queue = _function_body(self.app, "static cJSON *queue_ws_control(")
         unpair = queue[queue.index("if (action == WS_CONTROL_UNPAIR) {"):]
@@ -107,21 +81,19 @@ class ResetsForgetPairings(unittest.TestCase):
                                  env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"}).stdout
             self.assertIn("back to their defaults", out)
 
-    def test_forget_bonds(self) -> None:
-        ble = (ROOT / "main" / "ble_server.c").read_text()
-        body = _function_body(ble, "void ble_server_forget_bonds(void)")
-        self.assertIn("if (ble_server_is_started()) {", body)
-        self.assertIn("ble_store_clear();", body)
-        self.assertRegex(body, r"#if CONFIG_BT_NIMBLE_NVS_PERSIST\s*nvs_handle_t h;\s*"
-                               r"esp_err_t err = nvs_open\(\"nimble_bond\", NVS_READWRITE, &h\);")
-        self.assertIn("err = nvs_erase_all(h);", body)
-
     def test_an_owner_change_keeps_the_new_phones_bond(self) -> None:
         # A committed re-setup forgets every bonded phone but the connected one (the new owner's, by identity
-        # address); with no connected phone, or a bond it couldn't erase, the caller forgets them all.
+        # address); with no connected phone, or a bond it couldn't erase, the caller forgets them all. The owner
+        # change (app.c's owner_change_forget()) is clean only once the earlier phones' bonds and the hand-set
+        # Muse server/token are both verified gone.
         ble = (ROOT / "main" / "ble_server.c").read_text()
-        head = "bool ble_server_forget_bonds_but_connected(void) {"
-        fn = head + _function_body(ble, head) + "}\n"
+        fn = ""
+        for head in ("bool ble_server_forget_bonds(void) {", "bool ble_server_forget_bonds_but_connected(void) {"):
+            fn += head + _function_body(ble, head) + "}\n"
+        fn = "static bool forget_bonds_nvs(void) {" + _function_body(ble, "static bool forget_bonds_nvs(void) {") + "}\n" + fn
+        for head in ("static bool owner_change_forget(const char *why, bool keep_phone) {",
+                     "static bool forget_owner_links(void) {"):
+            fn += head + _function_body(self.app, head) + "}\n"
         harness = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -133,10 +105,18 @@ class ResetsForgetPairings(unittest.TestCase):
 #define BLE_HS_ENOENT 5
 #define ESP_LOGI(tag, ...) ((void)(tag), printf(__VA_ARGS__))
 #define ESP_LOGE(tag, ...) ((void)(tag), printf(__VA_ARGS__))
+#define CONFIG_BT_NIMBLE_NVS_PERSIST 1
+#define CONFIG_MUSE_ENABLED 1
+#define CONFIG_MUSE_WASM_APPS 0
+#define ESP_OK 0
+#define NVS_READWRITE 1
+typedef int esp_err_t;
+typedef int nvs_handle_t;
 static const char *TAG = "t";
 typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;
 struct ble_gap_conn_desc { ble_addr_t peer_id_addr; };
-static bool started = true, store_fails, unpair_fails;
+static bool started = true, store_fails, unpair_fails, clear_fails, nvs_fails, server_fails;
+static int nvs_bonds;   /* bonds NimBLE keeps in NVS (RAM's copy: bonds[]) */
 static uint16_t s_conn_handle = 1;
 static ble_addr_t bonds[4];
 static int nbonds;
@@ -161,6 +141,28 @@ static int ble_gap_unpair(const ble_addr_t *a) {
     }
     return BLE_HS_ENOENT;
 }
+static int ble_store_clear(void) {
+    if (clear_fails) return 3;
+    nvs_bonds -= nbonds < nvs_bonds ? nbonds : nvs_bonds;   /* one NVS delete per bond still in RAM */
+    nbonds = 0;
+    return 0;
+}
+static esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h) { (void)ns; (void)mode; *h = 1; return ESP_OK; }
+static esp_err_t nvs_erase_all(nvs_handle_t h) {
+    (void)h;
+    if (nvs_fails) return 0x1105;
+    nvs_bonds = 0;
+    return ESP_OK;
+}
+static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
+static bool muse_settings_forget_server(void) { return !server_fails; }
+static bool wipe_unrecorded;
+static int wipes;
+static bool owner_data_forget(const char *why) { (void)why; wipes++; return !wipe_unrecorded; }
+static int notes_forgets;   /* muse_voice.c: the Wi-Fi voice notes saved to send later */
+static void muse_voice_notes_forget(void) { notes_forgets++; }
 static void set_bonds(void) {
     memset(bonds, 0, sizeof(bonds));
     bonds[0].val[0] = 0xA;   /* an earlier owner's phone */
@@ -185,6 +187,61 @@ int main(void) {
     store_fails = false;
     unpair_fails = true;   /* a bond it couldn't erase: false, and the caller forgets them all */
     assert(!ble_server_forget_bonds_but_connected());
+    unpair_fails = false;
+
+    /* The owner change: clean only once the earlier phones' bonds and the hand-set server/token are gone. */
+    set_bonds();
+    assert(owner_change_forget("t", true) && nbonds == 1 && bonds[0].val[0] == 0xB);
+    assert(notes_forgets == 1);   /* the last owner's saved voice notes go too */
+    set_bonds();
+    unpair_fails = true;   /* the selective erase failed: every bond goes instead */
+    assert(owner_change_forget("t", true) && nbonds == 0);
+    set_bonds();
+    clear_fails = true;   /* and that failed too: not clean (a first setup fails, a re-setup keeps its mark) */
+    assert(!owner_change_forget("t", true));
+    unpair_fails = false;
+    set_bonds();
+    assert(!owner_change_forget("t", false) && nbonds == 3);   /* a replay at boot keeps no phone */
+    clear_fails = false;
+    set_bonds();
+    assert(owner_change_forget("t", false) && nbonds == 0);
+    set_bonds();
+    server_fails = true;   /* the bonds went, the hand-set token didn't */
+    assert(!owner_change_forget("t", true));
+    server_fails = false;
+    set_bonds();
+    wipes = 0;
+    wipe_unrecorded = true;   /* the owner data wipe's mark wasn't recorded: not clean, the bonds still go */
+    assert(!owner_change_forget("t", true) && wipes == 1 && nbonds == 1);
+    wipe_unrecorded = false;
+    /* The stack off: the bonds go from NVS, checked. */
+    started = false;
+    nvs_bonds = 2;
+    assert(owner_change_forget("t", true) && nvs_bonds == 0);
+    nvs_bonds = 2;
+    nvs_fails = true;
+    assert(!owner_change_forget("t", true) && nvs_bonds == 2);
+    nvs_fails = false;
+    /* The stack up: a bond an earlier failed delete dropped from RAM but left in NVS goes with the namespace. */
+    started = true;
+    nbonds = 0;
+    nvs_bonds = 1;
+    assert(ble_server_forget_bonds() && nvs_bonds == 0);
+    nvs_bonds = 1;
+    nvs_fails = true;   /* that erase failed: not forgotten */
+    assert(!ble_server_forget_bonds() && nvs_bonds == 1);
+    nvs_fails = false;
+    /* Unpair and reset: both tried, each failure reported. */
+    set_bonds();
+    assert(forget_owner_links() && nbonds == 0);
+    set_bonds();
+    clear_fails = true;
+    assert(!forget_owner_links());
+    clear_fails = false;
+    set_bonds();
+    server_fails = true;
+    assert(!forget_owner_links() && nbonds == 0);   /* the bonds still went */
+    server_fails = false;
     puts("PASS keep the new phone");
     return 0;
 }

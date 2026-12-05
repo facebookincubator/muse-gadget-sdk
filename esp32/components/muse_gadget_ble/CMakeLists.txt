@@ -29,6 +29,8 @@ if(CONFIG_MUSE_GADGET_BLE_AUDIO)
         "${portable}/mg_device_session/src/mg_device_session.c")
     # Which link closes our code asked for: a 0x216 disconnect without one was NimBLE's own (mg_link_close.h).
     list(APPEND srcs "mg_link_close.c")
+    # Links whose own GATT request went unanswered, in a row, are a dead host (mg_link_answer.h).
+    list(APPEND srcs "mg_link_answer.c")
     set(mg_link_close 1)
     if(CONFIG_MUSE_GADGET_BLE_HID)
         list(APPEND srcs "mg_hogp.c")

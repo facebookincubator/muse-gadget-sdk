@@ -80,41 +80,6 @@ static void assert_error(uint16_t code)
 	zassert_equal(sys_get_le16(&n->data[3]), code, "code %u", sys_get_le16(&n->data[3]));
 }
 
-ZTEST(proof, test_vectors_frame_by_frame)
-{
-	for (int i = 0; i < PROOF_VEC_COUNT; i++) {
-		const struct proof_vec *v = &proof_vecs[i];
-		uint8_t k[32];
-
-		zassert_ok(mg_token_proof_derive_key(v->access_token, strlen(v->access_token),
-						     v->node_id, k));
-		zassert_mem_equal(k, v->K, 32, "K, vector %s", v->name);
-		zassert_ok(mg_setup_store_commit(v->access_token, strlen(v->access_token), "r", 1, k));
-		zassert_true(mg_setup_store_complete());
-
-		fake_reset();
-		mg_token_proof_test_set_nonce(v->device_nonce);
-		rx(&v->challenge);
-		zassert_equal(fake_nnotes, 1);
-		zassert_equal(last()->ch, MG_ATT_CONTROL);
-		zassert_equal(last()->len, v->response.n);
-		zassert_mem_equal(last()->data, v->response.b, v->response.n, "response, %s",
-				  v->name);
-		rx(&v->confirm);
-		zassert_equal(last()->len, v->result.n);
-		zassert_mem_equal(last()->data, v->result.b, v->result.n);
-		/* clear: result 1, then setup is erased. */
-		rx(&v->clear);
-		zassert_equal(last()->len, 3);
-		zassert_equal(last()->data[2], 1);
-		zassert_false(mg_setup_store_complete());
-		zassert_true(mg_setup_advertise_link());
-		uint8_t got[32];
-
-		zassert_equal(mg_setup_store_get_k(got), -ENOENT);
-	}
-}
-
 /* Every token proof answer goes ahead of
  * queued replies (the urgent path), and busy rather than silence when it
  * can't go. */

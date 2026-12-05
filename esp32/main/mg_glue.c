@@ -23,6 +23,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "sdkconfig.h"
 
@@ -311,11 +312,19 @@ static bool proof_key(uint8_t k[MG_TOKEN_PROOF_KEY_LEN]) {
     return ok;
 }
 
-// mg_ble's set_up: Link setup's marker, or a marker or key that can't be read.
+// mg_ble's set_up: Link setup's marker, a Muse token set by hand (Settings,
+// the console or phone setup), or a marker, key or token that can't be read.
+// A gadget with only a hand-set token has an owner but no proof key, so no
+// central is the owner over BLE (mg_proto's owner_ok).
 static bool set_up_or_unreadable(void) {
     if (config_setup_complete_or_unreadable()) {
         return true;
     }
+#if CONFIG_MUSE_ENABLED
+    if (muse_settings_token_set_or_unreadable()) {   // fresh, and valid before muse_settings_init (SAFE)
+        return true;
+    }
+#endif
     uint8_t k[MG_TOKEN_PROOF_KEY_LEN];
     bool have = proof_key(k);
     mg_token_proof_wipe(k, sizeof(k));
@@ -557,6 +566,57 @@ static bool smp_keep_mark(void) {
 #endif
 #endif
 
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+#if CONFIG_MUSE_ENABLED
+// Saved voice notes live only in PSRAM, so a restart drops them. They go over
+// Wi-Fi, which a dead BLE host doesn't stop: a link-stall restart waits for
+// them, but at most 30 minutes from when it first waited (the voice task's own
+// window for saved notes, HELD_KEEP_US); then recovery wins and the restart
+// drops what's left, logged. A gap in the asking (the restart went off, a
+// link came up) starts the wait over. Worker task only.
+#define NOTES_HOLD_MAX_US (30LL * 60 * 1000000)
+#define NOTES_HOLD_GAP_US (5LL * 1000000)   // the worker asks at least every second while it's due
+static int64_t s_notes_hold_since, s_notes_hold_last;
+static bool s_notes_hold_spent;
+
+static bool notes_hold(void) {
+    int64_t now = esp_timer_get_time();
+    bool fresh = now - s_notes_hold_last > NOTES_HOLD_GAP_US;
+    s_notes_hold_last = now;
+    if (muse_voice_notes_saved() <= 0) {   // every saved note, not only the oldest's half hour
+        s_notes_hold_since = 0;
+        s_notes_hold_spent = false;
+        return false;
+    }
+    if (fresh || !s_notes_hold_since) {
+        s_notes_hold_since = now;
+        s_notes_hold_spent = false;
+    }
+    if (now - s_notes_hold_since < NOTES_HOLD_MAX_US) return true;
+    if (!s_notes_hold_spent) {
+        s_notes_hold_spent = true;
+        ESP_LOGW("link.mg", "saved voice notes waited 30 min for Muse: the link-stall restart drops %d of them",
+                 muse_voice_notes_saved());
+    }
+    return false;
+}
+#endif
+
+// What a link-stall restart waits for on the Wi-Fi side (mg_ble.h): a Wi-Fi
+// update writing the other slot, a voice note or call over Wi-Fi, or saved
+// voice notes still to go (bounded, above).
+static const char *link_stall_hold(void) {
+    if (ota_owner() == OTA_OWNER_WIFI) return "a Wi-Fi update";
+#if CONFIG_MUSE_ENABLED
+    if (muse_voice_wifi_busy()) return "a voice turn over Wi-Fi";
+    if (notes_hold()) return "saved voice notes to go to Muse";
+#elif CONFIG_HOMEHUB_VOICE
+    if (voice_wifi_busy()) return "a voice turn over Wi-Fi";
+#endif
+    return NULL;
+}
+#endif
+
 // Link setup under way (a pairing session): the link stays active for its
 // whole duration (link modes).
 static bool setup_active(void) {
@@ -620,6 +680,17 @@ static uint8_t safe_reason(muse_boot_why_t why) {
     }
 }
 
+// The hand-set Muse token's observer: a stored token is a new owner's, so a proof made before it stops counting
+// (mg_ble_setup_changed); a cleared one only changes whether the gadget is set up, and a proven connection keeps its
+// proof and session (a sealed clear's answer still goes out).
+static void hand_token_changed(bool stored) {
+    if (stored) {
+        mg_ble_setup_changed();
+    } else {
+        mg_ble_set_up_refresh();
+    }
+}
+
 static void start_safe(void) {
     static mg_ble_platform_t platform = {
         .proof_key = proof_key,
@@ -652,6 +723,7 @@ static void start_safe(void) {
     platform.recovery_reason = safe_reason(muse_bootguard_safe_why());
     register_companion();
     mg_ble_init(&platform);
+    muse_settings_set_token_observer(hand_token_changed);   // a reset's erase of the hand-set token
 }
 #endif
 
@@ -714,6 +786,9 @@ void mg_glue_start(void) {
         .session_credentials = session_credentials,
         .session_store_tokens = app_gadget_store_session_tokens,
         .session_busy = app_gadget_session_busy,   // a re-setup committing
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+        .link_stall_hold = link_stall_hold,   // a Wi-Fi update or voice turn
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_GADGET_BLE_STANDALONE
         .client_refreshes = holds_no_wifi,   // per connection
 #endif
@@ -789,6 +864,7 @@ void mg_glue_start(void) {
     mg_ble_init(&platform);
 #if CONFIG_MUSE_ENABLED
     muse_settings_set_observer(speaker_observer);   // a level changed on the device reaches the client
+    muse_settings_set_token_observer(hand_token_changed);   // the hand-set token stored, replaced or cleared
 #endif
 #if CONFIG_MUSE_ENABLED && CONFIG_MUSE_GADGET_BLE_VIDEO
     s_ble_video.ring = mg_ble_vstream();   // allocated by mg_ble_init when video is offered

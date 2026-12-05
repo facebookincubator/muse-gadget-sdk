@@ -174,6 +174,9 @@ bool config_setup_complete(void);
 /* Set up, or its marker can't be read (any NVS error but "not found"): who
  * fails closed asks this, so an unreadable marker never reads as unset. */
 bool config_setup_complete_or_unreadable(void);
+/* Set up by Link setup, failing closed: its marker or a device token, or
+ * either of them there but unreadable. A namespace never written reads unset. */
+bool config_set_up_or_unreadable(void);
 bool config_mark_setup_complete(void);
 bool config_clear_setup_complete(void);
 // Token-only gadget setup records that it skipped Wi-Fi, so boot recovery

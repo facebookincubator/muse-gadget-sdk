@@ -98,6 +98,9 @@ void mg_voice_end(bool keep);
 
 /* The client asked for capture with start_mic and still wants it. */
 bool mg_voice_capture_requested(void);
+/* An utterance is open (live, held or recorded to the clip queue), from mg_voice_begin to mg_voice_end (for a clip, until
+ * mg_voice_end has handed it to the worker to save). Any task. */
+bool mg_voice_capturing(void);
 
 /*
  * The voice loop takes the speaker and mic (a push-to-talk turn, a chirp):

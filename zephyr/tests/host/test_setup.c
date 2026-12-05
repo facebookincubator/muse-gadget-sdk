@@ -2302,13 +2302,10 @@ static void setup_all(void)
 #endif
 }
 
-HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
-	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
-#if defined(CONFIG_MG_VM_SESSION)
-	  test_reprovision_ends_session,
-#endif
-	  test_reprovision_boot_recovery, test_rollback, test_boot_recovery, test_boot_unreadable, test_boot_partial_listing, test_commit_doc_limit, test_timeouts,
-	  test_sensitive_before_confirm, test_token_proof, test_token_proof_key_error, test_boot_unreadable_fails_closed, test_unreadable_resetup_refused, test_injected_press_never_confirms, test_press_before_prompt_never_confirms, test_clips_owed, test_reset, test_small_mtu
+#if defined(CONFIG_MG_SDK_TOKEN_SLOT) || defined(CONFIG_MG_SDK_TOKEN_BOARD)
+/* The token source changes one lookup: these builds run provisioning and the source's own tests; the default build
+ * runs the rest. */
+HOST_MAIN(setup_all, test_provision
 #if defined(CONFIG_MG_SDK_TOKEN_SLOT)
 	  , test_token_slot
 #endif
@@ -2316,3 +2313,12 @@ HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids,
 	  , test_token_board, test_board_setup_state
 #endif
 	  )
+#else
+HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
+	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
+#if defined(CONFIG_MG_VM_SESSION)
+	  test_reprovision_ends_session,
+#endif
+	  test_reprovision_boot_recovery, test_rollback, test_boot_recovery, test_boot_unreadable, test_boot_partial_listing, test_commit_doc_limit, test_timeouts,
+	  test_sensitive_before_confirm, test_token_proof, test_token_proof_key_error, test_boot_unreadable_fails_closed, test_unreadable_resetup_refused, test_injected_press_never_confirms, test_press_before_prompt_never_confirms, test_clips_owed, test_reset, test_small_mtu)
+#endif

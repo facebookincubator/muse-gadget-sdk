@@ -215,6 +215,10 @@ static void test_lookup_is_tri_state(void) {
     s_open_error = ESP_FAIL;
     CHECK(config_key_lookup("device_state") == CONFIG_KEY_LOOKUP_ERROR,
           "open failure must not collapse to NOT_FOUND");
+    s_open_error = ESP_ERR_NVS_NOT_FOUND;   /* a namespace never written: a factory unit */
+    CHECK(config_key_lookup("device_state") == CONFIG_KEY_NOT_FOUND,
+          "a namespace that doesn't exist yet holds no key");
+    s_open_error = ESP_OK;
 }
 
 static void test_erase_propagates_commit_failure(void) {
@@ -461,6 +465,8 @@ static void test_setup_marker_fails_closed(void) {
     s_get_error_key = NULL;
     s_open_error = ESP_FAIL;
     CHECK(config_setup_complete_or_unreadable(), "a namespace that can't be opened must read as set up");
+    s_open_error = ESP_ERR_NVS_NOT_FOUND;
+    CHECK(!config_setup_complete_or_unreadable(), "a factory unit (namespace never written) is not set up");
     s_open_error = ESP_OK;
 }
 
@@ -925,8 +931,33 @@ static void test_unpair_retiring_an_open_journal_keeps_the_committed_binding(voi
     CHECK(find_entry("rp_open") && find_entry("access_token") && find_entry("dev_key"), "nothing erased");
 }
 
+/* Who decides "set up" for an ownership gate: the marker or a device token, and a token record that can't be read
+ * counts as set up too (config_is_provisioned alone reads it as unset). */
+static void test_set_up_fails_closed(void) {
+    fake_reset();
+    CHECK(!config_set_up_or_unreadable(), "nothing stored is unset");
+    s_open_error = ESP_ERR_NVS_NOT_FOUND;
+    CHECK(!config_set_up_or_unreadable(), "a factory unit (namespace never written) is not set up");
+    s_open_error = ESP_FAIL;
+    CHECK(config_set_up_or_unreadable(), "a namespace that can't be opened must read as set up");
+    s_open_error = ESP_OK;
+    fake_put("access_token", "tok");
+    CHECK(config_set_up_or_unreadable(), "a device token is set up");
+    s_get_error_key = "access_token";
+    CHECK(!config_is_provisioned(), "config_is_provisioned itself is unchanged (false on an error)");
+    CHECK(config_set_up_or_unreadable(), "a device token that can't be read must read as set up");
+    fake_reset();
+    fake_put("auth_token", "tok");
+    s_get_error_key = "auth_token";
+    CHECK(config_set_up_or_unreadable(), "an auth token that can't be read must read as set up");
+    fake_reset();
+    fake_put("setup_complete", "1");
+    CHECK(config_set_up_or_unreadable(), "the marker alone is set up (its token dropped)");
+}
+
 int main(void) {
     test_setup_marker_fails_closed();
+    test_set_up_fails_closed();
     test_lookup_is_tri_state();
     test_erase_propagates_commit_failure();
     test_token_pair_is_one_update();

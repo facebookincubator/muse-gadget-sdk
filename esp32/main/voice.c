@@ -83,6 +83,8 @@ static void gesture_up(void) {
 }
 #endif
 static atomic_bool s_ready;
+// The voice task runs a turn or a call over Wi-Fi (voice_wifi_busy).
+static atomic_bool s_wifi_turn;
 static atomic_int s_volume;
 // A bench volume holds (vol=N, RAM only, never stored); the dial and
 // voice.configure end it.
@@ -486,15 +488,9 @@ static void mg_turn(mg_route_t route, bool from_client) {
 }
 #endif
 
-// Returns true if a new press interrupted the turn.
-static bool run_turn(void) {
-#if CONFIG_MUSE_GADGET_BLE_AUDIO
-    mg_route_t route = s_route;
-    if (route == MG_ROUTE_BLE || route == MG_ROUTE_QUEUE || route == MG_ROUTE_HELD) {
-        mg_turn(route, false);
-        return false;
-    }
-#endif
+// A turn over Wi-Fi: a voice note and its reply, or a tap's call. Returns
+// true if a new press interrupted it.
+static bool wifi_turn(void) {
     voice_player_stop();
     led_status_set_level(0);
     led_status_set_voice(LED_VOICE_LISTENING);
@@ -525,6 +521,25 @@ static bool run_turn(void) {
     led_status_set_voice(LED_VOICE_TRANSCRIBING);
     muse_hatch_turn_end();
     return reply();
+}
+
+bool voice_wifi_busy(void) {
+    return atomic_load(&s_wifi_turn);
+}
+
+// Returns true if a new press interrupted the turn.
+static bool run_turn(void) {
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    mg_route_t route = s_route;
+    if (route == MG_ROUTE_BLE || route == MG_ROUTE_QUEUE || route == MG_ROUTE_HELD) {
+        mg_turn(route, false);
+        return false;
+    }
+#endif
+    atomic_store(&s_wifi_turn, true);
+    bool again = wifi_turn();
+    atomic_store(&s_wifi_turn, false);
+    return again;
 }
 
 // Runs on the button task. Claims the press only when a turn can run, so the
