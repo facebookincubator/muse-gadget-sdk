@@ -32,6 +32,7 @@ typedef enum {
 /* One classified scan. A tap produces a matched pair on the release frame. */
 typedef struct {
     int64_t at_us;
+    int64_t press_at_us; /* A held press decided after its contact began: that start. Else 0. */
     bool began;
     bool slider_held;
     uint32_t slider_position;

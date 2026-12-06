@@ -684,9 +684,16 @@ static unsigned s_capacitive_talk_edges;
 static bool s_capacitive_talk_down;
 static bool s_capacitive_busy;
 static uint32_t s_capacitive_prompt_seq;
+static int64_t s_capacitive_hold_at_us;   /* the queued press's contact start, for a held press */
+/* The talk press poll_capacitive_input() just returned: when its contact began
+ * if the hold was decided later, so the hold threshold isn't waited twice. 0: now. */
+static int64_t s_capacitive_press_at_us;
 
+/* A flick steps the volume as the face's swipe does: heard and shown at once,
+ * 0 mutes and a step up unmutes. In the owner's call it steps the call. */
 static void capacitive_volume(int direction)
 {
+    muse_state_poke();
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     if (muse_call_owner_active()) {
         int volume = muse_call_volume();
@@ -699,6 +706,9 @@ static void capacitive_volume(int direction)
     int volume = muse_settings_volume();
     int next = muse_call_volume_step(volume, direction);
     if (next != volume) muse_settings_set_volume(next);
+    bool on = muse_settings_speaker_on();
+    if ((next == 0 && on) || (direction > 0 && next > 0 && !on)) muse_settings_set_speaker_on(next > 0);
+    muse_ui_show_volume_hint(next);
 }
 
 static void capacitive_input_event(muse_capacitive_event_t event)
@@ -711,9 +721,9 @@ static void capacitive_input_event(muse_capacitive_event_t event)
 #endif
     if (event == MUSE_CAPACITIVE_PAD_A_PRESS || event == MUSE_CAPACITIVE_PAD_A_RELEASE) {
         s_capacitive_talk_edges++;
-    } else if (event >= MUSE_CAPACITIVE_SWIPE_A_TO_B && !muse_state_asleep() &&
-               muse_link_state() != MUSE_LINK_CONFIRM && !muse_menu_is_open() &&
-               !muse_passcode_ui_covering()) {
+    } else if ((event == MUSE_CAPACITIVE_SWIPE_A_TO_B || event == MUSE_CAPACITIVE_SWIPE_B_TO_A) &&
+               !muse_state_asleep() && muse_link_state() != MUSE_LINK_CONFIRM && !muse_menu_is_open() &&
+               !muse_passcode_ui_covering() && !muse_ui_card_shown()) {
         capacitive_volume(event == MUSE_CAPACITIVE_SWIPE_A_TO_B ? 1 : -1);
     }
 }
@@ -721,6 +731,7 @@ static void capacitive_input_event(muse_capacitive_event_t event)
 static unsigned poll_capacitive_input(void)
 {
     muse_capacitive_frame_t frame;
+    s_capacitive_press_at_us = 0;
     for (unsigned i = 0; i < 32 && !s_capacitive_talk_edges; i++) {
         if (!muse_board->poll_capacitive_touch(&frame)) break;
         if (frame.began) {
@@ -729,7 +740,9 @@ static unsigned poll_capacitive_input(void)
 #endif
             s_capacitive_prompt_seq = muse_link_prompt_seq();
         }
+        unsigned edges = s_capacitive_talk_edges;
         for (unsigned j = 0; j < frame.count; j++) capacitive_input_event(frame.events[j]);
+        if (s_capacitive_talk_edges != edges) s_capacitive_hold_at_us = frame.press_at_us;
         s_capacitive_busy = frame.slider_held;
 #if CONFIG_MUSE_APP_VIEW
         board_capabilities_capacitive_sample(s_capacitive_app_session, frame.slider_held,
@@ -744,6 +757,7 @@ static unsigned poll_capacitive_input(void)
     s_capacitive_talk_down = !s_capacitive_talk_down;
     if (!s_capacitive_talk_down) return MUSE_BTN_TALK_RELEASE;
     s_down_seq = s_capacitive_prompt_seq;
+    s_capacitive_press_at_us = s_capacitive_hold_at_us;
     return MUSE_BTN_TALK_PRESS;
 }
 
@@ -1776,7 +1790,11 @@ static void input_task(void *arg)
                 muse_perf_talk_press();
             }
 #if !CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+#if !CONFIG_MUSE_UI_FREEINK
+            s_post_at_us = s_capacitive_press_at_us;   /* a pad's held press: its contact start, as the wheel's */
+#endif
             talk_button(ev);
+            s_post_at_us = 0;
 #endif
         }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER

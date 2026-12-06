@@ -21,6 +21,7 @@ const two_pad_policy_t two_pad_default_policy = {
     .dominance = 600, .motion_travel = 150, .crossing_travel = 250,
     .button_scans = 2, .hold_us = 350000, .tap_max_us = 500000,
     .flick_us = 300000, .lift_us = 40000,
+    .settle_us = 15000000, /* past the longest hold any control uses (a voice note's 15 s) */
 };
 
 enum { PAD_A, PAD_B, NO_PAD, SCALE = 1000 };
@@ -121,6 +122,7 @@ static void begin_contact(two_pad_gestures_t *s, const pad_signal_t *m, int64_t 
     s->first_qualified_us = now;
     s->firm_scans = 0;
     s->tap_qualified = false;
+    s->absorbed_since_us = -1;
     s->display_pos = m->position * (MUSE_CAPACITIVE_POSITION_MAX / SCALE);
 }
 
@@ -185,6 +187,7 @@ static void track_button(two_pad_gestures_t *s, const two_pad_policy_t *p, const
     s->tap_qualified = true;
     if (now - s->steady_since_us >= p->hold_us) {
         button_edge(out, s->origin, true);
+        out->press_at_us = s->first_qualified_us;
         s->phase = PAD_BUTTON;
     }
 }
@@ -224,6 +227,7 @@ void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal,
     }
     if (gap || !valid) {
         s->quiet_since_us = -1;
+        s->absorbed_since_us = -1;
         /* Cancel reported gestures that have not committed a button hold. */
         if (public_contact(s->phase) && s->phase != PAD_BUTTON) s->phase = PAD_WAIT_LIFT;
     }
@@ -240,18 +244,30 @@ void two_pad_update(two_pad_gestures_t *s, const two_pad_calibration_t *cal,
         s->phase = PAD_APPROACH;
         s->quiet_since_us = -1;
     }
-    /* Benchmark agreement can clear an approach before contact qualifies.
-     * A reported contact must lift against the frozen reference instead. */
-    bool settled_approach = s->phase == PAD_APPROACH && m.strongest < p->contact &&
-        difference(raw[0], benchmark[0]) <= s->noise[0] &&
+    /* The benchmark follows anything under the controller's threshold: a moved
+     * idle level, or a finger resting lightly. Agreement clears an approach
+     * or a cancelled gesture at once. A reported contact otherwise lifts
+     * against the frozen reference, and ends once agreement outlasts any hold. */
+    bool absorbed = difference(raw[0], benchmark[0]) <= s->noise[0] &&
         difference(raw[1], benchmark[1]) <= s->noise[1];
-    if (m.strongest < p->freeze || settled_approach) {
+    if (!absorbed || !public_contact(s->phase)) s->absorbed_since_us = -1;
+    else if (s->absorbed_since_us < 0) s->absorbed_since_us = now;
+    bool settled = absorbed &&
+        (s->phase == PAD_APPROACH ? m.strongest < p->contact
+         : s->phase == PAD_WAIT_LIFT || now - s->absorbed_since_us >= p->settle_us);
+    bool quiet = m.strongest < p->freeze || settled;
+    /* A button belongs to its own pad and needed a button-strength press:
+     * it lets go once that pad falls below contact strength, above both a
+     * touched neighbour's pickup and a small idle shift. What remains on
+     * the pads then ends unreported. */
+    bool button_lifted = s->phase == PAD_BUTTON && m.strength[s->origin] < p->contact;
+    if (quiet || button_lifted) {
         s->firm_scans = 0;
         if (s->quiet_since_us < 0) s->quiet_since_us = now;
         if (now - s->quiet_since_us >= p->lift_us) {
             report_lift(s, p, out);
-            follow_quiet_benchmark(s, raw, benchmark, cal, p);
-            s->phase = PAD_IDLE;
+            if (quiet) follow_quiet_benchmark(s, raw, benchmark, cal, p);
+            s->phase = quiet ? PAD_IDLE : PAD_WAIT_LIFT;
             out->slider_held = false;
             out->slider_position = 0;
         }

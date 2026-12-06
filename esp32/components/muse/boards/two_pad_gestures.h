@@ -28,6 +28,7 @@ typedef struct {
     unsigned dominance, motion_travel, crossing_travel;
     unsigned button_scans;
     int64_t hold_us, tap_max_us, flick_us, lift_us;
+    int64_t settle_us; /* A reported contact the hardware benchmark has absorbed this long has ended. */
 } two_pad_policy_t;
 
 extern const two_pad_policy_t two_pad_default_policy;
@@ -44,7 +45,7 @@ typedef struct {
     uint32_t reference[2], noise[2];
     unsigned benchmark_lag_pads;
     two_pad_phase_t phase;
-    int64_t first_qualified_us, last_qualified_us, quiet_since_us, steady_since_us;
+    int64_t first_qualified_us, last_qualified_us, quiet_since_us, steady_since_us, absorbed_since_us;
     unsigned origin, start_position, destination_at_start;
     unsigned furthest_position, origin_at_furthest;
     unsigned firm_scans, steady_strength;

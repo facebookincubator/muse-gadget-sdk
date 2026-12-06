@@ -152,7 +152,9 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
   VoCat reads both pads on one scan. Presses and position follow the raw
   count's rise above its per-pad hardware benchmark. At boot, 32 consecutive
   quiet paired scans verify benchmark stability and estimate noise. Keep both
-  pads clear at startup. The first weak rise freezes the idle baseline. Raw rise
+  pads clear at startup. The first weak rise freezes the idle baseline. A
+  contact the hardware benchmark absorbs for 15 s ends, and its level becomes
+  the baseline. Raw rise
   above that baseline, after subtracting boot noise, is divided by each pad's
   gain. The shared policy uses 12.5% of gain to freeze, 25% for contact,
   and 50% for a button. A pad needs 60% of the combined signal to dominate.
@@ -179,8 +181,8 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
   hold the front pad for push-to-talk when no app owns `capacitive_touch`.
   A front-pad press also wakes the screen.
   Swipe front to back to raise volume one step, or back to front to lower it.
-  A swipe changes volume only while the device is awake and not in pairing,
-  the menu, or the passcode.
+  A swipe changes volume only while the screen is on and no pairing, update
+  or passcode prompt is up.
 - On EchoEar, a build with native Wi-Fi realtime voice
   (`CONFIG_MUSE_REALTIME_VOICE=y`) uses the on-screen microphone to start a
   hands-free call. Tap it once when the board is awake and the session is

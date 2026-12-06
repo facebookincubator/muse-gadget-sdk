@@ -58,7 +58,8 @@ static bool asleep, menu_open, passcode_cover;
 static int wakes;
 static bool muse_state_asleep(void) { return asleep; }
 static void muse_state_set_asleep(bool on) { (void)on; }
-static void muse_state_poke(void) {}
+static int pokes;
+static void muse_state_poke(void) { pokes++; }
 static bool muse_menu_is_open(void) { return menu_open; }
 static void muse_menu_key(int key) { (void)key; }
 static void set_asleep(bool on, const char *why) {
@@ -371,12 +372,21 @@ static void cap_reset(void) {
     s_capacitive_talk_down = false;
     capacitive_stop(NULL);
     cap_event_count = volume_changes = call_volume_changes = 0;
-    owner_call = false;
+    owner_call = card_shown = false;
+    speaker_on = true;
     volume = call_volume = 50;
+    volume_hint = -1;
     for (unsigned i = 0; i < 32; ++i) scan(6, i%3, i%5, false);
     assert(gesture.calibrated);
 }
 static unsigned lift(void) { scan(20,0,0,false); return scan(40,0,0,false); }
+
+static unsigned sample_boot(int pin_level) {
+    level = pin_level;
+    unsigned events = 0;
+    for (int i = 0; i < DEBOUNCE_SAMPLES; i++) events |= poll_buttons();
+    return events;
+}
 
 static void vocat_pads(void) {
     cap_reset();
@@ -385,12 +395,18 @@ static void vocat_pads(void) {
     unsigned down = scan(500,4900,2000,false);
     assert(down == MUSE_BTN_TALK_PRESS);
     talk_button(down);
-    assert(scan(20,500,14000,false) == 0);
-    assert(scan(30,50,12000,true) == 0);
-    unsigned up = lift();
+    /* Lifting the front pad sends, though the touched rear still couples
+     * into it. */
+    assert(scan(20,4900,14000,false) == 0);
+    assert(scan(20,700,14000,false) == 0);
+    unsigned up = scan(40,700,14000,false);
     assert(up == MUSE_BTN_TALK_RELEASE);
     talk_button(up);
+    assert(lift() == 0 && !next_frame.slider_held);
     assert(pending && !confirms && !downs && !volume_changes);
+    assert(sample_boot(0) == 0 && pending && !confirms); /* recessed BOOT */
+    assert(muse_link_confirm_key_press() && confirms == 1);
+    assert(sample_boot(1) == 0);
 }
 
 static void flick(bool reverse) {
@@ -466,12 +482,30 @@ static void vocat_cap_guards(void) {
     menu_open = true;
     flick(false);
     menu_open = false;
+    card_shown = true; /* a pairing code or an update prompt on screen */
+    flick(false);
+    card_shown = false;
     passcode_cover = true;
     flick(false);
     passcode_cover = false;
     prompt(1000);
     flick(false);
-    assert(!volume_changes && !confirms);
+    assert(!volume_changes && !confirms && volume_hint < 0);
+}
+
+/* A flick is the face's volume swipe: heard and shown at once, a step up
+ * unmutes, reaching 0 mutes, and the screen stays awake. */
+static void vocat_flick_volume(void) {
+    cap_reset();
+    speaker_on = false;
+    pokes = 0;
+    flick(false);
+    assert(volume > 50 && speaker_on && volume_hint == volume && pokes);
+    volume = muse_call_volume_step(0, 1);
+    flick(true);
+    assert(volume == 0 && !speaker_on && volume_hint == 0);
+    flick(true);
+    assert(volume == 0 && !speaker_on);
 }
 
 static void vocat_cap_drag(void) {
@@ -564,6 +598,22 @@ static void vocat_button_timing(void) {
     lift(); /* A 450 ms contact with no steady hold is still a tap. */
     assert(cap_event_count == 4 && !strcmp(cap_events[2], "pad_a_press") &&
            !strcmp(cap_events[3], "pad_a_release"));
+}
+
+/* A held press is reported once its hold is decided: it carries when the
+ * contact began, so voice doesn't time the hold again. A tap is reported
+ * at its lift, as now. */
+static void vocat_held_press_time(void) {
+    cap_reset();
+    scan(22, 4900, 0, false);
+    int64_t touched = clock_us;
+    assert(scan(350, 4900, 0, false) == MUSE_BTN_TALK_PRESS);
+    assert(s_capacitive_press_at_us == touched);
+    assert(lift() == MUSE_BTN_TALK_RELEASE && !s_capacitive_press_at_us);
+    scan(22, 4900, 0, false);
+    scan(22, 4900, 0, false);
+    assert(lift() == MUSE_BTN_TALK_PRESS && !s_capacitive_press_at_us);
+    assert(poll_capacitive_input() == MUSE_BTN_TALK_RELEASE);
 }
 
 static void vocat_approach_and_gap(void) {
@@ -741,26 +791,66 @@ static void vocat_benchmark_lags_after_lift(void) {
            !strcmp(cap_events[3], "pad_b_release"));
 }
 
-static void vocat_boot_relearns_idle(void) {
+/* Runs until the controller has held the new idle level for longer than any
+ * hold, plus the lift's debounce. */
+static unsigned settle(unsigned a, unsigned b) {
+    unsigned edges = 0;
+    int64_t until = clock_us + two_pad_default_policy.settle_us + two_pad_default_policy.lift_us;
+    while (clock_us <= until) edges |= scan(20, a, b, false);
+    return edges;
+}
+
+static void tap_b(unsigned a) {
+    unsigned before = cap_event_count;
+    scan(22, a, 11000, false);
+    scan(22, a, 11000, false);
+    scan(22, a, 0, false);
+    scan(44, a, 0, false);
+    assert(cap_event_count == before + 2 && !strcmp(cap_events[before], "pad_b_press") &&
+           !strcmp(cap_events[before + 1], "pad_b_release"));
+}
+
+/* Pad A's idle level rises under a contact and the controller takes it up:
+ * the slider lets go by itself, and the pads work again without a restart. */
+static void vocat_absorbed_contact_ends(void) {
     cap_reset();
     capacitive_start(NULL, 25);
     scan(22, 1600, 0, false);
     pad_benchmark[0] = 41600;
     scan(600, 1600, 0, false);
-    assert(next_frame.slider_held && !cap_event_count && gesture.reference[0] == 40000);
+    assert(next_frame.slider_held && !cap_event_count);
+    settle(1600, 0);
+    assert(!next_frame.slider_held && !cap_event_count && gesture.phase == PAD_IDLE);
+    tap_b(1600);
+}
 
-    /* A reboot starts with a zeroed recognizer and a new hardware benchmark. */
-    gesture = (two_pad_gestures_t){0};
-    for (unsigned i = 0; i < 31; ++i) scan(22, 1600, 0, false);
-    assert(!gesture.calibrated);
-    scan(22, 1600, 0, false);
-    assert(gesture.calibrated && gesture.reference[0] == 41600);
-    scan(22, 1600, 11000, false);
-    scan(22, 1600, 11000, false);
-    scan(22, 1600, 0, false);
-    scan(44, 1600, 0, false);
-    assert(cap_event_count == 2 && !strcmp(cap_events[0], "pad_b_press") &&
-           !strcmp(cap_events[1], "pad_b_release"));
+/* A talk hold whose pad settles at a higher idle level after the finger
+ * lifts: talk ends at the lift, and the next hold talks. */
+static void vocat_held_talk_ends_at_new_idle(void) {
+    cap_reset();
+    scan(22, 4900, 0, false);
+    assert(scan(350, 4900, 0, false) == MUSE_BTN_TALK_PRESS);
+    pad_benchmark[0] = 40900;
+    assert(scan(20, 900, 0, false) == 0);
+    assert(scan(40, 900, 0, false) == MUSE_BTN_TALK_RELEASE && !next_frame.slider_held);
+    scan(44, 900, 0, false);
+    scan(22, 900 + 4900, 0, false);
+    assert(scan(350, 900 + 4900, 0, false) == MUSE_BTN_TALK_PRESS);
+}
+
+/* A gap cancels a contact; the finger lifts and pad A settles higher. The
+ * cancelled gesture holds nothing, so the next tap works at once. */
+static void vocat_cancelled_contact_new_idle(void) {
+    cap_reset();
+    capacitive_start(NULL, 25);
+    scan(22, 4900, 0, false);
+    scan(22, 4900, 0, true);
+    assert(gesture.phase == PAD_WAIT_LIFT && !next_frame.slider_held);
+    pad_benchmark[0] = 40900;
+    scan(22, 900, 0, false);
+    scan(44, 900, 0, false);
+    assert(gesture.phase == PAD_IDLE && !cap_event_count);
+    tap_b(900);
 }
 
 static void vocat_cap_position(void) {
@@ -851,7 +941,11 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "vocat_baseline")) vocat_baseline();
     else if (!strcmp(argv[1], "vocat_benchmark_follows_contact")) vocat_benchmark_follows_contact();
     else if (!strcmp(argv[1], "vocat_benchmark_lags_after_lift")) vocat_benchmark_lags_after_lift();
-    else if (!strcmp(argv[1], "vocat_boot_relearns_idle")) vocat_boot_relearns_idle();
+    else if (!strcmp(argv[1], "vocat_absorbed_contact_ends")) vocat_absorbed_contact_ends();
+    else if (!strcmp(argv[1], "vocat_held_talk_ends_at_new_idle")) vocat_held_talk_ends_at_new_idle();
+    else if (!strcmp(argv[1], "vocat_cancelled_contact_new_idle")) vocat_cancelled_contact_new_idle();
+    else if (!strcmp(argv[1], "vocat_held_press_time")) vocat_held_press_time();
+    else if (!strcmp(argv[1], "vocat_flick_volume")) vocat_flick_volume();
     else if (!strcmp(argv[1], "vocat_pad_controls")) vocat_pad_controls();
     else if (!strcmp(argv[1], "vocat_cap_guards")) vocat_cap_guards();
     else if (!strcmp(argv[1], "vocat_cap_drag")) vocat_cap_drag();
@@ -876,8 +970,14 @@ static float cap_sample_values[2];
 static unsigned cap_sample_count;
 static muse_capacitive_frame_t next_frame;
 
+static bool speaker_on, card_shown;
+static int volume_hint;
 static int muse_settings_volume(void) { return volume; }
 static void muse_settings_set_volume(int next) { volume = next; volume_changes++; }
+static bool muse_settings_speaker_on(void) { return speaker_on; }
+static void muse_settings_set_speaker_on(bool on) { speaker_on = on; }
+static void muse_ui_show_volume_hint(int level) { volume_hint = level; }
+static bool muse_ui_card_shown(void) { return card_shown; }
 static bool muse_call_owner_active(void) { return owner_call; }
 static int muse_call_volume(void) { return call_volume; }
 static void muse_call_volume_key(int steps) {
@@ -1150,13 +1250,25 @@ class PairingFreshPress(unittest.TestCase):
     def test_lagging_benchmark_does_not_hide_the_tap_after_a_hold(self):
         self.run_case("vocat_benchmark_lags_after_lift", "vocat")
 
-    def test_boot_and_fresh_benchmark_recover_a_stuck_slider(self):
-        self.run_case("vocat_boot_relearns_idle", "vocat")
+    def test_a_contact_the_pads_absorb_ends_without_a_restart(self):
+        self.run_case("vocat_absorbed_contact_ends", "vocat")
+
+    def test_a_talk_hold_ends_at_lift_when_the_pad_settles_higher(self):
+        self.run_case("vocat_held_talk_ends_at_new_idle", "vocat")
+
+    def test_a_gap_cancelled_contact_frees_the_pads_at_a_new_level(self):
+        self.run_case("vocat_cancelled_contact_new_idle", "vocat")
+
+    def test_a_held_pad_press_carries_its_contact_start(self):
+        self.run_case("vocat_held_press_time", "vocat")
+
+    def test_a_flick_steps_volume_like_the_face_swipe(self):
+        self.run_case("vocat_flick_volume", "vocat")
 
     def test_hover_taps_hold_through_movement_and_screen_handoff(self):
         self.run_case("vocat_pad_controls", "vocat")
 
-    def test_swipes_stay_quiet_asleep_and_a_front_press_wakes(self):
+    def test_swipes_do_nothing_asleep_in_the_menu_or_under_a_card(self):
         self.run_case("vocat_cap_guards", "vocat")
 
     def test_a_slow_drag_emits_no_button_events(self):
