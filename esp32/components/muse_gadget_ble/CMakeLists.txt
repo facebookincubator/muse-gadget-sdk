@@ -64,8 +64,9 @@ idf_component_register(
 )
 if(CONFIG_MUSE_GADGET_BLE_OPUS)
     # mg_opus.c calls libopus's CELT layer (celt.h, not part of its public API): built with the
-    # library's own configuration, which only this file sees.
+    # library's own configuration, which only this file sees, from the release components/libopus fetched.
     include("${CMAKE_CURRENT_LIST_DIR}/../libopus/opus_config.cmake")
+    mg_opus_fetch()
     set_source_files_properties(mg_opus.c PROPERTIES COMPILE_DEFINITIONS "${MG_OPUS_DEFS}"
                                 INCLUDE_DIRECTORIES "${MG_OPUS_INCLUDES}")
 endif()

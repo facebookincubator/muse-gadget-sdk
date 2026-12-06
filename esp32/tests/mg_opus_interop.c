@@ -15,7 +15,7 @@
  */
 
 /*
- * mg_opus.c against stock libopus (the whole of xplat/libopus, its public API):
+ * mg_opus.c against stock libopus (the whole 1.6.1 release, its public API):
  * opus_decode plays the firmware's packets exactly as mg_opus_decode does, and
  * mg_opus_decode plays what opus_encode makes for the same stream (CELT only,
  * 16 kHz mono, 16 kb/s CBR, complexity 5, wideband), sample for sample.

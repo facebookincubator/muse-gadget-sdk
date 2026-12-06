@@ -1745,10 +1745,9 @@ Each notification carries whole frames: as many as fit in ATT_MTU - 3, one
 per notification at the minimum MTU of 100, four at 247; Opus packets go one
 per notification (`mgcommands.h`, audio_opus).
 
-Opus (`mg_opus.h`) is the format other wearables send: CELT-only packets any
-Opus decoder plays, from the CELT layer of xiph.org's libopus 1.6.1
-(`../../../xplat/libopus`, the release unchanged; `components/libopus` builds
-only its CELT files). It plays back too (CELT-only mono one-frame packets of
+Opus (`mg_opus.h`): CELT-only packets any Opus decoder plays, from the CELT
+layer of xiph.org's libopus 1.6.1 (`components/libopus` fetches the release
+at build time, checks its SHA-256 and builds only its CELT files). It plays back too (CELT-only mono one-frame packets of
 the stream's frame size). Its encoder needs about 18.5 KB of the voice task's
 stack and its decoder about 10 KB of the player's, so builds with it give
 both 20 KB and 12 KB more, in PSRAM (`MG_VOICE_ENCODER_STACK` in

@@ -18,8 +18,8 @@
 
 #include <string.h>
 
-/* libopus's CELT layer (xplat/libopus/celt/celt.h), built as components/libopus builds the library
- * (opus_config.cmake: FIXED_POINT, DISABLE_FLOAT_API, VAR_ARRAYS). */
+/* libopus's CELT layer (celt/celt.h of the 1.6.1 release components/libopus fetches), built as that
+ * component builds the library (opus_config.cmake: FIXED_POINT, DISABLE_FLOAT_API, VAR_ARRAYS). */
 #include "celt.h"
 #include "opus_defines.h"
 

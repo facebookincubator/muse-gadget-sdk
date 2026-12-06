@@ -13,8 +13,8 @@
 # limitations under the License.
 
 # xiph.org's Opus codec for musegadgets BLE audio. The sources are the 1.6.1
-# release in xplat/libopus, unchanged (see its VENDORED.md); this component only
-# builds its CELT layer for ESP-IDF.
-description: "xiph.org's Opus codec (BSD-3-Clause), the CELT layer of the libopus 1.6.1 release in xplat/libopus"
+# release, fetched at build time and checked against its SHA-256
+# (opus_config.cmake); this component only builds its CELT layer for ESP-IDF.
+description: "xiph.org's Opus codec (BSD-3-Clause), the CELT layer of the libopus 1.6.1 release, fetched at build time"
 url: "https://opus-codec.org"
 license: "BSD-3-Clause"

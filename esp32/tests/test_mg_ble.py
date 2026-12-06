@@ -30,6 +30,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_opus import opus_dir  # noqa: E402 (libopus 1.6.1, fetched and checked: host_opus.py)
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
@@ -113,16 +114,15 @@ def lc3_build(fixed: bool) -> tuple[list[Path], list[str], list[Path]]:
     return [l / "src" / f for f in LC3_SRCS], defs, [l / "include", l / "src"]
 
 
-OPUS = ROOT.parent / "xplat/libopus"
-
-
 def opus_build() -> tuple[list[Path], list[str], list[Path]]:
     """libopus's CELT layer as components/libopus builds it: the sources and definitions of its
-    opus_config.cmake, which components/muse_gadget_ble builds mg_opus.c with too."""
+    opus_config.cmake, which components/muse_gadget_ble builds mg_opus.c with too, from the same
+    release (host_opus.py fetches it and checks its SHA-256)."""
     cfg = (ROOT / "components/libopus/opus_config.cmake").read_text()
     srcs = re.search(r"set\(MG_OPUS_CELT_SOURCES\s+([^)]*)\)", cfg).group(1).split()
     defs = re.search(r"set\(MG_OPUS_DEFS\s+([^)]*)\)", cfg).group(1).split()
-    return [OPUS / s for s in srcs], defs, [OPUS / "include", OPUS / "celt", OPUS / "silk", OPUS]
+    opus = opus_dir()
+    return [opus / s for s in srcs], defs, [opus / "include", opus / "celt", opus / "silk", opus]
 
 
 def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True,

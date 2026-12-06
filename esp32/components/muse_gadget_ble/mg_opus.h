@@ -18,9 +18,9 @@
 
 /*
  * Opus for musegadgets BLE audio (mgcommands.h, audio_opus): CELT-only
- * packets (RFC 6716), the format other wearables send. A thin layer over the
- * CELT encoder and decoder of xiph.org's libopus 1.6.1 (xplat/libopus,
- * unchanged; only its CELT files are built: components/libopus).
+ * packets (RFC 6716). A thin layer over the CELT encoder and decoder of
+ * xiph.org's libopus 1.6.1 (the release, fetched at build time and checked
+ * against its SHA-256; only its CELT files are built: components/libopus).
  *
  * Capture: 16 kHz mono, 20 ms frames, 16 kb/s CBR at complexity 5, so every
  * packet is MG_OPUS_FRAME_BYTES (40): the TOC byte MG_OPUS_TOC (config 23:

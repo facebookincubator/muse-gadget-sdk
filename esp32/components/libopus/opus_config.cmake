@@ -12,12 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# How the firmware builds libopus (xplat/libopus, the xiph.org 1.6.1 release as
-# it ships: VENDORED.md): its CELT layer only, in fixed point. This component
-# compiles the library, and components/muse_gadget_ble compiles mg_opus.c, which
-# calls that layer (celt.h, not part of libopus's public API), with the same
-# configuration, so both include this file.
-set(MG_OPUS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../xplat/libopus")
+# How the firmware builds libopus: xiph.org's libopus 1.6.1 release, fetched at
+# build time from its archive (not vendored) and checked against its SHA-256,
+# the one Xiph's SHA256SUMS.txt lists. Only its CELT layer is compiled, in
+# fixed point. This component compiles the library, and
+# components/muse_gadget_ble compiles mg_opus.c, which calls that layer
+# (celt.h, not part of libopus's public API, which is why the release is
+# pinned), with the same configuration, so both include this file. The host
+# tests fetch the same archive (tests/host_opus.py reads the pin from here).
+set(MG_OPUS_VERSION 1.6.1)
+set(MG_OPUS_URLS
+    "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
+    "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz")
+set(MG_OPUS_SHA256 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1)
 # celt_sources.mk's CELT_SOURCES: the CELT encoder and decoder in generic C (no
 # SILK, no Opus API or mode switching, no DNN, no x86/Arm/MIPS code).
 set(MG_OPUS_CELT_SOURCES
@@ -31,5 +38,27 @@ set(MG_OPUS_CELT_SOURCES
 # library has lrint() and lrintf() (HAVE_LRINT, HAVE_LRINTF: what upstream's
 # configure finds; without them float_cast.h warns).
 set(MG_OPUS_DEFS OPUS_BUILD FIXED_POINT DISABLE_FLOAT_API VAR_ARRAYS HAVE_LRINT HAVE_LRINTF)
-# celt/vq.c takes SILK's fixed-point macros from silk/SigProc_FIX.h (headers only).
-set(MG_OPUS_INCLUDES "${MG_OPUS_DIR}/include" "${MG_OPUS_DIR}/celt" "${MG_OPUS_DIR}/silk" "${MG_OPUS_DIR}")
+
+# Fetches the release once per build (FetchContent checks the archive's SHA-256
+# before it extracts anything) and sets MG_OPUS_DIR to its source and
+# MG_OPUS_INCLUDES to what the CELT layer includes (celt/vq.c takes SILK's
+# fixed-point macros from silk/SigProc_FIX.h, headers only). Offline, pass
+# -DMUSE_OPUS_TARBALL=<a local opus-1.6.1.tar.gz>: checked the same way.
+function(mg_opus_fetch)
+    include(FetchContent)
+    if(MUSE_OPUS_TARBALL)
+        set(urls "${MUSE_OPUS_TARBALL}")
+    else()
+        set(urls ${MG_OPUS_URLS})
+    endif()
+    FetchContent_Declare(mg_libopus
+        URL ${urls}
+        URL_HASH "SHA256=${MG_OPUS_SHA256}"
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR mg-no-subproject)   # never upstream's own build
+    FetchContent_MakeAvailable(mg_libopus)
+    FetchContent_GetProperties(mg_libopus)
+    set(d "${mg_libopus_SOURCE_DIR}")
+    set(MG_OPUS_DIR "${d}" PARENT_SCOPE)
+    set(MG_OPUS_INCLUDES "${d}/include" "${d}/celt" "${d}/silk" "${d}" PARENT_SCOPE)
+endfunction()

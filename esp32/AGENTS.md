@@ -1160,7 +1160,7 @@ turns on push-to-talk, and gets each utterance as SBC (the default) or LC3
 13 and 14 (kept on the device with setting 7, reset by a factory reset), and the capture list are as in
 `../protocols/mgcommands.h`; captures are 16 kHz until a board's mic
 runs at 24 kHz, `mg_proto_config_t.capture_24k`), or, on a board that turns
-it on, Opus as other wearables send it (CELT-only, 16 kHz mono, 20 ms,
+it on, Opus (CELT-only, 16 kHz mono, 20 ms,
 16 kb/s CBR: 40-byte packets, one per notification; `mg_opus.h`).
 Its `README.md` covers the design. Include the protocol header; never copy
 its constants.
@@ -1190,8 +1190,8 @@ its constants.
   meanwhile; on a set-up gadget `clip_info` / `read_clip` need this
   connection's proof and `status` shows no clips before it),
   `CONFIG_MUSE_GADGET_BLE_OPUS` (Opus beside SBC and LC3, capture and
-  playback, from the CELT layer of `../xplat/libopus` that
-  `components/libopus` builds; off by default, on in the Waveshare 1.75C's
+  playback, from the CELT layer of xiph.org's libopus 1.6.1 that
+  `components/libopus` fetches at build time and builds; off by default, on in the Waveshare 1.75C's
   gadget overlay; 79 KB of flash, and the voice task's and the player's
   stacks 20 KB and 12 KB larger, in PSRAM: `MG_VOICE_ENCODER_STACK` in
   `include/mg_voice.h`, which a board's own voice task adds too. Check a
@@ -2898,7 +2898,7 @@ its constants.
   Wi-Fi MAC, `MuseGadget-<PRODUCT>-XXXXXX` from the Bluetooth address or,
   on the ESP32 catalog boards' overlays, the Wi-Fi MAC; the length check), `test_mg_codecs` (SBC, liblc3, lc3fx and Opus round trips, lc3fx and liblc3
   decoding each other's streams, every lc3fx file but its README against VENDORED.md's hashes; Opus against
-  stock libopus both ways, every xplat/libopus file against the release's hashes in VENDORED.sha256), `test_mg_play`
+  stock libopus both ways, the libopus pin against the release's SHA-256 and its CELT sources), `test_mg_play`
   (playback: resampler, ring, decoders, Opus's included), `test_mg_ble_client` (the bench
   client's parsing and decoding, its settings and token proof
   against the firmware's protocol code, and its Link setup crypto against
@@ -2921,10 +2921,13 @@ its constants.
   LGPL code such as BlueZ's SBC. `../xplat/lc3fx` is the fixed-point LC3
   (SBC and LC3 on every gadget, lc3fx on chips without a fast FPU): a
   copy of the Muse Gadgets fixed-point LC3: a change goes in with its note
-  and new hashes in `VENDORED.md`. `../xplat/libopus` is xiph.org's BSD-3-Clause
-  libopus 1.6.1 release, every file as it ships (`VENDORED.md`, `VENDORED.sha256`):
-  never edit it; `components/libopus` builds only its CELT files, and
-  `components/muse_gadget_ble/mg_opus.c` calls that layer.
+  and new hashes in `VENDORED.md`. libopus is referenced, not vendored:
+  `components/libopus` fetches xiph.org's BSD-3-Clause 1.6.1 release archive
+  at build time, checks its SHA-256 (`opus_config.cmake` pins both; the host
+  tests fetch it the same way, `tests/host_opus.py`), and builds only its
+  CELT files, which `components/muse_gadget_ble/mg_opus.c` calls. Third-party
+  code nobody changes is pinned by version and hash like this, never copied
+  into the tree.
 
 ## Cable mirror
 

@@ -758,6 +758,13 @@ their upstream licenses:
   ([`cmake/avatar_webp.cmake`](cmake/avatar_webp.cmake)), is BSD-3-Clause
   under Google's copyright, with Google's patent grant. See
   [`licenses/libwebp.txt`](licenses/libwebp.txt).
+- libopus 1.6.1's CELT encoder and decoder, built in with the opt-in Opus over
+  musegadgets BLE (`CONFIG_MUSE_GADGET_BLE_OPUS`) from the release archive
+  fetched at build time and checked against its SHA-256
+  ([`components/libopus/opus_config.cmake`](components/libopus/opus_config.cmake)),
+  are BSD-3-Clause under Xiph.Org's and the other contributors' copyright,
+  with the patent licenses its `COPYING` names. See
+  [`licenses/libopus.txt`](licenses/libopus.txt).
 - [`components/muse_wakeword/models/hey_muse.pte`](components/muse_wakeword/models),
   the opt-in wake word model, was trained for this SDK on public-domain, CC0
   and CC BY data; [`ATTRIBUTION.md`](components/muse_wakeword/models/ATTRIBUTION.md)
