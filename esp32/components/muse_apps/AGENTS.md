@@ -150,7 +150,7 @@ refuse the app. Without a manifest an app has no permissions or devices.
 Apps live on the VM in `~/workspace/gadgets/apps/<name>/`; state goes in
 `~/workspace/gadgets/devices/<gadget>/state/<app>/`, which only the gadget
 writes. SDK examples live in `sdk/examples/`: hello, stopwatch, timer, chat,
-dashboard, canvas effects and orientation test.
+dashboard, canvas effects, orientation test and capacitive touch test.
 `sdk/build.py` uses wasi-sdk or Zig's clang (`pip install ziglang`), checking
 imports and signatures against `api.capabilities.json`, exports and the manifest.
 

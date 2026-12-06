@@ -18,14 +18,19 @@ two microphones. The screen shows Muse's avatar and replies.
 ## Controls
 
 - Hold the on-screen microphone or the front pad to record a voice note.
-  Release to send.
-- The rear pad does nothing until an app opens `head_pads`. Apps can use
-  both pads independently if the gadget lists that device. While it is
-  open, the front pad is an app button instead of push-to-talk.
+  The front pad starts recording after a steady 350 ms hold and can wake
+  the screen. Release to send. Keep both pads clear at power-on.
+- Flick front to back and lift to raise volume one step. Flick back to front
+  to lower it. Slow and out-and-back strokes only move the slider. Volume
+  swipes work while awake, outside pairing, the menu, and the passcode screen.
+- An app that opens `capacitive_touch` takes over the pad buttons and swipes.
+  Each swipe sends one direction event. The rear button is for apps.
 - Tap Confirm on the screen to approve pairing. Tap Close at the top of a running app to exit.
   The recessed BOOT key is for recovery.
 - Use the touchscreen to open Settings and change device options.
 - Use the physical power button to shut down.
+
+If the slider stays active with both pads clear, restart with the pads clear.
 
 ## Recovery
 
