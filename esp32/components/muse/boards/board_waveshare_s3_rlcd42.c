@@ -46,6 +46,7 @@
 #include "freertos/task.h"
 
 #include "muse_audio.h"
+#include "muse_audio_dma.h"
 #include "muse_board.h"
 #include "muse_mem.h"
 #include "waveshare_s3_rlcd42_init.h"
@@ -252,12 +253,20 @@ static esp_err_t init(void)
     return i2c_new_master_bus(&bus, &s_i2c);
 }
 
-/* ES8311 plays and ES7210 records, over one duplex I2S bus clocked from MCLK. */
+/*
+ * ES8311 plays and ES7210 records, over one duplex I2S bus clocked from MCLK.
+ * A BLE gadget profile: live reply audio wants 3 x 160 frames of DMA each way
+ * (30 ms, muse_audio_dma.h), not ESP-IDF's 6 x 240 (90 ms), and the channels
+ * are made in the format muse_audio opens them in (16-bit stereo at 16 kHz),
+ * so opening never reallocates their buffers.
+ */
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
     i2s_chan_handle_t tx, rx;
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+    chan_cfg.dma_desc_num = MUSE_AUDIO_DMA_LIVE_DESC;
+    chan_cfg.dma_frame_num = MUSE_AUDIO_DMA_LIVE_FRAMES;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &tx, &rx), TAG, "i2s channel");
     const i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
@@ -272,6 +281,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     };
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(tx, &std_cfg), TAG, "i2s tx");
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(rx, &std_cfg), TAG, "i2s rx");
+    muse_audio_attach_tx(tx);   /* a barge-in clears its DMA (muse_audio_tx.h); before enable, or ESP-IDF refuses */
     ESP_RETURN_ON_ERROR(i2s_channel_enable(tx), TAG, "i2s tx on");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(rx), TAG, "i2s rx on");
 
@@ -319,6 +329,13 @@ static unsigned poll_buttons(void)
     return muse_gpio_button_poll(&s_boot);
 }
 
+/* The SAFE key (muse_board_t.safe_key: the way into and out of SAFE, and
+ * setup mode on this talk-key-only board): BOOT (GPIO0, the talk key), read raw. */
+static bool safe_key(void)
+{
+    return muse_gpio_safe_key(GPIO_NUM_0, true);
+}
+
 static const muse_board_t s_board = {
     .name = "Waveshare ESP32-S3-RLCD-4.2",
     .width = LCD_H_RES,
@@ -328,11 +345,15 @@ static const muse_board_t s_board = {
     .talk_hint = { LV_ALIGN_BOTTOM_MID, 0, -8 },
     .frame_ms = 50,
     .init = init,
+    .safe_key = safe_key,
     .display_start = display_start,
     .display_lock = display_lock,
     .display_unlock = display_unlock,
     .set_brightness = set_brightness,
     .audio_init = audio_init,
+    .i2s_dma_desc = MUSE_AUDIO_DMA_LIVE_DESC,   /* the channels as audio_init makes them */
+    .i2s_dma_frames = MUSE_AUDIO_DMA_LIVE_FRAMES,
+    .i2s_ready_at_init = true,   /* audio_init: 16-bit stereo, the DMA sizes above, as muse_audio opens */
     .mic_slot = 0,
     .poll_buttons = poll_buttons,
 };
