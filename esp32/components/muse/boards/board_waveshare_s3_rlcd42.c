@@ -32,6 +32,8 @@
  * RLCD_SetLandscapePixel()). The codec pins are its 07_Audio_Test
  * codec_board/board_cfg.txt entry S3_RLCD_4_2.
  */
+#include <string.h>
+
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/spi_master.h"
