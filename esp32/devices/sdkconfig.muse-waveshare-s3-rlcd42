@@ -12,13 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Waveshare ESP32-S3-RLCD-4.2, loaded after sdkconfig.muse.
+# Waveshare ESP32-S3-RLCD-4.2: ESP32-S3-WROOM-1-N16R8 (16 MB flash, 8 MB
+# octal PSRAM), native USB Serial/JTAG console, 4.2" 400x300 reflective LCD.
+# Loaded after sdkconfig.muse:
+#   tools/muse/board.sh build rlcd42
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-waveshare-s3-rlcd42"
 CONFIG_MUSE_DEVICE_MODEL_NAME="Waveshare ESP32-S3-RLCD-4.2"
 CONFIG_MUSE_BOARD_WAVESHARE_S3_RLCD42=y
-CONFIG_HOMEHUB_BLE_PRODUCT_CODE="RLC42"
-CONFIG_HOMEHUB_MODEL_NAME="RLC42"
+
+# musegadgets BLE audio beside Wi-Fi, with the avatar face, as on the 1.75C's
+# gadget profile. An SDK board, so it advertises MuseGadget-XXXXXX (no catalog
+# product code).
 CONFIG_MUSE_GADGET_BLE_AUDIO=y
 CONFIG_MUSE_AVATAR_FACE=y
 CONFIG_MUSE_STATIC_BUFFERS_IN_PSRAM=y
@@ -45,6 +50,13 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=15
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y
+# The boot guard (muse_bootguard.h): a crash loop ends in SAFE mode, where
+# the BLE recovery tier stays up. On in the BLE gadget profiles only.
+CONFIG_MUSE_BOOTGUARD=y
+# Speaker volume until one is saved in Settings, as on the other BLE gadget
+# profiles.
+CONFIG_MUSE_DEFAULT_VOLUME=50
 
-# Enable the LVGL Appearance theme.
+# Light, dark or auto appearance. Without touch there is no on-screen
+# selector: set it on the USB console with theme=light (or dark, auto).
 CONFIG_MUSE_UI_THEME=y

@@ -15,17 +15,22 @@
  */
 
 /*
- * Waveshare ESP32-S3-Touch-LCD-1.85B: ESP32-S3R8 (16 MB flash, 8 MB octal
- * PSRAM), round 1.85" 360 px ST77916 LCD on QSPI with CST816S touch, ES8311
- * speaker codec (amp enable on GPIO9) and ES7210 dual mic. BOOT (GPIO0) is
- * the only readable user button. BQ27220 reports battery percent/voltage;
- * power-off is deep sleep until BOOT.
+ * Waveshare ESP32-S3-RLCD-4.2: ESP32-S3-WROOM-1-N16R8 (16 MB flash, 8 MB
+ * octal PSRAM, native USB), 4.2" 400x300 reflective LCD with an ST7305 on SPI
+ * (no backlight, no touch; its TE line on GPIO6 is unused), ES8311 speaker
+ * codec (amp enable on GPIO46) and ES7210 dual mic on one I2S bus, I2C on
+ * GPIO13/14. BOOT (GPIO0) is the talk button; PWR switches the board on and
+ * off in hardware, so there is no software power-off (power_off NULL). Not
+ * used here: the KEY button (GPIO18), the 18650 holder's voltage divider
+ * (GPIO4), the PCF85063 RTC, the SHTC3 sensor and the TF slot.
  *
- * Pins, the panel's two init sequences (waveshare_s3_185b_init.h) and the
- * codec setup are from Waveshare's Apache-2.0 BSP for the board. Reference:
- * https://github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85B/tree/7232af4c501c64d34215b73e1d8319376dfd9c19/examples/esp-idf/05_bq27220/components/esp32_s3_touch_lcd_1_85B
- * The panel tables originated in its earlier ESP-IDF-V5.5.3 BSP. This port
- * uses the registry ST77916/CST816S drivers and IDF's master I2C API directly.
+ * Pins, the panel's init sequence (waveshare_s3_rlcd42_init.h) and its
+ * landscape packed-pixel layout are from Waveshare's Apache-2.0 examples for
+ * the board (waveshareteam/ESP32-S3-RLCD-4.2 at
+ * 53d236e9e34da88e90733a863b818aad2f7ced87): examples/esp-idf/09_LVGL_V9_Test
+ * (main/user_config.h; components/port_bsp/display_bsp.cpp, RLCD_Init() and
+ * RLCD_SetLandscapePixel()). The codec pins are its 07_Audio_Test
+ * codec_board/board_cfg.txt entry S3_RLCD_4_2.
  */
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
@@ -43,6 +48,7 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
+#include "waveshare_s3_rlcd42_init.h"
 
 #define LCD_HOST SPI2_HOST
 #define LCD_PIN_SCLK 11
@@ -71,42 +77,8 @@ static SemaphoreHandle_t s_lv_lock;
 static SemaphoreHandle_t s_started;
 static lv_display_t *s_display;
 
-typedef struct {
-    uint8_t cmd, len;
-    uint16_t delay_ms;
-    uint8_t data[10];
-} st7305_cmd_t;
-
-/* ST7305 landscape sequence and packed pixel layout from the Boeing board port. */
-static const st7305_cmd_t s_st7305_init[] = {
-    {0xD6, 2, 0,   {0x17, 0x02}},
-    {0xD1, 1, 0,   {0x01}},
-    {0xC0, 2, 0,   {0x11, 0x04}},
-    {0xC1, 4, 0,   {0x69, 0x69, 0x69, 0x69}},
-    {0xC2, 4, 0,   {0x19, 0x19, 0x19, 0x19}},
-    {0xC4, 4, 0,   {0x4B, 0x4B, 0x4B, 0x4B}},
-    {0xC5, 4, 0,   {0x19, 0x19, 0x19, 0x19}},
-    {0xD8, 2, 0,   {0x80, 0xE9}},
-    {0xB2, 1, 0,   {0x02}},
-    {0xB3, 10, 0,  {0xE5, 0xF6, 0x05, 0x46, 0x77, 0x77, 0x77, 0x77, 0x76, 0x45}},
-    {0xB4, 8, 0,   {0x05, 0x46, 0x77, 0x77, 0x77, 0x77, 0x76, 0x45}},
-    {0x62, 3, 0,   {0x32, 0x03, 0x1F}},
-    {0xB7, 1, 0,   {0x13}},
-    {0xB0, 1, 0,   {0x64}},  // 100 * 3 = 300 gate lines
-    {0x11, 0, 200, {0}},     // sleep out
-    {0xC9, 1, 0,   {0x00}},
-    {0x36, 1, 0,   {0x48}},  // MX=1, DO=1: landscape
-    {0x3A, 1, 0,   {0x11}},  // 1-bit monochrome
-    {0xB9, 1, 0,   {0x20}},  // mono gamma
-    {0xB8, 1, 0,   {0x29}},
-    {0x21, 0, 0,   {0}},     // inversion on
-    {0x2A, 2, 0,   {0x12, 0x2A}},
-    {0x2B, 2, 0,   {0x00, 0xC7}},
-    {0x35, 1, 0,   {0x00}},
-    {0xD0, 1, 0,   {0xFF}},
-};
-
-static esp_err_t panel_init(void) {
+static esp_err_t panel_init(void)
+{
     gpio_config_t rst_cfg = {
         .pin_bit_mask = 1ULL << LCD_PIN_RST,
         .mode = GPIO_MODE_OUTPUT,
@@ -162,7 +134,8 @@ static const uint8_t s_bayer[64] = {
     63, 31, 55, 23, 61, 29, 53, 21,
 };
 
-static void rlcd_set_pixel(int x, int y, uint16_t px) {
+static void rlcd_set_pixel(int x, int y, uint16_t px)
+{
     if (x < 0 || x >= LCD_H_RES || y < 0 || y >= LCD_V_RES) return;
     int r = (px >> 11) & 0x1F, g = (px >> 5) & 0x3F, b = px & 0x1F;
     int lum = (r * 255 / 31) * 299 / 1000 + (g * 255 / 63) * 587 / 1000 +
