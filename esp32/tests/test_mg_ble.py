@@ -113,17 +113,34 @@ def lc3_build(fixed: bool) -> tuple[list[Path], list[str], list[Path]]:
     return [l / "src" / f for f in LC3_SRCS], defs, [l / "include", l / "src"]
 
 
-def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True) -> tuple[list[Path], list[str], list[Path]]:
+OPUS = ROOT.parent / "xplat/libopus"
+
+
+def opus_build() -> tuple[list[Path], list[str], list[Path]]:
+    """libopus's CELT layer as components/libopus builds it: the sources and definitions of its
+    opus_config.cmake, which components/muse_gadget_ble builds mg_opus.c with too."""
+    cfg = (ROOT / "components/libopus/opus_config.cmake").read_text()
+    srcs = re.search(r"set\(MG_OPUS_CELT_SOURCES\s+([^)]*)\)", cfg).group(1).split()
+    defs = re.search(r"set\(MG_OPUS_DEFS\s+([^)]*)\)", cfg).group(1).split()
+    return [OPUS / s for s in srcs], defs, [OPUS / "include", OPUS / "celt", OPUS / "silk", OPUS]
+
+
+def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True,
+                opus: bool = False) -> tuple[list[Path], list[str], list[Path]]:
     """Sources, defines and includes of the vendored codecs as the components build them.
-    `fixed` picks the fixed-point LC3 (xplat/lc3fx) instead of liblc3."""
+    `fixed` picks the fixed-point LC3 (xplat/lc3fx) instead of liblc3. `opus` adds libopus's
+    CELT layer (MG_WITH_OPUS): the caller compiles MG / "mg_opus.c" with its own sources."""
     sbc = ROOT.parent / "xplat/libsbc"
     srcs = [sbc / "src/sbc.c", sbc / "src/bits.c"]
     defs = ["SBC_MAX_CHANNELS=1", "SBC_WITH_4SB=0", "SBC_SMALL_CRC=1", "SBC_FAST_DCT=1",
-            f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}"]
+            f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}", f"MG_WITH_OPUS={int(opus)}"]
     incs = [sbc / "include", sbc / "src"]
     if lc3:
         s, d, i = lc3_build(fixed)
-        return srcs + s, defs + d, incs + i
+        srcs, defs, incs = srcs + s, defs + d, incs + i
+    if opus:
+        s, d, i = opus_build()
+        srcs, defs, incs = srcs + s, defs + d, incs + i
     return srcs, defs, incs
 
 
@@ -412,16 +429,27 @@ class MgBleTest(unittest.TestCase):
         # The token proof's crypto is the host reference here; test_mg_token_proof
         # runs the same harness on the device's PSA implementation.
         # LC3 at 24 kHz listed (the 24 kHz gate on) and not (the shipping default).
-        for lc3, fixed, k24 in ((False, False, False), (True, False, True), (True, True, True), (True, False, False)):
-            with self.subTest(lc3=lc3, fixed=fixed, lc3_24k=k24), tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
+        # And Opus beside them (MG_WITH_OPUS, the harness's "opus" cases: one packet per notification, the
+        # label, the lists, the reply sizes).
+        for lc3, fixed, k24, opus in ((False, False, False, False), (True, False, True, False), (True, True, True, False),
+                                      (True, False, False, False), (True, False, False, True)):
+            with self.subTest(lc3=lc3, fixed=fixed, lc3_24k=k24, opus=opus), \
+                    tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
                 proof_vectors_header(Path(gen))
-                srcs, defs, incs = codec_build(lc3, fixed, k24)
+                srcs, defs, incs = codec_build(lc3, fixed, k24, opus=opus)
                 out = compile_and_run(
                     self,
                     [ROOT / "tests/mg_proto_harness.c", MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
                      MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
+                     *([MG / "mg_opus.c"] if opus else []),
                      ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
-                    defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs)
+                    defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs,
+                    args=["opus"] if opus else None)
+                if opus:
+                    self.assertIn("PASS mg_proto opus", out)
+                    self.assertIn("opus capture: 6 frames of 40 B in 6 notifications (largest 40 B), 1 label", out)
+                    self.assertIn("lc3 capture: 6 frames of 40 B in 1 notifications (largest 240 B), 1 label", out)
+                    continue
                 self.assertIn("PASS mg_proto", out)
                 if lc3:
                     self.assertIn("lc3 fits the link: a 96 kb/s capture at MTU 100 takes 96-byte frames", out)

@@ -8370,6 +8370,100 @@ static void test_lc3_fits_link(void)
 #endif
 
 
+#if MG_WITH_OPUS
+/* An Opus capture's packets go one per notification (mgcommands.h, audio_opus) where LC3 frames share one, under
+ * a label with Opus's packet size and duration; start_mic and the capture formats list Opus at 16 kHz, 16 kb/s. */
+static int capture_notes(int *labels, const uint8_t *want_label, size_t *largest)
+{
+    int data = 0;
+    *labels = 0;
+    *largest = 0;
+    for (int i = 0; i < nnotes; i++) {
+        const note_t *n = &notes[i];
+        if (n->ch == MG_CH_DATA) {
+            data++;
+            *largest = n->len > *largest ? n->len : *largest;
+        } else if (n->len == 9 && n->d[0] == mg_command_change_data_type && !memcmp(n->d, want_label, 9)) {
+            (*labels)++;
+        }
+    }
+    return data;
+}
+
+static void test_opus_capture(void)
+{
+    static mg_proto_t p;
+    mg_proto_config_t cfg = { 0 };
+    mg_proto_ops_t ops = base_ops();
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    call_ready(&p);
+    mg_proto_set_mtu(&p, 247);
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "0a");   /* request_status: the supported features */
+    static const uint8_t fmt[] = { mg_data_type_audio_opus, 1, 0x80, 0x3e, 16, 0, 16, 0 };
+    bool listed = false, formats = false;
+    for (int i = 0; i < nnotes; i++) {
+        const note_t *n = &notes[i];
+        if (n->ch != MG_CH_CONTROL || n->len < 3 || n->d[0] != mg_command_supported_features ||
+            n->d[1] != mg_command_sub_feature) {
+            continue;
+        }
+        if (n->d[2] == mg_command_start_mic) {
+            listed |= memchr(n->d + 3, mg_data_type_audio_opus, n->len - 3) != NULL;
+        }
+        for (size_t k = 3; n->d[2] == mg_command_change_data_type && k + sizeof(fmt) <= n->len; k++) {
+            formats |= !memcmp(n->d + k, fmt, sizeof(fmt));
+        }
+    }
+    CHECK(listed && formats);
+    write_hex(&p, MG_CH_CONTROL, "41 02 01");   /* push-to-talk on */
+    static const uint8_t opus_label[9] = { 0x08, 0x03, 0x80, 0x3e, 0x01, 0x28, 0x00, 0x20, 0x4e };
+    static const uint8_t lc3_label[9] = { 0x08, 0x13, 0x80, 0x3e, 0x01, 0x28, 0x00, 0x10, 0x27 };
+    uint8_t pk[6 * 40];
+    for (int i = 0; i < 6; i++) {
+        memset(pk + i * 40, 0x10 + i, 40);
+        pk[i * 40] = 0xB8;
+    }
+    struct {
+        uint8_t codec;
+        const uint8_t *label;
+        int notes;
+    } runs[] = { { mg_data_type_audio_opus, opus_label, 6 },
+#if MG_WITH_LC3
+                 { mg_data_type_audio_lc3, lc3_label, 1 },   /* six 40-byte frames in one 244-byte write */
+#endif
+    };
+    (void)lc3_label;
+    for (size_t r = 0; r < sizeof(runs) / sizeof(runs[0]); r++) {
+        clear_notes();
+        CHECK(mg_proto_gesture(&p, mg_gesture_button_down));
+        CHECK(mg_proto_live_begin(&p, runs[r].codec));
+        CHECK(mg_proto_send_data(&p, pk, sizeof(pk)));
+        mg_proto_capture_pump(&p);
+        int labels;
+        size_t largest;
+        int data = capture_notes(&labels, runs[r].label, &largest);
+        printf("%s capture: 6 frames of 40 B in %d notifications (largest %zu B), %d label\n",
+               runs[r].codec == mg_data_type_audio_opus ? "opus" : "lc3", data, largest, labels);
+        CHECK(labels == 1 && data == runs[r].notes && largest == 240u / (unsigned)runs[r].notes);
+        if (runs[r].codec == mg_data_type_audio_opus) {
+            int k = 0;
+            for (int i = 0; i < nnotes; i++) {
+                if (notes[i].ch == MG_CH_DATA) {
+                    CHECK(notes[i].len == 40 && !memcmp(notes[i].d, pk + 40 * k, 40));   /* whole, in order */
+                    k++;
+                }
+            }
+        }
+        mg_proto_live_end(&p, true);
+        mg_proto_capture_pump(&p);
+        CHECK(mg_proto_gesture(&p, mg_gesture_button_up));
+    }
+    mg_proto_disconnect(&p);
+}
+#endif
+
+
 /* The client commands that waited for the reply outbox (mg_cmdq_t) run on the worker's pump alone
  * (mg_proto_capture_pump), never on the voice task's audio path (mg_proto_send_data, mg_proto_live_end): a waiting
  * command can write flash (a set_settings that stores, a time zone), and the voice task's stack can be in PSRAM,
@@ -8447,8 +8541,24 @@ static void test_mute_discards_held(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+#if MG_WITH_OPUS
+    /* A build with Opus beside SBC and LC3: the Opus cases and the reply sizes with its longer lists. The rest
+     * names the SBC and LC3 build's lists byte for byte. */
+    if (argc > 1 && !strcmp(argv[1], "opus")) {
+        test_opus_capture();
+        test_reply_sizes();
+        if (failures) {
+            fprintf(stderr, "FAIL: %d checks\n", failures);
+            return 1;
+        }
+        printf("PASS mg_proto opus (%d checks)\n", checks);
+        return 0;
+    }
+#endif
+    (void)argc;
+    (void)argv;
     test_route();
     test_queue();
     test_queue_wipe();

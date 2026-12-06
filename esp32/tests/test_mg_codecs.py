@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The musegadgets BLE voice codecs: SBC (xplat/libsbc) and LC3 (xplat/liblc3,
-and its fixed-point port xplat/lc3fx) through the
-firmware's encoder wrapper, decoded back with the vendored decoders; lc3fx and
-liblc3 decoding each other's streams; and the SBC stream with FFmpeg's decoder
-when it's installed."""
+"""The musegadgets BLE voice codecs: SBC (xplat/libsbc), LC3 (xplat/liblc3,
+and its fixed-point port xplat/lc3fx) and Opus (the CELT layer of
+xplat/libopus, through mg_opus.c) through the firmware's encoder wrapper,
+decoded back with the vendored decoders; lc3fx and liblc3 decoding each
+other's streams; mg_opus.c against stock libopus both ways; xplat/libopus
+against the release it is; and the SBC stream with FFmpeg's decoder when it's
+installed."""
 
 from __future__ import annotations
 
@@ -35,7 +37,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import os
 import shlex
 
-from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run, lc3_build
+from test_mg_ble import MG, OPUS, PROTOCOLS, ROOT, codec_build, compile_and_run, lc3_build, opus_build
+
+OPUS_HARNESS = [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c", MG / "mg_opus.c", MG / "mg_opus_bench.c"]
 
 
 def best_snr(ref: array.array, out: array.array) -> float:
@@ -169,6 +173,54 @@ class MgCodecsTest(unittest.TestCase):
         out = compile_and_run(self, [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c"], defs,
                               [MG, PROTOCOLS, *incs], vendor=srcs)
         self.assertIn("PASS mg_codec", out)
+
+    def test_opus_round_trip(self) -> None:
+        # CELT-only Opus as the firmware captures it: 40-byte packets every 20 ms (TOC 0xB8) that
+        # decode back at the input's level, tones at their frequency, one packet per notification.
+        for lc3 in (True, False):
+            with self.subTest(lc3=lc3):
+                srcs, defs, incs = codec_build(lc3, opus=True)
+                with tempfile.TemporaryDirectory(prefix="mg-opus-") as tmp:
+                    out = compile_and_run(self, OPUS_HARNESS, defs, [MG, MG / "include", PROTOCOLS, *incs],
+                                          vendor=srcs, cwd=Path(tmp))
+                self.assertIn("PASS mg_codec", out)
+                level = float(re.search(r"level opus (-?[\d.]+) dB", out).group(1))
+                self.assertLess(abs(level), 1.5, out)
+                shares = [float(v) for v in re.findall(r"tone opus \d+ Hz share ([\d.]+)", out)]
+                self.assertEqual(len(shares), 3, out)
+                # >opus.bench's signal, coded here (the board's line has its own: mg_opus_bench.h).
+                self.assertRegex(out, r"opus\.bench packets [0-9a-f]{16} pcm [0-9a-f]{16}")
+
+    def test_opus_interoperates_with_libopus(self) -> None:
+        # The whole of xplat/libopus, stock: opus_decode plays the firmware's packets as mg_opus_decode does,
+        # and mg_opus_decode plays opus_encode's (CELT only, 16 kb/s CBR, complexity 5), sample for sample.
+        def listed(mk: str, var: str) -> list[str]:
+            text = (OPUS / mk).read_text().replace("\\\n", " ")
+            return re.search(rf"^{var}\s*=\s*(.*)$", text, re.M).group(1).split()
+        names = (listed("celt_sources.mk", "CELT_SOURCES") + listed("silk_sources.mk", "SILK_SOURCES")
+                 + listed("silk_sources.mk", "SILK_SOURCES_FIXED") + listed("opus_sources.mk", "OPUS_SOURCES"))
+        _, defs, _ = opus_build()
+        incs = [OPUS / d for d in ("include", "celt", "silk", "silk/fixed", "src")] + [OPUS, MG]
+        out = compile_and_run(self, [ROOT / "tests/mg_opus_interop.c", MG / "mg_opus.c"],
+                              [*defs, 'PACKAGE_VERSION="1.6.1"'], incs, vendor=[OPUS / n for n in names])
+        self.assertIn("PASS mg_opus interop", out)
+        self.assertIn("200/200 of the firmware's packets decode alike, 200/200 of opus_encode's", out)
+
+    def test_libopus_is_the_release(self) -> None:
+        # xplat/libopus is opus-1.6.1.tar.gz from downloads.xiph.org, unchanged: VENDORED.sha256 lists every
+        # file of the tarball with its SHA-256 (VENDORED.md says how), so a file added, removed or edited
+        # here fails until it's vendored again.
+        note = (OPUS / "VENDORED.md").read_text()
+        self.assertIn("6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1", note)
+        want = dict((name, h) for h, name in re.findall(r"^([0-9a-f]{64})  (\S+)$",
+                                                          (OPUS / "VENDORED.sha256").read_text(), re.M))
+        self.assertEqual(len(want), 482)
+        ours = sorted(p.relative_to(OPUS).as_posix() for p in OPUS.rglob("*")
+                      if p.is_file() and p.name not in ("VENDORED.md", "VENDORED.sha256"))
+        self.assertEqual(ours, sorted(want))
+        for rel in ours:
+            got = hashlib.sha256((OPUS / rel).read_bytes()).hexdigest()
+            self.assertEqual(got, want[rel], f"{rel} changed since it was vendored ({got})")
 
     def test_lc3fx_is_the_vendored_copy(self) -> None:
         # VENDORED.md lists the SHA-256 of every xplat/lc3fx file but README.md: a file added, removed or
