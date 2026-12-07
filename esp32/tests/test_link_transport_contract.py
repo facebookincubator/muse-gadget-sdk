@@ -90,7 +90,7 @@ class LinkTransportContractTest(unittest.TestCase):
         # Re-armed before the attempt, so a failing fetch_vms cannot turn the
         # retry into a 5 s heartbeat loop.
         self.assertLess(
-            retry.index("s_bound_vm_retry_at_us = esp_timer_get_time() + s_bound_vm_retry_interval_us"),
+            retry.index("s_bound_vm_retry_at_us = armed"),
             retry.index("connect_preferred_vm_with_gate_held(0)"),
         )
         # Every setup wipe, including a failed keyed setup, drops a pending
