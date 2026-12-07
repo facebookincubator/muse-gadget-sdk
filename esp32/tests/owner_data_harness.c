@@ -237,7 +237,19 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, unsigned stack, void
 void vTaskDelete(TaskHandle_t task) { (void)task; }
 void vTaskDelay(int ticks) { assert(ticks > 0); }   /* the rest of the system runs between sectors */
 
-bool muse_apps_forget_all(void) { s_apps_forgets++; return !s_apps_mark_fails; }
+/* The apps' store (muse_apps_store.c): its mark in NVS first, which takes an entry, then its own task's wipe, which
+ * runs at once here and clears it. */
+bool muse_apps_forget_all(bool *no_room) {
+    s_apps_forgets++;
+    *no_room = false;
+    if (s_apps_mark_fails) return false;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(STORE_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) err = nvs_set_u8(h, STORE_KEY, 1);
+    if (err == ESP_OK) err = nvs_erase_key(h, STORE_KEY);
+    *no_room = err == ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+    return err == ESP_OK;
+}
 bool mg_glue_queue_forget(const char *why) { assert(why); s_queue_forgets++; return true; }
 bool muse_avatar_files_mounted(void) { return s_files_mounted; }
 void wg1200_weather_forget_owner(void) { s_weather_forgets++; }
@@ -446,6 +458,18 @@ static void a_fix_off_the_globe_is_never_kept(void) {
 }
 
 #if CONFIG_MUSE_WASM_APPS
+/* The apps' store's mark out of room says so, as the others do: the caller makes room and asks again. On a table
+ * without the raw-wiped partitions (an 8 MB one) it is the only mark. */
+static void an_apps_store_out_of_room_asks_for_it(void) {
+    owned();
+    s_table_8mb = true;
+    s_room = used();
+    assert(!owner_data_forget("BLE unpair") && owner_data_short_of_room());
+    s_room = NVS_SLOTS;   /* the pairing's entries gone */
+    assert(owner_data_forget("BLE unpair") && !owner_data_short_of_room());
+    printf("an apps store out of room asks for it\n");
+}
+
 /* The apps' store's own mark, unrecorded, stops the reset too; its wipe still starts. */
 static void an_unrecorded_apps_mark_stops_the_reset(void) {
     owned();
@@ -626,6 +650,7 @@ int main(int argc, char **argv) {
     a_fix_off_the_globe_is_never_kept();
 #if CONFIG_MUSE_WASM_APPS
     an_unrecorded_apps_mark_stops_the_reset();
+    an_apps_store_out_of_room_asks_for_it();
 #endif
 #if APPS_RAW || QUEUE_RAW
     a_failed_erase_keeps_its_mark_for_the_next_boot(false);

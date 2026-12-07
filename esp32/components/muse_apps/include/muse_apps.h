@@ -89,8 +89,8 @@ bool muse_apps_console(const char *line);
 /* The gadget was unpaired: removes every installed app and file, so the next
  * owner's gadget doesn't carry the last one's. false: its mark, which a
  * restart before the wipe is done needs, wasn't recorded (the wipe still
- * starts). */
-bool muse_apps_forget_all(void);
+ * starts); *no_room (if not NULL) then says NVS had no room for it. */
+bool muse_apps_forget_all(bool *no_room);
 
 /* The gadget is moving to another VM: the running app stops, so one VM's
  * app doesn't carry on with the next VM. */

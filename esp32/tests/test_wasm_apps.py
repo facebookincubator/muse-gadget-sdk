@@ -355,8 +355,8 @@ class WasmAppsTest(unittest.TestCase):
     def test_an_unpairing_s_wipe_survives_a_restart(self):
         store = read("components/muse_apps/muse_apps_store.c")
         forget = function(store, "bool muse_apps_store_forget_all(")
-        self.assertLess(forget.index("forget_mark(true);"), forget.index("xQueueSend("))
-        self.assertIn("forget_mark(false);", function(store, "static bool forget_if_asked("))
+        self.assertLess(forget.index("forget_mark(true, no_room);"), forget.index("xQueueSend("))
+        self.assertIn("forget_mark(false, NULL);", function(store, "static bool forget_if_asked("))
         task = function(store, "static void store_task(")
         self.assertLess(task.index("if (forget_marked()) {"), task.index("for (st_req_t r;;)"))
         self.assertIn("nvs_flash", read("components/muse_apps/CMakeLists.txt"))
@@ -383,7 +383,7 @@ class WasmAppsTest(unittest.TestCase):
         forget = function(read("components/muse_apps/muse_apps_store.c"), "static bool forget_if_asked(")
         self.assertIn("(s_files && !muse_apps_flash_wipe(FILES_ROOT)) || unmounted(LABEL, s_persistent) ||", forget)
         self.assertIn("unmounted(FILES_LABEL, s_files)", forget)
-        self.assertLess(forget.index("!muse_apps_flash_wipe(FILES_ROOT)"), forget.index("forget_mark(false);"))
+        self.assertLess(forget.index("!muse_apps_flash_wipe(FILES_ROOT)"), forget.index("forget_mark(false, NULL);"))
 
     def test_the_store_waits_for_nvs_and_its_wipe_before_files_are_read(self):
         """The store starts before the firmware initializes NVS: an unpairing's
