@@ -25,17 +25,24 @@
  * the pixels. cmake/lvgl_transform_fix.cmake widens the walk; the simulator
  * compiles the same fixed file as the firmware.
  *
- * Every image here is heap allocated and exactly as large as it says, so
- * AddressSanitizer sees a read past either edge. The scales are the ones a
- * gadget app can ask for: 1% through 100%, and LVGL's own scale for a
- * stretched image. */
+ * Each image sits between two unreadable pages, so a read or write outside it
+ * faults wherever it lands, whether or not LVGL itself was built with
+ * sanitizers (the simulator's MUSE_SIM_SANITIZERS instruments this harness,
+ * not the library). The guards are wide enough for the reads the overflow
+ * produced: about 120 KB before the pixels. The scales are the ones a gadget
+ * app can ask for: 1% through 100%, and LVGL's own scale for a stretched
+ * image. */
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "lvgl.h"
+
+#define GUARD_BYTES (4 * 1024 * 1024)   /* either side; far past the overflow's reach */
 
 #define DISP_W 480
 #define DISP_H 480
@@ -69,6 +76,26 @@ static const shot_t SHOTS[] = {
     {"240x240 RGB565A8 at 100%", LV_COLOR_FORMAT_RGB565A8, 240, 240, 256, 0},
 };
 
+/* `bytes` readable and writable, with an unreadable page either side. */
+static uint8_t *guarded_alloc(size_t bytes, void **whole, size_t *whole_bytes)
+{
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t guard = (GUARD_BYTES + page - 1) / page * page;
+    size_t body = (bytes + page - 1) / page * page;
+    *whole_bytes = guard + body + guard;
+    uint8_t *base = mmap(NULL, *whole_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) {
+        return NULL;
+    }
+    if (mprotect(base + guard, body, PROT_READ | PROT_WRITE) != 0) {
+        munmap(base, *whole_bytes);
+        return NULL;
+    }
+    *whole = base;
+    /* At the end of its pages, so a read before the image hits the guard at once. */
+    return base + guard + body - bytes;
+}
+
 static size_t image_bytes(lv_color_format_t cf, int32_t w, int32_t h)
 {
     size_t px = (size_t)w * h;
@@ -81,9 +108,11 @@ static size_t image_bytes(lv_color_format_t cf, int32_t w, int32_t h)
 static void shot(lv_display_t *disp, const shot_t *s)
 {
     size_t bytes = image_bytes(s->cf, s->w, s->h);
-    uint8_t *data = malloc(bytes);
+    void *whole = NULL;
+    size_t whole_bytes = 0;
+    uint8_t *data = guarded_alloc(bytes, &whole, &whole_bytes);
     if (!data) {
-        fprintf(stderr, "out of memory for %s\n", s->what);
+        fprintf(stderr, "no room for %s\n", s->what);
         exit(1);
     }
     memset(data, 0x5a, bytes);
@@ -114,7 +143,7 @@ static void shot(lv_display_t *disp, const shot_t *s)
 
     lv_obj_delete(img);
     lv_refr_now(disp);
-    free(data);
+    munmap(whole, whole_bytes);
     s_rendered++;
     printf("ok  %s\n", s->what);
 }
