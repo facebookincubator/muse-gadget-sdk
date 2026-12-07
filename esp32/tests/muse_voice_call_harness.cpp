@@ -136,6 +136,7 @@ int64_t esp_timer_get_time(void)
 /* ---- The rest of Muse ---- */
 
 static bool s_configured = true, s_reachable = true;
+static bool s_end_on_connect;      /* the voice task hangs up while the session connects */
 
 bool muse_hatch_ready(void)
 {
@@ -229,6 +230,9 @@ void muse_session_call_reset(int64_t id)
 
 bool muse_session_call_connect(void)
 {
+    if (s_end_on_connect) {
+        muse_voice_call_end();
+    }
     if (s_reachable) {
         s_connected = true;
     }
@@ -478,6 +482,7 @@ static void reset_world(void)
     s_open.clear();
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
+    s_end_on_connect = false;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -1013,6 +1018,17 @@ static void hang_up_before_start(void)
     /* A tap and a press before the session gets to it: no call is made. */
     muse_voice_call_start();
     muse_voice_call_end();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(s_ops.empty() && !muse_voice_call_busy());
+}
+
+static void hang_up_while_connecting(void)
+{
+    /* A hang-up while the session connects (or checks a quiet connection): no call is made. */
+    s_end_on_connect = true;
+    muse_voice_call_start();
     poll();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
@@ -3140,7 +3156,7 @@ int main(int argc, char **argv)
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
-                                    caption_not_utf8 };
+                                    caption_not_utf8, hang_up_while_connecting };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
