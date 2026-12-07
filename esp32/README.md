@@ -355,8 +355,8 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | WeatherXM WG1200 | 4" 480×480 touch UI, text replies, buzzer, BMP390 + SX1262 LoRa weather sensors, images, dual-boot | [WG1200 setup](devices/wxm-wg1200.md), `tools/muse/board.sh build wg1200` |
 | OpenGND S1 | UI, touch, knob push-to-talk, volume crown, battery | `tools/muse/board.sh build opengnd-sku01` |
 
-See [`devices/`](devices) for each board's hardware, features, and where to
-buy one.
+See [`devices/`](devices) for each board's hardware, features, and product
+page.
 
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory with the right chip and settings.

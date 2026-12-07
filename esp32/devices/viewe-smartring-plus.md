@@ -21,7 +21,7 @@ images, BLE setup, Wi-Fi, and the home-network tunnel for the VIEWESMART
 SmartRing-Plus (ESP32-S3-N16R8). Pairing with the Muse app and everything that
 needs it are untested on this board; see Hardware verification below.
 
-Buy it from [VIEWE](https://viewedisplay.com/product/smart-ring-plus-esp32-ai-chatbot-1-8-inch-smart-touch-display/).
+[Product page](https://viewedisplay.com/product/smart-ring-plus-esp32-ai-chatbot-1-8-inch-smart-touch-display/)
 
 The panel is a 360×360 round ST77916 on QSPI with a CST816 touch controller.
 Audio is an ES8311, with the speaker amplifier enable on GPIO45 and one analog
