@@ -722,6 +722,10 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   class (`mcu-wearable`) drops speech it takes as not addressed to it, which
   loses a call's opening sentences (#344). Spoken turns outside calls still
   send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`).
+- A build that draws on no screen (neither the full UI nor a Link display
+  backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
+  XVF3800, adds `"screen": false` to the admission record. A build with a
+  screen leaves the key out; nothing sends `true`.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
