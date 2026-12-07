@@ -2896,6 +2896,14 @@ static void reconnect_delay(uint32_t delay_ms) {
     }
 }
 
+// A wait at a random point in [ms, ms + ms/4]: devices dropped together (a VM
+// or ingress restart) don't all reconnect in the same instant, and no wait is
+// shorter than its policy's (the 60 s after a refused session, say).
+static uint32_t jittered_ms(uint32_t ms) {
+    uint32_t quarter = ms / 4;
+    return ms + (quarter ? esp_random() % (quarter + 1) : 0);
+}
+
 // Counts consecutive sessions ending in the same device-auth result and
 // records each change in the connectivity history.
 static void note_device_auth_result(noise_device_key_auth_result_t result,
@@ -4000,10 +4008,11 @@ static void noise_ctrl_task(void *arg) {
         if (device != NOISE_DEVICE_KEY_AUTH_OK) {
             notify_status(noise_device_key_auth_ws_status(device));
         }
+        uint32_t wait_ms = jittered_ms(backoff);
         ESP_LOGI(TAG, "reconnect in %u ms (last session %llu ms)",
-                 (unsigned)backoff, (unsigned long long)up_ms);
+                 (unsigned)wait_ms, (unsigned long long)up_ms);
         stack_monitor_record(&stack);
-        reconnect_delay(backoff);
+        reconnect_delay(wait_ms);
     }
     stack_monitor_record(NULL);
     s_task = nullptr;

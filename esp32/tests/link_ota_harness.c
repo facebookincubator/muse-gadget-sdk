@@ -15,6 +15,7 @@
  */
 
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -349,6 +350,229 @@ static void check_claim(void) {
     ota_release(OTA_OWNER_BLE);
     finish_result = ESP_OK;
 }
+
+#if CONFIG_HOMEHUB_OTA_BOOT
+/* The OTA boot (CONFIG_HOMEHUB_OTA_BOOT): a remote update restarts and runs first in the next boot. */
+#define URL "https://example.com/update.bin"
+static int notified;
+static bool notify_times_out;
+static jmp_buf blocked;
+#if !VIBE_MODE_BUILD
+#include "bootloader_common.h"
+/* otadata, read plainly (never mapped): the running slot's entry in the first
+ * copy, in this state. The CRC stands in as 1. */
+static esp_ota_img_states_t boot_running_state = ESP_OTA_IMG_VALID;
+static bool otadata_read_fails;
+static const esp_partition_t otadata_part = {
+    .type = ESP_PARTITION_TYPE_DATA, .subtype = ESP_PARTITION_SUBTYPE_DATA_OTA,
+    .address = 0xd000, .label = "otadata", .erase_size = 0x1000 };
+const esp_partition_t *esp_partition_find_first(esp_partition_type_t type,
+                                                esp_partition_subtype_t subtype,
+                                                const char *label) {
+    assert(type == ESP_PARTITION_TYPE_DATA && subtype == ESP_PARTITION_SUBTYPE_DATA_OTA && !label);
+    return &otadata_part;
+}
+uint8_t esp_ota_get_app_partition_count(void) { return 2; }
+esp_err_t esp_partition_read(const esp_partition_t *partition, size_t src_offset, void *dst,
+                             size_t size) {
+    assert(partition == &otadata_part && size == sizeof(esp_ota_select_entry_t));
+    if (otadata_read_fails) return -1;
+    esp_ota_select_entry_t entry;
+    memset(&entry, 0xff, sizeof(entry));
+    if (src_offset == 0) {
+        entry.ota_seq = running_part == &ota_0 ? 1 : 2;
+        entry.ota_state = boot_running_state;
+        entry.crc = 1;
+    }
+    memcpy(dst, &entry, size);
+    return ESP_OK;
+}
+bool bootloader_common_ota_select_valid(const esp_ota_select_entry_t *s) {
+    return s->ota_seq != UINT32_MAX && s->crc == 1;
+}
+#endif
+
+static void run_pending_task(void) {
+    assert(pending_task);
+    TaskFunction_t task = pending_task;
+    pending_task = NULL;
+    task(pending_arg);
+}
+
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &notified; }
+
+void xTaskNotifyGive(TaskHandle_t task) {
+    assert(task == &notified);
+    notified++;
+}
+
+/* Stands in for the scheduler: the waiter runs the task it started. If that
+ * never wakes it, return to the test instead of blocking. */
+unsigned ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t ticks) {
+    (void)clear_on_exit; (void)ticks;
+    if (notify_times_out) return 0;
+    if (!notified && pending_task) run_pending_task();
+    if (!notified) longjmp(blocked, 1);
+    notified = 0;
+    return 1;
+}
+
+static void reset_counts(void) {
+    starts = downloads = finishes = aborts = reboots = callbacks = 0;
+    record[0] = '\0';
+}
+
+static bool join_ok(void) { return true; }
+static bool join_fails(void) { return false; }
+/* A panic or watchdog reset while joining: control never comes back. */
+static bool join_resets(void) { longjmp(blocked, 1); }
+
+/* The request replies RESTARTING and restarts without downloading (the
+ * harness's muse_restart_soon_after restarts at once). It holds the updater
+ * until the restart, so a Bluetooth update (SMP) can't start meanwhile. */
+static void request_restart(bool force) {
+    reset_counts();
+    assert(!ota_boot_requested());
+    ota_start_or_restart(URL, force, on_result, &callbacks);
+    assert(callbacks == 1);
+    assert(last_result == OTA_RESULT_RESTARTING);
+    assert(starts == 0 && reboots == 1 && !pending_task);
+    assert(ota_boot_requested());
+    assert(ota_owner() == OTA_OWNER_WIFI && !ota_claim(OTA_OWNER_BLE));
+    ota_release(OTA_OWNER_WIFI);   /* the restart clears it */
+    reset_counts();
+}
+
+static void ota_boot_installs(void) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    finish_result = ESP_OK;
+    request_restart(false);
+    /* The OTA task reboots into the new image; the waiter never wakes. */
+    if (!setjmp(blocked)) {
+        ota_boot_run(join_ok);
+        assert(!"an installed image does not return to the waiter");
+    }
+    assert(starts == 1 && finishes == 1 && reboots == 1);
+    assert(callbacks == 0);
+    assert(record[0] != '\0');   /* the boot verify record, as for any Wi-Fi update */
+    /* Consumed before it ran: no later boot repeats it. */
+    assert(!ota_boot_requested());
+    ota_boot_run(join_ok);
+    assert(starts == 1);
+    /* The new image has no outcome to report, so the next request restarts. */
+    request_restart(false);
+    ota_boot_run(join_fails);
+    ota_start_or_restart(URL, false, NULL, NULL);
+}
+
+static void ota_boot_resets(void) {
+    /* A reset anywhere in the OTA boot, here while joining Wi-Fi, does not run
+     * the request again: the next boot is a normal one. */
+    request_restart(false);
+    if (!setjmp(blocked)) {
+        ota_boot_run(join_resets);
+        assert(!"a reset does not return");
+    }
+    assert(!ota_boot_requested());
+    assert(starts == 0);
+    /* The next request reports it instead of restarting. */
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(callbacks == 1);
+    assert(last_result == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "after restart: did not finish") == 0);
+    assert(!pending_task && reboots == 0);
+}
+
+static void ota_boot_fails(void) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    finish_result = ESP_FAIL;
+    request_restart(true);
+    ota_boot_run(join_ok);
+    assert(starts == 1 && finishes == 1 && reboots == 1);
+    assert(callbacks == 0);
+    assert(!ota_boot_requested());
+    /* The next request gets that outcome instead of restarting again. */
+    reset_counts();
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(callbacks == 1);
+    assert(last_result == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "after restart: verify/finish failed: fake error") == 0);
+    assert(!pending_task && reboots == 0 && starts == 0);
+    /* Reported once; the request after it restarts again. */
+    request_restart(false);
+    /* Without Wi-Fi, the outcome is kept without a download. */
+    ota_boot_run(join_fails);
+    assert(starts == 0 && reboots == 1);
+    reset_counts();
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(last_result == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "after restart: wifi did not connect") == 0);
+    finish_result = ESP_OK;
+    /* A download that never reports does not keep the device in the OTA boot. */
+    request_restart(false);
+    notify_times_out = true;
+    ota_boot_run(join_ok);
+    notify_times_out = false;
+    assert(reboots == 1);
+    pending_task = NULL;  /* the stalled OTA task */
+    ota_release(OTA_OWNER_WIFI);   /* which held the updater */
+    reset_counts();
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(last_result == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "after restart: timed out") == 0);
+}
+
+static void runs_in_session(void) {
+    /* A restart would roll back an image still PENDING_VERIFY. */
+#if !VIBE_MODE_BUILD
+    boot_running_state = ESP_OTA_IMG_PENDING_VERIFY;
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    reset_counts();
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(callbacks == 0 && !ota_boot_requested());
+    run_pending_task();
+    assert(callbacks == 1 && last_result == OTA_RESULT_APPLIED && starts == 1);
+    boot_running_state = ESP_OTA_IMG_VALID;
+    /* So would one whose state can't be read. */
+    otadata_read_fails = true;
+    reset_counts();
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(callbacks == 0 && !ota_boot_requested() && reboots == 0);
+    run_pending_task();
+    assert(callbacks == 1 && last_result == OTA_RESULT_APPLIED && starts == 1);
+    otadata_read_fails = false;
+#endif
+    /* Another update holds the updater: refused as busy, no restart. */
+    assert(ota_claim(OTA_OWNER_BLE));
+    reset_counts();
+    ota_start_or_restart(URL, false, on_result, &callbacks);
+    assert(callbacks == 1 && last_result == OTA_RESULT_FAILED && strstr(last_detail, "busy"));
+    assert(reboots == 0 && !ota_boot_requested());
+    ota_release(OTA_OWNER_BLE);
+    /* An empty URL fails at once. */
+    reset_counts();
+    ota_start_or_restart("", false, on_result, &callbacks);
+    assert(callbacks == 1 && last_result == OTA_RESULT_FAILED);
+    assert(strcmp(last_detail, "empty url") == 0);
+    assert(!pending_task && !ota_boot_requested());
+}
+#else
+/* Without the option, every request runs in the session, as ota_start() does. */
+static void runs_in_session(void) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    record[0] = '\0';
+    starts = downloads = finishes = aborts = reboots = callbacks = 0;
+    ota_start_or_restart("https://example.com/update.bin", false, on_result, &callbacks);
+    assert(callbacks == 0 && !ota_boot_requested());
+    assert(pending_task);
+    TaskFunction_t task = pending_task;
+    pending_task = NULL;
+    task(pending_arg);
+    assert(callbacks == 1 && last_result == OTA_RESULT_APPLIED && starts == 1);
+    ota_boot_run(NULL);
+    assert(starts == 1 && reboots == 1);
+}
+#endif
 #endif
 
 /* Only a Vibe Mode install, on the ESP-Mosaico's Vibe Mode build, passes. */
@@ -481,6 +705,13 @@ int main(void) {
     assert(!pending_task && starts == 0 && ota_owner() == OTA_OWNER_NONE);
 #endif
     ota_start("https://example.com/update.bin", false, NULL, NULL);
+#if CONFIG_HOMEHUB_OTA_BOOT
+    /* A remote update is refused the same way, with no restart. */
+    callbacks = 0;
+    ota_start_or_restart("https://example.com/update.bin", true, on_result, &callbacks);
+    assert(callbacks == 1 && last_result == OTA_RESULT_UNSUPPORTED);
+    assert(reboots == 0 && !ota_boot_requested() && ota_owner() == OTA_OWNER_NONE);
+#endif
     puts("OTA harness passed");
     return 0;
 #endif
@@ -505,6 +736,13 @@ int main(void) {
     check_claim();
     finish_result = ESP_FAIL;
     attempt("1000.0.0", false, OTA_RESULT_FAILED);   /* and forgets the record */
+    finish_result = ESP_OK;
+#if CONFIG_HOMEHUB_OTA_BOOT
+    ota_boot_installs();
+    ota_boot_resets();
+    ota_boot_fails();
+#endif
+    runs_in_session();
 #else
     // No network, task or flash fakes are linked in this configuration.
     // A dependency on any of those operations would fail the link.
@@ -518,8 +756,14 @@ int main(void) {
             assert(last_result == OTA_RESULT_SKIPPED);
             assert(strcmp(last_detail, "OTA disabled in this build") == 0);
             ota_start(urls[i], force, NULL, NULL);
+            callbacks = 0;
+            ota_start_or_restart(urls[i], force, on_result, &callbacks);
+            assert(callbacks == 1);
+            assert(last_result == OTA_RESULT_SKIPPED);
         }
     }
+    assert(!ota_boot_requested());
+    ota_boot_run(NULL);
     assert(!ota_verify_recorded_for_running());
     ota_verify_forget();
 #endif
