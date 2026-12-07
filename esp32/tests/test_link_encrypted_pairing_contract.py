@@ -81,9 +81,9 @@ class LinkEncryptedPairingContractTest(unittest.TestCase):
                 "error_pairing_decrypt",
             },
         )
-        self.assertIn("link_pairing_encrypt_status(status, generation, &record_generation)", send_status)
+        self.assertIn("link_pairing_encrypt_status(status, reason, generation, &record_generation)", send_status)
         self.assertLess(
-            send_status.index("link_pairing_encrypt_status(status, generation, &record_generation)"),
+            send_status.index("link_pairing_encrypt_status(status, reason, generation, &record_generation)"),
             send_status.index("!plaintext_status_allowed(status)"),
         )
         self.assertIn("s_plaintext_status_blocked || !plaintext_status_allowed(status)", send_status)

@@ -213,6 +213,16 @@ ends treat what they receive as untrusted and limit what a stranger gets:
   counts). `esp32/tests/test_video_untrusted.py`
   checks these, the drawing at every band seam and scale on the real
   decoder's pictures with guard bytes after every piece.
+- **A peer can't resize the connection under what's queued.** lwIP sizes
+  each new segment from the peer's maximum-segment-size option and the
+  largest window it has advertised, and doesn't rebuild what is already
+  queued: a peer that lowers either reaches an assertion in lwIP's writer and
+  the gadget reboots — from any LAN peer, because the port writes its hello
+  before a client has said anything. The firmware refuses a segment carrying
+  that option outside the handshake, and ignores a window that wouldn't leave
+  room for the queued tail (`esp32/main/lwip_hooks/tcp_resize_guard.h`,
+  `esp32/tests/test_lwip_tcp_options.py`); it applies to every TCP connection
+  the gadget has, not just this port.
 - **Damage doesn't stick.** Each frame decodes on its own: a picture the
   decoder couldn't finish is dropped, never carried into the next frame,
   and a keyframe always repairs the decoder. Once a keyframe has decoded,
@@ -552,7 +562,9 @@ experimental.
 - **Host tests:** `esp32/tests/test_muse_video.py` (the ring and the Wi-Fi
   messages, H.264 and VP8), `test_video_untrusted.py` (hostile sizes,
   the port's guards, and drawing: every piece written exactly at every
-  band seam and scale), `test_tinyh264_pie.py` (the S31 SIMD model),
+  band seam and scale), `test_lwip_tcp_options.py` (what a peer's TCP
+  options can do to the stack under the port),
+  `test_tinyh264_pie.py` (the S31 SIMD model),
   `test_libvpx_vp8.py` (the VP8 decoder against libvpx's output).
 - **Live:** Muse Gadgets Test's screen and log (Android: `adb logcat -s
   MuseCam`; iPhone: Xcode's console, or `MuseCam:` lines in the device log) show

@@ -28,8 +28,12 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -78,7 +82,7 @@ static struct {
     int (*audio_init)(void), (*mic_init)(void);
     bool keyboard, touch;
     const char *talk_button;
-    bool app_touch_exit;
+    bool pairing_on_screen, app_touch_exit;
 } board = {
     .mic_init = fake_mic, .talk_button = "boot" }, *muse_board = &board;
 static bool s_talk_down;
@@ -193,6 +197,30 @@ static void press_after_the_prompt(void) {
     assert(confirms == 1 && !downs);
     level = 1; run(1500, 1600);
     assert(!ups && !s_talk_down);
+}
+
+/* The app view's Close control alone (app_touch_exit) leaves pairing to the
+ * press, as on any board. */
+static void close_control_only(void) {
+    reset();
+    board.app_touch_exit = true;
+    prompt(1000);
+    run(50, 1400);
+    level = 0; run(1400, 1500);
+    assert(confirms == 1 && !downs);
+}
+
+/* A board that confirms on its screen (pairing_on_screen): a press confirms
+ * nothing and doesn't talk, and the prompt waits for its Confirm. */
+static void screen_confirm_only(void) {
+    reset();
+    board.pairing_on_screen = true;
+    prompt(1000);
+    run(50, 1400);
+    level = 0; run(1400, 1500);
+    assert(!confirms && pending && !downs);
+    level = 1; run(1500, 1600);
+    assert(!ups && pending);
 }
 
 /* A press under way when another phone's prompt replaces the first confirms
@@ -364,7 +392,7 @@ static unsigned scan(int ms, unsigned a, unsigned b, bool gap) {
 
 static void cap_reset(void) {
     reset();
-    board.app_touch_exit = true;
+    board.pairing_on_screen = board.app_touch_exit = true;
     board.poll_capacitive_touch = fake_capacitive_touch;
     gesture = (two_pad_gestures_t){0};
     pad_benchmark[0] = 40000; pad_benchmark[1] = 50000;
@@ -919,6 +947,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "quick")) quick_release_and_press();
     else if (!strcmp(argv[1], "after")) press_after_the_prompt();
     else if (!strcmp(argv[1], "replaced")) replaced_prompt();
+    else if (!strcmp(argv[1], "close_only")) close_control_only();
+    else if (!strcmp(argv[1], "screen_only")) screen_confirm_only();
     else if (!strcmp(argv[1], "screen")) screen_taps();
     else if (!strcmp(argv[1], "held")) held_face();
     else if (!strcmp(argv[1], "drained")) drained_touch();
@@ -1156,7 +1186,7 @@ class PairingFreshPress(unittest.TestCase):
         code += MUSE_CASES
         (out / "muse.c").write_text(code)
         flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-g", "-I", str(MUSE),
-                 "-fsanitize=address,undefined"]
+                 *sanitizer_flags()]
         subprocess.run([*cls.cc, *flags, str(out / "muse.c"), "-o", str(out / "muse")], check=True)
         subprocess.run([*cls.cc, *flags, "-DRELEASE_BUILD", str(out / "muse.c"), "-o", str(out / "muse_rel")],
                        check=True)
@@ -1189,6 +1219,12 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_a_press_landing_after_a_replaced_prompt_confirms_it(self):
         self.run_case("replaced")
+
+    def test_an_app_close_control_alone_keeps_pairing_by_press(self):
+        self.run_case("close_only")
+
+    def test_a_board_that_confirms_on_screen_takes_no_press(self):
+        self.run_case("screen_only")
 
     def test_a_face_held_from_before_the_prompt_confirms_nothing_and_never_talks(self):
         self.run_case("held")
@@ -1364,7 +1400,7 @@ class AScreenlessBoardsKeyOpensStartMic(unittest.TestCase):
             (out / "h.c").write_text(BLE_BUTTON_HARNESS)
             # The fakes first (mg_ble.h), then button.c's own directory and the real mg_press_src.h.
             r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                                "-Wno-unused-parameter", "-g", "-fsanitize=address,undefined",
+                                "-Wno-unused-parameter", "-g", *sanitizer_flags(),
                                 "-DCONFIG_HOMEHUB_VOICE=1", "-I", str(inc), "-I", str(ROOT / "main"),
                                 "-I", str(ROOT / "components/muse_gadget_ble/include"), str(out / "h.c"),
                                 "-o", str(out / "h")], capture_output=True, text=True)

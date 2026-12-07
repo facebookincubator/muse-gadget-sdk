@@ -86,14 +86,9 @@ sequence. The Espressif BSP drives the panel at 80 MHz. Both Muse profiles
 use the shared double-buffered ten-line DMA path at 40 MHz. VoCat codec power
 stays on after startup. [Espressif BSP](https://github.com/espressif/esp-bsp/tree/658b037c76e34661f87e3b9789edf15e367644eb/bsp/esp_vocat)
 
-The VoCat reference fork detects v1.0 and v1.2 at runtime, multiplexes BOOT
-and both pads into one talk button, and uses larger display bands, a DMA
-staging buffer, parallel rendering, PSRAM code and read-only data placement,
-and different Wi-Fi and light-sleep settings. Its gauge reports voltage,
-current and charge percentage. Measure DMA headroom, display throughput
-and battery drain on the device before tuning these settings.
-[Reference hardware commit](https://github.com/ledienbien-ai/muse-gadget-sdk/commit/6c579d37047b81eef07b2506c94311e652ee9d1d),
-[reference pad commit](https://github.com/ledienbien-ai/muse-gadget-sdk/commit/313e018d6a2c1cfa6f209d214c62683dc2aea5ef)
+Display bands, DMA staging, parallel rendering, PSRAM code placement, and
+Wi-Fi and light-sleep settings are not tuned for VoCat. Measure DMA headroom,
+display throughput and battery drain on the device before tuning them.
 
 ## Build
 

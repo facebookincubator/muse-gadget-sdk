@@ -72,6 +72,9 @@ SHA-256 prefix.
   and leaving the page asks first.
 - **Wrist-worn products** (`worn` in `boards.json`) also get "Take the
   gadget off your wrist..." beside the board and during the transfer.
+- **Boards that keep their maker's data** (`"erase": false` in `boards.json`)
+  are never erased: the installer doesn't ask, and an erase it starts is
+  skipped.
 - **Save log** downloads the session's log as a .txt: ESP Web Tools' and
   esptool-js's console output, the install's states, every console line the
   version reads saw, and the token step, with every secret masked as
@@ -157,6 +160,7 @@ languages, with `**bold**` and `` `code` ``.
 | `usb`    | no       | USB devices the board's console can show up as, as `"vid:pid"` strings (see `esp32/tools/muse/ports.py`). The port picker shows only these; leave it out if you're not sure, so the right port isn't hidden. |
 | `pacing` | no       | Paced serial writes for USB bridges that drop bytes, as `{"chunk": 32, "factor": 2}`: bytes per write, and how many times as long as a chunk takes on the wire to wait after it. Leave it out for boards that flash fine without. |
 | `worn`   | no       | `true` for a wrist-worn product: the page asks to take it off the wrist before and during the transfer, since a wake can stall the update. |
+| `erase`  | no       | `false` for a board whose flash keeps its maker's own data (factory partitions Muse leaves in place): the page never erases it and doesn't ask. Leave it out otherwise. |
 
 ## Testing locally
 

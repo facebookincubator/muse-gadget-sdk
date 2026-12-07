@@ -101,6 +101,9 @@ def main():
         "name": name,
         "version": version,
         # Offer to erase on first install; updates keep pairing and Wi-Fi.
+        # Keep it true for every board: false makes ESP Web Tools erase
+        # without asking. A board that must never be erased says so in
+        # boards.json ("erase": false), and the page skips its erase.
         "new_install_prompt_erase": True,
         # The firmware doesn't speak Improv: don't wait for it, so the port
         # is the page's for its version reads.

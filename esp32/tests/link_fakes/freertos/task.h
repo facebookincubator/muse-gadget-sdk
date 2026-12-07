@@ -21,6 +21,11 @@
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
 
+// The calling task: the fakes run one.
+static inline TaskHandle_t xTaskGetCurrentTaskHandle(void) {
+    return (TaskHandle_t)1;
+}
+
 #ifdef LINK_FAKE_CUSTOM_TASKS
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
                        unsigned stack_depth, void *params,
