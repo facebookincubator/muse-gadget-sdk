@@ -71,6 +71,8 @@ bool muse_console_host(void) { return true; }
 bool muse_ui_dark(void) { return false; }
 bool muse_ui_face_active(void) { return true; }
 bool muse_passcode_ui_covering(void) { return false; }
+bool muse_ui_card_shown(void) { return false; }
+void muse_ui_show_volume_hint(int v) { (void)v; }
 bool muse_passcode_ui_locked_face(void) { return false; }
 static int volume = 50;
 int muse_settings_volume(void) { return volume; }

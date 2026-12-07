@@ -17,8 +17,7 @@
 #include "sim_board.h"
 #include "sim_platform.h"
 
-#include "src/drivers/sdl/lv_sdl_mouse.h"
-#include "src/drivers/sdl/lv_sdl_window.h"
+#include "lvgl.h"   /* with LV_USE_SDL, LVGL 9.6 declares its SDL driver here */
 
 #include <stdlib.h>
 #include <string.h>

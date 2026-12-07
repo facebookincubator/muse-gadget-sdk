@@ -673,8 +673,10 @@ apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
 The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
 and token, a WG1200's card prompt, station fix and rain) are erased and read
 back. The partitions are marked in NVS before the pairing's erase (no reset
-without the mark; with NVS too full for it, the pairing's credentials go first
-to make room), asked again once the old session is gone, erased a sector at a
+without the mark; with NVS too full for it or for the reset's own record, the
+last owner's entries a set-up gadget can do without, the refresh token among
+them, go first to make room, so a power cut never leaves an unpaired gadget
+with their data), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
 short. On avatar builds without apps the files close to the avatar until the
 next boot (erased at once unless it has them mounted, else at that boot before
@@ -3004,6 +3006,15 @@ For app authoring and the guide to send Muse, see
   stock panic handler, so it is unavailable with
   `CONFIG_ESP_PANIC_HANDLER_IRAM`. A BLE-only gadget sends it over the device
   session, under the same rule: after the VM confirmed its registration.
+- The support log (`main/diagnostic_log.c`) and the Nordic UART log mirror
+  take their lines from one ESP log hook, `components/log_tee`: it formats
+  each line once, into a buffer of its own, and hands it to them. A log line
+  costs the task that logs it about 0.9 KB of stack on an S3 (ESP-IDF's
+  formatting), where each mirror's own copy used to make it 1.6 KB. A new log
+  mirror adds a `log_tee_sink_t` rather than a hook of its own, and never
+  formats a line into a buffer on the caller's stack. (The cable mirror's
+  session and the power-test image still take the console over with their
+  own hook while they run.)
 - The BLE gadget profiles (every overlay that turns on
   `CONFIG_MUSE_GADGET_BLE_AUDIO`: the `-gadget` overlays, the C6's BLE-only
   one, `sdkconfig.muse-video-ble`) share three settings other boards don't

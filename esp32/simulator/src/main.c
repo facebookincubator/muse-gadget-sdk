@@ -29,8 +29,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "lvgl.h"
-#include "src/drivers/sdl/lv_sdl_window.h"
+#include "lvgl.h"   /* with LV_USE_SDL, LVGL 9.6 declares its SDL driver here */
 
 #include "mgcommands.h"
 #include "muse_board.h"

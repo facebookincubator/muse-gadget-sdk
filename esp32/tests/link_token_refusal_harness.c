@@ -50,6 +50,7 @@
 
 #define MAX_KEYS 32
 static struct { bool used; char key[16]; char value[256]; } s_nvs[MAX_KEYS];
+static int s_nvs_room;   /* entries the NVS holds; 0: no limit */
 
 static int nvs_find(const char *key) {
     for (int i = 0; i < MAX_KEYS; i++) {
@@ -94,8 +95,16 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     *len = need;
     return ESP_OK;
 }
+static int nvs_used(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_KEYS; i++) n += s_nvs[i].used;
+    return n;
+}
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
-    (void)h; nvs_put(key, value); return ESP_OK;
+    (void)h;
+    if (s_nvs_room && nvs_used() >= s_nvs_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write needs an entry */
+    nvs_put(key, value);
+    return ESP_OK;
 }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
     (void)h;
@@ -150,6 +159,8 @@ static void stack_monitor_record(void *state) { (void)state; }
 
 static int64_t s_now = 1000000;
 static int64_t esp_timer_get_time(void) { return s_now; }
+static uint32_t s_random;   // what esp_random() returns: 0 leaves each backoff at its interval
+static uint32_t esp_random(void) { return s_random; }
 
 #define LED_STATE_ERROR 0
 static void led_status_set_state(int state) { (void)state; }
@@ -185,7 +196,13 @@ static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
 static bool noise_ctrl_is_running(void) { return s_noise_running; }
-static void muse_keep_vm_session(void) {}
+// muse_keep_vm_session()'s and the bound VM retry's: no session to resume, none up.
+static volatile bool s_muse_resume_vm;
+static char s_ui_wifi[48] = "down";
+static bool noise_ctrl_reconnect(const char *ssid) { (void)ssid; return false; }
+static bool noise_ctrl_is_connected(void) { return false; }
+#define LED_STATE_WIFI_CONNECTED 2
+#define LED_STATE_AUTH_OK 3
 
 static SemaphoreHandle_t s_operation_gate = (SemaphoreHandle_t)1;
 static bool s_gate_busy;
@@ -231,6 +248,7 @@ static void noise_ctrl_set_host(const char *host) {
 static int s_fetch_rc, s_refresh_rc, s_mint_rc;
 static int s_fetch_vm_count = 1;  // VMs a successful fetch lists
 static int s_fetches, s_refreshes, s_mints, s_connects;
+static int64_t s_fetch_takes_us;   // how long a fetch runs (an outage's timeouts)
 // The vm_api budget in force (vm_api_budget_begin(); 0: none), and at the last
 // fetch and refresh.
 static uint32_t s_budget_ms, s_fetch_budget_ms, s_refresh_budget_ms;
@@ -250,6 +268,7 @@ static char s_vm_name[] = "vm";
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
     (void)access;
     s_fetches++;
+    s_now += s_fetch_takes_us;
     s_fetch_budget_ms = s_budget_ms;
     if (s_fetch_rc != 0) return s_fetch_rc;
     if (s_fetch_vm_count == 0) return 0;
@@ -310,6 +329,8 @@ static SemaphoreHandle_t s_auth_lock = NULL;
 static int64_t s_last_vm_auth_refresh_attempt_us = 0;
 static int64_t s_last_vm_auth_refusal_us = 0;
 static int64_t s_last_link_session_retry_us = 0;
+static int64_t s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+static atomic_uint s_link_refresh_ended_s;
 static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
@@ -424,7 +445,11 @@ static void paired_device(void) {
     nvs_put("setup_complete", "1");
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
+    s_fetch_takes_us = 0;
     s_last_link_session_retry_us = 0;
+    s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    atomic_store(&s_link_refresh_ended_s, 0);
+    s_random = 0;
     s_ble_connected = s_gate_busy = s_task_create_fails = false;
     s_noise_running = true;
     s_issued_access = "access-2";
@@ -721,6 +746,109 @@ static void link_heartbeat_retries_a_disconnected_pairing(void) {
 #endif
 }
 
+// Devices that lose a server together don't come back together: each backoff
+// that reaches Muse's servers is its interval plus a random part of its
+// quarter, never shorter.
+static void server_backoffs_are_spread(void) {
+    paired_device();
+    s_random = 7000;   // ms, under a quarter of each interval below
+    note_vm_credentials_refused();
+    CHECK(s_vm_auth_refresh_interval_us == VM_AUTH_REFRESH_RETRY_INTERVAL_US + 7000000LL,
+          "refusal backoff: %lld", (long long)s_vm_auth_refresh_interval_us);
+    note_vm_credentials_refused();   // the step doubles; the spread is drawn again
+    CHECK(s_vm_auth_refresh_interval_us == 2 * VM_AUTH_REFRESH_RETRY_INTERVAL_US + 7000000LL,
+          "second refusal backoff: %lld", (long long)s_vm_auth_refresh_interval_us);
+    note_vm_credentials_accepted();
+
+    note_bound_vm_unavailable_with_gate_held();
+    CHECK(s_bound_vm_retry_at_us == s_now + BOUND_VM_RETRY_MIN_INTERVAL_US + 7000000LL,
+          "bound VM retry: %lld", (long long)(s_bound_vm_retry_at_us - s_now));
+    CHECK(s_bound_vm_retry_interval_us == 2 * BOUND_VM_RETRY_MIN_INTERVAL_US, "the step itself is not spread");
+    note_bound_vm_connected_with_gate_held();
+
+    // Whatever is drawn, a wait is its interval at least and a quarter more at most.
+    static const uint32_t draws[] = {0, 1, 14999, 15000, 15001, 123456789u, UINT32_MAX};
+    for (size_t i = 0; i < sizeof(draws) / sizeof(draws[0]); i++) {
+        s_random = draws[i];
+        int64_t wait = jittered_us(VM_AUTH_REFRESH_RETRY_INTERVAL_US);
+        CHECK(wait >= VM_AUTH_REFRESH_RETRY_INTERVAL_US
+              && wait <= VM_AUTH_REFRESH_RETRY_INTERVAL_US * 5 / 4, "draw %zu: %lld", i, (long long)wait);
+    }
+    CHECK(jittered_us(VM_AUTH_REFRESH_MAX_INTERVAL_US) <= VM_AUTH_REFRESH_MAX_INTERVAL_US * 5 / 4, "the longest");
+
+#if !MUSE_BUILD
+    // Link's heartbeat retry of a missing session draws its next wait the same way.
+    paired_device();
+    s_noise_running = false;
+    s_fetch_rc = VM_API_ERR_FAILED;
+    s_random = 7000;
+    app_tick();
+    int started = s_tasks_started;
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    app_tick();
+    CHECK(s_tasks_started == started, "heartbeat retried inside its spread wait");
+    s_now += 7000000LL;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "heartbeat did not retry after its spread wait");
+#endif
+    s_random = 0;
+}
+
+// In an outage a failing attempt (fetch timeouts) can outlast its backoff: the
+// next retry waits from the attempt's end, or the spread is lost and the next
+// heartbeat retries at once.
+static void put_device_key(void);
+static void retries_wait_from_a_slow_attempts_end(void) {
+    paired_device();
+    put_device_key();   // the bound VM retry is a keyed device's
+    s_fetch_rc = VM_API_ERR_FAILED;
+    s_fetch_takes_us = 4 * 15 * 1000000LL;   // four timed-out fetches
+
+    // A keyed device's bound VM retry, on both builds.
+    s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
+    s_bound_vm_retry_at_us = s_now;
+    retry_bound_vm_if_due_with_gate_held();
+    int fetched = s_fetches;
+    CHECK(fetched > 0, "bound VM retry did not fetch");
+    s_now += 1000000LL;
+    retry_bound_vm_if_due_with_gate_held();
+    CHECK(s_fetches == fetched, "bound VM retried right after a slow failing attempt");
+    s_now += BOUND_VM_RETRY_MIN_INTERVAL_US;
+    retry_bound_vm_if_due_with_gate_held();
+    CHECK(s_fetches > fetched, "bound VM never retried");
+    note_bound_vm_connected_with_gate_held();
+
+#if MUSE_BUILD
+    // Muse keeps its own session from the heartbeat.
+    s_noise_running = true;
+    app_tick();   // a running session resets the keeper's backoff
+    s_noise_running = false;
+    fetched = s_fetches;
+    app_tick();
+    CHECK(s_fetches > fetched, "Muse did not try its VM session");
+    fetched = s_fetches;
+    s_now += 1000000LL;
+    app_tick();
+    CHECK(s_fetches == fetched, "Muse retried at once after a slow failing attempt");
+    s_now += MUSE_VM_RETRY_MIN_US;
+    app_tick();
+    CHECK(s_fetches > fetched, "Muse never retried");
+#else
+    // Link's heartbeat asks for a refresh, which fails slowly.
+    s_noise_running = false;
+    int started = s_tasks_started;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "Link heartbeat did not retry");
+    s_now += 1000000LL;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "Link retried at once after a slow failing refresh");
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    app_tick();
+    CHECK(s_tasks_started == started + 2, "Link never retried");
+#endif
+    s_fetch_takes_us = 0;
+}
+
 // device.list_vms answers from a task of its own, never on the Link session's
 // task, where commands arrive and which a 15 s watchdog panics on the gadget
 // profiles: a request's timeout bounds each read, not the request. Its fetch,
@@ -845,7 +973,8 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
 
-    // NVS too full for the wipe's mark: the pairing's credentials go first, and the unpair goes ahead.
+    // NVS too full for the wipe's mark: the last owner's entries a set-up gadget can do without (the refresh token
+    // among them) make room, and the unpair goes ahead.
     paired_device();
     s_wipe_needs_room = true;
     on_unpair();
@@ -854,18 +983,27 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("full NVS");
     expect_wifi_kept("full NVS");
 
-    // A full NVS that still can't take the mark stops the unpair, and the setup marker stays: the next boot finishes
-    // it as an unpair cut short, with the wipe.
+    // Still no room even so: the unpair stops, and the gadget stays set up as boot sees it (the setup marker, the
+    // access token and Wi-Fi kept), so the owner resets again; boot never unpairs it with their data left.
     paired_device();
     s_wipe_full = true;
     on_unpair();
     s_wipe_full = false;
     CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "a full NVS's unrecorded wipe let the unpair go ahead");
-    CHECK(has("setup_complete") && !has("refresh_token"), "a full NVS left no unpair for boot to finish");
-    int wipes = s_owner_wipes;
+    CHECK(has("setup_complete") && has("access_token"), "a full NVS's refused unpair left the gadget half unpaired");
+    expect_wifi_kept("refused full-NVS unpair");
     boot();
-    CHECK(!s_boot_setup_complete && !has("setup_complete") && s_owner_wipes > wipes,
-          "boot didn't finish the unpair with the wipe");
+    CHECK(s_boot_setup_complete, "boot unpaired a gadget whose reset was refused");
+
+    // A full NVS with nothing to mark (a table without the owner partitions, a WG1200's): the reset's own record
+    // finds room among the last owner's entries, and the unpair goes ahead.
+    paired_device();
+    s_nvs_room = nvs_used();
+    on_unpair();
+    s_nvs_room = 0;
+    CHECK(s_finished_resets == 1 && strcmp(s_status, "error_storage"), "a full NVS stopped the unpair");
+    expect_pairing_gone("full NVS, nothing to mark");
+    expect_wifi_kept("full NVS, nothing to mark");
 
     // Any other wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
     paired_device();
@@ -1034,6 +1172,8 @@ int main(void) {
     scheduled_refresh_is_not_blocked_by_its_own_stamp();
     scheduled_refresh_retries_a_refusal_after_its_backoff();
     link_heartbeat_retries_a_disconnected_pairing();
+    server_backoffs_are_spread();
+    retries_wait_from_a_slow_attempts_end();
     list_vms_answers_off_the_session_task();
     explicit_unpairs_keep_wifi();
     user_factory_reset_forgets_wifi();

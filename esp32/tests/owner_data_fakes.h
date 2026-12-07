@@ -87,7 +87,7 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, unsigned stack, void
 void vTaskDelete(TaskHandle_t task);
 void vTaskDelay(int ticks);
 
-bool muse_apps_forget_all(void);
+bool muse_apps_forget_all(bool *no_room);
 bool mg_glue_queue_forget(const char *why);
 bool muse_avatar_files_mounted(void);
 void wg1200_weather_forget_owner(void);

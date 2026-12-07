@@ -66,6 +66,7 @@ set(GADGET_REQUIRES
     nvs_flash
     network_proxy
     muse_restart
+    log_tee   # the support log's lines (diagnostic_log.c)
     secure_random
     esp_wifi
     esp_event
