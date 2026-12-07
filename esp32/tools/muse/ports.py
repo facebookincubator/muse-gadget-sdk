@@ -62,9 +62,12 @@ USB = {
     "lilygo175": USJ,
     "146": USJ,
     "aipi": USJ,
+    "l2": USJ,
     "atk-box": USJ,
     "atk-box2": USJ,
     "box3": USJ,
+    "ostb-echoear-2st": USJ,
+    "esp-vocat-1.2": USJ,
     "echoear": USJ,
     "c6": USJ,
     "c6-206": USJ,
@@ -80,6 +83,7 @@ USB = {
     "xiao147": USJ,
     "cores3": USJ,
     "cores3lite": USJ,
+    "stackchan": USJ,
     "crowpanel-43": CH340,
     "fnk0104b": USJ,
     "jc3248w535": USJ,
@@ -104,12 +108,14 @@ USB = {
 }
 # Boards whose console takes Muse's serial commands (tools/muse/chat.py). The
 # Watcher reads them on its CH342 port with MUSE_CONSOLE_UART.
-COMMANDS = ("k10", "s3", "s3-gadget", "s3-video", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "c6", "c6-206", "c6ble", "sticks3", "watcher", "watcher-gadget", "watcher-video", "plus2", "cardputer-adv", "atoms3", "stopwatch", "stopwatch-video", "triviapod", "xiao147", "cores3", "cores3lite", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "ai-passport", "echoear", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
+COMMANDS = ("k10", "s3", "s3-gadget", "s3-video", "s3n", "s3-18", "s3-216", "s3-206", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "c6", "c6-206", "c6ble", "sticks3", "watcher", "watcher-gadget", "watcher-video", "plus2", "cardputer-adv", "atoms3", "stopwatch", "stopwatch-video", "triviapod", "l2", "xiao147", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "ai-passport", "ostb-echoear-2st", "esp-vocat-1.2", "echoear", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
 # Bridges that drop bytes when a whole packet arrives at once, so writes to them
 # go 64 bytes at a time at the line rate (paced_esptool.py, chat.Board.write).
 PACED = (CH342,)
 # Boards whose onboard USB hub exposes every bridge in USB[board] at once:
-# prefer the first attached kind (USB Serial/JTAG carries the chip's MAC).
+# ports behind one hub are one board, and of those the first kind is used (USB
+# Serial/JTAG carries the chip's MAC). Its USB devices are shared with other
+# boards, so with candidates behind more than one hub nothing is guessed.
 ONBOARD_HUB = ("wg1200",)
 KINDS = {USJ: "Espressif USB Serial/JTAG", CH342: "CH342 bridge", CH9102: "CH9102 bridge", CH343: "CH343 bridge",
          CH340: "CH340 bridge", CH340_7523: "CH340 bridge", CP210X: "CP2104 bridge",
@@ -136,20 +142,38 @@ def devices(usb, ports=None):
     return list(found.values())
 
 
+def _hub(port):
+    """The USB hub PORT's device hangs off ("1-4.3" for "1-4.3.2:1.0"), or None
+    when that isn't known or it's on a root port."""
+    path = (getattr(port, "location", None) or "").split(":", 1)[0]
+    return path.rsplit(".", 1)[0] if "." in path else None
+
+
+def _onboard_hub_port(board, usb, ports):
+    """The port of the one board behind an onboard hub, or NotFound."""
+    kinds = _usbs(usb)
+    cands = [p for kind_usb in kinds for p in devices(kind_usb, ports)]
+    hubs = {}
+    for p in cands:
+        hubs.setdefault(_hub(p) or p.device, []).append(p)
+    if not cands:
+        kind = " / ".join(KINDS[u] for u in kinds)
+        raise NotFound(f"No {board} board on USB (no {kind}).")
+    group = next(iter(hubs.values()))
+    if len(hubs) > 1 or len(group) != len({(p.vid, p.pid) for p in group}):
+        listed = ", ".join(f"{p.device} ({p.serial_number})" for p in cands)
+        raise NotFound(f"More than one board on USB could be the {board}: {listed}. Pass the {board}'s port.")
+    return min(group, key=lambda p: kinds.index((p.vid, p.pid))).device
+
+
 def find(board, serial=None, ports=None):
     """BOARD's port, or NotFound. SERIAL picks one of several (or is a port)."""
     if serial and serial.startswith("/dev/"):
         return serial
     usb = USB[board]
     if board in ONBOARD_HUB and not serial:
-        cands = []
-        for kind_usb in _usbs(usb):
-            cands = devices(kind_usb, ports)
-            if cands:
-                usb = kind_usb
-                break
-    else:
-        cands = devices(usb, ports)
+        return _onboard_hub_port(board, usb, ports)
+    cands = devices(usb, ports)
     if serial:
         cands = [p for p in cands if (p.serial_number or "").lower() == serial.lower()]
     if len(cands) == 1:

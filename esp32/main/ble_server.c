@@ -570,9 +570,11 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                          && cJSON_IsString(rt) && rt->valuestring && *rt->valuestring
                          && cJSON_IsString(tt) && tt->valuestring
                          && strcmp(tt->valuestring, "device") == 0;
+        // The password is a string, which may be empty: an open network
+        // has none.
         bool wifi_ok = cJSON_IsString(s) && cJSON_IsString(p)
                        && s->valuestring && p->valuestring
-                       && *s->valuestring && *p->valuestring;
+                       && *s->valuestring;
         // A gadget whose Wi-Fi is optional or absent provisions tokens only
         // when ssid and password are both absent or empty.
         bool token_only = wifi != LINK_WIFI_REQUIRED
@@ -967,12 +969,12 @@ static bool send_chunked_locked(const char *data, uint32_t record_generation) {
     return true;
 }
 
-static bool send_status(const char *status, uint32_t generation) {
+static bool send_status(const char *status, const char *reason, uint32_t generation) {
     if (!status || !s_tx_mutex || s_shutting_down) return false;
     bool sent = false;
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
     uint32_t record_generation = 0;
-    char *encrypted = link_pairing_encrypt_status(status, generation, &record_generation);
+    char *encrypted = link_pairing_encrypt_status(status, reason, generation, &record_generation);
     if (encrypted) {
         snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
         sent = send_chunked_locked(encrypted, record_generation);
@@ -987,16 +989,25 @@ static bool send_status(const char *status, uint32_t generation) {
         sent = notify_payload((const uint8_t *)s_last_status, n);
     }
     xSemaphoreGive(s_tx_mutex);
-    if (sent) ESP_LOGI(TAG, "status: %s", status);
+    if (sent && reason && *reason) {
+        ESP_LOGI(TAG, "status: %s (%s)", status, reason);
+    } else if (sent) {
+        ESP_LOGI(TAG, "status: %s", status);
+    }
     return sent;
 }
 
 void ble_server_send_status(const char *status) {
-    send_status(status, 0);
+    send_status(status, NULL, 0);
 }
 
 bool ble_server_send_pairing_status(const char *status, uint32_t generation) {
-    return generation != 0 && send_status(status, generation);
+    return generation != 0 && send_status(status, NULL, generation);
+}
+
+bool ble_server_send_pairing_status_reason(const char *status, const char *reason,
+                                           uint32_t generation) {
+    return generation != 0 && send_status(status, reason, generation);
 }
 
 void ble_server_send_chunked(const char *data) {

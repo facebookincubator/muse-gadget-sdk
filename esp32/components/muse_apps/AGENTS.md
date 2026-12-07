@@ -107,7 +107,7 @@ this component behind those guards too.
 
 ## API source and generated files
 
-API 1.2 is defined by [sdk/api/api.json](sdk/api/api.json). Its
+API 1.3 is defined by [sdk/api/api.json](sdk/api/api.json). Its
 [change rules](sdk/api/README.md) require stable ids and constant values;
 additions are minor versions, removals or incompatible changes are major.
 
@@ -135,13 +135,13 @@ The second command refreshes the copies of `gadget.h`, `build.py` and
 `sdk/examples/hello.c` inside MUSE.md. The embedded example uses the standalone
 `hello.c`/`gadget.h` layout delivered to Muse. Its `--check` fails on stale
 copies or if the guide
-exceeds the 192 KB accepted as one typed message (currently about 98 KB).
+exceeds the 192 KB accepted as one typed message (currently about 101 KB).
 
 ## App format, lifecycle and memory
 
 An app imports only from `gadget`, exports `on_start`, and optionally
 `on_event`, `on_frame` and `on_stop`. The `gadget.manifest` custom section
-(`GADGET_MANIFEST()` in `sdk/gadget.h`) gives `api` ("1.0", "1.1" or "1.2"), `name`
+(`GADGET_MANIFEST()` in `sdk/gadget.h`) gives `api` ("1.0", "1.1", "1.2" or "1.3"), `name`
 (the folder name), `title`, `requires` and `uses`. Permissions are
 `chat.read`, `chat.send`, `files.home` and `files.gadget`. Device names in
 `requires`/`uses` control which devices the app can find; unmet requirements
@@ -150,7 +150,7 @@ refuse the app. Without a manifest an app has no permissions or devices.
 Apps live on the VM in `~/workspace/gadgets/apps/<name>/`; state goes in
 `~/workspace/gadgets/devices/<gadget>/state/<app>/`, which only the gadget
 writes. SDK examples live in `sdk/examples/`: hello, stopwatch, timer, chat,
-dashboard and canvas effects.
+dashboard, canvas effects and orientation test.
 `sdk/build.py` uses wasi-sdk or Zig's clang (`pip install ziglang`), checking
 imports and signatures against `api.capabilities.json`, exports and the manifest.
 
@@ -188,8 +188,10 @@ launcher returns there.
 
 A 2 s primary/talk hold closes the app or launcher (`exit_hold` in
 `device.guide`). The app sees press and long press, then `on_stop`, never the
-release. `muse_talk_key(1)` returns that button to Muse's recording; such an
-app needs an on-screen Close control or `app.stop`. The apps code must not
+release. On boards with `exit_press`, tapping the named control closes the
+app instead. `muse_talk_key(1)` returns the primary button to Muse's recording.
+An app using that hold for recording needs an on-screen Close control or
+`app.stop`. The apps code must not
 contain board-specific behavior: consume screen/button descriptions and
 the capability registry, not board names or pin maps.
 
@@ -223,8 +225,8 @@ events. Other devices describe themselves, with no new WASM imports.
 capabilities register in `components/muse/board_capabilities.c` (battery
 on boards with `read_power`). Board files register other hardware under
 `CONFIG_CAPABILITIES_REGISTRY`; chip drivers belong in their board's CMake
-block, such as `components/muse/boards/bmi270_device.c` (`accel`, `gyro` and
-`steps`; the chip stays suspended until an app opens one). Apps know only the
+block, such as `components/muse/boards/bmi270_device.c` (`accel`, `gyro`,
+`steps` and `orientation`; the chip stays suspended until an app opens one). Apps know only the
 registry. `tests/test_apps_dev.py` checks
 board-defined descriptors against well-known definitions.
 

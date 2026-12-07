@@ -17,7 +17,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "boards/waveshare_s3_185b_power.h"
+#include "boards/bq27220_power.h"
 
 struct fake_i2c_bus { int unused; };
 struct fake_i2c_dev { int unused; };

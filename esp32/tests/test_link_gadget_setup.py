@@ -128,6 +128,10 @@ int main(void) {
     assert(!status[0] && taken() && (!taken()->ota_url || !*taken()->ota_url));
     release();
     set_up = false;
+    /* An open network: its name, and an empty password. */
+    provision_v2("{\"ssid\":\"cafe\",\"password\":\"\"," TOKENS EXTRA "}");
+    assert(!status[0] && taken() && !strcmp(taken()->ssid, "cafe") && taken()->password && !*taken()->password);
+    release();
     refused("{" TOKENS "}", "error_missing_credentials");
     refused("{\"ssid\":\"\",\"password\":\"\"," TOKENS "}", "error_missing_credentials");
     refused("{\"ssid\":\"home\"," TOKENS "}", "error_missing_credentials");
@@ -151,6 +155,11 @@ int main(void) {
     provision_v2("{\"ssid\":\"home\",\"password\":\"pw\"," TOKENS EXTRA "}");
     assert(!status[0] && taken() && !strcmp(taken()->ssid, "home") && taken()->ota_url);
     release();
+    /* An ssid with an empty password is an open network, not token-only. */
+    provision_v2("{\"ssid\":\"cafe\",\"password\":\"\"," TOKENS EXTRA "}");
+    assert(!status[0] && taken() && !strcmp(taken()->ssid, "cafe") && taken()->password && !*taken()->password
+           && taken()->ota_url);
+    release();
     refused("{\"ssid\":\"home\"," TOKENS "}", "error_missing_credentials");
     refused("{\"password\":\"pw\"," TOKENS "}", "error_missing_credentials");
     refused("{\"ssid\":null," TOKENS "}", "error_missing_credentials");
@@ -165,6 +174,7 @@ int main(void) {
     assert(!status[0] && a && !a->ssid && !a->ota_url && !a->username && !a->api_url_v2 && !a->noise_host);
     release();
     refused("{\"ssid\":\"home\",\"password\":\"pw\"," TOKENS "}", "error_wifi_unsupported");
+    refused("{\"ssid\":\"cafe\",\"password\":\"\"," TOKENS "}", "error_wifi_unsupported");
     refused("{\"password\":\"pw\"," TOKENS "}", "error_wifi_unsupported");
     refused("{\"ssid\":\"home\"}", "error_missing_credentials");   /* the tokens come first */
 

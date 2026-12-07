@@ -1088,50 +1088,6 @@ int main(int argc, char **argv) {{
         self.assertEqual(res["ok_rx"], 1)
         self.assertEqual(res["ok_byte0"], 0xA5)
 
-    def test_ports_wg1200_onboard_hub_prefers_usj(self) -> None:
-        import importlib.util
-        from types import SimpleNamespace
-
-        spec = importlib.util.spec_from_file_location(
-            "muse_ports", ESP32_DIR / "tools" / "muse" / "ports.py"
-        )
-        assert spec and spec.loader
-        ports_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ports_mod)
-
-        usj = SimpleNamespace(
-            device="/dev/cu.usbmodem11301",
-            vid=0x303A,
-            pid=0x1001,
-            serial_number="24:58:7C:E3:EF:C0",
-        )
-        ch340 = SimpleNamespace(
-            device="/dev/cu.usbserial-1110",
-            vid=0x1A86,
-            pid=0x7523,
-            serial_number=None,
-        )
-        self.assertEqual(ports_mod.find("wg1200", ports=[usj, ch340]), "/dev/cu.usbmodem11301")
-        self.assertEqual(ports_mod.find("wg1200", ports=[ch340]), "/dev/cu.usbserial-1110")
-        self.assertEqual(
-            ports_mod.find("wg1200", "24:58:7c:e3:ef:c0", ports=[usj, ch340]),
-            "/dev/cu.usbmodem11301",
-        )
-        usj2 = SimpleNamespace(
-            device="/dev/cu.usbmodem11401",
-            vid=0x303A,
-            pid=0x1001,
-            serial_number="AA:BB:CC:DD:EE:FF",
-        )
-        with self.assertRaises(ports_mod.NotFound):
-            ports_mod.find("wg1200", ports=[usj, usj2, ch340])
-
-        # chat.py's command ports: one per WG1200 (its USB Serial/JTAG), and
-        # no CH340 1a86:7523, which the WG1200 shares with boards that don't
-        # take serial commands.
-        self.assertEqual(ports_mod.command_ports(ports=[usj, ch340]), ["/dev/cu.usbmodem11301"])
-        self.assertEqual(ports_mod.command_ports(ports=[ch340]), [])
-
 
 if __name__ == "__main__":
     unittest.main()

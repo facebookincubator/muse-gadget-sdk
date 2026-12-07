@@ -80,7 +80,8 @@ Apps-enabled ESP32 builds generate it at request time from the board's
 screen/button description, registered hardware descriptors and WASM runtime:
 
 - `board`: `name`, `width`, `height`, `round`, `touch`, `safe_inset`, `buttons`
-  (role names), and `exit_hold` (the app-exit button).
+  (role names), and either `exit_hold` (the role to hold to exit an app)
+  or `exit_press` (the label of the control to press).
 - `devices`: registered hardware, each with `name`, `desc`, `fields` (units
   and optional bounds), `rate`, `actions` (parameters and optional text), and
   `events`. Describing them does not read sensors or operate hardware.

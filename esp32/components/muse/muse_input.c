@@ -111,6 +111,7 @@
 #endif
 #if CONFIG_MUSE_APP_VIEW
 #include "muse_app_view.h"
+#include "board_capabilities.h"
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
@@ -673,13 +674,57 @@ static void aux_key(bool pressed, bool edge, bool injected)
     }
 }
 
+#if !CONFIG_MUSE_UI_FREEINK
+/* Front pad: another talk button (hold to record, release to send). The rear
+ * pad has no home-screen action. An app that has opened head_pads takes both. */
+static unsigned head_pads_input(unsigned down)
+{
+    static unsigned previous;
+    const unsigned changed = previous ^ down;
+    previous = down;
+    if (!changed) return 0;
+    static bool front_ptt;
+    bool app_owns = false;
+#if CONFIG_MUSE_APP_VIEW
+    app_owns = board_capabilities_head_pads_in_use();
+    if (app_owns) {
+        unsigned app_edges = front_ptt ? changed & ~MUSE_PAD_FRONT : changed;
+        board_capabilities_head_pad_events(app_edges, down);
+    }
+#endif
+    if (!(changed & MUSE_PAD_FRONT)) return 0;
+    if (down & MUSE_PAD_FRONT) {
+        front_ptt = !app_owns;
+        return front_ptt ? MUSE_BTN_TALK_PRESS : 0;
+    }
+    if (!front_ptt) return 0;
+    front_ptt = false;
+    return MUSE_BTN_TALK_RELEASE;
+}
+
+/* Keep recording while either control is held, including a handoff within one poll. */
+static unsigned pad_and_screen_talk(unsigned pad, unsigned screen)
+{
+    static bool pad_down, screen_down;
+    bool was_down = pad_down || screen_down;
+    const unsigned mask = MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE;
+    unsigned edges = screen & mask;
+    /* A press and release together return the screen to its prior state. */
+    if (edges && edges != mask) screen_down = edges == MUSE_BTN_TALK_PRESS;
+    bool pad_was_down = pad_down;
+    if (pad) pad_down = pad == MUSE_BTN_TALK_PRESS;
+    if (!pad_was_down && !pad_down) return screen;
+    bool down = pad_down || screen_down;
+    unsigned transition = down == was_down ? 0 : down ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
+    return (screen & ~mask) | transition;
+}
+#endif
+
 /* Talk button: push-to-talk, or Select while the menu is open. Asleep, the
  * press wakes and is posted as a waking one: muse_voice records only if it's
  * still held once awake. A display-only board (no audio_init or mic_init)
  * runs no voice task to take presses off the queue, so there the press only
- * wakes, selects or confirms pairing. One press confirms a pairing prompt, a
- * first setup's or a re-setup's, whatever the press (the key's own, a held
- * one, the bench's), if it went down after the prompt showed (s_down_seq). */
+ * wakes, selects or handles a pairing prompt. */
 static void talk_input(unsigned ev)
 {
     bool talk_down = s_talk_down;
@@ -696,8 +741,12 @@ static void talk_input(unsigned ev)
         released = false;
     }
     if (!talk_down && !swallow && (ev & MUSE_BTN_TALK_PRESS)) {
-        if (muse_link_confirm_press(s_talk_released_us, s_down_seq)) {
-            /* Confirmed a Muse app pairing (Link's setup button). */
+        /* This board confirms pairing on its screen. */
+        const bool screen_confirm = muse_board->app_touch_exit;
+        const bool pairing_prompt = screen_confirm ? muse_link_state() == MUSE_LINK_CONFIRM
+                                                : muse_link_confirm_press(s_talk_released_us, s_down_seq);
+        if (pairing_prompt) {
+            if (screen_confirm && muse_state_asleep()) set_asleep(false, muse_board->talk_button);
             muse_state_poke();
             swallow = true;
         } else if (muse_passcode_locked_at_press()) {
@@ -1587,6 +1636,12 @@ static void input_task(void *arg)
         if (touch & MUSE_BTN_TALK_PRESS) {
             s_down_seq = atomic_load(&s_touch_down_seq);
         }
+#if !CONFIG_MUSE_UI_FREEINK
+        if (muse_board->poll_head_pads) {
+            unsigned pad = head_pads_input(muse_board->poll_head_pads());
+            touch = pad_and_screen_talk(pad, touch);
+        }
+#endif
         ev |= touch;
         {
             /* The console's key=: the press now, its release on the next poll. */

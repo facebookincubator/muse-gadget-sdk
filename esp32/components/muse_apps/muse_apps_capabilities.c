@@ -120,7 +120,12 @@ cJSON *muse_apps_capabilities(void)
     for (int i = 1; i <= MUSE_APP_BUTTON_BACK; i++) {
         if (present & (1u << i)) JSON_REQUIRE(add_array_item(buttons, cJSON_CreateString(roles[i])));
     }
-    JSON_REQUIRE(cJSON_AddStringToObject(board, "exit_hold", roles[muse_app_view_exit_button()]));
+    int exit_hold = muse_app_view_exit_button();
+    if (exit_hold) {
+        JSON_REQUIRE(cJSON_AddStringToObject(board, "exit_hold", roles[exit_hold]));
+    } else if (muse_board && muse_board->app_touch_exit) {
+        JSON_REQUIRE(cJSON_AddStringToObject(board, "exit_press", "Close"));
+    }
     cJSON *devices = cJSON_AddArrayToObject(payload, "devices");
     JSON_REQUIRE(devices);
     for (int i = 0; i < capabilities_registry_count(); i++) {

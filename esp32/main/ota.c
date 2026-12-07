@@ -628,6 +628,211 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     }
 }
 
+#if CONFIG_HOMEHUB_OTA_BOOT
+// The OTA boot (ota.h): a remote update restarts and runs first thing in the
+// next boot, before anything else takes memory.
+#include "bootloader_common.h"   // bootloader_common_ota_select_valid()
+#include "esp_partition.h"
+
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#if CONFIG_SOC_RTC_FAST_MEM_SUPPORTED || CONFIG_SOC_RTC_SLOW_MEM_SUPPORTED
+#define OTA_BOOT_RETAINED RTC_NOINIT_ATTR
+#else
+#define OTA_BOOT_RETAINED __NOINIT_ATTR
+#endif
+#elif !defined(OTA_BOOT_RETAINED)
+// Host tests may supply it to keep the record across simulated restarts.
+#define OTA_BOOT_RETAINED
+#endif
+
+// Lets the RESTARTING result reach the caller before the restart.
+#define OTA_RESTART_DELAY_MS       1500
+#define OTA_BOOT_REQUEST_MAGIC     0x4c4f5431u
+#define OTA_BOOT_OUTCOME_MAGIC     0x4c4f5432u
+#define OTA_BOOT_TEXT_BYTES        1024
+#define OTA_BOOT_DETAIL_BYTES      96
+// The device is offline during the OTA boot, so a stalled download must not
+// keep it there. A restart before esp_https_ota_finish() sets the boot
+// partition keeps the running image.
+#define OTA_BOOT_TIMEOUT_MS        (10 * 60 * 1000)
+
+// A request waiting for its OTA boot, or the outcome of an OTA boot that did
+// not install. All-uint32 header and a char array: no padding, so the checksum
+// covers every byte before it.
+typedef struct {
+    uint32_t magic;
+    uint32_t force;
+    uint32_t result;                // ota_result_t, for an outcome
+    char text[OTA_BOOT_TEXT_BYTES]; // the URL of a request, the detail of an outcome
+    uint32_t checksum;
+} ota_boot_record_t;
+
+// Retained RAM: it survives a restart but not a power cycle, so a request
+// runs in the next boot or not at all.
+static OTA_BOOT_RETAINED ota_boot_record_t s_boot_record;
+
+static uint32_t boot_record_checksum(void) {
+    const uint8_t *bytes = (const uint8_t *)&s_boot_record;
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < offsetof(ota_boot_record_t, checksum); i++) {
+        hash = (hash ^ bytes[i]) * 16777619u;
+    }
+    return hash;
+}
+
+static bool boot_record_is(uint32_t magic) {
+    return s_boot_record.magic == magic
+           && s_boot_record.checksum == boot_record_checksum();
+}
+
+static void save_boot_record(uint32_t magic, bool force, ota_result_t result,
+                             const char *text) {
+    memset(&s_boot_record, 0, sizeof(s_boot_record));
+    s_boot_record.magic = magic;
+    s_boot_record.force = force;
+    s_boot_record.result = result;
+    strncpy(s_boot_record.text, text, sizeof(s_boot_record.text) - 1);
+    s_boot_record.checksum = boot_record_checksum();
+}
+
+// Whether a restart could roll the running image back: otadata still holds
+// PENDING_VERIFY for it. Plain reads, as app.c's
+// running_image_rollback_pending(): the caller can be the control session's
+// task, whose stack may be in PSRAM, where a flash mapping (as in
+// esp_ota_get_state_partition) asserts (muse_stack.h). A read that fails
+// counts as yes, so the update then runs in this session.
+static bool restart_may_roll_back(void) {
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running) return true;
+    if (running->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MIN
+        || running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
+        return false;   // a factory or test app: nothing to roll back to
+    }
+    const esp_partition_t *otadata =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    uint8_t slots = esp_ota_get_app_partition_count();
+    if (!otadata || slots == 0) return true;
+    int slot = running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
+    for (int i = 0; i < 2; i++) {
+        esp_ota_select_entry_t entry;
+        if (esp_partition_read(otadata, (size_t)i * otadata->erase_size, &entry, sizeof(entry))
+            != ESP_OK) {
+            return true;
+        }
+        if (bootloader_common_ota_select_valid(&entry)
+            && (int)((entry.ota_seq - 1) % slots) == slot
+            && entry.ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
+                          void *user) {
+    if (boot_record_is(OTA_BOOT_OUTCOME_MAGIC)) {
+        // The last OTA boot did not install. Report that once instead of
+        // restarting again, so repeated requests cannot keep the device
+        // restarting.
+        char detail[OTA_BOOT_DETAIL_BYTES + 16];
+        // An outcome's text is a detail of at most OTA_BOOT_DETAIL_BYTES.
+        snprintf(detail, sizeof(detail), "after restart: %.*s",
+                 OTA_BOOT_DETAIL_BYTES - 1, s_boot_record.text);
+        ota_result_t result = (ota_result_t)s_boot_record.result;
+        s_boot_record.magic = 0;
+        ESP_LOGW(TAG, "reporting the last OTA boot: %s", detail);
+        if (cb) {
+            ota_event_t ev = {
+                .result = result,
+                .detail = detail,
+                .running_version = esp_app_get_description()->version,
+            };
+            cb(&ev, user);
+        }
+        return;
+    }
+    if (!url || !*url || strlen(url) >= OTA_BOOT_TEXT_BYTES
+        || restart_may_roll_back() || ota_wifi_refused()
+        || !ota_claim(OTA_OWNER_WIFI)) {
+        // ota_start() reports an empty URL, a refusal or a busy updater. One
+        // too long to keep, or a running image a restart would roll back,
+        // runs in this session as before.
+        ota_start(url, force, cb, user);
+        return;
+    }
+    // The updater stays claimed until the restart, so a Bluetooth update
+    // (SMP) cannot start in the moments before it.
+    save_boot_record(OTA_BOOT_REQUEST_MAGIC, force, OTA_RESULT_RESTARTING, url);
+    ESP_LOGI(TAG, "restarting to run the OTA before anything else takes memory");
+    if (cb) {
+        ota_event_t ev = {
+            .result = OTA_RESULT_RESTARTING,
+            .detail = "restarting to run the OTA",
+            .running_version = esp_app_get_description()->version,
+        };
+        cb(&ev, user);
+    }
+    muse_restart_soon_after(MUSE_RESTART_OTA, OTA_RESTART_DELAY_MS);
+}
+
+bool ota_boot_requested(void) {
+    return boot_record_is(OTA_BOOT_REQUEST_MAGIC);
+}
+
+typedef struct {
+    TaskHandle_t waiter;
+    ota_result_t result;
+    char detail[OTA_BOOT_DETAIL_BYTES];
+} ota_boot_wait_t;
+
+static void boot_status(const ota_event_t *ev, void *user) {
+    if (ev->result == OTA_RESULT_APPLIED) {
+        // The OTA task reboots into the new image, which has nothing to
+        // report; the waiter never wakes.
+        s_boot_record.magic = 0;
+        return;
+    }
+    ota_boot_wait_t *wait = (ota_boot_wait_t *)user;
+    wait->result = ev->result;
+    snprintf(wait->detail, sizeof(wait->detail), "%s", ev->detail ? ev->detail : "");
+    xTaskNotifyGive(wait->waiter);
+}
+
+void ota_boot_run(bool (*join_network)(void)) {
+    if (!boot_record_is(OTA_BOOT_REQUEST_MAGIC)) return;
+    bool force = s_boot_record.force;
+    char *url = strdup(s_boot_record.text);
+    // Replaced before anything else runs, so a panic or watchdog reset in this
+    // boot cannot run the request again; it is reported like a failure.
+    save_boot_record(OTA_BOOT_OUTCOME_MAGIC, false, OTA_RESULT_FAILED,
+                     "did not finish");
+    ota_boot_wait_t wait = {
+        .waiter = xTaskGetCurrentTaskHandle(),
+        .result = OTA_RESULT_FAILED,
+    };
+    if (!url) {
+        snprintf(wait.detail, sizeof(wait.detail), "out of memory");
+    } else if (!join_network()) {
+        snprintf(wait.detail, sizeof(wait.detail), "wifi did not connect");
+    } else {
+        ESP_LOGI(TAG, "OTA boot: running the OTA requested before the restart");
+        ota_start(url, force, boot_status, &wait);
+        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(OTA_BOOT_TIMEOUT_MS))) {
+            snprintf(wait.detail, sizeof(wait.detail), "timed out");
+        }
+    }
+    free(url);
+    ESP_LOGW(TAG, "OTA boot did not install (%s); restarting", wait.detail);
+    save_boot_record(OTA_BOOT_OUTCOME_MAGIC, false, wait.result, wait.detail);
+    stack_monitor_record(NULL);
+    muse_restart_soon(MUSE_RESTART_OTA);   // on the restart task's own stack
+#ifdef ESP_PLATFORM
+    for (;;) vTaskDelay(portMAX_DELAY);    // the restart task ends this boot
+#endif
+}
+#endif  // CONFIG_HOMEHUB_OTA_BOOT
+
 #else
 
 bool ota_verify_recorded_for_running(void) {
@@ -649,6 +854,23 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
         };
         cb(&ev, user);
     }
+}
+
+#endif
+
+#if !CONFIG_HOMEHUB_OTA_BOOT
+
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
+                          void *user) {
+    ota_start(url, force, cb, user);
+}
+
+bool ota_boot_requested(void) {
+    return false;
+}
+
+void ota_boot_run(bool (*join_network)(void)) {
+    (void)join_network;
 }
 
 #endif
