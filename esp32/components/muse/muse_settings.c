@@ -123,6 +123,14 @@ static void save_str(const char *key, const char *v)
     nvs_commit(s_nvs);
 }
 
+/* Off by default: no key at all, which takes no entry (and is what an owner change leaves). */
+static void erase_key(const char *key)
+{
+    if (nvs_erase_key(s_nvs, key) == ESP_OK) {
+        nvs_commit(s_nvs);
+    }
+}
+
 static void notify(muse_setting_t what)
 {
     if (s_listener) {
@@ -201,7 +209,7 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "haptics", &b) == ESP_OK) {
         s.haptics = b;
     }
-    if (nvs_get_u8(s_nvs, "developer", &b) == ESP_OK) {
+    if (nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_DEVELOPER, &b) == ESP_OK) {
         s.developer = b != 0;
     }
     load_text_size();
@@ -216,8 +224,8 @@ esp_err_t muse_settings_init(void)
         s_apps_on = b;
     }
 #endif
-    load_str("ssid", s.ssid, sizeof(s.ssid));
-    load_str("pass", s.pass, sizeof(s.pass));
+    load_str(MUSE_SETTINGS_KEY_SSID, s.ssid, sizeof(s.ssid));
+    load_str(MUSE_SETTINGS_KEY_PASS, s.pass, sizeof(s.pass));
     load_str(MUSE_SETTINGS_KEY_HOST, s.host, sizeof(s.host));
     if (!muse_server_noise_allowed(s.host)) {
         /* Saved by firmware that allowed it: this build uses the default. */
@@ -322,61 +330,12 @@ void muse_settings_set_developer(bool on)
     }
     s.developer = on;
     if (on) {
-        save_u8("developer", 1);
+        save_u8(MUSE_SETTINGS_KEY_DEVELOPER, 1);
     } else {
-        /* Off is the default: the key goes, as after a factory reset. */
-        nvs_erase_key(s_nvs, "developer");
-        nvs_commit(s_nvs);
+        erase_key(MUSE_SETTINGS_KEY_DEVELOPER);   /* off is the default: no key, as after an owner change */
     }
     ESP_LOGI(TAG, "developer mode %s", on ? "on" : "off");
     notify(MUSE_SETTING_DEVELOPER);
-}
-void muse_settings_factory_reset(void)
-{
-    s.developer = false;
-    nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    esp_err_t err = nvs_erase_key(h, "developer");
-    if (err == ESP_OK) {
-        nvs_commit(h);
-    }
-    nvs_close(h);
-    ESP_LOGI(TAG, "factory reset: developer mode off");
-}
-
-/* An erase took: the key is gone, or was never there. */
-static bool forget_erased(esp_err_t err) { return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND; }
-
-bool muse_settings_forget_server(void)
-{
-    if (s_lock) {
-        LOCKED({
-            strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
-            s.vm[0] = '\0';
-            memset(s.token, 0, sizeof(s.token));
-        });
-    }
-    nvs_handle_t h;
-    bool ok = nvs_open(NS, NVS_READWRITE, &h) == ESP_OK;
-    if (ok) {
-        bool host = forget_erased(nvs_erase_key(h, MUSE_SETTINGS_KEY_HOST));
-        bool vm = forget_erased(nvs_erase_key(h, MUSE_SETTINGS_KEY_VM));
-        bool token = forget_erased(nvs_erase_key(h, MUSE_SETTINGS_KEY_TOKEN));
-        ok = host && vm && token;
-        ok = nvs_commit(h) == ESP_OK && ok;
-        nvs_close(h);
-    }
-    if (ok) {
-        ESP_LOGI(TAG, "reset: Muse server, VM and device token back to their defaults");
-    } else {
-        ESP_LOGE(TAG, "reset: the stored Muse server, VM or device token wasn't erased");
-    }
-    if (s_lock) {
-        notify(MUSE_SETTING_HATCH);
-    }
-    return ok;
 }
 int muse_settings_text_size(void) { return s.text_size == TEXT_SIZE_UNSET ? s_text_default : s.text_size; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
@@ -624,8 +583,8 @@ void muse_settings_set_wifi(const char *ssid, const char *pass)
     LOCKED({
         strlcpy(s.ssid, ssid ? ssid : "", sizeof(s.ssid));
         strlcpy(s.pass, s.ssid[0] && pass ? pass : "", sizeof(s.pass));
-        save_str("ssid", s.ssid);
-        save_str("pass", s.pass);
+        save_str(MUSE_SETTINGS_KEY_SSID, s.ssid);
+        save_str(MUSE_SETTINGS_KEY_PASS, s.pass);
     });
     ESP_LOGI(TAG, "wifi network: %s", s.ssid[0] ? s.ssid : "(forgotten)");
     notify(MUSE_SETTING_WIFI);
@@ -685,7 +644,7 @@ bool muse_settings_wakeword_on(void)
 {
     if (!s_wakeword_loaded) {
         uint8_t b = 0;
-        s_wakeword_on = nvs_get_u8(s_nvs, "ww_on", &b) == ESP_OK && b;
+        s_wakeword_on = nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD, &b) == ESP_OK && b;
         s_wakeword_loaded = true;
     }
     return s_wakeword_on;
@@ -695,7 +654,11 @@ void muse_settings_set_wakeword_on(bool on)
 {
     s_wakeword_on = on;
     s_wakeword_loaded = true;
-    save_u8("ww_on", on);
+    if (on) {
+        save_u8(MUSE_SETTINGS_KEY_WAKEWORD, 1);
+    } else {
+        erase_key(MUSE_SETTINGS_KEY_WAKEWORD);
+    }
     notify(MUSE_SETTING_WAKEWORD);
 }
 #endif
@@ -710,7 +673,7 @@ bool muse_settings_photo_notes(void)
 {
     if (!atomic_load(&s_photo_notes_loaded)) {
         uint8_t b = 0;
-        atomic_store(&s_photo_notes, nvs_get_u8(s_nvs, "photo_notes", &b) == ESP_OK && b);
+        atomic_store(&s_photo_notes, nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_PHOTO_NOTES, &b) == ESP_OK && b);
         atomic_store(&s_photo_notes_loaded, true);
     }
     return atomic_load(&s_photo_notes);
@@ -720,6 +683,29 @@ void muse_settings_set_photo_notes(bool on)
 {
     atomic_store(&s_photo_notes, on);
     atomic_store(&s_photo_notes_loaded, true);
-    save_u8("photo_notes", on);
+    if (on) {
+        save_u8(MUSE_SETTINGS_KEY_PHOTO_NOTES, 1);
+    } else {
+        erase_key(MUSE_SETTINGS_KEY_PHOTO_NOTES);
+    }
 }
 #endif
+
+/* The live copies only: their records went before the pairing's erase (main/owner_data.c), which also turned the
+ * wake word and photo notes off. */
+void muse_settings_forget_owner(void)
+{
+    if (s_lock) {
+        LOCKED({
+            strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
+            s.vm[0] = '\0';
+            memset(s.token, 0, sizeof(s.token));
+        });
+    }
+    s.developer = false;
+    ESP_LOGI(TAG, "owner change: Muse server, VM, device token and Developer mode back to their defaults");
+    if (s_lock) {
+        notify(MUSE_SETTING_HATCH);
+        notify(MUSE_SETTING_DEVELOPER);
+    }
+}

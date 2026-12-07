@@ -161,6 +161,11 @@ static bool config_unpair(void) {
     return true;
 }
 static bool owner_data_forget(const char *why) { (void)why; return true; }   /* test_owner_data.py */
+/* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal.py). */
+static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
+    (void)forget_wifi;
+    return owner_data_forget(why) && erase_pairing();
+}
 typedef enum {
     SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY,
 } setup_reset_scope_t;

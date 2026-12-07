@@ -668,22 +668,30 @@ pairing (`muse_ble_gate.c`, `tests/test_muse_ble_gate.py`). The USB console
 (the one wired origin, `muse_line_origin.h`) takes them in every build with
 no window, set up or not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
-and the Muse server, VM and device token set by hand
-(`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
-files, offline clips and NVS records on every build, with or without the UI,
-apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
-The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
-and token, a WG1200's card prompt, station fix and rain) are erased and read
-back. The partitions are marked in NVS before the pairing's erase (no reset
+(NimBLE's NVS namespace whichever image wrote it) and the Muse server, VM, device
+token and Developer mode set by hand (`tests/test_link_reset_forgets_pairings.py`),
+and wipes the owner's apps, files, offline clips, crash dump and NVS records on
+every build, with or without the UI, apps, the avatar or the queue
+(`main/owner_data.c`, `tests/test_owner_data.py`). The wake word and photo notes
+turn off at once. The records (`components/muse/muse_owner_keys.h`: the hand-set
+Muse server, VM and token, the owner's opt-ins, clock offset and HID keymap, a
+WG1200's card prompt, station fix and rain) are erased and read back; the passcode
+goes on every image once the pairing's erase is verified, and Muse's own Wi-Fi
+copy with a reset that forgets Wi-Fi. A boot that finds an unpair cut short
+finishes it the same way. The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it or for the reset's own record, the
 last owner's entries a set-up gadget can do without, the refresh token among
 them, go first to make room, so a power cut never leaves an unpaired gadget
 with their data), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
-short. On avatar builds without apps the files close to the avatar until the
-next boot (erased at once unless it has them mounted, else at that boot before
-it mounts them), and a BLE unpair restarts before a new owner can set the
-gadget up. The factory-test service
+short; a mark that can't be read is a wipe owed. On avatar builds without apps
+the files close to the avatar until the next boot (erased at once unless it has
+them mounted, else at that boot before it mounts them), and the gadget restarts
+before a new owner uses it: after a BLE unpair, a new owner's setup (once
+`auth_ok` is out) or a boot that forgot an owner. With apps, the store removes
+apps and files through LittleFS, since it keeps both mounted and serving reads:
+their freed blocks stay on the flash until reused, as erased NVS entries do. The
+factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
