@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cJSON.h"
 #include "config_store.h"
 #include "setup_boot.h"
 #include "vm_connect.h"
@@ -143,6 +144,8 @@ static int fake_task_create(void (*fn)(void *), void *arg) {
     ((void)(name), (void)(handle), fake_task_create((fn), (arg)))
 static void vTaskDelay(uint32_t ticks) { (void)ticks; }
 static void vTaskDelete(void *task) { (void)task; }
+#define helper_task_create xTaskCreate   /* main/helper_task.h */
+#define helper_task_delete vTaskDelete
 static void stack_monitor_record(void *state) { (void)state; }
 
 static int64_t s_now = 1000000;
@@ -186,10 +189,27 @@ static void muse_keep_vm_session(void) {}
 
 static SemaphoreHandle_t s_operation_gate = (SemaphoreHandle_t)1;
 static bool s_gate_busy;
+static int s_gate_takes, s_gate_gives;
 static bool operation_gate_take(TickType_t wait, const char *what) {
-    (void)wait; (void)what; return !s_gate_busy;
+    (void)wait; (void)what;
+    if (s_gate_busy) return false;
+    s_gate_takes++;
+    return true;
 }
-static void operation_gate_give(void) {}
+static void operation_gate_give(void) { s_gate_gives++; }
+
+// A command's late answer (noise_control.h): the last one sent.
+typedef uint64_t noise_ctrl_session_generation_t;
+static cJSON *s_sent_result;
+static char s_sent_request_id[64];
+static noise_ctrl_session_generation_t s_sent_generation;
+static void noise_ctrl_send_command_result(noise_ctrl_session_generation_t generation,
+                                           const char *request_id, cJSON *result) {
+    cJSON_Delete(s_sent_result);
+    s_sent_result = result;
+    snprintf(s_sent_request_id, sizeof(s_sent_request_id), "%s", request_id);
+    s_sent_generation = generation;
+}
 static atomic_uint s_setup_gen;   /* reset_setup_checked's setup generation check */
 
 static int s_windows_opened, s_restarts, s_disconnects, s_finished_resets;
@@ -211,6 +231,11 @@ static void noise_ctrl_set_host(const char *host) {
 static int s_fetch_rc, s_refresh_rc, s_mint_rc;
 static int s_fetch_vm_count = 1;  // VMs a successful fetch lists
 static int s_fetches, s_refreshes, s_mints, s_connects;
+// The vm_api budget in force (vm_api_budget_begin(); 0: none), and at the last
+// fetch and refresh.
+static uint32_t s_budget_ms, s_fetch_budget_ms, s_refresh_budget_ms;
+void vm_api_budget_begin(uint32_t ms) { s_budget_ms = ms; }
+void vm_api_budget_end(void) { s_budget_ms = 0; }
 static const char *s_issued_access = "access-2";
 static const char *s_issued_refresh = "refresh-2";
 
@@ -225,6 +250,7 @@ static char s_vm_name[] = "vm";
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
     (void)access;
     s_fetches++;
+    s_fetch_budget_ms = s_budget_ms;
     if (s_fetch_rc != 0) return s_fetch_rc;
     if (s_fetch_vm_count == 0) return 0;
     CHECK(max > 0, "fetch max");
@@ -256,6 +282,7 @@ int vm_api_refresh_device_token(const char *access, const char *refresh, const c
     (void)access; (void)refresh; (void)node;
     *method = VM_TOKEN_REFRESH_REFRESH_TOKEN;
     s_refreshes++;
+    s_refresh_budget_ms = s_budget_ms;
     return issue(s_refresh_rc, tokens);
 }
 int vm_api_mint_device_token(const char *source, const char *node, vm_device_tokens_t *tokens) {
@@ -694,6 +721,62 @@ static void link_heartbeat_retries_a_disconnected_pairing(void) {
 #endif
 }
 
+// device.list_vms answers from a task of its own, never on the Link session's
+// task, where commands arrive and which a 15 s watchdog panics on the gadget
+// profiles: a request's timeout bounds each read, not the request. Its fetch,
+// and the refresh a refused token needs, share a budget so it answers promptly.
+static void list_vms_answers_off_the_session_task(void) {
+    paired_device();
+    s_fetch_budget_ms = s_refresh_budget_ms = 0;
+    int takes = s_gate_takes, gives = s_gate_gives;
+    cJSON *answer = list_vms_command("req-1", 7);
+    CHECK(answer && cJSON_IsTrue(cJSON_GetObjectItem(answer, "_async")), "list_vms answered on the session task");
+    cJSON_Delete(answer);
+    CHECK(s_tasks_started == 1, "no task of its own: %d", s_tasks_started);
+    cJSON *payload = s_sent_result ? cJSON_GetObjectItem(s_sent_result, "payload") : NULL;
+    cJSON *vms = payload ? cJSON_GetObjectItem(payload, "vms") : NULL;   // link.result carries only the payload
+    CHECK(s_sent_result && cJSON_IsTrue(cJSON_GetObjectItem(s_sent_result, "ok"))
+          && vms && vms->child && !vms->child->next, "the late answer has no VMs");
+    CHECK(!strcmp(s_sent_request_id, "req-1") && s_sent_generation == 7, "answered %s/%llu",
+          s_sent_request_id, (unsigned long long)s_sent_generation);
+    CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "the operation gate kept");
+    CHECK(s_fetch_budget_ms > 0, "the fetch ran without a budget");
+    CHECK(s_budget_ms == 0, "the budget outlived the command");
+
+    // A refused token: the refresh and the second fetch share it.
+    paired_device();
+    s_fetch_budget_ms = s_refresh_budget_ms = 0;
+    s_fetch_rc = VM_API_ERR_AUTH;
+    answer = list_vms_command("req-2", 8);
+    cJSON_Delete(answer);
+    CHECK(s_sent_result && !cJSON_IsTrue(cJSON_GetObjectItem(s_sent_result, "ok")), "a refused fetch listed VMs");
+    CHECK(s_refreshes == 1 && s_refresh_budget_ms == s_fetch_budget_ms && s_fetch_budget_ms > 0,
+          "refresh budget %u ms, fetch %u ms", (unsigned)s_refresh_budget_ms, (unsigned)s_fetch_budget_ms);
+
+    // No memory for a task: it says so, and fetches nothing on the session's task.
+    paired_device();
+    s_task_create_fails = true;
+    takes = s_gate_takes; gives = s_gate_gives;
+    answer = list_vms_command("req-3", 9);
+    cJSON *error = answer ? cJSON_GetObjectItem(answer, "error") : NULL;
+    cJSON *code = error ? cJSON_GetObjectItem(error, "code") : NULL;
+    CHECK(answer && !cJSON_IsTrue(cJSON_GetObjectItem(answer, "ok")) && cJSON_IsString(code)
+          && !strcmp(code->valuestring, "out_of_memory"), "no task, yet an answer other than out_of_memory");
+    cJSON_Delete(answer);
+    CHECK(s_fetches == 0 && s_refreshes == 0, "fetched on the session's task: %d", s_fetches);
+    CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "the operation gate kept");
+    s_task_create_fails = false;
+
+    // Busy: says so at once.
+    s_gate_busy = true;
+    answer = list_vms_command("req-4", 10);
+    CHECK(answer && !cJSON_IsTrue(cJSON_GetObjectItem(answer, "ok")), "busy listed VMs");
+    cJSON_Delete(answer);
+    s_gate_busy = false;
+    cJSON_Delete(s_sent_result);
+    s_sent_result = NULL;
+}
+
 // The device key and its VM binding: an owner unpair or factory reset clears
 // them; a revoked token, an unauthenticated server signal, never does.
 static void put_device_key(void) {
@@ -951,6 +1034,7 @@ int main(void) {
     scheduled_refresh_is_not_blocked_by_its_own_stamp();
     scheduled_refresh_retries_a_refusal_after_its_backoff();
     link_heartbeat_retries_a_disconnected_pairing();
+    list_vms_answers_off_the_session_task();
     explicit_unpairs_keep_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();
