@@ -742,10 +742,9 @@ static void run_pending_task(void) {
     task(pending_arg);
 }
 
-TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &notified; }
-
+/* The waiter is the fakes' one task (freertos/task.h). */
 void xTaskNotifyGive(TaskHandle_t task) {
-    assert(task == &notified);
+    assert(task == xTaskGetCurrentTaskHandle());
     notified++;
 }
 
