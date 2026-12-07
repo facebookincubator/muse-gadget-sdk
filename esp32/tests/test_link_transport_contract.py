@@ -105,7 +105,7 @@ class LinkTransportContractTest(unittest.TestCase):
         source = APP_C.read_text()
         handler = _function_body(source, "static cJSON *on_ws_command(")
         refuse = _function_body(source, "static cJSON *refuse_vm_change_if_bound(")
-        list_vms = _function_body(source, "static cJSON *list_vms_command(")
+        list_vms = _function_body(source, "static cJSON *list_vms_with_gate_held(")
 
         # device_key_state(): the stored key's state, ABSENT in a build without device-key auth.
         self.assertIn("device_key_state() == CONFIG_DEVICE_KEY_ABSENT", refuse)

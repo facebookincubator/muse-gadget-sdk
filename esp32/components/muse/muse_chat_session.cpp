@@ -881,8 +881,12 @@ static bool flush_outbound(conn_t *c)
     while (c->session->HasOutboundWebSocketPayload()) {
         auto r = c->session->WriteNextOutboundWebSocketPayload(
             ByteSpan(c->ws, ClientSession::kMaxOutboundWebSocketPayloadSize));
-        if (!r.ok() || !ws_send_binary(c->tls, c->ws, r.size())) {
-            ESP_LOGE(TAG, "send failed");
+        if (!r.ok()) {
+            ESP_LOGE(TAG, "send prepare failed: %s", r.status().str());
+            return false;
+        }
+        if (!ws_send_binary(c->tls, c->ws, r.size())) {
+            ESP_LOGE(TAG, "send failed (%u bytes)", (unsigned)r.size());
             return false;
         }
     }
@@ -1211,7 +1215,9 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
              cfg.client_session ? ", last session offered" : "");
     tls_resume_keep(c.tls);
 #endif
+    int64_t t_tls = now_us();
     int status = ws_upgrade(c.tls, s_vm.vm_id, s_vm.vm_token);
+    int64_t t_upgrade = now_us();
     *http_status = status;
     if (status != 101) {
         ESP_LOGW(TAG, "upgrade rejected: HTTP %d", status);
@@ -1250,6 +1256,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
         strlcpy(err, "Noise handshake failed", err_cap);
         return false;
     }
+    int64_t t_noise = now_us();
     int fd = -1;
     if (esp_tls_get_conn_sockfd(c.tls, &fd) != ESP_OK || fd < 0) {
         strlcpy(err, "Socket error", err_cap);
@@ -1263,7 +1270,10 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
         strlcpy(err, "Subscribe failed", err_cap);
         return false;
     }
-    ESP_LOGI(TAG, "connected to VM %s in %d ms", s_vm.vm_id, (int)((now_us() - t0) / 1000));
+    ESP_LOGI(TAG, "connected to VM %s in %d ms (tls %d, upgrade %d, noise %d, subscribe %d)",
+             s_vm.vm_id, (int)((now_us() - t0) / 1000), (int)((t_tls - t0) / 1000),
+             (int)((t_upgrade - t_tls) / 1000), (int)((t_noise - t_upgrade) / 1000),
+             (int)((now_us() - t_noise) / 1000));
     return true;
 }
 
