@@ -35,9 +35,10 @@ typedef struct {
     uint32_t truncated_lines;
 } diagnostic_log_snapshot_t;
 
-// Allocates a PSRAM-only ring and mirrors the normal ESP log stream into it.
-// The original console sink remains active. Capture stays disabled if PSRAM or
-// the mutex is unavailable; there is no internal-RAM, NVS, or flash fallback.
+// Allocates a PSRAM-only ring and mirrors the normal ESP log stream into it,
+// through the log tee (log_tee.h). The console still prints every line.
+// Capture stays disabled if PSRAM, the mutex or the tee is unavailable; there
+// is no internal-RAM, NVS, or flash fallback.
 bool diagnostic_log_init(void);
 
 // Clears retained records and counters while keeping capture installed. Safe

@@ -24,9 +24,8 @@
 
 #include "esp_heap_caps.h"
 #include "esp_memory_utils.h"
-#include "lvgl.h"
+#include "lvgl.h"   /* LVGL 9.6 declares the lv_*_core hooks in its public lv_mem.h */
 #include "sdkconfig.h"
-#include "src/stdlib/lv_mem.h"
 #if CONFIG_SPIRAM
 #include "esp_psram.h"
 #endif

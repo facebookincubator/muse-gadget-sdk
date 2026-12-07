@@ -35,7 +35,8 @@ APPS = ROOT / "components/muse_apps/sdk"
 COMPONENT = ROOT / "components/muse_apps"
 EXAMPLES = ["components/muse_apps/sdk/examples/hello.c", "components/muse_apps/sdk/examples/stopwatch.c", "components/muse_apps/sdk/examples/chat.c", "components/muse_apps/sdk/examples/dashboard.c",
             "components/muse_apps/sdk/examples/canvas_effects.c", "components/muse_apps/sdk/examples/timer.c",
-            "components/muse_apps/sdk/examples/orientation_test.c"]
+            "components/muse_apps/sdk/examples/orientation_test.c",
+            "components/muse_apps/sdk/examples/capacitive_touch_test.c"]
 
 
 def read(path):
@@ -423,7 +424,7 @@ class WasmAppsTest(unittest.TestCase):
                                                                  "static bool forget_if_asked("))
 
     def test_a_vertical_slider_with_no_track_takes_no_drag(self):
-        """LVGL 9.5 divides by a vertical slider's height less its top and bottom padding."""
+        """LVGL 9.5 and 9.6 divide by a vertical slider's height less its top and bottom padding."""
         ui = read("components/muse_apps/muse_apps_ui.c")
         guard = function(ui, "static void slider_guard(")
         for code in ("LV_EVENT_PRESSING", "LV_EVENT_RELEASED", "LV_EVENT_PRESS_LOST"):

@@ -405,7 +405,7 @@ enum { K_INT = 1, K_COORD, K_RGB, K_OPA, K_BOOL, K_FONT, K_ANGLE, K_SCALE, K_TEX
 /* Shadows, radii and dashes within 64 px, as cv_rect_style's: LVGL sizes a
  * shadow's corner buffer from them, and steps a dash in 16 bits. */
 #define SHADOW_MAX 64
-#define STYLES_PER_OBJECT 32   /* limits.styles_per_object: LVGL aborts past 63 on one object */
+#define STYLES_PER_OBJECT 32   /* limits.styles_per_object: LVGL refuses one past 63 on an object */
 
 typedef struct {
     lv_style_prop_t prop;
@@ -1812,7 +1812,7 @@ static void chart_guard(lv_event_t *e)
     }
 }
 
-/* LVGL 9.5 divides by a vertical slider's track (its height less the top and
+/* LVGL (9.5 and 9.6) divides by a vertical slider's track (its height less the top and
  * bottom padding) when a pointer drags or lets go of it. With no track there's
  * no value to work out, so skip that. */
 static void slider_guard(lv_event_t *e)

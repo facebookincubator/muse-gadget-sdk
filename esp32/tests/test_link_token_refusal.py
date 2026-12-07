@@ -42,6 +42,7 @@ from test_link_unpair_storage_contract import _function_body
 ROOT = Path(__file__).resolve().parents[1]
 
 FUNCTIONS = (
+    "static int64_t jittered_us(",
     "static void note_access_token_fresh(",
     "static void auth_lock_take(",
     "static void auth_lock_give(",
@@ -74,6 +75,7 @@ FUNCTIONS = (
     "static void note_bound_vm_unavailable_with_gate_held(",
     "static void note_bound_vm_connected_with_gate_held(",
     "static bool connect_preferred_vm_with_gate_held(",
+    "static void retry_bound_vm_if_due_with_gate_held(",
     "static cJSON *command_error(",
     "static cJSON *list_vms_with_gate_held(",
     "static void list_vms_task(",
@@ -91,6 +93,7 @@ FUNCTIONS = (
     "static void reset_setup_task(",
     "void app_reset_setup_async(",
     "static void ws_unpaired_task(",
+    "static void muse_keep_vm_session(",
 )
 
 
@@ -108,7 +111,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
 
         defines = "\n".join(m.group(0) for m in re.finditer(
-            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|"
+            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|"
             r"TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(

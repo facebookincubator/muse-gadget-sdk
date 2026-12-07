@@ -795,7 +795,9 @@ static char *h_record(const char *field, const char *value, uint32_t generation,
     return out;
 }
 
-char *link_pairing_encrypt_status(const char *status, uint32_t generation, uint32_t *record_generation) {
+char *link_pairing_encrypt_status(const char *status, const char *reason, uint32_t generation,
+                                  uint32_t *record_generation) {
+    (void)reason;
     return h_record("status", status, generation, record_generation);
 }
 
