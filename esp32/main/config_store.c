@@ -123,6 +123,7 @@ static const char *const REPROVISION_KEYS[][2] = {
     {"noise_host", "rp_noise"},
     {"pair_sdk_hint", "rp_hint"},
     {"vm_url", "rp_vm"},
+    {"setup_vm", "rp_svm"},   // the VM setup named (app.c save_setup_vm())
     {"node_id", "rp_node"},
     {"tok_exp", "rp_exp"},   // the pair's access_expires_at, which goes with it
     // The device key and its VM binding (provision_v2 replaces them): a
@@ -489,12 +490,13 @@ bool config_clear_pairing(void) {
     static const char *const first[] = {"api_url", "api_url_v2", "noise_host", "rp_open"};
     static const char *const keys[] = {
         "rp_at", "rp_rt", "rp_auth", "rp_k", "rp_wifi", "rp_user",
-        "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_node", "rp_exp",
+        "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_svm", "rp_node", "rp_exp",
         "rp_dk", "rp_dkid", "rp_bvm", "rp_bvk",
         "access_token",
         "refresh_token",
         "auth_token",
         "vm_url",
+        "setup_vm",
         "username",
         "pair_sdk_hint",
         "mg_proof_k",

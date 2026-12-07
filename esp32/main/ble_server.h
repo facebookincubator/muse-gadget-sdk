@@ -25,7 +25,8 @@
 #include "device_key.h"
 
 // device_key is NULL when provision_v2 carried no device key fields; the
-// callee must not keep the pointer.
+// callee must not keep the pointer. preferred_vm_id is the VM the phone was
+// connected to during setup, or "" when it named none (or none valid).
 typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *access_token,
                                  const char *refresh_token,
@@ -37,6 +38,7 @@ typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *noise_host,
                                  const network_proxy_config_t *proxy,
                                  const device_key_binding_t *device_key,
+                                 const char *preferred_vm_id,
                                  uint32_t session_generation);
 // The worker must recheck this originating confirmed/provisioning generation
 // after taking the operation gate; never resolve it to the current BLE client.

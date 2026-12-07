@@ -807,3 +807,46 @@ def test_the_service_registers_with_the_pairings_node_id(monkeypatch, stored, us
 
     asyncio.run(scenario())
     assert seen == [(used, used)]
+
+
+DEFAULT_VM = {"vm_id": "vm-default", "vm_name": "default", "vm_auth_token": "t1", "is_default": True}
+SETUP_VM = {"vm_id": "vm-setup", "vm_name": "setup", "vm_auth_token": "t2", "is_default": False}
+
+
+@pytest.mark.parametrize("preferred, chosen", [
+    ("vm-setup", "vm-setup"),       # the VM the Muse app was on during setup
+    ("vm-gone", "vm-default"),      # no longer listed (a reset replaced it): the default
+    ("", "vm-default"),
+    (None, "vm-default"),           # a pairing made before setup named a VM
+    (42, "vm-default"),
+])
+def test_the_service_connects_to_the_vm_setup_named(monkeypatch, preferred, chosen):
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time())}
+    if preferred is not None:
+        pairing["preferred_vm_id"] = preferred
+    monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
+    monkeypatch.setattr(service_module.config, "load_json", lambda name, *args: dict(pairing))
+    monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status",
+                        lambda *args: ([dict(DEFAULT_VM), dict(SETUP_VM)], 200))
+    seen = []
+
+    class Probe(Service):
+        async def _session(self, vm, pairing):
+            seen.append(vm["vm_id"])
+            return Outcome.STOPPED, 0.0
+
+    async def scenario():
+        await Probe(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current())).run()
+
+    asyncio.run(scenario())
+    assert seen == [chosen]
+
+
+def test_select_vm_without_a_default_takes_the_first():
+    plain = [dict(SETUP_VM, vm_id="a"), dict(SETUP_VM, vm_id="b")]
+    assert service_module.select_vm(plain)["vm_id"] == "a"
+    assert service_module.select_vm(plain, "b")["vm_id"] == "b"
+    assert service_module.select_vm([], "b") is None
+    # Matched as the session connects: vm_id, else vm_name.
+    named = [dict(SETUP_VM, vm_id="", vm_name="vm-named"), dict(DEFAULT_VM)]
+    assert service_module.select_vm(named, "vm-named") is named[0]

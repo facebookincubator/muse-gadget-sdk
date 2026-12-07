@@ -1349,7 +1349,8 @@ its constants.
   (`muse_link_bench_confirm()`). The
   provisioning first keeps the old setup aside (`config_reprovision_begin()`:
   the tokens, the key, the Wi-Fi-skipped marker, username, endpoints,
-  `vm_url` and the SDK token hint copied to `rp_*`, then the marker
+  `vm_url`, the VM setup named (`setup_vm`) and the SDK token hint copied
+  to `rp_*`, then the marker
   `rp_open`); the commit's last write erases `rp_open`. A failure before
   that (`setup_fail_for_session()`) copies the old setup back and the gadget
   stays set up and connected; boot does the same after a power loss

@@ -203,6 +203,7 @@ typedef struct {
     network_proxy_config_t proxy;
     bool has_device_key;
     device_key_binding_t device_key;
+    char preferred_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
     uint32_t session_generation;
 } provision_args_t;
 
@@ -250,6 +251,7 @@ static void provision_task(void *arg) {
                           a->noise_host ? a->noise_host : "",
                           a->proxy_present ? &a->proxy : NULL,
                           a->has_device_key ? &a->device_key : NULL,
+                          a->preferred_vm_id,
                           a->session_generation);
     }
     secure_free_str(a->ssid);
@@ -320,6 +322,20 @@ static bool setup_hosts_allowed(cJSON *root) {
     return muse_server_api_allowed(optional_str(root, "api_url"))
            && muse_server_api_allowed(optional_str(root, "api_url_v2"))
            && muse_server_noise_allowed(optional_str(root, "noise_host"));
+}
+
+// preferred_vm_id: the VM the phone was connected to during setup, which the
+// device then connects to while fetch_vms lists it (app.c). Only a hint, so a
+// value that isn't a VM id is dropped rather than refusing the setup.
+static void copy_preferred_vm_id(cJSON *root, char out[DEVICE_KEY_VM_ID_MAX + 1]) {
+    out[0] = '\0';
+    cJSON *item = cJSON_GetObjectItem(root, "preferred_vm_id");
+    if (!item || (cJSON_IsString(item) && item->valuestring && !item->valuestring[0])) return;   // none named
+    if (!cJSON_IsString(item) || !device_key_vm_id_valid(item->valuestring)) {
+        ESP_LOGW(TAG, "provision_v2: preferred_vm_id isn't a VM id; ignored");
+        return;
+    }
+    memcpy(out, item->valuestring, strlen(item->valuestring) + 1);   // valid: at most DEVICE_KEY_VM_ID_MAX
 }
 
 static void unpair_task(void *arg) {
@@ -616,6 +632,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             }
             a->has_device_key = device_key_fields == DEVICE_KEY_FIELDS_VALID;
 #endif
+            copy_preferred_vm_id(root, a->preferred_vm_id);
             // Token-only: no ssid reaches on_provision, which skips Wi-Fi.
             if (!token_only) {
                 a->ssid = dup_str(s->valuestring);
