@@ -39,6 +39,7 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
                 "-std=c11",
                 "-D_GNU_SOURCE",
                 "-DLINK_FAKE_CUSTOM_HEAP_CAPS=1",
+                "-DLINK_FAKE_CUSTOM_CURRENT_TASK=1",
                 "-Wall",
                 "-Wextra",
                 "-Werror",

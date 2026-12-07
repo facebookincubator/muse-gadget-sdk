@@ -196,10 +196,9 @@ voice note that Muse answers in the app, and the dial sets the speaker volume
 
 `tools/board.sh seeed-respeaker-xvf3800 build` builds a Link-only voice profile
 for the XIAO ESP32-S3 SKU. XVF3800 needs its 16 kHz I2S-slave firmware at the
-1.0.9 baseline. It uses XIAO BOOT for pairing and push-to-talk, with app prompts
-and serial logs instead of a Muse status light. The vendor ring is unused. See
-the [XVF3800 guide](devices/seeed-respeaker-xvf3800.md) for firmware files,
-controls and unverified hardware behavior.
+1.0.9 baseline. It uses XIAO BOOT for pairing and push-to-talk: hold to send a
+voice note. The XVF3800's 12-LED ring shows the status colours. See the [XVF3800 guide](devices/seeed-respeaker-xvf3800.md) for
+firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
@@ -696,7 +695,7 @@ The device still needs to be paired once for its token.
 `CONFIG_MUSE_REALTIME_VOICE` (off by default, "Live voice calls with Muse"
 under Muse in menuconfig) adds calls beside voice notes on boards with Muse's
 own voice session: the full-UI boards with PSRAM and the Voice PE (and
-reSpeaker Lite) builds. On StopWatch (and the TriviaPOD, which shares its
+reSpeaker Lite and XVF3800) builds. On StopWatch (and the TriviaPOD, which shares its
 board file and controls), hold yellow to talk or interrupt, release
 to keep the call open, and tap blue to hang up; voice notes are an explicit
 Sound setting. The StopWatch's yellow key is its talk button and blue its
@@ -1070,6 +1069,14 @@ the design, the Wi-Fi protocol and the numbers.
   decoding` and `memory after the stream` on `muse_video` (free, largest,
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
+  An H.264 stream's memory is checked from its own sequence parameter sets,
+  each band's, before the decoders see them (`muse_video_admit.h`): the
+  first keyframe admits it, and a later set asking for more is counted too.
+  Decoders that don't fit in free PSRAM with 512 KB to spare
+  (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
+  reordering), more than 4 reference frames, or a decoder that can't take its
+  pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
+  with a reason (`tests/test_video_admit.py`).
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to

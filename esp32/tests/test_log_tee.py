@@ -44,7 +44,7 @@ class LogTeeTest(unittest.TestCase):
             self.skipTest("C compiler not available")
         exe = Path(tmp) / "log_tee"
         built = subprocess.run(
-            [*cc, "-std=c11", "-D_GNU_SOURCE", "-pthread", "-Wall", "-Wextra", "-Werror", "-g", "-O1",
+            [*cc, "-std=c11", "-D_GNU_SOURCE", "-DLINK_FAKE_CUSTOM_CURRENT_TASK=1", "-pthread", "-Wall", "-Wextra", "-Werror", "-g", "-O1",
              f"-fsanitize={sanitize}", *INCLUDES, *map(str, SOURCES), "-o", str(exe)],
             capture_output=True, text=True)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
