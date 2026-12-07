@@ -1475,8 +1475,8 @@ no key: esptool resets it into download mode over its USB serial. Muse powers
 it off on a low battery at 3250 mV (Low battery, above). It enumerates on
 native USB Serial/JTAG (`303a:1001`). Its own 16 MB table (`partitions_opengnd_sku01.csv`,
 at `0x10000`) leaves the vendor's `fctry` and `ft_state` partitions where they
-are, so a normal flash keeps them; it has no `apps` or `files` partition. A
-full erase (the web flasher's first-install erase, `erase-flash`) wipes them, so
+are, so a normal flash keeps them; it has no `apps` or `files` partition. The
+web flasher never erases the S1, but a full erase (`erase-flash`) wipes them, so
 back up the stock 16 MB firmware before the first flash and keep it outside Git:
 
 ```sh
