@@ -39,7 +39,7 @@ avatar/voice/settings UI on boards with a display.
 ## Supported boards
 
 Board overlays live in `devices/`, which has a `README.md` listing each board's
-hardware, features, and where to buy it, and an `AGENTS.md` recipe for adding
+hardware, features, and product page, and an `AGENTS.md` recipe for adding
 one. Its Vendor sources table lists each vendor's code for its boards: read it
 before adding a feature to one.
 
@@ -196,10 +196,9 @@ voice note that Muse answers in the app, and the dial sets the speaker volume
 
 `tools/board.sh seeed-respeaker-xvf3800 build` builds a Link-only voice profile
 for the XIAO ESP32-S3 SKU. XVF3800 needs its 16 kHz I2S-slave firmware at the
-1.0.9 baseline. It uses XIAO BOOT for pairing and push-to-talk, with app prompts
-and serial logs instead of a Muse status light. The vendor ring is unused. See
-the [XVF3800 guide](devices/seeed-respeaker-xvf3800.md) for firmware files,
-controls and unverified hardware behavior.
+1.0.9 baseline. It uses XIAO BOOT for pairing and push-to-talk: hold to send a
+voice note. The XVF3800's 12-LED ring shows the status colours. See the [XVF3800 guide](devices/seeed-respeaker-xvf3800.md) for
+firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
@@ -674,8 +673,10 @@ apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
 The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
 and token, a WG1200's card prompt, station fix and rain) are erased and read
 back. The partitions are marked in NVS before the pairing's erase (no reset
-without the mark; with NVS too full for it, the pairing's credentials go first
-to make room), asked again once the old session is gone, erased a sector at a
+without the mark; with NVS too full for it or for the reset's own record, the
+last owner's entries a set-up gadget can do without, the refresh token among
+them, go first to make room, so a power cut never leaves an unpaired gadget
+with their data), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
 short. On avatar builds without apps the files close to the avatar until the
 next boot (erased at once unless it has them mounted, else at that boot before
@@ -696,7 +697,7 @@ The device still needs to be paired once for its token.
 `CONFIG_MUSE_REALTIME_VOICE` (off by default, "Live voice calls with Muse"
 under Muse in menuconfig) adds calls beside voice notes on boards with Muse's
 own voice session: the full-UI boards with PSRAM and the Voice PE (and
-reSpeaker Lite) builds. On StopWatch (and the TriviaPOD, which shares its
+reSpeaker Lite and XVF3800) builds. On StopWatch (and the TriviaPOD, which shares its
 board file and controls), hold yellow to talk or interrupt, release
 to keep the call open, and tap blue to hang up; voice notes are an explicit
 Sound setting. The StopWatch's yellow key is its talk button and blue its
@@ -888,6 +889,27 @@ wakes, if its connection survived. A late reply that arrives during another
 turn follows that turn's usual rules, and only one request is remembered at a
 time.
 
+## Phone hotspots
+
+- Every build caps TCP segments at 1200 bytes (`CONFIG_LWIP_TCP_MSS`,
+  `sdkconfig.defaults`). lwIP sends IPv4 without DF and has no path MTU
+  discovery, so on a path narrower than 1480 bytes (a phone hotspot on an
+  IPv6-only carrier, a VPN) a full-size segment is fragmented. Some networks
+  drop IP fragments, and then uploads stall (`send failed`) while small frames
+  still pass. 1200 fits any 464XLAT path (IPv6's 1280-byte minimum less
+  translation) and common tunnels; `cmake/validate_config.cmake` stops a
+  build whose generated sdkconfig is older.
+- Before a turn or a call uses the voice session after 5 s with nothing
+  received, it pings; nothing back within 2 s and it connects afresh, while the
+  mic fills the turn's backlog (not while reads wait for room on the device,
+  such as a call's backed-up replies). Hotspots and carrier NATs can forget a
+  quiet connection between the 20 s keepalives; the session used to keep using
+  it until a send timed out or 60 s passed, and failed the turn. A picker answer
+  isn't sent if the question changed during the check: the phone answered it,
+  or the connection was replaced (what Muse said meanwhile never arrived, so
+  the question says to check the Muse app, as after any lost connection). A
+  hang-up while the session connects or checks places no call.
+
 ## Video from a phone
 
 `MUSE_VIDEO=1 tools/muse/board.sh build|flash <board>` (overlay
@@ -1062,14 +1084,22 @@ the design, the Wi-Fi protocol and the numbers.
   the decode tasks' stacks in main SRAM (`MALLOC_CAP_DMA`): the S31 also
   hands out LP RAM as heap once main SRAM runs low, several times slower, so
   keep anything per-frame out of plain internal `malloc`. The decode and show
-  tasks take about 9 KB of internal RAM once the first stream starts (they
-  stay for good), and the second band's task 6 KB more once a two-band stream
+  tasks take about 11 KB of internal RAM from the first stream until they
+  retire, and the second band's task 6 KB more once a two-band stream
   first asks for it. The decoders' two small per-macroblock blocks go in main
   SRAM only while 32 KB stays free past them, else PSRAM (no measurable cost:
   30.7 ms for a small UI P frame either way). Each stream logs `memory
   decoding` and `memory after the stream` on `muse_video` (free, largest,
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
+  An H.264 stream's memory is checked from its own sequence parameter sets,
+  each band's, before the decoders see them (`muse_video_admit.h`): the
+  first keyframe admits it, and a later set asking for more is counted too.
+  Decoders that don't fit in free PSRAM with 512 KB to spare
+  (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
+  reordering), more than 4 reference frames, or a decoder that can't take its
+  pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
+  with a reason (`tests/test_video_admit.py`).
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to
@@ -2976,6 +3006,15 @@ For app authoring and the guide to send Muse, see
   stock panic handler, so it is unavailable with
   `CONFIG_ESP_PANIC_HANDLER_IRAM`. A BLE-only gadget sends it over the device
   session, under the same rule: after the VM confirmed its registration.
+- The support log (`main/diagnostic_log.c`) and the Nordic UART log mirror
+  take their lines from one ESP log hook, `components/log_tee`: it formats
+  each line once, into a buffer of its own, and hands it to them. A log line
+  costs the task that logs it about 0.9 KB of stack on an S3 (ESP-IDF's
+  formatting), where each mirror's own copy used to make it 1.6 KB. A new log
+  mirror adds a `log_tee_sink_t` rather than a hook of its own, and never
+  formats a line into a buffer on the caller's stack. (The cable mirror's
+  session and the power-test image still take the console over with their
+  own hook while they run.)
 - The BLE gadget profiles (every overlay that turns on
   `CONFIG_MUSE_GADGET_BLE_AUDIO`: the `-gadget` overlays, the C6's BLE-only
   one, `sdkconfig.muse-video-ble`) share three settings other boards don't
@@ -3022,6 +3061,11 @@ For app authoring and the guide to send Muse, see
   connect. If you need one, select the full bundle in menuconfig
   (Component config > mbedTLS > Certificates > Certificate Bundle
   Configuration).
+- Downloads from a URL are HTTPS only. `display.draw_url` and Wi-Fi OTA
+  refuse a URL that isn't `https://`, and a redirect that leaves https, before
+  reading any of the file (`image_fetch.c`, `ota.c`; OTA reports REFUSED and
+  logs why on `link.ota`). ESP-IDF v6.0.3's HTTP client refuses such a
+  redirect before following it, and Wi-Fi OTA builds require that.
 - Edit per-build settings with `idf.py -B <dir> menuconfig` (under "ESP32
   Device SDK"). Don't commit a generated `sdkconfig`: it's gitignored for a reason.
 - The e-ink UI's task stack (`muse_eink`) must be in internal RAM: Settings'
@@ -3071,7 +3115,7 @@ For app authoring and the guide to send Muse, see
   (`devices/sdkconfig.muse-m5stack-stopwatch-video-ble`: `swdraw` 3 KB,
   1.7 KB used at worst, and `CONFIG_MUSE_STACKS_IN_PSRAM`, which the
   StopWatch's PSRAM code and data allow). Without them it idles at 18.6 KB of
-  internal RAM free, largest block 7.9 KB, under the ~9 KB the video
+  internal RAM free, largest block 7.9 KB, under the ~11 KB the video
   tasks take. `tests/test_muse_stack.py` holds the floor for both video
   builds (draw threads ≤ 3 KB, app stacks in PSRAM), so it can't regress
   silently.
@@ -3403,6 +3447,21 @@ Users never see the name Hatch.
 
 Where the ESP32 firmware adds to or departs from the common gadget behavior:
 
+- **A peer resizing a connection under queued output:** lwIP sizes a new
+  segment with `MIN(pcb->mss, snd_wnd_max / 2)`, never rebuilds what is
+  queued, and asserts in `tcp_write()` (`mss_local is too small`) when the
+  queued tail no longer fits; with assertions on, as ESP-IDF ships them, the
+  chip reboots. The peer controls both inputs: the maximum-segment-size
+  option, which lwIP's parser takes from any segment and not only a SYN
+  (`core/tcp_in.c`, `tcp_parseopt`), and the advertised window, where a
+  handshake with no window at all is followed by a small one.
+  `main/lwip_hooks/tcp_resize_guard.h` refuses the first and ignores the
+  second, before lwIP reads either; ESP-IDF compiles the hooks in
+  `main/lwip_hooks/gadget_hooks.h` into lwIP itself
+  (`ESP_IDF_LWIP_HOOK_FILENAME`, `main/CMakeLists.txt`), and
+  `tests/test_lwip_tcp_options.py` runs the exact ESP-IDF lwIP on the host to
+  check them. Drop the hook once lwIP keeps that assertion's invariant
+  itself.
 - **Barge-in pause lapse:** the reply muted at a talk press's touch-down
   resumes on a tap and ends at the turn's claim; a pause that neither ends
   (a press the voice task never decided) lapses after 1.5 s

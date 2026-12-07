@@ -125,7 +125,7 @@ static atomic_bool s_ota_pending_verify;
 static atomic_bool s_link_wifi_left;
 static char g_status[48];
 
-static bool operation_gate_take(TickType_t wait, const char *op) { (void)wait; (void)op; ev("gate"); return true; }
+static bool provision_gate_take(void) { ev("gate"); return true; }
 static void operation_gate_give(void) { ev("ungate"); }
 static bool link_pairing_provisioning_session_valid(uint32_t g) { return g != 0; }
 static bool require_provisioning_pairing_session(uint32_t g) { return g != 0; }

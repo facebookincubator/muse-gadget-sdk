@@ -1137,12 +1137,15 @@ char *link_pairing_encrypt_json(const char *plain_json, uint32_t generation,
     return encrypt_json_for_session(plain_json, generation, record_generation);
 }
 
-// Apps read only type and status, so versions that predate sdk_token ignore it.
-static char *status_plain_json(const char *status) {
+// Apps read only type and status, so versions that predate sdk_token or reason
+// ignore them. reason: why (wifi_failed's), or NULL / "" for none.
+static char *status_plain_json(const char *status, const char *reason) {
     cJSON *plain = cJSON_CreateObject();
     if (!plain) return NULL;
     cJSON_AddStringToObject(plain, "type", "status");
     cJSON_AddStringToObject(plain, "status", status);
+    // Out of memory for it: the status alone still tells the app.
+    if (reason && *reason) cJSON_AddStringToObject(plain, "reason", reason);
     if (s_sdk_token && strcmp(status, "pairing_confirmed") == 0
         && !cJSON_AddStringToObject(plain, "sdk_token", s_sdk_token)) {
         cJSON_Delete(plain);
@@ -1157,11 +1160,11 @@ static char *status_plain_json(const char *status) {
     return plain_json;
 }
 
-char *link_pairing_encrypt_status(const char *status, uint32_t generation,
+char *link_pairing_encrypt_status(const char *status, const char *reason, uint32_t generation,
                                   uint32_t *record_generation) {
     if (record_generation) *record_generation = 0;
     if (!status) return NULL;
-    char *plain_json = status_plain_json(status);
+    char *plain_json = status_plain_json(status, reason);
     if (!plain_json) return NULL;
 
     char *envelope = encrypt_json_for_session(plain_json, generation, record_generation);

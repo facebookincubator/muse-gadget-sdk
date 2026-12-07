@@ -35,7 +35,8 @@ APPS = ROOT / "components/muse_apps/sdk"
 COMPONENT = ROOT / "components/muse_apps"
 EXAMPLES = ["components/muse_apps/sdk/examples/hello.c", "components/muse_apps/sdk/examples/stopwatch.c", "components/muse_apps/sdk/examples/chat.c", "components/muse_apps/sdk/examples/dashboard.c",
             "components/muse_apps/sdk/examples/canvas_effects.c", "components/muse_apps/sdk/examples/timer.c",
-            "components/muse_apps/sdk/examples/orientation_test.c"]
+            "components/muse_apps/sdk/examples/orientation_test.c",
+            "components/muse_apps/sdk/examples/capacitive_touch_test.c"]
 
 
 def read(path):
@@ -355,8 +356,8 @@ class WasmAppsTest(unittest.TestCase):
     def test_an_unpairing_s_wipe_survives_a_restart(self):
         store = read("components/muse_apps/muse_apps_store.c")
         forget = function(store, "bool muse_apps_store_forget_all(")
-        self.assertLess(forget.index("forget_mark(true);"), forget.index("xQueueSend("))
-        self.assertIn("forget_mark(false);", function(store, "static bool forget_if_asked("))
+        self.assertLess(forget.index("forget_mark(true, no_room);"), forget.index("xQueueSend("))
+        self.assertIn("forget_mark(false, NULL);", function(store, "static bool forget_if_asked("))
         task = function(store, "static void store_task(")
         self.assertLess(task.index("if (forget_marked()) {"), task.index("for (st_req_t r;;)"))
         self.assertIn("nvs_flash", read("components/muse_apps/CMakeLists.txt"))
@@ -383,7 +384,7 @@ class WasmAppsTest(unittest.TestCase):
         forget = function(read("components/muse_apps/muse_apps_store.c"), "static bool forget_if_asked(")
         self.assertIn("(s_files && !muse_apps_flash_wipe(FILES_ROOT)) || unmounted(LABEL, s_persistent) ||", forget)
         self.assertIn("unmounted(FILES_LABEL, s_files)", forget)
-        self.assertLess(forget.index("!muse_apps_flash_wipe(FILES_ROOT)"), forget.index("forget_mark(false);"))
+        self.assertLess(forget.index("!muse_apps_flash_wipe(FILES_ROOT)"), forget.index("forget_mark(false, NULL);"))
 
     def test_the_store_waits_for_nvs_and_its_wipe_before_files_are_read(self):
         """The store starts before the firmware initializes NVS: an unpairing's
@@ -423,7 +424,7 @@ class WasmAppsTest(unittest.TestCase):
                                                                  "static bool forget_if_asked("))
 
     def test_a_vertical_slider_with_no_track_takes_no_drag(self):
-        """LVGL 9.5 divides by a vertical slider's height less its top and bottom padding."""
+        """LVGL 9.5 and 9.6 divide by a vertical slider's height less its top and bottom padding."""
         ui = read("components/muse_apps/muse_apps_ui.c")
         guard = function(ui, "static void slider_guard(")
         for code in ("LV_EVENT_PRESSING", "LV_EVENT_RELEASED", "LV_EVENT_PRESS_LOST"):

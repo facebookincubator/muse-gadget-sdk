@@ -140,9 +140,13 @@ static bool pressed_again(TickType_t wait) {
 }
 
 // Stream the microphone into the turn until release (plus a tail) or the
-// limit. Returns the number of samples, 0 if the capture failed.
-static size_t record(void) {
+// limit. Returns the number of samples, 0 if the capture failed; *held gets
+// those captured up to the release (the tail after it doesn't count toward
+// the minimum, as in mg_turn), and *released whether the release came.
+static size_t record(size_t *held, bool *released) {
     static int16_t chunk[CAPTURE_CHUNK];
+    *held = 0;
+    *released = false;
     if (voice_board_mic_start() != ESP_OK) return 0;
     size_t samples = 0;
     int64_t stop_at = 0;
@@ -158,9 +162,11 @@ static size_t record(void) {
         if (!got || voice_board_muted()) break;
         muse_hatch_turn_audio(chunk, got);
         samples += got;
+        if (!stop_at) *held += got;
         led_status_set_level(peak / 12000.0f);
     }
     voice_board_mic_stop();
+    *released = stop_at != 0;
     if (samples >= CAPTURE_MAX) ESP_LOGI(TAG, "capture limit reached");
     return samples;
 }
@@ -499,7 +505,9 @@ static bool run_turn(void) {
     led_status_set_level(0);
     led_status_set_voice(LED_VOICE_LISTENING);
     muse_hatch_turn_begin();
-    size_t samples = record();
+    size_t held;
+    bool released;
+    size_t samples = record(&held, &released);
     if (voice_board_muted()) {
         // Muted during the press: the turn ends unsent, no call.
         muse_hatch_turn_cancel();
@@ -507,9 +515,10 @@ static bool run_turn(void) {
         led_status_set_voice(LED_VOICE_IDLE);
         return false;
     }
-    if (samples < VOICE_MIC_RATE * CAPTURE_MIN_MS / 1000) {
+    if (held < VOICE_MIC_RATE * CAPTURE_MIN_MS / 1000) {
         muse_hatch_turn_cancel();
-        if (!samples) return fail("microphone unavailable");
+        // A capture cut short while the button is still down is no tap.
+        if (!samples || !released) return fail("microphone unavailable");
 #if CONFIG_MUSE_REALTIME_VOICE
         // A tap: a call, beside holding for a note.
         if (muse_voice_call_ready()) {

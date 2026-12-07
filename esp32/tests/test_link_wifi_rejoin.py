@@ -58,6 +58,7 @@ class LinkWifiRejoinTest(unittest.TestCase):
             source.write_text("""
 #include <stdatomic.h>
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -71,6 +72,7 @@ enum { LED_STATE_WIFI_CONNECTED = 1, LED_STATE_ERROR = 2 };
 static int64_t now_us;
 static bool connected, setup_complete = true, gate_free = true;
 static int joins, led, persisted;
+static atomic_bool s_background_join;   /* app.c: setup may cancel the rejoin that holds the gate */
 static app_wifi_join_t next_result = APP_WIFI_NOT_NEARBY;
 static char status[32], wifi[33];
 static int64_t esp_timer_get_time(void) { return now_us; }
@@ -83,6 +85,7 @@ static void operation_gate_give(void) {}
 static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode, bool show,
                                            char *joined) {
     assert(timeout_ms > 0 && mode == JOIN_ANY && show);
+    assert(atomic_load(&s_background_join));
     joins++;
     snprintf(joined, WIFI_KNOWN_SSID_MAX + 1, "%s", next_result == APP_WIFI_JOINED ? "home" : "");
     if (next_result == APP_WIFI_JOINED) connected = true;
@@ -93,7 +96,11 @@ static void ui_set_status(const char *s) { snprintf(status, sizeof(status), "%s"
 static void led_status_set_state(int s) { led = s; }
 static void persist_connected_wifi_channel(void) { persisted++; }
 """ + defines + "\n" + function + """
-static void tick(int64_t seconds) { now_us += seconds * 1000000LL; link_keep_wifi(); }
+static void tick(int64_t seconds) {
+    now_us += seconds * 1000000LL;
+    link_keep_wifi();
+    assert(!atomic_load(&s_background_join));
+}
 int main(void) {
     /* Unpaired: Wi-Fi is the phone's to set up. */
     setup_complete = false;

@@ -75,6 +75,7 @@ that the physical gadget lacks a screen or sensors.
 | `examples/dashboard.c` (3 KB) | The battery, a motion chart from the accelerometer, a soil probe if there is one, Muse's latest reply, and a count kept between runs |
 | `examples/canvas_effects.c` | Canvas cards with rounded borders, gradients and shadows, reusing a shared style |
 | `examples/orientation_test.c` | Roll, pitch and yaw from the `orientation` device, the held pose from `accel` events, and the sample rate received |
+| `examples/capacitive_touch_test.c` | The `capacitive_touch` device: the live slider position from pad A (0 %) to pad B (100 %), and each pad press, release and swipe as it arrives |
 
 ### Timer
 

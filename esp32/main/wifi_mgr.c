@@ -42,6 +42,7 @@ static const char *TAG = "link.wifi";
 #define BIT_CONNECTED   BIT0
 #define BIT_FAIL        BIT1
 #define BIT_GOT_IP      BIT2
+#define BIT_CANCEL      BIT3    // wifi_mgr_cancel_join()
 
 #define MAX_CACHED_SCANS 25
 // Raw per-BSSID records to pull before collapsing to one entry per SSID.
@@ -60,9 +61,17 @@ static portMUX_TYPE s_join_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_join_ssid[33];
 static bool s_keep_connected = false;    // true once we've ever had a successful association
 static atomic_bool s_connect_pending = ATOMIC_VAR_INIT(false);
+// wifi_mgr_scan() is inside the driver's blocking scan (wifi_mgr_cancel_join()).
+static atomic_bool s_scanning = ATOMIC_VAR_INIT(false);
 // Not joined or joining: nothing for wifi_mgr_connect() to tear down first.
 static atomic_bool s_sta_idle = ATOMIC_VAR_INIT(true);
 static int s_retry = 0;
+// The join wifi_mgr_connect() is making: the most telling reason the driver
+// gave for a failed attempt (join_failure_t), and whether it is associated.
+static atomic_int s_join_failure = ATOMIC_VAR_INIT(0);
+static atomic_bool s_join_associated = ATOMIC_VAR_INIT(false);
+// Why the last wifi_mgr_connect() failed (wifi_mgr_last_join_failure()).
+static const char *s_last_join_failure = "";
 static int s_reconnect_backoff_ms = 1000;  // grows on consecutive failures
 // Connectivity history: record only IP-up/down transitions, not every retry.
 static bool s_has_ip = false;
@@ -272,10 +281,65 @@ static bool unpin_bssid(uint8_t reason) {
     return true;
 }
 
+// What a failed attempt's disconnect reason tells the person setting the
+// device up, the more telling the higher: over a join's retries the highest
+// stays (a wrong password can also end one attempt as "not found").
+typedef enum {
+    JOIN_FAILURE_UNKNOWN = 0,     // no attempt has ended: nothing heard back
+    JOIN_FAILURE_UNEXPLAINED,     // one ended for a reason that says none of the below
+    JOIN_FAILURE_NOT_FOUND,
+    JOIN_FAILURE_UNSUPPORTED_SECURITY,
+    JOIN_FAILURE_WRONG_PASSWORD,
+} join_failure_t;
+
+static join_failure_t join_failure_of(uint8_t reason) {
+    switch (reason) {
+    case WIFI_REASON_NO_AP_FOUND:
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+        return JOIN_FAILURE_NOT_FOUND;
+    // The network is there, but not with security this join can use: a
+    // password for an open network or none for a secured one, or a mode the
+    // chip doesn't speak.
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+        return JOIN_FAILURE_UNSUPPORTED_SECURITY;
+    // How the driver reports a wrong password (WPA2: the handshake times
+    // out; WPA3: authentication fails). A very weak signal can end the same
+    // way.
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+        return JOIN_FAILURE_WRONG_PASSWORD;
+    default:
+        return JOIN_FAILURE_UNEXPLAINED;
+    }
+}
+
+// The failed join's reason for setup's wifi_failed status (wifi_mgr.h).
+// waited_out: the join ran out of time rather than giving up.
+static const char *join_failure_name(bool waited_out) {
+    switch ((join_failure_t)atomic_load(&s_join_failure)) {
+    case JOIN_FAILURE_NOT_FOUND: return "not_found";
+    case JOIN_FAILURE_UNSUPPORTED_SECURITY: return "unsupported_security";
+    case JOIN_FAILURE_WRONG_PASSWORD: return "wrong_password";
+    default: break;
+    }
+    if (!waited_out) return "";
+    if (atomic_load(&s_join_associated)) return "no_ip";
+    return atomic_load(&s_join_failure) == JOIN_FAILURE_UNKNOWN ? "timeout" : "";
+}
+
 static void event_handler(void *arg, esp_event_base_t base,
                           int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         // Don't auto-connect — wait for explicit wifi_mgr_connect() call.
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        if (s_connecting) {
+            // Joined: the network is there and took the password, whatever an
+            // earlier attempt's reason said.
+            atomic_store(&s_join_failure, (int)JOIN_FAILURE_UNKNOWN);
+            atomic_store(&s_join_associated, true);
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *ev =
             (const wifi_event_sta_disconnected_t *)data;
@@ -298,6 +362,11 @@ static void event_handler(void *arg, esp_event_base_t base,
 
         bool floor_dropped = event && drop_rssi_floor(event->reason);
         if (s_connecting) {
+            atomic_store(&s_join_associated, false);
+            // Not when the firmware's own RSSI floor ended a fast scan: that
+            // says nothing about the network, and a full scan follows.
+            int failure = event && !floor_dropped ? (int)join_failure_of(event->reason) : 0;
+            if (failure > atomic_load(&s_join_failure)) atomic_store(&s_join_failure, failure);
             // Initial connect: retry up to MAX_INITIAL_RETRY, then fail.
             // Dropping the RSSI floor starts a fresh scan, not a retry.
             if (floor_dropped) {
@@ -388,6 +457,8 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     TickType_t started = xTaskGetTickCount();
     TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
     bool connected = false;
+    bool waited_out = false;
+    bool cancelled = false;   // by wifi_mgr_cancel_join(): no failure to report
 
     // Connect owns the radio. If an optional refresh scan is active, abort it
     // and wait for the scan task to release the shared operation mutex.
@@ -403,6 +474,7 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
             scan_cancelled = true;
         }
         if (xTaskGetTickCount() - started >= timeout_ticks) {
+            s_last_join_failure = "";
             ESP_LOGW(TAG, "wifi connect timed out waiting for radio");
             atomic_store_explicit(&s_connect_pending, false,
                                   memory_order_release);
@@ -491,12 +563,14 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     network_proxy_wipe(&proxy, sizeof(proxy));
 
     s_retry = 0;
+    atomic_store(&s_join_failure, (int)JOIN_FAILURE_UNKNOWN);
+    atomic_store(&s_join_associated, false);
     s_connecting = true;
     portENTER_CRITICAL(&s_join_lock);
     strlcpy(s_join_ssid, ssid, sizeof(s_join_ssid));
     portEXIT_CRITICAL(&s_join_lock);
     s_reconnect_backoff_ms = RECONNECT_BACKOFF_MIN_MS;
-    xEventGroupClearBits(s_events, BIT_CONNECTED | BIT_FAIL | BIT_GOT_IP);
+    xEventGroupClearBits(s_events, BIT_CONNECTED | BIT_FAIL | BIT_GOT_IP | BIT_CANCEL);
 
     // esp_wifi_set_config returns ESP_ERR_WIFI_STATE while the STA is still
     // tearing down a prior association; poll briefly instead of failing the
@@ -522,10 +596,19 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
     TickType_t remaining = elapsed < timeout_ticks
                            ? timeout_ticks - elapsed : 0;
     EventBits_t bits = xEventGroupWaitBits(
-        s_events, BIT_GOT_IP | BIT_FAIL,
+        s_events, BIT_GOT_IP | BIT_FAIL | BIT_CANCEL,
         pdFALSE, pdFALSE, remaining);
     connected = (bits & BIT_GOT_IP) != 0;
-    if (!connected && have_bssid) {
+    waited_out = (bits & (BIT_GOT_IP | BIT_FAIL)) == 0;
+    if (!connected && (bits & BIT_CANCEL)) {
+        // Cancelled: stop the driver's attempt too, so its late disconnect
+        // isn't counted against whatever joins next. Not a retry of this one.
+        s_connecting = false;
+        esp_wifi_disconnect();
+        cancelled = true;
+    }
+    // A cancelled attempt says nothing about the cached BSSID: keep it.
+    if (!connected && have_bssid && !cancelled) {
         // Cached BSSID didn't work — invalidate so next attempt does a full
         // scan (AP may have changed channel or gone away).
         portENTER_CRITICAL(&s_bssid_lock);
@@ -535,6 +618,10 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
 
 done:
     s_connecting = false;          // initial-attempt window is over
+    s_last_join_failure = connected || cancelled ? "" : join_failure_name(waited_out);
+    if (!connected && *s_last_join_failure) {
+        ESP_LOGW(TAG, "join failed: %s", s_last_join_failure);
+    }
     portENTER_CRITICAL(&s_join_lock);
     s_join_ssid[0] = '\0';
     portEXIT_CRITICAL(&s_join_lock);
@@ -566,12 +653,24 @@ bool wifi_mgr_get_connected_channel(uint8_t *channel) {
     return true;
 }
 
+void wifi_mgr_cancel_join(void) {
+    if (!s_inited) return;
+    // Unconditionally: a connect clears the bit as it starts, so one set
+    // early is only lost, and the caller asks again.
+    xEventGroupSetBits(s_events, BIT_CANCEL);
+    if (atomic_load(&s_scanning)) esp_wifi_scan_stop();
+}
+
 void wifi_mgr_disconnect(void) {
     if (!s_inited) return;
     s_keep_connected = false;      // suppress auto-reconnect
     if (s_reconnect_timer) xTimerStop(s_reconnect_timer, 0);
     esp_wifi_disconnect();
     xEventGroupClearBits(s_events, BIT_CONNECTED | BIT_GOT_IP);
+}
+
+const char *wifi_mgr_last_join_failure(void) {
+    return s_last_join_failure;
 }
 
 bool wifi_mgr_joining(char *ssid, size_t cap) {
@@ -630,7 +729,9 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
         ESP_LOGI(TAG, "starting wifi scan (country=%s ch=%d-%d%s)...",
                  cc.cc, cc.schan, cc.schan + cc.nchan - 1, which);
     }
+    atomic_store(&s_scanning, true);
     esp_err_t err = esp_wifi_scan_start(&sc, true);
+    atomic_store(&s_scanning, false);
     if (atomic_load_explicit(&s_connect_pending, memory_order_acquire)) {
         ESP_LOGI(TAG, "scan cancelled for pending wifi connect");
         esp_wifi_clear_ap_list();
