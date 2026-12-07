@@ -25,6 +25,7 @@ typedef enum {
     OTA_RESULT_FAILED,    // download / verification / flash error
     OTA_RESULT_UNSUPPORTED, // this build takes no Wi-Fi OTA (ota_wifi_refused); nothing downloaded
     OTA_RESULT_REFUSED,   // the image isn't this board's (chip or board description); nothing written
+    OTA_RESULT_RESTARTING, // restarting to run the OTA first thing in the next boot (CONFIG_HOMEHUB_OTA_BOOT)
 } ota_result_t;
 
 typedef struct {
@@ -85,6 +86,28 @@ ota_owner_t ota_owner(void);
 // (its header and board description) are checked before esp_ota_begin and
 // the first write: another chip's or board's image is REFUSED.
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
+
+// For a product's remote update command (app_start_remote_ota). Rather than
+// downloading alongside the running session, keeps the request in RAM that
+// survives a restart, reports RESTARTING and restarts; the next boot runs it
+// from ota_boot_run() before anything else takes memory. That attempt has no
+// caller to report to: when it does not install, the next call reports its
+// outcome instead of restarting again. Runs in this session like ota_start()
+// while a restart could roll the running image back (PENDING_VERIFY, or
+// otadata that can't be read), while another update holds the updater, where
+// Wi-Fi OTA is refused, or for a URL of 1024 bytes or more.
+// Without CONFIG_HOMEHUB_OTA_BOOT, the same as ota_start().
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user);
+
+// Whether this is the boot ota_start_or_restart() restarted into.
+bool ota_boot_requested(void);
+
+// Takes that request, calls `join_network` and runs it, then restarts: from the
+// OTA task into the new image when it installs, or here after keeping the
+// outcome for the next ota_start_or_restart(). The request is consumed before
+// `join_network` runs, so a reset anywhere in this boot leaves the outcome
+// "did not finish" rather than running it again. Does not return on the device.
+void ota_boot_run(bool (*join_network)(void));
 
 // Before an update switches the boot partition, ota_start records the image it
 // installed (its partition and ELF SHA-256, in NVS), so the boot that follows

@@ -44,6 +44,13 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms);
 // calls this until it is. Does nothing when neither is running.
 void wifi_mgr_cancel_join(void);
 
+// Why the last wifi_mgr_connect() failed, as far as the driver said, for
+// setup's wifi_failed status (protocols/README.md): "not_found",
+// "wrong_password", "unsupported_security", "no_ip" (joined, but no address
+// in time) or "timeout" (nothing heard back in time); "" after a join that
+// worked, or when the driver's reason says none of these. A string literal.
+const char *wifi_mgr_last_join_failure(void);
+
 // Seed the last channel used by a provisioned SSID. Connect will scan this
 // channel first without pinning a BSSID, so mesh/router changes still fall
 // back through the driver's normal fast scan.
