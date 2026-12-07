@@ -28,6 +28,7 @@
 #define CONSOLE_BYTES (128 * 1024)
 
 static bool g_fail_heap;
+static bool g_fail_record_heap;
 static bool g_fail_mutex;
 static bool g_force_writer_contention;
 static bool g_clear_during_console;
@@ -43,6 +44,8 @@ static int g_install_count;
 static bool g_reenter_install;
 static bool g_nested_init_result;
 static unsigned char *g_ring_storage;
+static unsigned char *g_record_storage;
+static size_t g_record_size;
 static char g_console[CONSOLE_BYTES];
 static size_t g_console_len;
 
@@ -67,7 +70,14 @@ void *heap_caps_malloc(size_t size, int caps) {
     g_last_caps = caps;
     g_last_size = size;
     if (g_fail_heap) return NULL;
+    bool is_record = size < DIAGNOSTIC_LOG_CAPACITY_BYTES;
+    if (is_record && g_fail_record_heap) return NULL;
     void *allocation = malloc(size);
+    if (allocation && is_record) {
+        g_record_storage = allocation;
+        g_record_size = size;
+        memset(g_record_storage, 0xa5, size);
+    }
     if (allocation && size == DIAGNOSTIC_LOG_CAPACITY_BYTES) {
         g_ring_storage = allocation;
         memset(g_ring_storage, 0xa5, size);
@@ -186,6 +196,15 @@ static void test_init_failures_and_install_once(void) {
     check_uninitialized_clear();
 
     g_fail_heap = false;
+    g_fail_record_heap = true;
+    CHECK(!diagnostic_log_init(),
+          "initialization should fail without the line buffer");
+    CHECK(g_last_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+          "line buffer must request PSRAM-only capabilities: %d", g_last_caps);
+    CHECK(g_install_count == 0, "line buffer failure replaced the console sink");
+    check_uninitialized_clear();
+
+    g_fail_record_heap = false;
     g_fail_mutex = true;
     CHECK(!diagnostic_log_init(), "initialization should fail without mutex");
     CHECK(g_install_count == 0, "mutex failure replaced the console sink");
@@ -245,6 +264,24 @@ static void test_console_tee_and_normalized_capture(void) {
           "device-auth tag prefix admitted an unrelated logger");
     CHECK(strstr(g_console, "device_key.auth_extra: not allowlisted") != NULL,
           "excluded device-auth prefix did not reach console");
+    diagnostic_log_snapshot_free(&snapshot);
+}
+
+static void test_filtered_lines_do_not_take_the_lock(void) {
+    int takes = g_writer_take_count;
+    g_force_writer_contention = true;
+    emit_log("E (9) gdma: no free gdma channel\n");
+    emit_log("I (9) link.heartbeat: hb t=9s\n");
+    emit_log("no tag\n");
+    g_force_writer_contention = false;
+    CHECK(g_writer_take_count == takes, "a filtered line tried to take the lock");
+
+    // The longest prefix.
+    emit_log("\033[0;31mE (%s) device_key.attest: long prefix\n", "4294967295");
+    diagnostic_log_snapshot_t snapshot = take_snapshot();
+    CHECK(snapshot.dropped_lines == 0, "a filtered line was counted as dropped");
+    CHECK(strstr(snapshot.data, "device_key.attest: long prefix\n") != NULL,
+          "a line with a long prefix was not kept: %s", snapshot.data);
     diagnostic_log_snapshot_free(&snapshot);
 }
 
@@ -356,6 +393,10 @@ static void test_clear_resets_history_and_keeps_capture_active(void) {
     for (size_t i = 0; i < DIAGNOSTIC_LOG_CAPACITY_BYTES; i++) {
         CHECK(g_ring_storage[i] == 0, "clear retained ring byte at %zu", i);
     }
+    CHECK(g_record_storage != NULL, "no line buffer was allocated");
+    for (size_t i = 0; i < g_record_size; i++) {
+        CHECK(g_record_storage[i] == 0, "clear retained line byte at %zu", i);
+    }
     check_empty_snapshot();
 
     clear_console();
@@ -395,6 +436,7 @@ static void test_clear_discards_in_flight_capture(void) {
 int main(void) {
     test_init_failures_and_install_once();
     test_console_tee_and_normalized_capture();
+    test_filtered_lines_do_not_take_the_lock();
     test_nonblocking_drop_and_snapshot_allocation_failure();
     test_whole_line_wrap_and_long_line_marker();
     test_clear_resets_history_and_keeps_capture_active();

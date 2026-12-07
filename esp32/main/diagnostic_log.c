@@ -29,9 +29,11 @@
 #include "freertos/semphr.h"
 
 #define DIAGNOSTIC_LOG_RECORD_BYTES 512
+#define DIAGNOSTIC_LOG_PREFIX_BYTES 64
 #define DIAGNOSTIC_LOG_TRUNCATION_MARKER " [line truncated]"
 
 static char *s_ring = NULL;
+static char *s_record = NULL;  // guarded by s_lock
 static size_t s_head = 0;
 static size_t s_len = 0;
 static uint32_t s_overwritten_lines = 0;
@@ -127,9 +129,9 @@ static int diagnostic_log_vprintf(const char *format, va_list args) {
     uint_fast32_t generation = atomic_load_explicit(
         &s_generation, memory_order_acquire);
     va_list output_args;
-    va_list capture_args;
+    va_list prefix_args;
     va_copy(output_args, args);
-    va_copy(capture_args, args);
+    va_copy(prefix_args, args);
 
     vprintf_like_t output = atomic_load_explicit(
         &s_previous_vprintf, memory_order_acquire);
@@ -137,13 +139,11 @@ static int diagnostic_log_vprintf(const char *format, va_list args) {
     int output_result = output(format, output_args);
     va_end(output_args);
 
-    char record[DIAGNOSTIC_LOG_RECORD_BYTES];
-    int formatted_len = vsnprintf(record, sizeof(record), format, capture_args);
-    va_end(capture_args);
-    bool line_truncated = false;
-    size_t record_len = normalize_record(
-        record, formatted_len, &line_truncated);
-    if (record_len == 0 || !should_capture_record(record)) return output_result;
+    // Runs on the logging task's stack: format only enough to check the tag.
+    char prefix[DIAGNOSTIC_LOG_PREFIX_BYTES];
+    int prefix_len = vsnprintf(prefix, sizeof(prefix), format, prefix_args);
+    va_end(prefix_args);
+    if (prefix_len <= 0 || !should_capture_record(prefix)) return output_result;
 
     if (!s_lock || xSemaphoreTake(s_lock, 0) != pdTRUE) {
         atomic_fetch_add_explicit(
@@ -153,8 +153,16 @@ static int diagnostic_log_vprintf(const char *format, va_list args) {
     // A callback can be delayed in the console sink while setup is reset.
     // Only append records that began in the current capture generation.
     if (generation == atomic_load_explicit(&s_generation, memory_order_relaxed)) {
+        va_list capture_args;
+        va_copy(capture_args, args);
+        int formatted_len = vsnprintf(s_record, DIAGNOSTIC_LOG_RECORD_BYTES,
+                                      format, capture_args);
+        va_end(capture_args);
+        bool line_truncated = false;
+        size_t record_len = normalize_record(
+            s_record, formatted_len, &line_truncated);
         if (line_truncated) s_truncated_lines++;
-        append_record_locked(record, record_len);
+        append_record_locked(s_record, record_len);
     }
     xSemaphoreGive(s_lock);
     return output_result;
@@ -173,14 +181,23 @@ bool diagnostic_log_init(void) {
         atomic_flag_clear_explicit(&s_initializing, memory_order_release);
         return false;
     }
+    char *record = heap_caps_malloc(DIAGNOSTIC_LOG_RECORD_BYTES,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!record) {
+        free(ring);
+        atomic_flag_clear_explicit(&s_initializing, memory_order_release);
+        return false;
+    }
     SemaphoreHandle_t lock = xSemaphoreCreateMutex();
     if (!lock) {
+        free(record);
         free(ring);
         atomic_flag_clear_explicit(&s_initializing, memory_order_release);
         return false;
     }
 
     s_ring = ring;
+    s_record = record;
     s_head = 0;
     s_len = 0;
     s_overwritten_lines = 0;
@@ -208,6 +225,7 @@ void diagnostic_log_clear(void) {
 
     atomic_fetch_add_explicit(&s_generation, 1, memory_order_release);
     memset(s_ring, 0, DIAGNOSTIC_LOG_CAPACITY_BYTES);
+    memset(s_record, 0, DIAGNOSTIC_LOG_RECORD_BYTES);
     s_head = 0;
     s_len = 0;
     s_overwritten_lines = 0;

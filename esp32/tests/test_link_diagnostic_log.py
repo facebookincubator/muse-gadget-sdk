@@ -72,6 +72,38 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
             )
             self.assertEqual(ran.returncode, 0, msg=ran.stdout + ran.stderr)
 
+    def test_hook_takes_little_stack(self) -> None:
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            self.skipTest("C compiler not available")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compiled = subprocess.run(
+                [
+                    *cc,
+                    "-std=c11",
+                    "-D_GNU_SOURCE",
+                    "-DLINK_FAKE_CUSTOM_HEAP_CAPS=1",
+                    "-Werror",
+                    "-Wframe-larger-than=384",
+                    "-O2",
+                    "-I",
+                    str(ROOT / "tests" / "link_fakes"),
+                    "-I",
+                    str(ROOT / "main"),
+                    "-c",
+                    str(ROOT / "main" / "diagnostic_log.c"),
+                    "-o",
+                    str(Path(tmpdir) / "diagnostic_log.o"),
+                ],
+                cwd=ROOT,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            self.assertEqual(
+                compiled.returncode, 0, msg=compiled.stdout + compiled.stderr
+            )
+
     def test_all_link_log_tags_are_namespaced(self) -> None:
         tag_pattern = re.compile(
             r"static const char \*(?:TAG|HEARTBEAT_TAG) = \"([^\"]+)\";"
