@@ -253,6 +253,14 @@ bool ota_installed_by_vibe_mode(void) {
 #define OTA_CHUNK_BYTES            2048   // read and written at a time
 #define OTA_USER_AGENT_BYTES       64
 
+// ESP-IDF's HTTP client refuses a redirect from https to anything else before
+// following it (ESP_ERR_HTTP_REDIRECT_DOWNGRADE, v6.0.3). The download checks
+// each redirect itself first (open_following_redirects); an OTA build still
+// needs that ESP-IDF, as a second guard.
+#ifndef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+#error "Wi-Fi OTA needs an ESP-IDF whose HTTP client refuses redirects off https (v6.0.3 or later)"
+#endif
+
 // Every Wi-Fi OTA download is HTTPS, from the URL it's given through every
 // redirect.
 static bool is_https(const char *url) {
@@ -477,9 +485,7 @@ static esp_err_t open_following_redirects(ota_ctx_t *ctx, esp_http_client_handle
         // The 3xx's body, read with its headers, isn't the next response's
         // (ESP-IDF keeps it across a close).
         esp_http_client_clear_response_buffer(client);
-#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
         if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) ctx->left_https = true;
-#endif
         if (err == ESP_OK && !request_is_https(client)) ctx->left_https = true;
         if (ctx->left_https) return ESP_FAIL;
         if (err != ESP_OK) return err;

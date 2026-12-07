@@ -539,6 +539,7 @@ static void safe_display_off(void)
 static const muse_board_t s_board = {
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
     .name = "Espressif ESP-VoCat v1.2",
+    .pairing_on_screen = true,
     .app_touch_exit = true,
     .safe_key = safe_key,
     .poll_head_pads = poll_head_pads,

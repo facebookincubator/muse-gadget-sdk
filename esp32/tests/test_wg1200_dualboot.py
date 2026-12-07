@@ -117,7 +117,7 @@ if args[0] == os.environ.get("STUB_FAIL_ESPSECURE"):
     sys.exit("espsecure failed")
 if args[0] == "sign_data":
     with open(args[args.index("--output") + 1], "wb") as f:
-        f.write(b"signed")
+        f.write(b"\xa5" * int(os.environ["STUB_SIGNED_BYTES"], 0) if "STUB_SIGNED_BYTES" in os.environ else b"signed")
 """
 
 
@@ -261,6 +261,35 @@ exec "{real}" "$@"
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.calls("esptool"), [])
 
+    def test_an_image_bigger_than_ota_1_is_never_written(self) -> None:
+        image = self.build_dir / "muse-gadget.bin"
+        for size, fits in ((0x400000, True), (0x400001, False)):
+            with self.subTest(size=hex(size)):
+                self.log.write_text("")
+                image.write_bytes(b"\xa5" * size)
+                result = self.run_script("install", PORT)
+                if fits:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.writes()[0][-2:], ["0x820000", str(image)])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("ota_1", result.stderr)
+                    self.assertEqual(self.calls("esptool"), [])   # not even the unit's table is read
+
+    def test_the_signed_image_is_the_one_checked(self) -> None:
+        result = self.run_script("install", PORT, WXM_SIGNING_KEY=str(self.key), STUB_SIGNED_BYTES="0x400001")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([c[0] for c in self.calls("espsecure")], ["sign_data", "verify_signature"])
+        self.assertIn("muse-gadget-signed.bin", result.stderr)
+        self.assertEqual(self.calls("esptool"), [])
+
+    def test_a_table_bigger_than_its_sector_is_never_written(self) -> None:
+        # The entries match, so only the file's length gives it away.
+        (self.build_dir / "partition_table/partition-table.bin").write_bytes(partition_table(DUAL_BOOT) + b"\xa5")
+        result = self.run_script("install", PORT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("partition table", result.stderr)
+        self.assertEqual(self.calls("esptool"), [])
 
     def test_nothing_is_written_to_a_board_without_a_wg1200_table(self) -> None:
         stock = partition_table(STOCK)

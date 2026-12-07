@@ -19,8 +19,8 @@ import test from "node:test";
 const { installFlasherHooks } = await import(new URL("../flasher-hooks.js", import.meta.url));
 const MB = 1024 * 1024;
 
-function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0 } = {}) {
-  const calls = { reads: 0, erases: [], writes: [], installed: [] };
+function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true } = {}) {
+  const calls = { reads: 0, erases: [], writes: [], installed: [], erasing: 0 };
   const port = {};
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
@@ -28,8 +28,9 @@ function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0 } = {}) {
   });
   globalThis.window = {};
   installFlasherHooks({
-    getSelection: () => ({ usb: null, minFlashBytes }),
+    getSelection: () => ({ usb: null, minFlashBytes, erase }),
     onInstalled: (installedPort) => calls.installed.push(installedPort),
+    onErase: () => calls.erasing++,
   });
   const loader = {
     DETECTED_FLASH_SIZES: { 0x14: "1MB" },
@@ -117,4 +118,65 @@ test("a build without a minimum capacity needs no chip ID read", async () => {
   assert.equal(calls.reads, 0);
   assert.equal(calls.erases.length, 1);
   assert.equal(calls.writes.length, 1);
+});
+
+test("a board that is never erased skips the erase and is still written", async () => {
+  const { calls, loader } = fixture({ size: 4 * MB, erase: false });
+  await loader.eraseFlash();
+  await loader.writeFlash({ fileArray: [] });
+  assert.deepEqual(calls.erases, []);
+  assert.equal(calls.erasing, 0, "the page isn't told the gadget was erased");
+  assert.equal(calls.writes.length, 1);
+});
+
+// ESP Web Tools 10.4.0's install dialog, as far as the erase goes: a first
+// install asks whether to erase when the manifest's new_install_prompt_erase
+// is true and erases without asking when it's false; the erase question's
+// Next and "Erase User Data" call _startInstall(erase). Lit's @state() keeps
+// _state's accessor on the prototype.
+async function dialogFixture(erase) {
+  class Dialog {
+    constructor() {
+      this.states = [];
+      this._manifest = { new_install_prompt_erase: true };
+    }
+    clickInstall() {
+      if (this._manifest.new_install_prompt_erase) this._state = "ASK_ERASE";
+      else this._startInstall(true);
+    }
+    _startInstall(eraseIt) {
+      this._state = "INSTALL";
+      this._installErase = eraseIt;
+    }
+  }
+  Object.defineProperty(Dialog.prototype, "_state", {
+    configurable: true,
+    get() { return this.state; },
+    set(value) { this.state = value; this.states.push(value); },
+  });
+  globalThis.customElements = { whenDefined: async () => {}, get: () => Dialog };
+  try {
+    fixture({ erase });
+  } finally {
+    delete globalThis.customElements;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));   // the patch runs once the element is defined
+  return new Dialog();
+}
+
+test("the installer never asks about or starts an erase on a board that is never erased", async () => {
+  const dialog = await dialogFixture(false);
+  dialog.clickInstall();
+  assert.deepEqual(dialog.states, ["INSTALL"]);
+  assert.equal(dialog._installErase, false);
+  dialog._startInstall(true);   // "Erase User Data", or the question's Next with Erase ticked
+  assert.equal(dialog._installErase, false);
+});
+
+test("other boards keep the erase question and its answer", async () => {
+  const dialog = await dialogFixture(true);
+  dialog.clickInstall();
+  assert.deepEqual(dialog.states, ["ASK_ERASE"]);
+  dialog._startInstall(true);
+  assert.equal(dialog._installErase, true);
 });

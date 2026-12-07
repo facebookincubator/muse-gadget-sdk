@@ -96,7 +96,9 @@ first write, every `wg1200_dualboot.sh` command that writes reads the unit's
 partition table at `0x00C000` and stops unless it is the stock table above
 (without `muse_nvs`) or the dual-boot one (`boot-muse`: only the dual-boot
 one): other ESP32-S3 boards share the WG1200's USB IDs. `install` also checks
-that the table it writes is the dual-boot one. With more than one board
+that the table it writes is the dual-boot one, and before esptool runs, that
+the image it writes (signed, if signing) fits `ota_1`'s 4 MB and the table its
+4 KB sector: either one longer would run into `nvs_key` or `esp_secure_cert`. With more than one board
 attached that could be the WG1200, pass its port or USB serial number
 (`tools/muse/board.sh flash wg1200 PORT`).
 
@@ -107,8 +109,7 @@ attached that could be the WG1200, pass its port or USB serial number
 - Retail WG1200 units enforce RSA-3072 Secure Boot V2 (eFuse) and boot only
   app images signed with WeatherXM's production key, which is not published.
   An unsigned or self-signed build of this source does not boot on them.
-- WeatherXM distributes its own signed firmware through its flasher at
-  [muse.weatherxm.com](https://muse.weatherxm.com/).
+- WeatherXM distributes its own signed firmware.
 - Unfused development units boot an unsigned build. On a unit fused with your
   own key, `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`
   signs the image before writing it.

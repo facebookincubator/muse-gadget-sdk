@@ -103,6 +103,7 @@ static bool s_muted;
 static bool s_read_muted;   /* the switch was on when the last capture finished */
 static int s_reads, s_mute_on_read = -1, s_mute_after_read = -1;
 static int s_release_on_read = -1;   /* the button is let go while this chunk is captured (the button task's call) */
+static int s_fail_on_read = -1;      /* this chunk's read fails (the I2S read times out) */
 static bool on_press(bool pressed);
 static char s_seq[512];               /* D down, U up, B begin, A audio, E end: what the client side saw, in order */
 static void seq(char c) { size_t n = strlen(s_seq); if (n + 1 < sizeof(s_seq)) { s_seq[n] = c; s_seq[n + 1] = 0; } }
@@ -114,6 +115,10 @@ size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak)
 {
     s_now += 20000;   /* the read blocks for the chunk */
     s_reads++;
+    if (s_reads == s_fail_on_read) {
+        *peak = 0;
+        return 0;
+    }
     if (s_reads == s_mute_on_read) {
         s_muted = true;   /* the switch goes on while this chunk is captured */
     }
@@ -174,7 +179,15 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 }
 void muse_hatch_turn_end(void) { s_turn_ends++; }
 void muse_hatch_turn_cancel(void) { s_turn_cancels++; }
-muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap) { (void)text; (void)cap; return MUSE_HATCH_EV_NONE; }
+/* A sent turn's reply is done at once (no audio). */
+muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+{
+    if (!s_turn_ends || !cap) return MUSE_HATCH_EV_NONE;
+    static int done;
+    if (done++) return MUSE_HATCH_EV_NONE;
+    text[0] = '\0';
+    return MUSE_HATCH_EV_DONE;
+}
 size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms) { (void)pcm; (void)frames; (void)wait_ms; return 0; }
 
 bool muse_voice_call_ready(void) { return true; }
@@ -278,6 +291,34 @@ int main(int argc, char **argv)
     } else if (which == 1) {
         /* ...or right after a check: the chunk captured before it may go, the next may not. */
         s_mute_after_read = 5;
+    } else if (which == 14 || which == 15) {
+        /* A Wi-Fi press: only the audio up to the release counts toward the 300 ms minimum, not the
+         * 250 ms tail. 14, let go at the 14th chunk (280 ms): a tap, so a live call and no note; 15,
+         * let go at the 25th chunk (500 ms): a note. The switch goes on at the 60th capture, past
+         * either capture, to hang up a call. */
+        s_release_on_read = which == 14 ? 14 : 25;
+        s_mute_on_read = 60;
+        atomic_store(&s_ready, true);
+        assert(on_press(true));
+        assert(!run_turn());
+        if (which == 14) {
+            assert(s_call_starts == 1 && s_end_calls == 1 && s_turn_cancels == 1 && !s_turn_ends);
+        } else {
+            assert(!s_call_starts && s_turn_ends == 1 && !s_turn_cancels);
+        }
+        printf("ok %s\n", which == 14 ? "280 ms + tail: a call" : "500 ms: a note");
+        return 0;
+    } else if (which == 16) {
+        /* A Wi-Fi press whose 5th read fails while the button is still down: a failed turn, not a
+         * tap, so no call and no note. */
+        s_fail_on_read = 5;
+        s_mute_on_read = 60;
+        atomic_store(&s_ready, true);
+        assert(on_press(true));
+        assert(!run_turn());
+        assert(!s_call_starts && !s_turn_ends && s_turn_cancels == 1 && s_led_voice == LED_VOICE_ERROR);
+        printf("ok a failed capture is no tap\n");
+        return 0;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     } else if (which >= 2 && which <= 4) {
         /* A press, released at once (a tap), routed as the policy says: to the
