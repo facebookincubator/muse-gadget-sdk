@@ -130,6 +130,8 @@ void muse_ui_notify_hide(void);
 void muse_ui_request_snapshot(void);
 /* The update card asks for its confirm press and is on show (muse_local_press_set_shown). Any task. */
 bool muse_ui_update_prompt_shown(void);
+/* A card that asks for a press or a code is up: pairing, an update, or the passcode keypad. Any task. */
+bool muse_ui_card_shown(void);
 #if CONFIG_LV_USE_SNAPSHOT
 /* Bench-only, from any task: select the touch tile without pretending a/s
  * are touch-menu navigation. No effect on non-touch boards. */

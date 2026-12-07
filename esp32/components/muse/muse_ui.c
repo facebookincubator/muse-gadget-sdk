@@ -433,12 +433,15 @@ static bool touch_confirms(void)
 #endif
 }
 
+static atomic_bool s_card_shown;   /* sync_card's last answer, for other tasks (muse_ui_card_shown) */
+
 /* A card that asks for a press or a code is up: the pairing confirm, the update prompt, the re-setup prompt (all on
  * s_pair) or a passcode keypad. Nothing of a Live call's subtitles or its controls draws over one, so no caption
  * can lie over a Confirm (muse_subs_card, muse_call_card). LVGL's task: every frame, and as s_pair changes. */
 static void sync_card(void)
 {
     bool card = (s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) || muse_passcode_ui_covering();
+    atomic_store(&s_card_shown, card);
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_card(card);
     muse_call_card(card);
@@ -3817,6 +3820,11 @@ static void run_posted(void)
 bool muse_ui_update_prompt_shown(void)
 {
     return atomic_load(&s_ask_shown);
+}
+
+bool muse_ui_card_shown(void)
+{
+    return atomic_load(&s_card_shown);
 }
 
 #if LV_USE_SNAPSHOT
