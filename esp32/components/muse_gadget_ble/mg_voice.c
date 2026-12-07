@@ -32,6 +32,10 @@
 #include "mg_config.h"
 #include "mg_press_src.h"
 #include "mgcommands.h"
+#if MG_WITH_OPUS
+#include "mg_opus.h"
+_Static_assert(MG_VOICE_ENCODER_STACK >= MG_OPUS_ENCODE_STACK, "the voice task's stack covers Opus's encoder");
+#endif
 
 static const char *TAG = "mg.voice";
 

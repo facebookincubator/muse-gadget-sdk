@@ -44,6 +44,8 @@
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 #include "mg_voice.h"
 #include "mgcommands.h"
+#else
+#define MG_VOICE_ENCODER_STACK 0   // no musegadgets BLE capture, so no codec of its own on the voice task
 #endif
 
 #include "muse_vol_word.h"   // the bench volume's vol=, header-only
@@ -608,7 +610,7 @@ void voice_init(void) {
     muse_hatch_start();
     // The stack is in PSRAM, so the task must not touch flash (NVS): pairing
     // needs an 8 KB internal block for its TLS task.
-    if (xTaskCreateWithCaps(voice_task, "voice", 4096, NULL, 4, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
+    if (xTaskCreateWithCaps(voice_task, "voice", 4096 + MG_VOICE_ENCODER_STACK, NULL, 4, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "failed to start voice chat");
         return;
     }

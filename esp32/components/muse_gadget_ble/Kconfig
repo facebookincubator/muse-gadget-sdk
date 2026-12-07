@@ -349,6 +349,27 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
             mic filter on real audio) has passed: the Muse apps use 24 kHz
             whenever it's listed. The code is built and host-tested either way.
 
+    config MUSE_GADGET_BLE_OPUS
+        bool "Opus codec (CELT only)"
+        # Its codec scratch is on the voice task's and the player's stacks, both in PSRAM.
+        depends on SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+        default n
+        help
+            Opus for capture and playback: CELT-only packets, 16 kHz
+            mono, 20 ms frames, 16 kb/s CBR at complexity 5, so 40 bytes a
+            packet, one per notification (mgcommands.h, audio_opus;
+            mg_opus.h). Built from the CELT layer of xiph.org's libopus
+            1.6.1 (fetched at build time from the release archive and
+            checked against its SHA-256: components/libopus), in fixed
+            point: about 80 KB of flash, a
+            5 KB encoder and a 10 KB decoder (PSRAM), and 20 KB more stack
+            for the voice task and 12 KB more for the player, both in
+            PSRAM. Listed after SBC and LC3: a client picks it. Off by
+            default: a board's overlay turns it on once the board's check
+            (>opus.bench on the USB console: encode and decode time, the
+            stacks they take) has passed, as the Waveshare 1.75C's gadget
+            overlay does.
+
     config MUSE_GADGET_BLE_SBC_BITPOOL
         int "SBC bitpool"
         range 2 60

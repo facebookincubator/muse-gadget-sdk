@@ -400,6 +400,7 @@ typedef struct {
     uint32_t at;                  /* the audio position (mg_capq_t.wseq) it goes at */
     uint32_t queued_ms;           /* when it was queued (an end's wait, for the log) */
     uint16_t fb;                  /* frame bytes of the audio after it (change_data_type), 0: unchanged */
+    bool one;                     /* ...one frame per notification (audio_opus), with fb */
     uint8_t len;
     bool end;                     /* stop_mic: the end of an utterance */
     bool passed;                  /* dropped audio went past it: its fb already applies */
@@ -414,6 +415,7 @@ typedef struct {
     uint32_t wseq, rseq;          /* audio bytes queued and taken (sent or dropped) since connect */
     size_t rpos;                  /* rseq's place in buf */
     uint16_t wfb, rfb;            /* frame bytes of the audio being queued and taken */
+    bool rone;                    /* what's taken goes one frame per notification (audio_opus) */
     uint8_t nctl;
     mg_capq_ctl_t ctl[MG_CAPQ_CTL_MAX];
     /* The utterance being drained: bytes sent, frames dropped, most bytes held. */
@@ -479,9 +481,9 @@ typedef struct {
 /* Each typed list's longest form, every feature and option on: the
  * buffers in mg_proto.c are these sizes, each asserted against
  * MG_CTL_REPLY_MAX there; test_reply_sizes builds every list at them. */
-#define MG_CAPTURE_CODECS_MAX 2   /* start_mic's codecs (mg_codec_list): SBC, LC3 */
+#define MG_CAPTURE_CODECS_MAX (2 + MG_WITH_OPUS)   /* start_mic's codecs (mg_codec_list): SBC, LC3, Opus */
 #define MG_CAPTURE_RATES_MAX 2    /* MG_CODEC_RATE, MG_CODEC_RATE_HIGH */
-#define MG_PLAY_CODECS_MAX 8      /* stream_audio's codecs (mg_play_codecs' cap; 3 today) */
+#define MG_PLAY_CODECS_MAX 8      /* stream_audio's codecs (mg_play_codecs' cap; 4 with Opus) */
 #define MG_PLAY_RATES_MAX 8       /* stream_audio's sample rates (mg_play_rates' cap; 6 today) */
 #define MG_SETTING_PARAM_LAST mg_setting_parameter_client_app   /* the last setting mgcommands.h defines */
 /* [supported_features, 6 commands always, 10 optional] */
