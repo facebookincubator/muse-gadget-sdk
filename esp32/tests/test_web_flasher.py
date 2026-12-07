@@ -463,6 +463,8 @@ class MakeManifestTest(unittest.TestCase):
             manifest = json.loads((out / "manifest.json").read_text())
         self.assertEqual(manifest["version"], "1.0.0+g75d81c33")
         self.assertEqual(manifest["min_flash_bytes"], 0x420000)
+        # False would make ESP Web Tools erase every first install unasked.
+        self.assertIs(manifest["new_install_prompt_erase"], True)
         self.assertEqual([p["offset"] for p in manifest["builds"][0]["parts"]], [0, 0x10000, 0x20000])
 
     def test_bad_images(self) -> None:

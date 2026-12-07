@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 from host_opus import opus_dir  # noqa: E402 (libopus 1.6.1, fetched and checked: host_opus.py)
+from host_sanitizers import sanitizer_flags, sanitizers  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
@@ -159,7 +160,7 @@ class NusRingAcrossALink(unittest.TestCase):
             i = ble.index(head)
             return ble[i:ble.index("\n}\n", i) + 3]
         decl = "".join(l + "\n" for l in ble.splitlines()
-                       if l.startswith(("static uint32_t s_nus_gen;", "#define NUS_RING ")))
+                       if l.startswith(("static uint32_t s_nus_gen;", "static _Atomic uint32_t s_nus_gen;", "#define NUS_RING ")))
         conn = ble[ble.index("    case BLE_GAP_EVENT_CONNECT:"):]
         conn = conn[:conn.index("        break;")]
         if "static void nus_ring_reset(void)\n{" in ble:
@@ -169,6 +170,7 @@ class NusRingAcrossALink(unittest.TestCase):
             self.assertIn("s_nus_len = 0;   /* nothing queued for an earlier link goes to this one */", conn)
             reset = "static void nus_ring_reset(void) { s_nus_len = 0; }\n"
         drv = r"""
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -234,7 +236,7 @@ int main(void) {
             Path(t, "d.c").write_text(src)
             cc = shlex.split(os.environ.get("CC", "cc"))
             r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                                "-fsanitize=address,undefined", "-I", str(MG), str(Path(t, "d.c")),
+                                *sanitizer_flags(), "-I", str(MG), str(Path(t, "d.c")),
                                 "-o", str(Path(t, "d"))], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
@@ -414,7 +416,7 @@ int main(void) {
             drv.write_text(src)
             out = compile_and_run(self, [drv], defs, [MG, MG / "include", ROOT / "components/muse_vstream/include",
                                                       PROTOCOLS, *SEAL_INCS, *incs],
-                                  extra=["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"])
+                                  extra=[*sanitizer_flags(), "-g"])
         last = out.strip().splitlines()[-1]
         named, inl, worker, wrong = (int(x) for x in re.fullmatch(r"named (\d+) inline (\d+) worker (\d+) wrong (\d+)",
                                                                    last).groups())
@@ -579,6 +581,8 @@ class MgBleTest(unittest.TestCase):
         # Requests in heap buffers of exactly their length under ASan: a
         # 1-byte setting last, values cut short, start_mic's rate and bitrate
         # cut short (the XIAO's set_one read 2 bytes for 1-byte settings).
+        if "address" not in sanitizers().split(","):
+            self.skipTest("HOST_SANITIZERS leaves out AddressSanitizer")
         cc = shlex.split(os.environ.get("CC", "cc"))
         probe = run_child([*cc, "-fsanitize=address", "-x", "c", "-", "-o", os.devnull],
                           input="int main(void){return 0;}", text=True, capture_output=True)
@@ -593,7 +597,7 @@ class MgBleTest(unittest.TestCase):
                  MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
                  ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
                 defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs],
-                extra=["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"], vendor=srcs)
+                extra=[*sanitizer_flags(), "-g"], vendor=srcs)
             self.assertIn("PASS no over-read", out)
 
     def test_output_proof_wiring(self) -> None:
@@ -651,7 +655,7 @@ class MgBleTest(unittest.TestCase):
         status = status[:status.index('mg_ble_reply_stats(false, replies, sizeof(replies));')]
         self.assertIn("p->live && visible", status)
         self.assertIn('if (!visible) {\n            ESP_LOGI(TAG, "output: %s", mg_proto_output_state(p));', status)
-        self.assertIn("if (n > 0 && nus_tag_allowed(line)) {", ble)   # console output open for automation
+        self.assertIn("    if (!nus_tag_allowed(text)) {\n        return;\n    }", ble)   # console output open for automation
         self.assertIn('(s_capture.requested || held_capture) && capture_visible ? "push-to-talk capture"', ble)
         self.assertIn("if (!quiet) {\n            mg_ble_link_activity();", voice_ble)
         self.assertIn("if (down && sent && !quiet) {", voice_ble)

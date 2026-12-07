@@ -13,7 +13,9 @@
 # limitations under the License.
 
 """join_saved_networks()'s rejoin shortcut on the host: the production join
-and wifi_mgr_has_cached_ap() against a fake radio."""
+and wifi_mgr_has_cached_ap() against a fake radio. Also setup taking the
+operation gate from a background rejoin (provision_gate_take()), and the
+rejoin stopping when setup cancels it."""
 
 import os
 from pathlib import Path
@@ -31,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 HARNESS = r'''
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -60,6 +63,36 @@ static int s_scans, s_connects, s_pinned_connects, s_scans_before_connect = -1;
 static int8_t s_ap_rssi, s_drop_rssi;
 static int64_t esp_timer_get_time(void) { return s_now; }
 static void vTaskDelay(int ms) { s_now += ms * 1000LL; }
+/* The operation gate: held until the rejoin holding it has been told to stop
+   s_gate_yields_after times (never, if that's negative). */
+typedef int *SemaphoreHandle_t;
+#define pdTRUE 1
+#define pdFALSE 0
+static int s_gate_storage;
+static SemaphoreHandle_t s_operation_gate = &s_gate_storage;
+static bool s_gate_held;
+static int s_gate_yields_after = -1, s_cancel_calls, s_gate_waits;
+static int s_other_takes_over_after = -1;   /* cancels after which another operation has the gate */
+static bool s_cancel_seen_set;
+static atomic_int s_join_cancels;
+static atomic_bool s_background_join;
+static void wifi_mgr_cancel_join(void) {
+    s_cancel_calls++;
+    s_cancel_seen_set = s_cancel_seen_set || atomic_load(&s_join_cancels) > 0;
+    if (s_gate_yields_after >= 0 && s_cancel_calls >= s_gate_yields_after) s_gate_held = false;
+    if (s_other_takes_over_after >= 0 && s_cancel_calls >= s_other_takes_over_after) {
+        atomic_store(&s_background_join, false);   /* the rejoin let go, and another has it */
+    }
+}
+static int xSemaphoreTake(SemaphoreHandle_t gate, int ticks) {
+    assert(gate == s_operation_gate);
+    if (!s_gate_held) { s_gate_held = true; return pdTRUE; }
+    if (ticks) s_gate_waits++;
+    s_now += ticks * 1000LL;
+    return pdFALSE;
+}
+/* Setup cancelling the rejoin while it scans or joins. */
+static bool s_cancel_in_scan, s_cancel_in_connect;
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }
 static void restore_wifi_channel_hint(const char *s) { (void)s; }
@@ -80,6 +113,7 @@ static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char
     (void)max; (void)ch; (void)ssid;
     s_scans++;
     s_now += 2000 * 1000LL;
+    if (s_cancel_in_scan) atomic_store(&s_join_cancels, 1);
     if (!s_ap_here) return 0;
     memset(out, 0, sizeof(*out));
     strcpy(out->ssid, "home");
@@ -92,6 +126,10 @@ static bool wifi_mgr_connect(const char *ssid, const char *pass, int timeout_ms)
     s_connects++;
     bool pinned = s_bssid_cache_count > 0;
     s_pinned_connects += pinned;
+    if (s_cancel_in_connect) {   /* wifi_mgr_cancel_join(): it returns at once, the cache kept */
+        atomic_store(&s_join_cancels, 1);
+        return false;
+    }
     if (s_ap_here && s_password_ok) { s_now += 1000 * 1000LL; return true; }
     s_now += (int64_t)timeout_ms * 1000;
     if (pinned) s_bssid_cache_count = 0;   /* a miss drops the cache */
@@ -135,6 +173,57 @@ int main(int argc, char **argv) {
         s_drop_rssi = -84;
         assert(run(-60, true, -55, true) == APP_WIFI_JOINED);
         assert(s_scans_before_connect == 1);
+        break;
+    case 5:   /* setup already waiting: nothing is scanned or tried */
+        atomic_store(&s_join_cancels, 1);
+        assert(run(-60, true, -60, true) == APP_WIFI_BUSY);
+        assert(s_scans == 0 && s_connects == 0);
+        break;
+    case 6:   /* cancelled during the first attempt: no scan, no second attempt, and not a failure */
+        s_cancel_in_connect = true;
+        assert(run(-60, true, -60, false) == APP_WIFI_BUSY);
+        assert(s_connects == 1 && s_scans == 0);
+        break;
+    case 7:   /* cancelled during the probe: no attempt after it */
+        s_cancel_in_scan = true;
+        assert(run(-80, true, -55, true) == APP_WIFI_BUSY);
+        assert(s_scans == 1 && s_connects == 0);
+        break;
+    case 8:   /* a free gate is setup's at once, and nothing is cancelled */
+        assert(provision_gate_take() && s_gate_held);
+        assert(s_cancel_calls == 0 && atomic_load(&s_join_cancels) == 0);
+        break;
+    case 9:   /* a background rejoin has it: cancelled, and setup takes the gate when it lets go */
+        s_gate_held = true;
+        atomic_store(&s_background_join, true);
+        s_gate_yields_after = 3;
+        assert(provision_gate_take());
+        assert(s_cancel_calls == 3 && s_cancel_seen_set && s_gate_waits == 2);
+        assert(atomic_load(&s_join_cancels) == 0);   /* the next rejoin isn't cancelled */
+        break;
+    case 10:  /* another setup operation has it: refused at once, as before */
+        s_gate_held = true;
+        assert(!provision_gate_take());
+        assert(s_cancel_calls == 0 && s_gate_waits == 0 && !s_cancel_seen_set && s_now == 0);
+        break;
+    case 11:  /* a rejoin that never lets go: refused after the wait, and no longer cancelled */
+        s_gate_held = true;
+        atomic_store(&s_background_join, true);
+        assert(!provision_gate_take());
+        assert(s_now == PROVISION_GATE_WAIT_MS * 1000LL && s_cancel_calls == PROVISION_GATE_WAIT_MS / 100);
+        assert(atomic_load(&s_join_cancels) == 0);
+        break;
+    case 12:  /* the rejoin let go and another setup request has the gate: its join is left alone */
+        s_gate_held = true;
+        atomic_store(&s_background_join, true);
+        s_other_takes_over_after = 2;
+        assert(!provision_gate_take());
+        assert(s_cancel_calls == 2 && s_now == PROVISION_GATE_WAIT_MS * 1000LL);
+        break;
+    case 13:  /* two requests waiting: the join stays cancelled until both are done */
+        atomic_store(&s_join_cancels, 2);
+        atomic_fetch_sub(&s_join_cancels, 1);
+        assert(run(-60, true, -60, true) == APP_WIFI_BUSY && s_connects == 0);
         break;
     default: return 2;
     }
@@ -184,6 +273,33 @@ class WifiRejoinShortcut(unittest.TestCase):
 
     def test_drop_far_from_cached_ap_probes_first(self):
         self.run_case(4)
+
+    def test_rejoin_does_not_start_while_setup_waits(self):
+        self.run_case(5)
+
+    def test_rejoin_cancelled_mid_attempt_stops(self):
+        self.run_case(6)
+
+    def test_rejoin_cancelled_mid_scan_stops(self):
+        self.run_case(7)
+
+    def test_setup_takes_a_free_gate(self):
+        self.run_case(8)
+
+    def test_setup_takes_the_gate_from_a_background_rejoin(self):
+        self.run_case(9)
+
+    def test_setup_is_refused_by_another_operation(self):
+        self.run_case(10)
+
+    def test_setup_gives_up_on_a_rejoin_that_never_lets_go(self):
+        self.run_case(11)
+
+    def test_setup_does_not_cancel_another_requests_join(self):
+        self.run_case(12)
+
+    def test_rejoin_stays_cancelled_while_any_request_waits(self):
+        self.run_case(13)
 
 
 if __name__ == "__main__":

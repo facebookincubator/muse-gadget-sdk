@@ -414,7 +414,7 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
                         inp.index("muse_input_press(MUSE_PRESS_KEY);"))   # the confirming press is nothing else
         self.assertLess(inp.index("own = update_prompt_press(own);"), inp.index("unsigned keys = own | bench_talk();"))
         key_check = inp.index("own = update_prompt_press(own);")
-        pad_poll = inp.index("head_pads_input(muse_board->poll_head_pads());")
+        pad_poll = inp.index("unsigned pad = poll_capacitive_input();")
         self.assertLess(key_check, pad_poll)
         self.assertLess(inp.index("muse_input_press(MUSE_PRESS_KEY);"), pad_poll)
         fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys)"):]
@@ -488,7 +488,7 @@ int main(void) {
         self.assertIn("if (pressed && !was_pressed && muse_local_press_prompting()\n"
                       "            && muse_local_press_note(", btn)
         self.assertEqual(btn.count("muse_local_press_note("), 1)
-        self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == 0;", btn)   # the GPIO itself (or a board's own reader)
+        self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == BTN_PRESSED_LEVEL;", btn)   # the GPIO itself (or a board's own reader)
         self.assertNotIn("bench", btn)
 
     def test_the_wired_console_only(self) -> None:

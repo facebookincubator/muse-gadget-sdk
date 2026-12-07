@@ -25,6 +25,7 @@
 
 #ifdef LINK_FAKE_CUSTOM_HEAP_CAPS
 void *heap_caps_malloc(size_t size, int caps);
+void *heap_caps_malloc_prefer(size_t size, size_t num, ...);
 size_t heap_caps_get_free_size(int caps);
 size_t heap_caps_get_minimum_free_size(int caps);
 size_t heap_caps_get_largest_free_block(int caps);
@@ -33,6 +34,11 @@ size_t heap_caps_get_largest_free_block(int caps);
 
 static inline void *heap_caps_malloc(size_t size, int caps) {
     (void)caps;
+    return malloc(size);
+}
+
+static inline void *heap_caps_malloc_prefer(size_t size, size_t num, ...) {
+    (void)num;
     return malloc(size);
 }
 

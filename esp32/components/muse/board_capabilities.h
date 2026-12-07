@@ -15,7 +15,7 @@
  */
 #pragma once
 
-#include <stdbool.h>
+#include "muse_capacitive_touch.h"
 
 /*
  * Devices any board with the full UI can describe from its muse_board_t,
@@ -31,11 +31,11 @@ extern "C" {
 /* Once muse_app_run() has brought the board up (main/muse_glue.c). */
 void board_capabilities_init(void);
 
-/* Called after the board's head pads initialize, and on their debounced edges.
- * Events are delivered only while an app has the device open (start/stop). */
-void board_capabilities_register_head_pads(void);
-void board_capabilities_head_pad_events(unsigned changed, unsigned down);
-bool board_capabilities_head_pads_in_use(void);
+/* The session identifies a particular app subscription, or zero if unclaimed. */
+void board_capabilities_register_capacitive_touch(void);
+unsigned board_capabilities_capacitive_session(void);
+void board_capabilities_capacitive_event(unsigned session, muse_capacitive_event_t event);
+void board_capabilities_capacitive_sample(unsigned owner, bool held, uint32_t position, int64_t now_us);
 
 #ifdef __cplusplus
 }

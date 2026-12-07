@@ -41,6 +41,9 @@ CONFIG_LV_FONT_MONTSERRAT_48=y
 # into PSRAM (LVGL's image cache is off on these boards).
 CONFIG_LV_USE_LODEPNG=y
 CONFIG_LV_USE_TJPGD=y
+# LVGL's JPEG decoder makes RGB888 images, which sdkconfig.muse leaves out
+# of the renderer.
+CONFIG_LV_DRAW_SW_SUPPORT_RGB888=y
 
 # The installed apps' filesystem keeps its buffers in PSRAM: internal RAM is
 # what audio's DMA and TLS need.
