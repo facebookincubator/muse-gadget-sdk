@@ -92,9 +92,11 @@ commands outside the sandbox.
 This firmware is built with Espressif's ESP-IDF, **version 6.0.3**. Other
 versions aren't supported. If you already have it installed, skip ahead.
 
-On macOS, install the prerequisites first with `brew install cmake ninja
-dfu-util python3`. On Linux, follow
-[Espressif's prerequisites](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32c5/get-started/linux-macos-setup.html).
+Espressif's v6 guides lead with their new installer (EIM). These steps use the
+`install.sh` setup instead, which v6.0.3 still supports. On macOS, install the
+prerequisites first with `brew install cmake ninja dfu-util python3`. On Linux,
+follow
+[Espressif's prerequisites](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32c5/get-started/linux-macos-setup-legacy.html#for-linux-users).
 Then:
 
 ```sh
@@ -120,7 +122,10 @@ idf.py build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`.
+`build/muse-gadget.bin`. For another board, build it once with its command
+from [Boards](#boards). Then set the token in the build directory that created,
+with `idf.py -B build-<board> menuconfig` (`build-muse-…` for
+`tools/muse/board.sh`), and build again.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,
@@ -144,8 +149,10 @@ idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
 Replace the port with your board's. On macOS, `ls /dev/cu.usb*` lists the
-connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`. The
-monitor shows the device's log; press `Ctrl-]` to quit. If flashing can't
+connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`, and if
+you can't open it, add yourself to the `dialout` group (`uucp` on some
+distributions) and log in again. The monitor shows the device's log; press
+`Ctrl-]` to quit. If flashing can't
 connect, hold **BOOT**, tap **RESET**, release **BOOT**, and try again.
 
 Reflashing keeps your pairing and Wi-Fi settings. To start completely fresh,
@@ -153,8 +160,9 @@ run `idf.py -p PORT erase-flash` first.
 
 ### 4. Set it up with Muse
 
-In the Muse app, turn on **Settings > Devices > Developer mode**, then add the
-device (**Settings > Devices > Add Device**, the **+** icon in the top right).
+In the Muse app, turn on **Allow community devices** under **Settings >
+Devices > Developer mode**, then add the device (**Settings > Devices > Add
+Device**, the **+** icon in the top right).
 It shows up as `MuseGadget-XXXXXX`. On boards with a status light, orange means
 ready for setup and blue means the app is waiting for button confirmation.
 When the device asks you to confirm, briefly press its pairing button. On
@@ -166,6 +174,7 @@ not apply to it. Use the display and its BOOT button for setup.
 
 | Status light | What it means |
 |---|---|
+| Orange | Starting up, or the Muse app is connected for setup |
 | Orange, breathing | Ready for setup |
 | Blue, breathing | Press the button to confirm pairing |
 | Blue | Joining Wi-Fi and connecting to Muse |
