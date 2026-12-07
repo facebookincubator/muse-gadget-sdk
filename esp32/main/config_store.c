@@ -493,9 +493,7 @@ bool config_clear_pairing(void) {
         "pair_sdk_hint",
         "mg_proof_k",
         "node_id",       // goes with the tokens it names
-#if CONFIG_MUSE_AVATAR_SYNC
-        "avatar_vm",
-#endif
+        "avatar_vm",     // avatar sync's VM: every image erases it, whether or not it syncs the avatar
         "tok_exp",
         "tok_update",
     };

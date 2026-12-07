@@ -124,6 +124,10 @@ menu "Muse"
             bool "OSTB EchoEar-2ST (360px round touch LCD, experimental)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_ESP_VOCAT_1_2
+            bool "Espressif ESP-VoCat v1.2 (360px round touch LCD, experimental)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_RETERMINAL_STICKY
             bool "Seeed reTerminal Sticky (480x800 touch e-paper, experimental)"
             depends on IDF_TARGET_ESP32S3
@@ -228,6 +232,10 @@ menu "Muse"
             bool "M5Stack TriviaPOD (ESP32-S3, round touch AMOLED)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_SEEED_WIO_TRACKER_L2
+            bool "Seeed Wio Tracker L2 (3.2-inch IPS touch display)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_SEEED_XIAO_S3_147
             bool "Seeed XIAO ESP32-S3 1.47 Touch Display (PDM mic, no speaker)"
             depends on IDF_TARGET_ESP32S3
@@ -238,6 +246,10 @@ menu "Muse"
 
         config MUSE_BOARD_M5STACK_CORES3LITE
             bool "M5Stack CoreS3 Lite (ESP32-S3, 320x240 touch LCD, speaker and microphones)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_M5STACK_STACKCHAN
+            bool "M5Stack Stack-Chan (ESP32-S3, 320x240 touch LCD, speaker, microphones, servos and LEDs)"
             depends on IDF_TARGET_ESP32S3
 
         config MUSE_BOARD_M5STACK_CORE2
@@ -298,6 +310,10 @@ menu "Muse"
                 No panel, touch, keys or codec: the UI draws into PSRAM and
                 tools/muse/mirror.py shows it and gives it touch, keys and
                 sound. Size and shape: Muse mirror menu (components/muse_mirror).
+
+        config MUSE_BOARD_OPENGND_SKU01
+            bool "OpenGND S1 (ESP32-S3-N16R8, 320x240 touch LCD, rotary crown, ES8311+ES7210)"
+            depends on IDF_TARGET_ESP32S3
     endchoice
 
     config MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
@@ -345,6 +361,7 @@ menu "Muse"
         default "waveshare_s3_175c" if MUSE_BOARD_WAVESHARE_S3_175C
         default "waveshare_s3_175" if MUSE_BOARD_WAVESHARE_S3_175
         default "ostb_echoear_2st" if MUSE_BOARD_OSTB_ECHOEAR_2ST
+        default "esp_vocat_1_2" if MUSE_BOARD_ESP_VOCAT_1_2
         default "reterminal_sticky" if MUSE_BOARD_RETERMINAL_STICKY
         default "waveshare_s3_216" if MUSE_BOARD_WAVESHARE_S3_216
         default "waveshare_s3_206" if MUSE_BOARD_WAVESHARE_S3_206
@@ -371,9 +388,11 @@ menu "Muse"
         default "m5stack_atoms3" if MUSE_BOARD_M5STACK_ATOMS3
         default "m5stack_stopwatch" if MUSE_BOARD_M5STACK_STOPWATCH
         default "m5stack_triviapod" if MUSE_BOARD_M5STACK_TRIVIAPOD
+        default "seeed_wio_tracker_l2" if MUSE_BOARD_SEEED_WIO_TRACKER_L2
         default "seeed_xiao_s3_147" if MUSE_BOARD_SEEED_XIAO_S3_147
         default "m5stack_cores3" if MUSE_BOARD_M5STACK_CORES3
         default "m5stack_cores3lite" if MUSE_BOARD_M5STACK_CORES3LITE
+        default "m5stack_stackchan" if MUSE_BOARD_M5STACK_STACKCHAN
         default "m5stack_core2" if MUSE_BOARD_M5STACK_CORE2
         default "fnk0104b" if MUSE_BOARD_FNK0104B
         default "guition_jc3248w535" if MUSE_BOARD_GUITION_JC3248W535
@@ -390,6 +409,7 @@ menu "Muse"
         default "spotpear_esp32_ai_128" if MUSE_BOARD_SPOTPEAR_ESP32_AI_128
         default "waveshare_s3_lcd_35" if MUSE_BOARD_WAVESHARE_S3_LCD_35
         default "virtual_display" if MUSE_BOARD_VIRTUAL_DISPLAY
+        default "opengnd_sku01" if MUSE_BOARD_OPENGND_SKU01
         default "none"
 
     # E-paper boards draw Muse with FreeInk (components/muse/eink/) instead
@@ -970,11 +990,11 @@ endif
             protocols/VIDEO.md has the wire format.
 
     # Always defined for component-manager rules, even when the registry bool
-    # is omitted from sdkconfig. Only the StopWatch family (the StopWatch and
-    # the TriviaPOD, one board file) uses this driver.
+    # is omitted from sdkconfig. The StopWatch family and ESP-VoCat use this driver.
     config MUSE_BMI270_DRIVER
         string
         default "y" if MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CAPABILITIES_REGISTRY
+        default "y" if MUSE_BOARD_ESP_VOCAT_1_2 && CAPABILITIES_REGISTRY
         default "n"
 
     # Always defined, so idf_component.yml can key mDNS on it in every build

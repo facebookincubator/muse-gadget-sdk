@@ -65,15 +65,32 @@ Gadgets add:
   other firmware omits both.
 - **`provision_v2`** still needs `access_token`, `refresh_token` and
   `token_type: "device"`. `ssid` and `password`:
-  - `required`: required, as before.
+  - `required`: required, as before. `password` may be the empty string:
+    with a nonempty `ssid`, that joins an open network.
   - `optional`: both absent or empty makes the provisioning **token-only**;
-    a nonempty `ssid` runs the Wi-Fi flow as before.
+    a nonempty `ssid` runs the Wi-Fi flow as before (with an empty
+    `password`, on an open network).
   - `none`: must be absent or empty, else the device answers
     `error_wifi_unsupported` and stores nothing.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,
   and a re-setup (below) ignores `ota_url` whatever its Wi-Fi.
+- **`wifi_failed`** may say why. The encrypted status gains an optional
+  `reason` (`{"type":"status","status":"wifi_failed","reason":"wrong_password"}`),
+  as far as the Wi-Fi driver told the firmware:
+  - `not_found`: no network with that name in range.
+  - `wrong_password`: the network refused the password. A very weak signal
+    can end the same way, so word it as likely.
+  - `unsupported_security`: the network is there, but not with security
+    this join can use (no password sent for a secured network, a password
+    for an open one, or a mode the chip doesn't speak).
+  - `no_ip`: joined, but no address in time.
+  - `timeout`: nothing heard back in time.
+
+  It is absent when the firmware can't tell, and on firmware before this
+  change; an app treats an absent or unknown `reason` as a plain
+  `wifi_failed`. The session may try again either way (Gadget setup v2).
 - **Token-only provisioning** stores, in one commit, the token pair, the
   token proof key K (mgcommands.h, Token proof), the setup-complete marker and
   a marker that Wi-Fi was skipped, so boot recovery keeps a setup without

@@ -322,6 +322,101 @@ class BootGuardTest(unittest.TestCase):
         self.assertEqual([x[0] for x in d], [NORMAL, NORMAL, NORMAL])
 
 
+# The ESP-IDF headers muse_bootguard.c includes: empty here, muse_bootguard_nvs_harness.c has what it uses.
+IDF_STAND_INS = ("esp_app_desc.h", "esp_attr.h", "esp_log.h", "esp_rom_sys.h", "esp_system.h", "esp_timer.h",
+                 "freertos/FreeRTOS.h", "freertos/task.h", "nvs.h", "nvs_flash.h", "sdkconfig.h", "soc/soc_caps.h")
+
+
+class BootGuardStorageFailureTest(unittest.TestCase):
+    """muse_bootguard.c itself over an NVS whose set, erase or commit fails (tests/muse_bootguard_nvs_harness.c):
+    a keep-off record that didn't reach storage, or didn't leave it, is reported, and the next boot does what
+    storage holds."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            raise unittest.SkipTest("C compiler not available")
+        cls.tmp = tempfile.TemporaryDirectory()
+        idf = Path(cls.tmp.name) / "idf"
+        for name in IDF_STAND_INS:
+            (idf / name).parent.mkdir(parents=True, exist_ok=True)
+            (idf / name).write_text("#pragma once\n")
+        cls.exe = Path(cls.tmp.name) / "guard"
+        r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(idf), "-I", str(COMP),
+                            "-I", str(COMP / "include"), str(ROOT / "tests" / "muse_bootguard_nvs_harness.c"),
+                            str(COMP / "muse_bootguard_core.c"), "-o", str(cls.exe)], text=True, capture_output=True)
+        if r.returncode:
+            raise AssertionError(r.stdout + r.stderr)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    def drive(self, *cmds: str) -> list[list[str]]:
+        r = run_child([str(self.exe)], input="".join(c + "\n" for c in cmds), text=True, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return [line.split()[1:] for line in r.stdout.splitlines()]
+
+    @staticmethod
+    def boot(reason: int, intentional: int = 0) -> str:
+        return f"boot {reason} {intentional}"
+
+    def crashes(self) -> tuple[str, ...]:
+        # Two crash resets: SAFE, and Muse kept off by a record for the running image.
+        return (self.boot(POWERON), "healthy", self.boot(PANIC), "healthy", self.boot(PANIC))
+
+    def test_a_keep_off_record_that_wasnt_saved_is_reported_and_not_kept(self) -> None:
+        out = self.drive("image 1", *self.crashes(), self.boot(POWERON))
+        self.assertEqual(out[-2], ["safe", "crashes", "0"])
+        self.assertEqual(out[-1], ["safe", "kept_off", "0"])   # saved: off on the boots after
+        for failing in ("set", "commit"):
+            with self.subTest(failing=failing):
+                *first, last = self.crashes()
+                out = self.drive("image 1", *first, f"fail {failing}", last, "ok", self.boot(POWERON))
+                self.assertEqual(out[-2][:2], ["safe", "crashes"])   # SAFE on this boot all the same
+                self.assertGreater(int(out[-2][2]), 0, "the unsaved record goes unreported")
+                self.assertEqual(out[-1], ["normal", "none", "0"])   # nothing kept off the next boot
+
+    def test_a_new_images_erase_that_fails_is_reported_and_tried_again(self) -> None:
+        # Another image boots while Muse is kept off: it runs, the record erased. The image that crashed comes
+        # back on as well once the record is gone.
+        out = self.drive("image 1", *self.crashes(), "image 2", self.boot(POWERON), "image 1", self.boot(POWERON))
+        self.assertEqual(out[-2:], [["normal", "none", "0"], ["normal", "none", "0"]])
+        for failing in ("erase", "commit"):
+            with self.subTest(failing=failing):
+                out = self.drive("image 1", *self.crashes(), "image 2", f"fail {failing}", self.boot(POWERON),
+                                 "ok", self.boot(POWERON), "image 1", self.boot(POWERON))
+                self.assertEqual(out[-3][:2], ["normal", "none"])   # the new image runs anyway
+                self.assertGreater(int(out[-3][2]), 0, "the record left in storage goes unreported")
+                self.assertEqual(out[-2], ["normal", "none", "0"])   # the next boot erases it
+                self.assertEqual(out[-1], ["normal", "none", "0"])
+
+    def test_a_reenable_that_didnt_reach_storage_is_a_failure(self) -> None:
+        # Kept off; the key hold or a proven safe.off (reenable), or an unproven one, then the planned restart.
+        kept = ("image 1", *self.crashes(), self.boot(POWERON))
+        for word in ("reenable", "reenable_from 0"):
+            with self.subTest(word=word):
+                out = self.drive(*kept, word, self.boot(SW, intentional=1))
+                self.assertEqual(out[-2], ["1", "0"])
+                self.assertEqual(out[-1], ["normal", "none", "0"])
+                for failing in ("erase", "commit"):
+                    out = self.drive(*kept, f"fail {failing}", word, "ok", self.boot(SW, intentional=1))
+                    self.assertEqual(out[-2][0], "0", f"{failing} failed, Muse reported on again")
+                    self.assertGreater(int(out[-2][1]), 0, f"{failing} failed unreported")
+                    self.assertEqual(out[-1][:2], ["safe", "kept_off"], failing)   # the record is still there
+
+    def test_a_proven_reenable_clears_the_loss_count_when_storage_fails(self) -> None:
+        # SAFE from running losses, nothing kept off: a proven safe.off whose NVS erase fails still reports the
+        # failure, but the next boot is normal (the loss count cleared); an unproven one leaves the count.
+        losses = ("image 1", self.boot(POWERON), *(["healthy", "lost", self.boot(SW)] * 3))
+        for word, after in (("reenable", ["normal", "none"]), ("reenable_from 0", ["safe", "lost"])):
+            with self.subTest(word=word):
+                out = self.drive(*losses, "fail erase", word, "ok", self.boot(SW, intentional=1))
+                self.assertEqual(out[-3][:2], ["safe", "lost"])
+                self.assertEqual(out[-2][0], "0")
+                self.assertEqual(out[-1][:2], after)
+
 class WiringTest(unittest.TestCase):
 
 
@@ -364,7 +459,6 @@ class WiringTest(unittest.TestCase):
             "board_m5stack_cores3.c": "PWR only, which only the AXP2101 sees",
             "board_waveshare_s3_lcd7.c": "BOOT (GPIO0) is on the RGB panel bus",
             "board_waveshare_s3_lcd128.c": "touch only",
-            "board_ostb_echoear_2st.c": "touch only (a power switch, no key)",
         }
         gadgets = ("board_waveshare_s3_175c.c", "board_waveshare_c6_18.c", "board_esp_mosaico.c",
                    "board_m5stack_stopwatch.c", "board_sensecap_watcher.c")

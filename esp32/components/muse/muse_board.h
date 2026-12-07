@@ -79,6 +79,10 @@ extern "C" {
  * the face to talk), not at the press's own edge, so it never confirms pairing. */
 #define MUSE_BTN_TALK_HELD    (1u << 17)
 
+/* Held state of the independent head controls returned by poll_head_pads(). */
+#define MUSE_PAD_FRONT (1u << 0)
+#define MUSE_PAD_REAR  (1u << 1)
+
 /* Where a button's icon goes on screen: beside the button, inside the panel. */
 typedef struct {
     lv_align_t align;
@@ -100,6 +104,7 @@ typedef struct {
     double panel_w_mm;
     bool touch_talk;        /* on-screen mic supplies talk edges, alone or beside a talk button */
     bool keyboard;          /* dedicated menu navigation keys */
+    bool app_touch_exit; /* show a firmware-owned Close control in the app view */
     const char *talk_button;    /* where the buttons are, for captions: "top" */
     const char *aux_button;     /* "bottom" */
     const char *wake_button;    /* wakes it from power off, if not aux_button: "K0" */
@@ -246,6 +251,8 @@ typedef struct {
     /* Called every 10 ms from the input task (50 ms while the display is
      * paused, unless wait_buttons is set); returns MUSE_BTN_* edges. */
     unsigned (*poll_buttons)(void);
+    /* Optional debounced MUSE_PAD_* state, polled separately from keys. */
+    unsigned (*poll_head_pads)(void);
     /* Display paused: returns once a button changes (waking the chip from
      * light sleep), the task is notified or timeout_ms passes, so the
      * buttons needn't be polled. NULL: polled. */

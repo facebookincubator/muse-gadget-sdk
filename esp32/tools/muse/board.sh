@@ -13,8 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Build or flash Home Link for one board:
-#   tools/muse/board.sh build|flash <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|echoear|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|wg1200> [serial|port]
+# Build or flash Home Link for one board, or print its build directory (dir):
+#   tools/muse/board.sh build|flash|dir <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01> [serial|port]
 # Logs: muse_build.log and muse_flash.log in the build directory. flash finds
 # the board's port by its USB device (tools/muse/ports.py); with several of a
 # kind attached, pass the one's USB serial number (the MAC on native USB) or its
@@ -41,7 +41,7 @@
 # ESP-Iris System Update bundle, never esptool (devices/README.md).
 set -uo pipefail
 umask 077   # build outputs, logs and images hold the SDK token: private
-cmd=${1:?build|flash}; board=${2:?k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|echoear|p4lcd35|rorolee|lcd19|smartring-plus|wg1200|s3lcd35}
+cmd=${1:?build|flash|dir}; board=${2:?k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case $board in
     s3)      profile=waveshare-s3-175c;    target=esp32s3 ;;
@@ -65,6 +65,9 @@ case $board in
     aipi)    profile=aipi;                 target=esp32s3 ;;
     atk-box) profile=atk-dnesp32s3-box;     target=esp32s3 ;;
     atk-box2) profile=atk-dnesp32s3-box2;   target=esp32s3 ;;
+    ostb-echoear-2st) profile=ostb-echoear-2st; target=esp32s3 ;;
+    esp-vocat-1.2) profile=esp-vocat-1-2; target=esp32s3 ;;
+    # Compatibility alias for existing EchoEar build and flash commands.
     echoear) profile=ostb-echoear-2st; target=esp32s3 ;;
     box3)    profile=espressif-box-3;       target=esp32s3 ;;
     c6)      profile=waveshare-c6-18;      target=esp32c6 ;;
@@ -83,9 +86,11 @@ case $board in
     stopwatch) profile=m5stack-stopwatch;  target=esp32s3 ;;
     triviapod) profile=m5stack-triviapod; target=esp32s3 ;;
     stopwatch-video) profile=m5stack-stopwatch; target=esp32s3; extra=video-ble ;;   # musegadgets BLE + phone camera over BLE
+    l2)      profile=seeed-wio-tracker-l2;  target=esp32s3 ;;
     xiao147) profile=seeed-xiao-s3-147;    target=esp32s3 ;;
     cores3)  profile=m5stack-cores3;       target=esp32s3 ;;
     cores3lite) profile=m5stack-cores3lite; target=esp32s3 ;;
+    stackchan) profile=m5stack-stackchan;  target=esp32s3 ;;
     fnk0104b) profile=fnk0104b;            target=esp32s3 ;;
     jc3248w535) profile=guition-jc3248w535; target=esp32s3 ;;
     lcd7) profile=waveshare-s3-lcd7; target=esp32s3 ;;
@@ -104,6 +109,7 @@ case $board in
     # The Core2's bridge is a CP2104 or a CH9102F: 230400 is safe on both.
     core2)   profile=m5stack-core2; target=esp32; baud=230400 ;;
     ai-passport) profile=ai-passport;      target=esp32c3 ;;
+    opengnd-sku01) profile=opengnd-sku01; target=esp32s3 ;;
     *) echo "unknown board $board"; exit 2 ;;
 esac
 baud=${baud:-460800}
@@ -122,14 +128,16 @@ if [ "$target" = esp32s31 ]; then
     [ -d "$MOSAICO_UTILS/esp-mosaico-vibe-mode" ] && vibe2=0.2
     echo "ESP-Mosaico: building for Vibe Mode ${vibe2:-0.1} (utils at $MOSAICO_UTILS)" >&2
 fi
-if [ -n "${IDF_EXPORT:-}" ]; then
+if [ "$cmd" = dir ]; then
+    :   # needs no ESP-IDF
+elif [ -n "${IDF_EXPORT:-}" ]; then
     . "$IDF_EXPORT" >/dev/null 2>&1
 elif ! command -v idf.py >/dev/null 2>&1; then
     for d in "$HOME/.espressif/esp-idf-v6.0.3" "${IDF_PATH:-}" "$HOME/esp/esp-idf-v6.0.3" "$HOME/esp/esp-idf-v6" "$HOME/esp/esp-idf"; do
         [ -n "$d" ] && [ -f "$d/export.sh" ] && { . "$d/export.sh" >/dev/null 2>&1; break; }
     done
 fi
-command -v idf.py >/dev/null 2>&1 || { echo "idf.py not found; activate ESP-IDF v6.0.3 first" >&2; exit 1; }
+[ "$cmd" = dir ] || command -v idf.py >/dev/null 2>&1 || { echo "idf.py not found; activate ESP-IDF v6.0.3 first" >&2; exit 1; }
 cd "$root"
 if [ -n "${extra:-}" ]; then
     B=build-muse-$profile-ble
@@ -179,6 +187,9 @@ fi
 # could be a link someone planted, and the redirect would overwrite its target.
 log=$root/$B/muse_build.log
 flog=$root/$B/muse_flash.log
+# dir: the build directory for these options, which tools/wg1200_dualboot.sh
+# signs and flashes from too.
+[ "$cmd" = dir ] && { echo "$root/$B"; exit 0; }
 # ESP-Mosaico: its Vibe Mode firmware installs an ESP-Iris System Update
 # bundle (the app and its partition table; never the bootloader or the
 # retained first 2 MB). Built with Espressif's tools, in a venv of their own.
@@ -256,7 +267,7 @@ fi
 if [ -n "${wg1200_dualboot:-}" ]; then
     # Never write @flash_args on WG1200: 0x0..0x81FFFF and 0xC20000..0xF20FFF
     # hold the WeatherXM bootloader, X.509 cert, NVS and factory/ota_0 slots.
-    exec "$root/tools/wg1200_dualboot.sh" install ${3:-}
+    BUILD_DIR="$root/$B" exec "$root/tools/wg1200_dualboot.sh" install ${3:-}
 fi
 port=$(python "$root/tools/muse/ports.py" $board ${3:-}) || exit 1
 esptool="-m esptool"

@@ -16,8 +16,9 @@
 
 /*
  * WeatherXM WG1200 swipe-down card prompt: a template kept in muse_nvs that
- * USB (">card.prompt=…") or the Companion BLE service ("card.prompt=…") can
- * change without reflashing. Its placeholders are filled at swipe time:
+ * the USB console (">card.prompt=…") can change without reflashing; Bluetooth
+ * can't. An unpair or reset erases it (main/owner_data.c). Its placeholders
+ * are filled at swipe time:
  *   {weather}   the station's live readings
  *   {location}  the station's GPS fix, or the build's fallback place
  *   {style}     a randomly picked card style
@@ -30,8 +31,8 @@
 #include <stddef.h>
 #include <string.h>
 
-/* Longest template accepted; a BLE write carries ~400 characters, so longer
- * ones arrive as card.prompt= followed by card.prompt+= chunks. */
+/* Longest template accepted; a longer text than one console line arrives as
+ * card.prompt= followed by card.prompt+= chunks. */
 #define WG1200_CARD_PROMPT_MAX 1023
 
 #define WG1200_CARD_PROMPT_DEFAULT                                                         \
@@ -109,6 +110,3 @@ void wg1200_card_prompt_get(char *out, size_t cap);
  * console. True when `cmd` was one of them; *result is then the short answer
  * the caller reports ("ok: 612 chars" or an error). */
 bool wg1200_card_prompt_command(const char *cmd, const char *value, const char **result);
-
-/* Back to the built-in template: a Muse reset forgets a custom one. */
-void wg1200_card_prompt_reset(void);

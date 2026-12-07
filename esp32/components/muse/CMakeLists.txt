@@ -196,8 +196,11 @@ if(CONFIG_MUSE_ENABLED)
     if(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C OR CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
         # One driver: the 1.75 differs only in pins (its BSP's) and its PWR key.
         list(APPEND srcs "boards/board_waveshare_s3_175c.c" "boards/muse_lcd_bands.c")
-    elseif(CONFIG_MUSE_BOARD_OSTB_ECHOEAR_2ST)
-        list(APPEND srcs "boards/board_ostb_echoear_2st.c")
+    elseif(CONFIG_MUSE_BOARD_OSTB_ECHOEAR_2ST OR CONFIG_MUSE_BOARD_ESP_VOCAT_1_2)
+        list(APPEND srcs "boards/board_echoear.c")
+        if(CONFIG_MUSE_BOARD_ESP_VOCAT_1_2 AND CONFIG_CAPABILITIES_REGISTRY)
+            list(APPEND srcs "boards/bmi270_device.c" "boards/imu_events.c")
+        endif()
     elseif(CONFIG_MUSE_BOARD_RETERMINAL_STICKY)
         list(APPEND srcs "boards/board_reterminal_sticky.c")
         list(APPEND srcs "boards/board_reterminal_sticky_eink.cpp")
@@ -259,10 +262,14 @@ if(CONFIG_MUSE_ENABLED)
             # BMI270 registry/lifecycle adapter; vendor driver is a gated managed dependency.
             list(APPEND srcs "boards/bmi270_device.c" "boards/imu_events.c")
         endif()
+    elseif(CONFIG_MUSE_BOARD_SEEED_WIO_TRACKER_L2)
+        list(APPEND srcs "boards/board_seeed_wio_tracker_l2.c")
     elseif(CONFIG_MUSE_BOARD_SEEED_XIAO_S3_147)
         list(APPEND srcs "boards/board_seeed_xiao_s3_147.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORES3 OR CONFIG_MUSE_BOARD_M5STACK_CORES3LITE)
         list(APPEND srcs "boards/board_m5stack_cores3.c")
+    elseif(CONFIG_MUSE_BOARD_M5STACK_STACKCHAN)
+        list(APPEND srcs "boards/board_m5stack_stackchan.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORE2)
         list(APPEND srcs "boards/board_m5stack_core2.c")
     elseif(CONFIG_MUSE_BOARD_FNK0104B)
@@ -286,6 +293,7 @@ if(CONFIG_MUSE_ENABLED)
             "boards/board_wxm_wg1200.c"
             "wxm_boot_mgr.c"
             "wg1200_card_prompt.c"
+            "wg1200_station_gps.c"
             "wg1200_weather.c")
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_P4_LCD35)
         list(APPEND srcs "boards/board_waveshare_p4_lcd35.c")
@@ -300,6 +308,8 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "boards/board_waveshare_s3_lcd19.c")
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35)
         list(APPEND srcs "boards/board_waveshare_s3_lcd_35.c")
+    elseif(CONFIG_MUSE_BOARD_OPENGND_SKU01)
+        list(APPEND srcs "boards/board_opengnd_sku01.c")
     endif()
     if(CONFIG_MUSE_VIDEO OR CONFIG_MUSE_AVATAR_ANIMATIONS)
         list(APPEND srcs "muse_vdec.c")
@@ -377,6 +387,10 @@ set(muse_priv_requires
     # The Sticky's microSD (CONFIG_MUSE_STICKY_SD). Requirements are resolved
     # before Kconfig values exist, so these can't depend on it; only the code does.
     fatfs esp_driver_sdspi sdmmc)
+# The ESP-VoCat's capacitive pad peripheral exists on ESP32-S3.
+if(IDF_TARGET STREQUAL "esp32s3")
+    list(APPEND muse_priv_requires esp_driver_touch_sens)
+endif()
 list(APPEND muse_priv_requires camera)
 # The P4 camera's JPEG encoder; Kconfig is not loaded yet when requirements expand.
 if(IDF_TARGET STREQUAL "esp32p4")

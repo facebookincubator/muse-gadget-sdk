@@ -1267,6 +1267,38 @@ static Bytes server_frame(uint8_t opcode, const Bytes &payload) {
     return concat(f, payload);
 }
 
+// A control frame the gadget wrote: checked to be masked, its payload unmasked with the key it carries.
+static Bytes unmask_client_control_frame(const Bytes &out, uint8_t want_first, const char *what) {
+    CHECK(out.size() >= 6, "%s: client frame of %zu bytes", what, out.size());
+    CHECK(out[0] == want_first, "%s: client frame %02x, want %02x", what, out[0], want_first);
+    CHECK(out[1] & 0x80, "%s: client frame %02x is not masked", what, out[0]);
+    size_t len = out[1] & 0x7f;
+    CHECK(len < 126 && out.size() == 6 + len, "%s: client frame of %zu bytes says %zu", what, out.size(), len);
+    Bytes payload(out.begin() + 6, out.end());
+    for (size_t k = 0; k < len; k++) payload[k] ^= out[2 + (k & 3)];
+    return payload;
+}
+
+// A pong carries the MASK bit and a key, as every client frame must (a server fails the connection on an
+// unmasked one), from the handshake's receive and the session's.
+static void test_pong_replies_are_masked() {
+    const Bytes ping = {'a', 'l', 'i', 'v', 'e', '?'};
+    {
+        esp_tls_t tls;
+        tls.in = concat(server_frame(0x9, ping), server_frame(0x2, Bytes{1}));
+        uint8_t buf[64];
+        CHECK(ws_recv_frame(&tls, buf, sizeof(buf)) == 1, "the frame after the ping");
+        CHECK(unmask_client_control_frame(tls.out, 0x8A, "handshake pong") == ping, "handshake pong echoes the ping");
+    }
+    {
+        esp_tls_t tls;
+        tls.in = server_frame(0x9, ping);
+        uint8_t buf[64];
+        CHECK(ws_recv_frame_nonblock(&tls, buf, sizeof(buf)) == -3, "session ping");
+        CHECK(unmask_client_control_frame(tls.out, 0x8A, "session pong") == ping, "session pong echoes the ping");
+    }
+}
+
 static noise_device_key_auth_result_t run_over_websocket(Run &run, esp_tls_t &tls) {
     ws_handshake_io io_ctx = {&tls};
     noise_device_key_io_t io = {&io_ctx, ws_handshake_send, ws_handshake_recv};
@@ -1399,6 +1431,7 @@ static void test_oversized_msg2_through_firmware_websocket(const Case &c) {
 
 int main() {
     test_inplace_websocket_sender();
+    test_pong_replies_are_masked();
     test_known_answer_vectors();
     test_result_helpers();
     test_time_helpers();

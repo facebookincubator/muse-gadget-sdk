@@ -24,8 +24,6 @@ non-destructive dual-boot (`ota_1`) on the **WeatherXM WG1200** desktop gateway
 an OEM variant of the Seeed SenseCAP Indicator D1L).
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/)
-- [1-click signed dual-boot web flasher & BLE provisioner (`muse.weatherxm.com`)](https://muse.weatherxm.com/)
-- [WeatherXM Muse fork & web flasher source (`WeatherXM/muse-gadget-sdk`)](https://github.com/WeatherXM/muse-gadget-sdk)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
 - [Seeed SenseCAP Indicator reference](https://wiki.seeedstudio.com/SenseCAP_Indicator_Get_Started/)
 
@@ -93,40 +91,29 @@ Never run `idf.py flash` or `erase-flash` on a production WG1200: `idf.py flash`
 targets `bootloader` (`0x0`) and `factory` (`0x20000`). Both
 `tools/muse/board.sh flash wg1200` and `tools/wg1200_dualboot.sh install` write
 only `0x00C000`, `0x013000` and `0x820000`, and Muse's over-the-air update is
-off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable).
+off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable). Before the
+first write, every `wg1200_dualboot.sh` command that writes reads the unit's
+partition table at `0x00C000` and stops unless it is the stock table above
+(without `muse_nvs`) or the dual-boot one (`boot-muse`: only the dual-boot
+one): other ESP32-S3 boards share the WG1200's USB IDs. `install` also checks
+that the table it writes is the dual-boot one. With more than one board
+attached that could be the WG1200, pass its port or USB serial number
+(`tools/muse/board.sh flash wg1200 PORT`).
 
 ## Build and flash
 
-### Browser install on retail units (`muse.weatherxm.com`)
+### Signing and updates
 
-Retail WG1200 units ship with RSA-3072 Secure Boot V2 enabled in eFuse. The
-easiest way to try Muse on a retail WG1200 while keeping your official signed
-WeatherXM firmware and station identity intact is
-**[muse.weatherxm.com](https://muse.weatherxm.com/)** (source in
-[`WeatherXM/muse-gadget-sdk`](https://github.com/WeatherXM/muse-gadget-sdk)):
-connect over USB-C in Chrome or Edge to install a WeatherXM-signed Muse build
-into `ota_1`, switch between Muse and WeatherXM in ~2 seconds, and pair over
-Web Bluetooth with nothing installed locally.
-
-### Signing and updates on retail units
-
-- **Secure Boot:** a retail WG1200 only boots app images signed with
-  WeatherXM's production RSA-3072 key. An unsigned or self-signed build of this
-  source does not boot on a retail unit.
-- **Who signs:** WeatherXM builds the WG1200 Muse image from this source and
-  signs it with that key. The key is not published; `WXM_SIGNING_KEY` in
-  `tools/wg1200_dualboot.sh` is the hook WeatherXM's release build uses, and
-  also serves development boards fused with your own key.
-- **Install and updates:** retail owners install WeatherXM's signed release
-  from [muse.weatherxm.com](https://muse.weatherxm.com/) over USB-C, and
-  install a newer release the same way. Muse's over-the-air update does not
-  apply on the WG1200: from `ota_1` the next update slot is `ota_0`, so it is
-  off on this board.
-- **Open / permanent-unlock path (in preparation):** WeatherXM-signed dual-boot
-  builds are one option, intended for owners who want to preserve the
-  signed-firmware trust model on the WeatherXM network. WeatherXM is separately
-  preparing a permanent-unlock option so owners can unlock their device and
-  flash self-built or arbitrary firmware, including future upstream Muse builds.
+- Retail WG1200 units enforce RSA-3072 Secure Boot V2 (eFuse) and boot only
+  app images signed with WeatherXM's production key, which is not published.
+  An unsigned or self-signed build of this source does not boot on them.
+- WeatherXM distributes its own signed firmware through its flasher at
+  [muse.weatherxm.com](https://muse.weatherxm.com/).
+- Unfused development units boot an unsigned build. On a unit fused with your
+  own key, `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`
+  signs the image before writing it.
+- Muse's over-the-air update is off on this board: from `ota_1` the next
+  update slot is `ota_0`.
 
 ### Building from source (ESP-IDF v6.0.3)
 
@@ -141,9 +128,12 @@ outside version control:
 tools/wg1200_dualboot.sh backup
 ```
 
-This reads seven regions, one `esptool read_flash` call each, into
-`../backups/wg1200_stock_backup/` (override with `BACKUP_DIR`), and stops at
-the first read that fails: `low_flash_0x0_to_0x16000.bin`,
+After checking the unit's partition table, this reads seven regions, one
+`esptool read_flash` call each, into a new directory named for the UTC time
+under `~/.local/share/muse-gadgets/wg1200-backups/`, readable by you alone
+(override with `BACKUP_DIR`; it can't be inside the checkout). It never
+replaces an earlier backup, and stops at the first read that fails, leaving
+that directory with a `.partial` suffix: `low_flash_0x0_to_0x16000.bin`,
 `partition-table.bin`, `esp_secure_cert.bin`, `nvs.bin`, `otadata.bin`,
 `phy_init.bin` and `nvs_key.bin`. The script has no restore command; to restore
 an individual partition (such as `partition-table.bin` or `otadata.bin`) from
@@ -163,12 +153,8 @@ tools/muse/board.sh build wg1200
 ```
 
 > **Secure Boot V2 note:** Unfused development boards boot the unsigned
-> `build-muse-wxm-wg1200/muse-gadget.bin` directly. Retail WG1200 units ship
-> with RSA-3072 Secure Boot V2 enabled in eFuse and only boot images signed
-> with WeatherXM's production key, so use WeatherXM's signed dual-boot releases
-> on them (see [Signing and updates on retail units](#signing-and-updates-on-retail-units)).
-> With the matching key, `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`
-> signs the image before writing it.
+> `build-muse-wxm-wg1200/muse-gadget.bin` directly. Retail units boot only
+> WeatherXM-signed images (see [Signing and updates](#signing-and-updates)).
 
 ### 3. Install into `ota_1` and set SDK token
 
@@ -207,9 +193,10 @@ mode).
   swipe left from Muse's face to open **Settings** (`Weather`, `WeatherXM`,
   `Wi-Fi`, `Muse`, `Bluetooth`, `Sound`, `Sleep`); swipe down on Muse's face to
   request a `480×480` hourly forecast card scored against live station
-  telemetry (its prompt is customizable over USB via `card.prompt=…` until a
-  Muse reset, with fallback location `CONFIG_MUSE_WG1200_FORECAST_LOCATION`
-  when no station GPS fix is cached).
+  telemetry (its prompt is customizable over the USB console via
+  `card.prompt=…`, not Bluetooth, until an unpair or reset, with fallback
+  location `CONFIG_MUSE_WG1200_FORECAST_LOCATION` when no station GPS fix is
+  cached; an unpair or reset also forgets the cached fix and the day's rain).
 - **Gadget commands (`link.register`):**
   - `sensors.read`: indoor `barometric_pressure` (`hPa`) and
     `gateway_temperature` (`C`, console internal temperature)

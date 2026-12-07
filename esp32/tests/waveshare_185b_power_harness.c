@@ -18,7 +18,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "boards/waveshare_s3_185b_power.h"
+#include "boards/bq27220_power.h"
 
 struct fake_i2c_dev { int unused; };
 static struct fake_i2c_dev gauge;
@@ -60,7 +60,7 @@ int main(void)
         words[0x2c] = soc;
         words[0x0c] = current;
         reads = 0;
-        esp_err_t err = waveshare_185b_read_power(attached ? &gauge : NULL, usb, &out);
+        esp_err_t err = muse_bq27220_read_power(attached ? &gauge : NULL, usb, &out);
         printf("%d %d %d %d %d %d\n", err, out.battery_pct, out.battery_mv,
                out.charging, out.usb, reads);
     }

@@ -53,6 +53,7 @@ FUNCTIONS = (
     "static void setup_stage_set(",
     "static bool clear_setup_credentials(",
     "static bool setup_wipe_to_clean(",
+    "static bool owner_data_forget_making_room(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",
@@ -75,6 +76,10 @@ FUNCTIONS = (
     "static void note_bound_vm_connected_with_gate_held(",
     "static bool connect_preferred_vm_with_gate_held(",
     "static void retry_bound_vm_if_due_with_gate_held(",
+    "static cJSON *command_error(",
+    "static cJSON *list_vms_with_gate_held(",
+    "static void list_vms_task(",
+    "static cJSON *list_vms_command(",
     "static void finish_vm_auth_refresh_task(",
     "static void vm_auth_refresh_task(",
     "static void schedule_vm_auth_refresh(",
@@ -105,11 +110,14 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
 
         defines = "\n".join(m.group(0) for m in re.finditer(
-            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|"
+            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|"
             r"TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} setup_reset_scope_t;$", app, re.MULTILINE
+        ).group(0)
+        defines += "\n" + re.search(
+            r"^typedef struct \{[^}]*\} list_vms_request_t;$", app, re.MULTILINE
         ).group(0)
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))

@@ -116,7 +116,6 @@
 #include "muse_settings.h"
 #include "muse_ui.h"
 #include "wxm_boot_mgr.h"
-#include "wg1200_card_prompt.h"
 #include "wg1200_weather.h"
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -497,7 +496,9 @@ static void remote_ota_status(const ota_event_t *ev, void *unused) {
     (void)unused;
     ota_status_cb cb = s_remote_ota_cb;
     void *user = s_remote_ota_user;
-    bool rebooting = ev->result == OTA_RESULT_APPLIED;
+    // Installed, or restarting into the OTA boot (CONFIG_HOMEHUB_OTA_BOOT):
+    // either way the device restarts holding the gate.
+    bool rebooting = ev->result == OTA_RESULT_APPLIED || ev->result == OTA_RESULT_RESTARTING;
     s_remote_ota_cb = NULL;
     s_remote_ota_user = NULL;
     // Forward while still exclusive: a reentrant start/reset cannot acquire
@@ -510,7 +511,8 @@ bool app_start_remote_ota(const char *url, bool force, ota_status_cb cb, void *u
     if (!operation_gate_take(0, "remote OTA")) return false;
     s_remote_ota_cb = cb;
     s_remote_ota_user = user;
-    ota_start(url, force, remote_ota_status, NULL);
+    // With CONFIG_HOMEHUB_OTA_BOOT, restarts and runs it in a boot of its own.
+    ota_start_or_restart(url, force, remote_ota_status, NULL);
     // The callback may already have run; do not access its context again.
     return true;
 }
@@ -795,9 +797,10 @@ static void session_tokens_lock_give(void);
 #endif
 
 // Unpairs and resets also clear the phones bonded over BLE and the Muse
-// server, VM and device token set by hand, once the pairing's erase is
-// verified (reset_setup_with_gate_held, the server's device.unpair). A failed
-// setup's own clean-up leaves them.
+// settings' live copy of the server, VM and device token set by hand, once the
+// pairing's erase is verified (reset_setup_with_gate_held, the server's
+// device.unpair). Their NVS records went before it, on every image, Muse UI or
+// not (owner_data_forget()). A failed setup's own clean-up leaves them.
 /* False: the hand-set Muse server/token wasn't erased. */
 static bool forget_owner_links(void) {
     ble_server_forget_bonds();
@@ -872,6 +875,30 @@ static void setup_disconnect_to_clean(void) {
 static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     setup_disconnect_to_clean();
     return clear_setup_credentials(scope);
+}
+
+// The owner data wipe goes before the pairing's erase (owner_data.h). An NVS too full to take its marks still takes
+// erases: the pairing's credentials go first, and the entries they free take the marks. The setup marker stays
+// meanwhile, so boot finishes a power cut from here as an unpair cut short, the wipe with it. False: not recorded,
+// and the reset doesn't go ahead (after a full NVS the credentials are gone and the marker stays for boot; after
+// any other failure the pairing stays). locks_held: the caller holds the token locks (a revoked token's unpair),
+// so none is taken here.
+static bool owner_data_forget_making_room(const char *source, bool locks_held) {
+    if (owner_data_forget(source)) return true;
+    if (!owner_data_short_of_room()) return false;   // any other failure keeps the pairing
+    ESP_LOGW(TAG, "%s - no room for the owner data wipe: the pairing's credentials go first", source);
+    if (locks_held) return config_clear_pairing() && owner_data_forget(source);
+    auth_lock_take();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    session_tokens_lock_take();   // no token refresh lands between the erase and the restart
+#endif
+    bool cleared = config_clear_pairing();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (cleared) s_session_tokens_held = true;
+    session_tokens_lock_give();
+#endif
+    auth_lock_give();
+    return cleared && owner_data_forget(source);
 }
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -1068,6 +1095,12 @@ static void pair_lock_give(void) {}
 
 static void setup_fail_for_session(const char *stage, const char *status,
                                    uint32_t session_generation) {
+    bool wifi_only = strcmp(stage, "wifi") == 0;
+    // Why the join failed, read before anything below joins Wi-Fi again.
+    const char *reason = "";
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    if (wifi_only) reason = wifi_mgr_last_join_failure();
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // Setting a set-up gadget up again (its re-provisioning journal is open):
     // the old setup comes back, and the device stays set up and connected as
@@ -1120,11 +1153,11 @@ static void setup_fail_for_session(const char *stage, const char *status,
     led_status_set_state(LED_STATE_ERROR);
     setup_window_lock_give();
     if (session_generation != 0) {
-        ble_server_send_pairing_status(reported_status, session_generation);
+        ble_server_send_pairing_status_reason(reported_status, cleared ? reason : "",
+                                              session_generation);
     } else {
         ble_server_send_status(reported_status);
     }
-    bool wifi_only = strcmp(stage, "wifi") == 0;
     if (wifi_only) {
         setup_window_lock_take();
         if (!link_pairing_extend_provisioning_deadline(session_generation)) {
@@ -1445,8 +1478,11 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
-    owner_data_forget(context);   // before the pairing's erase: the deferred unpair may not come before a restart
-    if (!config_unpair()) {
+    // Before the pairing's erase: the deferred unpair may not come before a restart. Not recorded even with the
+    // credentials gone: the setup marker stays, and boot finishes the unpair with the wipe.
+    if (!owner_data_forget_making_room(context, true)) {
+        ESP_LOGE(TAG, "%s: the owner data wipe wasn't recorded; boot finishes the unpair", context);
+    } else if (!config_unpair()) {
         ESP_LOGE(TAG, "%s: pairing credential deletion could not be verified",
                  context);
     }
@@ -2608,9 +2644,9 @@ static bool reset_setup_with_gate_held(const char *source,
                                        setup_reset_scope_t scope) {
     ESP_LOGI(TAG, "%s - reset setup", source);
     setup_stage_set("reset");
-    // The owner's apps, files and clips go on every build, recorded before the pairing's erase: a power cut between
-    // the two still wipes them (owner_data.h). Not recorded: no reset.
-    if (!owner_data_forget(source)) {
+    // The owner's apps, files, clips and records go on every build, recorded before the pairing's erase: a power cut
+    // between the two still wipes them (owner_data.h). Not recorded: no reset.
+    if (!owner_data_forget_making_room(source, false)) {
         ESP_LOGE(TAG, "%s - the owner data wipe wasn't recorded; reset aborted", source);
         ui_set_status("error_storage");
         led_status_set_state(LED_STATE_ERROR);
@@ -2641,6 +2677,11 @@ static bool reset_setup_with_gate_held(const char *source,
     return true;
 }
 
+static void restart_after_setup_reset(void) {
+    stack_monitor_record(NULL);
+    muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
+}
+
 static void on_unpair(void) {
     if (!operation_gate_take(0, "BLE unpair")) {
         ble_server_send_status("error_operation_in_progress");
@@ -2648,6 +2689,12 @@ static void on_unpair(void) {
     }
     if (!reset_setup_with_gate_held("BLE unpair", SETUP_RESET_KEEP_WIFI)) {
         operation_gate_give();
+        return;
+    }
+    if (owner_data_restart_owed()) {
+        // The avatar had the last owner's files mounted: closed to it now, they're erased at the next boot, before
+        // it mounts them. Restart before a new owner can set the gadget up (the gate stays held until then).
+        restart_after_setup_reset();
         return;
     }
 
@@ -2962,11 +3009,6 @@ static void finish_precleared_setup_reset_with_gate_held(const char *source) {
     finish_setup_reset_with_gate_held();
 }
 
-static void restart_after_setup_reset(void) {
-    stack_monitor_record(NULL);
-    muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
-}
-
 // setup_gen (optional): reset only if no setup committed since it was read.
 // answer (optional) hears the result before any restart. restart false: a
 // success leaves the restart to the caller, the operation gate still held for it.
@@ -2999,9 +3041,6 @@ static bool reset_setup_checked(const char *source, setup_reset_scope_t scope,
 #if CONFIG_MUSE_ENABLED
     // ...and turns Developer mode off.
     muse_settings_factory_reset();
-#endif
-#if CONFIG_MUSE_BOARD_WXM_WG1200
-    wg1200_card_prompt_reset();   // ...and forgets a custom swipe-down card prompt.
 #endif
     if (answer) answer(true);
     // Keep the gate reserved until reboot so no setup writer can recreate
@@ -3091,7 +3130,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     // gate stays reserved across the worker handoff, so no setup writer can
     // recreate credentials before the delayed disconnect and reboot.
     if (action == WS_CONTROL_UNPAIR) {
-        if (!owner_data_forget("server unpair")) {   // before the pairing's erase, as a reset does
+        if (!owner_data_forget_making_room("server unpair", false)) {   // before the pairing's erase, as a reset does
             operation_gate_give();
             free_ws_control_args(args);
             return command_error("storage_error", "failed to record the owner data wipe");
@@ -3127,19 +3166,26 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     return command_ok_accepted();
 }
 
-static cJSON *list_vms_command(void) {
-    bool locked = false;
-    if (s_operation_gate) {
-        if (!operation_gate_take(0, "device.list_vms")) {
-            return command_error("busy", "another operation is active");
-        }
-        locked = true;
-    }
+// device.list_vms answers from a task of its own: commands arrive on the Link
+// session's task, which the gadget watchdog panics after 15 s without a feed
+// on the gadget profiles (muse_wdt.h), and a request's timeout bounds each of
+// its reads, not the whole request. No request or retry wait of it starts
+// past this budget, so the answer comes promptly.
+// Without the memory for that task it says so, never answering in place.
+#define LIST_VMS_BUDGET_MS 10000
 
+typedef struct {
+    noise_ctrl_session_generation_t session_generation;
+    char request_id[];
+} list_vms_request_t;
+
+// Caller holds the operation gate.
+static cJSON *list_vms_with_gate_held(void) {
     vm_info_t vms[VM_API_MAX_VMS];
+    vm_api_budget_begin(LIST_VMS_BUDGET_MS);
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
     if (count <= 0) {
-        if (locked) operation_gate_give();
         return command_error("fetch_failed", "failed to fetch VMs");
     }
 
@@ -3149,8 +3195,6 @@ static cJSON *list_vms_command(void) {
     config_device_key_state_t binding =
         load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
 
-    cJSON *result = cJSON_CreateObject();
-    cJSON_AddBoolToObject(result, "ok", true);
     cJSON *arr = cJSON_CreateArray();
     for (int i = 0; i < count; i++) {
         cJSON *item = cJSON_CreateObject();
@@ -3167,10 +3211,59 @@ static cJSON *list_vms_command(void) {
         cJSON_AddBoolToObject(item, "is_current", is_current);
         cJSON_AddItemToArray(arr, item);
     }
-    cJSON_AddItemToObject(result, "vms", arr);
     vm_list_free(vms, count);
-    if (locked) operation_gate_give();
-    return result;
+
+    // The list goes in the payload: link.result carries only ok, payload
+    // and error (wrap_result_json()), so a list beside them never reached
+    // the VM.
+    cJSON *result = cJSON_CreateObject();
+    cJSON *payload = cJSON_CreateObject();
+    if (arr && payload && cJSON_AddItemToObject(payload, "vms", arr)) {
+        arr = NULL;
+        if (result && cJSON_AddItemToObject(result, "payload", payload)) {
+            payload = NULL;
+            if (cJSON_AddBoolToObject(result, "ok", true)) return result;
+        }
+    }
+    cJSON_Delete(arr);
+    cJSON_Delete(payload);
+    cJSON_Delete(result);
+    return command_error("out_of_memory", "failed to build the VM list");
+}
+
+// Holds the operation gate list_vms_command() took, and gives it back.
+static void list_vms_task(void *arg) {
+    list_vms_request_t *req = (list_vms_request_t *)arg;
+    cJSON *result = list_vms_with_gate_held();
+    operation_gate_give();
+    noise_ctrl_send_command_result(req->session_generation, req->request_id, result);
+    free(req);
+    stack_monitor_record(NULL);
+    helper_task_delete(NULL);
+}
+
+static cJSON *list_vms_command(const char *request_id,
+                               noise_ctrl_session_generation_t session_generation) {
+    if (s_operation_gate && !operation_gate_take(0, "device.list_vms")) {
+        return command_error("busy", "another operation is active");
+    }
+    size_t id_len = request_id ? strlen(request_id) : 0;
+    list_vms_request_t *req = malloc(sizeof(*req) + id_len + 1);
+    cJSON *async = cJSON_CreateObject();
+    if (req && async && cJSON_AddBoolToObject(async, "_async", true)) {
+        req->session_generation = session_generation;
+        memcpy(req->request_id, request_id ? request_id : "", id_len);
+        req->request_id[id_len] = '\0';
+        // Its stack in PSRAM on boards short of internal RAM, like the Muse VM
+        // lookup's: it writes NVS when it refreshes the token (helper_task.h).
+        if (helper_task_create(list_vms_task, "list_vms", 8192, req, 4, NULL) == pdPASS) {
+            return async;
+        }
+    }
+    free(req);
+    cJSON_Delete(async);
+    operation_gate_give();
+    return command_error("out_of_memory", "failed to start the VM list");
 }
 
 #if CONFIG_HOMEHUB_SUPPORT_BUG_REPORT
@@ -3397,7 +3490,7 @@ static cJSON *on_ws_command(
     // these go to the account API and the gadget's own TLS session, which
     // stay out of its image (AGENTS.md, BLE only), so they're unsupported.
     if (strcmp(command, "device.list_vms") == 0) {
-        return list_vms_command();
+        return list_vms_command(request_id, session_generation);
     }
     if (strcmp(command, "device.set_vm") == 0) {
         cJSON *refused = refuse_vm_change_if_bound();
@@ -4638,6 +4731,27 @@ static void ota_verify_task(void *arg) {
     vTaskDelete(NULL);
 }
 
+#if CONFIG_HOMEHUB_OTA_BOOT
+// Joins Wi-Fi for the boot a remote update restarted into (ota.h), which runs
+// the update with nothing else started.
+static bool join_wifi_for_ota_boot(void) {
+    ESP_LOGI(TAG, "OTA boot: joining wifi for the requested update");
+    led_status_set_state(LED_STATE_WIFI_CONNECTING);
+    bool joined;
+    if (CONFIG_HOMEHUB_WIFI_SSID[0]) {
+        restore_wifi_channel_hint(CONFIG_HOMEHUB_WIFI_SSID);
+        joined = wifi_mgr_connect(CONFIG_HOMEHUB_WIFI_SSID, CONFIG_HOMEHUB_WIFI_PASSWORD,
+                                  WIFI_CONNECT_TIMEOUT_MS);
+    } else {
+        char ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
+        joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, JOIN_ANY, true, ssid)
+                 == APP_WIFI_JOINED;
+    }
+    heap_snapshot("OTA boot");
+    return joined;
+}
+#endif
+
 // ---- Heap snapshot helper ---------------------------------------------------
 
 static void heap_snapshot(const char *label) {
@@ -4983,6 +5097,12 @@ void app_run(void) {
 #if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
     // SNTP plus the NVS time floor, for attestation checks.
     noise_device_key_time_init();
+#endif
+
+#if CONFIG_HOMEHUB_OTA_BOOT
+    // A remote update restarted the device to run here, before the control
+    // session, BLE or the tunnel take any memory. Does not return.
+    if (ota_boot_requested()) ota_boot_run(join_wifi_for_ota_boot);
 #endif
 
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);

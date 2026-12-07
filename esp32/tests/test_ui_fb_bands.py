@@ -30,7 +30,9 @@ MUSE = ROOT / "components/muse"
 FAKES = {
     "esp_heap_caps.h": "#pragma once\n#include <stdlib.h>\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\n"
                        "static inline void *heap_caps_malloc(size_t n, unsigned c) { (void)c; return malloc(n); }\n"
-                       "static inline void *heap_caps_calloc(size_t a, size_t n, unsigned c) { (void)c; return calloc(a, n); }\n",
+                       "static inline void *heap_caps_calloc(size_t a, size_t n, unsigned c) { (void)c; return calloc(a, n); }\n"
+                       "static inline size_t heap_caps_get_free_size(unsigned c) { (void)c; return (size_t)-1 / 2; }\n"
+                       "static inline size_t heap_caps_get_largest_free_block(unsigned c) { (void)c; return (size_t)-1 / 2; }\n",
     "esp_log.h": "#pragma once\n#include <stdio.h>\n#define ESP_LOGE(t, ...) (printf(__VA_ARGS__), printf(\"\\n\"))\n"
                  "#define ESP_LOGW ESP_LOGE\n#define ESP_LOGI ESP_LOGE\n",
     "esp_timer.h": "#pragma once\n#include <stdint.h>\nstatic inline int64_t esp_timer_get_time(void) { return 0; }\n",

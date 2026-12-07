@@ -259,12 +259,12 @@ static int f_call(const capability_t *d, int action, const float *p, int n, cons
 { (void)d; calls++; call_action = action; call_n = n; memcpy(call_p, p, sizeof(float) * n); call_text = text; return call_result; }
 
 static const capability_field_t xyz[] = {{"x", "g", -8, 8}, {"y", "g", -8, 8}, {"z", "g", -8, 8}};
-static const char *const accel_events[] = {"tap", "double_tap", "shake", "face_up", "face_down"};
+static const char *const accel_events[] = {"tap", "double_tap", "shake", "face_up", "face_down", "tilt_left", "tilt_right", "upright", "upside_down"};
 static const capability_field_t buzz_ms[] = {{"ms", "ms", 1, 1000}};
 static const capability_field_t free_param[] = {{"level", "", 0, 0}};
 static const capability_action_t motor_actions[] = {{"buzz", "", buzz_ms, 1, false}, {"say", "", free_param, 1, true}};
 static capability_t devs[6] = {
-    {.name = "accel", .fields = xyz, .n_fields = 3, .rate = 100, .events = accel_events, .n_events = 5,
+    {.name = "accel", .fields = xyz, .n_fields = 3, .rate = 100, .events = accel_events, .n_events = 9,
      .read = f_read, .start = f_start, .stop = f_stop},
     {.name = "vibration", .actions = motor_actions, .n_actions = 2, .call = f_call},
     {.name = "gyro", .fields = xyz, .n_fields = 3, .rate = 100, .read = f_read, .start = f_start, .stop = f_stop},
@@ -437,13 +437,13 @@ IMU_EVENTS_HARNESS = r'''
 
 static imu_events_t s;
 static unsigned all;
-static int counts[5], first_at[5], t;
+static int counts[9], first_at[9], t;
 
 static void feed(float x, float y, float z)
 {
     float a[3] = {x, y, z};
     unsigned ev = imu_events_feed(&s, a);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 9; i++) {
         if (ev & (1u << i)) {
             if (!counts[i]++) first_at[i] = t;
         }
@@ -544,12 +544,32 @@ int main(int argc, char **argv)
         hold(0, ty, tz, 100);
         report();
         assert(all == 0);
+    } else if (test == 8) {
+        hold(0, 1, 0, 200);
+        assert(all == 0);
+        hold(1, 0, 0, 200);
+        hold(0, 1, 0, 200);
+        hold(-1, 0, 0, 200);
+        hold(0, -1, 0, 200);
+        assert(counts[5] == 1 && counts[6] == 1 && counts[7] == 1 && counts[8] == 1);
+        assert(counts[3] == 0 && counts[4] == 0);
     } else if (test == 7) {   /* junk readings are ignored */
         hold(0, ty, tz, 50);
         feed(NAN, 0, 0);
         feed(INFINITY, 0, 0);
         hold(0, ty, tz, 50);
         assert(all == 0);
+    } else if (test == 9) {   /* diagonal startup, then the first actual upright pose */
+        hold(0, 0.71f, 0.70f, 150);
+        assert(all == 0);
+        hold(0, 1, 0, 200);
+        assert(all == IMU_UPRIGHT && counts[7] == 1);
+    } else if (test == 10) {   /* opened nearly face up: the first face is quiet, the flip is not */
+        feed(0, 0.1f, 0.7f);
+        hold(0, 0, 1, 200);
+        assert(counts[3] == 0 && counts[4] == 0);
+        hold(0, 0, -1, 200);
+        assert(counts[4] == 1 && counts[3] == 0);
     }
     return 0;
 }
@@ -622,7 +642,7 @@ class ImuEvents(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             compile_and_run(self, tmp, "imu_events",
                             [MUSE / "boards/imu_events.c", ("harness.c", IMU_EVENTS_HARNESS)],
-                            [MUSE / "boards"], 8)
+                            [MUSE / "boards"], 11)
 
     def test_event_bits_follow_the_well_known_order(self):
         accel = next(d for d in API["devices"]["well_known"] if d[0] == "accel")

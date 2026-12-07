@@ -28,7 +28,7 @@ My gadget only runs apps once I've turned on Run apps in its Settings (or its
 menu): until then it doesn't offer you the app commands. If you don't see
 `app.run`, ask me to turn it on.
 
-This is the gadget apps API, version 1.2. `gadget.h`, at the end of this
+This is the gadget apps API, version 1.3. `gadget.h`, at the end of this
 guide, declares every function, event and constant, with what each does; read
 it before writing an app. Where this guide and the gadget disagree, the
 gadget is right: `device.guide` says what it has.
@@ -130,9 +130,10 @@ files into from your VM (below), for apps to read without the network.
    `workspace/gadgets/apps/<id>/`.
 
 `app.stop` closes the app and brings the face back, as does a voice call
-starting or the video view opening. The power key, or holding the gadget's
-`exit_hold` button (in `device.guide`) for 2 s, closes it too, back to the
-launcher if I opened it there.
+starting or the video view opening. Use the power key, tap the control named
+by `exit_press`, or hold the `exit_hold` button for 2 s. The applicable exit
+control is listed in `device.guide`. If I opened the app from the launcher,
+closing it returns there.
 
 Installing can also fail:
 
@@ -213,7 +214,7 @@ Every app starts with one line naming itself:
 GADGET_MANIFEST("{\"api\":\"1.0\",\"name\":\"plant\",\"title\":\"Plant\",\"icon\":\"leaf\",\"color\":\"green\",\"requires\":[\"soil_moisture\"],\"uses\":[\"chat.send\",\"battery\"]}");
 ```
 
-- `api`: `"1.2"` (older apps can retain `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
+- `api`: `"1.3"` (older apps can retain `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
   launcher. `icon` and `color`: its look in the launcher (Design, below).
 - `requires`: features and devices the app can't work without; the gadget
   refuses to run it without them. Features: `touch`, `round`, `rect`,
@@ -591,7 +592,7 @@ As C defines, for an app:
 <!-- BEGIN gadget.h -->
 ```c
 /*
- * gadget.h: the Muse gadget apps API, version 1.2 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.3 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -617,7 +618,7 @@ As C defines, for an app:
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 2
+#define GADGET_API_MINOR 3
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -1214,7 +1215,7 @@ As C defines, for an app:
 #define DEV_VOC_INDEX 0  /* field */
 #define DEV_LIGHT "light"  /* Ambient light. */
 #define DEV_LIGHT_LUX 0  /* field, lx */
-#define DEV_ACCEL "accel"  /* Acceleration in the screen's frame: x right, y up, z out of the screen. Events from the IMU's own feature engine where it has one. */
+#define DEV_ACCEL "accel"  /* Acceleration in the screen's frame: x right, y up, z out of the screen. Held orientations use the top of the display as 12 o'clock: tilt_left at 9, tilt_right at 3, upright at 12, upside_down at 6. Face up and down refer to the glass facing the ceiling or floor. */
 #define DEV_ACCEL_X 0  /* field, g */
 #define DEV_ACCEL_Y 1  /* field, g */
 #define DEV_ACCEL_Z 2  /* field, g */
@@ -1223,6 +1224,18 @@ As C defines, for an app:
 #define DEV_ACCEL_SHAKE 2  /* event */
 #define DEV_ACCEL_FACE_UP 3  /* event */
 #define DEV_ACCEL_FACE_DOWN 4  /* event */
+#define DEV_ACCEL_TILT_LEFT 5  /* event */
+#define DEV_ACCEL_TILT_RIGHT 6  /* event */
+#define DEV_ACCEL_UPRIGHT 7  /* event */
+#define DEV_ACCEL_UPSIDE_DOWN 8  /* event */
+#define DEV_ORIENTATION "orientation"  /* Screen attitude from accel and gyro. Degrees about intrinsic Y (yaw), X (pitch), then Z (roll). Roll is positive toward 9 o'clock, pitch positive with glass toward the floor, yaw positive when swiveling right. Yaw starts at zero, can drift, and resets when orientation recovers from a sample gap or when measured gravity points opposite the estimate. Use the unit quaternion (w,x,y,z; screen to reference frame) near face up or down, where roll and yaw are coupled. */
+#define DEV_ORIENTATION_ROLL 0  /* field, deg */
+#define DEV_ORIENTATION_PITCH 1  /* field, deg */
+#define DEV_ORIENTATION_YAW 2  /* field, deg */
+#define DEV_ORIENTATION_QW 3  /* field */
+#define DEV_ORIENTATION_QX 4  /* field */
+#define DEV_ORIENTATION_QY 5  /* field */
+#define DEV_ORIENTATION_QZ 6  /* field */
 #define DEV_GYRO "gyro"  /* Rotation rate, in accel's axes. */
 #define DEV_GYRO_X 0  /* field, deg/s */
 #define DEV_GYRO_Y 1  /* field, deg/s */

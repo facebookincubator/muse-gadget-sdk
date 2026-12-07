@@ -103,6 +103,14 @@ class WiringTest(unittest.TestCase):
         handler = app[start:end]
         for call in FLASH_MAPPING:
             self.assertNotIn(call, handler, f"on_ws_command() calls {call}: a PSRAM stack would assert there")
+        # A product's remote update runs there too, and decides there whether
+        # to restart for its OTA boot (app_start_remote_ota).
+        ota = (ROOT / "main" / "ota.c").read_text()
+        for name in ("void ota_start_or_restart(", "static bool restart_may_roll_back("):
+            start = ota.index(name)
+            decide = code_only(ota[start:ota.index("\n}\n", start)])
+            for call in FLASH_MAPPING:
+                self.assertNotIn(call, decide, f"{name} calls {call}: a PSRAM stack would assert there")
 
 
 if __name__ == "__main__":
