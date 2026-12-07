@@ -56,6 +56,7 @@ class LinkWifiRejoinTest(unittest.TestCase):
             tmp = Path(name)
             source = tmp / "rejoin.c"
             source.write_text("""
+#include <stdatomic.h>
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -66,6 +67,7 @@ class LinkWifiRejoinTest(unittest.TestCase):
 #define CONFIG_HOMEHUB_WIFI_SSID ""
 #define WIFI_KNOWN_SSID_MAX 32
 typedef enum { JOIN_ANY, JOIN_ANY_CACHED, JOIN_FIRST } join_mode_t;
+static atomic_bool s_link_wifi_left;
 enum { LED_STATE_WIFI_CONNECTED = 1, LED_STATE_ERROR = 2 };
 static int64_t now_us;
 static bool connected, setup_complete = true, gate_free = true;
@@ -139,6 +141,13 @@ int main(void) {
     next_result = APP_WIFI_NOT_NEARBY;
     tick(600);
     assert(joins == 14);
+
+    /* Unless a failed setup left the network it joined (wifi_mgr then won't
+       rejoin): the heartbeat looks again at once. */
+    atomic_store(&s_link_wifi_left, true);
+    next_result = APP_WIFI_JOINED;
+    tick(1);
+    assert(joins == 15 && connected);
     puts("ok");
     return 0;
 }
