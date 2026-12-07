@@ -19,6 +19,9 @@
 # Screenshots ('p' over the serial console, tools/muse/snap.py): under 1 KB of
 # code, plus a buffer the size of the screen (RGB565) while taking one.
 CONFIG_LV_USE_SNAPSHOT=y
+# LVGL's failed argument checks, logged with the condition (release images
+# keep the checks silent: sdkconfig.muse).
+CONFIG_LV_CHECK_ARG_LOG_MODE_VERBOSE=y
 
 # UI timing on mg.perf (components/muse/muse_perf.h): frame time, frame rate,
 # touch and talk-button latency, and each task's CPU share every 5 s. About

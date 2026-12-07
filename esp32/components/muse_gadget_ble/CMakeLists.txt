@@ -57,7 +57,7 @@ idf_component_register(
     PRIV_INCLUDE_DIRS "." "smp" "haptics" "seal" "${portable}/mg_device_session/include"
     LDFRAGMENTS "linker.lf"   # CONFIG_MUSE_STATIC_BUFFERS_IN_PSRAM
     REQUIRES muse_vstream   # video: the receive ring every transport shares (mg_video.h)
-    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_timer esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 muse_restart muse_image_id
+    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_timer esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 muse_restart muse_image_id log_tee
                  secure_random   # every security draw (op_random, unlock_rng)
 )
 if(srcs)

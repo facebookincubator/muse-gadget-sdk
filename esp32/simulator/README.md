@@ -65,13 +65,14 @@ cmake --build esp32/simulator/build --parallel
 
 CMake uses a compatible system SDL2 when available and otherwise downloads
 the pinned SDL 2.32.10 archive. By default it always downloads pinned LVGL
-9.5.0 because the production UI needs version-specific private APIs and the
-fonts and drivers enabled by this simulator's configuration. Set
-`-DMUSE_SIM_FETCH_DEPS=OFF` only when both compatible system packages are
-available and LVGL was built with that configuration. After one successful
-fetch, CMake's
-`-DFETCHCONTENT_FULLY_DISCONNECTED=ON` option reuses the populated dependency
-cache without network access. Installing SDL2 with Homebrew is optional.
+9.6.0 because the production UI needs version-specific private APIs and the
+fonts and drivers enabled by this simulator's configuration. The build also
+fixes LVGL 9.6.0's image transform (`../cmake/lvgl_transform_fix.cmake`),
+which means compiling LVGL itself, so `-DMUSE_SIM_FETCH_DEPS=OFF` refuses a
+system LVGL of that version and is useful only for a system SDL2. To build
+without network access, run one successful fetch and then use CMake's
+`-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, which reuses the populated dependency
+cache. Installing SDL2 with Homebrew is optional.
 Add `-DMUSE_SIM_EMOJI=ON` to show emoji in captions, as the firmware's
 `CONFIG_MUSE_EMOJI` does.
 

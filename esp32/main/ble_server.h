@@ -171,6 +171,11 @@ void ble_server_send_status(const char *status);
 // Deferred pairing work must use these token-bound operations. Stale work is
 // discarded, and disconnect executes on the BLE host queue.
 bool ble_server_send_pairing_status(const char *status, uint32_t generation);
+// The same, with why: {"type":"status","status":…,"reason":…}. Apps read the
+// status and ignore fields they don't know. An empty or NULL reason sends the
+// status alone.
+bool ble_server_send_pairing_status_reason(const char *status, const char *reason,
+                                           uint32_t generation);
 void ble_server_disconnect_pairing_session(uint32_t generation);
 
 // Send a large payload using framed chunked notifications.

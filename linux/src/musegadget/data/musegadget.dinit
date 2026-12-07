@@ -23,6 +23,7 @@ restart-delay = 5
 logfile = /var/log/musegadget.log
 depends-on: dbus
 depends-on: network.target
+after: bluetoothd
 env-file = /etc/musegadget/proxy.env
 
 # Unlike the systemd unit, smooth-recovery also restarts the daemon after

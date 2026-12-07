@@ -36,6 +36,7 @@
 #if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
 #include "freertos/idf_additions.h"
 #endif
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_attr.h"
@@ -216,6 +217,10 @@ static int64_t s_last_vm_auth_refusal_us = 0;
 // When a Link heartbeat last retried a paired device's missing VM session
 // (Muse keeps its own session: muse_keep_vm_session()).
 static int64_t s_last_link_session_retry_us = 0;
+static int64_t s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+// Uptime, in seconds, when a VM credential refresh last ended: the heartbeat's
+// retry waits from it too (finish_vm_auth_refresh_task()).
+static atomic_uint s_link_refresh_ended_s = ATOMIC_VAR_INIT(0);
 #endif
 // Uptime of the last proactive-refresh attempt. 0 = none this boot, so the
 // first one falls due once uptime alone exceeds the interval.
@@ -381,6 +386,15 @@ static void tunnel_ensure_started(void) {
 #endif
 }
 
+// A wait of us plus a random part of its quarter, for the retries that reach
+// Muse's servers. Devices that lose a server together (a deploy, an outage)
+// start their backoffs in the same instant, and fixed steps would bring the
+// whole fleet back together at each one. Never shorter than us.
+static int64_t jittered_us(int64_t us) {
+    uint32_t quarter_ms = (uint32_t)(us / 4000);
+    return us + (int64_t)(esp_random() % (quarter_ms + 1)) * 1000;
+}
+
 // Deliberately does NOT touch s_vm_auth_refusals. This runs whenever a pair is
 // stored, including the 200-with-a-dead-token case, so resetting the refusal
 // count here would cancel the backoff on every cycle of exactly the loop it
@@ -403,7 +417,8 @@ static void auth_lock_give(void) {
 }
 
 // Count one refusal of freshly-obtained VM credentials and widen the floor
-// between refresh attempts accordingly: 1m/2m/4m/8m/16m/30m.
+// between refresh attempts accordingly: 1m/2m/4m/8m/16m/30m, each up to a
+// quarter longer (jittered_us()).
 // note_vm_credentials_accepted() drops it back to 1m.
 //
 // A separate counter is needed because note_access_token_fresh() zeroes
@@ -425,6 +440,7 @@ static void count_vm_auth_refusal_unlocked(void) {
     if (interval > VM_AUTH_REFRESH_MAX_INTERVAL_US) {
         interval = VM_AUTH_REFRESH_MAX_INTERVAL_US;
     }
+    interval = jittered_us(interval);
     s_vm_auth_refresh_interval_us = interval;
     s_last_vm_auth_refresh_attempt_us = esp_timer_get_time();
     s_last_vm_auth_refusal_us = s_last_vm_auth_refresh_attempt_us;
@@ -481,7 +497,9 @@ static void remote_ota_status(const ota_event_t *ev, void *unused) {
     (void)unused;
     ota_status_cb cb = s_remote_ota_cb;
     void *user = s_remote_ota_user;
-    bool rebooting = ev->result == OTA_RESULT_APPLIED;
+    // Installed, or restarting into the OTA boot (CONFIG_HOMEHUB_OTA_BOOT):
+    // either way the device restarts holding the gate.
+    bool rebooting = ev->result == OTA_RESULT_APPLIED || ev->result == OTA_RESULT_RESTARTING;
     s_remote_ota_cb = NULL;
     s_remote_ota_user = NULL;
     // Forward while still exclusive: a reentrant start/reset cannot acquire
@@ -494,7 +512,8 @@ bool app_start_remote_ota(const char *url, bool force, ota_status_cb cb, void *u
     if (!operation_gate_take(0, "remote OTA")) return false;
     s_remote_ota_cb = cb;
     s_remote_ota_user = user;
-    ota_start(url, force, remote_ota_status, NULL);
+    // With CONFIG_HOMEHUB_OTA_BOOT, restarts and runs it in a boot of its own.
+    ota_start_or_restart(url, force, remote_ota_status, NULL);
     // The callback may already have run; do not access its context again.
     return true;
 }
@@ -553,6 +572,15 @@ static uint8_t saved_wifi_channel(const char *ssid) {
 // keeper task, which reads it, so it needs no lock.
 static int64_t s_none_nearby_us;
 
+// A background join of the saved networks (the one at boot, Muse's keeper,
+// Link's heartbeat) holds the operation gate for as long as it takes, up to
+// its whole timeout, and one whose network is in range but won't take it (a
+// changed password) starts again seconds later. Setup from the phone comes
+// first: it cancels the join (provision_gate_take()), which stops before its
+// next step.
+static atomic_bool s_background_join;   // such a join holds the gate
+static atomic_int s_join_cancels;       // setup requests waiting for it to let go
+
 typedef enum {
     JOIN_ANY,           // scan, then join a saved network that showed up
     JOIN_ANY_CACHED,    // the same, starting from the boot scan
@@ -570,7 +598,7 @@ static int join_scan(int64_t deadline_us, wifi_scan_entry_t *seen,
                      uint8_t channel, const char *ssid) {
     for (;;) {
         int n = wifi_mgr_scan(seen, WIFI_JOIN_SCAN_MAX, channel, ssid);
-        if (n >= 0 || join_ms_left(deadline_us) < 1000) return n;
+        if (n >= 0 || atomic_load(&s_join_cancels) > 0 || join_ms_left(deadline_us) < 1000) return n;
         vTaskDelay(pdMS_TO_TICKS(250));
     }
 }
@@ -606,12 +634,20 @@ static bool join_saved_network(const wifi_known_list_t *list, int k,
     return true;
 }
 
+// Whether setup has cancelled this join (s_join_cancels). Once seen it stays
+// seen, whatever setup does next.
+static bool join_cancelled(bool *cancelled) {
+    if (atomic_load(&s_join_cancels) > 0) *cancelled = true;
+    return *cancelled;
+}
+
 // Joins whichever saved network is in range: the first on its saved channel
 // if it's there, else the ones a scan shows, strongest first, then any hidden
 // ones, which only answer a probe that names them. Tries at most
 // WIFI_JOIN_TRIES within timeout_ms. led: show joining on the LED. joined gets
-// the network's name (WIFI_KNOWN_SSID_MAX + 1 bytes). Needs an internal-RAM
-// stack (NVS).
+// the network's name (WIFI_KNOWN_SSID_MAX + 1 bytes). Cancelled by setup, it
+// stops before its next scan or attempt and is APP_WIFI_BUSY. Needs an
+// internal-RAM stack (NVS).
 static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
                                            bool led, char *joined) {
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
@@ -621,6 +657,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     int tries = 0;
     bool scanned = false;
     bool ok = false;
+    bool cancelled = false;
     int n = -1;
     uint8_t channel = 0;
     joined[0] = '\0';
@@ -632,6 +669,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         tries = 1;   // nothing to join: a failure, not a network out of range
         goto done;
     }
+    if (join_cancelled(&cancelled)) goto done;
     // Stops wifi_mgr's own reconnect attempts, which would take the radio
     // from the scans below and churn while no network is in range.
     if (!wifi_mgr_is_connected()) wifi_mgr_disconnect();
@@ -652,6 +690,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     // leaves time for a slow DHCP: a shorter one re-triggered the connect
     // while DHCP was still running.
     if (mode == JOIN_ANY && wifi_mgr_has_cached_ap(list->nets[0].ssid, WIFI_QUICK_MIN_RSSI)) {
+        if (join_cancelled(&cancelled)) goto done;
         restore_wifi_channel_hint(list->nets[0].ssid);
         // Neither tries nor tried[]: the probe and the scan below count what
         // they find, so a miss away from home is still "not nearby", and the
@@ -661,11 +700,13 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (ok) goto done;
     }
 
+    if (join_cancelled(&cancelled)) goto done;
     channel = saved_wifi_channel(list->nets[0].ssid);
     if (channel && mode == JOIN_ANY) {
         // A probe on one channel takes a moment; a full scan takes seconds.
         n = join_scan(deadline, seen, channel, list->nets[0].ssid);
         scanned = n >= 0;
+        if (join_cancelled(&cancelled)) goto done;
         if (n > 0 && seen[0].rssi >= WIFI_QUICK_MIN_RSSI) {
             tried[0] = true;
             tries++;
@@ -675,10 +716,12 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         }
     }
 
+    if (join_cancelled(&cancelled)) goto done;
     n = mode == JOIN_ANY_CACHED ? wifi_mgr_get_cached_scan(seen, WIFI_JOIN_SCAN_MAX) : 0;
     if (n <= 0) n = join_scan(deadline, seen, 0, NULL);
     scanned = scanned || n >= 0;
     while (tries < WIFI_JOIN_TRIES) {
+        if (join_cancelled(&cancelled)) goto done;
         // The strongest saved network in the scan not yet tried.
         int best = -1;
         int left = 0;
@@ -702,8 +745,10 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     for (int k = 0; k < list->count && tries < WIFI_JOIN_TRIES; k++) {
         if (!list->nets[k].hidden || tried[k]) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
+        if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, list->nets[k].ssid);
         scanned = scanned || n >= 0;
+        if (join_cancelled(&cancelled)) goto done;
         if (n <= 0) continue;
         tried[k] = true;
         tries++;
@@ -715,12 +760,48 @@ done:
     if (list) wifi_known_wipe(list);
     free(list);
     free(seen);
+    // Cancelled: it says nothing about the networks. A join that was made
+    // just before stands.
+    if (!ok && (cancelled || atomic_load(&s_join_cancels) > 0)) return APP_WIFI_BUSY;
     if (!ok && tries == 0 && !scanned) return APP_WIFI_BUSY;
     s_none_nearby_us = ok || tries > 0 ? 0 : esp_timer_get_time();
     if (ok) return APP_WIFI_JOINED;
     if (tries > 0) return APP_WIFI_FAILED;
     ESP_LOGI(TAG, "no saved wifi network nearby");
     return APP_WIFI_NOT_NEARBY;
+}
+
+// How long setup waits for a background join to let go of the gate. A cancel
+// ends its attempt or scan at once (wifi_mgr_cancel_join()); what is left is
+// the driver winding the attempt down, a second or two.
+#define PROVISION_GATE_WAIT_MS 6000
+
+// The operation gate for setup from the phone. Another setup operation (an
+// update, an unpair) refuses it as before; a background rejoin of the saved
+// networks is cancelled and waited out, since setup is about to join the
+// network the person just chose.
+static bool provision_gate_take(void) {
+    if (!s_operation_gate) {
+        ESP_LOGW(TAG, "BLE provision blocked; no operation gate");
+        return false;
+    }
+    if (xSemaphoreTake(s_operation_gate, 0) == pdTRUE) return true;
+    bool taken = false;
+    if (atomic_load(&s_background_join)) {
+        ESP_LOGI(TAG, "setup takes over from a background wifi join");
+        atomic_fetch_add(&s_join_cancels, 1);
+        for (int waited_ms = 0; !taken && waited_ms < PROVISION_GATE_WAIT_MS; waited_ms += 100) {
+            // Each pass, since the join may only now be starting a scan or an
+            // attempt; and only while it is the one holding the gate, since
+            // a second request for this setup must not cancel the first
+            // one's own join once that has the gate.
+            if (atomic_load(&s_background_join)) wifi_mgr_cancel_join();
+            taken = xSemaphoreTake(s_operation_gate, pdMS_TO_TICKS(100)) == pdTRUE;
+        }
+        atomic_fetch_sub(&s_join_cancels, 1);
+    }
+    if (!taken) ESP_LOGW(TAG, "BLE provision blocked; another setup operation is active");
+    return taken;
 }
 
 
@@ -782,7 +863,8 @@ static void session_tokens_lock_give(void);
 // settings' live copy of the server, VM and device token set by hand, once the
 // pairing's erase is verified (reset_setup_with_gate_held, the server's
 // device.unpair). Their NVS records went before it, on every image, Muse UI or
-// not (owner_data_forget()). A failed setup's own clean-up leaves them.
+// not (owner_data_forget()). A failed setup's own clean-up leaves them, unless
+// it was a re-setup whose old setup couldn't be put back (setup_fail_for_session).
 /* False: the bonded phones, or the hand-set Muse server/token, weren't erased. Both are tried. */
 static bool forget_owner_links(void) {
     bool bonds = ble_server_forget_bonds();
@@ -861,27 +943,28 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
 }
 
 // The owner data wipe goes before the pairing's erase (owner_data.h). An NVS too full to take its marks still takes
-// erases: the pairing's credentials go first, and the entries they free take the marks. The setup marker stays
-// meanwhile, so boot finishes a power cut from here as an unpair cut short, the wipe with it. False: not recorded,
-// and the reset doesn't go ahead (after a full NVS the credentials are gone and the marker stays for boot; after
-// any other failure the pairing stays). locks_held: the caller holds the token locks (a revoked token's unpair),
-// so none is taken here.
-static bool owner_data_forget_making_room(const char *source, bool locks_held) {
+// erases: the last owner's entries a set-up gadget can do without make room (config_make_room_for_reset()), so a
+// power cut meanwhile leaves the owner a gadget to reset again, never an unpaired one with their data. False: still
+// no room, or another failure: the reset doesn't go ahead, and the gadget stays set up. locks_held: the caller holds
+// the token locks (a revoked token's unpair), so none is taken here.
+static bool owner_data_forget_making_room(const char *source, bool forget_wifi, bool locks_held) {
     if (owner_data_forget(source)) return true;
-    if (!owner_data_short_of_room()) return false;   // any other failure keeps the pairing
-    ESP_LOGW(TAG, "%s - no room for the owner data wipe: the pairing's credentials go first", source);
-    if (locks_held) return config_clear_pairing() && owner_data_forget(source);
-    auth_lock_take();
+    if (!owner_data_short_of_room()) return false;   // any other failure keeps everything
+    bool made;
+    if (locks_held) {
+        made = config_make_room_for_reset(forget_wifi);
+    } else {
+        auth_lock_take();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    session_tokens_lock_take();   // no token refresh lands between the erase and the restart
+        session_tokens_lock_take();   // no token refresh writes meanwhile
 #endif
-    bool cleared = config_clear_pairing();
+        made = config_make_room_for_reset(forget_wifi);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    if (cleared) s_session_tokens_held = true;
-    session_tokens_lock_give();
+        session_tokens_lock_give();
 #endif
-    auth_lock_give();
-    return cleared && owner_data_forget(source);
+        auth_lock_give();
+    }
+    return made && owner_data_forget(source);
 }
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -1089,12 +1172,19 @@ static void pair_lock_give(void) {}
 
 static void setup_fail_for_session(const char *stage, const char *status,
                                    uint32_t session_generation) {
+    bool wifi_only = strcmp(stage, "wifi") == 0;
+    // Why the join failed, read before anything below joins Wi-Fi again.
+    const char *reason = "";
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    if (wifi_only) reason = wifi_mgr_last_join_failure();
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // Setting a set-up gadget up again (its re-provisioning journal is open):
     // the old setup comes back, and the device stays set up and connected as
     // it was (protocols/README.md, Gadget setup v2). If the old values can't
     // be put back, it ends up clean, never with parts of two setups.
-    bool restored = config_reprovision_open() && config_reprovision_rollback();
+    bool resetup = config_reprovision_open();
+    bool restored = resetup && config_reprovision_rollback();
     // An owner change marked before a commit that then failed (commit_setup): the owner who keeps the gadget is
     // never wiped by it at the next boot. Not journaled, so the rollback doesn't take it.
     (void)config_erase_key(OWNER_WIPE_KEY);
@@ -1114,7 +1204,7 @@ static void setup_fail_for_session(const char *stage, const char *status,
         session_tokens_release();
     }
 #else
-    bool restored = false;
+    bool resetup = false, restored = false;
 #endif
     if (!restored) {
         ESP_LOGW(TAG, "pairing failed at stage '%s' (%s); wiping partial state for clean re-pair",
@@ -1123,7 +1213,16 @@ static void setup_fail_for_session(const char *stage, const char *status,
     // The operation gate still belongs to this worker, so a replacement
     // request cannot have stored credentials. Roll back this worker's partial
     // state even when its BLE session has already gone away.
+    // A re-setup whose old setup couldn't be put back leaves the gadget with no owner: the last one's things go as
+    // at any unpair, the wipe recorded before the pairing's erase (reset_setup_with_gate_held()). A first setup's
+    // failure had no owner to forget.
+    bool forgot = !resetup || restored || owner_data_forget_making_room(stage, false, false);
     bool cleared = restored || setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI);
+    if (resetup && !restored && cleared) {
+        passcode_forget(stage);
+        forgot = forget_owner_links() && forgot;
+    }
+    cleared = cleared && forgot;   // not all forgotten: reported as a storage error
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
     // Any failure: the servers in RAM are the stored ones again (the old
     // setup's, or the defaults after the wipe).
@@ -1141,11 +1240,11 @@ static void setup_fail_for_session(const char *stage, const char *status,
     led_status_set_state(LED_STATE_ERROR);
     setup_window_lock_give();
     if (session_generation != 0) {
-        ble_server_send_pairing_status(reported_status, session_generation);
+        ble_server_send_pairing_status_reason(reported_status, cleared ? reason : "",
+                                              session_generation);
     } else {
         ble_server_send_status(reported_status);
     }
-    bool wifi_only = strcmp(stage, "wifi") == 0;
     if (wifi_only) {
         setup_window_lock_take();
         if (!link_pairing_extend_provisioning_deadline(session_generation)) {
@@ -1478,10 +1577,10 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
-    // Before the pairing's erase: the deferred unpair may not come before a restart. Not recorded even with the
-    // credentials gone: the setup marker stays, and boot finishes the unpair with the wipe.
-    if (!owner_data_forget_making_room(context, true)) {
-        ESP_LOGE(TAG, "%s: the owner data wipe wasn't recorded; boot finishes the unpair", context);
+    // Before the pairing's erase: the deferred unpair may not come before a restart. Not recorded: the pairing stays
+    // for the deferred unpair, which asks again.
+    if (!owner_data_forget_making_room(context, false, true)) {
+        ESP_LOGE(TAG, "%s: the owner data wipe wasn't recorded; the pairing stays for now", context);
     } else if (!config_unpair()) {
         ESP_LOGE(TAG, "%s: pairing credential deletion could not be verified",
                  context);
@@ -1810,12 +1909,13 @@ static config_device_key_state_t load_vm_binding(char *bound_vm_id, size_t cap) 
 
 static void note_bound_vm_unavailable_with_gate_held(void) {
     int64_t interval = s_bound_vm_retry_interval_us;
-    s_bound_vm_retry_at_us = esp_timer_get_time() + interval;
+    int64_t wait = jittered_us(interval);
+    s_bound_vm_retry_at_us = esp_timer_get_time() + wait;
     s_bound_vm_retry_interval_us = interval * 2 > BOUND_VM_RETRY_MAX_INTERVAL_US
                                    ? BOUND_VM_RETRY_MAX_INTERVAL_US
                                    : interval * 2;
     ESP_LOGW(TAG, "bound VM unavailable; retrying in %llds",
-             (long long)(interval / 1000000));
+             (long long)(wait / 1000000));
 }
 
 static void note_bound_vm_connected_with_gate_held(void) {
@@ -1924,12 +2024,18 @@ static void retry_bound_vm_if_due_with_gate_held(void) {
         return;
     }
     // Hold the next attempt off even if this one fails before it learns
-    // whether the bound VM is listed (fetch_vms down, say).
-    s_bound_vm_retry_at_us = esp_timer_get_time() + s_bound_vm_retry_interval_us;
+    // whether the bound VM is listed (fetch_vms down, say), counted from the
+    // attempt's end: a failing fetch can outlast the wait.
+    int64_t wait = jittered_us(s_bound_vm_retry_interval_us);
+    int64_t armed = esp_timer_get_time() + wait;
+    s_bound_vm_retry_at_us = armed;
     ESP_LOGI(TAG, "retrying the bound VM");
     if (connect_preferred_vm_with_gate_held(0)) {
         ui_set_status("auth_ok");
         led_status_set_state(LED_STATE_AUTH_OK);
+    } else if (s_bound_vm_retry_at_us == armed) {
+        // It failed before learning (no note_bound_vm_unavailable_with_gate_held()).
+        s_bound_vm_retry_at_us = esp_timer_get_time() + wait;
     }
 }
 
@@ -1937,6 +2043,11 @@ static void finish_vm_auth_refresh_task(void) {
     auth_lock_take();
     s_vm_auth_refresh_pending = false;
     auth_lock_give();
+#if !CONFIG_MUSE_ENABLED
+    // Link's heartbeat retry waits from a refresh's end, not from asking for
+    // it: a failing one (fetch timeouts) can outlast the wait.
+    atomic_store(&s_link_refresh_ended_s, (unsigned)(esp_timer_get_time() / 1000000));
+#endif
 }
 
 static void vm_auth_refresh_task(void *arg) {
@@ -2273,7 +2384,7 @@ static void on_provision(const char *ssid, const char *password,
                          const device_key_binding_t *device_key,
                          uint32_t session_generation) {
     if (session_generation == 0) return;
-    if (!operation_gate_take(0, "BLE provision")) {
+    if (!provision_gate_take()) {
         ble_server_send_pairing_status("error_operation_in_progress", session_generation);
         return;
     }
@@ -2661,7 +2772,7 @@ static bool reset_setup_with_gate_held(const char *source,
     setup_stage_set("reset");
     // The owner's apps, files, clips and records go on every build, recorded before the pairing's erase: a power cut
     // between the two still wipes them (owner_data.h). Not recorded: no reset.
-    if (!owner_data_forget_making_room(source, false)) {
+    if (!owner_data_forget_making_room(source, scope == SETUP_RESET_FORGET_WIFI, false)) {
         ESP_LOGE(TAG, "%s - the owner data wipe wasn't recorded; reset aborted", source);
         ui_set_status("error_storage");
         led_status_set_state(LED_STATE_ERROR);
@@ -3145,7 +3256,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     // gate stays reserved across the worker handoff, so no setup writer can
     // recreate credentials before the delayed disconnect and reboot.
     if (action == WS_CONTROL_UNPAIR) {
-        if (!owner_data_forget_making_room("server unpair", false)) {   // before the pairing's erase, as a reset does
+        if (!owner_data_forget_making_room("server unpair", false, false)) {   // before the pairing's erase, as a reset does
             operation_gate_give();
             free_ws_control_args(args);
             return command_error("storage_error", "failed to record the owner data wipe");
@@ -3181,19 +3292,26 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
     return command_ok_accepted();
 }
 
-static cJSON *list_vms_command(void) {
-    bool locked = false;
-    if (s_operation_gate) {
-        if (!operation_gate_take(0, "device.list_vms")) {
-            return command_error("busy", "another operation is active");
-        }
-        locked = true;
-    }
+// device.list_vms answers from a task of its own: commands arrive on the Link
+// session's task, which the gadget watchdog panics after 15 s without a feed
+// on the gadget profiles (muse_wdt.h), and a request's timeout bounds each of
+// its reads, not the whole request. No request or retry wait of it starts
+// past this budget, so the answer comes promptly.
+// Without the memory for that task it says so, never answering in place.
+#define LIST_VMS_BUDGET_MS 10000
 
+typedef struct {
+    noise_ctrl_session_generation_t session_generation;
+    char request_id[];
+} list_vms_request_t;
+
+// Caller holds the operation gate.
+static cJSON *list_vms_with_gate_held(void) {
     vm_info_t vms[VM_API_MAX_VMS];
+    vm_api_budget_begin(LIST_VMS_BUDGET_MS);
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
     if (count <= 0) {
-        if (locked) operation_gate_give();
         return command_error("fetch_failed", "failed to fetch VMs");
     }
 
@@ -3203,8 +3321,6 @@ static cJSON *list_vms_command(void) {
     config_device_key_state_t binding =
         load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
 
-    cJSON *result = cJSON_CreateObject();
-    cJSON_AddBoolToObject(result, "ok", true);
     cJSON *arr = cJSON_CreateArray();
     for (int i = 0; i < count; i++) {
         cJSON *item = cJSON_CreateObject();
@@ -3221,10 +3337,59 @@ static cJSON *list_vms_command(void) {
         cJSON_AddBoolToObject(item, "is_current", is_current);
         cJSON_AddItemToArray(arr, item);
     }
-    cJSON_AddItemToObject(result, "vms", arr);
     vm_list_free(vms, count);
-    if (locked) operation_gate_give();
-    return result;
+
+    // The list goes in the payload: link.result carries only ok, payload
+    // and error (wrap_result_json()), so a list beside them never reached
+    // the VM.
+    cJSON *result = cJSON_CreateObject();
+    cJSON *payload = cJSON_CreateObject();
+    if (arr && payload && cJSON_AddItemToObject(payload, "vms", arr)) {
+        arr = NULL;
+        if (result && cJSON_AddItemToObject(result, "payload", payload)) {
+            payload = NULL;
+            if (cJSON_AddBoolToObject(result, "ok", true)) return result;
+        }
+    }
+    cJSON_Delete(arr);
+    cJSON_Delete(payload);
+    cJSON_Delete(result);
+    return command_error("out_of_memory", "failed to build the VM list");
+}
+
+// Holds the operation gate list_vms_command() took, and gives it back.
+static void list_vms_task(void *arg) {
+    list_vms_request_t *req = (list_vms_request_t *)arg;
+    cJSON *result = list_vms_with_gate_held();
+    operation_gate_give();
+    noise_ctrl_send_command_result(req->session_generation, req->request_id, result);
+    free(req);
+    stack_monitor_record(NULL);
+    helper_task_delete(NULL);
+}
+
+static cJSON *list_vms_command(const char *request_id,
+                               noise_ctrl_session_generation_t session_generation) {
+    if (s_operation_gate && !operation_gate_take(0, "device.list_vms")) {
+        return command_error("busy", "another operation is active");
+    }
+    size_t id_len = request_id ? strlen(request_id) : 0;
+    list_vms_request_t *req = malloc(sizeof(*req) + id_len + 1);
+    cJSON *async = cJSON_CreateObject();
+    if (req && async && cJSON_AddBoolToObject(async, "_async", true)) {
+        req->session_generation = session_generation;
+        memcpy(req->request_id, request_id ? request_id : "", id_len);
+        req->request_id[id_len] = '\0';
+        // Its stack in PSRAM on boards short of internal RAM, like the Muse VM
+        // lookup's: it writes NVS when it refreshes the token (helper_task.h).
+        if (helper_task_create(list_vms_task, "list_vms", 8192, req, 4, NULL) == pdPASS) {
+            return async;
+        }
+    }
+    free(req);
+    cJSON_Delete(async);
+    operation_gate_give();
+    return command_error("out_of_memory", "failed to start the VM list");
 }
 
 #if CONFIG_HOMEHUB_SUPPORT_BUG_REPORT
@@ -3451,7 +3616,7 @@ static cJSON *on_ws_command(
     // these go to the account API and the gadget's own TLS session, which
     // stay out of its image (AGENTS.md, BLE only), so they're unsupported.
     if (strcmp(command, "device.list_vms") == 0) {
-        return list_vms_command();
+        return list_vms_command(request_id, session_generation);
     }
     if (strcmp(command, "device.set_vm") == 0) {
         cJSON *refused = refuse_vm_change_if_bound();
@@ -4137,8 +4302,10 @@ static void link_keep_wifi(void) {
     int64_t now = esp_timer_get_time();
     if (now < next_try || !operation_gate_take(0, "Wi-Fi rejoin")) return;
     char joined[WIFI_KNOWN_SSID_MAX + 1];
+    atomic_store(&s_background_join, true);   // setup may cancel it (provision_gate_take())
     app_wifi_join_t result = join_saved_networks(LINK_WIFI_JOIN_TIMEOUT_MS, JOIN_ANY,
                                                  true, joined);
+    atomic_store(&s_background_join, false);
     operation_gate_give();
     if (result == APP_WIFI_JOINED) {
         joined_once = true;
@@ -4211,8 +4378,11 @@ static void muse_keep_vm_session(void) {
     led_status_set_state(connected ? LED_STATE_AUTH_OK : LED_STATE_ERROR);
     operation_gate_give();
     if (!connected) {
-        ESP_LOGW(TAG, "no VM session; retrying in %llds", (long long)(backoff / 1000000));
-        next_try = now + backoff;
+        // From the attempt's end: in an outage the attempt itself (fetch
+        // timeouts) outlasts the wait, and the next heartbeat would retry at once.
+        int64_t wait = jittered_us(backoff);
+        ESP_LOGW(TAG, "no VM session; retrying in %llds", (long long)(wait / 1000000));
+        next_try = esp_timer_get_time() + wait;
         backoff = backoff * 2 > MUSE_VM_RETRY_MAX_US ? MUSE_VM_RETRY_MAX_US : backoff * 2;
     }
 }
@@ -4235,7 +4405,10 @@ static void muse_heartbeat_pause(void) {
 }
 
 app_wifi_join_t app_wifi_join_saved(int timeout_ms, bool first_only) {
+    // Not while setup waits for the gate: it would only be cancelled.
+    if (atomic_load(&s_join_cancels) > 0) return APP_WIFI_BUSY;
     if (!operation_gate_take(0, "Muse Wi-Fi connect")) return APP_WIFI_BUSY;
+    atomic_store(&s_background_join, true);   // setup may cancel it (provision_gate_take())
     s_muse_napping = false;
 
     // Unpaired, the LED keeps showing the pairing state; Wi-Fi is Muse's alone.
@@ -4255,6 +4428,7 @@ app_wifi_join_t app_wifi_join_saved(int timeout_ms, bool first_only) {
     } else if (result == APP_WIFI_NOT_NEARBY) {
         s_muse_napping = true;   // off Wi-Fi until the next look
     }
+    atomic_store(&s_background_join, false);
     operation_gate_give();
     return result;
 }
@@ -4706,6 +4880,27 @@ static void ota_verify_task(void *arg) {
     vTaskDelete(NULL);
 }
 
+#if CONFIG_HOMEHUB_OTA_BOOT
+// Joins Wi-Fi for the boot a remote update restarted into (ota.h), which runs
+// the update with nothing else started.
+static bool join_wifi_for_ota_boot(void) {
+    ESP_LOGI(TAG, "OTA boot: joining wifi for the requested update");
+    led_status_set_state(LED_STATE_WIFI_CONNECTING);
+    bool joined;
+    if (CONFIG_HOMEHUB_WIFI_SSID[0]) {
+        restore_wifi_channel_hint(CONFIG_HOMEHUB_WIFI_SSID);
+        joined = wifi_mgr_connect(CONFIG_HOMEHUB_WIFI_SSID, CONFIG_HOMEHUB_WIFI_PASSWORD,
+                                  WIFI_CONNECT_TIMEOUT_MS);
+    } else {
+        char ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
+        joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, JOIN_ANY, true, ssid)
+                 == APP_WIFI_JOINED;
+    }
+    heap_snapshot("OTA boot");
+    return joined;
+}
+#endif
+
 // ---- Heap snapshot helper ---------------------------------------------------
 
 static void heap_snapshot(const char *label) {
@@ -5053,6 +5248,12 @@ void app_run(void) {
     noise_device_key_time_init();
 #endif
 
+#if CONFIG_HOMEHUB_OTA_BOOT
+    // A remote update restarted the device to run here, before the control
+    // session, BLE or the tunnel take any memory. Does not return.
+    if (ota_boot_requested()) ota_boot_run(join_wifi_for_ota_boot);
+#endif
+
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);
     noise_ctrl_set_command_cb(on_ws_command);
     noise_ctrl_set_agent_name_cb(led_status_set_title);
@@ -5364,15 +5565,23 @@ void app_run(void) {
         ui_set_status("wifi_connecting");
         led_status_set_state(LED_STATE_WIFI_CONNECTING);
         char joined[WIFI_KNOWN_SSID_MAX + 1] = {0};
-        bool wifi_joined;
-        if (ovr_ssid[0]) {
-            wifi_joined = wifi_mgr_connect(wifi_ssid, wifi_pwd, WIFI_CONNECT_TIMEOUT_MS);
-            snprintf(joined, sizeof(joined), "%s", wifi_ssid);
-        } else {
-            // The boot scan, when it ran, already shows which are in range.
-            join_mode_t mode = setup_complete && !skip_boot_scan ? JOIN_ANY_CACHED : JOIN_ANY;
-            wifi_joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, mode, false,
-                                              joined) == APP_WIFI_JOINED;
+        bool wifi_joined = false;
+        // Under the operation gate, as the later rejoins are: setup from the
+        // phone (its BLE server is already up) cancels this join and takes
+        // over, where it used to join alongside it and lose to its retries.
+        if (operation_gate_take(portMAX_DELAY, "boot Wi-Fi join")) {
+            atomic_store(&s_background_join, true);
+            if (ovr_ssid[0]) {
+                wifi_joined = wifi_mgr_connect(wifi_ssid, wifi_pwd, WIFI_CONNECT_TIMEOUT_MS);
+                snprintf(joined, sizeof(joined), "%s", wifi_ssid);
+            } else {
+                // The boot scan, when it ran, already shows which are in range.
+                join_mode_t mode = setup_complete && !skip_boot_scan ? JOIN_ANY_CACHED : JOIN_ANY;
+                wifi_joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, mode, false,
+                                                  joined) == APP_WIFI_JOINED;
+            }
+            atomic_store(&s_background_join, false);
+            operation_gate_give();
         }
         if (wifi_joined) {
             ui_set_wifi(joined);
@@ -5459,12 +5668,15 @@ void app_run(void) {
         // it. It keeps its own floor: a fetch that succeeds without starting a
         // session (an empty VM list) clears the scheduler's. The refusal
         // backoff still paces the refreshes.
+        // The wait runs from the later of its last ask and a refresh's end.
         int64_t now_us = esp_timer_get_time();
+        unsigned since_refresh_s = (unsigned)(now_us / 1000000) - atomic_load(&s_link_refresh_ended_s);
         if (!noise_ctrl_is_running() && wifi_mgr_is_connected()
             && config_is_provisioned() && config_setup_complete()
-            && now_us - s_last_link_session_retry_us
-                   >= VM_AUTH_REFRESH_RETRY_INTERVAL_US) {
+            && now_us - s_last_link_session_retry_us >= s_link_session_retry_wait_us
+            && since_refresh_s >= s_link_session_retry_wait_us / 1000000) {
             s_last_link_session_retry_us = now_us;
+            s_link_session_retry_wait_us = jittered_us(VM_AUTH_REFRESH_RETRY_INTERVAL_US);
             schedule_vm_auth_refresh();
         }
 #endif

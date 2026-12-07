@@ -317,6 +317,7 @@ static void identity_note_paired_sdk_token(void) { config_set_str("pair_sdk_hint
 static void setup_fail_for_session(const char *stage, const char *status, uint32_t g) {
     (void)stage; assert(g != 0);
 @FAIL_RESTORE@
+    (void)resetup;   /* a failed rollback's owner wipe: test_link_setup_failure_servers.py */
     bool cleared = restored || config_clear_setup();   /* as the app's: setup_wipe_to_clean() */
     char what[64];
     snprintf(what, sizeof(what), "fail:%s", cleared ? status : "error_storage");

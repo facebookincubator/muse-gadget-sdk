@@ -107,6 +107,14 @@ bool config_get_proof_key_hex(char *out, size_t size);
 // signal and must not erase the device key.
 bool config_clear_pairing(void);
 
+/* NVS too full for an owner reset's records (its intent here, the owner data
+ * wipe's marks): erases the last owner's entries a set-up gadget can do
+ * without, so boot still sees it set up if power is cut meanwhile: the avatar
+ * face, the account name, the SDK hint, avatar sync's VM, the refresh token
+ * and, for a factory reset (forget_wifi), every Wi-Fi entry but the network's
+ * name. false: one wouldn't erase, or a writer is mid-write. */
+bool config_make_room_for_reset(bool forget_wifi);
+
 // Unpair: config_clear_pairing() plus the setup-complete marker, so the device
 // can pair again. WiFi credentials and the device key are preserved. This is
 // housekeeping/unauthenticated rejection, NOT an owner reset. Returns true only

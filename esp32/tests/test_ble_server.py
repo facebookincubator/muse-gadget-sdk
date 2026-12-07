@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LEAKS = "0" if sys.platform == "darwin" else "1"   # Apple's ASan aborts with LeakSanitizer on
@@ -50,8 +51,7 @@ class BleServerTest(unittest.TestCase):
             path = tmp / header
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        sanitizer = os.environ.get("HOST_SANITIZERS", "address,undefined")
-        flags = [f"-fsanitize={sanitizer}", "-fno-omit-frame-pointer"] if sanitizer else []
+        flags = sanitizer_flags()
         cls.binary = tmp / "ble-server"
         compiled = subprocess.run([
             *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",

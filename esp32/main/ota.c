@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static const char *TAG __attribute__((unused)) = "link.ota";   // a build may compile its logs out
 
@@ -106,7 +107,7 @@ void ota_url_for_log(const char *url, char *out, size_t cap) {
         return;
     }
     const char *p = strstr(url, "://");
-    p = p ? p + 3 : url;
+    p = p ? p + 3 : strncmp(url, "//", 2) == 0 ? url + 2 : url;   // scheme-relative: "//host/..."
     size_t auth_len = strcspn(p, "/?#");
     const char *host = p;
     for (size_t i = 0; i < auth_len; i++) {
@@ -125,7 +126,8 @@ void ota_url_for_log(const char *url, char *out, size_t cap) {
         size_t seg = strcspn(path + i, "/?#");
         bool tokenish = seg >= 32;
         for (size_t k = 0; tokenish && k < seg; k++) tokenish = token_char(path[i + k]);
-        if (tokenish) {
+        // A segment with an '@' may be userinfo the authority didn't take.
+        if (tokenish || memchr(path + i, '@', seg)) {
             char masked[24];
             int m = snprintf(masked, sizeof(masked), "<%u chars>", (unsigned)seg);
             fits = put(out, cap, &len, masked, (size_t)m);
@@ -233,12 +235,25 @@ bool ota_installed_by_vibe_mode(void) {
 #define OTA_HTTP_TX_BUFFER_BYTES   4096
 #define OTA_USER_AGENT_BYTES       64
 
+// ESP-IDF's HTTP client refuses a redirect from https to anything else before
+// following it (ESP_ERR_HTTP_REDIRECT_DOWNGRADE, v6.0.3); esp_https_ota
+// follows redirects through it, so an OTA build needs it.
+#ifndef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+#error "Wi-Fi OTA needs an ESP-IDF whose HTTP client refuses redirects off https (v6.0.3 or later)"
+#endif
+
+// Every Wi-Fi OTA download is HTTPS, from the URL it's given through every
+// redirect.
+static bool is_https(const char *url) {
+    return url && strncasecmp(url, "https://", 8) == 0;
+}
 
 typedef struct {
     char *url;
     bool force;
     ota_status_cb cb;
     void *user;
+    bool left_https;   // a request of the download (a redirect's) wasn't https
 #if OTA_IMAGE_HEAD
     // The download's first bytes, as the HTTP client delivers them
     // (HTTP_EVENT_ON_DATA), for the image check before anything is written.
@@ -292,14 +307,22 @@ static void emit(ota_ctx_t *ctx, ota_result_t result, const char *detail,
     ctx->cb(&ev, ctx->user);
 }
 
+// The URL the client's current request went to is https. get_url truncates;
+// the scheme is all that's needed.
+static bool request_is_https(esp_http_client_handle_t client) {
+    char url[16];
+    return esp_http_client_get_url(client, url, sizeof(url)) == ESP_OK && is_https(url);
+}
+
 static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
     const char *phase = "ota download";
-#if OTA_IMAGE_HEAD
     ota_ctx_t *ctx = (ota_ctx_t *)evt->user_data;
-#endif
     switch (evt->event_id) {
         case HTTP_EVENT_HEADERS_SENT:
             ESP_LOGI(TAG, "%s request headers sent", phase);
+            // Every request, each redirect's too: ota_task refuses the
+            // download before reading its image if one wasn't https.
+            if (ctx && !request_is_https(evt->client)) ctx->left_https = true;
 #if OTA_IMAGE_HEAD
             if (ctx) ctx->head_n = 0;   // a new request (a redirect): its body starts again
 #endif
@@ -417,6 +440,21 @@ static const char *who_short(const muse_image_info_t *info) {
 #endif
 #endif
 
+// A redirect that left https (to http or any other scheme), refused by
+// ESP-IDF before it was followed or caught by our check on each request:
+// refused before any of the image is read or written. True if it refused
+// (and reported it).
+static bool refuse_if_left_https(ota_ctx_t *ctx, esp_err_t begin_err,
+                                 esp_https_ota_handle_t handle, const char *running) {
+    if (!ctx->left_https && begin_err != ESP_ERR_HTTP_REDIRECT_DOWNGRADE) return false;
+    char target[128];
+    ota_url_for_log(ctx->url, target, sizeof(target));
+    ESP_LOGW(TAG, "Wi-Fi OTA refused: a redirect left https, from %s", target);
+    if (begin_err == ESP_OK && handle) esp_https_ota_abort(handle);
+    emit(ctx, OTA_RESULT_REFUSED, "refused: a redirect left https", NULL, running);
+    return true;
+}
+
 // Streaming OTA on a dedicated task (callers are often on the WS event-handler
 // or BLE-host thread, which must not block). Reads the incoming descriptor,
 // applies the version gate, then downloads/verifies/installs and reboots.
@@ -441,9 +479,7 @@ static void ota_task(void *arg) {
         .max_redirection_count = OTA_MAX_REDIRECTS,
         .buffer_size_tx = OTA_HTTP_TX_BUFFER_BYTES,
         .event_handler = ota_http_event_handler,
-#if OTA_IMAGE_HEAD
         .user_data = ctx,
-#endif
     };
     esp_https_ota_config_t ota_cfg = {
         .http_config = &http_cfg,
@@ -451,6 +487,7 @@ static void ota_task(void *arg) {
 
     esp_https_ota_handle_t handle = NULL;
     esp_err_t err = esp_https_ota_begin(&ota_cfg, &handle);
+    if (refuse_if_left_https(ctx, err, handle, running)) goto done;
     if (err != ESP_OK || !handle) {
         char msg[96];
         snprintf(msg, sizeof(msg), "begin failed: %s", esp_err_to_name(err));
@@ -581,8 +618,27 @@ done:
     vTaskDelete(NULL);
 }
 
+// A URL that isn't https://: refused at once, nothing downloaded.
+static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
+    if (!url || !*url || is_https(url)) return false;
+    char target[128];
+    ota_url_for_log(url, target, sizeof(target));
+    ESP_LOGW(TAG, "OTA refused: the URL isn't https://, from %s", target);
+    if (cb) {
+        ota_event_t ev = {
+            .result = OTA_RESULT_REFUSED,
+            .detail = "refused: the URL must be https://",
+            .new_version = NULL,
+            .running_version = esp_app_get_description()->version,
+        };
+        cb(&ev, user);
+    }
+    return true;
+}
+
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     if (refuse_by_policy(url, cb, user)) return;
+    if (refuse_unless_https(url, cb, user)) return;
     ota_ctx_t *ctx = url && *url ? calloc(1, sizeof(*ctx)) : NULL;
     if (ctx) {
         ctx->url = strdup(url);
@@ -628,6 +684,212 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     }
 }
 
+#if CONFIG_HOMEHUB_OTA_BOOT
+// The OTA boot (ota.h): a remote update restarts and runs first thing in the
+// next boot, before anything else takes memory.
+#include "bootloader_common.h"   // bootloader_common_ota_select_valid()
+#include "esp_partition.h"
+
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#if CONFIG_SOC_RTC_FAST_MEM_SUPPORTED || CONFIG_SOC_RTC_SLOW_MEM_SUPPORTED
+#define OTA_BOOT_RETAINED RTC_NOINIT_ATTR
+#else
+#define OTA_BOOT_RETAINED __NOINIT_ATTR
+#endif
+#elif !defined(OTA_BOOT_RETAINED)
+// Host tests may supply it to keep the record across simulated restarts.
+#define OTA_BOOT_RETAINED
+#endif
+
+// Lets the RESTARTING result reach the caller before the restart.
+#define OTA_RESTART_DELAY_MS       1500
+#define OTA_BOOT_REQUEST_MAGIC     0x4c4f5431u
+#define OTA_BOOT_OUTCOME_MAGIC     0x4c4f5432u
+#define OTA_BOOT_TEXT_BYTES        1024
+#define OTA_BOOT_DETAIL_BYTES      96
+// The device is offline during the OTA boot, so a stalled download must not
+// keep it there. A restart before esp_https_ota_finish() sets the boot
+// partition keeps the running image.
+#define OTA_BOOT_TIMEOUT_MS        (10 * 60 * 1000)
+
+// A request waiting for its OTA boot, or the outcome of an OTA boot that did
+// not install. All-uint32 header and a char array: no padding, so the checksum
+// covers every byte before it.
+typedef struct {
+    uint32_t magic;
+    uint32_t force;
+    uint32_t result;                // ota_result_t, for an outcome
+    char text[OTA_BOOT_TEXT_BYTES]; // the URL of a request, the detail of an outcome
+    uint32_t checksum;
+} ota_boot_record_t;
+
+// Retained RAM: it survives a restart but not a power cycle, so a request
+// runs in the next boot or not at all.
+static OTA_BOOT_RETAINED ota_boot_record_t s_boot_record;
+
+static uint32_t boot_record_checksum(void) {
+    const uint8_t *bytes = (const uint8_t *)&s_boot_record;
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < offsetof(ota_boot_record_t, checksum); i++) {
+        hash = (hash ^ bytes[i]) * 16777619u;
+    }
+    return hash;
+}
+
+static bool boot_record_is(uint32_t magic) {
+    return s_boot_record.magic == magic
+           && s_boot_record.checksum == boot_record_checksum();
+}
+
+static void save_boot_record(uint32_t magic, bool force, ota_result_t result,
+                             const char *text) {
+    memset(&s_boot_record, 0, sizeof(s_boot_record));
+    s_boot_record.magic = magic;
+    s_boot_record.force = force;
+    s_boot_record.result = result;
+    strncpy(s_boot_record.text, text, sizeof(s_boot_record.text) - 1);
+    s_boot_record.checksum = boot_record_checksum();
+}
+
+// Whether a restart could roll the running image back: otadata still holds
+// PENDING_VERIFY for it. Plain reads, as app.c's
+// running_image_rollback_pending(): the caller can be the control session's
+// task, whose stack may be in PSRAM, where a flash mapping (as in
+// esp_ota_get_state_partition) asserts (muse_stack.h). A read that fails
+// counts as yes, so the update then runs in this session.
+static bool restart_may_roll_back(void) {
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running) return true;
+    if (running->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MIN
+        || running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
+        return false;   // a factory or test app: nothing to roll back to
+    }
+    const esp_partition_t *otadata =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    uint8_t slots = esp_ota_get_app_partition_count();
+    if (!otadata || slots == 0) return true;
+    int slot = running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
+    for (int i = 0; i < 2; i++) {
+        esp_ota_select_entry_t entry;
+        if (esp_partition_read(otadata, (size_t)i * otadata->erase_size, &entry, sizeof(entry))
+            != ESP_OK) {
+            return true;
+        }
+        if (bootloader_common_ota_select_valid(&entry)
+            && (int)((entry.ota_seq - 1) % slots) == slot
+            && entry.ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
+                          void *user) {
+    if (boot_record_is(OTA_BOOT_OUTCOME_MAGIC)) {
+        // The last OTA boot did not install. Report that once instead of
+        // restarting again, so repeated requests cannot keep the device
+        // restarting.
+        char detail[OTA_BOOT_DETAIL_BYTES + 16];
+        // An outcome's text is a detail of at most OTA_BOOT_DETAIL_BYTES.
+        snprintf(detail, sizeof(detail), "after restart: %.*s",
+                 OTA_BOOT_DETAIL_BYTES - 1, s_boot_record.text);
+        ota_result_t result = (ota_result_t)s_boot_record.result;
+        s_boot_record.magic = 0;
+        ESP_LOGW(TAG, "reporting the last OTA boot: %s", detail);
+        if (cb) {
+            ota_event_t ev = {
+                .result = result,
+                .detail = detail,
+                .running_version = esp_app_get_description()->version,
+            };
+            cb(&ev, user);
+        }
+        return;
+    }
+    if (!url || !*url || !is_https(url) || strlen(url) >= OTA_BOOT_TEXT_BYTES
+        || restart_may_roll_back() || ota_wifi_refused()
+        || !ota_claim(OTA_OWNER_WIFI)) {
+        // ota_start() reports an empty URL, one that isn't https://, a
+        // refusal or a busy updater, with no restart. One too long to keep,
+        // or a running image a restart would roll back, runs in this session
+        // as before.
+        ota_start(url, force, cb, user);
+        return;
+    }
+    // The updater stays claimed until the restart, so a Bluetooth update
+    // (SMP) cannot start in the moments before it.
+    save_boot_record(OTA_BOOT_REQUEST_MAGIC, force, OTA_RESULT_RESTARTING, url);
+    ESP_LOGI(TAG, "restarting to run the OTA before anything else takes memory");
+    if (cb) {
+        ota_event_t ev = {
+            .result = OTA_RESULT_RESTARTING,
+            .detail = "restarting to run the OTA",
+            .running_version = esp_app_get_description()->version,
+        };
+        cb(&ev, user);
+    }
+    muse_restart_soon_after(MUSE_RESTART_OTA, OTA_RESTART_DELAY_MS);
+}
+
+bool ota_boot_requested(void) {
+    return boot_record_is(OTA_BOOT_REQUEST_MAGIC);
+}
+
+typedef struct {
+    TaskHandle_t waiter;
+    ota_result_t result;
+    char detail[OTA_BOOT_DETAIL_BYTES];
+} ota_boot_wait_t;
+
+static void boot_status(const ota_event_t *ev, void *user) {
+    if (ev->result == OTA_RESULT_APPLIED) {
+        // The OTA task reboots into the new image, which has nothing to
+        // report; the waiter never wakes.
+        s_boot_record.magic = 0;
+        return;
+    }
+    ota_boot_wait_t *wait = (ota_boot_wait_t *)user;
+    wait->result = ev->result;
+    snprintf(wait->detail, sizeof(wait->detail), "%s", ev->detail ? ev->detail : "");
+    xTaskNotifyGive(wait->waiter);
+}
+
+void ota_boot_run(bool (*join_network)(void)) {
+    if (!boot_record_is(OTA_BOOT_REQUEST_MAGIC)) return;
+    bool force = s_boot_record.force;
+    char *url = strdup(s_boot_record.text);
+    // Replaced before anything else runs, so a panic or watchdog reset in this
+    // boot cannot run the request again; it is reported like a failure.
+    save_boot_record(OTA_BOOT_OUTCOME_MAGIC, false, OTA_RESULT_FAILED,
+                     "did not finish");
+    ota_boot_wait_t wait = {
+        .waiter = xTaskGetCurrentTaskHandle(),
+        .result = OTA_RESULT_FAILED,
+    };
+    if (!url) {
+        snprintf(wait.detail, sizeof(wait.detail), "out of memory");
+    } else if (!join_network()) {
+        snprintf(wait.detail, sizeof(wait.detail), "wifi did not connect");
+    } else {
+        ESP_LOGI(TAG, "OTA boot: running the OTA requested before the restart");
+        ota_start(url, force, boot_status, &wait);
+        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(OTA_BOOT_TIMEOUT_MS))) {
+            snprintf(wait.detail, sizeof(wait.detail), "timed out");
+        }
+    }
+    free(url);
+    ESP_LOGW(TAG, "OTA boot did not install (%s); restarting", wait.detail);
+    save_boot_record(OTA_BOOT_OUTCOME_MAGIC, false, wait.result, wait.detail);
+    stack_monitor_record(NULL);
+    muse_restart_soon(MUSE_RESTART_OTA);   // on the restart task's own stack
+#ifdef ESP_PLATFORM
+    for (;;) vTaskDelay(portMAX_DELAY);    // the restart task ends this boot
+#endif
+}
+#endif  // CONFIG_HOMEHUB_OTA_BOOT
+
 #else
 
 bool ota_verify_recorded_for_running(void) {
@@ -649,6 +911,23 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
         };
         cb(&ev, user);
     }
+}
+
+#endif
+
+#if !CONFIG_HOMEHUB_OTA_BOOT
+
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
+                          void *user) {
+    ota_start(url, force, cb, user);
+}
+
+bool ota_boot_requested(void) {
+    return false;
+}
+
+void ota_boot_run(bool (*join_network)(void)) {
+    (void)join_network;
 }
 
 #endif

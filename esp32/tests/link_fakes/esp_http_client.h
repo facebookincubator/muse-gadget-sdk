@@ -23,6 +23,7 @@ typedef int esp_err_t;
 
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_HTTP_REDIRECT_DOWNGRADE 0x700d   /* an HTTPS origin's redirect off https, refused */
 
 typedef enum {
     HTTP_METHOD_GET = 0,

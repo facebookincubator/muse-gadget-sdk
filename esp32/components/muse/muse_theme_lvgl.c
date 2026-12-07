@@ -16,7 +16,7 @@
 
 #include "muse_theme_lvgl.h"
 #if CONFIG_MUSE_UI_THEME
-/* LVGL 9.5 is pinned by this SDK; as in the image decoder, use its private
+/* LVGL 9.6 is pinned by this SDK; as in the image decoder, use its private
  * object layout to replace only styles this module owns. User data, app
  * styles, local geometry, and input state remain untouched. */
 #include "src/core/lv_obj_private.h"

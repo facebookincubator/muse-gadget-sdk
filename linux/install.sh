@@ -37,6 +37,7 @@ BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
 BLUEZ_DINIT="/etc/dinit.d/bluetoothd"
 BLUEZ_DINIT_SYSTEM="/usr/lib/dinit.d/bluetoothd"
+DOAS_CONF="/etc/doas.conf"
 OPENRC_UNIT="/etc/init.d/musegadget"
 DINIT_UNIT="/etc/dinit.d/musegadget"
 # On dinit there are no drop-ins either: the service description reads this
@@ -435,15 +436,17 @@ choose_account() {
     fi
     id "$RUN_AS" >/dev/null 2>&1 || die "account '$RUN_AS' does not exist."
 
-    local admin=""
+    local admin="" doas_conf
     pick_elevate
     if [ "$ELEVATE" = doas ]; then
         # doas has no list mode; its config names who may elevate, by
         # account or by :wheel, and Chimera's stock config permits wheel.
-        if grep -qE '^[[:space:]]*permit[[:space:]]' /etc/doas.conf 2>/dev/null &&
-            { grep -qE '^[[:space:]]*permit[[:space:]][^#]*\b'"$RUN_AS"'\b' /etc/doas.conf 2>/dev/null ||
+        # The config may be readable only by root.
+        doas_conf="$(as_root cat -- "$DOAS_CONF" </dev/null 2>/dev/null || true)"
+        if grep -qE '^[[:space:]]*permit[[:space:]]' <<<"$doas_conf" &&
+            { grep -qE '^[[:space:]]*permit[[:space:]][^#]*\b'"$RUN_AS"'\b' <<<"$doas_conf" ||
               { id -nG "$RUN_AS" | tr ' ' '\n' | grep -qx wheel &&
-                grep -qE '^[[:space:]]*permit[[:space:]][^#]*:wheel\b' /etc/doas.conf 2>/dev/null; }; }; then
+                grep -qE '^[[:space:]]*permit[[:space:]][^#]*:wheel\b' <<<"$doas_conf"; }; }; then
             admin=" This account has administrator (doas) rights, so your Muse will be able to do anything on this machine, including reading the device's own credentials."
         fi
     elif as_root sudo -n -l -U "$RUN_AS" 2>/dev/null | grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL'; then
@@ -666,11 +669,12 @@ EOF
 # any of it.
 
 # True if $1 is a real directory (not a symlink), owned by root and not
-# writable by group or others.
+# writable by group or others. Asked of Python, which the installer requires
+# anyway: stat's options differ between GNU, BSD (Chimera) and macOS.
 root_only_dir() {
-    local uid mode kind
-    read -r uid mode kind <<<"$(as_root env LC_ALL=C stat -c '%u %a %F' -- "$1" 2>/dev/null)"
-    [ "$kind" = directory ] && [ "$uid" = 0 ] && (( (8#$mode & 8#022) == 0 ))
+    as_root "$SYSTEM_PYTHON" -I -c 'import os, stat, sys
+st = os.lstat(sys.argv[1])
+sys.exit(not (stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022))' "$1" </dev/null 2>/dev/null
 }
 
 # Prints the first path under $1 that an account other than root could change.

@@ -991,6 +991,13 @@ endif
             _musevideo._tcp, so the phone finds it on the same network.
             protocols/VIDEO.md has the wire format.
 
+    config MUSE_VOCAT_TOUCH_TRACE
+        bool "Trace VoCat capacitive scans over USB"
+        depends on MUSE_BOARD_ESP_VOCAT_1_2
+        help
+            Record paired raw, smoothed and benchmark counts, sequence, and
+            classified contact state for calibrating an assembled board.
+
     # Always defined for component-manager rules, even when the registry bool
     # is omitted from sdkconfig. The StopWatch family and ESP-VoCat use this driver.
     config MUSE_BMI270_DRIVER

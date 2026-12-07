@@ -146,6 +146,11 @@ The bridge forwards the callback while holding the gate (a reentrant update is
 busy), releases it after failure/skip, and retains it through reboot on success.
 There is no additional updater or private locking state machine. Authentication
 and generation-bound remote replies remain the product command's responsibility.
+With `CONFIG_HOMEHUB_OTA_BOOT` (off by default) the update instead runs in a
+boot of its own: the callback gets `OTA_RESULT_RESTARTING`, the device restarts
+holding the gate, and the next boot runs the update before the control session,
+BLE or the tunnel take memory; one that does not install is reported to the next
+request (`main/ota.h`).
 
 ## Registration family
 
@@ -192,5 +197,6 @@ verification records/Mosaico. `test_gadget_transport.py` runs the real session
 and codec on the three routes; the existing tunnel and daemon-request suites
 cover their separate traffic and failure handling. `test_minimal_profile.py`
 covers console selection and service-frame bounds with daemon requests on and
-off. New compiled harnesses use ASan/UBSan by default (`HOST_SANITIZERS` can
-explicitly select or disable them).
+off. New compiled harnesses take their flags from `tests/host_sanitizers.py`:
+ASan/UBSan by default, and `HOST_SANITIZERS` can explicitly select or disable
+them.

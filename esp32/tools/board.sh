@@ -35,7 +35,7 @@
 #   seeed-respeaker-lite
 #              reSpeaker Lite with XIAO ESP32-S3 (experimental voice profile)
 #   seeed-respeaker-xvf3800
-#              reSpeaker XVF3800 with XIAO ESP32-S3 (experimental voice)
+#              reSpeaker XVF3800 with XIAO ESP32-S3 (experimental voice profile)
 #   reterminal-e1001
 #              Seeed reTerminal E1001 (ESP32-S3) with a 7.5 inch e-paper
 #   reterminal-e1002

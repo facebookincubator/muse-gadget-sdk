@@ -82,12 +82,15 @@ def lvgl_ttf():
     d = os.environ.get("LVGL_DIR")
     cands = [d] if d else []
     cands += glob.glob(os.path.join(ESP32, "managed_components", "lvgl__lvgl"))
-    cands += glob.glob(os.path.expanduser("~/Library/Caches/Espressif/ComponentManager/*/lvgl__lvgl_9.5.0_*"))
-    cands += glob.glob(os.path.expanduser("~/.cache/Espressif/ComponentManager/*/lvgl__lvgl_9.5.0_*"))
+    cands += glob.glob(os.path.expanduser("~/Library/Caches/Espressif/ComponentManager/*/lvgl__lvgl_9.6.0*"))
+    cands += glob.glob(os.path.expanduser("~/.cache/Espressif/ComponentManager/*/lvgl__lvgl_9.6.0*"))
+    # LVGL 9.6 keeps its font sources in scripts/generators/built_in_font;
+    # 9.5 and older in scripts/built_in_font. The file itself is the same.
     for c in cands:
-        p = os.path.join(c, "scripts", "built_in_font", "Montserrat-Medium.ttf")
-        if os.path.isfile(p):
-            return p
+        for where in ("scripts/generators/built_in_font", "scripts/built_in_font"):
+            p = os.path.join(c, *where.split("/"), "Montserrat-Medium.ttf")
+            if os.path.isfile(p):
+                return p
     sys.exit("no Montserrat-Medium.ttf in LVGL (set LVGL_DIR)")
 
 

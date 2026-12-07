@@ -47,7 +47,7 @@ static struct {
     const char *talk_button;
     bool keyboard, touch_talk;
     int (*audio_init)(void), (*mic_init)(void);
-    bool app_touch_exit;
+    bool pairing_on_screen, app_touch_exit;
 } board = {.talk_button = "screen", .touch_talk = true, .audio_init = fake_audio};
 typedef int lv_event_t;
 #define LV_EVENT_PRESSED 1
