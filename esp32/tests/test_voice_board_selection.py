@@ -27,7 +27,7 @@ SELECTOR = ROOT / "main" / "voice_board_select.cmake"
 PRODUCT_SOURCES = {
     "VOICE_PE": "voice_board.c",
     "RESPEAKER_LITE": "voice_board_respeaker_lite.c",
-    "RESPEAKER_XVF3800": "voice_board_xvf3800.c",
+    "RESPEAKER_XVF3800": "voice_board_xvf3800.c;xvf3800.c",
     "WAVESHARE_154G": "voice_board_waveshare_154g.c",
 }
 PRODUCT_STATUS = {
@@ -68,6 +68,9 @@ class VoiceBoardSelectionTests(unittest.TestCase):
         for product, source in PRODUCT_SOURCES.items():
             with self.subTest(product=product):
                 self.run_selector([product], [PRODUCT_STATUS[product]], source=source)
+
+    def test_xvf3800_ring_backend_builds_the_shared_driver_once(self):
+        self.run_selector(["RESPEAKER_XVF3800"], ["XVF3800"], source="voice_board_xvf3800.c")
 
     def test_unspecified_and_zero_selection_have_no_fallback(self):
         for products in ((), ("UNSPECIFIED",)):
