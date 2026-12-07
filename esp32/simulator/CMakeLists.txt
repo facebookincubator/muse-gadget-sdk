@@ -152,7 +152,7 @@ if(NOT MUSE_SIM_FETCH_DEPS)
     if(MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_TRANSFORM_FIX_VERSION)
         message(FATAL_ERROR
                 "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform fix: "
-                "build with MUSE_SIM_FETCH_DEPS=ON until LVGL widens the walk itself "
+                "build with MUSE_SIM_FETCH_DEPS=ON until an LVGL release has the fix "
                 "(cmake/lvgl_transform_fix.cmake)")
     endif()
 else()

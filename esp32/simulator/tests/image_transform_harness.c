@@ -92,7 +92,8 @@ static uint8_t *guarded_alloc(size_t bytes, void **whole, size_t *whole_bytes)
         return NULL;
     }
     *whole = base;
-    /* At the end of its pages, so a read before the image hits the guard at once. */
+    /* At the end of its pages, so a read past the image hits the guard at once (one before it
+     * crosses less than a page of slack first). */
     return base + guard + body - bytes;
 }
 

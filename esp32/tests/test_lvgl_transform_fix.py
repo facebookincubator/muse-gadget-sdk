@@ -103,9 +103,11 @@ int main(int argc, char ** argv)
         int32_t offs = (int32_t)strtol(argv[i + 6], 0, 0);
         walk(xb, yb, xs, ys, from, to, offs, xo, yo);
         for(int32_t x = from; x < to; x++) {
+            /* The oracle, written out here: the build's helpers must agree with it. */
             int32_t ex = (int32_t)(xb + (((int64_t)xs * (x + offs)) >> 8));
             int32_t ey = (int32_t)(yb + (((int64_t)ys * (x + offs)) >> 8));
-            if(xo[x] != ex || yo[x] != ey) {
+            if(xo[x] != ex || yo[x] != ey || transform_coord(xb, xs, x + offs) != ex ||
+               transform_coord(yb, ys, x + offs) != ey) {
                 if(bad++ < 5) printf("x=%d: %d,%d want %d,%d\n", (int)x, (int)xo[x], (int)yo[x], (int)ex, (int)ey);
             }
         }
@@ -196,6 +198,11 @@ class LvglTransformFix(unittest.TestCase):
         self.assertEqual(fixed.count("if(from < x_from) from = x_from;"), clamps)
         self.assertEqual(fixed.count("if(to > x_to) to = x_to;"), clamps)
         self.assertEqual(fixed.count("if(to + 1 < xb) xb = (int32_t)(to + 1);"), clamps)
+        # And the interval's bounds are subtracted in 64 bits: `base` can be anywhere in int32_t.
+        self.assertIn("int64_t lo_n = ((int64_t)lo - base) * 256;", fixed)
+        self.assertIn("int64_t hi_n = ((int64_t)hi - base) * 256 + 255;", fixed)
+        self.assertNotIn("(lo - base)", fixed)
+        self.assertNotIn("(hi - base)", fixed)
 
     def test_every_pixel_gets_the_64_bit_coordinate(self) -> None:
         """Compiled and run: steps up to 2^24 either way, coordinates past 65535, runs long enough to split."""
@@ -229,6 +236,15 @@ class LvglTransformFix(unittest.TestCase):
         r = subprocess.run([str(exe), *args], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("bad=0", r.stdout)
+
+    def test_the_build_takes_only_upstreams_file(self) -> None:
+        """The build's entry point refuses anything but 9.6.0's file: the fixture has 3 walks, not 17."""
+        (self.tmp / "file.cmake").write_text('include("${FIX}")\nmuse_lvgl_transform_fix_file("${IN}" "${DIR}" out)\n')
+        r = subprocess.run([self.cmake, f"-DFIX={FIX}", f"-DIN={VECTOR}", f"-DDIR={self.tmp / 'out'}", "-P",
+                            str(self.tmp / "file.cmake")], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("row walks (17)", r.stdout + r.stderr)
+        self.assertFalse((self.tmp / "out" / "lv_draw_sw_transform.c").exists())
 
     def test_the_edit_refuses_text_it_was_not_made_for(self) -> None:
         """Applied twice, or to an upstream that fixed the walk itself, it stops the build."""

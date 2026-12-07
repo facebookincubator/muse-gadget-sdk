@@ -3140,6 +3140,17 @@ For app authoring and the guide to send Muse, see
   (500 ms), retries once, then gives the pause up with LVGL left running and
   an error on `muse_ui` (the holder's own redraw repaints; the next hold tries
   again).
+- LVGL 9.6.0's software image transform (`src/draw/sw/lv_draw_sw_transform.c`)
+  overflows int32 in its row walks for a large image at a small scale and reads
+  outside the image. The build compiles a copy of that file instead,
+  `cmake/lvgl_transform_fix.cmake` (the firmware through `components/muse`, the
+  simulator through its own CMakeLists): its edit turns 9.6.0's file into
+  upstream's fix, lvgl/lvgl#11134 at fbed1bc, byte for byte, and configure
+  stops unless the result has that file's sha256 (17 walks, 2 interval clamps,
+  8 other edits, each counted). **On an LVGL version bump**, check whether the
+  release has the fix (then drop the file) or re-derive the edit and the hash
+  (`tests/test_lvgl_transform_fix.py` runs the edit on upstream's row walks,
+  `tests/vectors/lvgl/transform_rows_9.6.0.c`).
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass

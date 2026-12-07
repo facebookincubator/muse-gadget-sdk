@@ -64,22 +64,24 @@ function(muse_lvgl_transform_count text needle out_var)
     set(${out_var} "${count}" PARENT_SCOPE)
 endfunction()
 
-# Replaces every `old` in the variable `code_var` names with `new`, and adds how
-# many there were to the variable `edits_var` names.
+# Replaces every `old` in the variable `code_var` names with `new`, and appends
+# how many there were to the list the variable `edits_var` names.
 function(muse_lvgl_transform_edit code_var edits_var old new)
     muse_lvgl_transform_count("${${code_var}}" "${old}" n)
     string(REPLACE "${old}" "${new}" text "${${code_var}}")
-    math(EXPR total "${${edits_var}} + ${n}")
+    set(counts ${${edits_var}})
+    list(APPEND counts ${n})
     set(${code_var} "${text}" PARENT_SCOPE)
-    set(${edits_var} "${total}" PARENT_SCOPE)
+    set(${edits_var} "${counts}" PARENT_SCOPE)
 endfunction()
 
 # Rewrites lv_draw_sw_transform.c's text (code) into out_var. Pure CMake, so
 # the host test runs it with `cmake -P`. Sets MUSE_LVGL_TRANSFORM_FIX_WALKS
 # (row walks rewritten), MUSE_LVGL_TRANSFORM_FIX_INTERVALS (interval clamps)
-# and MUSE_LVGL_TRANSFORM_FIX_EDITS (the other edits) for the caller to check.
+# and MUSE_LVGL_TRANSFORM_FIX_EDITS (how many times each other edit matched, a
+# list in the order below) for the caller to check.
 function(muse_lvgl_transform_fix_text code out_var)
-    set(edits 0)
+    set(edits "")
 
     # The run of a row walk, next to the transform's own descriptor.
     muse_lvgl_transform_edit(code edits [=[
@@ -210,7 +212,7 @@ static inline int32_t transform_walk_coord(int32_t q, uint32_t a)
     # The row walks: `for(x = A; x < B; x++) { int32_t x_abs = x + OFFS;` followed by
     # the two coordinates `BX + ((xs_step * x_abs) >> 8)` and `BY + ((ys_step * x_abs) >> 8)`
     # become runs (transform_walk_start) whose pixels step in 32 bits. The loop's body
-    # keeps its text; the run's loop closes at the line that closed the walk.
+    # keeps its text, one level in; the run's loop closes at the line that closed the walk.
     set(done "")
     set(rest "${code}")
     set(walks 0)
@@ -220,7 +222,6 @@ static inline int32_t transform_walk_coord(int32_t q, uint32_t a)
             "\n( *)for\\(x = ([^;\n]+); x < ([^;\n]+); x\\+\\+\\) {\n *int32_t x_abs = x \\+ ([A-Za-z0-9_]+);\n([^\n]*)\n([^\n]*)\n"
             m "${rest}")
         if(NOT m)
-            set(more 0)
             break()
         endif()
         set(ind "${CMAKE_MATCH_1}")
@@ -294,15 +295,16 @@ function(muse_lvgl_transform_fix_file src dir out_var)
     file(READ "${src}" code)
     muse_lvgl_transform_fix_text("${code}" code)
     # LVGL 9.6.0 has 17 row walks, two interval clamps (one for each sign of the
-    # step) and one place for each other edit: another number means another file.
+    # step) and exactly one place for each of the 8 other edits: another count
+    # means another file.
     if(NOT MUSE_LVGL_TRANSFORM_FIX_WALKS EQUAL 17 OR NOT MUSE_LVGL_TRANSFORM_FIX_INTERVALS EQUAL 2
-       OR NOT MUSE_LVGL_TRANSFORM_FIX_EDITS EQUAL 8)
+       OR NOT MUSE_LVGL_TRANSFORM_FIX_EDITS STREQUAL "1;1;1;1;1;1;1;1")
         message(FATAL_ERROR
             "LVGL transform fix: ${src} has ${MUSE_LVGL_TRANSFORM_FIX_WALKS} row walks (17), "
-            "${MUSE_LVGL_TRANSFORM_FIX_INTERVALS} interval clamps (2) and ${MUSE_LVGL_TRANSFORM_FIX_EDITS} other "
-            "places to edit (8). LVGL isn't ${MUSE_LVGL_TRANSFORM_FIX_VERSION} any more: re-check "
-            "lv_draw_sw_transform.c and update or drop cmake/lvgl_transform_fix.cmake (esp32/AGENTS.md, "
-            "Configuration gotchas).")
+            "${MUSE_LVGL_TRANSFORM_FIX_INTERVALS} interval clamps (2) and matches the other edits "
+            "${MUSE_LVGL_TRANSFORM_FIX_EDITS} times (each once). LVGL isn't ${MUSE_LVGL_TRANSFORM_FIX_VERSION} any "
+            "more: re-check lv_draw_sw_transform.c and update or drop cmake/lvgl_transform_fix.cmake "
+            "(esp32/AGENTS.md, Configuration gotchas).")
     endif()
     string(SHA256 fixed_sha "${code}")
     if(NOT fixed_sha STREQUAL MUSE_LVGL_TRANSFORM_FIX_SHA256)
@@ -318,6 +320,15 @@ function(muse_lvgl_transform_fix_file src dir out_var)
     endif()
     if(NOT previous STREQUAL code)
         file(WRITE "${out}" "${code}")
+    endif()
+    # The file the build compiles, as written, not only the text above.
+    file(SHA256 "${out}" written_sha)
+    if(NOT written_sha STREQUAL MUSE_LVGL_TRANSFORM_FIX_SHA256)
+        file(WRITE "${out}" "${code}")
+        file(SHA256 "${out}" written_sha)
+        if(NOT written_sha STREQUAL MUSE_LVGL_TRANSFORM_FIX_SHA256)
+            message(FATAL_ERROR "LVGL transform fix: ${out} isn't upstream's file after writing it: sha256 ${written_sha}.")
+        endif()
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}" "${CMAKE_CURRENT_LIST_FILE}")
     set(${out_var} "${out}" PARENT_SCOPE)
