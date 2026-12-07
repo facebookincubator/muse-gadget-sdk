@@ -18,13 +18,19 @@ the script booted a half-written image. board.sh's flash must not reset the
 chip unless esptool exited 0 and every region came back verified, and then
 expects a boot within 60 s. Runs the flash tail of board.sh with a fake
 `python` (esptool) on PATH.
+
+board.sh flash asks tools/muse/ports.py for the board's port first, and
+ports.py refuses a board it doesn't know (usage, exit 2) even when given the
+port: every board board.sh flashes with esptool has to be one it knows.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,6 +125,23 @@ class FlashSafety(unittest.TestCase):
         rc, calls, out = self.run_flash("Hash of data verified.\n" * 4, 0, boot_rc=1)
         self.assertEqual(rc, 1)
         self.assertIn("NO BOOT within 60 s", out)
+
+
+
+class EveryBoardFlashes(unittest.TestCase):
+    def test_ports_finds_a_port_for_every_board_board_sh_flashes(self) -> None:
+        text = BOARD_SH.read_text()
+        cases = text[text.index("case $board in"):]
+        cases = cases[:cases.index("\nesac")]
+        boards = re.findall(r"^\s+([a-z0-9][a-z0-9.-]*)\)\s+profile=", cases, re.M)
+        self.assertGreater(len(boards), 50)
+        for board in boards:
+            if board.startswith("mosaico"):
+                continue   # flashed through the board's ESP-Iris update, never esptool
+            with self.subTest(board=board):
+                run = subprocess.run([sys.executable, str(ROOT / "tools" / "muse" / "ports.py"), board, "/dev/ttyACM9"],
+                                     capture_output=True, text=True)
+                self.assertEqual((run.returncode, run.stdout.strip()), (0, "/dev/ttyACM9"), run.stderr)
 
 
 if __name__ == "__main__":
