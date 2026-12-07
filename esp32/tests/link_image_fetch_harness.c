@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-// Drives image_fetch.c against a scripted HTTP server and clock: redirects
-// must keep the scheme the fetch was sized for, and the whole download must
+// Drives image_fetch.c against a scripted HTTP server and clock: a URL is
+// fetched over https only, through every redirect, and the whole download must
 // finish within its deadline however slowly the server sends. A file from the
 // VM comes from a fake daemon over Noise instead, in Range requests small
 // enough that no reply frame overflows the session.
@@ -172,6 +172,9 @@ typedef struct {
 static response_t g_responses[MAX_RESPONSES];
 static int g_response_count;
 static int g_opens;
+// The client refuses an https origin's redirect off https, as ESP-IDF v6.0.3's
+// does; false models a client that follows it.
+static bool g_client_refuses_downgrade = true;
 static int g_min_timeout_seen;
 static int64_t g_max_timeout_overrun_us;
 
@@ -244,6 +247,10 @@ int esp_http_client_get_status_code(esp_http_client_handle_t c) {
 
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
     CHECK(c->open && c->resp->location, "no Location to follow");
+    if (g_client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
+        && strncasecmp(c->resp->location, "https://", 8) != 0) {
+        return ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
+    }
     snprintf(c->url, sizeof(c->url), "%s", c->resp->location);
     return ESP_OK;
 }
@@ -654,22 +661,37 @@ static void expect_failure(const char *message) {
           g_result.message);
 }
 
-static void test_http_redirect_to_https_is_refused(void) {
-    reset_server();
-    add_response((response_t){.status = 302, .location = "https://evil.example/x"});
-    fetch("http://host/img");
-    CHECK(g_stack == 6144, "http fetch should get the HTTP stack, got %u", g_stack);
-    expect_failure("redirect changed scheme");
-    CHECK(g_opens == 1, "TLS must never be attempted: %d opens", g_opens);
+// A picture's URL can only be fetched over https: anything else is refused
+// before a connection, a task or an allocation.
+static void test_a_url_that_isnt_https_is_refused(void) {
+    static const char *const urls[] = {"http://host/img", "HTTP://host/img", "ftp://host/img",
+                                       "host/img", "https:/host/img"};
+    for (size_t i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
+        const char *code = NULL, *message = NULL;
+        reset_server();   // no response scripted: a connection fails the harness
+        g_done = false;
+        CHECK(!image_fetch_start(urls[i], 0, on_done, NULL, &code, &message), "%s was fetched", urls[i]);
+        CHECK(strcmp(code, "invalid_params") == 0, "%s: code %s", urls[i], code);
+        CHECK(strcmp(message, "url must be https://") == 0, "%s: message %s", urls[i], message);
+        CHECK(!g_done && g_opens == 0 && !g_alloc_calls, "%s: nothing may start", urls[i]);
+    }
+    add_response((response_t){.status = 200, .body_len = ROW_BYTES});
+    fetch("https://host/img");   // the busy flag was never taken
+    CHECK(g_result.ok, "an https download after the refusals: %s", g_result.message);
 }
 
+// Refused before the next open, whether the client refuses it itself or follows it.
 static void test_https_redirect_to_http_is_refused(void) {
-    reset_server();
-    add_response((response_t){.status = 301, .location = "http://192.168.1.1/admin"});
-    fetch("https://host/img");
-    CHECK(g_stack == 8192, "https fetch should get the TLS stack, got %u", g_stack);
-    expect_failure("redirect changed scheme");
-    CHECK(g_opens == 1, "downgrade must not be followed: %d opens", g_opens);
+    for (int follows = 0; follows <= 1; follows++) {
+        reset_server();
+        g_client_refuses_downgrade = !follows;
+        add_response((response_t){.status = 301, .location = "http://192.168.1.1/admin"});
+        fetch("https://host/img");
+        CHECK(g_stack == 8192, "https fetch should get the TLS stack, got %u", g_stack);
+        expect_failure("redirect left https");
+        CHECK(g_opens == 1, "downgrade must not be followed: %d opens", g_opens);
+    }
+    g_client_refuses_downgrade = true;
 }
 
 static void test_scheme_check_ignores_case(void) {
@@ -680,13 +702,13 @@ static void test_scheme_check_ignores_case(void) {
     CHECK(g_result.ok, "same scheme in capitals should work: %s", g_result.message);
 }
 
-static void test_same_scheme_redirects_are_followed(void) {
+static void test_https_redirects_are_followed(void) {
     reset_server();
-    add_response((response_t){.status = 302, .location = "http://cdn.example/a"});
-    add_response((response_t){.status = 308, .location = "http://cdn.example/b"});
+    add_response((response_t){.status = 302, .location = "https://cdn.example/a"});
+    add_response((response_t){.status = 308, .location = "https://cdn.example/b"});
     add_response((response_t){.status = 200, .body_len = 6 * ROW_BYTES});
-    fetch("http://host/img");
-    CHECK(g_result.ok, "same-scheme redirects should work: %s", g_result.message);
+    fetch("https://host/img");
+    CHECK(g_result.ok, "https redirects should work: %s", g_result.message);
     CHECK(g_opens == 3, "expected 3 opens, got %d", g_opens);
     CHECK(g_rows_drawn == 6, "expected 6 rows, got %d", g_rows_drawn);
 }
@@ -696,7 +718,7 @@ static void test_trickled_body_hits_the_deadline(void) {
     // One byte every 9 s never trips the 10 s per-read timeout.
     add_response((response_t){.status = 200, .body_len = HEIGHT * ROW_BYTES, .chunk = 1,
                               .read_us = 9 * 1000000LL});
-    fetch("http://slow/img");
+    fetch("https://slow/img");
     expect_failure("download timed out");
     CHECK(strcmp(g_result.code, "download_failed") == 0, "code %s", g_result.code);
     CHECK(g_max_timeout_overrun_us == 0,
@@ -707,7 +729,7 @@ static void test_trickled_body_hits_the_deadline(void) {
     // The busy flag is released, so the next download may start.
     reset_server();
     add_response((response_t){.status = 200, .body_len = ROW_BYTES});
-    fetch("http://host/img");
+    fetch("https://host/img");
     CHECK(g_result.ok, "next download after a timeout: %s", g_result.message);
 }
 
@@ -716,10 +738,10 @@ static void test_trickled_body_hits_the_deadline(void) {
 static void test_slow_redirect_chain_stops_at_the_limit(void) {
     reset_server();
     for (int i = 0; i < 4; i++) {
-        add_response((response_t){.status = 302, .location = "http://next/",
+        add_response((response_t){.status = 302, .location = "https://next/",
                                   .open_us = 30000000});
     }
-    fetch("http://host/img");
+    fetch("https://host/img");
     CHECK(g_opens == 4, "expected the first open and 3 redirects, got %d", g_opens);
     CHECK(strcmp(g_result.message, "server answered HTTP 302") == 0, "%s", g_result.message);
     CHECK(g_max_timeout_overrun_us == 0, "an open could block past the deadline");
@@ -731,7 +753,7 @@ static void fetch_jpeg(void) {
     add_response((response_t){.status = 200, .body_len = 2, .jpeg = true});
     g_drawing_jpeg = true;
     g_jpeg_pixels = 0;
-    fetch("http://host/a.jpg");
+    fetch("https://host/a.jpg");
     g_drawing_jpeg = false;
     memset(&g_jpeg, 0, sizeof(g_jpeg));
 }
@@ -1065,7 +1087,7 @@ static void test_gray_refresh_result(void) {
         g_gray_begins = g_gray_refreshes = g_status_restores = 0;
         g_gray_ok = i == 0;
         const char *code = NULL, *message = NULL;
-        CHECK(image_fetch_start_gray("http://host/img", 0, 16, on_done, NULL, &code, &message),
+        CHECK(image_fetch_start_gray("https://host/img", 0, 16, on_done, NULL, &code, &message),
               "grayscale download refused: %s", message ? message : "");
         CHECK(g_done && g_result.ok == (i == 0), "wrong grayscale result");
         CHECK(g_gray_begins == 1 && g_gray_refreshes == (i != 2) &&
@@ -1076,10 +1098,10 @@ static void test_gray_refresh_result(void) {
 
 int main(void) {
     test_gray_refresh_result();
-    test_http_redirect_to_https_is_refused();
+    test_a_url_that_isnt_https_is_refused();
     test_https_redirect_to_http_is_refused();
     test_scheme_check_ignores_case();
-    test_same_scheme_redirects_are_followed();
+    test_https_redirects_are_followed();
     test_trickled_body_hits_the_deadline();
     test_slow_redirect_chain_stops_at_the_limit();
     test_jpeg_is_drawn_by_mcu();
