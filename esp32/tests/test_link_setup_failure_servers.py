@@ -58,6 +58,10 @@ static const char *TAG = "t";
 #define CONFIRM_TO_IDLE 0
 static char stored_api[256], stored_noise[256];
 static bool journal_open, rolled_back, wiped;
+/* Why the Wi-Fi join failed (wifi_mgr.h), until something joins again. */
+static const char *join_failure = "";
+static const char *wifi_mgr_last_join_failure(void) { return join_failure; }
+static const char *sent_status = "", *sent_reason = "";
 static int disconnects, releases;
 static bool config_get_str(const char *key, char *out, size_t cap) {
     const char *v = !strcmp(key, "api_url_v2") ? stored_api : !strcmp(key, "noise_host") ? stored_noise : "";
@@ -73,6 +77,7 @@ static bool config_reprovision_rollback(void) {
     snprintf(stored_noise, sizeof(stored_noise), "old-noise.example");
     journal_open = false;
     rolled_back = true;
+    join_failure = "";   /* the old setup's Wi-Fi comes back */
     return true;
 }
 @PRODUCTION@
@@ -88,6 +93,7 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     (void)scope;
     stored_api[0] = stored_noise[0] = '\0';
     wiped = true;
+    join_failure = "";
     return true;
 }
 static void setup_window_lock_take(void) {}
@@ -96,7 +102,12 @@ static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; 
 static void setup_stage_set(const char *s) { (void)s; }
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }
-static void ble_server_send_pairing_status(const char *s, uint32_t g) { (void)s; (void)g; }
+static bool ble_server_send_pairing_status_reason(const char *s, const char *reason, uint32_t g) {
+    (void)g;
+    sent_status = s;
+    sent_reason = reason;
+    return true;
+}
 static void ble_server_send_status(const char *s) { (void)s; }
 static bool link_pairing_extend_provisioning_deadline(uint32_t g) { (void)g; return false; }
 static uint32_t advance_confirm_generation_locked(void) { return 1; }
@@ -115,6 +126,8 @@ static void new_setup_live(void) {
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
     rolled_back = wiped = false;
+    join_failure = "wrong_password";
+    sent_status = sent_reason = "";
 }
 
 int main(void) {
@@ -126,6 +139,7 @@ int main(void) {
         journal_open = true;
         setup_fail_for_session(stages[i], "auth_failed", 1);
         assert(rolled_back && !wiped && releases == 1);
+        assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, i == 0 ? "wrong_password" : ""));
         assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
 #endif
         /* A first setup: wiped, and the defaults in RAM. */
@@ -133,6 +147,8 @@ int main(void) {
         journal_open = false;
         setup_fail_for_session(stages[i], "auth_failed", 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
+        /* Only a failed join says why, as it was before the cleanup above. */
+        assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, i == 0 ? "wrong_password" : ""));
         assert(!strcmp(s_api_base, VM_API_DEFAULT_BASE_URL) && !strcmp(s_noise_host, NOISE_DEFAULT_HOST));
     }
     puts("setup failure: servers restored, stored and in RAM");
