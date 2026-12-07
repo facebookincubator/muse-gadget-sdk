@@ -382,11 +382,11 @@ class WakeWordFirmwareContract(unittest.TestCase):
         for name in ('enable_wakeword', 'disable_wakeword', 'wakeword.enable'):
             self.assertNotIn(name, noise)
             self.assertNotIn(name, app)
-        # The only call from the Link side sets it off.
+        # Every call from the Link side sets it off (wakeword.disable, an owner change).
         main_calls = [line.strip() for path in (ROOT / 'main').glob('*.c*')
                       for line in path.read_text().splitlines()
                       if 'muse_wakeword_set_enabled(' in line]
-        self.assertEqual(main_calls, ['muse_wakeword_set_enabled(false);'])
+        self.assertEqual(set(main_calls), {'muse_wakeword_set_enabled(false);'})
 
     def test_serial_keys_and_off_by_default(self):
         input_c = (ROOT / 'components/muse/muse_input.c').read_text()

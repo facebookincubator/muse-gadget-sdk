@@ -119,6 +119,7 @@ before adding a feature to one.
 | DFRobot UNIHIKER K10 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10` | `tools/muse/board.sh build k10` |
 | WeatherXM WG1200 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200` | `tools/muse/board.sh build wg1200` |
 | OpenGND S1 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-opengnd-sku01` | `tools/muse/board.sh build opengnd-sku01` |
+| Waveshare ESP32-S3-RLCD-4.2 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-rlcd42` | `tools/muse/board.sh build rlcd42` |
 
 The default profile expects the C5 DevKitC-1: an addressable status LED on
 GPIO27, the BOOT button on GPIO28 (active low), 8 MB flash and quad PSRAM.
@@ -202,7 +203,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -530,6 +531,7 @@ Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `components/muse/boards/echoear_display_init.h` (MIT, 78/xiaozhi-esp32),
 `components/muse/boards/viewe_smartring_display_init.h` (Apache-2.0, VIEWE),
 `components/muse/boards/waveshare_s3_185b_init.h` (Apache-2.0, Waveshare),
+`components/muse/boards/waveshare_s3_rlcd42_init.h` (Apache-2.0, Waveshare),
 `components/esp_lcd_gc9107` (Apache-2.0, Espressif),
 `main/epd_ssd1677.c` (MIT, Seeed-reTerminal-E10xx-Firmware),
 `main/epd_it8951.c` and `main/uc8179_gray4_lut.h` (MIT, Seeed_GFX2),
@@ -666,22 +668,30 @@ pairing (`muse_ble_gate.c`, `tests/test_muse_ble_gate.py`). The USB console
 (the one wired origin, `muse_line_origin.h`) takes them in every build with
 no window, set up or not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
-and the Muse server, VM and device token set by hand
-(`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
-files, offline clips and NVS records on every build, with or without the UI,
-apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`).
-The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
-and token, a WG1200's card prompt, station fix and rain) are erased and read
-back. The partitions are marked in NVS before the pairing's erase (no reset
+(NimBLE's NVS namespace whichever image wrote it) and the Muse server, VM, device
+token and Developer mode set by hand (`tests/test_link_reset_forgets_pairings.py`),
+and wipes the owner's apps, files, offline clips, crash dump and NVS records on
+every build, with or without the UI, apps, the avatar or the queue
+(`main/owner_data.c`, `tests/test_owner_data.py`). The wake word and photo notes
+turn off at once. The records (`components/muse/muse_owner_keys.h`: the hand-set
+Muse server, VM and token, the owner's opt-ins, clock offset and HID keymap, a
+WG1200's card prompt, station fix and rain) are erased and read back; the passcode
+goes on every image once the pairing's erase is verified, and Muse's own Wi-Fi
+copy with a reset that forgets Wi-Fi. A boot that finds an unpair cut short
+finishes it the same way. The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it or for the reset's own record, the
 last owner's entries a set-up gadget can do without, the refresh token among
 them, go first to make room, so a power cut never leaves an unpaired gadget
 with their data), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
-short. On avatar builds without apps the files close to the avatar until the
-next boot (erased at once unless it has them mounted, else at that boot before
-it mounts them), and a BLE unpair restarts before a new owner can set the
-gadget up. The factory-test service
+short; a mark that can't be read is a wipe owed. On avatar builds without apps
+the files close to the avatar until the next boot (erased at once unless it has
+them mounted, else at that boot before it mounts them), and the gadget restarts
+before a new owner uses it: after a BLE unpair, a new owner's setup (once
+`auth_ok` is out) or a boot that forgot an owner. With apps, the store removes
+apps and files through LittleFS, since it keeps both mounted and serving reads:
+their freed blocks stay on the flash until reused, as erased NVS entries do. The
+factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).

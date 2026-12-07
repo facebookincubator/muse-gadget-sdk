@@ -74,6 +74,10 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
         completion_user = user;
     }
 }
+typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
+static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
+static void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static wifi_known_list_t *s_ota_wifi_before;   /* never set: no setup here */
 /* A build without CONFIG_HOMEHUB_OTA_BOOT: the remote bridge's start is ota_start(). */
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user) {
     ota_start(url, force, cb, user);
@@ -207,14 +211,14 @@ int main(void) {
     // The setup-time path already holds the gate. True transfers ownership;
     // false (disabled/no URL) leaves ownership with on_provision.
     reset(); gate = true;
-    assert(start_wifi_join_ota_if_requested("https://example.invalid/fw.bin", false, generation));
+    assert(start_wifi_join_ota_if_requested("https://example.invalid/fw.bin", false, generation, NULL));
     assert(gate && !released); finish(OTA_RESULT_FAILED);
     assert(!gate && released == 1);
     reset(); gate = true; enabled = false;
-    assert(!start_wifi_join_ota_if_requested("https://example.invalid/fw.bin", false, generation));
+    assert(!start_wifi_join_ota_if_requested("https://example.invalid/fw.bin", false, generation, NULL));
     assert(gate && !released); operation_gate_give();
     reset(); gate = true;
-    assert(!start_wifi_join_ota_if_requested("", false, generation));
+    assert(!start_wifi_join_ota_if_requested("", false, generation, NULL));
     assert(gate && !released); operation_gate_give();
 
     reset(); enabled = false; ble_ota_task(queued());

@@ -411,6 +411,10 @@ int main(void) {
 #define ESP_LOGI(...) ((void)0)
 static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
+typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
+static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) wifi_known_list_t *s_ota_wifi_before;   /* never set: no setup here */
 static int wifi_checks, statuses, callbacks;
 static bool wifi_mgr_is_connected(void) { wifi_checks++; return false; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t generation) {
@@ -443,8 +447,8 @@ static void ble_ota_status(const ota_event_t *ev, void *user) {
 int main(void) {
     for (int force = 0; force <= 1; force++) {
         // False means provision continues normal setup.
-        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 0));
-        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 42));
+        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 0, NULL));
+        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 42, NULL));
         assert(statuses == force * 2);
         on_ble_ota("https://example.com/fw.bin", force, 42);
         assert(statuses == (force + 1) * 2);
@@ -489,6 +493,10 @@ int main(void) {
 static const char *TAG = "link.app";
 static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
+typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
+static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) wifi_known_list_t *s_ota_wifi_before;   /* never set: no setup here */
 static int statuses;
 static bool wifi_mgr_is_connected(void) { assert(!"a refused OTA never asks for Wi-Fi"); return true; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
@@ -506,9 +514,9 @@ static void ble_ota_status(const ota_event_t *ev, void *user) { (void)ev; (void)
 ''' + functions + '''
 int main(void) {
     (void)TAG;
-    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin?sig=hidden", true, 42));
-    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", false, 0));
-    assert(!start_wifi_join_ota_if_requested("", false, 0));   /* nothing asked: nothing logged */
+    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin?sig=hidden", true, 42, NULL));
+    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", false, 0, NULL));
+    assert(!start_wifi_join_ota_if_requested("", false, 0, NULL));   /* nothing asked: nothing logged */
     on_ble_ota("https://example.com/fw.bin", true, 42);
     assert(statuses == 2 && !gate);   /* the pairing status and the UI's; the gate back */
     return 0;

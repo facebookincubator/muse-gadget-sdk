@@ -53,7 +53,9 @@ typedef int app_wifi_join_t;
 typedef struct { char ssid[33]; char password[65]; bool hidden; } wifi_known_net_t;
 typedef struct { int count; wifi_known_net_t nets[WIFI_KNOWN_MAX]; } wifi_known_list_t;
 typedef struct { char ssid[33]; int8_t rssi; uint8_t auth_mode; } wifi_scan_entry_t;
-typedef struct { char ssid[33]; uint8_t bssid[6]; int8_t rssi; uint8_t channel; } bssid_cache_entry_t;
+typedef struct { char ssid[33]; uint8_t bssid[6]; int8_t rssi; uint8_t channel; uint8_t authmode; } bssid_cache_entry_t;
+enum { WIFI_AUTH_OPEN = 0, WIFI_AUTH_WEP, WIFI_AUTH_WPA_PSK, WIFI_AUTH_WPA2_PSK, WIFI_AUTH_WPA_WPA2_PSK,
+       WIFI_AUTH_ENTERPRISE, WIFI_AUTH_WPA3_PSK, WIFI_AUTH_WPA2_WPA3_PSK };
 typedef struct { uint8_t bssid[6]; uint8_t reason; int8_t rssi; } wifi_event_sta_disconnected_t;
 static bssid_cache_entry_t s_bssid_cache[MAX_CACHED_SCANS];
 static int s_bssid_cache_count, s_bssid_lock;
@@ -144,6 +146,7 @@ static int run(int cached_rssi, bool here, int8_t rssi, bool password_ok) {
     strcpy(s_bssid_cache[0].ssid, "home");
     memcpy(s_bssid_cache[0].bssid, "\x02\x11\x22\x33\x44\x55", 6);
     s_bssid_cache[0].rssi = (int8_t)cached_rssi;
+    s_bssid_cache[0].authmode = WIFI_AUTH_WPA2_PSK;   /* the saved network has a password */
     if (s_drop_rssi) {   /* the link dropped from that AP at this signal */
         wifi_event_sta_disconnected_t ev = { .reason = 200, .rssi = s_drop_rssi };
         memcpy(ev.bssid, s_bssid_cache[0].bssid, 6);
@@ -242,8 +245,9 @@ class WifiRejoinShortcut(unittest.TestCase):
         wifi = (ROOT / "main/wifi_mgr.c").read_text()
         defines = "\n".join(re.findall(r"^#define WIFI_(?:JOIN_\w+|QUICK_MIN_RSSI|REJOIN_MS)\b.*$", app, re.M))
         join = app[app.index("static int64_t s_none_nearby_us;"):app.index("// A network the phone set up")]
-        cache = function_source(wifi, "static void cache_disconnect_rssi(") + "\n" + function_source(
-            wifi, "bool wifi_mgr_has_cached_ap(")
+        cache = "\n".join(function_source(wifi, signature) for signature in (
+            "static bool ap_fits_join(", "static int cached_ap_locked(",
+            "static void cache_disconnect_rssi(", "bool wifi_mgr_has_cached_ap("))
         code = HARNESS.replace("@@WIFI_MGR@@", cache).replace(
             "@@APP@@", defines + "\n" + join)
         source = out / "rejoin.c"

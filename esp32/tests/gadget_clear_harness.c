@@ -94,19 +94,17 @@ static bool owner_data_forget_making_room(const char *source, bool forget_wifi, 
     (void)source;
     (void)forget_wifi;
     (void)locks_held;
-    return true;
+    note(TOKEN_FORGET);   /* the hand-set Muse token's record goes with the owner's data (owner_data_forget()) */
+    return s_token_forget_ok;
 }
 static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     (void)scope;
     note(ERASE);
     return s_erase_ok;
 }
-static void passcode_forget(const char *why) { (void)why; }
+static bool passcode_forget(const char *why) { (void)why; return true; }
 static void ble_server_forget_bonds(void) {}
-static bool muse_settings_forget_server(void) {
-    note(TOKEN_FORGET);
-    return s_token_forget_ok;
-}
+static void muse_settings_forget_owner(void) {}
 static void ui_set_status(const char *status) { (void)status; }
 static void led_status_set_state(led_state_t state) { (void)state; }
 static void ble_server_send_status(const char *status) { (void)status; }
@@ -202,17 +200,18 @@ static void restart_is_bounded(void) {
 }
 
 #if REAL_RESET
-// Through app.c's own reset: the hand-set Muse token erased, the clear answers [1] after both erases and restarts
-// once that is out; its erase failing, the clear answers [0] and nothing restarts.
+// Through app.c's own reset: the owner's data, the hand-set Muse token's record with it, is wiped before the
+// pairing's erase, and the clear answers [1] after both and restarts once that is out; that wipe failing, the clear
+// answers [0], nothing is erased and nothing restarts.
 static void hand_set_token_decides(void) {
     s_token_forget_ok = true;
     run(true, 1000);
-    CHECK(s_count == 4 && s_events[0].what == ERASE && s_events[1].what == TOKEN_FORGET);
+    CHECK(s_count == 4 && s_events[0].what == TOKEN_FORGET && s_events[1].what == ERASE);
     CHECK(s_events[2].what == ANSWER_ERASED && s_events[3].what == RESTART && s_events[3].at >= s_answered_at + 1000);
     s_token_forget_ok = false;
     run(true, 1000);
-    CHECK(s_count == 3 && s_events[0].what == ERASE && s_events[1].what == TOKEN_FORGET);
-    CHECK(s_events[2].what == ANSWER_NOT_ERASED && count(RESTART) == 0);
+    CHECK(s_count == 2 && s_events[0].what == TOKEN_FORGET && s_events[1].what == ANSWER_NOT_ERASED);
+    CHECK(count(ERASE) == 0 && count(RESTART) == 0);
     s_token_forget_ok = true;
 }
 #endif
