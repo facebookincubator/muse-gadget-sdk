@@ -88,7 +88,8 @@ const char *link_pairing_sign_factory_test(void);
 // Returns NULL when no encrypted setup session is ready. Caller owns result.
 // A nonzero generation rejects stale work atomically with encryption; zero
 // retains the generic status API for the currently active session.
-char *link_pairing_encrypt_status(const char *status, uint32_t generation,
+// reason, when not NULL or "", adds why: {"type":"status","status":…,"reason":…}.
+char *link_pairing_encrypt_status(const char *status, const char *reason, uint32_t generation,
                                   uint32_t *record_generation);
 char *link_pairing_encrypt_json(const char *plain_json, uint32_t generation,
                                 uint32_t *record_generation);

@@ -55,6 +55,7 @@ class LinkOtaTest(unittest.TestCase):
         compiled = subprocess.run(
             [*compiler, "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
              "-DLINK_FAKE_CUSTOM_TASKS=1",
+             "-DLINK_FAKE_CUSTOM_CURRENT_TASK=1",
              "-I", str(include), "-I", str(ROOT / "tests/link_fakes"),
              "-I", str(ROOT / "main"), "-I", str(ROOT / "components/muse_image_id/include"),
              *map(str, sources), "-o", str(binary)],
@@ -66,7 +67,7 @@ class LinkOtaTest(unittest.TestCase):
         return ran.stdout
 
     def harness(self, enabled: bool, dev: bool = True, mosaico: str = "", gadget: str = "",
-                model: str = "") -> str:
+                model: str = "", boot: bool = False) -> str:
         """Runs link_ota_harness.c in one configuration; returns its output
         (log lines included). mosaico: "" (another board), "board" (the
         ESP-Mosaico without its Vibe Mode overlay), "vibe" (its Vibe Mode
@@ -74,11 +75,13 @@ class LinkOtaTest(unittest.TestCase):
         (a plain Home Link build), "refuse" (a Muse Gadget, musegadgets BLE
         audio: Wi-Fi OTA refused) or "same-board" (a Muse Gadget with
         CONFIG_MUSE_GADGET_WIFI_OTA_SAME_BOARD). model: a Home Link build's
-        CONFIG_MUSE_DEVICE_MODEL_ID, sent real image heads (LINK_MODEL_TEST)."""
+        CONFIG_MUSE_DEVICE_MODEL_ID, sent real image heads (LINK_MODEL_TEST).
+        boot: CONFIG_HOMEHUB_OTA_BOOT, the remote update's boot of its own."""
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
             (tmp / "sdkconfig.h").write_text(
                 ("#define CONFIG_HOMEHUB_OTA_ENABLED 1\n" if enabled else "")
+                + ("#define CONFIG_HOMEHUB_OTA_BOOT 1\n" if boot else "")
                 + f"#define CONFIG_HOMEHUB_DEV_BUILD {int(dev)}\n"
                 + ("#define CONFIG_MUSE_BOARD_ESP_MOSAICO 1\n" if mosaico else "")
                 + ("#define CONFIG_ESP_IRIS_OTA_DEFAULT_VIA_RECOVERY 1\n"
@@ -114,6 +117,37 @@ class LinkOtaTest(unittest.TestCase):
         ):
             with self.subTest(enabled=enabled, dev=dev, mosaico=mosaico):
                 self.assertIn("OTA harness passed", self.harness(enabled, dev, mosaico))
+
+    def test_ota_boot(self) -> None:
+        # CONFIG_HOMEHUB_OTA_BOOT: a remote update replies RESTARTING, restarts
+        # and runs first in the next boot; a reset there never repeats it, and
+        # an update that does not install is reported by the next request.
+        for dev in (True, False):
+            with self.subTest(dev=dev):
+                self.assertIn("OTA harness passed", self.harness(True, dev, boot=True))
+        # A Muse Gadget refuses Wi-Fi OTA before any restart.
+        self.assertIn("OTA harness passed", self.harness(True, gadget="refuse", boot=True))
+
+    def test_ota_boot_runs_before_anything_else_takes_memory(self) -> None:
+        app = (ROOT / "main/app.c").read_text()
+        boot = function_source(app, "void app_run(")
+        branch = boot.index("if (ota_boot_requested()) ota_boot_run(join_wifi_for_ota_boot);")
+        # Only builds with the option have it.
+        directives = [line.strip() for line in boot[:branch].splitlines()
+                      if line.strip().startswith("#")]
+        self.assertEqual(directives[-1], "#if CONFIG_HOMEHUB_OTA_BOOT")
+        self.assertLess(boot.index('heap_snapshot("after wifi_mgr_init");'), branch)
+        for later in ("noise_ctrl_init(", "button_init(", "open_setup_window(",
+                      "wifi_mgr_connect(", "connect_preferred_vm_with_gate_held("):
+            with self.subTest(later=later):
+                self.assertLess(branch, boot.index(later))
+        # Only a product's remote update restarts for it, holding the operation
+        # gate through the restart; BLE setup and BLE updates keep ota_start.
+        remote = function_source(app, "bool app_start_remote_ota(")
+        self.assertIn("ota_start_or_restart(url, force, remote_ota_status, NULL);", remote)
+        self.assertEqual(app.count("ota_start_or_restart("), 1)
+        bridge = function_source(app, "static void remote_ota_status(")
+        self.assertIn("ev->result == OTA_RESULT_RESTARTING", bridge)
 
     def test_a_muse_gadget_refuses_wifi_ota(self) -> None:
         # An image built for the same chip with the dev key passes ESP-IDF's
@@ -168,6 +202,23 @@ class LinkOtaTest(unittest.TestCase):
         self.assertIn("built for another device model", refusals[2])
         self.assertEqual(out.count("image check: this board's"), 2, out)
 
+    def test_wifi_ota_downloads_only_over_https(self) -> None:
+        # A plain http:// image can be read or swapped on the way. ota_start
+        # refuses a URL that isn't https:// at once (REFUSED, no task), and a
+        # download a redirect takes off https before any of its image is read
+        # or written, whether the HTTP client followed the redirect or ESP-IDF
+        # refused it itself. Each refusal logs the URL's host and path only.
+        out = self.harness(True)
+        self.assertIn("OTA harness passed", out)
+        plain = [l for l in out.splitlines() if "OTA refused: the URL isn't https://" in l]
+        self.assertEqual(len(plain), 5, out)
+        self.assertIn("from ota.example.com:8080/fw/update.bin (query dropped)", plain[0])
+        redirects = [l for l in out.splitlines() if "Wi-Fi OTA refused: a redirect left https" in l]
+        self.assertEqual(len(redirects), 2, out)
+        self.assertIn("from example.com/update.bin", redirects[0])
+        for secret in ("secret-token-value", "sig=", "user:pw", "frag"):
+            self.assertNotIn(secret, out)
+
     def test_url_for_log(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
@@ -192,6 +243,9 @@ int main(void) {
         "",
         "https://cdn.example.com/" "0123456789012345678901234567890123456789012345678901234567890123456789"
         "/0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.bin",
+        "//user:password@cdn.example.com/fw.bin",
+        "///user:password@cdn.example.com/fw.bin",
+        "http:/user:password@cdn.example.com/fw.bin",
     };
     for (unsigned i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         char out[96];
@@ -213,7 +267,11 @@ int main(void) {
         self.assertEqual(out[5], "cdn.example.com/<70 chars>/0123456789.0123456789.0123456789.0123456789.0123456789"
                                  ".0123456789...")
         self.assertEqual(len(out[5]), 95)
-        self.assertEqual(out[6], "cdn....")
+        # Userinfo stays out wherever it sits: a scheme-relative authority, or a path segment.
+        self.assertEqual(out[6], "cdn.example.com/fw.bin")
+        self.assertEqual(out[7], "/<29 chars>/fw.bin")
+        self.assertEqual(out[8], "http:/<29 chars>/fw.bin")
+        self.assertEqual(out[9], "cdn....")
 
     def test_start_owns_url_and_reports_synchronous_failures_once(self) -> None:
         # Shared BLE transfers its operation gate to this callback, including
@@ -240,10 +298,17 @@ int main(void) {
 static bool refuse_by_policy(const char *url, ota_status_cb cb, void *user) {
     (void)url; (void)cb; (void)user; return false;
 }
+static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
+    (void)url; (void)cb; (void)user; return false;
+}
 static ota_owner_t slot_owner;
 bool ota_claim(ota_owner_t who) { if (slot_owner) return false; slot_owner = who; return true; }
 void ota_release(ota_owner_t who) { assert(slot_owner == who); slot_owner = OTA_OWNER_NONE; }
 ota_owner_t ota_owner(void) { return slot_owner; }
+/* A build without CONFIG_HOMEHUB_OTA_BOOT: the bridge's start is ota_start(). */
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user) {
+    ota_start(url, force, cb, user);
+}
 static bool gate;
 static unsigned gate_releases;
 static bool operation_gate_take(int wait, const char *operation) {

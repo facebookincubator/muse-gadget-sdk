@@ -69,6 +69,14 @@ bool muse_wifi_connected(void) { return true; }
 void muse_wifi_apply(void) {}
 bool muse_console_host(void) { return true; }
 bool muse_ui_dark(void) { return false; }
+bool muse_ui_face_active(void) { return true; }
+bool muse_passcode_ui_covering(void) { return false; }
+bool muse_ui_card_shown(void) { return false; }
+void muse_ui_show_volume_hint(int v) { (void)v; }
+bool muse_passcode_ui_locked_face(void) { return false; }
+static int volume = 50;
+int muse_settings_volume(void) { return volume; }
+void muse_settings_set_volume(int v) { volume = v; }
 void xTaskNotifyGive(TaskHandle_t t) { (void)t; }
 void vTaskDelay(int ms) { clock_us+=ms*1000; }
 TickType_t xTaskGetTickCount(void) { return clock_us/1000; }

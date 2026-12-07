@@ -254,7 +254,7 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertEqual(APP.count("owner_wipe_replay();"), 2)   # the BLE-only loop and the Wi-Fi path
         # A commit that failed after the mark (the journal rolled back) never leaves it for the next boot.
         fail = fn(APP, "static void setup_fail_for_session(const char *stage, const char *status,")
-        self.assertLess(fail.index("bool restored = config_reprovision_open() && config_reprovision_rollback();"),
+        self.assertLess(fail.index("bool restored = resetup && config_reprovision_rollback();"),
                         fail.index("(void)config_erase_key(OWNER_WIPE_KEY);"))
 
 

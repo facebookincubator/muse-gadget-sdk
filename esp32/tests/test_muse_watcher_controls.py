@@ -285,6 +285,8 @@ static void long_reply(void) {
 #define portTICK_PERIOD_MS 1
 #define ESP_LOGI(...) ((void)0)
 static bool asleep, confirm, armed, locked;
+enum { MUSE_LINK_CONFIRM = 1 };
+static int muse_link_state(void) { return armed ? MUSE_LINK_CONFIRM : 0; }
 static uint32_t tick;
 static int talks, releases, cameras, confirmations;
 static int64_t post_at_us[8];   /* s_post_at_us as each talk press saw it */
@@ -323,7 +325,12 @@ static void post(muse_ptt_t type, bool wake) {
     talks += type == MUSE_PTT_DOWN; releases += type == MUSE_PTT_UP;
 }
 static int fake_audio(void) { return 0; }
-static const struct { int (*audio_init)(void), (*mic_init)(void); bool keyboard; const char *talk_button; } board = {
+static const struct {
+    int (*audio_init)(void), (*mic_init)(void);
+    bool keyboard;
+    const char *talk_button;
+    bool pairing_on_screen, app_touch_exit;
+} board = {
     .audio_init = fake_audio, .talk_button = "wheel" }, *muse_board = &board;
 enum { MUSE_MENU_SELECT };
 static bool muse_menu_is_open(void) { return false; }

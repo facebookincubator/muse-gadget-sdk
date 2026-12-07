@@ -51,7 +51,7 @@
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
 #include "waveshare_s3_185b_init.h"
-#include "waveshare_s3_185b_power.h"
+#include "bq27220_power.h"
 
 static const char *TAG = "board";
 
@@ -372,7 +372,7 @@ static esp_err_t read_power(muse_power_t *out)
         err = i2c_master_bus_add_device(s_i2c, &cfg, &s_gauge);
     }
     if (err == ESP_OK) {
-        err = waveshare_185b_read_power(s_gauge, out->usb, out);
+        err = muse_bq27220_read_power(s_gauge, out->usb, out);
     }
     static esp_err_t last_err;
     static bool logged;

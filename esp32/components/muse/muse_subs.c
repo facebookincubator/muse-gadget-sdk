@@ -346,7 +346,7 @@ static void refresh_locked(int64_t now)
         s_shown_gen = s_m.gen;
         render_locked();
     }
-    log_band_locked(s_front >= 0);   /* after the render's frame is gone: the show task's stack is 3 KB */
+    log_band_locked(s_front >= 0);   /* after the render's frame is gone: the show task's stack is 5 KB */
 }
 
 static void update(int64_t now)

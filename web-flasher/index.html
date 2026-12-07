@@ -529,7 +529,7 @@ limitations under the License.
     if (pacing) {
       let lastLogged = "";
       installFlasherHooks({
-        getSelection: () => ({ usb: allPorts.checked ? null : board.usb, minFlashBytes }),
+        getSelection: () => ({ usb: allPorts.checked ? null : board.usb, minFlashBytes, erase: board.erase ?? true }),
         onErase: () => {
           if (installRun) installRun.erased = true;
           log.add("install", "erasing the flash");

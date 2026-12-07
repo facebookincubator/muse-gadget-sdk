@@ -90,7 +90,7 @@ class LinkTransportContractTest(unittest.TestCase):
         # Re-armed before the attempt, so a failing fetch_vms cannot turn the
         # retry into a 5 s heartbeat loop.
         self.assertLess(
-            retry.index("s_bound_vm_retry_at_us = esp_timer_get_time() + s_bound_vm_retry_interval_us"),
+            retry.index("s_bound_vm_retry_at_us = armed"),
             retry.index("connect_preferred_vm_with_gate_held(0)"),
         )
         # Every setup wipe, including a failed keyed setup, drops a pending
@@ -105,7 +105,7 @@ class LinkTransportContractTest(unittest.TestCase):
         source = APP_C.read_text()
         handler = _function_body(source, "static cJSON *on_ws_command(")
         refuse = _function_body(source, "static cJSON *refuse_vm_change_if_bound(")
-        list_vms = _function_body(source, "static cJSON *list_vms_command(")
+        list_vms = _function_body(source, "static cJSON *list_vms_with_gate_held(")
 
         # device_key_state(): the stored key's state, ABSENT in a build without device-key auth.
         self.assertIn("device_key_state() == CONFIG_DEVICE_KEY_ABSENT", refuse)
