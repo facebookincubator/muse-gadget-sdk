@@ -22,7 +22,7 @@
  * int64_t which part of the row is inside the source. A large image at a
  * small scale overflows that product and the walk lands outside the image:
  * unpatched, this harness faults in the first case below, about 120 KB before
- * the pixels. cmake/lvgl_transform_fix.cmake widens the walk; the simulator
+ * the pixels. cmake/lvgl_transform_fix.cmake computes the walk exactly; the simulator
  * compiles the same fixed file as the firmware.
  *
  * Each image sits between two unreadable pages, so a read or write outside it
