@@ -201,6 +201,23 @@ class LinkOtaTest(unittest.TestCase):
         self.assertIn("built for another device model", refusals[2])
         self.assertEqual(out.count("image check: this board's"), 2, out)
 
+    def test_wifi_ota_downloads_only_over_https(self) -> None:
+        # A plain http:// image can be read or swapped on the way. ota_start
+        # refuses a URL that isn't https:// at once (REFUSED, no task), and a
+        # download a redirect takes off https before any of its image is read
+        # or written, whether the HTTP client followed the redirect or ESP-IDF
+        # refused it itself. Each refusal logs the URL's host and path only.
+        out = self.harness(True)
+        self.assertIn("OTA harness passed", out)
+        plain = [l for l in out.splitlines() if "OTA refused: the URL isn't https://" in l]
+        self.assertEqual(len(plain), 5, out)
+        self.assertIn("from ota.example.com:8080/fw/update.bin (query dropped)", plain[0])
+        redirects = [l for l in out.splitlines() if "Wi-Fi OTA refused: a redirect left https" in l]
+        self.assertEqual(len(redirects), 2, out)
+        self.assertIn("from example.com/update.bin", redirects[0])
+        for secret in ("secret-token-value", "sig=", "user:pw", "frag"):
+            self.assertNotIn(secret, out)
+
     def test_url_for_log(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
@@ -225,6 +242,9 @@ int main(void) {
         "",
         "https://cdn.example.com/" "0123456789012345678901234567890123456789012345678901234567890123456789"
         "/0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.bin",
+        "//user:password@cdn.example.com/fw.bin",
+        "///user:password@cdn.example.com/fw.bin",
+        "http:/user:password@cdn.example.com/fw.bin",
     };
     for (unsigned i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         char out[96];
@@ -246,7 +266,11 @@ int main(void) {
         self.assertEqual(out[5], "cdn.example.com/<70 chars>/0123456789.0123456789.0123456789.0123456789.0123456789"
                                  ".0123456789...")
         self.assertEqual(len(out[5]), 95)
-        self.assertEqual(out[6], "cdn....")
+        # Userinfo stays out wherever it sits: a scheme-relative authority, or a path segment.
+        self.assertEqual(out[6], "cdn.example.com/fw.bin")
+        self.assertEqual(out[7], "/<29 chars>/fw.bin")
+        self.assertEqual(out[8], "http:/<29 chars>/fw.bin")
+        self.assertEqual(out[9], "cdn....")
 
     def test_start_owns_url_and_reports_synchronous_failures_once(self) -> None:
         # Shared BLE transfers its operation gate to this callback, including
@@ -271,6 +295,9 @@ int main(void) {
 /* No refusal by policy here (not a Muse Gadget), and one update at a time:
  * the slot is claimed by a started update and given back on a failure. */
 static bool refuse_by_policy(const char *url, ota_status_cb cb, void *user) {
+    (void)url; (void)cb; (void)user; return false;
+}
+static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
     (void)url; (void)cb; (void)user; return false;
 }
 static ota_owner_t slot_owner;

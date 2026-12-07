@@ -742,7 +742,7 @@ static void talk_input(unsigned ev)
     }
     if (!talk_down && !swallow && (ev & MUSE_BTN_TALK_PRESS)) {
         /* This board confirms pairing on its screen. */
-        const bool screen_confirm = muse_board->app_touch_exit;
+        const bool screen_confirm = muse_board->pairing_on_screen;
         const bool pairing_prompt = screen_confirm ? muse_link_state() == MUSE_LINK_CONFIRM
                                                 : muse_link_confirm_press(s_talk_released_us, s_down_seq);
         if (pairing_prompt) {

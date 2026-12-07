@@ -149,6 +149,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
+#define PROBE_IDLE_US (5 * 1000000LL)      /* a turn on a connection this quiet pings it first */
+#define PROBE_US (2 * 1000000LL)           /* ... and replaces it if nothing comes back this soon */
 #define IDLE_CLOSE_US (10 * 60 * 1000000LL)
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
 #define AUTO_RETRY_MAX_US (120 * 1000000LL)
@@ -1277,9 +1279,12 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     return true;
 }
 
+/* Whether s_conn still answers; if not, it is dropped. Below poll_socket(). */
+static bool connection_answers(void);
+
 static bool ensure_connected(void)
 {
-    if (s_connected) {
+    if (s_connected && connection_answers()) {
         return true;
     }
     if (kNoNet || !muse_hatch_configured() || !muse_wifi_connected()) {
@@ -3031,20 +3036,29 @@ static bool on_frame(const DecodedServiceFrame &f)
  * by drop_connection(). Never erases the device key. */
 static noise_device_key_auth_result_t s_device_close = NOISE_DEVICE_KEY_AUTH_OK;
 
+/* Whether reading the socket waits for local room: TCP pushes back on the VM. */
+static bool reads_held(void)
+{
+    /* The MP3 buffer is nearly full. */
+    if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
+        return true;
+    }
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (muse_voice_call_rx_full()) {
+        return true;   /* the voice task is behind on the call's audio */
+    }
+#endif
+    return false;
+}
+
 /* Handles whatever the server sent. Returns false if the connection failed. */
 static bool poll_socket(void)
 {
     static HeaderView hdrs[16];
     for (int budget = 0; budget < 8; budget++) {
-        /* Hold off while the MP3 buffer is nearly full: TCP pushes back on the VM. */
-        if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
+        if (reads_held()) {
             return true;
         }
-#if CONFIG_MUSE_REALTIME_VOICE
-        if (muse_voice_call_rx_full()) {
-            return true;   /* the voice task is behind on the call's audio */
-        }
-#endif
         ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false);
         if (n == -2) {
             return true;
@@ -3103,6 +3117,35 @@ static void drop_connection(const char *why)
         return;
     }
     muse_hatch_report(MUSE_HATCH_UNTESTED, "");
+}
+
+/*
+ * A connection the network forgot while idle (a phone hotspot or carrier NAT
+ * that drops quiet flows, a roam) still looks connected: a turn on it stalls
+ * until a send times out or DEAD_US passes, and fails. Before a turn or a call
+ * uses one that has been silent PROBE_IDLE_US, it's pinged; nothing back within
+ * PROBE_US and it's replaced. The mic fills the turn's backlog meanwhile. Not
+ * while reads wait for local room: the silence is ours, not the network's.
+ */
+static bool connection_answers(void)
+{
+    int64_t sent = now_us();
+    if (sent - s_conn.last_rx_us < PROBE_IDLE_US || reads_held()) {
+        return true;
+    }
+    s_conn.last_ping_us = sent;
+    bool pinged = ws_send_ping(s_conn.tls), ok = pinged;
+    while (ok && now_us() - sent < PROBE_US) {
+        ok = poll_socket() && s_connected;
+        if (ok && s_conn.last_rx_us >= sent) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_connected) {
+        drop_connection(!pinged ? "ping failed" : ok ? "no answer to a ping" : "receive failed");
+    }
+    return false;
 }
 
 /* A realtime call is starting, running or ending. */
@@ -3229,6 +3272,27 @@ static void handle(const cmd_t &cmd)
         }
         if (!turn_start(cmd.gen, false)) {
             muse_options_result(s_option_send->generation, MUSE_OPTIONS_STALE, false, "Reconnect and continue in the Muse app.");
+            break;
+        }
+        /* While turn_start() checked the connection, the question may have
+         * changed: the phone answered it, or the connection was gone and was
+         * replaced (what Muse said meanwhile never arrived, so
+         * muse_options_disconnected() said to check the Muse app). Or a press
+         * came, as when Muse is busy. Then the answer isn't sent. */
+        muse_options_t now;
+        bool changed = !muse_options_snapshot(&now) || now.generation != s_option_send->generation ||
+                       now.status != MUSE_OPTIONS_SENDING;
+        if (changed || cmd.gen != s_gen.load()) {
+            if (!changed) {
+                muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse is busy. Try again.");
+            }
+            ev_t ev = {};
+            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.gen = cmd.gen;
+            if (changed && now.status == MUSE_OPTIONS_UNCERTAIN) {
+                strlcpy(ev.text, "LOST CONNECTION TO MUSE", sizeof(ev.text));
+            }
+            xQueueSend(s_events, &ev, 0);
             break;
         }
         char interaction[40];

@@ -238,6 +238,15 @@ if(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
         "boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin" BINARY)
 endif()
 
+# A peer must not be able to resize an established TCP connection below the
+# output already queued for it: lwIP asserts in its writer and the chip
+# reboots (lwip_hooks/tcp_resize_guard.h, tests/test_lwip_tcp_options.py).
+# Every build with lwIP gets the hook; the tunnel's hooks below join it in
+# lwip_hooks/gadget_hooks.h.
+idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+target_include_directories(${lwip_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/lwip_hooks")
+target_compile_definitions(${lwip_lib} PRIVATE "ESP_IDF_LWIP_HOOK_FILENAME=\"gadget_hooks.h\"")
+
 # Two of lwIP's compile-time defaults and an input check, for the tunnel.
 # ESP-IDF has no option for these, so they're compiled into its lwIP; that
 # leans on its sources, so each applies on ESP-IDF v6.0.x only, while lwIP
@@ -268,7 +277,6 @@ if(CONFIG_HOMEHUB_TUNNEL)
             endif()
         endif()
     endif()
-    idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
     # NAPT keeps idle UDP mappings for IP_NAPT_TIMEOUT_MS_UDP, 2 s unless
     # defined; only ip4_napt.c reads it. A live mapping is what lets a short
     # packet reach NAPT's rewrite, so the longer time comes only with the
@@ -298,9 +306,7 @@ if(CONFIG_HOMEHUB_TUNNEL)
     # input hook lwIP calls before NAPT, with TCP for a TCP forward from outside
     # the home network.
     if(napt_input_hook)
-        target_compile_definitions(${lwip_lib} PRIVATE
-            "ESP_IDF_LWIP_HOOK_FILENAME=\"tunnel_napt_guard.h\"")
-        target_include_directories(${lwip_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/lwip_hooks")
+        target_compile_definitions(${lwip_lib} PRIVATE "HOMEHUB_LWIP_NAPT_GUARD=1")
         # TCP forwards wait for it (tunnel_relay.c).
         target_compile_definitions(${COMPONENT_LIB} PRIVATE "HOMEHUB_NAPT_INPUT_GUARD=1")
     elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)

@@ -27,7 +27,7 @@ session to Muse. The rest depends on the hardware.
 
 ## Supported devices
 
-| Board | Chip | Display | Flash / PSRAM | Reference | Buy |
+| Board | Chip | Display | Flash / PSRAM | Reference | Product page |
 |---|---|---|---|---|---|
 | **ESP32-C5 DevKitC-1** | ESP32-C5 | None (RGB status light) | 8 MB / 8 MB | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c5/esp32-c5-devkitc-1/index.html) | [DigiKey](https://www.digikey.com/en/products/result?keywords=ESP32-C5-DevKitC-1) |
 | **ESP32-C6 devkit without PSRAM** | ESP32-C6 | None (RGB status light) | 8 MB or more / none | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c6/esp32-c6-devkitc-1/user_guide.html) | — |
@@ -1450,8 +1450,9 @@ requests a `480×480` forecast card scored against live station readings.
 Muse installs into `ota_1` (`0x820000`) with NVS isolated in `muse_nvs`
 (`0xF21000`), leaving stock WeatherXM firmware (`factory` and `ota_0`), station
 certificates and encrypted NVS untouched. Retail WG1200 bootloaders enforce
-RSA-3072 Secure Boot V2 and boot only WeatherXM-signed images. When flashing
-from source, `tools/muse/board.sh flash wg1200` delegates to
+RSA-3072 Secure Boot V2 and boot only WeatherXM-signed images. WeatherXM
+distributes its own signed firmware. When flashing from source,
+`tools/muse/board.sh flash wg1200` delegates to
 `tools/wg1200_dualboot.sh install` rather than overwriting `0x0` or `factory`.
 See [WG1200 setup](wxm-wg1200.md) for the pin map, dual-boot commands, signing
 notes and hardware verification.
@@ -1474,8 +1475,8 @@ no key: esptool resets it into download mode over its USB serial. Muse powers
 it off on a low battery at 3250 mV (Low battery, above). It enumerates on
 native USB Serial/JTAG (`303a:1001`). Its own 16 MB table (`partitions_opengnd_sku01.csv`,
 at `0x10000`) leaves the vendor's `fctry` and `ft_state` partitions where they
-are, so a normal flash keeps them; it has no `apps` or `files` partition. A
-full erase (the web flasher's first-install erase, `erase-flash`) wipes them, so
+are, so a normal flash keeps them; it has no `apps` or `files` partition. The
+web flasher never erases the S1, but a full erase (`erase-flash`) wipes them, so
 back up the stock 16 MB firmware before the first flash and keep it outside Git:
 
 ```sh
