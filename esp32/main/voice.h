@@ -42,3 +42,7 @@ bool voice_volume_word(const char *line);
 // A musegadgets client's assistant_state (mg_assistant_state_t), for the LED
 // ring after a BLE turn (CONFIG_MUSE_GADGET_BLE_AUDIO). Any task.
 void voice_assistant_state(uint8_t state);
+
+// A voice note over Wi-Fi is under way (recorded, going up, or its reply
+// playing) or a realtime call is on, until its teardown. Any task.
+bool voice_wifi_busy(void);

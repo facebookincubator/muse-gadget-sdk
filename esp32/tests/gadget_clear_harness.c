@@ -103,7 +103,7 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     return s_erase_ok;
 }
 static bool passcode_forget(const char *why) { (void)why; return true; }
-static void ble_server_forget_bonds(void) {}
+static bool ble_server_forget_bonds(void) { return true; }
 static void muse_settings_forget_owner(void) {}
 static void ui_set_status(const char *status) { (void)status; }
 static void led_status_set_state(led_state_t state) { (void)state; }

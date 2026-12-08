@@ -16,11 +16,15 @@
 
 /* muse_settings.c on the host (tests/test_link_reset_forgets_pairings.py): an owner change puts the live Muse
  * server, VM, device token and Developer mode back to their defaults (main/owner_data.c erases their records), and
- * the owner's wake word and photo notes, off, keep no record a later image could read as on. */
+ * the owner's wake word and photo notes, off, keep no record a later image could read as on; a hand-set token counts
+ * as set up before init and while it can't be read, and a token the store doesn't take is an error. */
 #include <assert.h>
 #include "esp_log.h"
 #ifndef ESP_ERR_NVS_NOT_FOUND
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
+#endif
+#ifndef ESP_ERR_NVS_REMOVE_FAILED
+#define ESP_ERR_NVS_REMOVE_FAILED 0x1108
 #endif
 #ifndef ESP_LOGE
 #define ESP_LOGE(tag, ...) ((void)(tag))
@@ -33,6 +37,10 @@
 #include "muse_settings.c"
 
 static struct { char key[16]; char val[MUSE_TOKEN_MAX + 1]; } nv[8];
+static esp_err_t token_err;   /* the stored token can't be read */
+static esp_err_t open_err;    /* the store can't be opened */
+static const char *refuse;    /* a write of this key fails */
+static int remove_failed;     /* a write stores the new value but its old record stays until the next init */
 
 static int find(const char *key)
 {
@@ -48,7 +56,7 @@ static const char *stored(const char *key)
 }
 esp_err_t nvs_flash_init(void) { return ESP_OK; }
 esp_err_t nvs_flash_erase(void) { assert(!"must preserve existing settings"); return ESP_FAIL; }
-esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) { (void)ns; (void)mode; *h = 1; return ESP_OK; }
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) { (void)ns; (void)mode; *h = 1; return open_err; }
 esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v);
 esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *v)
 {
@@ -62,8 +70,13 @@ esp_err_t nvs_get_u16(nvs_handle_t h, const char *key, uint16_t *v) { (void)h; (
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *v, size_t *n)
 {
     (void)h;
+    if (token_err && !strcmp(key, "token")) {
+        if (v) memset(v, 'x', *n);   /* a failed read can leave bytes behind, unterminated */
+        return token_err;
+    }
     int i = find(key);
-    if (i < 0) return ESP_FAIL;
+    if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (!v) { *n = strlen(nv[i].val) + 1; return ESP_OK; }   /* the length query */
     assert(strlen(nv[i].val) < *n);
     strcpy(v, nv[i].val);
     return ESP_OK;
@@ -71,13 +84,14 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *v, size_t *n)
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *v)
 {
     (void)h;
+    if (refuse && !strcmp(key, refuse)) return ESP_FAIL;
     int i = find(key);
     for (int j = 0; i < 0 && j < 8; j++) {
         if (!nv[j].key[0]) { i = j; strcpy(nv[i].key, key); }
     }
     assert(i >= 0 && strlen(v) <= MUSE_TOKEN_MAX);
     strcpy(nv[i].val, v);
-    return ESP_OK;
+    return remove_failed ? ESP_ERR_NVS_REMOVE_FAILED : ESP_OK;
 }
 esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v)
 {
@@ -106,6 +120,17 @@ static void changed(muse_setting_t what)
 
 int main(void)
 {
+    /* Before muse_settings_init() (a boot that never runs it): no lock taken (the fake lock asserts on NULL), the
+     * store read on its own handle, an error that isn't "nothing there" counted as set up. */
+    assert(!muse_settings_token_set_or_unreadable());   /* no token */
+    open_err = ESP_ERR_NVS_NOT_FOUND;   /* no namespace yet */
+    assert(!muse_settings_token_set_or_unreadable());
+    open_err = ESP_FAIL;   /* NVS not initialized, or broken */
+    assert(muse_settings_token_set_or_unreadable());
+    open_err = ESP_OK;
+    assert(nvs_set_str(1, "token", "tok-0") == ESP_OK && muse_settings_token_set_or_unreadable());
+    assert(nvs_erase_key(1, "token") == ESP_OK);
+
     assert(muse_settings_init() == ESP_OK);
     muse_settings_set_listener(changed);
     char host[MUSE_HOST_MAX + 1], vm[MUSE_VM_MAX + 1];
@@ -129,6 +154,33 @@ int main(void)
     muse_settings_set_photo_notes(false);
     assert(!muse_settings_wakeword_on() && !muse_settings_photo_notes());
     assert(!stored(MUSE_SETTINGS_KEY_WAKEWORD) && !stored(MUSE_SETTINGS_KEY_PHOTO_NOTES));
-    puts("settings reset: Muse server, VM and device token back to their defaults");
+
+    /* A hand-set token that can't be read counts as there, though RAM holds none of a failed read's bytes. */
+    assert(muse_settings_set_hatch_token("tok-6", false) == ESP_OK && muse_settings_token_set_or_unreadable());
+    token_err = ESP_FAIL;
+    assert(muse_settings_init() == ESP_OK && muse_settings_hatch_token_len() == 0);
+    assert(muse_settings_token_set_or_unreadable());
+    token_err = 0;
+    assert(muse_settings_set_hatch_token("", false) == ESP_OK && stored("token"));   /* stored empty: none */
+    assert(!muse_settings_token_set_or_unreadable());
+
+    /* A token the store doesn't take: an error, and RAM keeps the token it had. */
+    refuse = "token";
+    assert(muse_settings_set_hatch_token("tok-10", false) != ESP_OK);
+    assert(muse_settings_hatch_token_len() == 0 && !muse_settings_token_set_or_unreadable());
+    refuse = NULL;
+    assert(muse_settings_set_hatch_token("tok-11", false) == ESP_OK);
+    refuse = "token";
+    unsigned before = server_notices;
+    assert(muse_settings_set_hatch_token("+part", true) != ESP_OK && server_notices == before);
+    assert(muse_settings_hatch_token_len() == 6 && !strcmp(stored("token"), "tok-11"));
+    refuse = NULL;
+    /* A write whose old record couldn't go still stored the new token. */
+    remove_failed = 1;
+    assert(muse_settings_set_hatch_token("t-12", false) == ESP_OK && muse_settings_hatch_token_len() == 4);
+    assert(!s.token[5]);   /* nothing of the longer old token stays past it */
+    remove_failed = 0;
+    assert(!strcmp(stored("token"), "t-12"));
+    puts("settings reset: Muse server, VM and device token back to their defaults; an unreadable token counts");
     return 0;
 }

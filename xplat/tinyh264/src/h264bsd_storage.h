@@ -185,7 +185,7 @@ typedef struct storage
      * are handed to stripRowFn as soon as they are final */
     u32 stripMode;          /* K: rows freed per shift; 0 = off */
     u8 *stripY, *stripCb;   /* ring planes (Cr = Cb + currImage->crDelta) */
-    mbStorage_t *stripMb;   /* ring of (K + 2) * width entries */
+    mbStorage_t *stripMb;   /* ring of min(K + 2, height) * width entries */
     u32 stripBase;          /* picture macroblock row in ring slot 0 */
     u32 stripEmitted;       /* macroblock rows handed out this picture */
     void (*stripRowFn)(void *ctx, u32 mbRow, const u8 *y, const u8 *cb,

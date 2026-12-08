@@ -135,6 +135,7 @@
 #include "muse_wakeword_glue.h"
 #include "muse_settings.h"
 #include "muse_passcode.h"
+#include "muse_voice.h"
 // Muse joins Wi-Fi from its own settings, before or without pairing.
 #define WIFI_WITHOUT_PAIRING 1
 #else
@@ -906,11 +907,13 @@ static void restart_after_setup_reset(void) {
 // Muse UI or not (owner_data_forget()). A failed setup's own clean-up leaves
 // them, unless it was a re-setup whose old setup couldn't be put back
 // (setup_fail_for_session).
-static void forget_owner_links(void) {
-    ble_server_forget_bonds();
+/* False: the bonded phones weren't erased. */
+static bool forget_owner_links(void) {
+    bool bonds = ble_server_forget_bonds();
 #if CONFIG_MUSE_ENABLED
     muse_settings_forget_owner();
 #endif
+    return bonds;
 }
 
 static bool clear_setup_credentials(setup_reset_scope_t scope) {
@@ -1063,23 +1066,33 @@ static void owner_wipe_retire(void) {
         restart_after_setup_reset();
     }
 }
+#endif
 
+#if CONFIG_MUSE_GADGET_BLE_AUDIO || CONFIG_MUSE_ENABLED
 // A committed owner change also forgets what the last owner kept beside the pairing, as an unpair or a reset does:
-// their apps, files and clips, the phones bonded over BLE and the hand-set Muse server, VM and token. Never on a
-// rollback.
+// their apps, files and clips, the phones bonded over BLE and the hand-set Muse server, VM and token, and the Wi-Fi
+// voice notes saved to send later. Never on a
+// rollback. A first Link setup on a Muse build forgets them too (commit_setup on a gadget, on_provision before
+// anything is stored on the Wi-Fi build): whatever was set by hand on the unset gadget, phone setup included, isn't
+// the owner's.
 // keep_phone (the commit): the phone that just set the gadget up keeps its bond, the earlier phones' bonds go;
-// if it can't be told apart, every bond goes. False: a record stayed or the owner data wipe wasn't recorded, so the
-// owner change isn't clean and its mark stays (the next boot retries).
+// if it can't be told apart, every bond goes. False: the earlier phones' bonds weren't erased, a record stayed or the
+// owner data wipe wasn't recorded, so the owner change isn't clean and its mark stays (the next boot retries).
 static bool owner_change_forget(const char *why, bool keep_phone) {
     bool wiped = owner_data_forget(why);   // false: its mark wasn't recorded, so this one stays
-    if (!keep_phone || !ble_server_forget_bonds_but_connected()) ble_server_forget_bonds();
+    bool bonds = keep_phone && ble_server_forget_bonds_but_connected();
+    if (!bonds) bonds = ble_server_forget_bonds();
 #if CONFIG_MUSE_ENABLED
     muse_settings_forget_owner();
+    muse_voice_notes_forget();   // Wi-Fi voice notes saved to send later (PSRAM) were the last owner's too
 #endif
+    if (!bonds) ESP_LOGE(TAG, "owner change not clean (%s): the earlier phones' bonds weren't erased", why);
     if (!wiped) ESP_LOGE(TAG, "owner change not clean (%s): the owner data wipe wasn't recorded", why);
-    return wiped;
+    return bonds && wiped;
 }
+#endif
 
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
 static void owner_wipe_replay(void) {
     if (!s_owner_wipe_due) return;
     s_owner_wipe_due = false;
@@ -1252,7 +1265,7 @@ static void setup_fail_for_session(const char *stage, const char *status,
     bool cleared = restored || (forgot && setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI));
     if (resetup && !restored && cleared) {
         forgot = passcode_forget(stage) && forgot;
-        forget_owner_links();
+        forgot = forget_owner_links() && forgot;
     }
     cleared = cleared && forgot;   // not all forgotten: reported as a storage error
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -1401,10 +1414,18 @@ static bool commit_setup(void) {
     // (gadget-XXXXXX for a new setup; an earlier setup's
     // homelink- id stays until this commit replaces it).
     if (!config_set_str("node_id", identity_setup_node_id())) return false;
-    if (!config_mark_setup_complete()) return false;
-    // Setting a set-up gadget up again: closing its journal is the commit
-    // point; from here the old tokens and proof key are gone.
+    // Setting a set-up gadget up again: its journal was opened before
+    // anything was written.
     bool resetup = config_reprovision_open();
+#if CONFIG_MUSE_ENABLED
+    // A first setup forgets what was set by hand before it, before the
+    // marker, so a cut never leaves it beside the new setup; a failed erase
+    // fails the setup.
+    if (!resetup && !owner_change_forget("Link setup", true)) return false;
+#endif
+    if (!config_mark_setup_complete()) return false;
+    // Closing a re-setup's journal is the commit point; from here the old
+    // tokens and proof key are gone.
     if (resetup && !config_set_str(OWNER_WIPE_KEY, "1")) return false;   // before the commit (owner_wipe_replay)
     if (resetup && !config_reprovision_commit()) return false;
     bool forgot = passcode_forget("Link setup");
@@ -1420,6 +1441,8 @@ static bool commit_setup(void) {
     }
     return true;
 #else
+    // On a Muse build what was set by hand went before the setup stored
+    // anything (on_provision).
     if (!config_mark_setup_complete()) return false;
     passcode_forget("Link setup");
     return true;
@@ -1448,11 +1471,13 @@ static void stop_setup_ble(const char *reason) {
     }
 }
 
+// Commits the setup; auth_ok goes out once that holds, before BLE stops.
 static bool complete_setup_and_stop_ble(const char *reason, uint32_t session_generation) {
     if (session_generation != 0) {
         if (!link_pairing_commit_provisioning(session_generation, commit_setup)) {
             return false;
         }
+        ble_server_send_pairing_status("auth_ok", session_generation);
     } else if (!config_mark_setup_complete()) {
         ESP_LOGW(TAG, "failed to mark setup complete");
     }
@@ -2330,7 +2355,8 @@ static bool store_device_key_binding(const device_key_binding_t *device_key) {
 // Token-only provisioning on a gadget (no ssid): the token pair, the proof
 // key and both setup markers in one commit under this provisioning session,
 // auth_ok only once that commit holds, and no Wi-Fi, VM or wifi_* status.
-// True: the gadget restarts, the operation gate kept until then.
+// True: it committed and owes a restart (owner_data_restart_owed()): the
+// gadget restarts, the operation gate kept until then.
 static bool provision_token_only_with_gate_held(const char *access_token,
                                                 const char *refresh_token,
                                                 const char *username,
@@ -2394,7 +2420,8 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     // Link setup advertising stops; musegadgets advertising goes on.
     stop_setup_ble("token-only provision");
     // An owner change that closed the avatar's files until the next boot (owner_data_restart_owed()) restarts once
-    // auth_ok is out, before the new owner uses the gadget; the operation gate stays held until then.
+    // auth_ok is out, before the new owner uses the gadget or anything reads them; the operation gate stays held
+    // until then, as an unpair does.
     if (!owner_data_restart_owed()) return false;
     vTaskDelay(pdMS_TO_TICKS(2000));   // let auth_ok reach the phone, as a paired Muse board's restart does
     restart_after_setup_reset();
@@ -2474,7 +2501,7 @@ static void on_provision(const char *ssid, const char *password,
     if (provision_token_only_with_gate_held(access_token, refresh_token, username,
                                             api_url, api_url_v2, noise_host, device_key,
                                             session_generation)) {
-        return;   // restarting: the gate stays held until then
+        return;   // the gate stays held until the restart
     }
 #else
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -2483,7 +2510,7 @@ static void on_provision(const char *ssid, const char *password,
         if (provision_token_only_with_gate_held(access_token, refresh_token, username,
                                                 api_url, api_url_v2, noise_host, device_key,
                                                 session_generation)) {
-            return;   // restarting: the gate stays held until then
+            return;   // the gate stays held until the restart
         }
         goto done;
     }
@@ -2519,6 +2546,16 @@ static void on_provision(const char *ssid, const char *password,
     ui_set_wifi(ssid);
     ui_set_status("wifi_connected");
     led_status_set_state(LED_STATE_WIFI_CONNECTED);
+#if CONFIG_MUSE_ENABLED && !CONFIG_MUSE_GADGET_BLE_AUDIO
+    // What was set by hand before this setup goes before any of it is
+    // stored: boot takes saved tokens and Wi-Fi without the marker as a pair
+    // from older firmware (app_run), so a cut before the commit would keep it
+    // beside the new setup. A failed erase fails the setup.
+    if (!owner_change_forget("Link setup", true)) {
+        setup_fail_for_session("storage", "error_storage", session_generation);
+        goto done;
+    }
+#endif
     // The network joins the saved ones, first; a setup that doesn't commit
     // puts them back as they were (done:).
     if (!save_setup_wifi(ssid, password, proxy, &wifi_before)) {
@@ -2627,11 +2664,8 @@ static void on_provision(const char *ssid, const char *password,
     stop_setup_ble("provision");
     (void)complete_setup_and_stop_ble;   // the flow without gadget support
 #else
-    setup_stage_set("done");
-    ble_server_send_pairing_status("auth_ok", session_generation);
-    if (!require_provisioning_pairing_session(session_generation)) goto done;
-    ui_set_status("auth_ok");
-    led_status_set_state(LED_STATE_AUTH_OK);
+    // auth_ok goes out only once the commit holds (complete_setup_and_stop_ble), as on a gadget: a commit that
+    // fails reports the failure, never success first.
     bool completed = complete_setup_and_stop_ble("provision", session_generation);
     if (!completed) {
         setup_fail_for_session("storage", "error_storage", session_generation);
@@ -2640,12 +2674,18 @@ static void on_provision(const char *ssid, const char *password,
     wifi_known_drop(wifi_before);   // committed: its network stays
     wifi_before = NULL;
     joined = false;
+    setup_stage_set("done");
+    ui_set_status("auth_ok");
+    led_status_set_state(LED_STATE_AUTH_OK);
 #endif
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
     vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone
     stack_monitor_record(NULL);
     muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
+    // The gate stays held until the restart, as after a setup reset: a reset
+    // started in the restart's wait would be cut short by it.
+    return;
 #endif
 #endif  // !CONFIG_MUSE_GADGET_BLE_STANDALONE
 
@@ -2841,9 +2881,10 @@ static bool reset_setup_with_gate_held(const char *source,
         return false;
     }
     bool forgot = passcode_forget("setup reset");
-    forget_owner_links();
-    if (!forgot) {
-        ESP_LOGE(TAG, "%s - the last owner's passcode or face wasn't erased; reset not complete", source);
+    bool links = forget_owner_links();
+    if (!forgot || !links) {
+        ESP_LOGE(TAG, "%s - the last owner's passcode, face or bonded phones weren't erased; reset not complete",
+                 source);
         ui_set_status("error_storage");
         led_status_set_state(LED_STATE_ERROR);
         ble_server_send_status("error_storage");
@@ -2873,7 +2914,7 @@ static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool
         return false;
     }
     if (!passcode_forget(why)) ESP_LOGE(TAG, "%s: the last owner's passcode or face wasn't erased", why);
-    forget_owner_links();
+    if (!forget_owner_links()) ESP_LOGE(TAG, "%s: the last owner's bonded phones weren't erased", why);
     if (owner_data_restart_owed()) restart_after_setup_reset();   // before the avatar could use its files
     return true;
 }
@@ -3344,7 +3385,11 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
                                  "failed to clear setup credentials");
         }
         args->setup_credentials_cleared = true;
-        forget_owner_links();
+        if (!forget_owner_links()) {
+            operation_gate_give();
+            free_ws_control_args(args);
+            return command_error("storage_error", "failed to clear the bonded phones");
+        }
     }
 
     if (xTaskCreate(ws_control_task, "ws_control", 8192, args, 4, NULL)
@@ -4512,6 +4557,23 @@ app_wifi_join_t app_wifi_join_saved(int timeout_ms, bool first_only) {
 
 int64_t app_wifi_none_nearby_at(void) {
     return s_none_nearby_us;
+}
+
+bool app_setup_gate_take(int wait_ms) {
+    return operation_gate_take(pdMS_TO_TICKS(wait_ms), "Muse phone setup write");
+}
+
+// The Wi-Fi keeper's take, without the blocked warning: it retries every second and logs the wait once itself.
+bool app_setup_gate_try(void) {
+    return s_operation_gate && xSemaphoreTake(s_operation_gate, 0) == pdTRUE;
+}
+
+void app_setup_gate_give(void) {
+    operation_gate_give();
+}
+
+unsigned app_setup_generation(void) {
+    return atomic_load_explicit(&s_setup_gen, memory_order_acquire);
 }
 
 bool app_wifi_nap(void) {

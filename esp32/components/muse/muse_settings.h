@@ -100,6 +100,14 @@ esp_err_t muse_settings_set_theme(muse_theme_mode_t mode);
 #endif
 /* A second listener, called after the first (the BLE client's setting reports). */
 void muse_settings_set_observer(muse_setting_cb_t cb);
+/* Called on the writer's task each time the hand-set token is written or erased
+ * (muse_settings_set_hatch_token, muse_settings_forget_owner), whether or not
+ * the store took it: the musegadgets glue reads set up again, so a gadget with
+ * only a hand-set token is set up there too. stored: a token was stored or
+ * replaced, or a write may have been half taken (a new owner's token: proofs
+ * made before it stop counting, mg_ble_setup_changed); false: it was cleared
+ * (only the set-up state is read again, mg_ble_set_up_refresh). */
+void muse_settings_set_token_observer(void (*cb)(bool stored));
 
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */
@@ -147,6 +155,10 @@ void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]);
 void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]);
 void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]);
 size_t muse_settings_hatch_token_len(void);
+/* Whether a Muse token set by hand is there, read fresh and failing closed: any read error other than "not found"
+ * counts as a token. A record NVS erased after a checksum failure reads as none (a known limit; phone-setup writes
+ * still need the passkey bond). */
+bool muse_settings_token_set_or_unreadable(void);
 
 void muse_settings_set_volume(int pct);
 void muse_settings_set_speaker_on(bool on);

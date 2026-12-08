@@ -44,7 +44,7 @@ FUNCTIONS = (
     "static void gadget_clear_run(",
 )
 RESET_FUNCTIONS = (
-    "static void forget_owner_links(",
+    "static bool forget_owner_links(",
     "static bool reset_setup_with_gate_held(",
 )
 

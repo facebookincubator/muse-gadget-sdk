@@ -522,7 +522,9 @@ speaker don't have it, and builds without it don't change. With it on:
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the
-  speaker button (mute outside a call) in every build; red stays power. Use **Settings > Sound > Voice notes** for
+  speaker button (mute outside a call) with live calls and on the Muse Gadgets
+  BLE builds; the Wi-Fi build without live calls talks on blue and mutes on
+  yellow. Red stays power. Use **Settings > Sound > Voice notes** for
   the old note-and-text mode. Interrupting playback does not cancel detached
   background work, whose results may arrive later.
 - **Other boards:** tap the talk button to start a call, press again to hang up;

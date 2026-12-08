@@ -461,8 +461,8 @@ answered within 1 s gets busy and doesn't spend the proof; a commit waits
 30 s); no storage, storage taken back mid-message;
 a failed commit; back-pressure, abort on a reset part-way, a lost link; an
 update held while the credentials still go out; an unsafe or oversized
-stored token refused before any byte. Five builds: the default,
-`MGDS_SEALED_DATA=0`, `MGSEAL_EXT_SHA=1`, `MGDS_TX_CTR_U8=1` with
+stored token refused before any byte. Four builds: the default,
+`MGDS_SEALED_DATA=0`, `MGDS_TX_CTR_U8=1` with
 `MGSEAL_EXT_SHA=1`, and `MGDS_STATS=0` with a 20-byte fragment buffer; then `MGDS_KEEP_KEYS=0` with `MGDS_TAG_LEND=1` (the whole
 suite, plus the lend's return on every way a message ends and a refused lend
 as `busy` with its counter unused), and `MGDS_END_ON_BAD_TAG=1` (a bad data or
@@ -488,8 +488,8 @@ update. Layer 1 also replays every sealed message of `sealed_data` and
 refused), and every sealed answer of `sealed_credentials_saved` against
 `mgseal_saved_plaintext()`.
 
-With `MGDS_DATA=1` (five more builds: the default, `MGDS_KEEP_KEYS=0` with
-`MGDS_TAG_LEND=1`, `MGSEAL_EXT_SHA=1`, `MGDS_STATS=0` with a 20-byte fragment
+With `MGDS_DATA=1` (four more builds: the default, `MGDS_KEEP_KEYS=0` with
+`MGDS_TAG_LEND=1`, `MGDS_STATS=0` with a 20-byte fragment
 buffer, and `MGDS_END_ON_BAD_TAG=1` for its own class) the whole suite runs
 again, plus: every write of every exchange of `mg-session-v1.json` (sealed
 data both ways, credit in sealed bytes) through

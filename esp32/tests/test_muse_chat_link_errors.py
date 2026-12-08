@@ -347,6 +347,24 @@ static void text_modality(void) {
     const char *device=cJSON_GetStringValue(cJSON_GetObjectItem(text,"device"));
     assert(device && !strcmp(device,"mcu-wearable"));
     cJSON_Delete(text);
+    /* the recording goes in as one WAV item */
+    n=muse_note_head(body,sizeof(body),muse_chat_node_id());
+    memcpy(body+n,"UklGRg==" MUSE_HATCH_NOTE_TAIL,sizeof("UklGRg==" MUSE_HATCH_NOTE_TAIL));
+    text=cJSON_Parse(body);
+    assert(text);
+    cJSON *item=cJSON_GetArrayItem(cJSON_GetObjectItem(text,"items"),0);
+    assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(item,"mime_type")),"audio/wav"));
+    assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(item,"data_base64")),"UklGRg=="));
+    cJSON_Delete(text);
+    /* a node id keeps only its own characters, so JSON's specials can't break the body */
+    n=muse_note_head(body,sizeof(body),"bad\"node\\\n");
+    assert(n);
+    memcpy(body+n,MUSE_HATCH_NOTE_TAIL,sizeof(MUSE_HATCH_NOTE_TAIL));
+    text=cJSON_Parse(body);
+    assert(text && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(text,"node_id")),"badnode"));
+    cJSON_Delete(text);
+    /* a buffer too small for the head is refused */
+    assert(muse_note_head(body,40,muse_chat_node_id())==0);
 }
 int main(int argc,char **argv) {
     assert(argc==2); muse_hatch_start();
@@ -406,6 +424,7 @@ int main(int argc,char **argv) {
         self.run_case(5)
 
     def test_shared_voice_note_format_requests_text_replies(self):
+        # Also: the WAV item, a node id with JSON's specials, a buffer too small for the head.
         self.run_case(6)
 
     def test_transcript_and_multiple_complete_lines_need_no_receive_allocation(self):

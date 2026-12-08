@@ -174,6 +174,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_a_full_resend_queue_does_not_refuse_a_press(self):
         self.run_case('voice', 215, board=4, realtime=0)
 
+    def test_an_owner_change_drops_the_saved_notes(self):
+        self.run_case('voice', 216, board=4, realtime=0)
+
     def test_reply_ring_advances_without_rewinding_across_messages(self):
         for board, realtime in ((1, 1), (0, 1), (3, 0)):
             with self.subTest(board=board, realtime=realtime):

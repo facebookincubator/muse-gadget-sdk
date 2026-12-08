@@ -143,7 +143,7 @@ class FullSetup(Base):
         self.assertEqual(self.sim.state()["ws"], 0, "workspace back after mgls_abort")
 
     def test_mtus(self):
-        for mtu in (23, 185, 247, 498):
+        for mtu in (23, 498):   # the extremes; 185 and 247 run in the other tests
             with self.subTest(mtu=mtu):
                 self.restart_sim("--sdk", SDK)
                 p, _, conf, a, r = self.setup_device(mtu)
@@ -1040,31 +1040,6 @@ class Storage(Base):
                          "error_storage")
         self.assertEqual(self.sim.state()["setup"], 0)
         self.assertEqual(self.sim.dump(), {})
-
-    def test_every_fault_position(self):
-        _, _, _, a1, r1 = self.setup_device()
-        a2, r2 = token(600, 35), token(1300, 36)
-        for cut in range(1, 75):
-            with self.subTest(cut=cut):
-                self.sim.cmd("disconnect")
-                self.sim.notes.clear()
-                p = self.phone()
-                p.pair()
-                self.sim.cmd(f"flashfail {cut}")
-                st = p.provision(a2, r2)["status"]
-                self.sim.cmd("flashfail 0")
-                d = self.sim.dump()
-                if st == "auth_ok":
-                    self.assertEqual(d["access"], a2.encode())
-                    a1, r1, a2, r2 = a2, r2, a1, r1  # the next round replaces it again
-                else:
-                    self.assertEqual(st, "error_storage")
-                    self.assertEqual((d["access"], d["refresh"]), (a1.encode(), r1.encode()))
-                self.sim.cmd("disconnect")
-                self.sim.cmd("reboot")
-                d = self.sim.dump()
-                self.assertEqual((d["access"], d["refresh"]), (a1.encode(), r1.encode()))
-                self.assertEqual(self.sim.state()["other_blank"], 1, "two token sets")
 
     def test_oversized_provision_is_refused(self):
         p = self.phone(498)

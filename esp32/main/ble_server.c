@@ -1812,13 +1812,13 @@ bool ble_server_is_started(void) {
     return s_started && !s_shutting_down;
 }
 
-// NimBLE's NVS namespace, whichever image wrote it: with BLE off, or with this image keeping its bonds in RAM only (an
-// earlier image's would come back with a later one that reads them). Never written: nothing to erase, and opening it
-// to write would take an entry.
-static void forget_stored_bonds(void) {
+// NimBLE's NVS namespace, whichever image wrote it: with BLE off, with BLE on after its RAM store is cleared, or with
+// this image keeping its bonds in RAM only (an earlier image's would come back with a later one that reads them).
+// Never written: nothing to erase, and opening it to write would take an entry. Checked.
+static bool forget_stored_bonds(void) {
     nvs_handle_t h;
     esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
-    if (err == ESP_ERR_NVS_NOT_FOUND) return;
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;
     if (err == ESP_OK) {
         nvs_close(h);
         err = nvs_open("nimble_bond", NVS_READWRITE, &h);
@@ -1828,22 +1828,34 @@ static void forget_stored_bonds(void) {
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "forgot all bonded phones kept in NVS");
-    } else {
+    if (err != ESP_OK) {
         ESP_LOGE(TAG, "couldn't forget bonded phones: %s", esp_err_to_name(err));
+        return false;
     }
+    return true;
 }
 
-void ble_server_forget_bonds(void) {
+bool ble_server_forget_bonds(void) {
     if (ble_server_is_started()) {
         int rc = ble_store_clear();
-        ESP_LOGI(TAG, "forgot all bonded phones (rc=%d)", rc);
-#if CONFIG_BT_NIMBLE_NVS_PERSIST
-        return;   // the store is NimBLE's NVS namespace: cleared
-#endif
+        if (rc != 0) {
+            ESP_LOGE(TAG, "couldn't forget bonded phones (rc=%d)", rc);
+            return false;
+        }
+        /* NimBLE drops a bond from RAM before its NVS delete, so an earlier delete that failed can leave one in
+         * flash that an empty RAM store no longer shows: erase the namespace too (RAM is empty, so they agree). An
+         * image that keeps its bonds in RAM erases an earlier image's there. */
+        if (!forget_stored_bonds()) {
+            return false;
+        }
+        ESP_LOGI(TAG, "forgot all bonded phones");
+        return true;
     }
-    forget_stored_bonds();
+    if (!forget_stored_bonds()) {
+        return false;
+    }
+    ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
+    return true;
 }
 
 bool ble_server_forget_bonds_but_connected(void) {
@@ -1865,7 +1877,9 @@ bool ble_server_forget_bonds_but_connected(void) {
     }
     ESP_LOGI(TAG, "forgot %d bonded phone(s); the connected one keeps its bond", dropped);
 #if !CONFIG_BT_NIMBLE_NVS_PERSIST
-    forget_stored_bonds();   // an earlier image's: this one's store is RAM, the connected phone's bond with it
+    // An earlier image's: this one's store is RAM, the connected phone's bond with it. Not erased: false, as for a
+    // bond that stayed.
+    if (!forget_stored_bonds()) return false;
 #endif
     return true;
 }

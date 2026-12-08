@@ -330,16 +330,14 @@ int main(int argc, char **argv)
     for (int r = 0; r < fit.out_h; r++) {
         mismatch += memcmp(img + r * row, ref + r * row, row) != 0;
     }
-    /* Where the seam falls (muse_video_band_seam), and where it fell before
-     * it (the top band's share of the slot's height): for the coverage of the test. */
+    /* Where the seam falls (muse_video_band_seam). */
     /* (With edges extended, for no black bars, the seam is the picture's: its ih rows inside the panel.) */
     int pic_h = fit.extend ? fit.ih : fit.out_h;
     int vis0 = 0, seam = bands == 2 ? muse_video_band_seam(fit.scale, vis_h, pic_h, sl.h0, &vis0) : -1;
-    int old_seam = bands == 1 ? -1 : fit.scale == 1 ? n0 : pic_h * sl.h0 / sl.h;
     printf("{\"decoded\": true, \"fits\": true, \"bands\": %d, \"w\": %d, \"h0\": %d, \"h1\": %d, \"slot_h\": %d, "
-           "\"scale\": %d, \"vis_h\": %d, \"out_w\": %d, \"out_h\": %d, \"seam\": %d, \"old_seam\": %d, "
+           "\"scale\": %d, \"vis_h\": %d, \"out_w\": %d, \"out_h\": %d, \"seam\": %d, "
            "\"past_slice\": %ld, \"past_chunk\": %ld, \"mismatch_rows\": %d, \"ref_spill\": %ld, \"extend\": %d}\n",
-           bands, top.w, top.h, bot.h, sl.h, fit.scale, vis_h, fit.extend ? fit.iw : fit.out_w, pic_h, seam, old_seam,
+           bands, top.w, top.h, bot.h, sl.h, fit.scale, vis_h, fit.extend ? fit.iw : fit.out_w, pic_h, seam,
            sp.past_slice, sp.past_chunk, mismatch, sp1.past_slice + sp1.past_chunk, fit.extend);
     free(s_cov.buf);
     s_cov.buf = NULL;

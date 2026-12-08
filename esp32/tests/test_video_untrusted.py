@@ -508,30 +508,28 @@ class BandSeams(unittest.TestCase):
 
     def test_the_68_row_seam_is_drawn_whole_and_bounded(self):
         # 240 x 68 two times upscaled: bands of 32 and 48 (the bottom coded
-        # whole, the stream's 68 in whole macroblocks) put the old seam at
-        # output row 54, mid-pair; and 32 + 36 (cropped) while it decodes.
+        # whole, the stream's 68 in whole macroblocks), and 32 + 36 (cropped)
+        # while it decodes: the seam on a whole pair, at output row 64.
         for bottom, cropped in ((48, False), (36, True)):
             for phase in (0, 1):
                 for exact in (False, True):
                     out = self.draw(240, 68, 32, bottom, phase=phase, exact=exact, bottom_cropped=cropped)
                     self.assertEqual((out["scale"], out["out_h"], out["seam"]), (2, 136, 64), out)
                     self.assertEqual(out["mismatch_rows"], 0, out)
-        # The old seam: at 54 while the bands decode.
-        self.assertEqual(self.draw(240, 68, 32, 48, phase=0, bottom_cropped=False)["old_seam"], 54)
 
     def test_the_64_row_stream_is_unchanged(self):
         for phase in (0, 1):
             for exact in (False, True):
                 out = self.draw(240, 64, 32, 32, phase=phase, exact=exact)
-                self.assertEqual((out["seam"], out["old_seam"], out["mismatch_rows"]), (64, 64, 0), out)
+                self.assertEqual((out["seam"], out["mismatch_rows"]), (64, 0), out)
 
     def test_a_cropped_top_band_at_three_halves(self):
-        # 320 x 320 at 3/2 (a height a BLE start takes with two bands): a top
-        # band cropped to 18 rows put the old seam at 27, odd.
+        # 320 x 320 at 3/2 (a height a BLE start takes with two bands), a top
+        # band cropped to 18 rows: the seam on the converter's own unit.
         for phase in (0, 1):
             for exact in (False, True):
                 out = self.draw(320, 320, 18, 302, phase=phase, exact=exact)
-                self.assertEqual((out["scale"], out["old_seam"], out["seam"]), (3, 27, 24), out)
+                self.assertEqual((out["scale"], out["seam"]), (3, 24), out)
 
     def test_conforming_bands_draw_the_picture(self):
         # Bands as the protocol has them (the top whole macroblocks; the
@@ -549,18 +547,13 @@ class BandSeams(unittest.TestCase):
 
     def test_every_seam_position_at_every_scale(self):
         # A top band of any height (as a VP8 band may be, or a cropped H.264
-        # one) at every scale: every row the old seam could fall on mod 8,
-        # and the new seam always on the converter's own unit.
+        # one) at every scale: the seam always on the converter's own unit.
         unit = {1: 2, 2: 4, 3: 6, 0: 2}
-        old = {}
         for name, w, h, ui, hq in self.SCALES:
             for rows in range(1, 48):
                 for phase in (0, 1):
                     out = self.draw(w, h, 48, h - 48, ui, hq, phase, top_rows=rows)
-                    old.setdefault(name, set()).add(out["old_seam"] % 8)
                     self.assertEqual(out["seam"] % unit[out["scale"]], 0, (name, rows, out))
-        for name, seams in old.items():
-            self.assertEqual(seams, set(range(8)), name)
         # And under AddressSanitizer with buffers exactly the driver's.
         for name, w, h, ui, hq in self.SCALES:
             for rows in (1, 3, 5, 7, 9, 18, 27, 33):

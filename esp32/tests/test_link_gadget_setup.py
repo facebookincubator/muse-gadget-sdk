@@ -197,6 +197,7 @@ TOKEN_ONLY = r"""
 #include "link_pairing.h"
 #include "mg_token_proof.h"
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
+#define CONFIG_MUSE_ENABLED 1   /* a first setup forgets what was set by hand (owner_change_forget()) */
 #define TAG "app"
 static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
@@ -347,10 +348,13 @@ static bool s_owner_wipe_retire;   /* app.c: the mark retires once the cleanup i
 /* A committed owner change's apps, bonds and hand-set Muse server/token (app.c: owner_change_forget()). */
 static int owner_forgets;
 static bool owner_forget_fails, owner_forget_kept_phone;
+/* On an avatar build without apps the owner data wipe closes the files until the next boot (owner_data.h). */
+static bool files_close, restart_owed;
 static bool owner_change_forget(const char *why, bool keep_phone) {
     (void)why;
     owner_forgets++;
     owner_forget_kept_phone = keep_phone;
+    restart_owed = restart_owed || files_close;
     return !owner_forget_fails;
 }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
@@ -363,7 +367,6 @@ static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool
     return owner_data_forget(why) && erase_pairing();
 }
 /* An owner change that closed the avatar's files until the next boot (owner_data.h): the gadget restarts. */
-static bool restart_owed;
 static int restarts, restart_events;
 static bool owner_data_restart_owed(void) { return restart_owed; }
 static void restart_after_setup_reset(void) { restarts++; restart_events = nevents; }
@@ -371,8 +374,9 @@ static void restart_after_setup_reset(void) { restarts++; restart_events = neven
 #define pdMS_TO_TICKS(ms) (ms)
 #endif
 static void vTaskDelay(unsigned ticks) { (void)ticks; }
-/* app.c's own owner_wipe_retire() and its replay flag. */
+/* app.c's own owner_wipe_retire() and its replay flag; the passcode store's save is never pending here. */
 static bool s_owner_wipe_replayed;
+static bool muse_passcode_store_clean(void) { return true; }
 static void owner_wipe_retire(void) {
 @RETIRE@
 }
@@ -405,7 +409,7 @@ static void reset(void) {
     session_valid = true;
     stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owner_wipes = 0;
     owner_forget_fails = false;
-    restart_owed = false;
+    files_close = restart_owed = false;
     restarts = restart_events = 0;
     tokens_held = false;
     s_consumed_session = 0;   /* a fresh boot */
@@ -422,8 +426,8 @@ static void set_up_first(link_wifi_mode_t m) {
     reset();
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && !journal_open);
-    assert(owner_forgets == 0);   /* a first setup changes no owner */
-    stops = setup_changes = fresh = nevents = 0;
+    assert(owner_forgets == 1 && owner_forget_kept_phone);   /* what was set by hand before it goes */
+    stops = setup_changes = fresh = nevents = owner_forgets = 0;
 }
 static void assert_first_setup(const char *when) {
     if (!get("access_token") || strcmp(get("access_token"), "@ACCESS@") || strcmp(get("refresh_token"), "refresh-token")
@@ -452,6 +456,22 @@ int main(void) {
     assert(stops == 1 && setup_changes == 1 && fresh == 1);
     assert(passcode_forgets == 1);   /* a completed setup erases the passcode */
     assert(image_commits == 1 && !strcmp(get("bound_vm_id"), "vm-first"));   /* before the commit, with it */
+    /* A first setup also forgets the Muse server, VM and token set by hand and the other phones' bonds (phone
+     * setup on the unset gadget), the setting-up phone's kept, with no owner-change mark. */
+    assert(owner_forgets == 1 && owner_forget_kept_phone && !get(OWNER_WIPE_KEY));
+    /* An avatar build without apps: the owner change closed the files until the next boot, so the setup restarts
+     * once it's committed and auth_ok is out, the operation gate kept for it (on_provision returns holding it). */
+    reset();
+    files_close = true;
+    assert(provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
+                                               "https://api", "noise.example", &first_binding, 9));
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    /* Their erase failed: the setup fails and leaves nothing. */
+    reset();
+    owner_forget_fails = true;
+    run();
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && count() == 0 && !stops);
+    assert(!config_setup_complete() && passcode_forgets == 0);
 
     /* No Wi-Fi at all: no endpoints or username. */
     mode = LINK_WIFI_NONE;

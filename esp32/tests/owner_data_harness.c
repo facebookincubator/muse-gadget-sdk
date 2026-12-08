@@ -703,12 +703,15 @@ static void the_lock_goes_only_after_the_pairing(void) {
     static const uint8_t lock[40] = {1};
     nvs_handle_t h;
     assert(nvs_open(MUSE_SETTINGS_NS, NVS_READWRITE, &h) == ESP_OK &&
-           nvs_set_blob(h, MUSE_SETTINGS_KEY_PASSCODE, lock, sizeof(lock)) == ESP_OK);
+           nvs_set_blob(h, MUSE_SETTINGS_KEY_PASSCODE, lock, sizeof(lock)) == ESP_OK &&
+           nvs_set_u8(h, MUSE_SETTINGS_KEY_PASSCODE_SET, 1) == ESP_OK);
     assert(owner_data_forget("BLE unpair") && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
     s_erase_fails = true;   /* one that won't erase says so */
     assert(!owner_data_forget_lock() && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
     s_erase_fails = false;
-    assert(owner_data_forget_lock() && !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
+    /* The marker goes with it: left alone it would boot the next owner locked (muse_passcode_esp.c). */
+    assert(owner_data_forget_lock() && !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE) &&
+           !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE_SET));
     printf("the passcode goes once the pairing has\n");
 }
 

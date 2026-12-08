@@ -539,8 +539,10 @@ menu "Muse"
             Hangul jamo and Hangul syllables that the ASCII caption font
             lacks. Small screens, whose captions are two lines of 8 px
             text, show a reply with CJK in it one 16 px line at a time.
-            Takes about 1.2 MB of flash and no RAM. Without it those
-            characters show as boxes.
+            Call subtitles fall back to it too. Takes about 1.2 MB of
+            flash and no RAM. Without it those characters show as boxes,
+            and the subtitles' capabilities say Latin-1 only, so a client
+            sends no CJK.
 
     config MUSE_CJK_FONT_NOTO
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"

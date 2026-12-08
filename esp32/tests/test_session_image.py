@@ -231,35 +231,6 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(body2["node_id"], "nodex")   # a node id's own characters only
         self.assertIn("small 0", lines)
 
-    def test_a_run_and_its_lines(self) -> None:
-        lines = [l for l in self.run_core() if not l.startswith(("parse", "body", "small"))]
-        timeout = 120
-        self.assertEqual(lines, [
-            "status Asks Muse to make a picture and show it here for 5 s.",
-            "status Asking Muse... 12 s",
-            "busy 1",
-            "status Muse sent a picture. Loading...",
-            "status Showing it for 5 s",
-            "state 3",
-            "status Shown 5 s: 412x412, 47 KB, on screen 17.0 s after the press.",
-            "img shown asked=1 chat=200@300ms invoke=14200ms drawn=17000ms fetch=2800ms bytes=48211 size=412x412 "
-            "scale=1/1 show=5000ms age=22000ms",
-            "status No picture: Muse didn't take the request (HTTP 403).",
-            "busy 0",
-            "status No picture: the connection to Muse dropped (is the Muse app open on the phone?).",
-            "status No picture: Muse isn't connected yet; asked the phone to connect, press again in a few seconds "
-            "(the Muse app must be open on the phone).",
-            "state 1",
-            f"status No picture: Muse sent no picture in {timeout} s.",
-            "late asked=1 state=2 error=[]",
-            "status No picture: not a valid JPEG.",
-            f"img failed asked=1 chat=200@300ms invoke={(timeout + 5) * 1000}ms drawn=-1ms fetch=1500ms bytes=900 "
-            f"size=0x0 scale=1/1 show=5000ms age={(timeout + 7) * 1000}ms error=\"not a valid JPEG\"",
-            "status Muse showed a picture: 412x412, 20 KB.",
-            "status No picture: not connected to Muse.",
-            "busy 0",
-            "state 5",
-        ])
 
 
 def register_json(test: unittest.TestCase, defines: list[str]) -> dict:

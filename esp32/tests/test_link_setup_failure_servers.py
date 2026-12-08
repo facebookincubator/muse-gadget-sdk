@@ -109,7 +109,7 @@ static bool owner_data_forget_making_room(const char *why, bool forget_wifi, boo
     return !wipe_unrecorded;
 }
 static bool passcode_forget(const char *why) { (void)why; assert(wiped); passcode_forgets++; return true; }
-static void forget_owner_links(void) { assert(wiped); owner_links++; }
+static bool forget_owner_links(void) { assert(wiped); owner_links++; return true; }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; }

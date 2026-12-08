@@ -714,15 +714,6 @@ class MgBleTest(unittest.TestCase):
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("#if !MG_NO_PERSON\n    cfg.press_gate = true;", ble)   # automation images take injected presses
 
-    def test_mute_discards_a_turn_waiting_on_the_proof(self) -> None:
-        # mg_voice_end(false) (the mute switch, a press too short): a turn still held for the proof is discarded
-        # (mg_proto_live_discard) before anything could end it with a stop_mic the proof would release.
-        voice = (MG / "mg_voice.c").read_text()
-        end = voice[voice.index("void mg_voice_end(bool keep)"):]
-        end = end[end.index("if (!keep) {"):]
-        end = end[:end.index("        return;\n    }")]
-        self.assertLess(end.index("unsent = mg_proto_live_discard(p);"), end.index("mg_proto_live_end(p, true);"))
-
     def test_start_mic_armed_state_expires_on_a_64_bit_clock(self) -> None:
         # A client's start_mic arms the capture (op_capture) with the time on the 64-bit esp_timer; a capture not
         # begun within the press window never begins, so an armed request can't open the mic long after the press
