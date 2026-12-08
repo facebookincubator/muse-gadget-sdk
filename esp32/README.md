@@ -122,12 +122,15 @@ idf.py build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`. For another board, build it once with its command or
-setup page from [Boards](#boards), then put the token in that build directory's
-`sdkconfig` (`CONFIG_GADGET_SDK_TOKEN="mgst_…"`, or
-`idf.py -B <dir> menuconfig` under the ESP-IDF that built it) and build again.
-`tools/board.sh` builds in `build-<board>/`; `tools/muse/board.sh dir <board>`
-prints a UI board's directory.
+`build/muse-gadget.bin`. For another board:
+
+1. Build it once with its command or setup page from [Boards](#boards).
+   `tools/board.sh` builds in `build-<board>/`, and
+   `tools/muse/board.sh dir <board>` prints a UI board's directory.
+2. Set `CONFIG_GADGET_SDK_TOKEN="mgst_…"` in that directory's `sdkconfig`, or
+   run `idf.py -B <dir> menuconfig` with the ESP-IDF that built it (ESP-IDF
+   master for ESP-Mosaico).
+3. Build it again the same way.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,

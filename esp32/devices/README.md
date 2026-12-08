@@ -947,7 +947,8 @@ images, the home-network tunnel, OTA and the charging state are not supported.
 Set your SDK token in `build-muse-ai-passport/sdkconfig` (ignored by Git).
 Build with `tools/muse/board.sh build ai-passport` and flash with
 `tools/muse/board.sh flash ai-passport PORT`. The stock firmware's NVS layout
-differs, so erase the flash first (`idf.py -p PORT erase-flash`) or the
+differs, so erase the flash first
+(`python -m esptool --chip esp32c3 -p PORT erase-flash`) or the
 firmware won't start. Back up the original 8 MB firmware before that; keep it
 outside Git:
 
@@ -1401,7 +1402,8 @@ are in Vietnamese ("SẴN SÀNG", "Không kết nối được Muse"), as are th
 menu and the pairing card. The serial console stays in English.
 
 Coming from other firmware, erase the flash once before the first flash
-(`idf.py -p PORT erase-flash`): Muse's NVS and `prod_data` partitions sit where
+(`python -m esptool --chip esp32s3 -p PORT erase-flash`): Muse's NVS and
+`prod_data` partitions sit where
 other firmware keeps its own data.
 
 ## Deotaland RoRoLee
@@ -1431,7 +1433,7 @@ firmware keeps its own data.
 ```sh
 BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
 (umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/rorolee.bin")
-idf.py -p PORT erase-flash
+python -m esptool --chip esp32s3 -p PORT erase-flash
 ```
 
 To go back, write the backup with `write-flash 0 "$BK/rorolee.bin"`.
