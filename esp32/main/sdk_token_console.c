@@ -74,11 +74,11 @@ static bool proxy_command(const char *line) {
 #if CONFIG_MUSE_ENABLED
         result = muse_link_wifi_proxy_set(ssid->valuestring, &proxy) ? "saving" : "error busy_or_unknown_network";
 #else
+        (void)wifi_known_trial_end();   // a person's change ends a Wi-Fi trial first: a revert never undoes it
         bool ok = wifi_known_set_proxy(ssid->valuestring, &proxy);
         network_proxy_config_t check;
         ok = ok && wifi_known_get_proxy(ssid->valuestring, &check)
              && network_proxy_equal(&check, &proxy);
-        if (ok) (void)wifi_known_trial_end();   // a person's change ends a Wi-Fi trial
         network_proxy_wipe(&check, sizeof(check));
         result = ok ? "saved" : "error storage_or_unknown_network";
         wifi_config_t current;

@@ -777,6 +777,22 @@ void link_pairing_add_device_info(cJSON *root) {
                                 s_wifi_mode == LINK_WIFI_NONE ? "none" : "optional");
     }
     if (s_mgcommands) cJSON_AddNumberToObject(root, "mgcommands", 1);
+    // The Wi-Fi kinds provision_v2's "auth" takes (protocols/README.md);
+    // firmware without the field sends none and ignores "auth".
+    if (s_wifi_mode != LINK_WIFI_NONE) {
+        static const char *const kinds[] = {
+            "open",
+#if CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA
+            "owe",
+#endif
+            "psk", "sae",
+        };
+        cJSON *list = cJSON_CreateArray();
+        for (size_t i = 0; list && i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+            cJSON_AddItemToArray(list, cJSON_CreateString(kinds[i]));
+        }
+        if (list) cJSON_AddItemToObject(root, "wifi_auth", list);
+    }
 }
 
 bool link_pairing_plaintext_setup_blocked(void) {

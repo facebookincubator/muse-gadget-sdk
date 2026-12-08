@@ -972,6 +972,11 @@ wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) {
     return heard_kind(scan_auth(ssid), cached);
 }
 
+wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) {
+    if (!ssid || !*ssid || !s_cache_mutex) return WIFI_KNOWN_AUTH_UNKNOWN;
+    return heard_kind(cached_scan_auth(ssid), -1);
+}
+
 int wifi_mgr_get_cached_scan(wifi_scan_entry_t *out, int max_entries) {
     if (!out || max_entries <= 0) return 0;
     xSemaphoreTake(s_cache_mutex, portMAX_DELAY);

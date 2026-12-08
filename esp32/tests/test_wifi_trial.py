@@ -29,7 +29,9 @@ clock:
 - On another network or none, nothing is decided (it was never tried); nor
   when the link drops between reads, nor while another setup operation holds
   the gate, nor once the trial ended meanwhile; a revert that doesn't hold is
-  tried again.
+  tried again. A trial whose network is no longer saved just ends.
+- A gadget's re-setup a power cut stopped (boot put its old setup back) puts
+  the networks back too, from its trial (put_back_cut_resetup_wifi).
 """
 
 from __future__ import annotations
@@ -75,6 +77,8 @@ static char g_trial[33];           /* the network on trial; "" for none */
 static bool g_revert_ok = true;
 static bool g_gate_free = true;
 static bool g_ends_under_gate;     /* an edit ends the trial while the tick waits for the gate */
+static bool g_saved = true;        /* the network on trial is among the saved ones */
+static bool g_lookup_ok = true;    /* the saved networks could be read to tell */
 static bool g_drops_between;       /* the link drops between reading its network and its join time */
 static char g_on[33];              /* the network the device is on; "" off Wi-Fi */
 static int64_t g_joined_us;        /* when it got its address there */
@@ -90,6 +94,12 @@ bool wifi_known_trial_ssid(char *ssid, size_t cap) {
     return true;
 }
 bool wifi_known_trial_end(void) { ev("keep"); g_trial[0] = '\0'; return true; }
+bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
+    (void)ssid;
+    *found = g_saved;
+    *auth = WIFI_KNOWN_AUTH_OPEN;
+    return g_lookup_ok;
+}
 bool wifi_known_trial_revert(void) {
     ev("revert");
     if (g_revert_ok) g_trial[0] = '\0';
@@ -134,6 +144,8 @@ static void reset(void) {
     g_gate_free = true;
     g_ends_under_gate = false;
     g_drops_between = false;
+    g_saved = true;
+    g_lookup_ok = true;
     snprintf(g_on, sizeof(g_on), "Cafe");
     g_joined_us = 100 * SEC;
     g_now_us = 101 * SEC;
@@ -239,6 +251,25 @@ int main(void) {
     tick();
     EXPECT(has("revert") && has("disconnect") && !has("keep"), "no setup, on it: reverted and left");
 
+    // The network on trial no longer saved (forgotten by firmware that knows
+    // nothing of trials, a factory reset there): the trial ends, and nothing
+    // it kept comes back, set up or not.
+    for (int set_up = 0; set_up < 2; set_up++) {
+        reset();
+        g_saved = false;
+        g_set_up = set_up;
+        g_now_us = g_joined_us + 600 * SEC;
+        tick();
+        EXPECT(has("keep") && !has("revert") && !has("disconnect"), "not saved: trial over, nothing back");
+    }
+    // Saved networks that can't be read can't say it's gone: decided as ever.
+    reset();
+    g_saved = false;
+    g_lookup_ok = false;
+    g_now_us = g_joined_us + 120 * SEC;
+    tick();
+    EXPECT(has("revert"), "unreadable: decided as ever");
+
     // Another setup operation holding the gate: nothing decided now.
     reset();
     g_gate_free = false;
@@ -259,6 +290,57 @@ int main(void) {
     EXPECT(has("revert") && has("disconnect") && !g_trial[0], "tried again: reverted");
 
     puts("PASS wifi trial");
+    return 0;
+}
+'''
+
+
+CUT_RESETUP = r'''
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wifi_known.h"
+
+#define ESP_LOGI(tag, ...) ((void)(tag), (void)sizeof(printf(__VA_ARGS__)))
+#define ESP_LOGW ESP_LOGI
+static const char *TAG = "test";
+static char g_trial[33];
+static int g_reverts;
+static bool g_revert_ok = true;
+bool wifi_known_trial_ssid(char *ssid, size_t cap) {
+    if (!g_trial[0]) return false;
+    snprintf(ssid, cap, "%s", g_trial);
+    return true;
+}
+bool wifi_known_trial_revert(void) { g_reverts++; if (g_revert_ok) g_trial[0] = '\0'; return g_revert_ok; }
+
+@FUNCTION@
+
+#define EXPECT(cond, what) do { if (!(cond)) { fprintf(stderr, "FAILED: %s\n", what); exit(1); } } while (0)
+
+int main(void) {
+    // Boot put back the old setup of a re-provisioning a power cut stopped:
+    // the network it began a trial for goes too.
+    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    put_back_cut_resetup_wifi(true);
+    EXPECT(g_reverts == 1 && !g_trial[0], "cut short: back to the networks from before");
+    // No re-provisioning put back: a trial (an earlier setup's) runs on.
+    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    g_reverts = 0;
+    put_back_cut_resetup_wifi(false);
+    EXPECT(g_reverts == 0 && g_trial[0], "nothing cut short: the trial stays");
+    // No trial: nothing to put back.
+    g_trial[0] = '\0';
+    put_back_cut_resetup_wifi(true);
+    EXPECT(g_reverts == 0, "no trial: nothing");
+    // A revert that doesn't hold leaves the trial for the heartbeat.
+    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    g_revert_ok = false;
+    put_back_cut_resetup_wifi(true);
+    EXPECT(g_reverts == 1 && g_trial[0], "revert failed: still on trial");
+    puts("PASS cut resetup");
     return 0;
 }
 '''
@@ -289,6 +371,27 @@ class WifiTrialTest(unittest.TestCase):
             ran = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn("PASS wifi trial", ran.stdout)
+
+    def test_a_resetup_cut_short_puts_the_networks_back(self) -> None:
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            self.skipTest("C compiler unavailable")
+        source = CUT_RESETUP.replace("@FUNCTION@", function_source(
+            APP.read_text(), "static void put_back_cut_resetup_wifi(bool restored) {"))
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "cut.c").write_text(source)
+            binary = tmp / "cut"
+            compiled = subprocess.run(
+                [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                 "-I", str(ROOT / "main"), "-I", str(ROOT / "components" / "network_proxy" / "include"),
+                 "-I", str(ROOT / "tests" / "link_fakes"),
+                 str(tmp / "cut.c"), "-o", str(binary)],
+                capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertIn("PASS cut resetup", ran.stdout)
 
 
 if __name__ == "__main__":

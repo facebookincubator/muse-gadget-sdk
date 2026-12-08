@@ -170,9 +170,23 @@ static void add_net_json(wifi_known_list_t *list, const cJSON *item) {
     wifi_known_auth_t auth = a ? (cJSON_IsString(a) ? auth_from_saved_name(a->valuestring)
                                                     : WIFI_KNOWN_AUTH_UNKNOWN)
                                : auth_of_password(password);
+    bool hidden = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "h"));
+    // The first network half written (a power cut while it was saved: its
+    // kind or password not there yet) defers to its whole copy here, which
+    // a save keeps among the others until the first is done (save_locked()).
+    if (list->count && !strcmp(list->nets[0].ssid, s->valuestring)
+        && !wifi_known_auth_fits(list->nets[0].auth, list->nets[0].password)
+        && password && valid(s->valuestring, password) && wifi_known_auth_fits(auth, password)) {
+        wifi_known_net_t *first = &list->nets[0];
+        wipe(first->password, sizeof(first->password));
+        strcpy(first->password, password);
+        first->auth = auth;
+        first->hidden = hidden;
+        network_proxy_parse(cJSON_GetObjectItemCaseSensitive(item, "proxy"), &first->proxy);
+        return;
+    }
     int before = list->count;
-    append(list, s->valuestring, password ? password : "", auth,
-           cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "h")));
+    append(list, s->valuestring, password ? password : "", auth, hidden);
     if (list->count > before) {
         network_proxy_parse(cJSON_GetObjectItemCaseSensitive(item, "proxy"),
                              &list->nets[before].proxy);
@@ -302,6 +316,33 @@ static bool put(const char *key, const char *value, bool *changed) {
     return same || config_set_str(key, value);
 }
 
+// These networks as a JSON list, dropping the last until it fits in
+// OTHERS_JSON_MAX (*count says how many went in); NULL text for none.
+static bool nets_json(const wifi_known_net_t *const *nets, int *count, char **out) {
+    *out = NULL;
+    while (*count > 0) {
+        cJSON *root = cJSON_CreateArray();
+        bool built = root != NULL;
+        for (int i = 0; built && i < *count; i++) {
+            cJSON *item = net_json(nets[i]);
+            if (!item || !cJSON_AddItemToArray(root, item)) {
+                delete_json(item);
+                built = false;
+            }
+        }
+        char *text = built ? cJSON_PrintUnformatted(root) : NULL;
+        delete_json(root);
+        if (!text) return false;
+        if (strlen(text) < OTHERS_JSON_MAX) {
+            *out = text;
+            return true;
+        }
+        free_json_text(text);
+        (*count)--;
+    }
+    return true;
+}
+
 // The networks after the first as JSON, or NULL if there are none. Drops the
 // oldest until the text fits in OTHERS_JSON_MAX.
 static bool others_json(wifi_known_list_t *list, char **out) {
@@ -378,6 +419,39 @@ static bool save_locked(wifi_known_list_t *list) {
     char stored_ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
     bool moved = !config_get_str(SSID_KEY, stored_ssid, sizeof(stored_ssid))
                  || strcmp(stored_ssid, first->ssid) != 0;
+    // Another network going first takes two writes (the first network's keys,
+    // then the others). Ahead of them the others hold both networks, whole
+    // (the new first, the old first, and the rest), so a power cut between
+    // any two writes loses neither: a first network half written reads its
+    // copy there (add_net_json()).
+    char *both = NULL;
+    if (moved) {
+        wifi_known_list_t *stored = malloc(sizeof(*stored));
+        const wifi_known_net_t **nets = malloc((WIFI_KNOWN_MAX + 1) * sizeof(*nets));
+        bool built = stored && nets;
+        if (built) {
+            (void)load_locked(stored);
+            int n = 0;
+            for (int i = 0; i < list->count; i++) nets[n++] = &list->nets[i];
+            const wifi_known_net_t *old = stored->count ? &stored->nets[0] : NULL;
+            if (old && !strcmp(old->ssid, stored_ssid) && find(list, old->ssid) < 0
+                && wifi_known_auth_fits(old->auth, old->password)) {
+                nets[n++] = old;
+            }
+            built = nets_json(nets, &n, &both);
+        }
+        if (stored) {
+            wifi_known_wipe(stored);
+            free(stored);
+        }
+        free(nets);
+        if (!built) {
+            free_json_text(proxy_text);
+            free_json_text(others);
+            ESP_LOGW(TAG, "no memory to save the Wi-Fi networks");
+            return false;
+        }
+    }
     char stored[WIFI_KNOWN_PASS_MAX + 1] = {0};
     wifi_known_auth_t stored_auth;
     (void)read_first(stored_ssid, stored, sizeof(stored), &stored_auth);   // unread: unknown, which changes kind
@@ -401,7 +475,8 @@ static bool save_locked(wifi_known_list_t *list) {
     bool relabel = moved || stored_auth != first->auth;
     bool kind_last = stored_auth == WIFI_KNOWN_AUTH_OWE || stored_auth == WIFI_KNOWN_AUTH_SAE;
     // Each write failing stops the ones after it.
-    bool written = (!proxy_goes || config_erase_key(PROXY_KEY))
+    bool written = (!both || put(OTHERS_KEY, both, NULL))
+                   && (!proxy_goes || config_erase_key(PROXY_KEY))
                    && (!relabel
                        || (kind_last ? config_erase_key(PASSWORD_KEY) && config_erase_key(AUTH_KEY)
                                      : config_erase_key(AUTH_KEY) && config_erase_key(PASSWORD_KEY)))
@@ -413,6 +488,7 @@ static bool save_locked(wifi_known_list_t *list) {
                              : config_erase_key(PASSWORD_KEY) && config_erase_key(AUTH_KEY);
     }
     wipe(auth_text, sizeof(auth_text));
+    free_json_text(both);
     if (!written) {
         ESP_LOGW(TAG, "saving the Wi-Fi networks failed");
         free_json_text(proxy_text);
@@ -541,15 +617,24 @@ bool wifi_known_forget_all(void) {
     return ok;
 }
 
-wifi_known_auth_t wifi_known_saved_auth(const char *ssid) {
+bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
+    *found = false;
+    *auth = WIFI_KNOWN_AUTH_UNKNOWN;
     wifi_known_list_t *list = malloc(sizeof(*list));
-    if (!list) return WIFI_KNOWN_AUTH_UNKNOWN;
-    wifi_known_load(list);
+    if (!list) return false;
+    lock();
+    bool whole = load_locked(list);
+    unlock();
     int at = ssid ? find(list, ssid) : -1;
-    wifi_known_auth_t auth = at >= 0 ? list->nets[at].auth : WIFI_KNOWN_AUTH_UNKNOWN;
+    if (at >= 0) {
+        *found = true;
+        *auth = list->nets[at].auth;
+    }
     wifi_known_wipe(list);
     free(list);
-    return auth;
+    // Found, it's known whatever else couldn't be read; not found, only if
+    // all of it was.
+    return at >= 0 || whole;
 }
 
 bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *out) {

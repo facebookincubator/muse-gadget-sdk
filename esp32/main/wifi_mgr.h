@@ -123,3 +123,7 @@ bool wifi_mgr_cached_scan_has(const char *ssid);
 // in a way no join here takes: WEP, WPA alone, enterprise); else OWE or OPEN,
 // as they show it; UNKNOWN if neither heard it. Scans: takes seconds.
 wifi_known_auth_t wifi_mgr_network_auth(const char *ssid);
+
+// The kind the cached scan list (the one the pickers show) gives ssid, with no
+// scan of its own: unknown if it isn't listed.
+wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid);

@@ -667,12 +667,13 @@ static bool none_nearby_lately(void) {
 
 static void save_proxy(int64_t *next_try) {
     // s_proxy_pending owns these fields until the result is published.
+    // The person's own change ends a Wi-Fi trial first, so a revert never
+    // undoes it (this runs outside the setup gate the trial's revert takes).
+    (void)wifi_known_trial_end();
     bool ok = wifi_known_set_proxy(s_proxy_ssid, &s_proxy_next);
     network_proxy_config_t check;
     if (ok) ok = wifi_known_get_proxy(s_proxy_ssid, &check)
                  && network_proxy_equal(&check, &s_proxy_next);
-    // The person's own change ends a Wi-Fi trial: a revert never undoes it.
-    if (ok) (void)wifi_known_trial_end();
     wifi_ap_record_t ap;
     bool active = wifi_mgr_is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK
                   && !strcmp((const char *)ap.ssid, s_proxy_ssid);

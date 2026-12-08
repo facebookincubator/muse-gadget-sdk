@@ -240,7 +240,7 @@ int main(int argc, char **argv) {
         int64_t next = 99; save_proxy(&next);
         assert(disconnects == 1 && next == 0 && active_proxy.type == 2);
         assert(!s_proxy_pending && s_proxy_result == 0 && s_saved[0].proxy.type == 2 && s_proxy_next.type == 0);
-        assert(trial_ends == 1);   // the person's change: a revert never undoes it
+        assert(trial_ends == 1);   // the person's change, ended first: a revert never undoes it
         break;
     }
     case 10: { // Failed persistence/readback keeps the working connection intact.
@@ -248,7 +248,7 @@ int main(int argc, char **argv) {
         int64_t next = 99; save_proxy(&next);
         assert(disconnects == 0 && next == 99 && active_proxy.type == 0);
         assert(!s_proxy_pending && s_proxy_result == -2 && s_proxy_next.type == 0);
-        assert(trial_ends == 0);   // not saved: nothing changed
+        assert(trial_ends == 1);   // the person's change ended the trial before it was written
         break;
     }
     case 11: { // Editing another network never interrupts the active one.

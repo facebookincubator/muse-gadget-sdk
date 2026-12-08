@@ -62,7 +62,9 @@ Gadgets add:
   this change sends. `mgcommands: 1` says the device also serves the
   musegadgets service. ESP32 BLE-only builds and the Zephyr gadget send
   `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets `wifi: "optional"`;
-  other firmware omits both.
+  other firmware omits both. ESP32 firmware with Wi-Fi also lists, in
+  `wifi_auth`, the kinds `provision_v2`'s `auth` takes (below); firmware
+  without the list ignores `auth`.
 - **`provision_v2`** still needs `access_token`, `refresh_token` and
   `token_type: "device"`. `ssid` and `password`:
   - `required`: required, as before. `password` may be the empty string:
@@ -88,7 +90,8 @@ Gadgets add:
   the name), as for a failed join: the app can send another network. A
   missing or unreadable saved password never makes a network open. In
   `wifi_scan_result`, `secure` says whether the network asks for a password
-  (false for an OWE network).
+  (false for an OWE network). A password with no kind keeps a network saved
+  as `"sae"` WPA3.
 
   A setup that fails puts the device's saved networks back as they were.
   Where the setup checks the VM before it commits (boards without the full
@@ -97,8 +100,9 @@ Gadgets add:
   isn't kept. Where it can't (full-UI boards restart to reach Muse; a gadget
   set up again), the new network is on trial: kept once Muse answers over it,
   else, after 2 minutes on it without an answer, the networks saved before
-  come back (until the device is on it, nothing is decided). A first setup
-  has none to go back to, so it keeps its network.
+  come back (until the device is on it, nothing is decided). A gadget's
+  re-setup a power cut stops puts them back at the next boot, with its old
+  setup. A first setup has none to go back to, so it keeps its network.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,

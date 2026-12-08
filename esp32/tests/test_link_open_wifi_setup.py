@@ -80,7 +80,9 @@ static void reset(void) {
     g_saved_kind = WIFI_KNOWN_AUTH_UNKNOWN;
     g_prior_trial = "";
     g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_lookup_ok = true;
     g_owe_joins = true;
+    g_asks = true;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -374,6 +376,13 @@ static int captive_portal(void) {
     g_answered = true;
     provision("", NULL, &proxy);
     EXPECT(has("fail:vm:auth_failed") && has("reason:") && has("put_back"), "Muse answered: auth_failed");
+    // Nor is a check that failed before asking anything (a binding it can't
+    // use) the network's.
+    reset();
+    g_vm_ok = false;
+    g_asks = false;
+    provision("", NULL, &proxy);
+    EXPECT(has("fail:vm:auth_failed") && !has("reason:muse_unreachable"), "never asked: auth_failed");
 #else
     // No VM check before the restart (BLE, Wi-Fi and TLS don't fit at once):
     // the network is on trial through the commit, so a captive portal's is
@@ -480,11 +489,24 @@ static int saved_floor(void) {
     g_network_auth = WIFI_KNOWN_AUTH_PSK;
     provision("", NULL, NULL);
     EXPECT(has("network_auth") && has("reason:unsupported_security"), "saved open, heard secured: refused");
-    // A password: secured, whatever was saved.
+    // A password: secured, whatever was saved; WPA3 still, if saved so.
     reset();
     g_saved_auth = WIFI_KNOWN_AUTH_OPEN;
     provision("pw", NULL, NULL);
     EXPECT(has("setup_complete") && g_saved_kind == WIFI_KNOWN_AUTH_PSK, "a password: secured");
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_SAE;
+    provision("pw", NULL, NULL);
+    EXPECT(has("setup_complete") && g_join_kind == WIFI_KNOWN_AUTH_SAE && g_saved_kind == WIFI_KNOWN_AUTH_SAE,
+           "saved WPA3: stays WPA3");
+    // Saved networks that can't be read can't say: nothing is joined, and a
+    // set-up gadget stays on its network.
+    reset();
+    g_set_up = true;
+    g_lookup_ok = false;
+    provision("", NULL, NULL);
+    EXPECT(has("fail:storage:error_storage") && !has("wifi_connect") && !has("wifi_disconnect"),
+           "unreadable: refused untouched");
     return 0;
 }
 

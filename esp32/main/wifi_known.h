@@ -103,9 +103,9 @@ bool wifi_known_trial_ssid(char *ssid, size_t cap);
 bool wifi_known_trial_end(void);
 bool wifi_known_trial_revert(void);
 
-// The kind of the saved network named ssid; unknown if none is saved (or
-// it can't be read).
-wifi_known_auth_t wifi_known_saved_auth(const char *ssid);
+// Whether a network named ssid is saved (*found) and its kind. False when
+// the saved networks couldn't be read well enough to tell.
+bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth);
 
 // Existing remembered networks only. NULL is not an Off setting. A trial
 // stays, as for wifi_known_remember().

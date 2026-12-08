@@ -17,7 +17,7 @@ and the kind the phone's scan list shows.
 
 Runs app.c's real app_wifi_set_credentials() against fakes of the saved
 networks and the last scan: a password is a secured network; none is an open
-network, or an OWE one where the last scan heard the name as OWE alone. The
+network, or an OWE one where the scan list shows it so (WPA3 stays WPA3). The
 person's change ends a Wi-Fi trial (wifi_known.h), so a revert never undoes it.
 
 The scan list the phone gets (app.c's send_cached_scan_to_client, with
@@ -55,12 +55,20 @@ HARNESS = r'''
 #define ESP_LOGW(tag, ...) ((void)(tag))
 static const char *TAG = "test";
 
-static bool g_heard_open, g_heard_owe;   /* what the last scan heard under the name */
+static bool g_heard_open, g_heard_owe;   /* what the scan list shows under the name */
+static wifi_known_auth_t g_was = WIFI_KNOWN_AUTH_UNKNOWN;   /* the kind it's saved as, if it is */
 static wifi_known_auth_t g_saved = (wifi_known_auth_t)-1;
 static char g_saved_pass[65];
-static bool wifi_mgr_has_cached_ap(const char *ssid, wifi_known_auth_t auth, int min_rssi) {
-    (void)ssid; (void)min_rssi;
-    return auth == WIFI_KNOWN_AUTH_OWE ? g_heard_owe : auth == WIFI_KNOWN_AUTH_OPEN ? g_heard_open : false;
+/* As wifi_mgr.c sums a network's access points up: OWE over open. */
+static wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) {
+    (void)ssid;
+    return g_heard_owe ? WIFI_KNOWN_AUTH_OWE : g_heard_open ? WIFI_KNOWN_AUTH_OPEN : WIFI_KNOWN_AUTH_UNKNOWN;
+}
+static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
+    (void)ssid;
+    *found = g_was != WIFI_KNOWN_AUTH_UNKNOWN;
+    *auth = g_was;
+    return true;
 }
 static bool wifi_known_remember(const char *ssid, const char *pass, wifi_known_auth_t auth, int hidden) {
     (void)ssid; (void)hidden;
@@ -91,7 +99,13 @@ int main(void) {
     EXPECT(typed("", false, false) == WIFI_KNOWN_AUTH_OPEN, "none, not heard: open");
     EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_OPEN, "none, heard open: open");
     EXPECT(typed("", false, true) == WIFI_KNOWN_AUTH_OWE, "none, heard as OWE alone: OWE");
-    EXPECT(typed("", true, true) == WIFI_KNOWN_AUTH_OPEN, "an open AP under the name takes an open join");
+    EXPECT(typed("", true, true) == WIFI_KNOWN_AUTH_OWE, "open and OWE under one name: OWE");
+    // A network saved as WPA3 typed again with its password stays WPA3.
+    g_was = WIFI_KNOWN_AUTH_SAE;
+    EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_SAE, "saved WPA3: stays WPA3");
+    g_was = WIFI_KNOWN_AUTH_PSK;
+    EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_PSK, "saved WPA2: secured");
+    g_was = WIFI_KNOWN_AUTH_UNKNOWN;
     EXPECT(typed(NULL, false, true) == WIFI_KNOWN_AUTH_OWE && !g_saved_pass[0], "no password at all");
     // The person's change ends a Wi-Fi trial, so a revert never undoes it.
     g_trial_ends = 0;

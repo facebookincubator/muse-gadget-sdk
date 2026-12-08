@@ -35,7 +35,8 @@
 
 static const char *TAG = "link.vm_api";
 static char s_api_base[256] = VM_API_DEFAULT_BASE_URL;
-// When the API last answered (vm_api_last_answer_us()).
+// When the API was last asked, and last answered (vm_api_last_answer_us()).
+static _Atomic int64_t s_last_request_us;
 static _Atomic int64_t s_last_answer_us;
 static char s_sdk_token[64];
 #define FETCH_PATH "/fetch_vms"
@@ -153,6 +154,10 @@ void vm_api_budget_end(void) {
 
 int64_t vm_api_last_answer_us(void) {
     return atomic_load(&s_last_answer_us);
+}
+
+int64_t vm_api_last_request_us(void) {
+    return atomic_load(&s_last_request_us);
 }
 
 // What is left of the calling task's budget, in ms; UINT32_MAX with none.
@@ -302,6 +307,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
         // The status can be the last request's when this one fails early, so a
         // redirect is told by ESP-IDF's event for this request.
         resp->redirected = false;
+        atomic_store(&s_last_request_us, esp_timer_get_time());
         err = esp_http_client_perform(client);
         *status_out = esp_http_client_get_status_code(client);
         // Any status over HTTPS came over a connection whose certificate

@@ -778,6 +778,11 @@ static void test_power_cut_never_changes_a_kind(void) {
                     (void)wifi_known_remember(s_kinds[to].ssid, s_kinds[to].pass, s_kinds[to].auth, -1);
                     s_commit_budget = -1;   // power back: boot reads what reached the flash
                     load();
+                    // Neither network is lost: the one first before, and the
+                    // one going first if it was saved already, stay joinable.
+                    CHECK(joinable(s_kinds[from].ssid) && (!saved || joinable(s_kinds[to].ssid)),
+                          "%s -> %s (saved %d), cut after %d writes: a network lost",
+                          s_kinds[from].ssid, s_kinds[to].ssid, saved, cut);
                     for (int i = 0; i < s_list.count; i++) {
                         const wifi_known_net_t *n = &s_list.nets[i];
                         if (!wifi_known_auth_fits(n->auth, n->password)) continue;   // not joined
@@ -833,16 +838,31 @@ static void test_kind_is_bound_to_its_name(void) {
     CHECK(load() == 2 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE, "the longest name's kind");
 }
 
-// The kind a network is saved as, by name.
-static void test_saved_auth(void) {
+// Whether a network is saved, and its kind, by name; and whether that could
+// be told at all.
+static wifi_known_auth_t looked_up(const char *ssid, bool *found) {
+    wifi_known_auth_t auth;
+    CHECK(wifi_known_lookup(ssid, found, &auth), "lookup of %s", ssid);
+    return auth;
+}
+
+static void test_lookup(void) {
+    bool found;
     fake_reset();
-    CHECK(wifi_known_saved_auth("Home") == WIFI_KNOWN_AUTH_UNKNOWN, "nothing saved");
+    CHECK(looked_up("Home", &found) == WIFI_KNOWN_AUTH_UNKNOWN && !found, "nothing saved");
     remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);
     remember_as("Lab", "lab-pass", WIFI_KNOWN_AUTH_SAE, 0);
     remember_as("Cafe", "", WIFI_KNOWN_AUTH_OPEN, 0);
-    CHECK(wifi_known_saved_auth("Home") == WIFI_KNOWN_AUTH_PSK && wifi_known_saved_auth("Lab") == WIFI_KNOWN_AUTH_SAE
-          && wifi_known_saved_auth("Cafe") == WIFI_KNOWN_AUTH_OPEN && wifi_known_saved_auth("Gone") == WIFI_KNOWN_AUTH_UNKNOWN,
-          "each as saved");
+    CHECK(looked_up("Home", &found) == WIFI_KNOWN_AUTH_PSK && found, "Home");
+    CHECK(looked_up("Lab", &found) == WIFI_KNOWN_AUTH_SAE && found, "Lab");
+    CHECK(looked_up("Cafe", &found) == WIFI_KNOWN_AUTH_OPEN && found, "Cafe");
+    CHECK(looked_up("Gone", &found) == WIFI_KNOWN_AUTH_UNKNOWN && !found, "Gone");
+    // The others unreadable: what's found is known, but not that a name is absent.
+    s_unreadable = "wifi_others";
+    wifi_known_auth_t auth;
+    CHECK(wifi_known_lookup("Cafe", &found, &auth) && found && auth == WIFI_KNOWN_AUTH_OPEN, "the first, read");
+    CHECK(!wifi_known_lookup("Gone", &found, &auth), "absence can't be told");
+    s_unreadable = NULL;
 }
 
 // The first network's proxy that can't be read (no memory to parse it, say):
@@ -1079,6 +1099,9 @@ static void test_trial(void) {
         (void)wifi_known_trial_revert();
         s_commit_budget = -1;
         load();
+        // Without trying again (boot doesn't), the networks from before are
+        // all there to join.
+        CHECK(joinable("Lab") && joinable("Home"), "cut after %d writes: a network from before lost", cut);
         for (int i = 0; i < s_list.count; i++) {
             const wifi_known_net_t *n = &s_list.nets[i];
             CHECK(strcmp(n->ssid, "Cafe") == 0 || !(wifi_known_auth_fits(n->auth, n->password) && !n->password[0]),
@@ -1132,7 +1155,7 @@ int main(void) {
     test_kind_is_saved();
     test_power_cut_never_changes_a_kind();
     test_kind_is_bound_to_its_name();
-    test_saved_auth();
+    test_lookup();
     test_unread_proxy_is_never_saved_over();
     test_one_failed_allocation_drops_no_network();
     test_put_back_needs_nothing_read();

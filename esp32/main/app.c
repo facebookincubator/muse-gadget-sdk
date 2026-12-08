@@ -615,13 +615,14 @@ static int join_scan(int64_t deadline_us, wifi_scan_entry_t *seen,
     }
 }
 
-// The saved network named ssid that a join can use, or -1: one whose kind
-// isn't known, or whose password doesn't fit it (one that couldn't be read),
-// is never joined, least of all as an open network.
+// Whether a join can use this saved network: one whose kind isn't known, or
+// whose password doesn't fit it (one that couldn't be read), is never joined,
+// least of all as an open network.
 static bool saved_network_joinable(const wifi_known_net_t *net) {
     return wifi_known_auth_fits(net->auth, net->password);
 }
 
+// The saved network named ssid that a join can use, or -1.
 static int find_saved_network(const wifi_known_list_t *list, const char *ssid) {
     for (int i = 0; i < list->count; i++) {
         if (strcmp(list->nets[i].ssid, ssid) == 0) return saved_network_joinable(&list->nets[i]) ? i : -1;
@@ -2575,15 +2576,23 @@ static void on_provision(const char *ssid, const char *password,
     // scan doesn't show open (a join without one takes an open access point
     // named like a secured network too): not joined, and the phone hears why.
     // A network saved as secured stays so: one sent with no password and no
-    // kind is refused, not joined as whatever open access point has its name
-    // (the app names the kind to change it).
-    wifi_known_auth_t saved = wifi_known_saved_auth(ssid);
+    // kind is refused, not joined as whatever open access point has its name,
+    // and one saved as WPA3 stays WPA3 (the app names the kind to change it).
+    // Saved networks that can't be read can't say: nothing is joined.
+    bool saved_there = false;
+    wifi_known_auth_t saved = WIFI_KNOWN_AUTH_UNKNOWN;
+    if (!wifi_known_lookup(ssid, &saved_there, &saved)) {
+        ESP_LOGW(TAG, "the saved Wi-Fi networks can't be read: not joining another");
+        setup_fail_for_session("storage", "error_storage", "", session_generation);
+        goto done;
+    }
     wifi_known_auth_t kind = auth != WIFI_KNOWN_AUTH_UNKNOWN ? auth
-                             : *password ? WIFI_KNOWN_AUTH_PSK
+                             : *password ? (saved == WIFI_KNOWN_AUTH_SAE ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
                              : saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE ? saved
                              : wifi_mgr_network_auth(ssid);
     if (!wifi_known_auth_fits(kind, password) || !wifi_mgr_joins(kind)) {
         ESP_LOGW(TAG, "%s: not joining it", kind == WIFI_KNOWN_AUTH_UNKNOWN ? "no network by that name heard"
+                                            : !wifi_mgr_joins(kind) ? "this build can't join that kind of network"
                                             : "the network and its password don't go together");
         setup_fail_for_session("wifi", "wifi_failed",
                                kind == WIFI_KNOWN_AUTH_UNKNOWN ? "not_found" : "unsupported_security",
@@ -2690,11 +2699,12 @@ static void on_provision(const char *ssid, const char *password,
         noise_ctrl_set_node_id(identity_setup_node_id());
         int64_t asked_at = esp_timer_get_time();
         if (!connect_preferred_vm_with_gate_held(session_generation)) {
-            // Muse not heard at all over this network (a captive portal's):
-            // the network's failure, which the phone can answer with another
-            // network (wifi_failed keeps the session). One that answered and
-            // refused is the setup's own.
-            if (vm_api_last_answer_us() < asked_at) {
+            // Muse asked over this network and not heard at all (a captive
+            // portal's): the network's failure, which the phone can answer
+            // with another network (wifi_failed keeps the session). One that
+            // answered and refused, or a check that failed before asking (a
+            // binding it couldn't use), is the setup's own.
+            if (vm_api_last_request_us() >= asked_at && vm_api_last_answer_us() < asked_at) {
                 setup_fail_for_session("wifi", "wifi_failed", "muse_unreachable", session_generation);
             } else {
                 setup_fail_for_session("vm", "auth_failed", "", session_generation);
@@ -4543,6 +4553,16 @@ static void wifi_trial_tick(void) {
         operation_gate_give();
         return;
     }
+    // Its network gone from the saved ones (forgotten by firmware that knows
+    // nothing of trials, a factory reset there): so is the trial, and nothing
+    // it kept comes back.
+    bool saved_there = false;
+    wifi_known_auth_t kind;
+    if (wifi_known_lookup(trial, &saved_there, &kind) && !saved_there) {
+        if (wifi_known_trial_end()) ESP_LOGI(TAG, "Wi-Fi %s on trial is no longer saved: trial over", trial);
+        operation_gate_give();
+        return;
+    }
     char on[WIFI_KNOWN_SSID_MAX + 1] = "";
     bool on_trial_network = wifi_mgr_connected_ssid(on, sizeof(on)) && strcmp(on, trial) == 0;
     // When it joined (0: the link dropped since): a connection's own answer.
@@ -4567,6 +4587,22 @@ static void wifi_trial_tick(void) {
     operation_gate_give();
 }
 
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+// A gadget's re-provisioning a power cut stopped (restored: boot put its old
+// setup back): its network goes too, as a setup that failed puts the networks
+// back. The trial it began kept them, so they come back from there; a revert
+// that doesn't hold leaves the trial for the heartbeat.
+static void put_back_cut_resetup_wifi(bool restored) {
+    char trial[WIFI_KNOWN_SSID_MAX + 1];
+    if (!restored || !wifi_known_trial_ssid(trial, sizeof(trial))) return;
+    if (wifi_known_trial_revert()) {
+        ESP_LOGI(TAG, "re-setup cut short: Wi-Fi %s goes, back to the networks saved before", trial);
+    } else {
+        ESP_LOGW(TAG, "re-setup cut short: couldn't put the Wi-Fi networks back yet");
+    }
+}
+#endif
+
 #if CONFIG_MUSE_ENABLED
 // ---- Muse hooks (app.h) -----------------------------------------------------
 
@@ -4577,13 +4613,15 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
         return;
     }
     // Typed in by the person (Settings, the console): a password is a secured
-    // network; none an open one, or OWE where the last scan heard it as OWE
-    // alone (an open access point under the name takes an open join).
+    // network (WPA3 still, if it was saved so); none an open one, or OWE
+    // where the scan list the person picked from shows it so.
     const char *pass = password ? password : "";
-    wifi_known_auth_t kind = pass[0] ? WIFI_KNOWN_AUTH_PSK
-                             : wifi_mgr_has_cached_ap(ssid, WIFI_KNOWN_AUTH_OWE, INT8_MIN)
-                                       && !wifi_mgr_has_cached_ap(ssid, WIFI_KNOWN_AUTH_OPEN, INT8_MIN)
-                                   ? WIFI_KNOWN_AUTH_OWE : WIFI_KNOWN_AUTH_OPEN;
+    bool saved_there = false;
+    wifi_known_auth_t saved = WIFI_KNOWN_AUTH_UNKNOWN;
+    (void)wifi_known_lookup(ssid, &saved_there, &saved);
+    wifi_known_auth_t kind = pass[0] ? (saved == WIFI_KNOWN_AUTH_SAE ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
+                             : wifi_mgr_listed_network_auth(ssid) == WIFI_KNOWN_AUTH_OWE ? WIFI_KNOWN_AUTH_OWE
+                             : WIFI_KNOWN_AUTH_OPEN;
     if (!wifi_known_remember(ssid, pass, kind, hidden ? 1 : 0)) {
         ESP_LOGW(TAG, "failed to save wifi network");
     } else {
@@ -5441,6 +5479,9 @@ void app_run(void) {
     muse_boot_mark("reprovision");   /* flash work before BLE: its own mark in the boot's marks line */
 #endif
     wifi_known_init();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    put_back_cut_resetup_wifi(restored);
+#endif
 
 #if CONFIG_ESP_HOSTED_ENABLED
     wifi_mgr_init();   /* identity_init() reads the STA MAC from the coprocessor */

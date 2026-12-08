@@ -127,6 +127,7 @@ static wifi_known_auth_t g_network_auth = WIFI_KNOWN_AUTH_OPEN;   /* what a scan
 static const char *g_last_join_failure = "";   /* what an earlier join left (wifi_mgr_last_join_failure) */
 static bool g_trial_ok = true;
 static __attribute__((unused)) bool g_answered;   /* Muse's API answered during the VM check */
+static __attribute__((unused)) bool g_asks = true;   /* the VM check asked the API at all */
 static atomic_bool s_ota_pending_verify;
 static atomic_bool s_link_wifi_left;
 static char g_status[48];
@@ -214,9 +215,16 @@ bool wifi_known_trial_rename(const char *ssid) {
     ev(e);
     return true;
 }
-/* The kind the network is saved as, if it is (wifi_known_saved_auth). */
+/* The kind the network is saved as, if it is (wifi_known_lookup), and whether
+ * the saved networks could be read to tell. */
 static wifi_known_auth_t g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
-wifi_known_auth_t wifi_known_saved_auth(const char *ssid) { (void)ssid; return g_saved_auth; }
+static bool g_lookup_ok = true;
+bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
+    (void)ssid;
+    *found = g_saved_auth != WIFI_KNOWN_AUTH_UNKNOWN;
+    *auth = g_saved_auth;
+    return g_lookup_ok;
+}
 /* Whether this build joins OWE networks (wifi_mgr_joins). */
 static bool g_owe_joins = true;
 static bool wifi_mgr_joins(wifi_known_auth_t auth) {
@@ -276,15 +284,18 @@ static __attribute__((unused)) void ota_finish(ota_result_t result) {
 static wifi_known_list_t *s_ota_wifi_before;
 static void ble_ota_status(const ota_event_t *ev, void *user);
 #if !PAIR_THEN_RESTART
-/* The VM check: Muse's API answers during it (g_answered) or not at all. */
+/* The VM check: it asks the API (g_asks; not when it fails before, on a
+ * binding it can't use), which answers (g_answered) or not at all. */
 static int64_t g_clock_us = 1000;
-static int64_t g_answer_us;
+static int64_t g_answer_us, g_request_us;
 static int64_t esp_timer_get_time(void) { return ++g_clock_us; }   /* time goes on */
 static int64_t vm_api_last_answer_us(void) { return g_answer_us; }
+static int64_t vm_api_last_request_us(void) { return g_request_us; }
 static bool connect_preferred_vm_with_gate_held(uint32_t g) {
     (void)g; ev("connect_vm");
     g_clock_us += 1000;
-    if (g_vm_ok || g_answered) g_answer_us = g_clock_us;
+    if (g_asks || g_vm_ok) g_request_us = g_clock_us;
+    if (g_vm_ok || (g_asks && g_answered)) g_answer_us = g_clock_us;
     return g_vm_ok;
 }
 #endif
@@ -420,8 +431,10 @@ static void reset(bool pending) {
     g_trial_ok = true;
     g_prior_trial = "";
     g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_lookup_ok = true;
     g_owe_joins = true;
     g_answered = false;
+    g_asks = true;
     atomic_store(&s_ota_pending_verify, pending);
     set_running_state(pending ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID);
     g_running.subtype = ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
