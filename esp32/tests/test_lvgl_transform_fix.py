@@ -243,7 +243,7 @@ class LvglTransformFix(unittest.TestCase):
         r = subprocess.run([self.cmake, f"-DFIX={FIX}", f"-DIN={VECTOR}", f"-DDIR={self.tmp / 'out'}", "-P",
                             str(self.tmp / "file.cmake")], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("row walks (17)", r.stdout + r.stderr)
+        self.assertIn("row walks (17)", " ".join((r.stdout + r.stderr).split()))   # CMake wraps messages
         self.assertFalse((self.tmp / "out" / "lv_draw_sw_transform.c").exists())
 
     def test_the_edit_refuses_text_it_was_not_made_for(self) -> None:
