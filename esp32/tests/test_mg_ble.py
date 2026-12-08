@@ -381,7 +381,7 @@ int main(void) {
         if (b0 == mg_command_session) continue;
         for (int b1 = 0; b1 < 256; b1++) {
             const uint8_t head[2] = { (uint8_t)b0, (uint8_t)b1 };
-            int want = mg_proto_at_write(head, sizeof(head)) ? 1 : 0;
+            int want = mg_proto_at_write(&s_proto, head, sizeof(head)) ? 1 : 0;
             for (size_t l = 0; l < sizeof(LENS) / sizeof(LENS[0]); l++) {
                 int got = control((uint8_t)b0, (uint8_t)b1, LENS[l]);
                 if (got != want) {
@@ -405,6 +405,10 @@ int main(void) {
     int rc = write_(MG_CH_CONTROL, stop, sizeof(stop));
     printf("stop with the queue full: queued %d applied %d head %d rc %d\n", full, napplied,
            napplied ? applied[0].head[0] : -1, rc);
+    /* A recovery mode captures nothing: its stop_mic is answered in order, from the worker. */
+    s_proto.cfg.recovery_mode = 1;
+    printf("recovery stop: %d\n", control(mg_command_stop_mic, 0, 2));
+    s_proto.cfg.recovery_mode = 0;
     reset();
     printf("named %d inline %d worker %d wrong %d\n", named_ok, inl, worker, wrong);
     return 0;
@@ -421,7 +425,7 @@ int main(void) {
         ev = ble[ble.index("typedef enum {\n    EV_WRITE,"):ble.index("} ev_t;\n") + len("} ev_t;\n")]
         src = (self.DRIVER.replace("@EV@", ev)
                .replace("@HOST@", fn(proto, "bool mg_proto_host_command(const uint8_t *d, size_t n)\n{"))
-               .replace("@ATWRITE@", fn(proto, "bool mg_proto_at_write(const uint8_t *d, size_t n)\n{"))
+               .replace("@ATWRITE@", fn(proto, "bool mg_proto_at_write(const mg_proto_t *p, const uint8_t *d, size_t n)\n{"))
                .replace("@SESSION@", fn(ble, "static bool session_on_host(uint8_t sub)\n{"))
                .replace("@ACCESS@", fn(ble, "static int mg_access(uint16_t conn,", start="#define MG_WRITE_MAX ")))
         _, defs, incs = codec_build(False)   # mg_proto.h's codec headers
@@ -435,6 +439,7 @@ int main(void) {
         named, inl, worker, wrong = (int(x) for x in re.fullmatch(r"named (\d+) inline (\d+) worker (\d+) wrong (\d+)",
                                                                    last).groups())
         self.assertIn(f"stop with the queue full: queued 4 applied 1 head {0x02} rc 0", out)
+        self.assertIn("recovery stop: 0", out)   # queued whole for the worker, in order
         self.assertEqual(named, 4 * 3, out)   # each named command, at each length, ahead of the Data after it
         self.assertEqual(wrong, 0, out)
         self.assertGreaterEqual(inl, named, out)

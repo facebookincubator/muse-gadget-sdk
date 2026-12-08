@@ -200,7 +200,7 @@ static void ble_control_hex(mg_proto_t *p, const char *h)
     size_t n;
     hex(h, b, &n);
     uint32_t seq = ++ctl_seq;
-    if (mg_proto_at_write(b, n < 2 ? n : 2)) {
+    if (mg_proto_at_write(p, b, n < 2 ? n : 2)) {
         mg_proto_write_at(p, MG_CH_CONTROL, b, n, seq);
         return;
     }
@@ -4340,6 +4340,40 @@ static void test_cmdq_full_refusals(void)
     CHECK(capturing);
     write_hex(&p, MG_CH_CONTROL, "02");
     CHECK(!capturing);
+    /* Unnumbered writes (mg_proto_write) too: a start_mic waiting behind replies never runs after the stop_mic. */
+    notify_fails = true;
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x0a", 1);
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x01", 1);
+    CHECK(p.cmdq.n == 1);
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x02", 1);
+    notify_fails = false;
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0);
+    /* With the command queue full, a start_mic the worker hands over after its stop_mic takes no refusal's place
+     * and answers nothing (not even busy). */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    uint32_t r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    worker_n = 0;
+    ble_control_hex(&p, "01");
+    ble_control_hex(&p, "02");
+    unsigned refusals = p.cmdq.refusals;
+    worker_run(&p);
+    CHECK(p.cmdq.refusals == refusals);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0 && !note_is_quiet(-1, MG_CH_CONTROL, "19 01 01 0400"));
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 01 01 0400"));
+    }
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
@@ -6960,8 +6994,8 @@ static void test_ends_have_their_own_places(void)
     for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
         write_hex(&p, MG_CH_CONTROL, "3f ff");
     }
-    for (int k = 0; k < 4; k++) {
-        write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* four haptic stops: two places, two dropped (counted) */
+    for (int k = 0; k < MG_CMDQ_ENDS_EACH + 2; k++) {
+        write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic stops past their places: dropped (counted) */
     }
     write_hex(&p, MG_CH_CONTROL, "85 03");   /* the call ends */
     CHECK(ends_waiting(&p) == MG_CMDQ_ENDS_EACH + 1 && mg_proto_live_call_state(&p) == mg_live_call_state_live);
@@ -6970,6 +7004,31 @@ static void test_ends_have_their_own_places(void)
         mg_proto_capture_pump(&p);
     }
     CHECK(p.cmdq.n == 0 && mg_proto_live_call_state(&p) == mg_live_call_state_ended);
+    /* A burst of one kind keeps the four places a full queue always had: keep, keep, drop each answered. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+    }
+    for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    r0 = p.cmdq.refused;
+    write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    CHECK(ends_waiting(&p) == 3 && p.cmdq.refused == r0);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    int stops = 0;
+    for (int i = 0; i < nnotes; i++) {
+        stops += note_is_quiet(i, MG_CH_CONTROL, "1d 03 00") || note_is_quiet(i, MG_CH_CONTROL, "1d 03 01");
+    }
+    CHECK(stops == 3 && p.cmdq.n == 0);
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS ends past a full queue: places of their own, each run in its turn\n");

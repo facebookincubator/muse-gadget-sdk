@@ -530,9 +530,9 @@ static bool tp_ran_at_arrival(const mg_proto_t *p, bool send);
 /* Never held: a token proof and the device session's messages answer through outboxes of their own, the commands
  * applied in line with the Data writes (mg_proto_host_command) mustn't wait while that Data goes ahead, and a stop_mic
  * stops the mic when asked (it answers nothing). */
-static bool cmd_never_held(const uint8_t *d, size_t n)
+static bool cmd_never_held(const mg_proto_t *p, const uint8_t *d, size_t n)
 {
-    return d[0] == mg_command_token_proof || d[0] == mg_command_session || mg_proto_at_write(d, n);
+    return d[0] == mg_command_token_proof || d[0] == mg_command_session || mg_proto_at_write(p, d, n);
 }
 
 /* One waiting command, as it arrived; or a refusal: d[0] its command byte, answered busy in its turn. */
@@ -541,6 +541,7 @@ struct mg_cmd {
     uint32_t seq;                /* its arrival (in_seq) */
     uint16_t len;
     bool refused;
+    bool dropped;                /* a start_mic a stop_mic ended before it ran: nothing, no answer */
     uint8_t place;               /* past the room: MG_CMD_REFUSAL, or MG_CMD_END + its kind (else 0) */
     uint8_t d[];
 };
@@ -639,7 +640,7 @@ static void cmdq_run(mg_proto_t *p)
         }
         if (c->refused) {
             send_error(p, c->d[0], mg_error_code_busy);
-        } else {
+        } else if (!c->dropped) {
             command(p, c->d, c->len);
         }
         p->in_seq = was;
@@ -665,7 +666,10 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
 {
     mg_cmdq_t *q = &p->cmdq;
     bool inl = n && mg_proto_host_command(d, n);
-    if (!n || cmd_never_held(d, n) || (!q->n && !p->ctlq.n && !p->inlq.n)) {
+    if (n && d[0] == mg_command_start_mic && seq && p->mic_stop_seq && (int32_t)(seq - p->mic_stop_seq) < 0) {
+        return;   /* a stop_mic written after it already ran: it never starts, unanswered (not even busy) */
+    }
+    if (!n || cmd_never_held(p, d, n) || (!q->n && !p->ctlq.n && !p->inlq.n)) {
         command_now(p, d, n, seq, inl);
         return;
     }
@@ -699,6 +703,7 @@ static void command_in_order(mg_proto_t *p, const uint8_t *d, size_t n, uint32_t
     c->seq = seq;
     c->len = (uint16_t)n;
     c->refused = refused;
+    c->dropped = false;
     c->place = place;
     memcpy(c->d, d, n);
     if (q->tail) {
@@ -5087,7 +5092,10 @@ static void command(mg_proto_t *p, const uint8_t *d, size_t n)
         break;
     case mg_command_stop_mic:
         if (p->in_seq && (!p->mic_stop_seq || (int32_t)(p->in_seq - p->mic_stop_seq) > 0)) {
-            p->mic_stop_seq = p->in_seq;
+            p->mic_stop_seq = p->in_seq;   /* and one still with the worker never starts (by its arrival) */
+        }
+        for (mg_cmd_t *w = p->cmdq.head; w; w = w->next) {
+            w->dropped |= !w->refused && w->d[0] == mg_command_start_mic;   /* every one waiting arrived before it */
         }
         /* A stop for a capture this client's start_mic began is always taken, in a call too. */
         if (!p->call.mic_taken && (p->call.mic_ignored || call_mic_ignored(p))) {
@@ -5177,9 +5185,9 @@ static void command(mg_proto_t *p, const uint8_t *d, size_t n)
     }
 }
 
-bool mg_proto_at_write(const uint8_t *d, size_t n)
+bool mg_proto_at_write(const mg_proto_t *p, const uint8_t *d, size_t n)
 {
-    return mg_proto_host_command(d, n) || (n && d[0] == mg_command_stop_mic);
+    return mg_proto_host_command(d, n) || (n && d[0] == mg_command_stop_mic && !p->cfg.recovery_mode);
 }
 
 bool mg_proto_host_command(const uint8_t *d, size_t n)

@@ -2825,7 +2825,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
 #endif
     uint8_t cmd[2];
     uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);   /* its first bytes name it */
-    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_at_write(cmd, cn)) {
+    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_at_write(&s_proto, cmd, cn)) {
         /*
          * change_data_type picks which stream the Data writes after it
          * belong to (video and audio playback interleaved), so it must take

@@ -1525,7 +1525,7 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, in order, whole at any length; past 1 KB
   waiting, refused busy in its turn, except an end: a stream's stop, a
-  haptic stop or a call's end waits in places of its own, two per kind) and runs once the
+  haptic stop or a call's end waits in places of its own, four per kind) and runs once the
   outbox and the kept in-line answers (where a stream's stop that finds no
   room also waits, in its turn) are out, so one command's answer always fits;
   a stop_mic is applied when it's written, on the BLE host task, never queued

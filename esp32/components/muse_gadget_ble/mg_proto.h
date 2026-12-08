@@ -582,7 +582,7 @@ typedef struct {
 #define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
 #define MG_CMDQ_REFUSALS 16
 #define MG_CMDQ_END_KINDS 4   /* audio stop, video stop, haptic stop, call end */
-#define MG_CMDQ_ENDS_EACH 2
+#define MG_CMDQ_ENDS_EACH 4
 typedef struct mg_cmd mg_cmd_t;  /* one waiting command, or a refusal (mg_proto.c) */
 typedef struct {
     mg_cmd_t *head, *tail;       /* oldest first */
@@ -888,8 +888,9 @@ void mg_proto_arrived(mg_proto_t *p, uint32_t seq);
  * replies (mg_cmdq_t). */
 bool mg_proto_host_command(const uint8_t *d, size_t n);
 /* A Control write mg_ble hands to the proto when it's written, on the BLE host task: the commands above, and a
- * stop_mic (the capture ends at once, never behind a full worker queue). */
-bool mg_proto_at_write(const uint8_t *d, size_t n);
+ * stop_mic (the capture ends at once, never behind a full worker queue; not in a recovery mode, which captures
+ * nothing and answers it in order). */
+bool mg_proto_at_write(const mg_proto_t *p, const uint8_t *d, size_t n);
 /* Timeouts (the throughput test). Call about once a second. */
 void mg_proto_tick(mg_proto_t *p);
 
