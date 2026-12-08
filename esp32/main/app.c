@@ -2899,6 +2899,14 @@ static bool reset_setup_with_gate_held(const char *source,
         ble_server_send_status("error_storage");
         return false;
     }
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    // A factory reset or an unpair: the device may change hands, so a waiting
+    // crash report doesn't go to whoever pairs it next, even if the cleanup
+    // below fails. A refused token's reset keeps it, since the device stays
+    // with its owner. The wipe has stopped the control task, so nothing is
+    // sending it.
+    if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
+#endif
     bool forgot = passcode_forget("setup reset");
     bool links = forget_owner_links();
     if (!forgot || !links) {
@@ -2909,13 +2917,6 @@ static bool reset_setup_with_gate_held(const char *source,
         ble_server_send_status("error_storage");
         return false;
     }
-#if CONFIG_HOMEHUB_ERROR_REPORT
-    // A factory reset or an unpair: the device may change hands, so a waiting
-    // crash report doesn't go to whoever pairs it next. A refused token's
-    // reset keeps it, since the device stays with its owner. The wipe has
-    // stopped the control task, so nothing is sending it.
-    if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
-#endif
     finish_setup_reset_with_gate_held();
     return true;
 }
@@ -3274,11 +3275,6 @@ static void finish_precleared_setup_reset_with_gate_held(const char *source) {
     setup_stage_set("reset");
     setup_disconnect_to_clean();
     passcode_forget(source);   // the pairing's erase was verified before this ran
-#if CONFIG_HOMEHUB_ERROR_REPORT
-    // An unpair, as in reset_setup_with_gate_held(): a waiting crash report
-    // doesn't go to whoever pairs the device next. The control task has stopped.
-    error_report_discard();
-#endif
     finish_setup_reset_with_gate_held();
 }
 
@@ -3411,6 +3407,14 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
                                  "failed to clear setup credentials");
         }
         args->setup_credentials_cleared = true;
+#if CONFIG_HOMEHUB_ERROR_REPORT
+        // An unpair, as in reset_setup_with_gate_held(): a waiting crash
+        // report doesn't go to whoever pairs the device next. Here, once the
+        // pairing's erase is verified, so a failure below or a worker that
+        // can't start (a restart) keeps nothing; this is the session task
+        // that sends it, so nothing is sending it.
+        error_report_discard();
+#endif
         if (!forget_owner_links()) {
             operation_gate_give();
             free_ws_control_args(args);
