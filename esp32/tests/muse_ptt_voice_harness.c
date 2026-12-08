@@ -191,7 +191,8 @@ void muse_state_set_caption(const char *fmt,...) {
 }
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
 void muse_state_poke(void) { ++pokes; poked_us=clock_us; }
-void muse_state_nudge(void) {}
+static int nudges;
+void muse_state_nudge(void) { nudges++; }
 void muse_state_make_happy(void) {}
 bool muse_state_asleep(void) { return sleep_state; }
 static int wakes;
@@ -652,7 +653,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_MUSE_RESEND_NOTES
-    if(scenario>=210 && scenario<=215) {
+    if(scenario>=210 && scenario<=216) {
         /* Notes that didn't send (CONFIG_MUSE_RESEND_NOTES): this build keeps
          * HELD_MAX 3 in 1024 KB. */
         assert(HELD_MAX==3 && HELD_BYTES==1024*1024);
@@ -691,10 +692,13 @@ int main(int argc,char **argv) {
                 assert(s_next_send_us==clock_us+waits[i]*1000000);
             }
             assert(!strcmp(caption,"IDLE") && mode_sets==sets);   /* nothing on screen */
+            (void)held_due();
+            assert(muse_voice_notes_waiting());   /* from the last half hour: worth keeping Wi-Fi up for */
             script(MUSE_HATCH_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
             script(MUSE_HATCH_EV_DONE,MUSE_CHAT_FAIL_NONE,"");
             assert(!send_held(false));
             assert(!s_held_count && !s_next_send_us && !strcmp(caption,"Saved note sent"));
+            assert(!muse_voice_notes_waiting());   /* the last one landed: nothing to wait for */
             assert(mode==MUSE_MODE_THINKING);   /* the reply played, as any turn's */
         }
         if(scenario==212) {
@@ -740,6 +744,33 @@ int main(int argc,char **argv) {
             assert(strcmp(caption,"Notes still waiting to send"));
             s_rec_n=SECS(3); hold_rec(false);
             assert(s_held_count==3 && s_held[2].frames==SECS(3));
+        }
+        if(scenario==216) {
+            /* An owner change (a Link setup): a note recorded before it never goes, nor does one recorded across it
+             * (begun before, saved after); one recorded after it does. The change wakes the voice task. */
+#define START(secs) do { assert(can_record() && s_rec); s_rec_n=SECS(secs); s_sent=0; s_live=s_tried=false; } while(0)
+            START(2); hold_rec(false);
+            assert(s_held_count==1 && muse_voice_notes_saved()==1);
+            START(5);                    /* recording when the gadget changes hands */
+            int woken=nudges;
+            muse_voice_notes_forget();
+            assert(nudges==woken+1);
+            hold_rec(false);             /* saved after the change, begun before it */
+            assert(s_held_count==2);
+            assert(!held_due() && !s_held_count && muse_voice_notes_saved()==0);   /* both the last owner's */
+            START(4); hold_rec(false);   /* the new owner's */
+            assert(held_due() && s_held_count==1 && s_held[0].frames==SECS(4) && muse_voice_notes_saved()==1);
+            muse_voice_notes_forget();
+            assert(!held_due() && !s_held_count && !s_waiting);
+            /* A press right after an owner change, before the voice task looked: the last owner's notes go at its
+             * start, so the new note goes live (record() saves it only behind notes still held). */
+            START(2); hold_rec(false);
+            assert(s_held_count==1 && held_due() && muse_voice_notes_waiting());   /* worth keeping Wi-Fi up for */
+            muse_voice_notes_forget();
+            assert(can_record() && s_rec && !s_held_count);
+            assert(!muse_voice_notes_waiting());   /* the last of them gone: nothing to wait for */
+            free(s_rec); s_rec=NULL;
+#undef START
         }
 #undef REC
 #undef SECS

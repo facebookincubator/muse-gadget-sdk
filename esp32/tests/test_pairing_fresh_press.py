@@ -1051,6 +1051,298 @@ static void capabilities_registry_event(const capability_t *dev, int event) {
 }
 '''
 
+# muse_link.c's own prompt arming, with its press: a prompt covered or replaced while it's up (the passkey on its
+# card, the video over it, a dark screen) is disarmed; a press while it's hidden confirms nothing, and nor does a
+# press that went down then, once it shows again (that showing arms it anew). A press on a sleeping screen only
+# wakes it.
+COVER_HARNESS = r'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef enum { MUSE_LINK_BOOT, MUSE_LINK_UNPAIRED, MUSE_LINK_PAIRING, MUSE_LINK_CONFIRM } muse_link_state_t;
+static int64_t esp_timer_get_time(void) { return 5000000; }
+static bool asleep;
+static bool muse_state_asleep(void) { return asleep; }
+static void muse_state_set_asleep(bool on) { asleep = on; }
+static void muse_state_poke(void) {}
+#define ESP_LOGI(tag, ...) ((void)(tag))
+static const char *TAG = "muse_link";
+static int confirms;
+static bool link_press(int64_t pressed_after_us, bool talk_key) {
+    (void)pressed_after_us; (void)talk_key;
+    confirms++;
+    return true;
+}
+typedef struct {
+    bool (*talk_press)(int64_t pressed_after_us, bool talk_key);
+    void (*confirm_dismiss)(void);
+} muse_link_ops_t;
+static const muse_link_ops_t ops = { .talk_press = link_press }, *s_ops = &ops;
+static volatile muse_link_state_t s_state = MUSE_LINK_BOOT;
+bool muse_link_bench_confirm(void);
+bool muse_link_confirm_dismiss(void);
+'''
+
+COVER_CASES = r'''
+/* A screen draws the prompt (muse_ui.c): it arms at its first showing. */
+static void covered_on_a_screen(void) {
+    muse_link_set_prompt_ui();
+    muse_link_set_state(MUSE_LINK_CONFIRM);
+    muse_link_prompt_shown();
+    assert(muse_link_prompt_armed());
+    uint32_t down = muse_link_prompt_seq();   /* a press goes down with the prompt on show... */
+    muse_link_prompt_hidden();                /* ...then the passkey replaces it on the card */
+    assert(muse_link_confirm_press(0, down) && !confirms);
+    assert(muse_link_confirm_key_press() && !confirms);   /* a fresh press while hidden */
+    muse_link_prompt_hidden();
+    assert(!muse_link_prompt_armed());
+    muse_link_prompt_shown();                 /* back on show */
+    assert(muse_link_prompt_armed() && muse_link_prompt_seq() != down);
+    assert(muse_link_confirm_press(0, down) && !confirms);   /* down while it was hidden */
+    assert(muse_link_confirm_key_press() && confirms == 1);   /* a press now confirms */
+}
+
+/* With no screen that draws it (muse_link_set_prompt_ui never called) it arms as it comes: its covers disarm it the
+ * same way. */
+static void covered_without_a_screen_that_arms_it(void) {
+    muse_link_set_state(MUSE_LINK_UNPAIRED);
+    confirms = 0;
+    muse_link_set_state(MUSE_LINK_CONFIRM);
+    assert(muse_link_prompt_armed());
+    muse_link_prompt_shown();
+    uint32_t seq = muse_link_prompt_seq();
+    muse_link_prompt_hidden();
+    assert(muse_link_talk_press() && !confirms);
+    muse_link_prompt_shown();
+    assert(muse_link_prompt_seq() != seq && muse_link_talk_press() && confirms == 1);
+}
+
+/* A press on a sleeping screen only wakes it, even before the UI has seen the sleep and disarmed the prompt. */
+static void a_waking_press_confirms_nothing(void) {
+    muse_link_set_state(MUSE_LINK_UNPAIRED);
+    confirms = 0;
+    muse_link_set_state(MUSE_LINK_CONFIRM);
+    assert(muse_link_prompt_armed());
+    uint32_t down = muse_link_prompt_seq();
+    asleep = true;
+    assert(muse_link_confirm_press(0, down) && !confirms && !asleep);
+    asleep = true;
+    assert(muse_link_confirm_key_press() && !confirms && !asleep);
+    asleep = true;
+    assert(muse_link_talk_press() && !confirms && !asleep);
+    assert(muse_link_confirm_key_press() && confirms == 1);   /* awake, a press confirms */
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "screen")) covered_on_a_screen();
+    else if (!strcmp(argv[1], "no_screen")) covered_without_a_screen_that_arms_it();
+    else if (!strcmp(argv[1], "asleep")) a_waking_press_confirms_nothing();
+    else return 2;
+    return 0;
+}
+'''
+
+# The e-paper UI's own arming (muse_eink_ui.cpp: its frame loop, the face it reads and its touch sampling) over
+# muse_link.c's: the setup prompt arms only once the panel refresh that shows it is done, so a tap before its first
+# frame or during that refresh confirms nothing; nor does one while the passkey has replaced it on the card.
+EPAPER_LINK = r"""
+int link_confirms(void);
+int link_confirms(void) { return confirms; }
+"""
+
+EPAPER_HARNESS = r"""
+#include <assert.h>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <math.h>
+#include <vector>
+#include "muse_eink_board.h"
+using namespace muse_eink;
+extern "C" {
+typedef enum { MUSE_LINK_BOOT, MUSE_LINK_UNPAIRED, MUSE_LINK_PAIRING, MUSE_LINK_CONFIRM } muse_link_state_t;
+void muse_link_set_prompt_ui(void);
+void muse_link_set_state(muse_link_state_t state);
+void muse_link_prompt_shown(void);
+void muse_link_prompt_hidden(void);
+muse_link_state_t muse_link_state(void);
+bool muse_link_confirm_key_press(void);
+int link_confirms(void);
+}
+typedef uint32_t TickType_t;
+#define pdTRUE 1
+#define portMAX_DELAY 0xffffffffu
+#define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
+#define MIC_PX 26
+#define MIC_HIT_PAD 12
+#define METER_SEGS 14
+#define MUSE_CAPTION_MAX 64
+#define strlcpy test_strlcpy
+static size_t test_strlcpy(char *d, const char *s, size_t n) {
+    size_t l = strlen(s), c = n && l >= n ? n - 1 : l;
+    if (n) { memcpy(d, s, c); d[c] = 0; }
+    return l;
+}
+using QueueHandle_t = int;
+using TaskHandle_t = int;
+struct Mutex {};
+static Mutex the_mutex, *s_image_mutex = &the_mutex;
+static void xSemaphoreTake(Mutex *, TickType_t) {}
+static void xSemaphoreGive(Mutex *) {}
+static int g_w = 480, g_h = 800;
+static TaskHandle_t s_task = 1;
+static std::atomic<bool> s_paused{}, s_dark{}, s_draw_now{}, s_want_face{}, s_face_active{true}, s_image_shown{};
+static std::atomic<bool> s_need_clean{};
+static std::atomic<uint32_t> s_navigation_epoch{}, s_presented_epoch{};
+static bool s_image_new, s_settings;
+static uint8_t *s_image_bits;
+static const BoardRendering *s_board_rendering;
+struct ReplyBox { int px; };
+static ReplyBox s_read;
+static int s_canvas_px;
+typedef enum { MUSE_MODE_BOOT, MUSE_MODE_IDLE, MUSE_MODE_LISTENING, MUSE_MODE_THINKING, MUSE_MODE_SPEAKING,
+               MUSE_MODE_ERROR, MUSE_MODE_OFF, MUSE_MODE_COUNT } muse_mode_t;
+typedef struct { muse_mode_t mode; float t, mode_t, level, happy, working; } muse_pose_t;
+typedef enum { MUSE_WIFI_OFF, MUSE_WIFI_NO_NETWORK, MUSE_WIFI_NOT_NEARBY, MUSE_WIFI_CONNECTING, MUSE_WIFI_CONNECTED,
+               MUSE_WIFI_FAILED } muse_wifi_state_t;
+typedef struct { muse_wifi_state_t state; } muse_wifi_status_t;
+typedef enum { MUSE_BLE_OFF, MUSE_BLE_ADVERTISING, MUSE_BLE_CONNECTED } muse_ble_state_t;
+typedef struct { muse_ble_state_t state; uint32_t passkey; char name[32]; } muse_ble_status_t;
+typedef enum { MUSE_HATCH_NOT_SET, MUSE_HATCH_READY } muse_hatch_state_t;
+typedef struct { muse_hatch_state_t state; } muse_hatch_status_t;
+typedef struct { int battery_pct; bool usb, charging; } muse_power_t;
+enum FontId { FONT_UNSCII16 };
+static uint32_t passkey;   /* the phone's pairing passkey, while it's on show */
+static void muse_wifi_status(muse_wifi_status_t *w) { w->state = MUSE_WIFI_CONNECTED; }
+static void muse_ble_status(muse_ble_status_t *b) {
+    *b = {MUSE_BLE_CONNECTED, passkey, {}};
+    strcpy(b->name, "MuseGadget-STICKY-ABC123");
+}
+static void muse_hatch_status(muse_hatch_status_t *h) { h->state = MUSE_HATCH_NOT_SET; }   /* a first setup */
+static int text_width(FontId, const char *t, int = 0) { return 8 * (int)strlen(t); }
+static int fake_mic(void) { return 0; }
+static struct { int (*audio_init)(void), (*mic_init)(void); bool touch_talk, touch; const char *talk_button; int frame_ms; }
+    board = {nullptr, fake_mic, true, true, "talk", 250}, *muse_board = &board;
+static muse_power_t muse_state_power(void) { return {-1, true, false}; }
+static muse_mode_t muse_state_mode(float *t) { if (t) *t = 0; return MUSE_MODE_IDLE; }
+static float muse_state_progress(void) { return 0; }
+static float muse_state_level(void) { return 0; }
+static float muse_state_happiness(void) { return 0; }
+static bool muse_voice_reply_waiting(void) { return false; }
+static void muse_state_caption(char *out, size_t n, uint32_t *version) { (void)n, (void)version; out[0] = 0; }
+static void muse_pixel_render(const muse_pose_t *) {}
+static void render_art(int) {}
+static bool muse_state_asleep(void) { return false; }
+static void muse_state_set_asleep(bool) {}
+static void muse_state_poke(void) {}
+static void muse_input_touch_talk(bool) {}
+static void xTaskNotifyGive(TaskHandle_t) {}
+static int64_t esp_timer_get_time(void) { return 0; }
+struct TouchEvent;
+static int xQueueSend(QueueHandle_t, const TouchEvent *, int) { return pdTRUE; }
+struct InputSnapshot {};
+struct App { bool invalidated() { return false; } };
+static App app, *g_app = &app;
+static void navigation_changed(void) {}
+static void set_page(bool) {}
+static void handle_touch(void) {}
+static void image_hide(void) {}
+static bool settings_tick(void) { return false; }
+static void draw(const InputSnapshot &);
+static TickType_t xTaskGetTickCount(void);
+static uint32_t ulTaskNotifyTake(int clear, TickType_t wait);
+#include "eink_face.inc"
+#include "eink_touch.inc"
+#include "eink_loop.inc"
+
+/* The loop's frames: each wait runs the next step, then a frame is due; after the last step the loop ends. */
+struct Done {};
+static std::vector<std::function<void()>> steps;
+static size_t step;
+static TickType_t ticks;
+static TickType_t xTaskGetTickCount(void) { return ticks; }
+static uint32_t ulTaskNotifyTake(int, TickType_t) {
+    if (step == steps.size()) throw Done{};
+    steps[step++]();
+    ticks += 1000;
+    return 1;
+}
+static void tap(void) { touch_sample(true, 240, 400); touch_sample(false, 240, 400); }
+/* The panel's refresh: a tap may land while it runs (before the frame it brings is on show). */
+static std::function<void()> during_refresh;
+static int presents;
+static void draw(const InputSnapshot &) {
+    if (during_refresh) {
+        auto tap_now = during_refresh;
+        during_refresh = nullptr;
+        tap_now();
+    }
+    presents++;
+}
+static void run(void) {
+    try { ui_task(nullptr); } catch (const Done &) {}
+    assert(step == steps.size());
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    muse_link_set_prompt_ui();   /* the e-paper UI's muse_ui_start */
+    muse_link_set_state(MUSE_LINK_UNPAIRED);
+    if (!strcmp(argv[1], "first_frame")) {
+        steps = {
+            [] {
+                muse_link_set_state(MUSE_LINK_CONFIRM);   /* a phone's first setup asks for the press */
+                tap();                                    /* before the frame that shows it */
+                assert(!link_confirms());
+                during_refresh = tap;                     /* and while that frame's refresh runs */
+            },
+            [] {
+                assert(presents && s_drawn.confirm && !link_confirms());
+                tap();                                    /* on show now */
+                assert(link_confirms() == 1);
+            },
+        };
+    } else if (!strcmp(argv[1], "passkey")) {
+        steps = {
+            [] { passkey = 123456; muse_link_set_state(MUSE_LINK_CONFIRM); },
+            [] {
+                assert(presents && !s_drawn.confirm);     /* the passkey on the card, not the prompt */
+                tap();
+                assert(!link_confirms());
+                passkey = 0;                              /* entered: the prompt comes back */
+                during_refresh = tap;
+            },
+            [] {
+                assert(s_drawn.confirm && !link_confirms());
+                tap();
+                assert(link_confirms() == 1);
+            },
+        };
+    } else if (!strcmp(argv[1], "settling") || !strcmp(argv[1], "settled")) {
+        /* A board that drives changed pixels over several presents: while the face's animation keeps it pending,
+         * the prompt arms at its settle depth; with nothing pending, at its first frame. */
+        static bool animating;
+        static const BoardRendering settling = {nullptr, [](bool) { presents++; }, nullptr, [] { return animating; }, 5};
+        animating = !strcmp(argv[1], "settling");
+        s_board_rendering = &settling;
+        steps = {[] { muse_link_set_state(MUSE_LINK_CONFIRM); }};
+        for (int i = 1; animating && i < 5; ++i) {
+            steps.push_back([] { assert(s_drawn.confirm); tap(); assert(!link_confirms()); });
+        }
+        steps.push_back([] { tap(); assert(link_confirms() == 1); });
+    } else {
+        return 2;
+    }
+    run();
+    return 0;
+}
+"""
 
 # The Link button (boards without the Muse UI): its short press is reported
 # after the release, with when the button was last seen up before the press.
@@ -1192,6 +1484,23 @@ class PairingFreshPress(unittest.TestCase):
                        check=True)
         subprocess.run([*cls.cc, *flags, "-DRELEASE_BUILD", "-DCONFIG_MUSE_BOARD_ESP_VOCAT_1_2=1", "-DCONFIG_MUSE_APP_VIEW=1",
                         str(out / "muse.c"), "-o", str(out / "vocat")], check=True)
+        cover = COVER_HARNESS
+        cover += block(link, "/* The prompt's showings", "\nconst char *muse_link_state_name(")
+        cover += block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
+        cover += COVER_CASES
+        (out / "cover.c").write_text(cover)
+        subprocess.run([*cls.cc, *flags, str(out / "cover.c"), "-o", str(out / "cover")], check=True)
+        eink = (MUSE / "eink/muse_eink_ui.cpp").read_text()
+        (out / "epaper_link.c").write_text(cover[:cover.index(COVER_CASES)] + EPAPER_LINK)
+        (out / "eink_face.inc").write_text(block(eink, "static const char *const MODE_NAMES", "/* ─── The face ─"))
+        (out / "eink_touch.inc").write_text(block(eink, "struct TouchEvent {", "static void touch_task("))
+        (out / "eink_loop.inc").write_text(block(eink, "static void ui_task(void *arg)", "/* The read layout's page"))
+        (out / "epaper.cpp").write_text(EPAPER_HARNESS)
+        cls.ui_start = block(eink, 'extern "C" esp_err_t muse_ui_start(void)', "\n}\n")
+        subprocess.run([*cls.cc, *flags, "-c", str(out / "epaper_link.c"), "-o", str(out / "epaper_link.o")], check=True)
+        cxx = shlex.split(os.environ.get("CXX", "c++"))
+        subprocess.run([*cxx, "-std=c++20", *flags[1:], "-I", str(out), "-I", str(MUSE / "eink"),
+                        str(out / "epaper.cpp"), str(out / "epaper_link.o"), "-o", str(out / "epaper")], check=True)
         (out / "inc").mkdir()
         for name in ("driver/gpio.h", "freertos/FreeRTOS.h", "freertos/task.h", "esp_log.h", "esp_timer.h",
                      "muse_bootguard.h", "muse_local_press.h", "sdkconfig.h"):   # sdkconfig: no BLE gadget here
@@ -1234,6 +1543,21 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_a_press_before_the_prompts_first_frame_confirms_nothing(self):
         self.run_case("first_frame")
+
+    def test_a_press_while_the_prompt_is_covered_confirms_nothing(self):
+        self.run_case("screen", "cover")
+        self.run_case("no_screen", "cover")
+        self.run_case("asleep", "cover")
+
+    def test_epaper_arms_the_prompt_once_its_frame_is_presented(self):
+        # Before its first frame, or during the refresh that shows it, a tap confirms nothing; so does one while the
+        # passkey has replaced it on the card. The e-paper UI registers as the screen that draws it.
+        self.run_case("first_frame", "epaper")
+        self.run_case("passkey", "epaper")
+        # A board that settles its pixels over several presents arms it once they're drawn.
+        self.run_case("settling", "epaper")
+        self.run_case("settled", "epaper")
+        self.assertIn("muse_link_set_prompt_ui();", self.ui_start)
 
     def test_one_screen_tap_confirms(self):
         self.run_case("screen")

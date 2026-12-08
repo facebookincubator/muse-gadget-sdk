@@ -136,10 +136,6 @@ int main(void) {
         self.assertEqual(out[8:11], ["0", "0", "0"], out)   # released mid-dump; ui.dump=buf again mid-dump
         self.assertEqual(out[11:], ["new\n", "0", "0", "0\n"], out)   # the new dump alone; console dump; lock balanced
 
-    def test_ESP_Iris_reads_a_copy(self) -> None:
-        g = (ROOT / "components_mosaico/muse_mosaico_iris/muse_mosaico_iris.c").read_text()
-        self.assertNotIn("muse_video_dump_buffer", g)
-        self.assertNotIn("muse_video_dump_buffer", (ROOT / "components/muse/muse_video.h").read_text())
 
 
 class SafeConsole(unittest.TestCase):

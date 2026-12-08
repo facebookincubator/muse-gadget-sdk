@@ -476,6 +476,9 @@ jobs:
           - board: muse-esp-vocat-1-2-apps
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-esp-vocat-1-2;devices/sdkconfig.muse-apps"
+          - board: muse-waveshare-s3-rlcd42
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-rlcd42"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)

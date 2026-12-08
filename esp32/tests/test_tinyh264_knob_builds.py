@@ -16,7 +16,8 @@
 each one decodes the repository's H.264 vectors (tests/vectors/h264) to the
 same pictures, picture for picture, as the decoder without it
 (xplat/tests/h264_corpus.py). TINYH264_XPULP runs on rv_xpulp.h's plain-C
-twins. TINYH264_PACKED4_MC runs its kernels on the plain-C model of the packed
+twins. The bit reader's H264BSD_CLZ and H264BSD_WORD_LOADS run as ESP32
+targets set them. TINYH264_PACKED4_MC runs its kernels on the plain-C model of the packed
 operations; TINYH264_DSP_MC runs its kernels on the
 DSP instructions' plain-C stand-ins, and its first-use check against the C must
 pass (a mismatch aborts here instead of falling back to the C).
@@ -53,6 +54,11 @@ KNOBS = {
     "dsp_mc": "-DTINYH264_DSP_MC=1 " + CHECKED,
     # Backend switches set to 0 are off (several at 0 are not several backends).
     "backends_0": "-DTINYH264_MVE=0 -DTINYH264_DSP_MC=0 -DTINYH264_PACKED4_MC=0",
+    # The bit reader as the S3's Xtensa core builds it (leading zeros counted,
+    # byte loads) and as a RISC-V core without Zbb, the C6's, does (neither);
+    # the host's own build has both on.
+    "clz1_bytes": "-DH264BSD_CLZ=1 -DH264BSD_WORD_LOADS=0",
+    "clz0_bytes": "-DH264BSD_CLZ=0 -DH264BSD_WORD_LOADS=0",
     # rv_xpulp.h's plain-C twins on the host
     "xpulp": f"-DTINYH264_XPULP=1 -I{ROOT.parent / 'xplat/include'}",
     # Mach-O section names are "segment,section"; ELF ones a single name.

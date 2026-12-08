@@ -1959,10 +1959,11 @@ recovery:
   shows `audio 0`, and the capture doesn't move the link (no "mic" activity).
   - **A talk press in the connect burst** (the client's link is up but it
     isn't proven, or not ready: subscribed, request_status, push-to-talk on)
-    is a held live turn: SBC 16 kHz (the clip format,
-    announced by its own change_data_type at go-live whatever audio_codec
-    says), its button_down, audio and button_up held, live with everything
-    held once the client is proven and ready; not within 3 s of the press
+    is a held live turn: SBC 16 kHz (the default clip format, an SBC clip
+    with `CONFIG_MG_CLIP_LC3_16KBPS` too; announced by its own
+    change_data_type at go-live whatever audio_codec says), its
+    button_down, audio and button_up held, live with everything held once
+    the client is proven and ready; not within 3 s of the press
     (`MG_AUDIO_HELD_TURN_MS`), or the link drops, the held audio opens an
     offline clip (back-dated to the press) and the turn goes on into it (or
     is saved whole, for a turn already over); with no queue it stays held
@@ -2373,9 +2374,9 @@ Apple silicon included (above).
   re-setup's commit, Forget, a clip being recorded) and at the next boot
   after a power loss before the erase; the typed settings list with and without a
   vibration motor (the `slot1` configuration has none, like the XIAO), the
-  mic high-pass's primed start, the throughput test (packet format, gaps,
-  refusals), and the token proof through the engine with Zephyr's PSA Crypto
-  and ZMS (every vector frame by frame, clear, the commands that need it,
+  mic high-pass's primed start, the throughput test (refusals, a short
+  packet), and the token proof through the engine with Zephyr's PSA Crypto
+  and ZMS (the commands that need it,
   set_unix_time storing only when proven, output ending when the match is
   reset) (`test_proof.c`).
 - `tests/bsim`: the real firmware image (synthetic audio source, built

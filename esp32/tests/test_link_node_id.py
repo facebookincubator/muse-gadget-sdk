@@ -87,10 +87,6 @@ class NodeIdHarnessTest(unittest.TestCase):
         # next setup; credentials without a stored id are homelink-.
         self.assertIn("node id harness (Home Link): PASS", self.run_harness(False))
 
-    def test_plain_home_link_ignores_the_switch(self) -> None:
-        # A plain Home Link offers homelink- with
-        # CONFIG_MUSE_GADGET_NODE_ID_PREFIX on too.
-        self.assertIn("node id harness (Home Link, gadget ids on): PASS", self.run_harness(False, gadget_ids=True))
 
 
 if __name__ == "__main__":

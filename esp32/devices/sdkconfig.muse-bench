@@ -67,6 +67,6 @@ CONFIG_MUSE_GADGET_AUTOMATION=y
 # which keep accepting the unsealed clear.
 CONFIG_MUSE_GADGET_SEALED_CLEAR=y
 
-# Muse's phone setup service takes Wi-Fi and account writes in its setup
-# window (tools/muse/ble_setup.html); release builds leave them to the app.
+# A test build: the release-only owner and press gates are off
+# (main/Kconfig.projbuild).
 CONFIG_MUSE_GADGET_TEST_BUILD=y

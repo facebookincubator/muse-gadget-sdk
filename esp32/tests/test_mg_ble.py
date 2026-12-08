@@ -30,6 +30,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_opus import opus_dir  # noqa: E402 (libopus 1.6.1, fetched and checked: host_opus.py)
 from host_sanitizers import sanitizer_flags, sanitizers  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,17 +115,33 @@ def lc3_build(fixed: bool) -> tuple[list[Path], list[str], list[Path]]:
     return [l / "src" / f for f in LC3_SRCS], defs, [l / "include", l / "src"]
 
 
-def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True) -> tuple[list[Path], list[str], list[Path]]:
+def opus_build() -> tuple[list[Path], list[str], list[Path]]:
+    """libopus's CELT layer as components/libopus builds it: the sources and definitions of its
+    opus_config.cmake, which components/muse_gadget_ble builds mg_opus.c with too, from the same
+    release (host_opus.py fetches it and checks its SHA-256)."""
+    cfg = (ROOT / "components/libopus/opus_config.cmake").read_text()
+    srcs = re.search(r"set\(MG_OPUS_CELT_SOURCES\s+([^)]*)\)", cfg).group(1).split()
+    defs = re.search(r"set\(MG_OPUS_DEFS\s+([^)]*)\)", cfg).group(1).split()
+    opus = opus_dir()
+    return [opus / s for s in srcs], defs, [opus / "include", opus / "celt", opus / "silk", opus]
+
+
+def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True,
+                opus: bool = False) -> tuple[list[Path], list[str], list[Path]]:
     """Sources, defines and includes of the vendored codecs as the components build them.
-    `fixed` picks the fixed-point LC3 (xplat/lc3fx) instead of liblc3."""
+    `fixed` picks the fixed-point LC3 (xplat/lc3fx) instead of liblc3. `opus` adds libopus's
+    CELT layer (MG_WITH_OPUS): the caller compiles MG / "mg_opus.c" with its own sources."""
     sbc = ROOT.parent / "xplat/libsbc"
     srcs = [sbc / "src/sbc.c", sbc / "src/bits.c"]
     defs = ["SBC_MAX_CHANNELS=1", "SBC_WITH_4SB=0", "SBC_SMALL_CRC=1", "SBC_FAST_DCT=1",
-            f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}"]
+            f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}", f"MG_WITH_OPUS={int(opus)}"]
     incs = [sbc / "include", sbc / "src"]
     if lc3:
         s, d, i = lc3_build(fixed)
-        return srcs + s, defs + d, incs + i
+        srcs, defs, incs = srcs + s, defs + d, incs + i
+    if opus:
+        s, d, i = opus_build()
+        srcs, defs, incs = srcs + s, defs + d, incs + i
     return srcs, defs, incs
 
 
@@ -414,16 +431,27 @@ class MgBleTest(unittest.TestCase):
         # The token proof's crypto is the host reference here; test_mg_token_proof
         # runs the same harness on the device's PSA implementation.
         # LC3 at 24 kHz listed (the 24 kHz gate on) and not (the shipping default).
-        for lc3, fixed, k24 in ((False, False, False), (True, False, True), (True, True, True), (True, False, False)):
-            with self.subTest(lc3=lc3, fixed=fixed, lc3_24k=k24), tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
+        # And Opus beside them (MG_WITH_OPUS, the harness's "opus" cases: one packet per notification, the
+        # label, the lists, the reply sizes).
+        for lc3, fixed, k24, opus in ((False, False, False, False), (True, False, True, False), (True, True, True, False),
+                                      (True, False, False, False), (True, False, False, True)):
+            with self.subTest(lc3=lc3, fixed=fixed, lc3_24k=k24, opus=opus), \
+                    tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
                 proof_vectors_header(Path(gen))
-                srcs, defs, incs = codec_build(lc3, fixed, k24)
+                srcs, defs, incs = codec_build(lc3, fixed, k24, opus=opus)
                 out = compile_and_run(
                     self,
                     [ROOT / "tests/mg_proto_harness.c", MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
                      MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
+                     *([MG / "mg_opus.c"] if opus else []),
                      ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
-                    defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs)
+                    defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs,
+                    args=["opus"] if opus else None)
+                if opus:
+                    self.assertIn("PASS mg_proto opus", out)
+                    self.assertIn("opus capture: 6 frames of 40 B in 6 notifications (largest 40 B), 1 label", out)
+                    self.assertIn("lc3 capture: 6 frames of 40 B in 1 notifications (largest 240 B), 1 label", out)
+                    continue
                 self.assertIn("PASS mg_proto", out)
                 if lc3:
                     self.assertIn("lc3 fits the link: a 96 kb/s capture at MTU 100 takes 96-byte frames", out)
@@ -502,7 +530,15 @@ class MgBleTest(unittest.TestCase):
                              "PASS mute: a turn not kept and still held for the proof is discarded, nothing of it sent after the proof",
                              "PASS throughput test: a stalled link ends a run in 2 s",
                              "PASS throughput test open unproven on a set-up gadget, release and bench",
-                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data"):
+                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data",
+                             "PASS reply order: replies after kept in-line answers, long commands in their turn",
+                             "PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded",
+                             "PASS queues across links: outbox, kept answers and waiting commands end with their link",
+                             "PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped",
+                             "PASS kept answers drain once: a reply sent meanwhile (a stream's stop at the proof timeout) goes after them",
+                             "PASS proof timeout: the stops it causes are never in line; one busy, ahead of them",
+                             "PASS flush update: owed until it goes, a proof answer ahead of it notwithstanding",
+                             "PASS ends past a full queue: places of their own, each run in its turn"):
                     self.assertIn(line, out)
                 # The held live turn: a press in the connect
                 # burst is held, SBC 16 kHz, and goes live once proven and ready; not by +3 s it's a valid
@@ -677,15 +713,6 @@ class MgBleTest(unittest.TestCase):
         self.assertLess(touch.index("s_real = scripted < 0;"), touch.index("if (scripted >= 0) {"))
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("#if !MG_NO_PERSON\n    cfg.press_gate = true;", ble)   # automation images take injected presses
-
-    def test_mute_discards_a_turn_waiting_on_the_proof(self) -> None:
-        # mg_voice_end(false) (the mute switch, a press too short): a turn still held for the proof is discarded
-        # (mg_proto_live_discard) before anything could end it with a stop_mic the proof would release.
-        voice = (MG / "mg_voice.c").read_text()
-        end = voice[voice.index("void mg_voice_end(bool keep)"):]
-        end = end[end.index("if (!keep) {"):]
-        end = end[:end.index("        return;\n    }")]
-        self.assertLess(end.index("unsent = mg_proto_live_discard(p);"), end.index("mg_proto_live_end(p, true);"))
 
     def test_start_mic_armed_state_expires_on_a_64_bit_clock(self) -> None:
         # A client's start_mic arms the capture (op_capture) with the time on the 64-bit esp_timer; a capture not

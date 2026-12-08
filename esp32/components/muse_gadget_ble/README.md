@@ -47,6 +47,7 @@ that the app and the gadget hold the same one.
 | `mg_ui.c` | UI input with no BLE stack in it: touch samples to down / move / up events, the square-to-disc warp and its inverse, `hid_map`, the HID report map and reports, the relative pointer's park-and-step moves | `test_mg_ui`, `test_mg_ble` |
 | `mg_hogp.c` | HID over GATT (`CONFIG_MUSE_GADGET_BLE_HID`): the HID service, bonding, the host's subscriptions | built only |
 | `mg_resample.c` | Rational polyphase resampler (8, 32, 44.1 and 48 kHz to 16 kHz), integer arithmetic | `test_mg_play` |
+| `mg_link_answer.c` | Whether each link answered our own GATT request, and the run of unanswered links that means a dead BLE host (`mg_link_answer.h`) | `test_mg_link_answer` |
 | `mg_ble.c` | NimBLE: the GATT services, GAP events, a worker task, NVS (settings), the Nordic UART log mirror, Battery and Device Information | built only |
 | `mg_voice.c` | The voice transport layer the push-to-talk loops call (`include/mg_voice.h`) | built only |
 | `mg_smp_esp.c` | The ESP-IDF backend under the vendored MCUmgr SMP core (`smp/`): the other OTA slot, the board check on the app's first bytes before any write, the image state, the rollback verdict | `test_mg_smp` |
@@ -263,7 +264,7 @@ a *companion*. This is a second companion (`main/mg_glue.c` registers it):
     last sleep grant (`link.sleep 160-320/2/600 (link.sleep; 200.00-400.00
     ms, latency 2, 6000 ms timeout), last sleep grant 320/2/600 (400.00 ms,
     latency 2) 10 s ago`). Same consoles and switch as `link.wake`: setting
-    is automation, the question a diagnostic. `test_mg_linkpol` runs it.
+    is automation, the question a diagnostic.
   - Logged on `mg.ble` (on the Nordic UART mirror): each mode change with
     its reason (`link mode ready -> active (talk press)`), each request
     (`link: asked 12-12 x1.25 ms, latency 0, timeout 4000 ms (active: talk
@@ -553,7 +554,47 @@ them. `mg_ble_peer()` hands both to the page
 listed: `mg_ble_client <commit>` (`--no-identity` leaves it unset; no
 device name). `test_mg_ble` (`test_client_settings`),
 `test_muse_status_conn` and `test_mg_ble_client`
-(`test_identity_at_connect`) run them.
+(`test_proof_and_settings_against_the_firmware`) run them.
+
+## A dead BLE host (link stall)
+
+The BLE host can wedge with its ATT path dead in both directions while the
+controller's own procedures keep running: centrals connect, exchange MTU and
+have their parameters updated, but nothing a central asks over GATT is
+answered. The msys pools stay full, so no pool-based check sees it. NimBLE
+doesn't show the firmware the ATT responses it sends, so the evidence is the
+GAP Device Name read above (`CONFIG_MUSE_GADGET_BLE_PEER_NAME`): a link is
+unanswered when the peer exchanged MTU, the read went out, and the link stayed
+up 5 s past it (`MG_LINK_ANSWER_WAIT_MS`) with neither a value nor an ATT
+error back. Scanners, links that end sooner and a read that never started are
+not evidence either way; any answer, an ATT error included, starts the run
+over. Three unanswered links in a row (`MG_LINK_UNANSWERED_LINKS`) on a boot
+up at least 10 minutes (`MG_LINK_UNANSWERED_UP_MS`) restart the gadget
+(`MUSE_RESTART_LINK_STALL`, "link stall" in the boot log), once no link is
+up. It is the one failure restart that is marked (`muse_restart_soon()`,
+`muse_restart.h`): the marker is how the next boot knows it began with a
+link-stall restart, so the backoff below carries on, and that backoff bounds
+a loop of them. The restart waits while a firmware update is under way (an
+upload, its confirm press, or an updated image not yet confirmed, which a
+restart would roll back) or a recording is (an utterance open, an offline
+clip not yet saved, a held turn, a capture still to go out), and on a
+Wi-Fi + BLE build while a Wi-Fi update or a voice note or call over Wi-Fi is
+(`mg_ble_platform_t.link_stall_hold`), and goes when that ends if it's
+still due. On Muse boards it also waits for saved voice notes (kept only in
+PSRAM) to go over Wi-Fi, for at most 30 minutes from when it first waits;
+then it goes and logs how many it dropped. The last check comes at the restart itself, 300 ms after it's
+decided: a link, an update or a recording that began in between calls it off
+until it's due and free again. The floor backs off,
+so a central that never answers the read can't restart the gadget every few
+minutes: each link-stall restart in a row doubles it for the next boot (20,
+40, 80 minutes...), up to 4 hours (`MG_LINK_UNANSWERED_UP_MAX_MS`). The count
+is kept in RTC no-init memory (`mg_link_stall_t`) and starts over at any boot
+that didn't begin with a link-stall restart (a power-on, a crash, any other
+restart) and at an answered link whose central passed its token proof (an
+answer from a central that never proves leaves it). Without
+`CONFIG_MUSE_GADGET_BLE_PEER_NAME` there is no read and the check does
+nothing. `test_mg_link_answer` runs the core (`mg_link_answer.c`) on the
+host.
 
 ## The face (assistant_state)
 
@@ -1288,7 +1329,8 @@ MCUmgr SMP core in `smp/` (vendored, don't edit it here) under
 (`MUSE_IMAGE_HEAD_BYTES`) in its scratch and writes nothing until
 `muse_image_check()` (`../muse_image_id`) says the image is this board's:
 the header's chip id, then the board description's product code and board
-profile, and BLE updates kept (the BLE recovery tier). Anything else,
+profile, the device model when both carry one, and BLE updates kept (the
+BLE recovery tier). Anything else,
 including an image built before the description, is refused with
 `MG_SMP_EINVAL` (rc 3, the core's "wrong board in the payload") and logged
 on `mg.smp` (`update refused before writing: ...`); the other slot keeps
@@ -1732,17 +1774,27 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
 
 ## Codecs
 
-| | SBC (default) | LC3 |
-|---|---|---|
-| Frames | 16 kHz mono, 16 blocks, 8 subbands, loudness, bitpool 26: 60 B per 8 ms | 16 kHz mono, 10 ms, 40 B |
-| Bit rate | 60 kb/s | 32 kb/s |
-| Encoder, Xtensa (S3) | 2.6 MIPS | 7.5 MIPS |
-| Encoder, RISC-V without FPU (C6, C5) | 2.0 MIPS | 85 MIPS |
-| Flash | 3.7 KB | 35 KB |
-| Offered | always | `CONFIG_MUSE_GADGET_BLE_LC3`, on by default on the S3 and ESP32 |
+| | SBC (default) | LC3 | Opus |
+|---|---|---|---|
+| Frames | 16 kHz mono, 16 blocks, 8 subbands, loudness, bitpool 26: 60 B per 8 ms | 16 kHz mono, 10 ms, 40 B | CELT-only, 16 kHz mono, 20 ms, 40 B (TOC `0xB8`) |
+| Bit rate | 60 kb/s | 32 kb/s | 16 kb/s CBR, complexity 5 |
+| Encoder, Xtensa (S3) | 2.6 MIPS | 7.5 MIPS | 4.7 ms per 20 ms frame on the 1.75C (about 56 MHz of a 240 MHz core); decoding 1.7 ms |
+| Encoder, RISC-V without FPU (C6, C5) | 2.0 MIPS | 85 MIPS | not measured |
+| Flash | 3.7 KB | 35 KB | 79 KB with the decoder (libopus's CELT layer, fixed point) |
+| Offered | always | `CONFIG_MUSE_GADGET_BLE_LC3`, on by default on the S3 and ESP32 | `CONFIG_MUSE_GADGET_BLE_OPUS`, off by default; on in the Waveshare 1.75C's gadget overlay |
 
 Each notification carries whole frames: as many as fit in ATT_MTU - 3, one
-per notification at the minimum MTU of 100, four at 247. The loop sends what each 20 ms of audio produced, so latency stays under
+per notification at the minimum MTU of 100, four at 247; Opus packets go one
+per notification (`mgcommands.h`, audio_opus).
+
+Opus (`mg_opus.h`): CELT-only packets any Opus decoder plays, from the CELT
+layer of xiph.org's libopus 1.6.1 (`components/libopus` fetches the release
+at build time, checks its SHA-256 and builds only its CELT files). It plays back too (CELT-only mono one-frame packets of
+the stream's frame size). Its encoder needs about 18.5 KB of the voice task's
+stack and its decoder about 10 KB of the player's, so builds with it give
+both 20 KB and 12 KB more, in PSRAM (`MG_VOICE_ENCODER_STACK` in
+`include/mg_voice.h`), and 15 KB of states in PSRAM. `>opus.bench` on the
+USB console times both on a board, with those stacks (`include/mg_opus_bench.h`). The loop sends what each 20 ms of audio produced, so latency stays under
 about 30 ms plus the link.
 
 ## Offline clips

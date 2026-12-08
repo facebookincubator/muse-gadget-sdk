@@ -152,6 +152,18 @@ static u32 NoReordering(const storage_t *pStorage, const seqParamSet_t *sps)
             sps->vuiParameters->bitstreamRestrictionFlag &&
             !sps->vuiParameters->numReorderFrames);
 }
+
+/* OPT: past h264bsdSetLimits (its reference frames, and the frames the DPB
+ * holds for output reordering; without it, the reference frames alone) */
+static u32 PastLimits(const storage_t *pStorage, const seqParamSet_t *sps)
+{
+    return (pStorage->maxMbs &&
+            sps->picWidthInMbs * sps->picHeightInMbs > pStorage->maxMbs) ||
+           (pStorage->maxDpbFrames &&
+            sps->numRefFrames > pStorage->maxDpbFrames) ||
+           (pStorage->maxDpbFrames && !NoReordering(pStorage, sps) &&
+            sps->maxDpbSize > pStorage->maxDpbFrames);
+}
 #endif
 
 u32 h264bsdStoreSeqParamSet(storage_t *pStorage, seqParamSet_t *pSeqParamSet)
@@ -170,20 +182,13 @@ u32 h264bsdStoreSeqParamSet(storage_t *pStorage, seqParamSet_t *pSeqParamSet)
     id = pSeqParamSet->seqParameterSetId;
 
 #if H264BSD_LIMITS
-    /* OPT: h264bsdSetLimits (its reference frames, and the frames the DPB
-     * holds for output reordering; without it, the reference frames alone).
-     * The stream now means a sequence past the limits by this id: the one
-     * stored with it is dropped too (deactivated if active), so no slice
-     * decodes with it as if it still held, and the caller gets an error.
-     * One the kept sets refuse anyway is only refused, as any other. */
+    /* OPT: past h264bsdSetLimits: the stream now means a sequence past the
+     * limits by this id: the one stored with it is dropped too (deactivated
+     * if active), so no slice decodes with it as if it still held, and the
+     * caller gets an error. One the kept sets refuse anyway is only refused,
+     * as any other. */
     if ( !KeptSetsRefuse(pStorage, pSeqParamSet) &&
-         ((pStorage->maxMbs &&
-           pSeqParamSet->picWidthInMbs * pSeqParamSet->picHeightInMbs >
-               pStorage->maxMbs) ||
-          (pStorage->maxDpbFrames &&
-           pSeqParamSet->numRefFrames > pStorage->maxDpbFrames) ||
-          (pStorage->maxDpbFrames && !NoReordering(pStorage, pSeqParamSet) &&
-           pSeqParamSet->maxDpbSize > pStorage->maxDpbFrames)) )
+         PastLimits(pStorage, pSeqParamSet) )
     {
         FREE(pSeqParamSet->offsetForRefFrame);
         FREE(pSeqParamSet->vuiParameters);
@@ -486,6 +491,12 @@ u32 h264bsdActivateParamSets(storage_t *pStorage, u32 ppsId, u32 isIdr)
              sps->picHeightInMbs != pStorage->lockHeightMbs ||
              sps->profileIdc != pStorage->lockProfileIdc))
             return(HANTRO_NOK);
+#if H264BSD_LIMITS
+        /* and the limits, which may have been set or lowered after the set
+         * was stored */
+        if (PastLimits(pStorage, sps))
+            return(HANTRO_NOK);
+#endif
     }
 
     /* first activation part1 */

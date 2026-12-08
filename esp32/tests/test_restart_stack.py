@@ -91,7 +91,8 @@ HARNESS = r'''
 #include <stdio.h>
 #include <string.h>
 #include "token_fp.h"
-typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP } muse_restart_why_t;
+typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP,
+               MUSE_RESTART_LINK_STALL } muse_restart_why_t;
 /* The restart task, and muse_restart() on the caller's stack (noreturn: back to the scenario). */
 static bool task_starts = true;
 static int tasks, task_why = -1, task_core = 99, restarts, restart_why = -1;
@@ -135,6 +136,8 @@ static esp_timer_handle_t s_restart_timer;
 static volatile int s_restart_why;
 static volatile bool s_restart_on_disc, s_restart_closing;
 static void restart_fire(void *arg);
+static volatile bool s_stall_fire;   /* the link-stall restart's last check, on the worker */
+static void kick(void) {}
 /* sdk_token_console.c's command */
 static uint32_t delayed_ms;
 #define pdMS_TO_TICKS(ms) (ms)
@@ -263,7 +266,7 @@ class RestartStack(unittest.TestCase):
         assert disc, "mg_ble.c's disconnect event"
         sources = "\n".join([
             function(restart, "muse_restart_soon_after"), function(restart, "muse_restart_soon"),
-            function(ble, "restart_after"), function(ble, "restart_fire"),
+            function(ble, "restart_timer_ready"), function(ble, "restart_after"), function(ble, "restart_fire"),
             function((ROOT / "main/ble_server.c").read_text(), "safeid_back"),
             function((ROOT / "components/muse/muse_f2.c").read_text(), "restart_now"),
             re.search(r'^#define COMMAND "[^"]*"$', (ROOT / "main/sdk_token_console.c").read_text(), re.M).group(),

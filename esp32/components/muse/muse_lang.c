@@ -490,6 +490,7 @@ static const muse_lang_entry_t MENU[] = {
     { "Set", "Definido" },
     { "Not a token", "Não é um token" },
     { "Not allowed", "Não permitido" },
+    { "Not saved", "Não salvo" },
     { "Forget paired phones", "Esquecer celulares pareados" },
     { "Visible as %s", "Visível como %s" },
     { "Phone connected\n%s", "Celular conectado\n%s" },

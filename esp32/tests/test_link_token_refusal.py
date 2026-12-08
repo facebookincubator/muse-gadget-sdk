@@ -20,7 +20,10 @@ boot-validation code against the real config_store.c
 a refresh or mint unpairs but keeps Wi-Fi and stops retrying; a 403 or a
 network failure keeps everything and backs off, also through
 schedule_vm_auth_refresh(); explicit unpairs keep Wi-Fi; the user's factory
-reset (5 s hold, Muse menu/Settings) forgets it; reboot in each state.
+reset (5 s hold, Muse menu/Settings) forgets it; reboot in each state. A first
+Wi-Fi setup (on_provision) on a Muse build forgets a Muse account set by hand
+before it stores anything, so a cut before its commit or an update it takes
+keeps none at boot, and auth_ok goes out only once the commit holds.
 """
 
 from __future__ import annotations
@@ -85,6 +88,7 @@ FUNCTIONS = (
     "static void schedule_vm_auth_refresh(",
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
+    "static bool boot_forget_owner(",
     "static void on_unpair(",
     "static bool reset_setup_checked(",
     "static bool reset_setup_from_control(",
@@ -92,6 +96,9 @@ FUNCTIONS = (
     "static void reset_setup_task(",
     "void app_reset_setup_async(",
     "static void ws_unpaired_task(",
+    "static bool save_setup_endpoints(",
+    "static bool store_device_key_binding(",
+    "static void on_provision(",
     "static void muse_keep_vm_session(",
 )
 
@@ -110,8 +117,8 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
 
         defines = "\n".join(m.group(0) for m in re.finditer(
-            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|"
-            r"TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
+            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|WIFI_CONNECT_TIMEOUT_MS|"
+            r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} setup_reset_scope_t;$", app, re.MULTILINE

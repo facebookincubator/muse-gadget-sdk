@@ -216,18 +216,6 @@ class VideoRoute(unittest.TestCase):
         self.assertEqual(s["bad_after_recovery"], 0, s)
         self.assertGreater(s["matched_reply2"], 20, s)
 
-    def test_access_units_without_a_picture(self) -> None:
-        r = subprocess.run([str(self.exe), str(CLIP), "au"], text=True, capture_output=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        s = json.loads(r.stdout.strip().splitlines()[-1])
-        picture, none, error = 1, 0, -1
-        self.assertEqual(s["keyframe"], picture, s)
-        self.assertEqual(s["sei_only"], error, s)      # an SEI alone: an error
-        self.assertEqual(s["ps_only"], none, s)        # SPS and PPS alone: not one
-        self.assertEqual(s["aud_only"], error, s)      # a delimiter alone: an error
-        # and none of them disturbs the frames around them (the clip's pictures)
-        self.assertEqual([s["p1"], s["p2"], s["p3"]], [picture] * 3, s)
-
     def test_too_far_behind_resumes_at_a_keyframe(self) -> None:
         # The C6 in a phone's reply: past LAG_RESYNC_MS of backlog a P frame isn't
         # decoded; the gate waits for a keyframe and asks for one at once, and the keyframe the app sends

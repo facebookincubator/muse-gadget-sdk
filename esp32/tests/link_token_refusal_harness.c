@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-// Runs app.c's token, unpair, reset, refresh-scheduler and boot-validation
-// paths (extracted verbatim by test_link_token_refusal.py into
+// Runs app.c's token, unpair, reset, refresh-scheduler, Wi-Fi setup and
+// boot-validation paths (extracted verbatim by test_link_token_refusal.py into
 // app_token_paths.inc, app_heartbeat.inc and app_boot_setup.inc) against the
 // real config_store.c. NVS, HTTP, BLE, tasks and the clock are fakes; a
 // created task runs to completion inline. Build with -DMUSE_BUILD=0/1 (Link /
 // Muse) and -DWIFI_WITHOUT_PAIRING.
 
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -50,6 +51,7 @@
 
 #define MAX_KEYS 32
 static struct { bool used; char key[16]; char value[256]; } s_nvs[MAX_KEYS];
+static const char *s_nvs_fail_key;   // a key the store refuses to write
 static int s_nvs_room;   /* entries the NVS holds; 0: no limit */
 
 static int nvs_find(const char *key) {
@@ -102,6 +104,7 @@ static int nvs_used(void) {
 }
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
     (void)h;
+    if (s_nvs_fail_key && strcmp(key, s_nvs_fail_key) == 0) return ESP_FAIL;
     if (s_nvs_room && nvs_used() >= s_nvs_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write needs an entry */
     nvs_put(key, value);
     return ESP_OK;
@@ -349,11 +352,17 @@ static const char *s_setup_stage = "idle";
 // harness checks.
 static void pair_lock_take(void) {}
 static void pair_lock_give(void) {}
-static void passcode_forget(const char *why) { (void)why; }
+// The passcode and face go once the pairing's erase is verified (passcode_forget in app.c; the record's own erase
+// is owner_data_forget_lock, tests/test_owner_data.py): counted here.
+static int s_passcode_forgets;
+static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; return true; }
 // Every unpair and reset also clears the bonded phones and the Muse server, VM and device token set by
 // hand (forget_owner_links in app.c, its own test test_link_reset_forgets_pairings.py): counted here.
 static int s_owner_forgets;
 static bool forget_owner_links(void) { s_owner_forgets++; return true; }
+// Muse's own Wi-Fi copy, with a reset that forgets Wi-Fi (its erase: tests/test_owner_data.py): counted here.
+static int s_wifi_copy_forgets;
+static bool owner_data_forget_wifi(void) { s_wifi_copy_forgets++; return true; }
 // And the owner's apps, files and clips on every build (main/owner_data.c, its own test test_owner_data.py): asked
 // for before the pairing's erase, so a power cut between them still wipes them, and again once the old session is
 // gone, so nothing it asked for meanwhile stays.
@@ -373,14 +382,104 @@ static bool owner_data_short_of_room(void) { return s_wipe_full || (s_wipe_needs
 // The avatar had the last owner's files mounted at the wipe: they go at the next boot (owner_data.h).
 static bool s_restart_owed;
 static bool owner_data_restart_owed(void) { return s_restart_owed; }
+// A first Link setup on a Muse build forgets what was set by hand before it (owner_change_forget in app.c, its
+// own test test_link_reset_forgets_pairings.py): here the hand-set Muse account is the "hand_token" key.
+static int s_first_setup_forgets;
+static bool s_owner_forget_fails;
+#if CONFIG_MUSE_ENABLED
+static bool owner_change_forget(const char *why, bool keep_phone) {
+    (void)why; CHECK(keep_phone, "a first setup dropped the setting-up phone's bond"); s_first_setup_forgets++;
+    if (s_owner_forget_fails) return false;
+    int i = nvs_find("hand_token");
+    if (i >= 0) s_nvs[i].used = false;
+    return true;
+}
+#endif
+
+// on_provision's surroundings: the Wi-Fi join, the update, the restart and the
+// pairing status the phone gets.
+#define LED_STATE_WIFI_CONNECTING 0
+// No background join to wait out here (app.c's provision_gate_take()).
+static bool provision_gate_take(void) { return operation_gate_take(0, "BLE provision"); }
+#define MUSE_RESTART_SETUP 4
+typedef struct network_proxy_config network_proxy_config_t;
+static bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
+    (void)ssid; (void)password; (void)timeout_ms; return true;
+}
+static void ui_set_wifi(const char *ssid) { (void)ssid; }
+static bool wifi_mgr_network_open(const char *ssid) { (void)ssid; return true; }   // its own test: test_link_open_wifi_setup
+static void wifi_mgr_disconnect(void) {}
+static atomic_bool s_link_wifi_left;
+// The saved networks (app.c save_setup_wifi()): the network the setup joined is saved, and put back as it was if the
+// setup doesn't commit.
+struct wifi_known_list { bool had; char ssid[sizeof(s_nvs[0].value)], password[sizeof(s_nvs[0].value)]; };
+typedef struct wifi_known_list wifi_known_list_t;
+static wifi_known_list_t s_wifi_before;
+static void put_saved(const char *key, const char *value, bool had) {
+    if (had) nvs_put(key, value);
+    else if (nvs_find(key) >= 0) s_nvs[nvs_find(key)].used = false;
+}
+static bool save_setup_wifi(const char *ssid, const char *password, const network_proxy_config_t *proxy,
+                            wifi_known_list_t **before) {
+    (void)proxy;
+    int i = nvs_find("ssid"), j = nvs_find("password");
+    s_wifi_before.had = i >= 0;
+    snprintf(s_wifi_before.ssid, sizeof(s_wifi_before.ssid), "%s", i >= 0 ? s_nvs[i].value : "");
+    snprintf(s_wifi_before.password, sizeof(s_wifi_before.password), "%s", j >= 0 ? s_nvs[j].value : "");
+    *before = &s_wifi_before;
+    nvs_put("ssid", ssid);
+    nvs_put("password", password);
+    return true;
+}
+static void wifi_known_drop(wifi_known_list_t *list) { (void)list; }
+static void put_back_setup_wifi(wifi_known_list_t **before) {
+    if (*before) {
+        put_saved("ssid", (*before)->ssid, (*before)->had);
+        put_saved("password", (*before)->password, (*before)->had);
+    }
+    *before = NULL;
+}
+static void network_proxy_set_active(const network_proxy_config_t *proxy) { (void)proxy; }
+// An update the setup asked for starts here; it restarts the device before the commit.
+static bool start_wifi_join_ota_if_requested(const char *url, bool force, uint32_t session_generation,
+                                             wifi_known_list_t **before) {
+    (void)force; (void)session_generation; (void)before; return url && *url;
+}
+static int s_setup_restarts;
+static void muse_restart_soon_after(int why, int delay_ms) { (void)why; (void)delay_ms; s_setup_restarts++; }
+// No attestation verifier here, and no image waiting for its confirm.
+static bool noise_ctrl_attestation_supported(void) { return false; }
+static bool commit_pending_image(const char *reason) { (void)reason; return true; }
+static int s_auth_oks;
+static bool s_auth_ok_committed;   // the setup marker was stored when auth_ok went out
+static char s_pairing_failure[32];
+static void ble_server_send_pairing_status(const char *status, uint32_t session_generation) {
+    (void)session_generation;
+    if (strcmp(status, "auth_ok") == 0) {
+        s_auth_oks++;
+        s_auth_ok_committed = has("setup_complete");
+    } else if (strncmp(status, "error_", 6) == 0 || strcmp(status, "auth_failed") == 0) {
+        snprintf(s_pairing_failure, sizeof(s_pairing_failure), "%s", status);
+    }
+}
+static bool setup_wipe_to_clean(setup_reset_scope_t scope);
+static void setup_fail_for_session(const char *stage, const char *status, uint32_t session_generation) {
+    (void)stage;
+    CHECK(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI), "a failed setup's clean-up");
+    ble_server_send_pairing_status(status, session_generation);
+}
+// A power cut once the setup's tokens are stored: the next session check never returns.
+static jmp_buf s_power_cut;
+static bool s_cut_after_tokens;
+static bool require_provisioning_pairing_session(uint32_t session_generation) {
+    (void)session_generation;
+    if (s_cut_after_tokens && has("access_token")) longjmp(s_power_cut, 1);
+    return true;
+}
 static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false; }
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
 }
-#if MUSE_BUILD
-static void muse_settings_factory_reset(void) {}
-#endif
-
 #include "app_token_paths.inc"
 
 #if !MUSE_BUILD
@@ -426,7 +525,8 @@ static void reset_counters(void) {
     s_fetches = s_refreshes = s_mints = s_connects = 0;
     s_windows_opened = s_restarts = s_disconnects = s_finished_resets = 0;
     s_ble_disconnects = s_tasks_started = 0;
-    s_owner_forgets = s_owner_wipes = 0;
+    s_owner_forgets = s_owner_wipes = s_wifi_copy_forgets = s_passcode_forgets = 0;
+    s_first_setup_forgets = 0;
 }
 
 static void paired_device(void) {
@@ -533,7 +633,7 @@ static void revoked_refresh_unpairs_but_keeps_wifi(void) {
     // Re-pairing needs only the app: Wi-Fi is already there.
     s_ble_connected = true;
     CHECK(accept_pairing_credentials("access-new", "refresh-new", "user2"), "re-pair");
-    CHECK(complete_setup_and_stop_ble("provision", 0), "complete");
+    CHECK(complete_setup_and_stop_ble("provision", 7), "complete");
     CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"),
           "re-pair did not take");
     expect_wifi_kept("re-pair after revocation");
@@ -959,6 +1059,7 @@ static void explicit_unpairs_keep_wifi(void) {
     on_unpair();
     CHECK(s_disconnects == 1 && s_finished_resets == 1, "BLE unpair did not reset");
     CHECK(s_owner_forgets == 1, "BLE unpair kept the bonds and Muse settings");
+    CHECK(s_wifi_copy_forgets == 0, "BLE unpair forgot Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "BLE unpair kept the owner's apps and files");
     expect_pairing_gone("BLE unpair");
@@ -1043,6 +1144,7 @@ static void user_factory_reset_forgets_wifi(void) {
     on_button_long_press();
     CHECK(s_restarts == 1 && s_finished_resets == 1, "5 s hold did not reset");
     CHECK(s_owner_forgets == 1, "5 s hold kept the bonds and Muse settings");
+    CHECK(s_wifi_copy_forgets == 1, "5 s hold kept Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "5 s hold kept the owner's apps and files");
     expect_pairing_gone("5 s hold");
@@ -1109,14 +1211,30 @@ static void reboot_handles_each_state(void) {
     CHECK(!s_base_url[0], "endpoints restored without pairing");
 
     // An unpair cut short by power loss after erasing the credentials leaves
-    // only the marker: boot finishes the unpair, so pairing is possible again.
+    // only the marker: boot finishes the unpair as a reset does, so pairing is possible again: the owner's data
+    // recorded first, then their passcode, face, bonded phones and hand-set Muse server, and a restart if the avatar's
+    // files closed (before the avatar uses them).
     paired_device();
     CHECK(config_clear_pairing(), "fixture");
-    s_owner_wipes = 0;
+    s_owner_wipes = s_passcode_forgets = s_owner_forgets = s_restarts = 0;
+    s_restart_owed = true;
     boot();
     CHECK(!s_boot_setup_complete && !has("setup_complete"), "stuck paired without credentials");
     CHECK(s_owner_wipes == 1, "an unpair cut short kept the owner's apps and files");
+    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "an unpair cut short kept the owner's passcode or bonds");
+    CHECK(s_restarts == 1, "an unpair cut short left the avatar's files closed with no restart");
+    s_restart_owed = false;
     expect_wifi_kept("interrupted unpair");
+
+    // One whose wipe can't be recorded keeps the setup for the next boot: never unpaired with the owner's data left.
+    paired_device();
+    CHECK(config_clear_pairing(), "fixture");
+    s_wipe_unrecorded = true;
+    s_passcode_forgets = 0;
+    boot();
+    CHECK(s_boot_setup_complete && has("setup_complete") && s_passcode_forgets == 0,
+          "an unpair cut short finished with the owner data wipe unrecorded");
+    s_wipe_unrecorded = false;
 
     // A half-written pair (tokens, no Wi-Fi, no marker) is cleared.
     paired_device();
@@ -1132,17 +1250,89 @@ static void reboot_handles_each_state(void) {
     // Muse forgot its only network after pairing: unpair so it can pair again.
     paired_device();
     CHECK(config_erase_key("ssid"), "fixture");
-    s_owner_wipes = 0;
+    s_owner_wipes = s_passcode_forgets = 0;
     boot();
 #if WIFI_WITHOUT_PAIRING
     CHECK(!s_boot_setup_complete && !has("access_token") && !has("setup_complete"),
           "Muse without Wi-Fi stays stuck paired");
     CHECK(has("password") && has("wifi_others"), "unpair erased Wi-Fi keys");
     CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "unpaired without Wi-Fi, the owner's apps and files kept");
+    CHECK(s_passcode_forgets == 1, "unpaired without Wi-Fi, the owner's passcode kept");
 #else
     CHECK(s_boot_setup_complete && has("access_token"), "Link without saved Wi-Fi unpaired");
     CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");
 #endif
+}
+
+// A first Wi-Fi setup on a Muse build forgets the Muse account set by hand
+// before it stores anything, so neither a cut before its commit nor an update
+// it takes (both promoted to set up at boot) keeps that account beside it, and
+// auth_ok goes out only once the commit holds.
+static void unset_device_with_a_hand_set_account(void) {
+    memset(s_nvs, 0, sizeof(s_nvs));
+    nvs_put("hand_token", "theirs");
+    s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
+    s_fetch_vm_count = 1;
+    s_ble_connected = s_gate_busy = s_task_create_fails = false;
+    s_cut_after_tokens = s_owner_forget_fails = false;
+    s_nvs_fail_key = NULL;
+    s_auth_oks = s_setup_restarts = 0;
+    s_auth_ok_committed = false;
+    s_pairing_failure[0] = '\0';
+    reset_counters();
+}
+
+static void provision(const char *ota_url) {
+    on_provision("home", "wifi-secret", "access-new", "refresh-new", "user2", ota_url, false,
+                 NULL, "https://api.example", "noise.example", NULL, NULL, 7);
+}
+
+static void first_setup_never_keeps_a_hand_set_account(void) {
+    unset_device_with_a_hand_set_account();
+    provision(NULL);
+    CHECK(s_auth_oks == 1 && s_auth_ok_committed, "auth_ok before the commit");
+    CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"), "setup did not take");
+    CHECK(s_setup_restarts == PAIR_THEN_RESTART, "restart after pairing");
+    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "a first setup kept the hand-set account");
+
+    // A setup that takes an update stops with only Wi-Fi saved (the phone pairs again on the new image), the
+    // hand-set account already forgotten on a Muse build.
+    unset_device_with_a_hand_set_account();
+    provision("https://ota.example/fw.bin");
+    CHECK(!has("setup_complete") && !has("access_token") && s_auth_oks == 0, "update: setup committed");
+    boot();
+    CHECK(!s_boot_setup_complete, "update: boot took a setup the update never finished");
+    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "update: the hand-set account outlived the setup");
+
+    // Power lost once the tokens are stored, before the commit.
+    unset_device_with_a_hand_set_account();
+    s_cut_after_tokens = true;
+    if (!setjmp(s_power_cut)) {
+        provision(NULL);
+        CHECK(false, "no cut");
+    }
+    s_cut_after_tokens = false;
+    CHECK(!has("setup_complete") && s_auth_oks == 0, "cut: setup committed");
+    boot();
+    CHECK(s_boot_setup_complete, "cut: the stored setup not taken at boot");
+    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "cut: boot kept the hand-set account");
+
+#if CONFIG_MUSE_ENABLED
+    // The hand-set account can't be erased: the setup fails before storing anything.
+    unset_device_with_a_hand_set_account();
+    s_owner_forget_fails = true;
+    provision(NULL);
+    CHECK(s_auth_oks == 0 && !strcmp(s_pairing_failure, "error_storage"), "erase failed: %s", s_pairing_failure);
+    CHECK(!has("access_token") && !has("setup_complete") && has("hand_token"), "erase failed: setup stored");
+#endif
+
+    // The commit fails (its marker not stored): the failure goes out, never auth_ok first.
+    unset_device_with_a_hand_set_account();
+    s_nvs_fail_key = "setup_complete";
+    provision(NULL);
+    s_nvs_fail_key = NULL;
+    CHECK(s_auth_oks == 0 && !strcmp(s_pairing_failure, "error_storage"), "commit failed: %s", s_pairing_failure);
+    CHECK(!has("access_token") && !has("setup_complete"), "commit failed: setup kept");
 }
 
 static void revoked_mint_while_pairing_leaves_cleanup_to_setup_failure(void) {
@@ -1164,6 +1354,7 @@ int main(void) {
     (void)ble_server_full_shutdown;
     (void)muse_keep_vm_session;
     (void)noise_ctrl_is_running;
+    (void)muse_restart_soon_after;
     revoked_refresh_unpairs_but_keeps_wifi();
     revoked_mint_unpairs_but_keeps_wifi();
     refused_refresh_keeps_everything_and_backs_off();
@@ -1180,6 +1371,7 @@ int main(void) {
     device_key_follows_only_owner_resets();
     reboot_handles_each_state();
     revoked_mint_while_pairing_leaves_cleanup_to_setup_failure();
+    first_setup_never_keeps_a_hand_set_account();
     puts("token refusal harness: PASS");
     return 0;
 }

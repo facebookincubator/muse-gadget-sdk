@@ -21,9 +21,13 @@
 #include <stdint.h>
 
 #include "mg_config.h"
+#include "mgcommands.h"
 #include "sbc.h"
 #if MG_WITH_LC3
 #include "lc3.h"
+#endif
+#if MG_WITH_OPUS
+#include "mg_opus.h"
 #endif
 
 /*
@@ -33,11 +37,13 @@
  *   LC3:           10 ms frames at 16 or 24 kHz, MG_LC3_DEFAULT_FRAME_BYTES
  *                  (40: 32 kb/s) by default, 16 to MG_CODEC_LC3_MAX_KBPS kb/s
  *                  (frame bytes = kb/s * 10 ms / 8)
+ *   Opus:          CELT-only packets, 16 kHz, 20 ms, 16 kb/s CBR: 40 bytes
+ *                  each (mg_opus.h), one per notification
  */
 
 #define MG_CODEC_RATE 16000
 #define MG_CODEC_RATE_HIGH 24000          /* LC3 only */
-#define MG_CODEC_MAX_FRAME_SAMPLES 240    /* 10 ms at 24 kHz */
+#define MG_CODEC_MAX_FRAME_SAMPLES 320    /* 20 ms at 16 kHz (Opus); LC3's longest is 10 ms at 24 kHz, 240 */
 #define MG_CODEC_MAX_FRAME_BYTES 128
 #define MG_CODEC_LC3_MIN_KBPS 16          /* 20 B frames */
 #define MG_CODEC_LC3_MAX_KBPS 96          /* 120 B frames */
@@ -89,6 +95,9 @@ typedef struct {
             LC3_ENCODER_MEM_T(10000, 24000) mem;   /* 16 or 24 kHz */
         } lc3;
 #endif
+#if MG_WITH_OPUS
+        mg_opus_enc_t opus;
+#endif
     } u;
 } mg_encoder_t;
 
@@ -106,8 +115,10 @@ size_t mg_encoder_feed(mg_encoder_t *e, const int16_t *pcm, size_t n, uint8_t *o
 /* Pads what's pending with silence into one last frame; returns its bytes (0 if none). */
 size_t mg_encoder_flush(mg_encoder_t *e, uint8_t *out, size_t cap);
 
-/* Whole frames that fit one notification payload of `payload` bytes (0 if none does). */
+/* Whole frames for one notification payload of `payload` bytes (0 if none fits): as many as fit, but
+ * Opus packets one per notification (mgcommands.h, audio_opus). */
 static inline size_t mg_codec_frames_per_chunk(const mg_audio_format_t *fmt, size_t payload)
 {
-    return fmt->frame_bytes ? payload / fmt->frame_bytes : 0;
+    size_t n = fmt->frame_bytes ? payload / fmt->frame_bytes : 0;
+    return fmt->type == mg_data_type_audio_opus && n > 1 ? 1 : n;
 }

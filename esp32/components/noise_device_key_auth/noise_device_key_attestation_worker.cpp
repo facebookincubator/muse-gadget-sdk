@@ -122,7 +122,7 @@ void attestation_task(void *arg) {
         while (xTimerPendFunctionCall(reap_abandoned, job, 0, pdMS_TO_TICKS(100)) != pdPASS) {
         }
     }
-    // Deleted by the caller, or by reap_abandoned().
+    // Deleted by the caller or reap_abandoned(); IDF frees it only once off every core (idf_additions.c).
     vTaskSuspend(nullptr);
 }
 

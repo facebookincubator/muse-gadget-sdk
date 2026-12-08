@@ -58,7 +58,7 @@ static const char *TAG = "t";
 #define LED_STATE_ERROR 1
 #define CONFIRM_TO_IDLE 0
 static char stored_api[256], stored_noise[256];
-static bool journal_open, rolled_back, wiped, rollback_fails;
+static bool journal_open, rolled_back, wiped, rollback_fails, wipe_unrecorded;
 /* Why the Wi-Fi join failed (wifi_mgr.h), until something joins again. */
 static const char *join_failure = "";
 static const char *wifi_mgr_last_join_failure(void) { return join_failure; }
@@ -106,7 +106,7 @@ static bool owner_data_forget_making_room(const char *why, bool forget_wifi, boo
     (void)why; (void)forget_wifi; (void)locks_held;
     owner_wipes++;
     owner_wipe_before_erase = !wiped;
-    return true;
+    return !wipe_unrecorded;
 }
 static bool passcode_forget(const char *why) { (void)why; assert(wiped); passcode_forgets++; return true; }
 static bool forget_owner_links(void) { assert(wiped); owner_links++; return true; }
@@ -139,7 +139,7 @@ static void new_setup_live(void) {
     vm_api_set_base_url(stored_api);
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
-    rolled_back = wiped = rollback_fails = owner_wipe_before_erase = false;
+    rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
     owner_wipes = passcode_forgets = owner_links = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
@@ -165,6 +165,13 @@ int main(void) {
         setup_fail_for_session(stages[i], "auth_failed", 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
         assert(owner_wipes == 1 && owner_wipe_before_erase && passcode_forgets == 1 && owner_links == 1);
+        /* ...and one whose wipe can't be recorded keeps the pairing (its journal open for the next boot), never an
+         * unpaired gadget with the last owner's things left. */
+        new_setup_live();
+        journal_open = true;
+        rollback_fails = wipe_unrecorded = true;
+        setup_fail_for_session(stages[i], "auth_failed", 1);
+        assert(!wiped && stored_api[0] && journal_open && passcode_forgets == 0 && owner_links == 0);
 #endif
         /* A first setup: wiped, and the defaults in RAM. */
         new_setup_live();

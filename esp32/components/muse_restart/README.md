@@ -25,7 +25,12 @@ boot's reset reason can be trusted: a watchdog reset is a real one.
   complement, so a power-on's leftovers never pass), tells ESP-Iris the
   restart is planned on the ESP-Mosaico, then restarts. A reboot out of a
   failure (a stuck panel, a BLE stack that won't stop) stays a plain
-  `esp_restart()`, so a loop of them still counts as one.
+  `esp_restart()`, so a loop of them still counts as one. The one marked
+  failure restart is the link stall (`MUSE_RESTART_LINK_STALL`, a BLE host
+  whose ATT path died, `components/muse_gadget_ble/README.md`): its marker
+  is how the next boot carries on its own backoff (each link-stall restart
+  in a row doubles the uptime the next one needs, 20 minutes up to 4 hours),
+  which bounds a loop of them.
 - It runs on its caller's stack (the pre step, a log line and the shutdown
   handlers: about 2.8 KB on the S3), so only a task sized for it
   (`MUSE_RESTART_TASK_STACK`) calls it. Every other caller (a timer callback,
