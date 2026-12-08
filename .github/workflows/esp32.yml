@@ -283,6 +283,9 @@ jobs:
           - board: muse-lilygo-s3-amoled-175
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-s3-amoled-175"
+          - board: muse-lilygo-t-embed-cc1101
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101"
           - board: muse-waveshare-s3-146
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-146"
