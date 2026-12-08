@@ -106,7 +106,12 @@ static const char *PLAY_TAG = "mg.play";   /* on the Nordic UART mirror (tag pre
 #else
 #define WORKER_STACK 6144
 #endif
+#if MG_WITH_OPUS
+/* Opus decodes on the player with its scratch arrays on its stack (mg_opus.h), which goes in PSRAM. */
+#define PLAYER_STACK (4096 + MG_OPUS_DECODE_STACK)
+#else
 #define PLAYER_STACK 4096
+#endif
 #define PLAY_CHUNK (MG_PLAY_OUT_RATE * (MG_PLAY_CHUNK_US / 1000) / 1000)   /* 10 ms at 16 kHz: what the player writes at a time */
 #define PLAY_TAIL_CHUNKS 5                /* silence after a stream, so the DMA holds no stale audio */
 #define PLAY_FLUSH_FADE (MG_PLAY_OUT_RATE / 200)   /* a flush fades the FIFO's first 5 ms out, then silence */
@@ -5267,7 +5272,10 @@ static void worker(void *arg)
 
 static const char *codec_name(uint8_t codec)
 {
-    return codec == mg_data_type_audio_sbc ? "sbc" : codec == mg_data_type_audio_lc3 ? "lc3" : "pcm";
+    return codec == mg_data_type_audio_sbc    ? "sbc"
+           : codec == mg_data_type_audio_lc3  ? "lc3"
+           : codec == mg_data_type_audio_opus ? "opus"
+                                              : "pcm";
 }
 
 /* One line per stream, on the Nordic UART mirror: what a client can check playback by. */
@@ -5775,15 +5783,20 @@ static bool queue_wipe_mark(uint32_t to)
     return err == ESP_OK;
 }
 
+/* Only NVS saying there's no mark means none: one it couldn't read is the whole partition owed. */
 static uint32_t queue_wipe_marked(void)
 {
     nvs_handle_t h;
     uint32_t to = 0;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u32(h, NVS_QUEUE_WIPE, &to);
+    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_u32(h, NVS_QUEUE_WIPE, &to);
         nvs_close(h);
     }
-    return to;
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return 0;
+    }
+    return err == ESP_OK ? to : UINT32_MAX;
 }
 
 #if CONFIG_MUSE_GADGET_BLE_QUEUE
@@ -6270,7 +6283,15 @@ void mg_ble_init(const mg_ble_platform_t *platform)
         return;
     }
     /* Above the voice loop (6), so the speaker isn't starved while it encodes. */
-    if (speaker && muse_task_create(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player, tskNO_AFFINITY) != pdPASS) {
+#if MG_WITH_OPUS
+    /* The player never maps flash (muse_stack.h), so its larger stack can be in PSRAM on any board. */
+    bool player_made = speaker && (xTaskCreatePinnedToCoreWithCaps(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player,
+                                                                   tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ||
+                                   muse_task_create(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player, tskNO_AFFINITY) == pdPASS);
+#else
+    bool player_made = speaker && muse_task_create(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player, tskNO_AFFINITY) == pdPASS;
+#endif
+    if (speaker && !player_made) {
         ESP_LOGE(TAG, "no memory for the player");
         /* No speaker after all. Not a second mg_proto_init(): that wiped the state the first one allocated (the
          * credentials session and its blocks) while the worker already ran on it. */
@@ -6280,8 +6301,8 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     }
     s_ready = true;
     muse_boot_mark("mg_ready");   /* request_status answered from here (before the first connectable advert) */
-    ESP_LOGI(TAG, "musegadgets BLE ready: %s%s, queue %s, playback %s, video %s, session %s", "SBC",
-             MG_WITH_LC3 ? "+LC3" : "", s_have_queue ? "on" : "off", s_player ? "on" : "off",
+    ESP_LOGI(TAG, "musegadgets BLE ready: %s%s%s, queue %s, playback %s, video %s, session %s", "SBC",
+             MG_WITH_LC3 ? "+LC3" : "", MG_WITH_OPUS ? "+Opus" : "", s_have_queue ? "on" : "off", s_player ? "on" : "off",
              s_vstream.buf ? "on" : "off", mg_proto_session_offered(&s_proto) ? "on" : "off");
     if (s_platform.refresh_advertising) {
         s_platform.refresh_advertising();

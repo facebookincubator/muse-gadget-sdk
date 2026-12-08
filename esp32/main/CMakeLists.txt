@@ -72,7 +72,6 @@ set(GADGET_REQUIRES
     esp_event
     esp_netif
     esp_http_client
-    esp_https_ota
     app_update
     bootloader_support   # otadata entries (commit_pending_image)
     esp_app_format

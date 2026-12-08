@@ -61,7 +61,8 @@ class HandSetTokenIsSetUp(unittest.TestCase):
                 p = stage / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('#include "muse_ptt_ui_fakes.h"\n')
-            (stage / "sdkconfig.h").write_text("#define CONFIG_MUSE_DEFAULT_VOLUME 20\n")
+            (stage / "sdkconfig.h").write_text("#define CONFIG_MUSE_DEFAULT_VOLUME 20\n#define CONFIG_MUSE_WAKEWORD_ENABLE 1\n"
+                                               "#define CONFIG_MUSE_PHOTO_NOTES 1\n")
             (stage / "glue_set_up.inc").write_text(function(glue, "static bool set_up_or_unreadable(void) {"))
             (stage / "glue_token_observer.inc").write_text(function(glue, "static void hand_token_changed(bool stored) {"))
             obj = stage / "glue.o"

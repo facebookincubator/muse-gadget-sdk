@@ -1774,17 +1774,27 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
 
 ## Codecs
 
-| | SBC (default) | LC3 |
-|---|---|---|
-| Frames | 16 kHz mono, 16 blocks, 8 subbands, loudness, bitpool 26: 60 B per 8 ms | 16 kHz mono, 10 ms, 40 B |
-| Bit rate | 60 kb/s | 32 kb/s |
-| Encoder, Xtensa (S3) | 2.6 MIPS | 7.5 MIPS |
-| Encoder, RISC-V without FPU (C6, C5) | 2.0 MIPS | 85 MIPS |
-| Flash | 3.7 KB | 35 KB |
-| Offered | always | `CONFIG_MUSE_GADGET_BLE_LC3`, on by default on the S3 and ESP32 |
+| | SBC (default) | LC3 | Opus |
+|---|---|---|---|
+| Frames | 16 kHz mono, 16 blocks, 8 subbands, loudness, bitpool 26: 60 B per 8 ms | 16 kHz mono, 10 ms, 40 B | CELT-only, 16 kHz mono, 20 ms, 40 B (TOC `0xB8`) |
+| Bit rate | 60 kb/s | 32 kb/s | 16 kb/s CBR, complexity 5 |
+| Encoder, Xtensa (S3) | 2.6 MIPS | 7.5 MIPS | 4.7 ms per 20 ms frame on the 1.75C (about 56 MHz of a 240 MHz core); decoding 1.7 ms |
+| Encoder, RISC-V without FPU (C6, C5) | 2.0 MIPS | 85 MIPS | not measured |
+| Flash | 3.7 KB | 35 KB | 79 KB with the decoder (libopus's CELT layer, fixed point) |
+| Offered | always | `CONFIG_MUSE_GADGET_BLE_LC3`, on by default on the S3 and ESP32 | `CONFIG_MUSE_GADGET_BLE_OPUS`, off by default; on in the Waveshare 1.75C's gadget overlay |
 
 Each notification carries whole frames: as many as fit in ATT_MTU - 3, one
-per notification at the minimum MTU of 100, four at 247. The loop sends what each 20 ms of audio produced, so latency stays under
+per notification at the minimum MTU of 100, four at 247; Opus packets go one
+per notification (`mgcommands.h`, audio_opus).
+
+Opus (`mg_opus.h`): CELT-only packets any Opus decoder plays, from the CELT
+layer of xiph.org's libopus 1.6.1 (`components/libopus` fetches the release
+at build time, checks its SHA-256 and builds only its CELT files). It plays back too (CELT-only mono one-frame packets of
+the stream's frame size). Its encoder needs about 18.5 KB of the voice task's
+stack and its decoder about 10 KB of the player's, so builds with it give
+both 20 KB and 12 KB more, in PSRAM (`MG_VOICE_ENCODER_STACK` in
+`include/mg_voice.h`), and 15 KB of states in PSRAM. `>opus.bench` on the
+USB console times both on a board, with those stacks (`include/mg_opus_bench.h`). The loop sends what each 20 ms of audio produced, so latency stays under
 about 30 ms plus the link.
 
 ## Offline clips

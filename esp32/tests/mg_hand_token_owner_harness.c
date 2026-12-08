@@ -34,7 +34,7 @@ bool glue_settings_start(void);
 void glue_token_observer(void);
 bool glue_token_set(const char *token);
 bool glue_token_part(const char *part);
-bool glue_forget_server(void);
+bool glue_forget_owner(void);
 void glue_token_unreadable(bool on);
 void glue_token_stored(const char *token);
 
@@ -249,10 +249,11 @@ int main(void)
     changes = setup_changes;
     CHECK(glue_token_set("") && !s_set_up && set_up_refreshes == refreshes + 1 && setup_changes == changes);
     owner_commands(false, "hand-set token cleared");
-    /* Set again, then a reset, an unpair or a first Link setup forgets it (muse_settings_forget_server). */
+    /* Set again, then a reset, an unpair or a first Link setup forgets it (owner_data's erase, then
+     * muse_settings_forget_owner). */
     CHECK(glue_token_set("tok-3") && s_set_up);
     owner_commands(true, "hand-set token again");
-    CHECK(glue_forget_server() && !s_set_up);
+    CHECK(glue_forget_owner() && !s_set_up);
     owner_commands(false, "hand-set token forgotten by a reset");
     /* A token the store can't read counts as one (fail closed). */
     glue_token_unreadable(true);
@@ -262,7 +263,7 @@ int main(void)
     glue_token_unreadable(false);
 
     /* A client proven with Link's key, then a sealed clear: the key goes (the board's clear) and the reset forgets
-     * the hand-set token through muse_settings_forget_server. Set up reads unset, and the connection keeps its proof
+     * the hand-set token (owner_data's erase, then muse_settings_forget_owner). Set up reads unset, and the connection keeps its proof
      * (and the nonces its sealed answer uses): mg_proto_proof_reset, the only way here to the session's reset,
      * isn't called. */
     memset(proof_k, 0x33, sizeof(proof_k));
@@ -274,7 +275,7 @@ int main(void)
     have_key = false;
     refreshes = set_up_refreshes;
     changes = setup_changes;
-    CHECK(glue_forget_server());
+    CHECK(glue_forget_owner());
     CHECK(set_up_refreshes == refreshes + 1 && setup_changes == changes && !s_set_up && !glue_set_up());
     CHECK(mg_proto_proof_matched(&s_proto));
     uint8_t cn[MG_TOKEN_PROOF_NONCE_LEN], dn[MG_TOKEN_PROOF_NONCE_LEN];

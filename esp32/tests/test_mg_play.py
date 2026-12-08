@@ -30,11 +30,12 @@ from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run  # noq
 
 class MgPlayTest(unittest.TestCase):
     def test_playback_core(self) -> None:
-        for lc3 in (False, True):
-            with self.subTest(lc3=lc3):
-                srcs, defs, incs = codec_build(lc3)
+        for lc3, opus in ((False, False), (True, False), (True, True)):
+            with self.subTest(lc3=lc3, opus=opus):
+                srcs, defs, incs = codec_build(lc3, opus=opus)
                 out = compile_and_run(
-                    self, [ROOT / "tests/mg_play_harness.c", MG / "mg_play.c", MG / "mg_resample.c"], defs,
+                    self, [ROOT / "tests/mg_play_harness.c", MG / "mg_play.c", MG / "mg_resample.c",
+                           *([MG / "mg_opus.c"] if opus else [])], defs,
                     [MG, PROTOCOLS, *incs], vendor=srcs)
                 self.assertIn("PASS mg_play", out)
                 self.assertIn("resample reset: the tables kept, output as a fresh one's; none after a failed open", out)
@@ -42,6 +43,10 @@ class MgPlayTest(unittest.TestCase):
                 if lc3:
                     self.assertIn("live start within its credit: depth 70 ms, output 30 ms, start 70 ms: playing at 40 ms held",
                                   out)
+                if opus:
+                    self.assertIn("Opus: 50 packets decoded", out)
+                    self.assertRegex(out, r"Opus concealment: 160 \+ 160 \+ 160 samples \(level [\d.]+\), 160 kept, 480 at the next packet")
+                    self.assertIn("Opus with a SILK packet: written 1 0 1, 40 bytes dropped, 120 received", out)
 
     def test_flush_resyncs_the_decoder(self) -> None:
         # A flush (a gadget once garbled its reply after a barge-in without this) drops
@@ -50,14 +55,16 @@ class MgPlayTest(unittest.TestCase):
         # the player's pop in flight); the next reply decodes bit-identical to a fresh decoder's, and a decoder
         # left with the old state is caught. On SBC, PCM and LC3 at 16 and 24 kHz, with liblc3 and with the
         # fixed-point lc3fx the C6 and the ESP-Mosaico build.
-        for lc3, fixed in ((False, False), (True, False), (True, True)):
-            with self.subTest(lc3=lc3, fixed=fixed):
-                srcs, defs, incs = codec_build(lc3, fixed)
+        for lc3, fixed, opus in ((False, False, False), (True, False, False), (True, True, False), (True, False, True)):
+            with self.subTest(lc3=lc3, fixed=fixed, opus=opus):
+                srcs, defs, incs = codec_build(lc3, fixed, opus=opus)
                 out = compile_and_run(
-                    self, [ROOT / "tests/mg_play_harness.c", MG / "mg_play.c", MG / "mg_resample.c"], defs,
+                    self, [ROOT / "tests/mg_play_harness.c", MG / "mg_play.c", MG / "mg_resample.c",
+                           *([MG / "mg_opus.c"] if opus else [])], defs,
                     [MG, PROTOCOLS, *incs], vendor=srcs, args=["resync"])
                 self.assertIn("PASS mg_play resync", out)
-                names = ["SBC 16 kHz", "PCM 8 kHz"] + (["LC3 16 kHz", "LC3 24 kHz"] if lc3 else [])
+                names = (["SBC 16 kHz", "PCM 8 kHz"] + (["LC3 16 kHz", "LC3 24 kHz"] if lc3 else [])
+                         + (["Opus 16 kHz"] if opus else []))
                 for name in names:
                     self.assertRegex(out, r"flush resync %s: next reply bit-identical to a fresh decoder's "
                                           r"\(\d+ samples\); without the reset it differs" % name)

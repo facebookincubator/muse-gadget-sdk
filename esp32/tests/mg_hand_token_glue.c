@@ -40,7 +40,15 @@ bool glue_settings_start(void) { return muse_settings_init() == ESP_OK; }
 void glue_token_observer(void) { muse_settings_set_token_observer(hand_token_changed); }   /* as mg_glue_start */
 bool glue_token_set(const char *token) { return muse_settings_set_hatch_token(token, false) == ESP_OK; }
 bool glue_token_part(const char *part) { return muse_settings_set_hatch_token(part, true) == ESP_OK; }
-bool glue_forget_server(void) { return muse_settings_forget_server(); }
+/* An owner change: main/owner_data.c erases the hand-set records (muse_owner_keys.h), then the live copies go. */
+bool glue_forget_owner(void)
+{
+    (void)nvs_erase_key(1, MUSE_SETTINGS_KEY_HOST);
+    (void)nvs_erase_key(1, MUSE_SETTINGS_KEY_VM);
+    (void)nvs_erase_key(1, MUSE_SETTINGS_KEY_TOKEN);
+    muse_settings_forget_owner();
+    return true;
+}
 void glue_token_unreadable(bool on) { token_err = on ? ESP_FAIL : 0; }
 /* A token in the store before muse_settings_init (a SAFE boot never runs it). */
 void glue_token_stored(const char *token) { assert(nvs_set_str(1, "token", token) == ESP_OK); }

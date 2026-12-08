@@ -18,7 +18,10 @@
 // reset_setup_checked and restart_after_setup_reset, extracted verbatim by
 // test_gadget_clear.py into app_clear.inc) against fakes: the erase, the
 // answer to the phone, the restart and a fake clock that only vTaskDelay
-// moves. Each fake notes what ran and when.
+// moves. Each fake notes what ran and when. Built with REAL_RESET, the reset
+// itself is app.c's too (reset_setup_with_gate_held and forget_owner_links,
+// app_reset.inc), its storage faked: the hand-set Muse token's erase decides
+// the answer.
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -47,7 +50,7 @@ typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_SETUP } muse_restart_why_t;
 
 #include "app_clear_defines.inc"
 
-enum { ERASE, ANSWER_ERASED, ANSWER_NOT_ERASED, RESTART };
+enum { ERASE, ANSWER_ERASED, ANSWER_NOT_ERASED, RESTART, TOKEN_FORGET };
 static struct { int what; int64_t at; } s_events[64];
 static int s_count;
 static int64_t s_now;          // the fake clock, in us
@@ -82,12 +85,40 @@ static bool operation_gate_take(TickType_t wait, const char *source) {
 }
 static void operation_gate_give(void) {}
 
+#if REAL_RESET
+#define CONFIG_MUSE_ENABLED 1
+static bool s_token_forget_ok = true;
+typedef enum { LED_STATE_ERROR = 1 } led_state_t;
+static void setup_stage_set(const char *stage) { (void)stage; }
+static bool owner_data_forget_making_room(const char *source, bool forget_wifi, bool locks_held) {
+    (void)source;
+    (void)forget_wifi;
+    (void)locks_held;
+    note(TOKEN_FORGET);   /* the hand-set Muse token's record goes with the owner's data (owner_data_forget()) */
+    return s_token_forget_ok;
+}
+static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
+    (void)scope;
+    note(ERASE);
+    return s_erase_ok;
+}
+static bool passcode_forget(const char *why) { (void)why; return true; }
+static bool ble_server_forget_bonds(void) { return true; }
+static void muse_settings_forget_owner(void) {}
+static void ui_set_status(const char *status) { (void)status; }
+static void led_status_set_state(led_state_t state) { (void)state; }
+static void ble_server_send_status(const char *status) { (void)status; }
+static void finish_setup_reset_with_gate_held(void) {}
+static void muse_settings_factory_reset(void) {}
+#include "app_reset.inc"
+#else
 static bool reset_setup_with_gate_held(const char *source, setup_reset_scope_t scope) {
     (void)source;
     (void)scope;
     note(ERASE);
     return s_erase_ok;
 }
+#endif
 static void mg_glue_settings_reset(void) {}
 
 // The device session: the answer is owed from when it's given until it's out.
@@ -168,11 +199,31 @@ static void restart_is_bounded(void) {
     CHECK(waited <= (int64_t)CLEAR_ANSWER_WAIT_MS * 1000 + s_longest);
 }
 
+#if REAL_RESET
+// Through app.c's own reset: the owner's data, the hand-set Muse token's record with it, is wiped before the
+// pairing's erase, and the clear answers [1] after both and restarts once that is out; that wipe failing, the clear
+// answers [0], nothing is erased and nothing restarts.
+static void hand_set_token_decides(void) {
+    s_token_forget_ok = true;
+    run(true, 1000);
+    CHECK(s_count == 4 && s_events[0].what == TOKEN_FORGET && s_events[1].what == ERASE);
+    CHECK(s_events[2].what == ANSWER_ERASED && s_events[3].what == RESTART && s_events[3].at >= s_answered_at + 1000);
+    s_token_forget_ok = false;
+    run(true, 1000);
+    CHECK(s_count == 2 && s_events[0].what == TOKEN_FORGET && s_events[1].what == ANSWER_NOT_ERASED);
+    CHECK(count(ERASE) == 0 && count(RESTART) == 0);
+    s_token_forget_ok = true;
+}
+#endif
+
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); } cases[] = {
         {"answer", answer_is_the_erase_result},
         {"restart", restart_follows_the_answer_out},
         {"bounded", restart_is_bounded},
+#if REAL_RESET
+        {"hand_set_token", hand_set_token_decides},
+#endif
     };
     CHECK(argc == 2);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

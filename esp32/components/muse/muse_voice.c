@@ -61,6 +61,8 @@
 #include "mg_voice.h"
 #include "mgcommands.h"
 #include "muse_link.h"   /* set up for the no-route caption */
+#else
+#define MG_VOICE_ENCODER_STACK 0   /* no musegadgets BLE capture, so no codec of its own on the voice task */
 #endif
 
 
@@ -2976,9 +2978,10 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
         muse_state_set_caption("Audio didn't start");
         return ESP_FAIL;
     }
-    /* Stack in PSRAM if there is any (this task never writes flash) to spare internal RAM for Wi-Fi/BLE. */
-    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144, NULL, 6, &s_voice_task, MUSE_AUDIO_CORE,
-                                        MUSE_BIG_CAPS) != pdPASS) {
+    /* Stack in PSRAM if there is any (this task never writes flash) to spare internal RAM for Wi-Fi/BLE;
+     * a musegadgets BLE build with Opus adds its encoder's (mg_voice.h). */
+    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144 + MG_VOICE_ENCODER_STACK, NULL, 6, &s_voice_task,
+                                        MUSE_AUDIO_CORE, MUSE_BIG_CAPS) != pdPASS) {
         /* Without the task nothing would ever rest the codecs, which
          * muse_audio_init() left open: on the Watcher that's ~33 mA. */
         muse_audio_power(false);

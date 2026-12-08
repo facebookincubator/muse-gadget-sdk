@@ -101,7 +101,7 @@ esp_err_t muse_settings_set_theme(muse_theme_mode_t mode);
 /* A second listener, called after the first (the BLE client's setting reports). */
 void muse_settings_set_observer(muse_setting_cb_t cb);
 /* Called on the writer's task each time the hand-set token is written or erased
- * (muse_settings_set_hatch_token, muse_settings_forget_server), whether or not
+ * (muse_settings_set_hatch_token, muse_settings_forget_owner), whether or not
  * the store took it: the musegadgets glue reads set up again, so a gadget with
  * only a hand-set token is set up there too. stored: a token was stored or
  * replaced, or a write may have been half taken (a new owner's token: proofs
@@ -192,17 +192,14 @@ bool muse_settings_haptics(void);
 void muse_settings_set_haptics(bool on);
 /* Developer mode: off by default;
  * five taps on About's card turn it on, the switch at the top of the
- * Developer page turns it off. Persisted; a factory reset clears it. Only
+ * Developer page turns it off. Persisted; an owner change clears it. Only
  * then does Settings show the Developer row. */
 bool muse_settings_developer(void);
 void muse_settings_set_developer(bool on);
-/* A factory reset (Link's setup reset, before its restart): what a reset
- * clears of these settings (Developer mode). Works before muse_settings_init
- * too (SAFE mode never starts Muse). */
-void muse_settings_factory_reset(void);
-/* An unpair or reset: the Muse server, VM and device token set by hand back
- * to their defaults, in storage and here. False: storage didn't take the erase. */
-bool muse_settings_forget_server(void);
+/* An owner change (an unpair, a reset, a new owner's setup): the live copies of the Muse server, VM and device token
+ * set by hand and Developer mode back to their defaults. Their NVS records went before the pairing's erase, on every
+ * image (main/owner_data.c, muse_owner_keys.h). Works before muse_settings_init too (SAFE mode never starts Muse). */
+void muse_settings_forget_owner(void);
 void muse_settings_set_text_size(int size);
 void muse_settings_set_wifi_on(bool on);
 void muse_settings_set_ble_on(bool on);

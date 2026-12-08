@@ -40,10 +40,16 @@ if(attestation_component)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC NOISE_DEVICE_KEY_ATTESTATION=1)
 endif()
 
-# Time floor: the build time less a day for build-host clock skew. CMake takes
-# SOURCE_DATE_EPOCH when it is set, for reproducible builds.
+# Time floor: the build time less a day for build-host clock skew, never below
+# this source's own minimum (2026-12-01 UTC), so SOURCE_DATE_EPOCH=0 or a build
+# host clock in the past can't lower it. CMake takes SOURCE_DATE_EPOCH when it
+# is set, for reproducible builds.
+set(noise_device_key_min_floor 1796083200)
 string(TIMESTAMP noise_device_key_build_time "%s" UTC)
 math(EXPR noise_device_key_build_time_floor "${noise_device_key_build_time} - 86400")
+if(noise_device_key_build_time_floor LESS noise_device_key_min_floor)
+    set(noise_device_key_build_time_floor ${noise_device_key_min_floor})
+endif()
 set_source_files_properties("noise_device_key_time.c" PROPERTIES
     COMPILE_DEFINITIONS "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=${noise_device_key_build_time_floor}ULL")
 

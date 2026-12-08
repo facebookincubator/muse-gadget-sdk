@@ -357,18 +357,29 @@ static bool owner_change_forget(const char *why, bool keep_phone) {
     restart_owed = restart_owed || files_close;
     return !owner_forget_fails;
 }
-static bool owner_data_restart_owed(void) { return restart_owed; }
-#define MUSE_RESTART_SETUP 4
-#define SETUP_RESTART_DELAY_MS 500
-static void stack_monitor_record(void *state) { (void)state; }
-static void muse_restart_soon_after(int why, int delay_ms) {
-    assert(why == MUSE_RESTART_SETUP && delay_ms == SETUP_RESTART_DELAY_MS);
-    record("restart");
-}
-static void owner_wipe_retire(void) { if (s_owner_wipe_retire) { s_owner_wipe_retire = false; config_erase_key(OWNER_WIPE_KEY); } }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
 static int owner_wipes;
 static bool owner_data_forget(const char *why) { (void)why; owner_wipes++; return true; }
+/* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
+ * then the pairing's erase. */
+static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
+    (void)forget_wifi;
+    return owner_data_forget(why) && erase_pairing();
+}
+/* An owner change that closed the avatar's files until the next boot (owner_data.h): the gadget restarts. */
+static int restarts, restart_events;
+static bool owner_data_restart_owed(void) { return restart_owed; }
+static void restart_after_setup_reset(void) { restarts++; restart_events = nevents; }
+#ifndef pdMS_TO_TICKS
+#define pdMS_TO_TICKS(ms) (ms)
+#endif
+static void vTaskDelay(unsigned ticks) { (void)ticks; }
+/* app.c's own owner_wipe_retire() and its replay flag; the passcode store's save is never pending here. */
+static bool s_owner_wipe_replayed;
+static bool muse_passcode_store_clean(void) { return true; }
+static void owner_wipe_retire(void) {
+@RETIRE@
+}
 
 @COMMIT@
 
@@ -399,6 +410,7 @@ static void reset(void) {
     stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owner_wipes = 0;
     owner_forget_fails = false;
     files_close = restart_owed = false;
+    restarts = restart_events = 0;
     tokens_held = false;
     s_consumed_session = 0;   /* a fresh boot */
 }
@@ -453,7 +465,7 @@ int main(void) {
     files_close = true;
     assert(provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
                                                "https://api", "noise.example", &first_binding, 9));
-    assert(nevents == 2 && !strcmp(events[0], "auth_ok+committed") && !strcmp(events[1], "restart+committed"));
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
     /* Their erase failed: the setup fails and leaves nothing. */
     reset();
     owner_forget_fails = true;
@@ -547,6 +559,29 @@ int main(void) {
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && owner_forgets == 1);
     assert(get(OWNER_WIPE_KEY) && !strcmp(get(OWNER_WIPE_KEY), "1"));
     owner_forget_fails = false;
+    /* The owner change closed the avatar's files until the next boot: the gadget restarts once auth_ok is out, its
+     * operation gate kept until then (true); without that, it runs on. */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    restart_owed = true;
+    assert(provision_gate(10));
+    assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10));
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    set_up_first(LINK_WIFI_OPTIONAL);
+    assert(provision_gate(10));
+    assert(!provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10));
+    assert(restarts == 0);
+    /* A boot's replay of a cut-short owner change that closed the files: the restart comes once its mark is retired,
+     * never while the cleanup still fails (it would restart in a loop). */
+    reset();
+    restart_owed = s_owner_wipe_replayed = true;
+    config_set_str(OWNER_WIPE_KEY, "1");
+    s_owner_wipe_retire = false;
+    owner_wipe_retire();   /* the cleanup failed: nothing to retire */
+    assert(get(OWNER_WIPE_KEY) && restarts == 0);
+    s_owner_wipe_retire = true;
+    owner_wipe_retire();
+    assert(!get(OWNER_WIPE_KEY) && restarts == 1);
+    s_owner_wipe_replayed = restart_owed = false;
     /* No username this time: the old one doesn't linger. */
     set_up_first(LINK_WIFI_OPTIONAL);
     run2();
@@ -1410,7 +1445,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         endpoints = ("static void vm_api_set_base_url(const char *url) { (void)url; }\n"
                      "static void noise_ctrl_set_host(const char *host) { (void)host; }\n"
                      + save_signature + " {" + _function_body(app, save_signature) + "}\n")
-        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    bool have_key",
+        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    config_key_lookup_t key",
                               '    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')
         gate = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // A set-up gadget being set up again",
                         "#if CONFIG_MUSE_GADGET_BLE_STANDALONE\n    // wifi \"none\"")
@@ -1420,6 +1455,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         source = (TOKEN_ONLY.replace("static bool provision_token_only_with_gate_held(",
                                      endpoints + "static bool provision_token_only_with_gate_held(", 1)
                   .replace("@COMMIT@", commit).replace("@TOKEN_ONLY@", token_only)
+                  .replace("@RETIRE@", _function_body(app, "static void owner_wipe_retire(void) {"))
                   .replace("@GATE@", gate).replace("@FAIL_RESTORE@", fail_restore)
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))

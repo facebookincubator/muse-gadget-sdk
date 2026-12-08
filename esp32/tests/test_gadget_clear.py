@@ -16,7 +16,8 @@
 
 Runs app.c's real gadget_clear_run, reset_setup_checked and
 restart_after_setup_reset (gadget_clear_harness.c) against a fake erase,
-device session, restart and clock.
+device session, restart and clock; and again with app.c's own reset
+(reset_setup_with_gate_held, forget_owner_links) over faked storage.
 """
 
 from __future__ import annotations
@@ -42,6 +43,10 @@ FUNCTIONS = (
     "static bool reset_setup_checked(",
     "static void gadget_clear_run(",
 )
+RESET_FUNCTIONS = (
+    "static bool forget_owner_links(",
+    "static bool reset_setup_with_gate_held(",
+)
 
 
 def _function(source: str, prefix: str) -> str:
@@ -66,22 +71,26 @@ class GadgetClearTest(unittest.TestCase):
         (generated / "app_clear_defines.inc").write_text(defines + "\n")
         (generated / "app_clear.inc").write_text(
             "".join(_function(app, prefix) for prefix in sorted(FUNCTIONS, key=app.index)))
+        (generated / "app_reset.inc").write_text(
+            "".join(_function(app, prefix) for prefix in sorted(RESET_FUNCTIONS, key=app.index)))
         cls.binary = generated / "gadget_clear"
-        compiled = subprocess.run(
-            [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(generated),
-             str(ROOT / "tests" / "gadget_clear_harness.c"), "-o", str(cls.binary)],
-            capture_output=True, text=True,
-        )
-        if compiled.returncode != 0:
-            cls._dir.cleanup()
-            raise AssertionError(compiled.stdout + compiled.stderr)
+        cls.real_reset = generated / "gadget_clear_real_reset"
+        for binary, extra in ((cls.binary, []), (cls.real_reset, ["-DREAL_RESET=1"])):
+            compiled = subprocess.run(
+                [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", *extra, "-I", str(generated),
+                 str(ROOT / "tests" / "gadget_clear_harness.c"), "-o", str(binary)],
+                capture_output=True, text=True,
+            )
+            if compiled.returncode != 0:
+                cls._dir.cleanup()
+                raise AssertionError(compiled.stdout + compiled.stderr)
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls._dir.cleanup()
 
-    def _run(self, case: str) -> None:
-        ran = subprocess.run([str(self.binary), case], capture_output=True, text=True, timeout=60)
+    def _run(self, case: str, binary: Path | None = None) -> None:
+        ran = subprocess.run([str(binary or self.binary), case], capture_output=True, text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual(ran.stdout, f"{case} ok\n")
 
@@ -93,6 +102,9 @@ class GadgetClearTest(unittest.TestCase):
 
     def test_an_answer_that_never_goes_out_holds_the_restart_only_for_the_bound(self) -> None:
         self._run("bounded")
+
+    def test_the_hand_set_tokens_erase_decides_the_answer(self) -> None:
+        self._run("hand_set_token", self.real_reset)
 
 
 if __name__ == "__main__":

@@ -390,8 +390,8 @@ void mg_ble_call_stats(mg_ble_call_stats_t *out);
 
 /* Control's queue counts (no silent drops), as on the BLE
  * console's status line: replies dropped (no room in the outbox), held for
- * the MTU exchange, notifications refused for length, commands past the
- * command queue, capture controls past the capture outbox, device session
+ * the MTU exchange, notifications refused for length, commands refused at
+ * the full command queue, capture controls past the capture outbox, device session
  * answers dropped, touch events refused; replies waiting now and the most
  * ever. Counts only. As "k=v ..." text, or (json) an object. Any task. */
 int mg_ble_reply_stats(bool json, char *out, size_t n);

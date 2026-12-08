@@ -28,3 +28,7 @@ typedef struct {
 } esp_ota_select_entry_t;
 
 bool bootloader_common_ota_select_valid(const esp_ota_select_entry_t *s);
+
+typedef struct esp_image_header_t esp_image_header_t;
+
+bool bootloader_common_check_chip_revision_validity(const esp_image_header_t *image_header, bool check_max_revision);

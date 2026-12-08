@@ -26,6 +26,9 @@
 #if MG_WITH_LC3
 #include "lc3.h"
 #endif
+#if MG_WITH_OPUS
+#include "mg_opus.h"
+#endif
 
 /*
  * Audio playback (mg_command_stream_audio): the client's encoded frames go
@@ -574,6 +577,13 @@ typedef struct {
 #if MG_WITH_LC3
     lc3_decoder_t lc3;
     LC3_DECODER_MEM_T(10000, 24000) lc3_mem;   /* 16 or 24 kHz */
+#endif
+#if MG_WITH_OPUS
+    mg_opus_dec_t opus;                        /* CELT-only packets, 16 kHz */
+    /* A concealed packet's samples not played yet: concealment goes out 10 ms at a time (the player's
+     * chunk), Opus's comes a packet (20 ms) at a time; what's left plays first, before the next packet. */
+    int16_t rest[MG_OPUS_MAX_SAMPLES];
+    uint16_t rest_off, nrest;
 #endif
     mg_resample_t rs;
     int16_t pcm[MG_RESAMPLE_MAX_IN];

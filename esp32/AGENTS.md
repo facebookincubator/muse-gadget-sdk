@@ -119,6 +119,7 @@ before adding a feature to one.
 | DFRobot UNIHIKER K10 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10` | `tools/muse/board.sh build k10` |
 | WeatherXM WG1200 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200` | `tools/muse/board.sh build wg1200` |
 | OpenGND S1 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-opengnd-sku01` | `tools/muse/board.sh build opengnd-sku01` |
+| Waveshare ESP32-S3-RLCD-4.2 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-rlcd42` | `tools/muse/board.sh build rlcd42` |
 
 The default profile expects the C5 DevKitC-1: an addressable status LED on
 GPIO27, the BOOT button on GPIO28 (active low), 8 MB flash and quad PSRAM.
@@ -202,7 +203,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -530,6 +531,7 @@ Third-party code keeps its upstream license and header: `minimp3.h` (CC0),
 `components/muse/boards/echoear_display_init.h` (MIT, 78/xiaozhi-esp32),
 `components/muse/boards/viewe_smartring_display_init.h` (Apache-2.0, VIEWE),
 `components/muse/boards/waveshare_s3_185b_init.h` (Apache-2.0, Waveshare),
+`components/muse/boards/waveshare_s3_rlcd42_init.h` (Apache-2.0, Waveshare),
 `components/esp_lcd_gc9107` (Apache-2.0, Espressif),
 `main/epd_ssd1677.c` (MIT, Seeed-reTerminal-E10xx-Firmware),
 `main/epd_it8951.c` and `main/uc8179_gray4_lut.h` (MIT, Seeed_GFX2),
@@ -688,33 +690,38 @@ an unpair, a new setup) are dropped (`main/muse_glue.c`). The USB console (the o
 `muse_line_origin.h`) takes them in every build with no window, set up or
 not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
-and the Muse server, VM and device token set by hand, and answers
-`error_storage` if either erase fails (`tests/test_link_reset_forgets_pairings.py`),
-and wipes the owner's apps, files, offline clips and NVS records on every build,
-with or without the UI, apps, the avatar or the queue (`main/owner_data.c`,
-`tests/test_owner_data.py`).
-The records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM
-and token, a WG1200's card prompt, station fix and rain) are erased and read
-back. The partitions are marked in NVS before the pairing's erase (no reset
+(NimBLE's NVS namespace whichever image wrote it) and the Muse server, VM, device
+token and Developer mode set by hand, and answers `error_storage` if an erase
+fails (`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
+files, offline clips, crash dump and NVS records on every build, with or without
+the UI, apps, the avatar or the queue (`main/owner_data.c`,
+`tests/test_owner_data.py`). The wake word and photo notes turn off at once. The
+records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM and
+token, the owner's opt-ins, clock offset and HID keymap, a WG1200's card prompt,
+station fix and rain) are erased and read back; the passcode and its marker go on
+every image once the pairing's erase is verified, and Muse's own Wi-Fi copy with
+a reset that forgets Wi-Fi. A boot that finds an unpair cut short finishes it the
+same way. The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it or for the reset's own record, the
 last owner's entries a set-up gadget can do without, the refresh token among
 them, go first to make room, so a power cut never leaves an unpaired gadget
 with their data), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
-short. On avatar builds without apps the files close to the avatar until the
-next boot (erased at once unless it has them mounted, else at that boot before
-it mounts them), and a BLE unpair restarts before a new owner can set the
-gadget up. A first Link setup on a Muse build forgets all of this too, keeping
-the setting-up phone's bond: on a gadget before its setup marker, on
+short; a mark that can't be read is a wipe owed. On avatar builds without apps
+the files close to the avatar until the next boot (erased at once unless it has
+them mounted, else at that boot before it mounts them), and the gadget restarts
+before a new owner uses it: after a BLE unpair, a new owner's setup (once
+`auth_ok` is out, the setup gate held until then) or a boot that forgot an owner.
+With apps, the store removes apps and files through LittleFS, since it keeps both
+mounted and serving reads: their freed blocks stay on the flash until reused, as
+erased NVS entries do. A first Link setup on a Muse build forgets all of this
+too, keeping the setting-up phone's bond: on a gadget before its setup marker, on
 the Wi-Fi build before the setup stores its Wi-Fi or tokens, so a setup on the
 Wi-Fi build that fails after joining Wi-Fi has already forgotten them (set the
 hand-set account again by phone setup or the console)
-(`tests/test_link_gadget_setup.py`, `tests/test_link_token_refusal.py`). A
-token-only setup whose owner change closed the avatar's files (avatar builds
-without apps) restarts once `auth_ok` is out, the setup gate held until then,
-and every owner change drops the Wi-Fi voice notes saved to send later, one
-being recorded included (`components/muse/muse_voice.c`,
-`tests/test_muse_ptt_ui.py`). Every
+(`tests/test_link_gadget_setup.py`, `tests/test_link_token_refusal.py`). Every
+owner change drops the Wi-Fi voice notes saved to send later, one being recorded
+included (`components/muse/muse_voice.c`, `tests/test_muse_ptt_ui.py`). Every
 build without BLE gadget audio, Home Link boards included, sends `auth_ok` only
 once its setup is committed. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
@@ -1225,7 +1232,9 @@ turns on push-to-talk, and gets each utterance as SBC (the default) or LC3
 (10 ms frames, 16-96 kb/s; the client's start_mic rate and bitrate, settings
 13 and 14 (kept on the device with setting 7, reset by a factory reset), and the capture list are as in
 `../protocols/mgcommands.h`; captures are 16 kHz until a board's mic
-runs at 24 kHz, `mg_proto_config_t.capture_24k`).
+runs at 24 kHz, `mg_proto_config_t.capture_24k`), or, on a board that turns
+it on, Opus (CELT-only, 16 kHz mono, 20 ms,
+16 kb/s CBR: 40-byte packets, one per notification; `mg_opus.h`).
 Its `README.md` covers the design. Include the protocol header; never copy
 its constants.
 
@@ -1252,8 +1261,17 @@ its constants.
   sector of the partition that isn't blank is erased in the background, an
   NVS mark `q_wipe` kept until done and a boot resuming it, no clips taken
   meanwhile; on a set-up gadget `clip_info` / `read_clip` need this
-  connection's proof and `status` shows no clips before it), and
-  `CONFIG_MUSE_GADGET_BLE_NUS_LOG_TAGS`.
+  connection's proof and `status` shows no clips before it),
+  `CONFIG_MUSE_GADGET_BLE_OPUS` (Opus beside SBC and LC3, capture and
+  playback, from the CELT layer of xiph.org's libopus 1.6.1 that
+  `components/libopus` fetches at build time and builds; off by default, on in the Waveshare 1.75C's
+  gadget overlay; 79 KB of flash, and the voice task's and the player's
+  stacks 20 KB and 12 KB larger, in PSRAM: `MG_VOICE_ENCODER_STACK` in
+  `include/mg_voice.h`, which a board's own voice task adds too. Check a
+  board with `>opus.bench` on the USB console before turning it on there:
+  4.7 ms to encode and 1.7 ms to decode a 20 ms packet on the 1.75C, the
+  stacks it measures, and `opus.bench=dump` for a desktop decoder;
+  `include/mg_opus_bench.h`), and `CONFIG_MUSE_GADGET_BLE_NUS_LOG_TAGS`.
 - **It shares Link's BLE server** (`main/ble_server.c`) as a companion, like
   Muse's phone setup: keep `ble_server_set_companion()` to two companions, and
   keep Link's setup advertising and `ble_server_full_shutdown()` behaviour
@@ -1525,9 +1543,11 @@ its constants.
   MTU - 3 without a word, so `raw()` refuses one (`link_refused`, never
   expected); a reply longer than MTU - 3 (before the exchange the MTU is
   23) waits whole in the outbox, with everything after it in order, until
-  the MTU rises (`held_mtu`); the token proof answer (50 B) likewise. The
-  counts (outbox drops, MTU holds, length refusals, commands past the
-  command queue, capture controls past the capture outbox, device session
+  the MTU rises (`held_mtu`), 5 s at most (`MG_CTLQ_MTU_WAIT_MS`: then it is
+  dropped, counted, and the replies after it go); the token proof answer
+  (50 B) waits for the MTU too. The
+  counts (outbox drops, MTU holds, length refusals, commands refused at the
+  full command queue, capture controls past the capture outbox, device session
   answers dropped, touch events refused) are on the BLE console's `status`
   (`replies: ...`) and the USB `status` (`"replies":{...}`), counts only.
   `test_mg_ble` (`test_reply_sizes`: every list at its maximum; `test_reply_mtu_hold`; `test_reply_outbox_whole`). What a
@@ -1539,12 +1559,19 @@ its constants.
   then every line in order). **Replies never dropped** (mgcommands.h
   ordering; a gadget's mic error under request_status bursts): while the
   outbox holds anything, a client's Control command that answers through it
-  waits as a command (`mg_cmdq_t`, 192 B, in order) and runs once the outbox
-  is empty, so one command's answer always fits; a token proof and the
+  waits as a command (`mg_cmdq_t`, in order, whole at any length; past 1 KB
+  waiting, refused busy in its turn, except an end: a stream's stop, a
+  haptic stop or a call's end waits in a place of its own) and runs once the
+  outbox and the kept in-line answers (where a stream's stop that finds no
+  room also waits, in its turn) are out, so one command's answer always fits;
+  a stop_mic never waits (the capture ends when it arrives; a start_mic
+  waiting before it never runs, unanswered); a token
+  proof and the
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V
   anchor, a flush, a throughput start or stop), whose answers wait in order
-  for room (`inlq`). Each Control write carries its arrival
+  for room (`inlq`), and every reply after them waits behind them. Each
+  Control write carries its arrival
   (`mg_proto_write_at`): a stream start the worker runs later leaves a
   selector sent after it alone, and a `read_clip` that arrived during a send
   test is busy even if the test's stop went first. A live
@@ -2958,9 +2985,10 @@ its constants.
   confirming only an armed setup, an abandoned setup leaving a set-up gadget
   as it was), `test_link_identity` (names: `MuseGadget-XXXXXX` from the
   Wi-Fi MAC, `MuseGadget-<PRODUCT>-XXXXXX` from the Bluetooth address or,
-  on the ESP32 catalog boards' overlays, the Wi-Fi MAC; the length check), `test_mg_codecs` (SBC, liblc3 and lc3fx round trips, lc3fx and liblc3
-  decoding each other's streams, every lc3fx file but its README against VENDORED.md's hashes), `test_mg_play`
-  (playback: resampler, ring, decoders), `test_mg_ble_client` (the bench
+  on the ESP32 catalog boards' overlays, the Wi-Fi MAC; the length check), `test_mg_codecs` (SBC, liblc3, lc3fx and Opus round trips, lc3fx and liblc3
+  decoding each other's streams, every lc3fx file but its README against VENDORED.md's hashes; Opus against
+  stock libopus both ways, the libopus pin against the release's SHA-256 and its CELT sources), `test_mg_play`
+  (playback: resampler, ring, decoders, Opus's included), `test_mg_ble_client` (the bench
   client's settings, token proof and sealed session against the firmware's
   protocol code, its update and queue checks, and its Link setup crypto against
   `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
@@ -2982,7 +3010,13 @@ its constants.
   LGPL code such as BlueZ's SBC. `../xplat/lc3fx` is the fixed-point LC3
   (SBC and LC3 on every gadget, lc3fx on chips without a fast FPU): a
   copy of the Muse Gadgets fixed-point LC3: a change goes in with its note
-  and new hashes in `VENDORED.md`.
+  and new hashes in `VENDORED.md`. libopus is referenced, not vendored:
+  `components/libopus` fetches xiph.org's BSD-3-Clause 1.6.1 release archive
+  at build time, checks its SHA-256 (`opus_config.cmake` pins both; the host
+  tests fetch it the same way, `tests/host_opus.py`), and builds only its
+  CELT files, which `components/muse_gadget_ble/mg_opus.c` calls. Third-party
+  code nobody changes is pinned by version and hash like this, never copied
+  into the tree.
 
 ## Cable mirror
 
@@ -3109,6 +3143,11 @@ For app authoring and the guide to send Muse, see
   reading any of the file (`image_fetch.c`, `ota.c`; OTA reports REFUSED and
   logs why on `link.ota`). ESP-IDF v6.0.3's HTTP client refuses such a
   redirect before following it, and Wi-Fi OTA builds require that.
+- Wi-Fi OTA downloads with ESP-IDF's HTTP client and OTA writes (`ota.c`). It
+  follows redirects itself and checks each is https before opening it. A
+  download that gets no bytes for 30 s, or isn't done in 10 minutes, is given
+  up: FAILED with the reason, and the update slot and the setup waiting on it
+  are free again.
 - Edit per-build settings with `idf.py -B <dir> menuconfig` (under "ESP32
   Device SDK"). Don't commit a generated `sdkconfig`: it's gitignored for a reason.
 - The e-ink UI's task stack (`muse_eink`) must be in internal RAM: Settings'
@@ -3194,12 +3233,10 @@ For app authoring and the guide to send Muse, see
   a web updater (Firmware update over BLE, above).
   `CONFIG_MUSE_GADGET_WIFI_OTA_SAME_BOARD`
   (default n) takes them again, for this board's image only: its
-  board description, read from the download's first bytes (the HTTP
-  client's ON_DATA events, matched against ESP-IDF's own read of the app
-  description), must name the same product code and board profile before
-  `esp_https_ota_perform` (esp_ota_begin and the first write); ESP-IDF's
-  chip id check (on the first 1 KB, before its first write) and the RSA
-  check at the end stay (`tests/test_link_ota.py`). A Home Link build (no
+  board description, in the download's first bytes, must name the same
+  product code and board profile before `esp_ota_begin` and the first
+  write; `esp_ota_end` still checks the chip, its revision, the SHA-256 and
+  the RSA signature before the image can boot (`tests/test_link_ota.py`). A Home Link build (no
   musegadgets BLE audio) reads those first bytes too and refuses an image
   for another device model (`CONFIG_MUSE_DEVICE_MODEL_ID`) before the first
   write, so one S3 Home Link board's image never lands on another; an image

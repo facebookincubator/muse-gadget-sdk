@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "muse_owner_keys.h"
 #include "muse_passcode.h"
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
@@ -34,9 +35,9 @@
 #include "psa/crypto.h"
 #include "secure_random.h"
 
-#define NS "muse"          /* muse_settings.c's namespace */
-#define KEY "passcode"
-#define SET_KEY "passcode_set"   /* 1 while the stored record has a passcode on: one NVS dropped still reads as one */
+#define NS MUSE_SETTINGS_NS            /* muse_settings.c's namespace */
+#define KEY MUSE_SETTINGS_KEY_PASSCODE   /* an owner change erases it on every image (main/owner_data.c) */
+#define SET_KEY MUSE_SETTINGS_KEY_PASSCODE_SET   /* 1 while the stored record has a passcode on: one NVS dropped still reads as one */
 
 static const char *TAG = "muse_pass";
 
