@@ -1135,19 +1135,21 @@ the design, the Wi-Fi protocol and the numbers.
   decoding` and `memory after the stream` on `muse_video` (free, largest,
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
-  An H.264 stream's memory is checked from its own sequence parameter sets,
-  each band's, before the decoders see them (`muse_video_admit.h`): every
-  set read as tinyh264 reads it (trailing zero bytes dropped), and the stream
-  counted at the most any set a band was given asks for, whichever one its
-  pictures name. The first keyframe admits it, and a later set asking for
-  more is counted against what the decoders hold then (`muse_vdec_held`).
+  An H.264 stream's memory is checked before the decoders see any access
+  unit that may make them allocate (a parameter set or an IDR slice;
+  `muse_video_admit.h`): each band's decoder may come to hold what the most
+  demanding set it may then use asks for, one in the access unit (every set
+  read as tinyh264 reads it, trailing zero bytes dropped) or one it stored
+  earlier, whichever one its pictures name (`muse_vdec_memory`). What that is
+  beyond what the decoders hold then must fit, so the first keyframe admits
+  the stream and a set asking for more is counted when it may be used.
   Decoders that don't fit in free PSRAM with 512 KB to spare
   (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
   reordering), more than 4 reference frames, or a decoder that can't take its
   pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
   with a reason; an access unit with a set that can't be read (past 2 KB,
-  damaged) never reaches the decoders and waits for a keyframe like a decode
-  error (`tests/test_video_admit.py`).
+  damaged) never reaches the decoders and is a decode error: a keyframe is
+  asked for (`tests/test_video_admit.py`).
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to

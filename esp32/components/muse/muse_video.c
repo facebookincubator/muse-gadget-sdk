@@ -178,7 +178,7 @@ typedef struct {
     uint32_t gen;
     volatile bool ok, got;
     volatile bool no_mem;              /* no decoder, or its decode failed for memory */
-    volatile size_t held;              /* what its decoder holds now (muse_vdec_held), for muse_video_admit */
+    volatile size_t held, most;        /* its decoder's memory (muse_vdec_memory), for muse_video_admit */
     volatile uint32_t us;              /* its decode time */
     volatile int h;                    /* its picture's rows */
 } band_job_t;
@@ -2889,7 +2889,7 @@ static void band_task(void *arg)
         if (!j->sl) {   /* close */
             muse_vdec_close(dec);
             dec = NULL;
-            j->held = 0;
+            j->held = j->most = 0;
             xSemaphoreGive(s_band_done);
             continue;
         }
@@ -2915,7 +2915,9 @@ static void band_task(void *arg)
             j->ok = rc != MUSE_VDEC_ERROR;
             j->no_mem = !j->ok && muse_vdec_no_memory(dec);
             j->h = j->got ? pic.h : 0;
-            j->held = muse_vdec_held(dec);
+            muse_vdec_mem_t m = muse_vdec_memory(dec);
+            j->held = m.held;
+            j->most = m.most;
             if (j->got) {
                 j->sl->p1 = pic;
                 j->sl->pic1 = pic.y;
@@ -3052,7 +3054,6 @@ static void decode_task(void *arg)
     int64_t stat_t = 0;
     uint32_t dec_us_sum = 0, dec_us_max = 0, dec_n = 0, bytes = 0;
     uint32_t avg_ms = 0, rx_last = 0;
-    size_t admitted[2] = { 0, 0 };   /* the most any set each band's decoder was given asks for (muse_video_admit.h) */
     for (;;) {
         if (!s_streaming) {
             if (dec) {
@@ -3098,7 +3099,6 @@ static void decode_task(void *arg)
             }
             s_dec_holds = false;
             gen = s_gen;
-            admitted[0] = admitted[1] = 0;
             dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
             if (dec) {
                 muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
@@ -3260,18 +3260,18 @@ static void decode_task(void *arg)
         if (reset) {
             xSemaphoreTake(s_slots, portMAX_DELAY);
         }
-        /* The stream's own sequence parameter sets, each band's, before the
-         * decoders see them: whether what they ask beyond what the decoders
-         * hold fits, and whether they ask for more references than the
-         * decoders keep. (The band task is between jobs: its held is current.) */
+        /* Before the decoders see it: whether what the sets they may then use
+         * ask beyond what the decoders hold fits, and whether this one's own
+         * sets ask for more references than the decoders keep. (The band task
+         * is between jobs: its memory is current.) */
         if (reset && s_params.codec == MUSE_VIDEO_CODEC_H264) {
             muse_vadmit_info_t ai;
             size_t free_now = heap_caps_get_free_size(BIG_CAPS);
-            size_t held[2] = { muse_vdec_held(dec), s_band.held };
-            bool first = !admitted[0] && !admitted[1];
+            muse_vdec_mem_t mem[2] = { muse_vdec_memory(dec), { s_band.held, s_band.most } };
+            bool first = !mem[0].held && !mem[1].held;
             muse_vadmit_t v = muse_video_admit(bands == 2 ? s_au + 4 : s_au, len0, bands == 2 ? s_au + 4 + len0 : NULL,
-                                               bands == 2 ? (uint32_t)n - 4 - len0 : 0, VIDEO_MAX_REFS, admitted,
-                                               held, free_now, VIDEO_RESERVE, &ai);
+                                               bands == 2 ? (uint32_t)n - 4 - len0 : 0, VIDEO_MAX_REFS, mem,
+                                               free_now, VIDEO_RESERVE, &ai);
             if (v == MUSE_VADMIT_OK && ai.grow) {
                 ESP_LOGI(TAG, "stream %s: %u reference frames, decoders %u B, PSRAM %u B free",
                          first ? "admitted" : "grows", ai.refs, (unsigned)ai.need, (unsigned)free_now);
@@ -3294,12 +3294,24 @@ static void decode_task(void *arg)
                 s_streaming = false;
             }
             if (v == MUSE_VADMIT_UNREAD) {
-                /* Damaged, or past what the check reads: like a decode error,
-                 * the stream goes on from the next keyframe. */
-                ESP_LOGW(TAG, "a sequence parameter set that can't be read: frame dropped");
+                /* Damaged, or past what the check reads: a decode error, the
+                 * stream goes on from a keyframe (asked for as after one). */
+                static int64_t told;
+                if (now - told > 2000000) {
+                    told = now;
+                    ESP_LOGW(TAG, "frame %u: a sequence parameter set that can't be read, dropped", fr.number);
+                }
+                muse_vgate_result(&gate, false, false, key, now, &ask);
+                s_dropped++;
                 s_dec_errors++;
+                xSemaphoreGive(s_slots);
+                xSemaphoreGive(s_slots);   /* the one reset took */
+                if (ask) {
+                    ask_keyframe();
+                }
+                continue;
             }
-            if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY || v == MUSE_VADMIT_UNREAD) {
+            if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) {
                 /* (a frame of a stream already replaced: dropped, the next one opens) */
                 muse_vgate_lost(&gate);
                 s_dropped++;

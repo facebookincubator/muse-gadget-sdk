@@ -258,8 +258,7 @@ static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_nee
 static muse_vdec_sps_t needs_max(muse_vdec_sps_t got, muse_vdec_needs_t *acc, const uint8_t *nal, uint32_t len)
 {
     muse_vdec_needs_t n;
-    muse_vdec_sps_t r = sps_needs(nal, len, &n);
-    if (got == MUSE_VDEC_SPS_UNREAD || r == MUSE_VDEC_SPS_UNREAD) {
+    if (got == MUSE_VDEC_SPS_UNREAD || sps_needs(nal, len, &n) == MUSE_VDEC_SPS_UNREAD) {
         return MUSE_VDEC_SPS_UNREAD;
     }
     acc->refs = got == MUSE_VDEC_SPS_READ && acc->refs > n.refs ? acc->refs : n.refs;
@@ -292,22 +291,38 @@ muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_n
     return got;
 }
 
-size_t muse_vdec_held(const muse_vdec_t *d)
+muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d)
 {
+    muse_vdec_mem_t m = { 0, 0 };
     const storage_t *s = d ? d->h264 : NULL;
-    /* The active set's pictures once its activation is done: as many as it
-     * asks for allocated, and the macroblock entries (a failed or pending
-     * activation leaves fewer, or the last set's). */
-    if (!s || !s->activeSps || s->pendingActivation || !s->mb || !s->dpb->buffer) {
-        return 0;
+    if (!s) {
+        return m;
     }
-    u32 pics = (s->activeSps->numRefFrames > 1 ? s->activeSps->numRefFrames : 1) + 1;
-    for (u32 i = 0; i < pics; i++) {
-        if (i > s->dpb->dpbSize || !s->dpb->buffer[i].pAllocatedData) {
-            return 0;
+    /* What the DPB and the macroblock entries hold, whichever set they were
+     * allocated for (one replaced since keeps them until the next IDR
+     * picture). A pending activation has changed picSizeInMbs but not yet
+     * the pictures: 0 then. */
+    size_t mbs = s->picSizeInMbs, pics = 0;
+    for (u32 i = 0; s->dpb->buffer && !s->pendingActivation && i <= s->dpb->dpbSize && i <= MAX_NUM_REF_PICS; i++) {
+        pics += s->dpb->buffer[i].pAllocatedData != NULL;
+    }
+    if (pics) {
+        m.held = pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + (s->mb ? mbs * (sizeof(mbStorage_t) + sizeof(u32)) : 0) +
+                 sizeof(storage_t) + sizeof(struct muse_vdec) + 4096;
+    }
+    /* Any set it stored may be activated by an IDR picture naming it, except
+     * one of another size or profile once the stream's is locked
+     * (h264bsdActivateParamSets). */
+    for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
+        const seqParamSet_t *sps = s->sps[i];
+        if (sps && !(s->lockWidthMbs && (sps->picWidthInMbs != s->lockWidthMbs ||
+                                         sps->picHeightInMbs != s->lockHeightMbs ||
+                                         sps->profileIdc != s->lockProfileIdc))) {
+            size_t b = sps_bytes(sps);
+            m.most = b > m.most ? b : m.most;
         }
     }
-    return sps_bytes(s->activeSps);
+    return m;
 }
 
 void muse_vdec_close(muse_vdec_t *d)

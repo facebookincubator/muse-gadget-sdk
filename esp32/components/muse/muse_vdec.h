@@ -111,10 +111,13 @@ typedef enum {
  * unit without one, as a bottom band may come), each read as tinyh264 reads
  * it, without touching au. */
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
-/* What the decoder's pictures take now, counted as muse_vdec_sps_needs counts
- * its active set: 0 while it has none or is switching sets, never more than
- * it holds. */
-size_t muse_vdec_held(const muse_vdec_t *d);
+/* What an H.264 decoder holds and may come to hold, each counted as
+ * muse_vdec_sps_needs counts a set. */
+typedef struct {
+    size_t held;   /* its pictures and macroblock entries as allocated now (0 mid-activation: never more) */
+    size_t most;   /* the most any set it has stored and may still activate asks for */
+} muse_vdec_mem_t;
+muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d);
 void muse_vdec_close(muse_vdec_t *d);
 bool muse_vdec_has(uint8_t codec);
 /* Whether a w x h stream of codec has room to decode now (true on every board with PSRAM): a stream start
