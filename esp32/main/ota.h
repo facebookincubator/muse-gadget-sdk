@@ -75,8 +75,8 @@ bool ota_claim(ota_owner_t who);
 void ota_release(ota_owner_t who);
 ota_owner_t ota_owner(void);
 
-// Download a firmware image from `url` (HTTPS) with the streaming esp_https_ota
-// API. The incoming image's embedded descriptor is read first: unless `force`
+// Download a firmware image from `url` (HTTPS) with ESP-IDF's HTTP client and
+// OTA writes. The incoming image's embedded descriptor is read first: unless `force`
 // is set, the install is skipped when the image's version is not newer than the
 // running one. On success the image is verified (SHA-256 + signature, when
 // signing is enabled) and the device reboots. Runs on its own task; returns
@@ -86,8 +86,9 @@ ota_owner_t ota_owner(void);
 // same way, and logs it. With the same-board opt-in, the image's first bytes
 // (its header and board description) are checked before esp_ota_begin and
 // the first write: another chip's or board's image is REFUSED. So is a URL
-// that isn't https://, at once, and a download a redirect took off https,
-// before any of its image is read.
+// that isn't https://, at once, and a redirect off https, before it's
+// opened. A download that gets no bytes for 30 s, or isn't done in 10
+// minutes, is FAILED ("download stalled..." / "download took longer...").
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
 
 // For a product's remote update command (app_start_remote_ota). Rather than
