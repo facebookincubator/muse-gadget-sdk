@@ -178,63 +178,77 @@ RESTART_HARNESS = r"""
 #include <string.h>
 #define IRAM_ATTR
 #define pdMS_TO_TICKS(ms) (ms)
-static int64_t s_now, s_late;
-static int s_level;
+#define PERIOD 16800
+#define BLANK 600
+static int64_t s_now, s_late, s_gap_us;
+static int s_level, s_missed = -1, s_next;
+static void on_te(void *arg);
+/* The tearing line from t = 1 s, a pulse every refresh: with s_gap_us it stops after ten (the panel asleep or its
+ * rail off) and starts again that much later; pulse s_missed never reaches the interrupt (the panel still scans).
+ * Edge e: pulse e / 2, rising if even. */
+static int64_t restart_at(void) { return 1000000 + 9 * PERIOD + s_gap_us; }
+static int64_t rise_of(int k) { return s_gap_us && k >= 10 ? restart_at() + (int64_t)(k - 10) * PERIOD : 1000000 + (int64_t)k * PERIOD; }
+/* Time moves on to `to`, every edge up to then through on_te as the interrupt would take it. */
+static void advance(int64_t to)
+{
+    for (; s_next < 120 && rise_of(s_next / 2) + (s_next & 1 ? BLANK : 0) <= to; s_next++) {
+        if (s_next / 2 == s_missed) continue;
+        s_now = rise_of(s_next / 2) + (s_next & 1 ? BLANK : 0);
+        s_level = !(s_next & 1);
+        on_te(NULL);
+    }
+    if (to > s_now) s_now = to;
+}
 static int64_t esp_timer_get_time(void) { return s_now; }
 static int gpio_get_level(int gpio) { (void)gpio; return s_level; }
-/* A task's wait: its ticks, and then however late the scheduler wakes it (s_late, once). */
-static void vTaskDelay(int64_t ticks) { s_now += ticks * 1000 + s_late; s_late = 0; }
-static void esp_rom_delay_us(uint32_t us) { s_now += us; }
+/* A task's wait: its ticks, then however late the scheduler wakes it (s_late, once); the line goes on meanwhile. */
+static void vTaskDelay(int64_t ticks) { advance(s_now + ticks * 1000 + s_late); s_late = 0; }
+static void esp_rom_delay_us(uint32_t us) { advance(s_now + us); }
 static bool s_te_on = true;
 static int s_te_gpio = 38;
-static volatile int64_t s_te_rise, s_te_fall, s_te_period, s_te_blank;
 static int s_rows = 466;
 static int s_te_lead;
 static const char *s_te_glass;
+@STATE@
 @TYPES@
 @DEFINES@
 @FUNCTIONS@
-#define PERIOD 16800
-#define BLANK 600
-/* The tearing line from t = 1 s: a pulse every refresh; with gap > 0 it stops after ten (the panel asleep or its
- * rail off) and starts again gap us later. Every edge up to `upto`, through on_te as the interrupt would. */
-static int64_t restart_at(int64_t gap) { return 1000000 + 9 * PERIOD + gap; }
-static void replay(int64_t gap, int64_t upto)
+/* The real scan: the pulse's falling edge less the lead, every refresh whether or not the interrupt saw it. */
+static int64_t real_fall(int64_t t)
 {
-    s_te_rise = s_te_fall = s_te_period = s_te_blank = 0;
-    for (int k = 0; k < 40; k++) {
-        int64_t rise = gap && k >= 10 ? restart_at(gap) + (int64_t)(k - 10) * PERIOD : 1000000 + (int64_t)k * PERIOD;
-        if (rise > upto) break;
-        s_now = rise, s_level = 1, on_te(NULL);
-        if (rise + BLANK > upto) break;
-        s_now = rise + BLANK, s_level = 0, on_te(NULL);
-    }
-    s_now = upto;
+    int64_t f = 0;
+    for (int k = 0; k < 60 && rise_of(k) + BLANK - s_te_lead <= t; k++) f = rise_of(k) + BLANK - s_te_lead;
+    return f;
 }
 int main(int argc, char **argv)
 {
-    /* mode (phase: the StopWatch's start rule; plain: a board with no phase, te_hold), gap, y, n, w, px, late, step:
-     * a band submitted every `step` us from just before the line starts again (or, gap 0, over two refreshes) */
+    /* mode (phase: the StopWatch's start rule; plain: no phase, te_hold), gap, missed pulse, y, n, w, px, late, step:
+     * a band submitted every `step` us over two refreshes from just before the line starts again (gap), from the
+     * missed pulse, or (neither) from the sixth pulse */
     const char *mode = argv[1];
-    int64_t gap = atoll(argv[2]), w = atoll(argv[5]), px = atoll(argv[6]), late = atoll(argv[7]), step = atoll(argv[8]);
-    int y = atoi(argv[3]), n = atoi(argv[4]);
+    s_gap_us = atoll(argv[2]);
+    int missed = atoi(argv[3]), y = atoi(argv[4]), n = atoi(argv[5]);
+    int64_t w = atoll(argv[6]), px = atoll(argv[7]), late = atoll(argv[8]), step = atoll(argv[9]);
     s_te_lead = strcmp(mode, "phase") ? 0 : 300;
     s_te_glass = strcmp(mode, "phase") ? NULL : "host";
-    int64_t first = gap ? restart_at(gap) - 2000 : 1000000 + 5 * PERIOD, worst = 0, meets = 0, held = 0;
+    int64_t first = s_gap_us ? restart_at() - 2000 : missed >= 0 ? rise_of(missed) : rise_of(5), worst = 0, meets = 0, held = 0;
     for (int64_t t = first; t < first + 2 * PERIOD; t += step) {
-        replay(gap, t);
+        @RESET@
+        s_next = 0, s_now = 0, s_missed = missed;
+        advance(t);
         te_stats_t st;
         memset(&st, 0, sizeof(st));
         s_late = late;
+        int64_t f0, p0, scan0;
+        bool timed = te_now(&f0, &p0, &scan0);
         int r = start_behind(y, n, w, px);
         if (r < 0) te_hold(&st, y, y + n, w, 50);
         held += r > 0;
         if (s_now - t > worst) worst = s_now - t;
-        /* where the write went against the scans on the line as it really runs (gap 0 only) */
-        int64_t fall, p, scan;
-        if (!gap && te_now(&fall, &p, &scan)) {
+        /* a band the timing placed, against the scan as the panel really runs it */
+        if (timed) {
             int64_t writes[] = { px * 50 / 1000, w * 85 / 100, w, w * 115 / 100 };
-            for (int i = 0; i < 4; i++) meets += te_meets(s_now, writes[i], y, y + n, fall, p, scan);
+            for (int i = 0; i < 4; i++) meets += te_meets(s_now, writes[i], y, y + n, real_fall(s_now), PERIOD, PERIOD - BLANK);
         }
     }
     printf("%lld %lld %lld\n", (long long)worst, (long long)meets, (long long)held);
@@ -244,19 +258,21 @@ int main(int argc, char **argv)
 
 
 class LineRestartTest(unittest.TestCase):
-    """The tearing line stops while the panel sleeps or its rail is off, and starts again on wake. Wherever the first
-    bands come in that restart, none is held for longer than a couple of refreshes, on the StopWatch's start rule
-    and on a board without a measured phase (the Waveshare 1.75C, the ESP-Mosaico). And a band whose wait ends late
-    (the task woken late) still doesn't meet the scan."""
+    """The real on_te, te_now, start_behind and te_hold against a tearing line that stops and starts again, misses a
+    pulse, or wakes its task late: no band waits out the dark, and a band the timing places never meets the scan, on
+    the StopWatch's start rule and on a board without a measured phase (the Waveshare 1.75C, the ESP-Mosaico)."""
 
     @classmethod
     def setUpClass(cls):
         src = SOURCE.read_text()
+        state = re.search(r"^static volatile int64_t s_te_rise[^;]*;$", src, re.M).group(0)
+        names = re.findall(r"s_te_\w+", state)
         types = re.search(r"^typedef struct \{[^}]*\} te_stats_t;$", src, re.M).group(0)
         defines = "\n".join(re.findall(r"^#define (?:TE_\w+|LCD_WIRE_FLOOR_NS_PX) .*$", src, re.M))
         fns = "\n".join(function(src, name) for name in
                         ("te_meets", "te_now", "on_te", "wait_until_us", "start_behind", "te_hold"))
-        body = RESTART_HARNESS.replace("@TYPES@", types).replace("@DEFINES@", defines).replace("@FUNCTIONS@", fns)
+        body = (RESTART_HARNESS.replace("@STATE@", state).replace("@TYPES@", types).replace("@DEFINES@", defines)
+                .replace("@FUNCTIONS@", fns).replace("@RESET@", " ".join(f"{n} = 0;" for n in names)))
         cls.tmp = tempfile.TemporaryDirectory()
         c = Path(cls.tmp.name, "restart.c")
         c.write_text(body)
@@ -268,26 +284,37 @@ class LineRestartTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_bands(self, mode, gap, y, n, late=0, step=200):
+    def run_bands(self, mode, y, n, gap=0, missed=-1, late=0, step=200):
         w, px = 5500 * n // 118, 466 * n
-        out = subprocess.run([str(self.exe), mode, str(gap), str(y), str(n), str(w), str(px), str(late), str(step)],
-                             capture_output=True, text=True, check=True).stdout
+        out = subprocess.run([str(self.exe), mode, str(gap), str(missed), str(y), str(n), str(w), str(px), str(late),
+                              str(step)], capture_output=True, text=True, check=True).stdout
         worst, meets, held = (int(v) for v in out.split())
         return worst, meets, held
+
+    BANDS = ((0, 118), (118, 118), (236, 118), (354, 112))
 
     def test_no_band_waits_out_the_dark_after_a_wake(self):
         for gap in (200000, 10000000, 600000000):           # 0.2 s, 10 s and 10 min dark
             for mode in ("phase", "plain"):
-                for y, n in ((0, 118), (118, 118), (354, 112)):
-                    worst, _, _ = self.run_bands(mode, gap, y, n)
+                for y, n in self.BANDS:
+                    worst, meets, _ = self.run_bands(mode, y, n, gap=gap)
                     self.assertLess(worst, 3 * 16800, (mode, gap, y, n, worst))
+                    if mode == "phase":
+                        self.assertEqual(meets, 0, (gap, y, n))
 
     def test_a_band_woken_late_still_misses_the_scan(self):
         for late in (0, 5000, 12000, 14000, 16000):
-            for y, n in ((0, 118), (118, 118), (236, 118), (354, 112)):
-                _, meets, held = self.run_bands("phase", 0, y, n, late=late, step=400)
+            for y, n in self.BANDS:
+                _, meets, held = self.run_bands("phase", y, n, late=late, step=400)
                 self.assertEqual(meets, 0, (late, y, n))
                 self.assertGreater(held, 0, (late, y, n))   # the log's "held for the scan" counts these waits too
+
+    def test_a_missed_pulse_never_times_a_band_by_a_wrong_period(self):
+        for late in (0, 5600, 12000):
+            for y, n in self.BANDS:
+                worst, meets, _ = self.run_bands("phase", y, n, missed=20, late=late)
+                self.assertEqual(meets, 0, (late, y, n))
+                self.assertLess(worst, 3 * 16800, (late, y, n, worst))
 
 
 if __name__ == "__main__":
