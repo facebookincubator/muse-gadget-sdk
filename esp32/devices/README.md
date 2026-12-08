@@ -1443,8 +1443,8 @@ To go back, write the backup with `write-flash 0 "$BK/rorolee.bin"`.
 
 ## WeatherXM WG1200
 
-The indoor console of the [WeatherXM D1 Wi-Fi weather station](https://weatherxm.com/stations/):
-an OEM variant of the Seeed SenseCAP Indicator with 16 MB flash (partition
+The indoor console of the [WeatherXM D1 Wi-Fi weather station](https://weatherxm.com/stations/),
+an ESP32-S3 desktop unit with 16 MB flash (partition
 table at `0xC000`), 8 MB octal PSRAM, a 4.0" 480×480 ST7701S RGB565 touch
 display (FT6336U), no RP2040, an onboard Bosch BMP390 barometer (`0x77`), a
 Semtech SX1262 sub-GHz LoRa radio receiving outdoor `WS1001`/`WS1300` weather
