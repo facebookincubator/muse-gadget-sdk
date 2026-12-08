@@ -29,6 +29,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +41,8 @@ TINY = next((p for p in (ROOT.parent / "xplat/tinyh264/src", ROOT / "components/
 HARNESS = ROOT / "tests/tinyh264_knobs_harness.c"
 VUI_HARNESS = ROOT / "tests/tinyh264_vui_lean_harness.c"
 VEC = ROOT / "tests/vectors/h264"
+# ASan on macOS has no leak detection and aborts any run that asks for it
+ASAN_OPTIONS = "detect_leaks=0" if sys.platform == "darwin" else "detect_leaks=1"
 # TINYH264_DSP_MC's first-use check: a mismatch with the C aborts instead of falling back to it
 DSP_CHECKED = ("-includestring.h", "-includestdlib.h",
                "-DTINYH264_LOG(f, ...)=(strstr(f, \"differs\") ? abort() : (void)0)")
@@ -223,12 +226,16 @@ class BitWriter:
         return b"\x00\x00\x00\x01" + bytes(out)
 
 
-def sps(w_mbs: int, h_mbs: int, refs: int = 1) -> bytes:
+def sps(w_mbs: int, h_mbs: int, refs: int = 1, mv_v: int | None = None) -> bytes:
     """Baseline, level 3, frame_num 4 bits, POC type 2, one reference frame
-    (or refs)."""
+    (or refs). mv_v: a VUI whose bitstream restriction gives that
+    log2_max_mv_length_vertical (no reordering, a DPB of refs)."""
     b = BitWriter()
     b.u(8, 66), b.u(8, 0), b.u(8, 30), b.ue(0), b.ue(0), b.ue(2), b.ue(refs), b.u(1, 0)
-    b.ue(w_mbs - 1), b.ue(h_mbs - 1), b.u(1, 1), b.u(1, 1), b.u(1, 0), b.u(1, 0)
+    b.ue(w_mbs - 1), b.ue(h_mbs - 1), b.u(1, 1), b.u(1, 1), b.u(1, 0), b.u(1, mv_v is not None)
+    if mv_v is not None:
+        b.u(8, 0)   # no aspect ratio, overscan, signal type, chroma location, timing, HRD or pic_struct
+        b.u(1, 1), b.u(1, 1), b.ue(0), b.ue(0), b.ue(16), b.ue(mv_v), b.ue(0), b.ue(refs)
     return b.nal(3, 7)
 
 
@@ -335,7 +342,12 @@ def crafted(tmp: str) -> list[Path]:
     reference); limits_same_id: a sequence parameter set past the limits
     with the active one's id, then an IDR picture and a P picture that the
     old one would take whole; limits_kept: one past the limits with the
-    kept one's id outside a keyframe's access unit, then P pictures."""
+    kept one's id outside a keyframe's access unit, then P pictures;
+    limits_late: an IDR picture, then another and a P picture, for limits
+    set after the first; inplace_same_id_vui: an SPS whose motion vector
+    bound gives in-place a D of 34 rows, then one with the same id and a D
+    of 82, an IDR picture and a P picture whose last macroblock predicts
+    from 40 rows up (in place within 82 rows, not 34)."""
     a = [pcm(k) for k in range(4)]
     step = bytes(100 if i % 16 < 4 else 104 for i in range(256)) + bytes([128] * 128)   # a step at column 4
     damaged = slice_(0, [3], idr=False, p=True, frame_num=1)   # 3 of 4 macroblocks
@@ -369,6 +381,11 @@ def crafted(tmp: str) -> list[Path]:
         slice_(0, a[:2], idr_id=1) + slice_(0, [2], idr=False, p=True, frame_num=1),
         "limits_kept": sps(1, 2) + pps(False) + slice_(0, a[:2]) + sps(1, 2, refs=2) +
         slice_(0, [2], idr=False, p=True, frame_num=1) + slice_(0, [2], idr=False, p=True, frame_num=2),
+        "limits_late": sps(2, 2) + pps(False) + slice_(0, a) + slice_(0, a, idr_id=1) +
+        slice_(0, [4], idr=False, p=True, frame_num=1),
+        "inplace_same_id_vui": sps(1, 8, mv_v=6) + pps(False) + slice_(0, [pcm(60 + k) for k in range(8)]) +
+        sps(1, 8, mv_v=8) + pps(False) + slice_(0, [pcm(70 + k) for k in range(8)], idr_id=1) +
+        slice_(0, [7, (0, -160)], idr=False, p=True, frame_num=1),
         "reorder": sps_reorder(1, 2) + pps(False) + slice_(0, a[:2], poc=0) + b"".join(reordered) +
         slice_(0, [2], idr=False, ref=False, p=True, frame_num=4, poc=10) +
         slice_(0, [pcm(40), pcm(41)], idr_id=1, poc=0),
@@ -396,7 +413,7 @@ class Builds:
         else:
             try:
                 ran = subprocess.run([exe], capture_output=True, text=True, timeout=60,
-                                     env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"))   # as run() below
+                                     env=dict(os.environ, ASAN_OPTIONS=ASAN_OPTIONS))   # as run() below
                 if ran.returncode:
                     self.no_san = f"ASan/UBSan runtime fails here (exit {ran.returncode}): {ran.stderr.strip()[-300:]}"
             except (OSError, subprocess.TimeoutExpired) as e:
@@ -421,7 +438,7 @@ class Builds:
     def run(self, exe: Path, *args: str, files: list[Path] | None = None) -> dict[str, dict]:
         def one(s: Path) -> dict:
             r = subprocess.run([str(exe), *args, str(s)], capture_output=True, text=True, timeout=600,
-                               env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"))
+                               env=dict(os.environ, ASAN_OPTIONS=ASAN_OPTIONS))
             if r.returncode or not r.stdout.strip():
                 raise AssertionError(f"{exe.name} {' '.join(args)} {s.name}: exit {r.returncode}\n{r.stderr[-3000:]}")
             return json.loads(r.stdout.strip().splitlines()[-1])
@@ -543,6 +560,15 @@ class TinyH264KnobsTest(unittest.TestCase):
         aus = self.builds.run(exe, "-m", "vdec", "-k", "-L", "3,1", files=files)["limits_kept.264"]["aus"]
         self.assertTrue(all(h for _, h in ref), "limits_kept: the kept sets didn't decode it")
         self.assertEqual(aus, ref, "limits_kept: the kept sets dropped")
+        # limits set after a sequence parameter set was stored and activated:
+        # checked again when the next pictures activate it, refused
+        files = [p for p in self.crafted if p.name == "limits_late.264"]
+        r = self.cref["vdec"]["limits_late.264"]["aus"]
+        self.assertTrue(all(h for _, h in r))
+        for keep in ([], ["-k"]):
+            aus = self.builds.run(exe, "-m", "vdec", *keep, "-L", "3,1,1", files=files)["limits_late.264"]["aus"]
+            self.assertEqual(aus[0], r[0], f"limits_late {keep}: before the limits")
+            self.assertFalse(any(h for _, h in aus[1:]), f"limits_late {keep}: decoded past the limits")
 
     def test_buffer_gate(self) -> None:
         """Every picture is decoded into a buffer the gate let go, and the
@@ -645,6 +671,16 @@ class TinyH264KnobsTest(unittest.TestCase):
         self.assertEqual([h for _, h in g[2:4]], [0, 0], "inplace_skipped: predicted from the damaged reference")
         self.assertEqual(g[4:], r[4:], "inplace_skipped: the intra picture and the P picture after it")
         self.assertTrue(g[-1][1])
+        # a same-id SPS whose VUI changes the motion vector bound is a new
+        # sequence: its IDR picture sizes D again, and the P picture that
+        # moves further than the old D decodes as the shipped decoder does
+        files = [p for p in self.crafted if p.name == "inplace_same_id_vui.264"]
+        r = self.cref["vdec"]["inplace_same_id_vui.264"]["aus"]
+        self.assertTrue(all(h for _, h in r))
+        for keep in ([], ["-k"]):
+            g = self.builds.run(exe, "-m", "vdec", "-l", "2", *keep, files=files)["inplace_same_id_vui.264"]
+            self.assertEqual(g["inplace_rows"], 82, f"inplace_same_id_vui {keep}")
+            self.assertEqual(g["aus"], r, f"inplace_same_id_vui {keep}")
 
     def test_strip(self) -> None:
         """Strip mode, rows handed out from a ring of K + 2 (K = 1, 4): every
@@ -725,7 +761,7 @@ class TinyH264KnobsTest(unittest.TestCase):
                 self.assertGreater(sum(r["map_pics"] for r in got.values()), 0)
                 self.assertGreater(sum(r["map_clean"] for r in got.values()), 0)
         # a coded coefficient that reconstructs to nothing still makes the
-        # loop filter filter the macroblock's inner edges where it deblocks
+        # loop filter filter the macroblock's edges
         files = [p for p in self.crafted if p.name == "chm_coded_zero.264"]
         g = self.builds.run(self.builds.get("H264BSD_CHANGED_MAP=1"), "-m", "vdec", "-c",
                             files=files)["chm_coded_zero.264"]

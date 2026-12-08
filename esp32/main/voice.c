@@ -44,6 +44,8 @@
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 #include "mg_voice.h"
 #include "mgcommands.h"
+#else
+#define MG_VOICE_ENCODER_STACK 0   // no musegadgets BLE capture, so no codec of its own on the voice task
 #endif
 
 #include "muse_vol_word.h"   // the bench volume's vol=, header-only
@@ -83,6 +85,8 @@ static void gesture_up(void) {
 }
 #endif
 static atomic_bool s_ready;
+// The voice task runs a turn or a call over Wi-Fi (voice_wifi_busy).
+static atomic_bool s_wifi_turn;
 static atomic_int s_volume;
 // A bench volume holds (vol=N, RAM only, never stored); the dial and
 // voice.configure end it.
@@ -140,9 +144,13 @@ static bool pressed_again(TickType_t wait) {
 }
 
 // Stream the microphone into the turn until release (plus a tail) or the
-// limit. Returns the number of samples, 0 if the capture failed.
-static size_t record(void) {
+// limit. Returns the number of samples, 0 if the capture failed; *held gets
+// those captured up to the release (the tail after it doesn't count toward
+// the minimum, as in mg_turn), and *released whether the release came.
+static size_t record(size_t *held, bool *released) {
     static int16_t chunk[CAPTURE_CHUNK];
+    *held = 0;
+    *released = false;
     if (voice_board_mic_start() != ESP_OK) return 0;
     size_t samples = 0;
     int64_t stop_at = 0;
@@ -158,9 +166,11 @@ static size_t record(void) {
         if (!got || voice_board_muted()) break;
         muse_hatch_turn_audio(chunk, got);
         samples += got;
+        if (!stop_at) *held += got;
         led_status_set_level(peak / 12000.0f);
     }
     voice_board_mic_stop();
+    *released = stop_at != 0;
     if (samples >= CAPTURE_MAX) ESP_LOGI(TAG, "capture limit reached");
     return samples;
 }
@@ -486,20 +496,16 @@ static void mg_turn(mg_route_t route, bool from_client) {
 }
 #endif
 
-// Returns true if a new press interrupted the turn.
-static bool run_turn(void) {
-#if CONFIG_MUSE_GADGET_BLE_AUDIO
-    mg_route_t route = s_route;
-    if (route == MG_ROUTE_BLE || route == MG_ROUTE_QUEUE || route == MG_ROUTE_HELD) {
-        mg_turn(route, false);
-        return false;
-    }
-#endif
+// A turn over Wi-Fi: a voice note and its reply, or a tap's call. Returns
+// true if a new press interrupted it.
+static bool wifi_turn(void) {
     voice_player_stop();
     led_status_set_level(0);
     led_status_set_voice(LED_VOICE_LISTENING);
     muse_hatch_turn_begin();
-    size_t samples = record();
+    size_t held;
+    bool released;
+    size_t samples = record(&held, &released);
     if (voice_board_muted()) {
         // Muted during the press: the turn ends unsent, no call.
         muse_hatch_turn_cancel();
@@ -507,9 +513,10 @@ static bool run_turn(void) {
         led_status_set_voice(LED_VOICE_IDLE);
         return false;
     }
-    if (samples < VOICE_MIC_RATE * CAPTURE_MIN_MS / 1000) {
+    if (held < VOICE_MIC_RATE * CAPTURE_MIN_MS / 1000) {
         muse_hatch_turn_cancel();
-        if (!samples) return fail("microphone unavailable");
+        // A capture cut short while the button is still down is no tap.
+        if (!samples || !released) return fail("microphone unavailable");
 #if CONFIG_MUSE_REALTIME_VOICE
         // A tap: a call, beside holding for a note.
         if (muse_voice_call_ready()) {
@@ -525,6 +532,25 @@ static bool run_turn(void) {
     led_status_set_voice(LED_VOICE_TRANSCRIBING);
     muse_hatch_turn_end();
     return reply();
+}
+
+bool voice_wifi_busy(void) {
+    return atomic_load(&s_wifi_turn);
+}
+
+// Returns true if a new press interrupted the turn.
+static bool run_turn(void) {
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    mg_route_t route = s_route;
+    if (route == MG_ROUTE_BLE || route == MG_ROUTE_QUEUE || route == MG_ROUTE_HELD) {
+        mg_turn(route, false);
+        return false;
+    }
+#endif
+    atomic_store(&s_wifi_turn, true);
+    bool again = wifi_turn();
+    atomic_store(&s_wifi_turn, false);
+    return again;
 }
 
 // Runs on the button task. Claims the press only when a turn can run, so the
@@ -599,7 +625,7 @@ void voice_init(void) {
     muse_hatch_start();
     // The stack is in PSRAM, so the task must not touch flash (NVS): pairing
     // needs an 8 KB internal block for its TLS task.
-    if (xTaskCreateWithCaps(voice_task, "voice", 4096, NULL, 4, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
+    if (xTaskCreateWithCaps(voice_task, "voice", 4096 + MG_VOICE_ENCODER_STACK, NULL, 4, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "failed to start voice chat");
         return;
     }

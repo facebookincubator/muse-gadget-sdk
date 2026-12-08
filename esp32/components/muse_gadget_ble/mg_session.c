@@ -721,6 +721,9 @@ static void on_clear(mg_session_t *s, const uint8_t *p, size_t n)
         s->ctl_len[to] = s->ctl_len[from];
     }
     s->ctl_count = keep;
+    if (s->open_request == 1) {
+        s->open_request = -1;   /* an open asked for and not yet out: this session is ending */
+    }
     s->clr_pending = true;
     clear_now(s);
 }
@@ -904,6 +907,9 @@ bool mg_session_send(mg_session_t *s, const uint8_t *msg, size_t len)
 
 void mg_session_request(mg_session_t *s, bool open)
 {
+    if (open && clear_taken(s)) {
+        return;   /* the session ends once the clear's answer is out: never ask for an open it would refuse */
+    }
     s->open_request = open ? 1 : 0;
     mg_session_pump(s);
 }
@@ -1815,11 +1821,13 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     }
     const uint8_t *p = a + 1;
     size_t pn = n - 1;
-    if ((s->clearing || s->clr_erasing) && a[0] != mg_session_hello && a[0] != mg_session_credit
+    /* A sealed clear taken: the session ends once its answer is out, and nothing reopens it. Credit still counts:
+     * the answer, or the data message part way out before it, may be waiting for it. Data is refused at its end,
+     * its credit back (on_data), or aborted. Until the answer starts, a state that closes ends the message part
+     * way out, so the answer goes once the erase is done. */
+    bool closes = a[0] == mg_session_state && pn && p[0] != mg_session_state_open && !s->clearing;
+    if (clear_taken(s) && !closes && a[0] != mg_session_hello && a[0] != mg_session_credit
         && a[0] != mg_session_data && a[0] != mg_session_abort) {
-        /* The session ends once the clear's answer is out. Credit still counts: the answer, or the data message
-         * part way out before it, may be waiting for it. Data is refused at its end, its credit back (on_data), or
-         * aborted. */
         send_error(s, mg_error_code_invalid_value);
         mg_session_pump(s);
         return;

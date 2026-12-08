@@ -16,7 +16,7 @@
 # stopwatch-video) only, loaded after devices/sdkconfig.muse-video-ble.
 #
 # Without this, at idle the StopWatch had 18.6 KB of internal RAM free with a
-# largest block of 7.9 KB, lowest 10.4 KB (>tasks), below the ~9 KB the video
+# largest block of 7.9 KB, lowest 10.4 KB (>tasks), below the ~11 KB the video
 # decode and show tasks take when a stream's first picture arrives. The
 # internal stacks it can spare, as on the Watcher's video build:
 

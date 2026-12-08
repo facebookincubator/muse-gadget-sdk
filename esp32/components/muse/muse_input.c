@@ -27,6 +27,7 @@
 #include "muse_input.h"
 #if !CONFIG_MUSE_UI_FREEINK
 #include "muse_touch.h"
+#include "muse_call_controls.h"
 #else
 #include "eink/muse_eink_compat.h"   /* no LVGL: no touch, home or passcode screens */
 #endif
@@ -128,6 +129,9 @@
 #include "mg_haptic_test.h"
 #include "mg_minrise.h"   /* >ptt.minrise (the bench guard) */
 #include "mg_voice.h"
+#endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+#include "mg_opus_bench.h"   /* >opus.bench */
 #endif
 #if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL
 #include "mg_ble.h"
@@ -675,31 +679,89 @@ static void aux_key(bool pressed, bool edge, bool injected)
 }
 
 #if !CONFIG_MUSE_UI_FREEINK
-/* Front pad: another talk button (hold to record, release to send). The rear
- * pad has no home-screen action. An app that has opened head_pads takes both. */
-static unsigned head_pads_input(unsigned down)
-{
-    static unsigned previous;
-    const unsigned changed = previous ^ down;
-    previous = down;
-    if (!changed) return 0;
-    static bool front_ptt;
-    bool app_owns = false;
+/* Capacitive gesture routing. Ownership is latched on first contact. */
 #if CONFIG_MUSE_APP_VIEW
-    app_owns = board_capabilities_head_pads_in_use();
-    if (app_owns) {
-        unsigned app_edges = front_ptt ? changed & ~MUSE_PAD_FRONT : changed;
-        board_capabilities_head_pad_events(app_edges, down);
+static unsigned s_capacitive_app_session;
+#endif
+static unsigned s_capacitive_talk_edges;
+static bool s_capacitive_talk_down;
+static bool s_capacitive_busy;
+static uint32_t s_capacitive_prompt_seq;
+static int64_t s_capacitive_hold_at_us;   /* the queued press's contact start, for a held press */
+/* The talk press poll_capacitive_input() just returned: when its contact began
+ * if the hold was decided later, so the hold threshold isn't waited twice. 0: now. */
+static int64_t s_capacitive_press_at_us;
+
+/* A flick steps the volume as the face's swipe does: heard and shown at once,
+ * 0 mutes and a step up unmutes. In the owner's call it steps the call. */
+static void capacitive_volume(int direction)
+{
+    muse_state_poke();
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    if (muse_call_owner_active()) {
+        int volume = muse_call_volume();
+        if (muse_call_volume_step(volume, direction) != volume) {
+            muse_call_volume_key(direction);
+        }
+        return;
     }
 #endif
-    if (!(changed & MUSE_PAD_FRONT)) return 0;
-    if (down & MUSE_PAD_FRONT) {
-        front_ptt = !app_owns;
-        return front_ptt ? MUSE_BTN_TALK_PRESS : 0;
+    int volume = muse_settings_volume();
+    int next = muse_call_volume_step(volume, direction);
+    if (next != volume) muse_settings_set_volume(next);
+    bool on = muse_settings_speaker_on();
+    if ((next == 0 && on) || (direction > 0 && next > 0 && !on)) muse_settings_set_speaker_on(next > 0);
+    muse_ui_show_volume_hint(next);
+}
+
+static void capacitive_input_event(muse_capacitive_event_t event)
+{
+#if CONFIG_MUSE_APP_VIEW
+    if (s_capacitive_app_session) {
+        board_capabilities_capacitive_event(s_capacitive_app_session, event);
+        return;
     }
-    if (!front_ptt) return 0;
-    front_ptt = false;
-    return MUSE_BTN_TALK_RELEASE;
+#endif
+    if (event == MUSE_CAPACITIVE_PAD_A_PRESS || event == MUSE_CAPACITIVE_PAD_A_RELEASE) {
+        s_capacitive_talk_edges++;
+    } else if ((event == MUSE_CAPACITIVE_SWIPE_A_TO_B || event == MUSE_CAPACITIVE_SWIPE_B_TO_A) &&
+               !muse_state_asleep() && muse_link_state() != MUSE_LINK_CONFIRM && !muse_menu_is_open() &&
+               !muse_passcode_ui_covering() && !muse_ui_card_shown()) {
+        capacitive_volume(event == MUSE_CAPACITIVE_SWIPE_A_TO_B ? 1 : -1);
+    }
+}
+
+static unsigned poll_capacitive_input(void)
+{
+    muse_capacitive_frame_t frame;
+    s_capacitive_press_at_us = 0;
+    for (unsigned i = 0; i < 32 && !s_capacitive_talk_edges; i++) {
+        if (!muse_board->poll_capacitive_touch(&frame)) break;
+        if (frame.began) {
+#if CONFIG_MUSE_APP_VIEW
+            s_capacitive_app_session = board_capabilities_capacitive_session();
+#endif
+            s_capacitive_prompt_seq = muse_link_prompt_seq();
+        }
+        unsigned edges = s_capacitive_talk_edges;
+        for (unsigned j = 0; j < frame.count; j++) capacitive_input_event(frame.events[j]);
+        if (s_capacitive_talk_edges != edges) s_capacitive_hold_at_us = frame.press_at_us;
+        s_capacitive_busy = frame.slider_held;
+#if CONFIG_MUSE_APP_VIEW
+        board_capabilities_capacitive_sample(s_capacitive_app_session, frame.slider_held,
+                                            frame.slider_position, frame.at_us);
+        if (!frame.slider_held) s_capacitive_app_session = 0;
+#endif
+    }
+
+    /* A short tap can commit both edges in one poll. Deliver them in order. */
+    if (!s_capacitive_talk_edges) return 0;
+    s_capacitive_talk_edges--;
+    s_capacitive_talk_down = !s_capacitive_talk_down;
+    if (!s_capacitive_talk_down) return MUSE_BTN_TALK_RELEASE;
+    s_down_seq = s_capacitive_prompt_seq;
+    s_capacitive_press_at_us = s_capacitive_hold_at_us;
+    return MUSE_BTN_TALK_PRESS;
 }
 
 /* Keep recording while either control is held, including a handoff within one poll. */
@@ -742,7 +804,7 @@ static void talk_input(unsigned ev)
     }
     if (!talk_down && !swallow && (ev & MUSE_BTN_TALK_PRESS)) {
         /* This board confirms pairing on its screen. */
-        const bool screen_confirm = muse_board->app_touch_exit;
+        const bool screen_confirm = muse_board->pairing_on_screen;
         const bool pairing_prompt = screen_confirm ? muse_link_state() == MUSE_LINK_CONFIRM
                                                 : muse_link_confirm_press(s_talk_released_us, s_down_seq);
         if (pairing_prompt) {
@@ -893,13 +955,15 @@ static void watcher_buttons(unsigned ev)
 {
     static muse_wheel_t wheel;
     static int64_t press_us;
+    static uint32_t press_seq;   /* the prompt's showing at the press: a hold decided later is still that press */
     bool down = wheel.down;
     if (ev & MUSE_BTN_TALK_PRESS) down = true;
     else if (ev & MUSE_BTN_TALK_RELEASE) down = false;   /* let go before the hold timer runs */
     if (down && !wheel.down) {
         press_us = esp_timer_get_time();
+        press_seq = s_down_seq;
     }
-    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_talk_released_us, muse_link_prompt_seq());   /* one press, any press */
+    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_talk_released_us, press_seq);   /* one press, any press */
     bool asleep = muse_state_asleep();
     uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -926,6 +990,7 @@ static void watcher_buttons(unsigned ev)
     } else if (action == MUSE_WHEEL_TALK_DOWN) {
         muse_review_close();
         s_post_at_us = press_us;   /* the hold threshold counts from the press, not the wheel's decision */
+        s_down_seq = press_seq;    /* a prompt that showed mid-hold isn't confirmed by it */
         talk_input(MUSE_BTN_TALK_PRESS);
         s_post_at_us = 0;
     }
@@ -1637,8 +1702,8 @@ static void input_task(void *arg)
             s_down_seq = atomic_load(&s_touch_down_seq);
         }
 #if !CONFIG_MUSE_UI_FREEINK
-        if (muse_board->poll_head_pads) {
-            unsigned pad = head_pads_input(muse_board->poll_head_pads());
+        if (muse_board->poll_capacitive_touch) {
+            unsigned pad = poll_capacitive_input();
             touch = pad_and_screen_talk(pad, touch);
         }
 #endif
@@ -1731,7 +1796,11 @@ static void input_task(void *arg)
                 muse_perf_talk_press();
             }
 #if !CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+#if !CONFIG_MUSE_UI_FREEINK
+            s_post_at_us = s_capacitive_press_at_us;   /* a pad's held press: its contact start, as the wheel's */
+#endif
             talk_button(ev);
+            s_post_at_us = 0;
 #endif
         }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
@@ -1820,7 +1889,12 @@ static void input_task(void *arg)
             }
             muse_board->wait_buttons(wait_ms);
         } else {
-            vTaskDelay(pdMS_TO_TICKS(paused ? REST_POLL_MS : POLL_MS));
+#if !CONFIG_MUSE_UI_FREEINK
+            bool pads_idle = !muse_board->poll_capacitive_touch || !s_capacitive_busy;
+#else
+            bool pads_idle = true;
+#endif
+            vTaskDelay(pdMS_TO_TICKS(paused && pads_idle ? REST_POLL_MS : POLL_MS));
         }
     }
 }
@@ -2105,6 +2179,19 @@ static bool console_command(char *line, bool whole)
     }
     if (!strcmp(line, "review.close")) {
         muse_review_close();
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+    /* opus.bench, opus.bench=dump: Opus's encoder and decoder timed on a
+     * generated signal (mg_opus_bench.h), on their own task; the result is
+     * one @opus.bench line. Cable console only (ble_console in main/mg_glue.c
+     * doesn't pass it): a diagnostic, it sends nothing and never takes the mic. */
+    if (!strcmp(line, "opus.bench") || !strcmp(line, "opus.bench=dump")) {
+        if (!mg_opus_bench_start(line[10] == '=')) {
+            printf("@opus.bench busy or no memory\n");
+            fflush(stdout);
+        }
         return true;
     }
 #endif

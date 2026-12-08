@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-// Runs app.c's token, unpair, reset, refresh-scheduler and boot-validation
-// paths (extracted verbatim by test_link_token_refusal.py into
+// Runs app.c's token, unpair, reset, refresh-scheduler, Wi-Fi setup and
+// boot-validation paths (extracted verbatim by test_link_token_refusal.py into
 // app_token_paths.inc, app_heartbeat.inc and app_boot_setup.inc) against the
 // real config_store.c. NVS, HTTP, BLE, tasks and the clock are fakes; a
 // created task runs to completion inline. Build with -DMUSE_BUILD=0/1 (Link /
 // Muse) and -DWIFI_WITHOUT_PAIRING.
 
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -29,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cJSON.h"
 #include "config_store.h"
 #include "setup_boot.h"
 #include "vm_connect.h"
@@ -49,6 +51,8 @@
 
 #define MAX_KEYS 32
 static struct { bool used; char key[16]; char value[256]; } s_nvs[MAX_KEYS];
+static const char *s_nvs_fail_key;   // a key the store refuses to write
+static int s_nvs_room;   /* entries the NVS holds; 0: no limit */
 
 static int nvs_find(const char *key) {
     for (int i = 0; i < MAX_KEYS; i++) {
@@ -93,8 +97,17 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     *len = need;
     return ESP_OK;
 }
+static int nvs_used(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_KEYS; i++) n += s_nvs[i].used;
+    return n;
+}
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
-    (void)h; nvs_put(key, value); return ESP_OK;
+    (void)h;
+    if (s_nvs_fail_key && strcmp(key, s_nvs_fail_key) == 0) return ESP_FAIL;
+    if (s_nvs_room && nvs_used() >= s_nvs_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write needs an entry */
+    nvs_put(key, value);
+    return ESP_OK;
 }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
     (void)h;
@@ -143,10 +156,14 @@ static int fake_task_create(void (*fn)(void *), void *arg) {
     ((void)(name), (void)(handle), fake_task_create((fn), (arg)))
 static void vTaskDelay(uint32_t ticks) { (void)ticks; }
 static void vTaskDelete(void *task) { (void)task; }
+#define helper_task_create xTaskCreate   /* main/helper_task.h */
+#define helper_task_delete vTaskDelete
 static void stack_monitor_record(void *state) { (void)state; }
 
 static int64_t s_now = 1000000;
 static int64_t esp_timer_get_time(void) { return s_now; }
+static uint32_t s_random;   // what esp_random() returns: 0 leaves each backoff at its interval
+static uint32_t esp_random(void) { return s_random; }
 
 #define LED_STATE_ERROR 0
 static void led_status_set_state(int state) { (void)state; }
@@ -182,14 +199,37 @@ static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
 static bool noise_ctrl_is_running(void) { return s_noise_running; }
-static void muse_keep_vm_session(void) {}
+// muse_keep_vm_session()'s and the bound VM retry's: no session to resume, none up.
+static volatile bool s_muse_resume_vm;
+static char s_ui_wifi[48] = "down";
+static bool noise_ctrl_reconnect(const char *ssid) { (void)ssid; return false; }
+static bool noise_ctrl_is_connected(void) { return false; }
+#define LED_STATE_WIFI_CONNECTED 2
+#define LED_STATE_AUTH_OK 3
 
 static SemaphoreHandle_t s_operation_gate = (SemaphoreHandle_t)1;
 static bool s_gate_busy;
+static int s_gate_takes, s_gate_gives;
 static bool operation_gate_take(TickType_t wait, const char *what) {
-    (void)wait; (void)what; return !s_gate_busy;
+    (void)wait; (void)what;
+    if (s_gate_busy) return false;
+    s_gate_takes++;
+    return true;
 }
-static void operation_gate_give(void) {}
+static void operation_gate_give(void) { s_gate_gives++; }
+
+// A command's late answer (noise_control.h): the last one sent.
+typedef uint64_t noise_ctrl_session_generation_t;
+static cJSON *s_sent_result;
+static char s_sent_request_id[64];
+static noise_ctrl_session_generation_t s_sent_generation;
+static void noise_ctrl_send_command_result(noise_ctrl_session_generation_t generation,
+                                           const char *request_id, cJSON *result) {
+    cJSON_Delete(s_sent_result);
+    s_sent_result = result;
+    snprintf(s_sent_request_id, sizeof(s_sent_request_id), "%s", request_id);
+    s_sent_generation = generation;
+}
 static atomic_uint s_setup_gen;   /* reset_setup_checked's setup generation check */
 
 static int s_windows_opened, s_restarts, s_disconnects, s_finished_resets;
@@ -211,6 +251,12 @@ static void noise_ctrl_set_host(const char *host) {
 static int s_fetch_rc, s_refresh_rc, s_mint_rc;
 static int s_fetch_vm_count = 1;  // VMs a successful fetch lists
 static int s_fetches, s_refreshes, s_mints, s_connects;
+static int64_t s_fetch_takes_us;   // how long a fetch runs (an outage's timeouts)
+// The vm_api budget in force (vm_api_budget_begin(); 0: none), and at the last
+// fetch and refresh.
+static uint32_t s_budget_ms, s_fetch_budget_ms, s_refresh_budget_ms;
+void vm_api_budget_begin(uint32_t ms) { s_budget_ms = ms; }
+void vm_api_budget_end(void) { s_budget_ms = 0; }
 static const char *s_issued_access = "access-2";
 static const char *s_issued_refresh = "refresh-2";
 
@@ -225,6 +271,8 @@ static char s_vm_name[] = "vm";
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
     (void)access;
     s_fetches++;
+    s_now += s_fetch_takes_us;
+    s_fetch_budget_ms = s_budget_ms;
     if (s_fetch_rc != 0) return s_fetch_rc;
     if (s_fetch_vm_count == 0) return 0;
     CHECK(max > 0, "fetch max");
@@ -256,6 +304,7 @@ int vm_api_refresh_device_token(const char *access, const char *refresh, const c
     (void)access; (void)refresh; (void)node;
     *method = VM_TOKEN_REFRESH_REFRESH_TOKEN;
     s_refreshes++;
+    s_refresh_budget_ms = s_budget_ms;
     return issue(s_refresh_rc, tokens);
 }
 int vm_api_mint_device_token(const char *source, const char *node, vm_device_tokens_t *tokens) {
@@ -283,6 +332,8 @@ static SemaphoreHandle_t s_auth_lock = NULL;
 static int64_t s_last_vm_auth_refresh_attempt_us = 0;
 static int64_t s_last_vm_auth_refusal_us = 0;
 static int64_t s_last_link_session_retry_us = 0;
+static int64_t s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+static atomic_uint s_link_refresh_ended_s;
 static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
@@ -301,11 +352,17 @@ static const char *s_setup_stage = "idle";
 // harness checks.
 static void pair_lock_take(void) {}
 static void pair_lock_give(void) {}
-static void passcode_forget(const char *why) { (void)why; }
+// The passcode and face go once the pairing's erase is verified (passcode_forget in app.c; the record's own erase
+// is owner_data_forget_lock, tests/test_owner_data.py): counted here.
+static int s_passcode_forgets;
+static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; return true; }
 // Every unpair and reset also clears the bonded phones and the Muse server, VM and device token set by
 // hand (forget_owner_links in app.c, its own test test_link_reset_forgets_pairings.py): counted here.
 static int s_owner_forgets;
 static bool forget_owner_links(void) { s_owner_forgets++; return true; }
+// Muse's own Wi-Fi copy, with a reset that forgets Wi-Fi (its erase: tests/test_owner_data.py): counted here.
+static int s_wifi_copy_forgets;
+static bool owner_data_forget_wifi(void) { s_wifi_copy_forgets++; return true; }
 // And the owner's apps, files and clips on every build (main/owner_data.c, its own test test_owner_data.py): asked
 // for before the pairing's erase, so a power cut between them still wipes them, and again once the old session is
 // gone, so nothing it asked for meanwhile stays.
@@ -325,14 +382,104 @@ static bool owner_data_short_of_room(void) { return s_wipe_full || (s_wipe_needs
 // The avatar had the last owner's files mounted at the wipe: they go at the next boot (owner_data.h).
 static bool s_restart_owed;
 static bool owner_data_restart_owed(void) { return s_restart_owed; }
+// A first Link setup on a Muse build forgets what was set by hand before it (owner_change_forget in app.c, its
+// own test test_link_reset_forgets_pairings.py): here the hand-set Muse account is the "hand_token" key.
+static int s_first_setup_forgets;
+static bool s_owner_forget_fails;
+#if CONFIG_MUSE_ENABLED
+static bool owner_change_forget(const char *why, bool keep_phone) {
+    (void)why; CHECK(keep_phone, "a first setup dropped the setting-up phone's bond"); s_first_setup_forgets++;
+    if (s_owner_forget_fails) return false;
+    int i = nvs_find("hand_token");
+    if (i >= 0) s_nvs[i].used = false;
+    return true;
+}
+#endif
+
+// on_provision's surroundings: the Wi-Fi join, the update, the restart and the
+// pairing status the phone gets.
+#define LED_STATE_WIFI_CONNECTING 0
+// No background join to wait out here (app.c's provision_gate_take()).
+static bool provision_gate_take(void) { return operation_gate_take(0, "BLE provision"); }
+#define MUSE_RESTART_SETUP 4
+typedef struct network_proxy_config network_proxy_config_t;
+static bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
+    (void)ssid; (void)password; (void)timeout_ms; return true;
+}
+static void ui_set_wifi(const char *ssid) { (void)ssid; }
+static bool wifi_mgr_network_open(const char *ssid) { (void)ssid; return true; }   // its own test: test_link_open_wifi_setup
+static void wifi_mgr_disconnect(void) {}
+static atomic_bool s_link_wifi_left;
+// The saved networks (app.c save_setup_wifi()): the network the setup joined is saved, and put back as it was if the
+// setup doesn't commit.
+struct wifi_known_list { bool had; char ssid[sizeof(s_nvs[0].value)], password[sizeof(s_nvs[0].value)]; };
+typedef struct wifi_known_list wifi_known_list_t;
+static wifi_known_list_t s_wifi_before;
+static void put_saved(const char *key, const char *value, bool had) {
+    if (had) nvs_put(key, value);
+    else if (nvs_find(key) >= 0) s_nvs[nvs_find(key)].used = false;
+}
+static bool save_setup_wifi(const char *ssid, const char *password, const network_proxy_config_t *proxy,
+                            wifi_known_list_t **before) {
+    (void)proxy;
+    int i = nvs_find("ssid"), j = nvs_find("password");
+    s_wifi_before.had = i >= 0;
+    snprintf(s_wifi_before.ssid, sizeof(s_wifi_before.ssid), "%s", i >= 0 ? s_nvs[i].value : "");
+    snprintf(s_wifi_before.password, sizeof(s_wifi_before.password), "%s", j >= 0 ? s_nvs[j].value : "");
+    *before = &s_wifi_before;
+    nvs_put("ssid", ssid);
+    nvs_put("password", password);
+    return true;
+}
+static void wifi_known_drop(wifi_known_list_t *list) { (void)list; }
+static void put_back_setup_wifi(wifi_known_list_t **before) {
+    if (*before) {
+        put_saved("ssid", (*before)->ssid, (*before)->had);
+        put_saved("password", (*before)->password, (*before)->had);
+    }
+    *before = NULL;
+}
+static void network_proxy_set_active(const network_proxy_config_t *proxy) { (void)proxy; }
+// An update the setup asked for starts here; it restarts the device before the commit.
+static bool start_wifi_join_ota_if_requested(const char *url, bool force, uint32_t session_generation,
+                                             wifi_known_list_t **before) {
+    (void)force; (void)session_generation; (void)before; return url && *url;
+}
+static int s_setup_restarts;
+static void muse_restart_soon_after(int why, int delay_ms) { (void)why; (void)delay_ms; s_setup_restarts++; }
+// No attestation verifier here, and no image waiting for its confirm.
+static bool noise_ctrl_attestation_supported(void) { return false; }
+static bool commit_pending_image(const char *reason) { (void)reason; return true; }
+static int s_auth_oks;
+static bool s_auth_ok_committed;   // the setup marker was stored when auth_ok went out
+static char s_pairing_failure[32];
+static void ble_server_send_pairing_status(const char *status, uint32_t session_generation) {
+    (void)session_generation;
+    if (strcmp(status, "auth_ok") == 0) {
+        s_auth_oks++;
+        s_auth_ok_committed = has("setup_complete");
+    } else if (strncmp(status, "error_", 6) == 0 || strcmp(status, "auth_failed") == 0) {
+        snprintf(s_pairing_failure, sizeof(s_pairing_failure), "%s", status);
+    }
+}
+static bool setup_wipe_to_clean(setup_reset_scope_t scope);
+static void setup_fail_for_session(const char *stage, const char *status, uint32_t session_generation) {
+    (void)stage;
+    CHECK(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI), "a failed setup's clean-up");
+    ble_server_send_pairing_status(status, session_generation);
+}
+// A power cut once the setup's tokens are stored: the next session check never returns.
+static jmp_buf s_power_cut;
+static bool s_cut_after_tokens;
+static bool require_provisioning_pairing_session(uint32_t session_generation) {
+    (void)session_generation;
+    if (s_cut_after_tokens && has("access_token")) longjmp(s_power_cut, 1);
+    return true;
+}
 static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false; }
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
 }
-#if MUSE_BUILD
-static void muse_settings_factory_reset(void) {}
-#endif
-
 #include "app_token_paths.inc"
 
 #if !MUSE_BUILD
@@ -378,7 +525,8 @@ static void reset_counters(void) {
     s_fetches = s_refreshes = s_mints = s_connects = 0;
     s_windows_opened = s_restarts = s_disconnects = s_finished_resets = 0;
     s_ble_disconnects = s_tasks_started = 0;
-    s_owner_forgets = s_owner_wipes = 0;
+    s_owner_forgets = s_owner_wipes = s_wifi_copy_forgets = s_passcode_forgets = 0;
+    s_first_setup_forgets = 0;
 }
 
 static void paired_device(void) {
@@ -397,7 +545,11 @@ static void paired_device(void) {
     nvs_put("setup_complete", "1");
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
+    s_fetch_takes_us = 0;
     s_last_link_session_retry_us = 0;
+    s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    atomic_store(&s_link_refresh_ended_s, 0);
+    s_random = 0;
     s_ble_connected = s_gate_busy = s_task_create_fails = false;
     s_noise_running = true;
     s_issued_access = "access-2";
@@ -481,7 +633,7 @@ static void revoked_refresh_unpairs_but_keeps_wifi(void) {
     // Re-pairing needs only the app: Wi-Fi is already there.
     s_ble_connected = true;
     CHECK(accept_pairing_credentials("access-new", "refresh-new", "user2"), "re-pair");
-    CHECK(complete_setup_and_stop_ble("provision", 0), "complete");
+    CHECK(complete_setup_and_stop_ble("provision", 7), "complete");
     CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"),
           "re-pair did not take");
     expect_wifi_kept("re-pair after revocation");
@@ -694,6 +846,165 @@ static void link_heartbeat_retries_a_disconnected_pairing(void) {
 #endif
 }
 
+// Devices that lose a server together don't come back together: each backoff
+// that reaches Muse's servers is its interval plus a random part of its
+// quarter, never shorter.
+static void server_backoffs_are_spread(void) {
+    paired_device();
+    s_random = 7000;   // ms, under a quarter of each interval below
+    note_vm_credentials_refused();
+    CHECK(s_vm_auth_refresh_interval_us == VM_AUTH_REFRESH_RETRY_INTERVAL_US + 7000000LL,
+          "refusal backoff: %lld", (long long)s_vm_auth_refresh_interval_us);
+    note_vm_credentials_refused();   // the step doubles; the spread is drawn again
+    CHECK(s_vm_auth_refresh_interval_us == 2 * VM_AUTH_REFRESH_RETRY_INTERVAL_US + 7000000LL,
+          "second refusal backoff: %lld", (long long)s_vm_auth_refresh_interval_us);
+    note_vm_credentials_accepted();
+
+    note_bound_vm_unavailable_with_gate_held();
+    CHECK(s_bound_vm_retry_at_us == s_now + BOUND_VM_RETRY_MIN_INTERVAL_US + 7000000LL,
+          "bound VM retry: %lld", (long long)(s_bound_vm_retry_at_us - s_now));
+    CHECK(s_bound_vm_retry_interval_us == 2 * BOUND_VM_RETRY_MIN_INTERVAL_US, "the step itself is not spread");
+    note_bound_vm_connected_with_gate_held();
+
+    // Whatever is drawn, a wait is its interval at least and a quarter more at most.
+    static const uint32_t draws[] = {0, 1, 14999, 15000, 15001, 123456789u, UINT32_MAX};
+    for (size_t i = 0; i < sizeof(draws) / sizeof(draws[0]); i++) {
+        s_random = draws[i];
+        int64_t wait = jittered_us(VM_AUTH_REFRESH_RETRY_INTERVAL_US);
+        CHECK(wait >= VM_AUTH_REFRESH_RETRY_INTERVAL_US
+              && wait <= VM_AUTH_REFRESH_RETRY_INTERVAL_US * 5 / 4, "draw %zu: %lld", i, (long long)wait);
+    }
+    CHECK(jittered_us(VM_AUTH_REFRESH_MAX_INTERVAL_US) <= VM_AUTH_REFRESH_MAX_INTERVAL_US * 5 / 4, "the longest");
+
+#if !MUSE_BUILD
+    // Link's heartbeat retry of a missing session draws its next wait the same way.
+    paired_device();
+    s_noise_running = false;
+    s_fetch_rc = VM_API_ERR_FAILED;
+    s_random = 7000;
+    app_tick();
+    int started = s_tasks_started;
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    app_tick();
+    CHECK(s_tasks_started == started, "heartbeat retried inside its spread wait");
+    s_now += 7000000LL;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "heartbeat did not retry after its spread wait");
+#endif
+    s_random = 0;
+}
+
+// In an outage a failing attempt (fetch timeouts) can outlast its backoff: the
+// next retry waits from the attempt's end, or the spread is lost and the next
+// heartbeat retries at once.
+static void put_device_key(void);
+static void retries_wait_from_a_slow_attempts_end(void) {
+    paired_device();
+    put_device_key();   // the bound VM retry is a keyed device's
+    s_fetch_rc = VM_API_ERR_FAILED;
+    s_fetch_takes_us = 4 * 15 * 1000000LL;   // four timed-out fetches
+
+    // A keyed device's bound VM retry, on both builds.
+    s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
+    s_bound_vm_retry_at_us = s_now;
+    retry_bound_vm_if_due_with_gate_held();
+    int fetched = s_fetches;
+    CHECK(fetched > 0, "bound VM retry did not fetch");
+    s_now += 1000000LL;
+    retry_bound_vm_if_due_with_gate_held();
+    CHECK(s_fetches == fetched, "bound VM retried right after a slow failing attempt");
+    s_now += BOUND_VM_RETRY_MIN_INTERVAL_US;
+    retry_bound_vm_if_due_with_gate_held();
+    CHECK(s_fetches > fetched, "bound VM never retried");
+    note_bound_vm_connected_with_gate_held();
+
+#if MUSE_BUILD
+    // Muse keeps its own session from the heartbeat.
+    s_noise_running = true;
+    app_tick();   // a running session resets the keeper's backoff
+    s_noise_running = false;
+    fetched = s_fetches;
+    app_tick();
+    CHECK(s_fetches > fetched, "Muse did not try its VM session");
+    fetched = s_fetches;
+    s_now += 1000000LL;
+    app_tick();
+    CHECK(s_fetches == fetched, "Muse retried at once after a slow failing attempt");
+    s_now += MUSE_VM_RETRY_MIN_US;
+    app_tick();
+    CHECK(s_fetches > fetched, "Muse never retried");
+#else
+    // Link's heartbeat asks for a refresh, which fails slowly.
+    s_noise_running = false;
+    int started = s_tasks_started;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "Link heartbeat did not retry");
+    s_now += 1000000LL;
+    app_tick();
+    CHECK(s_tasks_started == started + 1, "Link retried at once after a slow failing refresh");
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    app_tick();
+    CHECK(s_tasks_started == started + 2, "Link never retried");
+#endif
+    s_fetch_takes_us = 0;
+}
+
+// device.list_vms answers from a task of its own, never on the Link session's
+// task, where commands arrive and which a 15 s watchdog panics on the gadget
+// profiles: a request's timeout bounds each read, not the request. Its fetch,
+// and the refresh a refused token needs, share a budget so it answers promptly.
+static void list_vms_answers_off_the_session_task(void) {
+    paired_device();
+    s_fetch_budget_ms = s_refresh_budget_ms = 0;
+    int takes = s_gate_takes, gives = s_gate_gives;
+    cJSON *answer = list_vms_command("req-1", 7);
+    CHECK(answer && cJSON_IsTrue(cJSON_GetObjectItem(answer, "_async")), "list_vms answered on the session task");
+    cJSON_Delete(answer);
+    CHECK(s_tasks_started == 1, "no task of its own: %d", s_tasks_started);
+    cJSON *payload = s_sent_result ? cJSON_GetObjectItem(s_sent_result, "payload") : NULL;
+    cJSON *vms = payload ? cJSON_GetObjectItem(payload, "vms") : NULL;   // link.result carries only the payload
+    CHECK(s_sent_result && cJSON_IsTrue(cJSON_GetObjectItem(s_sent_result, "ok"))
+          && vms && vms->child && !vms->child->next, "the late answer has no VMs");
+    CHECK(!strcmp(s_sent_request_id, "req-1") && s_sent_generation == 7, "answered %s/%llu",
+          s_sent_request_id, (unsigned long long)s_sent_generation);
+    CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "the operation gate kept");
+    CHECK(s_fetch_budget_ms > 0, "the fetch ran without a budget");
+    CHECK(s_budget_ms == 0, "the budget outlived the command");
+
+    // A refused token: the refresh and the second fetch share it.
+    paired_device();
+    s_fetch_budget_ms = s_refresh_budget_ms = 0;
+    s_fetch_rc = VM_API_ERR_AUTH;
+    answer = list_vms_command("req-2", 8);
+    cJSON_Delete(answer);
+    CHECK(s_sent_result && !cJSON_IsTrue(cJSON_GetObjectItem(s_sent_result, "ok")), "a refused fetch listed VMs");
+    CHECK(s_refreshes == 1 && s_refresh_budget_ms == s_fetch_budget_ms && s_fetch_budget_ms > 0,
+          "refresh budget %u ms, fetch %u ms", (unsigned)s_refresh_budget_ms, (unsigned)s_fetch_budget_ms);
+
+    // No memory for a task: it says so, and fetches nothing on the session's task.
+    paired_device();
+    s_task_create_fails = true;
+    takes = s_gate_takes; gives = s_gate_gives;
+    answer = list_vms_command("req-3", 9);
+    cJSON *error = answer ? cJSON_GetObjectItem(answer, "error") : NULL;
+    cJSON *code = error ? cJSON_GetObjectItem(error, "code") : NULL;
+    CHECK(answer && !cJSON_IsTrue(cJSON_GetObjectItem(answer, "ok")) && cJSON_IsString(code)
+          && !strcmp(code->valuestring, "out_of_memory"), "no task, yet an answer other than out_of_memory");
+    cJSON_Delete(answer);
+    CHECK(s_fetches == 0 && s_refreshes == 0, "fetched on the session's task: %d", s_fetches);
+    CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "the operation gate kept");
+    s_task_create_fails = false;
+
+    // Busy: says so at once.
+    s_gate_busy = true;
+    answer = list_vms_command("req-4", 10);
+    CHECK(answer && !cJSON_IsTrue(cJSON_GetObjectItem(answer, "ok")), "busy listed VMs");
+    cJSON_Delete(answer);
+    s_gate_busy = false;
+    cJSON_Delete(s_sent_result);
+    s_sent_result = NULL;
+}
+
 // The device key and its VM binding: an owner unpair or factory reset clears
 // them; a revoked token, an unauthenticated server signal, never does.
 static void put_device_key(void) {
@@ -748,6 +1059,7 @@ static void explicit_unpairs_keep_wifi(void) {
     on_unpair();
     CHECK(s_disconnects == 1 && s_finished_resets == 1, "BLE unpair did not reset");
     CHECK(s_owner_forgets == 1, "BLE unpair kept the bonds and Muse settings");
+    CHECK(s_wifi_copy_forgets == 0, "BLE unpair forgot Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "BLE unpair kept the owner's apps and files");
     expect_pairing_gone("BLE unpair");
@@ -762,7 +1074,8 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("node.unpaired");
     expect_wifi_kept("node.unpaired");
 
-    // NVS too full for the wipe's mark: the pairing's credentials go first, and the unpair goes ahead.
+    // NVS too full for the wipe's mark: the last owner's entries a set-up gadget can do without (the refresh token
+    // among them) make room, and the unpair goes ahead.
     paired_device();
     s_wipe_needs_room = true;
     on_unpair();
@@ -771,18 +1084,27 @@ static void explicit_unpairs_keep_wifi(void) {
     expect_pairing_gone("full NVS");
     expect_wifi_kept("full NVS");
 
-    // A full NVS that still can't take the mark stops the unpair, and the setup marker stays: the next boot finishes
-    // it as an unpair cut short, with the wipe.
+    // Still no room even so: the unpair stops, and the gadget stays set up as boot sees it (the setup marker, the
+    // access token and Wi-Fi kept), so the owner resets again; boot never unpairs it with their data left.
     paired_device();
     s_wipe_full = true;
     on_unpair();
     s_wipe_full = false;
     CHECK(s_finished_resets == 0 && !strcmp(s_status, "error_storage"), "a full NVS's unrecorded wipe let the unpair go ahead");
-    CHECK(has("setup_complete") && !has("refresh_token"), "a full NVS left no unpair for boot to finish");
-    int wipes = s_owner_wipes;
+    CHECK(has("setup_complete") && has("access_token"), "a full NVS's refused unpair left the gadget half unpaired");
+    expect_wifi_kept("refused full-NVS unpair");
     boot();
-    CHECK(!s_boot_setup_complete && !has("setup_complete") && s_owner_wipes > wipes,
-          "boot didn't finish the unpair with the wipe");
+    CHECK(s_boot_setup_complete, "boot unpaired a gadget whose reset was refused");
+
+    // A full NVS with nothing to mark (a table without the owner partitions, a WG1200's): the reset's own record
+    // finds room among the last owner's entries, and the unpair goes ahead.
+    paired_device();
+    s_nvs_room = nvs_used();
+    on_unpair();
+    s_nvs_room = 0;
+    CHECK(s_finished_resets == 1 && strcmp(s_status, "error_storage"), "a full NVS stopped the unpair");
+    expect_pairing_gone("full NVS, nothing to mark");
+    expect_wifi_kept("full NVS, nothing to mark");
 
     // Any other wipe that can't be recorded stops the unpair: the pairing stays, as when its erase fails.
     paired_device();
@@ -822,6 +1144,7 @@ static void user_factory_reset_forgets_wifi(void) {
     on_button_long_press();
     CHECK(s_restarts == 1 && s_finished_resets == 1, "5 s hold did not reset");
     CHECK(s_owner_forgets == 1, "5 s hold kept the bonds and Muse settings");
+    CHECK(s_wifi_copy_forgets == 1, "5 s hold kept Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "5 s hold kept the owner's apps and files");
     expect_pairing_gone("5 s hold");
@@ -888,14 +1211,30 @@ static void reboot_handles_each_state(void) {
     CHECK(!s_base_url[0], "endpoints restored without pairing");
 
     // An unpair cut short by power loss after erasing the credentials leaves
-    // only the marker: boot finishes the unpair, so pairing is possible again.
+    // only the marker: boot finishes the unpair as a reset does, so pairing is possible again: the owner's data
+    // recorded first, then their passcode, face, bonded phones and hand-set Muse server, and a restart if the avatar's
+    // files closed (before the avatar uses them).
     paired_device();
     CHECK(config_clear_pairing(), "fixture");
-    s_owner_wipes = 0;
+    s_owner_wipes = s_passcode_forgets = s_owner_forgets = s_restarts = 0;
+    s_restart_owed = true;
     boot();
     CHECK(!s_boot_setup_complete && !has("setup_complete"), "stuck paired without credentials");
     CHECK(s_owner_wipes == 1, "an unpair cut short kept the owner's apps and files");
+    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "an unpair cut short kept the owner's passcode or bonds");
+    CHECK(s_restarts == 1, "an unpair cut short left the avatar's files closed with no restart");
+    s_restart_owed = false;
     expect_wifi_kept("interrupted unpair");
+
+    // One whose wipe can't be recorded keeps the setup for the next boot: never unpaired with the owner's data left.
+    paired_device();
+    CHECK(config_clear_pairing(), "fixture");
+    s_wipe_unrecorded = true;
+    s_passcode_forgets = 0;
+    boot();
+    CHECK(s_boot_setup_complete && has("setup_complete") && s_passcode_forgets == 0,
+          "an unpair cut short finished with the owner data wipe unrecorded");
+    s_wipe_unrecorded = false;
 
     // A half-written pair (tokens, no Wi-Fi, no marker) is cleared.
     paired_device();
@@ -911,17 +1250,89 @@ static void reboot_handles_each_state(void) {
     // Muse forgot its only network after pairing: unpair so it can pair again.
     paired_device();
     CHECK(config_erase_key("ssid"), "fixture");
-    s_owner_wipes = 0;
+    s_owner_wipes = s_passcode_forgets = 0;
     boot();
 #if WIFI_WITHOUT_PAIRING
     CHECK(!s_boot_setup_complete && !has("access_token") && !has("setup_complete"),
           "Muse without Wi-Fi stays stuck paired");
     CHECK(has("password") && has("wifi_others"), "unpair erased Wi-Fi keys");
     CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "unpaired without Wi-Fi, the owner's apps and files kept");
+    CHECK(s_passcode_forgets == 1, "unpaired without Wi-Fi, the owner's passcode kept");
 #else
     CHECK(s_boot_setup_complete && has("access_token"), "Link without saved Wi-Fi unpaired");
     CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");
 #endif
+}
+
+// A first Wi-Fi setup on a Muse build forgets the Muse account set by hand
+// before it stores anything, so neither a cut before its commit nor an update
+// it takes (both promoted to set up at boot) keeps that account beside it, and
+// auth_ok goes out only once the commit holds.
+static void unset_device_with_a_hand_set_account(void) {
+    memset(s_nvs, 0, sizeof(s_nvs));
+    nvs_put("hand_token", "theirs");
+    s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
+    s_fetch_vm_count = 1;
+    s_ble_connected = s_gate_busy = s_task_create_fails = false;
+    s_cut_after_tokens = s_owner_forget_fails = false;
+    s_nvs_fail_key = NULL;
+    s_auth_oks = s_setup_restarts = 0;
+    s_auth_ok_committed = false;
+    s_pairing_failure[0] = '\0';
+    reset_counters();
+}
+
+static void provision(const char *ota_url) {
+    on_provision("home", "wifi-secret", "access-new", "refresh-new", "user2", ota_url, false,
+                 NULL, "https://api.example", "noise.example", NULL, NULL, 7);
+}
+
+static void first_setup_never_keeps_a_hand_set_account(void) {
+    unset_device_with_a_hand_set_account();
+    provision(NULL);
+    CHECK(s_auth_oks == 1 && s_auth_ok_committed, "auth_ok before the commit");
+    CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"), "setup did not take");
+    CHECK(s_setup_restarts == PAIR_THEN_RESTART, "restart after pairing");
+    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "a first setup kept the hand-set account");
+
+    // A setup that takes an update stops with only Wi-Fi saved (the phone pairs again on the new image), the
+    // hand-set account already forgotten on a Muse build.
+    unset_device_with_a_hand_set_account();
+    provision("https://ota.example/fw.bin");
+    CHECK(!has("setup_complete") && !has("access_token") && s_auth_oks == 0, "update: setup committed");
+    boot();
+    CHECK(!s_boot_setup_complete, "update: boot took a setup the update never finished");
+    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "update: the hand-set account outlived the setup");
+
+    // Power lost once the tokens are stored, before the commit.
+    unset_device_with_a_hand_set_account();
+    s_cut_after_tokens = true;
+    if (!setjmp(s_power_cut)) {
+        provision(NULL);
+        CHECK(false, "no cut");
+    }
+    s_cut_after_tokens = false;
+    CHECK(!has("setup_complete") && s_auth_oks == 0, "cut: setup committed");
+    boot();
+    CHECK(s_boot_setup_complete, "cut: the stored setup not taken at boot");
+    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "cut: boot kept the hand-set account");
+
+#if CONFIG_MUSE_ENABLED
+    // The hand-set account can't be erased: the setup fails before storing anything.
+    unset_device_with_a_hand_set_account();
+    s_owner_forget_fails = true;
+    provision(NULL);
+    CHECK(s_auth_oks == 0 && !strcmp(s_pairing_failure, "error_storage"), "erase failed: %s", s_pairing_failure);
+    CHECK(!has("access_token") && !has("setup_complete") && has("hand_token"), "erase failed: setup stored");
+#endif
+
+    // The commit fails (its marker not stored): the failure goes out, never auth_ok first.
+    unset_device_with_a_hand_set_account();
+    s_nvs_fail_key = "setup_complete";
+    provision(NULL);
+    s_nvs_fail_key = NULL;
+    CHECK(s_auth_oks == 0 && !strcmp(s_pairing_failure, "error_storage"), "commit failed: %s", s_pairing_failure);
+    CHECK(!has("access_token") && !has("setup_complete"), "commit failed: setup kept");
 }
 
 static void revoked_mint_while_pairing_leaves_cleanup_to_setup_failure(void) {
@@ -943,6 +1354,7 @@ int main(void) {
     (void)ble_server_full_shutdown;
     (void)muse_keep_vm_session;
     (void)noise_ctrl_is_running;
+    (void)muse_restart_soon_after;
     revoked_refresh_unpairs_but_keeps_wifi();
     revoked_mint_unpairs_but_keeps_wifi();
     refused_refresh_keeps_everything_and_backs_off();
@@ -951,11 +1363,15 @@ int main(void) {
     scheduled_refresh_is_not_blocked_by_its_own_stamp();
     scheduled_refresh_retries_a_refusal_after_its_backoff();
     link_heartbeat_retries_a_disconnected_pairing();
+    server_backoffs_are_spread();
+    retries_wait_from_a_slow_attempts_end();
+    list_vms_answers_off_the_session_task();
     explicit_unpairs_keep_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();
     reboot_handles_each_state();
     revoked_mint_while_pairing_leaves_cleanup_to_setup_failure();
+    first_setup_never_keeps_a_hand_set_account();
     puts("token refusal harness: PASS");
     return 0;
 }

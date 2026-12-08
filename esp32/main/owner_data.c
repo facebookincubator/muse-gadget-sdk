@@ -35,6 +35,15 @@
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 #include "wg1200_weather.h"
 #endif
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+#include "muse_wakeword_glue.h"
+#endif
+#if CONFIG_MUSE_PHOTO_NOTES
+#include "muse_settings.h"
+#endif
+#if CONFIG_MUSE_ENABLED
+#include "muse_clock.h"
+#endif
 
 /* Partitions this image erases itself: the rest have an owner here (owner_data.h). */
 #if !CONFIG_MUSE_WASM_APPS
@@ -58,15 +67,19 @@ static const char *TAG = "link.owner_data";
 /* The offline queue's (mg_ble.c): how far the clips may reach. An image with the queue erases that far first. */
 #define QUEUE_NS "mg"
 #define QUEUE_KEY "q_wipe"
+/* This file's own, for a crash dump partition (any board's table with one: the ESP-Mosaico's). */
+#define CORE_NS "owner_data"
+#define CORE_KEY "coredump"
 
-enum { P_APPS = 1, P_FILES = 2, P_QUEUE = 4 };
+enum { P_APPS = 1, P_FILES = 2, P_QUEUE = 4, P_CORE = 8 };
 
 static const struct {
     unsigned bit;
-    const char *label;
+    const char *label;   /* NULL: whatever the table calls it */
     esp_partition_subtype_t subtype;
 } k_parts[] = {   /* the clips first: a queue forget is quick, and a new owner's clips come soon after */
     {P_QUEUE, "mg_queue", (esp_partition_subtype_t)0x4D},   /* partitions_muse.csv */
+    {P_CORE, NULL, ESP_PARTITION_SUBTYPE_DATA_COREDUMP},     /* a panic's dump of RAM: whatever the owner's tasks held */
     {P_APPS, "apps", ESP_PARTITION_SUBTYPE_DATA_LITTLEFS},
     {P_FILES, "files", ESP_PARTITION_SUBTYPE_DATA_LITTLEFS},
 };
@@ -110,25 +123,29 @@ static esp_err_t full(esp_err_t err, bool *short_of_room)
     return err;
 }
 
-#ifdef WIPE_APPS
-/* The apps' mark: set or cleared. Opening a namespace never written takes an entry too. */
-static bool mark_apps(bool on, bool *short_of_room)
+/* A mark, read: only NVS saying there's none (no namespace, no key) is no wipe owed. Any other error, a mark it
+ * couldn't read, is one owed: a boot never skips a wipe for a read that failed. */
+static bool owed(const char *ns, const char *key, bool u32)
 {
     nvs_handle_t h;
-    if (full(nvs_open(APPS_NS, NVS_READWRITE, &h), short_of_room) != ESP_OK) return false;
-    return commit(h, full(on ? nvs_set_u8(h, APPS_KEY, 1) : nvs_erase_key(h, APPS_KEY), short_of_room));
+    esp_err_t err = nvs_open(ns, NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return false;   /* never written */
+    if (err != ESP_OK) return true;
+    uint32_t to = 0;
+    uint8_t on = 0;
+    err = u32 ? nvs_get_u32(h, key, &to) : nvs_get_u8(h, key, &on);
+    nvs_close(h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return false;
+    return err != ESP_OK || to || on;
 }
 
-static bool apps_marked(void)
+/* A u8 mark, set or cleared. Opening a namespace never written takes an entry too. */
+static bool mark(const char *ns, const char *key, bool on, bool *short_of_room)
 {
     nvs_handle_t h;
-    uint8_t on = 0;
-    if (nvs_open(APPS_NS, NVS_READONLY, &h) != ESP_OK) return false;   /* never written */
-    bool got = nvs_get_u8(h, APPS_KEY, &on) == ESP_OK;
-    nvs_close(h);
-    return got && on;
+    if (full(nvs_open(ns, NVS_READWRITE, &h), short_of_room) != ESP_OK) return false;
+    return commit(h, full(on ? nvs_set_u8(h, key, 1) : nvs_erase_key(h, key), short_of_room));
 }
-#endif
 
 /* The clips' mark: how far they may reach, 0 clears it. */
 static bool mark_queue(uint32_t to, bool *short_of_room)
@@ -137,18 +154,6 @@ static bool mark_queue(uint32_t to, bool *short_of_room)
     if (full(nvs_open(QUEUE_NS, NVS_READWRITE, &h), short_of_room) != ESP_OK) return false;
     return commit(h, full(to ? nvs_set_u32(h, QUEUE_KEY, to) : nvs_erase_key(h, QUEUE_KEY), short_of_room));
 }
-
-#ifdef WIPE_QUEUE
-static bool queue_marked(void)
-{
-    nvs_handle_t h;
-    uint32_t to = 0;
-    if (nvs_open(QUEUE_NS, NVS_READONLY, &h) != ESP_OK) return false;
-    bool got = nvs_get_u32(h, QUEUE_KEY, &to) == ESP_OK;
-    nvs_close(h);
-    return got && to;
-}
-#endif
 
 #define BUF_WORDS 64   /* the wipe task's read buffer, on its stack */
 
@@ -202,12 +207,14 @@ static void wipe(unsigned asked, uint32_t *buf)
         if (err == ESP_ERR_NOT_FOUND || (err == ESP_OK && erase(p, &erased, buf))) {
             wiped |= k_parts[i].bit;
         } else {
-            ESP_LOGE(TAG, "\"%s\" not wiped (%d): the next boot tries again", k_parts[i].label, err);
+            ESP_LOGE(TAG, "\"%s\" not wiped (%d): the next boot tries again",
+                     k_parts[i].label ? k_parts[i].label : "coredump", err);
         }
     }
     /* The marks go only once everything they cover is blank. */
+    if (wiped & P_CORE) (void)mark(CORE_NS, CORE_KEY, false, NULL);
 #ifdef WIPE_APPS
-    if ((wiped & (P_APPS | P_FILES)) == (P_APPS | P_FILES) && mark_apps(false, NULL)) {
+    if ((wiped & (P_APPS | P_FILES)) == (P_APPS | P_FILES) && mark(APPS_NS, APPS_KEY, false, NULL)) {
 #ifdef FILES_LIVE
         /* A boot's wipe opens them again once they're gone and nothing marks them; a forget's keeps them closed
          * until the next boot, whatever pass of it comes last. */
@@ -245,15 +252,21 @@ static void start(unsigned ask)
     }
 }
 
+typedef struct {
+    const char *ns, *key;
+} owner_key_t;
+
+static const owner_key_t k_keys[] = {MUSE_OWNER_KEYS};
+static const owner_key_t k_lock_keys[] = {MUSE_OWNER_LOCK_KEYS};
+static const owner_key_t k_wifi_keys[] = {MUSE_OWNER_WIFI_KEYS};
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
 /* The owner's records beside the pairing (muse_owner_keys.h), whichever image wrote them: erased, then read back. A
  * namespace never written holds none, and opening it to write would create it, which takes an entry. */
-static bool forget_keys(void)
+static bool forget_keys(const owner_key_t *keys, size_t n)
 {
-    static const struct {
-        const char *ns, *key;
-    } keys[] = {MUSE_OWNER_KEYS};
     bool ok = true;
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+    for (size_t i = 0; i < n; i++) {
         nvs_handle_t h;
         esp_err_t err = nvs_open(keys[i].ns, NVS_READONLY, &h);
         if (err == ESP_ERR_NVS_NOT_FOUND) continue;
@@ -277,21 +290,31 @@ static bool forget_keys(void)
 
 bool owner_data_forget(const char *why)
 {
+    /* The microphone and the camera stop now, not at the next boot: the owner's opt-ins are theirs alone. */
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    muse_wakeword_set_enabled(false);
+#endif
+#if CONFIG_MUSE_PHOTO_NOTES
+    muse_settings_set_photo_notes(false);
+#endif
+#if CONFIG_MUSE_ENABLED
+    muse_clock_forget_owner();   /* its copy first: a later clock update could store it again */
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     wg1200_weather_forget_owner();   /* its copies first: the weather task can't write them back once erased */
 #endif
     /* The records first: they go anyway, and the entries they free make room for the marks. */
-    bool erased = forget_keys();
+    bool erased = forget_keys(k_keys, COUNT(k_keys));
     bool recorded = true, short_of_room = false;
 #if CONFIG_MUSE_WASM_APPS
-    recorded = muse_apps_forget_all();   /* its mark first, then apps and files through LittleFS */
+    recorded = muse_apps_forget_all(&short_of_room);   /* its mark first, then apps and files through LittleFS */
 #endif
-    bool others = erased && recorded;    /* nothing but a full NVS failed */
+    bool others = erased && (recorded || short_of_room);   /* nothing but a full NVS failed */
     unsigned ask = 0;
     const esp_partition_t *p;
 #ifdef WIPE_APPS
     if (find(P_APPS, &p) != ESP_ERR_NOT_FOUND || find(P_FILES, &p) != ESP_ERR_NOT_FOUND) {
-        bool marked = mark_apps(true, &short_of_room);
+        bool marked = mark(APPS_NS, APPS_KEY, true, &short_of_room);
         others = others && (marked || short_of_room);
         recorded = marked && recorded;
         ask |= P_APPS | P_FILES;
@@ -304,6 +327,14 @@ bool owner_data_forget(const char *why)
 #endif
     }
 #endif
+    if (find(P_CORE, &p) != ESP_ERR_NOT_FOUND) {
+        bool full = false;
+        bool marked = mark(CORE_NS, CORE_KEY, true, &full);
+        others = others && (marked || full);
+        short_of_room = short_of_room || full;
+        recorded = marked && recorded;
+        ask |= P_CORE;
+    }
     esp_err_t queue = find(P_QUEUE, &p);
     if (queue != ESP_ERR_NOT_FOUND) {   /* a lookup that failed marks it all */
         bool full = false;
@@ -328,6 +359,16 @@ bool owner_data_forget(const char *why)
     return erased && recorded;
 }
 
+bool owner_data_forget_lock(void)
+{
+    return forget_keys(k_lock_keys, COUNT(k_lock_keys));
+}
+
+bool owner_data_forget_wifi(void)
+{
+    return forget_keys(k_wifi_keys, COUNT(k_wifi_keys));
+}
+
 bool owner_data_short_of_room(void)
 {
     return atomic_load(&s_short_of_room);
@@ -335,12 +376,12 @@ bool owner_data_short_of_room(void)
 
 void owner_data_resume(void)
 {
-    unsigned ask = 0;
+    unsigned ask = owed(CORE_NS, CORE_KEY, false) ? P_CORE : 0;
 #ifdef WIPE_APPS
-    if (apps_marked()) ask |= P_APPS | P_FILES;
+    if (owed(APPS_NS, APPS_KEY, false)) ask |= P_APPS | P_FILES;
 #endif
 #ifdef WIPE_QUEUE
-    if (queue_marked()) ask |= P_QUEUE;
+    if (owed(QUEUE_NS, QUEUE_KEY, true)) ask |= P_QUEUE;
 #endif
     if (!ask) return;
 #ifdef FILES_LIVE

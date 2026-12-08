@@ -2076,9 +2076,8 @@ static char *build_register_json(void) {
                  "the rest stay dark, with no dithering, so draw it in white "
                  "#ffffff (lit) on black #000000 (dark) at exactly %dx%d: "
                  "icons, symbols and simple shapes work, photos and words "
-                 "don't. Plain http:// uses the least device memory. Replies "
-                 "when the image is drawn. Hides the status picture until "
-                 "display.show_animation.",
+                 "don't. Replies when the image is drawn. Hides the status "
+                 "picture until display.show_animation.",
                  disp_w, disp_h, disp_w * 2, disp_w, disp_h);
 #else
         bool mono = bits == 1;
@@ -2098,8 +2097,8 @@ static char *build_register_json(void) {
                  "baseline "
                  "(not progressive) JPEG, shrunk 1/2, 1/4 or 1/8 on the "
                  "device if needed and centred across, or raw RGB565 (high "
-                 "byte first, %d bytes per row).%s Plain http:// uses the least "
-                 "device memory. Replies when the image is drawn. Hides the "
+                 "byte first, %d bytes per row).%s Replies when the image "
+                 "is drawn. Hides the "
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE
                  "avatar until display.show_animation, a tap or the talk button. "
                  "Some Muse screens are round and cut off the corners, so keep "
@@ -2163,7 +2162,7 @@ static char *build_register_json(void) {
         // a URL there): only display.draw_file, from the VM.
         cJSON *url_required = cJSON_CreateObject();
         cJSON_AddItemToObject(url_required, "url",
-                              string_param("http:// or https:// URL of the image."));
+                              string_param("https:// URL of the image."));
         add_command(commands, "display.draw_url", desc, url_required, row_params());
         // The six-colour e-paper may first finish a status screen refresh,
         // then takes as long again for the image.
@@ -2217,7 +2216,7 @@ static char *build_register_json(void) {
                  "Clears the canvas before drawing and replies after one full refresh.", gray_desc);
         cJSON *gray_required = cJSON_CreateObject();
         cJSON_AddItemToObject(gray_required, "url",
-                              string_param("HTTP or HTTPS URL of the image."));
+                              string_param("https:// URL of the image."));
         add_command(commands, gray_command, gray_help, gray_required, row_params());
         cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, gray_command), "timeout_ms", 150000);
 #endif
@@ -2894,6 +2893,14 @@ static void reconnect_delay(uint32_t delay_ms) {
         vTaskDelay(pdMS_TO_TICKS(step));
         delay_ms -= step;
     }
+}
+
+// A wait at a random point in [ms, ms + ms/4]: devices dropped together (a VM
+// or ingress restart) don't all reconnect in the same instant, and no wait is
+// shorter than its policy's (the 60 s after a refused session, say).
+static uint32_t jittered_ms(uint32_t ms) {
+    uint32_t quarter = ms / 4;
+    return ms + (quarter ? esp_random() % (quarter + 1) : 0);
 }
 
 // Counts consecutive sessions ending in the same device-auth result and
@@ -4000,10 +4007,11 @@ static void noise_ctrl_task(void *arg) {
         if (device != NOISE_DEVICE_KEY_AUTH_OK) {
             notify_status(noise_device_key_auth_ws_status(device));
         }
+        uint32_t wait_ms = jittered_ms(backoff);
         ESP_LOGI(TAG, "reconnect in %u ms (last session %llu ms)",
-                 (unsigned)backoff, (unsigned long long)up_ms);
+                 (unsigned)wait_ms, (unsigned long long)up_ms);
         stack_monitor_record(&stack);
-        reconnect_delay(backoff);
+        reconnect_delay(wait_ms);
     }
     stack_monitor_record(NULL);
     s_task = nullptr;

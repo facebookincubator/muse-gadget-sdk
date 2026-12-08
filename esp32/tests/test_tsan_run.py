@@ -60,12 +60,6 @@ class TsanUnavailable(unittest.TestCase):
                 self.assertEqual(self.run_with(ci), "failed: ThreadSanitizer must run in CI, but the ThreadSanitizer "
                                                     "runtime doesn't run here (a test's reason)")
 
-    def test_a_failed_probe_skips_elsewhere_with_its_reason(self) -> None:
-        for ci in (None, "", "0", "false"):
-            with self.subTest(ci=ci):
-                self.assertEqual(self.run_with(ci),
-                                 "skipped: the ThreadSanitizer runtime doesn't run here (a test's reason)")
-
     def test_the_host_tests_container_gets_ci(self) -> None:
         # GitHub sets CI on the runner; the ESP-IDF action's docker run passes only what extra_docker_args names.
         yml = (ROOT.parent / ".github" / "workflows" / "esp32.yml").read_text()

@@ -969,12 +969,12 @@ static bool send_chunked_locked(const char *data, uint32_t record_generation) {
     return true;
 }
 
-static bool send_status(const char *status, uint32_t generation) {
+static bool send_status(const char *status, const char *reason, uint32_t generation) {
     if (!status || !s_tx_mutex || s_shutting_down) return false;
     bool sent = false;
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
     uint32_t record_generation = 0;
-    char *encrypted = link_pairing_encrypt_status(status, generation, &record_generation);
+    char *encrypted = link_pairing_encrypt_status(status, reason, generation, &record_generation);
     if (encrypted) {
         snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
         sent = send_chunked_locked(encrypted, record_generation);
@@ -989,16 +989,25 @@ static bool send_status(const char *status, uint32_t generation) {
         sent = notify_payload((const uint8_t *)s_last_status, n);
     }
     xSemaphoreGive(s_tx_mutex);
-    if (sent) ESP_LOGI(TAG, "status: %s", status);
+    if (sent && reason && *reason) {
+        ESP_LOGI(TAG, "status: %s (%s)", status, reason);
+    } else if (sent) {
+        ESP_LOGI(TAG, "status: %s", status);
+    }
     return sent;
 }
 
 void ble_server_send_status(const char *status) {
-    send_status(status, 0);
+    send_status(status, NULL, 0);
 }
 
 bool ble_server_send_pairing_status(const char *status, uint32_t generation) {
-    return generation != 0 && send_status(status, generation);
+    return generation != 0 && send_status(status, NULL, generation);
+}
+
+bool ble_server_send_pairing_status_reason(const char *status, const char *reason,
+                                           uint32_t generation) {
+    return generation != 0 && send_status(status, reason, generation);
 }
 
 void ble_server_send_chunked(const char *data) {
@@ -1803,26 +1812,50 @@ bool ble_server_is_started(void) {
     return s_started && !s_shutting_down;
 }
 
-void ble_server_forget_bonds(void) {
-    if (ble_server_is_started()) {
-        int rc = ble_store_clear();
-        ESP_LOGI(TAG, "forgot all bonded phones (rc=%d)", rc);
-        return;
-    }
-#if CONFIG_BT_NIMBLE_NVS_PERSIST
+// NimBLE's NVS namespace, whichever image wrote it: with BLE off, with BLE on after its RAM store is cleared, or with
+// this image keeping its bonds in RAM only (an earlier image's would come back with a later one that reads them).
+// Never written: nothing to erase, and opening it to write would take an entry. Checked.
+static bool forget_stored_bonds(void) {
     nvs_handle_t h;
-    esp_err_t err = nvs_open("nimble_bond", NVS_READWRITE, &h);
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (err == ESP_OK) {
+        nvs_close(h);
+        err = nvs_open("nimble_bond", NVS_READWRITE, &h);
+    }
     if (err == ESP_OK) {
         err = nvs_erase_all(h);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
-    } else {
+    if (err != ESP_OK) {
         ESP_LOGE(TAG, "couldn't forget bonded phones: %s", esp_err_to_name(err));
+        return false;
     }
-#endif
+    return true;
+}
+
+bool ble_server_forget_bonds(void) {
+    if (ble_server_is_started()) {
+        int rc = ble_store_clear();
+        if (rc != 0) {
+            ESP_LOGE(TAG, "couldn't forget bonded phones (rc=%d)", rc);
+            return false;
+        }
+        /* NimBLE drops a bond from RAM before its NVS delete, so an earlier delete that failed can leave one in
+         * flash that an empty RAM store no longer shows: erase the namespace too (RAM is empty, so they agree). An
+         * image that keeps its bonds in RAM erases an earlier image's there. */
+        if (!forget_stored_bonds()) {
+            return false;
+        }
+        ESP_LOGI(TAG, "forgot all bonded phones");
+        return true;
+    }
+    if (!forget_stored_bonds()) {
+        return false;
+    }
+    ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
+    return true;
 }
 
 bool ble_server_forget_bonds_but_connected(void) {
@@ -1843,6 +1876,11 @@ bool ble_server_forget_bonds_but_connected(void) {
         dropped++;
     }
     ESP_LOGI(TAG, "forgot %d bonded phone(s); the connected one keeps its bond", dropped);
+#if !CONFIG_BT_NIMBLE_NVS_PERSIST
+    // An earlier image's: this one's store is RAM, the connected phone's bond with it. Not erased: false, as for a
+    // bond that stayed.
+    if (!forget_stored_bonds()) return false;
+#endif
     return true;
 }
 

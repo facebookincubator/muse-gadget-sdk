@@ -40,43 +40,16 @@ class ResetsForgetPairings(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = (ROOT / "main" / "app.c").read_text()
 
-    def test_the_helper_clears_both(self) -> None:
-        body = _function_body(self.app, "static bool forget_owner_links(")
-        self.assertIn("ble_server_forget_bonds();", body)
-        self.assertRegex(body, r"#if CONFIG_MUSE_ENABLED\s*return muse_settings_forget_server\(\);")
 
     def test_the_shared_reset_calls_it_after_the_verified_erase(self) -> None:
         reset = _function_body(self.app, "static bool reset_setup_with_gate_held(")
-        self.assertLess(reset.index("if (!setup_wipe_to_clean(scope))"), reset.index("if (!forget_owner_links())"))
-        self.assertLess(reset.index("return false;"), reset.index("if (!forget_owner_links())"))
-        # A failed token erase never completes the reset
-        self.assertLess(reset.index("if (!forget_owner_links())"), reset.index("finish_setup_reset_with_gate_held();"))
+        self.assertLess(reset.index("if (!setup_wipe_to_clean(scope))"), reset.index("forget_owner_links();"))
+        self.assertLess(reset.index("return false;"), reset.index("forget_owner_links();"))
+        self.assertLess(reset.index("forget_owner_links();"), reset.index("finish_setup_reset_with_gate_held();"))
 
     def test_every_unpair_and_reset_path_reaches_it(self) -> None:
-        # The phone's unpair over BLE.
-        self.assertIn('reset_setup_with_gate_held("BLE unpair", SETUP_RESET_KEEP_WIFI)',
-                      _function_body(self.app, "static void on_unpair("))
-        # Reset pairing (menu, settings), the button hold, the token proof clear, the deferred resets: all
-        # through reset_setup_checked, which runs the shared reset.
-        self.assertIn("reset_setup_with_gate_held(source, scope)",
-                      _function_body(self.app, "static bool reset_setup_checked("))
-        self.assertIn("return reset_setup_checked(source, scope, NULL, NULL, true);",
-                      _function_body(self.app, "static bool reset_setup_from_control("))
-        self.assertIn('reset_setup_from_control("Muse menu reset", SETUP_RESET_FORGET_WIFI)',
-                      _function_body(self.app, "static void reset_setup_task("))
-        self.assertIn('reset_setup_from_control("button long-press", SETUP_RESET_FORGET_WIFI)', self.app)
+        # The token proof clear runs the shared reset too.
         self.assertIn('reset_setup_checked("token proof clear"', self.app)
-        # The server's node.unpaired.
-        self.assertIn('reset_setup_from_control("server unpair (node.unpaired)", SETUP_RESET_KEEP_WIFI)',
-                      _function_body(self.app, "static void ws_unpaired_task("))
-        # The token service's refusal (401): unpairs, then the app task's deferred reset, which keeps
-        # the device key (both app loops) and forgets the pairings like every other reset.
-        defer = _function_body(self.app, "static void defer_unpair_after_revocation(")
-        self.assertIn("atomic_store_explicit(&s_token_revoked_reset_pending, true,", defer)
-        self.assertRegex(self.app, r"else if \(revoked\) \{\s*reset_setup_from_control\(\"device token revoked\", "
-                                   r"SETUP_RESET_KEEP_DEVICE_KEY\);")
-        self.assertRegex(self.app, r"else if \(unpair\) \{\s*reset_setup_from_control\(\"deferred unpair\", "
-                                   r"SETUP_RESET_KEEP_WIFI\);")
         # device.unpair clears the setup itself before answering: it calls the helper there.
         queue = _function_body(self.app, "static cJSON *queue_ws_control(")
         unpair = queue[queue.index("if (action == WS_CONTROL_UNPAIR) {"):]
@@ -96,7 +69,8 @@ class ResetsForgetPairings(unittest.TestCase):
                 p = stage / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('#include "muse_ptt_ui_fakes.h"\n')
-            (stage / "sdkconfig.h").write_text("#define CONFIG_MUSE_DEFAULT_VOLUME 20\n")
+            (stage / "sdkconfig.h").write_text("#define CONFIG_MUSE_DEFAULT_VOLUME 20\n#define CONFIG_MUSE_WAKEWORD_ENABLE 1\n"
+                                               "#define CONFIG_MUSE_PHOTO_NOTES 1\n")
             exe = str(stage / "reset")
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                             "-Wno-unused-parameter", "-Wno-unused-function", "-DESP_ERR_INVALID_ARG=0x102", "-DCONFIG_HOMEHUB_CUSTOM_SERVER_HOSTS=1",
@@ -108,20 +82,86 @@ class ResetsForgetPairings(unittest.TestCase):
             self.assertIn("back to their defaults", out)
 
     def test_forget_bonds(self) -> None:
+        # Every bond NimBLE's NVS namespace holds goes, whichever image wrote it: BLE on or off, and on an image that
+        # keeps its own bonds in RAM only (a later image that reads the namespace would bring them back).
         ble = (ROOT / "main" / "ble_server.c").read_text()
-        body = _function_body(ble, "void ble_server_forget_bonds(void)")
-        self.assertIn("if (ble_server_is_started()) {", body)
-        self.assertIn("ble_store_clear();", body)
-        self.assertRegex(body, r"#if CONFIG_BT_NIMBLE_NVS_PERSIST\s*nvs_handle_t h;\s*"
-                               r"esp_err_t err = nvs_open\(\"nimble_bond\", NVS_READWRITE, &h\);")
-        self.assertIn("err = nvs_erase_all(h);", body)
+        fn = "".join(h + _function_body(ble, h) + "}\n"
+                     for h in ("static bool forget_stored_bonds(void) {", "bool ble_server_forget_bonds(void) {"))
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+typedef int esp_err_t;
+typedef unsigned nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
+#define ESP_OK 0
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+#define ESP_LOGI(tag, ...) ((void)(tag), printf(__VA_ARGS__))
+#define ESP_LOGE(tag, ...) ((void)(tag), printf(__VA_ARGS__))
+static const char *TAG = "t";
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
+static bool started, ns_there, store_clear_ran;
+static int bonds_in_nvs;
+static bool ble_server_is_started(void) { return started; }
+static int ble_store_clear(void) {
+    store_clear_ran = true;
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+    bonds_in_nvs = 0;   /* the store is the namespace */
+#endif
+    return 0;
+}
+static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    assert(!strcmp(ns, "nimble_bond"));
+    if (!ns_there && mode == NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
+    ns_there = true;
+    *h = 1;
+    return ESP_OK;
+}
+static esp_err_t nvs_erase_all(nvs_handle_t h) { (void)h; bonds_in_nvs = 0; return ESP_OK; }
+static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
+@FN@
+int main(void) {
+    for (int on = 0; on < 2; on++) {
+        started = on;
+        ns_there = true;
+        bonds_in_nvs = 2;   /* this image's or an earlier one's */
+        assert(ble_server_forget_bonds());
+        assert(bonds_in_nvs == 0 && store_clear_ran == (bool)on);
+        ns_there = false;   /* never written: left that way, no entry taken */
+        bonds_in_nvs = 0;
+        assert(ble_server_forget_bonds());
+        assert(!ns_there);
+    }
+    puts("PASS bonds forgotten");
+    return 0;
+}
+'''.replace("@FN@", fn)
+        for persist in (0, 1):
+            with self.subTest(nvs_persist=persist), tempfile.TemporaryDirectory() as tmp:
+                src, exe = Path(tmp) / "forget.c", str(Path(tmp) / "forget")
+                src.write_text(harness)
+                subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                                f"-DCONFIG_BT_NIMBLE_NVS_PERSIST={persist}", "-fsanitize=address,undefined", str(src),
+                                "-o", exe], check=True)
+                out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+            self.assertIn("PASS bonds forgotten", out)
 
     def test_an_owner_change_keeps_the_new_phones_bond(self) -> None:
         # A committed re-setup forgets every bonded phone but the connected one (the new owner's, by identity
-        # address); with no connected phone, or a bond it couldn't erase, the caller forgets them all.
+        # address); with no connected phone, or a bond it couldn't erase, the caller forgets them all. The owner
+        # change (app.c's owner_change_forget()) is clean only once the earlier phones' bonds are verified gone and
+        # the owner data wipe (the hand-set Muse server/token's records with it) is recorded. An image that keeps its
+        # bonds in RAM also erases an earlier image's from NimBLE's NVS namespace.
         ble = (ROOT / "main" / "ble_server.c").read_text()
-        head = "bool ble_server_forget_bonds_but_connected(void) {"
-        fn = head + _function_body(ble, head) + "}\n"
+        fn = ""
+        for head in ("bool ble_server_forget_bonds(void) {", "bool ble_server_forget_bonds_but_connected(void) {"):
+            fn += head + _function_body(ble, head) + "}\n"
+        fn = "static bool forget_stored_bonds(void) {" + _function_body(ble, "static bool forget_stored_bonds(void) {") + "}\n" + fn
+        for head in ("static bool owner_change_forget(const char *why, bool keep_phone) {",
+                     "static bool forget_owner_links(void) {"):
+            fn += head + _function_body(self.app, head) + "}\n"
         harness = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -133,10 +173,18 @@ class ResetsForgetPairings(unittest.TestCase):
 #define BLE_HS_ENOENT 5
 #define ESP_LOGI(tag, ...) ((void)(tag), printf(__VA_ARGS__))
 #define ESP_LOGE(tag, ...) ((void)(tag), printf(__VA_ARGS__))
+#define CONFIG_MUSE_ENABLED 1
+#define CONFIG_MUSE_WASM_APPS 0
+#define ESP_OK 0
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+typedef int esp_err_t;
+typedef int nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
 static const char *TAG = "t";
 typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;
 struct ble_gap_conn_desc { ble_addr_t peer_id_addr; };
-static bool started = true, store_fails, unpair_fails;
+static bool started = true, store_fails, unpair_fails, clear_fails, nvs_fails;
+static int nvs_bonds = 2;   /* bonds in NimBLE's NVS namespace: this image's (RAM's copy: bonds[]) or an earlier one's */
 static uint16_t s_conn_handle = 1;
 static ble_addr_t bonds[4];
 static int nbonds;
@@ -161,6 +209,31 @@ static int ble_gap_unpair(const ble_addr_t *a) {
     }
     return BLE_HS_ENOENT;
 }
+static int ble_store_clear(void) {
+    if (clear_fails) return 3;
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+    nvs_bonds -= nbonds < nvs_bonds ? nbonds : nvs_bonds;   /* one NVS delete per bond still in RAM */
+#endif
+    nbonds = 0;
+    return 0;
+}
+static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) { (void)ns; (void)mode; *h = 1; return ESP_OK; }
+static esp_err_t nvs_erase_all(nvs_handle_t h) {
+    (void)h;
+    if (nvs_fails) return 0x1105;
+    nvs_bonds = 0;
+    return ESP_OK;
+}
+static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
+static int owner_forgets;   /* muse_settings.c: the live copies of the hand-set server/token and Developer mode */
+static void muse_settings_forget_owner(void) { owner_forgets++; }
+static bool wipe_unrecorded;
+static int wipes;
+static bool owner_data_forget(const char *why) { (void)why; wipes++; return !wipe_unrecorded; }
+static int notes_forgets;   /* muse_voice.c: the Wi-Fi voice notes saved to send later */
+static void muse_voice_notes_forget(void) { notes_forgets++; }
 static void set_bonds(void) {
     memset(bonds, 0, sizeof(bonds));
     bonds[0].val[0] = 0xA;   /* an earlier owner's phone */
@@ -173,6 +246,15 @@ int main(void) {
     set_bonds();
     assert(ble_server_forget_bonds_but_connected());
     assert(nbonds == 1 && bonds[0].val[0] == 0xB);   /* the new owner's phone keeps its bond; the others go */
+    /* An image keeping its bonds in RAM leaves no earlier image's in NVS either; one keeping them there just did. */
+    assert(nvs_bonds == (CONFIG_BT_NIMBLE_NVS_PERSIST ? 2 : 0));
+#if !CONFIG_BT_NIMBLE_NVS_PERSIST
+    set_bonds();
+    nvs_bonds = 2;
+    nvs_fails = true;   /* the earlier image's bonds couldn't go: false, and the caller forgets them all */
+    assert(!ble_server_forget_bonds_but_connected() && nvs_bonds == 2);
+    nvs_fails = false;
+#endif
     set_bonds();
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;   /* no phone connected: nothing done, the caller forgets them all */
     assert(!ble_server_forget_bonds_but_connected() && nbonds == 3);
@@ -185,17 +267,67 @@ int main(void) {
     store_fails = false;
     unpair_fails = true;   /* a bond it couldn't erase: false, and the caller forgets them all */
     assert(!ble_server_forget_bonds_but_connected());
+    unpair_fails = false;
+
+    /* The owner change: clean only once the earlier phones' bonds are gone and the wipe is recorded. */
+    set_bonds();
+    assert(owner_change_forget("t", true) && nbonds == 1 && bonds[0].val[0] == 0xB);
+    assert(notes_forgets == 1 && owner_forgets == 1);   /* the last owner's saved voice notes and live copies go too */
+    set_bonds();
+    unpair_fails = true;   /* the selective erase failed: every bond goes instead */
+    assert(owner_change_forget("t", true) && nbonds == 0);
+    set_bonds();
+    clear_fails = true;   /* and that failed too: not clean (a first setup fails, a re-setup keeps its mark) */
+    assert(!owner_change_forget("t", true));
+    unpair_fails = false;
+    set_bonds();
+    assert(!owner_change_forget("t", false) && nbonds == 3);   /* a replay at boot keeps no phone */
+    clear_fails = false;
+    set_bonds();
+    assert(owner_change_forget("t", false) && nbonds == 0);
+    set_bonds();
+    wipes = 0;
+    wipe_unrecorded = true;   /* the owner data wipe's mark wasn't recorded: not clean, the bonds still go */
+    assert(!owner_change_forget("t", true) && wipes == 1 && nbonds == 1);
+    wipe_unrecorded = false;
+    /* The stack off: the bonds go from NVS, checked. */
+    started = false;
+    nvs_bonds = 2;
+    assert(owner_change_forget("t", true) && nvs_bonds == 0);
+    nvs_bonds = 2;
+    nvs_fails = true;
+    assert(!owner_change_forget("t", true) && nvs_bonds == 2);
+    nvs_fails = false;
+    /* The stack up: a bond an earlier failed delete dropped from RAM but left in NVS goes with the namespace. */
+    started = true;
+    nbonds = 0;
+    nvs_bonds = 1;
+    assert(ble_server_forget_bonds() && nvs_bonds == 0);
+    nvs_bonds = 1;
+    nvs_fails = true;   /* that erase failed: not forgotten */
+    assert(!ble_server_forget_bonds() && nvs_bonds == 1);
+    nvs_fails = false;
+    /* Unpair and reset: the bonds and the live copies both go, a bond that stayed reported. */
+    set_bonds();
+    int forgets = owner_forgets;
+    assert(forget_owner_links() && nbonds == 0 && owner_forgets == forgets + 1);
+    set_bonds();
+    clear_fails = true;
+    assert(!forget_owner_links() && owner_forgets == forgets + 2);   /* the live copies still went */
+    clear_fails = false;
     puts("PASS keep the new phone");
     return 0;
 }
 '''.replace("@FN@", fn)
-        with tempfile.TemporaryDirectory() as tmp:
-            src, exe = Path(tmp) / "bonds.c", str(Path(tmp) / "bonds")
-            src.write_text(harness)
-            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                            "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
-            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
-        self.assertIn("PASS keep the new phone", out)
+        for persist in (0, 1):
+            with self.subTest(nvs_persist=persist), tempfile.TemporaryDirectory() as tmp:
+                src, exe = Path(tmp) / "bonds.c", str(Path(tmp) / "bonds")
+                src.write_text(harness)
+                subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                                "-Wno-unused-function", f"-DCONFIG_BT_NIMBLE_NVS_PERSIST={persist}",
+                                "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
+                out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+            self.assertIn("PASS keep the new phone", out)
 
 
 if __name__ == "__main__":

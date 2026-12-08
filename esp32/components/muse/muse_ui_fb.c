@@ -43,6 +43,9 @@
  * as a zero-length copy that still writes 3 bytes past the bytes it reports, so every output buffer gets this much
  * spare beyond what tinfl is told it may fill. */
 #define TINFL_OUT_SPARE 8
+/* PSRAM kept free past the frame-buffer set: the reserve the avatar
+ * paths keep for the rest of the system (pixel_avatar.c's RESERVE). */
+#define UI_FB_RESERVE (1024 * 1024)
 
 static const char *TAG = "muse_ui_fb";
 
@@ -69,6 +72,21 @@ bool muse_ui_fb_begin(int w, int h)
         s_lock = xSemaphoreCreateMutex();
     }
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    /* The set, whole, before any of it is taken: 3.5 B/px across five
+     * blocks. Ask the way the avatar paths ask for theirs (a total plus
+     * a reserve the rest of the system keeps), and ask for the biggest
+     * block whole too: a fragmented heap can hold the total and still
+     * fail the frame buffer itself. Refusing here leaves the stream on
+     * its low-quality path (the caller checks muse_ui_fb_active()). */
+    const size_t px = (size_t)w * h;
+    const size_t fb_bytes = px * 2;
+    const size_t total = fb_bytes + px + px / 4 + px / 4 + (size_t)((w + 15) / 16) * ((h + 15) / 16);
+    if (heap_caps_get_free_size(caps) < total + UI_FB_RESERVE ||
+        heap_caps_get_largest_free_block(caps) < fb_bytes) {
+        ESP_LOGE(TAG, "frame buffer refused: %u B wanted (+%u B reserve), %u B free", (unsigned)total,
+                 (unsigned)UI_FB_RESERVE, (unsigned)heap_caps_get_free_size(caps));
+        return false;
+    }
     s_fb = heap_caps_calloc((size_t)w * h, 2, caps);
     s_y = heap_caps_malloc((size_t)w * h, caps);
     s_u = heap_caps_malloc((size_t)w * h / 4, caps);

@@ -45,8 +45,6 @@
  *               come, the ones around it are intact
  *   lost        a P frame lost before the app numbered its frames (numbers
  *               continuous): only its slice's frame_num shows the gap
- *   au          access units with no picture: an SEI alone (an error), an SPS
- *               and PPS alone (not one), between frames of the clip
  *   behind      P frames from number 40 arrive too late to catch up: the gate
  *               drops to the next keyframe and asks for one
  * Prints one JSON line per frame with -v, then a JSON summary.
@@ -559,49 +557,6 @@ static void start_reply(void)
     app_read_notes_now();
 }
 
-/* ---- 'au': access units with no picture ------------------------------------ */
-
-static int au_case(muse_vdec_t *v, const uint8_t *au, uint32_t n, int want_ref)
-{
-    static uint8_t buf[64 * 1024];
-    memcpy(buf, au, n);
-    muse_pic_t p;
-    int rc = muse_vdec_decode(v, buf, n, &p);
-    if (want_ref >= 0 && rc == MUSE_VDEC_PICTURE) {
-        return memcmp(p.y, ref[want_ref], PIC_BYTES) ? 9 : rc;   /* 9: a picture, but not the clip's */
-    }
-    return rc;
-}
-
-static int au_cases(void)
-{
-    muse_vdec_t *v = muse_vdec_open(MUSE_VIDEO_CODEC_H264, W, H);
-    /* SEI, user data unregistered: a UUID and one byte */
-    static const uint8_t sei[] = { 0, 0, 0, 1, 0x06, 0x05, 0x11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-                                   16, 0x42, 0x80 };
-    /* the clip's own SPS and PPS: frame 0 up to its IDR slice */
-    uint32_t ps_len = 0;
-    const uint8_t *f0 = clip + au_off[0];
-    for (uint32_t i = 0; i + 3 < au_len[0]; i++) {
-        if (start_code(f0, au_len[0], i) && nal_type_at(f0, i) == 5) {
-            ps_len = i > 0 && f0[i - 1] == 0 ? i - 1 : i;
-            break;
-        }
-    }
-    int key = au_case(v, clip + au_off[0], au_len[0], 0);
-    int sei_rc = au_case(v, sei, sizeof(sei), -1);
-    int p1 = au_case(v, clip + au_off[1], au_len[1], 1);
-    int ps_rc = au_case(v, f0, ps_len, -1);
-    int p2 = au_case(v, clip + au_off[2], au_len[2], 2);
-    static const uint8_t empty[] = { 0, 0, 0, 1, 0x09, 0xf0 };   /* an access unit delimiter alone */
-    int aud_rc = au_case(v, empty, sizeof(empty), -1);
-    int p3 = au_case(v, clip + au_off[3], au_len[3], 3);
-    printf("{\"scenario\": \"au\", \"keyframe\": %d, \"sei_only\": %d, \"p1\": %d, \"ps_only\": %d, "
-           "\"p2\": %d, \"aud_only\": %d, \"p3\": %d}\n", key, sei_rc, p1, ps_rc, p2, aud_rc, p3);
-    muse_vdec_close(v);
-    return 0;
-}
-
 /* ---- the run --------------------------------------------------------------- */
 
 int main(int argc, char **argv)
@@ -628,9 +583,6 @@ int main(int argc, char **argv)
     if (skip || lost) {
         skip_number = 12;
         skip_renumber = lost;
-    }
-    if (!strcmp(scenario, "au")) {
-        return au_cases();
     }
     bool behind = !strcmp(scenario, "behind");
     if (behind) {

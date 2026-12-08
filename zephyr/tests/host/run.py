@@ -33,8 +33,8 @@ UBSan, and runs them:
                      binding, a new setup ending the device session, and the
                      token proof against
                      protocols/test-vectors/mg-token-proof-v1.json
-  test_setup_slot    test_setup again with the SDK token from the image's slot
-                     (CONFIG_MG_SDK_TOKEN_SLOT)
+  test_setup_slot    provisioning with the SDK token from the image's slot
+                     (CONFIG_MG_SDK_TOKEN_SLOT) and the slot's rules
   test_setup_board   ... and with the token from the board
                      (CONFIG_MG_SDK_TOKEN_BOARD), the board's setup-state hook
   test_button        the button's events (src/mg_button.c): an edge before the
@@ -179,7 +179,7 @@ def main():
                                 capture_output=True, text=True).returncode == 0
         failed = 0
         # The session's own build: mg_setup.c and mg_token_proof.c end it.
-        # Link setup again with the SDK token from the image's slot
+        # Provisioning with the SDK token from the image's slot
         # (CONFIG_MG_SDK_TOKEN_SLOT): empty, filled, longest, malformed.
         tests["test_setup_slot"] = tests["test_setup"]
         # ... and with the token from the board (CONFIG_MG_SDK_TOKEN_BOARD).
@@ -197,8 +197,10 @@ def main():
                                        '-DCONFIG_BOARD="xiao_nrf54l15"',
                                        "-Wno-unused-function"],  # runs only its own test
                  "test_setup": ["-DCONFIG_MG_VM_SESSION=1"],
-                 "test_setup_slot": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_SLOT=1"],
-                 "test_setup_board": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_BOARD=1"]}
+                 "test_setup_slot": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_SLOT=1",
+                                     "-Wno-unused-function"],  # runs only provisioning and the slot's tests
+                 "test_setup_board": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_BOARD=1",
+                                      "-Wno-unused-function"]}
         builds = {name: cc + common + inc + extra.get(name, []) + pc + srcs + pl
                   for name, srcs in tests.items()}
         builds["test_envelope_xcheck"] = cxx + [

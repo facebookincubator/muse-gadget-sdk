@@ -43,7 +43,9 @@ void muse_lv_prof_report(char *buf, size_t cap, int top, int frames);
 }
 #endif
 
-#define LV_PROFILER_BUILTIN_BEGIN_TAG(tag) muse_lv_prof_begin(tag)
-#define LV_PROFILER_BUILTIN_END_TAG(tag) muse_lv_prof_end(tag)
-#define LV_PROFILER_BUILTIN_BEGIN LV_PROFILER_BUILTIN_BEGIN_TAG(__func__)
-#define LV_PROFILER_BUILTIN_END LV_PROFILER_BUILTIN_END_TAG(__func__)
+/* LVGL 9.6 takes the hooks under these names (lv_profiler.h defines each one
+ * it doesn't already have); 9.5 called them LV_PROFILER_BUILTIN_*. */
+#define LV_PROFILER_BEGIN_TAG(tag) muse_lv_prof_begin(tag)
+#define LV_PROFILER_END_TAG(tag) muse_lv_prof_end(tag)
+#define LV_PROFILER_BEGIN LV_PROFILER_BEGIN_TAG(__func__)
+#define LV_PROFILER_END LV_PROFILER_END_TAG(__func__)

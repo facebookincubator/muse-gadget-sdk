@@ -24,7 +24,8 @@ typedef enum {
     OTA_RESULT_SKIPPED,   // OTA disabled or incoming image not newer; not installed
     OTA_RESULT_FAILED,    // download / verification / flash error
     OTA_RESULT_UNSUPPORTED, // this build takes no Wi-Fi OTA (ota_wifi_refused); nothing downloaded
-    OTA_RESULT_REFUSED,   // the image isn't this board's (chip or board description); nothing written
+    OTA_RESULT_REFUSED,   // the image isn't this board's (chip or board description), or the URL
+                          // or a redirect isn't https; nothing written
     OTA_RESULT_RESTARTING, // restarting to run the OTA first thing in the next boot (CONFIG_HOMEHUB_OTA_BOOT)
 } ota_result_t;
 
@@ -74,8 +75,8 @@ bool ota_claim(ota_owner_t who);
 void ota_release(ota_owner_t who);
 ota_owner_t ota_owner(void);
 
-// Download a firmware image from `url` (HTTPS) with the streaming esp_https_ota
-// API. The incoming image's embedded descriptor is read first: unless `force`
+// Download a firmware image from `url` (HTTPS) with ESP-IDF's HTTP client and
+// OTA writes. The incoming image's embedded descriptor is read first: unless `force`
 // is set, the install is skipped when the image's version is not newer than the
 // running one. On success the image is verified (SHA-256 + signature, when
 // signing is enabled) and the device reboots. Runs on its own task; returns
@@ -84,7 +85,10 @@ ota_owner_t ota_owner(void);
 // A build that refuses Wi-Fi OTA (ota_wifi_refused) reports UNSUPPORTED the
 // same way, and logs it. With the same-board opt-in, the image's first bytes
 // (its header and board description) are checked before esp_ota_begin and
-// the first write: another chip's or board's image is REFUSED.
+// the first write: another chip's or board's image is REFUSED. So is a URL
+// that isn't https://, at once, and a redirect off https, before it's
+// opened. A download that gets no bytes for 30 s, or isn't done in 10
+// minutes, is FAILED ("download stalled..." / "download took longer...").
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
 
 // For a product's remote update command (app_start_remote_ota). Rather than
@@ -95,7 +99,8 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
 // outcome instead of restarting again. Runs in this session like ota_start()
 // while a restart could roll the running image back (PENDING_VERIFY, or
 // otadata that can't be read), while another update holds the updater, where
-// Wi-Fi OTA is refused, or for a URL of 1024 bytes or more.
+// Wi-Fi OTA is refused, or for a URL of 1024 bytes or more. A URL that isn't
+// https:// is refused at once, with no restart, as ota_start() refuses it.
 // Without CONFIG_HOMEHUB_OTA_BOOT, the same as ota_start().
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user);
 

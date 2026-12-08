@@ -140,6 +140,10 @@ menu "Muse"
             bool "Waveshare ESP32-S3-Touch-AMOLED-2.06"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_WAVESHARE_S3_RLCD42
+            bool "Waveshare ESP32-S3-RLCD-4.2"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_WAVESHARE_S3_185B
             bool "Waveshare ESP32-S3-Touch-LCD-1.85B"
             depends on IDF_TARGET_ESP32S3
@@ -365,6 +369,7 @@ menu "Muse"
         default "reterminal_sticky" if MUSE_BOARD_RETERMINAL_STICKY
         default "waveshare_s3_216" if MUSE_BOARD_WAVESHARE_S3_216
         default "waveshare_s3_206" if MUSE_BOARD_WAVESHARE_S3_206
+        default "waveshare_s3_rlcd42" if MUSE_BOARD_WAVESHARE_S3_RLCD42
         default "waveshare_s3_185b" if MUSE_BOARD_WAVESHARE_S3_185B
         default "waveshare_s3_185c" if MUSE_BOARD_WAVESHARE_S3_185C
         default "waveshare_s3_143c" if MUSE_BOARD_WAVESHARE_S3_143C
@@ -534,8 +539,10 @@ menu "Muse"
             Hangul jamo and Hangul syllables that the ASCII caption font
             lacks. Small screens, whose captions are two lines of 8 px
             text, show a reply with CJK in it one 16 px line at a time.
-            Takes about 1.2 MB of flash and no RAM. Without it those
-            characters show as boxes.
+            Call subtitles fall back to it too. Takes about 1.2 MB of
+            flash and no RAM. Without it those characters show as boxes,
+            and the subtitles' capabilities say Latin-1 only, so a client
+            sends no CJK.
 
     config MUSE_CJK_FONT_NOTO
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
@@ -988,6 +995,13 @@ endif
             MUSE_VIDEO_WIFI_PORT and announces itself over mDNS as
             _musevideo._tcp, so the phone finds it on the same network.
             protocols/VIDEO.md has the wire format.
+
+    config MUSE_VOCAT_TOUCH_TRACE
+        bool "Trace VoCat capacitive scans over USB"
+        depends on MUSE_BOARD_ESP_VOCAT_1_2
+        help
+            Record paired raw, smoothed and benchmark counts, sequence, and
+            classified contact state for calibrating an assembled board.
 
     # Always defined for component-manager rules, even when the registry bool
     # is omitted from sdkconfig. The StopWatch family and ESP-VoCat use this driver.

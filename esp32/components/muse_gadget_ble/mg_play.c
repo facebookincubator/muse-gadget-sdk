@@ -37,6 +37,9 @@ static void *big_alloc(size_t n)
 #define LC3_FRAME_US 10000
 #define LC3_MIN_BYTES 20
 #define LC3_MAX_BYTES 400
+/* Opus: CBR packets of start_streaming's frame size, each with its TOC (mg_opus.h): a TOC and some CELT. */
+#define OPUS_MIN_BYTES 2
+#define OPUS_MAX_BYTES 400
 
 /* 16000 first (a start_streaming without a rate takes it), then 24000, which
  * LC3 plays. */
@@ -62,6 +65,9 @@ size_t mg_play_codecs(uint8_t *out, size_t cap)
         mg_data_type_audio_lc3,
 #endif
         mg_data_type_audio_pcm,
+#if MG_WITH_OPUS
+        mg_data_type_audio_opus,
+#endif
     };
     for (size_t i = 0; i < sizeof(all) && n < cap; i++) {
         out[n++] = all[i];
@@ -130,6 +136,18 @@ uint16_t mg_play_check(mg_play_params_t *pp)
         }
         return pp->frame_bytes >= LC3_MIN_BYTES && pp->frame_bytes <= LC3_MAX_BYTES ? 0 : mg_error_code_invalid_value;
 #endif
+#if MG_WITH_OPUS
+    case mg_data_type_audio_opus:
+        if (pp->rate != MG_OPUS_RATE) {
+            return mg_error_code_invalid_value;   /* decoded to 16 kHz only */
+        }
+        if (!pp->frame_bytes) {
+            /* The packet size: the bitrate's at 20 ms, else the capture's (16 kb/s: 40 B). */
+            pp->frame_bytes = pp->bitrate_kbps ? (uint16_t)(pp->bitrate_kbps * MG_OPUS_FRAME_US / 8000)
+                                               : MG_OPUS_FRAME_BYTES;
+        }
+        return pp->frame_bytes >= OPUS_MIN_BYTES && pp->frame_bytes <= OPUS_MAX_BYTES ? 0 : mg_error_code_invalid_value;
+#endif
     default:
         return mg_error_code_invalid_value;
     }
@@ -165,6 +183,22 @@ int32_t mg_play_frames_us(const mg_play_params_t *pp, const uint8_t *d, size_t l
         n = (uint32_t)(len / pp->frame_bytes);
         us = (uint64_t)n * LC3_FRAME_US;
         break;
+#if MG_WITH_OPUS
+    case mg_data_type_audio_opus:
+        /* Whole packets of the stream's size, each a CELT-only mono one (its TOC gives its length). */
+        if (!pp->frame_bytes || len % pp->frame_bytes) {
+            return -1;
+        }
+        for (size_t off = 0; off < len; off += pp->frame_bytes) {
+            uint32_t pus = mg_opus_packet_us(d[off]);
+            if (!pus) {
+                return -1;
+            }
+            us += pus;
+            n++;
+        }
+        break;
+#endif
     case mg_data_type_audio_pcm:
         if (len % 2) {
             return -1;
@@ -287,6 +321,11 @@ static uint64_t stream_bytes_per_s(const mg_play_t *p)
     switch (pp->codec) {
     case mg_data_type_audio_lc3:
         return (uint64_t)pp->frame_bytes * (1000000u / LC3_FRAME_US);
+#if MG_WITH_OPUS
+    case mg_data_type_audio_opus:
+        return pp->bitrate_kbps ? (uint64_t)pp->bitrate_kbps * 125
+                                : (uint64_t)pp->frame_bytes * (1000000u / MG_OPUS_FRAME_US);   /* 20 ms packets */
+#endif
     case mg_data_type_audio_pcm:
         return (uint64_t)pp->rate * 2;
     default:
@@ -316,8 +355,9 @@ uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us)
         return 0;
     }
     uint64_t bytes = (window - queued) * bps / 1000000u;
-    if (p->params.codec == mg_data_type_audio_lc3 && p->params.frame_bytes) {
-        bytes -= bytes % p->params.frame_bytes;
+    if ((p->params.codec == mg_data_type_audio_lc3 || p->params.codec == mg_data_type_audio_opus) &&
+        p->params.frame_bytes) {
+        bytes -= bytes % p->params.frame_bytes;   /* whole frames */
     } else if (p->params.codec == mg_data_type_audio_pcm) {
         bytes &= ~(uint64_t)1;
     }
@@ -482,6 +522,18 @@ static bool front_frame(const mg_play_t *p, uint32_t off, size_t *bytes, uint32_
         *bytes = pp->frame_bytes;
         *us = LC3_FRAME_US;
         break;
+#if MG_WITH_OPUS
+    case mg_data_type_audio_opus: {
+        uint8_t toc;
+        peek(p, off, &toc, 1);
+        *bytes = pp->frame_bytes;
+        *us = mg_opus_packet_us(toc);   /* checked when it was written (mg_play_frames_us) */
+        if (!*us) {
+            return false;
+        }
+        break;
+    }
+#endif
     default: {
         /* PCM: 10 ms at a time. */
         size_t b = pp->rate / 100 * 2;
@@ -734,6 +786,11 @@ bool mg_dec_open(mg_dec_t *d, const mg_play_params_t *params)
         }
     }
 #endif
+#if MG_WITH_OPUS
+    if (params->codec == mg_data_type_audio_opus && !mg_opus_dec_init(&d->opus)) {
+        return false;
+    }
+#endif
     return mg_resample_open(&d->rs, params->rate, MG_PLAY_OUT_RATE);
 }
 
@@ -763,6 +820,11 @@ bool mg_dec_flush(mg_dec_t *d)
                      ? lc3_setup_decoder(LC3_FRAME_US, (int)pp.rate, 0, &d->lc3_mem)
                      : NULL;
         ok = d->lc3 != NULL;
+    }
+#endif
+#if MG_WITH_OPUS
+    if (pp.codec == mg_data_type_audio_opus) {
+        ok = mg_opus_dec_init(&d->opus);   /* its concealment state starts over too */
     }
 #endif
     d->frames = frames;
@@ -834,6 +896,23 @@ size_t mg_dec_run(mg_dec_t *d, const uint8_t *data, size_t len, int16_t *out, si
             }
             break;
 #endif
+#if MG_WITH_OPUS
+        case mg_data_type_audio_opus: {
+            if (d->nrest) {
+                /* The rest of a concealed packet goes first: the decoder's next packet follows it. */
+                o += emit(d, d->rest + d->rest_off, d->nrest, out + o, cap - o);
+                d->nrest = 0;
+            }
+            used = pp->frame_bytes;
+            int got = used && used <= len - off ? mg_opus_decode(&d->opus, data + off, used, d->pcm, MG_RESAMPLE_MAX_IN) : -1;
+            if (got <= 0) {
+                d->bad++;
+                return o;
+            }
+            n = (size_t)got;
+            break;
+        }
+#endif
         case mg_data_type_audio_pcm:
             used = len - off;
             if (used > sizeof(d->pcm)) {
@@ -890,6 +969,28 @@ size_t mg_dec_conceal(mg_dec_t *d, int16_t *out, size_t cap, uint32_t us)
         }
         if (o > want) {
             o = want;   /* the resampler's odd sample: the speaker takes whole chunks */
+        }
+    } else
+#endif
+#if MG_WITH_OPUS
+    if (d->params.codec == mg_data_type_audio_opus) {
+        /* Opus's own concealment, a packet as long as the last at a time, for the gap's first
+         * MG_PLAY_CONCEAL_MAX_US; at 16 kHz (no resampling) a sample in is a sample out, and what this call
+         * doesn't take waits in rest for the next. */
+        while (o < want && (d->nrest || at < MG_PLAY_CONCEAL_MAX_US)) {
+            if (!d->nrest) {
+                int n = mg_opus_decode(&d->opus, NULL, 0, d->rest, MG_OPUS_MAX_SAMPLES);
+                if (n <= 0) {
+                    break;
+                }
+                d->rest_off = 0;
+                d->nrest = (uint16_t)n;
+            }
+            size_t take = d->nrest < want - o ? d->nrest : want - o;
+            o += emit(d, d->rest + d->rest_off, take, out + o, cap - o);
+            d->rest_off = (uint16_t)(d->rest_off + take);
+            d->nrest = (uint16_t)(d->nrest - take);
+            at += (uint32_t)((uint64_t)take * 1000000u / MG_OPUS_RATE);
         }
     } else
 #endif
@@ -970,7 +1071,10 @@ static double db(double amp)
 int mg_play_format_stats(char *out, size_t cap, const char *how, const mg_play_params_t *pp, const mg_play_stats_t *st,
                          const mg_dec_t *d, const mg_level_t *spk)
 {
-    const char *codec = pp->codec == mg_data_type_audio_sbc ? "sbc" : pp->codec == mg_data_type_audio_lc3 ? "lc3" : "pcm";
+    const char *codec = pp->codec == mg_data_type_audio_sbc    ? "sbc"
+                        : pp->codec == mg_data_type_audio_lc3  ? "lc3"
+                        : pp->codec == mg_data_type_audio_opus ? "opus"
+                                                               : "pcm";
     double dec_rms = d->samples_out ? sqrt((double)d->sum_sq / d->samples_out) : 0;
     mg_level_t same = { .sum_sq = d->sum_sq, .peak = d->peak, .samples = d->samples_out };
     if (!spk) {

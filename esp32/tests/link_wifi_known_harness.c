@@ -50,6 +50,9 @@ static char s_pending_key[KEY_BYTES];
 static char s_pending_value[VALUE_BYTES];
 static int s_writes;
 static int s_locked;
+static int s_commit_budget = -1;   // commits left before the power goes (-1: never)
+static const char *s_unreadable;   // a key whose value can't be read
+static const char *s_unerasable;   // a key whose erase fails
 
 // ---- Fakes ------------------------------------------------------------------
 
@@ -106,6 +109,9 @@ static void fake_reset(void) {
     memset(s_entries, 0, sizeof(s_entries));
     s_pending_set = s_pending_erase = false;
     s_writes = 0;
+    s_commit_budget = -1;
+    s_unreadable = NULL;
+    s_unerasable = NULL;
     CHECK(config_resume_owner_reset(), "fresh device boot");
 }
 
@@ -136,6 +142,7 @@ esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value,
     (void)handle;
     const char *value = fake_get(key);
     if (!value) return ESP_ERR_NVS_NOT_FOUND;
+    if (out_value && s_unreadable && !strcmp(key, s_unreadable)) return ESP_FAIL;
     size_t required = strlen(value) + 1;
     if (!out_value) {
         *length = required;
@@ -161,6 +168,7 @@ esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value) {
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key) {
     (void)handle;
     if (!find_entry(key)) return ESP_ERR_NVS_NOT_FOUND;
+    if (s_unerasable && !strcmp(key, s_unerasable)) return ESP_FAIL;
     s_pending_erase = true;
     snprintf(s_pending_key, sizeof(s_pending_key), "%s", key);
     return ESP_OK;
@@ -168,6 +176,11 @@ esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key) {
 
 esp_err_t nvs_commit(nvs_handle_t handle) {
     (void)handle;
+    if (s_commit_budget == 0) {   // the power went: nothing more reaches the flash
+        s_pending_set = s_pending_erase = false;
+        return ESP_OK;
+    }
+    if (s_commit_budget > 0 && (s_pending_set || s_pending_erase)) s_commit_budget--;
     if (s_pending_set) {
         fake_put(s_pending_key, s_pending_value);
         s_writes++;
@@ -445,9 +458,185 @@ static void test_proxy_follows_its_network(void) {
     CHECK(wifi_known_forget("Office") && load() == 1, "forget removes network and proxy");
 }
 
+// A proxy set up for a network with a password stays with that network: the
+// same name without one (an open lookalike, or the network opened up) gets no
+// proxy, so the proxy's username and password never go out over it. And the
+// reverse.
+static void test_proxy_stays_with_its_auth(void) {
+    fake_reset();
+    remember("Office", "wifi1", 0);
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                     .port = 3128, .username = "agent", .password = "secret"};
+    CHECK(wifi_known_set_proxy("Office", &proxy), "set proxy");
+    network_proxy_config_t got;
+    CHECK(wifi_known_join_proxy("Office", "wifi1", &got) && got.port == 3128, "same password: its proxy");
+    CHECK(wifi_known_join_proxy("Office", "rotated", &got) && !strcmp(got.password, "secret"),
+          "a new password, still secured: its proxy");
+    CHECK(!wifi_known_join_proxy("Office", "", &got) && got.type == NETWORK_PROXY_OFF,
+          "joined open: no proxy");
+    CHECK(!wifi_known_join_proxy("Elsewhere", "x", &got) && got.type == NETWORK_PROXY_OFF, "unknown: none");
+    remember("Office", "", -1);
+    CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_OFF, "saved open: proxy dropped");
+    CHECK(!fake_get("wifi_proxy"), "its credentials are gone from storage");
+    // The other way: an open network's proxy doesn't follow it to a password.
+    CHECK(wifi_known_set_proxy("Office", &proxy), "proxy on the open network");
+    CHECK(wifi_known_join_proxy("Office", "", &got) && got.port == 3128, "open join: its proxy");
+    CHECK(!wifi_known_join_proxy("Office", "wifi1", &got), "secured join: none");
+    remember("Office", "wifi1", -1);
+    CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_OFF, "saved secured: proxy dropped");
+    // A network further down the list keeps its own when another changes.
+    CHECK(wifi_known_set_proxy("Office", &proxy), "proxy again");
+    remember("Home", "wifi2", 0);
+    remember("Home", "", 0);
+    CHECK(load() == 2 && s_list.nets[1].proxy.port == 3128, "Office's proxy untouched");
+}
+
+// A setup puts the saved networks back as they were when it doesn't commit.
+static void test_put_back_restores_the_list(void) {
+    fake_reset();
+    remember("Home", "home-pass", 0);
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_SOCKS5, .host = "proxy.example",
+                                     .port = 1080, .username = "agent", .password = "secret"};
+    CHECK(wifi_known_set_proxy("Home", &proxy), "proxy");
+    remember("Office", "office-pass", 1);
+    wifi_known_list_t *before = wifi_known_snapshot();
+    CHECK(before && before->count == 2, "snapshot");
+    remember("Home", "", 0);   // the same name, open: replaces the secured profile
+    remember("Cafe", "", 0);
+    expect_order((const char *[]){"Cafe", "Home", "Office"}, 3);
+    CHECK(wifi_known_put_back(before), "put back");
+    expect_order((const char *[]){"Office", "Home"}, 2);
+    CHECK(!strcmp(s_list.nets[1].password, "home-pass") && s_list.nets[1].proxy.port == 1080
+          && !strcmp(s_list.nets[1].proxy.password, "secret"), "the secured profile and its proxy are back");
+    CHECK(s_list.nets[0].hidden, "flags too");
+    CHECK(wifi_known_put_back(NULL), "nothing to put back");
+    wifi_known_drop(wifi_known_snapshot());
+}
+
+// A power cut at any point while a secured network with a proxy is saved
+// open never leaves the open network with that proxy (its username and
+// password would go out over it).
+static void test_power_cut_never_pairs_a_proxy_with_an_open_network(void) {
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                     .port = 3128, .username = "agent", .password = "secret"};
+    for (int cut = 0; cut < 16; cut++) {
+        fake_reset();
+        remember("Home", "home-pass", 0);
+        remember("Office", "wifi1", 0);
+        CHECK(wifi_known_set_proxy("Office", &proxy), "proxy");
+        s_commit_budget = cut;
+        (void)wifi_known_remember("Office", "", -1);
+        s_commit_budget = -1;   // power back: boot reads what reached the flash
+        load();
+        for (int i = 0; i < s_list.count; i++) {
+            const wifi_known_net_t *n = &s_list.nets[i];
+            CHECK(!(!strcmp(n->ssid, "Office") && !n->password[0] && n->proxy.type != NETWORK_PROXY_OFF),
+                  "cut after %d writes: open Office kept the secured one's proxy", cut);
+        }
+    }
+}
+
+// Nor when a failed setup puts back an open network with a proxy of its own
+// over the secured one setup saved with another: the secured one's proxy
+// never ends up beside the open network.
+static void test_power_cut_putting_back_never_pairs_the_wrong_proxy(void) {
+    network_proxy_config_t own = {.type = NETWORK_PROXY_HTTP, .host = "own.example",
+                                   .port = 8080, .username = "guest", .password = "guestpw"};
+    network_proxy_config_t secured = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                       .port = 3128, .username = "agent", .password = "secret"};
+    for (int cut = 0; cut < 16; cut++) {
+        fake_reset();
+        remember("Home", "home-pass", 0);
+        remember("Office", "", 0);
+        CHECK(wifi_known_set_proxy("Office", &own), "own proxy");
+        wifi_known_list_t *before = wifi_known_snapshot();
+        CHECK(before != NULL, "copy");
+        remember("Office", "wifi1", -1);
+        CHECK(wifi_known_set_proxy("Office", &secured), "secured proxy");
+        s_commit_budget = cut;
+        (void)wifi_known_put_back(before);
+        s_commit_budget = -1;
+        load();
+        for (int i = 0; i < s_list.count; i++) {
+            const wifi_known_net_t *n = &s_list.nets[i];
+            CHECK(!(!strcmp(n->ssid, "Office") && !n->password[0] && n->proxy.type != NETWORK_PROXY_OFF
+                    && !strcmp(n->proxy.host, "proxy.example")),
+                  "cut after %d writes: open Office got the secured one's proxy", cut);
+        }
+    }
+}
+
+// A proxy that can't be erased stops the save before the password changes:
+// the secured network's proxy never stays beside an open one.
+static void test_a_failed_proxy_erase_stops_the_password(void) {
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                     .port = 3128, .username = "agent", .password = "secret"};
+    fake_reset();
+    remember("Office", "wifi1", 0);
+    CHECK(wifi_known_set_proxy("Office", &proxy), "proxy");
+    s_unerasable = "wifi_proxy";
+    CHECK(!wifi_known_remember("Office", "", -1), "the save fails");
+    s_unerasable = NULL;
+    load();
+    CHECK(s_list.count == 1 && !strcmp(s_list.nets[0].password, "wifi1")
+          && s_list.nets[0].proxy.type == NETWORK_PROXY_HTTP, "Office stays secured, with its proxy");
+
+    // A first password that can't be read passes for no password: its proxy
+    // is used for neither kind of join.
+    s_unreadable = "password";
+    network_proxy_config_t out;
+    (void)wifi_known_join_proxy("Office", "", &out);
+    CHECK(out.type == NETWORK_PROXY_INVALID, "no proxy to join an open network with");
+    s_unreadable = NULL;
+}
+
+// A list that can't all be read is never saved over: the networks that
+// couldn't be read would be lost.
+static void test_a_list_partly_unreadable_is_left_alone(void) {
+    fake_reset();
+    remember("A", "pa", 0);
+    remember("B", "pb", 0);
+    s_unreadable = "wifi_others";
+    CHECK(!wifi_known_remember("C", "pc", 0), "remembering over an unreadable list fails");
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_SOCKS5, .host = "p.example", .port = 1080};
+    CHECK(!wifi_known_set_proxy("B", &proxy), "and so does setting a proxy");
+    CHECK(wifi_known_snapshot() == NULL, "no copy to put back later");
+    s_unreadable = NULL;
+    expect_order((const char *[]){"B", "A"}, 2);
+
+    // A first network's password that can't be read isn't an open network's:
+    // saved back, the secured network would become an open one.
+    s_unreadable = "password";
+    CHECK(wifi_known_snapshot() == NULL, "no copy with the password missing");
+    CHECK(!wifi_known_remember("C", "pc", 0), "nor a save over it");
+    s_unreadable = NULL;
+    load();
+    CHECK(s_list.count == 2 && !strcmp(s_list.nets[0].password, "pb"), "B keeps its password");
+
+    // Nor one whose first network's name can't be read: it would drop it.
+    s_unreadable = "ssid";
+    CHECK(wifi_known_snapshot() == NULL, "no copy with the first network missing");
+    CHECK(!wifi_known_remember("C", "pc", 0), "nor a save over it");
+    s_unreadable = NULL;
+    expect_order((const char *[]){"B", "A"}, 2);
+
+    // Forgetting every network needs nothing read.
+    s_unreadable = "wifi_others";
+    CHECK(wifi_known_forget_all(), "forget all over an unreadable list");
+    s_unreadable = NULL;
+    load();
+    CHECK(s_list.count == 0, "all forgotten");
+}
+
 int main(void) {
     wifi_known_init();
+    test_power_cut_never_pairs_a_proxy_with_an_open_network();
+    test_power_cut_putting_back_never_pairs_the_wrong_proxy();
+    test_a_failed_proxy_erase_stops_the_password();
+    test_a_list_partly_unreadable_is_left_alone();
+    test_put_back_restores_the_list();
     test_proxy_follows_its_network();
+    test_proxy_stays_with_its_auth();
     test_empty_and_round_trip();
     test_legacy_single_network();
     test_remember_reorders_and_caps();
