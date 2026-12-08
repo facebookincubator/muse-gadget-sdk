@@ -1136,13 +1136,18 @@ the design, the Wi-Fi protocol and the numbers.
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
   An H.264 stream's memory is checked from its own sequence parameter sets,
-  each band's, before the decoders see them (`muse_video_admit.h`): the
-  first keyframe admits it, and a later set asking for more is counted too.
+  each band's, before the decoders see them (`muse_video_admit.h`): every
+  set read as tinyh264 reads it (trailing zero bytes dropped), and the stream
+  counted at the most any set a band was given asks for, whichever one its
+  pictures name. The first keyframe admits it, and a later set asking for
+  more is counted against what the decoders hold then (`muse_vdec_held`).
   Decoders that don't fit in free PSRAM with 512 KB to spare
   (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
   reordering), more than 4 reference frames, or a decoder that can't take its
   pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
-  with a reason (`tests/test_video_admit.py`).
+  with a reason; an access unit with a set that can't be read (past 2 KB,
+  damaged) never reaches the decoders and waits for a keyframe like a decode
+  error (`tests/test_video_admit.py`).
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to

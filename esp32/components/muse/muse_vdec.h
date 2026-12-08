@@ -102,11 +102,19 @@ typedef struct {
     unsigned refs;   /* num_ref_frames */
     size_t bytes;    /* all the decoder allocates, itself included: max(refs, 1) + 1 pictures (no output reordering) */
 } muse_vdec_needs_t;
-/* The most any sequence parameter set in an access unit asks for (start
- * codes, or one NAL unit without one, as a bottom band may come), read
- * without touching au. False: none in it that parses (the decoder refuses
- * one that doesn't itself). */
-bool muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
+typedef enum {
+    MUSE_VDEC_SPS_NONE,     /* no sequence parameter set in it */
+    MUSE_VDEC_SPS_READ,     /* *out: the most any of them asks for */
+    MUSE_VDEC_SPS_UNREAD,   /* one it couldn't read (too long, damaged, no memory): its cost is unknown */
+} muse_vdec_sps_t;
+/* The sequence parameter sets in an access unit (start codes, or one NAL
+ * unit without one, as a bottom band may come), each read as tinyh264 reads
+ * it, without touching au. */
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
+/* What the decoder's pictures take now, counted as muse_vdec_sps_needs counts
+ * its active set: 0 while it has none or is switching sets, never more than
+ * it holds. */
+size_t muse_vdec_held(const muse_vdec_t *d);
 void muse_vdec_close(muse_vdec_t *d);
 bool muse_vdec_has(uint8_t codec);
 /* Whether a w x h stream of codec has room to decode now (true on every board with PSRAM): a stream start

@@ -14,9 +14,11 @@
 # limitations under the License.
 """Whether an H.264 stream fits (components/muse/muse_video_admit.h, as
 muse_video.c's decode task asks before either band's decoder takes its
-pictures): from each band's own sequence parameter set, its reference frames
-and what the real decoder then allocates (tinyh264 through muse_vdec.c, its
-allocations counted)."""
+pictures): from each band's own sequence parameter sets, their reference
+frames and what the real decoders then allocate (tinyh264 through muse_vdec.c,
+its allocations counted). A stream runs as on the gadget: the access units the
+check lets through are decoded, PSRAM free is what the decoders left, and
+whatever the stream sends, they never take the reserve."""
 import os
 from pathlib import Path
 import shlex
@@ -81,22 +83,39 @@ static uint8_t *load(const char *path, uint32_t *len)
 
 int main(int argc, char **argv)
 {
-    static const char *names[] = { "none", "ok", "refs", "memory" };
-    if (argc >= 7 && !strcmp(argv[1], "admit")) {
-        /* admit MAX_REFS FREE RESERVE TOP BOTTOM|- [TOP BOTTOM|-]...: access units of one stream in turn,
-         * PSRAM free less what the stream was admitted for so far */
+    static const char *names[] = { "none", "ok", "refs", "memory", "unread" };
+    if (argc >= 9 && !strcmp(argv[1], "admit")) {
+        /* admit MAX_REFS FREE RESERVE W H TOP BOTTOM|- [TOP BOTTOM|-]...: access units of one stream in turn,
+         * as muse_video.c's decode task takes them: each band's decoder opened at the start (W x H), PSRAM free
+         * what FREE leaves past tinyh264's allocations, decoded when the check lets it through, the stream
+         * ended at a refusal. Its verdicts, then the most tinyh264 held at once past the open decoders. */
         size_t admitted[2] = { 0, 0 }, free0 = (size_t)strtoull(argv[3], NULL, 10);
-        for (int i = 5; i + 1 < argc; i += 2) {
+        muse_vdec_t *d[2] = { muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])),
+                              muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])) };
+        if (!d[0] || !d[1]) return 2;
+        size_t base = g_now;
+        g_peak = g_now;
+        for (int b = 0; b < 2; b++) muse_vdec_limit_refs(d[b], (unsigned)atoi(argv[2]));
+        for (int i = 7; i + 1 < argc; i += 2) {
             uint32_t l0, l1;
             uint8_t *a0 = load(argv[i], &l0), *a1 = load(argv[i + 1], &l1);
             muse_vadmit_info_t info;
-            size_t used = admitted[0] + admitted[1];
-            muse_vadmit_t v = muse_video_admit(a0, l0, a1, l1, (unsigned)atoi(argv[2]), admitted,
+            size_t used = g_now > base ? g_now - base : 0, held[2] = { muse_vdec_held(d[0]), muse_vdec_held(d[1]) };
+            muse_vadmit_t v = muse_video_admit(a0, l0, a1, l1, (unsigned)atoi(argv[2]), admitted, held,
                                                free0 > used ? free0 - used : 0, (size_t)strtoull(argv[4], NULL, 10), &info);
             printf("%s %u %zu\n", names[v], info.refs, info.need);
+            muse_pic_t pic;
+            if (v == MUSE_VADMIT_OK || v == MUSE_VADMIT_NONE) {
+                muse_vdec_decode(d[0], a0, l0, &pic);
+                if (a1) muse_vdec_decode(d[1], a1, l1, &pic);
+            }
             free(a0);
             free(a1);
+            if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) break;
         }
+        printf("peak %zu\n", g_peak - base);
+        muse_vdec_close(d[0]);
+        muse_vdec_close(d[1]);
         return 0;
     }
     if (argc == 6 && !strcmp(argv[1], "peak")) {
@@ -113,6 +132,7 @@ int main(int argc, char **argv)
         muse_vdec_result_t rc = muse_vdec_decode(d, au, len, &pic);
         printf("%d %zu %d\n", (int)rc, g_peak - base, muse_vdec_no_memory(d) ? 1 : 0);
         muse_vdec_close(d);
+        free(au);
         return 0;
     }
     return 2;
@@ -160,16 +180,28 @@ class VideoAdmit(unittest.TestCase):
         f.write_bytes(data)
         return str(f)
 
-    def admit(self, free, *aus):
-        """The verdicts for access units of one stream in turn ((top, bottom) pairs, or one file: one band)."""
+    def stream(self, free, *aus):
+        """Access units of one 466 x 466 stream in turn ((top, bottom) pairs, or one file: one band), run as on
+        the gadget with free bytes of PSRAM: each one's verdict, and the most the decoders held at once."""
         args = []
         for a in aus:
             args += list(a) if isinstance(a, tuple) else [a, "-"]
-        r = subprocess.run([str(self.exe), "admit", str(MAX_REFS), str(free), str(RESERVE), *args],
+        r = subprocess.run([str(self.exe), "admit", str(MAX_REFS), str(free), str(RESERVE), "466", "466", *args],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        out = [(v, int(refs), int(need)) for v, refs, need in (line.split() for line in r.stdout.splitlines())]
+        lines = [line.split() for line in r.stdout.splitlines()]
+        return [(v, int(refs), int(need)) for v, refs, need in lines[:-1]], int(lines[-1][1])
+
+    def admit(self, free, *aus):
+        """The verdicts for access units of one stream in turn (stream())."""
+        out = self.stream(free, *aus)[0]
         return out[0] if len(aus) == 1 else out
+
+    def keeps_the_reserve(self, free, *aus):
+        """Runs the stream; asserts its decoders never took the reserve. Its verdicts."""
+        verdicts, peak = self.stream(free, *aus)
+        self.assertLessEqual(peak, free - RESERVE, f"the decoders took the reserve: {verdicts}")
+        return [v for v, _, _ in verdicts]
 
     def decode(self, w, h, path, cap=0):
         r = subprocess.run([str(self.exe), "peak", str(w), str(h), path, str(cap)], capture_output=True, text=True,
@@ -241,6 +273,59 @@ class VideoAdmit(unittest.TestCase):
         verdict, _, need = self.admit(1 << 30, (top, bottom))
         self.assertEqual(verdict, "ok")
         self.assertEqual(self.admit(need + RESERVE - 1, (top, bottom))[0], "memory")
+
+    def keyframe(self, name, refs, pad=b"", decoy=b""):
+        """A 466 x 466 keyframe in one band asking for refs reference frames: pad straight after its sequence
+        parameter set, decoy before it."""
+        return self.file(name, decoy + sps(30, 30, 14, num_ref_frames=refs) + pad + pps() + idr(900))
+
+    def test_a_set_padded_with_zero_bytes_is_counted(self):
+        # Annex B lets zero bytes follow any NAL unit, and tinyh264 drops
+        # them: a set asking for four references, padded past 2 KB, is
+        # counted like the same set unpadded, at the 8 MB S3's 1.9 MiB.
+        free = int(1.9 * 1024 * 1024)
+        padded = self.keyframe("pad-zero4.264", 4, b"\0" * 2100)
+        self.assertEqual(self.keeps_the_reserve(free, padded), ["memory"])
+
+    def test_a_small_set_beside_a_big_one_doesnt_hide_it(self):
+        # A tiny set with another id first, then the padded four-reference
+        # one the picture names: the stream is counted at the bigger.
+        free = int(1.9 * 1024 * 1024)
+        decoy = sps(2, 2, sps_id=1, num_ref_frames=1)
+        path = self.keyframe("decoy4.264", 4, b"\0" * 2100, decoy)
+        self.assertEqual(self.keeps_the_reserve(free, path), ["memory"])
+
+    def test_a_set_that_cant_be_read_is_never_decoded(self):
+        # tinyh264 reads a set's fields and ignores what follows them, so a
+        # set with 2 KB of other bytes after its fields can't be measured;
+        # nor can a damaged one. Their access units never reach the
+        # decoders, and the stream goes on at its next keyframe.
+        free = int(1.9 * 1024 * 1024)
+        longer = self.keyframe("pad-ff4.264", 4, b"\xff" * 2100)
+        damaged = self.file("damaged.264", sps(30, 30, 14)[:7] + pps() + idr(900))
+        self.assertEqual(self.keeps_the_reserve(free, longer, damaged, self.ui_stream(1)), ["unread", "unread", "ok"])
+
+    def test_a_bigger_set_sent_earlier_is_counted_when_a_keyframe_takes_it(self):
+        # A one-reference stream plays, then a three-reference set with
+        # another id arrives alone (it fits), then a keyframe whose own set
+        # asks for four. What the decoder will hold is counted against what
+        # it holds now, not against the unused set.
+        need = {k: self.admit(1 << 30, self.ui_stream(k))[2] for k in (1, 3, 4)}
+        free = need[4] + RESERVE - (need[4] - need[3]) // 2
+        later = self.file("refs3.264", sps(30, 30, 14, sps_id=1, num_ref_frames=3))
+        takes = self.file("refs4.264", sps(30, 30, 14, sps_id=2, num_ref_frames=4) + pps(pps_id=2, sps_id=2) +
+                          idr(900, pps_id=2))
+        self.assertEqual(self.keeps_the_reserve(free, self.ui_stream(1), later, takes), ["ok", "ok", "memory"])
+
+    def test_streams_that_fit_still_play(self):
+        # One reference at the 8 MB S3's 1.9 MiB, its keyframes padded with
+        # zero bytes or not; and keyframes re-sending the set with only the
+        # reserve left past the pictures (they hold no more than before).
+        free = int(1.9 * 1024 * 1024)
+        padded = self.keyframe("pad-zero1.264", 1, b"\0" * 2100)
+        self.assertEqual(self.keeps_the_reserve(free, padded, self.ui_stream(1), padded), ["ok"] * 3)
+        need = self.admit(1 << 30, self.ui_stream(1))[2]
+        self.assertEqual(self.keeps_the_reserve(need + RESERVE, *[self.ui_stream(1)] * 3), ["ok"] * 3)
 
     def test_a_decoder_without_memory_for_its_pictures_says_so(self):
         # A fragmented heap: the total fit, a picture's block doesn't.

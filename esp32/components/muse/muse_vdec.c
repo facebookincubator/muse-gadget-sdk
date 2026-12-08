@@ -203,18 +203,36 @@ void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
     if (d && d->h264) h264bsdSetMaxReferences(d->h264, (u32)max_refs);
 }
 
-/* The longest sequence parameter set read: one with every field at its widest
- * (255 offsets for reference frames, a VUI with HRD) is under 1.2 KB. */
+/* The most of a sequence parameter set read once its trailing zero bytes go
+ * (tinyh264 drops them too): real ones are tens of bytes. tinyh264 reads the
+ * fields from the front and ignores what follows them, so a longer one can't
+ * be measured and its access unit is refused (muse_video_admit.h). */
 #define SPS_MAX 2048
 
-static bool sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)
+/* What a decoder takes for a sequence parameter set: h264bsdInitDpb's
+ * pictures (no output reordering: the references and the one decoding),
+ * h264bsdActivateParamSets' entry and slice group map word per macroblock,
+ * the decoder itself, and under 4 KB besides (the parameter sets and their
+ * kept copies, the DPB's lists, the macroblock layer). */
+static size_t sps_bytes(const seqParamSet_t *sps)
 {
+    size_t mbs = (size_t)sps->picWidthInMbs * sps->picHeightInMbs;
+    size_t pics = (sps->numRefFrames > 1 ? sps->numRefFrames : 1) + 1;
+    return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + mbs * (sizeof(mbStorage_t) + sizeof(u32)) +
+           sizeof(storage_t) + sizeof(struct muse_vdec) + 4096;
+}
+
+static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)
+{
+    while (len && !nal[len - 1]) {
+        len--;
+    }
     if (!len || len > SPS_MAX) {
-        return false;
+        return MUSE_VDEC_SPS_UNREAD;
     }
     u8 *copy = malloc(len);   /* the parse takes emulation prevention bytes out in place */
     if (!copy) {
-        return false;
+        return MUSE_VDEC_SPS_UNREAD;
     }
     memcpy(copy, nal, len);
     strmData_t strm;
@@ -229,38 +247,32 @@ static bool sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)
     FREE(sps.vuiParameters);
     free(copy);
     if (!ok) {
-        return false;
+        return MUSE_VDEC_SPS_UNREAD;
     }
-    /* h264bsdInitDpb's pictures (no output reordering: the references and the
-     * one decoding), h264bsdActivateParamSets' entry and slice group map word
-     * per macroblock, the decoder itself, and under 4 KB besides (the
-     * parameter sets and their kept copies, the DPB's lists, the macroblock
-     * layer). */
-    size_t mbs = (size_t)sps.picWidthInMbs * sps.picHeightInMbs;
-    size_t pics = (sps.numRefFrames > 1 ? sps.numRefFrames : 1) + 1;
-    *out = (muse_vdec_needs_t){ sps.numRefFrames, pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) +
-                                                      mbs * (sizeof(mbStorage_t) + sizeof(u32)) + sizeof(storage_t) +
-                                                      sizeof(struct muse_vdec) + 4096 };
-    return true;
+    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps_bytes(&sps) };
+    return MUSE_VDEC_SPS_READ;
 }
 
-static void needs_max(muse_vdec_needs_t *acc, bool *any, const muse_vdec_needs_t *n)
+/* Folds one set into what the access unit asks: the most of each, and an
+ * unread one wins. */
+static muse_vdec_sps_t needs_max(muse_vdec_sps_t got, muse_vdec_needs_t *acc, const uint8_t *nal, uint32_t len)
 {
-    acc->refs = *any && acc->refs > n->refs ? acc->refs : n->refs;
-    acc->bytes = *any && acc->bytes > n->bytes ? acc->bytes : n->bytes;
-    *any = true;
-}
-
-bool muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out)
-{
-    bool any = false;
     muse_vdec_needs_t n;
+    muse_vdec_sps_t r = sps_needs(nal, len, &n);
+    if (got == MUSE_VDEC_SPS_UNREAD || r == MUSE_VDEC_SPS_UNREAD) {
+        return MUSE_VDEC_SPS_UNREAD;
+    }
+    acc->refs = got == MUSE_VDEC_SPS_READ && acc->refs > n.refs ? acc->refs : n.refs;
+    acc->bytes = got == MUSE_VDEC_SPS_READ && acc->bytes > n.bytes ? acc->bytes : n.bytes;
+    return MUSE_VDEC_SPS_READ;
+}
+
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out)
+{
+    muse_vdec_sps_t got = MUSE_VDEC_SPS_NONE;
     /* No start code first: one NAL unit to tinyh264 (muse_vdec_may_realloc). */
     if (len && (len <= 3 || au[0] || au[1] || (au[2] & 0xfe))) {
-        if ((au[0] & 0x1f) == NAL_SEQ_PARAM_SET && sps_needs(au, len, &n)) {
-            needs_max(out, &any, &n);
-        }
-        return any;
+        return (au[0] & 0x1f) == NAL_SEQ_PARAM_SET ? needs_max(got, out, au, len) : got;
     }
     for (uint32_t i = 0; i + 3 < len; i++) {
         if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
@@ -272,14 +284,30 @@ bool muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out
                 if (end + 2 >= len) {
                     end = len;
                 }
-                if (sps_needs(au + i, end - i, &n)) {
-                    needs_max(out, &any, &n);
-                }
+                got = needs_max(got, out, au + i, end - i);
             }
             i += 2;
         }
     }
-    return any;
+    return got;
+}
+
+size_t muse_vdec_held(const muse_vdec_t *d)
+{
+    const storage_t *s = d ? d->h264 : NULL;
+    /* The active set's pictures once its activation is done: as many as it
+     * asks for allocated, and the macroblock entries (a failed or pending
+     * activation leaves fewer, or the last set's). */
+    if (!s || !s->activeSps || s->pendingActivation || !s->mb || !s->dpb->buffer) {
+        return 0;
+    }
+    u32 pics = (s->activeSps->numRefFrames > 1 ? s->activeSps->numRefFrames : 1) + 1;
+    for (u32 i = 0; i < pics; i++) {
+        if (i > s->dpb->dpbSize || !s->dpb->buffer[i].pAllocatedData) {
+            return 0;
+        }
+    }
+    return sps_bytes(s->activeSps);
 }
 
 void muse_vdec_close(muse_vdec_t *d)
