@@ -123,9 +123,11 @@ idf.py build
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
 `build/muse-gadget.bin`. For another board, build it once with its command
-from [Boards](#boards). Then set the token in the build directory that created,
-with `idf.py -B build-<board> menuconfig` (`build-muse-…` for
-`tools/muse/board.sh`), and build again.
+from [Boards](#boards), then put the token in that build directory's
+`sdkconfig` (`CONFIG_GADGET_SDK_TOKEN="mgst_…"`, or
+`idf.py -B <dir> menuconfig` under the ESP-IDF that built it) and build again.
+`tools/board.sh` builds in `build-<board>/`; `tools/muse/board.sh dir <board>`
+prints a UI board's directory.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,
@@ -148,12 +150,16 @@ Plug in the board and flash it:
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
+That flashes the DevKitC-1 build in `build/`. Flash another board with its own
+command instead: `tools/board.sh <board> flash-monitor`,
+`tools/muse/board.sh flash <board>`, or the steps on its setup page.
+
 Replace the port with your board's. On macOS, `ls /dev/cu.usb*` lists the
 connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`, and if
 you can't open it, add yourself to the `dialout` group (`uucp` on some
 distributions) and log in again. The monitor shows the device's log; press
-`Ctrl-]` to quit. If flashing can't
-connect, hold **BOOT**, tap **RESET**, release **BOOT**, and try again.
+`Ctrl-]` to quit. If flashing can't connect, hold **BOOT**, tap **RESET**,
+release **BOOT**, and try again.
 
 Reflashing keeps your pairing and Wi-Fi settings. To start completely fresh,
 run `idf.py -p PORT erase-flash` first.
@@ -163,8 +169,9 @@ run `idf.py -p PORT erase-flash` first.
 In the Muse app, turn on **Allow community devices** under **Settings >
 Devices > Developer mode**, then add the device (**Settings > Devices > Add
 Device**, the **+** icon in the top right).
-It shows up as `MuseGadget-XXXXXX`. On boards with a status light, orange means
-ready for setup and blue means the app is waiting for button confirmation.
+It shows up as `MuseGadget-XXXXXX`. On boards with a status light, breathing
+orange means ready for setup and breathing blue means the app is waiting for
+button confirmation.
 When the device asks you to confirm, briefly press its pairing button. On
 display boards, follow the on-screen prompt instead: it may show a pairing code
 to enter in the app, or ask you to press the button.
