@@ -131,6 +131,7 @@ void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapsho
     if (!s_lock) { snapshot->failed = true; return; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snapshot->revision = s_content_version;
+    snapshot->epoch = s_first_turn;
     snapshot->available = s_text && s_text[0];
     snapshot->failed = s_failed;
     snapshot->shortened = s_shortened;

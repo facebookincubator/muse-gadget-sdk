@@ -3174,6 +3174,11 @@ static void handle(const cmd_t &cmd)
         }
         disconnect("settings changed");
         pending_clear();
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+        /* A reply the old session stored before this ran (one held back, then let through) goes with it: the turns
+         * it took are before the floor this sets. */
+        muse_review_forget();
+#endif
         forget_vm();
         s_auto_next_us = 0;
         s_auto_backoff_us = AUTO_RETRY_MIN_US;

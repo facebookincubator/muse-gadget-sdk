@@ -426,10 +426,11 @@ static void forget(void) {
     muse_review_store(before, "the last owner's reply");
     assert(muse_review_step(1) && muse_review_active());
     muse_review_snapshot(text, sizeof(text), &state);
-    uint32_t revision = state.revision;
+    uint32_t revision = state.revision, epoch = state.epoch;
     muse_review_forget();
     muse_review_snapshot(text, sizeof(text), &state);
     assert(!state.available && !text[0] && state.revision != revision && !muse_review_active());
+    assert(state.epoch != epoch);   /* a copy from before (the latest-reply screen's) goes, whatever comes next */
     assert(!muse_review_step(1));   /* turning the wheel shows nothing */
     muse_review_store(before, "a late part of it");
     muse_review_snapshot(text, sizeof(text), &state);

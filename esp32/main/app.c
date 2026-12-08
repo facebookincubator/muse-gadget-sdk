@@ -1052,7 +1052,8 @@ static bool passcode_forget(const char *why) {
     muse_passcode_forget(why);   // the live lock first: a save of it under way ends before the record goes
 #endif
     // Not set up (an unpair, a reset, a boot finishing one): no phone to keep, so the bonds go with it too.
-    bool lock = owner_data_forget_late(!config_setup_complete());
+    // A marker that can't be read counts as set up: the phone that just set it up keeps its bond.
+    bool lock = owner_data_forget_late(!config_setup_complete_or_unreadable());
     // The avatar face's picture and the Muse's name are the user's too
     // (mg_face.h): the same moments erase them.
     bool face = mg_face_forget(why);
@@ -2950,7 +2951,8 @@ static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool
 // An owner change's late part a power cut stopped once the pairing had gone (owner_data_late_owed()): a boot that
 // finds the gadget no longer set up finishes it. One still set up (a reset that failed, a new owner's setup) leaves it.
 static void boot_finish_late(bool setup_complete) {
-    if (setup_complete || !owner_data_late_owed()) return;
+    // A marker that can't be read counts as set up: a still-paired owner keeps their lock.
+    if (setup_complete || config_setup_complete_or_unreadable() || !owner_data_late_owed()) return;
     ESP_LOGW(TAG, "an owner change's last part was cut short: finishing it");
     if (!passcode_forget("an owner change cut short")) {
         ESP_LOGE(TAG, "the last owner's passcode, face or settings weren't all erased: the next boot tries again");

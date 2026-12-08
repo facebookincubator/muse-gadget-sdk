@@ -34,6 +34,7 @@ static char *s_display, *s_previous_display;
 static bool s_transition;
 static bool s_visible;
 static uint32_t s_revision;
+static uint32_t s_epoch;   /* the account the copy shown is from (muse_review_snapshot_t.epoch) */
 static muse_latest_reply_font_t s_font_for;
 #if LV_USE_SNAPSHOT
 static atomic_int s_bench_action;
@@ -83,14 +84,15 @@ static void load_reply(void)
         }
     }
     muse_review_snapshot_t snapshot;
+    memset(s_display, 0, MUSE_REVIEW_CAP);   /* nothing of an earlier copy stays past the new one */
     muse_review_snapshot(s_display, MUSE_REVIEW_CAP, &snapshot);
     s_revision = snapshot.revision;
+    s_epoch = snapshot.epoch;
     if (snapshot.available) {
         prepare_display(s_display, snapshot.shortened);
         lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
         lv_label_set_text_static(s_label, s_display);
     } else {
-        memset(s_display, 0, MUSE_REVIEW_CAP);   /* nothing of a forgotten reply stays in the copy */
         const char *none = muse_lang_menu(snapshot.failed ? "Latest reply unavailable" : "No reply yet");
         lv_obj_set_style_text_font(s_label, s_font_for(none), 0);
         lv_label_set_text(s_label, none);
@@ -135,6 +137,7 @@ static void new_reply_cb(lv_event_t *event)
     s_previous_display = s_display;
     s_display = incoming;
     s_revision = snapshot.revision;
+    s_epoch = snapshot.epoch;
     /* Put the new answer before the old one. Offset the viewport by the same
      * amount, so tapping doesn't jump the text under the reader's finger.
      * Scrolling to zero then brings the new answer into view naturally. */
@@ -233,8 +236,9 @@ void muse_latest_reply_set_visible(bool visible)
     if (visible && !s_visible) {
         muse_review_snapshot_t snapshot;
         muse_review_snapshot(NULL, 0, &snapshot);
-        /* The kept answer forgotten (another account, muse_review_forget()): the copy shown goes with it. */
-        if (!s_display || !s_revision || (!snapshot.available && snapshot.revision != s_revision)) load_reply();
+        /* The kept answer forgotten (another account, muse_review_forget()): the copy shown goes with it, whatever
+         * the new account has stored since. */
+        if (!s_display || !s_revision || snapshot.epoch != s_epoch) load_reply();
     }
     s_visible = visible;
 }
@@ -262,7 +266,7 @@ void muse_latest_reply_tick(void)
     if (!s_visible || s_transition) return;
     muse_review_snapshot_t snapshot;
     muse_review_snapshot(NULL, 0, &snapshot);
-    if (!snapshot.available && snapshot.revision != s_revision) {
+    if (snapshot.epoch != s_epoch) {
         load_reply();   /* forgotten while shown */
         return;
     }

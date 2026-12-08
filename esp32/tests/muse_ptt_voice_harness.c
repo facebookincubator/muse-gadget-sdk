@@ -244,7 +244,7 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
  * 190-215) record or send their notes. */
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
-static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217; }
+static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218; }
 void muse_hatch_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
@@ -655,7 +655,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_MUSE_RESEND_NOTES
-    if(scenario>=210 && scenario<=217) {
+    if(scenario>=210 && scenario<=218) {
         /* Notes that didn't send (CONFIG_MUSE_RESEND_NOTES): this build keeps
          * HELD_MAX 3 in 1024 KB. */
         assert(HELD_MAX==3 && HELD_BYTES==1024*1024);
@@ -773,6 +773,16 @@ int main(int argc,char **argv) {
             assert(!muse_voice_notes_waiting());   /* the last of them gone: nothing to wait for */
             free(s_rec); s_rec=NULL;
 #undef START
+        }
+        if(scenario==218) {
+            /* A saved note picked to send, then the account changes before its turn opens: no turn for the next
+             * account, and the note goes with its owner. */
+            REC(3,false); hold_rec(false);
+            assert(s_held_count==1 && held_due());
+            muse_voice_notes_forget();
+            int before=notes;
+            assert(!send_held(false));
+            assert(notes==before && !s_held_count);
         }
         if(scenario==217) {
             /* Muse comes within reach while a note begun for an earlier account is being recorded: none of it

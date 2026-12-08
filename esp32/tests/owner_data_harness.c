@@ -363,7 +363,9 @@ static inline bool mg_face_forget(const char *why) { (void)why; s_face_forgets++
 static inline bool config_erase_key(const char *key) { (void)key; return true; }
 static inline void muse_passcode_forget(const char *why) { (void)why; }   /* the live lock (Muse UI builds) */
 static bool s_set_up;                  /* the gadget is set up (a setup's commit): its new phone keeps its bond */
+static bool s_set_up_unreadable;       /* the setup marker can't be read: counted as set up */
 static inline bool config_setup_complete(void) { return s_set_up; }
+static inline bool config_setup_complete_or_unreadable(void) { return s_set_up || s_set_up_unreadable; }
 #include "app_passcode_forget.inc"
 void muse_wakeword_set_enabled(bool on) { s_listening = on; }
 void muse_settings_set_photo_notes(bool on) { s_photo_notes = on; }
@@ -427,8 +429,19 @@ static bool apps_marked(void) {
     return e && e->type == NVS_TYPE_U8 && e->value[0];
 }
 
+/* A raw partition's mark, as owner_data.c names it: the label's start and a hash of all of it. */
+static const char *rk(const char *label) {
+    static char keys[4][16];
+    static int next;
+    char *k = keys[next++ % 4];
+    uint16_t h = 0x811C;
+    for (const char *c = label; *c; c++) h = (uint16_t)((h ^ (uint8_t)*c) * 0x0193);
+    snprintf(k, 16, "p:%.9s%04x", label, h);
+    return k;
+}
+
 static bool core_marked(void) {
-    struct entry *e = find(MARK_NS, "p:crash");
+    struct entry *e = find(MARK_NS, rk("crash"));
     return e && e->type == NVS_TYPE_U8 && e->value[0];
 }
 
@@ -543,7 +556,7 @@ static void a_reset_wipes_every_owner_partition(void) {
     assert(s_queue_forgets == (QUEUE_RAW ? 0 : 1));
     others_kept();
     assert(apps_marked() == !APPS_RAW);   /* gone with them, or the apps' store's, cleared by its own wipe */
-    assert(!core_marked() && !find(MARK_NS, "p:notes"));
+    assert(!core_marked() && !find(MARK_NS, rk("notes")));
     assert(queue_marked() == (QUEUE_RAW ? 0 : SIZE));
     /* A restart before a new owner: nothing the last owner's settings left in RAM stays. */
     assert(owner_data_restart_owed());
@@ -641,6 +654,9 @@ static void the_bonds_go_with_a_late_part_with_no_phone(void) {
     s_set_up = true;
     assert(passcode_forget("Link setup") && find("nimble_bond", "peer_sec_2"));
     s_set_up = false;
+    s_set_up_unreadable = true;   /* a marker it can't read: the phone that may have just set it up keeps its bond */
+    assert(passcode_forget("Link setup") && find("nimble_bond", "peer_sec_2"));
+    s_set_up_unreadable = false;
     assert(passcode_forget("setup reset") && !find("nimble_bond", "peer_sec_2"));
     printf("the bonds go with a late part that has no phone to keep\n");
 }
@@ -786,7 +802,7 @@ static void the_next_boot_wipes_marked_files(void) {
 static void a_boot_wipes_only_what_is_marked(void) {
     owned();
     nvs_handle_t h;
-    assert(nvs_open(MARK_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, "p:crash", 1) == ESP_OK);
+    assert(nvs_open(MARK_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, rk("crash"), 1) == ESP_OK);
     owner_data_resume();
     expect_wiped("crash", true);
     assert(kept("notes"));
@@ -795,6 +811,16 @@ static void a_boot_wipes_only_what_is_marked(void) {
     owner_data_resume();
     s_table_fails = false;
     assert(kept("crash") && kept("notes"));
+    /* A crash dump's wipe that firmware before the keep list left marked under its own name is finished too. */
+    owned();
+    assert(nvs_open(MARK_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, "coredump", 1) == ESP_OK);
+    owner_data_resume();
+    expect_wiped("crash", true);
+    assert(kept("notes") && !find(MARK_NS, "coredump"));
+    /* Two labels alike in their first characters never share a mark. */
+    char a[16];
+    snprintf(a, sizeof(a), "%s", rk("measurements_a"));
+    assert(strcmp(a, rk("measurements_b")) != 0);
     printf("a boot wipes only what is marked\n");
 }
 
@@ -904,12 +930,15 @@ static void an_unrecorded_wipe_says_so(void) {
 /* A mark that's there but can't be read is a wipe owed: a boot never shows the last owner's things, or keeps their
  * crash dump, for a read that failed. Only NVS saying there's none is none. */
 static void an_unreadable_mark_is_a_wipe_owed(void) {
-    static const struct {
+    char crash[16], notes[16];
+    snprintf(crash, sizeof(crash), "%s", rk("crash"));
+    snprintf(notes, sizeof(notes), "%s", rk("notes"));
+    const struct {
         const char *ns, *key, *label;
         bool raw;
     } marks[] = {
-        {MARK_NS, "p:crash", "crash", true},
-        {MARK_NS, "p:notes", "notes", true},
+        {MARK_NS, crash, "crash", true},
+        {MARK_NS, notes, "notes", true},
         {STORE_NS, STORE_KEY, "apps", APPS_RAW},    /* else the apps' store reads it (below) */
         {QUEUE_NS, QUEUE_KEY, "mg_queue", QUEUE_RAW},   /* else the offline queue reads it */
     };

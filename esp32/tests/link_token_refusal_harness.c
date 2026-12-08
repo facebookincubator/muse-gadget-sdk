@@ -85,8 +85,10 @@ esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out) {
     (void)ns; (void)mode; *out = 1; return ESP_OK;
 }
 void nvs_close(nvs_handle_t h) { (void)h; }
+static const char *s_read_fails;   // reading this key fails: it's there, but can't be read
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     (void)h;
+    if (s_read_fails && !strcmp(key, s_read_fails)) return ESP_FAIL;
     int i = nvs_find(key);
     if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
     size_t need = strlen(s_nvs[i].value) + 1;
@@ -1244,6 +1246,11 @@ static void reboot_handles_each_state(void) {
     s_passcode_forgets = 0;
     boot();
     CHECK(s_boot_setup_complete && s_passcode_forgets == 0, "a set-up boot erased its owner's lock");
+    // A setup marker that can't be read counts as set up: a still-paired owner keeps their lock.
+    s_read_fails = "setup_complete";
+    boot_finish_late(false);
+    s_read_fails = NULL;
+    CHECK(s_passcode_forgets == 0, "an unreadable setup marker erased a still-paired owner's lock");
     s_late_owed = false;
 
     // One whose wipe can't be recorded keeps the setup for the next boot: never unpaired with the owner's data left.

@@ -40,6 +40,13 @@ class ResetsForgetPairings(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = (ROOT / "main" / "app.c").read_text()
 
+    def test_the_chat_sessions_forget_drops_a_reply_the_old_session_stored(self) -> None:
+        # A reply the old session held back and let through after the account changed, but before the chat task took
+        # its forget, is stored under a fresh turn: that forget clears it, after dropping the old session's rows.
+        chat = (ROOT / "components" / "muse" / "muse_chat_session.cpp").read_text()
+        case = chat[chat.index("    case CMD_FORGET:"):chat.index("    case CMD_BEGIN:")]
+        self.assertLess(case.index("pending_clear();"), case.index("muse_review_forget();"))
+
     def test_the_shared_reset_calls_it_after_the_verified_erase(self) -> None:
         reset = _function_body(self.app, "static bool reset_setup_with_gate_held(")
         self.assertLess(reset.index("if (!setup_wipe_to_clean(scope))"), reset.index("forget_owner_live(false);"))

@@ -830,7 +830,7 @@ def test_the_service_registers_with_the_pairings_node_id(monkeypatch, stored, us
 def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
     # The Muse's unpair (or a revoked token) for the pairing a session ran with: its owner's state goes. Paired again
     # meanwhile: the new owner's stays.
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))   # made by this package: swept on unpair
     config.save_json(config.IDENTITY_FILE, {})
     old, new = {"access_token": "a", "refresh_token": "r"}, {"access_token": "b", "refresh_token": "s"}
     config.save_json(config.PAIRING_FILE, new)

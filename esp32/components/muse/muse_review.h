@@ -39,6 +39,7 @@ void muse_review_unavailable(void);
 void muse_review_store_complete(uint32_t turn, const char *text, bool shortened);
 typedef struct {
     uint32_t revision; /* content only: Watcher paging never changes it */
+    uint32_t epoch;    /* changes when the kept reply is forgotten (muse_review_forget()): a copy from before is gone */
     bool available, failed, shortened;
 } muse_review_snapshot_t;
 /* Copy a stable snapshot without opening or changing Watcher review.

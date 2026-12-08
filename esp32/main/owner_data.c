@@ -157,10 +157,17 @@ static bool not_raw(const esp_partition_t *p)
     return false;
 }
 
+/* A raw partition's mark: its label's start and a hash of all of it, so two labels alike in their first characters
+ * never share one. */
 static void raw_key(const esp_partition_t *p, char key[NVS_KEY_NAME_MAX_SIZE])
 {
-    snprintf(key, NVS_KEY_NAME_MAX_SIZE, "p:%.13s", p->label);
+    uint16_t h = 0x811C;
+    for (const char *c = p->label; *c; c++) h = (uint16_t)((h ^ (uint8_t)*c) * 0x0193);
+    snprintf(key, NVS_KEY_NAME_MAX_SIZE, "p:%.9s%04x", p->label, h);
 }
+
+/* The crash dump's mark as firmware before the keep list wrote it: a wipe it left unfinished is finished too. */
+#define LEGACY_CORE_KEY "coredump"
 
 static bool commit(nvs_handle_t h, esp_err_t err)
 {
@@ -340,9 +347,11 @@ static bool wipe_raw(unsigned *erased, uint32_t *buf, bool marked)
         if (not_raw(p)) continue;
         char key[NVS_KEY_NAME_MAX_SIZE];
         raw_key(p, key);
-        if (marked && !owed(MARK_NS, key, false)) continue;
+        bool core = p->subtype == ESP_PARTITION_SUBTYPE_DATA_COREDUMP;
+        if (marked && !owed(MARK_NS, key, false) && !(core && owed(MARK_NS, LEGACY_CORE_KEY, false))) continue;
         if (erase(p, erased, buf)) {
             (void)mark(MARK_NS, key, false, NULL);
+            if (core) (void)mark(MARK_NS, LEGACY_CORE_KEY, false, NULL);
         } else {
             ESP_LOGE(TAG, "\"%s\" not wiped: the next boot tries again", p->label);
             ok = false;
@@ -553,6 +562,9 @@ void owner_data_resume(void)
         char key[NVS_KEY_NAME_MAX_SIZE];
         raw_key(p, key);
         if (!not_raw(p) && owed(MARK_NS, key, false)) ask |= P_MARKED;
+        if (!not_raw(p) && p->subtype == ESP_PARTITION_SUBTYPE_DATA_COREDUMP && owed(MARK_NS, LEGACY_CORE_KEY, false)) {
+            ask |= P_MARKED;
+        }
     }
 #ifdef WIPE_APPS
     if (owed(APPS_NS, APPS_KEY, false)) ask |= P_APPS | P_FILES;
