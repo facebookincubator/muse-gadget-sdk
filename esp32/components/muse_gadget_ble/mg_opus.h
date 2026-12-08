@@ -28,9 +28,10 @@
  * decoder plays them (opus_decode at 16 kHz returns 320 samples a packet).
  *
  * Playback: CELT-only mono packets of one frame (TOC configs 16 to 31, any
- * bandwidth, 2.5 to 20 ms), decoded straight to 16 kHz. SILK and hybrid
- * packets, stereo and multi-frame packets are refused: they need the rest of
- * libopus.
+ * bandwidth, 2.5 to 20 ms), decoded straight to 16 kHz: code 0, or code 3
+ * with a frame count of 1, padded or not (how a CBR encoder fills a short
+ * packet: libopus's opus_packet_pad). SILK and hybrid packets, stereo and
+ * multi-frame packets are refused: they need the rest of libopus.
  *
  * No libopus header is needed to use this one: the states are opaque, sized
  * here, and the library's own sizes are checked at init. Encode and decode run
@@ -91,12 +92,17 @@ bool mg_opus_dec_init(mg_opus_dec_t *d);
  * -1 for a packet this decoder doesn't take (see above) or a damaged one, or
  * if `cap` is short. `pkt` NULL (or a packet of the TOC alone) is a lost
  * packet: the decoder's concealment, as long as the last packet was (20 ms
- * before any).
+ * before any) or as `cap` takes if that is shorter, in a whole CELT frame
+ * (2.5, 5, 10 or 20 ms), as opus_decode conceals what it is asked for.
  */
 int mg_opus_decode(mg_opus_dec_t *d, const uint8_t *pkt, size_t len, int16_t *pcm, size_t cap);
 
-/* A CELT-only mono one-frame packet's duration from its TOC byte (2500 to 20000 us); 0 for any other packet. */
-uint32_t mg_opus_packet_us(uint8_t toc);
+/* A CELT-only mono one-frame packet's duration (2500 to 20000 us, from its TOC); 0 for any other packet, or one
+ * whose code 3 header doesn't fit its length. */
+uint32_t mg_opus_packet_us(const uint8_t *pkt, size_t len);
+/* The frame duration a CELT-only mono TOC byte names (2500 to 20000 us), whatever its frame count code; 0 for
+ * SILK, hybrid or stereo. For a packet mg_opus_packet_us already took. */
+uint32_t mg_opus_toc_us(uint8_t toc);
 
 /* The library's own state sizes (the tests check MG_OPUS_*_STATE_BYTES against them). */
 size_t mg_opus_enc_state_size(void);

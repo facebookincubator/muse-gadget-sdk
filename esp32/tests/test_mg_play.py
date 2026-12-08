@@ -14,12 +14,14 @@
 
 """musegadgets BLE audio playback (mg_command_stream_audio) on the host: the
 resampler at every supported rate, the playback ring's flow control,
-prebuffer, underruns, drain and drop, SBC, PCM and LC3 streams decoded
-end to end, and the decoder's resync at a flush
+prebuffer, underruns, drain and drop, SBC, PCM, LC3 and Opus streams decoded
+end to end, live streams fed within their credit at every frame length, the
+stream's clock, and the decoder's resync at a flush
 (components/muse_gadget_ble/mg_play.c, mg_resample.c)."""
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -43,10 +45,34 @@ class MgPlayTest(unittest.TestCase):
                 if lc3:
                     self.assertIn("live start within its credit: depth 70 ms, output 30 ms, start 70 ms: playing at 40 ms held",
                                   out)
+                # A live stream at every frame length the build plays (SBC 8 ms, LC3 10 ms, Opus 2.5 to 20 ms
+                # packets named by size alone), depths 70 to 100 ms, the start raised to 50 and 70 ms, 0 to 15 ms
+                # in flight: each starts within its credit and plays every frame with no underrun. Short Opus
+                # packets once stalled at 27.5 ms held with no credit, and 20 ms ones (or LC3's 10 ms) under a
+                # raised start at 40 ms held.
+                streams = 36 * (1 + int(lc3) + 5 * int(opus))
+                self.assertRegex(out, r"live feed: %d streams, 0 failed; every one playing by \d+ ms, every frame "
+                                      r"played, 0 underruns, never past the depth%s" %
+                                 (streams, re.escape(" (a 20+10 ms mix: by 5 ms at most)\n") if opus else "\n"))
+                # A frame the credit can't admit never holds a live start: the credit takes the larger of a named
+                # bitrate and the frames' own rate, and with none named what's held plays after 100 ms without data.
+                self.assertIn("live SBC 16 B then 80 B frames, 80 kb/s named: credit 310 B for the 80 B frame; ", out)
+                self.assertRegex(out, r"live SBC 16 B then 80 B frames, no bitrate named: credit \d+ B for the 80 B "
+                                      r"frame, held 24 ms playing after 100 ms without data; \d+ B once what's held played")
+                # The clock follows the audio taken: an underrun 1.2 s into a reply is past its first second.
+                self.assertIn("clock SBC 8 ms: 1200 ms played, underrun at 1200 ms on the clock (0 early), next start 30 ms",
+                              out)
                 if opus:
                     self.assertIn("Opus: 50 packets decoded", out)
-                    self.assertRegex(out, r"Opus concealment: 160 \+ 160 \+ 160 samples \(level [\d.]+\), 160 kept, 480 at the next packet")
+                    self.assertIn("clock Opus 20 ms: 1200 ms played, underrun at 1200 ms on the clock (0 early), "
+                                  "next start 30 ms", out)
+                    self.assertRegex(out, r"Opus concealment: 160 \+ 160 \+ 160 samples \(level [\d.]+\), "
+                                          r"320 at the next packet")
+                    self.assertIn("Opus padded packets: 50 of 50 written: yes, decoded as the plain ones: yes; "
+                                  "multi-frame and overlong padding refused: yes", out)
                     self.assertIn("Opus with a SILK packet: written 1 0 1, 40 bytes dropped, 120 received", out)
+                    self.assertIn("live Opus 20 + 10 ms packets of 40 B, 75 ms depth, start 50 ms: credit 40 B with 15 ms "
+                                  "left, playing at 50 ms held", out)
 
     def test_flush_resyncs_the_decoder(self) -> None:
         # A flush (a gadget once garbled its reply after a barge-in without this) drops

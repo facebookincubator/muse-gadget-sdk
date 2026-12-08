@@ -347,8 +347,9 @@
  *                 (20000). A device that plays Opus
  *                 (stream_audio) takes CELT-only mono one-frame packets of
  *                 the start_streaming frame size, each 2.5 to 20 ms by its
- *                 TOC, decoded at 16 kHz; it refuses a write holding a
- *                 SILK, hybrid, stereo or multi-frame packet.
+ *                 TOC (code 0, or code 3 with one frame, padded as a CBR
+ *                 encoder pads a packet), decoded at 16 kHz; it refuses a
+ *                 write holding a SILK, hybrid, stereo or multi-frame packet.
  *   - audio_pcm:  signed 16-bit little-endian samples.
  *
  * Capture formats:

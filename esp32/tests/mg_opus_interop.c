@@ -18,7 +18,10 @@
  * mg_opus.c against stock libopus (the whole 1.6.1 release, its public API):
  * opus_decode plays the firmware's packets exactly as mg_opus_decode does, and
  * mg_opus_decode plays what opus_encode makes for the same stream (CELT only,
- * 16 kHz mono, 16 kb/s CBR, complexity 5, wideband), sample for sample.
+ * 16 kHz mono, 16 kb/s CBR, complexity 5, wideband), sample for sample; also
+ * at 2.5, 5 and 10 ms a packet, padded as a CBR encoder pads them
+ * (opus_packet_pad: code 3, one frame), and concealed 10 ms at a time after
+ * 20 ms packets, as the player asks.
  */
 
 #ifndef _DEFAULT_SOURCE
@@ -119,6 +122,67 @@ int main(void)
           opus_decode(od, NULL, 0, b, MG_OPUS_FRAME_SAMPLES, 0) == 320 && !memcmp(a, b, sizeof(a)));
     printf("opus interop: %d/%d of the firmware's packets decode alike, %d/%d of opus_encode's; %d/%d identical packets\n",
            ours_same, FRAMES, theirs_same, FRAMES, identical, FRAMES);
+
+    /* Concealment as the player asks for it, 10 ms at a time after 20 ms packets: what opus_decode gives for
+     * 10 ms asked, both halves, and the next packet follows on both decoders alike. */
+    {
+        int16_t c[2][160], e[2][160], na2[320], nb2[320];
+        bool same = true;
+        for (int i = 0; i < 2; i++) {
+            same &= mg_opus_decode(&md, NULL, 0, c[i], 160) == 160 && opus_decode(od, NULL, 0, e[i], 160, 0) == 160 &&
+                    !memcmp(c[i], e[i], sizeof(c[i]));
+        }
+        uint8_t p[MG_OPUS_FRAME_BYTES];
+        CHECK(mg_opus_encode(&me, pcm, p) == MG_OPUS_FRAME_BYTES);
+        same &= mg_opus_decode(&md, p, sizeof(p), na2, 320) == 320 && opus_decode(od, p, sizeof(p), nb2, 320, 0) == 320 &&
+                !memcmp(na2, nb2, sizeof(na2));
+        printf("opus interop: a lost 20 ms packet concealed 10 ms at a time, and the packet after it, decode alike: %s\n",
+               same ? "yes" : "no");
+        CHECK(same);
+    }
+
+    /* Every CELT packet length (2.5, 5, 10 ms) as opus_encode makes it (16 kb/s CBR), and each one padded as
+     * opus_packet_pad pads a CBR packet (code 3, one frame, the padding at the end): mg_opus_decode takes all of
+     * them, plays them as opus_decode does, and a padded packet as the packet it holds. */
+    static const int LENS[] = { 40, 80, 160 };
+    for (size_t li = 0; li < sizeof(LENS) / sizeof(LENS[0]); li++) {
+        int n = LENS[li];
+        static mg_opus_dec_t m1, m2;
+        CHECK(mg_opus_dec_init(&m1) && mg_opus_dec_init(&m2));
+        OpusDecoder *o1 = opus_decoder_create(RATE, 1, &err), *o2 = opus_decoder_create(RATE, 1, &err);
+        OpusEncoder *e = opus_encoder_create(RATE, 1, OPUS_APPLICATION_RESTRICTED_CELT, &err);
+        CHECK(o1 && o2 && e);
+        if (!o1 || !o2 || !e) {
+            return 1;
+        }
+        opus_encoder_ctl(e, OPUS_SET_BITRATE(MG_OPUS_KBPS * 1000));
+        opus_encoder_ctl(e, OPUS_SET_VBR(0));
+        opus_encoder_ctl(e, OPUS_SET_COMPLEXITY(MG_OPUS_COMPLEXITY));
+        opus_encoder_ctl(e, OPUS_SET_BANDWIDTH(OPUS_BANDWIDTH_WIDEBAND));
+        int alike = 0, padded_alike = 0, packets = N / n, bytes = 0;
+        for (int i = 0; i < packets; i++) {
+            uint8_t q[64];
+            int nq = opus_encode(e, pcm + i * n, n, q, sizeof(q) - 8);
+            bytes = nq;
+            int16_t a[160], b[160], pa[160], pb[160];
+            int ka = nq > 0 && mg_opus_packet_us(q, (size_t)nq) == (uint32_t)n * 1000000u / RATE
+                         ? mg_opus_decode(&m1, q, (size_t)nq, a, 160)
+                         : -1;
+            int kb = opus_decode(o1, q, nq, b, 160, 0);
+            alike += ka == n && kb == n && !memcmp(a, b, (size_t)n * sizeof(int16_t));
+            CHECK(opus_packet_pad(q, nq, nq + 7) == OPUS_OK && (q[0] & 3) == 3 && q[1] == 0x41);
+            int kpa = mg_opus_packet_us(q, (size_t)nq + 7) ? mg_opus_decode(&m2, q, (size_t)nq + 7, pa, 160) : -1;
+            int kpb = opus_decode(o2, q, nq + 7, pb, 160, 0);
+            padded_alike += kpa == n && kpb == n && !memcmp(pa, pb, (size_t)n * sizeof(int16_t)) &&
+                            !memcmp(pa, a, (size_t)n * sizeof(int16_t));
+        }
+        printf("opus interop %.1f ms: %d B packets, %d/%d decode alike, %d/%d padded ones too\n", n * 1000.0 / RATE,
+               bytes, alike, packets, padded_alike, packets);
+        CHECK(alike == packets && padded_alike == packets);
+        opus_decoder_destroy(o1);
+        opus_decoder_destroy(o2);
+        opus_encoder_destroy(e);
+    }
     opus_decoder_destroy(od);
     opus_decoder_destroy(od2);
     opus_encoder_destroy(oe);

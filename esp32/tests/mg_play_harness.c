@@ -493,8 +493,9 @@ static void test_decode(void)
         double a = tone(pcm + 3000, 8000, 1000, 16000);
         printf("Opus: %u packets decoded, %zu samples out, 1 kHz at %.3f\n", frames, o, a);
         CHECK(frames == 50 && st.bad_frames == 0 && fabs(a - 0.5) < 0.05);
-        /* A gap: concealment 10 ms at a time from 20 ms concealed packets, the rest of the last one played
-         * before the next packet, so the decoder's timeline and the output's stay one. */
+        /* A gap after 20 ms packets: concealed 10 ms at a time, exactly the gap (the chunks the player asks
+         * for), and the next packet's 20 ms follow it at once: no concealed audio left over to play late,
+         * which would put the reply behind the stream's clock and its repaid gap. */
         static mg_dec_t dd;
         static int16_t g[4000];
         CHECK(mg_play_check(&pp) == 0 && mg_dec_open(&dd, &pp));
@@ -506,13 +507,56 @@ static void test_decode(void)
             cl += (double)g[k + i] * g[k + i];
         }
         cl = sqrt(cl / 480) / 32767;
-        uint16_t left = dd.nrest;
         size_t k2 = mg_dec_run(&dd, data + 5 * 40, 40, g, 4000);
-        printf("Opus concealment: %zu + %zu + %zu samples (level %.2f), %u kept, %zu at the next packet\n", c1, c2, c3, cl,
-               left, k2);
-        CHECK(k == 1600 && c1 == 160 && c2 == 160 && c3 == 160 && left == 160 && k2 == 480 && dd.nrest == 0);
+        printf("Opus concealment: %zu + %zu + %zu samples (level %.2f), %zu at the next packet\n", c1, c2, c3, cl, k2);
+        CHECK(k == 1600 && c1 == 160 && c2 == 160 && c3 == 160 && k2 == 320);
         CHECK(cl > 0.1);   /* the tone carried on, not silence */
         mg_dec_close(&dd);
+        /* Packets a CBR encoder padded (code 3, one frame: libopus's opus_packet_pad) play as the packets
+         * they hold, sample for sample; two frames in one packet, or padding past its end, are refused. */
+        {
+            enum { PADDED = 45 };   /* TOC | 3, count 1 with the padding bit, 3 bytes of padding */
+            static uint8_t padded[50 * PADDED];
+            for (int i = 0; i < 50; i++) {
+                uint8_t *q = padded + i * PADDED;
+                q[0] = (uint8_t)(data[i * 40] | 3);
+                q[1] = 0x41;
+                q[2] = 3;
+                memcpy(q + 3, data + i * 40 + 1, 39);
+                memset(q + 42, 0, 3);
+            }
+            mg_play_params_t ppad = { .codec = mg_data_type_audio_opus, .frame_bytes = PADDED };
+            static mg_play_t pq;
+            mg_play_init(&pq, 16384);
+            CHECK(mg_play_check(&ppad) == 0 && mg_play_start(&pq, &ppad));
+            bool all = true;
+            for (int i = 0; i < 50; i++) {
+                all &= mg_play_write(&pq, padded + i * PADDED, PADDED);
+            }
+            static mg_dec_t da, db;
+            static int16_t ga[16000], gb[16000];
+            CHECK(mg_dec_open(&da, &pp) && mg_dec_open(&db, &ppad));
+            size_t na = mg_dec_run(&da, data, 50 * 40, ga, 16000), nb = mg_dec_run(&db, padded, 50 * PADDED, gb, 16000);
+            uint8_t bad[3][PADDED];
+            memcpy(bad[0], padded, PADDED);
+            bad[0][1] = 0x42;            /* code 3, two frames */
+            memcpy(bad[1], padded, PADDED);
+            bad[1][0] = (uint8_t)(bad[1][0] & ~3u) | 1;   /* code 1: two equal frames */
+            memcpy(bad[2], padded, PADDED);
+            bad[2][2] = PADDED;          /* padding longer than the packet */
+            bool refused = !mg_play_write(&pq, bad[0], PADDED) && !mg_play_write(&pq, bad[1], PADDED) &&
+                           !mg_play_write(&pq, bad[2], PADDED);
+            printf("Opus padded packets: 50 of 50 written: %s, decoded as the plain ones: %s; multi-frame and "
+                   "overlong padding refused: %s\n", all ? "yes" : "no",
+                   na == 16000 && nb == na && !memcmp(ga, gb, na * sizeof(int16_t)) ? "yes" : "no",
+                   refused ? "yes" : "no");
+            CHECK(all && pq.st.bad_frames == 3 && refused && na == 16000 && nb == na &&
+                  !memcmp(ga, gb, na * sizeof(int16_t)) && db.bad == 0);
+            mg_dec_close(&da);
+            mg_dec_close(&db);
+            pq.state = MG_PLAY_IDLE;
+            mg_play_release(&pq);
+        }
         /* A SILK packet (its TOC config under 16) is refused whole and counted; the next one plays. */
         static mg_play_t q;
         mg_play_init(&q, 16384);
@@ -597,9 +641,10 @@ static void test_tick(void)
     CHECK(p.st.clock_us == 0 && p.st.last_underrun_us == MG_PLAY_NO_UNDERRUN);
     uint8_t out[MG_PLAY_MAX_POP];
     char line[160];
-    /* 13 frames (104 ms) start it; each pop is a 20 ms chunk on the clock, played or
-     * not; the gap after them is concealed, the next frames play at once, and the
-     * gap counts as an underrun then, at its start on the clock. */
+    /* 13 frames (104 ms) start it; each pop moves the clock by the audio it takes
+     * (whole frames: three for a 20 ms chunk, 24 ms; the last one alone, 8 ms), or by
+     * the chunk when it plays none; the gap after them is concealed, the next frames
+     * play at once, and the gap counts as an underrun then, at its start on the clock. */
     for (int round = 0; round < 3; round++) {
         uint32_t gap = p.gap_at;
         CHECK(mg_play_write(&p, sbc, (round < 2 ? 13 : 1) * fb));
@@ -609,16 +654,17 @@ static void test_tick(void)
         do {
             at = p.st.clock_us;
             got = mg_play_pop(&p, out, sizeof(out), 20000);
-            CHECK(p.st.clock_us == at + 20000);
+            int32_t took = got ? mg_play_frames_us(&pp, out, got, NULL) : 20000;
+            CHECK(p.st.clock_us == at + (uint32_t)took);
             if (i == 0 && round) {
                 CHECK(got && p.st.underruns == (uint32_t)round && p.st.last_underrun_us == gap);   /* the gap, counted */
             }
         } while (got && ++i < 12 && round < 2);
         if (round < 2) {
-            /* Five chunks play the 104 ms, the sixth runs dry: at 100 ms, then 220 ms (after the first 200);
-             * not an underrun yet. */
+            /* Five pops play the 104 ms, the sixth runs dry: at 104 ms, then at 228 ms (after the first
+             * 104 ms, 20 ms of gap and the next 104); not an underrun yet. */
             CHECK(!got && p.starving && p.gap_at == at && p.st.underruns == (uint32_t)round);
-            CHECK(at == (round ? 220000u : 100000u));
+            CHECK(at == (round ? 228000u : 104000u));
         }
     }
     p.out_us = 30000;
@@ -626,9 +672,9 @@ static void test_tick(void)
     int n = mg_play_format_tick(line, sizeof(line), false, &p.st, 1, 1002, p.buffered_us, mg_play_queued_ms(&p),
                                 23456, 21000);
     CHECK(n > 0 && n < 130);   /* fits the Nordic UART mirror's 160-character line with its prefix */
-    /* Silence while starved still moves the clock; the end line says so. */
+    /* Silence while starved still moves the clock, a chunk at a time; the end line says so. */
     mg_play_pop(&p, out, sizeof(out), 20000);
-    CHECK(p.st.clock_us == 280000 && p.st.underruns == 2);
+    CHECK(p.st.clock_us == 276000 && p.st.underruns == 2 && p.st.last_underrun_us == 228000);
     mg_play_format_tick(line, sizeof(line), true, &p.st, 2, 20, 0, MG_PLAY_QUEUED_UNKNOWN, 23456, 20900);
     /* A new stream starts its clock over. */
     CHECK(mg_play_start(&p, &pp) && p.st.clock_us == 0 && p.st.underruns == 0 &&
@@ -1080,6 +1126,257 @@ static void test_live_start_within_credit(void)
 }
 #endif
 
+/* ---- a live stream fed by a client within its credit ---- */
+
+/*
+ * One stream as a client paced live sends it and the playback task plays it: each 10 ms the client writes the
+ * whole frames the credit allows (`flight_us`: the link's measured share, mg_play_credit), and the player pops
+ * a chunk whenever what it holds runs under 10 ms (a pop takes whole frames: a 20 ms packet is 20 ms) and the
+ * speaker takes 10 ms. Returns when audio first played (ms, -1 never); *over: the most queued ms ever stood
+ * above the credit's window (depth + flight + allowance), never above 0 for a client within its credit.
+ */
+static int live_feed(mg_play_t *q, const mg_play_params_t *pp, const uint8_t *frames, size_t fb, size_t nframes,
+                     uint32_t flight_us, int *over)
+{
+    size_t sent = 0;
+    uint32_t fifo_us = 0;
+    int first = -1;
+    *over = 0;
+    uint8_t out[MG_PLAY_MAX_POP];
+    for (int t = 0; t < 3000; t += 10) {
+        for (uint32_t c = mg_play_credit(q, flight_us); sent < nframes && c >= fb; c -= (uint32_t)fb) {
+            CHECK(mg_play_write(q, frames + sent * fb, fb));
+            sent++;
+        }
+        int64_t window = (int64_t)q->live_us + flight_us + q->live_allow_us;
+        int64_t queued = (int64_t)q->buffered_us + q->pending_us + q->out_us;
+        *over = queued - window > *over ? (int)(queued - window) : *over;
+        if (fifo_us < MG_PLAY_CHUNK_US) {
+            size_t got = mg_play_pop(q, out, sizeof(out), MG_PLAY_CHUNK_US);
+            if (got) {
+                int32_t us = mg_play_frames_us(pp, out, got, NULL);
+                CHECK(us > 0);
+                fifo_us += (uint32_t)us;
+                first = first < 0 ? t : first;
+            } else if (mg_play_concealing(q)) {
+                fifo_us += MG_PLAY_CHUNK_US;
+            }
+        }
+        fifo_us = fifo_us > MG_PLAY_CHUNK_US ? fifo_us - MG_PLAY_CHUNK_US : 0;
+        mg_play_set_pending(q, fifo_us);
+    }
+    return first;
+}
+
+/* Every frame length a client may send (SBC's 8 ms, LC3's 10 ms, Opus's 2.5 to 20 ms and a mix of 20 and 10 ms,
+ * start_streaming naming Opus's packet size and no bitrate), at live depths 70 to 100 ms, with the start raised
+ * by early underruns (to 50 and 70 ms) and 0 to 15 ms in flight: each stream starts within its credit, plays
+ * every frame and never runs dry, and the client is never let past the depth. */
+static void test_live_feed(void)
+{
+    static uint8_t frames[64 * 1024];
+    /* over_ok: how far past the depth a frame may land: 0 for one length; for a mix, its longest less its mean (the
+     * credit's rate is the mean). */
+    struct kind { const char *name; mg_play_params_t pp; size_t fb, n; const uint8_t *src; int over_ok; };
+    struct kind kinds[8];
+    size_t nk = 0;
+    size_t fb;
+    size_t bytes = sbc_tone(16000, 26, frames, 32 * 1024, &fb, 1.0);
+    /* SBC names its bitrate (its frames' own), so the first credit isn't the maximum's. */
+    kinds[nk++] = (struct kind){ "SBC 8 ms", { .codec = mg_data_type_audio_sbc, .bitrate_kbps = (uint16_t)fb },   /* B per 8 ms = kb/s */
+                                 fb, bytes / fb, frames };
+#if MG_WITH_LC3
+    uint8_t *lc3 = frames + 32 * 1024;
+    memset(lc3, 0x5a, 4000);   /* the ring takes LC3 frames by their size alone */
+    kinds[nk++] = (struct kind){ "LC3 10 ms", { .codec = mg_data_type_audio_lc3, .frame_bytes = 40 }, 40, 100, lc3 };
+#endif
+#if MG_WITH_OPUS
+    /* CELT-only wideband TOCs (configs 20 to 23: 2.5, 5, 10, 20 ms), 16 kb/s: 5 to 40 bytes a packet. */
+    static uint8_t opus[5][8000];
+    static const char *names[4] = { "Opus 2.5 ms", "Opus 5 ms", "Opus 10 ms", "Opus 20 ms" };
+    for (int i = 0; i < 4; i++) {
+        size_t pb = (size_t)5 << i, n = 400u >> i;
+        for (size_t k = 0; k < n; k++) {
+            opus[i][k * pb] = (uint8_t)((20 + i) << 3);
+            memset(opus[i] + k * pb + 1, 0x33, pb - 1);
+        }
+        kinds[nk++] = (struct kind){ names[i], { .codec = mg_data_type_audio_opus, .frame_bytes = (uint16_t)pb }, pb, n,
+                                     opus[i] };
+    }
+    /* One packet size, two lengths (20 and 10 ms in turn, 40 B each): the credit's rate is their mean. */
+    for (size_t k = 0; k < 66; k++) {
+        opus[4][k * 40] = (uint8_t)((k % 2 ? 22 : 23) << 3);
+        memset(opus[4] + k * 40 + 1, 0x33, 39);
+    }
+    kinds[nk++] = (struct kind){ "Opus 20+10 ms", { .codec = mg_data_type_audio_opus, .frame_bytes = 40 }, 40, 66, opus[4],
+                                 5000 };
+#endif
+    static const uint16_t depths[] = { 70, 75, 85, 100 };
+    static const uint32_t starts[] = { 0, 50000, 70000 }, flights[] = { 0, 5000, 15000 };
+    int streams = 0, latest = 0, worst_over = 0, failed = 0;
+    for (size_t k = 0; k < nk; k++) {
+        for (size_t d = 0; d < sizeof(depths) / sizeof(depths[0]); d++) {
+            for (size_t s0 = 0; s0 < 3; s0++) {
+                for (size_t f = 0; f < 3; f++) {
+                    static mg_play_t q;
+                    mg_play_init(&q, 16384);
+                    q.out_us = 30000;
+                    q.start_us = starts[s0];
+                    mg_play_params_t pp = kinds[k].pp;
+                    pp.live_depth_ms = depths[d];
+                    CHECK(mg_play_check(&pp) == 0 && mg_play_start(&q, &pp));
+                    int over = 0;
+                    int first = live_feed(&q, &pp, kinds[k].src, kinds[k].fb, kinds[k].n, flights[f], &over);
+                    bool ok = first >= 0 && first <= 50 && q.st.frames_popped == kinds[k].n && q.st.underruns == 0 &&
+                              over <= kinds[k].over_ok;
+                    if (!ok) {
+                        failed++;
+                        fprintf(stderr, "live feed %s depth %u start %u flight %u: first %d ms, %u of %zu played, "
+                                "%u underruns, %d us over, held %u us\n", kinds[k].name, depths[d], starts[s0] / 1000,
+                                flights[f] / 1000, first, q.st.frames_popped, kinds[k].n, q.st.underruns, over,
+                                q.buffered_us);
+                    }
+                    CHECK(ok);
+                    streams++;
+                    latest = first > latest ? first : latest;
+                    worst_over = over - kinds[k].over_ok > worst_over ? over - kinds[k].over_ok : worst_over;
+                    q.state = MG_PLAY_IDLE;
+                    mg_play_release(&q);
+                }
+            }
+        }
+    }
+    printf("live feed: %d streams, %d failed; every one playing by %d ms, every frame played, 0 underruns, "
+           "never past the depth%s\n", streams, failed, latest, MG_WITH_OPUS ? " (a 20+10 ms mix: by 5 ms at most)" : "");
+    CHECK(worst_over <= 0);
+}
+
+/* A frame the credit can't admit never holds a live start: SBC frames of 16 B (bitpool 4) then one of 80 B
+ * (bitpool 36), 8 ms each, at a 70 ms depth, 30 ms output path and 15 ms in flight. Named 80 kb/s, the credit
+ * takes the larger of that and what the frames carried, so the 80 B frame fits; named nothing, what's held
+ * (24 ms, under the 30 ms start) plays once the client has sent nothing for 100 ms, and the frame follows. And
+ * Opus packets of one size but two lengths (40 B, 20 then 10 ms) at a 75 ms depth with the start at 50 ms:
+ * the 15 ms left is one packet at their mean rate, credited whole. */
+static void test_live_frames_past_the_credit(void)
+{
+    static uint8_t small[3][64], big[128];
+    size_t fs = 0, fbig = 0;
+    for (int i = 0; i < 3; i++) {
+        CHECK(sbc_tone(16000, 4, small[i], sizeof(small[i]), &fs, 0.008) == 16);
+    }
+    CHECK(sbc_tone(16000, 36, big, sizeof(big), &fbig, 0.008) == 80 && fs == 16 && fbig == 80);
+    uint8_t out[MG_PLAY_MAX_POP];
+    for (int named = 1; named >= 0; named--) {
+        static mg_play_t q;
+        mg_play_init(&q, 16384);
+        q.out_us = 30000;
+        mg_play_params_t pp = { .codec = mg_data_type_audio_sbc, .bitrate_kbps = (uint16_t)(named ? 80 : 0),
+                                .live_depth_ms = 70 };
+        CHECK(mg_play_check(&pp) == 0 && mg_play_start(&q, &pp));
+        for (int i = 0; i < 3; i++) {
+            CHECK(mg_play_write(&q, small[i], 16));
+        }
+        uint32_t c = mg_play_credit(&q, 15000);
+        int t = 0;
+        while (t < 300 && q.state == MG_PLAY_PREBUFFER && c < 80) {
+            mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US);
+            t += 10;
+        }
+        bool started = q.state == MG_PLAY_PLAYING;
+        while (q.state == MG_PLAY_PLAYING && q.len) {
+            mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US);   /* what's held plays; the queue falls */
+            mg_play_set_pending(&q, 0);
+        }
+        uint32_t c2 = mg_play_credit(&q, 15000);
+        printf("live SBC 16 B then 80 B frames, %s: credit %u B for the 80 B frame%s; %u B once what's held played\n",
+               named ? "80 kb/s named" : "no bitrate named", c,
+               c >= 80 ? "" : started ? (t >= 100 ? ", held 24 ms playing after 100 ms without data" : ", playing")
+                                      : ", never playing", c2);
+        CHECK(named ? c >= 80 : (c < 80 && started && t >= 100 && t <= 120));
+        CHECK(c2 >= 80 && mg_play_write(&q, big, 80));
+        mg_play_stop(&q, false);
+        mg_play_release(&q);
+    }
+#if MG_WITH_OPUS
+    static mg_play_t q;
+    mg_play_init(&q, 16384);
+    q.out_us = 30000;
+    q.start_us = 50000;
+    mg_play_params_t pp = { .codec = mg_data_type_audio_opus, .frame_bytes = 40, .live_depth_ms = 75 };
+    CHECK(mg_play_check(&pp) == 0 && mg_play_start(&q, &pp));
+    uint8_t p20[40] = { 23 << 3 }, p10[40] = { 22 << 3 };
+    CHECK(mg_play_write(&q, p20, 40) && mg_play_write(&q, p10, 40));
+    uint32_t c = mg_play_credit(&q, 0);
+    CHECK(c == 40 && mg_play_write(&q, p20, 40));
+    mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US);
+    printf("live Opus 20 + 10 ms packets of 40 B, 75 ms depth, start 50 ms: credit %u B with 15 ms left, %s\n", c,
+           q.state == MG_PLAY_PLAYING ? "playing at 50 ms held" : "not playing");
+    CHECK(q.state == MG_PLAY_PLAYING);
+    mg_play_stop(&q, false);
+    mg_play_release(&q);
+#endif
+}
+
+/* The stream's clock follows the audio, whatever its frames' length: a reply in 20 ms Opus packets or 8 ms SBC
+ * frames, played as the playback task plays it (a pop whenever it holds under 10 ms), that runs dry after
+ * 1.2 s has its underrun at 1.2 s on the clock: after the reply's first second, so the next reply's start stays
+ * at 30 ms. */
+static void test_clock_follows_audio(void)
+{
+    static uint8_t data[32 * 1024];
+    struct kind { const char *name; mg_play_params_t pp; size_t fb; uint32_t frame_us; const uint8_t *src; };
+    struct kind kinds[2];
+    int nk = 0;
+    size_t fb;
+    sbc_tone(16000, 26, data, sizeof(data), &fb, 1.5);
+    kinds[nk++] = (struct kind){ "SBC 8 ms", { .codec = mg_data_type_audio_sbc }, fb, 8000, data };
+#if MG_WITH_OPUS
+    static uint8_t opus[80 * 40];
+    for (int k = 0; k < 80; k++) {
+        opus[k * 40] = MG_OPUS_TOC;
+        memset(opus + k * 40 + 1, 0x33, 39);
+    }
+    kinds[nk++] = (struct kind){ "Opus 20 ms", { .codec = mg_data_type_audio_opus }, 40, 20000, opus };
+#endif
+    for (int k = 0; k < nk; k++) {
+        const uint8_t *src = kinds[k].src;
+        uint32_t frame_us = kinds[k].frame_us;
+        size_t n = 1200000 / frame_us;   /* 1.2 s */
+        static mg_play_t q;
+        mg_play_init(&q, 16384);
+        q.out_us = 30000;
+        mg_play_params_t pp = kinds[k].pp;
+        CHECK(mg_play_check(&pp) == 0 && mg_play_start(&q, &pp));
+        CHECK(mg_play_write(&q, src, n * kinds[k].fb));
+        uint8_t out[MG_PLAY_MAX_POP];
+        uint32_t fifo_us = 0, played_us = 0;
+        int t = 0;
+        /* Played out, then 30 ms more of the gap (concealed), then the reply's next frame. */
+        for (; t < 3000 && !(q.starving && q.st.clock_us - q.gap_at >= 30000); t += 10) {
+            if (fifo_us < MG_PLAY_CHUNK_US) {
+                size_t got = mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US);
+                int32_t us = got ? mg_play_frames_us(&pp, out, got, NULL) : 0;
+                fifo_us += got ? (uint32_t)us : mg_play_concealing(&q) ? MG_PLAY_CHUNK_US : 0;
+                played_us += got ? (uint32_t)us : 0;
+            }
+            fifo_us = fifo_us > MG_PLAY_CHUNK_US ? fifo_us - MG_PLAY_CHUNK_US : 0;
+        }
+        CHECK(mg_play_write(&q, src, kinds[k].fb));
+        CHECK(mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US) > 0);
+        uint32_t at = q.st.last_underrun_us, early = q.st.early_underruns, underruns = q.st.underruns;
+        mg_play_stop(&q, false);
+        CHECK(mg_play_start(&q, &pp));
+        uint32_t next = mg_play_start_threshold_us(&q);
+        printf("clock %s: %u ms played, underrun at %u ms on the clock (%u early), next start %u ms\n", kinds[k].name,
+               played_us / 1000, at / 1000, early, next / 1000);
+        CHECK(played_us == n * frame_us && underruns == 1 && early == 0);
+        CHECK(at >= 1190000 && at <= 1210000);
+        CHECK(next == MG_PLAY_PREBUFFER_US);
+        mg_play_stop(&q, false);
+        mg_play_release(&q);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "resync") == 0) {
@@ -1100,6 +1397,9 @@ int main(int argc, char **argv)
     test_boost();
     test_tick();
     test_live();
+    test_live_feed();
+    test_live_frames_past_the_credit();
+    test_clock_follows_audio();
 #if MG_WITH_LC3
     test_live_start_within_credit();
 #endif

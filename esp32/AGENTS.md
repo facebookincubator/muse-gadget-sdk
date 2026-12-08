@@ -1889,8 +1889,11 @@ its constants.
   resets it to 30. Judged at the next stream's start, logged `mg.play: start
   threshold 50 ms (early underrun last reply)` (`clean reply`); early
   underruns still count as underruns, and the `av play end` line adds
-  `early=N`. `test_mg_play` runs it. A gap is concealed (LC3's packet loss concealment for its
-  first 60 ms, a faded repeat of the last 10 ms for SBC and PCM, then
+  `early=N`. `test_mg_play` runs it. The stream's clock (the `t=` of `av
+  play`, the first second, the 400 ms reply boundary) moves by the audio each
+  pop takes, whole frames (a 20 ms Opus packet is 20 ms of it), and by 10 ms
+  for each chunk of silence or concealment. A gap is concealed (LC3's packet loss concealment for its
+  first 60 ms, Opus's too, exactly as long as the gap, 10 ms at a time, a faded repeat of the last 10 ms for SBC and PCM, then
   silence) and the next frame plays at once (`mg_dec_conceal`). Every
   board with musegadgets playback (the StopWatch, Watcher, ESP-Mosaico,
   Waveshare S3 1.75C and C6 1.8) makes its duplex I2S 3 x 160 frames
@@ -1944,14 +1947,23 @@ its constants.
   call too. With it the device holds queued ms at max(asked, floor), and
   audio in flight doesn't count against it (~70 ms in flight left
   ~20 ms on the device under a queued + in-flight cap): the credit
-  (`mg_play_credit`) is depth - queued + what it sees in flight (the time
+  (`mg_play_credit`, at the stream's own byte rate: for SBC and Opus the
+  larger of the bitrate start_streaming named and what its frames have
+  carried, since an Opus packet lasts what its TOC says, 2.5 to 20 ms; before
+  either, 20 ms an Opus packet; whole frames of LC3 and Opus) is depth - queued + what it sees in flight (the time
   from a buffer_update that raised the client's allowed total to the first
   byte past the total before it, smoothed, at most 250 ms:
   `mg_proto_t.flight_us`, kept per connection) + the in-flight allowance
   (`mg_play_t.live_allow_us`: 0, +20 ms per underrun to 40 ms, -5 ms per
   5 s of audio played clean; kept across streams, reset at connect; logged
   `live depth: in-flight allowance 20 ms (underrun)`). Writes already past
-  it are kept, not credited again until the depth falls. start_streaming's
+  it are kept, not credited again until the depth falls. A live stream
+  starts at its threshold, or once the credit can't admit another frame of
+  the stream's size with nothing in flight, or once the client has sent
+  nothing for 100 ms while it holds audio (a frame larger than the credit, a
+  reply shorter than the start). `test_mg_play`'s live feed: SBC, LC3 and Opus at every
+  packet length, depths 70 to 100 ms, the start at 30 to 70 ms, 0 to 15 ms in
+  flight, each playing at once with 0 underruns. start_streaming's
   entries carry no length, so an unknown parameter id ends the list and
   what came before applies (defaults for the rest), never `unsupported`
   (`test_mg_ble`: a client writing 20 ms only when credit allows, a 15 ms

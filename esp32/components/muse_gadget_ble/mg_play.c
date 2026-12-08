@@ -190,7 +190,7 @@ int32_t mg_play_frames_us(const mg_play_params_t *pp, const uint8_t *d, size_t l
             return -1;
         }
         for (size_t off = 0; off < len; off += pp->frame_bytes) {
-            uint32_t pus = mg_opus_packet_us(d[off]);
+            uint32_t pus = mg_opus_packet_us(d + off, pp->frame_bytes);
             if (!pus) {
                 return -1;
             }
@@ -314,28 +314,32 @@ uint32_t mg_play_available(const mg_play_t *p)
     return p->state == MG_PLAY_PREBUFFER || p->state == MG_PLAY_PLAYING ? p->size - p->len : 0;
 }
 
-/* The stream's bytes per second, for the call's credit. */
-static uint64_t stream_bytes_per_s(const mg_play_t *p)
+/* The stream's bytes in `us` of its audio, rounded down once, for the call's credit. */
+static uint64_t stream_bytes(const mg_play_t *p, uint64_t us)
 {
     const mg_play_params_t *pp = &p->params;
     switch (pp->codec) {
     case mg_data_type_audio_lc3:
-        return (uint64_t)pp->frame_bytes * (1000000u / LC3_FRAME_US);
-#if MG_WITH_OPUS
-    case mg_data_type_audio_opus:
-        return pp->bitrate_kbps ? (uint64_t)pp->bitrate_kbps * 125
-                                : (uint64_t)pp->frame_bytes * (1000000u / MG_OPUS_FRAME_US);   /* 20 ms packets */
-#endif
+        return us * pp->frame_bytes / LC3_FRAME_US;
     case mg_data_type_audio_pcm:
-        return (uint64_t)pp->rate * 2;
-    default:
-        if (pp->bitrate_kbps) {
-            return (uint64_t)pp->bitrate_kbps * 125;
+        return us * pp->rate * 2 / 1000000u;
+    default: {
+        /* SBC and Opus: at the bitrate start_streaming named or the rate the stream's frames have carried (an Opus
+         * packet lasts what its TOC says, 2.5 to 20 ms), whichever is more. A credit short of the next frame can
+         * stall the stream; one past it only lets the client run a little ahead. */
+        uint64_t named = (uint64_t)pp->bitrate_kbps * 125 * us / 1000000u;
+        uint64_t seen = p->in_us ? us * p->in_bytes / p->in_us : 0;
+        if (pp->bitrate_kbps || p->in_us) {
+            return named > seen ? named : seen;
         }
-        if (p->in_us) {
-            return p->in_bytes * 1000000u / p->in_us;
+#if MG_WITH_OPUS
+        if (pp->codec == mg_data_type_audio_opus) {
+            /* Before its first packet: packets as long as they come (20 ms), never more than the depth. */
+            return us * pp->frame_bytes * MG_OPUS_RATE / ((uint64_t)MG_OPUS_MAX_SAMPLES * 1000000u);
         }
-        return (uint64_t)MG_PLAY_MAX_BITRATE_KBPS * 125;
+#endif
+        return (uint64_t)MG_PLAY_MAX_BITRATE_KBPS * 125 * us / 1000000u;
+    }
     }
 }
 
@@ -345,7 +349,6 @@ uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us)
     if (!p->live_us || !room) {
         return room;
     }
-    uint64_t bps = stream_bytes_per_s(p);
     uint64_t queued = (uint64_t)p->buffered_us + p->pending_us + (p->out_us == MG_PLAY_DEPTH_UNKNOWN ? 0 : p->out_us);
     /* What's in flight doesn't count against the depth: the link's measured share, plus the allowance.
      * While an anchor holds the reply's start, no more than the depth itself (mgcommands.h). */
@@ -354,7 +357,7 @@ uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us)
     if (queued >= window) {
         return 0;
     }
-    uint64_t bytes = (window - queued) * bps / 1000000u;
+    uint64_t bytes = stream_bytes(p, window - queued);
     if ((p->params.codec == mg_data_type_audio_lc3 || p->params.codec == mg_data_type_audio_opus) &&
         p->params.frame_bytes) {
         bytes -= bytes % p->params.frame_bytes;   /* whole frames */
@@ -527,7 +530,7 @@ static bool front_frame(const mg_play_t *p, uint32_t off, size_t *bytes, uint32_
         uint8_t toc;
         peek(p, off, &toc, 1);
         *bytes = pp->frame_bytes;
-        *us = mg_opus_packet_us(toc);   /* checked when it was written (mg_play_frames_us) */
+        *us = mg_opus_toc_us(toc);   /* the whole packet was checked when it was written (mg_play_frames_us) */
         if (!*us) {
             return false;
         }
@@ -579,14 +582,19 @@ size_t mg_play_pop(mg_play_t *p, uint8_t *out, size_t cap, uint32_t chunk_us)
             /* Adaptive start: a reply outside a call starts at start_us; a call's at 30 ms. */
             uint32_t need = slow ? MG_PLAY_SLOW_START_US : p->keep_open ? MG_PLAY_PREBUFFER_US
                                                                         : mg_play_start_threshold_us(p);
+            bool ended = slow && p->len && at - p->write_clock_us >= MG_PLAY_SLOW_END_US;
             if (p->live_us) {
                 /* A live stream's credit lets the buffer reach its depth less the output path, no more when
-                 * nothing is in flight: a start that needs more would wait for bytes it never grants. */
+                 * nothing is in flight: a start that needs more would wait for bytes it never grants. The credit
+                 * comes in whole frames, so what's held also plays once it can't admit another frame of the
+                 * stream's size with nothing in flight, or once the client has sent nothing for
+                 * MG_PLAY_SLOW_END_US (a frame larger than the credit, or a reply shorter than the start). */
                 uint32_t out = p->out_us == MG_PLAY_DEPTH_UNKNOWN ? 0 : p->out_us;
                 uint32_t room = p->live_us > out ? p->live_us - out : 0;
                 need = need < room ? need : room;
+                uint64_t frame = p->st.frames_in ? (p->in_bytes + p->st.frames_in - 1) / p->st.frames_in : 0;
+                ended = p->len && (mg_play_credit(p, 0) < frame || at - p->write_clock_us >= MG_PLAY_SLOW_END_US);
             }
-            bool ended = slow && p->len && at - p->write_clock_us >= MG_PLAY_SLOW_END_US;
             if (p->buffered_us < need && !ended) {
                 return silence(p, chunk_us);
             }
@@ -692,7 +700,10 @@ size_t mg_play_pop(mg_play_t *p, uint8_t *out, size_t cap, uint32_t chunk_us)
         p->starve_us = 0;
         p->pre_wait_us = 0;   /* the next reply gets its own wait for an anchor */
         p->pending_us += got_us;
-        p->audio_clock_us = at + chunk_us;
+        /* The clock moves by the audio taken: whole frames, so more than the chunk at times (a 20 ms Opus
+         * packet, two 8 ms SBC frames), which the speaker plays before the next pop. */
+        p->st.clock_us = at + got_us;
+        p->audio_clock_us = p->st.clock_us;
         return n;
     }
     if (p->state == MG_PLAY_DRAINING) {
@@ -898,11 +909,6 @@ size_t mg_dec_run(mg_dec_t *d, const uint8_t *data, size_t len, int16_t *out, si
 #endif
 #if MG_WITH_OPUS
         case mg_data_type_audio_opus: {
-            if (d->nrest) {
-                /* The rest of a concealed packet goes first: the decoder's next packet follows it. */
-                o += emit(d, d->rest + d->rest_off, d->nrest, out + o, cap - o);
-                d->nrest = 0;
-            }
             used = pp->frame_bytes;
             int got = used && used <= len - off ? mg_opus_decode(&d->opus, data + off, used, d->pcm, MG_RESAMPLE_MAX_IN) : -1;
             if (got <= 0) {
@@ -974,23 +980,20 @@ size_t mg_dec_conceal(mg_dec_t *d, int16_t *out, size_t cap, uint32_t us)
 #endif
 #if MG_WITH_OPUS
     if (d->params.codec == mg_data_type_audio_opus) {
-        /* Opus's own concealment, a packet as long as the last at a time, for the gap's first
-         * MG_PLAY_CONCEAL_MAX_US; at 16 kHz (no resampling) a sample in is a sample out, and what this call
-         * doesn't take waits in rest for the next. */
-        while (o < want && (d->nrest || at < MG_PLAY_CONCEAL_MAX_US)) {
-            if (!d->nrest) {
-                int n = mg_opus_decode(&d->opus, NULL, 0, d->rest, MG_OPUS_MAX_SAMPLES);
-                if (n <= 0) {
-                    break;
-                }
-                d->rest_off = 0;
-                d->nrest = (uint16_t)n;
+        /* Opus's own concealment for the gap's first MG_PLAY_CONCEAL_MAX_US, exactly as long as asked (whole
+         * CELT frames no longer than the last packet, as opus_decode conceals): at 16 kHz a sample in is a
+         * sample out, so nothing is left over to play late before the next packet. */
+        while (o < want && at < MG_PLAY_CONCEAL_MAX_US) {
+            size_t room = want - o < MG_RESAMPLE_MAX_IN ? want - o : MG_RESAMPLE_MAX_IN;
+            int n = mg_opus_decode(&d->opus, NULL, 0, d->pcm, room);
+            if (n <= 0) {
+                break;
             }
-            size_t take = d->nrest < want - o ? d->nrest : want - o;
-            o += emit(d, d->rest + d->rest_off, take, out + o, cap - o);
-            d->rest_off = (uint16_t)(d->rest_off + take);
-            d->nrest = (uint16_t)(d->nrest - take);
-            at += (uint32_t)((uint64_t)take * 1000000u / MG_OPUS_RATE);
+            o += emit(d, d->pcm, (size_t)n, out + o, cap - o);
+            at += (uint32_t)((uint64_t)n * 1000000u / MG_OPUS_RATE);
+        }
+        if (o > want) {
+            o = want;   /* the speaker takes whole chunks (16 kHz in and out: never, as long as both stay there) */
         }
     } else
 #endif
