@@ -378,6 +378,7 @@ static char *copy(const char *s) {
     if (++allocation == fail_allocation) return NULL;
     char *p = strdup(s); assert(p); live++; return p;
 }
+static char *open_url(const char *url) { return copy(url); }   /* ota.c's: the URL as opened */
 static void release(void *p) { if (p) { assert(live); live--; free(p); } }
 static void status(const ota_event_t *event, void *user) {
     assert(user == &callbacks && event->result == OTA_RESULT_FAILED); callbacks++;

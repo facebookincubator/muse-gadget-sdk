@@ -3146,7 +3146,10 @@ For app authoring and the guide to send Muse, see
   or one that doesn't resolve to an https URL, are refused before the next
   request (OTA reports REFUSED and logs why on `link.ota`). ESP-IDF's own
   redirect (`esp_http_client_set_redirection`) isn't used: v6.0.3 refuses
-  relative Locations and logs the whole Location, query included. A
+  relative Locations and logs the whole Location, query included. Every URL,
+  the one a download is given included, must be one ESP-IDF's strict URL
+  parser takes (it logs one it refuses whole) and is opened without its
+  fragment; each request names its own host and port in `Host`. A
   redirect's body is dropped before the next request, and a response whose
   headers don't all arrive is a failed connection.
 - Wi-Fi OTA downloads with ESP-IDF's HTTP client and OTA writes (`ota.c`). A

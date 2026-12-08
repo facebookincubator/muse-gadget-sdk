@@ -227,16 +227,21 @@ done:
     return resolved;
 }
 
-bool https_url_ok(const char *url) {
-    char *same = https_redirect_resolve(url, "");
-    bool ok = same != NULL;
-    free(same);
-    return ok;
+size_t https_url_canonical(const char *url, char *out, size_t cap) {
+    char *canonical = https_redirect_resolve(url, "");
+    size_t n = canonical ? strlen(canonical) : 0;
+    if (n && out && cap > n) memcpy(out, canonical, n + 1);
+    free(canonical);
+    return n;
+}
+
+void https_open_on_headers_complete(https_open_t *o) {
+    if (o) o->reading_headers = false;
 }
 
 void https_open_on_header(https_open_t *o, const char *key, const char *value) {
-    // Only a response's headers while https_open() reads them: not a trailer
-    // that comes with the body after it has returned.
+    // Only a response's own headers: not a trailer after its body, which
+    // ESP-IDF raises the same way, read with the headers or later.
     if (!o || !o->reading_headers || !key || strcasecmp(key, "Location") != 0) return;
     if (o->location || o->location_refused) {
         free(o->location);
@@ -258,8 +263,7 @@ static bool request_is_https(esp_http_client_handle_t client) {
 }
 
 // ESP-IDF's set_url() rewrites Host only when the host changes, and then
-// without the port: name the URL's host and port as its init does (the port
-// left out at 80 and 443).
+// without the port: name the URL's host, and its port unless https's 443.
 static esp_err_t set_host_header(esp_http_client_handle_t client, const char *url) {
     const char *auth = url + 8;   // after "https://", which the resolver wrote
     const char *end = auth + strcspn(auth, "/?#"), *host = auth;
@@ -269,7 +273,7 @@ static esp_err_t set_host_header(esp_http_client_handle_t client, const char *ur
     const char *v6 = memchr(host, ']', (size_t)(end - host));   // past an IPv6 address's own colons
     const char *colon = memchr(v6 ? v6 : host, ':', (size_t)(end - (v6 ? v6 : host)));
     long port = colon ? strtol(colon + 1, NULL, 10) : 443;
-    char *name = strndup(host, (size_t)((colon && (port == 80 || port == 443) ? colon : end) - host));
+    char *name = strndup(host, (size_t)((colon && port == 443 ? colon : end) - host));
     if (!name) return ESP_ERR_NO_MEM;
     esp_err_t err = esp_http_client_set_header(client, "Host", name);
     free(name);
@@ -291,9 +295,9 @@ https_open_result_t https_open(https_open_t *o, int *status, esp_err_t *err) {
         return HTTPS_OPEN_FAILED;
     }
     https_open_result_t result;
-    o->reading_headers = true;
     for (int hops = 0;; hops++) {
         forget_location(o);   // each response's own
+        o->reading_headers = true;   // until its headers are complete
         if (o->before_open && !o->before_open(o->user)) {
             result = HTTPS_OPEN_STOPPED;
             break;

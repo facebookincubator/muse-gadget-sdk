@@ -166,6 +166,7 @@ typedef struct {
     const char *body;       // a redirect's body, read with its headers
     bool headers_fail;      // the status line comes, the rest of the headers don't
     const char *trailer_location;   // a Location trailer after a chunked body
+    bool trailer_with_headers;      // ...read in the same buffer as the headers
     size_t body_len;        // raw RGB565 bytes, a pattern
     bool jpeg;              // the body starts with a JPEG SOI marker
     int chunk;              // bytes per read, 0 for all at once
@@ -274,6 +275,21 @@ long long esp_http_client_fetch_headers(esp_http_client_handle_t c) {
         esp_http_client_event_t evt = {
             .event_id = HTTP_EVENT_ON_HEADER, .client = c, .user_data = c->user_data,
             .header_key = "Location", .header_value = locations[i],
+        };
+        c->handler(&evt);
+    }
+    if (c->handler) {
+        esp_http_client_event_t evt = {
+            .event_id = HTTP_EVENT_ON_HEADERS_COMPLETE, .client = c, .user_data = c->user_data,
+        };
+        c->handler(&evt);
+    }
+    // A short chunked body and its trailers can come in the headers' buffer,
+    // which ESP-IDF parses whole: the trailers are raised now.
+    if (c->resp->trailer_location && c->resp->trailer_with_headers && c->handler) {
+        esp_http_client_event_t evt = {
+            .event_id = HTTP_EVENT_ON_HEADER, .client = c, .user_data = c->user_data,
+            .header_key = "Location", .header_value = c->resp->trailer_location,
         };
         c->handler(&evt);
     }
@@ -389,7 +405,8 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
             c->handler(&evt);
         }
         // A chunked body's trailers come with its end, raised as headers.
-        if (c->sent == c->resp->body_len && c->resp->trailer_location && c->handler) {
+        if (c->sent == c->resp->body_len && c->resp->trailer_location && !c->resp->trailer_with_headers
+            && c->handler) {
             esp_http_client_event_t evt = {
                 .event_id = HTTP_EVENT_ON_HEADER, .client = c, .user_data = c->user_data,
                 .header_key = "Location", .header_value = c->resp->trailer_location,
@@ -845,6 +862,7 @@ static void test_each_request_names_its_host(void) {
         {"//host:8443/b", "host:8443"},
         {"https://cdn.example:8443/b", "cdn.example:8443"},
         {"https://cdn.example:443/b", "cdn.example"},
+        {"https://cdn.example:80/b", "cdn.example:80"},   // 80 isn't https's default
         {"https://user@[2001:db8::1]:8443/b", "[2001:db8::1]:8443"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -864,13 +882,39 @@ static void test_each_request_names_its_host(void) {
 }
 
 // A Location that comes as a trailer, after the picture's body, is no
-// redirect and nothing of it is kept (the harness runs under LeakSanitizer).
+// redirect and nothing of it is kept (the harness runs under LeakSanitizer);
+// one read with a redirect's headers doesn't make it a second Location.
 static void test_a_location_trailer_is_ignored(void) {
     reset_server();
     add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES, .trailer_location = "https://cdn.example/x"});
     fetch("https://host/a");
     CHECK(g_result.ok && g_rows_drawn == 4, "%s", g_result.message);
     CHECK(g_opens == 1, "a trailer was followed");
+    reset_server();
+    add_response((response_t){.status = 302, .location = "/b", .trailer_location = "https://cdn.example/x",
+                              .trailer_with_headers = true});
+    add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES});
+    fetch("https://host/a");
+    CHECK(g_result.ok && g_opens == 2 && strcmp(g_opened[1], "https://host/b") == 0, "%s, opened %s",
+          g_result.message, g_opened[1]);
+}
+
+// A fragment is never sent: the picture's URL is opened without it (ESP-IDF
+// refuses "#" right after a host, and would log the URL whole).
+static void test_a_fragment_is_not_opened(void) {
+    static const struct {
+        const char *given, *opened;
+    } cases[] = {
+        {"https://host/a.jpg#preview", "https://host/a.jpg"},
+        {"https://host#preview", "https://host"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset_server();
+        add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES});
+        fetch(cases[i].given);
+        CHECK(g_result.ok && strcmp(g_opened[0], cases[i].opened) == 0, "%s opened %s", cases[i].given,
+              g_opened[0]);
+    }
 }
 
 // A redirect's body, read with its headers, isn't the picture's: the
@@ -1323,6 +1367,7 @@ int main(void) {
     test_relative_redirects_are_followed();
     test_each_request_names_its_host();
     test_a_location_trailer_is_ignored();
+    test_a_fragment_is_not_opened();
     test_a_redirects_body_is_not_drawn();
     test_headers_that_dont_arrive_fail_the_download();
     test_unusable_redirects_are_refused();

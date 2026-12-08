@@ -772,6 +772,8 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt) {
     fetch_t *f = evt->user_data;
     if (evt->event_id == HTTP_EVENT_ON_HEADER) {
         https_open_on_header(&f->open, evt->header_key, evt->header_value);
+    } else if (evt->event_id == HTTP_EVENT_ON_HEADERS_COMPLETE) {
+        https_open_on_headers_complete(&f->open);
     }
     if (evt->event_id == HTTP_EVENT_ON_DATA || evt->event_id == HTTP_EVENT_ON_HEADER) {
         within_deadline(f);
@@ -971,6 +973,16 @@ static bool vm_allocate_body(fetch_t *f, size_t stack, int width) {
         && heap_caps_get_largest_free_block(BYTE_CAPS) >= block_need;
 }
 
+#if IMAGE_FETCH_HTTP
+// The URL as it's opened (https_url_canonical): without its fragment.
+static char *open_url(const char *url) {
+    size_t n = https_url_canonical(url, NULL, 0);
+    char *copy = n ? malloc(n + 1) : NULL;
+    if (copy) https_url_canonical(url, copy, n + 1);
+    return copy;
+}
+#endif
+
 static bool start(const char *target, bool vm, int row, int gray_levels,
                   image_fetch_done_cb done,
                   void *user, const char **code, const char **message) {
@@ -992,7 +1004,7 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         *message = "no network on a BLE-only gadget: draw_file takes a file from the VM";
         return false;
 #if IMAGE_FETCH_HTTP
-    } else if (!https_url_ok(target)) {   // or one ESP-IDF's client can't parse: it would log it whole
+    } else if (!https_url_canonical(target, NULL, 0)) {   // or one ESP-IDF's client can't parse: it logs it whole
         *code = "invalid_params";
         *message = "url must be https://";
         return false;
@@ -1028,7 +1040,11 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
     }
 
     fetch_t *f = calloc(1, sizeof(*f));
-    if (f) f->url = vm ? vm_request_path(target) : strdup(target);
+#if IMAGE_FETCH_HTTP
+    if (f) f->url = vm ? vm_request_path(target) : open_url(target);
+#else
+    if (f) f->url = vm_request_path(target);
+#endif
     bool allocated = f && f->url;
     if (allocated && vm) allocated = vm_allocate_body(f, stack, width);
     if (!allocated) {

@@ -18,6 +18,7 @@
 // with an https base; fragments dropped, as a request never sends one), and
 // the Locations it must not follow.
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,20 +94,27 @@ int main(void) {
     expect("http://a/b", "/g", NULL);   // the base must be https
     expect("https://a b/c", "/g", NULL);   // and printable
 
-    // A URL a download is given: the same grammar.
+    // A URL a download is given: the same grammar, opened without its fragment.
     static const struct {
-        const char *url;
-        int ok;
+        const char *url, *opened;
     } given[] = {
-        {"https://example.com/fw.bin?sig=1#x", 1}, {"HTTPS://example.com:8443/fw.bin", 1},
-        {"https://user:pw@[2001:db8::1]/fw.bin", 1}, {"https://example.com", 1},
-        {"http://example.com/fw.bin", 0}, {"https:/example.com/fw.bin", 0}, {"https://ex_ample.com/fw.bin", 0},
-        {"https://example.com:99999/fw.bin", 0}, {"https://example.com/a b", 0}, {"example.com/fw.bin", 0},
-        {"", 0},
+        {"https://example.com/fw.bin?sig=1#x", "https://example.com/fw.bin?sig=1"},
+        {"https://user:pw@example.com#x", "https://user:pw@example.com"},
+        {"HTTPS://example.com:8443/fw.bin", "https://example.com:8443/fw.bin"},
+        {"https://user:pw@[2001:db8::1]/a/../fw.bin", "https://user:pw@[2001:db8::1]/a/../fw.bin"},
+        {"http://example.com/fw.bin", NULL}, {"https:/example.com/fw.bin", NULL},
+        {"https://ex_ample.com/fw.bin", NULL}, {"https://example.com:99999/fw.bin", NULL},
+        {"https://example.com/a b", NULL}, {"example.com/fw.bin", NULL}, {"", NULL},
     };
     for (size_t i = 0; i < sizeof(given) / sizeof(given[0]); i++) {
-        if (https_url_ok(given[i].url) != given[i].ok) {
-            printf("FAIL https_url_ok(\"%s\") != %d\n", given[i].url, given[i].ok);
+        char out[128] = "untouched";
+        size_t n = https_url_canonical(given[i].url, out, sizeof(out));
+        bool ok = given[i].opened ? n == strlen(given[i].opened) && strcmp(out, given[i].opened) == 0
+                                  : n == 0 && strcmp(out, "untouched") == 0;
+        char small[8] = "untouch";   // too small: the length, nothing written
+        ok = ok && https_url_canonical(given[i].url, small, sizeof(small)) == n && strcmp(small, "untouch") == 0;
+        if (!ok) {
+            printf("FAIL https_url_canonical(\"%s\") = %zu \"%s\"\n", given[i].url, n, out);
             failures++;
         }
     }

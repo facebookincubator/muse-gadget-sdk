@@ -85,7 +85,8 @@ static void wifi_mgr_init(void) { step("wifi_mgr_init"); }
 static void identity_init(void) { step("identity_init"); }
 static void muse_glue_start(void) { step("muse_glue_start"); }              // the UI's boot task, apps, BLE companion
 static void muse_glue_start_ota_boot(void) { step("safe_key_watch"); }   // the SAFE key watch alone
-static void muse_glue_storage_ready(void) { step("muse_glue_storage_ready"); }
+static void muse_glue_storage_ready(void) { step("muse_glue_storage_ready"); }   // releases the UI's boot task
+static void muse_glue_ota_boot_ready(void) { step("ota_boot_board_up"); }        // the board as SAFE mode has it
 static void mg_glue_start(void) { step("mg_glue_start"); }                  // musegadgets BLE
 static bool mg_glue_queue_forget(const char *why) { (void)why; return true; }
 static void button_safe_entry_watch(void) { step("button_safe_entry_watch"); }
@@ -145,7 +146,7 @@ int main(void) {
         if (!setjmp(ota_ran)) app_main();
         printf("%s: %s\n", mode, trace);
         static const char *const ui[] = {
-            "muse_glue_start",
+            "muse_glue_start", "muse_glue_storage_ready",
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             "mg_glue_start",
 #endif
@@ -156,11 +157,13 @@ int main(void) {
             CHECK(at("safe_key_watch") < at("config_store_init"));   // the SAFE key's window is the boot's start
             CHECK(at("config_resume_owner_reset") < run && at("owner_data_resume") < run);
             CHECK(at("wifi_mgr_init") < run);
+            CHECK(at("owner_data_resume") < at("ota_boot_board_up") && at("ota_boot_board_up") < run);
             for (size_t i = 0; i < sizeof(ui) / sizeof(ui[0]); i++) CHECK(at(ui[i]) > run);
             CHECK(at("session") == (size_t)-1);
         } else {
             for (size_t i = 0; i < sizeof(ui) / sizeof(ui[0]); i++) CHECK(at(ui[i]) != (size_t)-1);
             CHECK(at("ota_boot_run") == (size_t)-1 && at("session") != (size_t)-1);
+            CHECK(at("safe_key_watch") == (size_t)-1 && at("ota_boot_board_up") == (size_t)-1);
         }
     }
     puts("boot order harness passed");

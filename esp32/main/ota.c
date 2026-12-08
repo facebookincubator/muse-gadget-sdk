@@ -23,7 +23,6 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
 
 static const char *TAG __attribute__((unused)) = "link.ota";   // a build may compile its logs out
 
@@ -254,12 +253,6 @@ bool ota_installed_by_vibe_mode(void) {
 #define OTA_CHUNK_BYTES            2048   // read and written at a time
 #define OTA_USER_AGENT_BYTES       64
 
-// Every Wi-Fi OTA download is HTTPS, from the URL it's given through every
-// redirect.
-static bool is_https(const char *url) {
-    return url && strncasecmp(url, "https://", 8) == 0;
-}
-
 // Why a download ended early.
 enum { OTA_STOP_NONE, OTA_STOP_STALLED, OTA_STOP_DEADLINE, OTA_STOP_LOST, OTA_STOP_NO_LOCATION };
 
@@ -351,6 +344,9 @@ static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
                 https_open_on_header(&ctx->open, evt->header_key, evt->header_value);
                 clamp_read_timeout(ctx, evt->client);
             }
+            break;
+        case HTTP_EVENT_ON_HEADERS_COMPLETE:
+            if (ctx) https_open_on_headers_complete(&ctx->open);
             break;
         case HTTP_EVENT_ON_DATA:
             if (ctx) {
@@ -712,10 +708,24 @@ done:
     vTaskDelete(NULL);
 }
 
+// Whether `url` is an https URL ESP-IDF's client parses (https_url_canonical).
+static bool url_valid(const char *url) {
+    return url && *url && https_url_canonical(url, NULL, 0) > 0;
+}
+
+// The URL as a download opens it: without its fragment. NULL if it isn't one,
+// or out of memory.
+static char *open_url(const char *url) {
+    size_t n = url && *url ? https_url_canonical(url, NULL, 0) : 0;
+    char *copy = n ? malloc(n + 1) : NULL;
+    if (copy) https_url_canonical(url, copy, n + 1);
+    return copy;
+}
+
 // A URL that isn't https://, or one ESP-IDF's client can't parse (it would
 // log it whole): refused at once, nothing downloaded.
 static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
-    if (!url || !*url || (is_https(url) && https_url_ok(url))) return false;
+    if (!url || !*url || url_valid(url)) return false;
     char target[128];
     ota_url_for_log(url, target, sizeof(target));
     ESP_LOGW(TAG, "OTA refused: the URL isn't https://, from %s", target);
@@ -736,7 +746,7 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     if (refuse_unless_https(url, cb, user)) return;
     ota_ctx_t *ctx = url && *url ? calloc(1, sizeof(*ctx)) : NULL;
     if (ctx) {
-        ctx->url = strdup(url);
+        ctx->url = open_url(url);   // opened as validated: without its fragment
         ctx->force = force;
         ctx->cb = cb;
         ctx->user = user;
@@ -894,13 +904,12 @@ static bool restart_may_roll_back(void) {
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
                           void *user) {
     if (boot_record_is(OTA_BOOT_OUTCOME_MAGIC)) {
-        // The last OTA boot did not install. The same update asked for again
-        // gets that outcome once instead of restarting again, so repeating
-        // the request cannot keep the device restarting: the same URL up to
-        // its query, which a product may sign afresh for each request.
-        // Another URL is another update: the outcome isn't its own, and it runs.
-        size_t n = url ? strcspn(url, "?#") : 0;
-        bool same = url && n == strcspn(s_boot_record.url, "?#") && strncmp(url, s_boot_record.url, n) == 0;
+        // The last OTA boot did not install. The same request (the same URL)
+        // asked for again gets that outcome once instead of restarting again,
+        // so repeating it cannot keep the device restarting. Another URL is
+        // another update (a query may select the image): the outcome isn't
+        // its own, and it runs.
+        bool same = url && strcmp(url, s_boot_record.url) == 0;
         char detail[OTA_BOOT_DETAIL_BYTES + 16];
         snprintf(detail, sizeof(detail), "after restart: %s", s_boot_record.detail);
         ota_result_t result = (ota_result_t)s_boot_record.result;
@@ -919,11 +928,11 @@ void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
         }
         ESP_LOGW(TAG, "the last OTA boot (%s) was another URL's; running this one", detail);
     }
-    if (!url || !*url || !is_https(url) || strlen(url) >= OTA_BOOT_TEXT_BYTES
+    if (!url_valid(url) || strlen(url) >= OTA_BOOT_TEXT_BYTES
         || restart_may_roll_back() || ota_wifi_refused()
         || !ota_claim(OTA_OWNER_WIFI)) {
-        // ota_start() reports an empty URL, one that isn't https://, a
-        // refusal or a busy updater, with no restart. One too long to keep,
+        // ota_start() reports an empty URL, one that isn't https:// (or that
+        // its client can't parse), a refusal or a busy updater, with no restart. One too long to keep,
         // or a running image a restart would roll back, runs in this session
         // as before.
         ota_start(url, force, cb, user);

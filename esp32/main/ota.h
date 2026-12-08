@@ -98,14 +98,14 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
 // survives a restart, reports RESTARTING and restarts; the next boot runs it
 // from ota_boot_run() before anything else takes memory. That attempt has no
 // caller to report to: when it does not install, the next call for the same URL
-// (up to its query, which a product may sign afresh) reports its outcome
-// instead of restarting again; a call for another URL is its own update and
-// restarts for it. Runs in this session like ota_start() while a restart could
-// roll the running image back (PENDING_VERIFY, or otadata that can't be read),
-// while another update holds the updater, where Wi-Fi OTA is refused, or for a
-// URL of 1024 bytes or more. A URL that isn't https:// is refused at once, with
-// no restart, as ota_start() refuses it. Without CONFIG_HOMEHUB_OTA_BOOT, the
-// same as ota_start().
+// reports its outcome instead of restarting again; a call for another URL is
+// its own update and restarts for it. Runs in this session like ota_start()
+// while a restart could roll the running image back (PENDING_VERIFY, or otadata
+// that can't be read), while another update holds the updater, where Wi-Fi OTA
+// is refused, or for a URL of 1024 bytes or more. A URL that isn't https:// (or
+// that ESP-IDF's client can't parse) is refused at once, with no restart, as
+// ota_start() refuses it. Without CONFIG_HOMEHUB_OTA_BOOT, the same as
+// ota_start().
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user);
 
 // Whether this is the boot ota_start_or_restart() restarted into.

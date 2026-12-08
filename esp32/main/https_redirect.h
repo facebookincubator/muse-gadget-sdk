@@ -48,15 +48,16 @@ typedef struct {
     int max_redirects;
     bool (*before_open)(void *user);   // before each request; false stops (a deadline)
     void *user;
-    // The response's Location, kept by https_open_on_header() while
-    // https_open() reads headers.
+    // The response's Location, kept by https_open_on_header() until
+    // https_open_on_headers_complete().
     bool reading_headers;
     char *location;
     bool location_refused;   // more than one (ESP-IDF joins them), or too long
 } https_open_t;
 
-// From the client's HTTP_EVENT_ON_HEADER.
+// From the client's HTTP_EVENT_ON_HEADER and HTTP_EVENT_ON_HEADERS_COMPLETE.
 void https_open_on_header(https_open_t *o, const char *key, const char *value);
+void https_open_on_headers_complete(https_open_t *o);
 
 // Opens o->url, following redirects; on OK the body is next to read. The
 // caller cleans the client up either way.
@@ -67,6 +68,8 @@ https_open_result_t https_open(https_open_t *o, int *status, esp_err_t *err);
 // host that ESP-IDF's URL parser takes, at most HTTPS_REDIRECT_MAX_URL long.
 char *https_redirect_resolve(const char *base, const char *location);
 
-// Whether `url` is such an https URL: a download checks the URL it's given
-// before ESP-IDF's client parses it (a URL it refuses, it logs whole).
-bool https_url_ok(const char *url);
+// `url` as such an https URL, without its fragment: its length, written to
+// `out` (NUL included) when `cap` holds it, or 0 if it isn't one. A download
+// opens this, never the URL it was given, so ESP-IDF's client never refuses
+// one and logs it whole.
+size_t https_url_canonical(const char *url, char *out, size_t cap);

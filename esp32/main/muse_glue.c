@@ -1030,31 +1030,26 @@ void muse_glue_start(void) {
 #endif
 }
 
-static bool s_ota_boot;   // muse_glue_start_ota_boot()
-
 void muse_glue_start_ota_boot(void) {
-    s_ota_boot = true;
     const muse_board_t *board = muse_board_get();
     if (board && board->safe_key) {
         muse_bootguard_entry_watch(board->safe_key);   // as muse_glue_start: from the boot's start
     }
 }
 
-void muse_glue_storage_ready(void) {
-    if (s_ota_boot) {
-        // What keeps the board on (its power rails and latch, its buses), as
-        // muse_app_run() starts it (SAFE mode's minimum in SAFE mode), and
-        // the panel dark (an AMOLED keeps its last frame across the restart):
-        // the update needs nothing else.
-        const muse_board_t *board = muse_board_get();
-        esp_err_t (*bring_up)(void) = !board ? NULL
-                                    : muse_bootguard_mode() == MUSE_BOOT_SAFE ? board->safe_init : board->init;
-        if (bring_up && bring_up() != ESP_OK) {
-            ESP_LOGE(TAG, "OTA boot: the board's init failed");
-        }
-        if (board && board->safe_display_off) board->safe_display_off();
-        return;
+void muse_glue_ota_boot_ready(void) {
+    // SAFE mode's minimum (muse_board_t.safe_init: what keeps the board from
+    // resetting or powering off with nothing else running), not its init,
+    // which starts motors, audio and the like, and the panel dark (an AMOLED
+    // keeps its last frame across the restart).
+    const muse_board_t *board = muse_board_get();
+    if (board && board->safe_init && board->safe_init() != ESP_OK) {
+        ESP_LOGE(TAG, "OTA boot: the board's minimum setup failed");
     }
+    if (board && board->safe_display_off) board->safe_display_off();
+}
+
+void muse_glue_storage_ready(void) {
     muse_ble_set_name(identity_ble_name());
     xEventGroupSetBits(s_ready, BIT_STORAGE);
 }

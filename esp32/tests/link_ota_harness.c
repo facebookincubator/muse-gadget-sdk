@@ -288,6 +288,7 @@ int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
                                        .header_key = "location", .header_value = locations[i] };
         c->handler(&ev);
     }
+    http_event(c, HTTP_EVENT_ON_HEADERS_COMPLETE, NULL, 0);
     if (a->body) {   /* ESP-IDF raises ON_DATA for it as it reads the headers */
         c->cached = a->body;
         c->cached_len = strlen(a->body);
@@ -571,6 +572,19 @@ static void check_https_only(void) {
         /* https, but not a URL ESP-IDF's client parses (it would log it whole). */
         "https://ota_host.example.com/update.bin?X-Amz-Signature=secret-token-value",
     };
+    /* A fragment is never sent: the download opens the URL without it (ESP-IDF
+     * refuses "#" right after a host, and would log the URL whole). */
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    static const struct { const char *given, *opened; } fragment[] = {
+        { "https://example.com/update.bin#preview", "https://example.com/update.bin" },
+        { "https://user:pw@example.com#preview", "https://user:pw@example.com" },
+    };
+    for (unsigned i = 0; i < sizeof(fragment) / sizeof(fragment[0]); i++) {
+        make_own_image();
+        serve((answer_t){ .status = 200 });
+        assert(run(fragment[i].given, false) == OTA_RESULT_APPLIED);
+        assert(opens == 1 && strcmp(opened[0], fragment[i].opened) == 0);
+    }
     for (unsigned i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) {
         assert(run(plain[i], false) == OTA_RESULT_REFUSED);
         assert(strcmp(last_detail, "refused: the URL must be https://") == 0);
@@ -893,13 +907,15 @@ static void ota_boot_fails(void) {
     assert(!pending_task && reboots == 0 && opens == 0);
     /* Reported once; the request after it restarts again. */
     request_restart(false);
-    /* The same update re-signed (the URL's query only differs) still gets
-     * the outcome: a product may sign each request afresh. */
+    /* The same path with another query is another request (a query may pick
+     * the image): it restarts for its own update. */
     ota_boot_run(join_fails);
     reset_counts();
-    ota_start_or_restart(URL "?X-Amz-Signature=fresh", false, on_result, &callbacks);
-    assert(callbacks == 1 && last_result == OTA_RESULT_FAILED && reboots == 0);
-    assert(strcmp(last_detail, "after restart: wifi did not connect") == 0);
+    ota_start_or_restart(URL "?version=2", false, on_result, &callbacks);
+    assert(callbacks == 1 && last_result == OTA_RESULT_RESTARTING && reboots == 1);
+    ota_release(OTA_OWNER_WIFI);   /* the restart clears it */
+    ota_boot_run(join_fails);
+    ota_start_or_restart(URL "?version=2", false, NULL, NULL);   /* its outcome, consumed */
     request_restart(false);
     /* Without Wi-Fi, the outcome is kept without a download. */
     ota_boot_run(join_fails);
@@ -984,12 +1000,16 @@ static void ota_boot_limits(void) {
     ota_start_or_restart(URL, false, on_result, &callbacks);
     assert(callbacks == 1 && last_result == OTA_RESULT_FAILED);
     assert(strcmp(last_detail, "after restart: download took longer than 10 min") == 0);
-    /* A URL that isn't https:// is refused at once, with no restart. */
-    reset_counts();
-    ota_start_or_restart("http://example.com/update.bin", false, on_result, &callbacks);
-    assert(callbacks == 1 && last_result == OTA_RESULT_REFUSED);
-    assert(strcmp(last_detail, "refused: the URL must be https://") == 0);
-    assert(reboots == 0 && !pending_task && !ota_boot_requested() && ota_owner() == OTA_OWNER_NONE);
+    /* A URL that isn't https://, or that ESP-IDF's client can't parse, is
+     * refused at once, with no restart. */
+    static const char *const refused[] = { "http://example.com/update.bin", "https://ota_host.example.com/u.bin" };
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        reset_counts();
+        ota_start_or_restart(refused[i], false, on_result, &callbacks);
+        assert(callbacks == 1 && last_result == OTA_RESULT_REFUSED);
+        assert(strcmp(last_detail, "refused: the URL must be https://") == 0);
+        assert(reboots == 0 && !pending_task && !ota_boot_requested() && ota_owner() == OTA_OWNER_NONE);
+    }
 }
 
 static void runs_in_session(void) {
