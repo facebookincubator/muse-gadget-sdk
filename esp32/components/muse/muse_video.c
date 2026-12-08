@@ -179,6 +179,7 @@ typedef struct {
     volatile bool ok, got;
     volatile bool no_mem;              /* no decoder, or its decode failed for memory */
     volatile size_t held, most;        /* its decoder's memory (muse_vdec_memory), for muse_video_admit */
+    volatile bool active;              /* its decoder has parameter sets active (none: its next slice may allocate) */
     volatile uint32_t us;              /* its decode time */
     volatile int h;                    /* its picture's rows */
 } band_job_t;
@@ -2890,6 +2891,7 @@ static void band_task(void *arg)
             muse_vdec_close(dec);
             dec = NULL;
             j->held = j->most = 0;
+            j->active = false;
             xSemaphoreGive(s_band_done);
             continue;
         }
@@ -2918,6 +2920,7 @@ static void band_task(void *arg)
             muse_vdec_mem_t m = muse_vdec_memory(dec);
             j->held = m.held;
             j->most = m.most;
+            j->active = !m.idle;
             if (j->got) {
                 j->sl->p1 = pic;
                 j->sl->pic1 = pic.y;
@@ -3252,11 +3255,14 @@ static void decode_task(void *arg)
             }
         }
         /* An access unit that may make a decoder reallocate its pictures
-         * (muse_vdec_may_realloc: a parameter set or IDR slice, a VP8
-         * keyframe) frees the one the show task may still be drawing: wait
-         * for that one first (both slots ours). */
+         * (muse_vdec_may_realloc: a parameter set or IDR slice, anything
+         * while a decoder has no parameter sets active, a VP8 keyframe) frees
+         * the one the show task may still be drawing: wait for that one first
+         * (both slots ours). The bottom band's decoder is the band task's: its
+         * state comes with its last job. */
         bool reset = muse_vdec_may_realloc(dec, bands == 2 ? s_au + 4 : s_au, len0) ||
-                       (bands == 2 && muse_vdec_may_realloc(dec, s_au + 4 + len0, (uint32_t)n - 4 - len0));
+                       (bands == 2 && (!s_band.active || muse_vdec_may_realloc(dec, s_au + 4 + len0,
+                                                                              (uint32_t)n - 4 - len0)));
         if (reset) {
             xSemaphoreTake(s_slots, portMAX_DELAY);
         }
@@ -3267,7 +3273,7 @@ static void decode_task(void *arg)
         if (reset && s_params.codec == MUSE_VIDEO_CODEC_H264) {
             muse_vadmit_info_t ai;
             size_t free_now = heap_caps_get_free_size(BIG_CAPS);
-            muse_vdec_mem_t mem[2] = { muse_vdec_memory(dec), { s_band.held, s_band.most } };
+            muse_vdec_mem_t mem[2] = { muse_vdec_memory(dec), { s_band.held, s_band.most, !s_band.active } };
             bool first = !mem[0].held && !mem[1].held;
             muse_vadmit_t v = muse_video_admit(bands == 2 ? s_au + 4 : s_au, len0, bands == 2 ? s_au + 4 + len0 : NULL,
                                                bands == 2 ? (uint32_t)n - 4 - len0 : 0, VIDEO_MAX_REFS, mem,
@@ -3299,7 +3305,8 @@ static void decode_task(void *arg)
                 static int64_t told;
                 if (now - told > 2000000) {
                     told = now;
-                    ESP_LOGW(TAG, "frame %u: a sequence parameter set that can't be read, dropped", fr.number);
+                    ESP_LOGW(TAG, "frame %u dropped: a sequence parameter set the check can't read (too long, damaged, or no memory)",
+                             fr.number);
                 }
                 muse_vgate_result(&gate, false, false, key, now, &ask);
                 s_dropped++;

@@ -18,16 +18,16 @@
 /*
  * Whether an H.264 stream fits (muse_video.c's decode task), plain C so the
  * host tests run it (tests/test_video_admit.py). On every access unit that
- * may make a decoder allocate (a parameter set or an IDR slice), before the
- * decoders see it: each band's decoder may come to hold what the most
- * demanding set it may then use asks for, one in the access unit (every set
- * read as tinyh264 reads it, muse_vdec_sps_needs) or one it stored earlier
- * (muse_vdec_memory), whichever one its pictures name. What that is beyond
- * what the decoders hold now must fit in free PSRAM with the reserve to
- * spare, so the first keyframe admits the stream, and a set asking for more
- * is counted when it may be used, against what's free then, whichever band
- * it's in. A set that can't be read is never decoded: its cost is unknown.
- * VP8 isn't checked: its frame buffers are libvpx's.
+ * may make a decoder allocate (muse_vdec_may_realloc), before the decoders
+ * see it: each band's decoder may come to hold what any set it may then use
+ * asks for, one in the access unit (every set read as tinyh264 reads it,
+ * muse_vdec_sps_needs) or one it stored earlier (muse_vdec_memory). Which
+ * one a picture names isn't resolved: the most demanding counts. What that
+ * is beyond what the decoders hold now must fit in free PSRAM with the
+ * reserve to spare, so the first keyframe admits the stream, and a set
+ * asking for more is counted when it may be used, against what's free then,
+ * whichever band it's in. A set that can't be read is never decoded: its
+ * cost is unknown. VP8 isn't checked: its frame buffers are libvpx's.
  */
 #include <stdbool.h>
 #include <stddef.h>

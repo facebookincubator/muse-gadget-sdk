@@ -28,7 +28,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_video_untrusted import band, idr, pps, sps  # noqa: E402
+from test_video_untrusted import band, idr, non_idr, pps, sps  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -88,8 +88,10 @@ int main(int argc, char **argv)
         /* admit MAX_REFS FREE RESERVE W H TOP BOTTOM|- [TOP BOTTOM|-]...: access units of one stream in turn,
          * as muse_video.c's decode task takes them: each band's decoder opened at the start (W x H), PSRAM free
          * what FREE leaves past tinyh264's allocations, decoded when the check lets it through, the stream
-         * ended at a refusal. A "take=N -" pair instead: something else takes N bytes of PSRAM from then on.
-         * Each access unit's verdict, then the least PSRAM free once a decode was done. */
+         * ended at a refusal; checked only when it may make a decoder allocate (muse_vdec_may_realloc, each
+         * band's own). A "take=N -" pair instead: something else takes N bytes of PSRAM from then on. Each
+         * access unit's verdict and the top band's decode result (9: not decoded), then the least PSRAM free
+         * once a decode was done. */
         long long free0 = strtoll(argv[3], NULL, 10), low = free0;
         muse_vdec_t *d[2] = { muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])),
                               muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])) };
@@ -103,19 +105,23 @@ int main(int argc, char **argv)
             }
             uint32_t l0, l1;
             uint8_t *a0 = load(argv[i], &l0), *a1 = load(argv[i + 1], &l1);
-            muse_vadmit_info_t info;
+            muse_vadmit_info_t info = { 0, 0, 0 };
             long long now = free0 - (long long)(g_now - base);
             muse_vdec_mem_t mem[2] = { muse_vdec_memory(d[0]), muse_vdec_memory(d[1]) };
-            muse_vadmit_t v = muse_video_admit(a0, l0, a1, l1, (unsigned)atoi(argv[2]), mem, now > 0 ? (size_t)now : 0,
-                                               (size_t)strtoull(argv[4], NULL, 10), &info);
-            printf("%s %u %zu\n", names[v], info.refs, info.need);
+            muse_vadmit_t v = MUSE_VADMIT_NONE;
+            if (muse_vdec_may_realloc(d[0], a0, l0) || (a1 && muse_vdec_may_realloc(d[1], a1, l1))) {
+                v = muse_video_admit(a0, l0, a1, l1, (unsigned)atoi(argv[2]), mem, now > 0 ? (size_t)now : 0,
+                                     (size_t)strtoull(argv[4], NULL, 10), &info);
+            }
+            int rc = 9;
             if (v == MUSE_VADMIT_OK || v == MUSE_VADMIT_NONE) {
                 muse_pic_t pic;
                 g_peak = g_now;
-                muse_vdec_decode(d[0], a0, l0, &pic);
+                rc = (int)muse_vdec_decode(d[0], a0, l0, &pic);
                 if (a1) muse_vdec_decode(d[1], a1, l1, &pic);
                 if (free0 - (long long)(g_peak - base) < low) low = free0 - (long long)(g_peak - base);
             }
+            printf("%s %u %zu %d\n", names[v], info.refs, info.need, rc);
             free(a0);
             free(a1);
             if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) break;
@@ -198,22 +204,26 @@ class VideoAdmit(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = [line.split() for line in r.stdout.splitlines()]
-        return [(v, int(refs), int(need)) for v, refs, need in lines[:-1]], int(lines[-1][1])
+        return [(v, int(refs), int(need), int(rc)) for v, refs, need, rc in lines[:-1]], int(lines[-1][1])
 
     @staticmethod
     def take(n):
         return (f"take={n}", "-")
 
     def admit(self, free, *aus):
-        """The verdicts for access units of one stream in turn (stream())."""
-        out = self.stream(free, *aus)[0]
+        """The verdicts for access units of one stream in turn (stream()): verdict, refs, need."""
+        out = [v[:3] for v in self.stream(free, *aus)[0]]
         return out[0] if len(aus) == 1 else out
 
     def keeps_the_reserve(self, free, *aus):
         """Runs the stream; asserts its decoders never took PSRAM below the reserve. Its verdicts."""
         verdicts, low = self.stream(free, *aus)
         self.assertGreaterEqual(low, RESERVE, f"the decoders took the reserve: {verdicts}")
-        return [v for v, _, _ in verdicts]
+        return [v[0] for v in verdicts]
+
+    def pictures(self, free, *aus):
+        """Runs the stream: whether each access unit decoded to a picture."""
+        return [v[3] == 1 for v in self.stream(free, *aus)[0]]
 
     def decode(self, w, h, path, cap=0):
         r = subprocess.run([str(self.exe), "peak", str(w), str(h), path, str(cap)], capture_output=True, text=True,
@@ -318,6 +328,7 @@ class VideoAdmit(unittest.TestCase):
         longer = self.keyframe("pad-ff4.264", 4, b"\xff" * 2100)
         damaged = self.file("damaged.264", sps(30, 30, 14)[:7] + pps() + idr(900))
         self.assertEqual(self.keeps_the_reserve(free, longer, damaged, self.ui_stream(1)), ["unread", "unread", "ok"])
+        self.assertTrue(self.pictures(free, longer, damaged, self.ui_stream(1))[2])
 
     def test_a_bigger_set_sent_earlier_is_counted_when_a_keyframe_takes_it(self):
         # A one-reference stream plays, then a three-reference set with
@@ -347,6 +358,16 @@ class VideoAdmit(unittest.TestCase):
         self.assertEqual(self.keeps_the_reserve(free, self.ui_stream(4), self.ui_stream(1), self.take(took),
                                                 self.ui_stream(4)), ["ok", "ok", "memory"])
 
+    def test_a_first_picture_without_an_idr_slice_is_counted(self):
+        # Parameter sets alone (they fit then), something else takes PSRAM,
+        # then a slice that isn't an IDR one: a decoder with no sets active
+        # takes them at its first slice, IDR or not, and allocates.
+        need = {k: self.admit(1 << 30, self.ui_stream(k))[2] for k in (1, 4)}
+        free = need[4] + RESERVE + 64 * 1024
+        sets = self.file("sets4.264", sps(30, 30, 14, num_ref_frames=4) + pps())
+        slice_ = self.file("p.264", non_idr(900))
+        self.assertEqual(self.keeps_the_reserve(free, sets, self.take(need[4] - need[1]), slice_), ["ok", "memory"])
+
     def test_streams_that_fit_still_play(self):
         # One reference at the 8 MB S3's 1.9 MiB, its keyframes padded with
         # zero bytes or not; and keyframes re-sending the set with only the
@@ -354,8 +375,10 @@ class VideoAdmit(unittest.TestCase):
         free = int(1.9 * 1024 * 1024)
         padded = self.keyframe("pad-zero1.264", 1, b"\0" * 2100)
         self.assertEqual(self.keeps_the_reserve(free, padded, self.ui_stream(1), padded), ["ok"] * 3)
+        self.assertEqual(self.pictures(free, padded, self.ui_stream(1), padded), [True] * 3)
         need = self.admit(1 << 30, self.ui_stream(1))[2]
         self.assertEqual(self.keeps_the_reserve(need + RESERVE, *[self.ui_stream(1)] * 3), ["ok"] * 3)
+        self.assertEqual(self.pictures(need + RESERVE, *[self.ui_stream(1)] * 3), [True] * 3)
 
     def test_a_decoder_without_memory_for_its_pictures_says_so(self):
         # A fragmented heap: the total fit, a picture's block doesn't.

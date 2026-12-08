@@ -1136,13 +1136,15 @@ the design, the Wi-Fi protocol and the numbers.
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
   An H.264 stream's memory is checked before the decoders see any access
-  unit that may make them allocate (a parameter set or an IDR slice;
-  `muse_video_admit.h`): each band's decoder may come to hold what the most
-  demanding set it may then use asks for, one in the access unit (every set
-  read as tinyh264 reads it, trailing zero bytes dropped) or one it stored
-  earlier, whichever one its pictures name (`muse_vdec_memory`). What that is
-  beyond what the decoders hold then must fit, so the first keyframe admits
-  the stream and a set asking for more is counted when it may be used.
+  unit that may make them allocate (a parameter set, an IDR slice, or
+  anything while a decoder has no parameter sets active;
+  `muse_video_admit.h`): each band's decoder may come to hold what any set it
+  may then use asks for, one in the access unit (every set read as tinyh264
+  reads it, trailing zero bytes dropped) or one it stored earlier
+  (`muse_vdec_memory`); which one a picture names isn't resolved, so the most
+  demanding counts. What that is beyond what the decoders hold then must
+  fit, so the first keyframe admits the stream and a set asking for more is
+  counted when it may be used.
   Decoders that don't fit in free PSRAM with 512 KB to spare
   (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
   reordering), more than 4 reference frames, or a decoder that can't take its
