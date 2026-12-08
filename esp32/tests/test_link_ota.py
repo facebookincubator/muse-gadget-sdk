@@ -122,8 +122,10 @@ class LinkOtaTest(unittest.TestCase):
 
     def test_ota_boot(self) -> None:
         # CONFIG_HOMEHUB_OTA_BOOT: a remote update replies RESTARTING, restarts
-        # and runs first in the next boot; a reset there never repeats it, and
-        # an update that does not install is reported by the next request.
+        # and runs first in the next boot; a reset there never repeats it; an
+        # update that does not install is reported by the next request for the
+        # same URL (another URL runs); and a download that outlasts the boot's
+        # timeout installs nothing.
         for dev in (True, False):
             with self.subTest(dev=dev):
                 self.assertIn("OTA harness passed", self.harness(True, dev, boot=True))
@@ -132,16 +134,15 @@ class LinkOtaTest(unittest.TestCase):
 
     def test_ota_boot_runs_before_anything_else_takes_memory(self) -> None:
         # The boot from app_main() to the OTA boot's dispatch, run against
-        # stubs (ota_boot_order_harness.c): an OTA boot recovers storage and
-        # starts Wi-Fi, but no UI task, audio or BLE, before the update; a
-        # normal boot starts them.
+        # stubs (ota_boot_order_harness.c): an OTA boot watches the SAFE key
+        # from its start, recovers storage and starts Wi-Fi, but no UI task,
+        # audio or BLE, before the update; a normal boot starts them.
         main = (ROOT / "main/main.c").read_text()
         app = (ROOT / "main/app.c").read_text()
         run = function_source(app, "void app_run(void)")
         dispatch = run.index("ota_boot_run(join_wifi_for_ota_boot);")
         prefix = run[: run.index("#endif", dispatch) + len("#endif")]
-        helpers = function_source(app, "bool app_ota_boot(void)") if "bool app_ota_boot(void)" in app else ""
-        boot = (helpers + "\n" + function_source(main, "void app_main(void)") + "\n"
+        boot = (function_source(app, "bool app_ota_boot(void)") + "\n" + function_source(main, "void app_main(void)") + "\n"
                 + prefix + '\n    step("session");\n}\n')
         compiler = shlex.split(os.environ.get("CC", "cc"))
         if not compiler or shutil.which(compiler[0]) is None:
@@ -232,7 +233,7 @@ class LinkOtaTest(unittest.TestCase):
         out = self.harness(True)
         self.assertIn("OTA harness passed", out)
         plain = [l for l in out.splitlines() if "OTA refused: the URL isn't https://" in l]
-        self.assertEqual(len(plain), 5, out)
+        self.assertEqual(len(plain), 6, out)
         self.assertIn("from ota.example.com:8080/fw/update.bin (query dropped)", plain[0])
         redirects = [l for l in out.splitlines() if "Wi-Fi OTA refused: a redirect left https" in l]
         self.assertEqual(len(redirects), 6, out)   # five that don't resolve to https, and two Locations

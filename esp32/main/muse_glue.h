@@ -24,10 +24,15 @@
 
 // Before app_run(): registers Muse's BLE service and Link operations.
 void muse_glue_start(void);
+// In its place in an OTA boot (app_ota_boot): the SAFE key watch only; at
+// storage ready, the board's own init and its panel dark. No UI task,
+// display, audio, apps, keeper or BLE.
+void muse_glue_start_ota_boot(void);
 // The board's only key is its talk key (no touch screen, menu keys or second key): it takes a re-setup only in setup
 // mode (app_resetup_open).
 bool muse_glue_talk_key_only(void);
-// From app_run(): NVS and identity are up, so Muse can start its UI.
+// From app_run(): NVS and identity are up, so Muse can start its UI (in an
+// OTA boot, bring the board up without it).
 void muse_glue_storage_ready(void);
 // From app_run(): boot Wi-Fi/VM connect is done; Muse may drive the radios.
 void muse_glue_link_ready(void);

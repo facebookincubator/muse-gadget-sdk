@@ -5327,10 +5327,11 @@ void app_run(void) {
 #endif
     identity_init();
     muse_boot_mark("identity");
-    // An OTA boot keeps the UI's boot task waiting and BLE off (app_ota_boot).
+    // An OTA boot starts no UI or BLE (app_ota_boot); Muse only brings the
+    // board up.
     const bool ota_boot __attribute__((unused)) = app_ota_boot();   // unused on plain Link builds
 #if CONFIG_MUSE_ENABLED
-    if (!ota_boot) muse_glue_storage_ready();
+    muse_glue_storage_ready();
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (!ota_boot) {

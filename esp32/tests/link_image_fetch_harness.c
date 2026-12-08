@@ -165,6 +165,7 @@ typedef struct {
     const char *location2;  // a second Location header
     const char *body;       // a redirect's body, read with its headers
     bool headers_fail;      // the status line comes, the rest of the headers don't
+    const char *trailer_location;   // a Location trailer after a chunked body
     size_t body_len;        // raw RGB565 bytes, a pattern
     bool jpeg;              // the body starts with a JPEG SOI marker
     int chunk;              // bytes per read, 0 for all at once
@@ -176,17 +177,16 @@ static response_t g_responses[MAX_RESPONSES];
 static int g_response_count;
 static int g_opens;
 static char g_opened[MAX_RESPONSES][256];   // each request's URL
+static char g_hosts[MAX_RESPONSES][256];    // and its Host header
 // What ESP-IDF's client logs at its default level: set_redirection's refusal
 // logs the whole Location (v6.0.3).
 static char g_client_log[1024];
-// The client refuses an https origin's redirect off https, as ESP-IDF v6.0.3's
-// does; false models a client that follows it.
-static bool g_client_refuses_downgrade = true;
 static int g_min_timeout_seen;
 static int64_t g_max_timeout_overrun_us;
 
 struct fake_esp_http_client {
     char url[256];
+    char host_header[256];
     int timeout_ms;
     http_event_handle_cb handler;
     void *user_data;
@@ -205,6 +205,7 @@ static void reset_server(void) {
     g_response_count = 0;
     g_opens = 0;
     memset(g_opened, 0, sizeof(g_opened));
+    memset(g_hosts, 0, sizeof(g_hosts));
     g_client_log[0] = '\0';
     g_now_us = 1000000;
     g_min_timeout_seen = 1 << 30;
@@ -232,6 +233,12 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     esp_http_client_handle_t c = calloc(1, sizeof(*c));
     CHECK(c, "calloc");
     snprintf(c->url, sizeof(c->url), "%s", config->url);
+    // Host as ESP-IDF's init sets it: the host, and the port unless 80 or 443.
+    const char *auth = strstr(c->url, "://") + 3;
+    size_t n = strcspn(auth, "/?#");
+    snprintf(c->host_header, sizeof(c->host_header), "%.*s", (int)n, auth);
+    char *port = strrchr(c->host_header, ':');
+    if (port && (!strcmp(port, ":443") || !strcmp(port, ":80"))) *port = '\0';
     c->timeout_ms = config->timeout_ms;
     c->handler = config->event_handler;
     c->user_data = config->user_data;
@@ -244,6 +251,7 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t c, int write_len) {
     CHECK(!c->open, "open while open");
     CHECK(g_opens < g_response_count, "unscripted open #%d of %s", g_opens + 1, c->url);
     snprintf(g_opened[g_opens], sizeof(g_opened[0]), "%s", c->url);
+    snprintf(g_hosts[g_opens], sizeof(g_hosts[0]), "%s", c->host_header);
     c->resp = &g_responses[g_opens++];
     c->sent = 0;
     c->open = true;
@@ -286,11 +294,31 @@ static size_t origin_len(const char *url) {
     return auth ? (size_t)(auth + 3 - url) + strcspn(auth + 3, "/?#") : 0;
 }
 
+// The URL's host, without userinfo or port.
+static void host_of(const char *url, char *out, size_t cap) {
+    const char *auth = strstr(url, "://") + 3, *end = auth + strcspn(auth, "/?#");
+    const char *at = memchr(auth, '@', (size_t)(end - auth));
+    const char *host = at ? at + 1 : auth;
+    size_t n = host[0] == '[' ? strcspn(host, "]") + 1 : strcspn(host, ":/?#");   // an IPv6 address's own colons
+    snprintf(out, cap, "%.*s", (int)n, host);
+}
+
 esp_err_t esp_http_client_set_url(esp_http_client_handle_t c, const char *url) {
-    // ESP-IDF drops what it cached when the host or port changes.
+    // ESP-IDF drops what it cached when the host or port changes, and sets
+    // Host, without the port, only when the host changes.
     size_t n = origin_len(url);
     if (n != origin_len(c->url) || strncasecmp(url, c->url, n) != 0) c->cached_len = 0;
+    char old_host[256], new_host[256];
+    host_of(c->url, old_host, sizeof(old_host));
+    host_of(url, new_host, sizeof(new_host));
+    if (strcasecmp(old_host, new_host) != 0) snprintf(c->host_header, sizeof(c->host_header), "%s", new_host);
     snprintf(c->url, sizeof(c->url), "%s", url);
+    return ESP_OK;
+}
+
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *key, const char *value) {
+    CHECK(strcasecmp(key, "Host") == 0, "unexpected header %s", key);
+    snprintf(c->host_header, sizeof(c->host_header), "%s", value);
     return ESP_OK;
 }
 
@@ -299,7 +327,7 @@ esp_err_t esp_http_client_set_url(esp_http_client_handle_t c, const char *url) {
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
     const char *location = c->resp ? c->resp->location : NULL;
     if (!location) return ESP_ERR_INVALID_ARG;
-    if (g_client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
+    if (strncasecmp(c->url, "https://", 8) == 0
         && strncasecmp(location, "https://", 8) != 0) {
         size_t used = strlen(g_client_log);
         snprintf(g_client_log + used, sizeof(g_client_log) - used,
@@ -357,6 +385,14 @@ int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
             esp_http_client_event_t evt = {
                 .event_id = HTTP_EVENT_ON_DATA, .client = c,
                 .data = buffer + got - n, .data_len = (int)n, .user_data = c->user_data,
+            };
+            c->handler(&evt);
+        }
+        // A chunked body's trailers come with its end, raised as headers.
+        if (c->sent == c->resp->body_len && c->resp->trailer_location && c->handler) {
+            esp_http_client_event_t evt = {
+                .event_id = HTTP_EVENT_ON_HEADER, .client = c, .user_data = c->user_data,
+                .header_key = "Location", .header_value = c->resp->trailer_location,
             };
             c->handler(&evt);
         }
@@ -730,7 +766,9 @@ static void expect_failure(const char *message) {
 // before a connection, a task or an allocation.
 static void test_a_url_that_isnt_https_is_refused(void) {
     static const char *const urls[] = {"http://host/img", "HTTP://host/img", "ftp://host/img",
-                                       "host/img", "https:/host/img"};
+                                       "host/img", "https:/host/img",
+                                       // https, but one ESP-IDF's client can't parse (it would log it whole)
+                                       "https://img_host.example/a.jpg?sig=secret-token-value"};
     for (size_t i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         const char *code = NULL, *message = NULL;
         reset_server();   // no response scripted: a connection fails the harness
@@ -745,18 +783,14 @@ static void test_a_url_that_isnt_https_is_refused(void) {
     CHECK(g_result.ok, "an https download after the refusals: %s", g_result.message);
 }
 
-// Refused before the next open, whether the client refuses it itself or follows it.
+// Refused before the next open.
 static void test_https_redirect_to_http_is_refused(void) {
-    for (int follows = 0; follows <= 1; follows++) {
-        reset_server();
-        g_client_refuses_downgrade = !follows;
-        add_response((response_t){.status = 301, .location = "http://192.168.1.1/admin"});
-        fetch("https://host/img");
-        CHECK(g_stack == 8192, "https fetch should get the TLS stack, got %u", g_stack);
-        expect_failure("redirect left https");
-        CHECK(g_opens == 1, "downgrade must not be followed: %d opens", g_opens);
-    }
-    g_client_refuses_downgrade = true;
+    reset_server();
+    add_response((response_t){.status = 301, .location = "http://192.168.1.1/admin"});
+    fetch("https://host/img");
+    CHECK(g_stack == 8192, "https fetch should get the TLS stack, got %u", g_stack);
+    expect_failure("redirect left https");
+    CHECK(g_opens == 1, "downgrade must not be followed: %d opens", g_opens);
 }
 
 static void test_scheme_check_ignores_case(void) {
@@ -788,6 +822,7 @@ static void test_relative_redirects_are_followed(void) {
         {"b?size=2", "https://host/b?size=2"},
         {"../b", "https://host/b"},
         {"//cdn.example/img", "https://cdn.example/img"},
+        {"/img/c \t", "https://host/img/c"},   // trailing whitespace isn't the field's
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         reset_server();
@@ -799,6 +834,43 @@ static void test_relative_redirects_are_followed(void) {
               g_opened[1]);
         CHECK(g_rows_drawn == 4, "%s: %d rows", cases[i].location, g_rows_drawn);
     }
+}
+
+// Each request names its own host and port in Host: ESP-IDF's set_url
+// changes Host only for a new host, and then without the port.
+static void test_each_request_names_its_host(void) {
+    static const struct {
+        const char *location, *host;
+    } cases[] = {
+        {"//host:8443/b", "host:8443"},
+        {"https://cdn.example:8443/b", "cdn.example:8443"},
+        {"https://cdn.example:443/b", "cdn.example"},
+        {"https://user@[2001:db8::1]:8443/b", "[2001:db8::1]:8443"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset_server();
+        add_response((response_t){.status = 302, .location = cases[i].location});
+        add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES});
+        fetch("https://host/a");
+        CHECK(g_result.ok, "%s: %s", cases[i].location, g_result.message);
+        CHECK(strcmp(g_hosts[0], "host") == 0, "first request's Host %s", g_hosts[0]);
+        CHECK(strcmp(g_hosts[1], cases[i].host) == 0, "%s sent Host %s", cases[i].location, g_hosts[1]);
+    }
+    reset_server();
+    add_response((response_t){.status = 302, .location = "/b"});
+    add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES});
+    fetch("https://host:8443/a");
+    CHECK(strcmp(g_hosts[1], "host:8443") == 0, "relative from a port sent Host %s", g_hosts[1]);
+}
+
+// A Location that comes as a trailer, after the picture's body, is no
+// redirect and nothing of it is kept (the harness runs under LeakSanitizer).
+static void test_a_location_trailer_is_ignored(void) {
+    reset_server();
+    add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES, .trailer_location = "https://cdn.example/x"});
+    fetch("https://host/a");
+    CHECK(g_result.ok && g_rows_drawn == 4, "%s", g_result.message);
+    CHECK(g_opens == 1, "a trailer was followed");
 }
 
 // A redirect's body, read with its headers, isn't the picture's: the
@@ -1249,6 +1321,8 @@ int main(void) {
     test_scheme_check_ignores_case();
     test_https_redirects_are_followed();
     test_relative_redirects_are_followed();
+    test_each_request_names_its_host();
+    test_a_location_trailer_is_ignored();
     test_a_redirects_body_is_not_drawn();
     test_headers_that_dont_arrive_fail_the_download();
     test_unusable_redirects_are_refused();

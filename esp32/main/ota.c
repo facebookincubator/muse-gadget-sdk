@@ -502,6 +502,11 @@ static void stop_reason(const ota_ctx_t *ctx, char *msg, size_t cap, const char 
     }
 }
 
+#if CONFIG_HOMEHUB_OTA_BOOT
+static void boot_status(const ota_event_t *ev, void *user);
+static bool boot_claim_report(void);
+#endif
+
 // The download on a dedicated task (callers are often on the WS event-handler
 // or BLE-host thread, which must not block): ESP-IDF's HTTP client and OTA
 // writes. Reads the image's first bytes, checks them and the version, then
@@ -524,7 +529,7 @@ static void ota_task(void *arg) {
         .user_agent = user_agent,
         .timeout_ms = OTA_READ_TIMEOUT_MS,
         .keep_alive_enable = true,
-        .disable_auto_redirect = true,   // open_following_redirects
+        .disable_auto_redirect = true,   // https_open
         .buffer_size_tx = OTA_HTTP_TX_BUFFER_BYTES,
         .event_handler = ota_http_event_handler,
         .user_data = ctx,
@@ -668,6 +673,15 @@ static void ota_task(void *arg) {
     }
     err = esp_ota_end(update);   // the handle is spent either way
     writing = false;
+#if CONFIG_HOMEHUB_OTA_BOOT
+    // The OTA boot's own download claims its outcome before it switches the
+    // boot partition: once the boot's timeout has, nothing is installed.
+    if (err == ESP_OK && ctx->cb == boot_status && !boot_claim_report()) {
+        ota_verify_forget();
+        snprintf(msg, sizeof(msg), "the OTA boot timed out first");
+        goto done;
+    }
+#endif
     if (err == ESP_OK) err = esp_ota_set_boot_partition(target);
     if (err != ESP_OK) {
         ota_verify_forget();
@@ -698,9 +712,10 @@ done:
     vTaskDelete(NULL);
 }
 
-// A URL that isn't https://: refused at once, nothing downloaded.
+// A URL that isn't https://, or one ESP-IDF's client can't parse (it would
+// log it whole): refused at once, nothing downloaded.
 static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
-    if (!url || !*url || is_https(url)) return false;
+    if (!url || !*url || (is_https(url) && https_url_ok(url))) return false;
     char target[128];
     ota_url_for_log(url, target, sizeof(target));
     ESP_LOGW(TAG, "OTA refused: the URL isn't https://, from %s", target);
@@ -879,11 +894,13 @@ static bool restart_may_roll_back(void) {
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
                           void *user) {
     if (boot_record_is(OTA_BOOT_OUTCOME_MAGIC)) {
-        // The last OTA boot did not install. The same URL asked for again
+        // The last OTA boot did not install. The same update asked for again
         // gets that outcome once instead of restarting again, so repeating
-        // the request cannot keep the device restarting. Another URL is
-        // another update: the outcome isn't its own, and it runs.
-        bool same = url && strcmp(url, s_boot_record.url) == 0;
+        // the request cannot keep the device restarting: the same URL up to
+        // its query, which a product may sign afresh for each request.
+        // Another URL is another update: the outcome isn't its own, and it runs.
+        size_t n = url ? strcspn(url, "?#") : 0;
+        bool same = url && n == strcspn(s_boot_record.url, "?#") && strncmp(url, s_boot_record.url, n) == 0;
         char detail[OTA_BOOT_DETAIL_BYTES + 16];
         snprintf(detail, sizeof(detail), "after restart: %s", s_boot_record.detail);
         ota_result_t result = (ota_result_t)s_boot_record.result;
@@ -937,19 +954,29 @@ typedef struct {
     char detail[OTA_BOOT_DETAIL_BYTES];
 } ota_boot_wait_t;
 
-// Whoever reports the OTA boot's download first, its own report (boot_status)
-// or the boot's timeout, owns the waiter's state and the record; the other
-// touches neither (the waiter may have gone on).
+// Whichever comes first owns the OTA boot's outcome, the waiter's state and
+// the record: the download (before it switches the boot partition, ota_task,
+// or as it reports, boot_status) or the boot's timeout. The other touches
+// none of them, and a download that comes second installs nothing.
 enum { BOOT_CLAIM_NONE, BOOT_CLAIM_REPORT, BOOT_CLAIM_TIMEOUT };
 static int s_boot_claim;
 
-static bool boot_claim(int who) {
+static bool boot_claim_timeout(void) {
     int none = BOOT_CLAIM_NONE;
-    return __atomic_compare_exchange_n(&s_boot_claim, &none, who, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    return __atomic_compare_exchange_n(&s_boot_claim, &none, BOOT_CLAIM_TIMEOUT, false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_ACQUIRE);
+}
+
+// Taken now, or already the download's (before its switch).
+static bool boot_claim_report(void) {
+    int was = BOOT_CLAIM_NONE;
+    return __atomic_compare_exchange_n(&s_boot_claim, &was, BOOT_CLAIM_REPORT, false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_ACQUIRE)
+           || was == BOOT_CLAIM_REPORT;
 }
 
 static void boot_status(const ota_event_t *ev, void *user) {
-    if (!boot_claim(BOOT_CLAIM_REPORT)) return;   // after the timeout
+    if (!boot_claim_report()) return;   // after the timeout
     if (ev->result == OTA_RESULT_APPLIED) {
         // The OTA task reboots into the new image, which has nothing to
         // report; the waiter never wakes.
@@ -978,11 +1005,11 @@ void ota_boot_run(bool (*join_network)(void)) {
         ESP_LOGI(TAG, "OTA boot: running the OTA requested before the restart");
         ota_start(s_boot_record.url, s_boot_record.force, boot_status, &wait);   // copies the URL
         if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(OTA_BOOT_TIMEOUT_MS))) {
-            if (boot_claim(BOOT_CLAIM_TIMEOUT)) {
+            if (boot_claim_timeout()) {
                 snprintf(wait.detail, sizeof(wait.detail), "timed out");
             } else {
-                // Its report came at the deadline: it is filling `wait` in
-                // (or installed, and its task restarts the device).
+                // The download claimed it at the deadline: it is installing
+                // (its task restarts the device) or reporting into `wait`.
                 ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             }
         }

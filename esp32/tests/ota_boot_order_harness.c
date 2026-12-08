@@ -16,8 +16,9 @@
 
 // The boot from app_main() (main.c) through app_run() (app.c) to the OTA
 // boot's dispatch, against stubs that record each step: an OTA boot
-// (CONFIG_HOMEHUB_OTA_BOOT) recovers storage and joins Wi-Fi, and starts
-// no UI, audio or BLE before the update runs; a normal boot starts them all.
+// (CONFIG_HOMEHUB_OTA_BOOT) watches the SAFE key from its start, recovers
+// storage and joins Wi-Fi, and starts no UI, audio or BLE before the update
+// runs; a normal boot starts them all.
 // test_link_ota.py generates boot_under_test.inc from the two sources.
 
 #include <setjmp.h>
@@ -83,7 +84,8 @@ static void wifi_known_init(void) {}
 static void wifi_mgr_init(void) { step("wifi_mgr_init"); }
 static void identity_init(void) { step("identity_init"); }
 static void muse_glue_start(void) { step("muse_glue_start"); }              // the UI's boot task, apps, BLE companion
-static void muse_glue_storage_ready(void) { step("muse_glue_storage_ready"); }   // releases the UI's boot task
+static void muse_glue_start_ota_boot(void) { step("safe_key_watch"); }   // the SAFE key watch alone
+static void muse_glue_storage_ready(void) { step("muse_glue_storage_ready"); }
 static void mg_glue_start(void) { step("mg_glue_start"); }                  // musegadgets BLE
 static bool mg_glue_queue_forget(const char *why) { (void)why; return true; }
 static void button_safe_entry_watch(void) { step("button_safe_entry_watch"); }
@@ -143,7 +145,7 @@ int main(void) {
         if (!setjmp(ota_ran)) app_main();
         printf("%s: %s\n", mode, trace);
         static const char *const ui[] = {
-            "muse_glue_start", "muse_glue_storage_ready",
+            "muse_glue_start",
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             "mg_glue_start",
 #endif
@@ -151,6 +153,7 @@ int main(void) {
         if (ota) {
             size_t run = at("ota_boot_run");
             CHECK(run != (size_t)-1);
+            CHECK(at("safe_key_watch") < at("config_store_init"));   // the SAFE key's window is the boot's start
             CHECK(at("config_resume_owner_reset") < run && at("owner_data_resume") < run);
             CHECK(at("wifi_mgr_init") < run);
             for (size_t i = 0; i < sizeof(ui) / sizeof(ui[0]); i++) CHECK(at(ui[i]) > run);

@@ -164,8 +164,12 @@ void app_main(void) {
     muse_boot_mark("guard");
 #if CONFIG_MUSE_ENABLED
     /* The board's SAFE key watch first (muse_bootguard_entry_watch). An OTA
-     * boot starts none of it: no UI task, audio, apps or BLE. */
-    if (!app_ota_boot()) muse_glue_start();
+     * boot starts only that: no UI task, audio, apps or BLE. */
+    if (app_ota_boot()) {
+        muse_glue_start_ota_boot();
+    } else {
+        muse_glue_start();
+    }
 #else
     button_safe_entry_watch();   /* the Link button: the way into SAFE from the boot's start */
 #endif

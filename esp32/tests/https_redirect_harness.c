@@ -32,6 +32,7 @@ esp_err_t esp_http_client_close(esp_http_client_handle_t c) { (void)c; abort(); 
 esp_err_t esp_http_client_clear_response_buffer(esp_http_client_handle_t c) { (void)c; abort(); }
 esp_err_t esp_http_client_set_url(esp_http_client_handle_t c, const char *u) { (void)c, (void)u; abort(); }
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t c, char *u, int n) { (void)c, (void)u, (void)n; abort(); }
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *k, const char *v) { (void)c, (void)k, (void)v; abort(); }
 
 static int failures;
 
@@ -74,6 +75,9 @@ int main(void) {
     // A base without a path.
     expect("https://example.com", "fw.bin", "https://example.com/fw.bin");
     expect("https://example.com?x=1", "?y=2", "https://example.com?y=2");
+    // A reference with no path keeps the base's path as it is (5.2.2).
+    expect("https://a/b/../c?q", "?y", "https://a/b/../c?y");
+    expect("https://a/b/../c?q", "", "https://a/b/../c?q");
 
     // Never followed: another scheme (5.4.1's "g:h" and "http:g" among them),
     // no host, a host or port ESP-IDF can't parse, bytes that aren't
@@ -82,9 +86,30 @@ int main(void) {
         "g:h", "http:g", "http://a/g", "HTTP://a/g", "ftp://a/g", "javascript:x", "https:g", "https:/g",
         "https:///g", "//", "https://a:0/g", "https://a:65536/g", "https://a:/g", "https://a:8x/g",
         "https://a b/g", "https://[::1/g", "https://a%2fb/g", "/a b", "/a\tb", "/caf\xc3\xa9",
+        // Hosts ESP-IDF's strict parser refuses, logging the whole URL.
+        "//cdn_1.example/g?sig=1", "https://cdn_1.example/g", "https://a~b/g", "https://a@b@c/g",
     };
     for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) expect(base, refused[i], NULL);
     expect("http://a/b", "/g", NULL);   // the base must be https
+    expect("https://a b/c", "/g", NULL);   // and printable
+
+    // A URL a download is given: the same grammar.
+    static const struct {
+        const char *url;
+        int ok;
+    } given[] = {
+        {"https://example.com/fw.bin?sig=1#x", 1}, {"HTTPS://example.com:8443/fw.bin", 1},
+        {"https://user:pw@[2001:db8::1]/fw.bin", 1}, {"https://example.com", 1},
+        {"http://example.com/fw.bin", 0}, {"https:/example.com/fw.bin", 0}, {"https://ex_ample.com/fw.bin", 0},
+        {"https://example.com:99999/fw.bin", 0}, {"https://example.com/a b", 0}, {"example.com/fw.bin", 0},
+        {"", 0},
+    };
+    for (size_t i = 0; i < sizeof(given) / sizeof(given[0]); i++) {
+        if (https_url_ok(given[i].url) != given[i].ok) {
+            printf("FAIL https_url_ok(\"%s\") != %d\n", given[i].url, given[i].ok);
+            failures++;
+        }
+    }
     char *huge = malloc(HTTPS_REDIRECT_MAX_URL + 2);
     memset(huge, 'x', HTTPS_REDIRECT_MAX_URL + 1);
     huge[0] = '/';

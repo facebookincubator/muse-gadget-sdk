@@ -111,8 +111,10 @@ static size_t remove_dot_segments(char *in, size_t len, char *out) {
     return o;
 }
 
-// An authority ESP-IDF's URL parser takes: [userinfo@]host[:port], the host a
-// name or a bracketed IPv6 address, the port at most 65535.
+// An authority ESP-IDF's URL parser (its strict http_parser) takes, so
+// esp_http_client_set_url() never refuses one, which logs the whole URL:
+// [userinfo@]host[:port], the host a name of letters, digits, '.' and '-' or
+// a bracketed IPv6 address, the port 1 to 65535.
 static bool authority_ok(const char *a, size_t n) {
     size_t at = n;
     for (size_t i = 0; i < n; i++) {
@@ -133,7 +135,7 @@ static bool authority_ok(const char *a, size_t n) {
         if (host == 1 || host >= n || a[host] != ']') return false;
         host++;
     } else {
-        while (host < n && (is_alpha(a[host]) || is_digit(a[host]) || strchr("-_.", a[host]))) host++;
+        while (host < n && (is_alpha(a[host]) || is_digit(a[host]) || a[host] == '-' || a[host] == '.')) host++;
         if (host == 0) return false;
     }
     if (host == n) return true;
@@ -151,14 +153,18 @@ static char *append(char *p, const char *s, size_t n) {
     return p + n;
 }
 
-char *https_redirect_resolve(const char *base, const char *location) {
-    if (!base || !location) return NULL;
-    size_t loc_len = strlen(location);
-    if (loc_len > HTTPS_REDIRECT_MAX_URL) return NULL;
-    // Printable ASCII only: no spaces, controls or bytes ESP-IDF's parser refuses.
-    for (size_t i = 0; i < loc_len; i++) {
-        if (location[i] < 0x21 || location[i] > 0x7e) return NULL;
+// Printable ASCII only, at most HTTPS_REDIRECT_MAX_URL: no spaces, controls
+// or bytes ESP-IDF's parser refuses.
+static bool printable(const char *s) {
+    size_t n = 0;
+    for (; s[n]; n++) {
+        if (n == HTTPS_REDIRECT_MAX_URL || s[n] < 0x21 || s[n] > 0x7e) return false;
     }
+    return true;
+}
+
+char *https_redirect_resolve(const char *base, const char *location) {
+    if (!base || !location || !printable(base) || !printable(location)) return NULL;
     uri_t b, r;
     split(base, &b);
     split(location, &r);
@@ -173,19 +179,19 @@ char *https_redirect_resolve(const char *base, const char *location) {
     char *merged = malloc(merged_cap), *path = malloc(merged_cap);
     char *resolved = NULL;
     if (!merged || !path) goto done;
-    size_t merged_len = 0;
-    if (r.has_scheme || r.has_auth) {
-        if (!r.has_auth) goto done;   // "https:path" names no host
-        auth = r.auth, auth_len = r.auth_len;
-        merged_len = r.path_len;
-        memcpy(merged, r.path, r.path_len);
-        query = r.query, query_len = r.query_len, has_query = r.has_query;
-    } else if (r.path_len == 0) {
-        merged_len = b.path_len;
-        memcpy(merged, b.path, b.path_len);
+    size_t path_len;
+    if (!r.has_scheme && !r.has_auth && r.path_len == 0) {
+        // The base's path as it is (section 5.2.2: no dot segments removed),
+        // and its query unless the reference has one.
+        memcpy(path, b.path, b.path_len);
+        path_len = b.path_len;
         if (r.has_query) query = r.query, query_len = r.query_len, has_query = true;
     } else {
-        if (r.path[0] != '/') {
+        size_t merged_len = 0;
+        if (r.has_scheme || r.has_auth) {
+            if (!r.has_auth) goto done;   // "https:path" names no host
+            auth = r.auth, auth_len = r.auth_len;
+        } else if (r.path[0] != '/') {
             // Merge (section 5.2.3): the base's path up to its last '/', or "/".
             if (b.path_len == 0) {
                 merged[merged_len++] = '/';
@@ -199,8 +205,8 @@ char *https_redirect_resolve(const char *base, const char *location) {
         memcpy(merged + merged_len, r.path, r.path_len);
         merged_len += r.path_len;
         query = r.query, query_len = r.query_len, has_query = r.has_query;
+        path_len = remove_dot_segments(merged, merged_len, path);
     }
-    size_t path_len = remove_dot_segments(merged, merged_len, path);
     if (!authority_ok(auth, auth_len)) goto done;
     size_t len = 8 + auth_len + path_len + (has_query ? 1 + query_len : 0);
     if (len > HTTPS_REDIRECT_MAX_URL) goto done;
@@ -221,15 +227,26 @@ done:
     return resolved;
 }
 
+bool https_url_ok(const char *url) {
+    char *same = https_redirect_resolve(url, "");
+    bool ok = same != NULL;
+    free(same);
+    return ok;
+}
+
 void https_open_on_header(https_open_t *o, const char *key, const char *value) {
-    if (!o || !key || strcasecmp(key, "Location") != 0) return;
+    // Only a response's headers while https_open() reads them: not a trailer
+    // that comes with the body after it has returned.
+    if (!o || !o->reading_headers || !key || strcasecmp(key, "Location") != 0) return;
     if (o->location || o->location_refused) {
         free(o->location);
         o->location = NULL;
         o->location_refused = true;
         return;
     }
-    o->location = value && strlen(value) <= HTTPS_REDIRECT_MAX_URL ? strdup(value) : NULL;
+    size_t n = value ? strlen(value) : 0;
+    while (n && (value[n - 1] == ' ' || value[n - 1] == '\t')) n--;   // trailing whitespace isn't the field's
+    o->location = value && n <= HTTPS_REDIRECT_MAX_URL ? strndup(value, n) : NULL;
     o->location_refused = !o->location;
 }
 
@@ -238,6 +255,25 @@ void https_open_on_header(https_open_t *o, const char *key, const char *value) {
 static bool request_is_https(esp_http_client_handle_t client) {
     char url[16];
     return esp_http_client_get_url(client, url, sizeof(url)) == ESP_OK && strncasecmp(url, "https://", 8) == 0;
+}
+
+// ESP-IDF's set_url() rewrites Host only when the host changes, and then
+// without the port: name the URL's host and port as its init does (the port
+// left out at 80 and 443).
+static esp_err_t set_host_header(esp_http_client_handle_t client, const char *url) {
+    const char *auth = url + 8;   // after "https://", which the resolver wrote
+    const char *end = auth + strcspn(auth, "/?#"), *host = auth;
+    for (const char *c = auth; c < end; c++) {
+        if (*c == '@') host = c + 1;   // userinfo isn't the host's
+    }
+    const char *v6 = memchr(host, ']', (size_t)(end - host));   // past an IPv6 address's own colons
+    const char *colon = memchr(v6 ? v6 : host, ':', (size_t)(end - (v6 ? v6 : host)));
+    long port = colon ? strtol(colon + 1, NULL, 10) : 443;
+    char *name = strndup(host, (size_t)((colon && (port == 80 || port == 443) ? colon : end) - host));
+    if (!name) return ESP_ERR_NO_MEM;
+    esp_err_t err = esp_http_client_set_header(client, "Host", name);
+    free(name);
+    return err;
 }
 
 static void forget_location(https_open_t *o) {
@@ -255,6 +291,7 @@ https_open_result_t https_open(https_open_t *o, int *status, esp_err_t *err) {
         return HTTPS_OPEN_FAILED;
     }
     https_open_result_t result;
+    o->reading_headers = true;
     for (int hops = 0;; hops++) {
         forget_location(o);   // each response's own
         if (o->before_open && !o->before_open(o->user)) {
@@ -293,6 +330,7 @@ https_open_result_t https_open(https_open_t *o, int *status, esp_err_t *err) {
         free(current);
         current = next;
         *err = esp_http_client_set_url(o->client, current);
+        if (*err == ESP_OK) *err = set_host_header(o->client, current);
         if (*err != ESP_OK) {
             result = HTTPS_OPEN_FAILED;
             break;
@@ -302,6 +340,7 @@ https_open_result_t https_open(https_open_t *o, int *status, esp_err_t *err) {
             break;
         }
     }
+    o->reading_headers = false;
     forget_location(o);
     free(current);
     return result;

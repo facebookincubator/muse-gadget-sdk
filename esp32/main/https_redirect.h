@@ -48,7 +48,9 @@ typedef struct {
     int max_redirects;
     bool (*before_open)(void *user);   // before each request; false stops (a deadline)
     void *user;
-    // The response's Location, kept by https_open_on_header().
+    // The response's Location, kept by https_open_on_header() while
+    // https_open() reads headers.
+    bool reading_headers;
     char *location;
     bool location_refused;   // more than one (ESP-IDF joins them), or too long
 } https_open_t;
@@ -62,5 +64,9 @@ https_open_result_t https_open(https_open_t *o, int *status, esp_err_t *err);
 
 // `location` resolved against `base` (an https URL) without its fragment:
 // a new string the caller frees, or NULL unless it is an https URL with a
-// host, at most HTTPS_REDIRECT_MAX_URL long.
+// host that ESP-IDF's URL parser takes, at most HTTPS_REDIRECT_MAX_URL long.
 char *https_redirect_resolve(const char *base, const char *location);
+
+// Whether `url` is such an https URL: a download checks the URL it's given
+// before ESP-IDF's client parses it (a URL it refuses, it logs whole).
+bool https_url_ok(const char *url);

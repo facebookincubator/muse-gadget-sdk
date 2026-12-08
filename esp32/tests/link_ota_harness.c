@@ -313,6 +313,11 @@ esp_err_t esp_http_client_set_url(esp_http_client_handle_t c, const char *url) {
     snprintf(c->url, sizeof(c->url), "%s", url);
     return ESP_OK;
 }
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *key, const char *value) {
+    (void)c;
+    assert(strcasecmp(key, "Host") == 0 && value && *value);
+    return ESP_OK;
+}
 /* ESP-IDF v6.0.3's: on an https origin only an absolute https:// Location
  * (a relative one is refused too), else a refusal that logs it. */
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
@@ -563,6 +568,8 @@ static void check_https_only(void) {
         "http://user:pw@ota.example.com:8080/fw/update.bin?sig=secret-token-value#frag",
         "HTTP://example.com/update.bin", "ftp://example.com/update.bin", "example.com/update.bin",
         "https:/example.com/update.bin",
+        /* https, but not a URL ESP-IDF's client parses (it would log it whole). */
+        "https://ota_host.example.com/update.bin?X-Amz-Signature=secret-token-value",
     };
     for (unsigned i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) {
         assert(run(plain[i], false) == OTA_RESULT_REFUSED);
@@ -886,6 +893,14 @@ static void ota_boot_fails(void) {
     assert(!pending_task && reboots == 0 && opens == 0);
     /* Reported once; the request after it restarts again. */
     request_restart(false);
+    /* The same update re-signed (the URL's query only differs) still gets
+     * the outcome: a product may sign each request afresh. */
+    ota_boot_run(join_fails);
+    reset_counts();
+    ota_start_or_restart(URL "?X-Amz-Signature=fresh", false, on_result, &callbacks);
+    assert(callbacks == 1 && last_result == OTA_RESULT_FAILED && reboots == 0);
+    assert(strcmp(last_detail, "after restart: wifi did not connect") == 0);
+    request_restart(false);
     /* Without Wi-Fi, the outcome is kept without a download. */
     ota_boot_run(join_fails);
     assert(opens == 0 && reboots == 1);
@@ -895,11 +910,11 @@ static void ota_boot_fails(void) {
     assert(strcmp(last_detail, "after restart: wifi did not connect") == 0);
     finish_result = ESP_OK;
     /* A download that never reports does not keep the device in the OTA
-     * boot. When it does report after the boot gave up, the report changes
-     * nothing: the outcome is still the timeout, whether the late download
-     * installed or failed, and the waiter, gone on, isn't woken. */
-    for (int installs = 1; installs >= 0; installs--) {
-        finish_result = installs ? ESP_OK : ESP_FAIL;
+     * boot. One that finishes after the boot gave up installs nothing, even
+     * a good image, and its report changes nothing: the outcome is still the
+     * timeout, and the waiter, gone on, isn't woken. */
+    for (int good = 1; good >= 0; good--) {
+        finish_result = good ? ESP_OK : ESP_FAIL;
         request_restart(false);
         serve_image((answer_t){ .status = 200 });
         notify_times_out = true;
@@ -907,7 +922,7 @@ static void ota_boot_fails(void) {
         notify_times_out = false;
         assert(reboots == 1 && opens == 0);
         run_pending_task();   /* the download, late */
-        assert(opens == 1 && boots == installs && notified == 0);
+        assert(opens == 1 && finishes == 1 && boots == 0 && notified == 0 && record[0] == '\0');
         reset_counts();
         ota_start_or_restart(URL, false, on_result, &callbacks);
         assert(last_result == OTA_RESULT_FAILED);

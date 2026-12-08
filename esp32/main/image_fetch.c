@@ -31,7 +31,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -992,10 +991,12 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         *code = "unsupported";
         *message = "no network on a BLE-only gadget: draw_file takes a file from the VM";
         return false;
-    } else if (strncasecmp(target, "https://", 8) != 0) {
+#if IMAGE_FETCH_HTTP
+    } else if (!https_url_ok(target)) {   // or one ESP-IDF's client can't parse: it would log it whole
         *code = "invalid_params";
         *message = "url must be https://";
         return false;
+#endif
     }
     if (row < MIN_ROW || row >= height) {
         *code = "invalid_params";

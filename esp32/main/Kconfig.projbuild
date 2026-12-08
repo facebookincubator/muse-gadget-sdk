@@ -167,11 +167,11 @@ menu "ESP32 Device SDK"
         help
             A product's remote update command (app_start_remote_ota) keeps
             the request in retained RAM, replies "restarting" and restarts,
-            and the next boot runs the update before the control session, BLE
-            or the tunnel take any memory (ota.h). An update that does not
-            install is reported by the next request. BLE setup updates, and
-            an image still pending verification, run in the session as
-            before.
+            and the next boot runs the update before the UI, audio, BLE, the
+            control session or the tunnel take any memory (ota.h). An update
+            that does not install is reported by the next request for the
+            same URL. BLE setup updates, and an image still pending
+            verification, run in the session as before.
 
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
