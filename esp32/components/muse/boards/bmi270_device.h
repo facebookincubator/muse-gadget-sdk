@@ -47,6 +47,10 @@ typedef struct {
  */
 bool bmi270_device_register(const bmi270_device_cfg_t *cfg);
 
+/* A new screen frame, in the config's terms, for a board that turns its
+ * screen at boot: before an app opens a device. False on a bad map. */
+bool bmi270_device_set_frame(const uint8_t axis[3], const int8_t sign[3]);
+
 #ifdef __cplusplus
 }
 #endif

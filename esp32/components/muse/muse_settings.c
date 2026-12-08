@@ -48,6 +48,7 @@ static struct {
     uint16_t sleep_s;
     bool sleep_charged;   /* Display > Sleep when charged: true = Always (the default), false = Never */
     uint8_t talk;       /* muse_talk_mode_t */
+    uint8_t rotation;   /* Display > Rotation: clockwise quarter turns */
     bool haptics;       /* the motor's buzz at the talk threshold */
     bool developer;     /* Developer mode: off by default */
     uint8_t text_size;
@@ -221,6 +222,8 @@ esp_err_t muse_settings_init(void)
         s.sleep_charged = b != 0;
     }
     load_u8("talk", &s.talk);
+    load_u8("rotation", &s.rotation);
+    s.rotation &= 3;
     if (s.talk > MUSE_TALK_BUTTON) {
         s.talk = MUSE_TALK_BUTTON;
     }
@@ -342,6 +345,13 @@ int muse_settings_sleep_s(void) { return s.sleep_s; }
 bool muse_settings_sleep_when_charged(void) { return s.sleep_charged; }
 muse_talk_mode_t muse_settings_talk_mode(void) { return (muse_talk_mode_t)s.talk; }
 bool muse_settings_haptics(void) { return s.haptics; }
+int muse_settings_rotation(void) { return s.rotation; }
+
+void muse_settings_set_rotation(int quarter_turns)
+{
+    s.rotation = (uint8_t)(quarter_turns & 3);
+    save_u8("rotation", s.rotation);
+}
 
 void muse_settings_set_talk_mode(muse_talk_mode_t mode)
 {

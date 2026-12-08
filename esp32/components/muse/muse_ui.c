@@ -4344,6 +4344,9 @@ esp_err_t muse_ui_start(void)
         return ESP_FAIL;
     }
 
+    if (muse_board->set_rotation) {
+        muse_board->set_rotation(muse_settings_rotation());
+    }
     s_image_mutex = xSemaphoreCreateMutex();
     muse_board->display_lock(-1);
     /* Until someone picks a Text size, replies keep the size they had before

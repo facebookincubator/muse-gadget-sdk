@@ -202,6 +202,13 @@ int main(int argc,char **argv) {
     assert(s.loaded && !aps && enabled[BMI2_ACCEL] && !enabled[BMI2_GYRO] && !enabled[BMI2_STEP_COUNTER]);
     sample(clock_us); float a[3]; assert(imu_read(&s_devs[DEV_ACCEL],a)==3);
     assert(a[0]==2 && a[1]==-1 && a[2]==3);
+    /* A screen turned at boot hands over a new frame; a bad map is refused. */
+    assert(!bmi270_device_set_frame((const uint8_t[3]){3,0,2},(const int8_t[3]){1,1,1}));
+    assert(!bmi270_device_set_frame((const uint8_t[3]){0,1,2},(const int8_t[3]){1,0,1}));
+    assert(bmi270_device_set_frame((const uint8_t[3]){0,1,2},(const int8_t[3]){-1,1,1}));
+    clock_us+=10000; sample(clock_us); assert(imu_read(&s_devs[DEV_ACCEL],a)==3);
+    assert(a[0]==-1 && a[1]==2 && a[2]==3);
+    assert(bmi270_device_set_frame(cfg.axis,cfg.sign));
     assert(!imu_start(&s_devs[DEV_STEPS],1)); apply(&s.want); assert(enabled[BMI2_STEP_COUNTER]);
     read_steps(clock_us); float v; assert(imu_read(&s_devs[DEV_STEPS],&v)==1 && v==0);
     step_count+=3; read_steps(clock_us); assert(imu_read(&s_devs[DEV_STEPS],&v)==1 && v==3);
