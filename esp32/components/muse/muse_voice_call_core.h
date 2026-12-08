@@ -283,7 +283,10 @@ bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us);
  *    continuation whose audio came before its alias turn: it was that older
  *    work's), flushing it, and blocks new ids, which go stale, until a
  *    turn_started names the current item again. input_suppressed for the
- *    current item leaves none.
+ *    current item leaves none; when that item is the latest hold's own, the
+ *    hold's input was dropped unanswered (side speech, or committed input a
+ *    dead provider session held), and muse_vc_reply_gate_take_dropped says so
+ *    once, so the caller can be asked to say it again.
  *  - Audio without a response_id, and any new id with no current item, is
  *    dropped. A press that heard no speech so plays nothing until a later one
  *    does; there's no timer.
@@ -335,6 +338,7 @@ typedef struct {
     bool hold_full;                            /* more than fit: adopt nothing */
     char hold_last[MUSE_VC_TURN_ID_MAX];       /* the newest of them */
     bool reply_played;                         /* the current turn's reply played audio */
+    bool dropped;                              /* the latest hold's item was suppressed: cue once */
 } muse_vc_reply_gate_t;
 
 /* A new call: forgets every id. */
@@ -357,6 +361,11 @@ void muse_vc_reply_gate_overflow(muse_vc_reply_gate_t *g);
 bool muse_vc_reply_gate_captions(const muse_vc_reply_gate_t *g);
 /* MUSE_VC_GATE_FLUSH_* bits raised since the last call, cleared. */
 uint8_t muse_vc_reply_gate_take_flush(muse_vc_reply_gate_t *g);
+/* True once after input_suppressed named the latest hold's current item:
+ * Muse dropped what the caller said and won't answer it. Cleared by the call
+ * and by a press; a suppression of an older or unknown item, or a repeat,
+ * doesn't raise it. */
+bool muse_vc_reply_gate_take_dropped(muse_vc_reply_gate_t *g);
 /* The current reply's response.created id while it's open (no response.done
  * yet), else NULL: what a press may send response.cancel for. */
 const char *muse_vc_reply_gate_open_response(const muse_vc_reply_gate_t *g);

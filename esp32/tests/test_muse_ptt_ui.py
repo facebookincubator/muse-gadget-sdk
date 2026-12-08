@@ -391,6 +391,15 @@ class StopWatchPTT(unittest.TestCase):
     def test_consumer_plays_three_seconds_before_delayed_stop_ended_event(self):
         self.run_case('voice', 141)
 
+    def test_ptt_call_asks_again_when_muse_drops_the_input(self):
+        self.run_case('voice', 29)
+
+    def test_ptt_call_new_press_clears_the_ask_again_caption(self):
+        self.run_case('voice', 52)
+
+    def test_ptt_call_asks_again_mid_hold(self):
+        self.run_case('voice', 53)
+
     def test_hands_free_transcript_starts_speaking_before_audio(self):
         self.run_case('voice', 49)
 
