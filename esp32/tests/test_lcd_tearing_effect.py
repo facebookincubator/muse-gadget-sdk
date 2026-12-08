@@ -99,5 +99,75 @@ class TearingEffectTest(unittest.TestCase):
         self.assertTrue(self.meets(PERIOD + 4000, 2000, 100, 200))
 
 
+RULE_HARNESS = r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+static int s_rows = 466;
+static const char *s_te_glass = "host";
+static int64_t s_now, s_fall;
+static int64_t esp_timer_get_time(void) { return s_now; }
+static void wait_until_us(int64_t t) { if (t > s_now) s_now = t; }
+static bool te_now(int64_t *fall, int64_t *p, int64_t *scan) { *fall = s_fall; *p = 16800; *scan = 16200; return true; }
+%s
+%s
+%s
+int main(int argc, char **argv)
+{
+    /* y n w px now fall; then each actual write time to check */
+    int y = atoi(argv[1]), n = atoi(argv[2]);
+    int64_t w = atoll(argv[3]), px = atoll(argv[4]);
+    s_now = atoll(argv[5]), s_fall = atoll(argv[6]);
+    bool ok = start_behind(y, n, w, px);
+    int meets = 0;
+    for (int i = 7; i < argc; i++) meets += te_meets(s_now, atoll(argv[i]), y, y + n, s_fall, 16800, 16200);
+    printf("%%d %%lld %%d\n", ok, (long long)s_now, meets);
+    return 0;
+}
+'''
+
+
+class StartBehindTest(unittest.TestCase):
+    """A board with a measured phase (the StopWatch's CO5300, its OLED_TE on G38): each LVGL band starts behind the
+    scan at its own first row, and its write meets no scan for any write time from the wire's own pace to its
+    estimate +15 %, wherever in the period the band comes."""
+
+    @classmethod
+    def setUpClass(cls):
+        src = SOURCE.read_text()
+        defines = "\n".join(re.findall(r"^#define (?:TE_BEHIND_MIN_US|TE_MARGIN_US|TE_NEXT_GAP_US|LCD_WIRE_FLOOR_NS_PX) .*$",
+                                       src, re.M))
+        body = RULE_HARNESS % (defines, function(src, "te_meets"), function(src, "start_behind"))
+        cls.tmp = tempfile.TemporaryDirectory()
+        c = Path(cls.tmp.name, "rule.c")
+        c.write_text(body)
+        cls.exe = Path(cls.tmp.name, "rule")
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", "-o", str(cls.exe), str(c)],
+                       check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_every_band_clear_of_the_scan_wherever_it_comes(self):
+        fall = 1000000
+        for y, n in ((0, 118), (118, 118), (236, 118), (354, 112)):
+            px = 466 * n
+            w = 5500 * n // 118
+            writes = [px * 50 // 1000, w * 85 // 100, w, w * 115 // 100]
+            for now in range(fall, fall + 16800, 400):
+                out = subprocess.run([str(self.exe), str(y), str(n), str(w), str(px), str(now), str(fall)] +
+                                     [str(x) for x in writes], capture_output=True, text=True, check=True).stdout
+                ok, start, meets = (int(v) for v in out.split())
+                self.assertEqual((ok, meets), (1, 0), (y, n, now, start))
+
+    def test_the_stopwatch_wires_its_tearing_line(self):
+        board = (ROOT / "components/muse/boards/board_m5stack_stopwatch.c").read_text()
+        self.assertIn("#define LCD_TE GPIO_NUM_38", board)
+        self.assertIn("{ 0x35, (uint8_t[]){ 0x00 }, 1, 0 },", board)
+        self.assertLess(board.index("muse_lcd_bands_set_te_phase(300,"), board.index("muse_lcd_bands_set_te(LCD_TE);"))
+
+
 if __name__ == "__main__":
     unittest.main()
