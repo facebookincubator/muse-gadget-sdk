@@ -25,11 +25,6 @@ void mg_glue_start(void);
 // Link setup stored or erased the token proof key ("mg_proof_k").
 void mg_glue_setup_changed(void);
 
-// A factory reset (setup reset): the musegadgets settings kept on the device
-// (audio_codec 7, capture rate 13 and bitrate 14, the buzz, the queue) go
-// back to their defaults at the restart that follows.
-void mg_glue_settings_reset(void);
-
 // The pairing changed hands (a setup reset, a new setup's commit): the
 // offline clips go with it. true once none are left (mg_ble_queue_forget).
 bool mg_glue_queue_forget(const char *why);

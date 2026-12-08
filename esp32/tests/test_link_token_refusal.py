@@ -89,6 +89,7 @@ FUNCTIONS = (
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
     "static bool boot_forget_owner(",
+    "static void boot_finish_late(",
     "static void on_unpair(",
     "static bool reset_setup_checked(",
     "static bool reset_setup_from_control(",

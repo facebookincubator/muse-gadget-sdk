@@ -166,12 +166,12 @@ the same `--run-as` account and reads the same SDK token:
 ```sh
 sudo PYTHONPATH=linux/examples \
   MUSEGADGET_GUARD_POLICY=/path/policy.json \
-  MUSEGADGET_GUARD_LEDGER=/var/lib/musegadget/guard-ledger.jsonl \
+  MUSEGADGET_GUARD_LEDGER=/var/lib/musegadget-guard/ledger.jsonl \
   /opt/musegadget/venv/bin/python -m command_guard.service run --run-as pi
 ```
 
 Both environment paths are optional (defaults: the `policy.json` next to the
-package, and `/var/lib/musegadget/guard-ledger.jsonl`). To use the guard
+package, and `/var/lib/musegadget-guard/ledger.jsonl`). To use the guard
 from your own code:
 
 ```python
@@ -187,7 +187,9 @@ await service.run()
 ## The ledger
 
 Every decision is appended to a JSONL ledger (default
-`/var/lib/musegadget/guard-ledger.jsonl`). Each row records the command, a
+`/var/lib/musegadget-guard/ledger.jsonl`, outside the client's state directory,
+which unpairing clears; a `guard-ledger.jsonl` an earlier version left there
+stays). Each row records the command, a
 *summary* of its parameters, both layers' outcomes, the final decision and
 the reason — plus a hash chain: `hash = sha256(prev_hash + canonical row)`,
 so editing any earlier row breaks every later hash.
@@ -205,7 +207,7 @@ are masked.
 Verify a ledger:
 
 ```sh
-PYTHONPATH=linux/examples python3 -m command_guard.ledger verify /var/lib/musegadget/guard-ledger.jsonl
+PYTHONPATH=linux/examples python3 -m command_guard.ledger verify /var/lib/musegadget-guard/ledger.jsonl
 # PASS: ok: 12 row(s), chain intact   /   FAIL: line 4: hash mismatch (row was modified)
 ```
 

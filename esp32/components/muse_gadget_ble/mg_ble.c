@@ -2221,19 +2221,6 @@ static void load_settings(mg_settings_t *s)
     nvs_close(h);
 }
 
-void mg_ble_settings_reset(void)
-{
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    esp_err_t err = nvs_erase_key(h, NVS_SETTINGS);
-    if ((err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK) {
-        ESP_LOGI(TAG, "settings back to defaults (factory reset)");
-    }
-    nvs_close(h);
-}
-
 static void save_settings(const mg_settings_t *s)
 {
     uint8_t b[12] = {

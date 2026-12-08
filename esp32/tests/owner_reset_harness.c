@@ -45,10 +45,11 @@ static const char *const credentials[] = {
     // A gadget's: its token proof key and the pair's expiry, and copies a
     // re-provisioning journal left without its marker (the binding's too).
     "mg_proof_k", "tok_exp", "rp_at", "rp_dk", "rp_bvk",
+    // A gadget's token-only setup's mark that it skipped Wi-Fi: the setup's, so it goes in both scopes.
+    "setup_wifi",
 };
 static const char *const wifi_keys[] = {
     "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden", "wifi_proxy",
-    "setup_wifi",   // a gadget's token-only setup: it goes with the Wi-Fi
 };
 static const char *const binding_keys[] = {
     "dev_key", "dev_key_id", "bound_vm_id", "bound_vm_kind",

@@ -295,8 +295,8 @@ static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) {
 static void vTaskDelay(TickType_t t) { (void)t; }
 #define MUSE_RESTART_SETUP 0
 #define SETUP_RESTART_DELAY_MS 500
-static void stack_monitor_record(void *m) { (void)m; }
-static void muse_restart_soon_after(int why, int ms) { (void)why; (void)ms; ev("restart"); }   /* the restart task */
+/* The restart task, after an owner change's last sweep (owner_data.h). */
+static void __attribute__((unused)) restart_after_setup_reset(void) { ev("restart"); }
 #endif
 
 @FUNCTIONS@

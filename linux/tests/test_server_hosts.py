@@ -241,6 +241,8 @@ def run_service(monkeypatch, pairing: dict) -> dict:
     monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
     monkeypatch.setattr(service_module.config, "load_json", lambda name, *args: dict(pairing))
     monkeypatch.setattr(service_module.config, "save_json", lambda *args: None)
+    import tempfile
+    monkeypatch.setenv(config.STATE_DIR_ENV, tempfile.mkdtemp())   # the pairing lock's file (config.owner_lock)
 
     def fetch(token, root):
         seen["fetch"].append(root)

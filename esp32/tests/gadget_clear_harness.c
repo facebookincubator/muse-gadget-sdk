@@ -119,7 +119,6 @@ static bool reset_setup_with_gate_held(const char *source, setup_reset_scope_t s
     return s_erase_ok;
 }
 #endif
-static void mg_glue_settings_reset(void) {}
 
 // The device session: the answer is owed from when it's given until it's out.
 static void mg_ble_proof_clear_done(bool erased) {
@@ -132,6 +131,7 @@ static bool mg_ble_proof_clear_owed(void) {
 }
 
 static void stack_monitor_record(stack_monitor_t *state) { (void)state; }
+static void owner_data_sweep_at_restart(void) {}   /* main/owner_data.c: arms the restart's last sweep */
 static void muse_restart_soon_after(muse_restart_why_t why, uint32_t delay_ms) {
     (void)why;
     (void)delay_ms;

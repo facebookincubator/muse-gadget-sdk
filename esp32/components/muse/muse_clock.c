@@ -26,7 +26,7 @@
 
 static const char *TAG = "muse_clock";
 
-#define NVS_NS MUSE_CLOCK_NS   /* muse_owner_keys.h: an owner change erases the offset */
+#define NVS_NS MUSE_CLOCK_NS   /* muse_owner_keys.h */
 #define SYNCED_MAGIC 0x434C4B53u   /* "CLKS" */
 
 /* Survives a software restart, as the system time does. */
@@ -94,15 +94,6 @@ void muse_clock_set(int64_t unix_ms, bool has_offset, int16_t offset_min, bool h
     }
     ESP_LOGI(TAG, "set from the phone%s: UTC offset %+d min, %s clock%s", first ? " (first since power-on)" : "",
              off, fl & 1 ? "24-hour" : "12-hour", store ? "" : " (not stored: no token proof)");
-}
-
-void muse_clock_forget_owner(void)
-{
-    load();
-    portENTER_CRITICAL(&s_mux);
-    s_offset = 0;
-    s_saved_offset = 0;   /* what NVS holds once its record is erased: the next owner's offset is stored, any value */
-    portEXIT_CRITICAL(&s_mux);
 }
 
 void muse_clock_get(int64_t *unix_ms, int16_t *offset_min, uint8_t *flags)

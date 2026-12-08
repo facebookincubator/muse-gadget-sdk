@@ -40,6 +40,10 @@ class ResetsForgetPairings(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = (ROOT / "main" / "app.c").read_text()
 
+    def test_the_helper_forgets_the_bonds_and_ends_muses_session(self) -> None:
+        body = _function_body(self.app, "static void forget_owner_links(")
+        self.assertIn("bool bonds = ble_server_forget_bonds();", body)
+        self.assertRegex(body, r"#if CONFIG_MUSE_ENABLED\s*muse_settings_forget_owner\(\);")
 
     def test_the_shared_reset_calls_it_after_the_verified_erase(self) -> None:
         reset = _function_body(self.app, "static bool reset_setup_with_gate_held(")
@@ -57,7 +61,7 @@ class ResetsForgetPairings(unittest.TestCase):
                         unpair.index("if (!forget_owner_links())"))
         self.assertLess(unpair.index("args->setup_credentials_cleared = true;"), unpair.index("if (!forget_owner_links())"))
 
-    def test_the_muse_settings_go_back_to_their_defaults(self) -> None:
+    def test_after_an_owner_change_the_muse_settings_boot_at_their_defaults(self) -> None:
         muse = ROOT / "components" / "muse"
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)

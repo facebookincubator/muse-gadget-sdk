@@ -160,12 +160,16 @@ static bool config_unpair(void) {
     complete = false;
     return true;
 }
-static bool owner_data_forget(const char *why) { (void)why; return true; }   /* test_owner_data.py */
+static bool owner_data_forget(const char *why, bool forget_wifi) {   /* test_owner_data.py */
+    (void)why; (void)forget_wifi;
+    return true;
+}
 /* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal.py). */
 static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
-    (void)forget_wifi;
-    return owner_data_forget(why) && erase_pairing();
+    return owner_data_forget(why, forget_wifi) && erase_pairing();
 }
+/* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
+static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 typedef enum {
     SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY,
 } setup_reset_scope_t;

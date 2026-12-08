@@ -353,23 +353,26 @@ static bool files_close, restart_owed;
 static bool owner_change_forget(const char *why, bool keep_phone) {
     (void)why;
     owner_forgets++;
+    restart_owed = true;
     owner_forget_kept_phone = keep_phone;
     restart_owed = restart_owed || files_close;
     return !owner_forget_fails;
 }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
 static int owner_wipes;
-static bool owner_data_forget(const char *why) { (void)why; owner_wipes++; return true; }
+static bool owner_data_forget(const char *why, bool forget_wifi) { (void)why; (void)forget_wifi; owner_wipes++; return true; }
 /* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
  * then the pairing's erase. */
 static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
     (void)forget_wifi;
-    return owner_data_forget(why) && erase_pairing();
+    return owner_data_forget(why, forget_wifi) && erase_pairing();
 }
-/* An owner change that closed the avatar's files until the next boot (owner_data.h): the gadget restarts. */
+/* An owner change (owner_data.h): the gadget restarts before a new owner uses it. */
 static int restarts, restart_events;
 static bool owner_data_restart_owed(void) { return restart_owed; }
 static void restart_after_setup_reset(void) { restarts++; restart_events = nevents; }
+/* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
+static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 #ifndef pdMS_TO_TICKS
 #define pdMS_TO_TICKS(ms) (ms)
 #endif
@@ -559,19 +562,14 @@ int main(void) {
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && owner_forgets == 1);
     assert(get(OWNER_WIPE_KEY) && !strcmp(get(OWNER_WIPE_KEY), "1"));
     owner_forget_fails = false;
-    /* The owner change closed the avatar's files until the next boot: the gadget restarts once auth_ok is out, its
-     * operation gate kept until then (true); without that, it runs on. */
+    /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
+     * until then (true). A first setup runs on (set_up_first). */
     set_up_first(LINK_WIFI_OPTIONAL);
-    restart_owed = true;
     assert(provision_gate(10));
     assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10));
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
-    set_up_first(LINK_WIFI_OPTIONAL);
-    assert(provision_gate(10));
-    assert(!provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10));
-    assert(restarts == 0);
-    /* A boot's replay of a cut-short owner change that closed the files: the restart comes once its mark is retired,
-     * never while the cleanup still fails (it would restart in a loop). */
+    /* A boot's replay of a cut-short owner change: the restart comes once its mark is retired, never while the
+     * cleanup still fails (it would restart in a loop). */
     reset();
     restart_owed = s_owner_wipe_replayed = true;
     config_set_str(OWNER_WIPE_KEY, "1");

@@ -39,7 +39,7 @@ from musegadget import config
 
 log = logging.getLogger(__name__)
 
-RECORD_FILE = "error_report.json"
+RECORD_FILE = config.ERROR_REPORT_FILE   # kept by unpairing (config.KEEP_FILES)
 # "0" turns crash reports off: nothing is recorded and nothing is sent.
 ENABLE_ENV = "MUSEGADGET_ERROR_REPORT"
 SCHEMA_VERSION = 1

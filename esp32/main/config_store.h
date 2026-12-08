@@ -45,6 +45,11 @@
 #define CONFIG_STORE_FACE_NS "mg_face"
 bool config_erase_face(void);
 
+// True for a key this store keeps in its namespace: the pairing and its re-provisioning journal, the setup marker, the
+// reset's intent, Wi-Fi and the device key. Each scope of an unpair or reset erases these in its own order; an owner
+// change's sweep of the namespace (owner_data_forget_late()) leaves them, and erases every other key there.
+bool config_store_owns(const char *key);
+
 typedef enum {
     CONFIG_KEY_LOOKUP_ERROR = -1,
     CONFIG_KEY_NOT_FOUND = 0,

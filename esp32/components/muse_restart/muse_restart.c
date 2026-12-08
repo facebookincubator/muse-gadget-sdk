@@ -159,12 +159,17 @@ void muse_restart_log_boot(const char *tag)
 
 esp_err_t esp_iris_mark_planned_restart(void) __attribute__((weak));
 
-static void (*s_pre)(void);
+static void (*s_pre[2])(void);   /* mg_ble's link close, then the owner wipe's last sweep (main/owner_data.c) */
 static volatile bool s_pre_ran;
 
 void muse_restart_set_pre(void (*fn)(void))
 {
-    s_pre = fn;
+    for (size_t i = 0; i < sizeof(s_pre) / sizeof(s_pre[0]); i++) {
+        if (!s_pre[i] || s_pre[i] == fn) {
+            s_pre[i] = fn;
+            return;
+        }
+    }
 }
 
 static struct {
@@ -198,9 +203,10 @@ void muse_boot_marks_log(const char *tag)
 
 static void run_pre(void)
 {
-    if (s_pre && !s_pre_ran) {
-        s_pre_ran = true;
-        s_pre();   /* close links cleanly first */
+    if (s_pre_ran) return;
+    s_pre_ran = true;
+    for (size_t i = 0; i < sizeof(s_pre) / sizeof(s_pre[0]); i++) {
+        if (s_pre[i]) s_pre[i]();   /* in the order set: links closed cleanly first */
     }
 }
 

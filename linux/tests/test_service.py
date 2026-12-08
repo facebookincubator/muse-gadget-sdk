@@ -756,7 +756,7 @@ def test_repeated_rejection_backoff_is_bounded_in_the_run_loop(tmp_path, monkeyp
     ({"node_id": "homelink-000001"}, "homelink-000001"),   # a stored id is never renamed
     ({}, "homelink-000001"),                                # paired before ids were stored
 ])
-def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, stored, used):
+def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, tmp_path, stored, used):
     # The stored id is never renamed: a refresh asks for it and the
     # rotated pairing still holds it.
     calls = []
@@ -766,8 +766,9 @@ def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, stored,
         return {"access_token": "a2", "refresh_token": "r2"}, 200
 
     monkeypatch.setattr("musegadget.service.muse_api.refresh_device_token", refresh)
-    monkeypatch.setattr("musegadget.service.config.save_json", lambda *args: None)
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
     stale = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 0, **stored}
+    config.save_json(config.PAIRING_FILE, stale)
 
     async def scenario():
         service = Service(identity=Identity("02:00:00:00:00:01").for_pairing(stale),
@@ -776,8 +777,25 @@ def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, stored,
 
     rotated = asyncio.run(scenario())
     assert calls == [used]
-    assert rotated["access_token"] == "a2"
+    assert rotated["access_token"] == "a2" and config.load_json(config.PAIRING_FILE) == rotated
     assert Identity("02:00:00:00:00:01").for_pairing(rotated).node_id == used
+
+
+def test_a_rotation_never_brings_back_a_pairing_changed_meanwhile(monkeypatch, tmp_path):
+    # Unpaired (or paired again) while the refresh was out: the rotated tokens aren't saved over what's there now.
+    monkeypatch.setattr("musegadget.service.muse_api.refresh_device_token",
+                        lambda *a: (config.delete_json(config.PAIRING_FILE),
+                                    ({"access_token": "a2", "refresh_token": "r2"}, 200))[1])
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    stale = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 0}
+    config.save_json(config.PAIRING_FILE, stale)
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01").for_pairing(stale),
+                          executor=Executor(Account.current()))
+        return await service._maybe_refresh(stale)
+
+    assert asyncio.run(scenario()) is None and config.load_json(config.PAIRING_FILE) is None
 
 
 @pytest.mark.parametrize("stored, used", [
@@ -807,3 +825,18 @@ def test_the_service_registers_with_the_pairings_node_id(monkeypatch, stored, us
 
     asyncio.run(scenario())
     assert seen == [(used, used)]
+
+
+def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
+    # The Muse's unpair (or a revoked token) for the pairing a session ran with: its owner's state goes. Paired again
+    # meanwhile: the new owner's stays.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    config.save_json(config.IDENTITY_FILE, {})
+    old, new = {"access_token": "a", "refresh_token": "r"}, {"access_token": "b", "refresh_token": "s"}
+    config.save_json(config.PAIRING_FILE, new)
+    config.save_json("notes.json", {"x": 1})
+    service_module.forget_owner_of(old)
+    assert config.load_json(config.PAIRING_FILE) == new and config.load_json("notes.json")
+    service_module.forget_owner_of(new)
+    assert config.load_json(config.PAIRING_FILE) is None and config.load_json("notes.json") is None
+

@@ -762,8 +762,9 @@ void muse_settings_set_photo_notes(bool on)
 }
 #endif
 
-/* The live copies only: their records went before the pairing's erase (main/owner_data.c), which also turned the
- * wake word and photo notes off. */
+/* An owner change: the live server, VM and token Muse talks to go now, so its session with the last owner's VM ends
+ * (MUSE_SETTING_HATCH) before a new owner's setup completes. Their records went with the rest (main/owner_data.c);
+ * everything else this file holds goes at the restart that follows. */
 void muse_settings_forget_owner(void)
 {
     if (s_lock) {

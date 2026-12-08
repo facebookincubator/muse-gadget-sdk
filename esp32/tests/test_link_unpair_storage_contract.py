@@ -173,6 +173,7 @@ class LinkUnpairStorageContractTest(unittest.TestCase):
 #include <stdbool.h>
 #define pdPASS 1
 #define stack_monitor_record(...) ((void)0)
+#define owner_data_sweep_at_restart() ((void)0)
 typedef struct { bool setup_credentials_cleared; } ws_control_args_t;
 static bool gate_held;
 static int task_result, releases, restarts, reboots, frees;

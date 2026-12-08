@@ -35,8 +35,6 @@ extern "C" {
  * store false: they apply in RAM only (an unproven central on a set-up gadget). */
 void muse_clock_set(int64_t unix_ms, bool has_offset, int16_t offset_min, bool has_flags, uint8_t flags, bool store);
 /* The time now (INT64_MIN: never set since power-on), the offset and flags. */
-/* An owner change (main/owner_data.c, which erases the stored offset): the live offset back to UTC. */
-void muse_clock_forget_owner(void);
 void muse_clock_get(int64_t *unix_ms, int16_t *offset_min, uint8_t *flags);
 /* Local time for a face: false until the phone has set it. */
 bool muse_clock_local(struct tm *out);
