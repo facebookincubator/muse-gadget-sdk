@@ -4359,6 +4359,10 @@ static void test_cmdq_full_refusals(void)
     for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
         mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
     }
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");   /* no byte of room left: only refusal places */
+    }
     worker_n = 0;
     ble_control_hex(&p, "01");
     ble_control_hex(&p, "02");
