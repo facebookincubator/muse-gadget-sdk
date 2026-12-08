@@ -41,6 +41,7 @@ def prelude():
     # Only platform includes and linker labels are replaced; execute all builder logic.
     body = re.sub(r'^#include "[^\n]*\n', '', SOURCE, flags=re.M)
     body = re.sub(r'^extern const uint8_t api_capabilities_json_.*\n', '', body, flags=re.M)
+    body = re.sub(r'^extern const char lvgl_kit_.*\n', '', body, flags=re.M)
     return r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -57,6 +58,24 @@ def prelude():
 static const char api_text[] = ''' + json.dumps(API_TEXT) + r''';
 #define api_capabilities_json_start ((const uint8_t *)api_text)
 #define api_capabilities_json_end ((const uint8_t *)api_text + sizeof(api_text))
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static void *heap_caps_malloc(size_t n, unsigned caps) { (void)caps; return malloc(n); }
+static void heap_caps_free(void *p) { free(p); }
+typedef struct { const char *name, *text; } muse_apps_lvgl_file_t;
+static const char lvgl_kit_conf[] = "conf", lvgl_kit_header[] = "header", lvgl_kit_fonts[] = "fonts",
+                  lvgl_kit_support[] = "support";
+/* muse_apps_lvgl.c's: a stand-in document as long as its files make it. */
+static size_t muse_apps_lvgl_doc(char *out, size_t cap, const muse_apps_lvgl_file_t *files, int n) {
+    char doc[256];
+    int k = snprintf(doc, sizeof doc, "{\"lvgl\":\"9.6.0\",\"files\":{");
+    for (int i = 0; i < n; i++) k += snprintf(doc + k, sizeof doc - k, "%s\"%s\":\"%s\"", i ? "," : "", files[i].name, files[i].text);
+    k += snprintf(doc + k, sizeof doc - k, "}}");
+    if (out) snprintf(out, cap, "%s", doc);
+    return (size_t)k;
+}
+static const char *muse_apps_lvgl_version(void) { return "9.6.0"; }
+static int muse_apps_lvgl_count(void) { return 1031; }
 static struct { const char *name; bool app_touch_exit; bool touch; } board = {
     .name = "Test board", .touch = true,
 }, *muse_board = &board;
@@ -108,6 +127,8 @@ int main(void) {
         self.assertEqual(first['wasm']['api_command'], 'app.api')
         self.assertEqual(first['wasm']['api_file'], 'api.capabilities.json')
         self.assertEqual(first['wasm']['api_parts'], 3)
+        self.assertEqual(first['wasm']['lvgl'], {'version': '9.6.0', 'module': 'lvgl', 'functions': 1031,
+                                                 'api_file': 'lvgl.capabilities.json', 'api_parts': 1})
         self.assertTrue(first['wasm']['enabled'])
         self.assertEqual(first['devices'][0]['actions'][0]['params'][0]['max'], 5)
         self.assertNotIn('max', first['devices'][0]['fields'][1])
@@ -146,6 +167,28 @@ int main(void) {
         self.assertTrue(all(len(r['payload']['text'].encode()) <= 6000 for r in chunks))
         self.assertEqual(''.join(r['payload']['text'] for r in chunks), API_TEXT.rstrip('\n\0'))
         for r in result[3:]:
+            self.assertFalse(r['ok'])
+            self.assertEqual(r['error']['code'], 'invalid_param')
+
+    def test_lvgl_api_file(self):
+        """app.api with file lvgl.capabilities.json: LVGL's own API and the app's side, in parts."""
+        result = self.run_c(prelude() + r'''
+int main(void) {
+    const char *requests[] = {"{\"part\":0,\"file\":\"lvgl.capabilities.json\"}",
+        "{\"part\":0,\"file\":\"api.capabilities.json\"}", "{\"part\":1,\"file\":\"lvgl.capabilities.json\"}",
+        "{\"part\":0,\"file\":\"gadget.h\"}", "{\"part\":0,\"file\":7}"};
+    for (size_t i=0; i<sizeof(requests)/sizeof(requests[0]); i++) {
+        cJSON *p=cJSON_Parse(requests[i]); cJSON *r=muse_apps_api_command(p);
+        char *s=cJSON_PrintUnformatted(r); puts(s); free(s); cJSON_Delete(p); cJSON_Delete(r);
+    }
+}
+''')
+        lvgl = json.loads(result[0]['payload']['text'])
+        self.assertEqual(result[0]['payload']['parts'], 1)
+        self.assertEqual(lvgl['files'], {'lv_conf.h': 'conf', 'lvgl.h': 'header', 'gadget_lvgl.c': 'fonts',
+                                         'gadget_lvgl_support.c': 'support'})
+        self.assertEqual(result[1]['payload']['text'], API_TEXT[:6000])
+        for r in result[2:]:
             self.assertFalse(r['ok'])
             self.assertEqual(r['error']['code'], 'invalid_param')
 

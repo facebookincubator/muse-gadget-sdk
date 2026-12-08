@@ -455,6 +455,29 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_image_transform_test PRIVATE -fsanitize=address,undefined
                             -fno-omit-frame-pointer)
     endif()
+    # The apps' "lvgl" import module (components/muse_apps/muse_apps_lvgl.c and
+    # its generated table) against this LVGL: arguments converted and checked,
+    # the right functions reached, bad calls trapped.
+    add_executable(muse_apps_lvgl_test tests/apps_lvgl_harness.c
+        "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_lvgl_cb.c"
+        "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_lvgl_draw.c")
+    target_include_directories(muse_apps_lvgl_test BEFORE PRIVATE tests/apps_lvgl_fakes)
+    target_include_directories(muse_apps_lvgl_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/compat"
+        "${MUSE_COMPONENT_DIR}/../muse_apps"
+        "${MUSE_COMPONENT_DIR}/../capabilities_registry/include")
+    target_link_libraries(muse_apps_lvgl_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET}
+                          Threads::Threads m)
+    target_compile_options(muse_apps_lvgl_test PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME muse_apps_lvgl COMMAND muse_apps_lvgl_test)
+    set_tests_properties(muse_apps_lvgl PROPERTIES TIMEOUT 60)
+    if(APPLE)
+        target_link_libraries(muse_apps_lvgl_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
+    endif()
+    if(MUSE_SIM_SANITIZERS)
+        target_compile_options(muse_apps_lvgl_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(muse_apps_lvgl_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
     add_test(
         NAME muse_simulator_headless
         COMMAND "${Python3_EXECUTABLE}"

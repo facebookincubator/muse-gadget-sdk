@@ -306,12 +306,21 @@ class WasmAppsTest(unittest.TestCase):
         ui = read("components/muse_apps/muse_apps_ui.c")
         fits = function(ui, "static bool track_fits(")
         self.assertIn("(uint32_t)span <= tracks - (uint32_t)pos", fits)
-        cell = function(ui, "int32_t gadget_ui_grid_cell(")
+        # ui_grid and ui_grid_cell, and LVGL's own calls for them (muse_apps_lvgl_draw.c), share these.
+        cell = function(ui, "static int32_t grid_cell(")
         self.assertIn("grid_tracks(p->grid, false)", cell)
         self.assertIn("!track_fits(col, col_span, cols) || !track_fits(row, row_span, rws)", cell)
         self.assertNotIn("col + col_span", cell)
-        grid = function(ui, "int32_t gadget_ui_grid(")
+        self.assertIn("return grid_cell(obj_arg(obj)", function(ui, "int32_t gadget_ui_grid_cell("))
+        self.assertIn("return grid_cell(obj_arg(obj)", function(ui, "int32_t muse_apps_ui_grid_cell("))
+        grid = function(ui, "static int32_t grid_set(")
         self.assertLess(grid.index("first_cell(child)"), grid.index("lv_obj_set_grid_dsc_array("))
+        self.assertIn("memcpy(grid, cols, half)", grid)   # whole arrays: a parameter's sizeof is a pointer's
+        self.assertIn("return grid_set(s, cols, rws)", function(ui, "int32_t gadget_ui_grid("))
+        tracks = function(ui, "int32_t muse_apps_ui_grid_tracks(")
+        self.assertIn("!track_ok(cols[i])", tracks)
+        self.assertIn("!track_ok(rows[i])", tracks)
+        self.assertIn("return grid_set(s, c, r)", tracks)
         self.assertIn("first_cell(s->obj)", function(ui, "int32_t gadget_ui_set_parent("))
         self.assertIn("m == LV_LAYOUT_GRID && !s->grid", function(ui, "static int32_t obj_set("))
         needle = function(ui, "int32_t gadget_ui_scale_needle(")
@@ -564,14 +573,14 @@ class WasmAppsTest(unittest.TestCase):
         """LVGL asserts (and so aborts) past 63 styles on one object: shared
         styles and local selectors count together, the theme's don't."""
         ui = read("components/muse_apps/muse_apps_ui.c")
-        room = function(ui, "static bool style_room(")
+        room = function(ui, "bool muse_apps_ui_style_room(")
         self.assertIn("if (local && st->is_local && st->selector == sel) {", room)
         self.assertIn("n += !st->is_theme && !st->is_trans;", room)
         self.assertIn("return n < STYLES_PER_OBJECT;", room)
         add = function(ui, "int32_t gadget_ui_style_add(")
-        self.assertLess(add.index("if (!style_room(s->obj, false, sel)) {"), add.index("lv_obj_add_style("))
+        self.assertLess(add.index("if (!muse_apps_ui_style_room(s->obj, false, sel)) {"), add.index("lv_obj_add_style("))
         local = function(ui, "int32_t gadget_ui_style(")
-        self.assertLess(local.index("if (!style_room(s->obj, true, sel)) {"), local.index("style_set("))
+        self.assertLess(local.index("if (!muse_apps_ui_style_room(s->obj, true, sel)) {"), local.index("style_set("))
 
     def test_the_unpair_mark_waits_for_the_apps_to_go(self):
         catalog = read("components/muse_apps/muse_apps_catalog.c")

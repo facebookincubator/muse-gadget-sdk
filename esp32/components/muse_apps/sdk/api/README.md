@@ -38,7 +38,10 @@ example to check that the header's imports match the signatures. Then run
 `gadget.h` whole.
 
 The firmware serves 1.3 (`components/muse_apps`, built with `MUSE_APPS=1`;
-[component instructions](../../AGENTS.md)). It replaced API version 0,
+[component instructions](../../AGENTS.md)). LVGL's own functions (module
+`lvgl`, [LVGL.md](../LVGL.md)) aren't part of this API: `gen_lvgl.py`
+generates them from the headers of the LVGL release the firmware pins, and
+they follow that release. It replaced API version 0,
 whose immediate-mode canvas and raw VM requests are gone.
 
 1.3 added the `accel` events `tilt_left`, `tilt_right`, `upright` and
