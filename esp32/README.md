@@ -122,8 +122,8 @@ idf.py build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`. For another board, build it once with its command
-from [Boards](#boards), then put the token in that build directory's
+`build/muse-gadget.bin`. For another board, build it once with its command or
+setup page from [Boards](#boards), then put the token in that build directory's
 `sdkconfig` (`CONFIG_GADGET_SDK_TOKEN="mgst_…"`, or
 `idf.py -B <dir> menuconfig` under the ESP-IDF that built it) and build again.
 `tools/board.sh` builds in `build-<board>/`; `tools/muse/board.sh dir <board>`
@@ -150,10 +150,6 @@ Plug in the board and flash it:
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
-That flashes the DevKitC-1 build in `build/`. Flash another board with its own
-command instead: `tools/board.sh <board> flash-monitor`,
-`tools/muse/board.sh flash <board>`, or the steps on its setup page.
-
 Replace the port with your board's. On macOS, `ls /dev/cu.usb*` lists the
 connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`, and if
 you can't open it, add yourself to the `dialout` group (`uucp` on some
@@ -161,8 +157,16 @@ distributions) and log in again. The monitor shows the device's log; press
 `Ctrl-]` to quit. If flashing can't connect, hold **BOOT**, tap **RESET**,
 release **BOOT**, and try again.
 
-Reflashing keeps your pairing and Wi-Fi settings. To start completely fresh,
-run `idf.py -p PORT erase-flash` first.
+That flashes the DevKitC-1 build in `build/`. For another board, read its
+Boards entry or setup page before the first flash: some have their own
+installer, and a SenseCAP Watcher needs its factory data backed up first (see
+[`devices/README.md`](devices/README.md)). Then flash it as that page says,
+usually with `tools/board.sh <board> flash-monitor` or
+`tools/muse/board.sh flash <board>`.
+
+Reflashing keeps your pairing and Wi-Fi settings. To start a DevKitC-1
+completely fresh, run `idf.py -p PORT erase-flash` first; other boards' pages
+say whether and how.
 
 ### 4. Set it up with Muse
 
