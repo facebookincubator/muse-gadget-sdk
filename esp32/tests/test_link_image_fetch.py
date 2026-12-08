@@ -116,6 +116,7 @@ class LinkImageFetchHarnessTest(unittest.TestCase):
                 str(ROOT / "main"),
                 str(ROOT / "tests" / "link_image_fetch_harness.c"),
                 str(wrapped_source),
+                str(ROOT / "main" / "https_redirect.c"),
                 "-o",
                 str(binary),
             ]

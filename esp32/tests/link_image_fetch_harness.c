@@ -162,6 +162,9 @@ int64_t esp_timer_get_time(void) {
 typedef struct {
     int status;
     const char *location;   // for redirects
+    const char *location2;  // a second Location header
+    const char *body;       // a redirect's body, read with its headers
+    bool headers_fail;      // the status line comes, the rest of the headers don't
     size_t body_len;        // raw RGB565 bytes, a pattern
     bool jpeg;              // the body starts with a JPEG SOI marker
     int chunk;              // bytes per read, 0 for all at once
@@ -172,6 +175,10 @@ typedef struct {
 static response_t g_responses[MAX_RESPONSES];
 static int g_response_count;
 static int g_opens;
+static char g_opened[MAX_RESPONSES][256];   // each request's URL
+// What ESP-IDF's client logs at its default level: set_redirection's refusal
+// logs the whole Location (v6.0.3).
+static char g_client_log[1024];
 // The client refuses an https origin's redirect off https, as ESP-IDF v6.0.3's
 // does; false models a client that follows it.
 static bool g_client_refuses_downgrade = true;
@@ -186,6 +193,10 @@ struct fake_esp_http_client {
     const response_t *resp;
     size_t sent;
     bool open;
+    // A redirect's body read with its headers, handed to the next reads and
+    // kept across a close, as ESP-IDF keeps it.
+    const char *cached;
+    size_t cached_len;
 };
 
 static void reset_server(void) {
@@ -193,6 +204,8 @@ static void reset_server(void) {
     memset(g_responses, 0, sizeof(g_responses));
     g_response_count = 0;
     g_opens = 0;
+    memset(g_opened, 0, sizeof(g_opened));
+    g_client_log[0] = '\0';
     g_now_us = 1000000;
     g_min_timeout_seen = 1 << 30;
     g_max_timeout_overrun_us = 0;
@@ -230,6 +243,7 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t c, int write_len) {
     (void)write_len;
     CHECK(!c->open, "open while open");
     CHECK(g_opens < g_response_count, "unscripted open #%d of %s", g_opens + 1, c->url);
+    snprintf(g_opened[g_opens], sizeof(g_opened[0]), "%s", c->url);
     c->resp = &g_responses[g_opens++];
     c->sent = 0;
     c->open = true;
@@ -237,7 +251,28 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t c, int write_len) {
     return ESP_OK;
 }
 
+// Each header as ESP-IDF raises it (HTTP_EVENT_ON_HEADER), then a
+// redirect's body, which it reads with them. A read that times out fails it,
+// with the status line's code already parsed.
 long long esp_http_client_fetch_headers(esp_http_client_handle_t c) {
+    CHECK(c->open, "headers while closed");
+    if (c->resp->headers_fail) {
+        spend(c, (int64_t)c->timeout_ms * 1000);
+        return -1;
+    }
+    const char *locations[] = {c->resp->location, c->resp->location2};
+    for (int i = 0; i < 2; i++) {
+        if (!locations[i] || !c->handler) continue;
+        esp_http_client_event_t evt = {
+            .event_id = HTTP_EVENT_ON_HEADER, .client = c, .user_data = c->user_data,
+            .header_key = "Location", .header_value = locations[i],
+        };
+        c->handler(&evt);
+    }
+    if (c->resp->body) {
+        c->cached = c->resp->body;
+        c->cached_len = strlen(c->resp->body);
+    }
     return (long long)c->resp->body_len;
 }
 
@@ -245,13 +280,37 @@ int esp_http_client_get_status_code(esp_http_client_handle_t c) {
     return c->resp->status;
 }
 
+// The URL's scheme, host and port: "https://host:port" up to the path.
+static size_t origin_len(const char *url) {
+    const char *auth = strstr(url, "://");
+    return auth ? (size_t)(auth + 3 - url) + strcspn(auth + 3, "/?#") : 0;
+}
+
+esp_err_t esp_http_client_set_url(esp_http_client_handle_t c, const char *url) {
+    // ESP-IDF drops what it cached when the host or port changes.
+    size_t n = origin_len(url);
+    if (n != origin_len(c->url) || strncasecmp(url, c->url, n) != 0) c->cached_len = 0;
+    snprintf(c->url, sizeof(c->url), "%s", url);
+    return ESP_OK;
+}
+
+// ESP-IDF v6.0.3's: on an https origin, only an absolute https:// Location,
+// else a refusal that logs it.
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
-    CHECK(c->open && c->resp->location, "no Location to follow");
+    const char *location = c->resp ? c->resp->location : NULL;
+    if (!location) return ESP_ERR_INVALID_ARG;
     if (g_client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
-        && strncasecmp(c->resp->location, "https://", 8) != 0) {
+        && strncasecmp(location, "https://", 8) != 0) {
+        size_t used = strlen(g_client_log);
+        snprintf(g_client_log + used, sizeof(g_client_log) - used,
+                 "HTTPS origin can only redirect to https:// targets (got %s)\n", location);
         return ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
     }
-    snprintf(c->url, sizeof(c->url), "%s", c->resp->location);
+    return esp_http_client_set_url(c, location);
+}
+
+esp_err_t esp_http_client_clear_response_buffer(esp_http_client_handle_t c) {
+    c->cached_len = 0;
     return ESP_OK;
 }
 
@@ -273,6 +332,12 @@ esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t c, int timeout
 int esp_http_client_read(esp_http_client_handle_t c, char *buffer, int len) {
     CHECK(c->open, "read while closed");
     int got = 0;
+    if (c->cached_len) {
+        got = (size_t)len < c->cached_len ? len : (int)c->cached_len;
+        memcpy(buffer, c->cached, (size_t)got);
+        c->cached += got;
+        c->cached_len -= (size_t)got;
+    }
     while (got < len && c->sent < c->resp->body_len) {
         if (c->resp->read_us > (int64_t)c->timeout_ms * 1000) {
             spend(c, c->resp->read_us);   // waits out the timeout
@@ -713,6 +778,87 @@ static void test_https_redirects_are_followed(void) {
     CHECK(g_rows_drawn == 6, "expected 6 rows, got %d", g_rows_drawn);
 }
 
+// A redirect is resolved against the URL that answered it, relative ones
+// too, and followed on https.
+static void test_relative_redirects_are_followed(void) {
+    static const struct {
+        const char *location, *opened;
+    } cases[] = {
+        {"/img/b", "https://host/img/b"},
+        {"b?size=2", "https://host/b?size=2"},
+        {"../b", "https://host/b"},
+        {"//cdn.example/img", "https://cdn.example/img"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset_server();
+        add_response((response_t){.status = 302, .location = cases[i].location});
+        add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES});
+        fetch("https://host/a");
+        CHECK(g_result.ok, "%s: %s", cases[i].location, g_result.message);
+        CHECK(g_opens == 2 && strcmp(g_opened[1], cases[i].opened) == 0, "%s opened %s", cases[i].location,
+              g_opened[1]);
+        CHECK(g_rows_drawn == 4, "%s: %d rows", cases[i].location, g_rows_drawn);
+    }
+}
+
+// A redirect's body, read with its headers, isn't the picture's: the
+// picture is drawn byte for byte (led_status_draw_rect checks every byte).
+static void test_a_redirects_body_is_not_drawn(void) {
+    reset_server();
+    add_response((response_t){.status = 302, .location = "https://host/b", .body = "<html>Moved</html>"});
+    add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES});
+    fetch("https://host/a");
+    CHECK(g_result.ok, "%s", g_result.message);
+    CHECK(g_rows_drawn == 4, "%d rows", g_rows_drawn);
+}
+
+// A response whose headers don't all arrive is a failed connection, on the
+// first request or after a redirect, and nothing is drawn: its status line
+// alone isn't an answer.
+static void test_headers_that_dont_arrive_fail_the_download(void) {
+    for (int redirected = 0; redirected <= 1; redirected++) {
+        reset_server();
+        if (redirected) add_response((response_t){.status = 302, .location = "https://host/b"});
+        add_response((response_t){.status = 200, .headers_fail = true, .body_len = 4 * ROW_BYTES});
+        fetch("https://host/a");
+        expect_failure("could not connect: ESP_FAIL");
+        CHECK(g_rows_drawn == 0, "%d rows drawn from a response without its headers", g_rows_drawn);
+    }
+}
+
+// A redirect that doesn't resolve to one https URL is refused before the
+// next request, and before the HTTP client sees it: ESP-IDF's own refusal
+// logs the whole Location, a signed URL's query included.
+static void test_unusable_redirects_are_refused(void) {
+    static const char *const locations[] = {
+        "http://cdn.example/img?X-Amz-Signature=secret-token-value",
+        "HTTP://cdn.example/img",
+        "ftp://cdn.example/img",
+        "https:img",
+        "/a b",
+    };
+    for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++) {
+        reset_server();
+        add_response((response_t){.status = 302, .location = locations[i]});
+        fetch("https://host/img");
+        expect_failure("redirect left https");
+        CHECK(g_opens == 1, "%s was followed", locations[i]);
+        CHECK(!strstr(g_client_log, "secret-token-value"), "the client logged: %s", g_client_log);
+    }
+    // Two Locations (ESP-IDF would join them).
+    reset_server();
+    add_response((response_t){.status = 302, .location = "https://cdn.example/a", .location2 = "https://cdn.example/b"});
+    fetch("https://host/img");
+    expect_failure("redirect left https");
+    CHECK(g_opens == 1, "a redirect with two Locations was followed");
+    // None.
+    reset_server();
+    add_response((response_t){.status = 302});
+    fetch("https://host/img");
+    expect_failure("the server redirected without a location");
+    CHECK(g_opens == 1, "a redirect without a Location was followed");
+}
+
 static void test_trickled_body_hits_the_deadline(void) {
     reset_server();
     // One byte every 9 s never trips the 10 s per-read timeout.
@@ -1102,6 +1248,10 @@ int main(void) {
     test_https_redirect_to_http_is_refused();
     test_scheme_check_ignores_case();
     test_https_redirects_are_followed();
+    test_relative_redirects_are_followed();
+    test_a_redirects_body_is_not_drawn();
+    test_headers_that_dont_arrive_fail_the_download();
+    test_unusable_redirects_are_refused();
     test_trickled_body_hits_the_deadline();
     test_slow_redirect_chain_stops_at_the_limit();
     test_jpeg_is_drawn_by_mcu();

@@ -3139,12 +3139,17 @@ For app authoring and the guide to send Muse, see
   (Component config > mbedTLS > Certificates > Certificate Bundle
   Configuration).
 - Downloads from a URL are HTTPS only. `display.draw_url` and Wi-Fi OTA
-  refuse a URL that isn't `https://`, and a redirect that leaves https, before
-  reading any of the file (`image_fetch.c`, `ota.c`; OTA reports REFUSED and
-  logs why on `link.ota`). ESP-IDF v6.0.3's HTTP client refuses such a
-  redirect before following it, and Wi-Fi OTA builds require that.
-- Wi-Fi OTA downloads with ESP-IDF's HTTP client and OTA writes (`ota.c`). It
-  follows redirects itself and checks each is https before opening it. A
+  refuse a URL that isn't `https://` before reading any of the file, and
+  follow redirects through one loop, `main/https_redirect.c`: a Location is
+  resolved against the URL that answered it (RFC 3986, relative ones too) and
+  followed only if the result is https, with exactly that URL. Two Locations,
+  or one that doesn't resolve to an https URL, are refused before the next
+  request (OTA reports REFUSED and logs why on `link.ota`). ESP-IDF's own
+  redirect (`esp_http_client_set_redirection`) isn't used: v6.0.3 refuses
+  relative Locations and logs the whole Location, query included. A
+  redirect's body is dropped before the next request, and a response whose
+  headers don't all arrive is a failed connection.
+- Wi-Fi OTA downloads with ESP-IDF's HTTP client and OTA writes (`ota.c`). A
   download that gets no bytes for 30 s, or isn't done in 10 minutes, is given
   up: FAILED with the reason, and the update slot and the setup waiting on it
   are free again.

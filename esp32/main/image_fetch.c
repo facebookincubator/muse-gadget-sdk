@@ -38,6 +38,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "https_redirect.h"
 #include "noise_tunnel_internal.h"
 
 // A BLE-only gadget has no network of its own: only files from the VM, over
@@ -153,7 +154,9 @@ typedef struct {
     bool eof;
     bool low_memory;
     bool timed_out;
-    bool left_https;   // a redirect went somewhere other than https
+#if IMAGE_FETCH_HTTP
+    https_open_t open;   // a URL's request and its redirects (https_redirect.h)
+#endif
     // JPEG output placement and one MCU converted for the panel.
     int x0, y0;
 #if !JPEG_PERIPHERAL
@@ -768,47 +771,21 @@ static bool vm_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_t 
 // raises an event after each socket read, which re-clamps the next one.
 static esp_err_t on_http_event(esp_http_client_event_t *evt) {
     fetch_t *f = evt->user_data;
+    if (evt->event_id == HTTP_EVENT_ON_HEADER) {
+        https_open_on_header(&f->open, evt->header_key, evt->header_value);
+    }
     if (evt->event_id == HTTP_EVENT_ON_DATA || evt->event_id == HTTP_EVENT_ON_HEADER) {
         within_deadline(f);
     }
     return ESP_OK;
 }
 
-// Is the client's current URL still https? A URL is fetched over HTTPS only,
-// through every redirect: never in cleartext.
-static bool still_https(fetch_t *f) {
-    // get_url truncates; the scheme is all that is needed.
-    char url[16];
-    if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
-    return strncasecmp(url, "https://", 8) == 0;
+static bool before_request(void *user) {
+    return within_deadline(user);
 }
 
-static esp_err_t open_following_redirects(fetch_t *f, int *status) {
-    for (int i = 0;; i++) {
-        if (!within_deadline(f)) return ESP_ERR_TIMEOUT;
-        esp_err_t err = esp_http_client_open(f->http, 0);
-        if (err != ESP_OK) return err;
-        esp_http_client_fetch_headers(f->http);
-        *status = esp_http_client_get_status_code(f->http);
-        bool redirect = *status == 301 || *status == 302 || *status == 303
-                     || *status == 307 || *status == 308;
-        if (!redirect || i == FETCH_MAX_REDIRECTS) return ESP_OK;
-        err = esp_http_client_set_redirection(f->http);
-        esp_http_client_close(f->http);
-#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
-        // ESP-IDF's own check (v6.0.3) refuses it before following it.
-        if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) f->left_https = true;
-#endif
-        if (err != ESP_OK) return err;
-        if (!still_https(f)) {
-            f->left_https = true;
-            return ESP_FAIL;
-        }
-    }
-}
-
-// Opens the URL, following redirects, ready to read the body. False with
-// result->message set if it can't.
+// Opens the URL, following redirects on https only (https_redirect.h), ready
+// to read the body. False with result->message set if it can't.
 static bool http_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_t msg_len) {
     esp_http_client_config_t cfg = {
         .url = f->url,
@@ -822,13 +799,23 @@ static bool http_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_
     };
     f->http = esp_http_client_init(&cfg);
     int status = 0;
-    esp_err_t err = f->http ? open_following_redirects(f, &status) : ESP_ERR_NO_MEM;
+    esp_err_t err = ESP_ERR_NO_MEM;
+    https_open_result_t opened = HTTPS_OPEN_FAILED;
+    if (f->http) {
+        f->open = (https_open_t){
+            .client = f->http, .url = f->url, .max_redirects = FETCH_MAX_REDIRECTS,
+            .before_open = before_request, .user = f,
+        };
+        opened = https_open(&f->open, &status, &err);
+    }
     log_memory("image download connected");
-    if (f->left_https) {
+    if (opened == HTTPS_OPEN_REFUSED) {
         result->message = "redirect left https";
     } else if (f->timed_out) {
         result->message = "download timed out";
-    } else if (err != ESP_OK) {
+    } else if (opened == HTTPS_OPEN_NO_LOCATION) {
+        result->message = "the server redirected without a location";
+    } else if (opened != HTTPS_OPEN_OK) {
         snprintf(msg, msg_len, "could not connect: %s", esp_err_to_name(err));
         result->message = msg;
     } else if (status != 200) {

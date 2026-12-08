@@ -105,6 +105,8 @@ class LinkOtaTest(unittest.TestCase):
                 "#define ESP_LOGW ESP_LOGI\n#define ESP_LOGE ESP_LOGI\n"
             )
             sources = [ROOT / "main/ota.c", ROOT / "tests/link_ota_harness.c"]
+            if enabled:   # its downloads; a build without OTA links no HTTP client
+                sources.append(ROOT / "main/https_redirect.c")
             if gadget == "same-board" or (enabled and not gadget):   # a Home Link build checks the model
                 sources.append(ROOT / "components/muse_image_id/muse_image_id.c")
             return self.compile_and_run(sources, tmp)
@@ -129,18 +131,38 @@ class LinkOtaTest(unittest.TestCase):
         self.assertIn("OTA harness passed", self.harness(True, gadget="refuse", boot=True))
 
     def test_ota_boot_runs_before_anything_else_takes_memory(self) -> None:
+        # The boot from app_main() to the OTA boot's dispatch, run against
+        # stubs (ota_boot_order_harness.c): an OTA boot recovers storage and
+        # starts Wi-Fi, but no UI task, audio or BLE, before the update; a
+        # normal boot starts them.
+        main = (ROOT / "main/main.c").read_text()
         app = (ROOT / "main/app.c").read_text()
-        boot = function_source(app, "void app_run(")
-        branch = boot.index("if (ota_boot_requested()) ota_boot_run(join_wifi_for_ota_boot);")
-        # Only builds with the option have it.
-        directives = [line.strip() for line in boot[:branch].splitlines()
-                      if line.strip().startswith("#")]
-        self.assertEqual(directives[-1], "#if CONFIG_HOMEHUB_OTA_BOOT")
-        self.assertLess(boot.index('heap_snapshot("after wifi_mgr_init");'), branch)
-        for later in ("noise_ctrl_init(", "button_init(", "open_setup_window(",
-                      "wifi_mgr_connect(", "connect_preferred_vm_with_gate_held("):
-            with self.subTest(later=later):
-                self.assertLess(branch, boot.index(later))
+        run = function_source(app, "void app_run(void)")
+        dispatch = run.index("ota_boot_run(join_wifi_for_ota_boot);")
+        prefix = run[: run.index("#endif", dispatch) + len("#endif")]
+        helpers = function_source(app, "bool app_ota_boot(void)") if "bool app_ota_boot(void)" in app else ""
+        boot = (helpers + "\n" + function_source(main, "void app_main(void)") + "\n"
+                + prefix + '\n    step("session");\n}\n')
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            self.skipTest("C compiler unavailable")
+        for gadget in (False, True):
+            with self.subTest(gadget=gadget), tempfile.TemporaryDirectory() as name:
+                tmp = Path(name)
+                (tmp / "boot_under_test.inc").write_text(boot)
+                (tmp / "sdkconfig.h").write_text(
+                    "#define CONFIG_MUSE_ENABLED 1\n#define CONFIG_HOMEHUB_OTA_ENABLED 1\n"
+                    "#define CONFIG_HOMEHUB_OTA_BOOT 1\n#define CONFIG_GADGET_PRODUCT_NAME \"Muse Gadget\"\n"
+                    + ("#define CONFIG_MUSE_GADGET_BLE_AUDIO 1\n#define CONFIG_MUSE_GADGET_WIFI_OTA_SAME_BOARD 1\n"
+                       if gadget else ""))
+                binary = tmp / "boot-order"
+                compiled = subprocess.run(
+                    [*compiler, "-std=c11", "-Wall", "-Wno-unused-function", "-Wno-unused-variable",
+                     "-I", str(tmp), str(ROOT / "tests/ota_boot_order_harness.c"), "-o", str(binary)],
+                    capture_output=True, text=True)
+                self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+                ran = subprocess.run([str(binary)], capture_output=True, text=True)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         # Only a product's remote update restarts for it, holding the operation
         # gate through the restart; BLE setup and BLE updates keep ota_start.
         remote = function_source(app, "bool app_start_remote_ota(")
@@ -202,16 +224,18 @@ class LinkOtaTest(unittest.TestCase):
     def test_wifi_ota_downloads_only_over_https(self) -> None:
         # A plain http:// image can be read or swapped on the way. ota_start
         # refuses a URL that isn't https:// at once (REFUSED, no task), and a
-        # download a redirect takes off https before any of its image is read
-        # or written, whether the HTTP client followed the redirect or ESP-IDF
-        # refused it itself. Each refusal logs the URL's host and path only.
+        # redirect whose Location doesn't resolve to an https URL before any
+        # of its image is read or written, and before the HTTP client sees it
+        # (ESP-IDF's own refusal logs the whole Location). A relative Location
+        # resolves against the URL that answered and installs. Each refusal
+        # logs the URL's host and path only.
         out = self.harness(True)
         self.assertIn("OTA harness passed", out)
         plain = [l for l in out.splitlines() if "OTA refused: the URL isn't https://" in l]
         self.assertEqual(len(plain), 5, out)
         self.assertIn("from ota.example.com:8080/fw/update.bin (query dropped)", plain[0])
         redirects = [l for l in out.splitlines() if "Wi-Fi OTA refused: a redirect left https" in l]
-        self.assertEqual(len(redirects), 3, out)   # off https twice, and two Locations
+        self.assertEqual(len(redirects), 6, out)   # five that don't resolve to https, and two Locations
         self.assertIn("from example.com/update.bin", redirects[0])
         for secret in ("secret-token-value", "sig=", "user:pw", "frag"):
             self.assertNotIn(secret, out)
@@ -314,6 +338,7 @@ int main(void) {
 #include <string.h>
 #include "ota.h"
 #include "app.h"
+#include "https_redirect.h"
 #define ESP_LOGE(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define pdPASS 1

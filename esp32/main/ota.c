@@ -230,6 +230,7 @@ bool ota_installed_by_vibe_mode(void) {
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_timer.h"
+#include "https_redirect.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "muse_image_id.h"
@@ -253,14 +254,6 @@ bool ota_installed_by_vibe_mode(void) {
 #define OTA_CHUNK_BYTES            2048   // read and written at a time
 #define OTA_USER_AGENT_BYTES       64
 
-// ESP-IDF's HTTP client refuses a redirect from https to anything else before
-// following it (ESP_ERR_HTTP_REDIRECT_DOWNGRADE, v6.0.3). The download checks
-// each redirect itself first (open_following_redirects); an OTA build still
-// needs that ESP-IDF, as a second guard.
-#ifndef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
-#error "Wi-Fi OTA needs an ESP-IDF whose HTTP client refuses redirects off https (v6.0.3 or later)"
-#endif
-
 // Every Wi-Fi OTA download is HTTPS, from the URL it's given through every
 // redirect.
 static bool is_https(const char *url) {
@@ -275,9 +268,7 @@ typedef struct {
     bool force;
     ota_status_cb cb;
     void *user;
-    bool left_https;        // a redirect went somewhere other than https
-    bool location_seen;     // this response has a Location header
-    bool location_https;    // ...exactly one, and it's https
+    https_open_t open;      // the request and its redirects (https_redirect.h)
     int read_timeout_ms;    // per socket read, before the deadline clamps it
     int stop;               // OTA_STOP_*
     int64_t deadline_us;    // the whole download's
@@ -330,13 +321,6 @@ static void emit(ota_ctx_t *ctx, ota_result_t result, const char *detail,
     ctx->cb(&ev, ctx->user);
 }
 
-// The URL the client's current request goes to is https. get_url truncates;
-// the scheme is all that's needed.
-static bool request_is_https(esp_http_client_handle_t client) {
-    char url[16];
-    return esp_http_client_get_url(client, url, sizeof(url)) == ESP_OK && is_https(url);
-}
-
 // The next socket read waits at most the time left before the deadline, and,
 // once the body has started, before the stall limit, so a trickling server
 // can't hold a single read past either (image_fetch.c does the same). The
@@ -357,7 +341,6 @@ static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
     switch (evt->event_id) {
         case HTTP_EVENT_HEADERS_SENT:
             ESP_LOGI(TAG, "%s request headers sent", phase);
-            if (ctx) ctx->location_seen = ctx->location_https = false;   // a new response
             break;
         case HTTP_EVENT_ON_HEADER:
 #if CONFIG_HOMEHUB_DEV_BUILD
@@ -365,13 +348,7 @@ static esp_err_t ota_http_event_handler(esp_http_client_event_t *evt) {
                      evt->header_key ? evt->header_key : "<unknown>");
 #endif
             if (ctx) {
-                // A redirect's target is checked here, before ESP-IDF sees it
-                // (its own refusal logs the whole Location, query included).
-                // A second Location is refused too: ESP-IDF joins them.
-                if (evt->header_key && strcasecmp(evt->header_key, "Location") == 0) {
-                    ctx->location_https = !ctx->location_seen && is_https(evt->header_value);
-                    ctx->location_seen = true;
-                }
+                https_open_on_header(&ctx->open, evt->header_key, evt->header_value);
                 clamp_read_timeout(ctx, evt->client);
             }
             break;
@@ -451,45 +428,17 @@ static const char *who_short(const muse_image_info_t *info) {
 }
 #endif
 
-// Opens the URL, following up to OTA_MAX_REDIRECTS redirects, and checks
-// each one is https before it's opened: ESP-IDF refuses one that isn't
-// itself (v6.0.3), and this holds whatever the HTTP client does. Leaves
-// *status at the final answer's.
-static esp_err_t open_following_redirects(ota_ctx_t *ctx, esp_http_client_handle_t client, int *status) {
-    for (int hops = 0;; hops++) {
-        if (esp_timer_get_time() >= ctx->deadline_us) {
-            ctx->stop = OTA_STOP_DEADLINE;
-            return ESP_FAIL;
-        }
-        ctx->read_timeout_ms = OTA_STALL_MS;   // connecting and the headers
-        clamp_read_timeout(ctx, client);
-        esp_err_t err = esp_http_client_open(client, 0);
-        if (err != ESP_OK) return err;
-        if (esp_http_client_fetch_headers(client) < 0) return ESP_FAIL;
-        *status = esp_http_client_get_status_code(client);
-        bool redirect = *status == 301 || *status == 302 || *status == 303
-                     || *status == 307 || *status == 308;
-        if (!redirect || hops == OTA_MAX_REDIRECTS) return ESP_OK;
-        if (!ctx->location_seen) {
-            esp_http_client_close(client);
-            ctx->stop = OTA_STOP_NO_LOCATION;
-            return ESP_FAIL;
-        }
-        if (!ctx->location_https) {   // checked before ESP-IDF follows it
-            esp_http_client_close(client);
-            ctx->left_https = true;
-            return ESP_FAIL;
-        }
-        err = esp_http_client_set_redirection(client);
-        esp_http_client_close(client);
-        // The 3xx's body, read with its headers, isn't the next response's
-        // (ESP-IDF keeps it across a close).
-        esp_http_client_clear_response_buffer(client);
-        if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) ctx->left_https = true;
-        if (err == ESP_OK && !request_is_https(client)) ctx->left_https = true;
-        if (ctx->left_https) return ESP_FAIL;
-        if (err != ESP_OK) return err;
+// Before each request (the first and every redirect's): the deadline, and
+// the wait for connecting and the headers.
+static bool before_request(void *user) {
+    ota_ctx_t *ctx = user;
+    if (esp_timer_get_time() >= ctx->deadline_us) {
+        ctx->stop = OTA_STOP_DEADLINE;
+        return false;
     }
+    ctx->read_timeout_ms = OTA_STALL_MS;
+    clamp_read_timeout(ctx, ctx->open.client);
+    return true;
 }
 
 // Reads up to `len` bytes of the body, waiting through read timeouts while
@@ -595,15 +544,21 @@ static void ota_task(void *arg) {
     ota_url_for_log(ctx->url, from, sizeof(from));
     if (!client || !buf) goto done;
 
+    ctx->open = (https_open_t){
+        .client = client, .url = ctx->url, .max_redirects = OTA_MAX_REDIRECTS,
+        .before_open = before_request, .user = ctx,
+    };
     int status = 0;
-    esp_err_t err = open_following_redirects(ctx, client, &status);
-    if (ctx->left_https) {
+    esp_err_t err = ESP_OK;
+    https_open_result_t opened = https_open(&ctx->open, &status, &err);
+    if (opened == HTTPS_OPEN_REFUSED) {
         ESP_LOGW(TAG, "Wi-Fi OTA refused: a redirect left https, from %s", from);
         result = OTA_RESULT_REFUSED;
         snprintf(msg, sizeof(msg), "refused: a redirect left https");
         goto done;
     }
-    if (err != ESP_OK) {
+    if (opened == HTTPS_OPEN_NO_LOCATION) ctx->stop = OTA_STOP_NO_LOCATION;
+    if (opened != HTTPS_OPEN_OK) {
         char failed[64];
         snprintf(failed, sizeof(failed), "could not connect: %s", esp_err_to_name(err));
         stop_reason(ctx, msg, sizeof(msg), failed);
@@ -841,13 +796,14 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
 #define OTA_BOOT_TIMEOUT_MS        (OTA_DEADLINE_MS + 60 * 1000)
 
 // A request waiting for its OTA boot, or the outcome of an OTA boot that did
-// not install. All-uint32 header and a char array: no padding, so the checksum
-// covers every byte before it.
+// not install, kept with its request's URL. All-uint32 header and char arrays
+// of whole words: no padding, so the checksum covers every byte before it.
 typedef struct {
     uint32_t magic;
     uint32_t force;
-    uint32_t result;                // ota_result_t, for an outcome
-    char text[OTA_BOOT_TEXT_BYTES]; // the URL of a request, the detail of an outcome
+    uint32_t result;                     // ota_result_t, for an outcome
+    char url[OTA_BOOT_TEXT_BYTES];       // the request's
+    char detail[OTA_BOOT_DETAIL_BYTES];  // an outcome's
     uint32_t checksum;
 } ota_boot_record_t;
 
@@ -869,13 +825,21 @@ static bool boot_record_is(uint32_t magic) {
            && s_boot_record.checksum == boot_record_checksum();
 }
 
-static void save_boot_record(uint32_t magic, bool force, ota_result_t result,
-                             const char *text) {
+static void save_boot_request(const char *url, bool force) {
     memset(&s_boot_record, 0, sizeof(s_boot_record));
-    s_boot_record.magic = magic;
+    s_boot_record.magic = OTA_BOOT_REQUEST_MAGIC;
     s_boot_record.force = force;
+    s_boot_record.result = OTA_RESULT_RESTARTING;
+    strncpy(s_boot_record.url, url, sizeof(s_boot_record.url) - 1);
+    s_boot_record.checksum = boot_record_checksum();
+}
+
+// The request becomes its outcome, keeping its URL.
+static void save_boot_outcome(ota_result_t result, const char *detail) {
+    s_boot_record.magic = OTA_BOOT_OUTCOME_MAGIC;
     s_boot_record.result = result;
-    strncpy(s_boot_record.text, text, sizeof(s_boot_record.text) - 1);
+    memset(s_boot_record.detail, 0, sizeof(s_boot_record.detail));
+    strncpy(s_boot_record.detail, detail, sizeof(s_boot_record.detail) - 1);
     s_boot_record.checksum = boot_record_checksum();
 }
 
@@ -915,25 +879,28 @@ static bool restart_may_roll_back(void) {
 void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
                           void *user) {
     if (boot_record_is(OTA_BOOT_OUTCOME_MAGIC)) {
-        // The last OTA boot did not install. Report that once instead of
-        // restarting again, so repeated requests cannot keep the device
-        // restarting.
+        // The last OTA boot did not install. The same URL asked for again
+        // gets that outcome once instead of restarting again, so repeating
+        // the request cannot keep the device restarting. Another URL is
+        // another update: the outcome isn't its own, and it runs.
+        bool same = url && strcmp(url, s_boot_record.url) == 0;
         char detail[OTA_BOOT_DETAIL_BYTES + 16];
-        // An outcome's text is a detail of at most OTA_BOOT_DETAIL_BYTES.
-        snprintf(detail, sizeof(detail), "after restart: %.*s",
-                 OTA_BOOT_DETAIL_BYTES - 1, s_boot_record.text);
+        snprintf(detail, sizeof(detail), "after restart: %s", s_boot_record.detail);
         ota_result_t result = (ota_result_t)s_boot_record.result;
         s_boot_record.magic = 0;
-        ESP_LOGW(TAG, "reporting the last OTA boot: %s", detail);
-        if (cb) {
-            ota_event_t ev = {
-                .result = result,
-                .detail = detail,
-                .running_version = esp_app_get_description()->version,
-            };
-            cb(&ev, user);
+        if (same) {
+            ESP_LOGW(TAG, "reporting the last OTA boot: %s", detail);
+            if (cb) {
+                ota_event_t ev = {
+                    .result = result,
+                    .detail = detail,
+                    .running_version = esp_app_get_description()->version,
+                };
+                cb(&ev, user);
+            }
+            return;
         }
-        return;
+        ESP_LOGW(TAG, "the last OTA boot (%s) was another URL's; running this one", detail);
     }
     if (!url || !*url || !is_https(url) || strlen(url) >= OTA_BOOT_TEXT_BYTES
         || restart_may_roll_back() || ota_wifi_refused()
@@ -947,7 +914,7 @@ void ota_start_or_restart(const char *url, bool force, ota_status_cb cb,
     }
     // The updater stays claimed until the restart, so a Bluetooth update
     // (SMP) cannot start in the moments before it.
-    save_boot_record(OTA_BOOT_REQUEST_MAGIC, force, OTA_RESULT_RESTARTING, url);
+    save_boot_request(url, force);
     ESP_LOGI(TAG, "restarting to run the OTA before anything else takes memory");
     if (cb) {
         ota_event_t ev = {
@@ -970,7 +937,19 @@ typedef struct {
     char detail[OTA_BOOT_DETAIL_BYTES];
 } ota_boot_wait_t;
 
+// Whoever reports the OTA boot's download first, its own report (boot_status)
+// or the boot's timeout, owns the waiter's state and the record; the other
+// touches neither (the waiter may have gone on).
+enum { BOOT_CLAIM_NONE, BOOT_CLAIM_REPORT, BOOT_CLAIM_TIMEOUT };
+static int s_boot_claim;
+
+static bool boot_claim(int who) {
+    int none = BOOT_CLAIM_NONE;
+    return __atomic_compare_exchange_n(&s_boot_claim, &none, who, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
 static void boot_status(const ota_event_t *ev, void *user) {
+    if (!boot_claim(BOOT_CLAIM_REPORT)) return;   // after the timeout
     if (ev->result == OTA_RESULT_APPLIED) {
         // The OTA task reboots into the new image, which has nothing to
         // report; the waiter never wakes.
@@ -985,30 +964,31 @@ static void boot_status(const ota_event_t *ev, void *user) {
 
 void ota_boot_run(bool (*join_network)(void)) {
     if (!boot_record_is(OTA_BOOT_REQUEST_MAGIC)) return;
-    bool force = s_boot_record.force;
-    char *url = strdup(s_boot_record.text);
+    __atomic_store_n(&s_boot_claim, BOOT_CLAIM_NONE, __ATOMIC_RELEASE);
     // Replaced before anything else runs, so a panic or watchdog reset in this
     // boot cannot run the request again; it is reported like a failure.
-    save_boot_record(OTA_BOOT_OUTCOME_MAGIC, false, OTA_RESULT_FAILED,
-                     "did not finish");
+    save_boot_outcome(OTA_RESULT_FAILED, "did not finish");
     ota_boot_wait_t wait = {
         .waiter = xTaskGetCurrentTaskHandle(),
         .result = OTA_RESULT_FAILED,
     };
-    if (!url) {
-        snprintf(wait.detail, sizeof(wait.detail), "out of memory");
-    } else if (!join_network()) {
+    if (!join_network()) {
         snprintf(wait.detail, sizeof(wait.detail), "wifi did not connect");
     } else {
         ESP_LOGI(TAG, "OTA boot: running the OTA requested before the restart");
-        ota_start(url, force, boot_status, &wait);
+        ota_start(s_boot_record.url, s_boot_record.force, boot_status, &wait);   // copies the URL
         if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(OTA_BOOT_TIMEOUT_MS))) {
-            snprintf(wait.detail, sizeof(wait.detail), "timed out");
+            if (boot_claim(BOOT_CLAIM_TIMEOUT)) {
+                snprintf(wait.detail, sizeof(wait.detail), "timed out");
+            } else {
+                // Its report came at the deadline: it is filling `wait` in
+                // (or installed, and its task restarts the device).
+                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            }
         }
     }
-    free(url);
     ESP_LOGW(TAG, "OTA boot did not install (%s); restarting", wait.detail);
-    save_boot_record(OTA_BOOT_OUTCOME_MAGIC, false, wait.result, wait.detail);
+    save_boot_outcome(wait.result, wait.detail);
     stack_monitor_record(NULL);
     muse_restart_soon(MUSE_RESTART_OTA);   // on the restart task's own stack
 #ifdef ESP_PLATFORM

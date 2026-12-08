@@ -226,9 +226,6 @@ typedef struct {
 static answer_t answers[MAX_ANSWERS];
 static int answer_count, answer_next;
 static char opened[MAX_ANSWERS][128];   /* each request's URL */
-/* The client refuses a redirect from https to anything else, as ESP-IDF
- * v6.0.3's does; false models one that follows it. */
-static bool client_refuses_downgrade = true;
 static void serve(answer_t a) {
     assert(answer_count < MAX_ANSWERS);
     answers[answer_count++] = a;
@@ -303,15 +300,29 @@ int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
 int esp_http_client_get_status_code(esp_http_client_handle_t c) {
     return c->answer ? c->answer->status : 0;
 }
-esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
-    assert(c->open && c->answer->location && !c->answer->location2);
+/* The URL's scheme, host and port: "https://host:port" up to the path. */
+static size_t origin_len(const char *url) {
+    const char *auth = strstr(url, "://");
+    return auth ? (size_t)(auth + 3 - url) + strcspn(auth + 3, "/?#") : 0;
+}
+esp_err_t esp_http_client_set_url(esp_http_client_handle_t c, const char *url) {
     redirections++;
-    if (client_refuses_downgrade && strncasecmp(c->url, "https://", 8) == 0
+    /* ESP-IDF drops what it cached when the host or port changes. */
+    size_t n = origin_len(url);
+    if (n != origin_len(c->url) || strncasecmp(url, c->url, n) != 0) c->cached_len = 0;
+    snprintf(c->url, sizeof(c->url), "%s", url);
+    return ESP_OK;
+}
+/* ESP-IDF v6.0.3's: on an https origin only an absolute https:// Location
+ * (a relative one is refused too), else a refusal that logs it. */
+esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c) {
+    assert(c->answer->location);
+    if (strncasecmp(c->url, "https://", 8) == 0
         && strncasecmp(c->answer->location, "https://", 8) != 0) {
+        printf("esp-http-client: HTTPS origin can only redirect to https:// targets (got %s)\n", c->answer->location);
         return ESP_ERR_HTTP_REDIRECT_DOWNGRADE;
     }
-    snprintf(c->url, sizeof(c->url), "%s", c->answer->location);
-    return ESP_OK;
+    return esp_http_client_set_url(c, c->answer->location);
 }
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t c, char *url, int len) {
     snprintf(url, (size_t)len, "%s", c->url);
@@ -558,20 +569,40 @@ static void check_https_only(void) {
         assert(strcmp(last_detail, "refused: the URL must be https://") == 0);
         assert(opens == 0);
     }
-    /* A redirect off https, refused by the HTTP client or followed by one that
-     * doesn't: never opened, nothing written. */
+    /* A redirect that doesn't resolve to an https URL: never opened, nothing
+     * written, and never handed to the HTTP client, whose own refusal logs
+     * the whole Location (the test checks the output for the query). */
     snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
-    for (int follows = 0; follows <= 1; follows++) {
-        client_refuses_downgrade = !follows;
+    static const char *const off[] = {
+        "http://cdn.example.com/update.bin?X-Amz-Signature=secret-token-value",
+        "HTTP://cdn.example.com/update.bin", "ftp://cdn.example.com/update.bin",
+        "https:update.bin", "/fw/update 2.bin",
+    };
+    for (unsigned i = 0; i < sizeof(off) / sizeof(off[0]); i++) {
         make_own_image();
-        serve((answer_t){ .status = 302, .location = "http://cdn.example.com/update.bin" });
+        serve((answer_t){ .status = 302, .location = off[i] });
         serve((answer_t){ .status = 200 });
         assert(run(expected_url, false) == OTA_RESULT_REFUSED);
         assert(strcmp(last_detail, "refused: a redirect left https") == 0);
         assert(opens == 1 && begins == 0 && record[0] == '\0');
-        assert(redirections == 0);   /* never handed to the HTTP client */
+        assert(redirections == 0);
     }
-    client_refuses_downgrade = true;
+    /* Relative Locations resolve against the URL that answered (RFC 3986)
+     * and install from there. */
+    static const struct { const char *location, *opened; } relative[] = {
+        { "/releases/current.bin", "https://example.com/releases/current.bin" },
+        { "current.bin?v=2", "https://example.com/current.bin?v=2" },
+        { "./fw/../current.bin", "https://example.com/current.bin" },
+        { "//cdn.example.com/current.bin", "https://cdn.example.com/current.bin" },
+    };
+    for (unsigned i = 0; i < sizeof(relative) / sizeof(relative[0]); i++) {
+        make_own_image();
+        serve((answer_t){ .status = 302, .location = relative[i].location });
+        serve((answer_t){ .status = 200 });
+        assert(run(expected_url, false) == OTA_RESULT_APPLIED);
+        assert(opens == 2 && strcmp(opened[1], relative[i].opened) == 0);
+        assert(begins == 1 && reboots == 1);
+    }
     /* Redirects that stay on https install. */
     make_own_image();
     serve((answer_t){ .status = 302, .location = "HTTPS://cdn.example.com/a" });
@@ -863,18 +894,56 @@ static void ota_boot_fails(void) {
     assert(last_result == OTA_RESULT_FAILED);
     assert(strcmp(last_detail, "after restart: wifi did not connect") == 0);
     finish_result = ESP_OK;
-    /* A download that never reports does not keep the device in the OTA boot. */
+    /* A download that never reports does not keep the device in the OTA
+     * boot. When it does report after the boot gave up, the report changes
+     * nothing: the outcome is still the timeout, whether the late download
+     * installed or failed, and the waiter, gone on, isn't woken. */
+    for (int installs = 1; installs >= 0; installs--) {
+        finish_result = installs ? ESP_OK : ESP_FAIL;
+        request_restart(false);
+        serve_image((answer_t){ .status = 200 });
+        notify_times_out = true;
+        ota_boot_run(join_ok);
+        notify_times_out = false;
+        assert(reboots == 1 && opens == 0);
+        run_pending_task();   /* the download, late */
+        assert(opens == 1 && boots == installs && notified == 0);
+        reset_counts();
+        ota_start_or_restart(URL, false, on_result, &callbacks);
+        assert(last_result == OTA_RESULT_FAILED);
+        assert(strcmp(last_detail, "after restart: timed out") == 0);
+    }
+    finish_result = ESP_OK;
+}
+
+/* An outcome is its own request's: after an OTA boot that didn't install,
+ * a request for another URL (a later release, forced) restarts and runs,
+ * and the failed one's outcome is never reported. */
+static void ota_boot_outcome_is_its_requests(void) {
+    static const char *later = "https://example.com/later-release.bin";
+    snprintf(incoming.version, sizeof(incoming.version), "%s", "1000.0.0");
+    finish_result = ESP_FAIL;
     request_restart(false);
-    notify_times_out = true;
+    serve_image((answer_t){ .status = 200 });
     ota_boot_run(join_ok);
-    notify_times_out = false;
-    assert(reboots == 1);
-    pending_task = NULL;  /* the stalled OTA task */
-    ota_release(OTA_OWNER_WIFI);   /* which held the updater */
+    assert(finishes == 1 && boots == 0 && reboots == 1);
+    finish_result = ESP_OK;
     reset_counts();
-    ota_start_or_restart(URL, false, on_result, &callbacks);
-    assert(last_result == OTA_RESULT_FAILED);
-    assert(strcmp(last_detail, "after restart: timed out") == 0);
+    ota_start_or_restart(later, true, on_result, &callbacks);
+    assert(callbacks == 1 && last_result == OTA_RESULT_RESTARTING && reboots == 1);
+    assert(ota_boot_requested() && opens == 0);
+    ota_release(OTA_OWNER_WIFI);   /* the restart clears it */
+    reset_counts();
+    serve_image((answer_t){ .status = 200 });
+    if (!setjmp(blocked)) {
+        ota_boot_run(join_ok);
+        assert(!"an installed image does not return to the waiter");
+    }
+    assert(opens == 1 && strcmp(opened[0], later) == 0 && boots == 1);
+    /* Nothing is left to report: the next request restarts for its own. */
+    request_restart(false);
+    ota_boot_run(join_fails);
+    ota_start_or_restart(URL, false, NULL, NULL);
 }
 
 /* The OTA boot downloads with the same limits as any Wi-Fi OTA: a server that
@@ -1121,6 +1190,7 @@ int main(void) {
     ota_boot_installs();
     ota_boot_resets();
     ota_boot_fails();
+    ota_boot_outcome_is_its_requests();
     ota_boot_limits();
 #endif
     runs_in_session();
