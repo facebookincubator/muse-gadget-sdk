@@ -312,8 +312,7 @@ class Wiring(unittest.TestCase):
 
     def test_the_pairing_erase_takes_the_passcode(self):
         app = (ROOT / "main" / "app.c").read_text()
-        for call in ('passcode_forget("setup reset")', 'passcode_forget("Link setup")', "muse_passcode_forget(why);"):
-            self.assertTrue(call in app, call)
+        self.assertIn("muse_passcode_forget(why);", app)
 
 
     def test_the_locked_face_holds_back(self):
@@ -356,12 +355,14 @@ STORE_FAKES = {
     "secure_random.h": "#pragma once\n#include <stdbool.h>\n#include <stddef.h>\n"
                        "static inline bool secure_random(void *b, size_t n) { unsigned char *p = b; "
                        "for (size_t i = 0; i < n; i++) p[i] = (unsigned char)(0x40 + i); return true; }\n",
-    "nvs.h": "#pragma once\n#include <stddef.h>\ntypedef int esp_err_t;\ntypedef int nvs_handle_t;\n"
+    "nvs.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\ntypedef int esp_err_t;\ntypedef int nvs_handle_t;\n"
              "typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;\n#define ESP_OK 0\n#define ESP_FAIL (-1)\n"
              "#define ESP_ERR_NVS_NOT_FOUND 0x1102\n#define ESP_ERR_NVS_INVALID_LENGTH 0x110c\n"
              "esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h);\nvoid nvs_close(nvs_handle_t h);\n"
              "esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len);\n"
              "esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len);\n"
+             "esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out);\n"
+             "esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v);\n"
              "esp_err_t nvs_erase_key(nvs_handle_t h, const char *key);\nesp_err_t nvs_commit(nvs_handle_t h);\n"
              "const char *esp_err_to_name(esp_err_t e);\n",
 }
@@ -374,11 +375,11 @@ STORE_HARNESS = r"""
 #include "nvs.h"
 #include "esp_timer.h"
 #include "psa/crypto.h"
-/* The store: one blob, or none; what open and read answer (an error to inject). */
+/* The store: one blob, or none, and the marker; what open and read answer (an error to inject). */
 static unsigned char blob[128];
 static size_t blob_n;
-static bool have_blob;
-static esp_err_t open_err, get_err;
+static bool have_blob, have_mark;
+static esp_err_t open_err, get_err, set_err;
 static int sets, erases;
 static int64_t clock_us;
 int64_t esp_timer_get_time(void) { return clock_us; }
@@ -414,12 +415,31 @@ esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len)
 {
     (void)h; (void)key;
+    if (set_err) return set_err;
     memcpy(blob, v, len); blob_n = len; have_blob = true; sets++;
+    return ESP_OK;
+}
+esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out)
+{
+    (void)h; (void)key;
+    if (get_err) return get_err;
+    *out = 1;
+    return have_mark ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v)
+{
+    (void)h; (void)key; (void)v;
+    have_mark = true;
     return ESP_OK;
 }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
 {
-    (void)h; (void)key;
+    (void)h;
+    if (strcmp(key, "passcode")) {
+        bool had = have_mark;
+        have_mark = false;
+        return had ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+    }
     bool had = have_blob;
     have_blob = false; blob_n = 0; erases++;
     return had ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
@@ -457,6 +477,10 @@ int main(int argc, char **argv)
         else if (!strcmp(c, "err-read")) get_err = ESP_FAIL;
         else if (!strcmp(c, "err-length")) blob_n = 100;
         else if (!strcmp(c, "err-format")) blob[0] = 9;
+        else if (!strcmp(c, "err-crc")) have_blob = false;   /* NVS answers a bad CRC as no key, and erases it */
+        else if (!strcmp(c, "err-crc-old")) {                /* a passcode stored before the marker: a boot marks it */
+            have_mark = false; boot(); have_blob = false;
+        }
         int before = sets;
         boot(); line("boot");
         /* No code unlocks it, the stored one either; wrong codes count to the wait in RAM, nothing written. */
@@ -470,6 +494,17 @@ int main(int argc, char **argv)
         open_err = get_err = ESP_OK;
         muse_passcode_forget("Reset pairing"); line("reset");
         boot(); line("after reset");
+    } else if (!strcmp(c, "off")) {       /* turned off with its Lock choice kept: a record, never a marker */
+        boot(); muse_passcode_set("1234"); muse_passcode_set_lock_mode(MUSE_PASS_LOCK_AFTER_5_MIN);
+        set_err = ESP_FAIL; muse_passcode_turn_off();   /* the write cut: the marker went first */
+        printf("cut mark=%d\n", have_mark);
+        set_err = ESP_OK; clock_us += 6000000;          /* past the failed store's retry delay, as after a reboot */
+        boot(); line("cut boot");                       /* the old record still reads: on, and marked again */
+        muse_passcode_check("1234"); muse_passcode_turn_off(); line("off");
+        have_mark = true;                               /* a marker left beside the off record */
+        boot(); printf("boot mark=%d\n", have_mark);
+        have_blob = false;                              /* then NVS drops the record: still no passcode */
+        boot(); line("dropped");
     } else if (!strcmp(c, "clear")) {     /* the bench's `pass clear` clears an unreadable one too */
         boot(); muse_passcode_set("1234");
         get_err = ESP_FAIL; boot(); line("boot");
@@ -517,11 +552,12 @@ class UnreadableStore(unittest.TestCase):
         self.assertEqual(out[2:], ["check 0", "right code: on unlocked tries=0 wait=0 locked=0 sets=1 erases=0 blob=1"])
 
     def test_a_read_error_boots_locked_and_the_reset_clears_it(self):
-        # Only "no record" (ESP_ERR_NVS_NOT_FOUND) is no passcode: an open or read error, or a blob of no known size
-        # or format, boots locked, never unlocked. No code is right, not even the stored one; wrong codes reach the
-        # wait screen (its Forgot passcode leads to Reset pairing), counted in RAM, nothing written over the record.
-        # Reset pairing (the pairing's erase) clears the lock and erases the record: the next boot has no passcode.
-        for case in ("err-open", "err-read", "err-length", "err-format"):
+        # Only "no record" (ESP_ERR_NVS_NOT_FOUND, no marker) is no passcode: an open or read error, a blob of no
+        # known size or format, or a passcode NVS dropped (a bad CRC reads as no key; the marker is left) boots
+        # locked, never unlocked. No code is right, not even the stored one; wrong codes reach the wait screen (its
+        # Forgot passcode leads to Reset pairing), counted in RAM, nothing written over the record. Reset pairing
+        # (the pairing's erase) clears the lock and erases the record: the next boot has no passcode.
+        for case in ("err-open", "err-read", "err-length", "err-format", "err-crc", "err-crc-old"):
             with self.subTest(case=case):
                 out = self.run_case(case)
                 self.assertTrue(out[0].startswith("boot: on locked ") and " locked=1 " in out[0], out[0])
@@ -530,6 +566,16 @@ class UnreadableStore(unittest.TestCase):
                 self.assertTrue(out[5].startswith("reset: off ") and " locked=0 " in out[5] and out[5].endswith("blob=0"),
                                 out[5])
                 self.assertTrue(out[6].startswith("after reset: off ") and " locked=0 " in out[6], out[6])
+
+    def test_turned_off_leaves_no_marker_to_lock_a_later_boot(self):
+        # Turning off with the Lock choice kept stores an off record: the marker is erased before it, and a boot
+        # erases a marker found beside an off record, so a record NVS drops later reads as no passcode, not locked.
+        out = self.run_case("off")
+        self.assertEqual(out[0], "cut mark=0")
+        self.assertTrue(out[1].startswith("cut boot: on locked ") and " locked=1 " in out[1], out[1])
+        self.assertTrue(out[2].startswith("off: off ") and out[2].endswith("blob=1"), out[2])
+        self.assertEqual(out[3], "boot mark=0")
+        self.assertTrue(out[4].startswith("dropped: off ") and " locked=0 " in out[4], out[4])
 
     def test_pass_clear_clears_an_unreadable_record_too(self):
         out = self.run_case("clear")

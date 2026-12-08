@@ -45,6 +45,14 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL (-1)
 const char *esp_err_to_name(esp_err_t err);
+/* NVS: only ble_server_forget_bonds() opens it (NimBLE's bond namespace, never written here). */
+typedef uint32_t nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out);
+esp_err_t nvs_erase_all(nvs_handle_t h);
+esp_err_t nvs_commit(nvs_handle_t h);
+void nvs_close(nvs_handle_t h);
 void h_log(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #define ESP_LOGE(tag, ...) h_log(tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) h_log(tag, __VA_ARGS__)
@@ -275,6 +283,13 @@ void h_log(const char *tag, const char *fmt, ...) {
 }
 
 const char *esp_err_to_name(esp_err_t err) { return err == ESP_OK ? "ESP_OK" : "ESP_FAIL"; }
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out) {
+    (void)ns; (void)out;
+    return mode == NVS_READONLY ? ESP_ERR_NVS_NOT_FOUND : ESP_FAIL;
+}
+esp_err_t nvs_erase_all(nvs_handle_t h) { (void)h; return ESP_FAIL; }
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_FAIL; }
+void nvs_close(nvs_handle_t h) { (void)h; }
 
 int64_t esp_timer_get_time(void) {
     struct timespec now;
@@ -780,7 +795,9 @@ static char *h_record(const char *field, const char *value, uint32_t generation,
     return out;
 }
 
-char *link_pairing_encrypt_status(const char *status, uint32_t generation, uint32_t *record_generation) {
+char *link_pairing_encrypt_status(const char *status, const char *reason, uint32_t generation,
+                                  uint32_t *record_generation) {
+    (void)reason;
     return h_record("status", status, generation, record_generation);
 }
 

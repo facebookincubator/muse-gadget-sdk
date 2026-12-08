@@ -300,11 +300,13 @@ __attribute__((unused)) static bool muse_passcode_locked_at_press(void) { return
 enum { MUSE_PASS_WHY_TALK };
 static void muse_passcode_request_keypad(int why) { (void)why; }
 /* `confirm`: the next press confirms; `armed`: a pairing prompt waits for a press. */
-static uint32_t s_down_seq;   /* the press-before-the-prompt rule: test_pairing_fresh_press */
-static uint32_t muse_link_prompt_seq(void) { return 0; }
+static uint32_t s_down_seq;   /* the input loop's: the prompt's showing at this poll's press */
+static uint32_t seq;          /* the prompt's showings (muse_link_prompt_seq) */
+static uint32_t muse_link_prompt_seq(void) { return seq; }
+/* muse_link.c's rule: a press that went down before the prompt showed is the prompt's, and confirms nothing. */
 static bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) {
     (void)released_us;
-    (void)down_seq;
+    if (armed && down_seq != seq) return true;
     bool c = confirm || armed;
     confirm = armed = false;
     confirmations += c;
@@ -329,7 +331,7 @@ static const struct {
     int (*audio_init)(void), (*mic_init)(void);
     bool keyboard;
     const char *talk_button;
-    bool app_touch_exit;
+    bool pairing_on_screen, app_touch_exit;
 } board = {
     .audio_init = fake_audio, .talk_button = "wheel" }, *muse_board = &board;
 enum { MUSE_MENU_SELECT };
@@ -342,7 +344,7 @@ static int64_t s_talk_released_us;
 static void watcher_camera_preview_toggle(void) { cameras++; }
 #endif
 ''' + watcher + r'''
-static void input(unsigned ev, uint32_t now) { tick = now; watcher_buttons(ev); }
+static void input(unsigned ev, uint32_t now) { tick = now; s_down_seq = muse_link_prompt_seq(); watcher_buttons(ev); }
 static void routing(void) {
     muse_review_init();
     input(1, 100); input(2, 200); input(0, 600);
@@ -367,18 +369,20 @@ static void routing(void) {
 }
 /* A pairing prompt that appears while the wheel is already held (a BLE peer
  * finishing its handshake just after the press): the hold's press, reported
- * once it's a hold, is one press while the prompt is up and confirms it,
- * whenever it began; it doesn't talk. The next hold talks. */
+ * once it's a hold, went down before the prompt showed, so it confirms
+ * nothing and doesn't talk. The next press confirms it; the hold after that talks. */
 static void late_prompt(void) {
     muse_review_init();
     input(1, 0);   /* the press edge: nothing to confirm yet */
     assert(!confirmations);
-    armed = true;  /* the prompt arrives mid-hold */
-    input(0, 100); input(0, 300);   /* the hold's press goes out: it confirms */
-    assert(confirmations == 1 && !armed && !talks);
+    armed = true; seq++;   /* the prompt arrives mid-hold */
+    input(0, 100); input(0, 300);   /* the hold's press goes out: the prompt's, not confirmed */
+    assert(!confirmations && armed && !talks);
     input(2, 400);
     assert(!releases);
-    input(1, 1000); input(0, 1400); input(2, 1500);
+    input(1, 1000); input(2, 1050);   /* a press after it showed: confirms */
+    assert(confirmations == 1 && !armed && !talks);
+    input(1, 2000); input(0, 2400); input(2, 2500);
     assert(confirmations == 1 && talks == 1 && releases == 1);
 }
 /* Let go on the very poll the hold would start: a click, not a press and release. */
@@ -482,7 +486,7 @@ int main(int argc, char **argv) {
             result = subprocess.run([str(binary), "threshold"], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_hold_started_before_a_pairing_prompt_confirms_it(self):
+    def test_hold_started_before_a_pairing_prompt_never_confirms_it(self):
         for binary in (self.binary, self.camera_binary):
             result = subprocess.run([str(binary), "late"], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -32,6 +32,7 @@
 #include "sdkconfig.h"
 #if CONFIG_MUSE_ENABLED
 #include "muse_ble.h"
+#include "muse_settings.h"
 #endif
 
 static const char *TAG = "link.factory_test";
@@ -62,13 +63,15 @@ bool factory_test_allowed(bool set_up, bool window_open) {
 }
 
 static bool allowed_now(void) {
+    // Link setup's marker or device token, an unreadable one included: never "unset" on an NVS error.
+    bool set_up = config_set_up_or_unreadable();
 #if CONFIG_MUSE_ENABLED
     bool window_open = muse_ble_setup_window_open();
+    set_up = set_up || muse_settings_token_set_or_unreadable();   // a Muse token set by hand, as Muse's phone setup counts it
 #else
     bool window_open = false;
 #endif
-    // An unreadable store counts as set up: never "unset" on an NVS error.
-    return factory_test_allowed(config_setup_complete_or_unreadable() || config_is_provisioned(), window_open);
+    return factory_test_allowed(set_up, window_open);
 }
 
 static int ft_devinfo_access_cb(uint16_t conn_handle, uint16_t attr_handle,

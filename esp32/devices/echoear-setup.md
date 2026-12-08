@@ -86,14 +86,9 @@ sequence. The Espressif BSP drives the panel at 80 MHz. Both Muse profiles
 use the shared double-buffered ten-line DMA path at 40 MHz. VoCat codec power
 stays on after startup. [Espressif BSP](https://github.com/espressif/esp-bsp/tree/658b037c76e34661f87e3b9789edf15e367644eb/bsp/esp_vocat)
 
-The VoCat reference fork detects v1.0 and v1.2 at runtime, multiplexes BOOT
-and both pads into one talk button, and uses larger display bands, a DMA
-staging buffer, parallel rendering, PSRAM code and read-only data placement,
-and different Wi-Fi and light-sleep settings. Its gauge reports voltage,
-current and charge percentage. Measure DMA headroom, display throughput
-and battery drain on the device before tuning these settings.
-[Reference hardware commit](https://github.com/ledienbien-ai/muse-gadget-sdk/commit/6c579d37047b81eef07b2506c94311e652ee9d1d),
-[reference pad commit](https://github.com/ledienbien-ai/muse-gadget-sdk/commit/313e018d6a2c1cfa6f209d214c62683dc2aea5ef)
+Display bands, DMA staging, parallel rendering, PSRAM code placement, and
+Wi-Fi and light-sleep settings are not tuned for VoCat. Measure DMA headroom,
+display throughput and battery drain on the device before tuning them.
 
 ## Build
 
@@ -134,11 +129,42 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
   quaternion. The chip stays idle until an app opens one of these devices.
   With the screen facing you and the ears at 12 o’clock, +X points right,
   +Y toward the ears, and +Z out of the glass.
-- **Head pads.** An app can declare `head_pads` in its manifest, find it with
-  `dev_find("head_pads")`, and open it with `dev_open(handle, 0)`. It receives
-  `EV_DEV_EVENT` for `front_press`, `front_release`, `rear_press`, and
-  `rear_release`. While subscribed, the app owns both pads. Tap **Close** at
-  the top of the screen to exit.
+- **Capacitive touch.** Declare `capacitive_touch` in the app manifest and find
+  it with `dev_find("capacitive_touch")`. Open at `0` for events alone, or at
+  up to `50` Hz for events and slider readings. Readings contain `touched`
+  and `position` in percent, from 0 at pad A (VoCat front) to 100 at pad B (rear). Use the
+  position only while `touched` is set.
+  The app receives `EV_DEV_EVENT` for `pad_a_press`, `pad_a_release`,
+  `pad_b_press`, `pad_b_release`, `swipe_a_to_b`, and
+  `swipe_b_to_a`. A contact is a button, one swipe, or a drag.
+  A hold sends button-down after 350 ms of steady pressure and button-up on lift.
+  A stationary tap sends both edges on lift. A one-way flick lasting up to 300 ms
+  sends one swipe after 40 ms clear. Slow passes and reversals stream position. Lift to start another gesture.
+  Tap **Close** at
+  the top of the screen to return the controls to the system.
+  The [Capacitive Touch Test app](../components/muse_apps/sdk/examples/capacitive_touch_test.c)
+  shows a dot that follows the estimated position and displays the latest event.
+  VoCat reads both pads on one scan. Presses and position follow the raw
+  count's rise above its per-pad hardware benchmark. At boot, 32 consecutive
+  quiet paired scans verify benchmark stability and estimate noise. Keep both
+  pads clear at startup. The first weak rise freezes the idle baseline. A
+  contact the hardware benchmark absorbs for 15 s ends, and its level becomes
+  the baseline. Raw rise
+  above that baseline, after subtracting boot noise, is divided by each pad's
+  gain. The shared policy uses 12.5% of gain to freeze, 25% for contact,
+  and 50% for a button. A pad needs 60% of the combined signal to dominate.
+  Movement needs a rising opposite pad and a 15-point shift. A flick needs
+  a change of dominance and at least 25 points of travel.
+  Board gains, controller thresholds, charge cycles (2000), and measurement
+  interval (5000 µs) are in `vocat_touch_profile.h`. The observed two-pad
+  rate was about 46 Hz. App publication is independently rate-limited.
+  Enable `MUSE_VOCAT_TOUCH_TRACE` in a diagnostic build
+  to log sequence, microseconds, raw A/B, smoothed A/B, benchmark A/B,
+  gesture state, estimated position (0–10000), and an emitted-event bitmask
+  (bits follow the event order above), and calibration-ready flag for scan replay.
+  Diagnostics also log periodic scan intervals and sequence gaps. From `esp32/`
+  run `python3 tools/muse/replay_vocat_touch.py scans.csv > comparison.csv`
+  to compare recorded events with this firmware on a host with a C compiler.
 - **Wake word.** The wake-word build uses the existing “Hey Muse” overlay.
   Check both microphone levels before testing recognition and idle power.
 
@@ -147,8 +173,11 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build esp-vocat-1.2
 - In the Muse app, select `MuseGadget-XXXXXX` and enter any displayed pairing
   code. When the confirmation prompt appears, tap **Confirm** on the device.
 - Hold the on-screen microphone to record and release it to send. On VoCat,
-  the front pad also works for push-to-talk until an app opens `head_pads`.
-  The rear pad only acts as an app button.
+  hold the front pad for push-to-talk when no app owns `capacitive_touch`.
+  A front-pad press also wakes the screen.
+  Swipe front to back to raise volume one step, or back to front to lower it.
+  A swipe changes volume only while the screen is on and no pairing, update
+  or passcode prompt is up.
 - On EchoEar, a build with native Wi-Fi realtime voice
   (`CONFIG_MUSE_REALTIME_VOICE=y`) uses the on-screen microphone to start a
   hands-free call. Tap it once when the board is awake and the session is

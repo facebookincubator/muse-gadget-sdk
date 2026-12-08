@@ -17,7 +17,7 @@ NS4150B's clip) and the speech loudness chain on every reply and sound it
 plays (components/muse/muse_spk_dsp.c).
 
 tests/muse_spk_dsp_harness.c runs the chain (its ceilings, a settings change
-mid-signal), its settings (the NVS blob, the range check, the console word)
+mid-signal), its settings (the NVS blob, the range check)
 and the volume map's ceiling at the DAC;
 tests/muse_spk_barge_harness.c runs it through the barge-in
 pause on the real muse_audio_tx core and the TX driver model.
@@ -119,16 +119,6 @@ class SpkDsp(unittest.TestCase):
         for r in rows[1:9]:
             self.assertEqual(r, ['unpack', '0', '700.00', '-30.00', '4.00', '20.00', 'on=1'], r)
         self.assertEqual(rows[9], ['unpack', '1', '0.00', '-60.00', '20.00', '0.00', 'on=1'])
-
-    def test_console_word_shares_the_range_check(self):
-        words = ['EMPTY', '?', '=on', '=off', '=700,-30,4,20', '=0,-60,1,0', '=4000,0,20,30', '=40,-30,4,20',
-                 '=700,1,4,20', '=700,-30,0.5,20', '=700,-30,4,31', '=700,-30,4', '=700,-30,4,20,1', '=700;-30;4;20',
-                 '=nan,-30,4,20', '=on1', 'x', '=']
-        out = [l for l in self.run_h('word', *words).split('\n') if l.startswith('word')]
-        kinds = [l.split()[2] for l in out]
-        self.assertEqual(kinds, ['show', 'show', 'on', 'off', 'set', 'set', 'set', 'bad', 'bad', 'bad', 'bad', 'bad',
-                                 'bad', 'bad', 'bad', 'bad', 'bad', 'bad'])
-        self.assertTrue(out[4].endswith('set 700.00 -30.00 4.00 20.00'))
 
     # ---- the volume map ----
 

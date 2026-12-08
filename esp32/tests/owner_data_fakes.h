@@ -31,6 +31,7 @@ typedef int esp_err_t;
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
 #define ESP_ERR_NVS_NOT_ENOUGH_SPACE 0x1105
 #define ESP_ERR_NVS_INVALID_LENGTH 0x110c
+#define ESP_ERR_NVS_NOT_INITIALIZED 0x1101
 
 #define ESP_LOGI(tag, fmt, ...) fprintf(stderr, "I %s: " fmt "\n", tag, ##__VA_ARGS__)
 #define ESP_LOGW(tag, fmt, ...) fprintf(stderr, "W %s: " fmt "\n", tag, ##__VA_ARGS__)
@@ -43,6 +44,7 @@ typedef enum {
     ESP_PARTITION_SUBTYPE_DATA_OTA = 0x00,
     ESP_PARTITION_SUBTYPE_DATA_PHY = 0x01,
     ESP_PARTITION_SUBTYPE_DATA_NVS = 0x02,
+    ESP_PARTITION_SUBTYPE_DATA_COREDUMP = 0x03,
     ESP_PARTITION_SUBTYPE_DATA_LITTLEFS = 0x83,
 } esp_partition_subtype_t;
 typedef struct {
@@ -87,7 +89,10 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, unsigned stack, void
 void vTaskDelete(TaskHandle_t task);
 void vTaskDelay(int ticks);
 
-bool muse_apps_forget_all(void);
+bool muse_apps_forget_all(bool *no_room);
 bool mg_glue_queue_forget(const char *why);
 bool muse_avatar_files_mounted(void);
 void wg1200_weather_forget_owner(void);
+void muse_wakeword_set_enabled(bool on);
+void muse_settings_set_photo_notes(bool on);
+void muse_clock_forget_owner(void);

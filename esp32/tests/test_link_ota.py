@@ -54,7 +54,8 @@ class LinkOtaTest(unittest.TestCase):
         binary = include / "ota-test"
         compiled = subprocess.run(
             [*compiler, "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
-             "-DLINK_FAKE_CUSTOM_TASKS=1",
+             "-DLINK_FAKE_CUSTOM_TASKS=1", "-DLINK_FAKE_CUSTOM_TIMER=1",
+             "-DLINK_FAKE_CUSTOM_CURRENT_TASK=1",
              "-I", str(include), "-I", str(ROOT / "tests/link_fakes"),
              "-I", str(ROOT / "main"), "-I", str(ROOT / "components/muse_image_id/include"),
              *map(str, sources), "-o", str(binary)],
@@ -167,27 +168,24 @@ class LinkOtaTest(unittest.TestCase):
 
     def test_same_board_opt_in_checks_the_image_before_writing(self) -> None:
         # CONFIG_MUSE_GADGET_WIFI_OTA_SAME_BOARD: the download's first bytes
-        # (seen through the HTTP client's ON_DATA events, matched against
-        # ESP-IDF's own read of the description) must name this board before
-        # esp_https_ota_perform (esp_ota_begin, the first write) runs: the C5
-        # image, a Home Link image for the S3, other products and older
+        # must name this board before esp_ota_begin and the first write: the
+        # C5 image, a Home Link image for the S3, other products and older
         # images are refused with nothing written; this board's installs.
         out = self.harness(True, gadget="same-board")
         self.assertIn("OTA harness passed", out)
         refusals = [l for l in out.splitlines() if "Wi-Fi OTA refused before writing" in l]
-        self.assertEqual(len(refusals), 8, out)
+        self.assertEqual(len(refusals), 7, out)
         self.assertIn("built for another chip (offered chip 23, (no product code) none, version 1000.0.0; "
                       "this is chip 9, W175 waveshare_s3_175c), from example.com/update.bin", refusals[0])
         self.assertIn("built for another board (offered chip 9, (no product code) none", refusals[1])
         self.assertIn("built for another board (offered chip 9, SCW1 sensecap_watcher", refusals[2])
         self.assertIn("no board description", refusals[4])
-        self.assertIn("weren't seen whole", out)   # the tampered copy
         self.assertEqual(out.count("image is this board's (W175)"), 3)
 
     def test_a_home_link_build_refuses_another_models_image(self) -> None:
         # The S3 Home Link boards share a chip, no product code and board
         # "none"; their device models tell them apart. The model is checked on
-        # the download's first bytes before esp_https_ota_perform: another
+        # the download's first bytes before esp_ota_begin: another
         # model's image is refused with nothing written; this model's, an
         # image without a model (built before it) and one without a board
         # description install as before.
@@ -200,6 +198,46 @@ class LinkOtaTest(unittest.TestCase):
         self.assertIn("built for another chip", refusals[1])
         self.assertIn("built for another device model", refusals[2])
         self.assertEqual(out.count("image check: this board's"), 2, out)
+
+    def test_wifi_ota_downloads_only_over_https(self) -> None:
+        # A plain http:// image can be read or swapped on the way. ota_start
+        # refuses a URL that isn't https:// at once (REFUSED, no task), and a
+        # download a redirect takes off https before any of its image is read
+        # or written, whether the HTTP client followed the redirect or ESP-IDF
+        # refused it itself. Each refusal logs the URL's host and path only.
+        out = self.harness(True)
+        self.assertIn("OTA harness passed", out)
+        plain = [l for l in out.splitlines() if "OTA refused: the URL isn't https://" in l]
+        self.assertEqual(len(plain), 5, out)
+        self.assertIn("from ota.example.com:8080/fw/update.bin (query dropped)", plain[0])
+        redirects = [l for l in out.splitlines() if "Wi-Fi OTA refused: a redirect left https" in l]
+        self.assertEqual(len(redirects), 3, out)   # off https twice, and two Locations
+        self.assertIn("from example.com/update.bin", redirects[0])
+        for secret in ("secret-token-value", "sig=", "user:pw", "frag"):
+            self.assertNotIn(secret, out)
+
+    def test_wifi_ota_gives_up_on_a_server_that_stalls(self) -> None:
+        # A server that answers 200 and then sends nothing, stops partway, or
+        # trickles a byte at a time: the download is given up (FAILED, with
+        # the reason), nothing it sent is installed, and the update slot is
+        # free again, so setup and the next update aren't held.
+        out = self.harness(True)
+        self.assertIn("OTA harness passed", out)
+        # After 200 with nothing, partway through, and two pauses in the body.
+        self.assertEqual(out.count("download stalled: no data for 30 s, from example.com/update.bin"), 4, out)
+        self.assertEqual(out.count("download took longer than 10 min, from example.com/update.bin"), 1, out)
+
+    def test_wifi_ota_keeps_what_esp_https_ota_checked(self) -> None:
+        # The download replaced ESP-IDF's esp_https_ota: a redirect's body
+        # never becomes the image's start, headers get the 30 s they had, a
+        # page that isn't an app image (even forced) and another chip
+        # revision's image are refused before anything is erased or written,
+        # and a redirect off https is refused before ESP-IDF sees it.
+        out = self.harness(True)
+        self.assertIn("OTA harness passed", out)
+        self.assertIn("Wi-Fi OTA refused before writing: not an app image", out)
+        self.assertIn("Wi-Fi OTA refused before writing: built for another chip revision", out)
+        self.assertNotIn("sig=1", out)
 
     def test_url_for_log(self) -> None:
         with tempfile.TemporaryDirectory() as name:
@@ -225,6 +263,10 @@ int main(void) {
         "",
         "https://cdn.example.com/" "0123456789012345678901234567890123456789012345678901234567890123456789"
         "/0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.0123456789.bin",
+        "//user:password@cdn.example.com/fw.bin",
+        "///user:password@cdn.example.com/fw.bin",
+        "http:/user:password@cdn.example.com/fw.bin",
+        "//user:password@cdn.example.com/fw.bin?next=https://other.example/x",
     };
     for (unsigned i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         char out[96];
@@ -246,7 +288,13 @@ int main(void) {
         self.assertEqual(out[5], "cdn.example.com/<70 chars>/0123456789.0123456789.0123456789.0123456789.0123456789"
                                  ".0123456789...")
         self.assertEqual(len(out[5]), 95)
-        self.assertEqual(out[6], "cdn....")
+        # Userinfo stays out wherever it sits: a scheme-relative authority, or a path segment.
+        self.assertEqual(out[6], "cdn.example.com/fw.bin")
+        self.assertEqual(out[7], "/<29 chars>/fw.bin")
+        self.assertEqual(out[8], "http:/<29 chars>/fw.bin")
+        # A "://" in the query isn't the scheme's.
+        self.assertEqual(out[9], "cdn.example.com/fw.bin (query dropped)")
+        self.assertEqual(out[10], "cdn....")
 
     def test_start_owns_url_and_reports_synchronous_failures_once(self) -> None:
         # Shared BLE transfers its operation gate to this callback, including
@@ -261,6 +309,7 @@ int main(void) {
         source = r'''
 #include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "ota.h"
@@ -271,6 +320,9 @@ int main(void) {
 /* No refusal by policy here (not a Muse Gadget), and one update at a time:
  * the slot is claimed by a started update and given back on a failure. */
 static bool refuse_by_policy(const char *url, ota_status_cb cb, void *user) {
+    (void)url; (void)cb; (void)user; return false;
+}
+static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
     (void)url; (void)cb; (void)user; return false;
 }
 static ota_owner_t slot_owner;
@@ -383,6 +435,10 @@ int main(void) {
 #define ESP_LOGI(...) ((void)0)
 static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
+typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
+static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) wifi_known_list_t *s_ota_wifi_before;   /* never set: no setup here */
 static int wifi_checks, statuses, callbacks;
 static bool wifi_mgr_is_connected(void) { wifi_checks++; return false; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t generation) {
@@ -415,8 +471,8 @@ static void ble_ota_status(const ota_event_t *ev, void *user) {
 int main(void) {
     for (int force = 0; force <= 1; force++) {
         // False means provision continues normal setup.
-        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 0));
-        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 42));
+        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 0, NULL));
+        assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", force, 42, NULL));
         assert(statuses == force * 2);
         on_ble_ota("https://example.com/fw.bin", force, 42);
         assert(statuses == (force + 1) * 2);
@@ -461,6 +517,10 @@ int main(void) {
 static const char *TAG = "link.app";
 static esp_app_desc_t app = { .version = "1.0.0+g1234abcd" };
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
+typedef struct wifi_known_list wifi_known_list_t;   /* a setup's copy of its saved networks: none here */
+static void put_back_setup_wifi(wifi_known_list_t **before) { assert(!*before); }
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) { assert(!list); }
+static __attribute__((unused)) wifi_known_list_t *s_ota_wifi_before;   /* never set: no setup here */
 static int statuses;
 static bool wifi_mgr_is_connected(void) { assert(!"a refused OTA never asks for Wi-Fi"); return true; }
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
@@ -478,9 +538,9 @@ static void ble_ota_status(const ota_event_t *ev, void *user) { (void)ev; (void)
 ''' + functions + '''
 int main(void) {
     (void)TAG;
-    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin?sig=hidden", true, 42));
-    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", false, 0));
-    assert(!start_wifi_join_ota_if_requested("", false, 0));   /* nothing asked: nothing logged */
+    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin?sig=hidden", true, 42, NULL));
+    assert(!start_wifi_join_ota_if_requested("https://example.com/fw.bin", false, 0, NULL));
+    assert(!start_wifi_join_ota_if_requested("", false, 0, NULL));   /* nothing asked: nothing logged */
     on_ble_ota("https://example.com/fw.bin", true, 42);
     assert(statuses == 2 && !gate);   /* the pairing status and the UI's; the gate back */
     return 0;

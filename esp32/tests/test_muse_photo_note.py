@@ -134,7 +134,7 @@ class PhotoNoteWiring(unittest.TestCase):
     def test_setting_starts_off(self):
         settings = (MUSE / 'muse_settings.c').read_text()
         body = settings[settings.index('bool muse_settings_photo_notes(void)'):]
-        self.assertIn('nvs_get_u8(s_nvs, "photo_notes", &b) == ESP_OK && b', body[:400])
+        self.assertIn('nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_PHOTO_NOTES, &b) == ESP_OK && b', body[:400])
         ui = (MUSE / 'muse_settings_ui.c').read_text()
         lines, inside = preprocessor_blocks(ui, 'MUSE_PHOTO_NOTES')
         rows = [n for n, line in enumerate(lines, 1) if 'photo_notes' in line]

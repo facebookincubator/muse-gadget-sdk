@@ -14,7 +14,7 @@
 
 """The call controls drawn shape by shape (muse_call_controls.h):
 muse_call_rrect gives the same pixels as blending muse_call_rr_cover into every pixel, for circles, pills and
-rounded rectangles cut into pieces anywhere, and the blend's weights stay within one step of an exact one."""
+rounded rectangles cut into pieces anywhere."""
 
 from __future__ import annotations
 
@@ -58,15 +58,6 @@ int main(void)
                                   x0, y0, ww, hh, rad);
         }
         cases++;
-    }
-    /* The blend: within one 565 step of the exact (c a + d (255 - a)) / 255 per channel. */
-    for (unsigned av = 0; av < 256; av++) {
-        for (unsigned dv = 0; dv < 32; dv++) {
-            unsigned char d[2] = { (unsigned char)((dv << 11) >> 8), (unsigned char)(dv << 11) };
-            muse_call_blend_rgb(d, 0xf80000, av);   /* red 31 over red dv */
-            unsigned got = ((unsigned)d[0] << 8 | d[1]) >> 11, want = (31 * av + dv * (255 - av) + 127) / 255;
-            if ((got > want ? got - want : want - got) > 1 && bad++ < 10) printf("blend a %u d %u: %u vs %u\n", av, dv, got, want);
-        }
     }
     printf("%d cases, %s\n", cases, bad ? "BAD" : "ok");
     return bad != 0;

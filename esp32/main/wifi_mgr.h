@@ -37,6 +37,20 @@ esp_netif_t *wifi_mgr_get_netif(void);
 // Blocking connect. Returns true if associated + got IP within timeout_ms.
 bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms);
 
+// Cuts a join short, from another task: a wifi_mgr_connect() waiting for its
+// join returns false at once (the cached access point kept), and a
+// wifi_mgr_scan() in progress ends with what it has heard so far. One that has
+// not started waiting yet may miss it, so a caller that needs the join gone
+// calls this until it is. Does nothing when neither is running.
+void wifi_mgr_cancel_join(void);
+
+// Why the last wifi_mgr_connect() failed, as far as the driver said, for
+// setup's wifi_failed status (protocols/README.md): "not_found",
+// "wrong_password", "unsupported_security", "no_ip" (joined, but no address
+// in time) or "timeout" (nothing heard back in time); "" after a join that
+// worked, or when the driver's reason says none of these. A string literal.
+const char *wifi_mgr_last_join_failure(void);
+
 // Seed the last channel used by a provisioned SSID. Connect will scan this
 // channel first without pinning a BSSID, so mesh/router changes still fall
 // back through the driver's normal fast scan.
@@ -45,9 +59,10 @@ bool wifi_mgr_seed_channel_hint(const char *ssid, uint8_t channel);
 // Read the channel of the currently associated AP.
 bool wifi_mgr_get_connected_channel(uint8_t *channel);
 // Whether a cached access point for ssid (the one last joined, or a scan's
-// strongest), last heard at min_rssi dBm or stronger, is there for
-// wifi_mgr_connect() to go straight to rather than search for the network.
-bool wifi_mgr_has_cached_ap(const char *ssid, int min_rssi);
+// strongest) that a join with this password can take, last heard at min_rssi
+// dBm or stronger, is there for wifi_mgr_connect() to go straight to rather
+// than search for the network.
+bool wifi_mgr_has_cached_ap(const char *ssid, const char *password, int min_rssi);
 
 void wifi_mgr_disconnect(void);
 
@@ -81,3 +96,8 @@ int wifi_mgr_get_cached_scan(wifi_scan_entry_t *out, int max_entries);
 
 // Whether the cached scan has this network, broadcasting its name.
 bool wifi_mgr_cached_scan_has(const char *ssid);
+
+// Whether the network named ssid takes no password: no access point heard
+// with that name asks for one, in a scan for it alone or else (none answered
+// it) in the cached scan the phone picked it from. Scans: takes seconds.
+bool wifi_mgr_network_open(const char *ssid);

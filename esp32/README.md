@@ -225,8 +225,10 @@ error) after the keeper writes and reads back the value. Headless boards answer
 `saved` after readback; the change applies to subsequent cloud connections.
 
 The encrypted BLE `provision_v2` object optionally accepts the same `proxy`
-object. An absent field preserves the saved setting for that SSID; an explicit
-`{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
+object. An absent field preserves the saved setting for that SSID, unless the
+network's password came or went (an open network now, or the reverse): a
+proxy stays with the network it was set up for, so that one gets none. An
+explicit `{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
 Wi-Fi or credentials change. The Muse phone app needs its own change to send
 this field. An `api_url`, `api_url_v2` or `noise_host` other than the Muse
 app's produces `error_invalid_host`, also before anything changes, unless the
@@ -277,8 +279,8 @@ the separate FreeInk UI.
 Boards marked UI run the full on-screen UI: an animated avatar, push-to-talk and
 settings. Audio and image support vary by board, so check the feature table in
 [`devices/`](devices). The others show status on a light, a ring or a simple
-status screen. The experimental reSpeaker XVF3800 profile uses app prompts and
-serial logs because its vendor LED ring is not a Muse status indicator.
+status screen. The experimental reSpeaker XVF3800 profile shows its status on the
+board's 12-LED ring, which the XVF3800 drives over I2C.
 
 | Board | What you get | Build it |
 |---|---|---|
@@ -301,7 +303,7 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Seeed reTerminal Sticky Link status (experimental) | 3.97" e-paper status screen and SHT40 only; no Muse UI | `tools/board.sh reterminal-sticky-link build` |
 | Home Assistant Voice Preview Edition | Status on the LED ring, push-to-talk, volume dial | `tools/board.sh home-assistant-voice build` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | Single RGB LED, BOOT push-to-talk; 16 kHz XMOS I2S required | [Setup](devices/seeed-respeaker-lite.md) |
-| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | No Muse status LED, BOOT push-to-talk; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
+| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-LCD-1.85B | UI, touch, settings; push-to-talk and images (unverified) | `tools/muse/board.sh build 185b` |
@@ -354,9 +356,10 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | DFRobot UNIHIKER K10 | UI, A push-to-talk, B menu, RGB status LEDs | [K10 setup](devices/dfrobot-unihiker-k10.md), `tools/muse/board.sh build k10` |
 | WeatherXM WG1200 | 4" 480×480 touch UI, text replies, buzzer, BMP390 + SX1262 LoRa weather sensors, images, dual-boot | [WG1200 setup](devices/wxm-wg1200.md), `tools/muse/board.sh build wg1200` |
 | OpenGND S1 | UI, touch, knob push-to-talk, volume crown, battery | `tools/muse/board.sh build opengnd-sku01` |
+| Waveshare ESP32-S3-RLCD-4.2 | UI on a 4.2" reflective LCD, BOOT push-to-talk, musegadgets BLE audio; voice unverified | `tools/muse/board.sh build rlcd42` |
 
-See [`devices/`](devices) for each board's hardware, features, and where to
-buy one.
+See [`devices/`](devices) for each board's hardware, features, and product
+page.
 
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory with the right chip and settings.
@@ -512,14 +515,16 @@ Two things you can change:
 
 To talk with Muse live instead (experimental), turn on "Live voice calls with
 Muse" under Muse in `idf.py menuconfig` (`CONFIG_MUSE_REALTIME_VOICE`). It's
-offered on boards with the full UI and PSRAM and on the Voice PE and reSpeaker
-Lite. The DevKitC-1 and other boards without a mic and speaker don't have it,
-and builds without it don't change. With it on:
+offered on boards with the full UI and PSRAM and on the Voice PE, reSpeaker
+Lite and reSpeaker XVF3800. The DevKitC-1 and other boards without a mic and
+speaker don't have it, and builds without it don't change. With it on:
 
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the
-  speaker button (mute outside a call) in every build; red stays power. Use **Settings > Sound > Voice notes** for
+  speaker button (mute outside a call) with live calls and on the Muse Gadgets
+  BLE builds; the Wi-Fi build without live calls talks on blue and mutes on
+  yellow. Red stays power. Use **Settings > Sound > Voice notes** for
   the old note-and-text mode. Interrupting playback does not cancel detached
   background work, whose results may arrive later.
 - **Other boards:** tap the talk button to start a call, press again to hang up;
@@ -667,6 +672,10 @@ their upstream licenses:
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
+- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c),
+  LVGL 9.6.0's image-transform row walks, kept verbatim as the fixture for
+  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), is MIT and
+  retains LVGL's notice.
 - [`components/muse/boards/echoear_display_init.h`](components/muse/boards/echoear_display_init.h),
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
@@ -722,6 +731,9 @@ their upstream licenses:
 - [`components/muse/boards/waveshare_s3_185b_init.h`](components/muse/boards/waveshare_s3_185b_init.h),
   the Waveshare 1.85B panel initialization tables from Waveshare's BSP, is
   Apache-2.0, as its header says.
+- [`components/muse/boards/waveshare_s3_rlcd42_init.h`](components/muse/boards/waveshare_s3_rlcd42_init.h),
+  the Waveshare RLCD-4.2 panel initialization sequence from Waveshare's
+  example for the board, is Apache-2.0, as its header says.
 - The CO5300 initialization sequence in
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
@@ -758,6 +770,13 @@ their upstream licenses:
   ([`cmake/avatar_webp.cmake`](cmake/avatar_webp.cmake)), is BSD-3-Clause
   under Google's copyright, with Google's patent grant. See
   [`licenses/libwebp.txt`](licenses/libwebp.txt).
+- libopus 1.6.1's CELT encoder and decoder, built in with the opt-in Opus over
+  musegadgets BLE (`CONFIG_MUSE_GADGET_BLE_OPUS`) from the release archive
+  fetched at build time and checked against its SHA-256
+  ([`components/libopus/opus_config.cmake`](components/libopus/opus_config.cmake)),
+  are BSD-3-Clause under Xiph.Org's and the other contributors' copyright,
+  with the patent licenses its `COPYING` names. See
+  [`licenses/libopus.txt`](licenses/libopus.txt).
 - [`components/muse_wakeword/models/hey_muse.pte`](components/muse_wakeword/models),
   the opt-in wake word model, was trained for this SDK on public-domain, CC0
   and CC BY data; [`ATTRIBUTION.md`](components/muse_wakeword/models/ATTRIBUTION.md)

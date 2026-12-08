@@ -151,6 +151,7 @@ EXT_RAM_BSS_ATTR static network_proxy_config_t s_proxy_next;
 // Muse changed the saved networks and the keeper hasn't written them yet, so
 // NVS is behind the copies here.
 static volatile bool s_editing;
+static unsigned s_edit_setup_gen;   // the setup the oldest unwritten change was made under
 static volatile bool s_chosen;  // s_ssid was just chosen: join it, not whichever is nearest
 static volatile bool s_away;    // no saved network showed up in the last scan
 
@@ -305,6 +306,7 @@ static void op_wifi_set(const char *ssid, const char *pass) {
     strlcpy(s_pass, ssid[0] ? pass : "", sizeof(s_pass));
     s_creds_gen++;
     s_fail[0] = '\0';
+    if (!s_editing) s_edit_setup_gen = app_setup_generation();
     s_editing = true;
     s_chosen = ssid[0] != '\0';
     s_away = false;
@@ -388,6 +390,7 @@ static void op_wifi_forget(const char *ssid) {
     for (int i = 0; i < s_saved_count; i++) {
         if (strcmp(s_saved[i].ssid, ssid) == 0) {
             s_saved[i].forgotten = true;
+            if (!s_editing) s_edit_setup_gen = app_setup_generation();
             s_editing = true;
             found = true;
         }
@@ -541,6 +544,9 @@ static const muse_link_ops_t s_ops = {
     .ble_started = op_ble_started,
     .hatch_linked = op_hatch_linked,
     .token_stored = config_is_provisioned,   // the device token Link setup stored (else "Not set up")
+    .set_up_or_unreadable = config_set_up_or_unreadable,
+    .setup_gate_take = app_setup_gate_take,
+    .setup_gate_give = app_setup_gate_give,
     .sdk_token = identity_sdk_token,
     .sdk_token_set = op_sdk_token_set,
     .sdk_token_changed = op_sdk_token_changed,
@@ -589,13 +595,24 @@ static void reload_creds(uint32_t *joined_gen) {
 
 // Writes Muse's changes to the saved networks: s_ssid/s_pass go first, then
 // the ones marked forgotten go. Leaves a forgotten network that's in use.
-static void save_saved(uint32_t pending, int64_t *next_try) {
-    // Before reading the copies: a change after this marks them again.
-    s_editing = false;
+// Under the setup operation gate, so none lands during a reset's erase (held
+// until its restart); changes made under an earlier setup are dropped and the
+// copies reload from NVS. false: the gate was busy, try again soon.
+static bool save_saved(uint32_t pending, int64_t *next_try) {
+    static bool waiting;   // logged once per wait, not at every retry
+    if (!app_setup_gate_try()) {
+        if (!waiting) ESP_LOGI(TAG, "saved networks: another setup operation is active; the change waits for it");
+        waiting = true;
+        return false;
+    }
+    waiting = false;
     char gone[MUSE_WIFI_SAVED_MAX][MUSE_SSID_MAX + 1];
     int n_gone = 0;
     char ssid[MUSE_SSID_MAX + 1], pass[MUSE_PASS_MAX + 1];
     portENTER_CRITICAL(&s_lock);
+    // Before reading the copies: a change after this marks them again.
+    s_editing = false;
+    bool stale = s_edit_setup_gen != app_setup_generation();
     for (int i = 0; i < s_saved_count; i++) {
         if (s_saved[i].forgotten) strlcpy(gone[n_gone++], s_saved[i].ssid, sizeof(gone[0]));
     }
@@ -604,6 +621,11 @@ static void save_saved(uint32_t pending, int64_t *next_try) {
     // As op_wifi_set() judged it.
     bool hidden = ssid[0] && s_saved_count && strcmp(s_saved[0].ssid, ssid) == 0 && s_saved[0].hidden;
     portEXIT_CRITICAL(&s_lock);
+    if (stale) {
+        ESP_LOGW(TAG, "wifi changes made before the pairing changed hands; dropped");
+        pending = 0;
+        n_gone = 0;
+    }
 
     if (pending & KEEP_SAVE) {
         // Link's boot scan may have seen it where Muse's list hadn't.
@@ -623,6 +645,8 @@ static void save_saved(uint32_t pending, int64_t *next_try) {
             if (!app_wifi_forget(gone[i])) ESP_LOGW(TAG, "couldn't forget a wifi network");
         }
     }
+    app_setup_gate_give();
+    return true;
 }
 
 // Whether a look has just found no saved network nearby and no scan of Muse's
@@ -682,6 +706,7 @@ static void keeper_task(void *arg) {
     uint32_t pending = KEEP_BLE;
     bool napped = false;
     bool wifi_stopped = false;
+    uint32_t retry = 0;   // changes the setup operation gate kept from being written
     bool setup_done = config_setup_complete();
     if (setup_done && muse_settings_ble_on()) {
         // Registered devices boot with the phone companion off; the settings
@@ -692,8 +717,9 @@ static void keeper_task(void *arg) {
     stack_monitor_t stack = STACK_MONITOR_INIT;
 
     for (;;) {
-        if (pending & (KEEP_SAVE | KEEP_FORGET)) {
-            save_saved(pending, &next_try);
+        if ((pending & (KEEP_SAVE | KEEP_FORGET)) && !save_saved(pending, &next_try)) {
+            retry = pending & (KEEP_SAVE | KEEP_FORGET);
+        } else if (pending & (KEEP_SAVE | KEEP_FORGET)) {
             reload_creds(&joined_gen);
             next_try = 0;
             backoff = RETRY_MIN_US;
@@ -819,7 +845,9 @@ static void keeper_task(void *arg) {
 
         pending = 0;
         // Napped, there's nothing to check until the nap ends (KEEP_WIFI).
-        xTaskNotifyWait(0, UINT32_MAX, &pending, napped ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+        xTaskNotifyWait(0, UINT32_MAX, &pending, napped && !retry ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+        pending |= retry;
+        retry = 0;
         stack_monitor_poll(&stack);
     }
 }

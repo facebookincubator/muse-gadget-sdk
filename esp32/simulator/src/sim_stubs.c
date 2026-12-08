@@ -135,7 +135,6 @@ void muse_settings_set_haptics(bool on) { s.haptics = on; sim_stubs_settings_wri
 unsigned sim_stubs_settings_writes;
 bool muse_settings_developer(void) { return s.developer; }
 void muse_settings_set_developer(bool on) { s.developer = on; sim_stubs_settings_writes++; printf("@developer %s\n", on ? "on" : "off"); }
-void muse_settings_factory_reset(void) { s.developer = false; }
 muse_talk_mode_t muse_settings_talk_mode(void) { return s.talk; }
 void muse_settings_set_talk_mode(muse_talk_mode_t mode) { s.talk = mode; sim_stubs_settings_writes++; }
 void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { strcpy(out, "hatch.metaaivm.com"); }

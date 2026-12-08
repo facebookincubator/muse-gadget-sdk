@@ -67,7 +67,12 @@ esp_err_t nvs_commit(nvs_handle_t h) {
     ++commits; return ESP_OK;
 }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
-static void changed(muse_setting_t what) { assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER); ++notices; }
+int xSemaphoreTake(SemaphoreHandle_t h, TickType_t t) { (void)h; (void)t; return 1; }   /* one thread here */
+int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }
+static void changed(muse_setting_t what) {
+    assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER || what==MUSE_SETTING_HATCH);
+    ++notices;
+}
 /* A boot's view: the RAM defaults again (a fresh process), the NVS as it was left. */
 static void boot(void) { s.mic_gain=MUSE_MIC_GAIN_TUNED; assert(muse_settings_init()==ESP_OK); }
 /* The stored mic gain is the user's: every value boots as stored, and a fresh NVS boots at the default. */
@@ -244,9 +249,7 @@ int main(int argc,char **argv) {
     s.developer=false;
     assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
     muse_settings_set_developer(true);
-    muse_settings_factory_reset();
-    assert(!muse_settings_developer() && !dev_saved && closes==1);
-    s.developer=false;
-    assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
+    muse_settings_forget_owner();   /* an owner change: off at once; main/owner_data.c erases its record */
+    assert(!muse_settings_developer());
     return 0;
 }

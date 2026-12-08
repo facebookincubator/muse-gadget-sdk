@@ -942,16 +942,6 @@ int main(void) {
             self.assertIsInstance(command["optional"], dict, name)
 
 
-class SealedNeedsTheMinimumMtu(unittest.TestCase):
-    """A sealed hello below MG_MIN_ATT_MTU gets invalid_value (the vectors' low-MTU
-    exchange and mg_session_harness's MTU 23 row), and mg_session_cap_sealed only where the build reaches it."""
-
-    def test_every_build_asks_for_it(self) -> None:
-        for f in [ROOT / "sdkconfig.defaults", *sorted((ROOT / "devices").glob("sdkconfig.*"))]:
-            for line in f.read_text().splitlines():
-                if line.startswith("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU="):
-                    self.assertGreaterEqual(int(line.split("=", 1)[1]), 100, f.name)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -351,11 +351,13 @@ config MG_QUEUE_SLOT1_TRAILER
 	hex "Bytes at the end of the slot the queue never writes"
 	depends on MG_QUEUE_IN_SLOT1
 	default 0x3000
+	range 0x1000 0x40000
 	help
 	  MCUboot's image trailer (magic, flags, swap status). With swap using
 	  move it is 3 x (sectors per slot) x (write block) bytes of status plus
 	  about 80 bytes: 3 x 178 x 16 + 80 = 8.6 KB for the XIAO's 712 KB slot
-	  of 4 KB sectors, rounded up to whole sectors.
+	  of 4 KB sectors, rounded up to whole sectors. At least one 4 KB
+	  sector: MCUboot's trailer takes at least the slot's last sector.
 
 config MG_DFU
 	bool "Firmware updates over BLE (MCUmgr SMP)"

@@ -65,13 +65,14 @@ cmake --build esp32/simulator/build --parallel
 
 CMake uses a compatible system SDL2 when available and otherwise downloads
 the pinned SDL 2.32.10 archive. By default it always downloads pinned LVGL
-9.5.0 because the production UI needs version-specific private APIs and the
-fonts and drivers enabled by this simulator's configuration. Set
-`-DMUSE_SIM_FETCH_DEPS=OFF` only when both compatible system packages are
-available and LVGL was built with that configuration. After one successful
-fetch, CMake's
-`-DFETCHCONTENT_FULLY_DISCONNECTED=ON` option reuses the populated dependency
-cache without network access. Installing SDL2 with Homebrew is optional.
+9.6.0 because the production UI needs version-specific private APIs and the
+fonts and drivers enabled by this simulator's configuration. The build also
+fixes LVGL 9.6.0's image transform (`../cmake/lvgl_transform_fix.cmake`),
+which means compiling LVGL itself, so `-DMUSE_SIM_FETCH_DEPS=OFF` refuses a
+system LVGL of that version and is useful only for a system SDL2. To build
+without network access, run one successful fetch and then use CMake's
+`-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, which reuses the populated dependency
+cache. Installing SDL2 with Homebrew is optional.
 Add `-DMUSE_SIM_EMOJI=ON` to show emoji in captions, as the firmware's
 `CONFIG_MUSE_EMOJI` does.
 
@@ -87,11 +88,9 @@ CTest uses SDL's dummy video driver, validates command-line and scenario error
 handling, renders every included scenario twice, and checks that each pair of
 framebuffer captures is identical while different scenarios remain distinct.
 
-It also checks C6 bezel clipping against the original floating-point hook:
-360 complete framebuffer comparisons across translations, indicator angles,
-4/16/32/48/64-line strips, and both RGB565 byte orders. The integer fallback is
-checked over every radius 1–1024. These are pixel/geometry regressions, not
-measurements of C6 gesture FPS.
+It also checks the C6 bezel clipping's integer ring widths (the table and the
+integer fallback) against the floating-point bounds over every radius 1–1024.
+These are geometry regressions, not measurements of C6 gesture FPS.
 
 ## The v1.0 screens and the ring's cost
 

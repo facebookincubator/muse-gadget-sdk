@@ -22,6 +22,8 @@ Device framebuffer captures for the icon-only StopWatch controls, with USB at th
 - Top-left yellow key: speaker toggle, with sound-wave and muted icons.
 - Bottom-left red key: power / screen sleep-wake and hold-to-shutdown.
 
+That is the Wi-Fi build. With live calls and on the Muse Gadgets BLE builds the yellow key talks and the blue key is the speaker, and the mic and speaker icons swap sides and colors with them.
+
 The icons remain beside the physical keys on the face and reply layouts. Settings hides them so they do not cover controls. Status/name text is inside the round display's safe chord.
 
 ![StopWatch icon states](states.png)

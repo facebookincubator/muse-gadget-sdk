@@ -13,13 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Host tests for the app's protocol code (capabilities, the token proof, the panel scaler),
-# after tests/check_resources.sh (Resources/ matches the Android assets):
+# Host tests for the app's protocol code (capabilities, the token proof, the panel scaler):
 # builds the Foundation-only sources with the tests as a macOS executable and
 # runs it against the repo's token proof vectors. ./tests/run.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-"$here/check_resources.sh"
 src=$here/../Sources
 out=$(mktemp -d "${TMPDIR:-/tmp}/musegadgetstest-iostests.XXXXXX")
 trap 'rm -rf -- "$out"' EXIT

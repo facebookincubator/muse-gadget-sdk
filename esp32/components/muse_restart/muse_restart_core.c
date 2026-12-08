@@ -74,7 +74,7 @@ const char *muse_restart_reason_name(int reason)
 
 const char *muse_restart_why_name(muse_restart_why_t why)
 {
-    static const char *const names[] = { "?", "other", "console", "OTA", "setup", "SAFE off", "SAFE on" };
+    static const char *const names[] = { "?", "other", "console", "OTA", "setup", "SAFE off", "SAFE on", "link stall" };
     _Static_assert(sizeof(names) / sizeof(names[0]) == MUSE_RESTART_WHY_COUNT, "a name for every why");
     return why >= MUSE_RESTART_OTHER && why < MUSE_RESTART_WHY_COUNT ? names[why] : "?";
 }
