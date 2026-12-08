@@ -5205,6 +5205,13 @@ extern "C" void noise_ctrl_set_host(const char *host) {
              allowed && host && *host ? host : NOISE_DEFAULT_HOST);
 }
 
+// The cached VM token, wiped before it's freed. Under s_connect_mutex.
+static void drop_auth_token(void) {
+    if (s_auth_token) device_key_wipe(s_auth_token, strlen(s_auth_token));
+    free(s_auth_token);
+    s_auth_token = nullptr;
+}
+
 extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
                                    const char *network_ssid) {
     if (!vm_id || !*vm_id || !auth_token || !*auth_token || !s_connect_mutex) {
@@ -5227,7 +5234,7 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     strncpy(s_vm_id, vm_id, sizeof(s_vm_id) - 1);
     s_vm_id[sizeof(s_vm_id) - 1] = '\0';
     store_wifi_ssid(network_ssid);
-    free(s_auth_token);
+    drop_auth_token();
     s_auth_token = strdup(auth_token);
 
     s_running = true;
@@ -5265,6 +5272,7 @@ extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     char *token = s_auth_token ? strdup(s_auth_token) : nullptr;
     xSemaphoreGive(s_connect_mutex);
     bool ok = token && noise_ctrl_connect(vm_id, token, network_ssid);
+    if (token) device_key_wipe(token, strlen(token));
     free(token);
     return ok;
 }
@@ -5292,9 +5300,7 @@ static void end_session(bool forget) {
     }
     if (forget) {
         s_vm_id[0] = '\0';
-        if (s_auth_token) device_key_wipe(s_auth_token, strlen(s_auth_token));
-        free(s_auth_token);
-        s_auth_token = nullptr;
+        drop_auth_token();
     }
     xSemaphoreGive(s_connect_mutex);
 }

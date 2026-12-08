@@ -846,21 +846,28 @@ static void put_back_setup_wifi(wifi_known_list_t **before) {
     *before = NULL;
 }
 
-static void disconnect_vm_transports(void) {
-    // The tunnel is multiplexed on the control session; disconnecting the
-    // control channel tears down both.
-    noise_ctrl_disconnect();
+// The tunnel is multiplexed on the control session; ending the control
+// channel tears down both. forget: as forget_vm_session().
+static void end_vm_transports(bool forget) {
+    if (forget) {
+        noise_ctrl_forget();
+    } else {
+        noise_ctrl_disconnect();
+    }
     tunnel_netif_set_link(false);
     strcpy(s_ui_ws, "down");
     strcpy(s_ui_raw, "down");
+}
+
+static void disconnect_vm_transports(void) {
+    end_vm_transports(false);
 }
 
 // Whenever a setup, unpair or reset changes whose VM and token the device
 // uses: the session ends and nothing of it is kept to resume after a nap
 // (noise_ctrl_reconnect()), so the next one starts from the stored setup.
 static void forget_vm_session(void) {
-    disconnect_vm_transports();
-    noise_ctrl_forget();
+    end_vm_transports(true);
 #if CONFIG_MUSE_ENABLED
     s_muse_resume_vm = false;
 #endif
@@ -2657,11 +2664,10 @@ static void on_provision(const char *ssid, const char *password,
     wifi_before = NULL;
     joined = false;
     s_consumed_session = session_generation;
-#if !PAIR_THEN_RESTART
     // Sessions that ran on the old setup (its tokens, its device key binding)
-    // end, and each starts again on the committed one.
+    // end, and each starts again on the committed one; on a build that
+    // restarts next too, so none runs for the old setup until then.
     if (reprovisioning) forget_vm_session();
-#endif
     setup_stage_set("done");
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);

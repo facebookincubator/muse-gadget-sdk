@@ -120,7 +120,10 @@ static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define pdMS_TO_TICKS(ms) (ms)
 #define MUSE_VM_RETRY_MIN_US (5LL * 1000 * 1000)
 #define MUSE_VM_RETRY_MAX_US (60LL * 1000 * 1000)
+#define PAIR_THEN_RESTART CONFIG_MUSE_ENABLED   /* app.c's: a Muse build restarts after a Wi-Fi setup */
 typedef struct { int unused; } device_key_binding_t;
+typedef struct wifi_known_list wifi_known_list_t;
+static void wifi_known_drop(wifi_known_list_t *l) { (void)l; }
 
 /* noise_control.cpp's, from the other unit. */
 bool noise_ctrl_connect(const char *vm_id, const char *auth_token, const char *network_ssid);
@@ -222,6 +225,15 @@ static bool provision_token_only_with_gate_held(const char *access_token, const 
 @TOKEN_ONLY@
 }
 
+/* The Wi-Fi path's commit on a gadget (on_provision), from the commit to auth_ok. */
+static void wifi_commit(bool reprovisioning, uint32_t session_generation) {
+    wifi_known_list_t *wifi_before = NULL;
+    bool joined = true;
+@WIFI_COMMIT@
+    (void)wifi_before;
+    (void)joined;
+}
+
 #if CONFIG_MUSE_ENABLED
 static void muse_keep_vm_session(void) {
 @KEEP@
@@ -233,7 +245,7 @@ static bool app_wifi_nap(void) {
 #endif
 
 /* The heartbeat once Wi-Fi is back: Muse's session keeper, or Link's retry of a
- * session that isn't running (app_run). */
+ * session that isn't running (app_run paces it; here it's at once). */
 static void heartbeat(void) {
     wifi_up = true;
 #if CONFIG_MUSE_ENABLED
@@ -307,6 +319,23 @@ int main(void) {
     heartbeat();
     expect_b("token-only re-setup on Link");
 #endif
+
+    /* A Wi-Fi re-setup by account B commits with A's session up: from the commit on, none of A's runs or can be
+     * resumed, also on a Muse build, which restarts next. */
+    noise_ctrl_disconnect();
+    set_up("access-a");
+    snprintf(stored_access, sizeof(stored_access), "access-b");   /* the commit stored B's */
+    nstarts = 0;
+    wifi_commit(true, 7);
+    if (noise_ctrl_is_running() || noise_ctrl_reconnect(s_ui_wifi)) {
+        fprintf(stderr, "Wi-Fi re-setup: the last owner's session went on after the commit (%s)\n",
+                noise_running_session());
+        return 1;
+    }
+#if !CONFIG_MUSE_ENABLED
+    heartbeat();
+    expect_b("Wi-Fi re-setup on Link");
+#endif
     puts("PASS owner change session");
     return 0;
 }
@@ -325,13 +354,17 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
         noise = (ROOT / "main/noise_control.cpp").read_text()
         source = (APP
-                  .replace("@TRANSPORTS@", _between(app, "static void disconnect_vm_transports(void) {",
+                  .replace("@TRANSPORTS@", _between(app, "static void end_vm_transports(bool forget) {",
                                                     "#if !CONFIG_MUSE_GADGET_BLE_STANDALONE\n// The server addresses"))
+                  .replace("@WIFI_COMMIT@", _between(
+                      app, "    wifi_known_drop(wifi_before);   // committed: its network stays\n"
+                           "    wifi_before = NULL;\n    joined = false;\n    s_consumed_session = session_generation;",
+                      '    ble_server_send_pairing_status("auth_ok", session_generation);\n    stop_setup_ble("provision");'))
                   .replace("@CLEAN@", _function_body(app, "static void setup_disconnect_to_clean(void) {"))
                   .replace("@TOKEN_ONLY@", _function_body(app, "static bool provision_token_only_with_gate_held("))
                   .replace("@KEEP@", _function_body(app, "static void muse_keep_vm_session(void) {"))
                   .replace("@NAP@", _function_body(app, "bool app_wifi_nap(void) {")))
-        session = NOISE.replace("@NOISE@", _between(noise, 'extern "C" bool noise_ctrl_connect(const char *vm_id',
+        session = NOISE.replace("@NOISE@", _between(noise, "// The cached VM token, wiped before it's freed.",
                                                     'extern "C" bool noise_ctrl_is_connected(void)'))
         with tempfile.TemporaryDirectory(prefix="owner-change-session-") as directory:
             d = Path(directory)
