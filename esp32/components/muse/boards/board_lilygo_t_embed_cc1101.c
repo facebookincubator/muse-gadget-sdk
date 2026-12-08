@@ -85,7 +85,8 @@ static esp_lcd_panel_handle_t s_panel;
 static i2s_chan_handle_t s_mic_rx;
 static muse_gpio_button_t s_talk, s_aux;
 
-/* Quadrature decoder for the rotary encoder (4 transitions per detent). */
+/* Quadrature decoder for the rotary encoder: 2 transitions per detent, as
+ * LilyGO's factory firmware and encoder example count them. */
 static uint8_t s_enc_state;
 static int8_t s_enc_quarter;
 static atomic_int s_enc_steps;
@@ -107,10 +108,10 @@ static void IRAM_ATTR encoder_isr(void *arg)
         return;
     }
     s_enc_quarter += delta;
-    if (s_enc_quarter >= 4) {
+    if (s_enc_quarter >= 2) {
         s_enc_quarter = 0;
         atomic_fetch_add_explicit(&s_enc_steps, 1, memory_order_relaxed);
-    } else if (s_enc_quarter <= -4) {
+    } else if (s_enc_quarter <= -2) {
         s_enc_quarter = 0;
         atomic_fetch_sub_explicit(&s_enc_steps, 1, memory_order_relaxed);
     }
@@ -130,10 +131,7 @@ static esp_err_t init_encoder(void)
     s_enc_quarter = 0;
     atomic_store_explicit(&s_enc_steps, 0, memory_order_relaxed);
 
-    esp_err_t err = gpio_install_isr_service(0);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        return err;
-    }
+    /* muse_gpio_button_init() has installed the GPIO ISR service. */
     ESP_RETURN_ON_ERROR(gpio_isr_handler_add(ENC_A_GPIO, encoder_isr, NULL), TAG, "enc A isr");
     return gpio_isr_handler_add(ENC_B_GPIO, encoder_isr, NULL);
 }
