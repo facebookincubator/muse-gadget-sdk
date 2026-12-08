@@ -120,8 +120,11 @@ void muse_restart_boot_describe(char *buf, size_t cap)
                  eff == ESP_RST_SW ? ": esp_restart()" : ", the panic handler's restart",
                  muse_restart_reason_name(s_chip_reason), raw0, raw1);
     } else {
-        snprintf(buf, cap, "%s%s; raw 0x%02x/0x%02x", muse_restart_reason_name(eff),
-                 s_marked ? " (a restart was asked for, but this is something else)" : "", raw0, raw1);
+        /* Marked but not ended as restarts end: off the S31, an RTC watchdog is the restart hanging. */
+        const char *note = !s_marked ? ""
+                           : s_chip_reason == ESP_RST_WDT ? " (a planned restart that hung on its way down)"
+                                                          : " (a restart was asked for, but this is something else)";
+        snprintf(buf, cap, "%s%s; raw 0x%02x/0x%02x", muse_restart_reason_name(eff), note, raw0, raw1);
     }
 }
 
