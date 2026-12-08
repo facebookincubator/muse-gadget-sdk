@@ -81,6 +81,9 @@ esp_err_t muse_gpio_isr_service(void);
  */
 void muse_lcd_bands_set_te_phase(int lead_us, const char *glass);
 
+/* Video frames and window groups written with TE on so far, and how many met the scan (a call's end line). */
+void muse_lcd_bands_video_met(uint32_t *frames, uint32_t *met, uint32_t *groups, uint32_t *groups_met);
+
 /*
  * Draws the rectangle (x1, y1)-(x2, y2) (end exclusive) without LVGL, in
  * pieces of `rows` rows (even; fewer if a piece wouldn't fit chunk_bytes):

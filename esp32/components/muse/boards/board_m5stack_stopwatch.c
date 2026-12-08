@@ -104,6 +104,7 @@ static const char *TAG = "board";
 #define LCD_D1 GPIO_NUM_42
 #define LCD_D2 GPIO_NUM_46
 #define LCD_D3 GPIO_NUM_45
+#define LCD_PCLK_HZ (80 * 1000 * 1000)   /* QSPI write clock on the StopWatch (M5GFX's) */
 #define LCD_TE GPIO_NUM_38          /* OLED_TE (M5's StopWatch pin map: G38) */
 #define DRAW_BUF_LINES 118         /* four bands to the screen (muse_lcd_bands.h) */
 #define LCD_CHUNK_BYTES (LCD_RES * 8 * 2)
@@ -923,7 +924,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) {
         return NULL;
     }
-    const esp_lcd_panel_io_spi_config_t io_cfg = CO5300_PANEL_IO_QSPI_CONFIG(LCD_CS, NULL, NULL);
+    esp_lcd_panel_io_spi_config_t io_cfg = CO5300_PANEL_IO_QSPI_CONFIG(LCD_CS, NULL, NULL);
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH
+    /* M5GFX's StopWatch spec writes the panel at 80 MHz (board_detect, specs::stopwatch bus_freq_write), not the
+     * driver's 40: a whole call video frame then goes out well inside a refresh. */
+    io_cfg.pclk_hz = LCD_PCLK_HZ;
+#endif
     if (esp_lcd_new_panel_io_spi(LCD_HOST, &io_cfg, &s_io) != ESP_OK) {
         return NULL;
     }

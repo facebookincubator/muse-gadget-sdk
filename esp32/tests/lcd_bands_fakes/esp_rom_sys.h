@@ -19,7 +19,9 @@
 #include <stdint.h>
 
 extern int64_t fake_now_us;
+void fake_after_wait(void);   /* (the harness's: TE's edges up to the new time) */
 static inline void esp_rom_delay_us(uint32_t us)
 {
     fake_now_us += us;
+    fake_after_wait();
 }

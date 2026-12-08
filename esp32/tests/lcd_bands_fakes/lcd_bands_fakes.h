@@ -58,6 +58,7 @@ static inline int64_t esp_timer_get_time(void) { return fake_now_us; }
 /* Logs, kept for the test to read. */
 extern char fake_log[16384];
 void fake_logf(char level, const char *tag, const char *fmt, ...);
+#define ESP_LOGD(tag, ...) fake_logf('D', tag, __VA_ARGS__)   /* (kept: the test reads debug lines too) */
 #define ESP_LOGI(tag, ...) fake_logf('I', tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) fake_logf('W', tag, __VA_ARGS__)
 #define ESP_LOGE(tag, ...) fake_logf('E', tag, __VA_ARGS__)

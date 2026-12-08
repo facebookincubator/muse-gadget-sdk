@@ -157,10 +157,13 @@ BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *name, uint32_
 /* "late": the lost piece's done turns up inside piece_lost's settle window. */
 static int s_late_step, s_late_ready, s_late_out;
 int fake_te_level;
-static int64_t s_delay_extra_us;   /* "telate": the task resumes this late from each delay */
+static int64_t s_delay_extra_us;   /* "vstart": the task resumes this late from each delay */
+static int s_late_sleeps;   /* "vstart": sleeps the late wake applied to */
 void vTaskDelay(TickType_t ticks)
 {
     fake_now_us += (int64_t)ticks * 1000 + s_delay_extra_us;
+    s_late_sleeps += s_delay_extra_us > 0;
+    fake_after_wait();
     if (s_late_step == 1 && s_settling) {
         int ready = s_flush_ready;
         s_late_step = 2;
@@ -193,9 +196,16 @@ esp_err_t esp_lcd_panel_io_tx_param(esp_lcd_panel_io_handle_t io, int cmd, const
     return ESP_OK;
 }
 
+static int64_t s_first_tx;   /* "vstart": when a write's first pixels went */
+static int s_fail_tx;        /* "vfail": the next transfers refused */
 esp_err_t esp_lcd_panel_io_tx_color(esp_lcd_panel_io_handle_t io, int cmd, const void *data, size_t n)
 {
     (void)io; (void)cmd; (void)data; (void)n;
+    if (s_fail_tx > 0) {
+        s_fail_tx--;
+        return ESP_FAIL;
+    }
+    if (!s_first_tx) s_first_tx = fake_now_us;
     wire_send();
     return ESP_OK;
 }
@@ -285,6 +295,14 @@ static void fill(uint8_t *dst, int stride, int row, int rows, void *arg)
     (void)dst; (void)stride; (void)row; (void)rows; (void)arg;
 }
 
+/* "vstale": a fill that takes 80 us a row (a whole 466-row frame in 37.3 ms, past a refresh and a scan). */
+static void slow_fill(uint8_t *dst, int stride, int row, int rows, void *arg)
+{
+    (void)dst; (void)stride; (void)row; (void)arg;
+    fake_now_us += (int64_t)rows * 80;
+    fake_after_wait();
+}
+
 static void report(const char *what, long wait_ms)
 {
     printf("%s wait=%ld flush_ready=%d async=%d invalidated=%d free=%u out=%d lost_pieces=%u lost_flushes=%u "
@@ -304,6 +322,12 @@ static void setup(void)
 
 /* TE's edges at their own times up to now (a 16.8 ms refresh, high 600 us of it from s_te_next). */
 static int64_t s_te_next;
+static bool s_te_live;   /* TE's edges follow the fake clock through every wait (fake_after_wait) */
+static void te_catch_up(void);
+void fake_after_wait(void)
+{
+    if (s_te_live) te_catch_up();
+}
 static void te_catch_up(void)
 {
     int64_t now = fake_now_us;
@@ -316,10 +340,134 @@ static void te_catch_up(void)
 }
 
 
+#if CONFIG_MUSE_VIDEO
+/* "slowgroup": a call's video as window groups whose write is the fill's time, ~19 ms a group (rows 16-464 in 8
+ * windows), and one in seven SLOWPCT % of that - the slow tail of a loaded call. */
+static int64_t s_g_ns_row;
+static int s_g_slow;
+static void gfill(uint8_t *dst, int stride, int x, int y, int w, int rows, void *arg)
+{
+    (void)dst; (void)stride; (void)x; (void)y; (void)w; (void)arg;
+    int64_t ns = s_g_ns_row * rows;
+    if (s_g_slow) ns = ns * (getenv("SLOWPCT") ? atoi(getenv("SLOWPCT")) : 145) / 100;
+    fake_now_us += ns / 1000;
+    fake_after_wait();
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const char *t = argc > 1 ? argv[1] : "";
     setup();
+#if CONFIG_MUSE_VIDEO
+    if (!strcmp(t, "slowgroup")) {
+        muse_lcd_bands_set_te_phase(300, "host");
+        s_te_on = true;
+        s_te_live = true;
+        s_te_next = fake_now_us;
+        fake_now_us += 3 * 16800;
+        te_catch_up();
+        s_fixed_us = 160, s_ns_per_kb = 50000;   /* (the call's own measure: 160 + 50/KB) */
+        static muse_board_win_t win[8];
+        for (int i = 0; i < 8; i++) win[i] = (muse_board_win_t){ 0, (int16_t)(16 + 56 * i), 240, 56 };
+        s_g_ns_row = (getenv("BASEUS") ? atoll(getenv("BASEUS")) : 19000) * 1000 / 448;   /* (~19 ms a group) */
+        int frames = argc > 2 ? atoi(argv[2]) : 600, slow_n = 0;
+        uint32_t met0 = s_te_win.torn, n0 = s_te_win.n;
+        int64_t t_all = fake_now_us;
+        for (int f = 0; f < frames; f++) {
+            static uint32_t rs = 12345;
+            rs = rs * 1103515245u + 12345u;
+            s_g_slow = (rs >> 16) % 7 == 0;   /* (one in seven, at no particular phase) */
+            slow_n += s_g_slow;
+            windows_job_t j = { 0, 0, 8, win, gfill, NULL };
+            send_windows(&j);
+            wire_drain();
+            rs = rs * 1103515245u + 12345u;
+            fake_now_us += 4000 + (int64_t)((rs >> 16) % 17000);   /* (the next picture, at any phase) */
+            te_catch_up();
+        }
+        int lines = 0;
+        for (const char *q = fake_log; (q = strstr(q, "met: a window group, rows ")); q++) lines++;
+        printf("slowgroup groups=%u met=%u slow=%d met_lines=%d held=%u\n", (unsigned)(s_te_win.n - n0),
+               (unsigned)(s_te_win.torn - met0), slow_n, lines, (unsigned)s_te_win.held);
+        printf("slowgroup_time ms=%lld\n", (long long)((fake_now_us - t_all) / 1000));
+        printf("--log--\n%s", fake_log);
+        return 0;
+    }
+#endif
+    if (!strcmp(t, "vstale")) {
+        /* A video frame ready past the chase's window, its task woken 14 ms late from every wait: it starts only
+         * three refreshes on, and its slow write (37.3 ms) crosses the next scan. It counts as meeting it. */
+        muse_lcd_bands_set_te_phase(300, "host");
+        s_te_on = true;
+        s_te_live = true;
+        s_te_next = fake_now_us;
+        fake_now_us += 3 * 16800;
+        te_catch_up();
+        int64_t f = s_te_next - 16800 + 300;   /* (the last scan's start) */
+        fake_now_us = f + 10000;              /* ready 10 ms behind the scan at row 0 */
+        te_catch_up();
+        int64_t ready = fake_now_us;
+        s_delay_extra_us = 14000;
+        s_first_tx = 0;
+        uint32_t met0 = s_te_video.torn, n0 = s_te_video.n;
+        frame_job_t j = { 0, 0, W, 466, 32, slow_fill, NULL };
+        send_frame(&j);
+        wire_drain();
+        s_delay_extra_us = 0;
+        s_te_live = false;
+        printf("vstale waited_refreshes=%lld frames=%u met=%u\n", (long long)((s_first_tx - ready) / 16800),
+               (unsigned)(s_te_video.n - n0), (unsigned)(s_te_video.torn - met0));
+        printf("--log--\n");
+        return 0;
+    }
+    if (!strcmp(t, "vstart")) {
+        /* A video frame whose first piece is ready far past its window waits for the next scan's (800 us behind it
+         * at its first row); one whose task resumes 14 ms late from each wait goes from inside a window or by the
+         * old hold, never at once outside it. */
+        muse_lcd_bands_set_te_phase(300, "host");
+        s_te_on = true;
+        s_te_next = fake_now_us;
+        fake_now_us += 3 * 16800;
+        te_catch_up();
+        int64_t f = s_te_next - 16800 + 300;   /* (the last scan's start: its fall, 600 after its rise, less the lead) */
+        fake_now_us = f + 10000;              /* 10 ms behind the scan at row 0 */
+        te_catch_up();
+        s_first_tx = 0;
+        frame_job_t j = { 0, 0, W, 466, 32, fill, NULL };
+        send_frame(&j);
+        wire_drain();
+        printf("vwait behind_next=%lld\n", (long long)(s_first_tx - (f + 16800)));
+        /* Each frame ready 10-14 ms behind the scan at row 0, past its window, with every sleep woken 14 ms late
+         * and TE's edges going on through the waits: it goes inside a window or by the old hold, never outside. */
+        s_te_live = true;
+        s_delay_extra_us = 14000;
+        s_late_sleeps = 0;
+        int bad = 0;
+        uint32_t met0 = s_te_video.torn;
+        for (int i = 0; i < 20; i++) {
+            int64_t fall, p, scan;
+            te_now(&fall, &p, &scan);
+            int64_t g = fall + p;
+            while (g + p <= fake_now_us) g += p;   /* (the next scan's start after now) */
+            fake_now_us = g + 10000 + i * 200;
+            te_catch_up();
+            s_first_tx = 0;
+            send_frame(&j);
+            wire_drain();
+            te_now(&fall, &p, &scan);
+            g = fall;
+            while (g > s_first_tx) g -= p;
+            while (g + p <= s_first_tx) g += p;
+            int64_t b = s_first_tx - g;
+            bad += b < 800 || b >= 3800;
+        }
+        s_delay_extra_us = 0;
+        s_te_live = false;
+        printf("vlate bad=%d met=%u late_sleeps=%d\n", bad, (unsigned)(s_te_video.torn - met0), s_late_sleeps);
+        printf("--log--\n");
+        return 0;
+    }
     if (!strcmp(t, "normal")) {
         for (int i = 0; i < 3; i++) {
             lvgl_flush();
@@ -360,6 +508,23 @@ int main(int argc, char **argv)
         long w3 = lvgl_wait();
         printf("second=%d wait2=%ld third=%d wait3=%ld\n", a, w2, b, w3);
         report("after", 0);
+    } else if (!strcmp(t, "vfail")) {
+        /* A call's video: three frames, the second's transfer refused by the panel. The call's frame count (its end
+         * line's) is the two that were written. */
+        muse_lcd_bands_set_te_phase(300, "harness");
+        s_te_on = true;
+        frame_job_t j = { 0, 0, W, ROWS, 32, fill, NULL };
+        uint32_t f0, m0, g0, gm0, f1, m1, g1, gm1;
+        muse_lcd_bands_video_met(&f0, &m0, &g0, &gm0);
+        for (int i = 0; i < 3; i++) {
+            s_te_fall = fake_now_us - 3000, s_te_rise = s_te_fall - 600, s_te_period = 16840, s_te_blank = 600;
+            if (i == 1) s_fail_tx = 1;
+            send_frame(&j);
+            wire_drain();
+            fake_now_us += 20000;
+        }
+        muse_lcd_bands_video_met(&f1, &m1, &g1, &gm1);
+        printf("vfail frames=%u\n", (unsigned)(f1 - f0));
     } else if (!strcmp(t, "frame")) {
         s_lose_piece = 1;
         frame_job_t j = { 0, 0, W, ROWS, 32, fill, NULL };

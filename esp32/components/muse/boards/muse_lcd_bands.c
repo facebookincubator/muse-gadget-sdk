@@ -490,6 +490,65 @@ static int start_behind(int y, int n, int64_t w, int64_t px)
 }
 
 /*
+ * A board with a measured phase: a video frame or window group of n rows from row y, about w us to write (0: not
+ * known yet), starts behind the scan at its first row, with its first piece ready: 800 us behind, or up to as late
+ * as still lets w +15 % end before the next scan reaches its last row (3 ms at most); else 800 behind the next
+ * scan. The window is checked again after any wait, and each piece waits, if it must, until the scan has passed its
+ * last row. A write faster than the scan is held to its pace and never catches it; one slower (a call's frames,
+ * ~27 ms on the StopWatch), started that soon, ends before the next scan reaches its rows. False: no TE (the write
+ * goes as before).
+ */
+#define CHASE_BEHIND_US 800
+#define CHASE_SPAN_US 3000
+#define CHASE_PIECE_US 200
+static bool chase_start(te_stats_t *st, int y, int n, int64_t w, bool earliest, int64_t *f_out, int64_t *scan_out)
+{
+    bool waited = false;
+    for (int tries = 0; tries < 3; tries++) {
+        int64_t fall, p, scan;
+        if (!s_te_glass || !te_now(&fall, &p, &scan) || p <= 0) return false;
+        int64_t ry = scan * y / s_rows, now = esp_timer_get_time(), f = fall;
+        int64_t span = w > 0 ? p + scan * n / s_rows - w - TE_MARGIN_US - CHASE_BEHIND_US : CHASE_SPAN_US;
+        if (span <= 0) {
+            /* (too slow to end before the next scan from any start: no window; or, for a caller whose write gets the
+             * most room started earliest behind the scan, a window of its first half millisecond) */
+            if (!earliest) return false;
+            span = 500;
+        }
+        span = span > CHASE_SPAN_US ? CHASE_SPAN_US : span;
+        while (f + ry > now) f -= p;
+        while (f + p + ry <= now) f += p;
+        int64_t behind = now - (f + ry);
+        if (behind >= CHASE_BEHIND_US && behind < CHASE_BEHIND_US + span) {
+            *f_out = f, *scan_out = scan;
+            st->held += waited;
+            return true;
+        }
+        int64_t at = behind < CHASE_BEHIND_US ? f + ry + CHASE_BEHIND_US : f + p + ry + CHASE_BEHIND_US;
+        if (tries < 2) {
+            wait_until_us(at);
+        } else {   /* (woken late twice: the last wait spins, as start_behind's) */
+            int64_t d = at - esp_timer_get_time();
+            d = d > TE_WAIT_MAX_US ? TE_WAIT_MAX_US : d;
+            if (d > 0) {
+                esp_rom_delay_us((uint32_t)d);
+            }
+            *f_out = behind < CHASE_BEHIND_US ? f : f + p, *scan_out = scan;
+            st->held++;
+            return true;
+        }
+        waited = true;
+    }
+    return false;
+}
+
+static void chase_piece(int64_t f, int64_t scan, int y_end)
+{
+    int64_t at = f + scan * y_end / s_rows + CHASE_PIECE_US;
+    if (esp_timer_get_time() < at) wait_until_us(at);
+}
+
+/*
  * Before a write of rows [y1, y2) expected to take w, give or take
  * spread percent: waits for the first moment it would stay clear of every
  * scan (now, usually; looked for in half-millisecond steps over two
@@ -521,6 +580,10 @@ static void te_hold(te_stats_t *st, int y1, int y2, int64_t w, int spread)
 static void te_log(const te_stats_t *st, int64_t p, int64_t scan);
 #if CONFIG_MUSE_VIDEO
 static int s_win_ratio = 256;   /* a group of windows' write over its estimate (Q8), learned (send_windows) */
+/* ...and the slowest of the last 64 (eight buckets of eight, the oldest dropped whole): a chased group starts only
+ * where the next scan can't catch it written that slowly (chase_start). A loaded call's slow tail - groups of ~19 ms,
+ * a few half as long again - was started anywhere in the chase's window and the next scan caught its bottom rows. */
+static int s_win_slow[8], s_win_slow_i, s_win_slow_n;
 #endif
 
 /* After the write of rows [y1, y2) that started at t0 and took w, the scans
@@ -554,6 +617,12 @@ static void win_ratio(int64_t us, int64_t raw)
         int64_t r = us * 256 / raw;
         r = r < 128 ? 128 : r > 1024 ? 1024 : r;
         s_win_ratio = (int)((s_win_ratio * 7 + r) / 8);
+        if (r > s_win_slow[s_win_slow_i]) s_win_slow[s_win_slow_i] = (int)r;
+        if (++s_win_slow_n == 8) {
+            s_win_slow_n = 0;
+            s_win_slow_i = (s_win_slow_i + 1) % 8;
+            s_win_slow[s_win_slow_i] = 0;
+        }
     }
 }
 #endif
@@ -788,11 +857,13 @@ static void send_frame(void *arg)
      * 1.75C): it stays clear started within a few ms of a scan's start. */
     static int64_t avg;
     int64_t t_hold = esp_timer_get_time();
-    if (s_te_on && avg) {
+    int64_t c_f = 0, c_scan = 0;
+    bool chase = s_te_on && s_te_glass;   /* (its start: with its first piece ready, below) */
+    if (s_te_on && avg && !chase) {
         te_hold(&s_te_video, j->y1, j->y2, avg, 3);   /* steady: the same size each time */
     }
     int64_t fall = 0, p = 0, scan = 0;
-    bool timed = te_now(&fall, &p, &scan);
+    bool timed = false;
     int64_t t_start = esp_timer_get_time();
     size_t row = (size_t)(j->x2 - j->x1) * 2;
     int rows = j->rows;
@@ -824,6 +895,25 @@ static void send_frame(void *arg)
         if (!wire_idle(1)) {
             return;
         }
+        if (chase && y == j->y1) {
+            /* Placed once its first piece is filled (the YUV conversion), its latest start from its own time: a
+             * start chosen before the fill came that much later, and a slow frame from there met the next scan
+             * near the bottom. */
+            chase = chase_start(&s_te_video, j->y1, j->y2 - j->y1, avg * 115 / 100, false, &c_f, &c_scan);
+            if (!chase && avg) {
+                te_hold(&s_te_video, j->y1, j->y2, avg, 3);   /* (no window found: the old hold, never at once) */
+            }
+            t_start = esp_timer_get_time();
+        }
+        if (chase) {
+            chase_piece(c_f, c_scan, y + h);
+        }
+        if (y == j->y1) {
+            /* The scans its write is checked against, as they are when its first pixels go: the chase's or the
+             * hold's wait before them may last refreshes, and checking against a sample from before it misses the
+             * scan a slow write then crosses. */
+            timed = te_now(&fall, &p, &scan);
+        }
         if (esp_lcd_panel_io_tx_color(s_io, QSPI_PIXELS(y == j->y1 ? 0x2C : 0x3C), s_chunk[k], (size_t)h * row) !=
             ESP_OK) {
             xSemaphoreGive(s_chunk_free);
@@ -842,7 +932,8 @@ static void send_frame(void *arg)
 #else
     (void)t_hold;
 #endif
-    if (timed) {
+    /* (a frame whose panel command or transfer failed wasn't written: not a frame, nor timed against the scan) */
+    if (timed && ok) {
         te_done(&s_te_video, j->y1, j->y2, t_start, w, fall, p, scan);
     }
 }
@@ -884,6 +975,36 @@ static bool te_meets_path(const int *r, const int64_t *t, int m, int64_t fall, i
         }
     }
     return false;
+}
+#endif
+
+#if CONFIG_MUSE_VIDEO
+/* Diagnostic, at debug level (off at the boards' INFO; on a bench build with debug logs, `muse_lcd` at DEBUG): a
+ * window group that met a scan, one console line (its rows, bytes, its write, the refresh, its start against the scan
+ * at its first row, whether it was chased, and where it met which scan). It runs on the real-time send task, so
+ * it prints nothing there by default; the call's end line still counts the groups that met. */
+static void group_met_log(const int *r, const int64_t *t, int m, int64_t fall, int64_t p, int64_t scan, bool chased,
+                          int64_t bytes, int64_t est)
+{
+    int met_row = -1, met_k = 0;
+    for (int k = -1; k <= 3 && met_row < 0; k++) {
+        int64_t f = fall + k * p;
+        bool a0 = t[0] < f + scan * r[0] / s_rows;
+        for (int i = 1; i <= m; i++) {
+            if ((t[i] < f + scan * r[i] / s_rows) != a0) {
+                met_row = r[i], met_k = k;
+                break;
+            }
+        }
+    }
+    int64_t ry = scan * r[0] / s_rows, f = fall;
+    while (f + ry > t[0]) f -= p;
+    while (f + p + ry <= t[0]) f += p;
+    ESP_LOGD(TAG, "met: a window group, rows %d-%d in %d windows, %lld B, estimate %lld us, written %lld us, refresh %lld "
+             "us (scan %lld), started %lld us behind the scan at its first row, %s; met at row %d, the scan %+d from "
+             "its sample",
+             r[0], r[m], m, (long long)bytes, (long long)est, (long long)(t[m] - t[0]), (long long)p, (long long)scan,
+             (long long)(t[0] - (f + ry)), chased ? "chased" : "searched", met_row, met_k);
 }
 #endif
 
@@ -969,7 +1090,9 @@ static void send_windows(void *arg)
     bool ring = muse_mic_ring_on();   /* one look for the whole picture, as a frame takes */
     int k = 0, first = 0, last = -1, m = 0;   /* the group: windows [first, last], m of them */
     int64_t g_fall = 0, g_p = 0, g_scan = 0, g_raw = 0;
-    bool g_timed = false, ok = true;
+    bool g_timed = false, ok = true, g_chase = false;
+    int64_t g_bytes = 0;   /* (the group's, for its met line) */
+    int64_t g_cf = 0, g_cscan = 0;
     for (int i = 0; ok && i < j->n; i++) {
         const muse_board_win_t *w = &j->win[i];
         if (w->w <= 0 || w->h <= 0) {
@@ -1003,7 +1126,11 @@ static void send_windows(void *arg)
                 if (last >= 0) {
                     s_gt[m] = s_piece_end;
                     if (g_timed) {
+                        uint32_t torn0 = s_te_win.torn;
                         te_done_path(&s_te_win, s_gr, s_gt, m, g_fall, g_p, g_scan);
+                        if (s_te_win.torn != torn0) {
+                            group_met_log(s_gr, s_gt, m, g_fall, g_p, g_scan, g_chase, g_bytes, s_go[m]);
+                        }
                     }
                     win_ratio(s_gt[m] - s_gt[0], g_raw);
                 }
@@ -1013,21 +1140,33 @@ static void send_windows(void *arg)
                     last++;
                 }
                 m = last - first + 1;
-                g_raw = 0;
+                g_raw = 0, g_bytes = 0;
                 for (int q = 0; q < m; q++) {
                     const muse_board_win_t *v = &j->win[first + q];
+                    g_bytes += (int64_t)v->w * v->h * 2;
                     s_gr[q] = j->y0 + v->y;
                     s_go[q] = g_raw * s_win_ratio / 256;
                     g_raw += s_fixed_us + (int64_t)v->w * v->h * 2 * s_ns_per_kb / 1024 / 1000;
                 }
                 s_gr[m] = j->y0 + j->win[last].y + j->win[last].h;
                 s_go[m] = g_raw * s_win_ratio / 256;
-                if (s_te_on && s_ns_per_kb) {
-                    int64_t h0 = esp_timer_get_time();
-                    te_hold_path(&s_te_win, s_gr, s_go, m, 15);
-                    hold_us += esp_timer_get_time() - h0;
+                int64_t h0 = esp_timer_get_time();
+                {
+                    /* (its slowest: its estimate at the slowest recent write against an estimate, and 10 %) */
+                    int slow = s_win_ratio;
+                    for (int q = 0; q < 8; q++) slow = s_win_slow[q] > slow ? s_win_slow[q] : slow;
+                    int64_t w_slow = g_raw * slow / 256 * 110 / 100;
+                    g_chase = s_te_on &&
+                              chase_start(&s_te_win, s_gr[0], s_gr[m] - s_gr[0], w_slow, true, &g_cf, &g_cscan);
                 }
+                if (s_te_on && s_ns_per_kb && !g_chase) {
+                    te_hold_path(&s_te_win, s_gr, s_go, m, 15);
+                }
+                hold_us += esp_timer_get_time() - h0;
                 g_timed = te_now(&g_fall, &g_p, &g_scan);
+            }
+            if (g_chase) {
+                chase_piece(g_cf, g_cscan, py + y + h);
             }
             if (y == 0) {
                 s_gt[i - first] = esp_timer_get_time();   /* (its top row goes with its first piece) */
@@ -1055,7 +1194,11 @@ static void send_windows(void *arg)
     if (ok && last >= 0) {
         s_gt[m] = s_piece_end;
         if (g_timed) {
+            uint32_t torn0 = s_te_win.torn;
             te_done_path(&s_te_win, s_gr, s_gt, m, g_fall, g_p, g_scan);
+            if (s_te_win.torn != torn0) {
+                group_met_log(s_gr, s_gt, m, g_fall, g_p, g_scan, g_chase, g_bytes, s_go[m]);
+            }
         }
         win_ratio(s_gt[m] - s_gt[0], g_raw);
     }
@@ -1112,6 +1255,16 @@ static void on_te(void *arg)
         s_te_blank = t - s_te_rise;
         s_te_fall = t;
     }
+}
+
+void muse_lcd_bands_video_met(uint32_t *frames, uint32_t *met, uint32_t *groups, uint32_t *groups_met)
+{
+    *frames = s_te_video.n, *met = s_te_video.torn;
+#if CONFIG_MUSE_VIDEO
+    *groups = s_te_win.n, *groups_met = s_te_win.torn;
+#else
+    *groups = *groups_met = 0;
+#endif
 }
 
 void muse_lcd_bands_set_te(int gpio)
