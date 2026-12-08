@@ -638,9 +638,11 @@ static void cmdq_run(mg_proto_t *p)
         if (c->place >= MG_CMD_END) {
             q->ends[c->place - MG_CMD_END]--;
         }
-        if (c->refused) {
+        if (c->dropped) {
+            /* nothing: a start_mic a stop_mic ended before it ran */
+        } else if (c->refused) {
             send_error(p, c->d[0], mg_error_code_busy);
-        } else if (!c->dropped) {
+        } else {
             command(p, c->d, c->len);
         }
         p->in_seq = was;
@@ -5095,7 +5097,7 @@ static void command(mg_proto_t *p, const uint8_t *d, size_t n)
             p->mic_stop_seq = p->in_seq;   /* and one still with the worker never starts (by its arrival) */
         }
         for (mg_cmd_t *w = p->cmdq.head; w; w = w->next) {
-            w->dropped |= !w->refused && w->d[0] == mg_command_start_mic;   /* every one waiting arrived before it */
+            w->dropped |= w->d[0] == mg_command_start_mic;   /* every one waiting arrived before it, refused or not */
         }
         /* A stop for a capture this client's start_mic began is always taken, in a call too. */
         if (!p->call.mic_taken && (p->call.mic_ignored || call_mic_ignored(p))) {

@@ -2761,6 +2761,19 @@ static int64_t op_mono(void *ctx)
  */
 #define MG_WRITE_MAX (BLE_ATT_MTU_MAX - 3)
 
+/* Control writes numbered as they arrive: those run later on the worker leave Data's route to any chosen after them,
+ * and a start_mic before a stop_mic never runs (mg_proto_write_at). Never 0, which means unnumbered: past
+ * UINT32_MAX it goes on at 1. The host task is its only writer. */
+static uint32_t s_ctl_seq;
+
+static uint32_t ctl_seq_next(void)
+{
+    if (!++s_ctl_seq) {
+        s_ctl_seq = 1;
+    }
+    return s_ctl_seq;
+}
+
 static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)attr;
@@ -2779,10 +2792,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
      * hold the link fast as busy, and starts are actions of their own. */
     mg_ch_t ch = (mg_ch_t)(uintptr_t)arg;
     static uint8_t s_rx[MG_WRITE_MAX];   /* the host task is its only writer: Data and the commands in line with it */
-    /* Control writes numbered as they arrive: those run later on the worker leave Data's route to any chosen
-     * after them (mg_proto_write_at). The host task is its only writer. */
-    static uint32_t s_ctl_seq;
-    uint32_t seq = ch == MG_CH_CONTROL ? ++s_ctl_seq : 0;
+    uint32_t seq = ch == MG_CH_CONTROL ? ctl_seq_next() : 0;
     if (ch == MG_CH_DATA) {
         /*
          * Playback audio: straight into the ring, here on the host task, so

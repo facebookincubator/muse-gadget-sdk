@@ -405,6 +405,16 @@ int main(void) {
     int rc = write_(MG_CH_CONTROL, stop, sizeof(stop));
     printf("stop with the queue full: queued %d applied %d head %d rc %d\n", full, napplied,
            napplied ? applied[0].head[0] : -1, rc);
+    /* Numbering goes on past UINT32_MAX at 1, never 0 (unnumbered). */
+    s_ctl_seq = UINT32_MAX - 1;
+    uint32_t seqs[3];
+    for (int i = 0; i < 3; i++) {
+        uint8_t stopw[1] = { mg_command_stop_mic };
+        reset();
+        (void)write_(MG_CH_CONTROL, stopw, 1);
+        seqs[i] = napplied ? applied[0].seq : 0;
+    }
+    printf("seq past the top: %u %u %u\n", (unsigned)seqs[0], (unsigned)seqs[1], (unsigned)seqs[2]);
     /* A recovery mode captures nothing: its stop_mic is answered in order, from the worker. */
     s_proto.cfg.recovery_mode = 1;
     printf("recovery stop: %d\n", control(mg_command_stop_mic, 0, 2));
@@ -440,6 +450,7 @@ int main(void) {
                                                                    last).groups())
         self.assertIn(f"stop with the queue full: queued 4 applied 1 head {0x02} rc 0", out)
         self.assertIn("recovery stop: 0", out)   # queued whole for the worker, in order
+        self.assertIn(f"seq past the top: {2**32 - 1} 1 2", out)
         self.assertEqual(named, 4 * 3, out)   # each named command, at each length, ahead of the Data after it
         self.assertEqual(wrong, 0, out)
         self.assertGreaterEqual(inl, named, out)

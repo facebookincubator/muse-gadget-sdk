@@ -4378,6 +4378,30 @@ static void test_cmdq_full_refusals(void)
     for (int i = 0; i < nnotes; i++) {
         CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 01 01 0400"));
     }
+    /* Nor does one refused for room before the stop_mic came: either order, no answer. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    r0 = p.cmdq.refused;
+    write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: no room, a refusal waiting */
+    CHECK(p.cmdq.refused == r0 + 1);
+    write_hex(&p, MG_CH_CONTROL, "02");
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 01 01 0400"));
+    }
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
