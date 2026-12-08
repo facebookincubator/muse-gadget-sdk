@@ -963,10 +963,11 @@ static void test_the_owner_sweep_leaves_the_pairing_to_it(void) {
         "access_token", "refresh_token", "auth_token", "mg_proof_k", "setup_wifi", "username", "api_url",
         "api_url_v2", "noise_host", "pair_sdk_hint", "vm_url", "node_id", "tok_exp", "dev_key", "dev_key_id",
         "bound_vm_id", "bound_vm_kind", "rp_open", "rp_at", "rp_dk", "setup_complete", "owner_reset", "tok_update",
-        "avatar_vm", "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden", "wifi_proxy",
+        "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden", "wifi_proxy",
     };
     for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) CHECK(config_store_owns(own[i]), own[i]);
-    static const char *const others[] = {"voice_volume", "pixel_style", "pix_test_off", "a_new_setting"};
+    static const char *const others[] = {"voice_volume", "pixel_style", "pix_test_off", "a_new_setting",
+                                         "avatar_vm"};   /* avatar sync's VM goes at every owner change */
     for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) CHECK(!config_store_owns(others[i]), others[i]);
 }
 

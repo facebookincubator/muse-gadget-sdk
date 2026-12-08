@@ -782,6 +782,22 @@ static void the_next_boot_wipes_marked_files(void) {
 }
 #endif
 
+/* A boot erases only the raw partitions whose marks are owed: one it can't list never takes an unmarked one. */
+static void a_boot_wipes_only_what_is_marked(void) {
+    owned();
+    nvs_handle_t h;
+    assert(nvs_open(MARK_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, "p:crash", 1) == ESP_OK);
+    owner_data_resume();
+    expect_wiped("crash", true);
+    assert(kept("notes"));
+    owned();
+    s_table_fails = true;   /* the table can't be listed at boot: nothing marked, so nothing goes */
+    owner_data_resume();
+    s_table_fails = false;
+    assert(kept("crash") && kept("notes"));
+    printf("a boot wipes only what is marked\n");
+}
+
 #if APPS_RAW || QUEUE_RAW
 static void a_failed_erase_keeps_its_mark_for_the_next_boot(bool stuck) {
     owned();
@@ -1083,6 +1099,7 @@ int main(int argc, char **argv) {
     a_power_cut_before_the_erase_is_finished_at_boot();
     an_unpair_during_a_wipe_joins_it();
 #endif
+    a_boot_wipes_only_what_is_marked();
     a_table_without_them_has_nothing_to_wipe();
     an_unrecorded_wipe_says_so();
     a_boot_without_a_mark_erases_nothing();

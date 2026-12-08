@@ -53,6 +53,8 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
             self.skipTest("C compiler not available")
         source = (ROOT / "components" / "muse" / "muse_ble.c").read_text()
         fns = ""
+        if "static void forget_addr_records(void)" in source:
+            fns += "static void forget_addr_records(void)\n{" + _function_body(source, "static void forget_addr_records(void)") + "}\n"
         if "static esp_err_t erase_bond_ns(void)" in source:
             fns += "static esp_err_t erase_bond_ns(void)\n{" + _function_body(source, "static esp_err_t erase_bond_ns(void)") + "}\n"
         fns += "void muse_ble_forget_all(void)\n{" + _function_body(source, "void muse_ble_forget_all(void)") + "}\n"
@@ -65,20 +67,44 @@ typedef int esp_err_t;
 typedef unsigned nvs_handle_t;
 typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
 #define ESP_OK 0
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+#define MYNEWT_VAL(x) 4
+#define BLE_STORE_OBJ_TYPE_PEER_ADDR 7
+typedef struct { unsigned char type, val[6]; } ble_addr_t;
+struct ble_store_value_rpa_rec { ble_addr_t peer_rpa_addr, peer_addr; };
+union ble_store_key { struct { ble_addr_t peer_rpa_addr; unsigned char idx; } rpa_rec; };
 #define ESP_LOGI(tag, ...) ((void)(tag), printf(__VA_ARGS__), puts(""))
 #define ESP_LOGE(tag, ...) ((void)(tag), printf(__VA_ARGS__), puts(""))
 #define NIMBLE_BOND_NS "nimble_bond"
 static const char *TAG = "t";
 static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
 static bool started, s_forget_pending;
-static int ram_bonds, nvs_bonds, nvs_addr_records, erase_fails;
+static int ram_bonds, nvs_bonds, nvs_addr_records, ram_addr_records, erase_fails;
 static bool muse_link_ble_started(void) { return started; }
 /* IDF v6.0.1: the bonds from RAM and their NVS copies; never the address records. */
 static int ble_store_clear(void) { ram_bonds = 0; nvs_bonds = 0; return 0; }
 static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
-    assert(!strcmp(ns, NIMBLE_BOND_NS) && mode == NVS_READWRITE);
+    assert(!strcmp(ns, NIMBLE_BOND_NS));
+    (void)mode;
     *h = 1;
     return ESP_OK;
+}
+/* The address records: rpa_rec_1.. in NVS, each with its copy in RAM, which a later store write puts back. */
+static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
+    (void)h;
+    int i = 0;
+    if (sscanf(key, "rpa_rec_%d", &i) != 1 || i < 1 || i > nvs_addr_records) return ESP_ERR_NVS_NOT_FOUND;
+    struct ble_store_value_rpa_rec v;
+    memset(&v, 0, sizeof(v));
+    v.peer_rpa_addr.val[0] = (unsigned char)i;
+    memcpy(out, &v, sizeof(v));
+    *len = sizeof(v);
+    return ESP_OK;
+}
+static int ble_store_delete(int type, const union ble_store_key *k) {
+    assert(type == BLE_STORE_OBJ_TYPE_PEER_ADDR && k->rpa_rec.peer_rpa_addr.val[0]);
+    if (ram_addr_records) ram_addr_records--;
+    return 0;
 }
 static esp_err_t nvs_erase_all(nvs_handle_t h) {
     (void)h;
@@ -96,8 +122,10 @@ int main(void) {
         ram_bonds = on ? 2 : 0;
         nvs_bonds = 2;
         nvs_addr_records = 2;   /* two phones' random addresses and identities */
+        ram_addr_records = on ? 2 : 0;
         muse_ble_forget_all();
         assert(ram_bonds == 0 && nvs_bonds == 0 && nvs_addr_records == 0);
+        assert(ram_addr_records == 0);   /* through the store: RAM's copies go too, so none is written back */
         assert(s_forget_pending == !on);   /* stack down: the first connection clears a store a start loaded */
     }
     puts("PASS nothing of the phones left");

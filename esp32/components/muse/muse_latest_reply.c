@@ -90,6 +90,7 @@ static void load_reply(void)
         lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
         lv_label_set_text_static(s_label, s_display);
     } else {
+        memset(s_display, 0, MUSE_REVIEW_CAP);   /* nothing of a forgotten reply stays in the copy */
         const char *none = muse_lang_menu(snapshot.failed ? "Latest reply unavailable" : "No reply yet");
         lv_obj_set_style_text_font(s_label, s_font_for(none), 0);
         lv_label_set_text(s_label, none);
@@ -229,7 +230,12 @@ void muse_latest_reply_set_visible(bool visible)
         lv_anim_delete(s_scroll, scroll_reply);
         finish_transition(NULL);
     }
-    if (visible && !s_visible && (!s_display || !s_revision)) load_reply();
+    if (visible && !s_visible) {
+        muse_review_snapshot_t snapshot;
+        muse_review_snapshot(NULL, 0, &snapshot);
+        /* The kept answer forgotten (another account, muse_review_forget()): the copy shown goes with it. */
+        if (!s_display || !s_revision || (!snapshot.available && snapshot.revision != s_revision)) load_reply();
+    }
     s_visible = visible;
 }
 
@@ -256,6 +262,10 @@ void muse_latest_reply_tick(void)
     if (!s_visible || s_transition) return;
     muse_review_snapshot_t snapshot;
     muse_review_snapshot(NULL, 0, &snapshot);
+    if (!snapshot.available && snapshot.revision != s_revision) {
+        load_reply();   /* forgotten while shown */
+        return;
+    }
     lv_obj_set_flag(s_new, LV_OBJ_FLAG_HIDDEN,
                     !snapshot.available || snapshot.revision == s_revision);
 }

@@ -5756,9 +5756,19 @@ void mg_ble_setup_changed(void)
 
 void mg_ble_owner_forget(void)
 {
+    if (!s_lock) {
+        return;   /* not started yet: it loads what the wipe left (nothing) when it starts */
+    }
 #if CONFIG_MUSE_GADGET_BLE_HID
     hid_owner_forget();
 #endif
+    /* The settings kept on the device (7, 13, 14, the buzz, the queue): what a boot with no record loads, so a save
+     * later doesn't write the last owner's back. */
+    mg_settings_t s;
+    load_settings(&s);
+    mg_lock();
+    s_proto.settings = s;
+    mg_unlock();
 }
 
 void mg_ble_set_up_refresh(void)

@@ -771,13 +771,40 @@ static esp_err_t erase_bond_ns(void)
     return err;
 }
 
+/* The address records, through the store so they go from RAM too (a later
+ * write would put RAM's back in NVS): read from NVS, since the store can't
+ * list them (main/ble_server.c does the same for an owner change). */
+static void forget_addr_records(void)
+{
+    ble_addr_t addrs[MYNEWT_VAL(BLE_STORE_MAX_BONDS) + 1];
+    int n = 0;
+    nvs_handle_t h;
+    if (nvs_open(NIMBLE_BOND_NS, NVS_READONLY, &h) == ESP_OK) {
+        for (int i = 0; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n < (int)(sizeof(addrs) / sizeof(addrs[0])); i++) {
+            char key[16];
+            struct ble_store_value_rpa_rec v;
+            size_t len = sizeof(v);
+            snprintf(key, sizeof(key), "rpa_rec_%d", i);
+            if (nvs_get_blob(h, key, &v, &len) == ESP_OK && len == sizeof(v)) addrs[n++] = v.peer_rpa_addr;
+        }
+        nvs_close(h);
+    }
+    for (int i = 0; i < n; i++) {
+        union ble_store_key k;
+        memset(&k, 0, sizeof(k));
+        k.rpa_rec.peer_rpa_addr = addrs[i];
+        (void)ble_store_delete(BLE_STORE_OBJ_TYPE_PEER_ADDR, &k);
+    }
+}
+
 void muse_ble_forget_all(void)
 {
     if (muse_link_ble_started()) {
-        /* The store from RAM, then its namespace: NimBLE drops a bond from RAM
-         * before its NVS delete, and leaves the address records behind. RAM is
-         * empty now, so the two agree. */
+        /* The store from RAM, its address records, then its namespace: NimBLE
+         * drops a bond from RAM before its NVS delete. RAM is empty now, so the
+         * two agree. */
         int rc = ble_store_clear();
+        forget_addr_records();
         esp_err_t err = erase_bond_ns();
         if (rc == 0 && err == ESP_OK) {
             ESP_LOGI(TAG, "forgot all paired phones");

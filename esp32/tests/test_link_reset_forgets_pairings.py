@@ -233,8 +233,10 @@ static esp_err_t nvs_erase_all(nvs_handle_t h) {
 }
 static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
 static void nvs_close(nvs_handle_t h) { (void)h; }
+static bool addr_read_fails;
 static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
     (void)h;
+    if (addr_read_fails) return 0x1105;
     int i = -1;
     if (sscanf(key, "rpa_rec_%d", &i) != 1 || i < 0 || i > 4 || !addr_used[i]) return ESP_ERR_NVS_NOT_FOUND;
     memcpy(out, &addr_rec[i], sizeof(addr_rec[i]));
@@ -258,6 +260,8 @@ static int owner_forgets;   /* muse_settings.c: the live copies of the hand-set 
 static void muse_settings_forget_owner(void) { owner_forgets++; }
 static int account_forgets;   /* muse_app.c: the voice notes saved to send later, the latest reply */
 static void muse_account_forget(void) { account_forgets++; }
+static int clock_forgets;   /* muse_clock.c: the clock's offset */
+static void muse_clock_forget_owner(void) { clock_forgets++; }
 static int hid_forgets;   /* mg_ble.c: the live HID keymap */
 static void mg_glue_owner_forget(void) { hid_forgets++; }
 static bool wipe_unrecorded;
@@ -266,6 +270,8 @@ static bool owner_data_forget(const char *why, bool forget_wifi) {
     (void)why; assert(!forget_wifi); wipes++; return !wipe_unrecorded;
 }
 static bool owner_data_forget_unowned(const char *why) { (void)why; unowned_wipes++; return !wipe_unrecorded; }
+static int late_parts;   /* main/owner_data.c: the lock and face, and with no phone to keep the bonds */
+static bool owner_data_forget_late(bool bonds) { assert(!bonds); late_parts++; return true; }
 static void set_addr_records(void) {
     memset(addr_rec, 0, sizeof(addr_rec));
     memset(addr_used, 0, sizeof(addr_used));
@@ -297,6 +303,11 @@ int main(void) {
     addr_delete_fails = true;   /* one that couldn't go: false, and the caller forgets them all */
     assert(!ble_server_forget_bonds_but_connected());
     addr_delete_fails = false;
+    set_bonds();
+    set_addr_records();
+    addr_read_fails = true;   /* one it couldn't read may be an earlier phone's: false too */
+    assert(!ble_server_forget_bonds_but_connected());
+    addr_read_fails = false;
 #endif
     /* An image keeping its bonds in RAM leaves no earlier image's in NVS either; one keeping them there just did. */
     assert(nvs_bonds == (CONFIG_BT_NIMBLE_NVS_PERSIST ? 2 : 0));
@@ -327,10 +338,15 @@ int main(void) {
     set_bonds();
     set_addr_records();
     assert(owner_change_forget("t", true, true) && nbonds == 1 && bonds[0].val[0] == 0xB);
-    assert(owner_forgets == 1 && account_forgets == 1 && hid_forgets == 1 && wipes == 1 && unowned_wipes == 0);
+    assert(owner_forgets == 1 && account_forgets == 1 && hid_forgets == 1 && clock_forgets == 1);
+    assert(wipes == 1 && unowned_wipes == 0);
+    assert(late_parts == 0);   /* a re-setup's late part waits for its commit (passcode_forget()) */
     set_bonds();
     assert(owner_change_forget("first setup", true, false) && nbonds == 1 && bonds[0].val[0] == 0xB);
     assert(owner_forgets == 2 && account_forgets == 2 && hid_forgets == 2 && wipes == 1 && unowned_wipes == 1);
+    /* No pairing to erase first: its late part (a hand-set lock, the face) goes at once, the phone's bond kept, so
+     * no cut before its commit leaves it owed. */
+    assert(late_parts == 1);
     set_bonds();
     unpair_fails = true;   /* the selective erase failed: every bond goes instead */
     assert(owner_change_forget("t", true, true) && nbonds == 0);

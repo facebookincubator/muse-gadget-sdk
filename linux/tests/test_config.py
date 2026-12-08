@@ -133,3 +133,13 @@ def test_unpairing_takes_the_pairing_last(tmp_path, monkeypatch):
     config.forget_owner(tmp_path)
     assert order == ["notes.json", config.PAIRING_FILE]
 
+
+def test_a_new_pairing_starts_from_the_devices_files(tmp_path):
+    # First or forced over another (`musegadget pair --force`): what an earlier owner left doesn't reach the new one.
+    (tmp_path / config.IDENTITY_FILE).write_text("{}")
+    config.save_json(config.PAIRING_FILE, {"access_token": "theirs"}, tmp_path)
+    config.save_json("notes.json", {"x": 1}, tmp_path)
+    config.save_pairing({"access_token": "mine"}, tmp_path)
+    assert config.load_json(config.PAIRING_FILE, tmp_path) == {"access_token": "mine"}
+    assert config.load_json("notes.json", tmp_path) is None and config.load_json(config.IDENTITY_FILE, tmp_path) == {}
+

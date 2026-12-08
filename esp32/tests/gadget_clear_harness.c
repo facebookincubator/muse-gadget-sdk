@@ -107,6 +107,7 @@ static bool ble_server_forget_bonds(void) { return true; }
 static bool ble_server_forget_bonds_but_connected(void) { return true; }
 static void muse_settings_forget_owner(void) {}
 static void muse_account_forget(void) {}
+static void muse_clock_forget_owner(void) {}
 static void mg_glue_owner_forget(void) {}
 static void ui_set_status(const char *status) { (void)status; }
 static void led_status_set_state(led_state_t state) { (void)state; }

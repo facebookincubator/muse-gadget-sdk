@@ -177,6 +177,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_owner_change_drops_the_saved_notes(self):
         self.run_case('voice', 216, board=4, realtime=0)
 
+    def test_a_note_begun_for_an_earlier_account_never_streams_to_the_next(self):
+        self.run_case('voice', 217, board=4, realtime=0)
+
     def test_another_hand_set_account_drops_the_saved_notes(self):
         # Another hand-set token (Settings, phone setup) or none: muse_settings.c tells Muse before the new token can
         # be read (MUSE_SETTING_ACCOUNT, tests/muse_settings_reset_harness.c), and muse_app.c's listener drops the

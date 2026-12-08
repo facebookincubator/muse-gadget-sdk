@@ -96,6 +96,17 @@ void muse_clock_set(int64_t unix_ms, bool has_offset, int16_t offset_min, bool h
              off, fl & 1 ? "24-hour" : "12-hour", store ? "" : " (not stored: no token proof)");
 }
 
+void muse_clock_forget_owner(void)
+{
+    load();
+    portENTER_CRITICAL(&s_mux);
+    s_offset = 0;
+    s_flags = 0;
+    s_saved_offset = 0;   /* what NVS holds once its records are erased: the next owner's are stored, any value */
+    s_saved_flags = 0;
+    portEXIT_CRITICAL(&s_mux);
+}
+
 void muse_clock_get(int64_t *unix_ms, int16_t *offset_min, uint8_t *flags)
 {
     load();

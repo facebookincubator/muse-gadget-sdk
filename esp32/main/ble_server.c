@@ -1865,20 +1865,25 @@ bool ble_server_forget_bonds(void) {
 static bool forget_addr_records_but(const ble_addr_t *keep) {
     ble_addr_t gone[MYNEWT_VAL(BLE_STORE_MAX_BONDS) + 1];
     int n = 0;
-    nvs_handle_t h;
-    if (nvs_open("nimble_bond", NVS_READONLY, &h) == ESP_OK) {
-        for (int i = 0; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n < (int)(sizeof(gone) / sizeof(gone[0])); i++) {
-            char key[16];
-            struct ble_store_value_rpa_rec v;
-            size_t len = sizeof(v);
-            snprintf(key, sizeof(key), "rpa_rec_%d", i);
-            if (nvs_get_blob(h, key, &v, &len) == ESP_OK && len == sizeof(v) && ble_addr_cmp(&v.peer_addr, keep) != 0) {
-                gone[n++] = v.peer_rpa_addr;
-            }
-        }
-        nvs_close(h);
-    }
     bool ok = true;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;   // never written: none
+    if (err != ESP_OK) return false;                  // can't tell: the caller forgets them all
+    for (int i = 0; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n < (int)(sizeof(gone) / sizeof(gone[0])); i++) {
+        char key[16];
+        struct ble_store_value_rpa_rec v;
+        size_t len = sizeof(v);
+        snprintf(key, sizeof(key), "rpa_rec_%d", i);
+        err = nvs_get_blob(h, key, &v, &len);
+        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (err != ESP_OK || len != sizeof(v)) {
+            ok = false;   // a record it can't read may be an earlier phone's
+            continue;
+        }
+        if (ble_addr_cmp(&v.peer_addr, keep) != 0) gone[n++] = v.peer_rpa_addr;
+    }
+    nvs_close(h);
     for (int i = 0; i < n; i++) {
         union ble_store_key k;
         memset(&k, 0, sizeof(k));

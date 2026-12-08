@@ -190,6 +190,16 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None) 
     return True
 
 
+def save_pairing(record: dict, directory: Path | None = None) -> None:
+    """A new pairing, first or forced over another: it starts from the device's files alone (KEEP_FILES), as an
+    unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner."""
+    directory = directory or state_dir()
+    with owner_lock(directory):
+        if (directory / IDENTITY_FILE).exists():
+            _forget_owner_locked(directory)
+        save_json(PAIRING_FILE, record, directory)
+
+
 def _forget_owner_locked(directory: Path) -> None:
     try:
         entries = sorted(directory.iterdir(), key=lambda p: p.name == PAIRING_FILE)

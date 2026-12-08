@@ -244,7 +244,7 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
  * 190-215) record or send their notes. */
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
-static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215); }
+static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217; }
 void muse_hatch_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
@@ -406,6 +406,8 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     ++frame; clock_us+=scenario==141?0:scenario==22?1000:20000; assert(frame<1200);
     if (frame==1 && first_read_us) clock_us=before+first_read_us;
     if(scenario==141 && frame==2) push(MUSE_PTT_UP);
+    if(scenario==217 && frame==7) { muse_voice_notes_forget(); ready=true; }   /* another account, then Muse in reach */
+    if(scenario==217 && frame==30) push(MUSE_PTT_UP);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if(scenario==188 && (frame==2 || frame==5 || frame==8)) {   /* a hands-free turn whose backlog overload lost */
         int16_t seed[MUSE_AUDIO_CHUNK]={0};
@@ -653,7 +655,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_MUSE_RESEND_NOTES
-    if(scenario>=210 && scenario<=216) {
+    if(scenario>=210 && scenario<=217) {
         /* Notes that didn't send (CONFIG_MUSE_RESEND_NOTES): this build keeps
          * HELD_MAX 3 in 1024 KB. */
         assert(HELD_MAX==3 && HELD_BYTES==1024*1024);
@@ -771,6 +773,19 @@ int main(int argc,char **argv) {
             assert(!muse_voice_notes_waiting());   /* the last of them gone: nothing to wait for */
             free(s_rec); s_rec=NULL;
 #undef START
+        }
+        if(scenario==217) {
+            /* Muse comes within reach while a note begun for an earlier account is being recorded: none of it
+             * streams to the account set now, and it isn't kept for that account either. */
+            ready=false;
+            assert(can_record() && s_rec);
+            size_t got=0; char why[64]="";
+            int before=notes;
+            (void)record(false,false,&got,why,sizeof(why));
+            assert(notes==before && !s_live);   /* never streamed */
+            hold_rec(false);
+            assert(!held_due() && !s_held_count);
+            free(s_rec); s_rec=NULL;
         }
 #undef REC
 #undef SECS

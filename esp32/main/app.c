@@ -136,6 +136,7 @@
 #include "muse_settings.h"
 #include "muse_passcode.h"
 #include "muse_voice.h"
+#include "muse_clock.h"
 // Muse joins Wi-Fi from its own settings, before or without pairing.
 #define WIFI_WITHOUT_PAIRING 1
 #else
@@ -925,15 +926,16 @@ static void restart_after_setup_reset(void) {
 // follows an owner's change (owner_data_restart_owed()); this is what must go at once. The phones bonded over BLE
 // (keep_phone: but the one that just set the gadget up; one that can't be told apart keeps none), and what lives
 // in RAM: Muse's hand-set server, VM and token, its session with them, the voice notes saved to send later and the
-// latest reply (muse_account_forget()), and the BLE gadget's HID keymap. The VM session and what's kept to resume
-// it go with the setup they ran on (forget_vm_session()). A failed setup's own clean-up leaves all this. False: the
-// bonded phones weren't erased.
+// latest reply (muse_account_forget()), the clock's offset, and the BLE gadget's HID keymap and settings. The VM
+// session and what's kept to resume it go with the setup they ran on (forget_vm_session()). A failed setup's own
+// clean-up leaves all this. False: the bonded phones weren't erased.
 static bool forget_owner_live(bool keep_phone) {
     bool bonds = keep_phone && ble_server_forget_bonds_but_connected();
     if (!bonds) bonds = ble_server_forget_bonds();
 #if CONFIG_MUSE_ENABLED
     muse_settings_forget_owner();
     muse_account_forget();
+    muse_clock_forget_owner();
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     mg_glue_owner_forget();
@@ -1101,8 +1103,10 @@ static void owner_wipe_retire(void) {
 // False: the earlier phones' bonds weren't erased, a record stayed or the wipe wasn't recorded, so the owner change
 // isn't clean and its mark stays (the next boot retries) or the setup fails.
 static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
-    // false: its mark wasn't recorded, so this one stays
-    bool wiped = owned ? owner_data_forget(why, false) : owner_data_forget_unowned(why);
+    // false: its mark wasn't recorded, so this one stays. A first setup has no pairing to erase first: its late part
+    // (a hand-set passcode, the face) goes at once, the setting-up phone's bond kept, so no cut leaves it owed.
+    bool wiped = owned ? owner_data_forget(why, false)
+                       : owner_data_forget_unowned(why) && owner_data_forget_late(false);
     bool bonds = forget_owner_live(keep_phone);
     if (!bonds) ESP_LOGE(TAG, "owner change not clean (%s): the earlier phones' bonds weren't erased", why);
     if (!wiped) ESP_LOGE(TAG, "owner change not clean (%s): the owner data wipe wasn't recorded", why);

@@ -194,6 +194,9 @@ int main(void)
     assert(account_notices == accounts + 1 && token_len_at_account == 5);   /* while "tok-a" was the token */
     assert(muse_settings_set_hatch_token("tok-bbb", false) == ESP_OK && account_notices == accounts + 1);
     assert(muse_settings_set_hatch_token("+more", true) == ESP_OK && account_notices == accounts + 2);
+    static char huge[MUSE_TOKEN_MAX + 1];
+    memset(huge, 'x', MUSE_TOKEN_MAX - 4);   /* with "tok-bbb+more", over the most it holds */
+    assert(muse_settings_set_hatch_token(huge, true) == ESP_ERR_INVALID_SIZE && account_notices == accounts + 2);
     assert(muse_settings_set_hatch_token("", false) == ESP_OK && account_notices == accounts + 3);
     assert(token_len_at_account == 12);   /* told while "tok-bbb+more" was the token */
 

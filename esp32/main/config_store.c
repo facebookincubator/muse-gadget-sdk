@@ -560,10 +560,11 @@ static const char *const WIFI_KEYS[] = {
 #define WIFI_KEY_COUNT (sizeof(WIFI_KEYS) / sizeof(WIFI_KEYS[0]))
 
 bool config_store_owns(const char *key) {
-    // Not in REPROVISION_KEYS, WIFI_KEYS or DEVICE_KEY_KEYS: the markers, the journals and avatar sync's VM, which
-    // config_clear_pairing() erases with the pairing.
+    // Not in REPROVISION_KEYS, WIFI_KEYS or DEVICE_KEY_KEYS: the markers and the journals. Avatar sync's VM isn't
+    // this store's to keep: config_clear_pairing() erases it with the pairing, and every owner change's sweep does,
+    // so a new owner's setup never starts from the last owner's VM.
     static const char *const own[] = {
-        "setup_complete", "rp_open", "tok_update", "owner_reset", "avatar_vm",
+        "setup_complete", "rp_open", "tok_update", "owner_reset",
     };
     for (size_t i = 0; i < REPROVISION_COUNT; i++) {
         if (!strcmp(key, REPROVISION_KEYS[i][0]) || !strcmp(key, REPROVISION_KEYS[i][1])) return true;

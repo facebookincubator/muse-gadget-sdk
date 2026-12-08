@@ -159,6 +159,12 @@ class OwnerDataWipe(unittest.TestCase):
                     self.assertEqual(wiped, labels & OWNER_PARTITIONS,
                                      f"{csv.name}: an owner change erases {sorted(wiped - OWNER_PARTITIONS)}; if it's "
                                      "the unit's or a vendor's, add it to MUSE_KEEP_PARTITIONS (muse_owner_keys.h)")
+                # A partition named as one with a wipe of its own but of another kind (a FAT "files") is no
+                # owner's to wipe that way: it's erased raw, not left by both.
+                ran = subprocess.run([str(exe), "table", "nvs:1:2", "files:1:129"], capture_output=True, text=True,
+                                     timeout=60, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertIn("wiped files", ran.stdout)
 
 
 if __name__ == "__main__":

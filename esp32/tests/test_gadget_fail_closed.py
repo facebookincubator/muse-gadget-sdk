@@ -222,7 +222,8 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(commit.index(links), commit.index('bool forgot = passcode_forget("Link setup");'))
         self.assertLess(commit.index(links), commit.index("s_owner_wipe_retire = forgot && links;"))
         forget = fn(APP, "static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {")
-        self.assertIn("    bool wiped = owned ? owner_data_forget(why, false) : owner_data_forget_unowned(why);\n"
+        self.assertIn("    bool wiped = owned ? owner_data_forget(why, false)\n"
+                      "                       : owner_data_forget_unowned(why) && owner_data_forget_late(false);\n"
                       "    bool bonds = forget_owner_live(keep_phone);\n", forget)
         # One place drops what lives beside the records, on every image and path (its behaviour:
         # test_link_reset_forgets_pairings.py); owner_change_forget() itself is under no build's #if.

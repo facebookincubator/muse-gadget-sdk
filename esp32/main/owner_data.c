@@ -80,7 +80,8 @@ static const char *TAG = "link.owner_data";
 #define MARK_NS "owner_data"
 #define LATE_KEY "late"
 
-enum { P_APPS = 1, P_FILES = 2, P_QUEUE = 4, P_OTHER = 8 };
+/* P_OTHER: every raw partition (a forget's); P_MARKED: those whose mark is owed (a boot's). */
+enum { P_APPS = 1, P_FILES = 2, P_QUEUE = 4, P_OTHER = 8, P_MARKED = 16 };
 
 /* The partitions with a wipe of their own: their owners hold them mounted or read their marks. */
 static const struct {
@@ -133,8 +134,8 @@ static esp_err_t find(unsigned bit, const esp_partition_t **p)
 
 /* A data partition an owner change leaves to others: firmware state (otadata, PHY init data, NVS keys, eFuse
  * emulation), any NVS partition (the Muse's own is wiped entry by entry; the others are their vendors'), the kept
- * labels, and those with a wipe of their own (k_parts). Every other one is erased raw: a crash dump, and whatever a
- * table adds. */
+ * labels, and those with a wipe of their own (k_parts: by label and subtype, as find() takes them). Every other one
+ * is erased raw: a crash dump, and whatever a table adds. */
 static bool not_raw(const esp_partition_t *p)
 {
     switch (p->subtype) {
@@ -151,7 +152,7 @@ static bool not_raw(const esp_partition_t *p)
         if (!strcmp(p->label, k_keep_parts[i])) return true;
     }
     for (size_t i = 0; i < COUNT(k_parts); i++) {
-        if (!strcmp(p->label, k_parts[i].label)) return true;
+        if (!strcmp(p->label, k_parts[i].label) && p->subtype == k_parts[i].subtype) return true;
     }
     return false;
 }
@@ -325,9 +326,10 @@ static bool erase(const esp_partition_t *p, unsigned *erased, uint32_t *buf)
     return ok;
 }
 
-/* Every data partition erased raw (not_raw()), each mark cleared once it's blank. false: one wasn't, or the table
- * couldn't be read. */
-static bool wipe_raw(unsigned *erased, uint32_t *buf)
+/* Every data partition erased raw (not_raw()), each mark cleared once it's blank; marked: only those whose mark is
+ * owed (a boot finishing a wipe; a mark it can't read is owed), so a table read that failed then never takes an
+ * unmarked one. false: one wasn't, or the table couldn't be read. */
+static bool wipe_raw(unsigned *erased, uint32_t *buf, bool marked)
 {
     esp_partition_iterator_t it = NULL;
     esp_err_t err = esp_partition_find_err(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, NULL, &it);
@@ -338,6 +340,7 @@ static bool wipe_raw(unsigned *erased, uint32_t *buf)
         if (not_raw(p)) continue;
         char key[NVS_KEY_NAME_MAX_SIZE];
         raw_key(p, key);
+        if (marked && !owed(MARK_NS, key, false)) continue;
         if (erase(p, erased, buf)) {
             (void)mark(MARK_NS, key, false, NULL);
         } else {
@@ -351,7 +354,9 @@ static bool wipe_raw(unsigned *erased, uint32_t *buf)
 static void wipe(unsigned asked, uint32_t *buf)
 {
     unsigned wiped = 0, erased = 0;
-    if ((asked & P_OTHER) && wipe_raw(&erased, buf)) wiped |= P_OTHER;
+    if ((asked & P_OTHER) && wipe_raw(&erased, buf, false)) wiped |= P_OTHER;
+    if ((asked & P_MARKED) && !(asked & P_OTHER) && wipe_raw(&erased, buf, true)) wiped |= P_MARKED;
+    if (asked & P_OTHER) asked &= ~(unsigned)P_MARKED;   /* covered */
     for (size_t i = 0; i < COUNT(k_parts); i++) {
         if (!(asked & k_parts[i].bit)) continue;
 #ifdef QUEUE_OWNED
@@ -542,12 +547,12 @@ void owner_data_resume(void)
     unsigned ask = 0;
     esp_partition_iterator_t it = NULL;
     esp_err_t err = esp_partition_find_err(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, NULL, &it);
-    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) ask |= P_OTHER;   /* can't tell: as if owed */
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) ask |= P_MARKED;   /* can't tell: each mark read again */
     for (; it; it = esp_partition_next(it)) {
         const esp_partition_t *p = esp_partition_get(it);
         char key[NVS_KEY_NAME_MAX_SIZE];
         raw_key(p, key);
-        if (!not_raw(p) && owed(MARK_NS, key, false)) ask |= P_OTHER;
+        if (!not_raw(p) && owed(MARK_NS, key, false)) ask |= P_MARKED;
     }
 #ifdef WIPE_APPS
     if (owed(APPS_NS, APPS_KEY, false)) ask |= P_APPS | P_FILES;

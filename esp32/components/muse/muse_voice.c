@@ -835,10 +835,25 @@ static void keep(rec_stats_t *st, const int16_t *pcm, size_t n)
     }
 }
 
+/* Whether the note being recorded is still for the account it began with: one begun before an account change
+ * (muse_voice_notes_forget()) never goes to the next. */
+static bool rec_owner_current(void)
+{
+#if HOLD_NOTES
+    return s_rec_owner == atomic_load(&s_notes_owner);
+#else
+    return true;
+#endif
+}
+
 /* Gives Muse what it has room for of the note being recorded. */
 static void feed_live(void)
 {
 #if HOLD_NOTES
+    if (s_live && !rec_owner_current()) {
+        muse_hatch_turn_cancel();   /* begun before the account changed: none of it goes to the next */
+        s_live = false;
+    }
     if (s_live && s_sent < s_rec_n) {
         s_sent += muse_hatch_turn_audio_wait(s_rec + s_sent, s_rec_n - s_sent, 0);
     }
@@ -1013,7 +1028,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         }
         n += MUSE_AUDIO_CHUNK;
         bool tick = n % (MUSE_AUDIO_CHUNK * 5) == 0;
-        if (tick && s_rec && !s_live && !gave_up && !s_held_count && muse_hatch_ready()) {
+        if (tick && s_rec && !s_live && !gave_up && !s_held_count && muse_hatch_ready() && rec_owner_current()) {
             ESP_LOGI(TAG, "Muse in reach: streaming the note so far");
             go_live();
         }

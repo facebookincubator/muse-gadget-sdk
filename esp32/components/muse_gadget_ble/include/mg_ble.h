@@ -338,8 +338,8 @@ void mg_ble_setup_changed(void);
  * session stay, so a sealed clear's pending answer still goes out. */
 void mg_ble_set_up_refresh(void);
 
-/* An owner change: the last owner's HID keymap and the HID service's visibility go at once, without writing them
- * back (their records went with the rest, main/owner_data.c). */
+/* An owner change: the last owner's HID keymap, the HID service's visibility and the device settings (7, 13, 14,
+ * the buzz, the queue) go at once, without writing them back (their records went with the rest, main/owner_data.c). */
 void mg_ble_owner_forget(void);
 
 
