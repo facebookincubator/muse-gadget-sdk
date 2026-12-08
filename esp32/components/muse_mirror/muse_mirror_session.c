@@ -18,6 +18,7 @@
 #include "muse_mirror_link.h"
 #include "muse_mirror_core.h"
 #include "muse_mirror_audio.h"
+#include "log_tee.h"
 #include "muse_console.h"
 #include "muse_mem.h"
 #include <stdlib.h>
@@ -591,7 +592,13 @@ esp_err_t muse_mirror_serial_session(int baud)
         ESP_LOGW(TAG, "mirror busy: another viewer has it");
         return ESP_ERR_INVALID_STATE;
     }
-    vprintf_like_t log = esp_log_set_vprintf(serial_log);
+    /* The console's part of each log line, framed for the viewer; the support log and BLE mirror keep theirs. */
+    vprintf_like_t log = log_tee_set_console(serial_log);
+    if (!log) {
+        s_session_busy = false;
+        ESP_LOGW(TAG, "mirror unavailable: no log tee");
+        return ESP_ERR_NO_MEM;
+    }
     vTaskDelay(pdMS_TO_TICKS(50));     /* a log line already on its way finishes first */
     serial_msg_t *m = s_serial_msg;
     m->len = SERIAL_HELLO;
@@ -626,7 +633,7 @@ esp_err_t muse_mirror_serial_session(int baud)
     m->len = SERIAL_BYE;
     xQueueSend(s_serial_in, m, portMAX_DELAY);
     xTaskNotifyGive(s_task);
-    /* No console reuse or hook restoration until the mirror task has consumed the final BYE. */
+    /* No console reuse or putting log_tee's console back until the mirror task has consumed the final BYE. */
     xSemaphoreTake(s_serial_done, portMAX_DELAY);
     if (fast) {
         xSemaphoreTake(s_serial_tx, portMAX_DELAY);    /* a log line goes out whole at one speed */
@@ -638,7 +645,7 @@ esp_err_t muse_mirror_serial_session(int baud)
     uint8_t c;
     for (int64_t until = esp_timer_get_time() + 2000000; esp_timer_get_time() < until && muse_console_read(&c, 1, 150); ) {
     }
-    esp_log_set_vprintf(log);
+    log_tee_set_console(log);
     s_session_busy = false;
     return ESP_OK;
 }

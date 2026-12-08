@@ -15,7 +15,7 @@
 """The log tee (components/log_tee): the log mirrors' one hook. Many tasks logging at once each get every line to
 every sink that wants it, whole, once and in order; a line logged from inside the logger or from an interrupt never
 deadlocks or tears the line being handed out, and is counted when no sink could take it; a line from before a
-reset is turned away by its sink."""
+reset is turned away by its sink; while the cable mirror has the console, every sink still gets every line."""
 
 from __future__ import annotations
 
