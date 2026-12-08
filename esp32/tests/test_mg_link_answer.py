@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components" / "muse_gadget_ble"
@@ -41,7 +42,7 @@ class LinkAnswerCore(unittest.TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         exe = Path(cls.tmp.name) / "link_answer"
         cc = shlex.split(os.environ.get("CC", "cc"))
-        r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-g",
+        r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-g",
                             f"-I{MG}", str(ROOT / "tests/mg_link_answer_harness.c"), str(MG / "mg_link_answer.c"),
                             "-o", str(exe)], capture_output=True, text=True)
         if r.returncode:

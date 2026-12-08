@@ -22,9 +22,12 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 APPS = ROOT / "components/muse_apps"
@@ -59,7 +62,7 @@ def build_and_run(source, args=(), stdin=None, files=None):
         binary = Path(tmp) / "t"
         base = [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-I", tmp, "-I", str(APPS),
                 str(Path(tmp) / "t.c"), "-o", str(binary)]
-        built = subprocess.run(base[:1] + ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] + base[1:],
+        built = subprocess.run(base[:1] + sanitizer_flags() + base[1:],
                                capture_output=True, text=True)
         if built.returncode:  # a compiler without the sanitizers
             built = subprocess.run(base, capture_output=True, text=True)

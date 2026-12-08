@@ -29,9 +29,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "main"
@@ -73,7 +76,7 @@ def compile_and_run(test: unittest.TestCase, sources: list[Path], args: list[str
         exe = Path(name) / "a.out"
         cc = shlex.split(os.environ.get("CC", "cc"))
         inc = [f"-I{p}" for p in (*includes, FAKES, MAIN)]
-        cmd = [*cc, "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-g",
+        cmd = [*cc, "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-g",
                *inc, *map(str, sources), *extra, "-lm", "-o", str(exe)]
         r = subprocess.run(cmd, text=True, capture_output=True)
         test.assertEqual(r.returncode, 0, r.stdout + r.stderr)

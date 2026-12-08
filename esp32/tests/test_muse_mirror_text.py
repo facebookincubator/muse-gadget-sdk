@@ -19,8 +19,11 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('muse_text_viewer', ROOT / 'tools/muse/mirror.py')
@@ -49,10 +52,11 @@ class TextInputTests(unittest.TestCase):
 #define LV_USE_LOG 0
 #define LV_FONT_MONTSERRAT_20 1
 ''')
+            san = ' '.join(sanitizer_flags())
             (p / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.24)
 project(mirror_text C CXX)
-set(CMAKE_C_FLAGS "${{CMAKE_C_FLAGS}} -fsanitize=address,undefined -fno-omit-frame-pointer")
-set(CMAKE_CXX_FLAGS "${{CMAKE_CXX_FLAGS}} -fsanitize=address,undefined -fno-omit-frame-pointer")
+set(CMAKE_C_FLAGS "${{CMAKE_C_FLAGS}} {san}")
+set(CMAKE_CXX_FLAGS "${{CMAKE_CXX_FLAGS}} {san}")
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "" FORCE)
@@ -105,7 +109,7 @@ target_link_libraries(mirror_text PRIVATE lvgl m)
             (p / 'text_session.inc').write_text(session + receive + '}\n')
             exe = p / 'text-queue'
             result = subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(p), '-I' + str(ROOT / 'components/muse'), '-I' + str(ROOT / 'components/muse_mirror'),
                 str(ROOT / 'components/muse_mirror/muse_mirror_core.c'),
                 str(ROOT / 'tests/muse_mirror_text_queue_harness.c'), '-o', str(exe)],
@@ -119,7 +123,7 @@ target_link_libraries(mirror_text PRIVATE lvgl m)
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder) / 'text-harness'
             result = subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(ROOT / 'components/muse'), '-I' + str(ROOT / 'components/muse_mirror'), str(ROOT / 'components/muse_mirror/muse_mirror_core.c'),
                 str(ROOT / 'tests/muse_mirror_text_harness.c'), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_link_unpair_storage_contract import _function_body
 from test_muse_ptt_ui import FAKE_HEADERS, LINK_GC
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,7 +75,7 @@ class ResetsForgetPairings(unittest.TestCase):
             exe = str(stage / "reset")
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                             "-Wno-unused-parameter", "-Wno-unused-function", "-DESP_ERR_INVALID_ARG=0x102", "-DCONFIG_HOMEHUB_CUSTOM_SERVER_HOSTS=1",
-                            "-ffunction-sections", "-fdata-sections", *LINK_GC, "-fsanitize=address,undefined",
+                            "-ffunction-sections", "-fdata-sections", *LINK_GC, *sanitizer_flags(),
                             "-include", str(ROOT / "tests/host_compat.h"), "-I", tmp,
                             str(ROOT / "tests/muse_settings_reset_harness.c"), "-o", exe], check=True)
             out = subprocess.run([exe], check=True, capture_output=True, text=True,
@@ -143,7 +144,7 @@ int main(void) {
                 src, exe = Path(tmp) / "forget.c", str(Path(tmp) / "forget")
                 src.write_text(harness)
                 subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                                f"-DCONFIG_BT_NIMBLE_NVS_PERSIST={persist}", "-fsanitize=address,undefined", str(src),
+                                f"-DCONFIG_BT_NIMBLE_NVS_PERSIST={persist}", *sanitizer_flags(), str(src),
                                 "-o", exe], check=True)
                 out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
             self.assertIn("PASS bonds forgotten", out)
@@ -325,7 +326,7 @@ int main(void) {
                 src.write_text(harness)
                 subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                                 "-Wno-unused-function", f"-DCONFIG_BT_NIMBLE_NVS_PERSIST={persist}",
-                                "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
+                                *sanitizer_flags(), str(src), "-o", exe], check=True)
                 out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
             self.assertIn("PASS keep the new phone", out)
 

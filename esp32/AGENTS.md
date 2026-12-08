@@ -3619,6 +3619,13 @@ The e-ink navigation and presentation tests use the pinned FreeInk source
 `managed_components/freeink-sdk` from a Sticky configure. CI checks out that
 exact pin for the host tests.
 
+The compiled harnesses build with AddressSanitizer and UBSan. On a host
+without their runtimes, set `HOST_SANITIZERS=` (empty) to build them without;
+another value picks other sanitizers (race and UBSan-only tests keep their own,
+on or off with it). Every harness takes its flags from
+`tests/host_sanitizers.py` (`test_host_sanitizers` fails on one written
+anywhere else), and the Zephyr and portable host suites read it too.
+
 A test that feeds its driver input passes it through a temporary file
 (`tests/host_child.py`): on macOS, feeding it through a pipe can deadlock
 `communicate()`.

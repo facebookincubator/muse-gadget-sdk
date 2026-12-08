@@ -18,6 +18,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 class AvatarModel(unittest.TestCase):
@@ -26,8 +27,7 @@ class AvatarModel(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = str(Path(tmp) / "model")
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
-                            "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined",
-                            "-fno-omit-frame-pointer", "-I", str(ROOT / "main"),
+                            "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-D_POSIX_C_SOURCE=200809L", *sanitizer_flags(), "-I", str(ROOT / "main"),
                             "-I", str(cjson.parent), str(ROOT / "main/avatar_identity.c"),
                             str(ROOT / "main/avatar_cache.c"), str(ROOT / "tests/avatar_model_harness.c"),
                             str(cjson), "-o", exe], check=True)

@@ -30,6 +30,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components" / "muse"
@@ -40,7 +41,7 @@ class SubtitleModelTest(unittest.TestCase):
         cc = shlex.split(os.environ.get("CC", "cc"))
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "subs"
-            cmd = cc + ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            cmd = cc + ["-std=gnu11", "-O1", "-g", *sanitizer_flags(),
                         "-Wall", "-Wextra", "-Werror", "-I", str(MUSE),
                         str(ROOT / "tests" / "muse_subs_harness.c"), str(MUSE / "muse_subs_core.c"), "-lm", "-o", str(exe)]
             r = subprocess.run(cmd, capture_output=True, text=True)
@@ -192,7 +193,7 @@ class SubtitleTallBandTest(unittest.TestCase):
             home_geom_header(Path(tmp) / "home_geom_extract.h")
             (Path(tmp) / "vectors.txt").write_text("\n".join(lines) + "\n")
             exe = Path(tmp) / "tall"
-            cmd = cc + ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            cmd = cc + ["-std=gnu11", "-O1", "-g", *sanitizer_flags(),
                         "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", tmp, "-I", str(MUSE),
                         str(ROOT / "tests" / "muse_subs_tall_harness.c"), str(MUSE / "muse_subs_core.c"), "-lm",
                         "-o", str(exe)]

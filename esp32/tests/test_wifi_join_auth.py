@@ -28,9 +28,12 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +51,7 @@ class WifiJoinAuthTest(unittest.TestCase):
         built = subprocess.run(
             # GNU C for strnlen, as the firmware; its callbacks' unused parameters are ESP-IDF's.
             [*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Dstrlcpy=fake_strlcpy",
-             "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+             *sanitizer_flags(),
              # The fakes first: they stand in for ESP-IDF's headers of the same names.
              "-I", str(ROOT / "tests" / "wifi_mgr_fakes"),
              "-I", str(ROOT / "main"),

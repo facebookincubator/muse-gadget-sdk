@@ -32,6 +32,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_link_unpair_storage_contract import _function_body  # noqa: E402
 import tsan_run
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
@@ -1650,7 +1651,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
                 binary = d / ("harness_nolock" if control else "harness")
                 r = subprocess.run(
                     [*self.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                     *(["-DTOKEN_PAIR_NO_LOCK"] if control else ["-fsanitize=thread"]), "-g", "-O1",
+                     *(["-DTOKEN_PAIR_NO_LOCK"] if control else sanitizer_flags(kinds="thread")), "-g", "-O1",
                      "-I", str(d), "-I", str(ROOT / "tests/link_fakes"),
                      "-I", str(ROOT / "main"), str(ROOT / "tests/link_token_pair_lock_harness.c"),
                      str(ROOT / "main/config_store.c"), str(ROOT / "main/device_key.c"),

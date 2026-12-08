@@ -20,9 +20,12 @@ nothing read, and draw a valid two-band picture as before; muse_video.c's
 decode task must fail such a picture before the show task sees it."""
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -56,7 +59,7 @@ class UiFbBands(unittest.TestCase):
             (cls.tmp / name).parent.mkdir(parents=True, exist_ok=True)
             (cls.tmp / name).write_text(text)
         cls.exe = cls.tmp / "harness"
-        subprocess.run([cc, "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(cls.tmp),
+        subprocess.run([cc, "-O1", "-g", *sanitizer_flags(), "-I", str(cls.tmp),
                         "-I", str(MUSE), str(ROOT / "tests/ui_fb_bands_harness.c"), str(MUSE / "muse_ui_fb.c"),
                         "-o", str(cls.exe)], check=True)
 

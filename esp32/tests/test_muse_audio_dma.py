@@ -29,9 +29,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components" / "muse"
@@ -270,7 +273,7 @@ def compile_and_run(test: unittest.TestCase, files: dict[str, str], sources: lis
             (stage / name).write_text(text)
         exe = stage / "run"
         build = subprocess.run(
-            cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined",
+            cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *sanitizer_flags(),
                   "-I", str(stage), "-I", str(MUSE), "-I", str(MUSE.parent / "muse_mirror")]
             + [str(stage / n) for n in files if n.endswith(".c")] + [str(s) for s in sources] + ["-lm", "-o", str(exe)],
             capture_output=True, text=True)

@@ -2252,7 +2252,8 @@ complete`/`half-written setup` and `not set up` lines tell what boot found).
 
 `tests/host` runs anywhere with a C and a C++ compiler and mbedTLS (Homebrew
 `mbedtls`, Debian `libmbedtls-dev`; found with `pkg-config mbedcrypto`, or
-set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan:
+set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan
+(`HOST_SANITIZERS`, as in `esp32/tests`; empty on a host without their runtimes):
 
 ```sh
 python3 tests/host/run.py       # -v for the firmware's log lines
