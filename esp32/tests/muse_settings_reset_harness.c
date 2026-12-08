@@ -112,11 +112,16 @@ void nvs_close(nvs_handle_t h) { (void)h; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t h, TickType_t wait) { (void)wait; assert(h == (void *)1); return pdTRUE; }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t h) { assert(h == (void *)1); return pdTRUE; }
-static unsigned server_notices, developer_notices;
+static unsigned server_notices, developer_notices, account_notices;
+static size_t token_len_at_account;
 static void changed(muse_setting_t what)
 {
     server_notices += what == MUSE_SETTING_HATCH;
     developer_notices += what == MUSE_SETTING_DEVELOPER;
+    if (what == MUSE_SETTING_ACCOUNT) {
+        account_notices++;
+        token_len_at_account = muse_settings_hatch_token_len();   /* what Muse could still read then */
+    }
 }
 
 int main(void)
@@ -179,6 +184,18 @@ int main(void)
     token_err = 0;
     assert(muse_settings_set_hatch_token("", false) == ESP_OK && stored("token"));   /* stored empty: none */
     assert(!muse_settings_token_set_or_unreadable());
+
+    /* Another account (Settings, phone setup) or none: Muse hears of it before the new token can be read, so what
+     * it holds of the last account (saved voice notes, the latest reply: muse_account_forget()) goes first. The same
+     * token again is no change. */
+    assert(muse_settings_set_hatch_token("tok-a", false) == ESP_OK);
+    unsigned accounts = account_notices;
+    assert(muse_settings_set_hatch_token("tok-bbb", false) == ESP_OK);
+    assert(account_notices == accounts + 1 && token_len_at_account == 5);   /* while "tok-a" was the token */
+    assert(muse_settings_set_hatch_token("tok-bbb", false) == ESP_OK && account_notices == accounts + 1);
+    assert(muse_settings_set_hatch_token("+more", true) == ESP_OK && account_notices == accounts + 2);
+    assert(muse_settings_set_hatch_token("", false) == ESP_OK && account_notices == accounts + 3);
+    assert(token_len_at_account == 12);   /* told while "tok-bbb+more" was the token */
 
     /* A token the store doesn't take: an error, and RAM keeps the token it had. */
     refuse = "token";

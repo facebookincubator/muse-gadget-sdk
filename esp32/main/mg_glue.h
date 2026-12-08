@@ -28,3 +28,7 @@ void mg_glue_setup_changed(void);
 // The pairing changed hands (a setup reset, a new setup's commit): the
 // offline clips go with it. true once none are left (mg_ble_queue_forget).
 bool mg_glue_queue_forget(const char *why);
+
+// An owner change: what the BLE gadget keeps of the last owner live (the HID
+// keymap) goes now (mg_ble_owner_forget).
+void mg_glue_owner_forget(void);

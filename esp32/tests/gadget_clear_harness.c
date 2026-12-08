@@ -19,7 +19,7 @@
 // test_gadget_clear.py into app_clear.inc) against fakes: the erase, the
 // answer to the phone, the restart and a fake clock that only vTaskDelay
 // moves. Each fake notes what ran and when. Built with REAL_RESET, the reset
-// itself is app.c's too (reset_setup_with_gate_held and forget_owner_links,
+// itself is app.c's too (reset_setup_with_gate_held and forget_owner_live,
 // app_reset.inc), its storage faked: the hand-set Muse token's erase decides
 // the answer.
 
@@ -104,7 +104,10 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
 }
 static bool passcode_forget(const char *why) { (void)why; return true; }
 static bool ble_server_forget_bonds(void) { return true; }
+static bool ble_server_forget_bonds_but_connected(void) { return true; }
 static void muse_settings_forget_owner(void) {}
+static void muse_account_forget(void) {}
+static void mg_glue_owner_forget(void) {}
 static void ui_set_status(const char *status) { (void)status; }
 static void led_status_set_state(led_state_t state) { (void)state; }
 static void ble_server_send_status(const char *status) { (void)status; }

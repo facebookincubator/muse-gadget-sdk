@@ -42,7 +42,7 @@
  */
 
 /*
- * The wipe, before the pairing's erase. First the wake word and photo notes turn off, live, and the WG1200's weather
+ * The wipe, before the pairing's erase. First the wake word, photo notes and voice notes turn off, live, and the WG1200's weather
  * task drops its copies (it writes them back on its own). Then every NVS entry but the keep list, the late ones and
  * Link's store, erased and read back; the entries they free make room for the marks. Then the marks, kept in NVS
  * until the wipe is done: the apps' store's (muse_apps_store.c) for apps and files, the offline queue's (mg_ble.c)
@@ -58,6 +58,11 @@
  * couldn't be recorded (the wipe still starts); a reset doesn't go ahead without them.
  */
 bool owner_data_forget(const char *why, bool forget_wifi);
+
+/* The same wipe for an unset gadget's first setup, keeping Wi-Fi: whatever was set by hand before it goes, records and
+ * partitions alike, but there was no owner whose RAM a restart must clear (the caller drops the hand-set account
+ * live), so none is owed for it; one that closed the avatar's files still owes one. */
+bool owner_data_forget_unowned(const char *why);
 
 /* The late part, once the pairing's erase is verified (or a setup has committed): the passcode lock (its marker
  * first), the avatar's face, and Link's store but what config_store.c keeps there (config_store_owns()) and the keep
@@ -80,9 +85,10 @@ void owner_data_resume(void);
  * entries (the pairing's credentials) makes it. */
 bool owner_data_short_of_room(void);
 
-/* True once a forget ran this boot: the gadget restarts before a new owner uses it (an unpair or reset, once its
- * answer is out; a new owner's setup, once auth_ok is; a re-setup that failed; a boot that forgot an owner), so
- * nothing the last owner's settings left in RAM is used or saved again. */
+/* True once an owner's forget ran this boot (owner_data_forget()), or any forget closed the avatar's files: the gadget
+ * restarts before a new owner uses it (an unpair or reset, once its answer is out; a setup, once auth_ok is; a
+ * re-setup that failed; a boot that forgot an owner), so nothing the last owner's settings left in RAM is used or
+ * saved again. */
 bool owner_data_restart_owed(void);
 
 /* That restart, asked for: once a forget ran, the restart's last step erases again whatever a component wrote back

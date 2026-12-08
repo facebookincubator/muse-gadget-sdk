@@ -137,7 +137,7 @@ class OwnerDataWipe(unittest.TestCase):
                      "-o", str(exe)],
                     capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
-                for args in ([], ["lookup"], ["mounted"], ["boot"], ["restart"]):   # each its own run, as a boot is
+                for args in ([], ["lookup"], ["mounted"], ["boot"], ["restart"], ["first"]):   # each its own run, as a boot is
                     ran = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60,
                                          env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
                     self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)

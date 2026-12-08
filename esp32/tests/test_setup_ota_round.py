@@ -236,6 +236,10 @@ static __attribute__((unused)) void ota_finish(ota_result_t result) {
 }
 static wifi_known_list_t *s_ota_wifi_before;
 static void ble_ota_status(const ota_event_t *ev, void *user);
+/* What was set by hand on the unset gadget goes (app.c owner_change_forget(), test_link_token_refusal.py). */
+static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
+    (void)why; (void)keep_phone; (void)owned; ev("forget_hand_set"); return true;
+}
 #if !PAIR_THEN_RESTART
 static bool connect_preferred_vm_with_gate_held(uint32_t g) { (void)g; ev("connect_vm"); return g_vm_ok; }
 #endif
@@ -350,7 +354,7 @@ static void provision(const char *ota_url, const device_key_binding_t *k) {
 static const char *const kCredentials[] = {
     "store_tokens", "set_device_key", "clear_device_key", "commit_image", "connect_vm",
     "setup_complete", "set:api_url", "set:api_url_v2", "set:noise_host", "noise_host_live",
-    "erase:vm_url",
+    "erase:vm_url", "forget_hand_set",
 };
 
 static void expect_ota_round_stores_only_wifi(const char *what) {
@@ -394,6 +398,9 @@ int main(void) {
     EXPECT(find("commit_image") < find("set_device_key"), "commit before the key");
     EXPECT(find("commit_image") < find("store_tokens"), "commit before the tokens");
     EXPECT(find("set_device_key") < find("store_tokens"), "key before the tokens");
+    // What was set by hand goes once the image is committed (the update round is past) and before the key.
+    EXPECT(find("commit_image") < find("forget_hand_set") && find("forget_hand_set") < find("set_device_key"),
+           "the hand-set account forgotten between the update round and the key");
     EXPECT(has("setup_complete"), "keyed setup completes");
     EXPECT(!atomic_load(&s_ota_pending_verify), "no longer pending");
     // Server endpoints are saved only with this setup's stored credentials,

@@ -46,6 +46,9 @@ typedef struct {
 void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapshot);
 bool muse_review_step(int direction);
 void muse_review_close(void);
+/* The account changed (muse_account_forget()): the reply kept goes, and a turn handed out before this never stores
+ * one, so a late reply can't bring it back. */
+void muse_review_forget(void);
 bool muse_review_active(void);
 /* Copies the selected page and returns its one-based position and total. */
 bool muse_review_page(char *out, size_t cap, int *page, int *pages);

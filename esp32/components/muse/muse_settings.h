@@ -64,6 +64,7 @@ typedef enum {
     MUSE_SETTING_TALK,
     MUSE_SETTING_HAPTICS,
     MUSE_SETTING_DEVELOPER,
+    MUSE_SETTING_ACCOUNT,       /* the hand-set token is about to be replaced or cleared: another account, or none */
 } muse_setting_t;
 
 /* Who changed the speaker (the gadget shows every change it didn't
@@ -201,6 +202,10 @@ void muse_settings_set_developer(bool on);
  * the restart that follows. Their records went with every other (main/owner_data.c). Works before muse_settings_init
  * too (SAFE mode never starts Muse). */
 void muse_settings_forget_owner(void);
+/* muse_app.c: what Muse holds in RAM of the account it talked to (the voice notes saved to send later, the latest
+ * reply) goes, before another account is used: at MUSE_SETTING_ACCOUNT and at an owner change (main/app.c). Works
+ * before Muse starts. */
+void muse_account_forget(void);
 void muse_settings_set_text_size(int size);
 void muse_settings_set_wifi_on(bool on);
 void muse_settings_set_ble_on(bool on);

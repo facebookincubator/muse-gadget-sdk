@@ -1951,6 +1951,26 @@ static void hid_visibility_for(uint16_t conn)
     mg_hogp_set_visible(show);   /* not connected yet for mg_hogp: applied at its connect, no Service Changed */
 }
 
+/* An owner change (mg_ble_owner_forget()): the last owner's keymap and the service's visibility go, nothing
+ * written back. */
+static void hid_owner_forget(void)
+{
+    if (!s_hid) {
+        return;
+    }
+    mg_lock();
+    mg_hid_map_t m;
+    memset(&m, 0, sizeof(m));   /* a fresh map, as at boot with none saved */
+    m.mode = mg_hid_mode_off;
+    mg_hid_set_map(s_hid, &m);
+    s_proto.hid_mode = mg_hid_mode_off;
+    mg_unlock();
+    s_hid_show = -1;
+    s_hid_saved_shown = false;
+    mg_hogp_set_visible(false);
+    ESP_LOGI(TAG, "HID: the last owner's keymap is gone");
+}
+
 /* Encryption with a bond: a HID host's service if it should have had it at
  * connect but its address wasn't resolved then. */
 static void hid_show_on_encryption(void)
@@ -5732,6 +5752,13 @@ void mg_ble_setup_changed(void)
         mg_unlock();
         xSemaphoreGive(s_store_lock);
     }
+}
+
+void mg_ble_owner_forget(void)
+{
+#if CONFIG_MUSE_GADGET_BLE_HID
+    hid_owner_forget();
+#endif
 }
 
 void mg_ble_set_up_refresh(void)

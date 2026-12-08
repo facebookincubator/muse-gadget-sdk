@@ -518,6 +518,10 @@ bool mg_glue_queue_forget(const char *why) {
     return mg_ble_queue_forget(why);
 }
 
+void mg_glue_owner_forget(void) {
+    mg_ble_owner_forget();
+}
+
 static void register_companion(void) {
     ble_companion_t companion = {
         .svcs = mg_ble_services(),

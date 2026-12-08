@@ -338,6 +338,10 @@ void mg_ble_setup_changed(void);
  * session stay, so a sealed clear's pending answer still goes out. */
 void mg_ble_set_up_refresh(void);
 
+/* An owner change: the last owner's HID keymap and the HID service's visibility go at once, without writing them
+ * back (their records went with the rest, main/owner_data.c). */
+void mg_ble_owner_forget(void);
+
 
 /* The pairing changed hands (a setup reset, or a new setup's commit): the
  * offline clips go, so the next owner can't read the last one's, and a clip

@@ -95,9 +95,20 @@ static void on_setting(muse_setting_t what)
 #endif
         muse_hatch_config_changed();
         break;
+    case MUSE_SETTING_ACCOUNT:
+        muse_account_forget();
+        break;
     default:
         break;   /* brightness, sleep and the speaker are polled where they're used */
     }
+}
+
+void muse_account_forget(void)
+{
+    muse_voice_notes_forget();   /* a note saved for the last account never goes to the next */
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+    muse_review_forget();        /* nor does its latest reply show */
+#endif
 }
 
 const muse_board_t *muse_board;

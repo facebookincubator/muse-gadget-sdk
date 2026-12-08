@@ -754,19 +754,11 @@ void muse_ble_status(muse_ble_status_t *out)
  * again whenever the stack starts. */
 #define NIMBLE_BOND_NS "nimble_bond"
 
-void muse_ble_forget_all(void)
+/* Everything NimBLE keeps in NVS: the bonds, and the address records
+ * (rpa_rec_*: a phone's random address and its identity) ble_store_clear()
+ * never matches (mg_gadget_ble's mg_hogp.c), so they'd outlive the bonds. */
+static esp_err_t erase_bond_ns(void)
 {
-    if (muse_link_ble_started()) {
-        ble_store_clear();
-        ESP_LOGI(TAG, "forgot all paired phones");
-        return;
-    }
-    /* Boards that start BLE on demand (the CrowPanel, the 1.75) may not have
-     * the stack up yet, and the bonds would come back with it: clear them
-     * where they're kept. That's everything ble_store_clear() deletes. A start
-     * running now may already have loaded them, so the first connection
-     * clears the store again (muse_ble_gap_event). */
-    s_forget_pending = true;
     nvs_handle_t h;
     esp_err_t err = nvs_open(NIMBLE_BOND_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -776,6 +768,31 @@ void muse_ble_forget_all(void)
         }
         nvs_close(h);
     }
+    return err;
+}
+
+void muse_ble_forget_all(void)
+{
+    if (muse_link_ble_started()) {
+        /* The store from RAM, then its namespace: NimBLE drops a bond from RAM
+         * before its NVS delete, and leaves the address records behind. RAM is
+         * empty now, so the two agree. */
+        int rc = ble_store_clear();
+        esp_err_t err = erase_bond_ns();
+        if (rc == 0 && err == ESP_OK) {
+            ESP_LOGI(TAG, "forgot all paired phones");
+        } else {
+            ESP_LOGE(TAG, "couldn't forget paired phones (rc=%d, %s)", rc, esp_err_to_name(err));
+        }
+        return;
+    }
+    /* Boards that start BLE on demand (the CrowPanel, the 1.75) may not have
+     * the stack up yet, and the bonds would come back with it: clear them
+     * where they're kept. That's everything ble_store_clear() deletes. A start
+     * running now may already have loaded them, so the first connection
+     * clears the store again (muse_ble_gap_event). */
+    s_forget_pending = true;
+    esp_err_t err = erase_bond_ns();
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "forgot all paired phones (BLE off)");
     } else {

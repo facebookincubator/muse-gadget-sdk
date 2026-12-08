@@ -197,7 +197,7 @@ TOKEN_ONLY = r"""
 #include "link_pairing.h"
 #include "mg_token_proof.h"
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
-#define CONFIG_MUSE_ENABLED 1   /* a first setup forgets what was set by hand (owner_change_forget()) */
+#define CONFIG_MUSE_ENABLED @MUSE@   /* a first setup forgets what was set by hand, on every image (owner_change_forget()) */
 #define TAG "app"
 static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
@@ -347,17 +347,17 @@ static void stop_setup_ble(const char *why) { (void)why; stops++; }
 static int passcode_forgets;
 static bool passcode_forget(const char *why) { (void)why; passcode_forgets++; (void)config_erase_key("mg_q_forget"); return true; }
 static bool s_owner_wipe_retire;   /* app.c: the mark retires once the cleanup is verified */
-/* A committed owner change's apps, bonds and hand-set Muse server/token (app.c: owner_change_forget()). */
-static int owner_forgets;
+/* A setup's owner change: the records, apps, bonds and hand-set Muse account (app.c: owner_change_forget()). */
+static int owner_forgets, owned_forgets;
 static bool owner_forget_fails, owner_forget_kept_phone;
 /* On an avatar build without apps the owner data wipe closes the files until the next boot (owner_data.h). */
 static bool files_close, restart_owed;
-static bool owner_change_forget(const char *why, bool keep_phone) {
+static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
     (void)why;
     owner_forgets++;
-    restart_owed = true;
+    owned_forgets += owned;
     owner_forget_kept_phone = keep_phone;
-    restart_owed = restart_owed || files_close;
+    restart_owed = restart_owed || owned || files_close;   /* owner_data_restart_owed(): an owner's, or closed files */
     return !owner_forget_fails;
 }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
@@ -412,7 +412,7 @@ static void reset(void) {
     fail_key = NULL;
     journal_fails = NULL;
     session_valid = true;
-    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owner_wipes = 0;
+    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = 0;
     owner_forget_fails = false;
     files_close = restart_owed = false;
     restarts = restart_events = 0;
@@ -431,8 +431,8 @@ static void set_up_first(link_wifi_mode_t m) {
     reset();
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && !journal_open);
-    assert(owner_forgets == 1 && owner_forget_kept_phone);   /* what was set by hand before it goes */
-    stops = setup_changes = fresh = nevents = owner_forgets = 0;
+    assert(owner_forgets == 1 && owner_forget_kept_phone && !owned_forgets);   /* what was set by hand before it goes */
+    stops = setup_changes = fresh = nevents = owner_forgets = owned_forgets = 0;
 }
 static void assert_first_setup(const char *when) {
     if (!get("access_token") || strcmp(get("access_token"), "@ACCESS@") || strcmp(get("refresh_token"), "refresh-token")
@@ -462,8 +462,10 @@ int main(void) {
     assert(passcode_forgets == 1);   /* a completed setup erases the passcode */
     assert(image_commits == 1 && !strcmp(get("bound_vm_id"), "vm-first"));   /* before the commit, with it */
     /* A first setup also forgets the Muse server, VM and token set by hand and the other phones' bonds (phone
-     * setup on the unset gadget), the setting-up phone's kept, with no owner-change mark. */
+     * setup on the unset gadget), on every image, the setting-up phone's kept, with no owner-change mark; nobody
+     * owned it before, so it runs on with no restart. */
     assert(owner_forgets == 1 && owner_forget_kept_phone && !get(OWNER_WIPE_KEY));
+    assert(!owned_forgets && !restarts);
     /* An avatar build without apps: the owner change closed the files until the next boot, so the setup restarts
      * once it's committed and auth_ok is out, the operation gate kept for it (on_provision returns holding it). */
     reset();
@@ -1459,8 +1461,10 @@ class LinkGadgetSetupTest(unittest.TestCase):
                   .replace("@GATE@", gate).replace("@FAIL_RESTORE@", fail_restore)
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
-        out = self.build_and_run(source, [ROOT / "tests/mg_token_proof_ref.c"])
-        self.assertIn("PASS token-only commit", out)
+        for muse in (1, 0):   # a Muse UI image, and a Link-only one
+            with self.subTest(muse=muse):
+                out = self.build_and_run(source.replace("@MUSE@", str(muse)), [ROOT / "tests/mg_token_proof_ref.c"])
+                self.assertIn("PASS token-only commit", out)
 
     def test_reprovision_journal(self) -> None:
         # The journal itself (main/config_store.c) on a fake NVS.

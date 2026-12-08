@@ -79,6 +79,7 @@ static bool s_erase_fails;             /* NVS erases fail */
 static bool s_files_mounted;           /* the avatar has "files" mounted */
 static const char *s_unreadable;       /* reading this NVS key fails (it's there, but can't be read) */
 static bool s_listening, s_photo_notes; /* the wake word's microphone and photo notes' camera, live */
+static bool s_voice_notes;              /* recording voice notes to send later, live */
 static unsigned s_tasks, s_apps_forgets, s_queue_forgets, s_weather_forgets;
 static void (*s_on_erase)(const char *label);
 
@@ -366,6 +367,7 @@ static inline bool config_setup_complete(void) { return s_set_up; }
 #include "app_passcode_forget.inc"
 void muse_wakeword_set_enabled(bool on) { s_listening = on; }
 void muse_settings_set_photo_notes(bool on) { s_photo_notes = on; }
+void muse_settings_set_voice_notes(bool on) { s_voice_notes = on; }
 bool mg_glue_queue_forget(const char *why) { assert(why); s_queue_forgets++; return true; }
 /* The restart's steps (muse_restart.c): the last one set, run by the test as a restart would. */
 static void (*s_pre)(void);
@@ -566,7 +568,7 @@ static const struct {
 }, k_unknown[] = {
     {"a_new_board", "pref"},   /* a namespace added later */
     {MUSE_SETTINGS_NS, "theme_v9"}, {MUSE_SETTINGS_NS, "volume"}, {"mg", "settings"}, {"muse_battery", "run"},
-    {MUSE_CLOCK_NS, "flags"},
+    {MUSE_CLOCK_NS, "flags"}, {"mg", "hid_shown"}, {MUSE_SETTINGS_NS, "voice_notes"},   /* whatever the image */
 }, k_late_only[] = {
     {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE_SET}, {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE},
     {"mg_face", "rec"}, {"mg_face", "a_new_key"}, {"homehub", "voice_volume"}, {"homehub", "pixel_style"},
@@ -956,16 +958,33 @@ static void wifi_goes_only_with_forgotten_wifi(void) {
 }
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_PHOTO_NOTES
-/* The always-on wake word stops listening and photo notes stop taking photos at the owner change itself, not at
- * the restart. */
+/* The always-on wake word stops listening, photo notes stop taking photos and voice notes stop recording at the
+ * owner change itself, not at the restart. */
 static void the_mic_and_camera_stop_at_once(void) {
     owned();
-    s_listening = s_photo_notes = true;
+    s_listening = s_photo_notes = s_voice_notes = true;
     assert(owner_data_forget("BLE unpair", false));
-    assert(!s_listening && !s_photo_notes);
+    assert(!s_listening && !s_photo_notes && !s_voice_notes);
     printf("the microphone and camera stop at once\n");
 }
 #endif
+
+/* A first setup's wipe (owner_data_forget_unowned()): what was set by hand on the unset gadget goes, the same
+ * records and partitions, Wi-Fi kept; with no owner before it, it owes no restart, unless it closed the avatar's
+ * files. An owner's does. */
+static void a_first_setup_wipes_but_owes_no_restart(void) {
+    owned();
+    records();
+    put_u8("a_new_board", "pref", 1);
+    put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID, 1);
+    assert(hand_set_muse());
+    assert(owner_data_forget_unowned("Link setup"));
+    assert(!hand_set_muse() && !find("a_new_board", "pref") && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID));
+    assert(owner_data_late_owed());
+    assert(owner_data_restart_owed() == FILES_LIVE);
+    assert(owner_data_forget("BLE unpair", false) && owner_data_restart_owed());
+    printf("a first setup wipes but owes no restart\n");
+}
 
 #if CONFIG_MUSE_WASM_APPS
 /* The apps' store reads its own mark the same way: one it can't read keeps the last owner's apps and files hidden. */
@@ -1026,6 +1045,11 @@ int main(int argc, char **argv) {
 #if FILES_LIVE
         mounted_files_close_at_once();
 #endif
+        printf("ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "first")) {   /* its own run: nothing forgotten before it this boot */
+        a_first_setup_wipes_but_owes_no_restart();
         printf("ok\n");
         return 0;
     }

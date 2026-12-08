@@ -109,7 +109,7 @@ static bool owner_data_forget_making_room(const char *why, bool forget_wifi, boo
     return !wipe_unrecorded;
 }
 static bool passcode_forget(const char *why) { (void)why; assert(wiped); passcode_forgets++; return true; }
-static bool forget_owner_links(void) { assert(wiped); owner_links++; return true; }
+static bool forget_owner_live(bool keep_phone) { assert(wiped && !keep_phone); owner_links++; return true; }
 /* A re-setup that ended with no owner restarts before a new one (owner_data_restart_owed()). */
 static int restarts;
 static bool owner_data_restart_owed(void) { return owner_wipes > 0; }

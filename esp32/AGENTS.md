@@ -701,7 +701,7 @@ partition but firmware state, NVS partitions and the kept labels (apps, files,
 offline clips, a crash dump, any partition a table adds). Keep something only
 when it belongs to the unit, not its owner, and add a new board's vendor or asset
 partition to `MUSE_KEEP_PARTITIONS` (the test runs every table here). The wake
-word and photo notes turn off at once; the passcode lock, the avatar's face and
+word, photo notes and voice notes turn off at once; the passcode lock, the avatar's face and
 what the owner left in Link's store go once the pairing's erase is verified,
 and a boot that finds that cut short on an unpaired gadget finishes it. A boot
 that finds an unpair cut short finishes it the same way. Every owner change
@@ -722,14 +722,26 @@ the files close to the avatar until the next boot (erased at once unless it has
 them mounted, else at that boot before it mounts them). With apps, the store
 removes apps and files through LittleFS, since it keeps both mounted and serving
 reads. Freed flash (erased NVS entries, those LittleFS blocks) stays until
-reused: an owner change doesn't encrypt or scrub it. A first Link setup on a Muse build forgets all of this
-too, keeping the setting-up phone's bond: on a gadget before its setup marker, on
-the Wi-Fi build before the setup stores its Wi-Fi or tokens, so a setup on the
-Wi-Fi build that fails after joining Wi-Fi has already forgotten them (set the
-hand-set account again by phone setup or the console)
-(`tests/test_link_gadget_setup.py`, `tests/test_link_token_refusal.py`). Every
-owner change drops the Wi-Fi voice notes saved to send later, one being recorded
-included (`components/muse/muse_voice.c`, `tests/test_muse_ptt_ui.py`). Every
+reused: an owner change doesn't encrypt or scrub it. A first Link setup forgets
+all of this too, on every image (a Link image's leftovers would otherwise reach
+a later Muse one, which prefers a hand-set account), keeping the setting-up
+phone's bond: on a gadget before its setup marker, on the Wi-Fi build just before
+the setup stores its device key and tokens, so a setup that stops at its Wi-Fi
+or an update round keeps them, and one that fails after that has forgotten them
+(set the hand-set account again by phone setup or the console). With no owner
+before it, a first setup restarts only if it closed the avatar's files
+(`owner_data_forget_unowned()`, `tests/test_link_gadget_setup.py`,
+`tests/test_link_token_refusal.py`, `tests/test_setup_ota_round.py`). What an
+owner change drops beside the records goes in one place on every path
+(`forget_owner_live()` in `main/app.c`, `tests/test_link_reset_forgets_pairings.py`):
+the bonded phones, Muse's hand-set account and session, the voice notes saved to
+send later, the latest reply and the BLE gadget's HID keymap; the VM session and
+what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
+Another hand-set token (Settings, phone setup) or none drops the saved voice
+notes and the latest reply too, before the new token can be read
+(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`). Settings' "Forget paired
+phones" erases NimBLE's NVS namespace with its store, address records included
+(`tests/test_link_ble_lifecycle_contract.py`). Every
 build without BLE gadget audio, Home Link boards included, sends `auth_ok` only
 once its setup is committed. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the

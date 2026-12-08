@@ -356,10 +356,10 @@ static void pair_lock_give(void) {}
 // (passcode_forget in app.c; their erase is owner_data_forget_late, tests/test_owner_data.py): counted here.
 static int s_passcode_forgets;
 static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; return true; }
-// Every unpair and reset also clears the bonded phones (forget_owner_links in app.c, its own test
-// test_link_reset_forgets_pairings.py): counted here.
+// Every unpair and reset also clears the bonded phones and what the owner left in RAM (forget_owner_live in app.c,
+// its own test test_link_reset_forgets_pairings.py): counted here.
 static int s_owner_forgets;
-static bool forget_owner_links(void) { s_owner_forgets++; return true; }
+static bool forget_owner_live(bool keep_phone) { CHECK(!keep_phone, "an unpair kept a phone"); s_owner_forgets++; return true; }
 // And the owner's settings, apps, files and clips on every build (main/owner_data.c, its own test
 // test_owner_data.py): asked for before the pairing's erase, so a power cut between them still wipes them, and again
 // once the old session is gone, so nothing it asked for meanwhile stays. With the Wi-Fi copies only on a reset that
@@ -387,19 +387,21 @@ static bool owner_data_restart_owed(void) { return s_owner_wipes > 0; }
 // A late part a power cut stopped once the pairing had gone (owner_data_late_owed()).
 static bool s_late_owed;
 static bool owner_data_late_owed(void) { return s_late_owed; }
-// A first Link setup on a Muse build forgets what was set by hand before it (owner_change_forget in app.c, its
-// own test test_link_reset_forgets_pairings.py): here the hand-set Muse account is the "hand_token" key.
+// A first Link setup forgets what was set by hand before it, on every image (owner_change_forget in app.c, its own
+// test test_link_reset_forgets_pairings.py): here the hand-set Muse account is the "hand_token" key. On the Wi-Fi
+// build, once the setup's Wi-Fi is saved and before its tokens are, and no owner before it owes a restart.
 static int s_first_setup_forgets;
 static bool s_owner_forget_fails;
-#if CONFIG_MUSE_ENABLED
-static bool owner_change_forget(const char *why, bool keep_phone) {
-    (void)why; CHECK(keep_phone, "a first setup dropped the setting-up phone's bond"); s_first_setup_forgets++;
+static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
+    (void)why;
+    CHECK(keep_phone && !owned, "a first setup dropped the setting-up phone's bond, or took it for an owner's");
+    CHECK(has("ssid") && !has("access_token") && !has("refresh_token"), "forgot before the Wi-Fi or after the tokens");
+    s_first_setup_forgets++;
     if (s_owner_forget_fails) return false;
     int i = nvs_find("hand_token");
     if (i >= 0) s_nvs[i].used = false;
     return true;
 }
-#endif
 
 // on_provision's surroundings: the Wi-Fi join, the update, the restart and the
 // pairing status the phone gets.
@@ -1282,10 +1284,11 @@ static void reboot_handles_each_state(void) {
 #endif
 }
 
-// A first Wi-Fi setup on a Muse build forgets the Muse account set by hand
-// before it stores anything, so neither a cut before its commit nor an update
-// it takes (both promoted to set up at boot) keeps that account beside it, and
-// auth_ok goes out only once the commit holds.
+// A first Wi-Fi setup forgets the Muse account set by hand, on every image (a
+// Link image's left for a later Muse one, which would prefer it), before it
+// stores its tokens, so a cut before its commit (promoted to set up at boot)
+// never keeps that account beside it; a setup that stops before them (an
+// update round) keeps it. auth_ok goes out only once the commit holds.
 static void unset_device_with_a_hand_set_account(void) {
     memset(s_nvs, 0, sizeof(s_nvs));
     nvs_put("hand_token", "theirs");
@@ -1310,17 +1313,17 @@ static void first_setup_never_keeps_a_hand_set_account(void) {
     provision(NULL);
     CHECK(s_auth_oks == 1 && s_auth_ok_committed, "auth_ok before the commit");
     CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"), "setup did not take");
-    CHECK(s_setup_restarts == PAIR_THEN_RESTART, "restart after pairing");
-    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "a first setup kept the hand-set account");
+    CHECK(s_restarts + s_setup_restarts == PAIR_THEN_RESTART, "restart after pairing");   // no owner before it owes none
+    CHECK(!has("hand_token") && s_first_setup_forgets == 1, "a first setup kept the hand-set account");
 
-    // A setup that takes an update stops with only Wi-Fi saved (the phone pairs again on the new image), the
-    // hand-set account already forgotten on a Muse build.
+    // A setup that takes an update stops with only Wi-Fi saved (the phone pairs again on the new image): it set
+    // nobody up, so the hand-set account stays.
     unset_device_with_a_hand_set_account();
     provision("https://ota.example/fw.bin");
     CHECK(!has("setup_complete") && !has("access_token") && s_auth_oks == 0, "update: setup committed");
     boot();
     CHECK(!s_boot_setup_complete, "update: boot took a setup the update never finished");
-    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "update: the hand-set account outlived the setup");
+    CHECK(has("hand_token") && s_first_setup_forgets == 0, "update: a setup that stopped forgot the hand-set account");
 
     // Power lost once the tokens are stored, before the commit.
     unset_device_with_a_hand_set_account();
@@ -1333,16 +1336,15 @@ static void first_setup_never_keeps_a_hand_set_account(void) {
     CHECK(!has("setup_complete") && s_auth_oks == 0, "cut: setup committed");
     boot();
     CHECK(s_boot_setup_complete, "cut: the stored setup not taken at boot");
-    CHECK(has("hand_token") != CONFIG_MUSE_ENABLED, "cut: boot kept the hand-set account");
+    CHECK(!has("hand_token"), "cut: boot kept the hand-set account");
 
-#if CONFIG_MUSE_ENABLED
-    // The hand-set account can't be erased: the setup fails before storing anything.
+    // The hand-set account can't be erased: the setup fails before storing its tokens, its Wi-Fi put back.
     unset_device_with_a_hand_set_account();
     s_owner_forget_fails = true;
     provision(NULL);
     CHECK(s_auth_oks == 0 && !strcmp(s_pairing_failure, "error_storage"), "erase failed: %s", s_pairing_failure);
-    CHECK(!has("access_token") && !has("setup_complete") && has("hand_token"), "erase failed: setup stored");
-#endif
+    CHECK(!has("access_token") && !has("setup_complete") && !has("ssid") && has("hand_token"),
+          "erase failed: setup stored");
 
     // The commit fails (its marker not stored): the failure goes out, never auth_ok first.
     unset_device_with_a_hand_set_account();

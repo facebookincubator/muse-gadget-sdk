@@ -918,19 +918,25 @@ static void restart_after_setup_reset(void) {
     muse_restart_soon_after(MUSE_RESTART_SETUP, SETUP_RESTART_DELAY_MS);   // the restart task
 }
 
-// Unpairs and resets also clear the phones bonded over BLE, once the pairing's
-// erase is verified (reset_setup_with_gate_held, the server's device.unpair, a
-// boot finishing one: boot_forget_owner), and Muse lets go of the hand-set
-// server, VM and token at once (its session with them ends). The owner's other
-// settings went before it, on every image (owner_data_forget()), and what they
-// left in RAM goes at the restart that follows (owner_data_restart_owed()). A
-// failed setup's own clean-up leaves them, unless it was a re-setup whose old
-// setup couldn't be put back (setup_fail_for_session).
-/* False: the bonded phones weren't erased. */
-static bool forget_owner_links(void) {
-    bool bonds = ble_server_forget_bonds();
+// What an owner change drops beside the records, in one place for every image and every path: a first or new
+// owner's setup (owner_change_forget), an unpair or reset once the pairing's erase is verified
+// (reset_setup_with_gate_held, the server's device.unpair, a boot finishing one: boot_forget_owner), a re-setup
+// left with no owner (setup_fail_for_session). The records went before it (owner_data_forget()), and a restart
+// follows an owner's change (owner_data_restart_owed()); this is what must go at once. The phones bonded over BLE
+// (keep_phone: but the one that just set the gadget up; one that can't be told apart keeps none), and what lives
+// in RAM: Muse's hand-set server, VM and token, its session with them, the voice notes saved to send later and the
+// latest reply (muse_account_forget()), and the BLE gadget's HID keymap. The VM session and what's kept to resume
+// it go with the setup they ran on (forget_vm_session()). A failed setup's own clean-up leaves all this. False: the
+// bonded phones weren't erased.
+static bool forget_owner_live(bool keep_phone) {
+    bool bonds = keep_phone && ble_server_forget_bonds_but_connected();
+    if (!bonds) bonds = ble_server_forget_bonds();
 #if CONFIG_MUSE_ENABLED
-    muse_settings_forget_owner();   // Muse lets go of the last owner's VM and session now, not at the restart
+    muse_settings_forget_owner();
+    muse_account_forget();
+#endif
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    mg_glue_owner_forget();
 #endif
     return bonds;
 }
@@ -1085,35 +1091,30 @@ static void owner_wipe_retire(void) {
 }
 #endif
 
-#if CONFIG_MUSE_GADGET_BLE_AUDIO || CONFIG_MUSE_ENABLED
-// A committed owner change also forgets what the last owner kept beside the pairing, as an unpair or a reset does:
-// their settings, apps, files and clips, the phones bonded over BLE and the Wi-Fi voice notes saved to send later.
-// Never on a rollback. A first Link setup on a Muse build forgets them too (commit_setup on a gadget, on_provision
-// before anything is stored on the Wi-Fi build): whatever was set by hand on the unset gadget, phone setup included,
-// isn't the owner's.
-// keep_phone (the commit): the phone that just set the gadget up keeps its bond, the earlier phones' bonds go;
-// if it can't be told apart, every bond goes. False: the earlier phones' bonds weren't erased, a record stayed or the
-// owner data wipe wasn't recorded, so the owner change isn't clean and its mark stays (the next boot retries).
-static bool owner_change_forget(const char *why, bool keep_phone) {
-    bool wiped = owner_data_forget(why, false);   // false: its mark wasn't recorded, so this one stays
-    bool bonds = keep_phone && ble_server_forget_bonds_but_connected();
-    if (!bonds) bonds = ble_server_forget_bonds();
-#if CONFIG_MUSE_ENABLED
-    muse_settings_forget_owner();   // Muse's session with the last owner's VM ends before the new owner's auth_ok
-    muse_voice_notes_forget();   // Wi-Fi voice notes saved to send later (PSRAM) were the last owner's too
-#endif
+// A setup's owner change, on every image: a committed re-setup forgets what the last owner kept beside the pairing,
+// as an unpair or a reset does, and a first setup what was set by hand on the unset gadget (a hand-set Muse account
+// included, by phone setup or the console): their records, apps, files and clips (owner_data_forget()), and what
+// forget_owner_live() drops. Never on a rollback. A gadget does it at its commit (commit_setup), the Wi-Fi build just
+// before it stores the setup's device key and tokens (on_provision). keep_phone: the phone that just set the gadget
+// up keeps its bond, the earlier phones' go (false at boot, with no phone to keep). owned: a re-setup or its replay,
+// whose last owner's RAM a restart clears (owner_data_restart_owed()); a first setup's hand-set account goes live.
+// False: the earlier phones' bonds weren't erased, a record stayed or the wipe wasn't recorded, so the owner change
+// isn't clean and its mark stays (the next boot retries) or the setup fails.
+static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
+    // false: its mark wasn't recorded, so this one stays
+    bool wiped = owned ? owner_data_forget(why, false) : owner_data_forget_unowned(why);
+    bool bonds = forget_owner_live(keep_phone);
     if (!bonds) ESP_LOGE(TAG, "owner change not clean (%s): the earlier phones' bonds weren't erased", why);
     if (!wiped) ESP_LOGE(TAG, "owner change not clean (%s): the owner data wipe wasn't recorded", why);
     return bonds && wiped;
 }
-#endif
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 static void owner_wipe_replay(void) {
     if (!s_owner_wipe_due) return;
     s_owner_wipe_due = false;
     s_owner_wipe_replayed = true;
-    bool links = owner_change_forget("an owner change cut short", false);   // no phone to keep at boot
+    bool links = owner_change_forget("an owner change cut short", false, true);   // no phone to keep at boot
     bool forgot = passcode_forget("an owner change cut short");
     s_owner_wipe_retire = forgot && links;
     owner_wipe_retire();
@@ -1281,7 +1282,7 @@ static void setup_fail_for_session(const char *stage, const char *status,
     bool cleared = restored || (forgot && setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI));
     if (resetup && !restored && cleared) {
         forgot = passcode_forget(stage) && forgot;
-        forgot = forget_owner_links() && forgot;
+        forgot = forget_owner_live(false) && forgot;
         // No owner now: a restart before a new one sets it up (its status goes out first).
         if (owner_data_restart_owed()) restart_after_setup_reset();
     }
@@ -1435,19 +1436,16 @@ static bool commit_setup(void) {
     // Setting a set-up gadget up again: its journal was opened before
     // anything was written.
     bool resetup = config_reprovision_open();
-#if CONFIG_MUSE_ENABLED
-    // A first setup forgets what was set by hand before it, before the
-    // marker, so a cut never leaves it beside the new setup; a failed erase
-    // fails the setup.
-    if (!resetup && !owner_change_forget("Link setup", true)) return false;
-#endif
+    // A first setup forgets what was set by hand before it, on every image, before the marker, so a cut never leaves
+    // it beside the new setup; a failed erase fails the setup.
+    if (!resetup && !owner_change_forget("Link setup", true, false)) return false;
     if (!config_mark_setup_complete()) return false;
     // Closing a re-setup's journal is the commit point; from here the old
     // tokens and proof key are gone.
     if (resetup && !config_set_str(OWNER_WIPE_KEY, "1")) return false;   // before the commit (owner_wipe_replay)
     if (resetup && !config_reprovision_commit()) return false;
     // An owner change's wipe first, then its late part with the passcode (owner_data.h).
-    bool links = !resetup || owner_change_forget("Link setup", true);   // the new owner's phone keeps its bond
+    bool links = !resetup || owner_change_forget("Link setup", true, true);   // the new owner's phone keeps its bond
     bool forgot = passcode_forget("Link setup");
     if (resetup) {
         s_owner_wipe_retire = forgot && links;   // the mark goes once the cleanup is verified (owner_wipe_retire)
@@ -1460,8 +1458,8 @@ static bool commit_setup(void) {
     }
     return true;
 #else
-    // On a Muse build what was set by hand went before the setup stored
-    // anything (on_provision).
+    // What was set by hand went before the setup stored its device key and
+    // tokens (on_provision).
     if (!config_mark_setup_complete()) return false;
     passcode_forget("Link setup");
     return true;
@@ -2563,16 +2561,6 @@ static void on_provision(const char *ssid, const char *password,
     ui_set_wifi(ssid);
     ui_set_status("wifi_connected");
     led_status_set_state(LED_STATE_WIFI_CONNECTED);
-#if CONFIG_MUSE_ENABLED && !CONFIG_MUSE_GADGET_BLE_AUDIO
-    // What was set by hand before this setup goes before any of it is
-    // stored: boot takes saved tokens and Wi-Fi without the marker as a pair
-    // from older firmware (app_run), so a cut before the commit would keep it
-    // beside the new setup. A failed erase fails the setup.
-    if (!owner_change_forget("Link setup", true)) {
-        setup_fail_for_session("storage", "error_storage", session_generation);
-        goto done;
-    }
-#endif
     // The network joins the saved ones, first; a setup that doesn't commit
     // puts them back as they were (done:).
     if (!save_setup_wifi(ssid, password, proxy, &wifi_before)) {
@@ -2605,6 +2593,16 @@ static void on_provision(const char *ssid, const char *password,
         setup_fail_for_session("auth", "error_storage", session_generation);
         goto done;
     }
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+    // What was set by hand on the unset gadget goes, on every image, before the setup stores its device key or
+    // tokens: boot takes saved tokens and Wi-Fi without the marker as a pair from older firmware (app_run), so a cut
+    // after them would keep it beside the new setup. Not sooner: a setup that stops at its Wi-Fi, or at an update
+    // round, keeps it. A gadget does it at its commit (commit_setup). A failed erase fails the setup.
+    if (!owner_change_forget("Link setup", true, false)) {
+        setup_fail_for_session("storage", "error_storage", session_generation);
+        goto done;
+    }
+#endif
     // Before the token pair: once Wi-Fi and tokens are in NVS, a reboot
     // promotes them to a finished setup (the legacy-pair path in app_run), so
     // the binding must already be there. That also puts it ahead of the VM
@@ -2907,7 +2905,7 @@ static bool reset_setup_with_gate_held(const char *source,
         return false;
     }
     bool forgot = passcode_forget("setup reset");
-    bool links = forget_owner_links();
+    bool links = forget_owner_live(false);
     if (!forgot || !links) {
         ESP_LOGE(TAG, "%s - the last owner's passcode, face or bonded phones weren't erased; reset not complete",
                  source);
@@ -2940,7 +2938,7 @@ static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool
         return false;
     }
     if (!passcode_forget(why)) ESP_LOGE(TAG, "%s: the last owner's passcode or face wasn't erased", why);
-    if (!forget_owner_links()) ESP_LOGE(TAG, "%s: the last owner's bonded phones weren't erased", why);
+    if (!forget_owner_live(false)) ESP_LOGE(TAG, "%s: the last owner's bonded phones weren't erased", why);
     if (owner_data_restart_owed()) restart_after_setup_reset();   // nothing of the last owner's in RAM for the next
     return true;
 }
@@ -3416,7 +3414,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
                                  "failed to clear setup credentials");
         }
         args->setup_credentials_cleared = true;
-        if (!forget_owner_links()) {
+        if (!forget_owner_live(false)) {
             operation_gate_give();
             free_ws_control_args(args);
             return command_error("storage_error", "failed to clear the bonded phones");

@@ -43,7 +43,7 @@
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 #include "muse_wakeword_glue.h"
 #endif
-#if CONFIG_MUSE_PHOTO_NOTES
+#if CONFIG_MUSE_ENABLED
 #include "muse_settings.h"
 #endif
 
@@ -112,7 +112,8 @@ static const char *_Atomic s_why;              /* the last forget's, for the que
 #ifdef FILES_LIVE
 static atomic_bool s_files_busy;                /* a boot's wipe of the last run's files, until they're blank */
 #endif
-static atomic_bool s_forgot;                    /* a forget this run: what the owner's settings left in RAM goes at a restart */
+static atomic_bool s_forgot;                    /* an owner's forget this run: what their settings left in RAM goes at a restart */
+static atomic_bool s_files_closed;              /* a forget closed the avatar's files until the next boot */
 static atomic_bool s_forgot_wifi;               /* ... one that forgot Wi-Fi */
 static atomic_bool s_late_done;                 /* ... and its late part, once the pairing's erase was verified */
 static atomic_bool s_short_of_room;             /* the last forget failed only for a mark NVS had no room for */
@@ -430,16 +431,19 @@ static bool mark_raw(bool *any, bool *full)
     return ok;
 }
 
-bool owner_data_forget(const char *why, bool forget_wifi)
+static bool forget(const char *why, bool forget_wifi, bool owned)
 {
-    atomic_store(&s_forgot, true);
-    if (forget_wifi) atomic_store(&s_forgot_wifi, true);
+    if (owned) atomic_store(&s_forgot, true);
+    if (owned && forget_wifi) atomic_store(&s_forgot_wifi, true);
     /* The microphone and the camera stop now, not at the restart: the owner's opt-ins are theirs alone. */
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     muse_wakeword_set_enabled(false);
 #endif
 #if CONFIG_MUSE_PHOTO_NOTES
     muse_settings_set_photo_notes(false);
+#endif
+#if CONFIG_MUSE_ENABLED
+    muse_settings_set_voice_notes(false);   /* recording to send later */
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     wg1200_weather_forget_owner();   /* its copies first: the weather task writes them back on its own */
@@ -463,6 +467,7 @@ bool owner_data_forget(const char *why, bool forget_wifi)
         /* Closed to the avatar from here until the next boot (owner_data_files_busy()), so no mount meets a raw erase
          * and no new owner's file meets a wipe left marked; the gadget restarts before a new owner. Erased now when it
          * hasn't mounted them, else at the next boot before it does. */
+        atomic_store(&s_files_closed, true);
         if (muse_avatar_files_mounted()) ask &= ~(unsigned)P_FILES;
 #endif
     }
@@ -558,9 +563,19 @@ void owner_data_resume(void)
     start(ask);
 }
 
+bool owner_data_forget(const char *why, bool forget_wifi)
+{
+    return forget(why, forget_wifi, true);
+}
+
+bool owner_data_forget_unowned(const char *why)
+{
+    return forget(why, false, false);
+}
+
 bool owner_data_restart_owed(void)
 {
-    return atomic_load(&s_forgot);
+    return atomic_load(&s_forgot) || atomic_load(&s_files_closed);
 }
 
 /* The restart's own step (muse_restart_set_pre()): whatever a component wrote back since the forget (a setting saved
@@ -581,6 +596,6 @@ void owner_data_sweep_at_restart(void)
 #ifdef FILES_LIVE
 bool owner_data_files_busy(void)
 {
-    return atomic_load(&s_files_busy) || atomic_load(&s_forgot);
+    return atomic_load(&s_files_busy) || atomic_load(&s_files_closed);
 }
 #endif

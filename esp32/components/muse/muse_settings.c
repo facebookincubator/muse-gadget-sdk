@@ -671,7 +671,10 @@ void muse_settings_set_hatch_vm(const char *vm)
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
 {
     esp_err_t err = ESP_OK;
-    bool cleared = false;
+    bool cleared = false, changes = false;
+    /* Another account, or none: what Muse holds of the last one goes before the new token can be read. */
+    LOCKED({ changes = append ? token && token[0] : strcmp(s.token, token ? token : "") != 0; });
+    if (changes) notify(MUSE_SETTING_ACCOUNT);
     LOCKED({
         size_t have = append ? strlen(s.token) : 0;
         size_t add = strlen(token ? token : "");
