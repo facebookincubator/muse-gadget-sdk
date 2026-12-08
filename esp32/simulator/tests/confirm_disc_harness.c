@@ -29,8 +29,9 @@
  * update card never goes dark. An injected touch (a bench press: muse_touch_real() false) confirms nothing, a
  * setup's, a re-setup's or the update's, in a release build (this one: no test or automation image). While the
  * video view is open over the update card, the card isn't on show: neither its tap nor the board's key confirms the
- * update. Built with CONFIG_MUSE_GADGET_BLE_AUDIO, the BLE gadget's UI, and CONFIG_MUSE_VIDEO; their update, press
- * and video state are the fakes below.
+ * update. A finger down on the setup prompt's Confirm when the update takes the card confirms neither, from the
+ * panel or a second pointer (the cable mirror's). Built with CONFIG_MUSE_GADGET_BLE_AUDIO, the BLE gadget's UI, and
+ * CONFIG_MUSE_VIDEO; their update, press and video state are the fakes below.
  */
 #undef NDEBUG
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
@@ -90,6 +91,36 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data)
     (void)indev;
     data->point = finger;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+/* A second pointer, as the cable mirror's (muse_mirror.c): its own samples, registered like it (on_any_press). */
+static lv_indev_t *s_mirror;
+static lv_point_t mirror_finger;
+static bool mirror_down;
+static void read_mirror(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point = mirror_finger;
+    data->state = mirror_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void mirror_touch(int x, int y, bool pressed)
+{
+    mirror_finger = (lv_point_t){x, y};
+    mirror_down = pressed;
+    sim_time_advance_us(20000);
+    lv_indev_read(s_mirror);
+    lv_obj_update_layout(lv_layer_top());
+}
+
+/* What shows on the top layer: the cards, and the volume slider a tap on the home's Speaker opens. */
+static int top_shown(void)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(lv_layer_top()); i++) {
+        n += !lv_obj_has_flag(lv_obj_get_child(lv_layer_top(), (int32_t)i), LV_OBJ_FLAG_HIDDEN);
+    }
+    return n;
 }
 
 static void touch(int x, int y, bool pressed)
@@ -359,6 +390,66 @@ int main(int argc, char **argv)
     assert(muse_ui_update_prompt_shown());
     tap(x, y);
     assert(notes == 4 && cancels == 1 && confirms == 0 && !s_prompting);
+
+    /* A finger down on the setup prompt's Confirm when the update starts asking on the same card: its lift is
+     * neither the setup's nor the update's, from the panel or the mirror; the next tap confirms the update. */
+    s_mirror = lv_indev_create();
+    lv_indev_set_type(s_mirror, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_mirror, read_mirror);
+    lv_indev_add_event_cb(s_mirror, on_any_press, LV_EVENT_PRESSED, s_mirror);
+    for (int from_mirror = 0; from_mirror < 2; from_mirror++) {
+        s_upd_state = 0;
+        s_prompting = false;
+        sim_services_set_paired(true);
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome();
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_SETUP);
+        confirms = 0;
+        int before = notes;
+        disc_center(&x, &y);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        assert(s_ok_down);
+        s_upd_state = MG_BLE_UPDATE_UI_ASK;
+        s_prompting = true;
+        chrome();
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_UPDATE);
+        assert(atomic_load(&s_ask_shown) && !s_ok_down);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        (from_mirror ? mirror_touch : touch)(x, y, false);
+        assert(notes == before && cancels == 1 && confirms == 0 && s_prompting);
+        tap(x, y);
+        assert(notes == before + 1 && confirms == 0);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+    }
+    /* A finger held on the home's Speaker, the panel's or the mirror's, when the setup prompt comes up: its lift
+     * opens no volume slider (a tap there opens one), so nothing under a card takes a press it didn't start on. */
+    s_upd_state = 0;
+    s_prompting = false;
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    frame_tick(NULL);
+    assert(lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_home);
+    int shown;
+    x = s_w / 2 - s_hg.button_x;
+    y = s_h / 2 + s_hg.button_y;
+    for (int from_mirror = 0; from_mirror < 2; from_mirror++) {
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        assert(s_press_us && s_swipe.down);
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome();
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
+        assert(!s_press_us && !s_swipe.down);   /* the touch's tracking ends with it: LVGL sends its lift no RELEASED */
+        shown = top_shown();
+        (from_mirror ? mirror_touch : touch)(x, y, false);
+        assert(top_shown() == shown);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+        chrome();
+    }
+    shown = top_shown();
+    tap(x, y);
+    assert(top_shown() == shown + 1);   /* the control: a plain tap opens the slider */
     puts("PASS confirm disc");
     return 0;
 }

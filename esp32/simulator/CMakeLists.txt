@@ -339,6 +339,22 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
             -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_caption_layout COMMAND muse_caption_layout_test)
+    # The StopWatch's rim hints at each Settings > Display > Rotation row, on the v1.0 home and the classic face.
+    add_executable(muse_rim_hints_test tests/rim_hints_harness.c ${caption_sources})
+    target_include_directories(muse_rim_hints_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_rim_hints_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_rim_hints_test PRIVATE ${caption_compile_options})
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_rim_hints_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    foreach(rotation 0 1 2 3)
+        foreach(face home classic)
+            add_test(NAME muse_rim_hints_${rotation}_${face} COMMAND muse_rim_hints_test ${rotation} ${face})
+            set_tests_properties(muse_rim_hints_${rotation}_${face} PROPERTIES
+                ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1"
+                TIMEOUT 30)
+        endforeach()
+    endforeach()
     add_executable(muse_theme_ui_test tests/theme_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_theme.c" "${MUSE_COMPONENT_DIR}/muse_theme_policy.c" "${MUSE_COMPONENT_DIR}/muse_theme_lvgl.c")
     target_include_directories(muse_theme_ui_test PRIVATE ${caption_includes})
@@ -659,6 +675,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
                  COMMAND muse_settings_text_test 172 320 0 1.47 ${scenario})
     endforeach()
     add_test(NAME muse_settings_round_466 COMMAND muse_settings_text_test 466 466 1 1.75 geometry)
+    add_test(NAME muse_settings_round_466_rotation COMMAND muse_settings_text_test 466 466 1 1.75 rotation)
     add_test(NAME muse_settings_round_412 COMMAND muse_settings_text_test 412 412 1 1.45 geometry)
     add_test(NAME muse_settings_round_240 COMMAND muse_settings_text_test 240 240 1 1.28 geometry)
     add_test(NAME muse_settings_flat_keyboard COMMAND muse_settings_text_test 320 240 0 2.0 geometry)

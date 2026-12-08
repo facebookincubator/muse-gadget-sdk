@@ -45,6 +45,7 @@ typedef struct {
     int muse_px;        /* Muse's canvas, whole cells: the largest in 50-55 % of S */
     int muse_y;         /* its centre, from the screen's centre */
     int button_d;       /* Speaker and Call */
+    int call_ring_d;    /* Call's hold ring, around it */
     int button_y;       /* their centres, from the screen's centre (Muse's line) */
     int button_x;       /* ...and from the middle, either side */
     int hold_d;         /* the hold region, a disc over Muse */

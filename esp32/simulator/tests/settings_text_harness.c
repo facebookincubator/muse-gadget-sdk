@@ -155,6 +155,40 @@ muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }
 void muse_settings_set_talk_mode(muse_talk_mode_t mode) { (void)mode; abort(); }
 bool muse_settings_sleep_when_charged(void) { SWEEP_ONLY(); return true; }
 void muse_settings_set_sleep_when_charged(bool v) { (void)v; abort(); }
+/* Display > Rotation, in RAM; rotation_save: what the store answers the next save. */
+static int rotation_setting;
+static esp_err_t rotation_save = ESP_OK;
+int muse_settings_rotation(void) { return rotation_setting; }
+esp_err_t muse_settings_set_rotation(int quarter_turns)
+{
+    if (rotation_save == ESP_OK) {
+        rotation_setting = quarter_turns & 3;
+    }
+    return rotation_save;
+}
+static bool fake_set_rotation(int quarter_turns) { (void)quarter_turns; abort(); }   /* the board's, at boot only */
+static int applied_rotation;   /* the turn the board applied at boot */
+int muse_ui_rotation(void) { return applied_rotation; }
+/* What covers the screen (the simulator's scenarios run the real ones: tests/test_simulator.py). */
+bool muse_ui_card_shown(void) { return false; }
+bool muse_state_asleep(void) { return false; }
+bool muse_passcode_locked(void) { return false; }
+/* A finger on the screen, through LVGL's own pointer handling. */
+static lv_point_t touch_at;
+static bool touching;
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point = touch_at;
+    data->state = touching ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+static void touch_settle(void)
+{
+    for (int i = 0; i < 4; i++) {
+        lv_tick_inc(40);
+        lv_timer_handler();
+    }
+}
 static bool pass_on;
 bool muse_passcode_supported(void) { return sweep; }
 bool muse_passcode_on(void) { return pass_on; }
@@ -516,6 +550,9 @@ int main(int argc, char **argv)
     test_board.touch = true;
     test_board.diagonal_in = (float)atof(argv[4]);
     const char *scenario = argv[5];
+    if (!strcmp(scenario, "rotation")) {
+        test_board.panel_w_mm = 43.8;   /* the StopWatch's, which turns its screen */
+    }
     lv_init();
     lv_display_t *display = lv_display_create(test_board.width, test_board.height);
     assert(display);
@@ -826,6 +863,73 @@ int main(int argc, char **argv)
         muse_settings_ui_open("display");
         assert(s_current == s_sleep && !strcmp(page_title(s_sleep), "Display") && s_bright_sl);
         assert(!strcmp(lv_label_get_text(s_bright_val), "60%"));
+    } else if (!strcmp(scenario, "rotation")) {
+        /* The StopWatch's panel, turned 90 degrees counterclockwise: Display's four Rotation rows whole, that one
+         * ticked. A choice opens the popup, inside the circle with nothing cut. A save the store refuses says "Not
+         * saved", not "Restarting...", and keeps the old turn. A press on "Restart to rotate" that something touchable
+         * came over before its release (the sleep cover, a setup card) confirms nothing; a clear press does. */
+        test_board.set_rotation = fake_set_rotation;
+        rotation_setting = applied_rotation = 3;
+        build_home(s_tile);
+        show(s_home);
+        muse_settings_ui_open("display");
+        assert(s_current == s_sleep);
+        no_cut(s_sleep, "display");
+        for (int i = 0; i < 4; i++) {
+            assert(find_label(page_list(s_sleep), ROTATION_NAMES[i]));
+            assert(!strcmp(lv_label_get_text(s_rot_checks[i]), i == 3 ? LV_SYMBOL_OK : ""));
+        }
+        lv_obj_send_event(row_card(s_rot_checks[3]), LV_EVENT_CLICKED, NULL);
+        assert(!s_rot_popup);   /* the turn it runs and has saved: nothing to confirm */
+        lv_obj_send_event(row_card(s_rot_checks[2]), LV_EVENT_CLICKED, NULL);
+        assert(s_rot_popup && s_rot_btn_lbl);
+        lv_obj_update_layout(s_tile);
+        lv_obj_t *card = lv_obj_get_child(s_rot_popup, 0);
+        assert(in_circle(area(card)));
+        for (uint32_t i = 0; i < lv_obj_get_child_count(card); i++) {
+            lv_obj_t *c = lv_obj_get_child(card, (int32_t)i);
+            lv_obj_t *l = lv_obj_check_type(c, &lv_label_class) ? c : lv_obj_get_child(c, 0);
+            assert(l && lv_obj_check_type(l, &lv_label_class) && !cut(l) && box_inside(area(l), area(card)));
+        }
+        rotation_save = ESP_FAIL;
+        lv_obj_send_event(lv_obj_get_parent(s_rot_btn_lbl), LV_EVENT_CLICKED, NULL);
+        assert(rotation_setting == 3 && !strcmp(lv_label_get_text(s_rot_btn_lbl), "Not saved"));
+        muse_settings_ui_tick(true);
+        assert(!strcmp(lv_label_get_text(s_rot_checks[3]), LV_SYMBOL_OK));
+        rotation_save = ESP_OK;
+        lv_indev_t *touch = lv_indev_create();
+        lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(touch, touch_read);
+        lv_area_t b = area(lv_obj_get_parent(s_rot_btn_lbl));
+        touch_at = (lv_point_t){ (b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2 };
+        touching = true;
+        touch_settle();
+        lv_obj_t *cover = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(cover, lv_pct(100), lv_pct(100));
+        lv_obj_update_layout(lv_layer_top());
+        touching = false;
+        touch_settle();
+        assert(rotation_setting == 3 && !strcmp(lv_label_get_text(s_rot_btn_lbl), "Not saved"));
+        lv_obj_delete(cover);
+        touching = true;
+        touch_settle();
+        touching = false;
+        touch_settle();
+        assert(rotation_setting == 2 && !strcmp(lv_label_get_text(s_rot_btn_lbl), "Restarting..."));
+        lv_indev_delete(touch);
+        /* Upside down saved, but the panel refused it at boot: upright is ticked, as it runs, and upside down can be
+         * confirmed again (the next boot tries it again); so can upright, which would save it. */
+        rotation_popup_close();
+        applied_rotation = 0;
+        muse_settings_ui_tick(true);
+        for (int i = 0; i < 4; i++) {
+            assert(!strcmp(lv_label_get_text(s_rot_checks[i]), i == 0 ? LV_SYMBOL_OK : ""));
+        }
+        lv_obj_send_event(row_card(s_rot_checks[2]), LV_EVENT_CLICKED, NULL);
+        assert(s_rot_popup && s_rot_pending == 2);
+        rotation_popup_close();
+        lv_obj_send_event(row_card(s_rot_checks[0]), LV_EVENT_CLICKED, NULL);
+        assert(s_rot_popup && s_rot_pending == 0);
     } else if (!strcmp(scenario, "bench")) {
         /* Opening a page from text entry drops the entry and the page under it. */
         test_board.talk_button = "screen";

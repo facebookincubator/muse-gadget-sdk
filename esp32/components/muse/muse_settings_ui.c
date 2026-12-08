@@ -329,6 +329,10 @@ static int s_sleep_shown = -1;
 static const char *const CHARGED_NAMES[] = { "Always", "Never" };
 static lv_obj_t *s_chg_checks[2], *s_chg_rows[2];
 static int s_chg_shown = -1;
+/* Rotation, where the board can turn its screen (muse_board_t.set_rotation). */
+static const char *const ROTATION_NAMES[] = { "Upright", "90\xc2\xb0 clockwise", "Upside down", "90\xc2\xb0 counterclockwise" };
+static lv_obj_t *s_rot_checks[4], *s_rot_popup, *s_rot_btn_lbl;
+static int s_rot_pending;
 
 /* Battery page. */
 static lv_obj_t *s_batt_status, *s_batt_level, *s_batt_drain, *s_batt_full, *s_batt_off, *s_batt_slept, *s_batt_wakes,
@@ -418,6 +422,22 @@ static void single_line(lv_obj_t *l, int width)
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
 }
 
+/* Every Settings font carries the degree sign (the type fonts and their
+ * Montserrat fallback), so text whose only non-ASCII is that keeps it. */
+static bool degree_only(const char *text)
+{
+    bool deg = false;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (p[0] == 0xC2 && p[1] == 0xB0) {
+            deg = true;
+            p++;
+        } else if (*p & 0x80) {
+            return false;
+        }
+    }
+    return deg;
+}
+
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text)
 {
     char shown[SHOWN_MAX];
@@ -425,7 +445,7 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, 
     lv_obj_set_style_text_font(l, lang_font(font), 0);
     muse_theme_set_style_text_color(l, lv_color_hex(color), 0);
     text = T(text);
-    lv_label_set_text(l, muse_lang_showable(text) ? text : muse_text_showable(text, shown, sizeof(shown)));
+    lv_label_set_text(l, muse_lang_showable(text) || degree_only(text) ? text : muse_text_showable(text, shown, sizeof(shown)));
     return l;
 }
 
@@ -433,7 +453,7 @@ static void set_text(lv_obj_t *l, const char *text)
 {
     char shown[SHOWN_MAX];
     text = T(text);
-    if (!muse_lang_showable(text)) {
+    if (!muse_lang_showable(text) && !degree_only(text)) {
         text = muse_text_showable(text, shown, sizeof(shown));
     }
     if (strcmp(lv_label_get_text(l), text) != 0) {
@@ -2056,6 +2076,115 @@ static void tick_sound(void)
 
 static void tick_sleep(void);
 
+static void tick_rotation(void)
+{
+    if (!s_rot_checks[0]) {
+        return;
+    }
+    for (int i = 0; i < 4; i++) {   /* the turn it runs, which a panel that refused the saved one leaves upright */
+        set_text(s_rot_checks[i], i == muse_ui_rotation() ? LV_SYMBOL_OK : "");
+    }
+}
+
+static void rotation_popup_close(void)
+{
+    if (s_rot_popup) {
+        lv_obj_delete(s_rot_popup);
+        s_rot_popup = s_rot_btn_lbl = NULL;
+    }
+}
+
+/* A touch released on target as LVGL would find it now: nothing touchable (a setup or update card, the sleep cover,
+ * the passcode) came over it during the press. True for an event that isn't a touch's. */
+static bool released_on(lv_obj_t *target)
+{
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) {
+        return true;
+    }
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    lv_obj_t *hit = lv_indev_search_obj(lv_layer_sys(), &p);
+    hit = hit ? hit : lv_indev_search_obj(lv_layer_top(), &p);
+    hit = hit ? hit : lv_indev_search_obj(lv_screen_active(), &p);
+    while (hit && hit != target) {
+        hit = lv_obj_get_parent(hit);
+    }
+    return hit && lv_obj_is_visible(target);
+}
+
+/* Nothing has come over the popup: no card asking for a press or a code, no dark screen, no lock, no phone's video
+ * on the panel. A finger held through one of them still reaches the button when it lifts. */
+static bool rotation_popup_on_show(void)
+{
+#if CONFIG_MUSE_VIDEO
+    if (muse_video_is_open()) {
+        return false;
+    }
+#endif
+    return !muse_ui_card_shown() && !muse_state_asleep() && !muse_passcode_locked();
+}
+
+static void on_rotation_confirm(lv_event_t *e)
+{
+    if (!rotation_popup_on_show() || !released_on(lv_event_get_current_target(e))) {
+        return;
+    }
+    if (muse_settings_set_rotation(s_rot_pending) != ESP_OK) {
+        set_text(s_rot_btn_lbl, "Not saved");   /* a restart now wouldn't apply it */
+        return;
+    }
+    set_text(s_rot_btn_lbl, "Restarting...");
+    muse_settings_ui_restart();
+}
+
+static void on_rotation_cancel(lv_event_t *e)
+{
+    (void)e;
+    rotation_popup_close();
+}
+
+static void on_rotation_choice(lv_event_t *e)
+{
+    int q = (int)(intptr_t)lv_event_get_user_data(e);
+    if (q == muse_ui_rotation() && q == muse_settings_rotation()) {
+        return;   /* (a saved turn the panel refused at boot can be confirmed again) */
+    }
+    s_rot_pending = q;
+    rotation_popup_close();
+    static const char *const PHRASES[] = { "held upright", "turned 90\xc2\xb0 clockwise", "turned upside down",
+                                           "turned 90\xc2\xb0 counterclockwise" };
+    char prompt[128];
+    snprintf(prompt, sizeof(prompt), "Set up the screen for the watch %s? Confirming restarts the watch.", PHRASES[q]);
+    /* A modal over the Display page, freed with it; the dim layer takes every touch outside the card,
+     * and the screen's own overlays (the sleep cover, the passcode) stay above it. */
+    s_rot_popup = lv_obj_create(s_sleep);
+    lv_obj_remove_style_all(s_rot_popup);
+    lv_obj_set_size(s_rot_popup, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(s_rot_popup, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_rot_popup, LV_OPA_70, 0);
+    lv_obj_add_flag(s_rot_popup, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_rot_popup, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *box = lv_obj_create(s_rot_popup);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, s_list_w < 320 ? s_list_w : 320, LV_SIZE_CONTENT);
+    lv_obj_center(box);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(box, 16, 0);
+    lv_obj_set_style_pad_row(box, 10, 0);
+    lv_obj_set_style_radius(box, 24, 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    muse_theme_set_style_bg_color(box, lv_color_hex(COLOR_CARD), 0);
+    muse_theme_set_style_border_color(box, lv_color_hex(COLOR_ACCENT), 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *msg = note(box, prompt);
+    muse_theme_set_style_text_color(msg, lv_color_hex(COLOR_TEXT), 0);
+    button(box, LV_SYMBOL_REFRESH "  Restart to rotate", COLOR_OK, on_rotation_confirm, &s_rot_btn_lbl);
+    button(box, "Cancel", COLOR_TEXT, on_rotation_cancel, NULL);
+}
+
 static void on_sleep_choice(lv_event_t *e)
 {
     int secs = SLEEP_CHOICES[(int)(intptr_t)lv_event_get_user_data(e)];
@@ -2116,6 +2245,14 @@ static void build_sleep_page(lv_obj_t *tile)
                        : "Never keeps a lit screen on while USB is in and the battery is at 90% or more.");
     }
     note(list, "On USB the screen times out as on battery. Tap the screen, press a button or plug in USB to wake.");
+    if (muse_board->set_rotation) {
+        note(list, "Rotation");
+        for (int i = 0; i < 4; i++) {
+            row(list, NULL, ROTATION_NAMES[i], &s_rot_checks[i], on_rotation_choice, (void *)(intptr_t)i);
+            muse_theme_set_style_text_color(s_rot_checks[i], lv_color_hex(COLOR_ACCENT), 0);
+        }
+        tick_rotation();
+    }
 #if CONFIG_MUSE_MOTION_GESTURES
     switch_row(list, "Lift to wake", muse_settings_lift_wake(), on_lift_sw);
     switch_row(list, "Face-down quiet", muse_settings_face_down_quiet(), on_face_quiet_sw);
@@ -2139,6 +2276,7 @@ static const char *sleep_name(int secs)
 
 static void tick_sleep(void)
 {
+    tick_rotation();
     int cur = muse_settings_sleep_s();
     for (int i = 0; i < SLEEP_COUNT; i++) {
         set_text(s_sleep_checks[i], SLEEP_CHOICES[i] == cur ? LV_SYMBOL_OK : "");
@@ -2923,6 +3061,9 @@ static void forget_controls(lv_obj_t *p)
         memset(s_face_rows, 0, sizeof(s_face_rows));
         memset(s_face_checks, 0, sizeof(s_face_checks));
         s_face_avatar_lbl = s_face_size = s_face_size_val = NULL;
+    } else if (p == s_sleep) {
+        memset(s_rot_checks, 0, sizeof(s_rot_checks));
+        s_rot_popup = s_rot_btn_lbl = NULL;
     } else if (p == s_tests) {
         s_tests_vib = s_tests_img = s_tests_img_lbl = s_tests_img_note = NULL;
 #if MUSE_VIB_TESTS
@@ -3904,7 +4045,13 @@ void muse_settings_ui_go_home(void)
  * (the bench's tap=set.<name>, the simulator's press=<name>). */
 static lv_obj_t *named(const char *what)
 {
+    if (!strncmp(what, "rot.", 4)) {   /* Display > Rotation: its rows rot.0-rot.3, and the popup's rot.confirm */
+        if (!strcmp(what + 4, "confirm")) return s_rot_btn_lbl ? lv_obj_get_parent(s_rot_btn_lbl) : NULL;
+        int i = what[4] - '0';
+        return i >= 0 && i < 4 && !what[5] && s_rot_checks[i] ? row_card(s_rot_checks[i]) : NULL;
+    }
     if (!strcmp(what, "back")) return s_current ? lv_obj_get_user_data(s_current) : NULL;   /* the title's chevron */
+    if (!strcmp(what, "link.reset")) return s_link_reset_lbl ? lv_obj_get_parent(s_link_reset_lbl) : NULL;
     if (!strcmp(what, "about.fw")) return s_about_fw ? lv_obj_get_parent(s_about_fw) : NULL;
     if (!strcmp(what, "developer")) return s_home_dev;
     if (!strcmp(what, "dev.switch")) return s_dev_sw;

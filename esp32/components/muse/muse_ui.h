@@ -132,6 +132,8 @@ void muse_ui_request_snapshot(void);
 bool muse_ui_update_prompt_shown(void);
 /* A card that asks for a press or a code is up: pairing, an update, or the passcode keypad. Any task. */
 bool muse_ui_card_shown(void);
+/* The Settings > Display > Rotation row the screen runs: the saved one once the board applied it at boot, else 0. */
+int muse_ui_rotation(void);
 #if CONFIG_LV_USE_SNAPSHOT
 /* Bench-only, from any task: select the touch tile without pretending a/s
  * are touch-menu navigation. No effect on non-touch boards. */

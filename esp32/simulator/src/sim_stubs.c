@@ -58,6 +58,7 @@ static struct {
     bool sleep_never_charged;   /* Display > Sleep when charged: Never; Always by default */
     bool ble_on, wifi_on, haptics, developer;
     muse_talk_mode_t talk;
+    int rotation;   /* Display > Rotation: clockwise quarter turns */
     bool clock_set, clock_24h;
     int hour, min;
     bool call_available;
@@ -124,6 +125,13 @@ int muse_settings_sleep_s(void) { return s.sleep_s; }
 void muse_settings_set_sleep_s(int secs) { s.sleep_s = secs; sim_stubs_settings_writes++; }
 bool muse_settings_sleep_when_charged(void) { return !s.sleep_never_charged; }
 void muse_settings_set_sleep_when_charged(bool always) { s.sleep_never_charged = !always; sim_stubs_settings_writes++; }
+int muse_settings_rotation(void) { return s.rotation; }
+esp_err_t muse_settings_set_rotation(int quarter_turns)
+{
+    s.rotation = quarter_turns & 3;
+    sim_stubs_settings_writes++;
+    return ESP_OK;
+}
 bool muse_settings_ble_on(void) { return s.ble_on; }
 void muse_settings_set_ble_on(bool on) { s.ble_on = on; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }

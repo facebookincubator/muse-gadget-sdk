@@ -651,6 +651,14 @@ static void on_pad(lv_event_t *e)
         if (s_ignore_stroke || !s_st.down) return;
         n = muse_pass_stroke_move(&s_st, &s_g, pt.x, pt.y, ev);
         trail_add(pt.x, pt.y);
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        /* The touch was taken away, never lifted (a card over the keypad, muse_ui.c's drop_held_touch): no tap, so
+         * no Cancel or delete. */
+        if (s_ignore_stroke || !s_st.down) return;
+        s_st.down = false;
+        s_st.under = -1;
+        s_trail_due = true;
+        s_t_trail = now_ms();
     } else {
         if (s_ignore_stroke || !s_st.down) return;
         n = muse_pass_stroke_up(&s_st, &s_g, pt.x, pt.y, ev);
