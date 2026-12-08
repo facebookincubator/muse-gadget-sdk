@@ -1,0 +1,113 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The kind a network typed in on the device (Settings, the console) is saved as.
+
+Runs app.c's real app_wifi_set_credentials() against fakes of the saved
+networks and the last scan: a password is a secured network; none is an open
+network, or an OWE one where the last scan heard the name as OWE alone.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from test_setup_ota_round import APP, ROOT, function_source  # noqa: E402
+
+
+HARNESS = r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wifi_known_auth.h"
+
+#define ESP_LOGW(tag, ...) ((void)(tag))
+static const char *TAG = "test";
+
+static bool g_heard_open, g_heard_owe;   /* what the last scan heard under the name */
+static wifi_known_auth_t g_saved = (wifi_known_auth_t)-1;
+static char g_saved_pass[65];
+static bool wifi_mgr_has_cached_ap(const char *ssid, wifi_known_auth_t auth, int min_rssi) {
+    (void)ssid; (void)min_rssi;
+    return auth == WIFI_KNOWN_AUTH_OWE ? g_heard_owe : auth == WIFI_KNOWN_AUTH_OPEN ? g_heard_open : false;
+}
+static bool wifi_known_remember(const char *ssid, const char *pass, wifi_known_auth_t auth, int hidden) {
+    (void)ssid; (void)hidden;
+    g_saved = auth;
+    snprintf(g_saved_pass, sizeof(g_saved_pass), "%s", pass);
+    return true;
+}
+static void wifi_known_forget_all(void) {}
+static void ui_set_wifi(const char *ssid) { (void)ssid; }
+
+@FUNCTION@
+
+#define EXPECT(cond, what) do { if (!(cond)) { fprintf(stderr, "FAILED: %s\n", what); exit(1); } } while (0)
+
+static wifi_known_auth_t typed(const char *pass, bool open, bool owe) {
+    g_heard_open = open;
+    g_heard_owe = owe;
+    g_saved = (wifi_known_auth_t)-1;
+    app_wifi_set_credentials("net", pass, false);
+    return g_saved;
+}
+
+int main(void) {
+    EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_PSK, "a password: secured");
+    EXPECT(typed("secret", true, true) == WIFI_KNOWN_AUTH_PSK, "whatever the scan heard");
+    EXPECT(typed("", false, false) == WIFI_KNOWN_AUTH_OPEN, "none, not heard: open");
+    EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_OPEN, "none, heard open: open");
+    EXPECT(typed("", false, true) == WIFI_KNOWN_AUTH_OWE, "none, heard as OWE alone: OWE");
+    EXPECT(typed("", true, true) == WIFI_KNOWN_AUTH_OPEN, "an open AP under the name takes an open join");
+    EXPECT(typed(NULL, false, true) == WIFI_KNOWN_AUTH_OWE && !g_saved_pass[0], "no password at all");
+    puts("PASS typed wifi kind");
+    return 0;
+}
+'''
+
+
+class TypedWifiKindTest(unittest.TestCase):
+    def test_a_typed_network_is_saved_as_its_kind(self) -> None:
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            self.skipTest("C compiler unavailable")
+        source = HARNESS.replace("@FUNCTION@", function_source(
+            APP.read_text(), "void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden) {"))
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "harness.c").write_text(source)
+            binary = tmp / "harness"
+            compiled = subprocess.run(
+                [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "main"),
+                 str(tmp / "harness.c"), "-o", str(binary)],
+                capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertIn("PASS typed wifi kind", ran.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -812,11 +812,16 @@ static uint32_t h_confirm_gen;
 static char h_ota_url[128];
 static bool h_ota_force;
 
-static void h_on_provision(const char *ssid, const char *password, const char *access_token,
+static int h_provision_calls;
+static wifi_known_auth_t h_provision_auth;
+static void h_on_provision(const char *ssid, const char *password, wifi_known_auth_t auth, const char *access_token,
                            const char *refresh_token, const char *username, const char *ota_url, bool ota_force,
                            const char *api_url, const char *api_url_v2, const char *noise_host,
                            const network_proxy_config_t *proxy, const device_key_binding_t *device_key,
-                           uint32_t session_generation) {}
+                           uint32_t session_generation) {
+    h_provision_calls++;
+    h_provision_auth = auth;
+}
 static void h_on_simple(void) {}
 static void h_on_ota(const char *url, bool force, uint32_t generation) {
     h_ota_calls++;
@@ -1092,6 +1097,43 @@ static void scenario_sensitive_gate(void) {
     CHECK(h_unpair_calls == 1, "the confirmed unpair didn't unpair");
 }
 
+/* provision_v2's "auth": the network's kind as the app names it, none when it sends none. A name this firmware
+ * doesn't know, or one that isn't a string, reaches the setup as a kind it can't join (refused there), never as
+ * none, which would let the device's own scan decide. */
+static void scenario_provision_auth(void) {
+    static const struct {
+        const char *field;
+        wifi_known_auth_t auth;
+    } cases[] = {
+        { "", WIFI_KNOWN_AUTH_UNKNOWN },
+        { ",\"auth\":\"open\"", WIFI_KNOWN_AUTH_OPEN },
+        { ",\"auth\":\"owe\"", WIFI_KNOWN_AUTH_OWE },
+        { ",\"auth\":\"psk\"", WIFI_KNOWN_AUTH_PSK },
+        { ",\"auth\":\"sae\"", WIFI_KNOWN_AUTH_SAE },
+        { ",\"auth\":\"eap\"", WIFI_KNOWN_AUTH_UNSUPPORTED },
+        { ",\"auth\":\"OPEN\"", WIFI_KNOWN_AUTH_UNSUPPORTED },
+        { ",\"auth\":1", WIFI_KNOWN_AUTH_UNSUPPORTED },
+        { ",\"auth\":null", WIFI_KNOWN_AUTH_UNSUPPORTED },
+    };
+    h_boot(false);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char command[256];
+        snprintf(command, sizeof(command),
+                 "{\"action\":\"provision_v2\",\"ssid\":\"home\",\"password\":\"\",\"access_token\":\"a\","
+                 "\"refresh_token\":\"r\",\"token_type\":\"device\"%s}", cases[i].field);
+        h_connect();
+        h_hello();
+        h_confirm();
+        int calls = h_provision_calls;
+        h_provision_auth = (wifi_known_auth_t)-1;
+        h_send_encrypted(command);
+        CHECK(h_provision_calls == calls + 1, "%s: no setup", command);
+        CHECK(h_provision_auth == cases[i].auth, "%s: auth %d, expected %d", command, (int)h_provision_auth,
+              (int)cases[i].auth);
+        h_disconnect();
+    }
+}
+
 #define H_RACE_STATUS "wifi_connecting"
 #define H_RACE_JSON "{\"networks\":[{\"ssid\":\"home\",\"rssi\":-40}]}"
 static uint32_t h_race_generation;
@@ -1283,6 +1325,7 @@ int main(int argc, char **argv) {
         { "safe_no_random", scenario_safe_no_random },
         { "safe_adv_refused", scenario_safe_adv_refused },
         { "safe_link_write", scenario_safe_link_write },
+        { "provision_auth", scenario_provision_auth },
     };
     h_verbose = getenv("BLE_SERVER_HARNESS_LOG") != NULL;
     for (size_t i = 0; argc == 2 && i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {

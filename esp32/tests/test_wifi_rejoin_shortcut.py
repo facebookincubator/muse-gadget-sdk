@@ -50,12 +50,13 @@ HARNESS = r'''
 #define MAX_CACHED_SCANS 25
 enum { APP_WIFI_JOINED, APP_WIFI_NOT_NEARBY, APP_WIFI_FAILED, APP_WIFI_BUSY };
 typedef int app_wifi_join_t;
-typedef struct { char ssid[33]; char password[65]; bool hidden; } wifi_known_net_t;
+#include "wifi_known_auth.h"
+typedef struct { char ssid[33]; char password[65]; wifi_known_auth_t auth; bool hidden; } wifi_known_net_t;
 typedef struct { int count; wifi_known_net_t nets[WIFI_KNOWN_MAX]; } wifi_known_list_t;
 typedef struct { char ssid[33]; int8_t rssi; uint8_t auth_mode; } wifi_scan_entry_t;
 typedef struct { char ssid[33]; uint8_t bssid[6]; int8_t rssi; uint8_t channel; uint8_t authmode; } bssid_cache_entry_t;
 enum { WIFI_AUTH_OPEN = 0, WIFI_AUTH_WEP, WIFI_AUTH_WPA_PSK, WIFI_AUTH_WPA2_PSK, WIFI_AUTH_WPA_WPA2_PSK,
-       WIFI_AUTH_ENTERPRISE, WIFI_AUTH_WPA3_PSK, WIFI_AUTH_WPA2_WPA3_PSK };
+       WIFI_AUTH_ENTERPRISE, WIFI_AUTH_WPA3_PSK, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_AUTH_WAPI_PSK, WIFI_AUTH_OWE };
 typedef struct { uint8_t bssid[6]; uint8_t reason; int8_t rssi; } wifi_event_sta_disconnected_t;
 static bssid_cache_entry_t s_bssid_cache[MAX_CACHED_SCANS];
 static int s_bssid_cache_count, s_bssid_lock;
@@ -103,12 +104,15 @@ static bool wifi_mgr_is_connected(void) { return false; }
 static void wifi_mgr_disconnect(void) {}
 static int wifi_mgr_get_cached_scan(wifi_scan_entry_t *o, int m) { (void)o; (void)m; return 0; }
 static void wifi_known_wipe(wifi_known_list_t *l) { memset(l, 0, sizeof(*l)); }
-static bool wifi_known_remember(const char *s, const char *p, bool h) { (void)s; (void)p; (void)h; return true; }
+static bool wifi_known_remember(const char *s, const char *p, wifi_known_auth_t a, int h) {
+    (void)s; (void)p; (void)a; (void)h; return true;
+}
 static int wifi_known_load(wifi_known_list_t *l) {
     memset(l, 0, sizeof(*l));
     l->count = 1;
     strcpy(l->nets[0].ssid, "home");
     strcpy(l->nets[0].password, "pw");
+    l->nets[0].auth = WIFI_KNOWN_AUTH_PSK;
     return 1;
 }
 static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid) {
@@ -122,8 +126,8 @@ static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char
     out->rssi = s_ap_rssi;
     return 1;
 }
-static bool wifi_mgr_connect(const char *ssid, const char *pass, int timeout_ms) {
-    (void)ssid; (void)pass;
+static bool wifi_mgr_connect(const char *ssid, const char *pass, wifi_known_auth_t auth, int timeout_ms) {
+    (void)ssid; (void)pass; (void)auth;
     if (s_scans_before_connect < 0) s_scans_before_connect = s_scans;
     s_connects++;
     bool pinned = s_bssid_cache_count > 0;
@@ -246,6 +250,7 @@ class WifiRejoinShortcut(unittest.TestCase):
         defines = "\n".join(re.findall(r"^#define WIFI_(?:JOIN_\w+|QUICK_MIN_RSSI|REJOIN_MS)\b.*$", app, re.M))
         join = app[app.index("static int64_t s_none_nearby_us;"):app.index("// A network the phone set up")]
         cache = "\n".join(function_source(wifi, signature) for signature in (
+            "static wifi_known_auth_t ap_kind(", "static wifi_known_auth_t join_kind(",
             "static bool ap_fits_join(", "static int cached_ap_locked(",
             "static void cache_disconnect_rssi(", "bool wifi_mgr_has_cached_ap("))
         code = HARNESS.replace("@@WIFI_MGR@@", cache).replace(
@@ -254,7 +259,7 @@ class WifiRejoinShortcut(unittest.TestCase):
         source.write_text(code)
         cls.binary = out / "rejoin"
         command = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                   "-Wno-unused-function", str(source), "-o", str(cls.binary)]
+                   "-Wno-unused-function", "-I", str(ROOT / "main"), str(source), "-o", str(cls.binary)]
         compiled = subprocess.run(command, capture_output=True, text=True)
         if compiled.returncode:
             raise AssertionError(compiled.stdout + compiled.stderr)

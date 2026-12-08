@@ -73,13 +73,28 @@ Gadgets add:
   - `none`: must be absent or empty, else the device answers
     `error_wifi_unsupported` and stores nothing.
 
-  An empty `password` joins only a network the device's own scan shows open:
-  no access point under that name asks for a password, in a scan for that
-  name (or, when none answers it, in the scan the app listed). Otherwise the
-  device answers `wifi_failed`, as for a failed join: the app can send another
-  network. A setup that fails puts the device's saved networks back as they
-  were (a power cut mid-setup can leave the new network saved), so an open
-  network that doesn't reach Muse isn't kept where the setup checks the VM.
+  An optional `auth` names the network's kind: `"open"`, `"owe"` (Enhanced
+  Open), `"psk"` (WPA2-Personal or better) or `"sae"` (WPA3-Personal). The
+  device saves it with the network. `"open"` and `"owe"` take an empty
+  `password`, `"psk"` and `"sae"` a nonempty one; a mismatch, or a name the
+  firmware doesn't know, answers `wifi_failed` (`unsupported_security`).
+  Without it, a `password` means a secured network, and an empty one joins
+  only a network the device's own scan shows open or OWE: no access point
+  under that name asks for a password, in a scan for that name (or, when
+  none answers it, in the scan the app listed). Otherwise the
+  device answers `wifi_failed` (`unsupported_security`, or `not_found` when no
+  scan heard the name), as for a failed join: the app can send another
+  network. A missing or unreadable saved password never makes a network open.
+
+  A setup that fails puts the device's saved networks back as they were.
+  Where the setup checks the VM before it commits (boards without the full
+  UI), a network over which Muse doesn't answer at all (a captive portal's)
+  fails it as `wifi_failed` with reason `muse_unreachable`, and the network
+  isn't kept. Where it can't (full-UI boards restart to reach Muse; a gadget
+  set up again), the new network is on trial: kept once Muse answers over it,
+  else, after 2 minutes on it, or if the device ends up on another network,
+  the networks saved before come back. A first setup has none to go back to,
+  so it keeps its network.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,
@@ -95,6 +110,8 @@ Gadgets add:
     for an open one, or a mode the chip doesn't speak).
   - `no_ip`: joined, but no address in time.
   - `timeout`: nothing heard back in time.
+  - `muse_unreachable`: joined, but Muse didn't answer over the network (a
+    captive portal, a network without internet).
 
   It is absent when the firmware can't tell, and on firmware before this
   change; an app treats an absent or unknown `reason` as a plain

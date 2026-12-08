@@ -1,0 +1,259 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""A network a setup committed without hearing from Muse over it (wifi_trial_tick).
+
+Boards that restart to reach Muse (BLE, Wi-Fi and TLS don't fit in their RAM at
+once) and gadgets set up again commit a setup's network before Muse is reached
+over it (test_link_open_wifi_setup). Runs app.c's real wifi_trial_tick() against
+fakes of the trial (test_link_wifi_known tests the real one), the radio and the
+clock:
+
+- Muse answering over the network on trial keeps it: any answer from the API
+  since the device joined it, or the VM session running. An answer from before
+  that join (another network's) doesn't count.
+- Two minutes on it without one (a captive portal's), the device on another
+  network, or no finished setup put the networks from before back; the device
+  leaves the network on trial for them.
+- Off Wi-Fi, nothing is decided; nor while another setup operation holds the
+  gate; a revert that doesn't hold is tried again.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
+from test_setup_ota_round import APP, ROOT, function_source  # noqa: E402
+
+
+HARNESS = r'''
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wifi_known.h"
+
+#define ESP_LOGI(tag, ...) ((void)(tag), (void)sizeof(printf(__VA_ARGS__)))
+#define ESP_LOGW ESP_LOGI
+static const char *TAG = "test";
+
+static char g_events[32][32];
+static int g_n;
+static void ev(const char *e) { if (g_n < 32) snprintf(g_events[g_n++], sizeof(g_events[0]), "%s", e); }
+static bool has(const char *e) {
+    for (int i = 0; i < g_n; i++) if (!strcmp(g_events[i], e)) return true;
+    return false;
+}
+
+static char g_trial[33];           /* the network on trial; "" for none */
+static bool g_revert_ok = true;
+static bool g_gate_free = true;
+static char g_on[33];              /* the network the device is on; "" off Wi-Fi */
+static int64_t g_joined_us;        /* when it got its address there */
+static int64_t g_now_us;
+static int64_t g_answer_us;        /* when Muse's API last answered */
+static bool g_session;             /* the VM session runs */
+static bool g_set_up = true;
+static atomic_bool s_link_wifi_left;
+
+bool wifi_known_trial_ssid(char *ssid, size_t cap) {
+    if (!g_trial[0]) return false;
+    snprintf(ssid, cap, "%s", g_trial);
+    return true;
+}
+bool wifi_known_trial_end(void) { ev("keep"); g_trial[0] = '\0'; return true; }
+bool wifi_known_trial_revert(void) {
+    ev("revert");
+    if (g_revert_ok) g_trial[0] = '\0';
+    return g_revert_ok;
+}
+static bool operation_gate_take(int wait, const char *op) { (void)wait; (void)op; ev("gate"); return g_gate_free; }
+static void operation_gate_give(void) { ev("ungate"); }
+static bool wifi_mgr_connected_ssid(char *ssid, size_t cap) {
+    if (!g_on[0]) return false;
+    snprintf(ssid, cap, "%s", g_on);
+    return true;
+}
+static int64_t wifi_mgr_connected_at_us(void) { return g_on[0] ? g_joined_us : 0; }
+static int64_t esp_timer_get_time(void) { return g_now_us; }
+static int64_t vm_api_last_answer_us(void) { return g_answer_us; }
+static bool noise_ctrl_is_connected(void) { return g_session; }
+static bool config_setup_complete(void) { return g_set_up; }
+static void wifi_mgr_disconnect(void) { ev("disconnect"); g_on[0] = '\0'; }
+
+@DEFINE@
+@FUNCTION@
+
+#define EXPECT(cond, what) do { if (!(cond)) { \
+    fprintf(stderr, "FAILED: %s\n  events:", what); \
+    for (int i_ = 0; i_ < g_n; i_++) fprintf(stderr, " %s", g_events[i_]); \
+    fprintf(stderr, "\n"); exit(1); } } while (0)
+
+#define SEC 1000000LL
+
+/* Cafe on trial; the device joined it at 100 s, now 101 s. */
+static void reset(void) {
+    g_n = 0;
+    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    g_revert_ok = true;
+    g_gate_free = true;
+    snprintf(g_on, sizeof(g_on), "Cafe");
+    g_joined_us = 100 * SEC;
+    g_now_us = 101 * SEC;
+    g_answer_us = 0;
+    g_session = false;
+    g_set_up = true;
+    atomic_store(&s_link_wifi_left, false);
+}
+
+static void tick(void) { wifi_trial_tick(); }
+
+int main(void) {
+    // No trial: nothing to do, the gate untouched.
+    reset();
+    g_trial[0] = '\0';
+    tick();
+    EXPECT(g_n == 0, "no trial: nothing");
+
+    // Muse's API answering over it since the join keeps it.
+    reset();
+    g_answer_us = 101 * SEC;
+    tick();
+    EXPECT(has("keep") && !has("revert") && !has("disconnect") && has("ungate"), "an answer keeps it");
+    // So does the VM session running (back from a nap, no API call made).
+    reset();
+    g_session = true;
+    tick();
+    EXPECT(has("keep") && !has("revert"), "the VM session keeps it");
+
+    // An answer from before this join (over the network the device was on
+    // before) says nothing of this one.
+    reset();
+    g_answer_us = 99 * SEC;
+    tick();
+    EXPECT(!has("keep") && !has("revert"), "an earlier answer: still on trial");
+    // Short of two minutes on it, it waits; at two minutes with no answer
+    // (a captive portal's), the networks from before come back and the device
+    // leaves it for them.
+    g_now_us = g_joined_us + 119 * SEC;
+    tick();
+    EXPECT(!has("keep") && !has("revert"), "under two minutes: waits");
+    g_now_us = g_joined_us + 120 * SEC;
+    tick();
+    EXPECT(has("revert") && has("disconnect") && atomic_load(&s_link_wifi_left), "two minutes, no answer: reverted");
+    EXPECT(!has("keep"), "and not kept");
+
+    // A new join of it starts the wait again: a nap's time off Wi-Fi isn't
+    // counted against it.
+    reset();
+    g_now_us = 500 * SEC;
+    g_joined_us = 450 * SEC;
+    tick();
+    EXPECT(!has("revert"), "joined again 50 s ago: waits");
+
+    // On another network (the network on trial didn't hold, the keeper joined
+    // a saved one): the networks from before come back; nothing to leave.
+    reset();
+    snprintf(g_on, sizeof(g_on), "Home");
+    g_answer_us = 101 * SEC;   // Muse answering over Home says nothing of Cafe
+    tick();
+    EXPECT(has("revert") && !has("keep") && !has("disconnect"), "on another network: reverted");
+
+    // Off Wi-Fi, nothing is decided, however long.
+    reset();
+    g_on[0] = '\0';
+    g_now_us = 10000 * SEC;
+    tick();
+    EXPECT(!has("revert") && !has("keep") && has("ungate"), "off Wi-Fi: nothing");
+
+    // The setup that saved it never finished (a power cut before its commit,
+    // or unpaired since): back to the networks from before.
+    reset();
+    g_set_up = false;
+    g_on[0] = '\0';
+    tick();
+    EXPECT(has("revert") && !has("disconnect"), "no setup: reverted");
+    reset();
+    g_set_up = false;
+    g_answer_us = 101 * SEC;
+    tick();
+    EXPECT(has("revert") && has("disconnect") && !has("keep"), "no setup, on it: reverted and left");
+
+    // Another setup operation holding the gate: nothing decided now.
+    reset();
+    g_gate_free = false;
+    g_now_us = g_joined_us + 600 * SEC;
+    tick();
+    EXPECT(has("gate") && !has("revert") && !has("keep") && !has("ungate"), "gate busy: nothing");
+
+    // A revert that doesn't hold leaves the device where it is, and is tried
+    // again at the next tick.
+    reset();
+    g_revert_ok = false;
+    g_now_us = g_joined_us + 120 * SEC;
+    tick();
+    EXPECT(has("revert") && !has("disconnect") && g_trial[0], "revert failed: stays, still on trial");
+    g_n = 0;
+    g_revert_ok = true;
+    tick();
+    EXPECT(has("revert") && has("disconnect") && !g_trial[0], "tried again: reverted");
+
+    puts("PASS wifi trial");
+    return 0;
+}
+'''
+
+
+class WifiTrialTest(unittest.TestCase):
+    def test_a_network_on_trial_is_kept_only_once_muse_answers_over_it(self) -> None:
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            self.skipTest("C compiler unavailable")
+        app = APP.read_text()
+        define = re.search(r"^#define WIFI_TRIAL_US .*$", app, re.M)
+        self.assertIsNotNone(define, "app.c's WIFI_TRIAL_US")
+        source = HARNESS.replace("@DEFINE@", define.group(0)).replace(
+            "@FUNCTION@", function_source(app, "static void wifi_trial_tick(void) {"))
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "harness.c").write_text(source)
+            binary = tmp / "harness"
+            compiled = subprocess.run(
+                [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                 "-I", str(ROOT / "main"),
+                 "-I", str(ROOT / "components" / "network_proxy" / "include"),
+                 "-I", str(ROOT / "tests" / "link_fakes"),
+                 str(tmp / "harness.c"), "-o", str(binary)],
+                capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertIn("PASS wifi trial", ran.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -97,6 +97,9 @@ class BleServerTest(unittest.TestCase):
     def test_safe_on_the_public_address_refuses_link_writes(self) -> None:
         self.scenario("safe_link_write")
 
+    def test_provision_carries_the_networks_kind_as_the_app_names_it(self) -> None:
+        self.scenario("provision_auth")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,11 +19,15 @@ Runs app.c's real on_provision() against test_setup_ota_round's recording fakes:
 - A setup saves the network it joined once the join holds and puts the saved
   networks back if it doesn't commit: credentials refused or a VM that can't
   be reached leave them as they were, and a join that fails saves nothing.
-- A setup with no password joins only a network the scan shows open.
-- An open network goes through the same steps as a secured one: one that
+- The network's kind (open, OWE, secured) is the app's when it sends one,
+  else the device's scan with no password and secured with one; a password
+  that doesn't fit the kind, or no password for a network the scan doesn't
+  show open, is refused, and the phone hears this attempt's own reason.
+- An open network goes through the same steps as a secured one. One that
   doesn't reach Muse (a captive portal's) fails the setup's own VM check where
-  the board has one, and isn't kept. No check of its own, stricter than
-  that, can strand a setup that would work.
+  the board has one, as a network the phone can replace (wifi_failed,
+  muse_unreachable), and isn't kept; where the board has none (it restarts to
+  reach Muse), the network goes on trial (wifi_trial_tick, test_wifi_trial).
 """
 
 from __future__ import annotations
@@ -57,20 +61,31 @@ static void reset(void) {
     g_endpoints_ok = true;
     g_complete_ok = true;
     g_vm_ok = true;
+    g_answered = false;
     g_connected = true;
     g_set_up = false;
     g_join_ok = true;
     g_ota_result = -1;
     atomic_store(&s_link_wifi_left, false);
     g_remember_ok = true;
-    g_network_open = true;
+    g_network_auth = WIFI_KNOWN_AUTH_OPEN;
+    g_last_join_failure = "";
+    g_trial_ok = true;
+    g_join_kind = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_saved_kind = WIFI_KNOWN_AUTH_UNKNOWN;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 }
 
-static void provision(const char *password, const char *ota_url, const network_proxy_config_t *proxy) {
-    on_provision("home", password, "access", "refresh", "user", ota_url, false,
+static void provision_as(const char *password, wifi_known_auth_t auth, const char *ota_url,
+                         const network_proxy_config_t *proxy) {
+    on_provision("home", password, auth, "access", "refresh", "user", ota_url, false,
                  "https://api.example", "https://api-v2.example", "noise.example", proxy, NULL, 7);
+}
+
+/* As today's apps send it: no kind. */
+static void provision(const char *password, const char *ota_url, const network_proxy_config_t *proxy) {
+    provision_as(password, WIFI_KNOWN_AUTH_UNKNOWN, ota_url, proxy);
 }
 
 static char g_secured_events[64][48];
@@ -110,7 +125,7 @@ static int staging(void) {
     reset();
     g_vm_ok = false;
     provision("pw", NULL, NULL);
-    EXPECT(has("fail:vm:auth_failed") && has("put_back") && !has("drop"), "the VM doesn't answer: put back");
+    EXPECT(has("fail:wifi:wifi_failed") && has("put_back") && !has("drop"), "the VM doesn't answer: put back");
 #endif
     reset();
     g_complete_ok = false;
@@ -182,7 +197,7 @@ static int staging(void) {
     g_set_up = true;
     g_vm_ok = false;
     provision("", NULL, NULL);
-    EXPECT(has("fail:vm:auth_failed") && has("wifi_disconnect"), "and so does a captive portal's");
+    EXPECT(has("fail:wifi:wifi_failed") && has("wifi_disconnect"), "and so does a captive portal's");
 #endif
     reset();
     g_set_up = true;
@@ -205,28 +220,104 @@ static int staging(void) {
     // One refused before any join touched nothing.
     reset();
     g_set_up = true;
-    g_network_open = false;
+    g_network_auth = WIFI_KNOWN_AUTH_PSK;
     provision("", NULL, NULL);
     EXPECT(!has("wifi_connect") && !has("wifi_disconnect"), "never joined, never left");
     return 0;
 }
 
 static int empty_password(void) {
-    // No password: only for a network the scan shows open, never joined otherwise.
+    // No password: only for a network the scan shows open (or OWE), never
+    // joined otherwise, and the phone hears why.
     reset();
-    g_network_open = false;
+    g_network_auth = WIFI_KNOWN_AUTH_PSK;
     provision("", NULL, NULL);
-    EXPECT(has("open_check") && has("fail:wifi:wifi_failed"), "no password for a secured network");
+    EXPECT(has("network_auth") && has("fail:wifi:wifi_failed") && has("reason:unsupported_security"),
+           "no password for a secured network");
     EXPECT(!has("wifi_connect") && !has("store_tokens"), "not joined");
     expect_saved_networks_untouched("not joined: nothing saved");
-    // A password: no scan check.
+    reset();
+    g_network_auth = WIFI_KNOWN_AUTH_UNSUPPORTED;   // enterprise, WEP
+    provision("", NULL, NULL);
+    EXPECT(has("reason:unsupported_security") && !has("wifi_connect"), "a kind no join here takes");
+    reset();
+    g_network_auth = WIFI_KNOWN_AUTH_UNKNOWN;       // heard by neither scan
+    provision("", NULL, NULL);
+    EXPECT(has("reason:not_found") && !has("wifi_connect"), "a network nobody heard");
+    // A password: no scan check, a secured network.
     reset();
     provision("pw", NULL, NULL);
-    EXPECT(!has("open_check"), "a secured network needs none");
-    // An open network the scan shows open joins.
+    EXPECT(!has("network_auth") && g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_PSK,
+           "a secured network needs none");
+    // An open network the scan shows open joins as one, and is saved as one.
     reset();
     provision("", NULL, NULL);
-    EXPECT(find("open_check") < find("wifi_connect") && has("setup_complete"), "an open network joins");
+    EXPECT(find("network_auth") < find("wifi_connect") && has("setup_complete"), "an open network joins");
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OPEN && g_saved_kind == WIFI_KNOWN_AUTH_OPEN, "as an open network");
+    // An OWE network (Enhanced Open) needs no password either.
+    reset();
+    g_network_auth = WIFI_KNOWN_AUTH_OWE;
+    provision("", NULL, NULL);
+    EXPECT(has("setup_complete") && g_join_kind == WIFI_KNOWN_AUTH_OWE && g_saved_kind == WIFI_KNOWN_AUTH_OWE,
+           "an OWE network joins as one");
+    return 0;
+}
+
+static int explicit_auth(void) {
+    // The kind the app sends: trusted, with no scan of its own, as long as
+    // the password fits it.
+    const wifi_known_auth_t no_password[] = { WIFI_KNOWN_AUTH_OPEN, WIFI_KNOWN_AUTH_OWE };
+    for (int i = 0; i < 2; i++) {
+        reset();
+        g_network_auth = WIFI_KNOWN_AUTH_PSK;   // the scan isn't asked
+        provision_as("", no_password[i], NULL, NULL);
+        EXPECT(!has("network_auth") && has("setup_complete") && g_join_kind == no_password[i]
+               && g_saved_kind == no_password[i], "an open or OWE network, as the app says");
+        reset();
+        provision_as("pw", no_password[i], NULL, NULL);
+        EXPECT(has("reason:unsupported_security") && !has("wifi_connect"), "a password for one: refused");
+    }
+    const wifi_known_auth_t secured[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_SAE };
+    for (int i = 0; i < 2; i++) {
+        reset();
+        provision_as("pw", secured[i], NULL, NULL);
+        EXPECT(has("setup_complete") && g_join_kind == secured[i] && g_saved_kind == secured[i],
+               "a secured network, as the app says");
+        // An empty password for a secured network never joins an open one
+        // under its name.
+        reset();
+        g_network_auth = WIFI_KNOWN_AUTH_OPEN;
+        provision_as("", secured[i], NULL, NULL);
+        EXPECT(has("reason:unsupported_security") && !has("wifi_connect") && !has("network_auth"),
+               "no password for a secured network: refused");
+    }
+    // A kind this firmware doesn't know: refused, never guessed.
+    reset();
+    provision_as("pw", WIFI_KNOWN_AUTH_UNSUPPORTED, NULL, NULL);
+    EXPECT(has("reason:unsupported_security") && !has("wifi_connect"), "an unknown kind: refused");
+    return 0;
+}
+
+static int own_reason(void) {
+    // An earlier join's failure (a wrong password on another network) is
+    // never this attempt's reason.
+    reset();
+    g_last_join_failure = "wrong_password";
+    g_network_auth = WIFI_KNOWN_AUTH_PSK;
+    provision("", NULL, NULL);
+    EXPECT(has("reason:unsupported_security") && !has("reason:wrong_password"),
+           "a refusal before any join: its own reason");
+    // A join that fails: that join's reason.
+    reset();
+    g_join_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(has("fail:wifi:wifi_failed") && has("reason:wrong_password"), "a failed join: its reason");
+    // Failures past the Wi-Fi: no Wi-Fi reason, whatever an earlier join left.
+    reset();
+    g_last_join_failure = "no_ip";
+    g_tokens_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(has("fail:auth:auth_failed") && has("reason:") && !has("reason:no_ip"), "credentials refused: none");
     return 0;
 }
 
@@ -244,7 +335,7 @@ static int captive_portal(void) {
     int open_n = 0;
     bool same = true;
     for (int i = 0; i < g_n; i++) {
-        if (!strcmp(g_events[i], "open_check")) continue;
+        if (!strcmp(g_events[i], "network_auth")) continue;
         same = same && open_n < g_secured_n && !strcmp(g_events[i], g_secured_events[open_n]);
         open_n++;
     }
@@ -252,14 +343,63 @@ static int captive_portal(void) {
     EXPECT(has("setup_complete") && find("set:ssid") < find("set:proxy"), "and it sets up, its proxy saved with it");
 #if !PAIR_THEN_RESTART
     EXPECT(find("proxy_live") < find("connect_vm"), "the setup's proxy is in use for the VM check");
-    // One that doesn't reach Muse (a captive portal's) fails that check and
-    // isn't kept.
+    // One that doesn't reach Muse at all (a captive portal's) fails that
+    // check as a network the phone can replace, and isn't kept.
     reset();
     g_vm_ok = false;
     provision("", NULL, &proxy);
-    EXPECT(has("status:wifi_connected") && has("fail:vm:auth_failed"), "the VM check fails it");
+    EXPECT(has("status:wifi_connected") && has("fail:wifi:wifi_failed") && has("reason:muse_unreachable"),
+           "the VM check fails it: Muse unreachable on this network");
     EXPECT(find("set:ssid") < find("put_back") && !has("drop") && !has("setup_complete"),
            "and the network goes back out");
+    EXPECT(!has("trial_begin"), "checked before the commit: no trial");
+    // Muse answered but the setup failed there (refused, no VM): the setup's
+    // own failure, as before.
+    reset();
+    g_vm_ok = false;
+    g_answered = true;
+    provision("", NULL, &proxy);
+    EXPECT(has("fail:vm:auth_failed") && has("reason:") && has("put_back"), "Muse answered: auth_failed");
+#else
+    // No VM check before the restart (BLE, Wi-Fi and TLS don't fit at once):
+    // the network goes on trial before the commit, so a captive portal's is
+    // undone after the restart (wifi_trial_tick).
+    EXPECT(find("set:ssid") < find("trial_begin") && find("trial_begin") < find("setup_complete"),
+           "on trial from before the commit");
+#endif
+    return 0;
+}
+
+static int trial(void) {
+#if PAIR_THEN_RESTART
+    // Every setup that commits goes on trial: the copy of the networks from
+    // before is kept by it, not put back.
+    reset();
+    provision("pw", NULL, NULL);
+    EXPECT(find("trial_begin") < find("setup_complete") && find("setup_complete") < find("drop")
+           && !has("put_back") && !has("trial_end"), "on trial");
+    // One that fails after the trial began puts the networks back and ends it.
+    reset();
+    g_complete_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(find("trial_begin") < find("put_back") && find("put_back") < find("trial_end"),
+           "a failed commit: networks back, trial over");
+    // A trial that can't be kept stops the setup before its commit.
+    reset();
+    g_trial_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(has("fail:storage:error_storage") && !has("setup_complete") && has("put_back"),
+           "no trial, no commit");
+    // Failures before the trial end none.
+    reset();
+    g_tokens_ok = false;
+    provision("pw", NULL, NULL);
+    EXPECT(!has("trial_begin") && !has("trial_end"), "credentials refused: no trial");
+#else
+    // The VM check happens before the commit: no trial.
+    reset();
+    provision("pw", NULL, NULL);
+    EXPECT(has("connect_vm") && has("setup_complete") && !has("trial_begin"), "checked: no trial");
 #endif
     return 0;
 }
@@ -268,7 +408,10 @@ int main(int argc, char **argv) {
     const char *which = argc > 1 ? argv[1] : "";
     int rc = !strcmp(which, "staging") ? staging()
            : !strcmp(which, "empty_password") ? empty_password()
-           : !strcmp(which, "captive_portal") ? captive_portal() : 2;
+           : !strcmp(which, "explicit_auth") ? explicit_auth()
+           : !strcmp(which, "own_reason") ? own_reason()
+           : !strcmp(which, "captive_portal") ? captive_portal()
+           : !strcmp(which, "trial") ? trial() : 2;
     if (rc == 0) printf("PASS %s\n", which);
     return rc;
 }
@@ -311,11 +454,20 @@ class LinkOpenWifiSetupTest(unittest.TestCase):
     def test_a_setup_saves_its_network_only_when_it_holds(self) -> None:
         self.run_case("staging")
 
-    def test_no_password_only_for_a_network_the_scan_shows_open(self) -> None:
+    def test_no_password_only_for_a_network_the_scan_shows_open_or_owe(self) -> None:
         self.run_case("empty_password")
+
+    def test_the_kind_the_app_sends(self) -> None:
+        self.run_case("explicit_auth")
+
+    def test_the_phone_hears_this_attempts_reason(self) -> None:
+        self.run_case("own_reason")
 
     def test_an_open_network_takes_the_same_steps_as_a_secured_one(self) -> None:
         self.run_case("captive_portal")
+
+    def test_a_network_committed_unchecked_goes_on_trial(self) -> None:
+        self.run_case("trial")
 
 
 if __name__ == "__main__":

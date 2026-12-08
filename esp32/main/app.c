@@ -164,6 +164,9 @@ static const char *TAG = "link.app";
 static const char *HEARTBEAT_TAG = "link.heartbeat";
 
 #define WIFI_CONNECT_TIMEOUT_MS 60000
+// The network built in with CONFIG_HOMEHUB_WIFI_SSID: its password, set at
+// build time, says its kind.
+#define BUILT_IN_WIFI_AUTH (CONFIG_HOMEHUB_WIFI_PASSWORD[0] ? WIFI_KNOWN_AUTH_PSK : WIFI_KNOWN_AUTH_OPEN)
 #define WIFI_CHANNEL_KEY        "wifi_channel"
 #define WIFI_CHANNEL_VALUE_BYTES 4
 #define WIFI_JOIN_TRIES         3       // saved networks tried per join
@@ -606,11 +609,20 @@ static int join_scan(int64_t deadline_us, wifi_scan_entry_t *seen,
     }
 }
 
+// The saved network named ssid that a join can use, or -1: one whose kind
+// isn't known, or whose password doesn't fit it (one that couldn't be read),
+// is never joined, least of all as an open network.
 static int find_saved_network(const wifi_known_list_t *list, const char *ssid) {
     for (int i = 0; i < list->count; i++) {
-        if (strcmp(list->nets[i].ssid, ssid) == 0) return i;
+        if (strcmp(list->nets[i].ssid, ssid) == 0) {
+            return wifi_known_auth_fits(list->nets[i].auth, list->nets[i].password) ? i : -1;
+        }
     }
     return -1;
+}
+
+static bool saved_network_joinable(const wifi_known_net_t *net) {
+    return wifi_known_auth_fits(net->auth, net->password);
 }
 
 // Joins saved network k. The one joined goes first in the list, so it's tried
@@ -623,13 +635,13 @@ static bool join_saved_network(const wifi_known_list_t *list, int k,
     ESP_LOGI(TAG, "joining saved network %s", net->ssid);
     ui_set_status("wifi_connecting");
     if (led) led_status_set_state(LED_STATE_WIFI_CONNECTING);
-    if (!wifi_mgr_connect(net->ssid, net->password, timeout_ms)) {
+    if (!wifi_mgr_connect(net->ssid, net->password, net->auth, timeout_ms)) {
         ESP_LOGW(TAG, "couldn't join %s", net->ssid);
         return false;
     }
     bool now_hidden = hidden < 0 ? net->hidden : hidden != 0;
     if ((k > 0 || now_hidden != net->hidden)
-        && !wifi_known_remember(net->ssid, net->password, now_hidden)) {
+        && !wifi_known_remember(net->ssid, net->password, net->auth, now_hidden)) {
         ESP_LOGW(TAG, "failed to move %s first among the saved networks",
                  net->ssid);
     }
@@ -680,7 +692,8 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     if (mode == JOIN_FIRST) {
         restore_wifi_channel_hint(list->nets[0].ssid);
         tries = 1;
-        ok = join_saved_network(list, 0, join_ms_left(deadline), led, -1, joined);
+        ok = saved_network_joinable(&list->nets[0])
+             && join_saved_network(list, 0, join_ms_left(deadline), led, -1, joined);
         goto done;
     }
 
@@ -692,8 +705,8 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     // (wifi_mgr_connect), and the probe and the scan below follow. The cap
     // leaves time for a slow DHCP: a shorter one re-triggered the connect
     // while DHCP was still running.
-    if (mode == JOIN_ANY && wifi_mgr_has_cached_ap(list->nets[0].ssid, list->nets[0].password,
-                                                   WIFI_QUICK_MIN_RSSI)) {
+    if (mode == JOIN_ANY && saved_network_joinable(&list->nets[0])
+        && wifi_mgr_has_cached_ap(list->nets[0].ssid, list->nets[0].auth, WIFI_QUICK_MIN_RSSI)) {
         if (join_cancelled(&cancelled)) goto done;
         restore_wifi_channel_hint(list->nets[0].ssid);
         // Neither tries nor tried[]: the probe and the scan below count what
@@ -706,7 +719,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
 
     if (join_cancelled(&cancelled)) goto done;
     channel = saved_wifi_channel(list->nets[0].ssid);
-    if (channel && mode == JOIN_ANY) {
+    if (channel && mode == JOIN_ANY && saved_network_joinable(&list->nets[0])) {
         // A probe on one channel takes a moment; a full scan takes seconds.
         n = join_scan(deadline, seen, channel, list->nets[0].ssid);
         scanned = n >= 0;
@@ -747,7 +760,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     }
 
     for (int k = 0; k < list->count && tries < WIFI_JOIN_TRIES; k++) {
-        if (!list->nets[k].hidden || tried[k]) continue;
+        if (!list->nets[k].hidden || tried[k] || !saved_network_joinable(&list->nets[k])) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
         if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, list->nets[k].ssid);
@@ -812,8 +825,8 @@ static bool provision_gate_take(void) {
 // A network the phone set up, just joined: first among the saved networks,
 // alongside the others rather than in place of them. One the phone's scan
 // didn't show must hide its name.
-static bool remember_joined_wifi(const char *ssid, const char *password) {
-    if (!wifi_known_remember(ssid, password, !wifi_mgr_cached_scan_has(ssid))) {
+static bool remember_joined_wifi(const char *ssid, const char *password, wifi_known_auth_t auth) {
+    if (!wifi_known_remember(ssid, password, auth, !wifi_mgr_cached_scan_has(ssid))) {
         ESP_LOGW(TAG, "failed to save wifi network");
         return false;
     }
@@ -828,22 +841,23 @@ static bool remember_joined_wifi(const char *ssid, const char *password) {
 // were, and a join that fails never gets here. (Saved before the tokens, as
 // before: a power cut between the two must not leave the tokens beside
 // another network for the boot to promote, setup_boot.h.)
-static bool save_setup_wifi(const char *ssid, const char *password,
+static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_auth_t auth,
                             const network_proxy_config_t *proxy, wifi_known_list_t **before) {
     *before = wifi_known_snapshot();
     if (!*before) return false;
-    if (!remember_joined_wifi(ssid, password) || (proxy && !wifi_known_set_proxy(ssid, proxy))) return false;
+    if (!remember_joined_wifi(ssid, password, auth) || (proxy && !wifi_known_set_proxy(ssid, proxy))) return false;
     persist_connected_wifi_channel();
     return true;
 }
 
 // Puts the saved networks back as they were before a setup that didn't
-// commit saved its own (save_setup_wifi), and frees the copy.
-static void put_back_setup_wifi(wifi_known_list_t **before) {
-    if (*before && !wifi_known_put_back(*before)) {
-        ESP_LOGW(TAG, "couldn't put the saved Wi-Fi networks back");
-    }
+// commit saved its own (save_setup_wifi), and frees the copy. False if they
+// couldn't be.
+static bool put_back_setup_wifi(wifi_known_list_t **before) {
+    bool ok = !*before || wifi_known_put_back(*before);
+    if (!ok) ESP_LOGW(TAG, "couldn't put the saved Wi-Fi networks back");
     *before = NULL;
+    return ok;
 }
 
 static void disconnect_vm_transports(void) {
@@ -1214,14 +1228,12 @@ static void pair_lock_take(void) {}
 static void pair_lock_give(void) {}
 #endif
 
-static void setup_fail_for_session(const char *stage, const char *status,
+// reason: why, for the phone (protocols/README.md, wifi_failed), as this
+// attempt found it, or "". Passed in, never read back from an earlier join: a
+// setup refused before it joined anything has its own.
+static void setup_fail_for_session(const char *stage, const char *status, const char *reason,
                                    uint32_t session_generation) {
     bool wifi_only = strcmp(stage, "wifi") == 0;
-    // Why the join failed, read before anything below joins Wi-Fi again.
-    const char *reason = "";
-#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
-    if (wifi_only) reason = wifi_mgr_last_join_failure();
-#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // Setting a set-up gadget up again (its re-provisioning journal is open):
     // the old setup comes back, and the device stays set up and connected as
@@ -1311,7 +1323,7 @@ static void setup_fail_for_session(const char *stage, const char *status,
 
 static bool require_provisioning_pairing_session(uint32_t session_generation) {
     if (link_pairing_provisioning_session_valid(session_generation)) return true;
-    setup_fail_for_session("pairing", "auth_failed", session_generation);
+    setup_fail_for_session("pairing", "auth_failed", "", session_generation);
     return false;
 }
 
@@ -2369,7 +2381,7 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     if (link_pairing_wifi_mode() != LINK_WIFI_NONE) {
         // Kept for a device that joins Wi-Fi later, as the Wi-Fi path does.
         if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
-            setup_fail_for_session("storage", "error_storage", session_generation);
+            setup_fail_for_session("storage", "error_storage", "", session_generation);
             return false;
         }
         auth_lock_take();
@@ -2381,7 +2393,7 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     // before this setup's tokens are stored. Setting a set-up gadget up again,
     // the binding is inside the journal, so a failure puts the old one back.
     if (!commit_pending_image("BLE setup") || !store_device_key_binding(device_key)) {
-        setup_fail_for_session("auth", "error_storage", session_generation);
+        setup_fail_for_session("auth", "error_storage", "", session_generation);
         return false;
     }
     bool again = config_reprovision_open();
@@ -2393,7 +2405,7 @@ static bool provision_token_only_with_gate_held(const char *access_token,
         // A commit that ran (or a key that couldn't be derived) is a storage
         // failure; a session that went away first is a pairing one.
         setup_fail_for_session(attempted ? "storage" : "pairing",
-                               attempted ? "error_storage" : "auth_failed",
+                               attempted ? "error_storage" : "auth_failed", "",
                                session_generation);
         return false;
     }
@@ -2430,6 +2442,7 @@ static bool provision_token_only_with_gate_held(const char *access_token,
 #endif
 
 static void on_provision(const char *ssid, const char *password,
+                         wifi_known_auth_t auth,
                          const char *access_token,
                          const char *refresh_token,
                          const char *username,
@@ -2447,6 +2460,10 @@ static void on_provision(const char *ssid, const char *password,
     // Left the network it was on to join one for this setup, which hasn't
     // committed (a join leaves it first, whether or not the join holds).
     bool joined = false;
+    // Checked the VM over its network before the commit (below); else that
+    // network goes on trial, which a failure ends.
+    bool vm_checked = false;
+    bool on_trial = false;
     if (!provision_gate_take()) {
         ble_server_send_pairing_status("error_operation_in_progress", session_generation);
         return;
@@ -2496,6 +2513,7 @@ static void on_provision(const char *ssid, const char *password,
     // Wi-Fi path below stays out of this build.
     (void)ssid;
     (void)password;
+    (void)auth;
     (void)ota_url;
     (void)ota_force;
     if (provision_token_only_with_gate_held(access_token, refresh_token, username,
@@ -2521,24 +2539,32 @@ static void on_provision(const char *ssid, const char *password,
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     ui_set_status("wifi_connecting");
     led_status_set_state(LED_STATE_WIFI_CONNECTING);
-    // No password only for a network the scan shows open (the Muse apps send
-    // none for an open network they listed): a join without one takes an
-    // open access point named like a secured network too.
-    if (!*password && !wifi_mgr_network_open(ssid)) {
-        ESP_LOGW(TAG, "no password for a network that isn't open: not joining it");
-        setup_fail_for_session("wifi", "wifi_failed", session_generation);
+    // The network's kind: the app's word for it when it sends one, else the
+    // device's own scan with no password (the Muse apps send none for an open
+    // network they listed), secured with one. A password that doesn't fit the
+    // kind, a kind this firmware can't join, or no password for a network the
+    // scan doesn't show open (a join without one takes an open access point
+    // named like a secured network too): not joined, and the phone hears why.
+    wifi_known_auth_t kind = auth != WIFI_KNOWN_AUTH_UNKNOWN ? auth
+                             : *password ? WIFI_KNOWN_AUTH_PSK : wifi_mgr_network_auth(ssid);
+    if (!wifi_known_auth_fits(kind, password)) {
+        ESP_LOGW(TAG, "%s: not joining it", kind == WIFI_KNOWN_AUTH_UNKNOWN ? "no network by that name heard"
+                                            : "the network and its password don't go together");
+        setup_fail_for_session("wifi", "wifi_failed",
+                               kind == WIFI_KNOWN_AUTH_UNKNOWN ? "not_found" : "unsupported_security",
+                               session_generation);
         goto done;
     }
     joined = true;
-    if (!wifi_mgr_connect(ssid, password, WIFI_CONNECT_TIMEOUT_MS)) {
-        setup_fail_for_session("wifi", "wifi_failed", session_generation);
+    if (!wifi_mgr_connect(ssid, password, kind, WIFI_CONNECT_TIMEOUT_MS)) {
+        setup_fail_for_session("wifi", "wifi_failed", wifi_mgr_last_join_failure(), session_generation);
         goto done;
     }
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     // The proxy this setup sent, in use from here (wifi_mgr_connect put the
-    // saved network's in use). An open network that doesn't reach Muse (a
-    // captive portal's) fails the VM check below where the board has one,
-    // and isn't kept (done:); nothing stricter runs before it.
+    // saved network's in use). A network that doesn't reach Muse (a captive
+    // portal's) fails the VM check below where the board has one, and isn't
+    // kept (done:); where it has none, it goes on trial.
     if (proxy) network_proxy_set_active(proxy);
 
     ble_server_send_pairing_status("wifi_connected", session_generation);
@@ -2552,14 +2578,14 @@ static void on_provision(const char *ssid, const char *password,
     // from older firmware (app_run), so a cut before the commit would keep it
     // beside the new setup. A failed erase fails the setup.
     if (!owner_change_forget("Link setup", true)) {
-        setup_fail_for_session("storage", "error_storage", session_generation);
+        setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
 #endif
     // The network joins the saved ones, first; a setup that doesn't commit
     // puts them back as they were (done:).
-    if (!save_setup_wifi(ssid, password, proxy, &wifi_before)) {
-        setup_fail_for_session("storage", "error_storage", session_generation);
+    if (!save_setup_wifi(ssid, password, kind, proxy, &wifi_before)) {
+        setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
 
@@ -2585,7 +2611,7 @@ static void on_provision(const char *ssid, const char *password,
     if (!require_provisioning_pairing_session(session_generation)) goto done;
     setup_stage_set("auth");
     if (!commit_pending_image("BLE setup")) {
-        setup_fail_for_session("auth", "error_storage", session_generation);
+        setup_fail_for_session("auth", "error_storage", "", session_generation);
         goto done;
     }
     // Before the token pair: once Wi-Fi and tokens are in NVS, a reboot
@@ -2593,17 +2619,17 @@ static void on_provision(const char *ssid, const char *password,
     // the binding must already be there. That also puts it ahead of the VM
     // step, which reconnects from NVS and selects the bound VM.
     if (!store_device_key_binding(device_key)) {
-        setup_fail_for_session("auth", "error_storage", session_generation);
+        setup_fail_for_session("auth", "error_storage", "", session_generation);
         goto done;
     }
     if (!accept_pairing_credentials(access_token, refresh_token, username)) {
-        setup_fail_for_session("auth", "auth_failed", session_generation);
+        setup_fail_for_session("auth", "auth_failed", "", session_generation);
         goto done;
     }
     // Endpoints only with this setup's stored credentials (see
     // save_setup_endpoints); the binding and tokens are already in NVS.
     if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
-        setup_fail_for_session("storage", "error_storage", session_generation);
+        setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
 
@@ -2624,12 +2650,33 @@ static void on_provision(const char *ssid, const char *password,
         // Until the commit it isn't the id in use; done: puts that back if the
         // setup fails.
         noise_ctrl_set_node_id(identity_setup_node_id());
+        int64_t asked_at = esp_timer_get_time();
         if (!connect_preferred_vm_with_gate_held(session_generation)) {
-            setup_fail_for_session("vm", "auth_failed", session_generation);
+            // Muse not heard at all over this network (a captive portal's):
+            // the network's failure, which the phone can answer with another
+            // network (wifi_failed keeps the session). One that answered and
+            // refused is the setup's own.
+            if (vm_api_last_answer_us() < asked_at) {
+                setup_fail_for_session("wifi", "wifi_failed", "muse_unreachable", session_generation);
+            } else {
+                setup_fail_for_session("vm", "auth_failed", "", session_generation);
+            }
             goto done;
         }
+        vm_checked = true;
     }
 #endif
+    // A network committed without hearing from Muse over it (a board that
+    // restarts to reach Muse: BLE, Wi-Fi and TLS don't fit at once; a gadget
+    // set up again) goes on trial: kept once Muse answers over it, else the
+    // networks saved before come back (wifi_trial_tick()).
+    if (!vm_checked) {
+        if (!wifi_known_trial_begin(wifi_before, ssid)) {
+            setup_fail_for_session("storage", "error_storage", "", session_generation);
+            goto done;
+        }
+        on_trial = true;
+    }
 
     if (!require_provisioning_pairing_session(session_generation)) goto done;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -2642,7 +2689,7 @@ static void on_provision(const char *ssid, const char *password,
     gadget_commit_clear();
     if (!completed) {
         setup_fail_for_session(attempted ? "storage" : "pairing",
-                               attempted ? "error_storage" : "auth_failed",
+                               attempted ? "error_storage" : "auth_failed", "",
                                session_generation);
         goto done;
     }
@@ -2668,7 +2715,7 @@ static void on_provision(const char *ssid, const char *password,
     // fails reports the failure, never success first.
     bool completed = complete_setup_and_stop_ble("provision", session_generation);
     if (!completed) {
-        setup_fail_for_session("storage", "error_storage", session_generation);
+        setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
     wifi_known_drop(wifi_before);   // committed: its network stays
@@ -2691,8 +2738,8 @@ static void on_provision(const char *ssid, const char *password,
 
 done:
     // A setup that saved its network and then didn't commit: the saved
-    // networks go back to what they were.
-    put_back_setup_wifi(&wifi_before);
+    // networks go back to what they were, and the trial it began ends.
+    if (put_back_setup_wifi(&wifi_before) && on_trial) (void)wifi_known_trial_end();
     // A set-up gadget whose setup again failed once it tried a network (its
     // old setup restored) leaves that one: Muse's keeper (Link's heartbeat
     // without the UI) joins the saved ones again, with their own proxies, as
@@ -4447,6 +4494,49 @@ static void link_keep_wifi(void) {
 #endif
 
 
+// How long a network on trial (wifi_known_trial_begin()) has, joined, for
+// Muse to answer over it: several of the VM session's attempts
+// (muse_keep_vm_session(), Link's retry), each within its request timeout.
+#define WIFI_TRIAL_US (2LL * 60 * 1000 * 1000)
+
+// A network a setup committed without hearing from Muse over it is kept once
+// Muse answers over it: any HTTPS answer from its API (so a VM still waking
+// doesn't count against it), or the VM session running. The networks saved
+// before the setup come back once it has been joined WIFI_TRIAL_US without
+// one (a captive portal's), the device is on another network, or the setup
+// never finished; the device then leaves it, and rejoins those (Link's
+// heartbeat, or Muse's keeper). Under the operation gate, so never in the
+// middle of a setup, a join or an update. From the heartbeat.
+static void wifi_trial_tick(void) {
+    char trial[WIFI_KNOWN_SSID_MAX + 1];
+    if (!wifi_known_trial_ssid(trial, sizeof(trial))) return;
+    if (!operation_gate_take(0, "Wi-Fi trial")) return;
+    char on[WIFI_KNOWN_SSID_MAX + 1] = "";
+    bool connected = wifi_mgr_connected_ssid(on, sizeof(on));
+    bool on_trial_network = connected && strcmp(on, trial) == 0;
+    const char *revert = NULL;   // why the networks from before come back
+    if (!config_setup_complete()) {
+        revert = "the setup that saved it never finished";
+    } else if (connected && !on_trial_network) {
+        revert = "the device joined another network";
+    } else if (on_trial_network) {
+        int64_t joined = wifi_mgr_connected_at_us();
+        if (noise_ctrl_is_connected() || vm_api_last_answer_us() >= joined) {
+            if (wifi_known_trial_end()) ESP_LOGI(TAG, "Muse answered over Wi-Fi %s: keeping it", trial);
+        } else if (esp_timer_get_time() - joined >= WIFI_TRIAL_US) {
+            revert = "Muse didn't answer over it";
+        }
+    }
+    if (revert && wifi_known_trial_revert()) {
+        ESP_LOGW(TAG, "Wi-Fi %s on trial: %s; back to the networks saved before", trial, revert);
+        if (on_trial_network) {
+            wifi_mgr_disconnect();
+            atomic_store(&s_link_wifi_left, true);   // Link's heartbeat rejoins (Muse's keeper does by itself)
+        }
+    }
+    operation_gate_give();
+}
+
 #if CONFIG_MUSE_ENABLED
 // ---- Muse hooks (app.h) -----------------------------------------------------
 
@@ -4456,7 +4546,15 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
         ui_set_wifi(NULL);
         return;
     }
-    if (!wifi_known_remember(ssid, password ? password : "", hidden ? 1 : 0)) {
+    // Typed in by the person (Settings, the console): a password is a secured
+    // network; none an open one, or OWE where the last scan heard it as OWE
+    // alone (an open access point under the name takes an open join).
+    const char *pass = password ? password : "";
+    wifi_known_auth_t kind = pass[0] ? WIFI_KNOWN_AUTH_PSK
+                             : wifi_mgr_has_cached_ap(ssid, WIFI_KNOWN_AUTH_OWE, INT8_MIN)
+                                       && !wifi_mgr_has_cached_ap(ssid, WIFI_KNOWN_AUTH_OPEN, INT8_MIN)
+                                   ? WIFI_KNOWN_AUTH_OWE : WIFI_KNOWN_AUTH_OPEN;
+    if (!wifi_known_remember(ssid, pass, kind, hidden ? 1 : 0)) {
         ESP_LOGW(TAG, "failed to save wifi network");
     }
 }
@@ -5012,7 +5110,7 @@ static bool join_wifi_for_ota_boot(void) {
     if (CONFIG_HOMEHUB_WIFI_SSID[0]) {
         restore_wifi_channel_hint(CONFIG_HOMEHUB_WIFI_SSID);
         joined = wifi_mgr_connect(CONFIG_HOMEHUB_WIFI_SSID, CONFIG_HOMEHUB_WIFI_PASSWORD,
-                                  WIFI_CONNECT_TIMEOUT_MS);
+                                  BUILT_IN_WIFI_AUTH, WIFI_CONNECT_TIMEOUT_MS);
     } else {
         char ssid[WIFI_KNOWN_SSID_MAX + 1] = {0};
         joined = join_saved_networks(WIFI_CONNECT_TIMEOUT_MS, JOIN_ANY, true, ssid)
@@ -5658,7 +5756,6 @@ void app_run(void) {
     const char *ovr_pwd  = CONFIG_HOMEHUB_WIFI_PASSWORD;
 
     char nvs_ssid[33] = {0};
-    char nvs_pwd[65] = {0};
 
     const char *wifi_ssid = NULL;
     const char *wifi_pwd = NULL;
@@ -5669,12 +5766,12 @@ void app_run(void) {
         wifi_pwd = ovr_pwd;
         ESP_LOGI(TAG, "wifi override active, connecting to %s", wifi_ssid);
     } else if ((setup_complete || provisioned || WIFI_WITHOUT_PAIRING)
-               && config_get_str("ssid", nvs_ssid, sizeof(nvs_ssid))
-               && config_get_str("password", nvs_pwd, sizeof(nvs_pwd))) {
+               && config_get_str("ssid", nvs_ssid, sizeof(nvs_ssid)) && nvs_ssid[0]) {
         // Previously provisioned via BLE — auto-reconnect, to whichever saved
-        // network is in range. An unpaired Link keeps its saved networks but
-        // joins only while pairing provisions one.
-        memset(nvs_pwd, 0, sizeof(nvs_pwd));
+        // network is in range (the first's password gone, the others still:
+        // join_saved_networks() takes only those it can join). An unpaired
+        // Link keeps its saved networks but joins only while pairing
+        // provisions one.
         wifi_ssid = nvs_ssid;
         ESP_LOGI(TAG, "found provisioned creds in NVS, reconnecting (first: %s)", wifi_ssid);
     }
@@ -5690,7 +5787,7 @@ void app_run(void) {
         if (operation_gate_take(portMAX_DELAY, "boot Wi-Fi join")) {
             atomic_store(&s_background_join, true);
             if (ovr_ssid[0]) {
-                wifi_joined = wifi_mgr_connect(wifi_ssid, wifi_pwd, WIFI_CONNECT_TIMEOUT_MS);
+                wifi_joined = wifi_mgr_connect(wifi_ssid, wifi_pwd, BUILT_IN_WIFI_AUTH, WIFI_CONNECT_TIMEOUT_MS);
                 snprintf(joined, sizeof(joined), "%s", wifi_ssid);
             } else {
                 // The boot scan, when it ran, already shows which are in range.
@@ -5777,6 +5874,7 @@ void app_run(void) {
         gadget_clear_poll();
 #endif
 
+        wifi_trial_tick();
 #if CONFIG_MUSE_ENABLED
         muse_keep_vm_session();
 #else

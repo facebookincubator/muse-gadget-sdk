@@ -196,6 +196,7 @@ typedef struct {
     char *username;
     char *ota_url;
     bool ota_force;
+    wifi_known_auth_t auth;
     char *api_url;
     char *api_url_v2;
     char *noise_host;
@@ -240,6 +241,7 @@ static void provision_task(void *arg) {
         && link_pairing_provisioning_session_valid(a->session_generation)) {
         s_cb.on_provision(a->ssid ? a->ssid : "",
                           a->password ? a->password : "",
+                          a->auth,
                           a->access_token ? a->access_token : "",
                           a->refresh_token ? a->refresh_token : "",
                           a->username ? a->username : "",
@@ -620,6 +622,12 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             if (!token_only) {
                 a->ssid = dup_str(s->valuestring);
                 a->password = dup_str(p->valuestring);
+                // The network's kind, when the app says it (protocols/README.md):
+                // a value that isn't a kind this firmware knows is refused there.
+                cJSON *wa = cJSON_GetObjectItem(root, "auth");
+                a->auth = !wa ? WIFI_KNOWN_AUTH_UNKNOWN
+                        : cJSON_IsString(wa) ? wifi_known_auth_from_name(wa->valuestring)
+                        : WIFI_KNOWN_AUTH_UNSUPPORTED;
             }
             a->access_token = dup_str(at->valuestring);
             a->refresh_token = dup_str(rt->valuestring);
