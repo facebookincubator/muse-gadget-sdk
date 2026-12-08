@@ -2383,7 +2383,7 @@ Apple silicon included (above).
   vibration motor (the `slot1` configuration has none, like the XIAO), the
   mic high-pass's primed start, the throughput test (refusals, a short
   packet), and the token proof through the engine with Zephyr's PSA Crypto
-  and ZMS (the commands that need it,
+  and ZMS (every vector frame by frame, clear, the commands that need it,
   set_unix_time storing only when proven, output ending when the match is
   reset) (`test_proof.c`).
 - `tests/bsim`: the real firmware image (synthetic audio source, built

@@ -2990,8 +2990,9 @@ its constants.
   stock libopus both ways, the libopus pin against the release's SHA-256 and its CELT sources), `test_mg_play`
   (playback: resampler, ring, decoders, Opus's included), `test_mg_ble_client` (the bench
   client's settings, token proof and sealed session against the firmware's
-  protocol code, its update and queue checks, and its Link setup crypto against
-  `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
+  protocol code, its update and queue checks, the pipelined update upload
+  against a fake SMP server (needs `smpclient`), and its Link setup crypto
+  against `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
   with `--confirm-serial` against a console on a pty; `reprovision`'s checks
   against the firmware's token proof code), `test_mg_ui` (`hid_map`, the HID
   report map parsed into its reports, the relative pointer's steps) and `test_mg_confirm`
