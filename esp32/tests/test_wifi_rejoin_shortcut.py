@@ -63,6 +63,11 @@ static int64_t s_now;
 static bool s_ap_here, s_password_ok, s_ap_hidden;
 static uint8_t s_ap_channel;   /* 0: whatever channel is asked */
 static int s_remembered_hidden = -1;
+/* A second saved network, "office", hidden, and the boot scan's cache holding
+ * only a neighbour's network. The names probed for on every channel, in order. */
+static bool s_two_nets, s_office_here, s_cached_neighbour;
+static char s_named[4][33];
+static int s_named_count;
 static int s_scans, s_connects, s_pinned_connects, s_scans_before_connect = -1;
 static int8_t s_ap_rssi, s_drop_rssi;
 static int64_t esp_timer_get_time(void) { return s_now; }
@@ -103,7 +108,14 @@ static void restore_wifi_channel_hint(const char *s) { (void)s; }
 static uint8_t saved_wifi_channel(const char *s) { (void)s; return 6; }
 static bool wifi_mgr_is_connected(void) { return false; }
 static void wifi_mgr_disconnect(void) {}
-static int wifi_mgr_get_cached_scan(wifi_scan_entry_t *o, int m) { (void)o; (void)m; return 0; }
+static int wifi_mgr_get_cached_scan(wifi_scan_entry_t *o, int m) {
+    (void)m;
+    if (!s_cached_neighbour) return 0;
+    memset(o, 0, sizeof(*o));
+    strcpy(o->ssid, "neighbour");
+    o->rssi = -60;
+    return 1;
+}
 static void wifi_known_wipe(wifi_known_list_t *l) { memset(l, 0, sizeof(*l)); }
 static bool wifi_known_remember(const char *s, const char *p, bool h) { (void)s; (void)p; s_remembered_hidden = h; return true; }
 static int wifi_known_load(wifi_known_list_t *l) {
@@ -111,13 +123,27 @@ static int wifi_known_load(wifi_known_list_t *l) {
     l->count = 1;
     strcpy(l->nets[0].ssid, "home");
     strcpy(l->nets[0].password, "pw");
-    return 1;
+    if (s_two_nets) {
+        l->count = 2;
+        strcpy(l->nets[1].ssid, "office");
+        strcpy(l->nets[1].password, "pw2");
+        l->nets[1].hidden = true;
+    }
+    return l->count;
 }
 static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid) {
     (void)max; (void)ch; (void)ssid;
     s_scans++;
     s_now += 2000 * 1000LL;
     if (s_cancel_in_scan) atomic_store(&s_join_cancels, 1);
+    if (ssid && !ch && s_named_count < 4) strcpy(s_named[s_named_count++], ssid);
+    if (ssid && strcmp(ssid, "home") != 0) {   /* "office" answers only a probe for its name */
+        if (!s_office_here || strcmp(ssid, "office") != 0) return 0;
+        memset(out, 0, sizeof(*out));
+        strcpy(out->ssid, "office");
+        out->rssi = -55;
+        return 1;
+    }
     if (!s_ap_here) return 0;
     if (ch && s_ap_channel && ch != s_ap_channel) return 0;   /* the saved channel went stale */
     memset(out, 0, sizeof(*out));
@@ -130,7 +156,7 @@ static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char
     return 1;
 }
 static bool wifi_mgr_connect(const char *ssid, const char *pass, int timeout_ms) {
-    (void)ssid; (void)pass;
+    (void)pass;
     if (s_scans_before_connect < 0) s_scans_before_connect = s_scans;
     s_connects++;
     bool pinned = s_bssid_cache_count > 0;
@@ -139,7 +165,8 @@ static bool wifi_mgr_connect(const char *ssid, const char *pass, int timeout_ms)
         atomic_store(&s_join_cancels, 1);
         return false;
     }
-    if (s_ap_here && s_password_ok) { s_now += 1000 * 1000LL; return true; }
+    bool there = strcmp(ssid, "office") == 0 ? s_office_here : s_ap_here;
+    if (there && s_password_ok) { s_now += 1000 * 1000LL; return true; }
     s_now += (int64_t)timeout_ms * 1000;
     if (pinned) s_bssid_cache_count = 0;   /* a miss drops the cache */
     return false;
@@ -155,6 +182,16 @@ static int run_boot(bool here, bool hidden, uint8_t ap_channel) {
     s_bssid_cache_count = 0;
     char joined[WIFI_KNOWN_SSID_MAX + 1];
     return join_saved_networks(20000, JOIN_ANY, false, joined);
+}
+/* Two saved networks, home (joined last, saved visible) and office (hidden),
+ * neither cached: a join of timeout_ms in mode. */
+static int run_two(bool home_here, bool office_here, int timeout_ms, join_mode_t mode, char *joined) {
+    s_now = 0; s_scans = s_connects = s_pinned_connects = 0; s_scans_before_connect = -1;
+    s_ap_here = home_here; s_ap_rssi = -55; s_password_ok = true;
+    s_ap_hidden = false; s_ap_channel = 0; s_remembered_hidden = -1;
+    s_two_nets = true; s_office_here = office_here; s_named_count = 0;
+    s_bssid_cache_count = 0;
+    return join_saved_networks(timeout_ms, mode, false, joined);
 }
 static int run(int cached_rssi, bool here, int8_t rssi, bool password_ok) {
     s_now = 0; s_scans = s_connects = s_pinned_connects = 0; s_scans_before_connect = -1;
@@ -260,6 +297,22 @@ int main(int argc, char **argv) {
         assert(run_boot(false, false, 0) == APP_WIFI_NOT_NEARBY);
         assert(s_scans == 3 && s_connects == 0);
         break;
+    case 17: {   /* at the hidden office, home (joined last) away, 9 s left after the hint's
+                    probe and the scan: the office is asked for by name before home */
+        char joined[WIFI_KNOWN_SSID_MAX + 1];
+        assert(run_two(false, true, 13000, JOIN_ANY, joined) == APP_WIFI_JOINED);
+        assert(strcmp(joined, "office") == 0 && s_connects == 1);
+        assert(s_named_count == 1 && strcmp(s_named[0], "office") == 0);
+        break;
+    }
+    case 18: {   /* the boot scan's cache missed home (the router came up later): found by
+                    name, joined, and still saved visible */
+        char joined[WIFI_KNOWN_SSID_MAX + 1];
+        s_cached_neighbour = true;
+        assert(run_two(true, false, 20000, JOIN_ANY_CACHED, joined) == APP_WIFI_JOINED);
+        assert(strcmp(joined, "home") == 0 && s_remembered_hidden == -1);
+        break;
+    }
     default: return 2;
     }
     return 0;
@@ -345,6 +398,12 @@ class WifiRejoinShortcut(unittest.TestCase):
 
     def test_away_from_home_probes_the_last_network_by_name_once(self):
         self.run_case(16)
+
+    def test_known_hidden_network_asked_for_before_the_last_one(self):
+        self.run_case(17)
+
+    def test_network_missing_from_the_boot_scan_stays_visible(self):
+        self.run_case(18)
 
 
 if __name__ == "__main__":

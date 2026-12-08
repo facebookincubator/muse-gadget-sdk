@@ -646,7 +646,8 @@ static bool join_cancelled(bool *cancelled) {
 
 // Joins whichever saved network is in range: the first on its saved channel
 // if it's there, else the ones a scan shows, strongest first, then any hidden
-// ones, which only answer a probe that names them. Tries at most
+// ones, which only answer a probe that names them, then the first by name if
+// no scan showed it (older firmware didn't store whether it's hidden). Tries at most
 // WIFI_JOIN_TRIES within timeout_ms. led: show joining on the LED. joined gets
 // the network's name (WIFI_KNOWN_SSID_MAX + 1 bytes). Cancelled by setup, it
 // stops before its next scan or attempt and is APP_WIFI_BUSY. Needs an
@@ -661,6 +662,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     bool scanned = false;
     bool ok = false;
     bool cancelled = false;
+    bool fresh_scan = true;   // the scan below ran now, not the boot scan's cache
     int n = -1;
     uint8_t channel = 0;
     joined[0] = '\0';
@@ -722,6 +724,9 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
 
     if (join_cancelled(&cancelled)) goto done;
     n = mode == JOIN_ANY_CACHED ? wifi_mgr_get_cached_scan(seen, WIFI_JOIN_SCAN_MAX) : 0;
+    // The boot scan can predate the network (a router that came up after
+    // it): missing from it says nothing about whether the network is hidden.
+    fresh_scan = n <= 0;
     if (n <= 0) n = join_scan(deadline, seen, 0, NULL);
     scanned = scanned || n >= 0;
     while (tries < WIFI_JOIN_TRIES) {
@@ -746,12 +751,21 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (ok) goto done;
     }
 
-    // Networks no scan shows, asked for by name: the hidden ones, and the one
-    // joined last, whose visibility firmware before the saved-network list
+    // Networks no scan shows, asked for by name: the hidden ones, then the
+    // one joined last, whose visibility firmware before the saved-network list
     // never stored (it always joined by name), so a hidden one it set up reads
-    // as visible. Found only by name, it's saved as hidden from then on.
-    for (int k = 0; k < list->count && tries < WIFI_JOIN_TRIES; k++) {
-        if ((!list->nets[k].hidden && k != 0) || tried[k]) continue;
+    // as visible. The known hidden ones go first, so that guess never takes
+    // their time. Found only by name after a fresh scan, it's saved as hidden
+    // from then on.
+    int by_name[WIFI_KNOWN_MAX + 1];
+    int names = 0;
+    for (int k = 0; k < list->count; k++) {
+        if (list->nets[k].hidden) by_name[names++] = k;
+    }
+    if (!list->nets[0].hidden) by_name[names++] = 0;
+    for (int i = 0; i < names && tries < WIFI_JOIN_TRIES; i++) {
+        int k = by_name[i];
+        if (tried[k]) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
         if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, list->nets[k].ssid);
@@ -760,7 +774,8 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (n <= 0) continue;
         tried[k] = true;
         tries++;
-        ok = join_saved_network(list, k, join_ms_left(deadline), led, 1, joined);
+        int hidden = list->nets[k].hidden || fresh_scan ? 1 : -1;
+        ok = join_saved_network(list, k, join_ms_left(deadline), led, hidden, joined);
         if (ok) goto done;
     }
 
