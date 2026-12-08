@@ -157,16 +157,14 @@ distributions) and log in again. The monitor shows the device's log; press
 `Ctrl-]` to quit. If flashing can't connect, hold **BOOT**, tap **RESET**,
 release **BOOT**, and try again.
 
-That flashes the DevKitC-1 build in `build/`. For another board, read its
-Boards entry or setup page before the first flash: some have their own
-installer, and a SenseCAP Watcher needs its factory data backed up first (see
-[`devices/README.md`](devices/README.md)). Then flash it as that page says,
-usually with `tools/board.sh <board> flash-monitor` or
-`tools/muse/board.sh flash <board>`.
+That flashes the DevKitC-1 build in `build/`. Flash any other board as
+[`devices/README.md`](devices/README.md) and its setup page say, and read them
+before the first flash: some boards need a backup or an erase first (the
+SenseCAP Watcher's factory data, the AI Passport's stock layout), and some have
+their own installer.
 
 Reflashing keeps your pairing and Wi-Fi settings. To start a DevKitC-1
-completely fresh, run `idf.py -p PORT erase-flash` first; other boards' pages
-say whether and how.
+completely fresh, run `idf.py -p PORT erase-flash` first.
 
 ### 4. Set it up with Muse
 
