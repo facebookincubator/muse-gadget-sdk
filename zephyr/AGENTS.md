@@ -918,7 +918,13 @@ supersedes.
   `invalid_value`, its credit back and its counter used, so a clear or
   credentials_update plaintext relabeled as data fails as data; from a
   sealed clear's erase on, data and credentials_update are refused (credit
-  back, no counter, nothing stored), so the clear's [1] still means erased.
+  back, no counter, nothing stored), so the clear's [1] still means erased,
+  and nothing reopens the session: a state open, wake and any other
+  sub-command but hello, credit, data, abort and a state that closes
+  (which ends the message part way out ahead of the answer) get
+  `invalid_value`, an open_request [1] not yet out is dropped (a [0] goes
+  first) and none is asked (the vectors' "a state open while a sealed
+  clear's answer waits").
   A credentials_update's plaintext starts with `{` (no whitespace before the
   object). A token proof `clear` (any setup erase) or a
   new challenge ends the session at once: nothing it queued goes out.

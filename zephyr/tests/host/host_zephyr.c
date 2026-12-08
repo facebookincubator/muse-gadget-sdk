@@ -72,6 +72,7 @@ void host_log_clear(void)
 int64_t host_now_ms = 1000;
 static struct k_work_delayable *works[16];
 static int nworks;
+static uint32_t work_seq;
 
 void k_work_init_delayable(struct k_work_delayable *dw, k_work_handler_t handler)
 {
@@ -89,6 +90,7 @@ int k_work_reschedule(struct k_work_delayable *dw, k_timeout_t delay)
 {
 	dw->pending = true;
 	dw->due = host_now_ms + delay.ms;
+	dw->seq = ++work_seq;
 	return 0;
 }
 
@@ -160,7 +162,8 @@ void host_advance(int64_t ms)
 
 		for (int i = 0; i < nworks; i++) {
 			if (works[i]->pending && works[i]->due <= end &&
-			    (!next || works[i]->due < next->due)) {
+			    (!next || works[i]->due < next->due ||
+			     (works[i]->due == next->due && works[i]->seq < next->seq))) {
 				next = works[i];
 			}
 		}

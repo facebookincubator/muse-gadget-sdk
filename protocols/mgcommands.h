@@ -2449,11 +2449,17 @@ MG_ENUM(uint8_t, mg_session_command_t) {
   // message already part way out; the session's derived keys stay in RAM
   // just to seal it: from the erase on, a credentials_update, data or any
   // other sealed client message gets [session, invalid_value] (data its
-  // credit back) and changes nothing, so [1] still means erased, and a
-  // device message not yet started (the credentials still waiting for room,
-  // say) never goes out and its counter is never used: the answer is sealed
-  // on that counter, the next one the client takes (a receiver takes only
-  // the next counter, see Sealed credentials). Vectors:
+  // credit back) and changes nothing, so [1] still means erased, and
+  // nothing reopens the session: a state open, wake and any other
+  // sub-command but hello, credit, data, abort and a state that closes get
+  // [session, invalid_value] too, and the device asks for none (an
+  // open_request [1] not yet out is dropped; a [0] goes first); a state
+  // that closes ends the device message part way out, so the answer goes
+  // at once (vectors: "a state open while a sealed clear's answer waits at
+  // MTU 247"). A device message not yet started (the credentials still
+  // waiting for room, say) never goes out and its counter is never used:
+  // the answer is sealed on that counter, the next one the client takes (a
+  // receiver takes only the next counter, see Sealed credentials). Vectors:
   // test-vectors/mg-session-v1.json, "sealed clear while the credentials
   // wait at MTU 247" and "... while a device message is reserved but not
   // started ...".
