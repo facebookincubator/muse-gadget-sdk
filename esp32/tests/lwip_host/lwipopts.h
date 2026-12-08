@@ -40,11 +40,15 @@
 #define LWIP_STATS 0
 #define LWIP_TCP_KEEPALIVE 1
 
-/* What a Wi-Fi gadget runs with (esp32/sdkconfig.defaults: MSS 1440,
- * CONFIG_LWIP_TCP_WND_DEFAULT and CONFIG_LWIP_TCP_SND_BUF_DEFAULT 16384). */
-#define TCP_MSS 1440
-#define TCP_SND_BUF 16384
-#define TCP_WND 16384
+/* What a Wi-Fi gadget runs with: CONFIG_LWIP_TCP_MSS, CONFIG_LWIP_TCP_SND_BUF_DEFAULT
+ * and CONFIG_LWIP_TCP_WND_DEFAULT from esp32/sdkconfig.defaults, which the test
+ * passes in. */
+#if !defined(GADGET_TCP_MSS) || !defined(GADGET_TCP_SND_BUF) || !defined(GADGET_TCP_WND)
+#error "test_lwip_tcp_options.py passes the gadget's TCP sizes from sdkconfig.defaults"
+#endif
+#define TCP_MSS GADGET_TCP_MSS
+#define TCP_SND_BUF GADGET_TCP_SND_BUF
+#define TCP_WND GADGET_TCP_WND
 #define TCP_SND_QUEUELEN (4 * (TCP_SND_BUF) / (TCP_MSS))
 #define TCP_OVERSIZE TCP_MSS
 /* ESP-IDF's port sets this, and it is what leaves a part-filled preallocated
