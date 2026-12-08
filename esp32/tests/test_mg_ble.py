@@ -530,7 +530,15 @@ class MgBleTest(unittest.TestCase):
                              "PASS mute: a turn not kept and still held for the proof is discarded, nothing of it sent after the proof",
                              "PASS throughput test: a stalled link ends a run in 2 s",
                              "PASS throughput test open unproven on a set-up gadget, release and bench",
-                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data"):
+                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data",
+                             "PASS reply order: replies after kept in-line answers, long commands in their turn",
+                             "PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded",
+                             "PASS queues across links: outbox, kept answers and waiting commands end with their link",
+                             "PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped",
+                             "PASS kept answers drain once: a reply sent meanwhile (a stream's stop at the proof timeout) goes after them",
+                             "PASS proof timeout: the stops it causes are never in line; one busy, ahead of them",
+                             "PASS flush update: owed until it goes, a proof answer ahead of it notwithstanding",
+                             "PASS ends past a full queue: places of their own, each run in its turn"):
                     self.assertIn(line, out)
                 # The held live turn: a press in the connect
                 # burst is held, SBC 16 kHz, and goes live once proven and ready; not by +3 s it's a valid
