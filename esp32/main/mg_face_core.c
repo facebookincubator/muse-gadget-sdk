@@ -26,6 +26,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "avatar_identity.h"
 #include "cJSON.h"
 
 /* ---- The probe ---------------------------------------------------------- */
@@ -196,7 +197,7 @@ bool face_asm_put(face_asm_t *a, uint32_t start, const uint8_t *data, size_t len
     if (start != a->have || len > a->total - a->have) {
         return false;
     }
-    memcpy(a->buf + a->have, data, len);
+    memmove(a->buf + a->have, data, len);   /* (the first range may already be in place: data == a->buf) */
     a->have += (uint32_t)len;
     return true;
 }
@@ -236,42 +237,54 @@ const char *face_fmt_name(face_fmt_t f)
     }
 }
 
+void face_fit(int pw, int ph, int max, int *w, int *h)
+{
+    int edge = pw > ph ? pw : ph;
+    *w = pw;
+    *h = ph;
+    if (edge > max) {
+        *w = (int)((long)pw * max / edge);
+        *h = (int)((long)ph * max / edge);
+        *w = *w < 1 ? 1 : *w;
+        *h = *h < 1 ? 1 : *h;
+    }
+}
+
+void face_shrink(uint16_t *px, int pw, int ph, int w, int h)
+{
+    /* Forward and in place: every pixel read lies at or after the one written. */
+    for (int y = 0; y < h; y++) {
+        const uint16_t *row = px + (size_t)((long)y * ph / h) * pw;
+        for (int x = 0; x < w; x++) {
+            px[(size_t)y * w + x] = row[(long)x * pw / w];
+        }
+    }
+}
+
 bool face_jpeg_frame(const uint8_t *p, size_t len, int *width, int *height, bool *progressive)
 {
+    /* The segments as the ROM's TJpgDec walks them to its first scan: every
+     * marker after SOI carries a length (fill bytes, FF 01 and RSTn included,
+     * none skipped on its own), so the frame found here is the one it decodes;
+     * one baseline frame before the scan, or none taken. */
     *progressive = false;
     if (face_sniff(p, len) != FACE_FMT_JPEG) {
         return false;
     }
+    bool found = false;
     size_t i = 2;
     while (i + 4 <= len) {
-        if (p[i] != 0xFF) {
-            return false;
-        }
         uint8_t m = p[i + 1];
-        if (m == 0xFF) {
-            i++;   /* fill byte */
-            continue;
-        }
-        if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) {
-            i += 2;
-            continue;
-        }
         size_t seg = ((size_t)p[i + 2] << 8) | p[i + 3];
-        if (seg < 2 || i + 2 + seg > len) {
+        if (p[i] != 0xFF || seg <= 2 || i + 2 + seg > len) {
             return false;
         }
-        if (m == 0xDA || m == 0xD9) {
-            return false;   /* a scan (or the end) before any frame */
+        if (m == 0xDA) {
+            return found;   /* the scan: a frame before it, or the ROM has none */
         }
-        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
-            if (m == 0xC2) {
-                *progressive = true;
-            }
-            if (m != 0xC0 && m != 0xC1) {
-                return false;   /* progressive, lossless or arithmetic */
-            }
-            if (seg < 8) {
-                return false;
+        if (m == 0xC0) {
+            if (found || seg < 8) {
+                return false;   /* a second frame, or a short one */
             }
             int h = (p[i + 5] << 8) | p[i + 6];
             int w = (p[i + 7] << 8) | p[i + 8];
@@ -280,7 +293,10 @@ bool face_jpeg_frame(const uint8_t *p, size_t len, int *width, int *height, bool
             }
             *width = w;
             *height = h;
-            return true;
+            found = true;
+        } else if ((m >= 0xC1 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) || m == 0xD9) {
+            *progressive = m == 0xC2;
+            return false;   /* extended, progressive, lossless, arithmetic, or the end */
         }
         i += 2 + seg;
     }
@@ -337,7 +353,21 @@ static void copy_str(char *dst, size_t cap, const char *src)
 }
 
 size_t face_rec_build(uint8_t *out, size_t out_cap, const uint8_t *jpeg, uint32_t jpeg_len,
-                      int width, int height, const char *etag, const char *node, const char *name)
+                      int width, int height, const char *etag, const char *node, const char *name,
+                      face_src_t source, const char *url)
+{
+    return face_rec_build_owned(out, out_cap, jpeg, jpeg_len, width, height, etag, node, name, source, url, NULL);
+}
+
+bool face_rec_owned_by(const face_rec_t *r, const uint8_t *owner)
+{
+    static const uint8_t none[sizeof(r->owner)];
+    return r && owner && memcmp(r->owner, none, sizeof(none)) != 0 && memcmp(r->owner, owner, sizeof(r->owner)) == 0;
+}
+
+size_t face_rec_build_owned(uint8_t *out, size_t out_cap, const uint8_t *jpeg, uint32_t jpeg_len,
+                            int width, int height, const char *etag, const char *node, const char *name,
+                            face_src_t source, const char *url, const uint8_t *owner)
 {
     if (!out || !jpeg || jpeg_len == 0 || jpeg_len > FACE_JPEG_MAX ||
         out_cap < sizeof(face_rec_t) + jpeg_len) {
@@ -354,6 +384,11 @@ size_t face_rec_build(uint8_t *out, size_t out_cap, const uint8_t *jpeg, uint32_
     copy_str(r.etag, sizeof(r.etag), etag);
     copy_str(r.node, sizeof(r.node), node);
     copy_str(r.name, sizeof(r.name), name);
+    r.source = (uint32_t)source;
+    r.url_crc = face_url_crc(url);
+    if (owner) {
+        memcpy(r.owner, owner, sizeof(r.owner));
+    }
     memcpy(out, &r, sizeof(r));
     memcpy(out + sizeof(r), jpeg, jpeg_len);
     return sizeof(r) + jpeg_len;
@@ -363,17 +398,30 @@ face_rec_check_t face_rec_check(const uint8_t *blob, size_t len, const char *nod
                                 face_rec_t *hdr, const uint8_t **jpeg)
 {
     face_rec_t r;
-    if (!blob || len < sizeof(r)) {
+    memset(&r, 0, sizeof(r));
+    if (!blob || len < FACE_REC_V1_SIZE) {
         return FACE_REC_SHORT;
     }
-    memcpy(&r, blob, sizeof(r));
-    if (r.magic != FACE_REC_MAGIC || r.version != FACE_REC_VERSION) {
+    memcpy(&r, blob, FACE_REC_V1_SIZE);
+    size_t head = FACE_REC_V1_SIZE;   /* version 1: no source, always face.jpg */
+    if (r.magic != FACE_REC_MAGIC || r.version < 1 || r.version > FACE_REC_VERSION) {
         return FACE_REC_BAD_MAGIC;
     }
-    if (r.jpeg_len == 0 || r.jpeg_len > FACE_JPEG_MAX || len != sizeof(r) + r.jpeg_len) {
+    if (r.version >= 2) {
+        /* version 2: no url_crc (0: no URL known); 3: no owner (none: all zero) */
+        head = r.version == 2 ? FACE_REC_V2_SIZE : r.version == 3 ? FACE_REC_V3_SIZE : sizeof(r);
+        if (len < head) {
+            return FACE_REC_SHORT;
+        }
+        memcpy(&r, blob, head);
+        if (r.source != FACE_SRC_FILE && r.source != FACE_SRC_AVATAR) {
+            return FACE_REC_BAD_MAGIC;
+        }
+    }
+    if (r.jpeg_len == 0 || r.jpeg_len > FACE_JPEG_MAX || len != head + r.jpeg_len) {
         return FACE_REC_BAD_LEN;
     }
-    const uint8_t *j = blob + sizeof(r);
+    const uint8_t *j = blob + head;
     if (face_crc32(0, j, r.jpeg_len) != r.crc) {
         return FACE_REC_BAD_CRC;
     }
@@ -395,6 +443,21 @@ face_rec_check_t face_rec_check(const uint8_t *blob, size_t len, const char *nod
         *jpeg = j;
     }
     return FACE_REC_OK;
+}
+
+uint32_t face_url_crc(const char *url)
+{
+    return url && url[0] ? face_crc32(0, (const uint8_t *)url, strlen(url)) : 0;
+}
+
+bool face_rec_from_url(const face_rec_t *hdr, bool have, const char *url)
+{
+    return have && hdr && hdr->version >= 3 && hdr->url_crc == face_url_crc(url);
+}
+
+const char *face_rec_etag_for(const face_rec_t *hdr, bool have, const char *url)
+{
+    return face_rec_from_url(hdr, have, url) ? hdr->etag : "";
 }
 
 const char *face_rec_check_name(face_rec_check_t c)
@@ -473,9 +536,10 @@ void face_sched_on_session(face_sched_t *s, uint64_t generation, int64_t now_us)
 {
     if (generation != s->session) {
         s->session = generation;
-        if (s->owed) {
+        /* An owed look waiting for a session goes now; one backing off after a failure keeps its wait (and the
+         * wait after it), so a session that drops and opens again doesn't retry it faster. */
+        if (s->owed && s->next_us <= now_us) {
             s->next_us = now_us ? now_us : 1;
-            s->retry_ms = FACE_RETRY_FIRST_MS;
         }
     }
 }
@@ -498,7 +562,7 @@ void face_sched_on_look(face_sched_t *s, bool ok, int64_t now_us)
 bool face_sched_wants(const face_sched_t *s, int64_t now_us, int64_t *until_us)
 {
     int64_t until = 0;
-    if (s->owed && now_us - s->owed_us < (int64_t)FACE_OWED_HOLD_MS * 1000) {
+    if (s->owed && s->hold && now_us - s->owed_us < (int64_t)FACE_OWED_HOLD_MS * 1000) {
         until = s->owed_us + (int64_t)FACE_OWED_HOLD_MS * 1000;
     }
     if (until_us) {
@@ -512,9 +576,24 @@ bool face_sched_due(const face_sched_t *s, bool session_open, int64_t now_us)
     return session_open && s->next_us != 0 && now_us >= s->next_us;
 }
 
+void face_sched_open(face_sched_t *s, int64_t now_us)
+{
+    if (s->owed) {
+        return;
+    }
+    face_sched_now(s, now_us);
+    s->hold = false;
+}
+
+void face_sched_unhold(face_sched_t *s)
+{
+    s->hold = false;
+}
+
 void face_sched_now(face_sched_t *s, int64_t now_us)
 {
     s->owed = true;
+    s->hold = true;
     s->owed_us = now_us;
     s->retry_ms = FACE_RETRY_FIRST_MS;
     s->next_us = now_us ? now_us : 1;
@@ -607,6 +686,103 @@ bool face_identity_name(const char *json, size_t len, char *out, size_t cap)
 const char *face_label(const char *stored_name)
 {
     return stored_name && stored_name[0] ? stored_name : FACE_NAME_DEFAULT;
+}
+
+bool face_identity_parse(const char *json, size_t len, int edge, face_identity_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!avatar_identity_json_ok(json, len)) {
+        return false;
+    }
+    const char *end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(json, len, &end, 0);
+    while (end && end < json + len && (*end == ' ' || *end == '\n' || *end == '\r' || *end == '\t')) {
+        end++;
+    }
+    cJSON *result = root && end == json + len ? cJSON_GetObjectItem(root, "result") : NULL;
+    if (!cJSON_IsTrue(cJSON_GetObjectItem(root, "ok")) || !cJSON_IsObject(result)) {
+        cJSON_Delete(root);   /* refused, cut, trailing data, not an object: nothing taken */
+        return false;
+    }
+    cJSON *name = cJSON_GetObjectItem(result, "name");
+    if (cJSON_IsString(name) && name->valuestring) {
+        name_trim(name->valuestring, out->name, sizeof(out->name));
+    }
+    cJSON *avatar = cJSON_GetObjectItem(result, "avatar");
+    cJSON *image = cJSON_GetObjectItem(avatar, "image");
+    out->absent = !avatar || cJSON_IsNull(avatar) || (cJSON_IsObject(avatar) && (!image || cJSON_IsNull(image)));
+    cJSON *url = cJSON_GetObjectItem(image, "dark");
+    if (!cJSON_IsString(url) || !avatar_identity_url_ok(url->valuestring, sizeof(out->url))) {
+        url = cJSON_GetObjectItem(image, "light");
+    }
+    if (cJSON_IsString(url) && avatar_identity_url_ok(url->valuestring, sizeof(out->url))) {
+        snprintf(out->url, sizeof(out->url), "%s", url->valuestring);
+    }
+    cJSON *renditions = cJSON_GetObjectItem(avatar, "still_renditions");
+    cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItem(renditions, "formats")) {
+        out->jpeg = out->jpeg || (cJSON_IsString(item) && !strcmp(item->valuestring, "jpeg"));
+    }
+    /* The first copy: the smallest listed size covering the panel, else the largest; the next: the largest
+     * listed size under the first (never the same one again). */
+    unsigned above = 0, largest = 0;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItem(renditions, "sizes")) {
+        double v = cJSON_IsNumber(item) ? item->valuedouble : 0;
+        if (!(v >= 1 && v <= 4096) || v != (unsigned)v) {
+            continue;
+        }
+        unsigned sz = (unsigned)v;
+        if ((int)sz >= edge && (!above || sz < above)) {
+            above = sz;
+        }
+        largest = sz > largest ? sz : largest;
+    }
+    out->size_first = above ? above : largest;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItem(renditions, "sizes")) {
+        double v = cJSON_IsNumber(item) ? item->valuedouble : 0;
+        if (v >= 1 && v <= 4096 && v == (unsigned)v && (unsigned)v < out->size_first && (unsigned)v > out->size_next) {
+            out->size_next = (unsigned)v;
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool face_identity_url(const face_identity_t *id, bool below, char *out, size_t cap)
+{
+    if (!id || !out || !cap) {
+        return false;
+    }
+    out[0] = '\0';
+    if (!id->url[0]) {
+        return false;
+    }
+    unsigned size = below ? id->size_next : id->size_first;
+    bool jpeg = id->jpeg && size;
+    int n = jpeg ? snprintf(out, cap, "%s&size=%u&format=jpeg", id->url, size) : snprintf(out, cap, "%s", id->url);
+    bool ok = n > 0 && (size_t)n < cap && (jpeg || !below);
+    if (!ok) {
+        out[0] = '\0';
+    }
+    return ok;
+}
+
+bool face_avatar_absent(const char *json, size_t len)
+{
+    face_identity_t id;
+    return face_identity_parse(json, len, 0, &id) && id.absent;
+}
+
+bool face_avatar_url(const char *json, size_t len, int edge, bool below, char *out, size_t cap)
+{
+    face_identity_t id;
+    if (out && cap) {
+        out[0] = '\0';
+    }
+    return face_identity_parse(json, len, edge, &id) && face_identity_url(&id, below, out, cap);
 }
 
 /* ---- face.set ----------------------------------------------------------- */

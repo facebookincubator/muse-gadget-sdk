@@ -805,6 +805,11 @@ class WholeGadgetTest(unittest.TestCase):
         # session asking the client for a new one.
         self.assertIn("PASS gadget extra", self.run_gadget_harness("extra"))
 
+    def test_no_device_session_without_its_request_queue(self) -> None:
+        # No memory for the request queue's lock: noise_ctrl_ble_start fails, so no session pass (whose
+        # link.register ack takes that lock) ever runs with it missing.
+        self.assertIn("PASS gadget noqueue", self.run_gadget_harness("noqueue"))
+
     def test_reask_series_backs_off_across_short_sessions(self) -> None:
         # mgcommands.h's re-ask series, noise_control.cpp itself: a server that opens and ends cleanly
         # (closed) after 5 s, ten times, is asked at once only the first time,

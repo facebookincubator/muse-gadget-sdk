@@ -935,6 +935,8 @@ menu "ESP32 Device SDK"
             user's VM over its own session to Muse (main/mg_face.h), at boot
             and on face.set, stores it and draws the home over it with a
             scrim; registers face.set. It never asks Muse to make the picture.
+            While there's no face.jpg, the Muse's own avatar (the Gadget
+            API's /api/gadget/identity) stands in until one comes.
             Boards with the full UI and PSRAM; the BLE gadget overlays turn
             it on.
 

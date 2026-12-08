@@ -64,7 +64,12 @@ JRESULT jd_prepare(JDEC *jd, UINT (*infunc)(JDEC *, BYTE *, UINT), void *pool, U
     if (sz_pool < 3100) {
         return JDR_MEM1;
     }
-    memset(jd, 0, sizeof(*jd));
+    /* The ROM's decoder reads fields a stream without a frame leaves unset: callers hand it a zeroed JDEC. */
+    static const JDEC zero;
+    if (memcmp(jd, &zero, sizeof(*jd))) {
+        fprintf(stderr, "jd_prepare: a JDEC not zeroed\n");
+        abort();
+    }
     jd->device = dev;
     host_t *h = calloc(1, sizeof(*h));
     size_t cap = 0;

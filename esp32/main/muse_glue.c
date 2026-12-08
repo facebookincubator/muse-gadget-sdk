@@ -25,6 +25,8 @@
 #if CONFIG_MUSE_PIXEL_AVATAR && CONFIG_LV_USE_SNAPSHOT
 #include "muse_pixel_avatar.h"
 #endif
+#elif CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
 #endif
 
 #include <stdio.h>
@@ -1058,6 +1060,12 @@ static bool glue_console_command(const char *line) {
 #if CONFIG_MUSE_AVATAR_FACE
     // face?, face.check, face.pick=avatar|pixel, face.size=, face.erase (mg_face.h).
     if (mg_face_console(line)) {
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_PIXEL_AVATAR && !CONFIG_MUSE_AVATAR_SYNC
+    // pixel, pixel.*, avatar: the avatar face's pixel pack (muse_pixel_avatar.h).
+    if (muse_pixel_avatar_console(line)) {
         return true;
     }
 #endif

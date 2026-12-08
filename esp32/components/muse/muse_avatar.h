@@ -50,6 +50,10 @@ uint32_t muse_avatar_content_epoch(void);
 bool muse_avatar_files_mount(void);
 /* Whether "files" is mounted now (main/owner_data.c: it erases them only when not). */
 bool muse_avatar_files_mounted(void);
+/* Unmounts "files" (its littlefs caches are internal RAM): the avatar face's
+ * pixel pack lets go of it after each use. The caller makes sure nothing is
+ * open on it. Nothing on an Apps build, whose store keeps it mounted. */
+void muse_avatar_files_unmount(void);
 
 #if CONFIG_MUSE_AVATAR_ANIMATIONS || CONFIG_MUSE_PIXEL_AVATAR
 bool muse_avatar_files_space(size_t needed);

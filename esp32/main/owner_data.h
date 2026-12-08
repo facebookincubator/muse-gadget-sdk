@@ -49,8 +49,8 @@
  * for the clips, this file's for every other partition and for the late part, so whichever image boots next finishes
  * it before showing anything (a mark it can't read is one owed). A partition this image keeps mounted is wiped by its
  * owner: the apps' store (muse_apps_forget_all(): through LittleFS, as the store keeps both mounted and serving reads),
- * the offline queue in a BLE audio build (mg_glue_queue_forget(), asked from the wipe task). The avatar's files close
- * to it until the next boot, and are erased here unless it has them mounted, else at the next boot before it mounts
+ * the offline queue in a BLE audio build (mg_glue_queue_forget(), asked from the wipe task). The avatar's files
+ * (avatar sync's, or the pixel pack's on a face-only build) close to it until the next boot, and are erased here unless it has them mounted, else at the next boot before it mounts
  * them. Any other is erased here on a low-priority task, a sector at a time, skipping blank ones. A failure is logged
  * and the mark stays for the next boot. Never waits on flash, except for an avatar mount already under way. Call it
  * before the pairing's erase and again once the old session is gone. forget_wifi: a reset that forgets Wi-Fi, so the
@@ -102,7 +102,7 @@ void owner_data_sweep_before_answer(void);
  * after its forget, before the cut, goes as the restart would have taken it (Wi-Fi kept). False: not all erased. */
 bool owner_data_sweep_early(void);
 
-#if CONFIG_MUSE_AVATAR_SYNC && !CONFIG_MUSE_WASM_APPS
+#if (CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR) && !CONFIG_MUSE_WASM_APPS
 /* True while the avatar may not mount or read "files": from a forget until the next boot, and during a boot's
  * wipe until it is blank and unmarked. */
 bool owner_data_files_busy(void);

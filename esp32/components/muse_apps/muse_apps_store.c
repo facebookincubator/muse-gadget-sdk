@@ -53,7 +53,7 @@
 #include "muse_apps_flash.h"
 #include "nvs.h"
 #include "muse_apps_priv.h"
-#if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR
 #include "muse_avatar.h"
 #endif
 
@@ -608,8 +608,8 @@ void muse_apps_store_start(void) {
         return;
     }
     s_persistent = mount(LABEL, ROOT, "installed apps last until restart");
-#if CONFIG_MUSE_AVATAR_SYNC
-    s_files = muse_avatar_files_mount();
+#if CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR
+    s_files = muse_avatar_files_mount();   /* the avatar's one mount owner: first mounts serialized */
 #else
     s_files = mount(FILES_LABEL, FILES_ROOT, "no files on the gadget");
 #endif
