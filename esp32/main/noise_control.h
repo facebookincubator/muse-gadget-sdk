@@ -95,9 +95,13 @@ bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
 
 void noise_ctrl_disconnect(void);
 
+// noise_ctrl_disconnect(), and the session's VM and token are forgotten too:
+// noise_ctrl_reconnect() then has nothing to start.
+void noise_ctrl_forget(void);
+
 // Starts the last session again, after noise_ctrl_disconnect(): the same VM
 // and token, with network_ssid as in noise_ctrl_connect(). False if there was
-// none or it couldn't start.
+// none, or it was forgotten, or it couldn't start.
 bool noise_ctrl_reconnect(const char *network_ssid);
 
 bool noise_ctrl_is_connected(void);

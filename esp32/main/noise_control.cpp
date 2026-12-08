@@ -5269,7 +5269,8 @@ extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     return ok;
 }
 
-extern "C" void noise_ctrl_disconnect(void) {
+// forget: the VM and token go too, so noise_ctrl_reconnect() has nothing to start.
+static void end_session(bool forget) {
     if (!s_connect_mutex) return;
     xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
     s_running = false;
@@ -5289,7 +5290,21 @@ extern "C" void noise_ctrl_disconnect(void) {
             cJSON_Delete(stale.result);
         }
     }
+    if (forget) {
+        s_vm_id[0] = '\0';
+        if (s_auth_token) device_key_wipe(s_auth_token, strlen(s_auth_token));
+        free(s_auth_token);
+        s_auth_token = nullptr;
+    }
     xSemaphoreGive(s_connect_mutex);
+}
+
+extern "C" void noise_ctrl_disconnect(void) {
+    end_session(false);
+}
+
+extern "C" void noise_ctrl_forget(void) {
+    end_session(true);
 }
 
 extern "C" bool noise_ctrl_is_connected(void) {
