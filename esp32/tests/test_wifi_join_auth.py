@@ -96,6 +96,12 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_an_owe_network_joins_as_owe(self) -> None:
         self.run_case("owe")
 
+    def test_a_wpa3_network_never_joins_a_wpa2_lookalike(self) -> None:
+        self.run_case("sae")
+
+    def test_an_owe_lookalike_never_hides_a_secured_access_point(self) -> None:
+        self.run_case("owe_shadow")
+
     def test_a_password_that_doesnt_fit_the_kind_reaches_no_driver(self) -> None:
         self.run_case("kind_mismatch")
 

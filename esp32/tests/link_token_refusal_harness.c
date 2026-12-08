@@ -410,7 +410,12 @@ static bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_
 static const char *wifi_mgr_last_join_failure(void) { return ""; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
 // The network's kind and the trial: their own tests (test_link_open_wifi_setup, test_link_wifi_known).
+#define WIFI_KNOWN_SSID_MAX 32
 static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; return WIFI_KNOWN_AUTH_OPEN; }
+static wifi_known_auth_t wifi_known_saved_auth(const char *ssid) { (void)ssid; return WIFI_KNOWN_AUTH_UNKNOWN; }
+static bool wifi_mgr_joins(wifi_known_auth_t auth) { return auth != WIFI_KNOWN_AUTH_UNKNOWN && auth != WIFI_KNOWN_AUTH_UNSUPPORTED; }
+static bool wifi_known_trial_ssid(char *ssid, size_t cap) { (void)ssid; (void)cap; return false; }
+static bool wifi_known_trial_rename(const char *ssid) { (void)ssid; return true; }
 int64_t vm_api_last_answer_us(void) { return 0; }
 static void wifi_mgr_disconnect(void) {}
 static atomic_bool s_link_wifi_left;
@@ -424,8 +429,9 @@ static void put_saved(const char *key, const char *value, bool had) {
     else if (nvs_find(key) >= 0) s_nvs[nvs_find(key)].used = false;
 }
 static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_auth_t auth,
-                            const network_proxy_config_t *proxy, wifi_known_list_t **before) {
+                            const network_proxy_config_t *proxy, wifi_known_list_t **before, bool *on_trial) {
     (void)proxy; (void)auth;
+    *on_trial = true;
     int i = nvs_find("ssid"), j = nvs_find("password");
     s_wifi_before.had = i >= 0;
     snprintf(s_wifi_before.ssid, sizeof(s_wifi_before.ssid), "%s", i >= 0 ? s_nvs[i].value : "");
@@ -436,8 +442,13 @@ static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_a
     return true;
 }
 static void wifi_known_drop(wifi_known_list_t *list) { (void)list; }
-static bool wifi_known_trial_begin(const wifi_known_list_t *before, const char *ssid) { (void)before; (void)ssid; return true; }
 static bool wifi_known_trial_end(void) { return true; }
+static void give_back_trial(const char *prior) { (void)(prior[0] ? wifi_known_trial_rename(prior) : wifi_known_trial_end()); }
+static void commit_setup_wifi(wifi_known_list_t **before, bool checked) {
+    (void)checked;
+    wifi_known_drop(*before);
+    *before = NULL;
+}
 static bool put_back_setup_wifi(wifi_known_list_t **before) {
     if (*before) {
         put_saved("ssid", (*before)->ssid, (*before)->had);

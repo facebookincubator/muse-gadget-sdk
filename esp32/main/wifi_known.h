@@ -61,9 +61,9 @@ int wifi_known_load(wifi_known_list_t *list);
 // beyond WIFI_KNOWN_MAX. hidden: 1 or 0 sets the flag, -1 keeps the saved
 // one (0 for a new network). A saved network keeps its proxy, unless it
 // changed between secured and not (an open network now, or the reverse).
-// Refused when the password doesn't fit the kind. A new network, or new
-// credentials, end a trial (wifi_known_trial_begin()); a join moving a saved
-// network first doesn't.
+// Refused when the password doesn't fit the kind. A trial
+// (wifi_known_trial_begin()) stays: a person's edit ends it
+// (app_wifi_set_credentials()), a setup's own save doesn't.
 bool wifi_known_remember(const char *ssid, const char *password, wifi_known_auth_t auth, int hidden);
 
 // Forgets one network. If it was first, the next one takes its place.
@@ -84,24 +84,31 @@ wifi_known_list_t *wifi_known_snapshot(void);
 bool wifi_known_put_back(wifi_known_list_t *snapshot);
 void wifi_known_drop(wifi_known_list_t *snapshot);
 
-// A network a setup saved and committed without hearing from Muse over it
-// (boards that restart to reach Muse, a gadget set up again) is on trial
-// until the device has: wifi_known_trial_begin() keeps the networks saved
-// before (before, a wifi_known_snapshot() taken ahead of the setup's own
-// save) in NVS, beside the network on trial. Nothing saved before: no trial,
-// as there's nothing to go back to, and the network stays.
-// wifi_known_trial_end() ends it, keeping the networks as they are; wifi_known_trial_revert()
-// ends it by saving the networks from before again (false if it couldn't, the
-// trial left for a later try). Any change to the saved networks but a join
-// moving one first ends a trial too: nothing someone saved is undone.
+// A setup's network is on trial from before the setup saves it until Muse
+// answers over it (or the setup's own check did): wifi_known_trial_begin()
+// keeps the networks saved before (before, a wifi_known_snapshot() taken
+// ahead of the setup's save) in NVS, so a power cut at any point leaves them
+// there to go back to. Nothing saved before: no trial, as there's nothing to
+// go back to. A trial already running keeps its copy (the networks from
+// before the first setup Muse hasn't answered since) and takes the new
+// network's name; wifi_known_trial_rename() gives it back the old one (a setup
+// that failed). wifi_known_trial_end() ends it, keeping the networks as they
+// are; wifi_known_trial_revert() ends it by saving the networks from before
+// again (false if it couldn't, the trial left for a later try). Forgetting a
+// network ends it too, so a revert never brings a forgotten one back.
 bool wifi_known_trial_begin(const wifi_known_list_t *before, const char *ssid);
+bool wifi_known_trial_rename(const char *ssid);
 // Whether a trial is running, and its network's name (cap: WIFI_KNOWN_SSID_MAX + 1).
 bool wifi_known_trial_ssid(char *ssid, size_t cap);
 bool wifi_known_trial_end(void);
 bool wifi_known_trial_revert(void);
 
-// Existing remembered networks only. NULL is not an Off setting. Setting one
-// ends a trial.
+// The kind of the saved network named ssid; unknown if none is saved (or
+// it can't be read).
+wifi_known_auth_t wifi_known_saved_auth(const char *ssid);
+
+// Existing remembered networks only. NULL is not an Off setting. A trial
+// stays, as for wifi_known_remember().
 bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *proxy);
 bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *out);
 

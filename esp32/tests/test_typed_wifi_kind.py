@@ -12,15 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The kind a network typed in on the device (Settings, the console) is saved as.
+"""The kind a network typed in on the device (Settings, the console) is saved as,
+and the kind the phone's scan list shows.
 
 Runs app.c's real app_wifi_set_credentials() against fakes of the saved
 networks and the last scan: a password is a secured network; none is an open
-network, or an OWE one where the last scan heard the name as OWE alone.
+network, or an OWE one where the last scan heard the name as OWE alone. The
+person's change ends a Wi-Fi trial (wifi_known.h), so a revert never undoes it.
+
+The scan list the phone gets (app.c's send_cached_scan_to_client, with
+wifi_mgr.c's own rule) marks a network secure when it asks for a password:
+not an open one, nor an OWE one, which the app would otherwise ask a password
+for that the join never uses.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -31,6 +39,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_cjson import cjson_dir, cjson_source  # noqa: E402
 from test_setup_ota_round import APP, ROOT, function_source  # noqa: E402
 
 
@@ -60,6 +69,8 @@ static bool wifi_known_remember(const char *ssid, const char *pass, wifi_known_a
     return true;
 }
 static void wifi_known_forget_all(void) {}
+static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
+static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
 
 @FUNCTION@
@@ -82,7 +93,57 @@ int main(void) {
     EXPECT(typed("", false, true) == WIFI_KNOWN_AUTH_OWE, "none, heard as OWE alone: OWE");
     EXPECT(typed("", true, true) == WIFI_KNOWN_AUTH_OPEN, "an open AP under the name takes an open join");
     EXPECT(typed(NULL, false, true) == WIFI_KNOWN_AUTH_OWE && !g_saved_pass[0], "no password at all");
+    // The person's change ends a Wi-Fi trial, so a revert never undoes it.
+    g_trial_ends = 0;
+    typed("secret", false, false);
+    EXPECT(g_trial_ends == 1, "a typed network ends the trial");
     puts("PASS typed wifi kind");
+    return 0;
+}
+'''
+
+
+SCAN_HARNESS = r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+
+/* ESP-IDF's wifi_auth_mode_t values. */
+enum { WIFI_AUTH_OPEN = 0, WIFI_AUTH_WEP, WIFI_AUTH_WPA_PSK, WIFI_AUTH_WPA2_PSK, WIFI_AUTH_WPA_WPA2_PSK,
+       WIFI_AUTH_WPA2_ENTERPRISE, WIFI_AUTH_WPA3_PSK, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_AUTH_WAPI_PSK, WIFI_AUTH_OWE };
+typedef struct { char ssid[33]; int8_t rssi; uint8_t auth_mode; } wifi_scan_entry_t;
+#define MAX_SCAN_RESULTS 25
+
+static const wifi_scan_entry_t g_scan[] = {
+    {"Cafe", -40, WIFI_AUTH_OPEN}, {"Airport", -50, WIFI_AUTH_OWE}, {"Home", -60, WIFI_AUTH_WPA2_PSK},
+    {"Lab", -61, WIFI_AUTH_WPA3_PSK}, {"Corp", -62, WIFI_AUTH_WPA2_ENTERPRISE},
+};
+static int wifi_mgr_get_cached_scan(wifi_scan_entry_t *out, int max) {
+    int n = (int)(sizeof(g_scan) / sizeof(g_scan[0]));
+    if (n > max) n = max;
+    memcpy(out, g_scan, (size_t)n * sizeof(*out));
+    return n;
+}
+static uint32_t link_pairing_session_generation(void) { return 7; }
+static bool link_pairing_session_confirmed(void) { return true; }
+static char *g_sent;
+static bool ble_server_send_encrypted_json(const char *json, uint32_t g) {
+    (void)g;
+    g_sent = strdup(json);
+    return true;
+}
+
+@RULE@
+@FUNCTION@
+
+int main(void) {
+    if (!send_cached_scan_to_client() || !g_sent) return 1;
+    puts(g_sent);
+    free(g_sent);
     return 0;
 }
 '''
@@ -107,6 +168,30 @@ class TypedWifiKindTest(unittest.TestCase):
             ran = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn("PASS typed wifi kind", ran.stdout)
+
+    def test_the_scan_list_marks_secure_only_what_asks_for_a_password(self) -> None:
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            self.skipTest("C compiler unavailable")
+        wifi = (ROOT / "main" / "wifi_mgr.c").read_text()
+        rule = "\n".join(function_source(wifi, signature) for signature in (
+            "static int auth_rank(uint8_t authmode) {", "bool wifi_mgr_authmode_asks_password(uint8_t authmode) {"))
+        source = SCAN_HARNESS.replace("@RULE@", rule).replace(
+            "@FUNCTION@", function_source(APP.read_text(), "static bool send_cached_scan_to_client(void) {"))
+        cjson = cjson_dir()
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "scan.c").write_text(source)
+            binary = tmp / "scan"
+            compiled = subprocess.run(
+                [*compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(cjson),
+                 str(tmp / "scan.c"), *cjson_source(cjson), "-lm", "-o", str(binary)],
+                capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            secure = {n["ssid"]: n["secure"] for n in json.loads(ran.stdout)["networks"]}
+            self.assertEqual(secure, {"Cafe": False, "Airport": False, "Home": True, "Lab": True, "Corp": True})
 
 
 if __name__ == "__main__":

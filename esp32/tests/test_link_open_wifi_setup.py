@@ -26,8 +26,13 @@ Runs app.c's real on_provision() against test_setup_ota_round's recording fakes:
 - An open network goes through the same steps as a secured one. One that
   doesn't reach Muse (a captive portal's) fails the setup's own VM check where
   the board has one, as a network the phone can replace (wifi_failed,
-  muse_unreachable), and isn't kept; where the board has none (it restarts to
-  reach Muse), the network goes on trial (wifi_trial_tick, test_wifi_trial).
+  muse_unreachable), and isn't kept.
+- Every setup's network is on trial from before it's saved: the setup's own
+  VM check ends the trial at the commit; where there's none (the board
+  restarts to reach Muse, a gadget set up again) it runs on after the commit
+  (wifi_trial_tick, test_wifi_trial). A setup that fails gives back the trial
+  it found. A network saved as secured is never joined without a password
+  unless the app names another kind.
 """
 
 from __future__ import annotations
@@ -73,8 +78,15 @@ static void reset(void) {
     g_trial_ok = true;
     g_join_kind = WIFI_KNOWN_AUTH_UNKNOWN;
     g_saved_kind = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_prior_trial = "";
+    g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_owe_joins = true;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    s_consumed_session = 0;
+    memset(&s_gadget_commit, 0, sizeof(s_gadget_commit));
+#endif
 }
 
 static void provision_as(const char *password, wifi_known_auth_t auth, const char *ota_url,
@@ -144,6 +156,8 @@ static int staging(void) {
     provision("pw", "https://fw.example/device.bin", NULL);
     EXPECT(has("set:ssid") && find("set:ssid") < find("ota_start"), "an update round saves its network");
     EXPECT(!has("drop") && !has("put_back"), "the copy waits for the update");
+    // Its outcome keeps or puts back the network, as before: no trial.
+    EXPECT(find("ota_start") < find("trial_end"), "the update's network: no trial");
     // In this session, the OTA boot (#605) on or off: no restart before the
     // update, so the copy is still here for its outcome.
     EXPECT(!has("ota_boot_restart"), "a setup's update runs in the session");
@@ -192,7 +206,7 @@ static int staging(void) {
     EXPECT(find("put_back") < find("wifi_disconnect") && find("wifi_disconnect") < find("ungate"),
            "a failed re-setup leaves the network it joined");
     EXPECT(atomic_load(&s_link_wifi_left), "and asks Link's heartbeat to rejoin the saved ones");
-#if !PAIR_THEN_RESTART
+#if !PAIR_THEN_RESTART && !CONFIG_MUSE_GADGET_BLE_AUDIO
     reset();
     g_set_up = true;
     g_vm_ok = false;
@@ -352,7 +366,7 @@ static int captive_portal(void) {
            "the VM check fails it: Muse unreachable on this network");
     EXPECT(find("set:ssid") < find("put_back") && !has("drop") && !has("setup_complete"),
            "and the network goes back out");
-    EXPECT(!has("trial_begin"), "checked before the commit: no trial");
+    EXPECT(find("put_back") < find("trial_end"), "and its trial with it");
     // Muse answered but the setup failed there (refused, no VM): the setup's
     // own failure, as before.
     reset();
@@ -362,45 +376,132 @@ static int captive_portal(void) {
     EXPECT(has("fail:vm:auth_failed") && has("reason:") && has("put_back"), "Muse answered: auth_failed");
 #else
     // No VM check before the restart (BLE, Wi-Fi and TLS don't fit at once):
-    // the network goes on trial before the commit, so a captive portal's is
+    // the network is on trial through the commit, so a captive portal's is
     // undone after the restart (wifi_trial_tick).
-    EXPECT(find("set:ssid") < find("trial_begin") && find("trial_begin") < find("setup_complete"),
-           "on trial from before the commit");
+    EXPECT(find("trial_begin") < find("set:ssid") && find("setup_complete") < find("drop") && !has("trial_end"),
+           "on trial through the commit");
 #endif
     return 0;
 }
 
-static int trial(void) {
+/* Whether this setup checks the VM over its network before the commit: not
+ * where the board restarts to reach Muse, nor for a gadget set up again. */
+static bool checks_vm(void) {
 #if PAIR_THEN_RESTART
-    // Every setup that commits goes on trial: the copy of the networks from
-    // before is kept by it, not put back.
-    reset();
-    provision("pw", NULL, NULL);
-    EXPECT(find("trial_begin") < find("setup_complete") && find("setup_complete") < find("drop")
-           && !has("put_back") && !has("trial_end"), "on trial");
-    // One that fails after the trial began puts the networks back and ends it.
-    reset();
-    g_complete_ok = false;
-    provision("pw", NULL, NULL);
-    EXPECT(find("trial_begin") < find("put_back") && find("put_back") < find("trial_end"),
-           "a failed commit: networks back, trial over");
-    // A trial that can't be kept stops the setup before its commit.
-    reset();
-    g_trial_ok = false;
-    provision("pw", NULL, NULL);
-    EXPECT(has("fail:storage:error_storage") && !has("setup_complete") && has("put_back"),
-           "no trial, no commit");
-    // Failures before the trial end none.
-    reset();
-    g_tokens_ok = false;
-    provision("pw", NULL, NULL);
-    EXPECT(!has("trial_begin") && !has("trial_end"), "credentials refused: no trial");
+    return false;
+#elif CONFIG_MUSE_GADGET_BLE_AUDIO
+    return !g_set_up;
 #else
-    // The VM check happens before the commit: no trial.
-    reset();
-    provision("pw", NULL, NULL);
-    EXPECT(has("connect_vm") && has("setup_complete") && !has("trial_begin"), "checked: no trial");
+    return true;
 #endif
+}
+
+static int trial(void) {
+    for (int again = 0; again < 2; again++) {
+        // The network is on trial from before the setup saves it, so a power
+        // cut anywhere in the setup leaves the networks from before to go
+        // back to.
+        reset();
+        g_set_up = again;
+        provision("pw", NULL, NULL);
+        EXPECT(has("setup_complete"), "set up");
+        EXPECT(find("snapshot") < find("trial_begin") && find("trial_begin") < find("set:ssid"),
+               "on trial before the network is saved");
+        EXPECT(find("setup_complete") < find("drop") && !has("put_back"), "committed: the copy goes");
+        if (checks_vm()) {
+            // Muse answered over it in the setup's own check: the trial ends
+            // with the commit.
+            EXPECT(has("connect_vm") && find("setup_complete") < find("trial_end"), "checked: kept");
+        } else {
+            // Committed without hearing from Muse over it: the trial runs on
+            // (wifi_trial_tick), the commit doesn't end it.
+            EXPECT(!has("connect_vm") && !has("trial_end") && !has("trial_rename:Cafe"),
+                   "unchecked: still on trial after the commit");
+        }
+
+        // A setup that fails once the trial began puts the networks back and
+        // ends the trial it began.
+        reset();
+        g_set_up = again;
+        g_complete_ok = false;
+        provision("pw", NULL, NULL);
+        EXPECT(find("trial_begin") < find("put_back") && find("put_back") < find("trial_end"),
+               "a failed commit: networks back, trial over");
+        reset();
+        g_set_up = again;
+        g_tokens_ok = false;
+        provision("pw", NULL, NULL);
+        EXPECT(find("put_back") < find("trial_end"), "credentials refused: networks back, trial over");
+        // One that fails while an earlier setup's trial runs gives that one
+        // back its name: its copy (the networks from before it) still stands.
+        reset();
+        g_set_up = again;
+        g_prior_trial = "Cafe";
+        g_complete_ok = false;
+        provision("pw", NULL, NULL);
+        EXPECT(find("put_back") < find("trial_rename:Cafe") && !has("trial_end"),
+               "a failed setup gives the earlier trial back");
+        // A trial that can't begin stops the setup before anything is saved.
+        reset();
+        g_set_up = again;
+        g_trial_ok = false;
+        provision("pw", NULL, NULL);
+        EXPECT(has("fail:storage:error_storage") && !has("set:ssid") && !has("setup_complete"),
+               "no trial, nothing saved");
+        EXPECT(!has("trial_end") && !has("trial_rename:Cafe"), "and no trial to end");
+        // A join that fails saved nothing: no trial.
+        reset();
+        g_set_up = again;
+        g_join_ok = false;
+        provision("pw", NULL, NULL);
+        EXPECT(!has("trial_begin") && !has("trial_end"), "a failed join: no trial");
+    }
+    return 0;
+}
+
+static int saved_floor(void) {
+    // A network saved as secured, sent with no password and no kind: refused,
+    // not joined as whatever open access point has its name.
+    const wifi_known_auth_t secured[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_SAE };
+    for (int i = 0; i < 2; i++) {
+        reset();
+        g_saved_auth = secured[i];
+        provision("", NULL, NULL);
+        EXPECT(has("reason:unsupported_security") && !has("wifi_connect"), "saved secured: refused");
+        // The app naming it open changes it.
+        reset();
+        g_saved_auth = secured[i];
+        provision_as("", WIFI_KNOWN_AUTH_OPEN, NULL, NULL);
+        EXPECT(has("setup_complete") && g_saved_kind == WIFI_KNOWN_AUTH_OPEN, "named open: joined as open");
+    }
+    // Saved open: the scan says, as for a network not saved.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OPEN;
+    g_network_auth = WIFI_KNOWN_AUTH_PSK;
+    provision("", NULL, NULL);
+    EXPECT(has("network_auth") && has("reason:unsupported_security"), "saved open, heard secured: refused");
+    // A password: secured, whatever was saved.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OPEN;
+    provision("pw", NULL, NULL);
+    EXPECT(has("setup_complete") && g_saved_kind == WIFI_KNOWN_AUTH_PSK, "a password: secured");
+    return 0;
+}
+
+static int owe_unsupported(void) {
+    // A build that can't join OWE refuses an OWE network before any join, so
+    // a set-up gadget never leaves the network it's on for nothing.
+    reset();
+    g_set_up = true;
+    g_owe_joins = false;
+    g_network_auth = WIFI_KNOWN_AUTH_OWE;
+    provision("", NULL, NULL);
+    EXPECT(has("reason:unsupported_security") && !has("wifi_connect") && !has("wifi_disconnect"),
+           "OWE on a build without it: refused untouched");
+    reset();
+    g_owe_joins = false;
+    provision_as("", WIFI_KNOWN_AUTH_OWE, NULL, NULL);
+    EXPECT(has("reason:unsupported_security") && !has("wifi_connect"), "named OWE too");
     return 0;
 }
 
@@ -411,7 +512,9 @@ int main(int argc, char **argv) {
            : !strcmp(which, "explicit_auth") ? explicit_auth()
            : !strcmp(which, "own_reason") ? own_reason()
            : !strcmp(which, "captive_portal") ? captive_portal()
-           : !strcmp(which, "trial") ? trial() : 2;
+           : !strcmp(which, "trial") ? trial()
+           : !strcmp(which, "saved_floor") ? saved_floor()
+           : !strcmp(which, "owe_unsupported") ? owe_unsupported() : 2;
     if (rc == 0) printf("PASS %s\n", which);
     return rc;
 }
@@ -431,10 +534,13 @@ class LinkOpenWifiSetupTest(unittest.TestCase):
         source = Path(cls.tmp.name) / "harness.c"
         source.write_text((FAKES + SCENARIOS).replace("@FUNCTIONS@", functions))
         cls.binaries = {}
-        for restart in ("0", "1"):  # control-only, and Muse (pairs then restarts)
-            binary = Path(cls.tmp.name) / f"harness-{restart}"
+        # Control-only, Muse (pairs then restarts), and a BLE gadget with Wi-Fi
+        # (set up again without a VM check).
+        for name, restart, gadget in (("0", "0", "0"), ("1", "1", "0"), ("gadget", "0", "1")):
+            binary = Path(cls.tmp.name) / f"harness-{name}"
             compiled = subprocess.run(
                 [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DPAIR_THEN_RESTART={restart}",
+                 f"-DCONFIG_MUSE_GADGET_BLE_AUDIO={gadget}",
                  "-I", str(ROOT / "main"),
                  "-I", str(ROOT / "components" / "network_proxy" / "include"),
                  "-I", str(ROOT / "tests" / "link_fakes"),
@@ -442,7 +548,7 @@ class LinkOpenWifiSetupTest(unittest.TestCase):
                 capture_output=True, text=True)
             if compiled.returncode:
                 raise AssertionError(compiled.stdout + compiled.stderr)
-            cls.binaries[restart] = binary
+            cls.binaries[name] = binary
 
     def run_case(self, case: str) -> None:
         for restart, binary in self.binaries.items():
@@ -466,8 +572,14 @@ class LinkOpenWifiSetupTest(unittest.TestCase):
     def test_an_open_network_takes_the_same_steps_as_a_secured_one(self) -> None:
         self.run_case("captive_portal")
 
-    def test_a_network_committed_unchecked_goes_on_trial(self) -> None:
+    def test_a_setups_network_is_on_trial_until_muse_answers(self) -> None:
         self.run_case("trial")
+
+    def test_a_network_saved_as_secured_stays_secured(self) -> None:
+        self.run_case("saved_floor")
+
+    def test_owe_on_a_build_without_it_is_refused_untouched(self) -> None:
+        self.run_case("owe_unsupported")
 
 
 if __name__ == "__main__":

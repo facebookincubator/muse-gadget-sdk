@@ -423,7 +423,7 @@ static void scan_task(void *arg) {
             muse_wifi_ap_t *ap = &s_aps[s_ap_count++];
             strlcpy(ap->ssid, found[i].ssid, sizeof(ap->ssid));
             ap->rssi = found[i].rssi;
-            ap->secure = found[i].auth_mode != WIFI_AUTH_OPEN;
+            ap->secure = wifi_mgr_authmode_asks_password(found[i].auth_mode);   // not OWE either
             if (saved_locked(ap->ssid)) s_saw_saved_us = now;
         }
         s_scan_gen++;
@@ -671,6 +671,8 @@ static void save_proxy(int64_t *next_try) {
     network_proxy_config_t check;
     if (ok) ok = wifi_known_get_proxy(s_proxy_ssid, &check)
                  && network_proxy_equal(&check, &s_proxy_next);
+    // The person's own change ends a Wi-Fi trial: a revert never undoes it.
+    if (ok) (void)wifi_known_trial_end();
     wifi_ap_record_t ap;
     bool active = wifi_mgr_is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK
                   && !strcmp((const char *)ap.ssid, s_proxy_ssid);

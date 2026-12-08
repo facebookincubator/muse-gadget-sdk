@@ -120,18 +120,28 @@ static wifi_known_auth_t ap_kind(uint8_t authmode) {
     }
 }
 
-// A join's kind as the radio sees it: a WPA3 password joins as any password
-// does (the threshold is WPA2's, which takes WPA3 too).
-static wifi_known_auth_t join_kind(wifi_known_auth_t auth) {
-    return auth == WIFI_KNOWN_AUTH_SAE ? WIFI_KNOWN_AUTH_PSK : auth;
+// Whether a join of this kind can take an AP of this auth mode: a WPA3 join
+// (SAE) only an AP that speaks WPA3, a WPA2-or-better join any with a
+// password, and an open or OWE join only its own kind. An AP of another kind
+// under the same name (an open lookalike of a secured network, a WPA2
+// lookalike of a WPA3 one) is never pinned: the join would only stall on it.
+static bool ap_fits_join(uint8_t authmode, wifi_known_auth_t auth) {
+    if (auth == WIFI_KNOWN_AUTH_SAE) {
+        return authmode == WIFI_AUTH_WPA3_PSK || authmode == WIFI_AUTH_WPA2_WPA3_PSK;
+    }
+    wifi_known_auth_t kind = ap_kind(authmode);
+    return kind != WIFI_KNOWN_AUTH_UNKNOWN && kind == auth;
 }
 
-// Whether a join of this kind can take an AP of this auth mode. An AP of
-// another kind under the same name (an open lookalike of a secured network,
-// or the reverse) is never pinned: the join would only stall on it.
-static bool ap_fits_join(uint8_t authmode, wifi_known_auth_t auth) {
-    wifi_known_auth_t kind = ap_kind(authmode);
-    return kind != WIFI_KNOWN_AUTH_UNKNOWN && kind == join_kind(auth);
+// How much an AP asks of a join, to sum a network's APs up in one auth mode:
+// a password (or a kind no join here takes) over OWE over open, so an open or
+// OWE lookalike never hides the AP that asks for a password.
+static int auth_rank(uint8_t authmode) {
+    return authmode == WIFI_AUTH_OPEN ? 0 : authmode == WIFI_AUTH_OWE ? 1 : 2;
+}
+
+bool wifi_mgr_authmode_asks_password(uint8_t authmode) {
+    return auth_rank(authmode) == 2;
 }
 
 // The cached AP for ssid that a join of this kind can take, or -1. Called
@@ -477,12 +487,17 @@ void wifi_mgr_init(void) {
 #define OWE_JOINS 0
 #endif
 
+bool wifi_mgr_joins(wifi_known_auth_t auth) {
+    return auth == WIFI_KNOWN_AUTH_OPEN || auth == WIFI_KNOWN_AUTH_PSK || auth == WIFI_KNOWN_AUTH_SAE
+           || (auth == WIFI_KNOWN_AUTH_OWE && OWE_JOINS);
+}
+
 bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_auth_t auth, int timeout_ms) {
     if (!s_inited) wifi_mgr_init();
     // A join this kind of network can't make (a secured one with no
     // password, an open one with one, a kind nobody knows) goes to no driver:
     // a missing password never joins whatever open access point has the name.
-    if (!wifi_known_auth_fits(auth, password) || (auth == WIFI_KNOWN_AUTH_OWE && !OWE_JOINS)) {
+    if (!wifi_known_auth_fits(auth, password) || !wifi_mgr_joins(auth)) {
         s_last_join_failure = "unsupported_security";
         ESP_LOGW(TAG, "not joining %s: its kind of network and password don't go together, or this build can't join it",
                  ssid ? ssid : "");
@@ -524,7 +539,7 @@ bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_auth_t 
     // 64-char PSK fills the whole field. wc is zeroed, so shorter values stay
     // NUL-padded.
     memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof(wc.sta.ssid)));
-    if (join_kind(auth) == WIFI_KNOWN_AUTH_PSK) {
+    if (auth == WIFI_KNOWN_AUTH_PSK || auth == WIFI_KNOWN_AUTH_SAE) {
         memcpy(wc.sta.password, password,
                strnlen(password, sizeof(wc.sta.password)));
     }
@@ -532,14 +547,19 @@ bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_auth_t 
     // better, so an open (or WEP or WPA) access point under the network's
     // name never gets the device. ESP-IDF picks WPA2 itself only for a
     // password of 8 or more characters, and only while this is left unset.
-    // An OWE network takes OWE alone (its open access points aren't it).
+    // An OWE network takes OWE alone (its open access points aren't it), and
+    // a WPA3 one WPA3 alone, with management frames protected, as WPA3
+    // requires (a WPA2 lookalike would hand out a handshake to guess the
+    // password from).
     wc.sta.threshold.authmode = auth == WIFI_KNOWN_AUTH_OPEN ? WIFI_AUTH_OPEN
                                 : auth == WIFI_KNOWN_AUTH_OWE ? WIFI_AUTH_OWE
+                                : auth == WIFI_KNOWN_AUTH_SAE ? WIFI_AUTH_WPA3_PSK
                                 : WIFI_AUTH_WPA2_PSK;
 #if OWE_JOINS
     wc.sta.owe_enabled = auth == WIFI_KNOWN_AUTH_OWE;
 #endif
     wc.sta.pmf_cfg.capable = true;   // OWE needs it
+    wc.sta.pmf_cfg.required = auth == WIFI_KNOWN_AUTH_SAE;
 #if CONFIG_MUSE_ENABLED
     // Beacons between wakes in max modem sleep (Muse asleep on battery):
     // about 1 s at the usual 102.4 ms interval, a third of the wakes of the
@@ -828,7 +848,7 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
     // directly without re-scanning. Entries missed by a BLE coexistence
     // refresh are retained, so Connect can still use the boot-scan target.
     int n = 0;
-    bool cached_kind[WIFI_KNOWN_AUTH_UNSUPPORTED][SCAN_MAX_RECORDS] = {{false}};   // [ap_kind][out index]
+    bool cached_kind[WIFI_KNOWN_AUTH_PSK + 1][SCAN_MAX_RECORDS] = {{false}};   // [ap_kind][out index]
     for (int i = 0; i < want; i++) {
         const char *ssid = (const char *)recs[i].ssid;
         if (ssid[0] == '\0') continue;
@@ -839,7 +859,9 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
         }
         if (found >= 0) {
             if (recs[i].rssi > out[found].rssi) out[found].rssi = recs[i].rssi;
-            if (out[found].auth_mode == 0) out[found].auth_mode = (uint8_t)recs[i].authmode;
+            if (auth_rank((uint8_t)recs[i].authmode) > auth_rank(out[found].auth_mode)) {
+                out[found].auth_mode = (uint8_t)recs[i].authmode;
+            }
         } else {
             if (n >= max_entries) continue;
             found = n++;
@@ -978,9 +1000,11 @@ int wifi_mgr_scan_and_merge_cache(void) {
                 if (fresh[i].rssi > s_cache[j].rssi) s_cache[j].rssi = fresh[i].rssi;
                 // Secured stays secured: a scan that missed the network's
                 // secured access points (BLE coexistence) and heard only an
-                // open one under its name doesn't make it look open
-                // (wifi_mgr_network_auth).
-                if (s_cache[j].auth_mode == WIFI_AUTH_OPEN) s_cache[j].auth_mode = fresh[i].auth_mode;
+                // open or OWE one under its name doesn't make it look open
+                // (wifi_mgr_network_auth); one that hears them now does.
+                if (auth_rank(fresh[i].auth_mode) > auth_rank(s_cache[j].auth_mode)) {
+                    s_cache[j].auth_mode = fresh[i].auth_mode;
+                }
                 merged = true;
                 break;
             }

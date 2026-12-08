@@ -1097,9 +1097,9 @@ static void scenario_sensitive_gate(void) {
     CHECK(h_unpair_calls == 1, "the confirmed unpair didn't unpair");
 }
 
-/* provision_v2's "auth": the network's kind as the app names it, none when it sends none. A name this firmware
- * doesn't know, or one that isn't a string, reaches the setup as a kind it can't join (refused there), never as
- * none, which would let the device's own scan decide. */
+/* provision_v2's "auth": the network's kind as the app names it, none when it sends none (or null). A name this
+ * firmware doesn't know, or a value that isn't a string, reaches the setup as a kind it can't join (refused there),
+ * never as none, which would let the device's own scan decide. */
 static void scenario_provision_auth(void) {
     static const struct {
         const char *field;
@@ -1113,7 +1113,8 @@ static void scenario_provision_auth(void) {
         { ",\"auth\":\"eap\"", WIFI_KNOWN_AUTH_UNSUPPORTED },
         { ",\"auth\":\"OPEN\"", WIFI_KNOWN_AUTH_UNSUPPORTED },
         { ",\"auth\":1", WIFI_KNOWN_AUTH_UNSUPPORTED },
-        { ",\"auth\":null", WIFI_KNOWN_AUTH_UNSUPPORTED },
+        { ",\"auth\":null", WIFI_KNOWN_AUTH_UNKNOWN },          /* null: none, as absent */
+        { ",\"Auth\":\"open\"", WIFI_KNOWN_AUTH_UNKNOWN },     /* names are case-sensitive */
     };
     h_boot(false);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

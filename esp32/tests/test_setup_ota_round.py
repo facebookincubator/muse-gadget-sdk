@@ -47,6 +47,8 @@ FUNCTIONS = (
     "static bool store_device_key_binding(",
     "static bool save_setup_endpoints(",
     "static bool save_setup_wifi(",
+    "static void commit_setup_wifi(",
+    "static void give_back_trial(",
     "static bool put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",
     "static void ble_ota_status(const ota_event_t *ev, void *user) {",
@@ -200,6 +202,27 @@ bool wifi_known_trial_begin(const wifi_known_list_t *before, const char *ssid) {
     assert(before == &g_saved_copy); (void)ssid; ev("trial_begin"); return g_trial_ok;
 }
 bool wifi_known_trial_end(void) { ev("trial_end"); return true; }
+/* A trial an earlier setup left running (its network's name), given back by one that fails. */
+static const char *g_prior_trial = "";
+bool wifi_known_trial_ssid(char *ssid, size_t cap) {
+    snprintf(ssid, cap, "%s", g_prior_trial);
+    return g_prior_trial[0] != '\0';
+}
+bool wifi_known_trial_rename(const char *ssid) {
+    char e[48];
+    snprintf(e, sizeof(e), "trial_rename:%s", ssid);
+    ev(e);
+    return true;
+}
+/* The kind the network is saved as, if it is (wifi_known_saved_auth). */
+static wifi_known_auth_t g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+wifi_known_auth_t wifi_known_saved_auth(const char *ssid) { (void)ssid; return g_saved_auth; }
+/* Whether this build joins OWE networks (wifi_mgr_joins). */
+static bool g_owe_joins = true;
+static bool wifi_mgr_joins(wifi_known_auth_t auth) {
+    return auth == WIFI_KNOWN_AUTH_OPEN || auth == WIFI_KNOWN_AUTH_PSK || auth == WIFI_KNOWN_AUTH_SAE
+           || (auth == WIFI_KNOWN_AUTH_OWE && g_owe_joins);
+}
 static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; ev("network_auth"); return g_network_auth; }
 bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
     (void)ssid; (void)p; ev("set:proxy"); return true;
@@ -264,6 +287,43 @@ static bool connect_preferred_vm_with_gate_held(uint32_t g) {
     if (g_vm_ok || g_answered) g_answer_us = g_clock_us;
     return g_vm_ok;
 }
+#endif
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+/* A gadget set up again commits through its journal (app.c's gadget_commit_*,
+ * config_store.h), with no VM check before it. */
+#include "link_pairing.h"
+link_wifi_mode_t link_pairing_wifi_mode(void) { return LINK_WIFI_REQUIRED; }
+static bool provision_token_only_with_gate_held(const char *a, const char *r, const char *u, const char *api,
+                                                const char *api2, const char *noise,
+                                                const device_key_binding_t *k, uint32_t g) {
+    (void)a; (void)r; (void)u; (void)api; (void)api2; (void)noise; (void)k; (void)g;
+    ev("token_only");
+    return false;
+}
+static uint32_t s_consumed_session;
+static struct { bool attempted, have_key; } s_gadget_commit;
+static bool reprovision_begin_holding_session_tokens(void) { ev("journal_open"); return true; }
+static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; ev("drop_session"); }
+static bool gadget_commit_prepare(bool token_only, const char *a, const char *r) {
+    (void)token_only; (void)a; (void)r;
+    s_gadget_commit.have_key = true;
+    return true;
+}
+static bool commit_setup(void) {
+    if (!g_complete_ok) return false;
+    ev("setup_complete");
+    return true;
+}
+bool link_pairing_commit_provisioning(uint32_t g, bool (*commit)(void)) {
+    (void)g;
+    s_gadget_commit.attempted = true;
+    return commit();
+}
+static void gadget_commit_clear(void) { memset(&s_gadget_commit, 0, sizeof(s_gadget_commit)); }
+static void disconnect_vm_transports(void) { ev("disconnect_vm"); }
+static void mg_glue_setup_changed(void) {}
+static void session_tokens_release(void) {}
+static void stop_setup_ble(const char *why) { (void)why; ev("stop_ble"); }
 #endif
 static bool complete_setup_and_stop_ble(const char *r, uint32_t g) {
     (void)r; (void)g;
@@ -358,6 +418,9 @@ static void reset(bool pending) {
     g_network_auth = WIFI_KNOWN_AUTH_OPEN;
     g_last_join_failure = "";
     g_trial_ok = true;
+    g_prior_trial = "";
+    g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_owe_joins = true;
     g_answered = false;
     atomic_store(&s_ota_pending_verify, pending);
     set_running_state(pending ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID);

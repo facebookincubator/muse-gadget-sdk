@@ -23,11 +23,13 @@ clock:
 - Muse answering over the network on trial keeps it: any answer from the API
   since the device joined it, or the VM session running. An answer from before
   that join (another network's) doesn't count.
-- Two minutes on it without one (a captive portal's), the device on another
-  network, or no finished setup put the networks from before back; the device
-  leaves the network on trial for them.
-- Off Wi-Fi, nothing is decided; nor while another setup operation holds the
-  gate; a revert that doesn't hold is tried again.
+- Two minutes on it without one (a captive portal's), or no finished setup,
+  put the networks from before back; the device leaves the network on trial
+  for them.
+- On another network or none, nothing is decided (it was never tried); nor
+  when the link drops between reads, nor while another setup operation holds
+  the gate, nor once the trial ended meanwhile; a revert that doesn't hold is
+  tried again.
 """
 
 from __future__ import annotations
@@ -72,6 +74,8 @@ static bool has(const char *e) {
 static char g_trial[33];           /* the network on trial; "" for none */
 static bool g_revert_ok = true;
 static bool g_gate_free = true;
+static bool g_ends_under_gate;     /* an edit ends the trial while the tick waits for the gate */
+static bool g_drops_between;       /* the link drops between reading its network and its join time */
 static char g_on[33];              /* the network the device is on; "" off Wi-Fi */
 static int64_t g_joined_us;        /* when it got its address there */
 static int64_t g_now_us;
@@ -91,14 +95,21 @@ bool wifi_known_trial_revert(void) {
     if (g_revert_ok) g_trial[0] = '\0';
     return g_revert_ok;
 }
-static bool operation_gate_take(int wait, const char *op) { (void)wait; (void)op; ev("gate"); return g_gate_free; }
+static bool operation_gate_try(void) {
+    ev("gate");
+    if (g_gate_free && g_ends_under_gate) g_trial[0] = '\0';
+    return g_gate_free;
+}
 static void operation_gate_give(void) { ev("ungate"); }
 static bool wifi_mgr_connected_ssid(char *ssid, size_t cap) {
     if (!g_on[0]) return false;
     snprintf(ssid, cap, "%s", g_on);
     return true;
 }
-static int64_t wifi_mgr_connected_at_us(void) { return g_on[0] ? g_joined_us : 0; }
+static int64_t wifi_mgr_connected_at_us(void) {
+    if (g_drops_between) g_on[0] = '\0';
+    return g_on[0] ? g_joined_us : 0;
+}
 static int64_t esp_timer_get_time(void) { return g_now_us; }
 static int64_t vm_api_last_answer_us(void) { return g_answer_us; }
 static bool noise_ctrl_is_connected(void) { return g_session; }
@@ -121,6 +132,8 @@ static void reset(void) {
     snprintf(g_trial, sizeof(g_trial), "Cafe");
     g_revert_ok = true;
     g_gate_free = true;
+    g_ends_under_gate = false;
+    g_drops_between = false;
     snprintf(g_on, sizeof(g_on), "Cafe");
     g_joined_us = 100 * SEC;
     g_now_us = 101 * SEC;
@@ -175,13 +188,36 @@ int main(void) {
     tick();
     EXPECT(!has("revert"), "joined again 50 s ago: waits");
 
-    // On another network (the network on trial didn't hold, the keeper joined
-    // a saved one): the networks from before come back; nothing to leave.
+    // On another network (an older saved one won the join): the network on
+    // trial was never tried, so nothing is decided, however long; and Muse
+    // answering over that one says nothing of it.
     reset();
     snprintf(g_on, sizeof(g_on), "Home");
-    g_answer_us = 101 * SEC;   // Muse answering over Home says nothing of Cafe
+    g_answer_us = 101 * SEC;
+    g_now_us = 10000 * SEC;
     tick();
-    EXPECT(has("revert") && !has("keep") && !has("disconnect"), "on another network: reverted");
+    EXPECT(!has("revert") && !has("keep") && !has("disconnect") && has("ungate"), "on another network: nothing");
+
+    // The link dropping between reading its network and its join time: no
+    // connection to judge, so nothing, even with no answer ever (0 >= 0).
+    reset();
+    g_answer_us = 0;
+    g_drops_between = true;
+    tick();
+    EXPECT(!has("keep") && !has("revert"), "dropped between reads: nothing");
+    reset();
+    g_drops_between = true;
+    g_now_us = g_joined_us + 600 * SEC;
+    tick();
+    EXPECT(!has("keep") && !has("revert"), "nor a revert");
+
+    // The trial ended (a person's edit) while the tick waited for the gate:
+    // nothing to revert, and the device stays on its network.
+    reset();
+    g_ends_under_gate = true;
+    g_now_us = g_joined_us + 600 * SEC;
+    tick();
+    EXPECT(!has("revert") && !has("disconnect") && has("ungate"), "ended meanwhile: nothing");
 
     // Off Wi-Fi, nothing is decided, however long.
     reset();
@@ -208,7 +244,7 @@ int main(void) {
     g_gate_free = false;
     g_now_us = g_joined_us + 600 * SEC;
     tick();
-    EXPECT(has("gate") && !has("revert") && !has("keep") && !has("ungate"), "gate busy: nothing");
+    EXPECT(has("gate") && !has("revert") && !has("keep") && !has("ungate"), "gate busy: nothing, quietly");
 
     // A revert that doesn't hold leaves the device where it is, and is tried
     // again at the next tick.

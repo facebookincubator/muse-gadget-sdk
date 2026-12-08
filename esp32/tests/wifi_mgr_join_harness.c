@@ -168,9 +168,11 @@ static int ap_strength(wifi_auth_mode_t m) {
 }
 
 // Whether a join can take an AP of this mode at all: an OWE AP needs a join
-// with OWE on, and an OWE threshold takes OWE APs alone.
+// with OWE on, and an OWE threshold takes OWE APs alone; a WPA3 threshold
+// takes an AP that speaks WPA3 (a WPA2/WPA3 one joined with WPA3).
 static bool ap_takes(wifi_auth_mode_t ap, wifi_auth_mode_t floor, bool owe) {
     if (floor == WIFI_AUTH_OWE) return owe && ap == WIFI_AUTH_OWE;
+    if (floor == WIFI_AUTH_WPA3_PSK) return ap == WIFI_AUTH_WPA3_PSK || ap == WIFI_AUTH_WPA2_WPA3_PSK;
     if (ap == WIFI_AUTH_OWE) return owe;
     return ap_strength(ap) >= ap_strength(floor);
 }
@@ -337,7 +339,7 @@ int main(int argc, char **argv) {
         CHECK(first_pinned(home) && !first_pinned(twin));
         CHECK(s_connect_calls == 1);
         CHECK(wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_PSK, -75));
-        CHECK(wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_SAE, -75));   // a WPA3 password joins it too
+        CHECK(!wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_SAE, -75));   // WPA2 alone: no WPA3 join
         CHECK(!wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_PSK, -60));   // the secured AP is -70
         printf("PASS pin_secured\n");
     } else if (!strcmp(which, "pin_open")) {
@@ -427,6 +429,74 @@ int main(int argc, char **argv) {
         s_aps[twin].present = false;
         CHECK(!join_as("airport", "", WIFI_KNOWN_AUTH_OPEN) && !on(airport));
         printf("PASS owe\n");
+    } else if (!strcmp(which, "sae")) {
+        // A network saved as WPA3 joins with WPA3 and protected management
+        // frames, never a WPA2 AP under its name (whose handshake would give
+        // the password away to guessing).
+        int twin = add_ap("lab", 1, -40, WIFI_AUTH_WPA2_PSK, "lab-pass");
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(!wifi_mgr_has_cached_ap("lab", WIFI_KNOWN_AUTH_SAE, -75));
+        CHECK(!join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && s_joined != twin);
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_WPA3_PSK && s_cfg.sta.pmf_cfg.required);
+        // The WPA3 AP (or a WPA2/WPA3 one) is joined, the stronger WPA2 one
+        // never.
+        int lab = add_ap("lab", 2, -60, WIFI_AUTH_WPA3_PSK, "lab-pass");
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && on(lab));
+        s_aps[lab].auth = WIFI_AUTH_WPA2_WPA3_PSK;
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && on(lab));
+        // The strongest AP speaking WPA3: pinned from the scan, first try.
+        s_aps[twin].present = false;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(wifi_mgr_has_cached_ap("lab", WIFI_KNOWN_AUTH_SAE, -75));
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && on(lab) && first_pinned(lab));
+        s_aps[twin].present = true;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        // As WPA2-or-better, the same password takes any of them; the
+        // strongest here, the WPA2 one.
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_PSK) && on(twin) && !s_cfg.sta.pmf_cfg.required);
+        printf("PASS sae\n");
+    } else if (!strcmp(which, "owe_shadow")) {
+        // An OWE AP never hides an AP that asks for a password under the same
+        // name, whichever is stronger or heard first, in a scan or across
+        // scans: the network asks for a password.
+        for (int hidden = 0; hidden < 2; hidden++) {
+            s_nap = 0;
+            int home = add_ap("home", 1, -70, WIFI_AUTH_WPA2_PSK, "longpassword");
+            int twin = add_ap("home", 2, -40, WIFI_AUTH_OWE, NULL);
+            s_aps[twin].hidden = hidden;
+            CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);
+            // The picker's scan heard only the OWE lookalike; the setup's own
+            // scan hears both.
+            s_aps[home].present = false;
+            s_aps[twin].hidden = false;
+            CHECK(wifi_mgr_scan_and_cache() == 1);
+            CHECK(cached_auth("home") == WIFI_AUTH_OWE);
+            s_aps[home].present = true;
+            s_aps[twin].hidden = hidden;
+            CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);
+            // A refresh that hears the secured AP now makes the cached network
+            // ask for a password.
+            CHECK(wifi_mgr_scan_and_merge_cache() == 1);
+            CHECK(cached_auth("home") == WIFI_AUTH_WPA2_PSK);
+            // And one that misses it again doesn't make it OWE.
+            s_aps[home].present = false;
+            s_aps[twin].hidden = false;
+            CHECK(wifi_mgr_scan_and_merge_cache() == 1);
+            CHECK(cached_auth("home") == WIFI_AUTH_WPA2_PSK);
+        }
+        // An open AP and an OWE one under one name: OWE, which an open join
+        // can't make (OWE over open).
+        s_nap = 0;
+        add_ap("cafe", 1, -40, WIFI_AUTH_OPEN, NULL);
+        add_ap("cafe", 2, -70, WIFI_AUTH_OWE, NULL);
+        CHECK(wifi_mgr_network_auth("cafe") == WIFI_KNOWN_AUTH_OWE);
+        // What a scan list shows as needing a password: not open, not OWE.
+        CHECK(!wifi_mgr_authmode_asks_password(WIFI_AUTH_OPEN) && !wifi_mgr_authmode_asks_password(WIFI_AUTH_OWE));
+        CHECK(wifi_mgr_authmode_asks_password(WIFI_AUTH_WPA2_PSK) && wifi_mgr_authmode_asks_password(WIFI_AUTH_WPA3_PSK)
+              && wifi_mgr_authmode_asks_password(WIFI_AUTH_WPA2_ENTERPRISE));
+        printf("PASS owe_shadow\n");
     } else if (!strcmp(which, "kind_mismatch")) {
         // A join whose password doesn't fit its kind, or of a kind nobody
         // knows, goes to no driver: no password never makes a secured network
@@ -441,6 +511,8 @@ int main(int argc, char **argv) {
         CHECK(!join_as("home", "longpassword", WIFI_KNOWN_AUTH_OWE));
         CHECK(s_connect_calls == calls && s_joined < 0);
         CHECK(!strcmp(wifi_mgr_last_join_failure(), "unsupported_security"));
+        CHECK(!wifi_mgr_joins(WIFI_KNOWN_AUTH_UNKNOWN) && !wifi_mgr_joins(WIFI_KNOWN_AUTH_UNSUPPORTED));
+        CHECK(wifi_mgr_joins(WIFI_KNOWN_AUTH_OWE) && wifi_mgr_joins(WIFI_KNOWN_AUTH_SAE));   // this build has OWE
         printf("PASS kind_mismatch\n");
     } else if (!strcmp(which, "connected")) {
         // The network the connection in use is on, and since when.

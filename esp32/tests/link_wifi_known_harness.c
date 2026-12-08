@@ -491,9 +491,21 @@ static void test_proxy_follows_its_network(void) {
           "older firmware moving the first network cannot attach its predecessor's proxy");
     CHECK(config_clear_setup() && !fake_get("wifi_proxy"), "full setup reset erases proxy");
     CHECK(config_resume_owner_reset(), "reboot after full reset");
+    // A primary proxy that doesn't parse (no memory to, say) fails closed: not
+    // used, and the list isn't saved over (as one that couldn't be read),
+    // which would put a placeholder where the proxy was. Forgetting every
+    // network clears it.
     remember("Office", "wifi1", 0);
     fake_put("wifi_proxy", "{bad json");
     CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_INVALID, "corrupt primary proxy fails closed");
+    CHECK(!wifi_known_remember("Home", "wifi2", WIFI_KNOWN_AUTH_PSK, 0), "not saved over");
+    CHECK(!strcmp(fake_get("wifi_proxy"), "{bad json"), "the text stays");
+    CHECK(wifi_known_forget_all() && load() == 0 && !fake_get("wifi_proxy"), "forget_all clears it");
+    // One saved invalid (a proxy set that couldn't be checked) is read whole,
+    // and stays invalid as the network moves down.
+    remember("Office", "wifi1", 0);
+    fake_put("wifi_proxy", "{\"ssid\":\"Office\",\"type\":\"invalid\"}");
+    CHECK(load() == 1 && s_list.nets[0].proxy.type == NETWORK_PROXY_INVALID, "saved invalid: fails closed");
     remember("Home", "wifi2", 0);
     CHECK(load() == 2 && s_list.nets[1].proxy.type == NETWORK_PROXY_INVALID, "invalid proxy survives MRU reorder");
     CHECK(wifi_known_forget("Office") && load() == 1, "forget removes network and proxy");
@@ -695,7 +707,7 @@ static void test_kind_is_saved(void) {
     CHECK(s_list.nets[0].auth == WIFI_KNOWN_AUTH_OPEN && s_list.nets[1].auth == WIFI_KNOWN_AUTH_OWE
           && s_list.nets[2].auth == WIFI_KNOWN_AUTH_SAE && s_list.nets[3].auth == WIFI_KNOWN_AUTH_PSK,
           "each kind as saved");
-    CHECK(fake_get("wifi_auth") && !strcmp(fake_get("wifi_auth"), "open"), "the first network's kind");
+    CHECK(fake_get("wifi_auth") && !strcmp(fake_get("wifi_auth"), "open:Cafe"), "the first network's kind, by name");
     CHECK(strstr(fake_get("wifi_others"), "\"a\":\"owe\"") != NULL, "the others' kinds");
     CHECK(!wifi_known_remember("Cafe", "x", WIFI_KNOWN_AUTH_OPEN, 0), "a password for an open network");
     CHECK(!wifi_known_remember("Airport", "x", WIFI_KNOWN_AUTH_OWE, 0), "a password for an OWE network");
@@ -741,29 +753,114 @@ static void test_kind_is_saved(void) {
           "first again: no password and no kind saved for it");
 }
 
-// A power cut anywhere in saving a secured network first never leaves its
-// name readable as an open network (beside the empty password of the open one
-// that was first, say): only as secured, or as a network of no kind.
-static void test_power_cut_never_opens_a_secured_name(void) {
-    for (int start = 0; start < 2; start++) {
-        for (int cut = 0; cut < 24; cut++) {
-            fake_reset();
-            if (start == 0) remember("Home", "home-pass", 0);   // Home saved, moving back up
-            remember("Cafe", "", 0);
-            s_commit_budget = cut;
-            (void)wifi_known_remember("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, -1);
-            s_commit_budget = -1;   // power back: boot reads what reached the flash
-            load();
-            for (int i = 0; i < s_list.count; i++) {
-                const wifi_known_net_t *n = &s_list.nets[i];
-                CHECK(!(!strcmp(n->ssid, "Home") && wifi_known_auth_fits(n->auth, n->password)
-                        && !n->password[0]),
-                      "start %d, cut after %d writes: Home reads as a network with no password", start, cut);
-                CHECK(!(!strcmp(n->ssid, "Cafe") && n->password[0]),
-                      "start %d, cut after %d writes: Cafe took Home's password", start, cut);
+// A power cut anywhere in putting a network first never leaves a name
+// joinable as another kind than its own (secured as open beside the open
+// one's empty password, OWE as open, WPA3 as WPA2): only as its own kind, or
+// not joinable at all.
+static const struct { const char *ssid, *pass; wifi_known_auth_t auth; } s_kinds[] = {
+    {"Cafe", "", WIFI_KNOWN_AUTH_OPEN},
+    {"Airport", "", WIFI_KNOWN_AUTH_OWE},
+    {"Home", "home-pass", WIFI_KNOWN_AUTH_PSK},
+    {"Lab", "lab-pass", WIFI_KNOWN_AUTH_SAE},
+};
+#define KINDS ((int)(sizeof(s_kinds) / sizeof(s_kinds[0])))
+
+static void test_power_cut_never_changes_a_kind(void) {
+    for (int from = 0; from < KINDS; from++) {
+        for (int to = 0; to < KINDS; to++) {
+            if (from == to) continue;
+            for (int saved = 0; saved < 2; saved++) {   // the new first network saved already, or new
+                for (int cut = 0; cut < 24; cut++) {
+                    fake_reset();
+                    if (saved) remember_as(s_kinds[to].ssid, s_kinds[to].pass, s_kinds[to].auth, 0);
+                    remember_as(s_kinds[from].ssid, s_kinds[from].pass, s_kinds[from].auth, 0);
+                    s_commit_budget = cut;
+                    (void)wifi_known_remember(s_kinds[to].ssid, s_kinds[to].pass, s_kinds[to].auth, -1);
+                    s_commit_budget = -1;   // power back: boot reads what reached the flash
+                    load();
+                    for (int i = 0; i < s_list.count; i++) {
+                        const wifi_known_net_t *n = &s_list.nets[i];
+                        if (!wifi_known_auth_fits(n->auth, n->password)) continue;   // not joined
+                        for (int k = 0; k < KINDS; k++) {
+                            if (strcmp(n->ssid, s_kinds[k].ssid)) continue;
+                            CHECK(n->auth == s_kinds[k].auth && !strcmp(n->password, s_kinds[k].pass),
+                                  "%s -> %s (saved %d), cut after %d writes: %s joinable as kind %d",
+                                  s_kinds[from].ssid, s_kinds[to].ssid, saved, cut, n->ssid, (int)n->auth);
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+// The first network's kind is saved with its name: one older firmware left
+// for another name (it changed the first network, knowing nothing of the
+// kind) is none, and the password says, as before kinds were saved.
+static void test_kind_is_bound_to_its_name(void) {
+    fake_reset();
+    fake_put("ssid", "New");
+    fake_put("password", "new-pass");
+    fake_put("wifi_auth", "open:Old");
+    CHECK(load() == 1 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK && joinable("New"), "a stale open kind: secured");
+    fake_reset();
+    fake_put("ssid", "New");
+    fake_put("password", "");
+    fake_put("wifi_auth", "sae:Old");
+    CHECK(load() == 1 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_OPEN && joinable("New"), "a stale WPA3 kind: open");
+    // Its own name: the kind holds, a password that doesn't fit it or not.
+    fake_reset();
+    fake_put("ssid", "Lab");
+    fake_put("password", "lab-pass");
+    fake_put("wifi_auth", "sae:Lab");
+    CHECK(load() == 1 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE, "its own kind");
+    fake_put("wifi_auth", "owe:Lab");
+    CHECK(load() == 1 && !joinable("Lab"), "a password beside OWE: not joined");
+    // A value that isn't "<kind>:<name>", or a kind this firmware doesn't
+    // know (a newer one's): unknown, not joined.
+    fake_put("wifi_auth", "psk");
+    CHECK(load() == 1 && !joinable("Lab"), "no name: unknown");
+    fake_put("wifi_auth", "wpa4:Lab");
+    CHECK(load() == 1 && !joinable("Lab"), "a newer kind: unknown");
+    // Saved again, it's written with its name.
+    remember_as("Lab", "lab-pass", WIFI_KNOWN_AUTH_SAE, -1);
+    CHECK(!strcmp(fake_get("wifi_auth"), "sae:Lab") && joinable("Lab"), "rewritten with its name");
+    // A name the value doesn't fit (as long as NVS allows) still reads.
+    char ssid[WIFI_KNOWN_SSID_MAX + 1];
+    memset(ssid, 'x', WIFI_KNOWN_SSID_MAX);
+    ssid[WIFI_KNOWN_SSID_MAX] = '\0';
+    remember_as(ssid, "pw-long-name", WIFI_KNOWN_AUTH_SAE, 0);
+    CHECK(load() == 2 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE, "the longest name's kind");
+}
+
+// The kind a network is saved as, by name.
+static void test_saved_auth(void) {
+    fake_reset();
+    CHECK(wifi_known_saved_auth("Home") == WIFI_KNOWN_AUTH_UNKNOWN, "nothing saved");
+    remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);
+    remember_as("Lab", "lab-pass", WIFI_KNOWN_AUTH_SAE, 0);
+    remember_as("Cafe", "", WIFI_KNOWN_AUTH_OPEN, 0);
+    CHECK(wifi_known_saved_auth("Home") == WIFI_KNOWN_AUTH_PSK && wifi_known_saved_auth("Lab") == WIFI_KNOWN_AUTH_SAE
+          && wifi_known_saved_auth("Cafe") == WIFI_KNOWN_AUTH_OPEN && wifi_known_saved_auth("Gone") == WIFI_KNOWN_AUTH_UNKNOWN,
+          "each as saved");
+}
+
+// The first network's proxy that can't be read (no memory to parse it, say):
+// not used, and the list isn't saved over, which would save the placeholder
+// in its place.
+static void test_unread_proxy_is_never_saved_over(void) {
+    network_proxy_config_t proxy = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                     .port = 3128, .username = "agent", .password = "secret"};
+    fake_reset();
+    remember("Office", "office-pass", 0);
+    CHECK(wifi_known_set_proxy("Office", &proxy), "proxy");
+    char *saved = strdup(fake_get("wifi_proxy"));
+    s_unreadable = "wifi_proxy";
+    CHECK(wifi_known_snapshot() == NULL, "no copy without it");
+    CHECK(!wifi_known_remember("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0), "no save over it");
+    s_unreadable = NULL;
+    CHECK(!strcmp(fake_get("wifi_proxy"), saved), "the proxy stays");
+    free(saved);
 }
 
 // One allocation failing while a network is added (in reading the list, or
@@ -790,6 +887,7 @@ static void test_one_failed_allocation_drops_no_network(void) {
         remember("bravo", "two", 0);
         CHECK(wifi_known_set_proxy("bravo", &proxy), "proxy");
         remember("charlie", "three", 0);
+        CHECK(wifi_known_set_proxy("charlie", &proxy), "the first network's proxy");
         cJSON_InitHooks(&hooks);
         s_allocs_left = nth;
         bool saved = wifi_known_remember("delta", "four", WIFI_KNOWN_AUTH_PSK, 0);
@@ -802,6 +900,8 @@ static void test_one_failed_allocation_drops_no_network(void) {
         }
         CHECK(!saved || joinable("delta"), "allocation %d failing: saved without delta", nth);
         CHECK(wifi_known_get_proxy("bravo", &proxy) && proxy.port == 3128, "allocation %d failing: proxy lost", nth);
+        CHECK(wifi_known_get_proxy("charlie", &proxy) && proxy.port == 3128,
+              "allocation %d failing: the first network's proxy lost", nth);
         proxy = (network_proxy_config_t){.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
                                          .port = 3128, .username = "agent", .password = "secret"};
     }
@@ -892,8 +992,9 @@ static void test_trial(void) {
     expect_order((const char *[]){"Home"}, 1);
     CHECK(!strcmp(s_list.nets[0].password, "old-pass"), "the old password is back");
 
-    // A join moving a saved network first leaves the trial running; a change
-    // someone makes to the saved networks ends it, undoing nothing.
+    // Saves within a trial (a join moving a network first, a setup's own
+    // network and proxy) leave it running, and a revert undoes them;
+    // forgetting a network ends it, so a revert never brings that one back.
     start_trial();
     remember_as("Lab", "lab-pass", WIFI_KNOWN_AUTH_SAE, -1);   // the keeper joined Lab
     CHECK(trial_name(name), "a join's move: still on trial");
@@ -901,17 +1002,50 @@ static void test_trial(void) {
     expect_networks_from_before("reverted after a move");
     start_trial();
     remember("Phone", "phone-pass", 0);
-    CHECK(!trial_name(name), "a network added: the trial ends");
-    CHECK(wifi_known_trial_revert(), "nothing to revert");
-    expect_order((const char *[]){"Phone", "Cafe", "Lab", "Home"}, 4);
-    start_trial();
-    remember("Home", "rotated", -1);
-    CHECK(!trial_name(name), "a password changed: the trial ends");
+    network_proxy_config_t off = {0};
+    CHECK(wifi_known_set_proxy("Home", &off), "a proxy changed");
+    CHECK(trial_name(name), "saves: still on trial");
+    CHECK(wifi_known_trial_revert(), "revert");
+    expect_networks_from_before("reverted after saves");
     start_trial();
     CHECK(wifi_known_forget("Lab") && !trial_name(name), "a network forgotten: the trial ends");
+    CHECK(wifi_known_trial_revert(), "nothing to revert");
+    expect_order((const char *[]){"Cafe", "Home"}, 2);
+
+    // A second setup while a trial runs: the trial keeps its copy (the
+    // networks from before the first setup Muse hasn't answered since) and
+    // takes the new network's name; reverted, both setups' networks go.
     start_trial();
-    network_proxy_config_t off = {0};
-    CHECK(wifi_known_set_proxy("Home", &off) && !trial_name(name), "a proxy changed: the trial ends");
+    wifi_known_list_t *mid = wifi_known_snapshot();
+    CHECK(mid && wifi_known_trial_begin(mid, "Office"), "a second trial");
+    remember("Office", "office-pass", 0);
+    CHECK(trial_name(name) && !strcmp(name, "Office"), "on trial: the newest network");
+    // That setup failing: its networks back, and the first trial its name.
+    CHECK(wifi_known_put_back(mid), "put back");
+    CHECK(wifi_known_trial_rename("Cafe") && trial_name(name) && !strcmp(name, "Cafe"), "the first trial back");
+    expect_order((const char *[]){"Cafe", "Lab", "Home"}, 3);
+    CHECK(wifi_known_trial_revert(), "revert");
+    expect_networks_from_before("reverted after a failed second setup");
+    start_trial();
+    mid = wifi_known_snapshot();
+    CHECK(mid && wifi_known_trial_begin(mid, "Office"), "a second trial");
+    wifi_known_drop(mid);
+    remember("Office", "office-pass", 0);
+    CHECK(wifi_known_trial_revert(), "revert");
+    expect_networks_from_before("reverted after a second setup");
+    // Renaming with no trial running starts none.
+    fake_reset();
+    CHECK(wifi_known_trial_rename("Cafe") && !trial_name(name) && !fake_get("wifi_trial"), "no trial: none");
+    // A name left without its copies (a cut erasing them) is no trial, and a
+    // new one starts whole.
+    fake_reset();
+    remember("Home", "home-pass", 0);
+    fake_put("wifi_trial", "Stale");
+    CHECK(!trial_name(name), "a name alone: no trial");
+    mid = wifi_known_snapshot();
+    CHECK(mid && wifi_known_trial_begin(mid, "Cafe") && trial_name(name) && !strcmp(name, "Cafe")
+          && fake_get("wifi_trial_f"), "a new trial, whole");
+    wifi_known_drop(mid);
     start_trial();
     CHECK(wifi_known_forget_all() && !trial_name(name) && !fake_get("wifi_trial_f") && !fake_get("wifi_trial_o"),
           "every network forgotten: the trial and its copies too");
@@ -996,7 +1130,10 @@ int main(void) {
     test_bad_list_is_never_saved_over();
     test_clear_setup_forgets_networks();
     test_kind_is_saved();
-    test_power_cut_never_opens_a_secured_name();
+    test_power_cut_never_changes_a_kind();
+    test_kind_is_bound_to_its_name();
+    test_saved_auth();
+    test_unread_proxy_is_never_saved_over();
     test_one_failed_allocation_drops_no_network();
     test_put_back_needs_nothing_read();
     test_trial();

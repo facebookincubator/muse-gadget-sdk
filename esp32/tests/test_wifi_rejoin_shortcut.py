@@ -250,7 +250,7 @@ class WifiRejoinShortcut(unittest.TestCase):
         defines = "\n".join(re.findall(r"^#define WIFI_(?:JOIN_\w+|QUICK_MIN_RSSI|REJOIN_MS)\b.*$", app, re.M))
         join = app[app.index("static int64_t s_none_nearby_us;"):app.index("// A network the phone set up")]
         cache = "\n".join(function_source(wifi, signature) for signature in (
-            "static wifi_known_auth_t ap_kind(", "static wifi_known_auth_t join_kind(",
+            "static wifi_known_auth_t ap_kind(",
             "static bool ap_fits_join(", "static int cached_ap_locked(",
             "static void cache_disconnect_rssi(", "bool wifi_mgr_has_cached_ap("))
         code = HARNESS.replace("@@WIFI_MGR@@", cache).replace(

@@ -42,6 +42,14 @@ esp_netif_t *wifi_mgr_get_netif(void);
 // that can't join it.
 bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_auth_t auth, int timeout_ms);
 
+// Whether this build joins networks of this kind (OWE needs ESP-IDF's OWE
+// station support; an unknown kind none).
+bool wifi_mgr_joins(wifi_known_auth_t auth);
+
+// Whether an access point of this auth mode asks for a password, as a scan
+// list shows it: not an open or OWE one.
+bool wifi_mgr_authmode_asks_password(uint8_t authmode);
+
 // Cuts a join short, from another task: a wifi_mgr_connect() waiting for its
 // join returns false at once (the cached access point kept), and a
 // wifi_mgr_scan() in progress ends with what it has heard so far. One that has
