@@ -109,6 +109,7 @@ static const char *s_te_glass = "host";
 static int64_t s_now, s_fall;
 static int64_t esp_timer_get_time(void) { return s_now; }
 static void wait_until_us(int64_t t) { if (t > s_now) s_now = t; }
+static void esp_rom_delay_us(uint32_t us) { s_now += us; }
 static bool te_now(int64_t *fall, int64_t *p, int64_t *scan) { *fall = s_fall; *p = 16800; *scan = 16200; return true; }
 %s
 %s
@@ -136,7 +137,7 @@ class StartBehindTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         src = SOURCE.read_text()
-        defines = "\n".join(re.findall(r"^#define (?:TE_BEHIND_MIN_US|TE_MARGIN_US|TE_NEXT_GAP_US|LCD_WIRE_FLOOR_NS_PX) .*$",
+        defines = "\n".join(re.findall(r"^#define (?:TE_BEHIND_MIN_US|TE_MARGIN_US|TE_NEXT_GAP_US|TE_WAIT_MAX_US|LCD_WIRE_FLOOR_NS_PX) .*$",
                                        src, re.M))
         body = RULE_HARNESS % (defines, function(src, "te_meets"), function(src, "start_behind"))
         cls.tmp = tempfile.TemporaryDirectory()
@@ -202,7 +203,8 @@ static void advance(int64_t to)
 static int64_t esp_timer_get_time(void) { return s_now; }
 static int gpio_get_level(int gpio) { (void)gpio; return s_level; }
 /* A task's wait: its ticks, then however late the scheduler wakes it (s_late, once); the line goes on meanwhile. */
-static void vTaskDelay(int64_t ticks) { advance(s_now + ticks * 1000 + s_late); s_late = 0; }
+static int s_late_every;   /* every wait woken late, not only the first */
+static void vTaskDelay(int64_t ticks) { advance(s_now + ticks * 1000 + s_late); if (!s_late_every) s_late = 0; }
 static void esp_rom_delay_us(uint32_t us) { advance(s_now + us); }
 static bool s_te_on = true;
 static int s_te_gpio = 38;
@@ -229,6 +231,7 @@ int main(int argc, char **argv)
     s_gap_us = atoll(argv[2]);
     int missed = atoi(argv[3]), y = atoi(argv[4]), n = atoi(argv[5]);
     int64_t w = atoll(argv[6]), px = atoll(argv[7]), late = atoll(argv[8]), step = atoll(argv[9]);
+    s_late_every = argc > 10 && atoi(argv[10]);
     s_te_lead = strcmp(mode, "phase") ? 0 : 300;
     s_te_glass = strcmp(mode, "phase") ? NULL : "host";
     int64_t first = s_gap_us ? restart_at() - 2000 : missed >= 0 ? rise_of(missed) : rise_of(5), worst = 0, meets = 0, held = 0;
@@ -284,10 +287,10 @@ class LineRestartTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_bands(self, mode, y, n, gap=0, missed=-1, late=0, step=200):
+    def run_bands(self, mode, y, n, gap=0, missed=-1, late=0, step=200, every=0):
         w, px = 5500 * n // 118, 466 * n
         out = subprocess.run([str(self.exe), mode, str(gap), str(missed), str(y), str(n), str(w), str(px), str(late),
-                              str(step)], capture_output=True, text=True, check=True).stdout
+                              str(step), str(every)], capture_output=True, text=True, check=True).stdout
         worst, meets, held = (int(v) for v in out.split())
         return worst, meets, held
 
@@ -308,6 +311,14 @@ class LineRestartTest(unittest.TestCase):
                 _, meets, held = self.run_bands("phase", y, n, late=late, step=400)
                 self.assertEqual(meets, 0, (late, y, n))
                 self.assertGreater(held, 0, (late, y, n))   # the log's "held for the scan" counts these waits too
+
+    def test_a_band_woken_late_every_time_still_misses_the_scan(self):
+        # Every sleep woken 3-16 ms late: after two late wakes the last wait spins, so the band still goes inside its
+        # window (#666 sent it at once after three: up to 156 meets at 16 ms).
+        for late in (3000, 9000, 12000, 14000, 16000):
+            for y, n in self.BANDS:
+                _, meets, _ = self.run_bands("phase", y, n, late=late, step=400, every=1)
+                self.assertEqual(meets, 0, (late, y, n))
 
     def test_a_missed_pulse_never_times_a_band_by_a_wrong_period(self):
         for late in (0, 5600, 12000):

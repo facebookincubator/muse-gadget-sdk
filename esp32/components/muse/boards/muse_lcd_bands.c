@@ -41,6 +41,7 @@
 typedef struct {
     const uint8_t *data;   /* NULL: run s_call instead */
     int x1, y1, x2, y2;
+    uint32_t gen;          /* LVGL's band count when queued (s_band_gen) */
 } band_t;
 
 static const char *TAG = "lcd_bands";
@@ -80,6 +81,8 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 _Static_assert(FLUSH_WAIT_MS == 10 * 100, "wait_band: ten looks, 100 ms apart");
 static SemaphoreHandle_t s_band_done;    /* given once the band LVGL queued has gone (or was given up) */
 static volatile bool s_band_busy;        /* queued and not yet gone */
+/* The last band LVGL queued, and the one on the wire: an abandoned band's late last piece doesn't end a newer one. */
+static volatile uint32_t s_band_gen, s_band_sending;
 static const char *volatile s_send_at = "idle";   /* where the send task is, for a timeout's log */
 static volatile int64_t s_send_at_us;
 static volatile uint32_t s_lost_pieces, s_lost_flushes;
@@ -91,6 +94,7 @@ static volatile bool s_redraw;           /* a band was lost: draw the whole scre
 static bool s_te_on;
 static int s_te_gpio = -1;
 static volatile int64_t s_te_rise, s_te_fall, s_te_period, s_te_blank, s_te_gap;
+#define TE_WAIT_MAX_US 50000     /* any wait for the scan, well inside a band's FLUSH_WAIT_MS */
 
 /* Writes timed against the scan, for the stats (te_hold, te_done). */
 typedef struct {
@@ -141,7 +145,7 @@ static bool IRAM_ATTR on_chunk_sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_
     }
     portEXIT_CRITICAL_SAFE(&s_lock);
     xSemaphoreGiveFromISR(s_chunk_free, &woken);
-    bool last = !late && chunk_done();
+    bool last = !late && chunk_done() && s_band_sending == s_band_gen;
     if (last) {
         s_band_end = esp_timer_get_time();
         s_band_busy = false;
@@ -279,7 +283,8 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
     (void)disp;
     (void)panel;
     (void)ctx;
-    band_t b = { data, x1, y1, x2, y2 };
+    band_t b = { data, x1, y1, x2, y2, s_band_gen + 1 };
+    s_band_gen = b.gen;
     xSemaphoreTake(s_band_done, 0);   /* left by a band that had gone (or was given up) before LVGL waited */
     s_band_busy = true;
     if (xQueueSend(s_bands, &b, 0) != pdTRUE) {
@@ -372,11 +377,11 @@ static bool te_meets(int64_t t0, int64_t w, int y1, int y2, int64_t fall, int64_
 
 /*
  * The scan against TE as measured on a board's glass (muse_lcd_bands_set_te_phase). Filmed at 60 fps on the
- * 1.75-inch 466x466 CO5300 AMOLED: the scan runs top to bottom as the write does, and it begins ~0.24 ms before
- * TE's falling edge, the edge taken for its start before; the write, at 80 MHz QSPI, is a little faster than the
- * scan (33.5 against 34.7 us a row), so a write started just behind the scan at its first row catches up and meets
- * it further down. A board that sets the phase gets the scan's start `lead` us before the edge, and every LVGL band
- * started behind the scan at its own first row (start_behind); one that doesn't keeps the old model.
+ * 1.75-inch 466x466 CO5300 AMOLED (on another board with the same glass): the scan runs top to bottom as the
+ * write does and begins ~0.24 ms before TE's falling edge (300 us used, with margin), the edge taken for its start
+ * before. A board that sets
+ * the phase gets the scan's start `lead` us before the edge, and every LVGL band started behind the scan at its own
+ * first row (start_behind); one that doesn't keeps the old model.
  */
 static int s_te_lead;
 static const char *s_te_glass;
@@ -405,13 +410,13 @@ static bool te_now(int64_t *fall, int64_t *p, int64_t *scan)
 
 /*
  * A board with a measured phase: an LVGL band of rows [y, y + n), about w us to write, px pixels, starts behind the
- * scan at its own first row. At least by what its fastest possible write gains on the scan over its rows (the
- * wire's own pace: 4 clocks a pixel, 16 bits over QSPI's four lines at 80 MHz, 50 ns a pixel; nothing writes
- * faster) plus a margin, 600 us at least: it never catches the scan. At most by what still lets its slowest write
+ * scan at its own first row. At least by what its fastest possible write gains on the scan over its rows (a
+ * conservative bound on the wire: 50 ns a pixel, QSPI at 80 MHz; slower clocks only write slower) plus a margin,
+ * 600 us at least: it never catches the scan. At most by what still lets its slowest write
  * (w +15 %) end before the next scan reaches its last row, and never within 3 ms of the next scan at its first row.
  * Already in that window: at once; ahead of it: it waits; past it: the next scan's. After a wait it looks again with
- * the TE edges that came meanwhile (a task woken late), up to three times. 1: it waited, 0: at once, -1: no TE or no
- * such window (the old hold, te_hold).
+ * the TE edges that came meanwhile (a task woken late); woken late twice, its third wait spins instead of sleeping.
+ * 1: it waited, 0: at once, -1: no TE or no such window (the old hold, te_hold).
  */
 #define TE_BEHIND_MIN_US 600
 #define TE_MARGIN_US 400
@@ -419,9 +424,11 @@ static bool te_now(int64_t *fall, int64_t *p, int64_t *scan)
 #ifndef LCD_WIRE_FLOOR_NS_PX
 #define LCD_WIRE_FLOOR_NS_PX 50
 #endif
+_Static_assert(TE_WAIT_MAX_US < FLUSH_WAIT_MS * 1000, "a wait for the scan stays inside a band's flush wait");
 static void wait_until_us(int64_t t)
 {
     int64_t d = t - esp_timer_get_time();
+    if (d > TE_WAIT_MAX_US) d = TE_WAIT_MAX_US, t = esp_timer_get_time() + d;
     if (d > 1500) {
         vTaskDelay(pdMS_TO_TICKS((d - 1000) / 1000));
         d = t - esp_timer_get_time();
@@ -463,9 +470,23 @@ static int start_behind(int y, int n, int64_t w, int64_t px)
         if (behind >= bmin && behind <= bmax) {
             return tries > 0;
         }
-        wait_until_us(behind < bmin ? f + ry + bmin : f + p + ry + bmin);
+        int64_t at = behind < bmin ? f + ry + bmin : f + p + ry + bmin;
+        if (tries < 2) {
+            wait_until_us(at);
+        } else {
+            /* (woken late twice: the last wait spun, not slept, so a late wake can't carry it past the window;
+             * at most a refresh and the start's margin, inside TE_WAIT_MAX_US) */
+            int64_t d = at - esp_timer_get_time();
+            if (d > TE_WAIT_MAX_US) {
+                d = TE_WAIT_MAX_US;
+            }
+            if (d > 0) {
+                esp_rom_delay_us((uint32_t)d);
+            }
+            return 1;
+        }
     }
-    return 1;   /* woken late three times running: it goes now */
+    return -1;
 }
 
 /*
@@ -595,6 +616,7 @@ static void send_band_pieces(const band_t *b, int *k);
 static void send_band(const band_t *b, int *k)
 {
     s_band_out = true;   /* a lost piece fails this band (piece_lost) */
+    s_band_sending = b->gen;
     send_band_pieces(b, k);
     s_band_out = false;
 }
@@ -1074,7 +1096,9 @@ uint32_t muse_lcd_bands_writes(void)
 #define TE_PERIOD_MIN_US 4000
 #define TE_PERIOD_MAX_US 50000
 
-static void IRAM_ATTR on_te(void *arg)
+/* (Not in IRAM: the GPIO ISR service is installed without ESP_INTR_FLAG_IRAM, so the handler never runs with the
+ * cache off, and gpio_get_level is in flash here anyway.) */
+static void on_te(void *arg)
 {
     (void)arg;
     int64_t t = esp_timer_get_time();
@@ -1096,12 +1120,12 @@ void muse_lcd_bands_set_te(int gpio)
     const gpio_config_t io = {
         .pin_bit_mask = 1ULL << gpio,
         .mode = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,   /* (low, not floating, while the panel is off: no stray edges) */
         .intr_type = GPIO_INTR_ANYEDGE,
     };
     esp_err_t err = gpio_config(&io);
     if (err == ESP_OK) {
-        err = gpio_install_isr_service(0);
-        err = err == ESP_ERR_INVALID_STATE ? ESP_OK : err;   /* someone else installed it */
+        err = muse_gpio_isr_service();   /* (one install, shared with the board's buttons) */
     }
     if (err == ESP_OK) {
         err = gpio_isr_handler_add(gpio, on_te, NULL);

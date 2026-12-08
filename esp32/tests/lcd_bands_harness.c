@@ -156,9 +156,11 @@ BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *name, uint32_
 
 /* "late": the lost piece's done turns up inside piece_lost's settle window. */
 static int s_late_step, s_late_ready, s_late_out;
+int fake_te_level;
+static int64_t s_delay_extra_us;   /* "telate": the task resumes this late from each delay */
 void vTaskDelay(TickType_t ticks)
 {
-    fake_now_us += (int64_t)ticks * 1000;
+    fake_now_us += (int64_t)ticks * 1000 + s_delay_extra_us;
     if (s_late_step == 1 && s_settling) {
         int ready = s_flush_ready;
         s_late_step = 2;
@@ -299,6 +301,20 @@ static void setup(void)
         exit(1);
     }
 }
+
+/* TE's edges at their own times up to now (a 16.8 ms refresh, high 600 us of it from s_te_next). */
+static int64_t s_te_next;
+static void te_catch_up(void)
+{
+    int64_t now = fake_now_us;
+    while (s_te_next + 600 <= now) {
+        fake_now_us = s_te_next, fake_te_level = 1, on_te(NULL);
+        fake_now_us = s_te_next + 600, fake_te_level = 0, on_te(NULL);
+        s_te_next += 16800;
+    }
+    fake_now_us = now;
+}
+
 
 int main(int argc, char **argv)
 {

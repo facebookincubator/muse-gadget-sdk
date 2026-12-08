@@ -57,7 +57,7 @@ typedef unsigned TickType_t;
 #define pdFALSE 0
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 typedef struct { int flushing; } lv_display_t;
-typedef struct { const uint8_t *data; int x1, y1, x2, y2; } band_t;
+typedef struct { const uint8_t *data; int x1, y1, x2, y2; uint32_t gen; } band_t;
 typedef struct { int count; } fake_sem_t;
 typedef fake_sem_t *SemaphoreHandle_t;
 typedef struct { int n; band_t items[2]; } fake_queue_t;
@@ -93,6 +93,7 @@ static lv_display_t *s_disp = &disp_obj;
 static QueueHandle_t s_bands = &bands_q;
 static SemaphoreHandle_t s_band_done = &band_done_sem;
 static volatile bool s_band_busy;
+static volatile uint32_t s_band_gen;
 static portMUX_TYPE s_lock __attribute__((unused));
 
 static int outstanding, overlap, queued;

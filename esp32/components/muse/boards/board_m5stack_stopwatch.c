@@ -846,7 +846,9 @@ static esp_err_t init(void)
  * in panel_setup(), once the panel's memory is black. */
 static const co5300_lcd_init_cmd_t s_lcd_init[] = {
     { 0x11, NULL, 0, 150 },                     /* sleep out */
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH
     { 0x35, (uint8_t[]){ 0x00 }, 1, 0 },        /* tearing effect on, V-blank only: OLED_TE on G38 */
+#endif
     { 0xC4, (uint8_t[]){ 0x80 }, 1, 0 },
     { 0x53, (uint8_t[]){ 0x20 }, 1, 0 },        /* brightness control on */
 };
@@ -965,10 +967,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
         return NULL;
     }
     lv_display_add_event_cb(disp, round_area, LV_EVENT_INVALIDATE_AREA, NULL);
-    /* Each band timed against the panel's scan (the 466x466 CO5300's phase, measured on the same glass on the
-     * Waveshare 1.75C: the scan starts ~0.24 ms before TE's falling edge). */
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH   /* (the TriviaPOD's pin map isn't published) */
+    /* Each band timed against the panel's scan (the 466x466 CO5300's phase, measured on the same glass on another
+     * board: the scan starts ~0.24 ms before TE's falling edge, 300 us used with margin). */
     muse_lcd_bands_set_te_phase(300, "the 1.75-inch 466x466 CO5300");
     muse_lcd_bands_set_te(LCD_TE);
+#endif
 
     tp_reset();
     *touch = lv_indev_create();

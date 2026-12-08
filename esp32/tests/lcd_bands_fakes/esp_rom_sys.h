@@ -14,11 +14,12 @@
  * limitations under the License.
  */
 
-/* Host fake for tests/test_lcd_bands_recovery.py: a busy wait the harness never times. */
+/* Host fake for tests/test_lcd_bands_recovery.py: a busy wait on the harness's clock. */
 #pragma once
 #include <stdint.h>
 
+extern int64_t fake_now_us;
 static inline void esp_rom_delay_us(uint32_t us)
 {
-    (void)us;
+    fake_now_us += us;
 }
