@@ -185,6 +185,38 @@ mode).
   tools/wg1200_dualboot.sh boot-muse
   ```
 
+### Boot check in QEMU
+
+`tools/qemu_wg1200_boot.py` boots a build in Espressif's ESP32-S3 QEMU
+(`qemu-system-xtensa -M esp32s3 -m 8M`; install it with
+`python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`). It touches no
+hardware. It composes the 16 MB flash as `wg1200_dualboot.sh install` leaves a
+unit (bootloader, the dual-boot table, otadata for `ota_1`, the app at
+`0x820000`), keeps UART0's log and checks the boot stage by stage (`rom`,
+`bootloader`, `app-loaded`, `app-start`, `app-main`, `muse-init`), with no
+panic on the way:
+
+```sh
+tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200 --until app-start
+
+idf.py -B build-muse-wxm-wg1200-qemu -DIDF_TARGET=esp32s3 \
+    -DSDKCONFIG=build-muse-wxm-wg1200-qemu/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200;devices/sdkconfig.muse-wxm-wg1200-qemu" \
+    build
+tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200-qemu
+```
+
+The emulator does not run the hardware build past the app's start: built with
+QIO flash reads and code run from PSRAM, the app cannot read its own image back
+from flash there, so its startup does not find the image's signature. The
+second build is the same source with
+[`sdkconfig.muse-wxm-wg1200-qemu`](sdkconfig.muse-wxm-wg1200-qemu) (DIO flash,
+code kept in flash); it boots into Muse, up to the board driver's look for the
+PCA9535 I/O expander, which the emulated machine does not have. That build is
+for the emulator only, not for a unit. Neither run is a test of the panel,
+touch, LoRa or the radios. `--check-log LOG` checks a saved UART log without
+QEMU.
+
 ## Controls and commands
 
 - **Top button (`GPIO38`):** short press sleeps or wakes the screen; double
