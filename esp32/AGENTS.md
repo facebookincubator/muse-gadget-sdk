@@ -932,6 +932,35 @@ wakes, if its connection survived. A late reply that arrives during another
 turn follows that turn's usual rules, and only one request is remembered at a
 time.
 
+## Muse's status on the face
+
+On a board with the full UI and Muse's own voice session (PSRAM), the face
+shows what Muse is doing in place of Ready while no turn is running, so a
+request from the phone or a scheduled task shows on the gadget too. The chat
+subscription's `agent.status` for the main chat (`is_thread` false; its first
+one comes with the subscription) sets it through `muse_state_set_presence()`,
+and a disconnect clears it back to Ready. `muse_presence_from_code()` sorts
+`activity_code` into four looks:
+
+| `activity_code` | Label | Ring |
+|---|---|---|
+| `online` | Ready | as idle |
+| `needs_approval` | the server's `activity_text` in turquoise; the screen wakes once | full |
+| `out_of_credits` | the server's text in red | none |
+| anything else (`working`, `responding`, `making_something`, ...; codes the firmware doesn't know too) | the server's text, live ("Searching weather"), in the working avatar's amber | spinner |
+
+The label is the server's, already in the owner's language, one line cut
+with dots; "Working", "Needs approval" or "Out of credits" when it sent none.
+Approval details (`approvals.snapshot`) never show: a shared screen only says
+that one is waiting. A reconnect that finds the same approval still pending
+doesn't wake the screen again. Boards without PSRAM, whose replies ride Link's
+session, keep Ready.
+
+The status lasts as long as the subscription: the session closes 10 minutes
+after its last turn (`IDLE_CLOSE_US`), and the face goes back to Ready until
+the next turn opens it again. Keeping it open while idle is a power and
+server-load decision this doesn't make.
+
 ## Phone hotspots
 
 - Every build caps TCP segments at 1200 bytes (`CONFIG_LWIP_TCP_MSS`,

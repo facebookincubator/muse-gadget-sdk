@@ -33,6 +33,7 @@
 #include "wifi_mgr.h"
 
 #include "muse_link.h"
+#include "muse_state.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_wifi.h"
@@ -109,6 +110,12 @@ __attribute__((weak)) void muse_state_page(const char *text, int *cols, int *lin
     (void)text;
     *cols = 16;
     *lines = 2;
+}
+
+// No face to show Muse's status on (muse_state.h).
+__attribute__((weak)) void muse_state_set_presence(muse_presence_t presence, const char *text) {
+    (void)presence;
+    (void)text;
 }
 
 #if CONFIG_MUSE_REALTIME_VOICE
