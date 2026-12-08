@@ -417,12 +417,18 @@ NVS. It's unique to each Watcher, so back it up before you flash Muse the first
 time. To return to Seeed's firmware, flash it and then write the backup back.
 Like every flash backup or dump (it holds the device's identity, and once Muse
 has run, its tokens), keep it 0600 in a 0700 directory, never in a repo or an
-artifact; the commands here do that:
+artifact. `tools/flash_backup.py` makes every backup in these guides that way:
+`NAME-MAC.bin` in `~/.local/share/muse-gadgets/backups` (MAC is the unit's, in
+hex), one per unit, so a second unit's never replaces the first's. It prints the
+file, and stops before reading (failing, so a command after its `&&` doesn't
+run) when that unit's backup is already there: then run that command on its own,
+once you've checked that file is the backup it needs. One of another size under
+the same name stops it too (exit 4): pick another name. Back up, and later write
+it back:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 "$BK/nvsfactory.bin")
-tools/muse/paced_esptool.py --chip esp32s3 -p PORT write-flash 0x9000 "$BK/nvsfactory.bin"
+tools/flash_backup.py watcher-nvsfactory --paced --chip esp32s3 -p PORT 0x9000 0x32000
+tools/muse/paced_esptool.py --chip esp32s3 -p PORT write-flash 0x9000 ~/.local/share/muse-gadgets/backups/watcher-nvsfactory-MAC.bin
 ```
 
 The Watcher's CH342 USB bridge corrupts reads at 921600 baud and above, so
@@ -481,8 +487,7 @@ Anything that resets the stick now boots UiFlow2 again, so pass
 Muse:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT --after no-reset read-flash 0 0x800000 "$BK/sticks3.bin")
+tools/flash_backup.py sticks3 --chip esp32s3 -p PORT --after no-reset 0 0x800000 &&
 tools/muse/board.sh flash sticks3 PORT
 ```
 
@@ -490,8 +495,7 @@ Muse keeps the USB serial port on, so later flashes need none of this. To go
 back to UiFlow2, write the backup:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups
-python -m esptool --chip esp32s3 -p PORT write-flash 0 "$BK/sticks3.bin"
+python -m esptool --chip esp32s3 -p PORT write-flash 0 ~/.local/share/muse-gadgets/backups/sticks3-MAC.bin
 ```
 
 The M5Stack StopWatch has the same CO5300 round AMOLED as the Waveshare S3
@@ -610,11 +614,10 @@ M5Stack's factory firmware. Back up the flash before you flash Muse for the
 first time:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x800000 "$BK/plus2.bin")
+tools/flash_backup.py plus2 --chip esp32 -p PORT -b 230400 0 0x800000
 ```
 
-To go back, write the backup with `write-flash 0 "$BK/plus2.bin"`, using the same
+To go back, write the backup with `write-flash 0 ~/.local/share/muse-gadgets/backups/plus2-MAC.bin`, using the same
 chip, port and baud.
 
 ## ESP32-S3-DevKitC-1
@@ -654,11 +657,10 @@ baud, which both take. Back up the flash before you flash Muse for the first
 time:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x1000000 "$BK/core2.bin")
+tools/flash_backup.py core2 --chip esp32 -p PORT -b 230400 0 0x1000000
 ```
 
-To go back, write the backup with `write-flash 0 "$BK/core2.bin"`, using the same
+To go back, write the backup with `write-flash 0 ~/.local/share/muse-gadgets/backups/core2-MAC.bin`, using the same
 chip, port and baud.
 
 ## Guition JC3248W535
@@ -692,11 +694,10 @@ no battery gauge.
 
 It enumerates as the chip's own USB serial port. Back up the stock firmware
 before flashing Muse for the first time, and restore it with
-`write-flash 0 "$BK/jc3248w535.bin"`:
+`write-flash 0 ~/.local/share/muse-gadgets/backups/jc3248w535-MAC.bin`:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/jc3248w535.bin")
+tools/flash_backup.py jc3248w535 --chip esp32s3 -p PORT 0 0x1000000 &&
 tools/muse/board.sh flash jc3248w535 PORT
 ```
 
@@ -760,12 +761,11 @@ chip's own USB serial port. Back up the stock 16 MB firmware before the
 first flash and keep it outside Git:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/s3-lcd-35-backup.bin")
+tools/flash_backup.py s3lcd35 --chip esp32s3 -p PORT 0 0x1000000 &&
 tools/muse/board.sh flash s3lcd35 PORT
 ```
 
-Restore with `write-flash 0 "$BK/s3-lcd-35-backup.bin"`. Pins and the power-up
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/s3lcd35-MAC.bin`. Pins and the power-up
 sequence follow xiaozhi-esp32's esp32-s3-touch-lcd-3.5 board and Waveshare's
 schematic.
 
@@ -793,12 +793,12 @@ switch off, hold GO while connecting USB, then release GO.
 Back up the original 8 MB firmware before flashing; keep it outside Git:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x800000 "$BK/cardputer-adv-backup.bin")
+tools/flash_backup.py cardputer-adv --chip esp32s3 -p PORT 0 0x800000
 ```
 
-Restore with `write-flash 0 "$BK/cardputer-adv-backup.bin"`. Pair in Muse under
-Settings > Devices > Developer mode > Add Device, then press Enter.
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/cardputer-adv-MAC.bin`. In Muse, turn on
+**Allow community devices** (Settings > Devices > Developer mode), add the
+device, then press Enter.
 
 ## Espressif ESP-Mosaico (experimental)
 
@@ -956,12 +956,12 @@ firmware won't start. Back up the original 8 MB firmware before that; keep it
 outside Git:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32c3 -p PORT read-flash 0 0x800000 "$BK/ai-passport-backup.bin")
+tools/flash_backup.py ai-passport --chip esp32c3 -p PORT 0 0x800000
 ```
 
-Restore with `write-flash 0 "$BK/ai-passport-backup.bin"`. Pair in Muse under
-Settings > Devices > Developer mode > Add Device, then press OK.
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/ai-passport-MAC.bin`. In Muse, turn on
+**Allow community devices** (Settings > Devices > Developer mode), add the
+device, then press OK.
 
 ## ESP32-S3-BOX-3
 
@@ -1222,11 +1222,10 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/waveshare-s3-185c-backup.bin")
+tools/flash_backup.py waveshare-s3-185c --chip esp32s3 -p PORT -b 460800 0 0x1000000
 ```
 
-Restore with `write-flash 0 "$BK/waveshare-s3-185c-backup.bin"`, using the same
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/waveshare-s3-185c-MAC.bin`, using the same
 chip, port and baud.
 
 ## Waveshare ESP32-S3-Touch-AMOLED-1.43
@@ -1249,11 +1248,10 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/waveshare-s3-143-backup.bin")
+tools/flash_backup.py waveshare-s3-143 --chip esp32s3 -p PORT -b 460800 0 0x1000000
 ```
 
-Restore with `write-flash 0 "$BK/waveshare-s3-143-backup.bin"`, using the same
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/waveshare-s3-143-MAC.bin`, using the same
 chip, port and baud.
 
 ## LilyGO T-Display-S3 AMOLED 1.75
@@ -1282,11 +1280,10 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/lilygo-s3-amoled-175-backup.bin")
+tools/flash_backup.py lilygo-s3-amoled-175 --chip esp32s3 -p PORT -b 460800 0 0x1000000
 ```
 
-Restore with `write-flash 0 "$BK/lilygo-s3-amoled-175-backup.bin"`, using the same
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/lilygo-s3-amoled-175-MAC.bin`, using the same
 chip, port and baud.
 
 ## Waveshare ESP32-S3-Touch-LCD-1.46
@@ -1314,11 +1311,10 @@ Back up the original 16 MB firmware before flashing Muse the first time, and
 keep the backup outside Git:
 
 ```
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT -b 460800 read-flash 0 0x1000000 "$BK/waveshare-s3-146-backup.bin")
+tools/flash_backup.py waveshare-s3-146 --chip esp32s3 -p PORT -b 460800 0 0x1000000
 ```
 
-Restore with `write-flash 0 "$BK/waveshare-s3-146-backup.bin"`, using the same
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/waveshare-s3-146-MAC.bin`, using the same
 chip, port and baud.
 
 ## Add a board
@@ -1434,12 +1430,12 @@ before the first flash: Muse's NVS and `prod_data` partitions sit where that
 firmware keeps its own data.
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/rorolee.bin")
-idf.py -p PORT erase-flash
+tools/flash_backup.py rorolee --chip esp32s3 -p PORT 0 0x1000000 &&
+python -m esptool --chip esp32s3 -p PORT erase-flash
 ```
 
-To go back, write the backup with `write-flash 0 "$BK/rorolee.bin"`.
+To go back, write that unit's backup with
+`write-flash 0 ~/.local/share/muse-gadgets/backups/rorolee-MAC.bin`.
 
 ## WeatherXM WG1200
 
@@ -1485,9 +1481,8 @@ web flasher never erases the S1, but a full erase (`erase-flash`) wipes them, so
 back up the stock 16 MB firmware before the first flash and keep it outside Git:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/opengnd-s1-backup.bin")
+tools/flash_backup.py opengnd-s1 --chip esp32s3 -p PORT 0 0x1000000 &&
 tools/muse/board.sh flash opengnd-sku01 PORT
 ```
 
-Restore with `write-flash 0 "$BK/opengnd-s1-backup.bin"`.
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/opengnd-s1-MAC.bin`.

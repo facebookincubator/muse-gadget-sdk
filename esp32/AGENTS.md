@@ -434,8 +434,10 @@ python ../tools/muse/paced_esptool.py --chip esp32s3 -p PORT -b 115200 \
 - `flash` writes the bootloader, the partition table (at `0x10000`, not the IDF
   default `0x8000`), otadata, phy_init and the app to `ota_0`. NVS is left
   alone, so pairing and Wi-Fi credentials survive a reflash.
-- `idf.py -p PORT erase-flash` wipes everything, including pairing. Do this
-  only when you mean to start from scratch.
+- `python -m esptool --chip <chip> -p PORT erase-flash`, with the board's chip
+  (Supported boards), wipes everything, including pairing. Do this only when
+  you mean to start from scratch. (`idf.py -p PORT erase-flash` takes the chip
+  from `build/`, the C5 DevKitC-1's, and refuses any other.)
 - The app is signed with the committed `dev_signing_key.pem`, and Secure Boot
   is **not** enabled, so flashing never burns eFuses. Keep it that way: don't
   enable `CONFIG_SECURE_BOOT`, flash encryption, or
