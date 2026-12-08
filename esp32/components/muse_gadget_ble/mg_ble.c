@@ -2762,8 +2762,9 @@ static int64_t op_mono(void *ctx)
 #define MG_WRITE_MAX (BLE_ATT_MTU_MAX - 3)
 
 /* Control writes numbered as they arrive: those run later on the worker leave Data's route to any chosen after them,
- * and a start_mic before a stop_mic never runs (mg_proto_write_at). Never 0, which means unnumbered: past
- * UINT32_MAX it goes on at 1. The host task is its only writer. */
+ * and a start_mic before a stop_mic never runs (mg_proto_write_at). Never 0, which means unnumbered: after
+ * UINT32_MAX it restarts at 1. The proto compares these numbers plainly (seq_hi, rx_mine, the throughput runs), so
+ * their order holds only until that restart (2^32 Control writes since boot). The host task is its only writer. */
 static uint32_t s_ctl_seq;
 
 static uint32_t ctl_seq_next(void)

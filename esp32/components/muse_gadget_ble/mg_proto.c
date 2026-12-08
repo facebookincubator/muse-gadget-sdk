@@ -552,7 +552,8 @@ enum { MG_END_AUDIO, MG_END_VIDEO, MG_END_HAPTIC, MG_END_CALL };
 /* A valid command that ends what the client started (a stream, a haptic pattern, a call): refused for room, it would
  * leave that running, so it waits in a place of its own instead. Returns the bytes of it its handler reads (the rest,
  * ignored as every receiver ignores them, not kept); 0 for any other command, or one its handler would refuse (it
- * ends nothing: refused like any other, never taking an end's place). (stop_mic never waits: command_in_order.) */
+ * ends nothing: refused like any other, never taking an end's place). (stop_mic never waits: mg_proto_at_write,
+ * cmd_never_held.) */
 static size_t cmd_end_keep(const mg_proto_t *p, const uint8_t *d, size_t n, unsigned *kind)
 {
     if (n < 2) {
