@@ -369,7 +369,24 @@ static bool te_meets(int64_t t0, int64_t w, int y1, int y2, int64_t fall, int64_
     return false;
 }
 
-/* The scan timing, read whole (the interrupt writes each value as two words). */
+/*
+ * The scan against TE as measured on a board's glass (muse_lcd_bands_set_te_phase). Filmed at 60 fps on the
+ * 1.75-inch 466x466 CO5300 AMOLED: the scan runs top to bottom as the write does, and it begins ~0.24 ms before
+ * TE's falling edge, the edge taken for its start before; the write, at 80 MHz QSPI, is a little faster than the
+ * scan (33.5 against 34.7 us a row), so a write started just behind the scan at its first row catches up and meets
+ * it further down. A board that sets the phase gets the scan's start `lead` us before the edge, and every LVGL band
+ * started behind the scan at its own first row (start_behind); one that doesn't keeps the old model.
+ */
+static int s_te_lead;
+static const char *s_te_glass;
+
+void muse_lcd_bands_set_te_phase(int lead_us, const char *glass)
+{
+    s_te_lead = lead_us;
+    s_te_glass = glass;
+}
+
+/* The scan timing, read whole (the interrupt writes each value as two words); *fall: the scan's start. */
 static bool te_now(int64_t *fall, int64_t *p, int64_t *scan)
 {
     int64_t f, q;
@@ -377,10 +394,54 @@ static bool te_now(int64_t *fall, int64_t *p, int64_t *scan)
         f = s_te_fall;
         q = s_te_period;
     } while (f != s_te_fall || q != s_te_period);
-    *fall = f;
+    *fall = f - s_te_lead;
     *p = q;
     *scan = q - s_te_blank;
     return s_te_on && s_rows && q && esp_timer_get_time() - f < 4 * q;   /* else no TE: the panel is asleep */
+}
+
+/*
+ * A board with a measured phase: an LVGL band of rows [y, y + n), about w us to write, px pixels, starts behind the
+ * scan at its own first row. At least by what its fastest possible write gains on the scan over its rows (the
+ * wire's own pace: 4 clocks a pixel, 16 bits over QSPI's four lines at 80 MHz, 50 ns a pixel; nothing writes
+ * faster) plus a margin, 600 us at least: it never catches the scan. At most by what still lets its slowest write
+ * (w +15 %) end before the next scan reaches its last row, and never within 3 ms of the next scan at its first row.
+ * Already in that window: at once; ahead of it: it waits; past it: the next scan's. False: no such window (the
+ * old hold, te_hold).
+ */
+#define TE_BEHIND_MIN_US 600
+#define TE_MARGIN_US 400
+#define TE_NEXT_GAP_US 3000
+#ifndef LCD_WIRE_FLOOR_NS_PX
+#define LCD_WIRE_FLOOR_NS_PX 50
+#endif
+static void wait_until_us(int64_t t)
+{
+    int64_t d = t - esp_timer_get_time();
+    if (d > 1500) {
+        vTaskDelay(pdMS_TO_TICKS((d - 1000) / 1000));
+        d = t - esp_timer_get_time();
+    }
+    if (d > 0) esp_rom_delay_us((uint32_t)d);
+}
+
+static bool start_behind(int y, int n, int64_t w, int64_t px)
+{
+    int64_t fall, p, scan;
+    if (!s_te_glass || !te_now(&fall, &p, &scan) || p <= 0 || n <= 0 || w <= 0) return false;
+    int64_t ry = scan * y / s_rows, scan_n = scan * n / s_rows;
+    int64_t w_lo = px * LCD_WIRE_FLOOR_NS_PX / 1000, w_hi = w * 115 / 100 + 400;
+    int64_t bmin = scan_n - w_lo + TE_MARGIN_US;
+    if (bmin < TE_BEHIND_MIN_US) bmin = TE_BEHIND_MIN_US;
+    int64_t bmax = p + scan_n - w_hi - TE_MARGIN_US;
+    if (bmax > p - TE_NEXT_GAP_US) bmax = p - TE_NEXT_GAP_US;
+    if (bmin > bmax) return false;
+    int64_t now = esp_timer_get_time(), f = fall;
+    while (f + ry > now) f -= p;   /* (the latest scan that has reached row y) */
+    while (f + p + ry <= now) f += p;
+    int64_t behind = now - (f + ry);
+    if (behind < bmin || behind > bmax) wait_until_us(behind < bmin ? f + ry + bmin : f + p + ry + bmin);
+    return true;
 }
 
 /*
@@ -484,7 +545,8 @@ static void te_band(int y1, int y2, size_t bytes)
         return;
     }
     if (s_ns_per_kb) {
-        te_hold(&s_te_ui, y1, y2, s_fixed_us + (int64_t)bytes * s_ns_per_kb / 1024 / 1000, 50);
+        int64_t w = s_fixed_us + (int64_t)bytes * s_ns_per_kb / 1024 / 1000;
+        if (!start_behind(y1, y2 - y1, w, (int64_t)bytes / 2)) te_hold(&s_te_ui, y1, y2, w, 50);
     }
     s_band_p = te_now(&s_band_fall, &s_band_p, &s_band_scan) ? s_band_p : 0;
     s_band_start = esp_timer_get_time();
@@ -1013,6 +1075,10 @@ void muse_lcd_bands_set_te(int gpio)
         return;
     }
     s_te_on = true;
+    if (s_te_glass) {
+        ESP_LOGI(TAG, "tearing effect on GPIO%d: the scan taken to start %d us before TE's falling edge, each band "
+                 "behind the scan at its own first row (measured on %s)", gpio, s_te_lead, s_te_glass);
+    }
 }
 
 void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fill_fn fill, void *arg)
