@@ -412,7 +412,7 @@ static void wifi_mgr_disconnect(void) {}
 static atomic_bool s_link_wifi_left;
 // The saved networks (app.c save_setup_wifi()): the network the setup joined is saved, and put back as it was if the
 // setup doesn't commit.
-struct wifi_known_list { bool had; char ssid[64], password[96]; };
+struct wifi_known_list { bool had; char ssid[sizeof(s_nvs[0].value)], password[sizeof(s_nvs[0].value)]; };
 typedef struct wifi_known_list wifi_known_list_t;
 static wifi_known_list_t s_wifi_before;
 static void put_saved(const char *key, const char *value, bool had) {
