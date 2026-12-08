@@ -126,7 +126,8 @@ This builds for the ESP32-C5 DevKitC-1. The firmware lands in
 
 1. Build it once with its command or setup page from [Boards](#boards).
    `tools/board.sh` builds in `build-<board>/`, and
-   `tools/muse/board.sh dir <board>` prints a UI board's directory.
+   `tools/muse/board.sh dir <board>`, with the same `MUSE_*` settings as the
+   build, prints a UI board's directory.
 2. Set `CONFIG_GADGET_SDK_TOKEN="mgst_…"` in that directory's `sdkconfig`, or
    run `idf.py -B <dir> menuconfig` with the ESP-IDF that built it (ESP-IDF
    master for ESP-Mosaico).
@@ -147,7 +148,7 @@ other than its current one.
 
 ### 3. Flash
 
-Plug in the board and flash it:
+Plug in the board. For the DevKitC-1 build in `build/`, flash it with:
 
 ```sh
 idf.py -p /dev/cu.usbmodem1101 flash monitor
@@ -160,11 +161,10 @@ distributions) and log in again. The monitor shows the device's log; press
 `Ctrl-]` to quit. If flashing can't connect, hold **BOOT**, tap **RESET**,
 release **BOOT**, and try again.
 
-That flashes the DevKitC-1 build in `build/`. Flash any other board as
-[`devices/README.md`](devices/README.md) and its setup page say, and read them
-before the first flash: some boards need a backup or an erase first (the
-SenseCAP Watcher's factory data, the AI Passport's stock layout), and some have
-their own installer.
+Flash any other board as [`devices/README.md`](devices/README.md) and its
+setup page say, and read them before the first flash: some boards need a backup
+or an erase first (the SenseCAP Watcher's factory data, the AI Passport's stock
+layout), and some have their own installer.
 
 Reflashing keeps your pairing and Wi-Fi settings. To start a DevKitC-1
 completely fresh, run `idf.py -p PORT erase-flash` first.
