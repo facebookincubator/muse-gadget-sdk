@@ -145,6 +145,10 @@ class AppsLvglTest(unittest.TestCase):
                                   "void make(int, int);\n"
                                   "GADGET_EXPORT(on_start) void on_start(void) { make(1, 2); }\n",
                                   "the gadget's is"),
+            "a drop shadow (an unclipped layer the object's size)": (
+                "GADGET_EXPORT(on_start) void on_start(void) {\n"
+                "    lv_obj_set_style_drop_shadow_opa(lv_screen_active(), LV_OPA_50, 0);\n}\n",
+                "lv_obj_set_style_drop_shadow_opa: not among the LVGL"),
             "a function LVGL has but the gadget doesn't serve": (
                 '__attribute__((import_module("lvgl"), import_name("lv_obj_dump_tree"))) void make(void);\n'
                 "GADGET_EXPORT(on_start) void on_start(void) { make(); }\n",

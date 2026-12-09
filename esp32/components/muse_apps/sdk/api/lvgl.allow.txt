@@ -128,6 +128,11 @@ header include/lvgl/core/lv_area.h
 header include/lvgl/font/lv_text.h
 deny lv_style_register_prop
 deny lv_style_get_num_custom_props
+# LVGL 9.6 draws a drop shadow through a layer as large as the whole object
+# plus four times the radius, not clipped to the screen: a big radius or object
+# overruns the layer buffer's 16-bit sides.
+deny lv_obj_set_style_drop_shadow_*
+deny lv_style_set_drop_shadow_*
 
 # ---- Widgets ----
 header include/lvgl/widgets/lv_label.h lv_label_class

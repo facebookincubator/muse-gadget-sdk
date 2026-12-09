@@ -88,6 +88,8 @@ A call the gadget doesn't serve fails at link time, naming it.
 - The `ui_*` limits apply: 256 objects, text up to 4096 bytes (a label's or
   textarea's whole text included), tables up to 256 rows and 16 columns.
   Positions are kept within 4096 px; shadows, radii and dashes within 64 px.
+- Drop shadows (`drop_shadow_*` styles) aren't served: LVGL 9.6 draws one
+  through a layer as large as the whole object, not just what's on screen.
 - Callbacks (events, timers, animations) run just after LVGL's, on the
   app's turn: the event's getters say what it was then, it's too late to
   stop it (`lv_event_stop_bubbling` does nothing), and draw events aren't

@@ -24,7 +24,7 @@
 #include "lvgl.h"
 
 #define MUSE_LVGL_VERSION "9.6.0"
-#define MUSE_LVGL_COUNT 1031
+#define MUSE_LVGL_COUNT 1019
 #define MUSE_LVGL_MAX_ARGS 7
 
 _Static_assert(LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR == 6 && LVGL_VERSION_PATCH == 0,
@@ -373,17 +373,17 @@ static const muse_lvgl_range_t s_lvgl_ranges[] = {
     {136, 2, 0, 100},
     {137, 1, 0, 100},
     {148, 1, 0, 100},
-    {968, 1, 0, 255},
-    {968, 2, 0, 15},
-    {974, 1, 0, 255},
-    {974, 2, 0, 15},
-    {975, 1, 0, 255},
-    {975, 2, 0, 15},
-    {976, 1, 1, 16},
-    {977, 1, 0, 15},
-    {978, 1, 0, 256},
-    {979, 1, 0, 255},
-    {979, 2, 0, 15},
+    {956, 1, 0, 255},
+    {956, 2, 0, 15},
+    {962, 1, 0, 255},
+    {962, 2, 0, 15},
+    {963, 1, 0, 255},
+    {963, 2, 0, 15},
+    {964, 1, 1, 16},
+    {965, 1, 0, 15},
+    {966, 1, 0, 256},
+    {967, 1, 0, 255},
+    {967, 2, 0, 15},
 };
 
 static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
@@ -1054,12 +1054,6 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_obj_set_style_border_width", "(iii)", (void *)lv_obj_set_style_border_width, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_style_clip_corner", "(iii)", (void *)lv_obj_set_style_clip_corner, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_style_color_filter_opa", "(iii)", (void *)lv_obj_set_style_color_filter_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_drop_shadow_color", "(iii)", (void *)lv_obj_set_style_drop_shadow_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_drop_shadow_offset_x", "(iii)", (void *)lv_obj_set_style_drop_shadow_offset_x, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_drop_shadow_offset_y", "(iii)", (void *)lv_obj_set_style_drop_shadow_offset_y, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_drop_shadow_opa", "(iii)", (void *)lv_obj_set_style_drop_shadow_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_drop_shadow_quality", "(iii)", (void *)lv_obj_set_style_drop_shadow_quality, 190, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_drop_shadow_radius", "(iii)", (void *)lv_obj_set_style_drop_shadow_radius, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_style_enabled", "(iiii)", (void *)lv_obj_set_style_enabled, 192, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_style_flex_cross_place", "(iii)", (void *)lv_obj_set_style_flex_cross_place, 193, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_style_flex_flow", "(iii)", (void *)lv_obj_set_style_flex_flow, 194, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1263,12 +1257,6 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_style_set_border_width", "(ii)", (void *)lv_style_set_border_width, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_clip_corner", "(ii)", (void *)lv_style_set_clip_corner, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_color_filter_opa", "(ii)", (void *)lv_style_set_color_filter_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_drop_shadow_color", "(ii)", (void *)lv_style_set_drop_shadow_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_drop_shadow_offset_x", "(ii)", (void *)lv_style_set_drop_shadow_offset_x, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_drop_shadow_offset_y", "(ii)", (void *)lv_style_set_drop_shadow_offset_y, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_drop_shadow_opa", "(ii)", (void *)lv_style_set_drop_shadow_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_drop_shadow_quality", "(ii)", (void *)lv_style_set_drop_shadow_quality, 245, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_drop_shadow_radius", "(ii)", (void *)lv_style_set_drop_shadow_radius, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_flex_cross_place", "(ii)", (void *)lv_style_set_flex_cross_place, 247, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_flex_flow", "(ii)", (void *)lv_style_set_flex_flow, 248, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_flex_grow", "(ii)", (void *)lv_style_set_flex_grow, 249, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
