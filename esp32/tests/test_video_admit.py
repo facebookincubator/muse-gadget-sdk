@@ -357,17 +357,20 @@ class VideoAdmit(unittest.TestCase):
 
     def test_a_two_band_stream_is_counted_once_whole(self):
         # 466 x 466 in two bands (UI.md: 272 + 194 rows, the bottom coded 208).
-        # Both bands' decoders, counted together, fit in what the check asked
-        # for, and the check admits the stream with exactly that and the
-        # reserve free.
+        # Both bands' decoders, counted together, are what the check asks
+        # for, give or take their small blocks, and the check admits the
+        # stream with exactly that and the reserve free: its first picture
+        # shows and the reserve stays (the maps of unchanged macroblocks,
+        # which the check doesn't count, come when there's room).
         top = self.file("top.264", band(480, 272, 0, cropped=False))
         bottom = self.file("bottom.264", band(480, 194, 272))
         verdict, refs, need = self.admit(1 << 30, (top, bottom))
         self.assertEqual((verdict, refs), ("ok", 1))
         took = self.peak(480, 272, top) + self.peak(480, 194, bottom)
-        self.assertGreaterEqual(need, took)
-        self.assertLess(need - took, 32 * 1024)
-        self.assertEqual(self.keeps_the_reserve(need + RESERVE, (top, bottom)), ["ok"])
+        self.assertLess(abs(need - took), 32 * 1024)
+        verdicts, low = self.stream(need + RESERVE, (top, bottom))
+        self.assertEqual((self.outcomes(verdicts), verdicts[0][3]), (["ok"], 1))
+        self.assertGreaterEqual(low, RESERVE)
         self.assertEqual(self.admit(need + RESERVE - 1, (top, bottom))[0], "memory")
 
     def test_a_one_reference_ui_stream_fits_an_8_mb_s3_with_an_avatar_shown(self):
@@ -375,10 +378,13 @@ class VideoAdmit(unittest.TestCase):
         # still (docs/avatar-validation-s3-206.md): a UI stream with the one
         # reference the apps send still plays; one asking for four doesn't fit.
         free = int(1.9 * 1024 * 1024)
-        verdict, _, need = self.admit(free, self.ui_stream(1))
-        self.assertEqual(verdict, "ok")
-        self.assertGreaterEqual(need, self.peak(466, 466, self.ui_stream(1)))
+        self.assertEqual(self.keeps_the_reserve(free, self.ui_stream(1)), ["ok"])
+        self.assertEqual(self.pictures(free, self.ui_stream(1)), [True])
         self.assertEqual(self.admit(free, self.ui_stream(4))[0], "memory")
+        # With exactly its pictures' room past the reserve its first picture shows too.
+        need = self.admit(1 << 30, self.ui_stream(1))[2]
+        self.assertEqual(self.pictures(need + RESERVE, self.ui_stream(1)), [True])
+        self.assertEqual(self.keeps_the_reserve(need + RESERVE, self.ui_stream(1)), ["ok"])
 
     def test_more_reference_frames_than_kept_is_refused(self):
         self.assertEqual(self.admit(1 << 30, self.ui_stream(MAX_REFS))[:2], ("ok", MAX_REFS))

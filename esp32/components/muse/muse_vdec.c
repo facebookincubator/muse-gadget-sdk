@@ -400,15 +400,15 @@ void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
 
 /* What a decoder takes: h264bsdInitDpb's pictures of mbs macroblocks,
  * h264bsdActivateParamSets' entry and slice group map word for each of
- * entries macroblocks and the two maps of unchanged ones (a byte each,
- * muse_vdec_same.h), the decoder itself, and under 4 KB besides (the
+ * entries macroblocks, the decoder itself, and under 4 KB besides (the
  * parameter sets and their kept copies, the DPB's lists, the macroblock
- * layer, the heap's headers). muse_video_admit's estimate of a set's
- * pictures before they're taken; whatever the decoder allocates, never past
- * its reserve (tinyh264_alloc). */
+ * layer). muse_video_admit's estimate of a set's pictures before they're
+ * taken, without the maps of unchanged macroblocks (a picture comes without
+ * them when they don't fit); whatever the decoder allocates, never past its
+ * reserve (tinyh264_alloc). */
 static size_t dec_bytes(size_t pics, size_t mbs, size_t entries)
 {
-    return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + entries * (sizeof(mbStorage_t) + sizeof(u32) + 2) +
+    return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + entries * (sizeof(mbStorage_t) + sizeof(u32)) +
            sizeof(storage_t) + sizeof(struct muse_vdec) + 4096;
 }
 
