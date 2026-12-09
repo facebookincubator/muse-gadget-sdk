@@ -205,27 +205,31 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   `device_family: "gadget"` (link.register), and so does the Linux client:
   every ESP32 build, the Home Link builds without BLE gadget audio, the
   Wi-Fi-only builds and the C5 DevKitC-1 build included. Only firmware Muse
-  ships for its own Home Link products (no capability bit 1, not a
-  `MuseGadget-*` device) registers `"link"`; built on this SDK, it names
-  that family with `MUSE_DEVICE_FAMILY` (ESP32
+  ships for its own Home Link products (none of this SDK's boards: no
+  capability bit 1, not a `MuseGadget-*` device) registers `"link"`; built on
+  this SDK, it names that family with `MUSE_DEVICE_FAMILY` (ESP32
   `docs/product-integration.md`), which no build of the SDK itself sets. A set-up device keeps its node id (Node ids,
   below). `model_id` is the board's own lowercase id on every build (ESP32
   `CONFIG_MUSE_DEVICE_MODEL_ID` from the board's overlay; `DEVICE.md`). A
   catalog product code appears only in the advertised name, never as the
   model id. The apps' re-pair and Forget rules and their Devices lists tell
   gadgets from Muse's own devices by this family, never by the id.
-- **Node ids.** Release firmware offers `node_id` `homelink-<id>` in
-  `device_info`, as a plain Home Link does. A build switch (ESP32
-  `CONFIG_MUSE_GADGET_NODE_ID_PREFIX`, on in bench builds; Linux
-  `MUSEGADGET_GADGET_NODE_ID=1`) makes a gadget's new setup offer
-  `gadget-<id>` instead (the same six lowercase hex digits). The id is
-  stored with K in the setup's commit, so a gadget set up earlier keeps its
-  `homelink-<id>` and keeps working until it is set up again; with the
-  switch on, the next `provision_v2` that commits, a re-provisioning
-  included, gives it `gadget-<id>`. A stored id is never renamed. Apps pass
-  the id through. A credentials-only gadget
-  registers no node. `device_info.model` stays `"hatch_link"`, Link
-  setup's literal.
+- **Node ids.** Every gadget built with this SDK (ESP32, Zephyr, the
+  portable setup library and the Linux client) offers `node_id`
+  `gadget-<id>` in `device_info` (six lowercase hex digits from its
+  address). Only firmware Muse ships for its own Home Link products, whose
+  devices hold the Home Link device token, offers `homelink-<id>`
+  (`esp32/docs/product-integration.md`). The id is stored with the setup's
+  credentials (with K in the commit; the portable setup library leaves
+  storing to the board) and is the one in use until the device is set up
+  again: a gadget set up earlier with `homelink-<id>` keeps it, and its next
+  `provision_v2` that commits, a re-provisioning included, gives it
+  `gadget-<id>`. A stored id is never renamed. Credentials from a setup that
+  stored no id (firmware before ids were stored) were issued for
+  `homelink-<id>` and are never used under another id: ESP32 firmware clears
+  them at boot (Home Link firmware, whose id they are, keeps them) and the
+  Linux client refuses them, and the device is set up again. Apps pass the id through. A credentials-only gadget registers no
+  node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new
   connection or the one the app already has (the app finds it by its

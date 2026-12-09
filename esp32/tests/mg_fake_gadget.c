@@ -147,7 +147,7 @@ static bool f_creds(void *ctx, mg_session_creds_t *c)
     (void)ctx;
     if (!s_have_k) return false;
     memset(c, 0, sizeof(*c));
-    strcpy(c->node_id, "homelink-a7f5b4");
+    strcpy(c->node_id, "gadget-a7f5b4");
     strcpy(c->access_token, "bench-access-0123");
     strcpy(c->refresh_token, "bench-refresh-0123");
     return true;

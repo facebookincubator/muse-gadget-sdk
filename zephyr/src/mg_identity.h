@@ -43,20 +43,14 @@ const char *mg_identity_name(void);
  * its declaration never takes it for the gadget (mgcommands.h, Recovery mode;
  * as the ESP32's SAFE). */
 const char *mg_identity_safe_name(void);
-/* The node id the gadget is now: the one stored with its setup (the offered
- * form, or homelink- for a setup from before the gadget- form), the offered one when
- * not set up. The pointer stays the same; the store refreshes the text when
- * a setup commits, loads or is erased. */
+/* The node id the gadget is now: the one stored with its setup (gadget-, or
+ * homelink- for a setup that offered that form), the offered one when not set
+ * up. The pointer stays the same; the store refreshes the text when a setup
+ * commits, loads or is erased. */
 const char *mg_identity_node_id(void);
-/* The node id a new setup offers and derives K with: gadget-1a2b3c with
- * CONFIG_MG_NODE_ID_GADGET, else homelink-1a2b3c. */
+/* The node id a new setup offers and derives K with: gadget-1a2b3c. */
 const char *mg_identity_offer_node_id(void);
-bool mg_identity_offer_gadget(void);
-/* The older id from the same address: homelink-1a2b3c. */
-const char *mg_identity_legacy_node_id(void);
 void mg_identity_node_refresh(void);
-/* Tests: which form a new setup offers (CONFIG_MG_NODE_ID_GADGET at boot). */
-void mg_identity_set_offer_gadget(bool on);
 const char *mg_identity_mac(void);
 const char *mg_identity_device_id(void);
 

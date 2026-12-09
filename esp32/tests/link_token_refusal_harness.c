@@ -198,6 +198,9 @@ static const char *identity_node_id(void) { return "node"; }
 /* The id a new setup offers and stores with its tokens (identity.h). */
 static const char *identity_setup_node_id(void) { return "gadget-node"; }
 static bool identity_refresh_node_id(void) { return false; }
+/* A community build: credentials stored without a node id aren't its (identity.h). */
+static bool s_unstored_usable;   /* a Home Link build (MUSE_NODE_ID_PREFIX "homelink") */
+static bool identity_unstored_id_usable(void) { return s_unstored_usable; }
 static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
@@ -345,6 +348,19 @@ static atomic_bool s_setup_reset_pending;
 static atomic_bool s_unpair_pending;
 static atomic_bool s_token_revoked_reset_pending;
 static atomic_bool s_ota_pending_verify;
+/* The running image's commit (app.c commit_pending_image_on_this_stack(), run by test_setup_ota_round.py): an update
+ * still to be verified, kept unless the commit fails. */
+static bool s_image_pending, s_commit_fails;
+static int s_ota_kept;
+static bool commit_pending_image_on_this_stack(const char *reason) {
+    (void)reason;
+    if (!s_image_pending) return true;
+    if (s_commit_fails) return false;
+    s_ota_kept++;
+    s_image_pending = false;
+    atomic_store(&s_ota_pending_verify, false);
+    return true;
+}
 static int64_t s_bound_vm_retry_at_us = 0;
 static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
@@ -576,6 +592,7 @@ static void paired_device(void) {
     nvs_put("api_url_v2", "https://api.example");
     nvs_put("noise_host", "noise.example");
     nvs_put("username", "user");
+    nvs_put("node_id", "gadget-node");
     nvs_put("setup_complete", "1");
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
@@ -1234,6 +1251,53 @@ static void reboot_handles_each_state(void) {
     CHECK(!strcmp(s_base_url, "https://api.example") && !strcmp(s_noise_host, "noise.example"),
           "legacy pair lost its endpoints");
     expect_pairing_kept("legacy pair");
+
+    // Credentials without a stored node id (set up before ids were stored, for homelink-) aren't this build's: boot
+    // unpairs as an unpair does (the owner's data recorded while the pairing is still there, then its erase, their
+    // passcode, face and bonded phones, and a restart), keeps Wi-Fi and opens pairing.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    reset_counters();
+    boot();
+    CHECK(!s_boot_setup_complete && !s_boot_provisioned && s_windows_opened == 1,
+          "credentials without their node id kept");
+    CHECK(!has("access_token") && !has("setup_complete"), "credentials without their node id kept");
+    expect_wifi_kept("credentials without a node id");
+    CHECK(s_owner_wipes == 1 && s_wipe_asked_paired && s_wifi_copy_forgets == 0, "the owner's data kept");
+    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "the owner's passcode or bonds kept");
+    CHECK(s_restarts == 1 && s_ota_kept == 0 && !atomic_load(&s_unpair_pending), "no restart for the next owner");
+    // An update still to be verified is kept: unpaired, nothing could verify it, and the restart would roll it back.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    reset_counters();
+    atomic_store(&s_ota_pending_verify, true);
+    s_image_pending = true;
+    boot();
+    CHECK(!atomic_load(&s_ota_pending_verify) && !s_image_pending && s_ota_kept == 1 && !s_boot_setup_complete,
+          "unverifiable update rolled back");
+    s_ota_kept = 0;
+    // One that can't be kept leaves the unpair to the next boot: nothing erased, no restart into the old image.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    reset_counters();
+    atomic_store(&s_ota_pending_verify, true);
+    s_image_pending = s_commit_fails = true;
+    boot();
+    CHECK(s_boot_setup_complete && has("access_token") && s_owner_wipes == 0 && s_restarts == 0,
+          "unpaired with an update the restart rolls back");
+    s_image_pending = s_commit_fails = false;
+    atomic_store(&s_ota_pending_verify, false);
+    // A Home Link build keeps them: they were issued for its homelink- id.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    reset_counters();
+    s_unstored_usable = true;
+    boot();
+    s_unstored_usable = false;
+    CHECK(s_boot_setup_complete && s_boot_provisioned && has("access_token")
+          && s_owner_wipes == 0 && s_owner_forgets == 0 && s_restarts == 0,
+          "a Home Link build dropped its credentials");
+    expect_pairing_kept("Home Link credentials without a node id");
 
     // After an unpair: Wi-Fi only. Boot keeps it and opens pairing.
     paired_device();

@@ -20,7 +20,6 @@ import time
 
 import pytest
 
-from musegadget import config
 from musegadget.ble_framing import ChunkAssembler, encode_chunks
 from musegadget.ble_setup import ProvisionFailed, SetupController
 from musegadget.identity import Identity
@@ -29,15 +28,9 @@ from musegadget.pairing import PairingState
 import test_pairing
 from test_pairing import Mobile
 
-# With gadget node ids on, a new pairing offers gadget-000001, so the
-# transcript the app checks carries it: the gadget vector. (Off, the default,
-# it offers homelink-000001: test_device_info_without_gadget_node_ids.)
+# A new pairing offers gadget-000001, so the transcript the app checks carries
+# it: the gadget vector.
 APP = test_pairing.APP_GADGET
-
-
-@pytest.fixture(autouse=True)
-def gadget_node_ids(monkeypatch):
-    monkeypatch.setenv(config.GADGET_NODE_ID_ENV, "1")
 
 
 def hello(**overrides) -> dict:
@@ -360,11 +353,3 @@ def test_provision_refusal_without_session_keys_does_not_deadlock():
     worker.join(2.0)
     assert not worker.is_alive(), "provision refusal deadlocked on the state lock"
     assert h.pairing.encrypt_status("probe") is None
-
-
-def test_device_info_without_gadget_node_ids(monkeypatch):
-    # The default: no gadget node ids.
-    monkeypatch.delenv(config.GADGET_NODE_ID_ENV)
-    h = Harness()
-    h.send({"action": "get_device_info"})
-    assert h.transport.messages[-1]["node_id"] == test_pairing.APP["node_id"] == "homelink-000001"
