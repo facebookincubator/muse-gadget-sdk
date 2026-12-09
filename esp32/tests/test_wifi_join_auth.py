@@ -126,6 +126,21 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_a_failed_read_leaves_what_the_last_scan_knew(self) -> None:
         self.run_case("short_read_keeps")
 
+    def test_what_an_unheld_record_says_counts(self) -> None:
+        self.run_case("unheld_owe")
+
+    def test_what_a_record_past_the_list_says_counts(self) -> None:
+        self.run_case("past_the_list")
+
+    def test_every_saved_network_keeps_a_record(self) -> None:
+        self.run_case("kept_each")
+
+    def test_a_network_heard_but_not_tracked_is_heard_in_part(self) -> None:
+        self.run_case("untracked")
+
+    def test_a_scan_whose_count_fails_is_no_scan(self) -> None:
+        self.run_case("ap_num_fails")
+
     def test_records_a_scan_did_not_hold_are_no_word_of_wpa3_alone(self) -> None:
         self.run_case("partial")
 
