@@ -70,7 +70,7 @@ static void reset(void) {
 
 static void provision(const char *password, const char *ota_url, const network_proxy_config_t *proxy) {
     on_provision("home", password, "access", "refresh", "user", ota_url, false,
-                 "https://api.example", "https://api-v2.example", "noise.example", proxy, NULL, 7);
+                 "https://api.example", "https://api-v2.example", "noise.example", proxy, NULL, "", 7);
 }
 
 static char g_secured_events[64][48];

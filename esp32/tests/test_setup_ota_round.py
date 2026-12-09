@@ -46,6 +46,7 @@ FUNCTIONS = (
     "static bool commit_pending_image(",
     "static bool store_device_key_binding(",
     "static bool save_setup_endpoints(",
+    "static bool save_setup_vm(",
     "static bool save_setup_wifi(",
     "static void put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",
@@ -339,7 +340,8 @@ static void reset(bool pending) {
 
 static void provision(const char *ota_url, const device_key_binding_t *k) {
     on_provision("home", "pw", "access", "refresh", "user", ota_url, false,
-                 "https://api.example", "https://api-v2.example", "noise.example", NULL, k, 7);
+                 "https://api.example", "https://api-v2.example", "noise.example", NULL, k,
+                 "4e024627-69ec-4c83-a7fa-9ff8b8d73c61", 7);
 }
 
 #define EXPECT(cond, what) do { if (!(cond)) { \
@@ -350,7 +352,7 @@ static void provision(const char *ota_url, const device_key_binding_t *k) {
 static const char *const kCredentials[] = {
     "store_tokens", "set_device_key", "clear_device_key", "commit_image", "connect_vm",
     "setup_complete", "set:api_url", "set:api_url_v2", "set:noise_host", "noise_host_live",
-    "erase:vm_url",
+    "erase:vm_url", "set:setup_vm",
 };
 
 static void expect_ota_round_stores_only_wifi(const char *what) {
@@ -401,6 +403,11 @@ int main(void) {
     EXPECT(find("store_tokens") < find("set:api_url_v2")
            && find("store_tokens") < find("set:noise_host"), "endpoints after the tokens");
     EXPECT(find("set:noise_host") < find("noise_host_live"), "saved host goes live");
+    // The VM setup named goes with them, before the VM step that uses it.
+    EXPECT(find("store_tokens") < find("set:setup_vm"), "setup's VM after the tokens");
+#if !PAIR_THEN_RESTART
+    EXPECT(find("set:setup_vm") < find("connect_vm"), "setup's VM saved before the VM step");
+#endif
 #if PAIR_THEN_RESTART
     EXPECT(find("noise_host_live") < find("restart"), "saved host goes live before the restart");
 #else
@@ -465,6 +472,7 @@ int main(void) {
     EXPECT(has("fail:auth:auth_failed"), "token refusal fails setup");
     EXPECT(!has("set:api_url") && !has("set:api_url_v2") && !has("set:noise_host")
            && !has("api_url_live") && !has("noise_host_live"), "no endpoints without credentials");
+    EXPECT(!has("set:setup_vm"), "no setup VM without credentials");
 
     // An endpoint that cannot be saved fails setup (which wipes the binding and
     // tokens) before any host goes live or the VM is reached.

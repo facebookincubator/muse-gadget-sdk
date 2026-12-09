@@ -1936,6 +1936,14 @@ static config_device_key_state_t device_key_state(void) {
 #endif
 }
 
+// The VM device.set_vm picked (by URL) and the one setup named
+// (save_setup_vm()), for vm_select_unbound(); each "" when there is none.
+static void load_unbound_vm_choice(char *picked_url, size_t url_cap,
+                                   char *setup_vm_id, size_t id_cap) {
+    if (!config_get_str("vm_url", picked_url, url_cap)) picked_url[0] = '\0';
+    if (!config_get_str("setup_vm", setup_vm_id, id_cap)) setup_vm_id[0] = '\0';
+}
+
 // A keyed device connects only to the VM its key is bound to. PRESENT fills
 // bound_vm_id. UNUSABLE means keyed without a usable binding: connect nowhere
 // rather than fall back to the keyless path.
@@ -2030,12 +2038,9 @@ static bool connect_preferred_vm_with_gate_held(uint32_t session_generation) {
             note_bound_vm_unavailable_with_gate_held();
         }
     } else {
-        char preferred[256] = {0};
-        config_get_str("vm_url", preferred, sizeof(preferred));
-        if (preferred[0]) {
-            target = vm_find_by_url(vms, count, preferred);
-        }
-        if (!target) target = vm_find_default(vms, count);
+        char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+        load_unbound_vm_choice(picked_url, sizeof(picked_url), setup_vm_id, sizeof(setup_vm_id));
+        target = vm_select_unbound(vms, count, picked_url, setup_vm_id);
     }
     if (!target) {
         vm_list_free(vms, count);
@@ -2229,6 +2234,15 @@ static bool save_setup_endpoints(const char *api_url, const char *api_url_v2,
     noise_ctrl_set_host(noise_host);
     return true;
 }
+
+// The VM the phone was connected to during setup (provision_v2's
+// preferred_vm_id; "" for none): an unbound device connects to it while
+// fetch_vms lists it (vm_select_unbound()). Saved, or the last setup's
+// erased, beside the endpoints and under the same rule.
+static bool save_setup_vm(const char *preferred_vm_id) {
+    return preferred_vm_id && *preferred_vm_id
+        ? config_set_str("setup_vm", preferred_vm_id) : config_erase_key("setup_vm");
+}
 // Whether the bootloader could still roll the running image back: a Wi-Fi
 // OTA's image awaiting its health check (s_ota_pending_verify), or one otadata
 // still holds PENDING_VERIFY that flag leaves alone (a Bluetooth update SMP
@@ -2364,11 +2378,14 @@ static bool provision_token_only_with_gate_held(const char *access_token,
                                                 const char *api_url_v2,
                                                 const char *noise_host,
                                                 const device_key_binding_t *device_key,
+                                                const char *preferred_vm_id,
                                                 uint32_t session_generation) {
     setup_stage_set("auth");
     if (link_pairing_wifi_mode() != LINK_WIFI_NONE) {
-        // Kept for a device that joins Wi-Fi later, as the Wi-Fi path does.
-        if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
+        // Kept for a device that joins Wi-Fi later, as the Wi-Fi path does,
+        // which also drops the VM device.set_vm picked: this setup's VM wins.
+        if (!save_setup_endpoints(api_url, api_url_v2, noise_host)
+            || !config_erase_key("vm_url") || !save_setup_vm(preferred_vm_id)) {
             setup_fail_for_session("storage", "error_storage", session_generation);
             return false;
         }
@@ -2440,6 +2457,7 @@ static void on_provision(const char *ssid, const char *password,
                          const char *noise_host,
                          const network_proxy_config_t *proxy,
                          const device_key_binding_t *device_key,
+                         const char *preferred_vm_id,
                          uint32_t session_generation) {
     if (session_generation == 0) return;
     // The saved networks before this setup saved its own, until it commits.
@@ -2500,7 +2518,7 @@ static void on_provision(const char *ssid, const char *password,
     (void)ota_force;
     if (provision_token_only_with_gate_held(access_token, refresh_token, username,
                                             api_url, api_url_v2, noise_host, device_key,
-                                            session_generation)) {
+                                            preferred_vm_id, session_generation)) {
         return;   // the gate stays held until the restart
     }
 #else
@@ -2509,7 +2527,7 @@ static void on_provision(const char *ssid, const char *password,
     if (!*ssid && link_pairing_wifi_mode() != LINK_WIFI_REQUIRED) {
         if (provision_token_only_with_gate_held(access_token, refresh_token, username,
                                                 api_url, api_url_v2, noise_host, device_key,
-                                                session_generation)) {
+                                                preferred_vm_id, session_generation)) {
             return;   // the gate stays held until the restart
         }
         goto done;
@@ -2602,7 +2620,9 @@ static void on_provision(const char *ssid, const char *password,
     }
     // Endpoints only with this setup's stored credentials (see
     // save_setup_endpoints); the binding and tokens are already in NVS.
-    if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
+    // The VM setup named goes with them, before the VM step uses it.
+    if (!save_setup_endpoints(api_url, api_url_v2, noise_host)
+        || !save_setup_vm(preferred_vm_id)) {
         setup_fail_for_session("storage", "error_storage", session_generation);
         goto done;
     }
@@ -3302,6 +3322,7 @@ static void reset_default_vm_with_gate_held(void) {
     muse_apps_vm_changed();
 #endif
     config_erase_key("vm_url");
+    config_erase_key("setup_vm");   // back to the account's default VM
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
@@ -3432,8 +3453,9 @@ static cJSON *list_vms_with_gate_held(void) {
         return command_error("fetch_failed", "failed to fetch VMs");
     }
 
-    char current_url[256] = {0};
-    config_get_str("vm_url", current_url, sizeof(current_url));
+    char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    load_unbound_vm_choice(picked_url, sizeof(picked_url), setup_vm_id, sizeof(setup_vm_id));
+    const vm_info_t *unbound = vm_select_unbound(vms, count, picked_url, setup_vm_id);
     char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
     config_device_key_state_t binding =
         load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
@@ -3444,10 +3466,7 @@ static cJSON *list_vms_with_gate_held(void) {
         cJSON_AddStringToObject(item, "vm_url", vms[i].vm_url ? vms[i].vm_url : "");
         cJSON_AddStringToObject(item, "vm_name", vms[i].vm_name ? vms[i].vm_name : "");
         cJSON_AddBoolToObject(item, "is_default", vms[i].is_default);
-        bool is_current = current_url[0]
-                          ? (vms[i].vm_url
-                             && strcmp(current_url, vms[i].vm_url) == 0)
-                          : vms[i].is_default;
+        bool is_current = &vms[i] == unbound;
         if (binding != CONFIG_DEVICE_KEY_ABSENT) {
             is_current = vm_entry_has_id(&vms[i], bound_vm_id);
         }
@@ -4667,12 +4686,13 @@ static void hatch_vm_task(void *arg) {
                 if (req->want_vm && req->want_vm[0]) {
                     target = find_vm_by_id(vms, count, req->want_vm);
                 }
-                char preferred[256] = {0};
-                if (!target && config_get_str("vm_url", preferred, sizeof(preferred))
-                    && preferred[0]) {
-                    target = vm_find_by_url(vms, count, preferred);
+                if (!target) {
+                    // The VM Link connects to (connect_preferred_vm_with_gate_held()).
+                    char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+                    load_unbound_vm_choice(picked_url, sizeof(picked_url),
+                                           setup_vm_id, sizeof(setup_vm_id));
+                    target = vm_select_unbound(vms, count, picked_url, setup_vm_id);
                 }
-                if (!target) target = vm_find_default(vms, count);
             }
             const char *token = NULL;
             // The host with the token, under the gate that provisioning holds
