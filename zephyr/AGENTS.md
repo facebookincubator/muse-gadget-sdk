@@ -918,7 +918,13 @@ supersedes.
   `invalid_value`, its credit back and its counter used, so a clear or
   credentials_update plaintext relabeled as data fails as data; from a
   sealed clear's erase on, data and credentials_update are refused (credit
-  back, no counter, nothing stored), so the clear's [1] still means erased.
+  back, no counter, nothing stored), so the clear's [1] still means erased,
+  and nothing reopens the session: a state open, wake and any other
+  sub-command but hello, credit, data, abort and a state that closes
+  (which ends the message part way out ahead of the answer) get
+  `invalid_value`, an open_request [1] not yet out is dropped (a [0] goes
+  first) and none is asked (the vectors' "a state open while a sealed
+  clear's answer waits").
   A credentials_update's plaintext starts with `{` (no whitespace before the
   object). A token proof `clear` (any setup erase) or a
   new challenge ends the session at once: nothing it queued goes out.
@@ -1959,10 +1965,11 @@ recovery:
   shows `audio 0`, and the capture doesn't move the link (no "mic" activity).
   - **A talk press in the connect burst** (the client's link is up but it
     isn't proven, or not ready: subscribed, request_status, push-to-talk on)
-    is a held live turn: SBC 16 kHz (the clip format,
-    announced by its own change_data_type at go-live whatever audio_codec
-    says), its button_down, audio and button_up held, live with everything
-    held once the client is proven and ready; not within 3 s of the press
+    is a held live turn: SBC 16 kHz (the default clip format, an SBC clip
+    with `CONFIG_MG_CLIP_LC3_16KBPS` too; announced by its own
+    change_data_type at go-live whatever audio_codec says), its
+    button_down, audio and button_up held, live with everything held once
+    the client is proven and ready; not within 3 s of the press
     (`MG_AUDIO_HELD_TURN_MS`), or the link drops, the held audio opens an
     offline clip (back-dated to the press) and the turn goes on into it (or
     is saved whole, for a turn already over); with no queue it stays held
@@ -2251,7 +2258,8 @@ complete`/`half-written setup` and `not set up` lines tell what boot found).
 
 `tests/host` runs anywhere with a C and a C++ compiler and mbedTLS (Homebrew
 `mbedtls`, Debian `libmbedtls-dev`; found with `pkg-config mbedcrypto`, or
-set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan:
+set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan
+(`HOST_SANITIZERS`, as in `esp32/tests`; empty on a host without their runtimes):
 
 ```sh
 python3 tests/host/run.py       # -v for the firmware's log lines
@@ -2373,8 +2381,8 @@ Apple silicon included (above).
   re-setup's commit, Forget, a clip being recorded) and at the next boot
   after a power loss before the erase; the typed settings list with and without a
   vibration motor (the `slot1` configuration has none, like the XIAO), the
-  mic high-pass's primed start, the throughput test (packet format, gaps,
-  refusals), and the token proof through the engine with Zephyr's PSA Crypto
+  mic high-pass's primed start, the throughput test (refusals, a short
+  packet), and the token proof through the engine with Zephyr's PSA Crypto
   and ZMS (every vector frame by frame, clear, the commands that need it,
   set_unix_time storing only when proven, output ending when the match is
   reset) (`test_proof.c`).

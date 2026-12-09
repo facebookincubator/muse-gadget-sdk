@@ -17,8 +17,11 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 EINK = ROOT / "components/muse/eink"
@@ -52,13 +55,10 @@ class MuseEinkTest(unittest.TestCase):
         for name, content in parts.items():
             (out / name).write_text(content)
         cxx = shlex.split(os.environ.get("CXX", "c++"))
-        sanitizer = os.environ.get("MUSE_EINK_SANITIZERS", "address,undefined")
-        if sanitizer not in ("address,undefined", "thread"):
-            raise AssertionError("Use address,undefined or thread; sanitizer checks must remain enabled")
         cls.binary = out / "muse_eink"
         compiled = subprocess.run(
             [*cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pthread", "-g",
-             "-fno-omit-frame-pointer", f"-fsanitize={sanitizer}", "-fno-sanitize-recover=all",
+             *sanitizer_flags("-fno-sanitize-recover=all"),
              "-I", str(out), "-I", str(EINK),
              str(ROOT / "tests/muse_eink_harness.cpp"), "-o", str(cls.binary)],
             capture_output=True, text=True, timeout=120,

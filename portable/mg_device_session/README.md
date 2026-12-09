@@ -133,13 +133,18 @@ the next one `invalid_value`, a wrong tag `invalid_value` (its counter unused), 
 `invalid_value` (its counter used); none erases anything. Taken, the port's `clear()` erases the tokens, K and the
 setup markers at once; only the answer waits for what goes out before it (a sealed `credentials_saved`, a data
 message part-way): then the device answers a sealed `[1]` (`[0]` if the erase failed; sub-command clear) on its
-next counter, sealed with the session's kept keys, and the session ends; other writes meanwhile get
-`invalid_value`. Credentials not started yet never go out and their counter is never used: the answer is sealed on device counter 0. Two cases erase only
+next counter, sealed with the session's kept keys, and the session ends; meanwhile nothing reopens it: a state open,
+wake and every other write but hello, credit, abort, data (refused, its bytes back) and a state that closes (it ends
+the data message part-way) get `invalid_value`, and no `open_request [1]` goes (an owed `[0]` goes first). A device
+message not yet started never goes out and its counter is never used: credentials not started (the answer is sealed
+on device counter 0), or the port's message whose first fragment the stack refused (its reserved counter is the
+answer's). Two cases erase only
 when the answer's turn comes: behind credentials part way out (they are read from the stored pair), and in every case without `MGDS_KEEP_KEYS` (the keys come from K, and a message
 part-way is sealed under them). A port whose erase runs elsewhere (a flash erase off this context) returns
 `MGDS_CLEAR_PENDING` from `clear()` and calls `mgds_clear_done(t, erased)` when it ends: once what went out before
 the clear is out the session holds until then (every session frame `invalid_value`, no data out), then the answer
-reports the real result. `mgds_clear_done()` carries no handle (it completes whichever clear is pending now), so
+reports the real result; `mgds_clear_owed(t)` is true from the clear until its answer is out (a board's restart
+waits for it). `mgds_clear_done()` carries no handle (it completes whichever clear is pending now), so
 such a port runs one erase at a time, bound to its session: after `mgds_reset()` an erase still running belongs to
 no session and isn't reported, a newer `clear()` waits for it, and so does a setup commit (the old erase would wipe
 the new pair). At its turn both answers are sealed (without `MGDS_KEEP_KEYS`, before the erase), the
@@ -460,8 +465,8 @@ answered within 1 s gets busy and doesn't spend the proof; a commit waits
 30 s); no storage, storage taken back mid-message;
 a failed commit; back-pressure, abort on a reset part-way, a lost link; an
 update held while the credentials still go out; an unsafe or oversized
-stored token refused before any byte. Five builds: the default,
-`MGDS_SEALED_DATA=0`, `MGSEAL_EXT_SHA=1`, `MGDS_TX_CTR_U8=1` with
+stored token refused before any byte. Four builds: the default,
+`MGDS_SEALED_DATA=0`, `MGDS_TX_CTR_U8=1` with
 `MGSEAL_EXT_SHA=1`, and `MGDS_STATS=0` with a 20-byte fragment buffer; then `MGDS_KEEP_KEYS=0` with `MGDS_TAG_LEND=1` (the whole
 suite, plus the lend's return on every way a message ends and a refused lend
 as `busy` with its counter unused), and `MGDS_END_ON_BAD_TAG=1` (a bad data or
@@ -487,8 +492,8 @@ update. Layer 1 also replays every sealed message of `sealed_data` and
 refused), and every sealed answer of `sealed_credentials_saved` against
 `mgseal_saved_plaintext()`.
 
-With `MGDS_DATA=1` (five more builds: the default, `MGDS_KEEP_KEYS=0` with
-`MGDS_TAG_LEND=1`, `MGSEAL_EXT_SHA=1`, `MGDS_STATS=0` with a 20-byte fragment
+With `MGDS_DATA=1` (four more builds: the default, `MGDS_KEEP_KEYS=0` with
+`MGDS_TAG_LEND=1`, `MGDS_STATS=0` with a 20-byte fragment
 buffer, and `MGDS_END_ON_BAD_TAG=1` for its own class) the whole suite runs
 again, plus: every write of every exchange of `mg-session-v1.json` (sealed
 data both ways, credit in sealed bytes) through

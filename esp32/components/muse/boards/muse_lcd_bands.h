@@ -72,6 +72,13 @@ void muse_lcd_bands_run(void (*fn)(void *arg), void *arg);
 void muse_lcd_bands_set_te(int gpio);
 
 /*
+ * The scan's phase against TE as measured on the board's glass, before muse_lcd_bands_set_te: the scan starts
+ * lead_us before TE's falling edge, and every band LVGL sends starts behind the scan at its own first row. `glass`
+ * names it in the boot log. Not called: the scan taken to start at the edge, bands held clear as before.
+ */
+void muse_lcd_bands_set_te_phase(int lead_us, const char *glass);
+
+/*
  * Draws the rectangle (x1, y1)-(x2, y2) (end exclusive) without LVGL, in
  * pieces of `rows` rows (even; fewer if a piece wouldn't fit chunk_bytes):
  * fill(dst, stride, row, rows, arg) writes rows [row, row + rows) of the

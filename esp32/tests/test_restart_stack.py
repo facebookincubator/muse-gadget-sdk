@@ -23,8 +23,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = (ROOT / "main", ROOT / "components", ROOT / "components_mosaico")
@@ -91,7 +94,8 @@ HARNESS = r'''
 #include <stdio.h>
 #include <string.h>
 #include "token_fp.h"
-typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP } muse_restart_why_t;
+typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP,
+               MUSE_RESTART_LINK_STALL } muse_restart_why_t;
 /* The restart task, and muse_restart() on the caller's stack (noreturn: back to the scenario). */
 static bool task_starts = true;
 static int tasks, task_why = -1, task_core = 99, restarts, restart_why = -1;
@@ -135,6 +139,8 @@ static esp_timer_handle_t s_restart_timer;
 static volatile int s_restart_why;
 static volatile bool s_restart_on_disc, s_restart_closing;
 static void restart_fire(void *arg);
+static volatile bool s_stall_fire;   /* the link-stall restart's last check, on the worker */
+static void kick(void) {}
 /* sdk_token_console.c's command */
 static uint32_t delayed_ms;
 #define pdMS_TO_TICKS(ms) (ms)
@@ -263,7 +269,7 @@ class RestartStack(unittest.TestCase):
         assert disc, "mg_ble.c's disconnect event"
         sources = "\n".join([
             function(restart, "muse_restart_soon_after"), function(restart, "muse_restart_soon"),
-            function(ble, "restart_after"), function(ble, "restart_fire"),
+            function(ble, "restart_timer_ready"), function(ble, "restart_after"), function(ble, "restart_fire"),
             function((ROOT / "main/ble_server.c").read_text(), "safeid_back"),
             function((ROOT / "components/muse/muse_f2.c").read_text(), "restart_now"),
             re.search(r'^#define COMMAND "[^"]*"$', (ROOT / "main/sdk_token_console.c").read_text(), re.M).group(),
@@ -274,7 +280,7 @@ class RestartStack(unittest.TestCase):
         (stage / "restart.c").write_text(HARNESS + sources + MAIN.replace("@DISCONNECT@", disc.group(1)))
         cls.exe = str(stage / "restart")
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                        "-Wno-unused-function", "-fsanitize=address,undefined", "-I", str(ROOT / "main"),
+                        "-Wno-unused-function", *sanitizer_flags(), "-I", str(ROOT / "main"),
                         str(stage / "restart.c"), "-o", cls.exe], check=True)
 
     @classmethod
@@ -326,7 +332,7 @@ class RestartStack(unittest.TestCase):
             src, exe = Path(tmp) / "later.c", str(Path(tmp) / "later")
             src.write_text(LATER.replace("@SOURCES@", sources))
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                            "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
+                            *sanitizer_flags(), str(src), "-o", exe], check=True)
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual(out, ["task core=2147483647 stack=4096: restart why=3 after=0",
                                "task core=0 stack=4096: restart why=2 after=300"])
@@ -422,7 +428,7 @@ int main(int argc, char **argv) {
             src, exe = Path(tmp) / "failure.c", str(Path(tmp) / "failure")
             src.write_text(harness.replace("@SOURCES@", sources))
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                            "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
+                            *sanitizer_flags(), str(src), "-o", exe], check=True)
             soon = subprocess.run([exe, "soon"], check=True, capture_output=True, text=True).stdout.splitlines()
             alone = subprocess.run([exe, "no_task"], check=True, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual(soon, ["tasks=1 stack=4096 restarts=0", "pres=1 restarts=1"])

@@ -6,8 +6,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 from test_avatar_context import function
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -178,7 +181,7 @@ class AvatarMatte(unittest.TestCase):
             stage=Path(tmp);(stage/'sdkconfig.h').write_text(defines);(stage/'test.c').write_text(code)
             exe=stage/'test'
             subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O1','-g','-Wall','-Wextra','-Werror',
-                            '-fsanitize=address,undefined','-I',str(stage),'-I',str(MUSE),
+                            *sanitizer_flags(),'-I',str(stage),'-I',str(MUSE),
                             str(stage/'test.c'),*[str(p) for p in sources],'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=30)
 

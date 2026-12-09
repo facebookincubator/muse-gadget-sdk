@@ -1020,13 +1020,14 @@ menu "ESP32 Device SDK"
             locks read protection. No shared software attestation key is used.
 
 config MUSE_GADGET_TEST_BUILD
-    bool "A test build: Muse's phone setup service takes Wi-Fi and account writes"
+    bool "A test build: release-only owner and press gates are off"
     default n
     help
-        Off in release builds: Muse's phone setup service (components/muse/muse_ble.c) answers its
-        wifi.* and hatch.* writes with "not in this build", and the Muse app sets Wi-Fi and the
-        account up through Link setup. A test build (MUSE_BENCH=1, devices/sdkconfig.muse-bench)
-        takes them in the setup window (tools/muse/ble_setup.html). The USB console takes them
-        in every build.
+        Off in release builds; on with MUSE_BENCH=1 (devices/sdkconfig.muse-bench). Like
+        MUSE_GADGET_AUTOMATION, it takes injected input for the gadget's press gates (a setup's
+        confirm, the press start_mic waits for), keeps the gadget in setup mode, exempts it from
+        the re-setup dismiss rule, lets owner reads, haptics and the log mirror through without
+        the token proof, allows bench streams, and notifies every factory-test press. Muse's
+        phone setup service (components/muse/muse_ble.c) works the same in every build.
 
 endmenu

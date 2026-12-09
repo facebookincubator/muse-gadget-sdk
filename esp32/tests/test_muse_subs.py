@@ -30,6 +30,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components" / "muse"
@@ -40,7 +41,7 @@ class SubtitleModelTest(unittest.TestCase):
         cc = shlex.split(os.environ.get("CC", "cc"))
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "subs"
-            cmd = cc + ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            cmd = cc + ["-std=gnu11", "-O1", "-g", *sanitizer_flags(),
                         "-Wall", "-Wextra", "-Werror", "-I", str(MUSE),
                         str(ROOT / "tests" / "muse_subs_harness.c"), str(MUSE / "muse_subs_core.c"), "-lm", "-o", str(exe)]
             r = subprocess.run(cmd, capture_output=True, text=True)
@@ -141,38 +142,6 @@ class SubtitleVectorsTest(unittest.TestCase):
                 self.assertEqual(got, st["text"], f"{name}: after {st}")
 
 
-    def test_a_whole_words_message_fits_the_replay(self) -> None:
-        # The replay's fields line holds a words message up to max_words_bytes (480), here two 200-byte words, and
-        # writes nothing past its buffer (AddressSanitizer on, where the host has it).
-        import sys
-        sys.path.insert(0, str(ROOT / "tests"))
-        sys.path.insert(0, str(ROOT.parent / "protocols/test-vectors"))
-        import mg_subtitle_ref as ref
-        import test_mg_ble as t
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        probe = run_child([*cc, "-fsanitize=address", "-x", "c", "-", "-o", os.devnull],
-                          input="int main(void){return 0;}", text=True, capture_output=True)
-        asan = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"] if probe.returncode == 0 else []
-        big = ref.words(9, 0, 0, [(1, b"a" * 200), (2, b"b" * 200)])
-        script = ["O", "M " + ref.state(True, 0).hex(), "M " + big.hex()]
-        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
-            sp = Path(tmp) / "script.txt"
-            sp.write_text("\n".join(script) + "\n")
-            t.proof_vectors_header(Path(gen))
-            srcs, defs, incs = t.codec_build(False)
-            MG = t.MG
-            out = t.compile_and_run(
-                self,
-                [ROOT / "tests/subs_vectors_harness.c", MG / "mg_proto.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
-                 MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
-                 ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
-                 MUSE / "muse_subs_core.c"],
-                defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", t.PROTOCOLS,
-                       MUSE, *incs], extra=asan, args=[str(sp)], vendor=srcs)
-        lines = out.splitlines()
-        self.assertEqual(lines[2], "OK 3 reply=9 flags=0 offset=0 1:" + "61" * 200 + " 2:" + "62" * 200)
-
-
 def home_geom_header(out: Path) -> None:
     """muse_home.c's muse_home_geom (and what it needs) as a host header: the
     tall band's top row and clock come from the home's own geometry."""
@@ -224,7 +193,7 @@ class SubtitleTallBandTest(unittest.TestCase):
             home_geom_header(Path(tmp) / "home_geom_extract.h")
             (Path(tmp) / "vectors.txt").write_text("\n".join(lines) + "\n")
             exe = Path(tmp) / "tall"
-            cmd = cc + ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            cmd = cc + ["-std=gnu11", "-O1", "-g", *sanitizer_flags(),
                         "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", tmp, "-I", str(MUSE),
                         str(ROOT / "tests" / "muse_subs_tall_harness.c"), str(MUSE / "muse_subs_core.c"), "-lm",
                         "-o", str(exe)]

@@ -93,7 +93,8 @@ With several native-USB boards attached, pass the board's USB serial number
 
 ## Pair and use
 
-1. In the Muse app, turn on **Settings > Devices > Developer mode**, tap
+1. In the Muse app, turn on **Allow community devices** (**Settings > Devices >
+   Developer mode**), tap
    **Add Device** and pick the `MuseGadget-XXXXXX` the screen shows.
 2. Press **USR1** to confirm pairing, then choose a 2.4 GHz Wi-Fi network.
 3. Hold **USR1** while you speak and release it to send. The reply appears on

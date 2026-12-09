@@ -24,6 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -109,7 +110,7 @@ class StopWatchPTT(unittest.TestCase):
                            '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                            '-Wno-unused-variable', '-Wno-unused-function',
                            '-ffunction-sections', '-fdata-sections', *LINK_GC,
-                           '-g', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                           '-g', '-O1', *sanitizer_flags(),
                            *NO_PIE, '-include', str(ROOT / 'tests/host_compat.h'),
                            '-I', str(stage),
                            '-I', str(MG / 'include'),   # header-only helpers muse_voice.c takes (mg_loud1s.h)
@@ -173,6 +174,9 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_full_resend_queue_does_not_refuse_a_press(self):
         self.run_case('voice', 215, board=4, realtime=0)
+
+    def test_an_owner_change_drops_the_saved_notes(self):
+        self.run_case('voice', 216, board=4, realtime=0)
 
     def test_reply_ring_advances_without_rewinding_across_messages(self):
         for board, realtime in ((1, 1), (0, 1), (3, 0)):

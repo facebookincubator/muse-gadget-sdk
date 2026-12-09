@@ -47,7 +47,7 @@
 #include "freertos/semphr.h"
 #include "lvgl.h"
 #include "mbedtls/base64.h"
-#include "src/draw/lv_image_decoder_private.h"   /* custom decoder */
+#include "src/image/lv_image_decoder_private.h"  /* custom decoder */
 #include "src/misc/lv_area_private.h"            /* lv_area_intersect, for the ring */
 
 #include "muse_ble.h"
@@ -433,12 +433,15 @@ static bool touch_confirms(void)
 #endif
 }
 
+static atomic_bool s_card_shown;   /* sync_card's last answer, for other tasks (muse_ui_card_shown) */
+
 /* A card that asks for a press or a code is up: the pairing confirm, the update prompt, the re-setup prompt (all on
  * s_pair) or a passcode keypad. Nothing of a Live call's subtitles or its controls draws over one, so no caption
  * can lie over a Confirm (muse_subs_card, muse_call_card). LVGL's task: every frame, and as s_pair changes. */
 static void sync_card(void)
 {
     bool card = (s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) || muse_passcode_ui_covering();
+    atomic_store(&s_card_shown, card);
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_card(card);
     muse_call_card(card);
@@ -2713,8 +2716,11 @@ static void update_control_hints(muse_mode_t mode)
     lv_obj_set_flag(s_pwr_hint, LV_OBJ_FLAG_HIDDEN, settings);
     static int last_mode = -1;
     if ((int)mode != last_mode) {
-        /* Each rim icon in its key's color: yellow talks, blue is the speaker. */
-        set_control_icon(s_ptt_hint, MUSE_ICON_MIC, mode == MUSE_MODE_LISTENING ? 0xffe680 : 0xffd060);
+        /* Each rim icon in its key's color: yellow talks and blue is the speaker, or
+         * the other way round (rim_talk_blue). */
+        bool listening = mode == MUSE_MODE_LISTENING;
+        set_control_icon(s_ptt_hint, MUSE_ICON_MIC, muse_board->rim_talk_blue ? (listening ? 0x64d4ff : 0x80bfff)
+                                                                              : (listening ? 0xffe680 : 0xffd060));
         last_mode = (int)mode;
     }
     static int last_speaker = -1;
@@ -2722,7 +2728,8 @@ static void update_control_hints(muse_mode_t mode)
     if (speaker_on != last_speaker) {
         last_speaker = speaker_on;
         set_control_icon(s_spk_hint, speaker_on ? MUSE_ICON_VOLUME_UP : MUSE_ICON_VOLUME_OFF,
-                         speaker_on ? 0x80bfff : 0x8e2426);   /* muted */
+                         muse_board->rim_talk_blue ? (speaker_on ? 0xffd060 : 0x8b7845)
+                                                   : (speaker_on ? 0x80bfff : 0x8e2426));   /* off: muted */
     }
 }
 
@@ -3033,6 +3040,7 @@ static bool update_sleep(void)
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
         s_dark = true;
+        muse_link_prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
     } else if (!asleep && s_dark) {
         s_dark = false;
         if (s_home) {
@@ -3419,6 +3427,8 @@ static void update_chrome(float now)
     atomic_store(&s_ask_shown, ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
     if (confirm && !upd && !let_go && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) {
         muse_link_prompt_shown();   /* the setup prompt is on show: it arms (a press from now on may confirm it) */
+    } else if (muse_link_state() == MUSE_LINK_CONFIRM) {
+        muse_link_prompt_hidden();  /* up but replaced or covered (the passkey, an update, the video): disarmed */
     }
 
     bool speaker = muse_settings_speaker_on();   /* also set from settings, the phone and serial */
@@ -3819,6 +3829,11 @@ bool muse_ui_update_prompt_shown(void)
     return atomic_load(&s_ask_shown);
 }
 
+bool muse_ui_card_shown(void)
+{
+    return atomic_load(&s_card_shown);
+}
+
 #if LV_USE_SNAPSHOT
 static volatile int s_bench_page = -1;
 void muse_ui_bench_page(bool settings)
@@ -4044,6 +4059,7 @@ static void frame_tick_body(void)
     if (muse_video_tick()) {
         muse_menu_close();
         atomic_store(&s_ask_shown, false);   /* the update card under it isn't on show: its presses don't count */
+        muse_link_prompt_hidden();   /* nor is a setup prompt: disarmed, it arms again once back on show */
         return;   /* video covers everything */
     }
 #endif

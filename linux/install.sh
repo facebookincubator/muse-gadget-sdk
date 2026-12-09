@@ -1186,7 +1186,7 @@ pair() {
     cat <<EOF
 
 Pair with your Muse:
-  1. In the Muse app, turn on Settings > Devices > Developer mode.
+  1. In the Muse app, turn on Allow community devices (Settings > Devices > Developer mode).
   2. Add a device and choose the device named below.
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 

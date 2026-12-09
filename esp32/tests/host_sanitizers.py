@@ -15,16 +15,25 @@
 """Sanitizers for compiled host harnesses.
 
 HOST_SANITIZERS picks them (default address,undefined). Empty builds without
-any, for a host with no sanitizer runtimes.
+any, for a host with no sanitizer runtimes. Every host harness takes its
+sanitizer flags from here (test_host_sanitizers keeps it so); a shell or CMake
+one runs this file, which prints them.
 """
 import os
+import sys
 
 
 def sanitizers() -> str:
     return os.environ.get("HOST_SANITIZERS", "address,undefined")
 
 
-def sanitizer_flags(*extra: str) -> list[str]:
-    """The compile and link flags, with EXTRA (such as -fno-sanitize-recover=all) only when sanitizers are on."""
-    chosen = sanitizers()
+def sanitizer_flags(*extra: str, kinds: str = "") -> list[str]:
+    """The compile and link flags, with EXTRA (such as -fno-sanitize-recover=all) only when sanitizers are on.
+    KINDS (such as thread) replaces HOST_SANITIZERS' choice for a harness that needs its own; an empty
+    HOST_SANITIZERS still builds it without any."""
+    chosen = sanitizers() and (kinds or sanitizers())
     return [f"-fsanitize={chosen}", "-fno-omit-frame-pointer", *extra] if chosen else []
+
+
+if __name__ == "__main__":   # for a shell or CMake harness: the flags, with ARGV's extras, on one line
+    print(" ".join(sanitizer_flags(*sys.argv[1:])))

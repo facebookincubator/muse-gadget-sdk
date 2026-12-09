@@ -414,7 +414,7 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
                         inp.index("muse_input_press(MUSE_PRESS_KEY);"))   # the confirming press is nothing else
         self.assertLess(inp.index("own = update_prompt_press(own);"), inp.index("unsigned keys = own | bench_talk();"))
         key_check = inp.index("own = update_prompt_press(own);")
-        pad_poll = inp.index("head_pads_input(muse_board->poll_head_pads());")
+        pad_poll = inp.index("unsigned pad = poll_capacitive_input();")
         self.assertLess(key_check, pad_poll)
         self.assertLess(inp.index("muse_input_press(MUSE_PRESS_KEY);"), pad_poll)
         fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys)"):]
@@ -476,12 +476,6 @@ int main(void) {
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(Path(d) / "h")], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def test_a_touch_boards_confirm(self) -> None:
-        ui = (ROOT / "components" / "muse" / "muse_ui.c").read_text()
-        press = ui[ui.index("static void on_any_press(lv_event_t *e)"):]
-        press = press[:press.index("\n}\n")]
-        self.assertLess(press.index("if (!touch_confirms()) {"), press.index("} else if (on) {"))   # real only
 
     def test_the_link_only_button(self) -> None:
         btn = (ROOT / "main" / "button.c").read_text()

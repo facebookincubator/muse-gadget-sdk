@@ -23,7 +23,8 @@ idf_component_register(
 # never references it (a build without any updater).
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u muse_board_desc")
 # The device model in the description (muse_image_id.h): SHA-256 of CONFIG_MUSE_DEVICE_MODEL_ID, its first 8 bytes.
-if(CONFIG_MUSE_DEVICE_MODEL_ID)
+# STREQUAL, not the value's truth: an id CMake reads as false ("n", "off", "no", "0") is still a model.
+if(NOT "${CONFIG_MUSE_DEVICE_MODEL_ID}" STREQUAL "")
     string(SHA256 model_sha "${CONFIG_MUSE_DEVICE_MODEL_ID}")
     set(model_bytes "")
     foreach(i RANGE 0 14 2)

@@ -4166,6 +4166,65 @@
       ]
     },
     {
+      "name": "a state open while a sealed clear's answer waits at MTU 247",
+      "mtu": 247,
+      "device": {
+        "task": true
+      },
+      "note": "A taken sealed clear ends the session with its answer, and nothing reopens it: a state open meanwhile is refused invalid_value and the device message part way out goes on, the answer behind it; a state that closes ends that message, so the answer goes at once, and the device asks for no new session though a task is active. The client's window here is 64 bytes, so the registration is still going out when the clear arrives.",
+      "steps": [
+        {
+          "write": "890001000001004000000003",
+          "notify": [
+            "890001004000000010000003",
+            "890607e30000000000000026e59c6cdd66f9a83ba2cf5317f1a4fdd6466dfe61d79bcfc64a68f9ffc813d073584a59c8d1dc3a7378b1b0689db232ed23e8d131e820e6c697e2bb2ed1add12da0b44e337ac8d4b7b11b7140ec5c3ab39fe742def4c4d0c37fe1153aecc57dc4972b0bb5f9f5a34b2a74c2f5ff43d15f6df38517e4adaf2a6b359f929512ca0d516edd3a72e8761207f3a2085da296108184af79517b51e1e820056a721464b57900082fc5646e4c3953c08a4ba7a68a852c110e97febb51400b2584314941d9b474f32bf8e58ab334a78d6f723b44646eca3ea51c96b2b9456e5224fb9f"
+          ],
+          "note": "sealed hello: the client takes 64 KiB messages; the credentials go sealed (device counter 0)"
+        },
+        {
+          "write": "8901020100",
+          "notify": [
+            "8903072f00000000000001dec8884f591aa9dbcf308bd3d733b4f36380549e39d1383a1797de8db56ee822ad74070031b82e248436f1",
+            "890305870200000000000215c21e7c47962f729c53e45e2b"
+          ],
+          "note": "the VM session is open: the device opens /link-control and registers"
+        },
+        {
+          "write": "8903071d00000000000000729037e2e1864c6c57ea947cedd7e259d56494ec06512f4925",
+          "notify": [
+            "89041d000000"
+          ],
+          "note": "the VM accepts the /link-control stream"
+        },
+        {
+          "write": "890c0715000000000000012211a4f6e9dd40be48080a144abe96148c",
+          "notify": [],
+          "note": "the sealed clear (counter 1): erased at once, its answer waiting for the registration"
+        },
+        {
+          "write": "8901020200",
+          "notify": [
+            "1989010300"
+          ],
+          "note": "a state open: invalid_value; the registration stays, nothing registers again"
+        },
+        {
+          "write": "890440000000",
+          "notify": [
+            "890304e479ff63f70730bf7bb41023981bbb76fe331a70b20cd16bb3a6dbc5115206a1599799cc910dbc715a9f198313fd675c86663cbd9235266a4d86f734b03b7099"
+          ],
+          "note": "64 more bytes: the registration goes on"
+        },
+        {
+          "write": "8901000200",
+          "notify": [
+            "890c071500000000000003ea4fcaba94d6351ac3d125f6b091908b04"
+          ],
+          "note": "closed: the registration ends, the sealed [1] at once on device counter 3; no open_request, though a task is active; the session ends"
+        }
+      ]
+    },
+    {
       "name": "a sealed message replayed after a new hello at MTU 247",
       "mtu": 247,
       "device": {},

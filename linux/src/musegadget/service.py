@@ -67,6 +67,21 @@ TOKEN_REFRESH_AGE_S = 3 * 3600
 TOKEN_RETRY_S = 300
 
 
+def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
+    """The VM to connect to: the one setup named, else the default, else the first.
+
+    ``preferred_vm_id`` is the VM the Muse app was connected to during setup
+    (pairing.json), matched against the id a session would connect with
+    (``vm_id``, else ``vm_name``). One that fetch_vms no longer lists (a reset
+    replaced it, say) is passed over for the account's default, as on the ESP32.
+    """
+    if isinstance(preferred_vm_id, str) and preferred_vm_id:
+        for vm in vms:
+            if (vm.get("vm_id") or vm.get("vm_name")) == preferred_vm_id:
+                return vm
+    return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
+
+
 @dataclass
 class Backoff:
     failures: int = 0
@@ -158,7 +173,7 @@ class Service:
                 token_rejected = True
                 continue
             token_rejected = False
-            vm = next((v for v in vms if v["is_default"]), vms[0] if vms else None)
+            vm = select_vm(vms, pairing.get("preferred_vm_id"))
             if vm is None:
                 await self._sleep(backoff.next_delay())
                 continue

@@ -23,6 +23,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_avatar_context import function  # noqa: E402
 from pixel_test_sanitizers import ASAN_OPTIONS  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -307,7 +308,7 @@ class PixelAuthorityRecovery(unittest.TestCase):
             built = subprocess.run([
                 *shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                '-Wno-unused-variable', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-Wno-unused-variable', *sanitizer_flags(),
                 '-I', str(stage), '-I', str(MUSE), '-I', str(ROOT / 'main'),
                 str(stage / 'test.c'), str(ROOT / 'main/avatar_cache.c'), '-o', str(exe),
             ], capture_output=True, text=True)

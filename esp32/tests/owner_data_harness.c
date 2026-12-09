@@ -28,6 +28,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "muse_owner_keys.h"
@@ -47,6 +48,8 @@ static struct part {
     {{ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, 0x11000, SIZE, SECTOR, "nvs"}, {0}, 0},
     {{ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0x1D000, SIZE, SECTOR, "otadata"}, {0}, 0},
     {{ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_PHY, 0x1F000, SIZE, SECTOR, "phy_init"}, {0}, 0},
+    /* A crash dump partition, as the ESP-Mosaico's tables have: found by its type, whatever its label. */
+    {{ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, 0x1E0000, SIZE, SECTOR, "crash"}, {0}, 0},
     {{ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x20000, SIZE, SECTOR, "ota_0"}, {0}, 0},
     {{ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x420000, SIZE, SECTOR, "ota_1"}, {0}, 0},
     {{ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, 0x820000, SIZE, SECTOR, "prod_data"}, {0}, 0},
@@ -56,15 +59,17 @@ static struct part {
     {{ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x4D, 0xE30000, SIZE, SECTOR, "mg_queue"}, {0}, 0},
 };
 #define NPARTS (sizeof(s_parts) / sizeof(s_parts[0]))
-static bool s_table_8mb;               /* partitions_muse_8mb.csv: no apps, files or mg_queue */
+static bool s_table_8mb;               /* partitions_muse_8mb.csv: no apps, files, mg_queue or crash dump */
 static const char *s_fail_label;       /* erasing this partition's second sector fails */
 static bool s_fail_stuck;              /* ... reports success but leaves the bytes */
 static bool s_task_fails;              /* xTaskCreate fails: a power cut before the erase, for the test */
 static const char *s_lookup_fails;     /* looking this partition up fails (no memory for the iterator) */
 static bool s_nvs_fails;               /* NVS writes fail */
 static bool s_erase_fails;             /* NVS erases fail */
-static bool s_apps_mark_fails;         /* the apps' store can't record its mark */
 static bool s_files_mounted;           /* the avatar has "files" mounted */
+static const char *s_unreadable;       /* reading this NVS key fails (it's there, but can't be read) */
+static bool s_listening, s_photo_notes; /* the wake word's microphone and photo notes' camera, live */
+static int s_clock_offset;              /* the clock's live UTC offset, from the owner's phone */
 static unsigned s_tasks, s_apps_forgets, s_queue_forgets, s_weather_forgets;
 static void (*s_on_erase)(const char *label);
 
@@ -77,17 +82,17 @@ static struct part *part(const char *label) {
 }
 
 static bool owner_part(const char *label) {
-    return !strcmp(label, "apps") || !strcmp(label, "files") || !strcmp(label, "mg_queue");
+    return !strcmp(label, "apps") || !strcmp(label, "files") || !strcmp(label, "mg_queue") || !strcmp(label, "crash");
 }
 
 esp_err_t esp_partition_find_first_err(esp_partition_type_t type, esp_partition_subtype_t subtype, const char *label,
                                        const esp_partition_t **partition) {
     *partition = NULL;
-    if (s_lookup_fails && !strcmp(s_lookup_fails, label)) return ESP_ERR_NO_MEM;
+    if (s_lookup_fails && label && !strcmp(s_lookup_fails, label)) return ESP_ERR_NO_MEM;
     for (size_t i = 0; i < NPARTS; i++) {
         const esp_partition_t *p = &s_parts[i].p;
         if (s_table_8mb && owner_part(p->label)) continue;
-        if (p->type == type && p->subtype == subtype && !strcmp(p->label, label)) {
+        if (p->type == type && p->subtype == subtype && (!label || !strcmp(p->label, label))) {
             *partition = p;
             return ESP_OK;
         }
@@ -124,7 +129,7 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t offset, siz
 }
 
 /* NVS: entries, each a namespace, a key and its value; s_room of them fit (fewer: a fuller NVS). */
-#define NVS_SLOTS 16
+#define NVS_SLOTS 24
 static struct entry {
     char ns[16], key[16];
     nvs_type_t type;
@@ -180,6 +185,7 @@ static esp_err_t set(nvs_handle_t h, const char *key, nvs_type_t type, const voi
 }
 
 static esp_err_t get(nvs_handle_t h, const char *key, nvs_type_t type, void *out, size_t *len) {
+    if (s_unreadable && !strcmp(s_unreadable, key)) return ESP_FAIL;
     struct entry *e = find(s_open[h], key);
     if (!e) return ESP_ERR_NVS_NOT_FOUND;
     assert(e->type == type);   /* read back as it was written */
@@ -237,7 +243,36 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, unsigned stack, void
 void vTaskDelete(TaskHandle_t task) { (void)task; }
 void vTaskDelay(int ticks) { assert(ticks > 0); }   /* the rest of the system runs between sectors */
 
-bool muse_apps_forget_all(void) { s_apps_forgets++; return !s_apps_mark_fails; }
+#if CONFIG_MUSE_WASM_APPS
+/* The apps' store as it is (muse_apps_store.c: its mark, the mark's reader and its forget_all, copied into
+ * apps_store_marks.inc by tests/test_owner_data.py), on this NVS. Its task's wipe, which clears the mark once the apps
+ * and files are gone, isn't run here. */
+typedef enum { ST_FORGET = 1 } st_kind_t;
+typedef struct {
+    st_kind_t kind;
+} st_req_t;
+static void *s_q;
+static int xQueueSend(void *q, const void *r, int t) { (void)q; (void)r; (void)t; return pdPASS; }
+static const char *TAG = "muse_apps_store";
+static atomic_uint s_epoch;
+static atomic_bool s_forget, s_unwiped;
+#include "apps_store_marks.inc"
+bool muse_apps_forget_all(bool *no_room) {
+    s_apps_forgets++;
+    return muse_apps_store_forget_all(no_room);
+}
+#endif
+/* app.c's passcode_forget() as it is (app_passcode_forget.inc, copied by tests/test_owner_data.py): what every owner
+ * change runs once the pairing's erase is verified. Its other parts are faked here. */
+static atomic_uint s_setup_gen;
+static unsigned s_face_forgets;
+static inline bool mg_face_forget(const char *why) { (void)why; s_face_forgets++; return true; }
+static inline bool config_erase_key(const char *key) { (void)key; return true; }
+static inline void muse_passcode_forget(const char *why) { (void)why; }   /* the live lock (Muse UI builds) */
+#include "app_passcode_forget.inc"
+void muse_wakeword_set_enabled(bool on) { s_listening = on; }
+void muse_settings_set_photo_notes(bool on) { s_photo_notes = on; }
+void muse_clock_forget_owner(void) { s_clock_offset = 0; }
 bool mg_glue_queue_forget(const char *why) { assert(why); s_queue_forgets++; return true; }
 bool muse_avatar_files_mounted(void) { return s_files_mounted; }
 void wg1200_weather_forget_owner(void) { s_weather_forgets++; }
@@ -259,8 +294,11 @@ static void owned(void) {
     }
     s_fail_label = s_lookup_fails = NULL;
     s_fail_stuck = s_task_fails = s_table_8mb = s_nvs_fails = s_erase_fails = false;
-    s_apps_mark_fails = s_files_mounted = false;
-    s_tasks = s_apps_forgets = s_queue_forgets = s_weather_forgets = 0;
+    s_files_mounted = false;
+    s_unreadable = NULL;
+    s_listening = s_photo_notes = false;
+    s_clock_offset = 0;
+    s_tasks = s_apps_forgets = s_queue_forgets = s_weather_forgets = s_face_forgets = 0;
     s_on_erase = NULL;
 }
 
@@ -290,6 +328,11 @@ static bool apps_marked(void) {
     return e && e->type == NVS_TYPE_U8 && e->value[0];
 }
 
+static bool core_marked(void) {
+    struct entry *e = find(CORE_NS, CORE_KEY);
+    return e && e->type == NVS_TYPE_U8 && e->value[0];
+}
+
 static uint32_t queue_marked(void) {
     struct entry *e = find(QUEUE_NS, QUEUE_KEY);
     uint32_t to = 0;
@@ -302,6 +345,11 @@ static uint32_t queue_marked(void) {
 static void put_str(const char *ns, const char *key, const char *value) {
     nvs_handle_t h;
     assert(nvs_open(ns, NVS_READWRITE, &h) == ESP_OK && nvs_set_str(h, key, value) == ESP_OK);
+}
+
+static void put_u8(const char *ns, const char *key, uint8_t value) {
+    nvs_handle_t h;
+    assert(nvs_open(ns, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, key, value) == ESP_OK);
 }
 
 /* A WG1200 owner's custom card prompt, its station's fix and the day's rain, and a Muse server, VM and token
@@ -317,6 +365,20 @@ static void records(void) {
     put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_HOST, "other.example.com");
     put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_VM, "vm-b");
     put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_TOKEN, "tok-5");
+    /* Their opt-ins: Developer mode, the always-on wake word and photo notes (which a later image would take as the
+     * next owner's), their clock offset and the HID keymap their phone set. */
+    put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_DEVELOPER, 1);
+    put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_WAKEWORD, 1);
+    put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PHOTO_NOTES, 1);
+    put_u8(MUSE_CLOCK_NS, MUSE_CLOCK_KEY_OFFSET, 60);
+    static const uint8_t keymap[8] = {2};
+    assert(nvs_open(HID_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, HID_KEY, keymap, sizeof(keymap)) == ESP_OK);
+}
+
+static bool opt_ins(void) {
+    return find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_DEVELOPER) || find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_WAKEWORD) ||
+           find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PHOTO_NOTES) || find(MUSE_CLOCK_NS, MUSE_CLOCK_KEY_OFFSET) ||
+           find(HID_NS, HID_KEY);
 }
 
 static bool custom_prompt(void) {
@@ -377,9 +439,11 @@ static void a_reset_wipes_every_owner_partition(void) {
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
+    expect_wiped("crash", true);   /* whatever the last owner's tasks held when it panicked */
     assert(s_queue_forgets == (QUEUE_RAW ? 0 : 1));
     others_kept();
-    assert(!apps_marked());   /* gone with them, or never set here (the apps' store keeps its own) */
+    assert(apps_marked() == !APPS_RAW);   /* gone with them, or the apps' store's, cleared by its own wipe */
+    assert(!core_marked());
     assert(queue_marked() == (QUEUE_RAW ? 0 : SIZE));
     /* The avatar's files stay closed to it until the next boot, which comes before a new owner. */
     assert(owner_data_restart_owed() == (bool)FILES_LIVE);
@@ -397,14 +461,15 @@ static void the_last_owners_records_go(void) {
     owned();
     records();
     put_str(WG1200_NS, "region", "1");   /* the station's radio region: the hardware's, not the owner's */
-    assert(custom_prompt() && station_fix() && hand_set_muse());
+    assert(custom_prompt() && station_fix() && hand_set_muse() && opt_ins());
     assert(owner_data_forget("server unpair"));
-    assert(!custom_prompt() && !station_fix() && !hand_set_muse() && !find(WG1200_NS, WG1200_KEY_DAILY));
+    assert(!custom_prompt() && !station_fix() && !hand_set_muse() && !opt_ins() && !find(WG1200_NS, WG1200_KEY_DAILY));
     assert(find(WG1200_NS, "region"));
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     assert(s_weather_forgets == 1);   /* and the weather task's own copies */
 #endif
-    printf("the last owner's records go: card prompt, station fix, rain, hand-set Muse server, VM and token\n");
+    printf("the last owner's records go: card prompt, station fix, rain, hand-set Muse server, VM and token, "
+           "opt-ins, clock offset, HID keymap\n");
 }
 
 /* One NVS won't erase stops the reset, as an unrecorded mark does. */
@@ -446,13 +511,25 @@ static void a_fix_off_the_globe_is_never_kept(void) {
 }
 
 #if CONFIG_MUSE_WASM_APPS
+/* The apps' store's mark out of room says so, as the others do: the caller makes room and asks again. On a table
+ * without the raw-wiped partitions (an 8 MB one) it is the only mark. */
+static void an_apps_store_out_of_room_asks_for_it(void) {
+    owned();
+    s_table_8mb = true;
+    s_room = used();
+    assert(!owner_data_forget("BLE unpair") && owner_data_short_of_room());
+    s_room = NVS_SLOTS;   /* the pairing's entries gone */
+    assert(owner_data_forget("BLE unpair") && !owner_data_short_of_room());
+    printf("an apps store out of room asks for it\n");
+}
+
 /* The apps' store's own mark, unrecorded, stops the reset too; its wipe still starts. */
 static void an_unrecorded_apps_mark_stops_the_reset(void) {
     owned();
-    s_apps_mark_fails = true;
+    s_nvs_fails = true;
     assert(!owner_data_forget("BLE unpair") && !owner_data_short_of_room());
     assert(s_apps_forgets == 1);
-    s_apps_mark_fails = false;
+    s_nvs_fails = false;
     printf("an unrecorded apps mark stops the reset\n");
 }
 #endif
@@ -504,7 +581,7 @@ static void a_failed_erase_keeps_its_mark_for_the_next_boot(bool stuck) {
     others_kept();
     s_fail_label = NULL;
     owner_data_resume();
-    assert(blank(label) && !apps_marked() && queue_marked() == (QUEUE_RAW ? 0 : SIZE));
+    assert(blank(label) && apps_marked() == !APPS_RAW && queue_marked() == (QUEUE_RAW ? 0 : SIZE));
 #if APPS_RAW
     assert(blank("files"));
 #endif
@@ -518,15 +595,18 @@ static void a_power_cut_before_the_erase_is_finished_at_boot(void) {
     owner_data_forget("server unpair");
     assert(kept("apps") && kept("files") && kept("mg_queue"));
     /* What the next image reads, whichever it is: the apps' store's and the offline queue's marks. */
-    assert(apps_marked() == (bool)APPS_RAW);
+    assert(apps_marked());   /* the raw wipe's, or the apps' store's own */
     assert(queue_marked() == SIZE);
+    assert(kept("crash") && core_marked());
     s_task_fails = false;
     owner_data_resume();
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
+    expect_wiped("crash", true);
+    assert(!core_marked());
     /* With BLE audio the queue resumes its own wipe when it mounts: its mark stays for it. */
-    assert(!apps_marked() && queue_marked() == (QUEUE_RAW ? 0 : SIZE));
+    assert(apps_marked() == !APPS_RAW && queue_marked() == (QUEUE_RAW ? 0 : SIZE));
     others_kept();
     printf("a wipe a power cut stopped is finished at boot\n");
 }
@@ -558,7 +638,7 @@ static void a_table_without_them_has_nothing_to_wipe(void) {
     s_table_8mb = true;
     assert(owner_data_forget("BLE unpair"));
     owner_data_resume();
-    assert(s_tasks == 0 && !apps_marked() && !queue_marked() && s_queue_forgets == 0);
+    assert(s_tasks == 0 && apps_marked() == !APPS_RAW && !queue_marked() && s_queue_forgets == 0);
     for (size_t i = 0; i < NPARTS; i++) assert(s_parts[i].erases == 0);
     printf("an 8 MB table: nothing to wipe\n");
 }
@@ -574,7 +654,7 @@ static void a_failed_lookup_is_not_an_absent_partition(void) {
     owner_data_resume();
     expect_wiped("apps", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
-    assert(!apps_marked());
+    assert(apps_marked() == !APPS_RAW);
     others_kept();
     printf("a failed lookup keeps the mark until a boot can wipe\n");
 }
@@ -587,9 +667,104 @@ static void an_unrecorded_wipe_says_so(void) {
     s_nvs_fails = false;
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
+    expect_wiped("crash", true);
     others_kept();
     printf("an unrecorded wipe is reported\n");
 }
+
+/* A mark that's there but can't be read is a wipe owed: a boot never shows the last owner's things, or keeps their
+ * crash dump, for a read that failed. Only NVS saying there's none is none. */
+static void an_unreadable_mark_is_a_wipe_owed(void) {
+    static const struct {
+        const char *ns, *key, *label;
+        bool raw;
+    } marks[] = {
+        {CORE_NS, CORE_KEY, "crash", true},
+        {STORE_NS, STORE_KEY, "apps", APPS_RAW},    /* else the apps' store reads it (below) */
+        {QUEUE_NS, QUEUE_KEY, "mg_queue", QUEUE_RAW},   /* else the offline queue reads it */
+    };
+    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+        if (!marks[i].raw) continue;
+        owned();
+        put_u8(marks[i].ns, marks[i].key, 0);   /* there, but reading it fails */
+        s_unreadable = marks[i].key;
+        owner_data_resume();
+        s_unreadable = NULL;
+        assert(blank(marks[i].label));
+        others_kept();
+    }
+    printf("an unreadable mark is a wipe owed\n");
+}
+
+/* The passcode lock stays through the wipe that goes before the pairing's erase (a reset that then fails keeps it),
+ * and goes, read back, once that erase is verified: whichever image wrote it. */
+static void the_lock_goes_only_after_the_pairing(void) {
+    owned();
+    static const uint8_t lock[40] = {1};
+    nvs_handle_t h;
+    assert(nvs_open(MUSE_SETTINGS_NS, NVS_READWRITE, &h) == ESP_OK &&
+           nvs_set_blob(h, MUSE_SETTINGS_KEY_PASSCODE, lock, sizeof(lock)) == ESP_OK &&
+           nvs_set_u8(h, MUSE_SETTINGS_KEY_PASSCODE_SET, 1) == ESP_OK);
+    assert(owner_data_forget("BLE unpair") && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
+    s_erase_fails = true;   /* one that won't erase says so */
+    assert(!owner_data_forget_lock() && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
+    s_erase_fails = false;
+    /* The marker goes with it: left alone it would boot the next owner locked (muse_passcode_esp.c). */
+    assert(owner_data_forget_lock() && !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE) &&
+           !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE_SET));
+    printf("the passcode goes once the pairing has\n");
+}
+
+/* app.c's own erase at those moments (passcode_forget()) takes the record too, on an image without the Muse UI that
+ * set it: a later UI image would lock the next owner out with it. */
+static void an_owner_change_erases_the_passcode(void) {
+    owned();
+    static const uint8_t lock[40] = {1};
+    nvs_handle_t h;
+    assert(nvs_open(MUSE_SETTINGS_NS, NVS_READWRITE, &h) == ESP_OK &&
+           nvs_set_blob(h, MUSE_SETTINGS_KEY_PASSCODE, lock, sizeof(lock)) == ESP_OK);
+    assert(passcode_forget("setup reset") && s_face_forgets == 1);
+    assert(!find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
+    printf("an owner change erases the passcode\n");
+}
+
+/* Muse's own copy of the Wi-Fi network goes with a reset that forgets Wi-Fi, never with an unpair. */
+static void the_wifi_copy_goes_with_forgotten_wifi(void) {
+    owned();
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID, "home");
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS, "secret");
+    assert(owner_data_forget("BLE unpair"));
+    assert(find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID) && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS));
+    assert(owner_data_forget_wifi());
+    assert(!find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID) && !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS));
+    printf("the Wi-Fi copy goes with forgotten Wi-Fi\n");
+}
+
+#if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_PHOTO_NOTES
+/* The always-on wake word stops listening and photo notes stop taking photos at the owner change itself, not at
+ * the next boot; the clock forgets the owner's UTC offset then too. */
+static void the_mic_and_camera_stop_at_once(void) {
+    owned();
+    s_listening = s_photo_notes = true;
+    s_clock_offset = -480;
+    assert(owner_data_forget("BLE unpair"));
+    assert(!s_listening && !s_photo_notes && s_clock_offset == 0);
+    printf("the microphone and camera stop at once\n");
+}
+#endif
+
+#if CONFIG_MUSE_WASM_APPS
+/* The apps' store reads its own mark the same way: one it can't read keeps the last owner's apps and files hidden. */
+static void an_unreadable_store_mark_hides_the_apps(void) {
+    owned();
+    assert(!forget_marked());   /* never written */
+    put_u8(STORE_NS, STORE_KEY, 1);
+    s_unreadable = STORE_KEY;
+    assert(forget_marked());
+    s_unreadable = NULL;
+    printf("an unreadable store mark hides the apps\n");
+}
+#endif
 
 static void a_boot_without_a_mark_erases_nothing(void) {
     owned();
@@ -626,6 +801,7 @@ int main(int argc, char **argv) {
     a_fix_off_the_globe_is_never_kept();
 #if CONFIG_MUSE_WASM_APPS
     an_unrecorded_apps_mark_stops_the_reset();
+    an_apps_store_out_of_room_asks_for_it();
 #endif
 #if APPS_RAW || QUEUE_RAW
     a_failed_erase_keeps_its_mark_for_the_next_boot(false);
@@ -636,6 +812,16 @@ int main(int argc, char **argv) {
     a_table_without_them_has_nothing_to_wipe();
     an_unrecorded_wipe_says_so();
     a_boot_without_a_mark_erases_nothing();
+    an_unreadable_mark_is_a_wipe_owed();
+    the_lock_goes_only_after_the_pairing();
+    an_owner_change_erases_the_passcode();
+    the_wifi_copy_goes_with_forgotten_wifi();
+#if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_PHOTO_NOTES
+    the_mic_and_camera_stop_at_once();
+#endif
+#if CONFIG_MUSE_WASM_APPS
+    an_unreadable_store_mark_hides_the_apps();
+#endif
     printf("ok\n");
     return 0;
 }

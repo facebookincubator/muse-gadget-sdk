@@ -66,12 +66,12 @@ set(GADGET_REQUIRES
     nvs_flash
     network_proxy
     muse_restart
+    log_tee   # the support log's lines (diagnostic_log.c)
     secure_random
     esp_wifi
     esp_event
     esp_netif
     esp_http_client
-    esp_https_ota
     app_update
     bootloader_support   # otadata entries (commit_pending_image)
     esp_app_format

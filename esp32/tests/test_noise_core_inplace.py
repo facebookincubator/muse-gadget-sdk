@@ -18,9 +18,12 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +40,7 @@ class NoiseCoreInPlaceTest(unittest.TestCase):
             built = subprocess.run(
                 [*cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                  "-fno-exceptions", "-fno-rtti",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-DNOISE_BUILDING_TESTS",
                  "-I", str(COMPONENT / "include"),
                  str(ROOT / "tests" / "noise_core_inplace_harness.cpp"),
@@ -60,7 +63,7 @@ class NoiseCoreInPlaceTest(unittest.TestCase):
             built = subprocess.run(
                 [*cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                  "-fno-exceptions", "-fno-rtti",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-DNOISE_BUILDING_TESTS",
                  "-I", str(COMPONENT / "include"),
                  str(ROOT / "tests" / "noise_session_inplace_harness.cpp"),

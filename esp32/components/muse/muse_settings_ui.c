@@ -299,6 +299,7 @@ static lv_obj_t *s_link_status, *s_link_reset_lbl;
 static int64_t s_link_reset_armed_us;
 static int64_t s_sdk_token_bad_us;   /* when an invalid SDK token was entered */
 static int64_t s_host_bad_us;        /* when a server this build refuses was entered */
+static int64_t s_token_bad_us;       /* when a device token the store refused was entered */
 
 /* Bluetooth page. */
 static lv_obj_t *s_ble_sw, *s_ble_status;
@@ -1646,7 +1647,7 @@ static void on_hatch_vm_done(const char *text) { muse_settings_set_hatch_vm(text
 static void on_hatch_token_done(const char *text)
 {
     if (text[0]) {
-        muse_settings_set_hatch_token(text, false);
+        s_token_bad_us = muse_settings_set_hatch_token(text, false) == ESP_OK ? 0 : esp_timer_get_time();
     }
 }
 
@@ -1755,8 +1756,13 @@ static void tick_hatch(void)
     set_text(s_hatch_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
     /* The device token is a credential, so none of it shows. Pairing stores one
      * (muse_link_hatch_linked); one typed in here overrides it. */
-    set_text(s_hatch_token, muse_settings_hatch_token_len() ? "Set here" :
-                            muse_link_hatch_linked() ? "Set" : "Not set");
+    if (s_token_bad_us && esp_timer_get_time() - s_token_bad_us < 5000000) {
+        set_text(s_hatch_token, "Not saved");   /* the store refused it */
+    } else {
+        s_token_bad_us = 0;
+        set_text(s_hatch_token, muse_settings_hatch_token_len() ? "Set here" :
+                                muse_link_hatch_linked() ? "Set" : "Not set");
+    }
     /* None of the SDK token shows (a screenshot ends up in a transcript):
      * whether one is set, its length and the start of its SHA-256 on a second
      * line, as the firmware logs it (main/token_fp.h). Two lines: the value
@@ -1798,11 +1804,7 @@ static void build_ble_page(lv_obj_t *tile)
     /* Reset the Muse app pairing on the device, two taps within 3 s. */
     button(list, "Reset pairing", COLOR_DANGER, on_link_reset, &s_link_reset_lbl);
     button(list, "Forget paired phones", COLOR_DANGER, on_ble_forget, NULL);
-#if CONFIG_MUSE_GADGET_TEST_BUILD
-    note(list, "When on, Muse is visible to phones nearby. Open tools/muse/ble_setup.html in Chrome, connect, and enter the code Muse shows to pair. Once set up, it takes Wi-Fi changes for 10 min after you turn it on.");
-#else
-    note(list, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app.");
-#endif
+    note(list, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app, or open tools/muse/ble_setup.html in Chrome, connect, and enter the code Muse shows to pair. Once set up, it takes Wi-Fi and account changes for 10 min after you turn it on.");
 }
 
 static void tick_ble(void)

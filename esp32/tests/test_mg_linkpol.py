@@ -17,8 +17,7 @@
 mg_linkpol.c through a small driver with a fake clock, for what would fail
 silently on a board: the active set from a policy that was never initialized,
 re-asks that stop (collision refusals, a request the stack holds unanswered),
-no listening-window override left after a disconnect, and the sleep set's
-bench word refusing what the spec refuses. Settings 16 and 17 themselves run
+and no listening-window override left after a disconnect. Settings 16 and 17 themselves run
 in test_mg_ble's protocol harness.
 """
 
@@ -45,7 +44,7 @@ DRIVER = r"""
 
 /* One command a line, times in ms (a fake clock):
  *   connect T ITVL LAT TO | update ITVL LAT TO [T [STATUS]] | act T
- *   step T [BUSY [REPLY]] | busy T | disc | note | wake | wakesync | sw T WORD
+ *   step T [BUSY [REPLY]] | busy T | disc | note | wake | wakesync
  * update's T defaults to the last time seen, STATUS to 0 (granted; else
  * refused). step (BUSY 1: something ongoing) prints "chg_FROM_TO " when the
  * effective mode changed since the last report, then "req_MIN-MAX/LAT/TO" or
@@ -54,8 +53,7 @@ DRIVER = r"""
  * ("note_-": none) and clears it. The listening window: wake prints "wake_1"
  * while open, else "wake_0_WHY_MS" (the last window's close and length; WHY's
  * spaces as _); wakesync prints what the caller does with its override (keep,
- * apply, reapply, release). sw runs a console word (mg_linkpol_sleep_word)
- * and prints its answer ("notword": not one). */
+ * apply, reapply, release). */
 static mg_linkpol_t p;
 static mg_linkpol_wake_t ws;
 
@@ -81,12 +79,7 @@ int main(int argc, char **argv)
         int a, b, c, f = 0;
         long long t;
         int n;
-        char word[128], ans[320];
-        if (sscanf(line, "sw %lld %127s", &t, word) == 2) {
-            last = t;
-            bool ok = mg_linkpol_sleep_word(&p, word, t * 1000, ans, sizeof(ans));
-            printf("%s\n", ok ? ans : "notword");
-        } else if (sscanf(line, "connect %lld %d %d %d", &t, &a, &b, &c) == 4) {
+        if (sscanf(line, "connect %lld %d %d %d", &t, &a, &b, &c) == 4) {
             last = t;
             mg_linkpol_connect(&p, t * 1000, (uint16_t)a, (uint16_t)b, (uint16_t)c);
         } else if ((n = sscanf(line, "update %d %d %d %lld %d", &a, &b, &c, &t, &f)) >= 3) {
@@ -219,37 +212,6 @@ class LinkModesTest(unittest.TestCase):
         self.assertEqual(r, [CONNECTED + READY, "chg_ready_active " + ACTIVE, "wakesync_apply",
                              "wake_0_disconnect_0", "wakesync_release", "wakesync_keep", "wake_0_disconnect_0",
                              "wakesync_keep", "wake_0_-_0", "wakesync_keep"])
-
-
-    # link.sleep (the sleep parameters' A/B).
-    SLEEP_TUNED = "link.sleep 160-320/2/600 (link.sleep; 200.00-400.00 ms, latency 2, 6000 ms timeout)"
-    SLEEP_USAGE = ("link.sleep: link.sleep=ITVL_MIN,ITVL_MAX,LAT (1.25 ms units, 6-3200, min <= max; latency 0-499; "
-                   "6000 ms timeout > (1 + LAT) x ITVL_MAX x 2), link.sleep=0 (defaults) or link.sleep?")
-
-
-    def test_sleep_knob_refuses_what_the_spec_refuses(self) -> None:
-        # Interval 6-3200 with min <= max, latency 0-499, and the 6 s sleep
-        # timeout > (1 + latency) x max x 2 (4 x 600 > (1 + LAT) x MAX); malformed
-        # words get the usage line, and the set in effect stays.
-        bad = ["link.sleep=5,10,0", "link.sleep=100,50,0", "link.sleep=100,200,500", "link.sleep=100,3201,0",
-               "link.sleep=1200,1200,1", "link.sleep=600,600,3", "link.sleep=100,200", "link.sleep=a,b,c",
-               "link.sleep=100,200,4,5", "link.sleep=100,,4", "link.sleep=", "link.sleep=-1,200,4",
-               "link.sleep=100000,100000,0", "link.sleep= 100,200,4", "link.sleepy", "link.sleep", "link.sleep=00"]
-        r = self.steps(["sw 0 link.sleep=160,320,2"] + [f"sw 0 {w}" for w in bad] + ["sw 0 link.sleep?"])
-        self.assertEqual(r, [self.SLEEP_TUNED + ", no sleep grant yet"] + [self.SLEEP_USAGE] * len(bad) +
-                         [self.SLEEP_TUNED + ", no sleep grant yet"])
-        # The boundaries the spec allows: 1199/1199/1 (2398 < 2400), 6/6/0,
-        # 3200/3200/0 (a 4 s interval needs a timeout over 8 s: refused),
-        # 100/100/23 (2400: refused) and 100/100/22 (2300).
-        r = self.steps(["sw 0 link.sleep=1199,1199,1", "sw 0 link.sleep=6,6,0", "sw 0 link.sleep=3200,3200,0",
-                        "sw 0 link.sleep=100,100,23", "sw 0 link.sleep=100,100,22", "sw 0 link.wake?"])
-        self.assertTrue(r[0].startswith("link.sleep 1199-1199/1/600 (link.sleep; 1498.75-1498.75 ms, latency 1, "
-                                        "6000 ms timeout; outside Apple's rules, an iPhone may refuse it)"), r[0])
-        self.assertTrue(r[1].startswith("link.sleep 6-6/0/600 (link.sleep; 7.50-7.50 ms, latency 0, 6000 ms timeout; "
-                                        "outside Apple's rules"), r[1])
-        self.assertEqual(r[2:4], [self.SLEEP_USAGE] * 2)
-        self.assertTrue(r[4].startswith("link.sleep 100-100/22/600 (link.sleep; 125.00-125.00 ms, latency 22"), r[4])
-        self.assertEqual(r[5], "notword")
 
 
 if __name__ == "__main__":

@@ -46,6 +46,8 @@ typedef enum {
     MUSE_RESTART_SETUP,      /* pairing done, setup reset, a new SDK token */
     MUSE_RESTART_SAFE_OFF,   /* out of SAFE mode by the user's key hold (muse_bootguard.h) */
     MUSE_RESTART_SAFE_ON,    /* into SAFE mode by the user's key hold after boot (muse_bootguard.h) */
+    MUSE_RESTART_LINK_STALL, /* the BLE host's ATT path was dead: links whose own GATT request went unanswered
+                              * (mg_link_answer.h). The one marked failure restart (muse_restart() below) */
     MUSE_RESTART_WHY_COUNT,
 } muse_restart_why_t;
 
@@ -125,7 +127,12 @@ const char *muse_restart_why_name(muse_restart_why_t why);
  * failure (a stuck panel, a BLE stack that won't stop) stays unmarked (a plain
  * esp_restart(), or muse_restart_failure_soon() off a small stack), so a loop of
  * them still counts as one. tests/test_restart_stack.py lists where a plain
- * esp_restart() stays. */
+ * esp_restart() stays. The one failure restart that is marked is
+ * MUSE_RESTART_LINK_STALL (mg_ble, a BLE host whose ATT path died): its
+ * marker is how the next boot knows it began with one and carries on its own
+ * backoff (mg_link_answer.h: each such restart in a row doubles the uptime
+ * the next one needs, 20 minutes up to 4 hours), which bounds a loop of them;
+ * like any marked restart it never reads as a watchdog reset on the S31. */
 void muse_restart(muse_restart_why_t why) __attribute__((noreturn));
 /* The stack of a task that may call muse_restart(): the pre step, a log line
  * and esp_restart()'s shutdown handlers (the radios) all run on it. */

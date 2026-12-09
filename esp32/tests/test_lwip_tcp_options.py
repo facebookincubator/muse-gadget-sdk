@@ -28,8 +28,9 @@ connection survives both and still answers the peer. It holds back nothing
 the peer's window governs: a window update alone still releases queued
 output, and a size offered in a SYN is still honoured.
 
-Needs ESP-IDF's lwIP source: IDF_PATH (activating ESP-IDF sets it), or
-LWIP_SOURCE_DIR naming the lwIP project root.
+It runs with the gadget's TCP sizes from sdkconfig.defaults (MSS, send buffer
+and window). Needs ESP-IDF's lwIP source: IDF_PATH (activating ESP-IDF sets
+it), or LWIP_SOURCE_DIR naming the lwIP project root.
 """
 from __future__ import annotations
 
@@ -63,6 +64,20 @@ LWIP_CORE = [
     "core/ipv4/ip4_addr.c",
     "core/ipv4/ip4_frag.c",
 ]
+
+
+def shipped_tcp() -> dict[str, int]:
+    """The base profile's MSS, send buffer and window (sdkconfig.defaults; the MSS is every gadget's, and some
+    boards size the buffers differently)."""
+    text = (ROOT / "sdkconfig.defaults").read_text()
+    sizes = {}
+    for name, key in (("MSS", "CONFIG_LWIP_TCP_MSS"), ("SND_BUF", "CONFIG_LWIP_TCP_SND_BUF_DEFAULT"),
+                      ("WND", "CONFIG_LWIP_TCP_WND_DEFAULT")):
+        m = re.search(rf"^{key}=(\d+)$", text, re.M)
+        if not m:
+            raise AssertionError(f"sdkconfig.defaults sets no {key}")
+        sizes[name] = int(m.group(1))
+    return sizes
 
 
 def lwip_source() -> Path | None:
@@ -99,6 +114,7 @@ class LwipTcpOptionsTest(unittest.TestCase):
         out = Path(cls._temp.name) / "lwip_tcp_options"
         command = [
             cc, "-g", "-O1", "-Wall", "-Wextra", "-Werror",
+            *(f"-DGADGET_TCP_{name}={value}" for name, value in shipped_tcp().items()),
             f"-I{TESTS / 'lwip_host'}",
             f"-I{ROOT / 'main/lwip_hooks'}",
             f"-I{lwip / 'src/include'}",
@@ -120,12 +136,12 @@ class LwipTcpOptionsTest(unittest.TestCase):
     def test_peer_cannot_resize_an_established_connection(self):
         """The crash: a LAN peer shrinks the connection under the queued hello."""
         out = self.run_case("attack")
-        self.assertIn("still up, mss 1200", out)
+        self.assertIn(f"still up, mss {shipped_tcp()['MSS']}", out)
 
     def test_options_split_across_pbufs(self):
         """The same segment, with its options arriving in two pbufs."""
         out = self.run_case("attack-split")
-        self.assertIn("still up, mss 1200", out)
+        self.assertIn(f"still up, mss {shipped_tcp()['MSS']}", out)
 
     def test_peer_cannot_resize_with_a_small_window(self):
         """The same crash without any option: a window below the queued tail."""

@@ -32,6 +32,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_link_unpair_storage_contract import _function_body  # noqa: E402
 import tsan_run
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
@@ -120,7 +121,15 @@ int main(void) {
     mode = LINK_WIFI_REQUIRED;
     provision_v2("{\"ssid\":\"home\",\"password\":\"pw\"," TOKENS EXTRA "}");
     assert(!status[0] && taken() && !strcmp(taken()->ssid, "home") && !strcmp(taken()->ota_url, "https://ota"));
+    assert(!taken()->preferred_vm_id[0]);   /* no VM named */
     assert(!strcmp(taken()->username, "u") && taken()->session_generation == 7);
+    release();
+    /* The VM the phone was connected to: passed on when it is a VM id, else dropped (setup goes on). */
+    provision_v2("{\"ssid\":\"home\",\"password\":\"pw\",\"preferred_vm_id\":\"vm-1\"," TOKENS "}");
+    assert(!status[0] && taken() && !strcmp(taken()->preferred_vm_id, "vm-1"));
+    release();
+    provision_v2("{\"ssid\":\"home\",\"password\":\"pw\",\"preferred_vm_id\":\"vm 1\"," TOKENS "}");
+    assert(!status[0] && taken() && !taken()->preferred_vm_id[0]);
     release();
     /* Setting a set-up gadget up again never takes an image to install: ota_url ignored. */
     set_up = true;
@@ -197,6 +206,7 @@ TOKEN_ONLY = r"""
 #include "link_pairing.h"
 #include "mg_token_proof.h"
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
+#define CONFIG_MUSE_ENABLED 1   /* a first setup forgets what was set by hand (owner_change_forget()) */
 #define TAG "app"
 static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
@@ -316,6 +326,7 @@ static void identity_note_paired_sdk_token(void) { config_set_str("pair_sdk_hint
 static void setup_fail_for_session(const char *stage, const char *status, uint32_t g) {
     (void)stage; assert(g != 0);
 @FAIL_RESTORE@
+    (void)resetup;   /* a failed rollback's owner wipe: test_link_setup_failure_servers.py */
     bool cleared = restored || config_clear_setup();   /* as the app's: setup_wipe_to_clean() */
     char what[64];
     snprintf(what, sizeof(what), "fail:%s", cleared ? status : "error_storage");
@@ -346,23 +357,46 @@ static bool s_owner_wipe_retire;   /* app.c: the mark retires once the cleanup i
 /* A committed owner change's apps, bonds and hand-set Muse server/token (app.c: owner_change_forget()). */
 static int owner_forgets;
 static bool owner_forget_fails, owner_forget_kept_phone;
+/* On an avatar build without apps the owner data wipe closes the files until the next boot (owner_data.h). */
+static bool files_close, restart_owed;
 static bool owner_change_forget(const char *why, bool keep_phone) {
     (void)why;
     owner_forgets++;
     owner_forget_kept_phone = keep_phone;
+    restart_owed = restart_owed || files_close;
     return !owner_forget_fails;
 }
-static void owner_wipe_retire(void) { if (s_owner_wipe_retire) { s_owner_wipe_retire = false; config_erase_key(OWNER_WIPE_KEY); } }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
 static int owner_wipes;
 static bool owner_data_forget(const char *why) { (void)why; owner_wipes++; return true; }
+/* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
+ * then the pairing's erase. */
+static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
+    (void)forget_wifi;
+    return owner_data_forget(why) && erase_pairing();
+}
+/* An owner change that closed the avatar's files until the next boot (owner_data.h): the gadget restarts. */
+static int restarts, restart_events;
+static bool owner_data_restart_owed(void) { return restart_owed; }
+static void restart_after_setup_reset(void) { restarts++; restart_events = nevents; }
+#ifndef pdMS_TO_TICKS
+#define pdMS_TO_TICKS(ms) (ms)
+#endif
+static void vTaskDelay(unsigned ticks) { (void)ticks; }
+/* app.c's own owner_wipe_retire() and its replay flag; the passcode store's save is never pending here. */
+static bool s_owner_wipe_replayed;
+static bool muse_passcode_store_clean(void) { return true; }
+static void owner_wipe_retire(void) {
+@RETIRE@
+}
 
 @COMMIT@
 
-static void provision_token_only_with_gate_held(const char *access_token, const char *refresh_token,
+static bool provision_token_only_with_gate_held(const char *access_token, const char *refresh_token,
                                                 const char *username, const char *api_url,
                                                 const char *api_url_v2, const char *noise_host,
                                                 const device_key_binding_t *device_key,
+                                                const char *preferred_vm_id,
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
@@ -385,6 +419,8 @@ static void reset(void) {
     session_valid = true;
     stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owner_wipes = 0;
     owner_forget_fails = false;
+    files_close = restart_owed = false;
+    restarts = restart_events = 0;
     tokens_held = false;
     s_consumed_session = 0;   /* a fresh boot */
 }
@@ -392,7 +428,7 @@ static void run(void);
 static char k2_hex[65];
 static void run2(void) {
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
 }
 /* Set up with the first token pair; then a second setup on the set-up gadget. */
 static void set_up_first(link_wifi_mode_t m) {
@@ -400,21 +436,22 @@ static void set_up_first(link_wifi_mode_t m) {
     reset();
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && !journal_open);
-    assert(owner_forgets == 0);   /* a first setup changes no owner */
-    stops = setup_changes = fresh = nevents = 0;
+    assert(owner_forgets == 1 && owner_forget_kept_phone);   /* what was set by hand before it goes */
+    stops = setup_changes = fresh = nevents = owner_forgets = 0;
 }
 static void assert_first_setup(const char *when) {
     if (!get("access_token") || strcmp(get("access_token"), "@ACCESS@") || strcmp(get("refresh_token"), "refresh-token")
         || strcmp(get("mg_proof_k"), "@K@") || !get("node_id") || strcmp(get("node_id"), "@NODE@")
         || !config_setup_complete() || !config_wifi_skipped() || journal_open || tokens_held
-        || !get("bound_vm_id") || strcmp(get("bound_vm_id"), "vm-first")) {
+        || !get("bound_vm_id") || strcmp(get("bound_vm_id"), "vm-first")
+        || (mode != LINK_WIFI_NONE && (!get("setup_vm") || strcmp(get("setup_vm"), "vm-setup")))) {
         fprintf(stderr, "%s: the first setup is gone\n", when);
         abort();
     }
 }
 static void run(void) {
     provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
-                                        "https://api", "noise.example", &first_binding, 9);
+                                        "https://api", "noise.example", &first_binding, "vm-setup", 9);
 }
 int main(void) {
     /* Optional Wi-Fi: everything in one commit, auth_ok only after it. */
@@ -430,6 +467,23 @@ int main(void) {
     assert(stops == 1 && setup_changes == 1 && fresh == 1);
     assert(passcode_forgets == 1);   /* a completed setup erases the passcode */
     assert(image_commits == 1 && !strcmp(get("bound_vm_id"), "vm-first"));   /* before the commit, with it */
+    assert(!strcmp(get("setup_vm"), "vm-setup"));   /* the VM the phone was on, with the endpoints */
+    /* A first setup also forgets the Muse server, VM and token set by hand and the other phones' bonds (phone
+     * setup on the unset gadget), the setting-up phone's kept, with no owner-change mark. */
+    assert(owner_forgets == 1 && owner_forget_kept_phone && !get(OWNER_WIPE_KEY));
+    /* An avatar build without apps: the owner change closed the files until the next boot, so the setup restarts
+     * once it's committed and auth_ok is out, the operation gate kept for it (on_provision returns holding it). */
+    reset();
+    files_close = true;
+    assert(provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
+                                               "https://api", "noise.example", &first_binding, "vm-setup", 9));
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    /* Their erase failed: the setup fails and leaves nothing. */
+    reset();
+    owner_forget_fails = true;
+    run();
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && count() == 0 && !stops);
+    assert(!config_setup_complete() && passcode_forgets == 0);
 
     /* No Wi-Fi at all: no endpoints or username. */
     mode = LINK_WIFI_NONE;
@@ -442,7 +496,7 @@ int main(void) {
 
     /* Any write failing: error_storage, nothing left, no auth_ok, advertising stays. */
     const char *failing[] = {"setup_wifi", "refresh_token", "access_token", "auth_token", "mg_proof_k",
-                             "node_id", "setup_complete", "api_url_v2", "username"};
+                             "node_id", "setup_complete", "api_url_v2", "setup_vm", "username"};
     for (size_t i = 0; i < sizeof(failing) / sizeof(failing[0]); i++) {
         mode = LINK_WIFI_OPTIONAL;
         reset();
@@ -517,15 +571,40 @@ int main(void) {
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && owner_forgets == 1);
     assert(get(OWNER_WIPE_KEY) && !strcmp(get(OWNER_WIPE_KEY), "1"));
     owner_forget_fails = false;
+    /* The owner change closed the avatar's files until the next boot: the gadget restarts once auth_ok is out, its
+     * operation gate kept until then (true); without that, it runs on. */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    restart_owed = true;
+    assert(provision_gate(10));
+    assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    set_up_first(LINK_WIFI_OPTIONAL);
+    assert(provision_gate(10));
+    assert(!provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
+    assert(restarts == 0);
+    /* A boot's replay of a cut-short owner change that closed the files: the restart comes once its mark is retired,
+     * never while the cleanup still fails (it would restart in a loop). */
+    reset();
+    restart_owed = s_owner_wipe_replayed = true;
+    config_set_str(OWNER_WIPE_KEY, "1");
+    s_owner_wipe_retire = false;
+    owner_wipe_retire();   /* the cleanup failed: nothing to retire */
+    assert(get(OWNER_WIPE_KEY) && restarts == 0);
+    s_owner_wipe_retire = true;
+    owner_wipe_retire();
+    assert(!get(OWNER_WIPE_KEY) && restarts == 1);
+    s_owner_wipe_replayed = restart_owed = false;
     /* No username this time: the old one doesn't linger. */
     set_up_first(LINK_WIFI_OPTIONAL);
+    config_set_str("vm_url", "wss://picked.example/");   /* device.set_vm's choice */
     run2();
-    assert(!get("username") && !get("api_url_v2"));
+    assert(!get("username") && !get("api_url_v2") && !get("setup_vm"));
+    assert(!get("vm_url"));   /* this setup's VM wins, as on the Wi-Fi path */
 
     /* Any write failing, or the commit point itself: error_storage, and the
      * gadget keeps its first setup, still set up. */
     const char *failing2[] = {"setup_wifi", "refresh_token", "access_token", "auth_token", "mg_proof_k",
-                              "node_id", "setup_complete", "api_url_v2", "pair_sdk_hint"};
+                              "node_id", "setup_complete", "api_url_v2", "vm_url", "setup_vm", "pair_sdk_hint"};
     for (size_t i = 0; i < sizeof(failing2) / sizeof(failing2[0]) + 1; i++) {
         set_up_first(LINK_WIFI_OPTIONAL);
         if (i < sizeof(failing2) / sizeof(failing2[0])) fail_key = failing2[i];
@@ -539,7 +618,7 @@ int main(void) {
         assert(provision_gate(10));
         assert(tokens_held);   /* the old setup's session stores no tokens meanwhile */
         provision_token_only_with_gate_held("second-access", "second-refresh", "", "https://other", "", "",
-                                            &second_binding, 10);
+                                            &second_binding, "", 10);
         fail_key = NULL;
         if (nevents != 1 || strcmp(events[0], "fail:error_storage+committed") != 0 || stops) {
             fprintf(stderr, "re-provisioning, failing %s: %d events (%s), %d stops\n",
@@ -555,7 +634,7 @@ int main(void) {
     set_up_first(LINK_WIFI_NONE);
     session_valid = false;
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed+committed") && !stops);
     assert_first_setup("session gone");
     /* The old setup can't be kept aside: error_storage before anything is written. */
@@ -591,7 +670,7 @@ int main(void) {
     set_up_first(LINK_WIFI_OPTIONAL);
     fail_key = "mg_proof_k";
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     fail_key = NULL;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage+committed"));
     assert_first_setup("failed attempt");
@@ -620,7 +699,7 @@ int main(void) {
     config_set_str("node_id", "homelink-legacy");
     fail_key = "setup_complete";
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     fail_key = NULL;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage+committed"));
     assert(!strcmp(get("node_id"), "homelink-legacy") && !strcmp(get("mg_proof_k"), "@K@"));
@@ -1366,6 +1445,8 @@ class LinkGadgetSetupTest(unittest.TestCase):
             ble, "static const char *optional_str(cJSON *root, const char *key)") + "}\n"
         types += "static bool setup_hosts_allowed(cJSON *root) {" + _function_body(
             ble, "static bool setup_hosts_allowed(cJSON *root)") + "}\n"
+        copy_vm = "static void copy_preferred_vm_id(cJSON *root, char out[DEVICE_KEY_VM_ID_MAX + 1])"
+        types += copy_vm + " {" + _function_body(ble, copy_vm) + "}\n"
         source = PROVISION_V2.replace("@TYPES@", types).replace("@BRANCH@", branch)
         out = self.build_and_run(source, [ROOT / "tests/link_fakes/cJSON.c", ROOT / "main/device_key.c"])
         self.assertIn("PASS provision_v2", out)
@@ -1374,22 +1455,25 @@ class LinkGadgetSetupTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
         commit = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n// The gadget's part of a provisioning commit",
                           "static void stop_setup_ble(")
-        token_only = _function_body(app, "static void provision_token_only_with_gate_held(")
+        token_only = _function_body(app, "static bool provision_token_only_with_gate_held(")
         save_signature = ("static bool save_setup_endpoints(const char *api_url, const char *api_url_v2,\n"
                           "                                 const char *noise_host)")
+        save_vm = "static bool save_setup_vm(const char *preferred_vm_id)"
         endpoints = ("static void vm_api_set_base_url(const char *url) { (void)url; }\n"
                      "static void noise_ctrl_set_host(const char *host) { (void)host; }\n"
-                     + save_signature + " {" + _function_body(app, save_signature) + "}\n")
-        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    bool have_key",
+                     + save_signature + " {" + _function_body(app, save_signature) + "}\n"
+                     + save_vm + " {" + _function_body(app, save_vm) + "}\n")
+        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    config_key_lookup_t key",
                               '    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')
         gate = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // A set-up gadget being set up again",
                         "#if CONFIG_MUSE_GADGET_BLE_STANDALONE\n    // wifi \"none\"")
         fail_restore = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // Setting a set-up gadget up again (its",
                                 "    // The operation gate still belongs")
         basic = VECTORS["vectors"][0]
-        source = (TOKEN_ONLY.replace("static void provision_token_only_with_gate_held(",
-                                     endpoints + "static void provision_token_only_with_gate_held(", 1)
+        source = (TOKEN_ONLY.replace("static bool provision_token_only_with_gate_held(",
+                                     endpoints + "static bool provision_token_only_with_gate_held(", 1)
                   .replace("@COMMIT@", commit).replace("@TOKEN_ONLY@", token_only)
+                  .replace("@RETIRE@", _function_body(app, "static void owner_wipe_retire(void) {"))
                   .replace("@GATE@", gate).replace("@FAIL_RESTORE@", fail_restore)
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
@@ -1545,7 +1629,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         commit = "link_pairing_commit_provisioning(session_generation, commit_setup)"
         auth_ok = 'ble_server_send_pairing_status("auth_ok", session_generation)'
         mark = "s_consumed_session = session_generation;"
-        token_only = _function_body(app, "static void provision_token_only_with_gate_held(")
+        token_only = _function_body(app, "static bool provision_token_only_with_gate_held(")
         provision = _function_body(app, "static void on_provision(")
         wifi_path = provision[provision.index("// A gadget commits before auth_ok"):]
         for name, body in (("token-only", token_only), ("Wi-Fi path", wifi_path)):
@@ -1584,7 +1668,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
                 binary = d / ("harness_nolock" if control else "harness")
                 r = subprocess.run(
                     [*self.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                     *(["-DTOKEN_PAIR_NO_LOCK"] if control else ["-fsanitize=thread"]), "-g", "-O1",
+                     *(["-DTOKEN_PAIR_NO_LOCK"] if control else sanitizer_flags(kinds="thread")), "-g", "-O1",
                      "-I", str(d), "-I", str(ROOT / "tests/link_fakes"),
                      "-I", str(ROOT / "main"), str(ROOT / "tests/link_token_pair_lock_harness.c"),
                      str(ROOT / "main/config_store.c"), str(ROOT / "main/device_key.c"),

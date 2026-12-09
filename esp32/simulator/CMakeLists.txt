@@ -16,6 +16,11 @@ cmake_minimum_required(VERSION 3.24)
 
 project(muse_ui_simulator VERSION 0.1.0 LANGUAGES C)
 
+# LVGL 9.6 deprecates the generic flag calls (lv_obj_add_flag and the rest) in
+# favour of per-flag setters, which the UI hasn't moved to yet: keep those
+# warnings visible without failing -Werror builds until it does.
+add_compile_options(-Wno-error=deprecated-declarations)
+
 if(WIN32 OR NOT UNIX)
     message(FATAL_ERROR "The UI simulator currently supports Linux and macOS")
 endif()
@@ -38,7 +43,7 @@ option(MUSE_SIM_SANITIZERS "Build the simulator with AddressSanitizer and Undefi
 option(MUSE_SIM_WARNINGS_AS_ERRORS "Treat simulator warnings as errors" OFF)
 option(MUSE_SIM_EMOJI "Show emoji in captions, as CONFIG_MUSE_EMOJI does" OFF)
 
-set(MUSE_SIM_LVGL_VERSION "9.5.0")
+set(MUSE_SIM_LVGL_VERSION "9.6.0")
 set(MUSE_SIM_SDL_MIN_VERSION "2.0.18")
 set(MUSE_SIM_SDL_FETCH_VERSION "2.32.10")
 
@@ -94,23 +99,39 @@ if(NOT MUSE_SIM_SDL_TARGET)
     set(MUSE_SIM_SDL_TARGET SDL2::SDL2-static)
 endif()
 
-# The UI depends on LVGL 9.5 private APIs and on the fonts, SDL driver, and
+# The UI depends on LVGL 9.6 private APIs and on the fonts, SDL driver, and
 # renderer settings in this directory's lv_conf.h. Use the pinned source by
 # default so an exact-version system package with a different configuration
 # cannot be selected accidentally. Turning dependency fetching off explicitly
-# opts into a compatible system LVGL build.
+# opts into a compatible system LVGL build: one whose private headers sit
+# beside its public ones in LVGL's own source layout, which LVGL 9.6's install
+# rules (env_support/cmake/install.cmake) do not produce, so an installed 9.6
+# package is refused here rather than failing later on a missing header.
 if(NOT MUSE_SIM_FETCH_DEPS)
     find_package(lvgl ${MUSE_SIM_LVGL_VERSION} EXACT CONFIG QUIET)
-    if(TARGET lvgl::lvgl)
-        set(MUSE_SIM_LVGL_TARGET lvgl::lvgl)
-    elseif(TARGET lvgl)
-        set(MUSE_SIM_LVGL_TARGET lvgl)
-    elseif(PkgConfig_FOUND)
+    # Either way, take it only if its private headers sit where the UI
+    # includes them from (an installed LVGL 9.6 puts them elsewhere).
+    foreach(_lvgl_target lvgl::lvgl lvgl)
+        if(TARGET ${_lvgl_target})
+            get_target_property(_lvgl_includes ${_lvgl_target} INTERFACE_INCLUDE_DIRECTORIES)
+            foreach(_include_dir IN LISTS _lvgl_includes)
+                if(EXISTS "${_include_dir}/src/image/lv_image_decoder_private.h" AND
+                   EXISTS "${_include_dir}/src/misc/lv_area_private.h")
+                    set(MUSE_SIM_LVGL_TARGET ${_lvgl_target})
+                    break()
+                endif()
+            endforeach()
+        endif()
+        if(MUSE_SIM_LVGL_TARGET)
+            break()
+        endif()
+    endforeach()
+    if(NOT MUSE_SIM_LVGL_TARGET AND PkgConfig_FOUND)
         pkg_check_modules(MUSE_SIM_SYSTEM_LVGL QUIET IMPORTED_TARGET GLOBAL
                           "lvgl=${MUSE_SIM_LVGL_VERSION}")
         if(MUSE_SIM_SYSTEM_LVGL_FOUND)
             foreach(_include_dir IN LISTS MUSE_SIM_SYSTEM_LVGL_INCLUDE_DIRS)
-                if(EXISTS "${_include_dir}/src/draw/lv_image_decoder_private.h" AND
+                if(EXISTS "${_include_dir}/src/image/lv_image_decoder_private.h" AND
                    EXISTS "${_include_dir}/src/misc/lv_area_private.h")
                     set(MUSE_SIM_LVGL_TARGET PkgConfig::MUSE_SIM_SYSTEM_LVGL)
                     break()
@@ -123,6 +144,17 @@ if(NOT MUSE_SIM_FETCH_DEPS)
                 "LVGL ${MUSE_SIM_LVGL_VERSION} with the simulator configuration "
                 "was not found and MUSE_SIM_FETCH_DEPS is OFF")
     endif()
+    # A system library is already compiled, so the build cannot apply the
+    # firmware's fix for LVGL 9.6's image transform reads to it
+    # (cmake/lvgl_transform_fix.cmake); the simulator would then render
+    # differently from a board, and its sanitizer tests would fault.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
+    if(MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_TRANSFORM_FIX_VERSION)
+        message(FATAL_ERROR
+                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform fix: "
+                "build with MUSE_SIM_FETCH_DEPS=ON until LVGL widens the walk itself "
+                "(cmake/lvgl_transform_fix.cmake)")
+    endif()
 else()
     set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)
     set(LV_BUILD_SET_CONFIG_OPTS OFF CACHE BOOL "" FORCE)
@@ -133,11 +165,19 @@ else()
     FetchContent_Declare(
         lvgl
         URL "https://github.com/lvgl/lvgl/archive/refs/tags/v${MUSE_SIM_LVGL_VERSION}.tar.gz"
-        URL_HASH "SHA256=34a955cdf3a2d005507b704e87357af669a114523b6d3f77b5344fdc68717bc6"
+        URL_HASH "SHA256=b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df"
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(lvgl)
     set(MUSE_SIM_LVGL_TARGET lvgl::lvgl)
+
+    # The firmware's fix for LVGL 9.6's image transform reads, so the
+    # simulator renders and its sanitizer tests see what a board does.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
+    muse_lvgl_transform_fix_file("${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c"
+                                 "${CMAKE_BINARY_DIR}/lvgl_transform_fix" MUSE_SIM_LVGL_TRANSFORM_FIXED)
+    muse_lvgl_transform_fix_target(lvgl "${MUSE_SIM_LVGL_TRANSFORM_FIXED}"
+                                   "${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c")
 
     # Both LVGL's SDL display driver and its SDL2 OS abstraction include SDL
     # headers while LVGL itself is compiled.
@@ -390,16 +430,30 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_executable(muse_ring_clip_test tests/muse_ring_clip_harness.c)
     target_include_directories(muse_ring_clip_test PRIVATE "${MUSE_COMPONENT_DIR}")
     target_compile_definitions(muse_ring_clip_test PRIVATE CONFIG_MUSE_BOARD_WAVESHARE_C6_18=1)
-    target_link_libraries(muse_ring_clip_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET} Threads::Threads m)
+    target_link_libraries(muse_ring_clip_test PRIVATE m)
     target_compile_options(muse_ring_clip_test PRIVATE -Wall -Wextra -Werror)
-    add_test(NAME muse_ring_clip_pixels COMMAND muse_ring_clip_test)
-    set_tests_properties(muse_ring_clip_pixels PROPERTIES TIMEOUT 60)
-    if(APPLE)
-        target_link_libraries(muse_ring_clip_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
-    endif()
+    add_test(NAME muse_ring_clip_widths COMMAND muse_ring_clip_test)
     if(MUSE_SIM_SANITIZERS)
         target_compile_options(muse_ring_clip_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(muse_ring_clip_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    # An image scaled far down is read inside itself (LVGL 9.6's row walk,
+    # cmake/lvgl_transform_fix.cmake). Worth the sanitizers: unpatched, the
+    # first case reads about 120 KB before the image.
+    add_executable(muse_image_transform_test tests/image_transform_harness.c)
+    target_link_libraries(muse_image_transform_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET}
+                          Threads::Threads m)
+    target_compile_options(muse_image_transform_test PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME muse_image_transform COMMAND muse_image_transform_test)
+    set_tests_properties(muse_image_transform PROPERTIES TIMEOUT 120)
+    if(APPLE)
+        target_link_libraries(muse_image_transform_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
+    endif()
+    if(MUSE_SIM_SANITIZERS)
+        target_compile_options(muse_image_transform_test PRIVATE -fsanitize=address,undefined
+                               -fno-omit-frame-pointer)
+        target_link_options(muse_image_transform_test PRIVATE -fsanitize=address,undefined
+                            -fno-omit-frame-pointer)
     endif()
     add_test(
         NAME muse_simulator_headless
@@ -423,13 +477,10 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
             "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
         )
     endif()
-    set_tests_properties(muse_simulator_headless muse_ring_clip_pixels PROPERTIES
+    set_tests_properties(muse_simulator_headless muse_ring_clip_widths PROPERTIES
         ENVIRONMENT "${MUSE_SIM_TEST_ENVIRONMENT}"
         TIMEOUT 60
     )
-    # Debug/Sanitizer LVGL draws hundreds of full frames; leave CPU contention
-    # headroom when firmware builds are running alongside the test.
-    set_tests_properties(muse_ring_clip_pixels PROPERTIES TIMEOUT 180)
 
     # The settings harness (tests/settings_text_harness.c) includes
     # muse_settings_ui.c with fakes for the services under its pages and checks

@@ -45,6 +45,14 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL (-1)
 const char *esp_err_to_name(esp_err_t err);
+/* NVS: only ble_server_forget_bonds() opens it (NimBLE's bond namespace, never written here). */
+typedef uint32_t nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out);
+esp_err_t nvs_erase_all(nvs_handle_t h);
+esp_err_t nvs_commit(nvs_handle_t h);
+void nvs_close(nvs_handle_t h);
 void h_log(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #define ESP_LOGE(tag, ...) h_log(tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) h_log(tag, __VA_ARGS__)
@@ -247,6 +255,17 @@ void ble_npl_eventq_put(struct ble_npl_eventq *q, struct ble_npl_event *ev);
 
 #include "../main/ble_server.c"
 
+/* device_key.c's rule (tests/device_key_harness.c checks the real one): 1..64 printable ASCII bytes, no spaces. */
+bool device_key_vm_id_valid(const char *vm_id) {
+    if (!vm_id) return false;
+    size_t len = strnlen(vm_id, DEVICE_KEY_VM_ID_MAX + 1);
+    if (len == 0 || len > DEVICE_KEY_VM_ID_MAX) return false;
+    for (size_t i = 0; i < len; i++) {
+        if ((unsigned char)vm_id[i] < 0x21 || (unsigned char)vm_id[i] > 0x7e) return false;
+    }
+    return true;
+}
+
 /* ---- Checks ---- */
 
 static atomic_int h_failures;
@@ -275,6 +294,13 @@ void h_log(const char *tag, const char *fmt, ...) {
 }
 
 const char *esp_err_to_name(esp_err_t err) { return err == ESP_OK ? "ESP_OK" : "ESP_FAIL"; }
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out) {
+    (void)ns; (void)out;
+    return mode == NVS_READONLY ? ESP_ERR_NVS_NOT_FOUND : ESP_FAIL;
+}
+esp_err_t nvs_erase_all(nvs_handle_t h) { (void)h; return ESP_FAIL; }
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_FAIL; }
+void nvs_close(nvs_handle_t h) { (void)h; }
 
 int64_t esp_timer_get_time(void) {
     struct timespec now;
@@ -780,7 +806,9 @@ static char *h_record(const char *field, const char *value, uint32_t generation,
     return out;
 }
 
-char *link_pairing_encrypt_status(const char *status, uint32_t generation, uint32_t *record_generation) {
+char *link_pairing_encrypt_status(const char *status, const char *reason, uint32_t generation,
+                                  uint32_t *record_generation) {
+    (void)reason;
     return h_record("status", status, generation, record_generation);
 }
 
@@ -795,11 +823,17 @@ static uint32_t h_confirm_gen;
 static char h_ota_url[128];
 static bool h_ota_force;
 
+static int h_provision_calls;
+static char h_provision_vm[96];
+
 static void h_on_provision(const char *ssid, const char *password, const char *access_token,
                            const char *refresh_token, const char *username, const char *ota_url, bool ota_force,
                            const char *api_url, const char *api_url_v2, const char *noise_host,
                            const network_proxy_config_t *proxy, const device_key_binding_t *device_key,
-                           uint32_t session_generation) {}
+                           const char *preferred_vm_id, uint32_t session_generation) {
+    h_provision_calls++;
+    snprintf(h_provision_vm, sizeof(h_provision_vm), "%s", preferred_vm_id ? preferred_vm_id : "(null)");
+}
 static void h_on_simple(void) {}
 static void h_on_ota(const char *url, bool force, uint32_t generation) {
     h_ota_calls++;
@@ -1075,6 +1109,43 @@ static void scenario_sensitive_gate(void) {
     CHECK(h_unpair_calls == 1, "the confirmed unpair didn't unpair");
 }
 
+/* provision_v2's preferred_vm_id reaches the application as sent when it is a VM id, and as "" otherwise (absent,
+ * not a string, a space, too long): a hint never refuses the setup. */
+static void scenario_preferred_vm(void) {
+#define H_PROVISION_BASE "{\"action\":\"provision_v2\",\"ssid\":\"home\",\"password\":\"pw\"," \
+                         "\"access_token\":\"a\",\"refresh_token\":\"r\",\"token_type\":\"device\""
+#define H_ID64 "4e024627-69ec-4c83-a7fa-9ff8b8d73c61-0123456789abcdef0123456789a"
+    static const struct {
+        const char *json;
+        const char *expect;
+    } cases[] = {
+        { H_PROVISION_BASE ",\"preferred_vm_id\":\"4e024627-69ec-4c83-a7fa-9ff8b8d73c61\"}",
+          "4e024627-69ec-4c83-a7fa-9ff8b8d73c61" },
+        { H_PROVISION_BASE ",\"preferred_vm_id\":\"" H_ID64 "\"}", H_ID64 },
+        { H_PROVISION_BASE "}", "" },
+        { H_PROVISION_BASE ",\"preferred_vm_id\":\"\"}", "" },
+        { H_PROVISION_BASE ",\"preferred_vm_id\":42}", "" },
+        { H_PROVISION_BASE ",\"preferred_vm_id\":\"vm one\"}", "" },
+        { H_PROVISION_BASE ",\"preferred_vm_id\":\"" H_ID64 "x\"}", "" },
+    };
+    _Static_assert(sizeof(H_ID64) - 1 == DEVICE_KEY_VM_ID_MAX, "H_ID64 is the longest id");
+    h_boot(false);
+    h_connect();
+    h_hello();
+    h_confirm();
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        h_provision_calls = 0;
+        h_provision_vm[0] = '\0';
+        h_send_encrypted(cases[i].json);
+        CHECK(h_provision_calls == 1, "case %zu: provision ran %d times", i, h_provision_calls);
+        CHECK(strcmp(h_provision_vm, cases[i].expect) == 0, "case %zu: preferred VM \"%s\", wanted \"%s\"", i,
+              h_provision_vm, cases[i].expect);
+        h_drain();
+    }
+#undef H_ID64
+#undef H_PROVISION_BASE
+}
+
 #define H_RACE_STATUS "wifi_connecting"
 #define H_RACE_JSON "{\"networks\":[{\"ssid\":\"home\",\"rssi\":-40}]}"
 static uint32_t h_race_generation;
@@ -1258,6 +1329,7 @@ int main(int argc, char **argv) {
     } scenarios[] = {
         { "client_finished", scenario_client_finished },
         { "sensitive_gate", scenario_sensitive_gate },
+        { "preferred_vm", scenario_preferred_vm },
         { "tx_order", scenario_tx_order },
         { "normal_identity", scenario_normal_identity },
         { "safe_random", scenario_safe_random },

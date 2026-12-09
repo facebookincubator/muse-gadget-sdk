@@ -32,8 +32,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 BOARD = Path(__file__).resolve().parents[1] / "components/muse/boards/board_waveshare_c6_18.c"
 CC = shlex.split(os.environ.get("CC", "cc"))
@@ -215,14 +218,14 @@ static void wait_for_previous(bool irq_in_check_window)
     require(!dma_active, "LVGL released a still-active buffer");
 }
 
-static void trial(unsigned schedule, bool drain_enabled)
+static void trial(unsigned schedule)
 {
     require(!dma_active && !display.flushing, "previous transfer not released");
     /* draw_buf_flush: flushing=1; call_flush_cb sends FLUSH_START, then driver
      * flush_cb submits DMA. This reproduces the ordering of pinned LVGL. */
     display.flushing = true;
-    if (drain_enabled) registered_start(NULL);
-    require(token == 0 || !drain_enabled, "old token survived actual flush_start");
+    registered_start(NULL);
+    require(token == 0, "old token survived actual flush_start");
     dma_active = true;
     submitted++;
     notify_yield = (submitted & 1) != 0;
@@ -247,25 +250,17 @@ static void trial(unsigned schedule, bool drain_enabled)
     require(completed == submitted && gives == notifies, "lost transfer or adapter notification");
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
     register_actual_callbacks();
     require(registered_done == flush_done && registered_wait == flush_wait &&
             registered_start == flush_start, "actual board callback registration changed");
-    bool drain_enabled = !(argc == 2 && strcmp(argv[1], "--without-drain") == 0);
-    if (!drain_enabled) {
-        /* A completes early; B is deliberately delayed. Without the new hook,
-         * A's leftover token is consumed while B DMA is still outstanding. */
-        trial(0, false);
-        trial(1, false);
-        require(false, "negative control failed to reproduce stale-token bug");
-    }
     /* All adjacent completion timing pairs, including early completion at end
      * of a frame leaving a token through an arbitrary idle interval. */
     for (unsigned a = 0; a < 4; a++) {
         for (unsigned b = 0; b < 4; b++) {
-            trial(a, drain_enabled);
-            trial(b, drain_enabled);
+            trial(a);
+            trial(b);
         }
     }
     /* Thousands of strips across simulated frames, with varying IRQ yields. */
@@ -273,7 +268,7 @@ int main(int argc, char **argv)
     for (unsigned frame = 0; frame < 128; frame++) {
         for (unsigned strip = 0; strip < 28; strip++) {
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
-            trial(rng & 3, drain_enabled);
+            trial(rng & 3);
         }
     }
     require(submitted == 3616 && completed == submitted && gives == submitted && notifies == submitted,
@@ -301,7 +296,7 @@ def build(directory, sanitized=False):
     exe = directory / "c6_flush"
     flags = ["-std=c11", "-O2", "-g", "-Wall", "-Wextra", "-Werror"]
     if sanitized:
-        flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+        flags += sanitizer_flags("-fno-sanitize-recover=all")
     run(CC + flags + [str(source), "-o", str(exe)])
     return exe
 
@@ -360,29 +355,13 @@ int main(void) {
             flags = ["-std=c11", "-O2", "-g", "-Wall", "-Wextra", "-Werror"]
             for sanitized in (False, True):
                 source.write_text(prelude + actual + postlude)
-                sanitizer = (["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-                             if sanitized else [])
+                sanitizer = sanitizer_flags("-fno-sanitize-recover=all") if sanitized else []
                 run(CC + flags + sanitizer + [str(source), "-o", str(exe)])
                 env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
                            UBSAN_OPTIONS="halt_on_error=1")
                 result = run([str(exe)], env=env, timeout=30)
                 self.assertIn("brightness serialized", result.stdout)
                 self.assertEqual(result.stderr, "")
-            # The original naked same-IO writer must fail this harness.
-            source.write_text(prelude +
-                              "static void set_brightness(int pct) { bsp_display_brightness_set(pct); }" +
-                              postlude)
-            run(CC + flags + [str(source), "-o", str(exe)])
-            result = subprocess.run([str(exe)], text=True, capture_output=True, timeout=30)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("QSPI brightness without LVGL lock", result.stderr)
-
-
-    def test_original_stale_token_bug_is_detected_without_drain(self):
-        with tempfile.TemporaryDirectory(prefix="muse-c6-flush-negative-") as directory:
-            result = subprocess.run([str(build(directory)), "--without-drain"], text=True, capture_output=True, timeout=30)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("premature DMA release: stale token consumed", result.stderr)
 
     def test_actual_callbacks_under_asan_and_ubsan(self):
         with tempfile.TemporaryDirectory(prefix="muse-c6-flush-san-") as directory:

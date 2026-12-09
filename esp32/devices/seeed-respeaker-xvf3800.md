@@ -86,7 +86,8 @@ firmware.
 
 ## Pairing and controls
 
-In Muse, enable Settings > Devices > Developer mode and add
+In Muse, turn on **Allow community devices** (Settings > Devices > Developer mode)
+and add
 `MuseGadget-xvf3800-XXXXXX`. Press XIAO BOOT when prompted and finish Wi-Fi
 setup. With the XIAO silver label facing you and USB-C at the top, BOOT is the
 small button marked **B** to the right of USB-C. **R** resets the ESP32.
@@ -118,7 +119,7 @@ small button marked **B** to the right of USB-C. **R** resets the ESP32.
 | No serial port | A USB **data** cable; hold BOOT, tap RESET, release BOOT; drivers |
 | No sound | JST speaker seated; amp X0D31 low; volume; log `XVF3800 firmware 1.0.9` |
 | Ring stays dark | I2C wiring on GPIO5/6; log `LED status ready: XVF3800 12-LED ring` |
-| No pairing | Developer mode; 2.4 GHz Wi-Fi; valid SDK token; press BOOT |
+| No pairing | **Allow community devices** on in Muse; 2.4 GHz Wi-Fi; valid SDK token; press BOOT |
 | Button not detected | The overlay uses XIAO BOOT on GPIO0, active low. For an active-high button module set `CONFIG_HOMEHUB_BUTTON_ACTIVE_HIGH`, and `CONFIG_HOMEHUB_BUTTON_POWER_GPIO` if a GPIO powers it |
 | Mic silent | Try the other I2S slot (`s_raw[2 * i + 1]`) in `voice_board_xvf3800.c` |
 

@@ -194,6 +194,7 @@ static lv_obj_t *s_ptt_hint = &hints[0], *s_spk_hint = &hints[1], *s_pwr_hint = 
 static lv_obj_t *s_tv = (void *)1, *s_settings = (void *)2, *s_face = 0;   /* the home tile */
 static bool settings, speaker = true;
 static int lv_calls;
+static struct { bool rim_talk_blue; } board, *muse_board = &board;
 /* The standard glyphs: each rim icon is a box holding a muse_icons image. */
 static void set_control_icon(lv_obj_t *box, muse_icon_t glyph, uint32_t color) {
     assert(box == s_ptt_hint || box == s_spk_hint);

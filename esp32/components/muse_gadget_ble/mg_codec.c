@@ -45,12 +45,18 @@ size_t mg_codec_list(uint8_t *out, size_t cap)
         out[n++] = mg_data_type_audio_lc3;
     }
 #endif
+#if MG_WITH_OPUS
+    if (n < cap) {
+        out[n++] = mg_data_type_audio_opus;
+    }
+#endif
     return n;
 }
 
 bool mg_codec_supported(uint8_t type)
 {
-    return type == mg_data_type_audio_sbc || (MG_WITH_LC3 && type == mg_data_type_audio_lc3);
+    return type == mg_data_type_audio_sbc || (MG_WITH_LC3 && type == mg_data_type_audio_lc3) ||
+           (MG_WITH_OPUS && type == mg_data_type_audio_opus);
 }
 
 static uint16_t sbc_frame_bytes(void)
@@ -74,6 +80,12 @@ bool mg_codec_kbps_range(uint8_t type, uint16_t rate_hz, uint16_t *min_kbps, uin
         return true;
     }
 #endif
+#if MG_WITH_OPUS
+    if (type == mg_data_type_audio_opus && rate_hz == MG_OPUS_RATE) {
+        *min_kbps = *max_kbps = MG_OPUS_KBPS;   /* CBR, one bitrate */
+        return true;
+    }
+#endif
     return false;
 }
 
@@ -91,6 +103,12 @@ bool mg_codec_format_at(uint8_t type, uint16_t rate_hz, uint16_t kbps, mg_audio_
         out->frame_bytes = sbc_frame_bytes();
         out->frame_samples = SBC_BLOCKS * SBC_SUBBANDS;
         out->frame_us = (uint16_t)(1000000u * out->frame_samples / rate_hz);
+#if MG_WITH_OPUS
+    } else if (type == mg_data_type_audio_opus) {
+        out->frame_bytes = MG_OPUS_FRAME_BYTES;
+        out->frame_samples = MG_OPUS_FRAME_SAMPLES;
+        out->frame_us = MG_OPUS_FRAME_US;
+#endif
     } else {
         kbps = kbps < lo ? lo : kbps > hi ? hi : kbps;
         out->frame_us = MG_LC3_DEFAULT_FRAME_US;
@@ -149,6 +167,12 @@ bool mg_encoder_open_fmt(mg_encoder_t *e, const mg_audio_format_t *fmt)
         sbc_setup(&e->u.sbc.frame);
         return true;
     }
+#if MG_WITH_OPUS
+    if (fmt->type == mg_data_type_audio_opus) {
+        return fmt->frame_bytes == MG_OPUS_FRAME_BYTES && fmt->frame_samples == MG_OPUS_FRAME_SAMPLES &&
+               mg_opus_enc_init(&e->u.opus);
+    }
+#endif
 #if MG_WITH_LC3
     if (fmt->type != mg_data_type_audio_lc3) {
         return false;
@@ -170,6 +194,11 @@ static bool encode_frame(mg_encoder_t *e, const int16_t *pcm, uint8_t *out)
     if (e->fmt.type == mg_data_type_audio_sbc) {
         return sbc_encode(&e->u.sbc.state, pcm, 1, NULL, 0, &e->u.sbc.frame, out, e->fmt.frame_bytes) == 0;
     }
+#if MG_WITH_OPUS
+    if (e->fmt.type == mg_data_type_audio_opus) {
+        return mg_opus_encode(&e->u.opus, pcm, out) == MG_OPUS_FRAME_BYTES;
+    }
+#endif
 #if MG_WITH_LC3
     return lc3_encode(e->u.lc3.enc, LC3_PCM_FORMAT_S16, pcm, 1, e->fmt.frame_bytes, out) == 0;
 #else

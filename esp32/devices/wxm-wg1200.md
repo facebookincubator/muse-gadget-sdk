@@ -171,8 +171,8 @@ printf '>sdk_token=mgst_YOUR_TOKEN\n' > PORT
 ```
 
 The console replies `@sdk_token ok`, stores the token in `muse_nvs`, and
-restarts ready for BLE pairing in the Muse app (Settings > Devices > Developer
-mode).
+restarts ready for BLE pairing in the Muse app (**Allow community devices**, under
+Settings > Devices > Developer mode).
 
 ### 4. Switching between Muse and WeatherXM
 

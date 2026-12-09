@@ -32,9 +32,12 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components" / "muse"
@@ -46,7 +49,7 @@ class SpeakerClearTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "run"
             build = subprocess.run(
-                cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-I", str(MUSE),
+                cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-I", str(MUSE),
                       str(ROOT / "tests/muse_audio_tx_harness.c"), str(MUSE / "muse_audio_tx.c"), "-lm",
                       "-o", str(exe)],
                 capture_output=True, text=True)

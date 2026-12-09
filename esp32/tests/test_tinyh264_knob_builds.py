@@ -16,7 +16,8 @@
 each one decodes the repository's H.264 vectors (tests/vectors/h264) to the
 same pictures, picture for picture, as the decoder without it
 (xplat/tests/h264_corpus.py). TINYH264_XPULP runs on rv_xpulp.h's plain-C
-twins. TINYH264_PACKED4_MC runs its kernels on the plain-C model of the packed
+twins. The bit reader's H264BSD_CLZ and H264BSD_WORD_LOADS run as ESP32
+targets set them. TINYH264_PACKED4_MC runs its kernels on the plain-C model of the packed
 operations; TINYH264_DSP_MC runs its kernels on the
 DSP instructions' plain-C stand-ins, and its first-use check against the C must
 pass (a mismatch aborts here instead of falling back to the C).
@@ -39,6 +40,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -53,6 +56,11 @@ KNOBS = {
     "dsp_mc": "-DTINYH264_DSP_MC=1 " + CHECKED,
     # Backend switches set to 0 are off (several at 0 are not several backends).
     "backends_0": "-DTINYH264_MVE=0 -DTINYH264_DSP_MC=0 -DTINYH264_PACKED4_MC=0",
+    # The bit reader as the S3's Xtensa core builds it (leading zeros counted,
+    # byte loads) and as a RISC-V core without Zbb, the C6's, does (neither);
+    # the host's own build has both on.
+    "clz1_bytes": "-DH264BSD_CLZ=1 -DH264BSD_WORD_LOADS=0",
+    "clz0_bytes": "-DH264BSD_CLZ=0 -DH264BSD_WORD_LOADS=0",
     # rv_xpulp.h's plain-C twins on the host
     "xpulp": f"-DTINYH264_XPULP=1 -I{ROOT.parent / 'xplat/include'}",
     # Mach-O section names are "segment,section"; ELF ones a single name.
@@ -67,8 +75,10 @@ KNOBS = {
 
 def sanitizer_problem(tmp: str) -> str | None:
     """None if an ASan and UBSan build runs here, else why not."""
+    if not sanitizer_flags():
+        return "HOST_SANITIZERS is empty"
     exe = Path(tmp, "probe")
-    cmd = [*shlex.split(os.environ.get("CC", "cc")), "-fsanitize=address,undefined", "-x", "c", "-",
+    cmd = [*shlex.split(os.environ.get("CC", "cc")), *sanitizer_flags(), "-x", "c", "-",
            "-o", str(exe)]
     r = subprocess.run(cmd, input="int main(void) { return 0; }\n", capture_output=True, text=True, timeout=120)
     if r.returncode:
@@ -80,12 +90,12 @@ def sanitizer_problem(tmp: str) -> str | None:
 
 
 class TinyH264KnobBuildsTest(unittest.TestCase):
-    sanitize = False
+    san = ""   # the probed sanitizer flags, passed to every build (the decoder shifts negative values, as esp32/tests)
 
     def hash(self, tmp: str, name: str, cflags: str) -> Path:
         out = Path(tmp, name + ".txt")
-        r = subprocess.run([sys.executable, str(CORPUS), "hash", "--src", str(TINY), f"--cflags={cflags}",
-                            *(["--sanitize"] if self.sanitize else []), "-o", str(out), str(VECTORS)],
+        r = subprocess.run([sys.executable, str(CORPUS), "hash", "--src", str(TINY), f"--cflags={cflags} {self.san}",
+                            "-o", str(out), str(VECTORS)],
                            capture_output=True, text=True, timeout=1200)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return out
@@ -93,7 +103,8 @@ class TinyH264KnobBuildsTest(unittest.TestCase):
     def test_knobs_decode_the_same_pictures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             problem = sanitizer_problem(tmp)
-            self.sanitize = problem is None
+            if problem is None:
+                self.san = shlex.join(sanitizer_flags("-fno-sanitize-recover=all", "-fno-sanitize=shift-base", "-g"))
             ref = self.hash(tmp, "off", "")
             self.assertIn(" f ", ref.read_text())
             for name, cflags in KNOBS.items():

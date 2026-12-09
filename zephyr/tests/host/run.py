@@ -22,7 +22,7 @@ mg_vm_session.c, mg_vm_link.c and mg_vm_commands.c with the host C compiler
 against small Zephyr shims (tests/host/shim) and the host's PSA Crypto
 library (mbedTLS 3.6 or 4.x / TF-PSA-Crypto, found with pkg-config
 mbedcrypto; or set PSA_CFLAGS and PSA_LIBS), with AddressSanitizer and
-UBSan, and runs them:
+UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
 
   test_setup_crypto  vectors: esp32/tests/vectors/link_pairing_v5.json
   test_json          the JSON reader and writer
@@ -33,8 +33,8 @@ UBSan, and runs them:
                      binding, a new setup ending the device session, and the
                      token proof against
                      protocols/test-vectors/mg-token-proof-v1.json
-  test_setup_slot    test_setup again with the SDK token from the image's slot
-                     (CONFIG_MG_SDK_TOKEN_SLOT)
+  test_setup_slot    provisioning with the SDK token from the image's slot
+                     (CONFIG_MG_SDK_TOKEN_SLOT) and the slot's rules
   test_setup_board   ... and with the token from the board
                      (CONFIG_MG_SDK_TOKEN_BOARD), the board's setup-state hook
   test_button        the button's events (src/mg_button.c): an edge before the
@@ -75,6 +75,8 @@ HERE = Path(__file__).resolve().parent
 ZEPHYR = HERE.parents[1]
 ROOT = ZEPHYR.parent
 SRC = ZEPHYR / "src"
+sys.path.insert(0, str(ROOT / "esp32/tests"))
+from host_sanitizers import sanitizer_flags  # noqa: E402 (HOST_SANITIZERS, as the ESP32 host tests)
 
 
 def psa_flags():
@@ -98,7 +100,7 @@ def main():
     device_hello = json.loads(session_json.read_text())["device_hello"]
     # _GNU_SOURCE: memmem() on glibc.
     common = ["-std=gnu11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-O1", "-g",
-              "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer"]
+              *sanitizer_flags("-fno-sanitize-recover=undefined")]
     with tempfile.TemporaryDirectory(prefix="mg-host-") as tmp:
         tmp = Path(tmp)
         subprocess.check_call([sys.executable, str(HERE / "gen_vectors.py"),
@@ -179,7 +181,7 @@ def main():
                                 capture_output=True, text=True).returncode == 0
         failed = 0
         # The session's own build: mg_setup.c and mg_token_proof.c end it.
-        # Link setup again with the SDK token from the image's slot
+        # Provisioning with the SDK token from the image's slot
         # (CONFIG_MG_SDK_TOKEN_SLOT): empty, filled, longest, malformed.
         tests["test_setup_slot"] = tests["test_setup"]
         # ... and with the token from the board (CONFIG_MG_SDK_TOKEN_BOARD).
@@ -197,13 +199,15 @@ def main():
                                        '-DCONFIG_BOARD="xiao_nrf54l15"',
                                        "-Wno-unused-function"],  # runs only its own test
                  "test_setup": ["-DCONFIG_MG_VM_SESSION=1"],
-                 "test_setup_slot": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_SLOT=1"],
-                 "test_setup_board": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_BOARD=1"]}
+                 "test_setup_slot": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_SLOT=1",
+                                     "-Wno-unused-function"],  # runs only provisioning and the slot's tests
+                 "test_setup_board": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_BOARD=1",
+                                      "-Wno-unused-function"]}
         builds = {name: cc + common + inc + extra.get(name, []) + pc + srcs + pl
                   for name, srcs in tests.items()}
         builds["test_envelope_xcheck"] = cxx + [
             "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
-            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer",
+            *sanitizer_flags("-fno-sanitize-recover=undefined"),
             "-I" + str(SRC), "-I" + str(noise_core / "include"),
             str(HERE / "test_envelope_xcheck.cpp"), str(noise_core / "src/ServiceCodec.cpp"),
             str(noise_core / "src/Status.cpp"), str(xcheck_obj)]
