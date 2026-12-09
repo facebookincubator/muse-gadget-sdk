@@ -871,6 +871,11 @@ int main(void)
     expect_trap("stays where the gadget put it");
     call("lv_obj_set_style_bg_opa", 3, ROOT, 0, 0);
     expect_trap("stays where the gadget put it");
+    call("lv_obj_set_style_bg_opa", 3, ROOT, LV_OPA_COVER, 0);   /* as it is: opaque, unmoved, untransformed */
+    call("lv_obj_set_style_opa", 3, ROOT, LV_OPA_COVER, 0);
+    call("lv_obj_set_style_translate_x", 3, ROOT, 0, 0);
+    call("lv_obj_set_style_transform_scale", 3, ROOT, LV_SCALE_NONE, 0);
+    expect_ok();
     call("lv_obj_set_ext_click_area", 2, ROOT, -20);
     expect_trap("stays where the gadget put it");
     call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_WIDTH, 0);
@@ -1859,6 +1864,13 @@ int main(void)
         call("lv_textarea_add_char", 2, ta3, 'w');
         call("lv_textarea_add_text", 2, ta3, put_str(47200, "xyz"));
         expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_textarea_set_text", 2, ta3, put_str(47200, "A"));
+        call("lv_textarea_set_max_length", 2, ta3, 2);   /* room for one more: only what fits needs room */
+        s_budget = s_charged + 1;
+        call("lv_textarea_add_text", 2, ta3, put_str(47200, "BC"));
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ta3)), "AB"));
         call("lv_textarea_set_max_length", 2, ta3, 0);
         s_budget = SIZE_MAX;
         int32_t la3 = (int32_t)call("lv_label_create", 1, ROOT);

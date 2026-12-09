@@ -228,8 +228,8 @@ static bool is_root(const slot_t *s)
     return s == &s_ui->slots[0];
 }
 
-/* Moves a slot's charge from old_len bytes to new_len (a text, its event
- * callbacks, a chart's points); false, and nothing moved, past the budget. */
+/* Moves a slot's charge from old_len bytes to new_len (its event callbacks,
+ * a chart's points); false, and nothing moved, past the budget. */
 static bool charge_delta(slot_t *s, size_t old_len, size_t new_len)
 {
     if (new_len > old_len) {
@@ -1899,13 +1899,14 @@ static void first_cell(lv_obj_t *o)
 static void chart_guard(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_current_target(e);
-    int32_t w = lv_obj_get_content_width(o);
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
-        if (w < 1) {
+        lv_obj_add_state(o, LV_STATE_PRESSED);   /* as LVGL does next: its width is the pressed style's */
+        if (lv_obj_get_content_width(o) < 1) {
             lv_event_stop_processing(e);
         }
         return;
     }
+    int32_t w = lv_obj_get_content_width(o);
     uint32_t n = lv_chart_get_point_count(o);
     if (lv_chart_get_type(o) != LV_CHART_TYPE_LINE || n < 2 || (int64_t)n < w) {
         return;
@@ -1953,6 +1954,15 @@ static void insert_guard(lv_event_t *e)
     }
     if (add && !muse_apps_text_insert(o, muse_apps_ui_text_held(o), add)) {
         lv_textarea_set_insert_replace(o, "");
+    }
+}
+
+/* And once it's in (or deleted), the charge follows what the text area holds. */
+static void text_settle(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    if (o == lv_event_get_target_obj(e)) {
+        muse_apps_text_settle(o, muse_apps_ui_text_held(o));
     }
 }
 
@@ -2043,6 +2053,7 @@ int32_t gadget_ui_create(wasm_exec_env_t env, int32_t type, int32_t parent)
         lv_obj_add_event_cb(o, slider_guard, LV_EVENT_ALL | LV_EVENT_PREPROCESS, NULL);
     } else if (type == GADGET_W_TEXTAREA) {
         lv_obj_add_event_cb(o, insert_guard, LV_EVENT_INSERT, NULL);
+        lv_obj_add_event_cb(o, text_settle, LV_EVENT_VALUE_CHANGED, NULL);
     }
     slot_t *s = &s_ui->slots[idx];
     uint32_t gen = s->gen ? s->gen : 1;

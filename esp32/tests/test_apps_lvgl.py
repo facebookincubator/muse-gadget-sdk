@@ -28,10 +28,10 @@ import io
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
-import runpy
 import tempfile
 import threading
 import types

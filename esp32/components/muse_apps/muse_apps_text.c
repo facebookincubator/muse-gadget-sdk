@@ -230,32 +230,49 @@ uint32_t muse_apps_text_roller_pages(lv_obj_t *o, const char *options)
     return pages | 1;   /* odd, as LVGL makes it */
 }
 
-/* Whether LVGL takes the character a text area is sent: within its max
- * length and among its accepted characters, which LVGL checks after it asks
- * (lv_textarea.c's char_is_accepted). Text of more than one character comes
- * a character at a time when there are such limits. */
-bool muse_apps_text_accepts(lv_obj_t *o, const char *add)
+/* Whether a text area's accepted characters (if any) take the character at p, n bytes. */
+static bool accepted(const lv_textarea_t *ta, const char *p, size_t n)
 {
-    const lv_textarea_t *ta = (const lv_textarea_t *)o;
-    const char *text = textarea_text(o);
-    if (!*add) {
+    if (!ta->accepted_chars) {
         return true;
     }
-    if (ta->max_length && muse_apps_text_chars(text ? text : "") >= ta->max_length) {
-        return false;   /* full: none of it goes in */
-    }
-    int n = char_len((const unsigned char *)add);
-    if (!n || add[n] || !ta->accepted_chars) {
-        return true;
-    }
-    for (const char *p = ta->accepted_chars; *p;) {
-        int len = char_len((const unsigned char *)p);
-        if (len == n && !memcmp(p, add, (size_t)n)) {
+    for (const char *q = ta->accepted_chars; *q;) {
+        int len = char_len((const unsigned char *)q);
+        if ((size_t)len == n && !memcmp(q, p, n)) {
             return true;
         }
-        p += len ? len : 1;
+        q += len ? len : 1;
     }
     return false;
+}
+
+/* How much of the text a text area is sent LVGL takes at most, in bytes
+ * (*chars its characters): with a max length or accepted characters it adds
+ * it a character at a time (lv_textarea_add_text), each only while there's
+ * room and if accepted (lv_textarea.c's char_is_accepted, which LVGL checks
+ * after it asks); otherwise all of it. */
+size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars)
+{
+    const lv_textarea_t *ta = (const lv_textarea_t *)o;
+    size_t len = strlen(add), took = 0;
+    *chars = 0;
+    if (!ta->max_length && !ta->accepted_chars) {
+        *chars = muse_apps_text_chars(add);
+        return len;
+    }
+    const char *text = textarea_text(o);
+    size_t have = muse_apps_text_chars(text ? text : "");
+    for (size_t k = 0; k < len && (!ta->max_length || have < ta->max_length);) {
+        int n = char_len((const unsigned char *)add + k);
+        size_t step = n ? (size_t)n : 1;
+        if (accepted(ta, add + k, step)) {
+            took += step;
+            (*chars)++;
+            have++;
+        }
+        k += step;
+    }
+    return took;
 }
 
 /* What LVGL holds for the object's text now, the way it will hold it: a
@@ -475,11 +492,19 @@ bool muse_apps_text_insert(lv_obj_t *ta, uint32_t *held, const char *add)
     if ((text ? strlen(text) : 0) + n > TEXT_MAX) {
         return false;
     }
-    if (!held || ta == s_calling || !muse_apps_text_accepts(ta, add)) {   /* an app's call inserting: begin charged for it */
+    if (!held || ta == s_calling) {   /* an app's call inserting: begin charged for it */
         return true;
     }
-    /* The text grows by n (LVGL sizes it to the text as it inserts). */
-    muse_apps_text_call_t c = {.n = n, .chars = muse_apps_text_chars(add), .adds = true};
+    /* The text grows by what LVGL takes of it (sizing it to the text as it inserts). */
+    muse_apps_text_call_t c = {.adds = true};
+    c.n = muse_apps_text_takes(ta, add, &c.chars);
     size_t to = text_most(ta, text_held(ta), &c, true);
-    return to <= *held || charge_to(held, to);   /* only ever more: inside a call, its end settles */
+    return !c.n || to <= *held || charge_to(held, to);   /* only ever more: muse_apps_text_settle follows after */
+}
+
+void muse_apps_text_settle(lv_obj_t *ta, uint32_t *held)
+{
+    if (held && ta != s_calling) {   /* inside an app's call its end settles */
+        charge_to(held, text_held(ta));
+    }
 }

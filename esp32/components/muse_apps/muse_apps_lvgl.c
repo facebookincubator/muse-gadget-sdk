@@ -503,8 +503,8 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
     if (f->fn == (void *)lv_roller_set_options) {
         c.copies = a[2].u == LV_ROLLER_MODE_INFINITE ? muse_apps_text_roller_pages(o, text) : 1;
     }
-    if (adds && lv_obj_has_class(o, &lv_textarea_class) && !muse_apps_text_accepts(o, text)) {
-        c.n = c.chars = 0;   /* LVGL won't take it */
+    if (adds && text && lv_obj_has_class(o, &lv_textarea_class)) {
+        c.n = muse_apps_text_takes(o, text, &c.chars);   /* what LVGL takes of it (0: none) */
     }
     if (f->flags & LF_CELL) {
         c.cell = true;
@@ -523,6 +523,27 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
     c.converts = (f->fn == (void *)lv_textarea_set_password_mode && a[1].u && !password) ||
                  (f->fn == (void *)lv_textarea_set_password_bullet && password);
     return c;
+}
+
+/* A style setter on the app's screen that leaves it as the gadget shows it
+ * (opaque, unmoved, untransformed), as apps commonly set it: fine. */
+static bool root_look_kept(const muse_lvgl_fn_t *f, uint32_t v)
+{
+    const char *n = f->name;
+    if (strncmp(n, "lv_obj_set_style_", 17)) {
+        return false;
+    }
+    n += 17;
+    if (!strncmp(n, "opa", 3) || !strncmp(n, "bg_opa", 6)) {
+        return (uint8_t)v == LV_OPA_COVER;
+    }
+    if (!strncmp(n, "transform_scale", 15)) {
+        return (int32_t)v == LV_SCALE_NONE;
+    }
+    if (!strncmp(n, "transform_pivot", 15)) {
+        return true;   /* nothing without a transform */
+    }
+    return (!strncmp(n, "translate_", 10) || !strncmp(n, "transform_", 10)) && v == 0;
 }
 
 /* What the import does, once the lock is held: converts and checks the
@@ -572,8 +593,9 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
              * root), or either swapped, or what an arc places at its angle. */
             if ((f->flags & LF_NOT_ROOT) && a[i].p && a[i].p == root &&
                 (i == 0 || (i == 1 && (f->fn == (void *)lv_obj_swap || f->fn == (void *)lv_arc_align_obj_to_angle ||
-                                       f->fn == (void *)lv_arc_rotate_obj_to_angle)))) {
-                fail(inst, f, "the app's screen stays where the gadget put it");
+                                       f->fn == (void *)lv_arc_rotate_obj_to_angle))) &&
+                !(i == 0 && sh->n > 1 && root_look_kept(f, (uint32_t)raw[base + 1]))) {
+                fail(inst, f, "the app's screen stays where the gadget put it, opaque and untransformed");
                 return;
             }
             break;

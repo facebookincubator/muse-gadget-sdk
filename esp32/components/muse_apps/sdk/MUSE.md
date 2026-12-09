@@ -412,8 +412,9 @@ LVGL on a PC:
   It's the same object to `ui_*` calls (`GADGET_LV_HANDLE(obj)` and
   `GADGET_LV_OBJ(handle)` convert).
 - `lv_screen_active()` is the app's screen, which stays where the gadget put
-  it: it can't be moved, resized, hidden or deleted, and keeps taking its
-  touches; whatever the app changes on it goes back when the app stops.
+  it: it can't be moved, resized, hidden, deleted, faded, made see-through or
+  transformed (setting it opaque is fine), and keeps taking its touches;
+  whatever the app changes on it goes back when the app stops.
   Its size is
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
 - Fonts: `lv_font_montserrat_14`, `_16`, `_20`, `_28` and `_48`, as above.

@@ -76,11 +76,12 @@ A call the gadget doesn't serve fails at link time, naming it.
   object's memory through the pointer.
 - `lv_screen_active()` and `lv_layer_top()` are the app's screen. It stays
   where the gadget put it: it can't be moved, resized, hidden or deleted,
-  and calls that fade it (`lv_obj_fade_*`), set its opacity, translate or
+  and calls that fade it (`lv_obj_fade_*`), make it see-through, translate or
   transform it, remove all its styles or its theme, shrink where it takes
   touches, stop it taking them or bubble its events to the gadget's screen
-  are refused (`ui_set` too, for touches and bubbling). Whatever else the
-  app does to it goes back when the app stops.
+  are refused (`ui_set` too, for touches and bubbling); setting it as it is
+  (`LV_OPA_COVER`, a translate of 0, `LV_SCALE_NONE`) is fine. Whatever else
+  the app does to it goes back when the app stops.
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one give its
   size.
 - Objects LVGL makes itself (a dropdown's list, a textarea's label) have no

@@ -269,6 +269,26 @@ int main(void)
     assert(gadget_ui_delete(NULL, ft) == 0 && gadget_ui_delete(NULL, ec) == 0);
     assert(gadget_ui_delete(NULL, ep) == 0 && s_charged == base);
 
+    /* What a person deletes from one text area, another can take; and text sent to a text area near its
+     * max length needs room only for what fits. */
+    int32_t dka = make(GADGET_W_TEXTAREA), dkb = make(GADGET_W_TEXTAREA);
+    lv_obj_t *dka_o = muse_apps_ui_obj(dka), *dkb_o = muse_apps_ui_obj(dkb);
+    assert(gadget_ui_set_text(NULL, dka, GADGET_P_TEXT, "abcdefgh") == 0 && gadget_ui_set_text(NULL, dkb, GADGET_P_TEXT, "") == 0);
+    s_budget = s_charged;
+    for (int i = 0; i < 4; i++) {
+        lv_textarea_delete_char(dka_o);   /* a keyboard's backspace */
+    }
+    lv_textarea_add_text(dkb_o, "wxyz");   /* a keyboard typing */
+    assert(!strcmp(lv_textarea_get_text(dka_o), "abcd") && !strcmp(lv_textarea_get_text(dkb_o), "wxyz"));
+    s_budget = SIZE_MAX;
+    assert(gadget_ui_set_text(NULL, dkb, GADGET_P_TEXT, "A") == 0);
+    lv_textarea_set_max_length(dkb_o, 2);
+    s_budget = s_charged + 1;
+    lv_textarea_add_text(dkb_o, "BC");   /* LVGL takes the B */
+    assert(!strcmp(lv_textarea_get_text(dkb_o), "AB"));
+    s_budget = SIZE_MAX;
+    assert(gadget_ui_delete(NULL, dka) == 0 && gadget_ui_delete(NULL, dkb) == 0 && s_charged == base);
+
     /* Event callbacks past the budget aren't charged, and so aren't given back from what the object holds. */
     int32_t eo = make(GADGET_W_OBJ);
     size_t with_eo = s_charged;
@@ -285,6 +305,17 @@ int main(void)
     lv_obj_set_size(fo, 0, 40);
     lv_obj_set_style_pad_all(fo, 0, 0);
     lv_obj_set_style_border_width(fo, 0, 0);
+    lv_obj_update_layout(fo);
+    lv_obj_send_event(fo, LV_EVENT_PRESSED, NULL);
+    assert(gadget_ui_delete(NULL, flat) == 0 && s_charged == base);
+    /* Nor one that has none once pressed (its pressed style's pads), pressed at its content's left. */
+    flat = make(GADGET_W_CHART);
+    fo = muse_apps_ui_obj(flat);
+    lv_obj_set_size(fo, 4, 40);
+    lv_obj_set_pos(fo, -4, 0);
+    lv_obj_set_style_pad_all(fo, 0, 0);
+    lv_obj_set_style_border_width(fo, 0, 0);
+    lv_obj_set_style_pad_left(fo, 4, LV_STATE_PRESSED);
     lv_obj_update_layout(fo);
     lv_obj_send_event(fo, LV_EVENT_PRESSED, NULL);
     assert(gadget_ui_delete(NULL, flat) == 0 && s_charged == base);
