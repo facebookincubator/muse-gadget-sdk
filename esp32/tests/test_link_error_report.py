@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +64,7 @@ class LinkErrorReportHarnessTest(unittest.TestCase):
                     *cc, "-std=c11", "-D_GNU_SOURCE", "-DLINK_FAKE_CUSTOM_TIMER=1",
                     f'-DRETAINED_ATTR=__attribute__((section("{RETAINED_SECTION}")))',
                     "-Wall", "-Wextra", "-Werror", "-g",
-                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    *sanitizer_flags(),
                     "-I", str(ROOT / "tests" / "link_fakes"),
                     "-I", str(ROOT / "main"),
                     str(ROOT / "tests" / "link_error_report_harness.c"),

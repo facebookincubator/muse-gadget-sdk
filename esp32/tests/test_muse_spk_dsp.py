@@ -31,9 +31,12 @@ import re
 import shlex
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -145,7 +148,7 @@ class SpkChainWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'barge'
             build = subprocess.run(
-                [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-fsanitize=address,undefined',
+                [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', *sanitizer_flags(),
                  '-I', str(MUSE), '-I', str(MG), str(ROOT / 'tests/muse_spk_barge_harness.c'),
                  str(MUSE / 'muse_audio_tx.c'), str(MUSE / 'muse_spk_dsp.c'), str(MG / 'mg_chain.c'), '-lm',
                  '-o', str(exe)], capture_output=True, text=True)

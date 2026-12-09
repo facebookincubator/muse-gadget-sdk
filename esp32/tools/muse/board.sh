@@ -191,6 +191,7 @@ flog=$root/$B/muse_flash.log
 # dir: the build directory for these options, which tools/wg1200_dualboot.sh
 # signs and flashes from too.
 [ "$cmd" = dir ] && { echo "$root/$B"; exit 0; }
+[ -d "$root/$B" ] && chmod -R go= "$root/$B"   # one made before umask 077 (or by hand): private too
 # ESP-Mosaico: its Vibe Mode firmware installs an ESP-Iris System Update
 # bundle (the app and its partition table; never the bootloader or the
 # retained first 2 MB). Built with Espressif's tools, in a venv of their own.

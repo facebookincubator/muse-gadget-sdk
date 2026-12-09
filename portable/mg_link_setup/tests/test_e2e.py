@@ -1041,6 +1041,49 @@ class Storage(Base):
         self.assertEqual(self.sim.state()["setup"], 0)
         self.assertEqual(self.sim.dump(), {})
 
+    def test_every_fault_position(self):
+        """Re-provisioning with a torn flash operation at each position of the commit in turn, then a reboot: the
+        set the answer named (the new one for auth_ok, the old one for error_storage) is the one set kept. The
+        positions run until a commit finishes before its fault."""
+        _, _, _, a1, r1 = self.setup_device()
+        a2, r2 = token(600, 35), token(1300, 36)
+        outcomes = []
+        for cut in range(1, 10000):
+            fired = False
+            with self.subTest(cut=cut):
+                self.sim.cmd("disconnect")
+                self.sim.notes.clear()
+                p = self.phone()
+                p.pair()
+                self.sim.logs.clear()
+                self.sim.cmd(f"flashfail {cut}")
+                st = p.provision(a2, r2)["status"]
+                self.sim.cmd("flashfail 0")
+                fired = "flash fault injected" in self.sim.logs
+                outcomes.append((fired, st))
+                d = self.sim.dump()
+                if st == "auth_ok":
+                    self.assertEqual((d["access"], d["refresh"]), (a2.encode(), r2.encode()))
+                    a1, r1, a2, r2 = a2, r2, a1, r1  # the next round replaces it again
+                else:
+                    self.assertTrue(fired, f"{st} without a fault")
+                    self.assertEqual(st, "error_storage")
+                    self.assertEqual((d["access"], d["refresh"]), (a1.encode(), r1.encode()))
+                if not (fired and st == "auth_ok"):
+                    # Only a torn erase of the old slot, after the new set is durable, may leave bytes there until the
+                    # next boot.
+                    self.assertEqual(self.sim.state()["other_blank"], 1, "two token sets before the reboot")
+                self.sim.cmd("disconnect")
+                self.sim.cmd("reboot")
+                d = self.sim.dump()
+                self.assertEqual((d["access"], d["refresh"]), (a1.encode(), r1.encode()))
+                self.assertEqual(self.sim.state()["other_blank"], 1, "two token sets")
+            if not fired:
+                break
+        else:
+            self.fail("every commit reached its fault")
+        self.assertIn((True, "error_storage"), outcomes, "no fault reached the commit")
+
     def test_oversized_provision_is_refused(self):
         p = self.phone(498)
         p.pair()

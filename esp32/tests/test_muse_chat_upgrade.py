@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = {**os.environ,
@@ -103,7 +104,7 @@ int main(int, char **argv)
         cls.binary = out / 'upgrade'
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
-             '-Wno-unused-function', '-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+             '-Wno-unused-function', '-O1', '-g', *sanitizer_flags(),
              str(out / 'driver.cpp'), '-o', str(cls.binary)],
             capture_output=True, text=True)
         if result.returncode:

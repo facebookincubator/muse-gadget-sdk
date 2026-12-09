@@ -34,6 +34,8 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = next((p for p in (ROOT.parent / "xplat/tinyh264/src", ROOT / "components/tinyh264/src") if p.is_dir()),
@@ -403,8 +405,8 @@ class Builds:
         self.tmp = tempfile.mkdtemp(prefix="tinyh264_knobs_")
         self.cc = os.environ.get("CC", "cc")
         self.cache: dict[tuple[str, ...], Path] = {}
-        self.san = ["-fsanitize=address,undefined", "-fno-sanitize=shift-base", "-fno-sanitize-recover=undefined"]
-        self.no_san = ""   # why the builds aren't sanitized ("": they are)
+        self.san = sanitizer_flags("-fno-sanitize=shift-base", "-fno-sanitize-recover=undefined")
+        self.no_san = "" if self.san else "HOST_SANITIZERS is empty"   # why the builds aren't sanitized ("": they are)
         exe = os.path.join(self.tmp, "probe")
         probe = subprocess.run([self.cc, *self.san, "-x", "c", "-", "-o", exe],
                                input="int main(void){return 0;}", capture_output=True, text=True, timeout=120)

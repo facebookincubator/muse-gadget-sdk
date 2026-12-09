@@ -11,9 +11,12 @@ import shlex
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 from test_pixel_art import pack_bytes
 from pixel_test_sanitizers import ASAN_OPTIONS
 from test_muse_ptt_ui import LINK_GC
@@ -444,8 +447,7 @@ class PixelBackend(unittest.TestCase):
             built = subprocess.run([
                 *shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                '-ffunction-sections', '-fdata-sections', *LINK_GC, '-fsanitize=address,undefined',
-                '-fno-omit-frame-pointer', '-pthread', '-I', str(cls.stage),
+                '-ffunction-sections', '-fdata-sections', *LINK_GC, *sanitizer_flags(), '-pthread', '-I', str(cls.stage),
                 str(cls.stage / 'test.c'), str(MUSE / 'muse_pixel_art.c'), '-o', str(exe),
             ], capture_output=True, text=True)
             if built.returncode:

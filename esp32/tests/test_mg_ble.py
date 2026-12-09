@@ -623,7 +623,7 @@ class MgBleTest(unittest.TestCase):
         if "address" not in sanitizers().split(","):
             self.skipTest("HOST_SANITIZERS leaves out AddressSanitizer")
         cc = shlex.split(os.environ.get("CC", "cc"))
-        probe = run_child([*cc, "-fsanitize=address", "-x", "c", "-", "-o", os.devnull],
+        probe = run_child([*cc, *sanitizer_flags(kinds="address"), "-x", "c", "-", "-o", os.devnull],
                           input="int main(void){return 0;}", text=True, capture_output=True)
         if probe.returncode != 0:
             self.skipTest("no AddressSanitizer here")

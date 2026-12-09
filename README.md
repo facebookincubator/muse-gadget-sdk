@@ -49,8 +49,8 @@ the [Muse Gadget Web Flasher](https://facebookincubator.github.io/muse-gadget-sd
 in Chrome or Edge on a desktop computer.
 
 ESP32 and Linux gadgets pair with the Muse app on iOS and Android, via
-Settings > Devices. Turn on Developer mode there first, then look for devices
-prefixed with "MuseGadget".
+Settings > Devices. Turn on **Allow community devices** there first (under
+Developer mode), then look for devices prefixed with "MuseGadget".
 
 The Zephyr gadget, and ESP32 boards with musegadgets BLE audio turned on,
 talk to the Muse app over the BLE protocol in [`protocols/`](protocols).

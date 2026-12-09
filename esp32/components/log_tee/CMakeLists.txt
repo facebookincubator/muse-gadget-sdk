@@ -17,5 +17,6 @@
 idf_component_register(
     SRCS "log_tee.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES freertos log heap
+    REQUIRES log
+    PRIV_REQUIRES freertos heap
 )

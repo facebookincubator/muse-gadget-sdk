@@ -24,6 +24,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON = cjson_dir()
@@ -39,7 +40,7 @@ class AppFilesTest(unittest.TestCase):
             binary = Path(tmp) / "app_files"
             store = Path(tmp) / "files"
             store.mkdir()
-            sanitize = ["-fsanitize=address,undefined", "-g"]
+            sanitize = [*sanitizer_flags(), "-g"]
             cjson = Path(tmp) / "cjson.o"
             built = subprocess.run([*cc, "-std=c11", "-w", *sanitize, "-c", str(JSON / "cJSON.c"), "-o", str(cjson)],
                                    capture_output=True, text=True)

@@ -17,8 +17,11 @@ from pathlib import Path
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,7 +35,7 @@ class MuseAdpcmTest(unittest.TestCase):
         cc = shlex.split(os.environ.get("CC", "cc"))
         compiled = subprocess.run(
             [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
-             "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+             *sanitizer_flags(),
              "-I", str(ROOT / "components/muse"),
              str(ROOT / "tests/muse_adpcm_harness.c"),
              str(ROOT / "components/muse/muse_adpcm.c"),

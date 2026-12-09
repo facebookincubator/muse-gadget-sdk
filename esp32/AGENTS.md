@@ -434,8 +434,10 @@ python ../tools/muse/paced_esptool.py --chip esp32s3 -p PORT -b 115200 \
 - `flash` writes the bootloader, the partition table (at `0x10000`, not the IDF
   default `0x8000`), otadata, phy_init and the app to `ota_0`. NVS is left
   alone, so pairing and Wi-Fi credentials survive a reflash.
-- `idf.py -p PORT erase-flash` wipes everything, including pairing. Do this
-  only when you mean to start from scratch.
+- `python -m esptool --chip <chip> -p PORT erase-flash`, with the board's chip
+  (Supported boards), wipes everything, including pairing. Do this only when
+  you mean to start from scratch. (`idf.py -p PORT erase-flash` takes the chip
+  from `build/`, the C5 DevKitC-1's, and refuses any other.)
 - The app is signed with the committed `dev_signing_key.pem`, and Secure Boot
   is **not** enabled, so flashing never burns eFuses. Keep it that way: don't
   enable `CONFIG_SECURE_BOOT`, flash encryption, or
@@ -3019,8 +3021,9 @@ its constants.
   stock libopus both ways, the libopus pin against the release's SHA-256 and its CELT sources), `test_mg_play`
   (playback: resampler, ring, decoders, Opus's included), `test_mg_ble_client` (the bench
   client's settings, token proof and sealed session against the firmware's
-  protocol code, its update and queue checks, and its Link setup crypto against
-  `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
+  protocol code, its update and queue checks, the pipelined update upload
+  against a fake SMP server (needs `smpclient`), and its Link setup crypto
+  against `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
   with `--confirm-serial` against a console on a pty; `reprovision`'s checks
   against the firmware's token proof code), `test_mg_ui` (`hid_map`, the HID
   report map parsed into its reports, the relative pointer's steps) and `test_mg_confirm`
@@ -3118,9 +3121,10 @@ For app authoring and the guide to send Muse, see
   costs the task that logs it about 0.9 KB of stack on an S3 (ESP-IDF's
   formatting), where each mirror's own copy used to make it 1.6 KB. A new log
   mirror adds a `log_tee_sink_t` rather than a hook of its own, and never
-  formats a line into a buffer on the caller's stack. (The cable mirror's
-  session and the power-test image still take the console over with their
-  own hook while they run.)
+  formats a line into a buffer on the caller's stack. The cable mirror's
+  session takes only the console's part (`log_tee_set_console`), so the
+  sinks keep their lines; the power-test image, which starts no log
+  mirror, keeps a hook of its own.
 - The BLE gadget profiles (every overlay that turns on
   `CONFIG_MUSE_GADGET_BLE_AUDIO`: the `-gadget` overlays, the C6's BLE-only
   one, `sdkconfig.muse-video-ble`) share three settings other boards don't
@@ -3647,6 +3651,13 @@ The e-ink navigation and presentation tests use the pinned FreeInk source
 (`tests/host_freeink.py`): `FREEINK_SOURCE_DIR` if set, else
 `managed_components/freeink-sdk` from a Sticky configure. CI checks out that
 exact pin for the host tests.
+
+The compiled harnesses build with AddressSanitizer and UBSan. On a host
+without their runtimes, set `HOST_SANITIZERS=` (empty) to build them without;
+another value picks other sanitizers (race and UBSan-only tests keep their own,
+on or off with it). Every harness takes its flags from
+`tests/host_sanitizers.py` (`test_host_sanitizers` fails on one written
+anywhere else), and the Zephyr and portable host suites read it too.
 
 A test that feeds its driver input passes it through a temporary file
 (`tests/host_child.py`): on macOS, feeding it through a pipe can deadlock

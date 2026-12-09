@@ -24,6 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON = cjson_dir()
@@ -1242,7 +1243,7 @@ int main(int argc, char **argv) {
         (out / 'ws.cpp').write_text(code)
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+             *sanitizer_flags('-fno-sanitize-recover=undefined'),
              str(out / 'ws.cpp'), '-o', str(out / 'ws')],
             capture_output=True, text=True)
         if result.returncode:
@@ -1354,7 +1355,7 @@ int main(int argc, char **argv) {
         (out / 'start.cpp').write_text(code)
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+             *sanitizer_flags('-fno-sanitize-recover=undefined'),
              str(out / 'start.cpp'), '-o', str(out / 'start')],
             capture_output=True, text=True)
         if result.returncode:
@@ -1538,7 +1539,7 @@ int main(int argc, char **argv) {
         (out / 'lines.cpp').write_text(code)
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+             *sanitizer_flags('-fno-sanitize-recover=undefined'),
              str(out / 'lines.cpp'), '-o', str(out / 'lines')],
             capture_output=True, text=True)
         if result.returncode:

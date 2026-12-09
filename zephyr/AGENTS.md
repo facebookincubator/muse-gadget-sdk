@@ -918,7 +918,13 @@ supersedes.
   `invalid_value`, its credit back and its counter used, so a clear or
   credentials_update plaintext relabeled as data fails as data; from a
   sealed clear's erase on, data and credentials_update are refused (credit
-  back, no counter, nothing stored), so the clear's [1] still means erased.
+  back, no counter, nothing stored), so the clear's [1] still means erased,
+  and nothing reopens the session: a state open, wake and any other
+  sub-command but hello, credit, data, abort and a state that closes
+  (which ends the message part way out ahead of the answer) get
+  `invalid_value`, an open_request [1] not yet out is dropped (a [0] goes
+  first) and none is asked (the vectors' "a state open while a sealed
+  clear's answer waits").
   A credentials_update's plaintext starts with `{` (no whitespace before the
   object). A token proof `clear` (any setup erase) or a
   new challenge ends the session at once: nothing it queued goes out.
@@ -2252,7 +2258,8 @@ complete`/`half-written setup` and `not set up` lines tell what boot found).
 
 `tests/host` runs anywhere with a C and a C++ compiler and mbedTLS (Homebrew
 `mbedtls`, Debian `libmbedtls-dev`; found with `pkg-config mbedcrypto`, or
-set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan:
+set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan
+(`HOST_SANITIZERS`, as in `esp32/tests`; empty on a host without their runtimes):
 
 ```sh
 python3 tests/host/run.py       # -v for the firmware's log lines
@@ -2376,7 +2383,7 @@ Apple silicon included (above).
   vibration motor (the `slot1` configuration has none, like the XIAO), the
   mic high-pass's primed start, the throughput test (refusals, a short
   packet), and the token proof through the engine with Zephyr's PSA Crypto
-  and ZMS (the commands that need it,
+  and ZMS (every vector frame by frame, clear, the commands that need it,
   set_unix_time storing only when proven, output ending when the match is
   reset) (`test_proof.c`).
 - `tests/bsim`: the real firmware image (synthetic audio source, built

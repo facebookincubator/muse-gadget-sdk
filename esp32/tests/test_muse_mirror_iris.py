@@ -28,6 +28,8 @@ import time
 import unittest
 from unittest.mock import patch
 import zlib
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 try:
     import numpy as np
@@ -100,7 +102,7 @@ class BoardLink(unittest.TestCase):
             (folder / 'iris_impl.inc').write_text(impl)
             exe = folder / 'iris-harness'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(folder), '-I' + str(ROOT / 'components/muse_mirror'),
                 str(ROOT / 'tests/muse_mirror_iris_harness.c'), '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, 'TMPDIR': tempfile.gettempdir()})

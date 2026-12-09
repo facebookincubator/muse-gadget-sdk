@@ -22,7 +22,7 @@ mg_vm_session.c, mg_vm_link.c and mg_vm_commands.c with the host C compiler
 against small Zephyr shims (tests/host/shim) and the host's PSA Crypto
 library (mbedTLS 3.6 or 4.x / TF-PSA-Crypto, found with pkg-config
 mbedcrypto; or set PSA_CFLAGS and PSA_LIBS), with AddressSanitizer and
-UBSan, and runs them:
+UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
 
   test_setup_crypto  vectors: esp32/tests/vectors/link_pairing_v5.json
   test_json          the JSON reader and writer
@@ -75,6 +75,8 @@ HERE = Path(__file__).resolve().parent
 ZEPHYR = HERE.parents[1]
 ROOT = ZEPHYR.parent
 SRC = ZEPHYR / "src"
+sys.path.insert(0, str(ROOT / "esp32/tests"))
+from host_sanitizers import sanitizer_flags  # noqa: E402 (HOST_SANITIZERS, as the ESP32 host tests)
 
 
 def psa_flags():
@@ -98,7 +100,7 @@ def main():
     device_hello = json.loads(session_json.read_text())["device_hello"]
     # _GNU_SOURCE: memmem() on glibc.
     common = ["-std=gnu11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-O1", "-g",
-              "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer"]
+              *sanitizer_flags("-fno-sanitize-recover=undefined")]
     with tempfile.TemporaryDirectory(prefix="mg-host-") as tmp:
         tmp = Path(tmp)
         subprocess.check_call([sys.executable, str(HERE / "gen_vectors.py"),
@@ -205,7 +207,7 @@ def main():
                   for name, srcs in tests.items()}
         builds["test_envelope_xcheck"] = cxx + [
             "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
-            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer",
+            *sanitizer_flags("-fno-sanitize-recover=undefined"),
             "-I" + str(SRC), "-I" + str(noise_core / "include"),
             str(HERE / "test_envelope_xcheck.cpp"), str(noise_core / "src/ServiceCodec.cpp"),
             str(noise_core / "src/Status.cpp"), str(xcheck_obj)]

@@ -47,6 +47,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components" / "muse_gadget_ble"
@@ -113,7 +115,7 @@ class Server:
     def build(cls) -> Path:
         if cls.exe is None:
             out = Path(cls.tmp.name) / "mg_smp_esp_server"
-            sanitize = [] if os.environ.get("MG_NO_SANITIZE") else ["-fsanitize=address,undefined"]
+            sanitize = sanitizer_flags()
             r = subprocess.run([*cc(), "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *sanitize,
                                 "-DMG_SMP_TEST_HOOKS",
                                 "-I", str(ROOT / "tests" / "smp_esp_fakes"), "-I", str(MG), "-I", str(SMP),
@@ -1136,7 +1138,7 @@ int main(int argc, char **argv) {
             Path(t, "d.c").write_text(drv)
             frames = [NestingDepth.request(2, 0, 0, body) for body, _ in cases.values()]
             Path(t, "in.txt").write_text("".join(f.hex() + "\n" for f in frames))
-            r = subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            r = subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                                 "-I", str(MG), "-I", str(SMP), "-I", str(ROOT / "components" / "muse_restart" / "include"),
                                 str(Path(t, "d.c")), str(MG / "mg_smp_front.c"), str(SMP / "mg_smp_sha256.c"),
                                 "-o", str(Path(t, "d"))], capture_output=True, text=True)
@@ -1668,7 +1670,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as t:
             Path(t, "r.c").write_text(src)
             exe = Path(t, "r")
-            subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                             "-I", str(MG), "-I", str(SMP), "-I", str(ROOT / "components" / "muse_restart" / "include"),
                             str(Path(t, "r.c")), "-o", str(exe)], check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)

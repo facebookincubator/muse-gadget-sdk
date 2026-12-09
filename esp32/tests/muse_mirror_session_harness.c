@@ -132,10 +132,20 @@ typedef int (*vprintf_like_t)(const char *, va_list);
 #define ESP_OK 0
 #define ESP_ERR_NOT_SUPPORTED 1
 #define ESP_ERR_INVALID_STATE 2
+#define ESP_ERR_NO_MEM 3
 #define TAG "muse_mirror"
 #define ESP_LOGW(tag, ...) ((void)(tag))
 static int serial_log(const char *fmt, va_list ap) { (void)fmt; (void)ap; return 0; }
-static vprintf_like_t esp_log_set_vprintf(vprintf_like_t f) { (void)f; return serial_log; }
+static int console(const char *fmt, va_list ap) { (void)fmt; (void)ap; return 0; }
+/* The log tee's console: the session frames it (serial_log) while it runs and puts it back; the tee's sinks, the
+ * support log and the BLE mirror, never stop getting lines. */
+static vprintf_like_t s_console = console;
+static vprintf_like_t log_tee_set_console(vprintf_like_t f)
+{
+    vprintf_like_t was = s_console;
+    s_console = f;
+    return was;
+}
 static void vTaskDelay(int ticks) { if (ticks == FAST_MS) settled++; }
 static int64_t now;
 static int64_t esp_timer_get_time(void) { return now; }
@@ -149,6 +159,7 @@ static bool payload_timeout;
 static int payload_reads;
 static bool muse_console_read(void *p, size_t n, int ms)
 {
+    assert(s_console == serial_log);   /* a log line meanwhile goes out framed, never raw between messages */
     if (wire_at == 4) {
         assert(n == payload_size && ms == IN_MS);
         payload_reads++;
@@ -309,6 +320,7 @@ int main(void)
         assert(payload_reads == 1 && wire_at == wire_size && !count);
         assert(inputs == before + 1 + (n <= SERIAL_INPUT_MAX));
         assert(last_input == 1 && !s_session_busy && !s_serial_open && !s_serial);
+        assert(s_console == console);   /* the console prints again once the session is over */
     }
     /* The viewer's microphone goes to the ring from the console's task, never through the queue. */
     static const struct { size_t n; uint8_t format; int packed; } sounds[] = {
