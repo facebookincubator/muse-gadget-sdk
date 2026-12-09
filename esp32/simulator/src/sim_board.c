@@ -191,12 +191,12 @@ const muse_board_t *sim_board_get(void)
         s_board.audio_init = NULL;
         s_board.panel_sleep = NULL;
         s_board.power_off = NULL;
-        s_board.charged = 0;
+        s_board.charged = MUSE_CHARGED_NONE;
     }
     return &s_board;
 }
 
-/* The boards' Muse builds: the StopWatch, Mosaico and Watcher have Wi-Fi
+/* The boards' Muse builds: the StopWatch, Mosaico, Watcher and WG1200 have Wi-Fi
  * builds; the C6's (c6ble) is BLE-only (the home's top row). */
 bool muse_home_wifi_build(void)
 {
