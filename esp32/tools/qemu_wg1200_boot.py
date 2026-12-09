@@ -16,9 +16,9 @@
 """WG1200 boot smoke test in Espressif's ESP32-S3 QEMU.
 
 Composes the 16 MB flash of a WG1200 as tools/wg1200_dualboot.sh leaves it
-(bootloader at 0x0, the dual-boot partition table at 0xC000, otadata choosing
-ota_1 at 0x13000, Muse in ota_1 at 0x820000; the offsets after the bootloader
-come from the partition table itself), boots it in
+(the dual-boot partition table at 0xC000, otadata choosing ota_1 at 0x13000,
+Muse in ota_1 at 0x820000; otadata's and ota_1's offsets come from the
+partition table itself) with the build's bootloader at 0x0, boots it in
 `qemu-system-xtensa -M esp32s3 -m 8M`, keeps UART0's output and checks how far
 the boot got:
 
@@ -170,13 +170,15 @@ def otadata_slot(otadata: bytes, slots: int = 2) -> int:
     """The OTA slot the bootloader takes from otadata (-1: none valid, factory)."""
     if len(otadata) < 2 * SECTOR:
         raise BootError(f"otadata: {len(otadata)} bytes, shorter than its two {SECTOR}-byte sectors")
-    best = 0
+    best: int | None = None
     for at in (0, SECTOR):
         seq, _, state, crc = struct.unpack_from("<I20sII", otadata, at)
         if (seq != 0xFFFFFFFF and state not in (OTA_IMG_INVALID, OTA_IMG_ABORTED) and
                 crc == binascii.crc32(struct.pack("<I", seq), 0xFFFFFFFF) & 0xFFFFFFFF):
-            best = max(best, seq)
-    return (best - 1) % slots if best else -1
+            best = seq if best is None else max(best, seq)
+    if best is None:
+        return -1
+    return ((best - 1) & 0xFFFFFFFF) % slots    # the bootloader's uint32_t arithmetic: sequence 0 is ota_1
 
 
 @dataclass(frozen=True)
@@ -227,7 +229,9 @@ def compose_flash(bootloader: bytes, table: bytes, app: bytes, otadata: bytes | 
     parts = parse_partition_table(table)
     ota = find_partition(parts, "otadata")
     slot = find_partition(parts, APP_PARTITION)
-    find_partition(parts, "muse_nvs")       # the dual-boot table's own: the stock table has ota_1 too
+    if not any(part.label == "muse_nvs" for part in parts):     # the stock table has otadata and ota_1 too
+        raise BootError("partition table has no `muse_nvs` partition: this is WeatherXM's stock table, "
+                        "not the dual-boot one (partitions_wg1200_dualboot.csv)")
     if otadata is None:
         otadata = make_otadata(1)
     if otadata_slot(otadata) != 1:
@@ -264,8 +268,8 @@ def make_efuse() -> bytes:
 # Each stage and the line that shows it, in boot order.
 STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("rom", "ROM loaded the second-stage bootloader", re.compile(r"boot: ESP-IDF \S+ 2nd stage bootloader")),
-    ("bootloader", "bootloader read the dual-boot partition table",
-     re.compile(r"boot:\s+\d+ ota_1\s+OTA app\s+00 11 00820000 00400000")),
+    ("bootloader", "bootloader read the dual-boot partition table",     # its own row: the stock table lacks it
+     re.compile(r"boot:\s+\d+ muse_nvs\s+WiFi data\s+01 02 00f21000 00010000")),
     ("app-loaded", "bootloader loaded the app from ota_1",
      re.compile(r"boot: Loaded app from partition at offset 0x820000")),
     ("app-start", "the app's startup printed its description", re.compile(r"app_init: Project name:\s+muse-gadget")),
@@ -280,8 +284,10 @@ FAULT_RE = re.compile(r"Guru Meditation Error|Stack smashing protect failure|Sta
 # The firmware stopping itself.
 ABORT_RE = re.compile(r"abort\(\) was called|assert failed|ESP_ERROR_CHECK failed")
 # The one stop the emulated machine always reaches: the board driver's init
-# finds no PCA9535 on I2C0 (boards/board_wxm_wg1200.c, ESP_RETURN_ON_ERROR's line).
-NO_HARDWARE_RE = re.compile(r"E \(\d+\) board_wg1200: init\(\d+\): (PCA9535 probe|I2C0 bus)")
+# finds no PCA9535 on I2C0 (boards/board_wxm_wg1200.c, ESP_RETURN_ON_ERROR's line)
+# and muse_app.c's ESP_ERROR_CHECK(board->init()) stops the boot.
+NO_HARDWARE_RE = re.compile(r"E \(\d+\) board_wg1200: init\(\d+\): PCA9535 probe\s*$")
+NO_HARDWARE_STOP_RE = re.compile(r"ESP_ERROR_CHECK failed: esp_err_t ")
 SECOND_BOOT_RE = re.compile(r"^ESP-ROM:")
 
 
@@ -318,14 +324,14 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         if FAULT_RE.search(line):
             result.failure = f"CPU exception after `{result.last}`: {line.strip()}"
             return result
-        if NO_HARDWARE_RE.search(line):
+        if done and NO_HARDWARE_RE.search(line):
             hardware_missing = True
         if ABORT_RE.search(line):
             if not done:
                 result.failure = f"the firmware stopped after `{result.last}`: {line.strip()}"
                 return result
             if until == STAGE_NAMES[-1]:
-                if hardware_missing:
+                if hardware_missing and NO_HARDWARE_STOP_RE.search(line):
                     result.note = "then stopped at board init: the emulated machine has no PCA9535 (expected)"
                     break
                 result.failure = f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: {line.strip()}"
@@ -350,7 +356,7 @@ def log_decides(text: str, until: str) -> bool:
     if not result.ok:
         return False
     # muse-init: wait for the board-init stop that follows, so the log shows it.
-    return until != "muse-init" or bool(result.note)
+    return until != STAGE_NAMES[-1] or bool(result.note)
 
 
 # ---------------------------------------------------------------------------
@@ -469,9 +475,23 @@ def report(result: BootResult, until: str) -> int:
     return EXIT_FAIL
 
 
+def write_private(out: Path, data: bytes) -> None:
+    """Writes data over out through a new 0600 file beside it, whatever out's old
+    mode (as tools/muse/mcuboot_wrap.py does): the app can hold the SDK token."""
+    fd, tmp = tempfile.mkstemp(prefix=out.name + ".", dir=out.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, out)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
-    # The flash image, the app's log and the otadata it writes are private, as
-    # tools/muse/board.sh keeps build outputs: an app can hold the SDK token.
+    # Everything this writes is private, as tools/muse/board.sh keeps build
+    # outputs: the files QEMU gets and the directories made here by the umask,
+    # the outputs by write_private.
     old_umask = os.umask(0o077)
     try:
         return _main(argv)
@@ -514,7 +534,7 @@ def _main(argv: list[str] | None) -> int:
                   f"signed={'yes' if info.signed else 'no'} image_len={info.image_len}")
             return 0
         if args.write_otadata:
-            args.write_otadata.write_bytes(make_otadata(1))
+            write_private(args.write_otadata, make_otadata(1))
             return 0
 
         build = args.build_dir
@@ -541,7 +561,7 @@ def _main(argv: list[str] | None) -> int:
         if args.compose_only:
             if not args.flash_out:
                 raise BootError("--compose-only needs --flash-out", EXIT_ENV)
-            args.flash_out.write_bytes(flash)
+            write_private(args.flash_out, flash)
             log(f"flash image written to {args.flash_out}")
             return 0
 
@@ -559,14 +579,14 @@ def _main(argv: list[str] | None) -> int:
             uart_path = Path(tmp) / "uart.log"
             flash_path.write_bytes(flash)
             if args.flash_out:
-                args.flash_out.write_bytes(flash)
+                write_private(args.flash_out, flash)
             efuse_path.write_bytes(make_efuse())
             cmd = qemu_command(qemu, flash_path, efuse_path, uart_path, not args.no_octal_psram)
             log(f"booting in {qemu} (up to {args.timeout:.0f} s, until `{args.until}`)")
             text, own = run_qemu(cmd, uart_path, args.until, args.timeout)
         args.log.parent.mkdir(parents=True, exist_ok=True)
         saved = first_boot(text).replace("\0", "")     # the Wi-Fi library prints one: keep the log plain text
-        args.log.write_text(saved)
+        write_private(args.log, saved.encode())
         log(f"UART0 log of the first boot: {args.log} ({len(saved.splitlines())} lines)")
         if not text.strip():
             raise BootError(f"QEMU printed nothing on UART0. Its own output:\n{own[-2000:]}")

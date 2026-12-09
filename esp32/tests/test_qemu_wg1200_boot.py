@@ -195,6 +195,14 @@ class OtadataTest(unittest.TestCase):
             struct.pack_into("<I", data, 0x1000 + 24, state)    # sequence 2's state
             self.assertEqual(boot.otadata_slot(bytes(data)), 0)
 
+    def test_a_valid_sequence_zero_counts(self) -> None:
+        # The bootloader's (0 - 1) % 2 in uint32_t is ota_1, beside an invalid sequence 2.
+        def entry(seq: int, state: int) -> bytes:
+            crc = binascii.crc32(struct.pack("<I", seq), 0xFFFFFFFF) & 0xFFFFFFFF
+            head = struct.pack("<I20sII", seq, b"\xff" * 20, state, crc)
+            return head + b"\xff" * (boot.SECTOR - len(head))
+        self.assertEqual(boot.otadata_slot(entry(0, 2) + entry(2, 3)), 1)
+
     def test_short_otadata_is_refused(self) -> None:
         with self.assertRaisesRegex(boot.BootError, "shorter than its two"):
             boot.otadata_slot(boot.make_otadata(1)[:0x1010])
@@ -342,6 +350,12 @@ class BootLogTest(unittest.TestCase):
         found = FULL[:-len(NO_HARDWARE)] + ["I (360) board_wg1200: PCA9535 detected at 0x20",
                                             "assert failed: wxm_boot_guard_init wxm_boot_mgr.c:90 (x)"]
         self.assertFalse(boot.check_boot_log(log_of(found)).ok)
+        # The I2C bus could not be made (no memory): the probe never ran.
+        no_bus = FULL[:-len(NO_HARDWARE)] + ["E (360) board_wg1200: init(450): I2C0 bus"] + NO_HARDWARE[1:]
+        self.assertFalse(boot.check_boot_log(log_of(no_bus)).ok)
+        # After the probe line, a stop other than board->init()'s ESP_ERROR_CHECK.
+        then_other = FULL[:-len(NO_HARDWARE)] + [NO_HARDWARE[0], "assert failed: muse_ui_start muse_ui.c:812 (x)"]
+        self.assertFalse(boot.check_boot_log(log_of(then_other)).ok)
         # Asked for an earlier stage, a later stop is outside the check.
         result = boot.check_boot_log(log_of(other), "app-main")
         self.assertTrue(result.ok)
@@ -362,6 +376,13 @@ class BootLogTest(unittest.TestCase):
     def test_another_boards_partition_table_fails(self) -> None:
         lines = ROM + [BOOTLOADER_LOG[0], "I (23) boot:  3 ota_1            OTA app          00 11 00410000 003f0000"]
         result = boot.check_boot_log(log_of(lines), "bootloader")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reached, ["rom"])
+
+    def test_a_saved_log_of_the_stock_table_fails(self) -> None:
+        # WeatherXM's own table has ota_1 at 0x820000 too; only the dual-boot one has muse_nvs.
+        stock = [line for line in FULL if "muse_nvs" not in line]
+        result = boot.check_boot_log(log_of(stock), "bootloader")
         self.assertFalse(result.ok)
         self.assertEqual(result.reached, ["rom"])
 
@@ -433,6 +454,12 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(flash.read_bytes()[0x820000], 0xE9)
             if os.name == "posix":      # the app may hold the build's SDK token
                 self.assertEqual(flash.stat().st_mode & 0o077, 0)
+                # An older output readable by others is replaced by a private file.
+                flash.chmod(0o644)
+                code, out = self.run_main("--build-dir", build, "--compose-only", "--flash-out", flash)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(flash.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["build", "flash.bin"])
 
     def test_inspect_and_write_otadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -441,9 +468,13 @@ class CommandLineTest(unittest.TestCase):
             code, out = self.run_main("--inspect", app)
             self.assertEqual(code, 0, out)
             self.assertIn("project=muse-gadget version=1.0.0+g0badc0de idf=v6.0.3 signed=no ", out)
+            ota.write_bytes(b"old")
+            ota.chmod(0o644)
             code, out = self.run_main("--write-otadata", ota)
             self.assertEqual(code, 0, out)
             self.assertEqual(ota.read_bytes(), boot.make_otadata(1))
+            if os.name == "posix":
+                self.assertEqual(ota.stat().st_mode & 0o777, 0o600)
 
     def test_a_missing_build_is_an_environment_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -483,6 +514,8 @@ class ShippedFilesTest(unittest.TestCase):
         self.assertIn('.name = "WeatherXM WG1200"', board)
         self.assertIn('static const char *TAG = "board_wg1200";', board)
         self.assertIn('TAG, "PCA9535 probe"', board)
+        self.assertIn("static esp_err_t init(void)", board)        # init(n): in the probe's error line
+        self.assertIn("ESP_ERROR_CHECK(board->init());", (ROOT / "components/muse/muse_app.c").read_text())
 
 
 if __name__ == "__main__":

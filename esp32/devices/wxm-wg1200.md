@@ -204,11 +204,11 @@ Settings > Devices > Developer mode).
 (`qemu-system-xtensa -M esp32s3 -m 8M`; install it with
 `python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`). It touches no
 hardware. It composes the 16 MB flash as `wg1200_dualboot.sh install` leaves a
-unit (the dual-boot table, otadata for `ota_1`, the app at `0x820000`), with
-the build's own bootloader at `0x0` where a unit keeps WeatherXM's Secure Boot
-V2 bootloader, keeps UART0's log and checks the boot stage by stage (`rom`,
-`bootloader`, `app-loaded`, `app-start`, `app-main`, `muse-init`), with no
-panic on the way:
+unit (the dual-boot table, otadata for `ota_1`, the app at `0x820000`). At
+`0x0` it puts the build's own bootloader, where a unit keeps WeatherXM's Secure
+Boot V2 bootloader. It keeps UART0's log and checks the boot stage by stage
+(`rom`, `bootloader`, `app-loaded`, `app-start`, `app-main`, `muse-init`), with
+no panic on the way:
 
 ```sh
 tools/qemu_wg1200_boot.py --build-dir build-muse-wxm-wg1200 --until app-start
