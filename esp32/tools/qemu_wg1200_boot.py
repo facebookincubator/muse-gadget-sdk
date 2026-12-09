@@ -85,7 +85,9 @@ BOOTLOADER_OFFSET = 0x0
 PARTITION_TABLE_OFFSET = 0xC000          # CONFIG_PARTITION_TABLE_OFFSET, devices/sdkconfig.muse-wxm-wg1200
 PARTITION_TABLE_SIZE = 0x1000
 APP_PARTITION = "ota_1"                  # where tools/wg1200_dualboot.sh installs Muse
-# (type, subtype, offset, size) in partitions_wg1200_dualboot.csv, as the installer checks them.
+# (type, subtype, offset, size) of the entries this places or needs, as in
+# partitions_wg1200_dualboot.csv (the installer compares the whole table).
+OTADATA_ENTRY = (0x01, 0x00, 0x13000, 0x2000)       # data, ota
 APP_ENTRY = (0x00, 0x11, 0x820000, 0x400000)        # app, ota_1
 MUSE_NVS_ENTRY = (0x01, 0x02, 0xF21000, 0x10000)    # data, nvs
 SECTOR = 0x1000
@@ -233,9 +235,9 @@ def compose_flash(bootloader: bytes, table: bytes, app: bytes, otadata: bytes | 
     ota = find_partition(parts, "otadata")
     slot = find_partition(parts, APP_PARTITION)
     if not any(part.label == "muse_nvs" for part in parts):     # the stock table has otadata and ota_1 too
-        raise BootError("partition table has no `muse_nvs` partition: this is WeatherXM's stock table, "
-                        "not the dual-boot one (partitions_wg1200_dualboot.csv)")
-    for part, entry in ((slot, APP_ENTRY), (find_partition(parts, "muse_nvs"), MUSE_NVS_ENTRY)):
+        raise BootError("partition table has no `muse_nvs` partition: not the dual-boot table "
+                        "(partitions_wg1200_dualboot.csv); WeatherXM's stock table has none")
+    for part, entry in ((ota, OTADATA_ENTRY), (slot, APP_ENTRY), (find_partition(parts, "muse_nvs"), MUSE_NVS_ENTRY)):
         if (part.type, part.subtype, part.offset, part.size) != entry:
             raise BootError(f"partition table: {part.label} is {part.size:#x} bytes at {part.offset:#x} "
                             f"(type {part.type:#04x}/{part.subtype:#04x}), not the dual-boot table's "
@@ -307,6 +309,8 @@ NO_HARDWARE_STOP_RE = re.compile(r"ESP_ERROR_CHECK failed: esp_err_t 0x10[57]\b"
 # ("expression: ..."); then it calls abort(), and the chip restarts.
 ABORT_CALLED_RE = re.compile(r"abort\(\) was called")
 REBOOT_RE = re.compile(r"^Rebooting\.\.\.")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")       # log colours (CONFIG_LOG_COLORS)
+TABLE_START_RE = re.compile(r"boot: Partition Table:")
 SECOND_BOOT_RE = re.compile(r"^ESP-ROM:")
 
 
@@ -332,7 +336,7 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         raise BootError(f"unknown stage `{until}` (stages: {', '.join(STAGE_NAMES)})", EXIT_ENV)
     wanted = STAGES[:STAGE_NAMES.index(until) + 1]
     result = BootResult()
-    lines = text.replace("\r", "").split("\n")
+    lines = ANSI_RE.sub("", text.replace("\r", "")).split("\n")
     booted = False
     hardware_missing = False
     rows = [False] * len(DUALBOOT_ROWS)
@@ -366,6 +370,8 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
             continue
         if done and NO_HARDWARE_RE.search(line):
             hardware_missing = True
+        if TABLE_START_RE.search(line):
+            rows = [False] * len(DUALBOOT_ROWS)     # only this boot's table counts
         for i, row in enumerate(DUALBOOT_ROWS):
             if row.search(line):
                 rows[i] = True
@@ -667,7 +673,7 @@ def _main(argv: list[str] | None) -> int:
         log(f"UART0 log of the first boot: {args.log} ({len(saved.splitlines())} lines)")
         if not text.strip():
             raise BootError(f"QEMU printed nothing on UART0. Its own output:\n{own[-2000:]}")
-        return report(check_boot_log(complete_lines(text), args.until), args.until)
+        return report(check_boot_log(text, args.until), args.until)     # the whole capture, as saved
     except BootError as exc:
         print(f"[qemu-wg1200] ERROR: {exc}", file=sys.stderr, flush=True)
         return exc.code

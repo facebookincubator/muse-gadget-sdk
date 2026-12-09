@@ -308,6 +308,14 @@ class ComposeFlashTest(unittest.TestCase):
             with self.assertRaisesRegex(boot.BootError, "ota_1 is .* \\(type 0x00/0x10\\)"):
                 boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
 
+    def test_refuses_a_table_whose_otadata_is_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "moved.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text().replace(
+                "otadata,data,ota,0x13000,8K,", "otadata,data,ota,0x16000,8K,"))
+            with self.assertRaisesRegex(boot.BootError, "otadata is 0x2000 bytes at 0x16000"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
     def test_refuses_a_table_whose_muse_nvs_is_elsewhere(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             csv = Path(tmp) / "moved.csv"
@@ -445,6 +453,12 @@ class BootLogTest(unittest.TestCase):
         # muse_nvs is there, but ota_1 is not the 4 MB slot at 0x820000.
         moved = [line.replace("00820000 00400000", "00820000 003f0000") for line in FULL]
         self.assertFalse(boot.check_boot_log(log_of(moved), "bootloader").ok)
+        # Rows from an earlier boot's table don't count for this boot's.
+        borrowed = [BOOTLOADER_LOG[6]] + ROM + [line for line in FULL[len(ROM):] if "muse_nvs" not in line]
+        self.assertFalse(boot.check_boot_log(log_of(borrowed), "bootloader").ok)
+        # Log colours (CONFIG_LOG_COLORS) don't hide a row or the probe line.
+        coloured = [f"\x1b[0;32m{line}\x1b[0m" if line.startswith(("I (", "E (")) else line for line in FULL]
+        self.assertTrue(boot.check_boot_log(log_of(coloured)).ok)
         # The bootloader prints the rows in the table's order, whatever it is.
         at = FULL.index(BOOTLOADER_LOG[5])
         swapped = FULL[:at] + [FULL[at + 1], FULL[at]] + FULL[at + 2:]
