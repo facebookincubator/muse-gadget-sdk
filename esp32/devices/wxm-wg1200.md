@@ -18,9 +18,8 @@ limitations under the License.
 
 ![WeatherXM WG1200 running Muse Gadget](images/wxm-wg1200.jpg)
 
-The **WeatherXM WG1200** is the indoor console of the
-[WeatherXM D1 Wi-Fi Weather Station](https://weatherxm.com/stations/): a
-desktop unit with a 4.0-inch 480×480 touchscreen that receives an outdoor
+The **WeatherXM WG1200** is the indoor console of the WeatherXM D1 Wi-Fi
+Weather Station: a desktop unit with a 4.0-inch 480×480 touchscreen that receives an outdoor
 weather-station sensor array over sub-GHz LoRa and sends its readings out over
 Wi-Fi. It also carries an indoor barometer and a passive buzzer.
 
@@ -31,10 +30,16 @@ arrays). Muse reads the outdoor array's temperature, humidity, wind, rain, UV
 and solar readings with `sensors.read`, draws `480×480` cards on the console,
 and raises buzzer alerts with `wg1200.notify`. It installs with a
 non-destructive dual-boot into `ota_1`: the stock WeatherXM firmware and the
-station's identity stay on the unit, and the screen, the top button or USB
-switches between the two.
+station's identity stay on the unit. From Muse, the screen, a 10-second hold of
+the top button or the `>boot.weatherxm` serial command boots WeatherXM; over
+USB, `tools/wg1200_dualboot.sh boot-weatherxm` and `boot-muse` switch either
+way.
 
-- [WeatherXM Weather Stations](https://weatherxm.com/stations/)
+Retail WG1200 units boot only images signed with WeatherXM's key, not the
+build's `muse-gadget.bin`, which is signed with the SDK's development key. Use
+an unfused development unit, or one fused with your own key (see
+[Signing and updates](#signing-and-updates)).
+
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
 
 ## Hardware overview
@@ -55,7 +60,7 @@ WG1200 v1.1 PCB:
 | **USB** | Internal USB 2.0 hub exposing **both** native ESP32-S3 USB Serial/JTAG (`303a:1001`) and CH340 UART0 (`1a86:7523`) |
 | **Power** | Wall-powered over USB-C; no battery or fuel gauge |
 | **Storage** | MicroSD slot (`PCA9535 IO1_3`/`IO1_4`), unused |
-| **Secondary MCU** | None (`GPIO19`/`GPIO20` unpopulated) |
+| **Secondary MCU** | None (no RP2040) |
 | **Boot security** | Retail WG1200 bootloaders enforce **RSA-3072 Secure Boot V2** app verification |
 
 ### `PCA9535PW` (`0x20` / `0x39`) pin map
@@ -121,11 +126,20 @@ attached that could be the WG1200, pass its port or USB serial number
 
 - Retail WG1200 units enforce RSA-3072 Secure Boot V2 (eFuse) and boot only
   app images signed with WeatherXM's production key, which is not published.
-  An unsigned or self-signed build of this source does not boot on them.
+  A build of this source, signed with any other key or unsigned, does not boot
+  on them.
 - WeatherXM distributes its own signed firmware.
-- Unfused development units boot an unsigned build. On a unit fused with your
-  own key, `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`
-  signs the image before writing it.
+- Unfused development units boot the build's `muse-gadget.bin`, which the build
+  signs with the SDK's shared development key (`dev_signing_key.pem`). The app
+  requires a signature block on itself at startup, so an unsigned image
+  (`muse-gadget-unsigned.bin`) stops there.
+- On a unit fused with your own key,
+  `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install` signs the
+  image before writing it.
+- Every `tools/wg1200_dualboot.sh` command that touches the unit (`backup`,
+  `install`, `boot-weatherxm`, `boot-muse`) reads its partition table first, so
+  it needs a unit whose ROM download mode still allows flash reads (Secure
+  Download Mode does not).
 - Muse's over-the-air update is off on this board: from `ota_1` the next
   update slot is `ota_0`.
 
@@ -166,9 +180,10 @@ USB serial after flashing (`>sdk_token=mgst_…`):
 tools/muse/board.sh build wg1200
 ```
 
-> **Secure Boot V2 note:** Unfused development boards boot the unsigned
-> `build-muse-wxm-wg1200/muse-gadget.bin` directly. Retail units boot only
-> WeatherXM-signed images (see [Signing and updates](#signing-and-updates)).
+> **Secure Boot V2 note:** Unfused development boards boot
+> `build-muse-wxm-wg1200/muse-gadget.bin`, which the build signs with the
+> development key. Retail units boot only WeatherXM-signed images (see
+> [Signing and updates](#signing-and-updates)).
 
 ### 3. Install into `ota_1` and set SDK token
 
@@ -269,13 +284,13 @@ QEMU.
   it).
 - Wall-powered over USB-C; there is no internal battery or fuel gauge, and the
   MicroSD slot (`PCA9535 IO1_3`/`IO1_4`) is unused.
-- Checked on a retail WG1200 v1.1 unit paired with an outdoor `WS1001` LoRa
-  sensor array:
+- Checked on a retail WG1200 v1.1 unit, running a WeatherXM-signed build of
+  this source, paired with an outdoor `WS1001` LoRa sensor array:
   - Cold boot and reboot in `ota_1`, 8 MB octal PSRAM, and both USB ports
     (`303a:1001` USB Serial/JTAG and `1a86:7523` CH340) answering `>status`.
-  - Non-destructive `ota_1` ↔ `ota_0` switching via touchscreen, 10 s button
-    hold and `>boot.weatherxm`, with stock WeatherXM station identity and NVS
-    preserved.
+  - Non-destructive switching from `ota_1` to `ota_0` via touchscreen, 10 s
+    button hold and `>boot.weatherxm`, with stock WeatherXM station identity
+    and NVS preserved.
   - BLE pairing, Wi-Fi, Home Link Noise control session, `device.guide`, and
     the `10.42.0.1` Home Link tunnel (`int=82K/62K dma=74K/62K psram=3491K`).
   - `BMP390` barometric pressure, `SX1262` `EU868` LoRa packet reception and
