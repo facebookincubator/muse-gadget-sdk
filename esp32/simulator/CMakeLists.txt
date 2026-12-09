@@ -354,7 +354,9 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_status_label_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_status_label COMMAND muse_status_label_test)
-    set_tests_properties(muse_status_label PROPERTIES
+    add_test(NAME muse_status_label_round_240 COMMAND muse_status_label_test 240 240 1)
+    add_test(NAME muse_status_label_320x240 COMMAND muse_status_label_test 320 240 0)
+    set_tests_properties(muse_status_label muse_status_label_round_240 muse_status_label_320x240 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_ui_test tests/avatar_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")

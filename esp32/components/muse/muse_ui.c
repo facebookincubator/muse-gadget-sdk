@@ -3634,9 +3634,18 @@ static void update_status(muse_mode_t mode, float now)
              * screen's width on a compact one), cut with dots, as tall as
              * this label's font, which follows its script. The round
              * StopWatch's label is cut to its safe chord already. */
+            int line = lv_font_get_line_height(font), w = s_small ? s_w : s_w * 3 / 5;
+            if (server_text && muse_board->round) {
+                /* No wider than the circle where the line sits (a compact
+                 * round face's label is near the top). */
+                lv_area_t at;
+                lv_obj_get_coords(s_state_lbl, &at);
+                int r = (s_w < s_h ? s_w : s_h) / 2, d = s_h / 2 - (at.y1 + line / 2);
+                int chord = d > -r && d < r ? 2 * (int)sqrtf((float)(r * r - d * d)) : 0;
+                w = chord < w ? chord : w;
+            }
             lv_label_set_long_mode(s_state_lbl, server_text ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
-            lv_obj_set_size(s_state_lbl, server_text ? (s_small ? s_w : s_w * 3 / 5) : LV_SIZE_CONTENT,
-                            server_text ? lv_font_get_line_height(font) : LV_SIZE_CONTENT);
+            lv_obj_set_size(s_state_lbl, server_text ? w : LV_SIZE_CONTENT, server_text ? line : LV_SIZE_CONTENT);
             lv_obj_set_style_text_align(s_state_lbl, LV_TEXT_ALIGN_CENTER, 0);
             s_label_cut = server_text;
         }

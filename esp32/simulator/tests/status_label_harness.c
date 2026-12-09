@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-/* Muse's status in the face's state label, with the production UI. */
+/* Muse's status in the face's state label, with the production UI.
+ * Arguments: width height round (default: the simulator's board). */
 #undef NDEBUG
 #include <assert.h>
 #include "sim_board.h"
@@ -22,47 +23,75 @@
 #include "sim_services.h"
 #include "../../components/muse/muse_ui.c"
 
-/* The server's label is one line, as tall as the font its script takes. */
+static muse_board_t test_board;
+
+static lv_display_t *test_display_start(lv_indev_t **touch_input)
+{
+    lv_display_t *display = sim_board_get()->display_start(touch_input);
+    lv_display_set_resolution(display, test_board.width, test_board.height);
+    return display;
+}
+
+/* The server's label: one line as tall as the font its script takes, and on
+ * a round panel no wider than the circle where that line sits. */
 static const lv_font_t *check_fits(const char *text)
 {
     muse_state_set_presence(MUSE_PRESENCE_BUSY, text);
     update_status(MUSE_MODE_IDLE, 1.0f);
     lv_obj_update_layout(lv_screen_active());
-    assert(strcmp(lv_label_get_text(s_state_lbl), text) == 0);
+    assert(lv_label_get_long_mode(s_state_lbl) == LV_LABEL_LONG_MODE_DOTS);   /* the server's label, cut with dots */
     const lv_font_t *font = lv_obj_get_style_text_font(s_state_lbl, 0);
     assert(lv_obj_get_height(s_state_lbl) >= lv_font_get_line_height(font));
+    if (muse_board->round) {
+        lv_area_t a;
+        lv_obj_get_coords(s_state_lbl, &a);
+        double r = (s_w < s_h ? s_w : s_h) / 2.0, d = s_h / 2.0 - (a.y1 + a.y2 + 1) / 2.0;
+        assert(lv_obj_get_width(s_state_lbl) <= 2 * sqrt(r * r - d * d) + 1);
+    }
     return font;
 }
 
-int main(void)
+static void show_ready(void)
+{
+    muse_state_set_presence(MUSE_PRESENCE_IDLE, "online");
+    update_status(MUSE_MODE_IDLE, 2.0f);
+    assert(strcmp(lv_label_get_text(s_state_lbl), muse_lang_status("Ready")) == 0);
+}
+
+int main(int argc, char **argv)
 {
     sim_time_reset();
     sim_services_reset();
     lv_init();
     muse_state_init();
-    /* The face with the state label: without touch, a board draws it, not the v1.0 home. */
-    static muse_board_t board;
-    board = *sim_board_get();
-    board.touch = false;
-    board.touch_talk = false;
-    muse_board = &board;
+    test_board = *sim_board_get();
+    if (argc == 4) {
+        test_board.width = atoi(argv[1]);
+        test_board.height = atoi(argv[2]);
+        test_board.round = atoi(argv[3]) != 0;
+    }
+    /* Without touch, a board draws the face with the state label, not the v1.0 home. */
+    test_board.touch = false;
+    test_board.touch_talk = false;
+    test_board.display_start = test_display_start;
+    muse_board = &test_board;
     assert(muse_ui_start() == ESP_OK);
-    assert(!s_home && !s_small);
+    assert(!s_home);
     s_idle_name = MODE_NAMES[MUSE_MODE_IDLE];   /* on Wi-Fi with Muse reachable (update_chrome) */
 
-    const lv_font_t *accented = check_fits("Đang tìm");   /* the Latin font */
-    const lv_font_t *plain = check_fits("Checking forecast");   /* then Montserrat 20, a taller line */
-    assert(accented != plain && lv_font_get_line_height(plain) > lv_font_get_line_height(accented));
-    check_fits("Đang tìm");
+    /* Each order of a plain label and an accented one (the Latin font):
+     * whichever comes first, the second still fits its own font. */
+    const lv_font_t *plain = check_fits("Checking the snow forecast");
+    const lv_font_t *accented = check_fits("Vérification météo");
+    assert(plain != accented);
+    show_ready();
+    check_fits("Vérification météo");
+    check_fits("Checking the snow forecast");
 
     /* An approval wakes this face to say so. */
     muse_state_set_asleep(true);
     muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
     assert(!muse_state_asleep());
-
-    /* Back to Ready when Muse is idle. */
-    muse_state_set_presence(MUSE_PRESENCE_IDLE, "online");
-    update_status(MUSE_MODE_IDLE, 2.0f);
-    assert(strcmp(lv_label_get_text(s_state_lbl), muse_lang_status("Ready")) == 0);
+    show_ready();
     return 0;
 }
