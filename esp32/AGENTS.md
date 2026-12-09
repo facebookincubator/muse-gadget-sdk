@@ -2062,7 +2062,11 @@ its constants.
   it are kept, not credited again until the depth falls. With the ring empty
   the credit admits at least the largest frame the stream may send (256 B for
   SBC: a credit at a no-bitrate stream's past rate stayed under a larger valid
-  frame and a call went silent), and a buffer_update never lowers received +
+  frame and a call went silent); a no-bitrate SBC or Opus stream's credit
+  runs at the larger of its whole run's rate and its latest frames' (40 to
+  80 ms of their audio: `MG_PLAY_RATE_WINDOW_US`), so a call whose frames grow
+  keeps playing (at the whole run's rate, after a minute of 16 B frames, 200 B
+  ones got 8 ms of audio in each 10 ms update); and a buffer_update never lowers received +
   available below the last one's within a stream (`play_credit` in
   `mg_proto.c`): bytes the client sent within a grant are never dropped as
   past a later, smaller one, and the cadence announces a moved total even

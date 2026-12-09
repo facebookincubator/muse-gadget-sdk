@@ -231,6 +231,11 @@ typedef struct {
      * Opus, whose packets last 2.5 to 20 ms by their TOC), and its frames'
      * size for the live start (frames_in). */
     uint64_t in_bytes, in_us;
+    /* ... and what its latest writes brought, MG_PLAY_RATE_WINDOW_US to twice
+     * that of their audio (both halved when it reaches twice): the credit
+     * follows a rise in the stream's rate within that, where the whole
+     * stream's lags (after a minute of small frames, by seconds). */
+    uint32_t recent_bytes, recent_us;
     /* Live depth (above): the depth held (0: none, the whole ring), the
      * in-flight allowance (kept across streams) and the audio played since
      * the allowance last moved or the stream last underran. */

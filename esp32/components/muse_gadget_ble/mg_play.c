@@ -257,6 +257,7 @@ bool mg_play_start(mg_play_t *p, const mg_play_params_t *params)
     p->params = *params;
     p->head = p->len = p->buffered_us = p->pending_us = 0;
     p->in_bytes = p->in_us = 0;
+    p->recent_bytes = p->recent_us = 0;
     p->state = MG_PLAY_PREBUFFER;
     p->generation++;
     p->stream++;
@@ -317,6 +318,10 @@ uint32_t mg_play_available(const mg_play_t *p)
     return p->state == MG_PLAY_PREBUFFER || p->state == MG_PLAY_PLAYING ? p->size - p->len : 0;
 }
 
+/* The span of audio the credit's recent rate covers (mg_play_t.recent_bytes): a few SBC frames, two Opus packets
+ * of the longest. */
+#define MG_PLAY_RATE_WINDOW_US 40000
+
 /* The stream's bytes in `us` of its audio, rounded down once, for the call's credit. */
 static uint64_t stream_bytes(const mg_play_t *p, uint64_t us)
 {
@@ -328,10 +333,13 @@ static uint64_t stream_bytes(const mg_play_t *p, uint64_t us)
         return us * pp->rate * 2 / 1000000u;
     default: {
         /* SBC and Opus: at the bitrate start_streaming named or the rate the stream's frames have carried (an Opus
-         * packet lasts what its TOC says, 2.5 to 20 ms), whichever is more. A credit short of the next frame can
-         * stall the stream; one past it only lets the client run a little ahead. */
+         * packet lasts what its TOC says, 2.5 to 20 ms), over the whole stream or its latest frames (a rise shows
+         * within MG_PLAY_RATE_WINDOW_US), whichever is more. A credit short of the next frame can stall the stream,
+         * and one at a rate below the stream's starves it; one past it only lets the client run a little ahead. */
         uint64_t named = (uint64_t)pp->bitrate_kbps * 125 * us / 1000000u;
         uint64_t seen = p->in_us ? us * p->in_bytes / p->in_us : 0;
+        uint64_t recent = p->recent_us ? us * p->recent_bytes / p->recent_us : 0;
+        seen = recent > seen ? recent : seen;
         if (pp->bitrate_kbps || p->in_us) {
             return named > seen ? named : seen;
         }
@@ -427,6 +435,12 @@ bool mg_play_write(mg_play_t *p, const uint8_t *data, size_t len)
     p->buffered_us += (uint32_t)us;
     p->in_bytes += len;
     p->in_us += (uint32_t)us;
+    p->recent_bytes += (uint32_t)len;
+    p->recent_us += (uint32_t)us;
+    while (p->recent_us >= 2 * MG_PLAY_RATE_WINDOW_US) {
+        p->recent_bytes /= 2;
+        p->recent_us /= 2;
+    }
     p->st.frames_in += frames;
     p->write_clock_us = p->st.clock_us;
     p->wr_total += (uint32_t)len;

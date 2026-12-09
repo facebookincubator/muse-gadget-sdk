@@ -1362,6 +1362,64 @@ static void test_live_sbc_frame_growth(void)
     mg_play_release(&p);
 }
 
+/* A live SBC call with no bitrate named, fed as a client paced live feeds it (live_feed's 10 ms updates, 15 ms in
+ * flight) and played in real time (the speaker takes 10 ms each 10 ms, the playback task popping until it holds
+ * that): a minute of small frames (16 B per 8 ms), then 200 B frames of the same length. At the whole stream's
+ * rate the credit let one larger frame in per update, 8 ms of audio every 10 ms, and the call broke up for
+ * seconds; at its latest frames' rate it keeps up: every frame plays, and none runs dry past the change. */
+static void test_live_sbc_rate_rise(void)
+{
+    static uint8_t small[64], big[256];
+    size_t fs = 0, fb = 0;
+    sbc_tone(16000, 4, small, sizeof(small), &fs, 0.008);
+    sbc_tone(16000, 96, big, sizeof(big), &fb, 0.008);
+    CHECK(fs == 16 && fb == 200);
+    static mg_play_t q;
+    mg_play_init(&q, 16384);
+    q.out_us = 30000;
+    mg_play_params_t pp = { .codec = mg_data_type_audio_sbc, .live_depth_ms = 70 };
+    CHECK(mg_play_check(&pp) == 0 && mg_play_start(&q, &pp));
+    q.keep_open = true;   /* a call's stream */
+    const size_t nsmall = 7500, nbig = 250;   /* 60 s, then 2 s */
+    size_t sent = 0;
+    uint32_t fifo_us = 0, before = 0;
+    bool changed = false;
+    uint8_t out[MG_PLAY_MAX_POP];
+    for (int t = 0; t < 70000 && q.st.frames_popped < nsmall + nbig; t += 10) {
+        for (uint32_t c = mg_play_credit(&q, 15000); sent < nsmall + nbig;) {
+            size_t f = sent < nsmall ? fs : fb;
+            if (c < f) {
+                break;
+            }
+            CHECK(mg_play_write(&q, sent < nsmall ? small : big, f));
+            c -= (uint32_t)f;
+            sent++;
+        }
+        while (fifo_us < MG_PLAY_CHUNK_US) {
+            size_t got = mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US);
+            if (!got) {
+                fifo_us += mg_play_concealing(&q) ? MG_PLAY_CHUNK_US : 0;
+                break;
+            }
+            int32_t us = mg_play_frames_us(&pp, out, got, NULL);
+            CHECK(us > 0);
+            fifo_us += (uint32_t)us;
+        }
+        fifo_us = fifo_us > MG_PLAY_CHUNK_US ? fifo_us - MG_PLAY_CHUNK_US : 0;
+        mg_play_set_pending(&q, fifo_us);
+        if (!changed && q.st.frames_popped >= nsmall) {
+            changed = true;
+            before = q.st.underruns;
+        }
+    }
+    unsigned after = q.st.underruns - before;
+    printf("live SBC, no bitrate named, 60 s of 16 B frames then 200 B ones: %u of %zu played, %u underruns before "
+           "the change, %u after\n", (unsigned)q.st.frames_popped, nsmall + nbig, before, after);
+    CHECK(q.st.frames_popped == nsmall + nbig && before == 0 && after == 0);
+    mg_play_stop(&q, false);
+    mg_play_release(&q);
+}
+
 /* The stream's clock follows the audio, whatever its frames' length: a reply in 20 ms Opus packets or 8 ms SBC
  * frames, played as the playback task plays it (a pop whenever it holds under 10 ms), that runs dry after
  * 1.2 s has its underrun at 1.2 s on the clock: after the reply's first second, so the next reply's start stays
@@ -1445,6 +1503,7 @@ int main(int argc, char **argv)
     test_live_feed();
     test_live_frames_past_the_credit();
     test_live_sbc_frame_growth();
+    test_live_sbc_rate_rise();
     test_clock_follows_audio();
 #if MG_WITH_LC3
     test_live_start_within_credit();
