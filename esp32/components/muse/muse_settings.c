@@ -26,15 +26,16 @@
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_APP_VIEW
-#include "esp_system.h"
+#include "muse_restart.h"
 #endif
 
 #include "muse_link.h"
+#include "muse_owner_keys.h"
 #include "muse_server_hosts.h"
 
 static const char *TAG = "muse_settings";
 
-#define NS "muse"
+#define NS MUSE_SETTINGS_NS
 #define DEFAULT_HOST "hatch.metaaivm.com"
 #define TEXT_SIZE_KEY "text_sz5"     /* MUSE_TEXT_*; "text_size" had three */
 #define TEXT_SIZE_UNSET 0xff
@@ -90,6 +91,7 @@ static int s_text_default = MUSE_TEXT_SMALL;
 static atomic_uint s_avatar_source;
 #endif
 static muse_setting_cb_t s_observer;   /* a second listener: the musegadgets client's reports */
+static void (*s_token_observer)(bool stored);   /* the hand-set token was stored (true) or cleared */
 
 #define LOCKED(body) do { xSemaphoreTake(s_lock, portMAX_DELAY); body; xSemaphoreGive(s_lock); } while (0)
 
@@ -120,6 +122,31 @@ static void save_str(const char *key, const char *v)
 {
     nvs_set_str(s_nvs, key, v);
     nvs_commit(s_nvs);
+}
+
+/* A hand-set token, checked: an error means the store doesn't hold it. REMOVE_FAILED: NVS stored the new value;
+ * only removing the old record failed. */
+static esp_err_t token_store(const char *v)
+{
+    esp_err_t err = nvs_set_str(s_nvs, MUSE_SETTINGS_KEY_TOKEN, v);
+    if (err == ESP_ERR_NVS_REMOVE_FAILED) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "token not saved: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+/* Off by default: no key at all, which takes no entry (and is what an owner change leaves). */
+static void erase_key(const char *key)
+{
+    if (nvs_erase_key(s_nvs, key) == ESP_OK) {
+        nvs_commit(s_nvs);
+    }
 }
 
 static void notify(muse_setting_t what)
@@ -200,7 +227,7 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "haptics", &b) == ESP_OK) {
         s.haptics = b;
     }
-    if (nvs_get_u8(s_nvs, "developer", &b) == ESP_OK) {
+    if (nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_DEVELOPER, &b) == ESP_OK) {
         s.developer = b != 0;
     }
     load_text_size();
@@ -215,15 +242,20 @@ esp_err_t muse_settings_init(void)
         s_apps_on = b;
     }
 #endif
-    load_str("ssid", s.ssid, sizeof(s.ssid));
-    load_str("pass", s.pass, sizeof(s.pass));
-    load_str("host", s.host, sizeof(s.host));
+    load_str(MUSE_SETTINGS_KEY_SSID, s.ssid, sizeof(s.ssid));
+    load_str(MUSE_SETTINGS_KEY_PASS, s.pass, sizeof(s.pass));
+    load_str(MUSE_SETTINGS_KEY_HOST, s.host, sizeof(s.host));
     if (!muse_server_noise_allowed(s.host)) {
         /* Saved by firmware that allowed it: this build uses the default. */
         strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
     }
-    load_str("vm", s.vm, sizeof(s.vm));
-    load_str("token", s.token, sizeof(s.token));
+    load_str(MUSE_SETTINGS_KEY_VM, s.vm, sizeof(s.vm));
+    /* A token that doesn't read back whole is none: no bytes of a failed read stay in use. */
+    size_t token_n = sizeof(s.token);
+    if (nvs_get_str(s_nvs, MUSE_SETTINGS_KEY_TOKEN, s.token, &token_n) != ESP_OK) {
+        memset(s.token, 0, sizeof(s.token));
+    }
+    s.token[MUSE_TOKEN_MAX] = '\0';
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
@@ -290,6 +322,18 @@ void muse_settings_set_observer(muse_setting_cb_t cb)
     s_observer = cb;
 }
 
+void muse_settings_set_token_observer(void (*cb)(bool stored))
+{
+    s_token_observer = cb;
+}
+
+static void token_changed(bool stored)
+{
+    if (s_token_observer) {
+        s_token_observer(stored);
+    }
+}
+
 int muse_settings_volume(void) { return s.volume; }
 bool muse_settings_speaker_on(void) { return s.speaker_on; }
 int muse_settings_mic_gain(void) { return s.mic_gain; }
@@ -321,61 +365,12 @@ void muse_settings_set_developer(bool on)
     }
     s.developer = on;
     if (on) {
-        save_u8("developer", 1);
+        save_u8(MUSE_SETTINGS_KEY_DEVELOPER, 1);
     } else {
-        /* Off is the default: the key goes, as after a factory reset. */
-        nvs_erase_key(s_nvs, "developer");
-        nvs_commit(s_nvs);
+        erase_key(MUSE_SETTINGS_KEY_DEVELOPER);   /* off is the default: no key, as after an owner change */
     }
     ESP_LOGI(TAG, "developer mode %s", on ? "on" : "off");
     notify(MUSE_SETTING_DEVELOPER);
-}
-void muse_settings_factory_reset(void)
-{
-    s.developer = false;
-    nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    esp_err_t err = nvs_erase_key(h, "developer");
-    if (err == ESP_OK) {
-        nvs_commit(h);
-    }
-    nvs_close(h);
-    ESP_LOGI(TAG, "factory reset: developer mode off");
-}
-
-/* An erase took: the key is gone, or was never there. */
-static bool forget_erased(esp_err_t err) { return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND; }
-
-bool muse_settings_forget_server(void)
-{
-    if (s_lock) {
-        LOCKED({
-            strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
-            s.vm[0] = '\0';
-            memset(s.token, 0, sizeof(s.token));
-        });
-    }
-    nvs_handle_t h;
-    bool ok = nvs_open(NS, NVS_READWRITE, &h) == ESP_OK;
-    if (ok) {
-        bool host = forget_erased(nvs_erase_key(h, "host"));
-        bool vm = forget_erased(nvs_erase_key(h, "vm"));
-        bool token = forget_erased(nvs_erase_key(h, "token"));
-        ok = host && vm && token;
-        ok = nvs_commit(h) == ESP_OK && ok;
-        nvs_close(h);
-    }
-    if (ok) {
-        ESP_LOGI(TAG, "reset: Muse server, VM and device token back to their defaults");
-    } else {
-        ESP_LOGE(TAG, "reset: the stored Muse server, VM or device token wasn't erased");
-    }
-    if (s_lock) {
-        notify(MUSE_SETTING_HATCH);
-    }
-    return ok;
 }
 int muse_settings_text_size(void) { return s.text_size == TEXT_SIZE_UNSET ? s_text_default : s.text_size; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
@@ -410,7 +405,9 @@ void muse_settings_set_apps_on(bool on)
 {
     s_apps_on = on;
     save_u8("apps_on", on);
-    esp_restart();   /* Muse learns of the app commands, or that there are none, as it reconnects */
+    /* Muse learns of the app commands, or that there are none, as it reconnects:
+     * a planned restart, marked as one, off the UI's stack. */
+    muse_restart_soon(MUSE_RESTART_OTHER);
 }
 #endif
 
@@ -448,6 +445,26 @@ size_t muse_settings_hatch_token_len(void)
     size_t n;
     LOCKED(n = strlen(s.token));
     return n;
+}
+
+/* Valid before muse_settings_init() and in a boot that never runs it: the store is read through a read-only
+ * handle of its own. Only the store saying there's nothing (no namespace yet, or no token) is "no token"; any
+ * other error counts as one. */
+bool muse_settings_token_set_or_unreadable(void)
+{
+    bool have = false;
+    if (s_lock) {
+        LOCKED(have = s.token[0] != '\0');
+    }
+    size_t n = 0;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_str(h, MUSE_SETTINGS_KEY_TOKEN, NULL, &n);
+        nvs_close(h);
+    }
+    /* n counts the terminator: 1 is an empty token. */
+    return have || (err == ESP_OK ? n > 1 : err != ESP_ERR_NVS_NOT_FOUND);
 }
 
 /* The bench volume (bench and
@@ -621,8 +638,8 @@ void muse_settings_set_wifi(const char *ssid, const char *pass)
     LOCKED({
         strlcpy(s.ssid, ssid ? ssid : "", sizeof(s.ssid));
         strlcpy(s.pass, s.ssid[0] && pass ? pass : "", sizeof(s.pass));
-        save_str("ssid", s.ssid);
-        save_str("pass", s.pass);
+        save_str(MUSE_SETTINGS_KEY_SSID, s.ssid);
+        save_str(MUSE_SETTINGS_KEY_PASS, s.pass);
     });
     ESP_LOGI(TAG, "wifi network: %s", s.ssid[0] ? s.ssid : "(forgotten)");
     notify(MUSE_SETTING_WIFI);
@@ -636,7 +653,7 @@ bool muse_settings_set_hatch_host(const char *host)
     }
     LOCKED({
         strlcpy(s.host, host && host[0] ? host : DEFAULT_HOST, sizeof(s.host));
-        save_str("host", s.host);
+        save_str(MUSE_SETTINGS_KEY_HOST, s.host);
     });
     notify(MUSE_SETTING_HATCH);
     return true;
@@ -646,7 +663,7 @@ void muse_settings_set_hatch_vm(const char *vm)
 {
     LOCKED({
         strlcpy(s.vm, vm ? vm : "", sizeof(s.vm));
-        save_str("vm", s.vm);
+        save_str(MUSE_SETTINGS_KEY_VM, s.vm);
     });
     notify(MUSE_SETTING_HATCH);
 }
@@ -654,19 +671,41 @@ void muse_settings_set_hatch_vm(const char *vm)
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
 {
     esp_err_t err = ESP_OK;
+    bool cleared = false, changes = false;
+    /* Another account, or none: what Muse holds of the last one goes before the new token can be read. */
+    LOCKED({
+        size_t fits = (append ? strlen(s.token) : 0) + strlen(token ? token : "") <= MUSE_TOKEN_MAX;
+        changes = fits && (append ? token && token[0] : strcmp(s.token, token ? token : "") != 0);
+    });
+    if (changes) notify(MUSE_SETTING_ACCOUNT);
     LOCKED({
         size_t have = append ? strlen(s.token) : 0;
         size_t add = strlen(token ? token : "");
         if (have + add > MUSE_TOKEN_MAX) {
             err = ESP_ERR_INVALID_SIZE;
-        } else {
+        } else if (append) {
             memcpy(s.token + have, token, add);
             s.token[have + add] = '\0';
-            save_str("token", s.token);
+            err = token_store(s.token);
+            if (err != ESP_OK) {
+                memset(s.token + have, 0, add + 1);   /* the token before this part */
+            }
+        } else {
+            err = token_store(token ? token : "");
+            if (err == ESP_OK) {
+                memset(s.token, 0, sizeof(s.token));   /* none of the old token stays past the new one */
+                memcpy(s.token, token, add);
+                s.token[add] = '\0';
+            }
         }
+        cleared = err == ESP_OK && s.token[0] == '\0';
     });
     if (err == ESP_OK) {
         notify(MUSE_SETTING_HATCH);
+    }
+    if (err != ESP_ERR_INVALID_SIZE) {
+        /* Stored or replaced, or a write the store may have half taken: a token that may be new. Cleared: none. */
+        token_changed(!cleared);
     }
     return err;
 }
@@ -682,7 +721,7 @@ bool muse_settings_wakeword_on(void)
 {
     if (!s_wakeword_loaded) {
         uint8_t b = 0;
-        s_wakeword_on = nvs_get_u8(s_nvs, "ww_on", &b) == ESP_OK && b;
+        s_wakeword_on = nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD, &b) == ESP_OK && b;
         s_wakeword_loaded = true;
     }
     return s_wakeword_on;
@@ -692,7 +731,11 @@ void muse_settings_set_wakeword_on(bool on)
 {
     s_wakeword_on = on;
     s_wakeword_loaded = true;
-    save_u8("ww_on", on);
+    if (on) {
+        save_u8(MUSE_SETTINGS_KEY_WAKEWORD, 1);
+    } else {
+        erase_key(MUSE_SETTINGS_KEY_WAKEWORD);
+    }
     notify(MUSE_SETTING_WAKEWORD);
 }
 #endif
@@ -707,7 +750,7 @@ bool muse_settings_photo_notes(void)
 {
     if (!atomic_load(&s_photo_notes_loaded)) {
         uint8_t b = 0;
-        atomic_store(&s_photo_notes, nvs_get_u8(s_nvs, "photo_notes", &b) == ESP_OK && b);
+        atomic_store(&s_photo_notes, nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_PHOTO_NOTES, &b) == ESP_OK && b);
         atomic_store(&s_photo_notes_loaded, true);
     }
     return atomic_load(&s_photo_notes);
@@ -717,6 +760,31 @@ void muse_settings_set_photo_notes(bool on)
 {
     atomic_store(&s_photo_notes, on);
     atomic_store(&s_photo_notes_loaded, true);
-    save_u8("photo_notes", on);
+    if (on) {
+        save_u8(MUSE_SETTINGS_KEY_PHOTO_NOTES, 1);
+    } else {
+        erase_key(MUSE_SETTINGS_KEY_PHOTO_NOTES);
+    }
 }
 #endif
+
+/* An owner change: the live server, VM and token Muse talks to go now, so its session with the last owner's VM ends
+ * (MUSE_SETTING_HATCH) before a new owner's setup completes. Their records went with the rest (main/owner_data.c);
+ * everything else this file holds goes at the restart that follows. */
+void muse_settings_forget_owner(void)
+{
+    if (s_lock) {
+        LOCKED({
+            strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
+            s.vm[0] = '\0';
+            memset(s.token, 0, sizeof(s.token));
+        });
+    }
+    s.developer = false;
+    ESP_LOGI(TAG, "owner change: Muse server, VM, device token and Developer mode back to their defaults");
+    if (s_lock) {
+        notify(MUSE_SETTING_HATCH);
+        notify(MUSE_SETTING_DEVELOPER);
+    }
+    token_changed(false);   /* the hand-set token is gone: what's set up is read from the store again */
+}

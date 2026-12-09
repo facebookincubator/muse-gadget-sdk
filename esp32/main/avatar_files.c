@@ -9,6 +9,7 @@
  * limitations under the License.
  */
 #include "muse_avatar.h"
+#include "owner_data.h"
 #include "esp_littlefs.h"
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
@@ -22,6 +23,14 @@ static atomic_flag s_mount = ATOMIC_FLAG_INIT;
  * after a failed mount. A blank partition is checked in full before format. */
 bool muse_avatar_files_mount(void) {
     while (atomic_flag_test_and_set(&s_mount)) vTaskDelay(1);
+#if !CONFIG_MUSE_WASM_APPS
+    /* The last owner's files, until they're erased: no reader, no mount. Under the lock, so a forget that asks
+     * muse_avatar_files_mounted() next sees any mount that got in first. */
+    if (owner_data_files_busy()) {
+        atomic_flag_clear(&s_mount);
+        return false;
+    }
+#endif
     bool ok = esp_littlefs_mounted("files");
     if (!ok) {
         const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
@@ -47,7 +56,14 @@ bool muse_avatar_files_mount(void) {
     return ok;
 }
 
-#if CONFIG_MUSE_AVATAR_ANIMATIONS
+bool muse_avatar_files_mounted(void) {
+    while (atomic_flag_test_and_set(&s_mount)) vTaskDelay(1);
+    bool mounted = esp_littlefs_mounted("files");
+    atomic_flag_clear(&s_mount);
+    return mounted;
+}
+
+#if CONFIG_MUSE_AVATAR_ANIMATIONS || CONFIG_MUSE_PIXEL_AVATAR
 bool muse_avatar_files_space(size_t needed) {
     size_t total=0,used=0;
     return muse_avatar_files_mount() && esp_littlefs_info("files",&total,&used)==ESP_OK &&

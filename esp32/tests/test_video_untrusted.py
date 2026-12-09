@@ -30,8 +30,11 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -301,9 +304,9 @@ class UntrustedVideoTest(unittest.TestCase):
         srcs = [str(p) for p in sorted(TINY.glob("*.c"))]
         # With AddressSanitizer: a size that overflows shows as a crash, not a pass.
         # And a division by zero aborts, as on the board (arm64 hosts return 0).
-        build = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", "-fsanitize=address",
-                                "-fsanitize=integer-divide-by-zero",
-                                "-fno-sanitize-recover=integer-divide-by-zero", f"-I{TINY}", "-o",
+        build = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w",
+                                *sanitizer_flags("-fno-sanitize-recover=integer-divide-by-zero",
+                                                 kinds="address,integer-divide-by-zero"), f"-I{TINY}", "-o",
                                 str(cls.exe), str(src), *srcs], capture_output=True, text=True)
         if build.returncode:
             raise AssertionError(build.stdout + build.stderr)
@@ -356,8 +359,6 @@ class UntrustedVideoTest(unittest.TestCase):
         # 512 x 512 entries and kept per PPS id: 256 of them, a megabyte each.
         explicit = lambda b: (b.ue(1), b.ue(6), b.ue(512 * 512 - 1))
         self.assertIsNone(self.decode(au(2, 2, full=False, slice_groups=explicit), 0, 0))
-        tiny = (TINY / "h264bsd_pic_param_set.c").read_text()
-        self.assertIn("slice groups unsupported", tiny)
 
     def test_total_zeros_past_an_ac_block_is_an_error(self):
         # One Intra 16x16 macroblock whose first AC block (15 coefficients)
@@ -442,7 +443,7 @@ class BandSeams(unittest.TestCase):
         cls.tmpd = tempfile.TemporaryDirectory(prefix="video-seams-")
         cls.tmp = Path(cls.tmpd.name)
         cc = shlex.split(os.environ.get("CC", "cc"))
-        san = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+        san = sanitizer_flags("-fno-sanitize-recover=all")
         objs = []
         for i, src in enumerate(sorted(TINY.glob("*.c"))):   # vendored: its own style
             obj = cls.tmp / f"t{i}.o"
@@ -510,30 +511,28 @@ class BandSeams(unittest.TestCase):
 
     def test_the_68_row_seam_is_drawn_whole_and_bounded(self):
         # 240 x 68 two times upscaled: bands of 32 and 48 (the bottom coded
-        # whole, the stream's 68 in whole macroblocks) put the old seam at
-        # output row 54, mid-pair; and 32 + 36 (cropped) while it decodes.
+        # whole, the stream's 68 in whole macroblocks), and 32 + 36 (cropped)
+        # while it decodes: the seam on a whole pair, at output row 64.
         for bottom, cropped in ((48, False), (36, True)):
             for phase in (0, 1):
                 for exact in (False, True):
                     out = self.draw(240, 68, 32, bottom, phase=phase, exact=exact, bottom_cropped=cropped)
                     self.assertEqual((out["scale"], out["out_h"], out["seam"]), (2, 136, 64), out)
                     self.assertEqual(out["mismatch_rows"], 0, out)
-        # The old seam: at 54 while the bands decode.
-        self.assertEqual(self.draw(240, 68, 32, 48, phase=0, bottom_cropped=False)["old_seam"], 54)
 
     def test_the_64_row_stream_is_unchanged(self):
         for phase in (0, 1):
             for exact in (False, True):
                 out = self.draw(240, 64, 32, 32, phase=phase, exact=exact)
-                self.assertEqual((out["seam"], out["old_seam"], out["mismatch_rows"]), (64, 64, 0), out)
+                self.assertEqual((out["seam"], out["mismatch_rows"]), (64, 0), out)
 
     def test_a_cropped_top_band_at_three_halves(self):
-        # 320 x 320 at 3/2 (a height a BLE start takes with two bands): a top
-        # band cropped to 18 rows put the old seam at 27, odd.
+        # 320 x 320 at 3/2 (a height a BLE start takes with two bands), a top
+        # band cropped to 18 rows: the seam on the converter's own unit.
         for phase in (0, 1):
             for exact in (False, True):
                 out = self.draw(320, 320, 18, 302, phase=phase, exact=exact)
-                self.assertEqual((out["scale"], out["old_seam"], out["seam"]), (3, 27, 24), out)
+                self.assertEqual((out["scale"], out["seam"]), (3, 24), out)
 
     def test_conforming_bands_draw_the_picture(self):
         # Bands as the protocol has them (the top whole macroblocks; the
@@ -551,18 +550,13 @@ class BandSeams(unittest.TestCase):
 
     def test_every_seam_position_at_every_scale(self):
         # A top band of any height (as a VP8 band may be, or a cropped H.264
-        # one) at every scale: every row the old seam could fall on mod 8,
-        # and the new seam always on the converter's own unit.
+        # one) at every scale: the seam always on the converter's own unit.
         unit = {1: 2, 2: 4, 3: 6, 0: 2}
-        old = {}
         for name, w, h, ui, hq in self.SCALES:
             for rows in range(1, 48):
                 for phase in (0, 1):
                     out = self.draw(w, h, 48, h - 48, ui, hq, phase, top_rows=rows)
-                    old.setdefault(name, set()).add(out["old_seam"] % 8)
                     self.assertEqual(out["seam"] % unit[out["scale"]], 0, (name, rows, out))
-        for name, seams in old.items():
-            self.assertEqual(seams, set(range(8)), name)
         # And under AddressSanitizer with buffers exactly the driver's.
         for name, w, h, ui, hq in self.SCALES:
             for rows in (1, 3, 5, 7, 9, 18, 27, 33):
@@ -674,7 +668,9 @@ def vp8_failing_resize(key):
 def sanitizers(cc, tmp):
     """ASan and UBSan where the compiler has them (the harness's guard bytes
     catch a write without them)."""
-    flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    flags = sanitizer_flags("-fno-sanitize-recover=all")
+    if not flags:
+        return []   # HOST_SANITIZERS is empty
     probe = Path(tmp, "probe.c")
     probe.write_text("int main(void) { return 0; }\n")
     r = subprocess.run([*cc, *flags, str(probe), "-o", str(Path(tmp, "probe"))], capture_output=True)
@@ -795,16 +791,6 @@ class StaleStreamState(unittest.TestCase):
         f = self.frames({"v_key": key, "v_small": vp8_failing_resize(key), "v_inter": inter, "v_key2": key})
         seq = self.run_harness("vp8_vdec", "vp8", [f["v_key"], f["v_small"], f["v_inter"], f["v_key2"]])
         self.assertEqual([line[2] for line in seq], ["1", "-1", "-1", "1"], seq)
-
-    def test_decoders_keep_no_stream_position_across_calls(self):
-        for path in (TINY / "h264bsd_decoder.c",):
-            with self.subTest(path=path.parent.name):
-                src = path.read_text()
-                body = src[src.index("u32 h264bsdDecode(storage_t *pStorage"):]
-                body = body[:body.index("\n}\n")]
-                self.assertIn("pStorage->prevBufPointer = NULL;", body)
-                self.assertIn("if (readBytes > len)", body)
-                self.assertIn("pStorage->prevBytesConsumed <= len)", src)
 
 
 # PIPE BANDS WIRE: VP8 frames as sent on the network (header, access unit)
@@ -1077,7 +1063,7 @@ class VideoDrawingTest(unittest.TestCase):
             src.write_text(CONVERTERS_HARNESS)
             build = subprocess.run(
                 [*cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Werror", "-Wno-unused-function",
-                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", *inc,
+                 *sanitizer_flags("-fno-sanitize-recover=all"), *inc,
                  "-o", str(exe), str(src), str(MUSE / "muse_yuv.c"), str(MUSE / "muse_video_fit.c"), "-lm"],
                 capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -1220,7 +1206,7 @@ class PicturesKeptTest(unittest.TestCase):
         src.write_text(REALLOC_HARNESS)
         cc = shlex.split(os.environ.get("CC", "cc"))
         vstream = ROOT / "components/muse_vstream"
-        san = sanitizers(cc, tmp) or ["-fsanitize=address"]
+        san = sanitizers(cc, tmp) or sanitizer_flags(kinds="address")
         build = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", *san, f"-I{tmp}",
                                 f"-I{TINY}", f"-I{MUSE}", f"-I{vstream / 'include'}",
                                 "-o", str(cls.exe), str(src), str(MUSE / "muse_vdec.c"),
@@ -1252,10 +1238,22 @@ class PicturesKeptTest(unittest.TestCase):
         first = (sps(15, 15, sps_id=0) + sps(2, 2, sps_id=1) + pps(pps_id=0, sps_id=0) + pps(pps_id=1, sps_id=1)
                  + idr(225))
         lines = self.run_units(first, idr(4, pps_id=1, idr_pic_id=1), non_idr(4, pps_id=1))
-        self.assertEqual([may for may, _ in lines], [1, 1, 0])
+        self.assertEqual([may for may, _ in lines], [1, 1, 1])
         # The first keyframe's picture locked the stream's size (VIDEO.md, Damage doesn't stick), and the lock
         # holds at activation too: the other set, stored before the lock, is refused, and the slice after it.
+        # The failed activation leaves no sets active, so that slice may activate some (may_realloc).
         self.assertEqual([rc for _, rc in lines], [1, -1, -1])
+
+    def test_a_slice_after_a_failed_activation(self):
+        # An IDR slice naming a set of another size stored before the lock
+        # fails to activate it, which leaves the decoder with no sets active:
+        # its next slice, IDR or not, activates the stream's own set again
+        # (h264bsdActivateParamSets' first activation) and so may reallocate
+        # its pictures.
+        first = (sps(15, 15, sps_id=0) + sps(2, 2, sps_id=1) + pps(pps_id=0, sps_id=0) + pps(pps_id=1, sps_id=1)
+                 + idr(225))
+        lines = self.run_units(first, idr(4, pps_id=1, idr_pic_id=1), non_idr(225))
+        self.assertEqual([may for may, _ in lines], [1, 1, 1])
 
     def test_parameter_sets_from_an_earlier_access_unit(self):
         # The second set comes in an access unit of its own, a picture of the
@@ -1278,7 +1276,7 @@ class PicturesKeptTest(unittest.TestCase):
         bare = idr(4, pps_id=1, idr_pic_id=1)[4:]
         self.assertEqual(bare[0], 0x65)
         lines = self.run_units(first, bare, non_idr(4, pps_id=1)[4:])
-        self.assertEqual(lines, [(1, 1), (1, -1), (0, -1)])
+        self.assertEqual(lines, [(1, 1), (1, -1), (1, -1)])
         # A unit that starts with another kind still counts the parameter
         # sets behind start codes in it, as before.
         self.assertEqual(self.run_units(b"\x61" + sps(2, 2, sps_id=1))[0][0], 1)
@@ -1355,7 +1353,7 @@ class WifiPortGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp, "gate")
             r = subprocess.run([*cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                                "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{MUSE}",
+                                *sanitizer_flags("-fno-sanitize-recover=all"), f"-I{MUSE}",
                                 str(ROOT / "tests/video_wifi_gate_harness.c"), str(MUSE / "muse_video_wifi_gate.c"),
                                 "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

@@ -23,8 +23,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = (ROOT / "main", ROOT / "components", ROOT / "components_mosaico")
@@ -33,25 +36,22 @@ FIRMWARE = (ROOT / "main", ROOT / "components", ROOT / "components_mosaico")
 # when no restart task can start.
 DIRECT = {
     ("components/muse_restart/muse_restart.c", "later_task"): "the restart task, MUSE_RESTART_TASK_STACK",
-    ("components/muse_restart/muse_restart.c", "muse_restart_soon"): "no restart task: on the caller's stack",
-    ("main/app.c", "restart_task"): "Link's restart task, MUSE_RESTART_TASK_STACK",
-    ("main/app.c", "on_provision"): "no restart task: on the 8 KB provisioning task",
-    ("main/app.c", "restart_after_setup_reset"): "no restart task: on the reset task",
+    ("components/muse_restart/muse_restart.c", "muse_restart_soon_after"): "no restart task: on the caller's stack",
     ("main/ota.c", "ota_task"): "the OTA task's own 16 KB",
 }
-# Callers on someone else's stack, each through muse_restart_soon().
-HANDED_OFF = {
-    "components/muse_gadget_ble/mg_ble.c": ("restart_after", "restart_fire", "mg_ble_gap_event"),
-    "main/ble_server.c": ("safeid_back",),
-    "components/muse/muse_f2.c": ("restart_now",),
-    "main/sdk_token_console.c": ("sdk_token_console_command",),
-    "main/muse_glue.c": ("op_sdk_token_set",),
-    "components/muse/muse_input.c": ("restart", "console_command", "safe_console_line"),
-    "components/muse/muse_settings_ui.c": ("muse_settings_ui_restart",),
-    "components/muse_restart/muse_bootguard.c": ("muse_bootguard_enter_safe", "muse_bootguard_leave_safe"),
+# Where a plain esp_restart() may stay: restarts out of a failure, unmarked on purpose so a loop of them still
+# counts (muse_restart.h), and muse_restart()'s own. Every planned restart goes through muse_restart(); a failure
+# restart off a small stack goes through muse_restart_failure_soon().
+BARE = {
+    ("components/muse_restart/muse_restart.c", "muse_restart"): "the marked restart's own (but on the S31)",
+    ("components/muse_restart/muse_restart.c", "restart_failure"): "a failure restart, on the restart task",
+    ("components/muse_restart/muse_restart.c", "muse_restart_failure_soon"): "no restart task: on the caller's stack",
+    ("components/muse_restart/muse_restart.c", "failure_task"): "bench: a plain restart on purpose (its own task)",
+    ("components/muse_restart/muse_bootguard.c", "muse_bootguard_begin"): "into ROM download mode, at boot",
+    ("components/muse_restart/muse_bootguard.c", "on_healthy"): "the guard's failed boot: no link to close",
+    ("components/muse_restart/muse_bootguard.c", "muse_bootguard_tick_reachable"): "the guard's lost link: none to close",
+    ("main/ble_server.c", "shutdown_stack"): "a BLE stack that won't stop",
 }
-
-
 def function(source, name):
     """The definition of name (its first line at column 0), braces included."""
     m = re.search(r"^[A-Za-z_][^\n;]*\b" + re.escape(name) + r"\s*\([^;{]*\)\s*\{", source, re.M)
@@ -94,7 +94,8 @@ HARNESS = r'''
 #include <stdio.h>
 #include <string.h>
 #include "token_fp.h"
-typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP } muse_restart_why_t;
+typedef enum { MUSE_RESTART_OTHER = 1, MUSE_RESTART_CONSOLE, MUSE_RESTART_OTA, MUSE_RESTART_SETUP,
+               MUSE_RESTART_LINK_STALL } muse_restart_why_t;
 /* The restart task, and muse_restart() on the caller's stack (noreturn: back to the scenario). */
 static bool task_starts = true;
 static int tasks, task_why = -1, task_core = 99, restarts, restart_why = -1;
@@ -138,6 +139,8 @@ static esp_timer_handle_t s_restart_timer;
 static volatile int s_restart_why;
 static volatile bool s_restart_on_disc, s_restart_closing;
 static void restart_fire(void *arg);
+static volatile bool s_stall_fire;   /* the link-stall restart's last check, on the worker */
+static void kick(void) {}
 /* sdk_token_console.c's command */
 static uint32_t delayed_ms;
 #define pdMS_TO_TICKS(ms) (ms)
@@ -171,6 +174,12 @@ int main(int argc, char **argv) {
     } else if (!strcmp(s, "soon_no_task")) {
         task_starts = false;
         muse_restart_soon(MUSE_RESTART_OTA);
+    } else if (!strcmp(s, "soon_after")) {
+        muse_restart_soon_after(MUSE_RESTART_SETUP, 500);
+        muse_restart_soon(MUSE_RESTART_CONSOLE);   /* one on its way: nothing more */
+    } else if (!strcmp(s, "soon_after_no_task")) {
+        task_starts = false;
+        muse_restart_soon_after(MUSE_RESTART_SETUP, 500);   /* at once, on this stack */
     } else if (!strcmp(s, "fire_no_link")) {
         s_restart_why = MUSE_RESTART_OTA;
         restart_fire(NULL);
@@ -259,8 +268,8 @@ class RestartStack(unittest.TestCase):
         disc = re.search(r"case BLE_GAP_EVENT_DISCONNECT:\n(.*?)#if CONFIG_MUSE_GADGET_BLE_SMP", ble, re.S)
         assert disc, "mg_ble.c's disconnect event"
         sources = "\n".join([
-            function(restart, "muse_restart_soon"),
-            function(ble, "restart_after"), function(ble, "restart_fire"),
+            function(restart, "muse_restart_soon_after"), function(restart, "muse_restart_soon"),
+            function(ble, "restart_timer_ready"), function(ble, "restart_after"), function(ble, "restart_fire"),
             function((ROOT / "main/ble_server.c").read_text(), "safeid_back"),
             function((ROOT / "components/muse/muse_f2.c").read_text(), "restart_now"),
             re.search(r'^#define COMMAND "[^"]*"$', (ROOT / "main/sdk_token_console.c").read_text(), re.M).group(),
@@ -271,7 +280,7 @@ class RestartStack(unittest.TestCase):
         (stage / "restart.c").write_text(HARNESS + sources + MAIN.replace("@DISCONNECT@", disc.group(1)))
         cls.exe = str(stage / "restart")
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                        "-Wno-unused-function", "-fsanitize=address,undefined", "-I", str(ROOT / "main"),
+                        "-Wno-unused-function", *sanitizer_flags(), "-I", str(ROOT / "main"),
                         str(stage / "restart.c"), "-o", cls.exe], check=True)
 
     @classmethod
@@ -288,6 +297,11 @@ class RestartStack(unittest.TestCase):
 
     def test_soon_restarts_on_the_callers_stack_without_a_task(self):
         self.assertEqual(self.run_scenario("soon_no_task"), ["restarted here why=3 tasks=0"])
+
+    def test_soon_after_waits_on_the_restart_task(self):
+        # Link's setup restarts: the restart task waits the delay; without one, at once on this stack.
+        self.assertEqual(self.run_scenario("soon_after"), ["returned tasks=1 why=4 core=-1 delay=500 restarts=0"])
+        self.assertEqual(self.run_scenario("soon_after_no_task"), ["restarted here why=4 tasks=0"])
 
     def test_timer_and_ble_host_restarts_leave_their_stacks(self):
         # mg_ble's esp_timer callback (no link, or after the 300 ms backstop) and its disconnect event on
@@ -318,7 +332,7 @@ class RestartStack(unittest.TestCase):
             src, exe = Path(tmp) / "later.c", str(Path(tmp) / "later")
             src.write_text(LATER.replace("@SOURCES@", sources))
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                            "-fsanitize=address,undefined", str(src), "-o", exe], check=True)
+                            *sanitizer_flags(), str(src), "-o", exe], check=True)
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual(out, ["task core=2147483647 stack=4096: restart why=3 after=0",
                                "task core=0 stack=4096: restart why=2 after=300"])
@@ -340,18 +354,85 @@ class RestartStack(unittest.TestCase):
         self.assertFalse(unexpected, f"muse_restart() on a stack not sized for it (use muse_restart_soon()): {unexpected}")
         self.assertEqual(found, set(DIRECT), "a sized caller moved or went: update DIRECT")
 
-    def test_borrowed_stacks_hand_off(self):
-        for rel, names in HANDED_OFF.items():
-            source = code_only((ROOT / rel).read_text())
-            for name in names:
-                with self.subTest(f"{rel}: {name}"):
-                    self.assertIn("muse_restart_soon(", function(source, name))
+    def test_plain_esp_restart_only_out_of_failures(self):
+        found = set()
+        for top in FIRMWARE:
+            for path in sorted(top.rglob("*.c")) + sorted(top.rglob("*.cpp")):
+                rel = path.relative_to(ROOT).as_posix()
+                if "/tests/" in rel or "managed_components" in rel:
+                    continue
+                code = code_only(path.read_text(errors="replace"))
+                for m in re.finditer(r"\besp_restart\s*\(", code):
+                    found.add((rel, enclosing(code, m.start())))
+        unexpected = sorted(found - set(BARE))
+        self.assertFalse(unexpected, "a plain esp_restart() (a planned restart: muse_restart() or muse_restart_soon(); "
+                                     f"a failure off a small stack: muse_restart_failure_soon()): {unexpected}")
+        self.assertEqual(found, set(BARE), "an allowed esp_restart() moved or went: update BARE")
+        # The video watch's stuck panel, on the esp_timer task: off its stack, unmarked.
+        stuck = function(code_only((ROOT / "components/muse/muse_video.c").read_text()), "stuck_check")
+        self.assertIn("muse_restart_failure_soon();", stuck)
 
-    def test_the_restart_task_is_sized_for_it(self):
-        header = (ROOT / "components/muse_restart/include/muse_restart.h").read_text()
-        self.assertRegex(header, r"#define MUSE_RESTART_TASK_STACK 4096\b")
-        later = function((ROOT / "components/muse_restart/muse_restart.c").read_text(), "muse_restart_later")
-        self.assertIn("MUSE_RESTART_TASK_STACK", later)
+    def test_failure_restart_leaves_the_callers_stack(self):
+        restart = (ROOT / "components/muse_restart/muse_restart.c").read_text()
+        sources = "\n".join([function(restart, "run_pre"), function(restart, "restart_failure"),
+                             function(restart, "failure_restart_task"),
+                             function(restart, "muse_restart_failure_soon")])
+        harness = r"""
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef int BaseType_t;
+typedef void (*TaskFunction_t)(void *);
+#define pdPASS 1
+#define tskNO_AFFINITY 0x7fffffff
+#define configMAX_PRIORITIES 25
+#define MUSE_RESTART_TASK_STACK 4096
+#define ESP_LOGW(tag, ...) ((void)(tag))
+static const char *TAG = "test";
+static bool task_starts = true;
+static int tasks, restarts, pres;
+static unsigned task_stack;
+static TaskFunction_t task_fn;
+static BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, unsigned stack, void *arg,
+                                          unsigned prio, void *handle, BaseType_t core) {
+    (void)name, (void)arg, (void)prio, (void)handle, (void)core;
+    if (!task_starts) return 0;
+    tasks++, task_stack = stack, task_fn = fn;
+    return pdPASS;
+}
+static void esp_restart(void) { restarts++; }
+static void pre(void) { pres++; }
+static void (*s_pre[2])(void) = {pre};
+static volatile bool s_pre_ran;
+@SOURCES@
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    if (!strcmp(argv[1], "soon")) {
+        muse_restart_failure_soon();
+        muse_restart_failure_soon();   /* one on its way: nothing more */
+        printf("tasks=%d stack=%u restarts=%d\n", tasks, task_stack, restarts);
+        task_fn(NULL);                 /* the restart task: the links closed, then the restart */
+        printf("pres=%d restarts=%d\n", pres, restarts);
+    } else {
+        task_starts = false;
+        muse_restart_failure_soon();
+        printf("tasks=%d pres=%d restarts=%d\n", tasks, pres, restarts);
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / "failure.c", str(Path(tmp) / "failure")
+            src.write_text(harness.replace("@SOURCES@", sources))
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            *sanitizer_flags(), str(src), "-o", exe], check=True)
+            soon = subprocess.run([exe, "soon"], check=True, capture_output=True, text=True).stdout.splitlines()
+            alone = subprocess.run([exe, "no_task"], check=True, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(soon, ["tasks=1 stack=4096 restarts=0", "pres=1 restarts=1"])
+        self.assertEqual(alone, ["tasks=0 pres=0 restarts=1"])   # no task: here at once, without the pre step
 
 
 if __name__ == "__main__":

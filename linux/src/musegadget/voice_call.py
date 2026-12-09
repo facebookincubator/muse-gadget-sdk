@@ -210,11 +210,13 @@ class VoiceCall:
                  cleanup_timeout: float = 10,
                  speech_timeout: float | None = None,
                  speech_after_bytes: int = 0,
-                 on_event: Optional[Callable[[VoiceEvent], None]] = None) -> None:
+                 on_event: Optional[Callable[[VoiceEvent], None]] = None,
+                 screen: bool = False) -> None:
         if not 0 <= mic_threshold <= 32767:
             raise ValueError("mic threshold must be between 0 and 32767")
         self.session, self.device_id = session, device_id
         self.thread_id = thread_id
+        self.screen = screen
         self.session_id: str | None = None  # learned from this fresh call's readiness
         self.half_duplex, self.mic_threshold = half_duplex, mic_threshold
         self.idle_timeout = positive_seconds(idle_timeout)
@@ -383,11 +385,15 @@ class VoiceCall:
             "POST", "/voice/realtime?" + urlencode(query),
             headers=[Header("Content-Type", "application/x-ndjson; charset=utf-8")],
         )
+        # No device class: Muse's wearable class drops speech it takes as not
+        # addressed to it, which loses a call's opening sentences (#344).
         start = {"type": "hatch.voice.call.start", "call_id": self.call_id,
-                 "device": "mcu-wearable", "device_id": self.device_id,
+                 "device_id": self.device_id,
                  "call_media_type": "audio", "proactive_greeting_enabled": False}
         if self.thread_id:
             start["thread_id"] = self.thread_id
+        if not self.screen:
+            start["screen"] = False  # never True: a caller with a screen leaves it out
         # Even an ambiguous send or a rejected readiness record may have made
         # admission side effects; cleanup uses our own call id, never the peer's.
         self._admission_sent = True

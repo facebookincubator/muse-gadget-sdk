@@ -44,19 +44,6 @@ def function_source(source: str, signature: str) -> str:
 
 
 class LinkWifiRejoinTest(unittest.TestCase):
-    def test_heartbeat_rejoins_on_link_builds(self) -> None:
-        app = APP_C.read_text()
-        start = app.index("    // Heartbeat: log full state every 5 s")
-        loop = app[start:]
-        branch = loop[loop.index("#else", loop.index("muse_keep_vm_session();")):]
-        branch = branch[: branch.index("#endif")]
-        self.assertIn("link_keep_wifi();", branch)
-        # Before the VM retry, so a rejoin reaches the VM in the same tick.
-        self.assertLess(branch.index("link_keep_wifi();"),
-                        branch.index("schedule_vm_auth_refresh();"))
-        guard = app.rindex("#if", 0, app.index("static void link_keep_wifi("))
-        self.assertEqual(app[guard : app.index("\n", guard)], "#if !CONFIG_MUSE_ENABLED")
-
     def test_rejoin_backs_off_and_stops_once_joined(self) -> None:
         compiler = shlex.split(os.environ.get("CC", "cc"))
         if not compiler or shutil.which(compiler[0]) is None:
@@ -69,7 +56,9 @@ class LinkWifiRejoinTest(unittest.TestCase):
             tmp = Path(name)
             source = tmp / "rejoin.c"
             source.write_text("""
+#include <stdatomic.h>
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -78,10 +67,12 @@ class LinkWifiRejoinTest(unittest.TestCase):
 #define CONFIG_HOMEHUB_WIFI_SSID ""
 #define WIFI_KNOWN_SSID_MAX 32
 typedef enum { JOIN_ANY, JOIN_ANY_CACHED, JOIN_FIRST } join_mode_t;
+static atomic_bool s_link_wifi_left;
 enum { LED_STATE_WIFI_CONNECTED = 1, LED_STATE_ERROR = 2 };
 static int64_t now_us;
 static bool connected, setup_complete = true, gate_free = true;
 static int joins, led, persisted;
+static atomic_bool s_background_join;   /* app.c: setup may cancel the rejoin that holds the gate */
 static app_wifi_join_t next_result = APP_WIFI_NOT_NEARBY;
 static char status[32], wifi[33];
 static int64_t esp_timer_get_time(void) { return now_us; }
@@ -94,6 +85,7 @@ static void operation_gate_give(void) {}
 static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode, bool show,
                                            char *joined) {
     assert(timeout_ms > 0 && mode == JOIN_ANY && show);
+    assert(atomic_load(&s_background_join));
     joins++;
     snprintf(joined, WIFI_KNOWN_SSID_MAX + 1, "%s", next_result == APP_WIFI_JOINED ? "home" : "");
     if (next_result == APP_WIFI_JOINED) connected = true;
@@ -104,7 +96,11 @@ static void ui_set_status(const char *s) { snprintf(status, sizeof(status), "%s"
 static void led_status_set_state(int s) { led = s; }
 static void persist_connected_wifi_channel(void) { persisted++; }
 """ + defines + "\n" + function + """
-static void tick(int64_t seconds) { now_us += seconds * 1000000LL; link_keep_wifi(); }
+static void tick(int64_t seconds) {
+    now_us += seconds * 1000000LL;
+    link_keep_wifi();
+    assert(!atomic_load(&s_background_join));
+}
 int main(void) {
     /* Unpaired: Wi-Fi is the phone's to set up. */
     setup_complete = false;
@@ -145,14 +141,22 @@ int main(void) {
     next_result = APP_WIFI_NOT_NEARBY;
     tick(600);
     assert(joins == 14);
+
+    /* Unless a failed setup left the network it joined (wifi_mgr then won't
+       rejoin): the heartbeat looks again at once. */
+    atomic_store(&s_link_wifi_left, true);
+    next_result = APP_WIFI_JOINED;
+    tick(1);
+    assert(joins == 15 && connected);
     puts("ok");
     return 0;
 }
 """)
             binary = tmp / "rejoin"
+            (tmp / "sdkconfig.h").write_text("#pragma once\n")  # app.h includes it
             built = subprocess.run(
                 [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "main"), str(source), "-o", str(binary)],
+                 "-I", str(tmp), "-I", str(ROOT / "main"), str(source), "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True)

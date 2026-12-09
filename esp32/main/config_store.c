@@ -18,6 +18,11 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
+#if defined(ESP_PLATFORM)
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 #include <string.h>
 
 #include "nvs.h"
@@ -25,6 +30,27 @@
 #include "esp_log.h"
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
+#if CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
+static void pixel_owner_changed(const char *key) {
+    if(!strcmp(key,"rp_open") || !strcmp(key,"tok_update")) {
+        muse_pixel_avatar_journal_changed();return;
+    }
+    const char *keys[]={"refresh_token","access_token","auth_token","node_id","noise_host","vm_url","setup_complete","avatar_vm"};
+    for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++) {
+        if(!strcmp(key,keys[i])) {
+            /* Per-key writes inside an open journal are provisional. Fence
+             * them without erasing the prior authoritative generation; the
+             * backend recognizes a real owner change after marker completion. */
+            if(config_key_lookup("rp_open")!=CONFIG_KEY_NOT_FOUND ||
+               config_key_lookup("tok_update")!=CONFIG_KEY_NOT_FOUND)
+                muse_pixel_avatar_journal_changed();
+            else muse_pixel_avatar_invalidate();
+            break;
+        }
+    }
+}
+#endif
 
 static const char *TAG = "link.config";
 static const char *NS = "homehub";
@@ -97,11 +123,46 @@ static const char *const REPROVISION_KEYS[][2] = {
     {"noise_host", "rp_noise"},
     {"pair_sdk_hint", "rp_hint"},
     {"vm_url", "rp_vm"},
+    {"setup_vm", "rp_svm"},   // the VM setup named (app.c save_setup_vm())
     {"node_id", "rp_node"},
     {"tok_exp", "rp_exp"},   // the pair's access_expires_at, which goes with it
+    // The device key and its VM binding (provision_v2 replaces them): a
+    // re-setup that fails puts the old binding back with the old tokens.
+    {"dev_key", "rp_dk"},
+    {"dev_key_id", "rp_dkid"},
+    {"bound_vm_id", "rp_bvm"},
+    {"bound_vm_kind", "rp_bvk"},
 };
 #define REPROVISION_COUNT (sizeof(REPROVISION_KEYS) / sizeof(REPROVISION_KEYS[0]))
 static const char *REPROVISION_OPEN_KEY = "rp_open";
+// Bumped before and after every change to the journal's marker or its copies
+// (odd while one is under way): a device key binding read that overlaps one
+// reads again (read_committed_binding()), so it never takes a kept-aside
+// binding that a commit or rollback just retired for an absent one.
+static atomic_uint s_journal_seq;
+// One change at a time, whichever task makes it (a token update, a revoked
+// token's unpair, a setup again), so the count's parity means what it says.
+static atomic_bool s_journal_changing;
+
+static void journal_wait(void) {
+#if defined(ESP_PLATFORM)
+    vTaskDelay(1);   // a journal change is a few NVS writes: let it finish
+#endif
+}
+
+static void journal_change_begin(void) {
+    bool idle = false;
+    while (!atomic_compare_exchange_weak(&s_journal_changing, &idle, true)) {
+        idle = false;
+        journal_wait();
+    }
+    atomic_fetch_add(&s_journal_seq, 1u);
+}
+
+static void journal_change_end(void) {
+    atomic_fetch_add(&s_journal_seq, 1u);
+    atomic_store(&s_journal_changing, false);
+}
 // The journalled pair itself, for a reader while it can't be applied.
 static bool read_token_update(char *access_token, size_t access_size, char *refresh_token, size_t refresh_size) {
     char *journal = calloc(1, TOKEN_UPDATE_MAX);
@@ -121,6 +182,40 @@ static bool read_token_update(char *access_token, size_t access_size, char *refr
     free(journal);
     return ok;
 }
+static const char *DEVICE_KEY_KEY = "dev_key";
+static const char *DEVICE_KEY_ID_KEY = "dev_key_id";
+static const char *BOUND_VM_ID_KEY = "bound_vm_id";
+static const char *BOUND_VM_KIND_KEY = "bound_vm_kind";
+static const char *const DEVICE_KEY_KEYS[] = {
+    "dev_key",
+    "dev_key_id",
+    "bound_vm_id",
+    "bound_vm_kind",
+};
+#define DEVICE_KEY_KEY_COUNT (sizeof(DEVICE_KEY_KEYS) / sizeof(DEVICE_KEY_KEYS[0]))
+// Their copies while a re-provisioning journal is open (REPROVISION_KEYS).
+static const char *const DEVICE_KEY_KEPT_KEYS[] = {
+    "rp_dk",
+    "rp_dkid",
+    "rp_bvm",
+    "rp_bvk",
+};
+enum { BINDING_KEY, BINDING_KEY_ID, BINDING_VM_ID, BINDING_VM_KIND };
+
+static bool s_nvs_encrypted = false;
+// Owner reset is serialized by the app's operation gate/auth lock. This latch
+// also refuses new credentials and keyless fallback after a failed reset,
+// until the durable intent has been completed (or verified absent at boot).
+static atomic_bool s_owner_reset_blocked;
+static atomic_bool s_owner_reset_reboot_required;
+static atomic_uint s_config_writers;
+static const char *OWNER_RESET_KEY = "owner_reset";
+typedef enum {
+    OWNER_RESET_ERROR = -1,
+    OWNER_RESET_NONE,
+    OWNER_RESET_KEEP_WIFI,
+    OWNER_RESET_FORGET_WIFI,
+} owner_reset_t;
 
 static bool nvs_encryption_possible(void) {
 #ifndef CONFIG_NVS_ENCRYPTION
@@ -156,6 +251,7 @@ void config_store_init(void) {
                  esp_err_to_name(err));
     }
     ESP_ERROR_CHECK(err);
+    s_nvs_encrypted = encrypted && err == ESP_OK;
     // A token pair update a power cut interrupted: finish it.
     if (config_key_lookup(TOKEN_UPDATE_KEY) == CONFIG_KEY_FOUND) {
         bool done = apply_token_update();
@@ -252,6 +348,10 @@ uint64_t config_get_token_expires(void) {
     return parse_token_expires(s);
 }
 
+bool config_store_encrypted(void) {
+    return s_nvs_encrypted;
+}
+
 bool config_get_str(const char *key, char *out, size_t buf_size) {
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
@@ -263,21 +363,36 @@ bool config_get_str(const char *key, char *out, size_t buf_size) {
     return err == ESP_OK;
 }
 
-bool config_set_str(const char *key, const char *value) {
+static esp_err_t write_str(const char *key, const char *value) {
     nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return false;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
     }
-    esp_err_t err = nvs_set_str(h, key, value);
+    err = nvs_set_str(h, key, value);
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
     nvs_close(h);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "set %s failed: %s", key, esp_err_to_name(err));
-        return false;
+        return err;
     }
-    return true;
+#if CONFIG_MUSE_PIXEL_AVATAR
+    pixel_owner_changed(key); /* committed owner boundary, not a speculative VM switch */
+#endif
+    return ESP_OK;
+}
+
+bool config_set_str(const char *key, const char *value) {
+    // Some Wi-Fi/proxy/settings writers do not take the app's auth lock. Join
+    // the writer set BEFORE checking the latch: reset either observes us and
+    // defers cleanup, or we observe reset and never start an NVS write.
+    atomic_fetch_add(&s_config_writers, 1);
+    bool ok = !atomic_load(&s_owner_reset_blocked)
+        && !atomic_load(&s_owner_reset_reboot_required) && write_str(key, value) == ESP_OK;
+    atomic_fetch_sub(&s_config_writers, 1);
+    return ok;
 }
 
 bool config_erase_key(const char *key) {
@@ -297,12 +412,20 @@ bool config_erase_key(const char *key) {
         ESP_LOGW(TAG, "erase %s failed: %s", key, esp_err_to_name(err));
         return false;
     }
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (err == ESP_OK) pixel_owner_changed(key);   /* a key that wasn't there changed nothing */
+#endif
     return true;
 }
 
 config_key_lookup_t config_key_lookup(const char *key) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        // A read-only open of a namespace never written yet (a factory unit, or the setup partition erased):
+        // no key is there. Absent, not unreadable, so a factory unit reads as not set up on every layer.
+        return CONFIG_KEY_NOT_FOUND;
+    }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "lookup %s failed to open NVS: %s", key,
                  esp_err_to_name(err));
@@ -355,30 +478,52 @@ bool config_erase_face(void) {
     return err == ESP_OK;
 }
 
+typedef enum { JOURNAL_CLOSED, JOURNAL_OPEN, JOURNAL_UNKNOWN } journal_state_t;
+static journal_state_t journal_state(void);
+static bool copy_key(const char *from, const char *to);
+
 bool config_clear_pairing(void) {
+    // The endpoints, then the re-provisioning journal's marker, before the
+    // rest: boot must never restore what this erases, and while the marker
+    // stays so do the copies it makes count (a reader takes them as the
+    // committed setup), so they go only once it has.
+    static const char *const first[] = {"api_url", "api_url_v2", "noise_host", "rp_open"};
     static const char *const keys[] = {
-        "api_url",
-        "api_url_v2",
-        "noise_host",
-        // The re-provisioning journal before the rest: boot must never
-        // restore what this erases.
-        "rp_open", "rp_at", "rp_rt", "rp_auth", "rp_k", "rp_wifi", "rp_user",
-        "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_node", "rp_exp",
+        "rp_at", "rp_rt", "rp_auth", "rp_k", "rp_wifi", "rp_user",
+        "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_svm", "rp_node", "rp_exp",
+        "rp_dk", "rp_dkid", "rp_bvm", "rp_bvk",
         "access_token",
         "refresh_token",
         "auth_token",
         "vm_url",
+        "setup_vm",
         "username",
         "pair_sdk_hint",
         "mg_proof_k",
         "node_id",       // goes with the tokens it names
-#if CONFIG_MUSE_AVATAR_SYNC
-        "avatar_vm",
-#endif
+        "avatar_vm",     // avatar sync's VM: every image erases it, whether or not it syncs the avatar
         "tok_exp",
         "tok_update",
+        // A token-only setup's mark that it skipped Wi-Fi: the setup's, not the network's. Kept, an unpair that keeps
+        // Wi-Fi would read as that setup cut short at the next boot, which clears the Wi-Fi saved since.
+        "setup_wifi",
     };
-    bool cleared = clear_and_verify(keys, sizeof(keys) / sizeof(keys[0]));
+    journal_change_begin();   // the journal's marker and copies go too
+    journal_state_t journal = journal_state();
+    bool cleared = journal != JOURNAL_UNKNOWN;   // can't tell what it would retire: nothing goes
+    // Retiring a journal still open (a setup again cut short, its rollback not
+    // finished): the committed binding is the kept-aside one, so it goes back
+    // live first, and a clear that keeps the device key keeps that one, never
+    // the staged one or none. An owner reset erases the binding anyway (its
+    // latch makes it unusable meanwhile).
+    if (cleared && journal == JOURNAL_OPEN && !atomic_load(&s_owner_reset_blocked)) {
+        for (size_t i = 0; cleared && i < DEVICE_KEY_KEY_COUNT; i++) {
+            cleared = copy_key(DEVICE_KEY_KEPT_KEYS[i], DEVICE_KEY_KEYS[i]);
+        }
+    }
+    cleared = cleared && clear_and_verify(first, sizeof(first) / sizeof(first[0]))
+              && clear_and_verify(keys, sizeof(keys) / sizeof(keys[0]));
+    journal_change_end();
     // The avatar face is the user's: it goes with the pairing, after
     // the endpoints and credentials.
     (void)config_erase_face();
@@ -392,43 +537,374 @@ bool config_unpair(void) {
     return config_clear_pairing() && config_clear_setup_complete();
 }
 
-bool config_clear_setup(void) {
-    static const char *const keys[] = {
-        "api_url",
-        "api_url_v2",
-        "noise_host",
-        // The re-provisioning journal before the rest: boot must never
-        // restore what this erases.
-        "rp_open", "rp_at", "rp_rt", "rp_auth", "rp_k", "rp_wifi", "rp_user",
-        "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_node", "rp_exp",
-        "access_token",
-        "refresh_token",
-        "auth_token",
-        "vm_url",
-        "username",
-        "pair_sdk_hint",
-        "ssid",
-        "password",
-        "wifi_channel",
-        "wifi_others",
-        "wifi_hidden",
-        "wifi_proxy",
-        "mg_proof_k",
-        "node_id",
-#if CONFIG_MUSE_AVATAR_SYNC
-        "avatar_vm",
-#endif
-        "tok_exp",
-        "tok_update",
-        "setup_wifi",
-        "setup_complete",
+static owner_reset_t read_owner_reset(void) {
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    // A fresh partition has no homehub namespace yet. Only NOT_FOUND means
+    // no intent; an unreadable/unknown marker must never authorize boot.
+    if (err == ESP_ERR_NVS_NOT_FOUND) return OWNER_RESET_NONE;
+    if (err != ESP_OK) return OWNER_RESET_ERROR;
+    char value[16] = {0};
+    size_t len = sizeof(value);
+    err = nvs_get_str(h, OWNER_RESET_KEY, value, &len);
+    nvs_close(h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return OWNER_RESET_NONE;
+    if (err != ESP_OK) return OWNER_RESET_ERROR;
+    if (strcmp(value, "keep_wifi") == 0) return OWNER_RESET_KEEP_WIFI;
+    if (strcmp(value, "forget_wifi") == 0) return OWNER_RESET_FORGET_WIFI;
+    return OWNER_RESET_ERROR;
+}
+
+static const char *const WIFI_KEYS[] = {
+    "ssid", "password", "wifi_auth", "wifi_channel", "wifi_others", "wifi_hidden",
+    "wifi_proxy", "setup_wifi", "wifi_trial", "wifi_trial_f", "wifi_trial_o",
+};
+#define WIFI_KEY_COUNT (sizeof(WIFI_KEYS) / sizeof(WIFI_KEYS[0]))
+
+bool config_store_owns(const char *key) {
+    // Not in REPROVISION_KEYS, WIFI_KEYS or DEVICE_KEY_KEYS: the markers and the journals. Avatar sync's VM isn't
+    // this store's to keep: config_clear_pairing() erases it with the pairing, and every owner change's sweep does,
+    // so a new owner's setup never starts from the last owner's VM.
+    static const char *const own[] = {
+        "setup_complete", "rp_open", "tok_update", "owner_reset",
     };
-    bool cleared = clear_and_verify(keys, sizeof(keys) / sizeof(keys[0]));
-    (void)config_erase_face();   // as config_clear_pairing()
-    return cleared;
+    for (size_t i = 0; i < REPROVISION_COUNT; i++) {
+        if (!strcmp(key, REPROVISION_KEYS[i][0]) || !strcmp(key, REPROVISION_KEYS[i][1])) return true;
+    }
+    for (size_t i = 0; i < WIFI_KEY_COUNT; i++) {
+        if (!strcmp(key, WIFI_KEYS[i])) return true;
+    }
+    for (size_t i = 0; i < DEVICE_KEY_KEY_COUNT; i++) {
+        if (!strcmp(key, DEVICE_KEY_KEYS[i]) || !strcmp(key, DEVICE_KEY_KEPT_KEYS[i])) return true;
+    }
+    for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        if (!strcmp(key, own[i])) return true;
+    }
+    return false;
+}
+
+static bool finish_owner_reset(owner_reset_t scope) {
+    // The intent is already durable. An older writer may still be inside NVS;
+    // leave the intent for retry/boot instead of racing its eventual commit.
+    if (atomic_load(&s_config_writers) != 0) return false;
+    const char *intent_keys[] = {OWNER_RESET_KEY};
+    // No part of the binding may disappear until ALL credential state is
+    // durably gone and read back absent. Each phase is repeatable after a cut.
+    // Keep the scope marker until Wi-Fi (if requested) and the binding are gone.
+    if (!config_unpair()
+        || (scope == OWNER_RESET_FORGET_WIFI && !clear_and_verify(WIFI_KEYS, WIFI_KEY_COUNT))
+        || !clear_and_verify(DEVICE_KEY_KEYS, DEVICE_KEY_KEY_COUNT)
+        || !clear_and_verify(intent_keys, 1)) {
+        return false;
+    }
+    // Full reset callers reboot. Until then, even queued Wi-Fi/keeper writes
+    // that start after cleanup must not recreate the forgotten networks.
+    if (scope == OWNER_RESET_FORGET_WIFI) {
+        atomic_store(&s_owner_reset_reboot_required, true);
+    }
+    atomic_store(&s_owner_reset_blocked, false);
+    return true;
+}
+
+bool config_resume_owner_reset(void) {
+    atomic_store(&s_owner_reset_blocked, true);
+    owner_reset_t scope = read_owner_reset();
+    if (scope == OWNER_RESET_ERROR) return false;
+    if (scope != OWNER_RESET_NONE && !finish_owner_reset(scope)) return false;
+    // Boot calls this before starting any writers, so a completed full reset
+    // may now admit a new setup. Runtime reset callers must not use this escape.
+    atomic_store(&s_owner_reset_reboot_required, false);
+    atomic_store(&s_owner_reset_blocked, false);
+    return true;
+}
+
+bool config_make_room_for_reset(bool forget_wifi) {
+    // Only entries whose loss leaves boot seeing the same set-up gadget: it
+    // reads the setup marker, the access token, the network's name and a
+    // gadget's proof key (setup_boot.h), all kept, and the re-provisioning
+    // journal is left alone. A power cut from here leaves the owner a gadget to
+    // reset again, never an unpaired one that kept their data.
+    static const char *const keys[] = {"username", "pair_sdk_hint", "avatar_vm", "refresh_token"};
+    // A Wi-Fi trial's copies of the networks go too (with no name, wifi_known
+    // never reads them); the first network's kind stays with its name, so its
+    // password gone never makes it an open network (wifi_known.h).
+    static const char *const wifi[] = {"wifi_trial", "wifi_trial_f", "wifi_trial_o", "password",
+                                       "wifi_others", "wifi_proxy", "wifi_channel", "wifi_hidden"};
+    // A writer already inside NVS could put one back after its erase.
+    if (atomic_load(&s_config_writers) != 0) return false;
+    ESP_LOGW(TAG, "NVS full: erasing the last owner's entries a set-up gadget can do without");
+    (void)config_erase_face();   // best effort, as config_clear_pairing() takes it
+    bool ok = clear_and_verify(keys, sizeof(keys) / sizeof(keys[0]));
+    if (forget_wifi) ok = clear_and_verify(wifi, sizeof(wifi) / sizeof(wifi[0])) && ok;
+    return ok;
+}
+
+static bool begin_owner_reset(owner_reset_t requested) {
+    atomic_store(&s_owner_reset_blocked, true);
+    owner_reset_t previous = read_owner_reset();
+    if (previous == OWNER_RESET_ERROR) return false;
+    // A retry must not narrow an interrupted factory reset to keep-Wi-Fi.
+    owner_reset_t scope = previous == OWNER_RESET_FORGET_WIFI ? previous : requested;
+    const char *value = scope == OWNER_RESET_FORGET_WIFI ? "forget_wifi" : "keep_wifi";
+    esp_err_t err = write_str(OWNER_RESET_KEY, value);
+    if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE && config_make_room_for_reset(scope == OWNER_RESET_FORGET_WIFI)) {
+        err = write_str(OWNER_RESET_KEY, value);   // still no room: no reset, and nothing it guards has gone
+    }
+    if (err != ESP_OK || read_owner_reset() != scope) return false;
+    return finish_owner_reset(scope);
+}
+
+bool config_unpair_owner(void) {
+    return begin_owner_reset(OWNER_RESET_KEEP_WIFI);
+}
+
+bool config_clear_setup(void) {
+    return begin_owner_reset(OWNER_RESET_FORGET_WIFI);
+}
+
+bool config_clear_unfinished_setup(void) {
+    // The marker last, as config_unpair() does: Wi-Fi and tokens without it
+    // never read as a finished setup.
+    return config_clear_pairing()
+        && clear_and_verify(WIFI_KEYS, WIFI_KEY_COUNT)
+        && config_clear_setup_complete();
+}
+
+bool config_clear_device_key(void) {
+    // Explicit keyless provisioning is separate from owner reset. It must not
+    // bypass a failed reset's credential-before-binding barrier.
+    return !atomic_load(&s_owner_reset_blocked)
+        && clear_and_verify(DEVICE_KEY_KEYS, DEVICE_KEY_KEY_COUNT);
+}
+
+bool config_set_device_key(const device_key_binding_t *binding) {
+    if (atomic_load(&s_owner_reset_blocked)) return false;
+    device_vm_kind_t parsed = DEVICE_VM_KIND_NONE;
+    const char *kind = binding ? binding->vm_kind_name : NULL;
+    if (!kind || !device_vm_kind_parse(kind, &parsed) || parsed != binding->vm_kind
+        || !device_key_vm_id_valid(binding->vm_id)) {
+        return false;
+    }
+
+    char key_b64[DEVICE_KEY_B64_LEN(DEVICE_KEY_BYTES) + 1];
+    char key_id_b64[DEVICE_KEY_B64_LEN(DEVICE_KEY_ID_BYTES) + 1];
+    bool ok = device_key_b64_encode(binding->key, DEVICE_KEY_BYTES,
+                                    key_b64, sizeof(key_b64))
+              && device_key_b64_encode(binding->key_id, DEVICE_KEY_ID_BYTES,
+                                       key_id_b64, sizeof(key_id_b64))
+              && config_set_str(BOUND_VM_KIND_KEY, kind)
+              && config_set_str(BOUND_VM_ID_KEY, binding->vm_id)
+              && config_set_str(DEVICE_KEY_ID_KEY, key_id_b64)
+              && config_set_str(DEVICE_KEY_KEY, key_b64);
+    device_key_wipe(key_b64, sizeof(key_b64));
+    if (!ok) {
+        ESP_LOGE(TAG, "device key write failed; clearing partial binding");
+        config_clear_device_key();
+    }
+    return ok;
+}
+
+static bool get_b64_bytes(const char *key, uint8_t *out, size_t out_len) {
+    // One spare byte so an over-long value fails the read instead of being
+    // clipped into something that decodes.
+    char b64[DEVICE_KEY_B64_LEN(DEVICE_KEY_BYTES) + 2];
+    bool ok = config_get_str(key, b64, sizeof(b64))
+              && device_key_b64_decode(b64, out, out_len);
+    device_key_wipe(b64, sizeof(b64));
+    if (!ok) device_key_wipe(out, out_len);
+    return ok;
+}
+
+// The committed setup's binding: while a re-provisioning journal is open (a
+// setup again under way, or one whose rollback hasn't finished), the one kept
+// aside, as config_get_token_pair() reads the pair. A new binding is never
+// read beside the old setup's tokens, nor a cleared one taken for keyless.
+// A marker that can't be read makes the binding unusable, never the absent
+// copies of a journal that isn't there.
+static journal_state_t journal_state(void) {
+    switch (config_key_lookup(REPROVISION_OPEN_KEY)) {
+    case CONFIG_KEY_NOT_FOUND: return JOURNAL_CLOSED;
+    case CONFIG_KEY_FOUND: {
+        char value[2] = {0};
+        if (!config_get_str(REPROVISION_OPEN_KEY, value, sizeof(value))) return JOURNAL_UNKNOWN;
+        return value[0] == '1' ? JOURNAL_OPEN : JOURNAL_CLOSED;
+    }
+    default: return JOURNAL_UNKNOWN;
+    }
+}
+
+typedef config_device_key_state_t (*binding_reader_t)(const char *const *names, void *ctx);
+#define BINDING_READ_ATTEMPTS 50
+
+// Runs read on the committed binding's keys, again until no journal change
+// overlapped it; unusable if the journal keeps changing or can't be told.
+static config_device_key_state_t read_committed_binding(binding_reader_t read, void *ctx) {
+    for (int attempt = 0; attempt < BINDING_READ_ATTEMPTS; attempt++) {
+        unsigned seq = atomic_load(&s_journal_seq);
+        if ((seq & 1u) == 0) {
+            journal_state_t journal = journal_state();
+            config_device_key_state_t state = journal == JOURNAL_UNKNOWN
+                ? CONFIG_DEVICE_KEY_UNUSABLE
+                : read(journal == JOURNAL_OPEN ? DEVICE_KEY_KEPT_KEYS : DEVICE_KEY_KEYS, ctx);
+            if (atomic_load(&s_journal_seq) == seq) return state;
+        }
+        journal_wait();
+    }
+    ESP_LOGW(TAG, "the device key binding kept changing while it was read; unusable for now");
+    return CONFIG_DEVICE_KEY_UNUSABLE;
+}
+
+static bool get_bound_vm(const char *const *names, char *vm_id, size_t vm_id_cap,
+                         device_vm_kind_t *kind, char *kind_name) {
+    if (kind) *kind = DEVICE_VM_KIND_NONE;
+    if (kind_name) kind_name[0] = '\0';
+    if (!vm_id || vm_id_cap < DEVICE_KEY_VM_ID_MAX + 1) return false;
+    char kind_str[DEVICE_VM_KIND_NAME_MAX + 1] = {0};
+    device_vm_kind_t parsed = DEVICE_VM_KIND_NONE;
+    if (!config_get_str(names[BINDING_VM_ID], vm_id, vm_id_cap)
+        || !device_key_vm_id_valid(vm_id)
+        || !config_get_str(names[BINDING_VM_KIND], kind_str, sizeof(kind_str))
+        || !device_vm_kind_parse(kind_str, &parsed)) {
+        vm_id[0] = '\0';
+        return false;
+    }
+    if (kind) *kind = parsed;
+    if (kind_name) memcpy(kind_name, kind_str, sizeof(kind_str));
+    return true;
+}
+
+typedef struct {
+    size_t index;
+    uint8_t *out;
+    size_t len;
+} binding_bytes_t;
+
+static config_device_key_state_t read_binding_bytes(const char *const *names, void *ctx) {
+    binding_bytes_t *b = ctx;
+    return get_b64_bytes(names[b->index], b->out, b->len) ? CONFIG_DEVICE_KEY_PRESENT
+                                                           : CONFIG_DEVICE_KEY_UNUSABLE;
+}
+
+bool config_get_device_key(uint8_t out[DEVICE_KEY_BYTES]) {
+    if (!out) return false;
+    binding_bytes_t b = {BINDING_KEY, out, DEVICE_KEY_BYTES};
+    if (read_committed_binding(read_binding_bytes, &b) == CONFIG_DEVICE_KEY_PRESENT) return true;
+    device_key_wipe(out, DEVICE_KEY_BYTES);
+    return false;
+}
+
+bool config_get_device_key_id(uint8_t out[DEVICE_KEY_ID_BYTES]) {
+    if (!out) return false;
+    binding_bytes_t b = {BINDING_KEY_ID, out, DEVICE_KEY_ID_BYTES};
+    if (read_committed_binding(read_binding_bytes, &b) == CONFIG_DEVICE_KEY_PRESENT) return true;
+    device_key_wipe(out, DEVICE_KEY_ID_BYTES);
+    return false;
+}
+
+typedef struct {
+    char *vm_id;
+    size_t vm_id_cap;
+    device_vm_kind_t *kind;
+    char *kind_name;
+} bound_vm_read_t;
+
+static config_device_key_state_t read_bound_vm(const char *const *names, void *ctx) {
+    bound_vm_read_t *r = ctx;
+    return get_bound_vm(names, r->vm_id, r->vm_id_cap, r->kind, r->kind_name) ? CONFIG_DEVICE_KEY_PRESENT
+                                                                              : CONFIG_DEVICE_KEY_UNUSABLE;
+}
+
+bool config_get_bound_vm(char *vm_id, size_t vm_id_cap, device_vm_kind_t *kind,
+                         char *kind_name) {
+    bound_vm_read_t r = {vm_id, vm_id_cap, kind, kind_name};
+    if (read_committed_binding(read_bound_vm, &r) == CONFIG_DEVICE_KEY_PRESENT) return true;
+    if (kind) *kind = DEVICE_VM_KIND_NONE;
+    if (kind_name) kind_name[0] = '\0';
+    if (vm_id && vm_id_cap) vm_id[0] = '\0';
+    return false;
+}
+
+static config_device_key_state_t binding_state(const char *const *names, void *ctx) {
+    (void)ctx;
+    if (atomic_load(&s_owner_reset_blocked)) return CONFIG_DEVICE_KEY_UNUSABLE;
+    size_t found = 0;
+    for (size_t i = 0; i < DEVICE_KEY_KEY_COUNT; i++) {
+        config_key_lookup_t state = config_key_lookup(names[i]);
+        if (state == CONFIG_KEY_LOOKUP_ERROR) return CONFIG_DEVICE_KEY_UNUSABLE;
+        if (state == CONFIG_KEY_FOUND) found++;
+    }
+    if (found == 0) return CONFIG_DEVICE_KEY_ABSENT;
+    if (found != DEVICE_KEY_KEY_COUNT) {
+        ESP_LOGE(TAG, "device key partly present (%u of %u keys)",
+                 (unsigned)found, (unsigned)DEVICE_KEY_KEY_COUNT);
+        return CONFIG_DEVICE_KEY_UNUSABLE;
+    }
+
+    uint8_t key[DEVICE_KEY_BYTES];
+    uint8_t key_id[DEVICE_KEY_ID_BYTES];
+    char vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    bool ok = get_b64_bytes(names[BINDING_KEY], key, sizeof(key))
+              && get_b64_bytes(names[BINDING_KEY_ID], key_id, sizeof(key_id))
+              && get_bound_vm(names, vm_id, sizeof(vm_id), NULL, NULL);
+    device_key_wipe(key, sizeof(key));
+    if (!ok) {
+        ESP_LOGE(TAG, "stored device key is malformed");
+        return CONFIG_DEVICE_KEY_UNUSABLE;
+    }
+    return CONFIG_DEVICE_KEY_PRESENT;
+}
+
+config_device_key_state_t config_device_key_state(void) {
+    return read_committed_binding(binding_state, NULL);
+}
+
+typedef struct {
+    char *key_b64;
+    size_t key_cap;
+    char *key_id_b64;
+    size_t key_id_cap;
+    char *vm_id;
+    size_t vm_id_cap;
+    char *vm_kind;
+    size_t vm_kind_cap;
+} binding_text_t;
+
+static void wipe_binding_text(binding_text_t *b) {
+    if (b->key_cap) device_key_wipe(b->key_b64, b->key_cap);
+    if (b->key_id_cap) b->key_id_b64[0] = '\0';
+    if (b->vm_id_cap) b->vm_id[0] = '\0';
+    if (b->vm_kind_cap) b->vm_kind[0] = '\0';
+}
+
+static config_device_key_state_t read_binding_text(const char *const *names, void *ctx) {
+    binding_text_t *b = ctx;
+    wipe_binding_text(b);
+    config_device_key_state_t state = binding_state(names, NULL);
+    if (state != CONFIG_DEVICE_KEY_PRESENT) return state;
+    // Validated just above; read again as stored, and refuse a value that
+    // doesn't fit rather than clip it.
+    if (config_get_str(names[BINDING_KEY], b->key_b64, b->key_cap)
+        && config_get_str(names[BINDING_KEY_ID], b->key_id_b64, b->key_id_cap)
+        && config_get_str(names[BINDING_VM_ID], b->vm_id, b->vm_id_cap)
+        && config_get_str(names[BINDING_VM_KIND], b->vm_kind, b->vm_kind_cap)) {
+        return CONFIG_DEVICE_KEY_PRESENT;
+    }
+    wipe_binding_text(b);
+    return CONFIG_DEVICE_KEY_UNUSABLE;
+}
+
+config_device_key_state_t config_get_device_key_text(char *key_b64, size_t key_cap,
+                                                     char *key_id_b64, size_t key_id_cap,
+                                                     char *vm_id, size_t vm_id_cap,
+                                                     char *vm_kind, size_t vm_kind_cap) {
+    binding_text_t b = {key_b64, key_cap, key_id_b64, key_id_cap, vm_id, vm_id_cap, vm_kind, vm_kind_cap};
+    config_device_key_state_t state = read_committed_binding(read_binding_text, &b);
+    if (state != CONFIG_DEVICE_KEY_PRESENT) wipe_binding_text(&b);
+    return state;
 }
 
 bool config_is_provisioned(void) {
+    if (atomic_load(&s_owner_reset_blocked)) return false;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
         return false;
@@ -456,6 +932,13 @@ bool config_setup_complete_or_unreadable(void) {
     case CONFIG_KEY_FOUND: return !config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value)) || value[0] == '1';
     default: return true;   // the marker can't be read: never "unset"
     }
+}
+
+bool config_set_up_or_unreadable(void) {
+    if (config_setup_complete_or_unreadable() || config_is_provisioned()) return true;
+    // A device token that's there but can't be read is no proof the gadget is unset.
+    return config_key_lookup("access_token") == CONFIG_KEY_LOOKUP_ERROR
+           || config_key_lookup("auth_token") == CONFIG_KEY_LOOKUP_ERROR;
 }
 
 bool config_mark_setup_complete(void) {
@@ -528,11 +1011,21 @@ bool config_reprovision_open(void) {
     return !config_get_str(REPROVISION_OPEN_KEY, value, sizeof(value)) || value[0] == '1';
 }
 
-bool config_reprovision_begin(void) {
+static bool reprovision_rollback(void);
+
+static bool reprovision_begin(void) {
+    // A marker that can't be read: whether there are copies to keep is
+    // unknown, so nothing is written (a rollback would put back copies that
+    // may not exist over the live setup).
+    journal_state_t journal = journal_state();
+    if (journal == JOURNAL_UNKNOWN) {
+        ESP_LOGE(TAG, "the re-provisioning marker can't be read; refusing a new setup");
+        return false;
+    }
     // A journal still open (a rollback that failed): its copies are the only
     // intact setup. Put them back first; a new transaction never copies the
     // mixed live keys over them.
-    if (config_reprovision_open() && !config_reprovision_rollback()) {
+    if (journal == JOURNAL_OPEN && !reprovision_rollback()) {
         ESP_LOGE(TAG, "the last setup's rollback is still unfinished; refusing a new one");
         return false;
     }
@@ -551,15 +1044,26 @@ bool config_reprovision_begin(void) {
     return ok;
 }
 
-bool config_reprovision_commit(void) {
-    // The commit point: from here the new values are the setup.
-    if (!config_erase_key(REPROVISION_OPEN_KEY)) return false;
-    if (!erase_backups()) ESP_LOGW(TAG, "old setup copies not erased yet (boot erases them)");
-    return true;
+bool config_reprovision_begin(void) {
+    journal_change_begin();
+    bool ok = reprovision_begin();
+    journal_change_end();
+    return ok;
 }
 
-bool config_reprovision_rollback(void) {
-    if (!config_reprovision_open()) {
+bool config_reprovision_commit(void) {
+    journal_change_begin();
+    // The commit point: from here the new values are the setup.
+    bool ok = config_erase_key(REPROVISION_OPEN_KEY);
+    if (ok && !erase_backups()) ESP_LOGW(TAG, "old setup copies not erased yet (boot erases them)");
+    journal_change_end();
+    return ok;
+}
+
+static bool reprovision_rollback(void) {
+    journal_state_t journal = journal_state();
+    if (journal == JOURNAL_UNKNOWN) return false;   // never copies that may not exist over the setup
+    if (journal == JOURNAL_CLOSED) {
         (void)erase_backups();
         return true;
     }
@@ -574,7 +1078,27 @@ bool config_reprovision_rollback(void) {
     return ok;
 }
 
+bool config_reprovision_rollback(void) {
+    journal_change_begin();
+    bool ok = reprovision_rollback();
+    journal_change_end();
+    return ok;
+}
+
+static config_recover_t reprovision_recover(void);
+
 config_recover_t config_reprovision_recover(void) {
+    // Boot, before anything else changes the journal: a change a power cut
+    // stopped left nothing in RAM, so none is under way.
+    atomic_store(&s_journal_changing, false);
+    atomic_store(&s_journal_seq, 0u);
+    journal_change_begin();
+    config_recover_t result = reprovision_recover();
+    journal_change_end();
+    return result;
+}
+
+static config_recover_t reprovision_recover(void) {
     if (!config_reprovision_open()) {
         // Copies without the marker: a begin cut short, or a commit that
         // didn't get to erase them. Neither is part of the setup.
@@ -586,7 +1110,7 @@ config_recover_t config_reprovision_recover(void) {
         return CONFIG_RECOVER_NONE;
     }
     ESP_LOGW(TAG, "re-provisioning cut short before its commit: restoring the old setup");
-    if (!config_reprovision_rollback()) {
+    if (!reprovision_rollback()) {
         ESP_LOGE(TAG, "restoring the old setup failed");
         return CONFIG_RECOVER_FAILED;
     }

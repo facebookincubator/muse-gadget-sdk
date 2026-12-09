@@ -337,7 +337,19 @@
  *                 Senders keep
  *                 LTPF analysis off (liblc3: lc3_encoder_disable_ltpf, or
  *                 LC3_ENC_LTPF=0); a receiver may omit the LTPF postfilter.
- *   - audio_opus: raw Opus packets, one per notification.
+ *   - audio_opus: raw Opus packets (RFC 6716, no container), one per
+ *                 notification (and one per write, client to device).
+ *                 Devices capture CELT-only packets: 16 kHz mono, 20 ms,
+ *                 16 kb/s CBR, so 40 bytes each with TOC 0xB8 (config 23,
+ *                 CELT-only wideband 20 ms; mono; one frame), which any Opus
+ *                 decoder plays; change_data_type labels them as LC3's,
+ *                 with the rate, the packet size (40) and the duration
+ *                 (20000). A device that plays Opus
+ *                 (stream_audio) takes CELT-only mono one-frame packets of
+ *                 the start_streaming frame size, each 2.5 to 20 ms by its
+ *                 TOC (code 0, or code 3 with one frame, padded as a CBR
+ *                 encoder pads a packet), decoded at 16 kHz; it refuses a
+ *                 write holding a SILK, hybrid, stereo or multi-frame packet.
  *   - audio_pcm:  signed 16-bit little-endian samples.
  *
  * Capture formats:
@@ -373,9 +385,10 @@
  *     bitrate is clamped into that codec and rate's range (a fixed-bitrate
  *     codec keeps its own). A press that adopts a client's start_mic capture
  *     keeps that capture's format.
- *   - change_data_type always labels the rate (param 2) and, for LC3, the
- *     frame bytes and duration (params 4 and 5); the client decodes what the
- *     label says. Offline clips carry the same fields in clip_info.
+ *   - change_data_type always labels the rate (param 2) and, for LC3 and
+ *     Opus, the frame bytes and duration (params 4 and 5); the client
+ *     decodes what the label says. Offline clips carry the same fields in
+ *     clip_info.
  *
  * Audio playback (client -> device):
  *   A device with a speaker lists mg_command_stream_audio in
@@ -390,7 +403,9 @@
  *      16000.
  *   2. The client sends start_streaming with its parameters, naming the
  *      sample rate it chose (a listed one, in a codec that has it) and, for
- *      LC3, the frame size its bitrate takes (within max_bitrate). The
+ *      LC3 and Opus, the frame size its bitrate takes (within max_bitrate;
+ *      Opus: the size of every packet, 20 ms at the bitrate, 40 bytes at
+ *      16 kb/s by default). The
  *      device answers buffer_update if it accepts them, or error with
  *      mg_error_code_unsupported / mg_error_code_invalid_value if not, or
  *      mg_error_code_busy while its own use has the speaker (media, a bench
@@ -541,7 +556,8 @@
  *   error: a client reads an error naming change_data_type as its stream
  *   refused), never handed to another stream. With one stream on, its writes need no
  *   change_data_type; when a second starts, the client sends one before
- *   writing it (until then Data stays with the first). When the client ends
+ *   writing it (until then Data stays with the first; one it sent right after
+ *   the start, before the start took effect, counts). When the client ends
  *   either, Data selected for it goes to the other. When the device ends one
  *   (its own stop_streaming notification), Data selected for it is discarded
  *   until the client's next change_data_type, since writes already in flight
@@ -1088,7 +1104,8 @@
  *     notifications as fast as the link takes them, each MTU-3 bytes: a
  *     uint32 sequence number from 0, then the pattern byte (sequence + i) &
  *     0xFF for byte i of the rest. It stops after duration_s seconds (0:
- *     until stop) and notifies the report below on its own.
+ *     until stop) and notifies the report below on its own. Meanwhile it
+ *     refuses read_clip with mg_error_code_busy: the test has Data.
  *   - [device_action, throughput_test, 2, duration_s (uint16)]: receive. The
  *     client writes change_data_type throughput_test on Control, then Data
  *     frames in the same format with Write Without Response, honouring its
@@ -1986,8 +2003,9 @@ MG_ENUM(uint8_t, mg_setting_parameter_t) {
   mg_setting_parameter_ptt_buzz_volume_percent = 6,
   // Codec for device-initiated capture (push-to-talk turns). Persisted on
   // device: remembered across connections and reboots; SBC on a fresh device
-  // or after a factory reset. Clients still send their chosen codec at every
-  // connect, and get_settings answers the remembered value.
+  // or after a factory reset (the ESP32's, after any unpair too). Clients still
+  // send their chosen codec at every connect, and get_settings answers the
+  // remembered value.
   // value: uint8_t mg_data_type_t. Default mg_data_type_audio_sbc.
   mg_setting_parameter_audio_codec = 7,
   // Record push-to-talk utterances to the offline queue while no client is
@@ -2015,8 +2033,9 @@ MG_ENUM(uint8_t, mg_setting_parameter_t) {
   // capture's codec takes it, else 16000.
   // Talk holds in a call are device-initiated capture too.
   // Persisted on device: remembered across connections and reboots; 16000 on
-  // a fresh device or after a factory reset. Clients still send their chosen rate
-  // at every connect, and get_settings answers the remembered value. Only
+  // a fresh device or after a factory reset (the ESP32's, after any unpair too).
+  // Clients still send their chosen rate at every connect, and get_settings
+  // answers the remembered value. Only
   // devices that capture at more than one rate list it; a rate the device
   // doesn't list for any codec gets invalid_value and changes nothing. See
   // Capture formats.
@@ -2026,7 +2045,8 @@ MG_ENUM(uint8_t, mg_setting_parameter_t) {
   // choice of bitrates (LC3), clamped into the device's range for its codec
   // and rate. Persisted on device: remembered across connections and
   // reboots; MG_CAPTURE_DEFAULT_BITRATE_KBPS on a fresh device or after a
-  // factory reset. Clients still send their chosen bitrate at every connect,
+  // factory reset (the ESP32's, after any unpair too). Clients still send their
+  // chosen bitrate at every connect,
   // and get_settings answers the remembered value. Only devices that
   // capture at a choice of bitrates list it; a value outside every listed
   // range gets invalid_value and changes nothing. See Capture formats.
@@ -2433,11 +2453,17 @@ MG_ENUM(uint8_t, mg_session_command_t) {
   // message already part way out; the session's derived keys stay in RAM
   // just to seal it: from the erase on, a credentials_update, data or any
   // other sealed client message gets [session, invalid_value] (data its
-  // credit back) and changes nothing, so [1] still means erased, and a
-  // device message not yet started (the credentials still waiting for room,
-  // say) never goes out and its counter is never used: the answer is sealed
-  // on that counter, the next one the client takes (a receiver takes only
-  // the next counter, see Sealed credentials). Vectors:
+  // credit back) and changes nothing, so [1] still means erased, and
+  // nothing reopens the session: a state open, wake and any other
+  // sub-command but hello, credit, data, abort and a state that closes get
+  // [session, invalid_value] too, and the device asks for none (an
+  // open_request [1] not yet out is dropped; a [0] goes first); a state
+  // that closes ends the device message part way out, so the answer goes
+  // at once (vectors: "a state open while a sealed clear's answer waits at
+  // MTU 247"). A device message not yet started (the credentials still
+  // waiting for room, say) never goes out and its counter is never used:
+  // the answer is sealed on that counter, the next one the client takes (a
+  // receiver takes only the next counter, see Sealed credentials). Vectors:
   // test-vectors/mg-session-v1.json, "sealed clear while the credentials
   // wait at MTU 247" and "... while a device message is reserved but not
   // started ...".

@@ -27,6 +27,7 @@
 #include "muse_input.h"
 #if !CONFIG_MUSE_UI_FREEINK
 #include "muse_touch.h"
+#include "muse_call_controls.h"
 #else
 #include "eink/muse_eink_compat.h"   /* no LVGL: no touch, home or passcode screens */
 #endif
@@ -111,14 +112,26 @@
 #endif
 #if CONFIG_MUSE_APP_VIEW
 #include "muse_app_view.h"
+#include "board_capabilities.h"
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "cJSON.h"
+#include "esp_timer.h"
+#include "boards/board_wxm_wg1200.h"
+#include "muse_settings_ui.h"
+#include "wg1200_weather.h"
+#include "wxm_boot_mgr.h"
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 #include "mg_haptic_test.h"
 #include "mg_minrise.h"   /* >ptt.minrise (the bench guard) */
 #include "mg_voice.h"
+#endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+#include "mg_opus_bench.h"   /* >opus.bench */
 #endif
 #if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL
 #include "mg_ble.h"
@@ -512,6 +525,11 @@ static void aux_button(bool pressed, bool edge)
     static int sleep_in;    /* ticks until a pending single press sleeps */
     static char saved_caption[64];
     static bool saved_hint;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    static int64_t press_start_us;
+    static bool boot_triggered;
+    static bool reset_armed;
+#endif
 
     if (sleep_in && --sleep_in == 0) {
         set_asleep(true, muse_board->aux_button);
@@ -520,6 +538,11 @@ static void aux_button(bool pressed, bool edge)
         held = 0;
         hinted = false;
         swallow = muse_state_asleep();
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        press_start_us = esp_timer_get_time();
+        boot_triggered = false;
+        reset_armed = false;
+#endif
         if (swallow) {
             set_asleep(false, muse_board->aux_button);
         } else if (sleep_in) {
@@ -529,6 +552,49 @@ static void aux_button(bool pressed, bool edge)
         }
         return;
     }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* 5 s hold, then release: reset Muse (Link pairing, Wi-Fi, Muse token and
+     * VM). Keep holding to 10 s: reboot into WeatherXM, leaving Muse as it is.
+     * The reset waits for the release so the way to 10 s never triggers it. */
+    if (pressed) {
+        int64_t held_us = esp_timer_get_time() - press_start_us;
+        if (held_us >= 1500000 && !hinted) {
+            uint32_t v = UINT32_MAX;
+            muse_state_caption(saved_caption, sizeof(saved_caption), &v);
+            muse_state_poke();
+            muse_state_set_caption("HOLD 5S: RESET MUSE / 10S: WEATHERXM");
+            wg1200_buzzer_beep(30);
+            hinted = true;
+        } else if (held_us >= 10000000 && !boot_triggered) {
+            boot_triggered = true;
+            reset_armed = false;
+            swallow = true;
+            muse_state_poke();
+            muse_state_set_caption("BOOTING WEATHERXM...");
+            wg1200_buzzer_beep(120);
+            wxm_boot_return_to_weatherxm();
+        } else if (held_us >= 5000000 && !reset_armed && !boot_triggered) {
+            reset_armed = true;
+            muse_state_poke();
+            muse_state_set_caption("RELEASE: RESET MUSE / HOLD 10S: WEATHERXM");
+            wg1200_buzzer_beep(60);
+        }
+        return;
+    }
+    if (edge && !pressed && boot_triggered) {
+        return;
+    }
+    if (edge && !pressed && reset_armed) {
+        reset_armed = false;
+        swallow = true;
+        muse_state_set_caption("RESETTING MUSE...");
+        wg1200_buzzer_beep(120);
+        muse_settings_set_hatch_token("", false);
+        muse_settings_set_hatch_vm("");
+        muse_link_reset_setup();   /* wipes pairing and Wi-Fi, then restarts */
+        return;
+    }
+#endif
     if (pressed && !swallow) {
         if (!muse_board->power_off) {
             return;   /* no hold to power off: a press only sleeps */
@@ -558,6 +624,11 @@ static void aux_button(bool pressed, bool edge)
             sleep_in = DOUBLE_TICKS;
         }
     }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    else if (edge && !pressed && hinted) {
+        muse_state_set_caption("%s", saved_caption);
+    }
+#endif
 }
 
 /* No touch: the aux button opens the menu and steps down it; any press wakes. */
@@ -607,13 +678,115 @@ static void aux_key(bool pressed, bool edge, bool injected)
     }
 }
 
+#if !CONFIG_MUSE_UI_FREEINK
+/* Capacitive gesture routing. Ownership is latched on first contact. */
+#if CONFIG_MUSE_APP_VIEW
+static unsigned s_capacitive_app_session;
+#endif
+static unsigned s_capacitive_talk_edges;
+static bool s_capacitive_talk_down;
+static bool s_capacitive_busy;
+static uint32_t s_capacitive_prompt_seq;
+static int64_t s_capacitive_hold_at_us;   /* the queued press's contact start, for a held press */
+/* The talk press poll_capacitive_input() just returned: when its contact began
+ * if the hold was decided later, so the hold threshold isn't waited twice. 0: now. */
+static int64_t s_capacitive_press_at_us;
+
+/* A flick steps the volume as the face's swipe does: heard and shown at once,
+ * 0 mutes and a step up unmutes. In the owner's call it steps the call. */
+static void capacitive_volume(int direction)
+{
+    muse_state_poke();
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    if (muse_call_owner_active()) {
+        int volume = muse_call_volume();
+        if (muse_call_volume_step(volume, direction) != volume) {
+            muse_call_volume_key(direction);
+        }
+        return;
+    }
+#endif
+    int volume = muse_settings_volume();
+    int next = muse_call_volume_step(volume, direction);
+    if (next != volume) muse_settings_set_volume(next);
+    bool on = muse_settings_speaker_on();
+    if ((next == 0 && on) || (direction > 0 && next > 0 && !on)) muse_settings_set_speaker_on(next > 0);
+    muse_ui_show_volume_hint(next);
+}
+
+static void capacitive_input_event(muse_capacitive_event_t event)
+{
+#if CONFIG_MUSE_APP_VIEW
+    if (s_capacitive_app_session) {
+        board_capabilities_capacitive_event(s_capacitive_app_session, event);
+        return;
+    }
+#endif
+    if (event == MUSE_CAPACITIVE_PAD_A_PRESS || event == MUSE_CAPACITIVE_PAD_A_RELEASE) {
+        s_capacitive_talk_edges++;
+    } else if ((event == MUSE_CAPACITIVE_SWIPE_A_TO_B || event == MUSE_CAPACITIVE_SWIPE_B_TO_A) &&
+               !muse_state_asleep() && muse_link_state() != MUSE_LINK_CONFIRM && !muse_menu_is_open() &&
+               !muse_passcode_ui_covering() && !muse_ui_card_shown()) {
+        capacitive_volume(event == MUSE_CAPACITIVE_SWIPE_A_TO_B ? 1 : -1);
+    }
+}
+
+static unsigned poll_capacitive_input(void)
+{
+    muse_capacitive_frame_t frame;
+    s_capacitive_press_at_us = 0;
+    for (unsigned i = 0; i < 32 && !s_capacitive_talk_edges; i++) {
+        if (!muse_board->poll_capacitive_touch(&frame)) break;
+        if (frame.began) {
+#if CONFIG_MUSE_APP_VIEW
+            s_capacitive_app_session = board_capabilities_capacitive_session();
+#endif
+            s_capacitive_prompt_seq = muse_link_prompt_seq();
+        }
+        unsigned edges = s_capacitive_talk_edges;
+        for (unsigned j = 0; j < frame.count; j++) capacitive_input_event(frame.events[j]);
+        if (s_capacitive_talk_edges != edges) s_capacitive_hold_at_us = frame.press_at_us;
+        s_capacitive_busy = frame.slider_held;
+#if CONFIG_MUSE_APP_VIEW
+        board_capabilities_capacitive_sample(s_capacitive_app_session, frame.slider_held,
+                                            frame.slider_position, frame.at_us);
+        if (!frame.slider_held) s_capacitive_app_session = 0;
+#endif
+    }
+
+    /* A short tap can commit both edges in one poll. Deliver them in order. */
+    if (!s_capacitive_talk_edges) return 0;
+    s_capacitive_talk_edges--;
+    s_capacitive_talk_down = !s_capacitive_talk_down;
+    if (!s_capacitive_talk_down) return MUSE_BTN_TALK_RELEASE;
+    s_down_seq = s_capacitive_prompt_seq;
+    s_capacitive_press_at_us = s_capacitive_hold_at_us;
+    return MUSE_BTN_TALK_PRESS;
+}
+
+/* Keep recording while either control is held, including a handoff within one poll. */
+static unsigned pad_and_screen_talk(unsigned pad, unsigned screen)
+{
+    static bool pad_down, screen_down;
+    bool was_down = pad_down || screen_down;
+    const unsigned mask = MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE;
+    unsigned edges = screen & mask;
+    /* A press and release together return the screen to its prior state. */
+    if (edges && edges != mask) screen_down = edges == MUSE_BTN_TALK_PRESS;
+    bool pad_was_down = pad_down;
+    if (pad) pad_down = pad == MUSE_BTN_TALK_PRESS;
+    if (!pad_was_down && !pad_down) return screen;
+    bool down = pad_down || screen_down;
+    unsigned transition = down == was_down ? 0 : down ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
+    return (screen & ~mask) | transition;
+}
+#endif
+
 /* Talk button: push-to-talk, or Select while the menu is open. Asleep, the
  * press wakes and is posted as a waking one: muse_voice records only if it's
  * still held once awake. A display-only board (no audio_init or mic_init)
  * runs no voice task to take presses off the queue, so there the press only
- * wakes, selects or confirms pairing. One press confirms a pairing prompt, a
- * first setup's or a re-setup's, whatever the press (the key's own, a held
- * one, the bench's), if it went down after the prompt showed (s_down_seq). */
+ * wakes, selects or handles a pairing prompt. */
 static void talk_input(unsigned ev)
 {
     bool talk_down = s_talk_down;
@@ -630,8 +803,12 @@ static void talk_input(unsigned ev)
         released = false;
     }
     if (!talk_down && !swallow && (ev & MUSE_BTN_TALK_PRESS)) {
-        if (muse_link_confirm_press(s_talk_released_us, s_down_seq)) {
-            /* Confirmed a Muse app pairing (Link's setup button). */
+        /* This board confirms pairing on its screen. */
+        const bool screen_confirm = muse_board->pairing_on_screen;
+        const bool pairing_prompt = screen_confirm ? muse_link_state() == MUSE_LINK_CONFIRM
+                                                : muse_link_confirm_press(s_talk_released_us, s_down_seq);
+        if (pairing_prompt) {
+            if (screen_confirm && muse_state_asleep()) set_asleep(false, muse_board->talk_button);
             muse_state_poke();
             swallow = true;
         } else if (muse_passcode_locked_at_press()) {
@@ -778,13 +955,15 @@ static void watcher_buttons(unsigned ev)
 {
     static muse_wheel_t wheel;
     static int64_t press_us;
+    static uint32_t press_seq;   /* the prompt's showing at the press: a hold decided later is still that press */
     bool down = wheel.down;
     if (ev & MUSE_BTN_TALK_PRESS) down = true;
     else if (ev & MUSE_BTN_TALK_RELEASE) down = false;   /* let go before the hold timer runs */
     if (down && !wheel.down) {
         press_us = esp_timer_get_time();
+        press_seq = s_down_seq;
     }
-    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_talk_released_us, muse_link_prompt_seq());   /* one press, any press */
+    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_talk_released_us, press_seq);   /* one press, any press */
     bool asleep = muse_state_asleep();
     uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -811,6 +990,7 @@ static void watcher_buttons(unsigned ev)
     } else if (action == MUSE_WHEEL_TALK_DOWN) {
         muse_review_close();
         s_post_at_us = press_us;   /* the hold threshold counts from the press, not the wheel's decision */
+        s_down_seq = press_seq;    /* a prompt that showed mid-hold isn't confirmed by it */
         talk_input(MUSE_BTN_TALK_PRESS);
         s_post_at_us = 0;
     }
@@ -1521,6 +1701,12 @@ static void input_task(void *arg)
         if (touch & MUSE_BTN_TALK_PRESS) {
             s_down_seq = atomic_load(&s_touch_down_seq);
         }
+#if !CONFIG_MUSE_UI_FREEINK
+        if (muse_board->poll_capacitive_touch) {
+            unsigned pad = poll_capacitive_input();
+            touch = pad_and_screen_talk(pad, touch);
+        }
+#endif
         ev |= touch;
         {
             /* The console's key=: the press now, its release on the next poll. */
@@ -1610,7 +1796,11 @@ static void input_task(void *arg)
                 muse_perf_talk_press();
             }
 #if !CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+#if !CONFIG_MUSE_UI_FREEINK
+            s_post_at_us = s_capacitive_press_at_us;   /* a pad's held press: its contact start, as the wheel's */
+#endif
             talk_button(ev);
+            s_post_at_us = 0;
 #endif
         }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
@@ -1699,7 +1889,12 @@ static void input_task(void *arg)
             }
             muse_board->wait_buttons(wait_ms);
         } else {
-            vTaskDelay(pdMS_TO_TICKS(paused ? REST_POLL_MS : POLL_MS));
+#if !CONFIG_MUSE_UI_FREEINK
+            bool pads_idle = !muse_board->poll_capacitive_touch || !s_capacitive_busy;
+#else
+            bool pads_idle = true;
+#endif
+            vTaskDelay(pdMS_TO_TICKS(paused && pads_idle ? REST_POLL_MS : POLL_MS));
         }
     }
 }
@@ -1984,6 +2179,19 @@ static bool console_command(char *line, bool whole)
     }
     if (!strcmp(line, "review.close")) {
         muse_review_close();
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+    /* opus.bench, opus.bench=dump: Opus's encoder and decoder timed on a
+     * generated signal (mg_opus_bench.h), on their own task; the result is
+     * one @opus.bench line. Cable console only (ble_console in main/mg_glue.c
+     * doesn't pass it): a diagnostic, it sends nothing and never takes the mic. */
+    if (!strcmp(line, "opus.bench") || !strcmp(line, "opus.bench=dump")) {
+        if (!mg_opus_bench_start(line[10] == '=')) {
+            printf("@opus.bench busy or no memory\n");
+            fflush(stdout);
+        }
         return true;
     }
 #endif
@@ -2540,11 +2748,17 @@ static bool console_command(char *line, bool whole)
         if (json) {
             muse_ble_status_json(json, cap);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-            /* Control's queue counts (every reply drop counted; counts only). */
+            /* Control's queue counts (every reply drop counted; counts only), and
+             * whether this build has no Wi-Fi: avatar.py keeps the profile by it. */
             char replies[256];
             mg_ble_reply_stats(true, replies, sizeof(replies));
-            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"replies\":%s}\n", muse_board->name,
-                   CHAT_OVER_SERIAL, json, replies);
+#if CONFIG_MUSE_GADGET_BLE_STANDALONE
+            const char *ble_only = "true";
+#else
+            const char *ble_only = "false";
+#endif
+            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"ble_only\":%s,\"replies\":%s}\n",
+                   muse_board->name, CHAT_OVER_SERIAL, json, ble_only, replies);
 #else
             printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s}\n", muse_board->name,
                    CHAT_OVER_SERIAL, json);
@@ -2855,6 +3069,15 @@ static bool console_command(char *line, bool whole)
         }
         return true;
     }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (!strcmp(line, "ui=weather") || !strcmp(line, "ui=weatherxm")) {
+        muse_ui_bench_page(true);
+        muse_settings_ui_open_wg1200_page(line + 3);
+        printf("@ui %s\n", line + 3);
+        fflush(stdout);
+        return true;
+    }
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_UI_THEME
     if (!strncmp(line,"ui.settings.action=",19)) {
         if (muse_settings_ui_bench_action(line+19)) muse_ui_bench_page(true);
@@ -2862,6 +3085,44 @@ static bool console_command(char *line, bool whole)
         return true;
     }
 #endif
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (!strcmp(line, "weather")) {
+        cJSON *resp = wg1200_weather_sensors_command();
+        if (resp) {
+            char *json = cJSON_PrintUnformatted(resp);
+            if (json) {
+                printf("@weather %s\n", json);
+                free(json);
+            }
+            cJSON_Delete(resp);
+        }
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "boot.info")) {
+        wxm_boot_info_t info;
+        wxm_boot_get_info(&info);
+        printf("@boot.info {\"running\":\"ota_1\",\"wxm_label\":\"%s\",\"wxm_project\":\"%s\","
+               "\"wxm_version\":\"%s\",\"alt_label\":\"%s\",\"alt_project\":\"%s\",\"alt_version\":\"%s\"}\n",
+               info.wxm_label, info.wxm_project, info.wxm_version,
+               info.alt_label, info.alt_project, info.alt_version);
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "boot.weatherxm")) {
+        cJSON *resp = wg1200_boot_weatherxm_command(NULL);
+        if (resp) {
+            char *json = cJSON_PrintUnformatted(resp);
+            if (json) {
+                printf("@boot.weatherxm %s\n", json);
+                free(json);
+            }
+            cJSON_Delete(resp);
+        }
+        fflush(stdout);
+        return true;
+    }
 #endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if (!strcmp(line, "wake") || !strcmp(line, "wake.on") || !strcmp(line, "wake.off")) {

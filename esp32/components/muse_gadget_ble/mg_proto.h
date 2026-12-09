@@ -59,7 +59,17 @@ void mg_tp_fill(uint8_t *buf, size_t len, uint32_t seq);
 /* Counts one packet; false if it is too short to carry a sequence number. */
 bool mg_tp_account(mg_tp_count_t *c, const uint8_t *buf, size_t len, uint32_t now_ms);
 /* [device_action, throughput_test, 0, bytes, packets, ms, gaps]: 19 bytes. */
-size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[19]);
+#define MG_TP_REPORT_LEN 19
+#define MG_INLQ_MAX 8                   /* in-line answers kept for room, and the replies behind them (inlq) */
+#define MG_INLQ_STOPS 4                 /* places past MG_INLQ_MAX only a stream's stop_streaming takes */
+#define MG_INLQ_SLOTS (MG_INLQ_MAX + MG_INLQ_STOPS)
+#define MG_TP_RUNS 4                    /* throughput runs remembered by arrival (tp.runs) */
+typedef struct {
+    uint32_t from, to;                  /* the arrivals of its start and its end (UINT32_MAX: running) */
+    uint8_t dir;                        /* mg_throughput_test_t; 0: none */
+} mg_tp_run_t;
+#define MG_INLQ_MSG MG_TP_REPORT_LEN    /* the longest: the throughput report */
+size_t mg_tp_report(const mg_tp_count_t *c, uint8_t out[MG_TP_REPORT_LEN]);
 
 /* The settings the device keeps across restarts. */
 typedef struct {
@@ -392,6 +402,7 @@ typedef struct {
     uint32_t at;                  /* the audio position (mg_capq_t.wseq) it goes at */
     uint32_t queued_ms;           /* when it was queued (an end's wait, for the log) */
     uint16_t fb;                  /* frame bytes of the audio after it (change_data_type), 0: unchanged */
+    bool one;                     /* ...one frame per notification (audio_opus), with fb */
     uint8_t len;
     bool end;                     /* stop_mic: the end of an utterance */
     bool passed;                  /* dropped audio went past it: its fb already applies */
@@ -406,6 +417,7 @@ typedef struct {
     uint32_t wseq, rseq;          /* audio bytes queued and taken (sent or dropped) since connect */
     size_t rpos;                  /* rseq's place in buf */
     uint16_t wfb, rfb;            /* frame bytes of the audio being queued and taken */
+    bool rone;                    /* what's taken goes one frame per notification (audio_opus) */
     uint8_t nctl;
     mg_capq_ctl_t ctl[MG_CAPQ_CTL_MAX];
     /* The utterance being drained: bytes sent, frames dropped, most bytes held. */
@@ -471,9 +483,9 @@ typedef struct {
 /* Each typed list's longest form, every feature and option on: the
  * buffers in mg_proto.c are these sizes, each asserted against
  * MG_CTL_REPLY_MAX there; test_reply_sizes builds every list at them. */
-#define MG_CAPTURE_CODECS_MAX 2   /* start_mic's codecs (mg_codec_list): SBC, LC3 */
+#define MG_CAPTURE_CODECS_MAX (2 + MG_WITH_OPUS)   /* start_mic's codecs (mg_codec_list): SBC, LC3, Opus */
 #define MG_CAPTURE_RATES_MAX 2    /* MG_CODEC_RATE, MG_CODEC_RATE_HIGH */
-#define MG_PLAY_CODECS_MAX 8      /* stream_audio's codecs (mg_play_codecs' cap; 3 today) */
+#define MG_PLAY_CODECS_MAX 8      /* stream_audio's codecs (mg_play_codecs' cap; 4 with Opus) */
 #define MG_PLAY_RATES_MAX 8       /* stream_audio's sample rates (mg_play_rates' cap; 6 today) */
 #define MG_SETTING_PARAM_LAST mg_setting_parameter_client_app   /* the last setting mgcommands.h defines */
 /* [supported_features, 6 commands always, 10 optional] */
@@ -509,17 +521,20 @@ typedef struct {
  * actions, UI input, a pending video request: 120 B), with the proof result and spare: 16 records. A reply
  * longer than the link's ATT payload (MTU - 3: before the MTU exchange, or
  * under MG_MIN_ATT_MTU) waits whole, and everything after it, until the MTU
- * rises; NimBLE would cut it short (a truncated reply parses as valid). A
- * reply that finds no room is counted (dropped, on the console's status
- * line; never expected). */
+ * rises, MG_CTLQ_MTU_WAIT_MS at most; NimBLE would cut it short (a truncated
+ * reply parses as valid). A reply that finds no room, or no exchange in time,
+ * is counted (dropped, on the console's status line; never expected). */
 #define MG_CTLQ_MAX 16
 #define MG_CTLQ_RING 1024
+#define MG_CTLQ_MTU_WAIT_MS 5000   /* a reply longer than MTU - 3 waits this long for the exchange, then is dropped */
 typedef struct {
     uint8_t buf[MG_CTLQ_RING];   /* [uint16_t len LE, len bytes] records, oldest first */
     uint16_t used;               /* bytes of buf in use */
     uint8_t n, most;             /* records waiting; most: the most ever (a bench line) */
     uint16_t most_bytes;         /* the most bytes ever waiting (a bench line) */
-    uint32_t dropped;            /* replies that found no room (never expected) */
+    bool mtu_wait;               /* the head waits for the MTU exchange, since mtu_since */
+    uint32_t mtu_since;
+    uint32_t dropped;            /* replies that found no room, or no MTU exchange in time (never expected) */
     uint32_t held_mtu;           /* replies that waited for the MTU exchange (longer than MTU - 3) */
 } mg_ctlq_t;
 _Static_assert(MG_CTLQ_RING <= UINT16_MAX, "mg_ctlq_t.used is 16-bit");
@@ -532,7 +547,7 @@ typedef struct {
     uint32_t dropped;            /* replies with no room in the outbox */
     uint32_t held_mtu;           /* replies (and token proof answers) that waited for the MTU exchange */
     uint32_t link_refused;       /* notifications refused for being longer than MTU - 3 (never expected) */
-    uint32_t cmd_direct;         /* client commands that ran past the full command queue */
+    uint32_t cmd_refused;        /* client commands refused busy at the full command queue */
     uint32_t capture_lost;       /* capture controls past the full capture outbox */
     uint32_t session_dropped;    /* device session answers with no room in its queue */
     uint32_t touch_dropped;      /* touch events the stack refused (sent now or never) */
@@ -544,17 +559,38 @@ typedef struct {
 /* Client commands held while replies wait (mgcommands.h:
  * replies keep their order and are never dropped; a gadget's mic
  * error under request_status bursts during a talk hold). While the reply
- * outbox holds anything, a Control command that answers through it waits
- * here, in order, and runs once the outbox is empty, so one command's answer
- * (11 lines at most) always fits the outbox. A token proof and the device
- * session's messages never wait (their answers have their own outboxes). A
- * command that doesn't fit is run at once (counted, never expected). */
-#define MG_CMDQ_BYTES 192
+ * outbox or the in-line answers kept for room (inlq) hold anything, a Control
+ * command that answers through the outbox waits here, in order, and runs once
+ * both are empty, so one command's answer (11 lines at most) always fits the
+ * outbox. A token proof and the device session's messages never wait (their
+ * answers have their own outboxes), nor do the commands applied in line with
+ * the Data writes (mg_proto_host_command): waiting while the Data after them
+ * went ahead would undo them. Their answers wait in order in inlq when the
+ * outbox is full. A command waits whole, whatever its length (subtitle words
+ * run to 480 bytes), each in its own allocation, MG_CMDQ_BYTES in all. One that
+ * finds no room is refused busy in its turn: a small record of it waits in the
+ * queue (MG_CMDQ_REFUSALS of them past MG_CMDQ_BYTES), so its busy goes after
+ * the answers of the commands before it, never ahead. Past those, a command is
+ * dropped unanswered. Both counted, never expected. A command that ends what
+ * the client started (a stream's stop, a haptic stop, a call's end) is not
+ * refused for room: it waits in places of its own, MG_CMDQ_ENDS_EACH for each
+ * kind (one kind's ends never take another's), what its handler reads of it
+ * kept. A stop_mic is applied when it's written, on the BLE host task
+ * (mg_proto_at_write), never behind a full worker queue: the capture ends
+ * then, and a start_mic that arrived before it never runs (no answer, as a
+ * call ignores one), wherever it still waits. */
+#define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
+#define MG_CMDQ_REFUSALS 16
+#define MG_CMDQ_END_KINDS 4   /* audio stop, video stop, haptic stop, call end */
+#define MG_CMDQ_ENDS_EACH 4
+typedef struct mg_cmd mg_cmd_t;  /* one waiting command, or a refusal (mg_proto.c) */
 typedef struct {
-    uint8_t buf[MG_CMDQ_BYTES];  /* [len, command...] records, oldest first */
-    uint16_t used;
-    uint8_t n, most;             /* commands waiting; the most ever (a bench line) */
-    uint32_t direct;             /* commands that didn't fit and ran at once (never expected) */
+    mg_cmd_t *head, *tail;       /* oldest first */
+    uint16_t used;               /* bytes held, bookkeeping included */
+    uint8_t n, most;             /* commands and refusals waiting; the most ever (a bench line) */
+    uint8_t refusals;            /* refusals waiting (MG_CMDQ_REFUSALS at most) */
+    uint8_t ends[MG_CMDQ_END_KINDS];   /* ends waiting past the room, by kind (MG_CMDQ_ENDS_EACH each) */
+    uint32_t refused;            /* commands refused busy for want of room, or dropped past the refusals (never expected) */
     bool running;                /* running one now: its own replies don't run the next */
 } mg_cmdq_t;
 
@@ -636,6 +672,7 @@ typedef struct {
     bool audio_paused;           /* ...and a Live call's reply stream waits for it, its audio kept (mg_proto_play_held) */
     bool turn;                   /* a push-to-talk turn holds the speaker: playback waits, starts are taken */
     uint8_t stops_owed;          /* client stop_streaming answers owed for the playing stream (each answered once) */
+    uint32_t mic_stop_seq;       /* the arrival of this connection's latest stop_mic: a start_mic before it never runs */
     bool barge_paused;           /* a talk press's touch-down holds the reply until tap or turn (mg_proto_barge_pause) */
     uint32_t barge_ms;           /* ...since when (MG_PROTO_BARGE_PAUSE_MAX_MS) */
     bool claim_deferred;         /* the turn's claim waits for its release (a held turn, mg_proto_turn_hold) */
@@ -690,7 +727,24 @@ typedef struct {
         uint32_t seq;            /* send: next sequence number */
         uint32_t stalls;         /* send runs ended because the link took nothing for MG_TP_STALL_MS */
         mg_tp_count_t c;
+        mg_tp_run_t runs[MG_TP_RUNS]; /* the last runs, by the arrivals (in_seq) of their start and end */
+        uint8_t run;             /* runs[run]: the latest */
     } tp;
+
+    /* The answers of commands applied in line with the Data (mg_proto_host_command) that found the reply outbox
+     * full or these waiting: kept in order until it has room (such a command can't wait in mg_cmdq_t), and any
+     * reply sent meanwhile, behind them (never in their last two places: inl_keep). A stream's stop_streaming
+     * that finds no room in the outbox is kept here too, in its turn, in places of its own: the client learns
+     * every end. A send run's packets wait for them (its change_data_type is one). */
+    struct {
+        uint8_t n, head;
+        uint8_t stops;           /* of n, stream stops (MG_INLQ_STOPS at most) */
+        bool draining;           /* inlq_out() running: a reply sent meanwhile joins the tail */
+        uint8_t len[MG_INLQ_SLOTS];
+        uint8_t rep[MG_INLQ_SLOTS];  /* copies of it to send (a stop answered once per client stop: send_stops) */
+        uint8_t msg[MG_INLQ_SLOTS][MG_INLQ_MSG];
+        uint32_t dropped;        /* no place left (never expected) */
+    } inlq;
 
     /* What the client's Data writes carry (mg_data_type_t): the stream that's
      * on, or with video and audio playback both on, the type the client's
@@ -710,6 +764,13 @@ typedef struct {
      * client's next change_data_type (rx_hold_bytes of it so far). */
     bool rx_hold;
     uint32_t rx_hold_bytes;
+    /* Arrival order (mg_proto_write_at): a transport that applies some Control writes in line with the Data and
+     * others later (mg_ble's worker) numbers each as it arrives. Data's route follows arrival order: a command
+     * that arrived before whatever last chose it (a selector sent right behind a start, say) leaves it. */
+    uint32_t in_seq;             /* the Control write being handled; 0: as it comes */
+    uint32_t seq_hi;             /* the latest arrival */
+    uint32_t rx_seq;             /* the arrival of the client command that last set rx_type */
+    bool inl;                    /* handling a command applied in line with the Data: its answers may wait (inlq) */
 
     /* mg_command_stream_video (mgcommands.h, Video streaming). */
     struct {
@@ -814,6 +875,22 @@ void mg_proto_set_mtu(mg_proto_t *p, uint16_t mtu);
 uint16_t mg_proto_subtitle_words_max(const mg_proto_t *p);
 void mg_proto_subscribe(mg_proto_t *p, mg_ch_t ch, bool on);
 void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len);
+/* The same, from a transport that numbers its Control writes as they arrive (seq from 1, increasing) and applies
+ * some later than others (in_seq). */
+void mg_proto_write_at(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len, uint32_t seq);
+/* A Control write numbered seq arrived and waits to be applied later (mg_proto_write_at): what ends by itself
+ * meanwhile (a timed throughput test) ended after it. */
+void mg_proto_arrived(mg_proto_t *p, uint32_t seq);
+/* The Control commands a transport applies as they arrive, in order with the Data writes around them (mg_ble: on
+ * the BLE host task, which writes the Data, not later on its worker), named by a write's first two bytes:
+ * change_data_type, an A/V anchor and a flush, which decide which stream the Data after them belongs to, and a
+ * throughput test's start or stop, which decide whether it counts. mg_proto never holds them behind waiting
+ * replies (mg_cmdq_t). */
+bool mg_proto_host_command(const uint8_t *d, size_t n);
+/* A Control write mg_ble hands to the proto when it's written, on the BLE host task: the commands above, and a
+ * stop_mic (the capture ends at once, never behind a full worker queue; not in a recovery mode, which captures
+ * nothing and answers it in order). */
+bool mg_proto_at_write(const mg_proto_t *p, const uint8_t *d, size_t n);
 /* Timeouts (the throughput test). Call about once a second. */
 void mg_proto_tick(mg_proto_t *p);
 
@@ -823,7 +900,8 @@ bool mg_proto_proof_matched(const mg_proto_t *p);
 /* The erase proof_clear_async started has ended: erased or not (the sealed clear's answer, in either session
  * kind). Under the gadget lock, as mgds_rx()/mgds_poll() are. */
 void mg_proto_clear_done(mg_proto_t *p, bool erased);
-/* The device session still owes a sealed clear's answer (mg_session_clear_owed). */
+/* The device session or the credentials-only session still owes a sealed clear's answer (mg_session_clear_owed,
+ * mgds_clear_owed). */
 bool mg_proto_clear_owed(const mg_proto_t *p);
 /* This connection may change the gadget (power off, the offline queue's erase,
  * a firmware update): not set up (no proof key), or its token proof matched.

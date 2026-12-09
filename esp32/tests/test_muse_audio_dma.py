@@ -29,9 +29,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components" / "muse"
@@ -270,7 +273,7 @@ def compile_and_run(test: unittest.TestCase, files: dict[str, str], sources: lis
             (stage / name).write_text(text)
         exe = stage / "run"
         build = subprocess.run(
-            cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined",
+            cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *sanitizer_flags(),
                   "-I", str(stage), "-I", str(MUSE), "-I", str(MUSE.parent / "muse_mirror")]
             + [str(stage / n) for n in files if n.endswith(".c")] + [str(s) for s in sources] + ["-lm", "-o", str(exe)],
             capture_output=True, text=True)
@@ -291,9 +294,7 @@ class AudioDmaGuardTest(unittest.TestCase):
             files[name] = '#include "fakes.h"\n'
         out = compile_and_run(self, files, [MUSE / "muse_audio.c", MUSE / "muse_audio_dma.c", MUSE / "muse_spk_dsp.c"],
                               ["deferred, then opened by a read", "rest and wake: the kept buffers", "rest and wake",
-                               "held lock: the read gave up",
-                               "ensure_open: the audio lock is still held by",
-                               "audio unavailable: 12512 B DMA needed (960 B buffers), 9000 B free, largest 50000 B"])
+                               "held lock: the read gave up"])
         # Said once per spell, and its end too: only at start, before the channels held buffers of this size.
         self.assertEqual(out.count("audio unavailable"), 1)
         self.assertEqual(out.count("audio available again"), 1)

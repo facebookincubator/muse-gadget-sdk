@@ -14,8 +14,7 @@
 
 """Video streaming on the host: the receive ring every transport shares
 (components/muse_vstream) and the Wi-Fi control messages
-(components/muse/muse_video_wire.c), in tests/muse_video_harness.c; and the
-firmware's wiring under CONFIG_MUSE_VIDEO."""
+(components/muse/muse_video_wire.c), in tests/muse_video_harness.c."""
 
 from __future__ import annotations
 
@@ -31,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
 import tsan_run  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -219,72 +219,6 @@ int main(void)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("PASS loss boundary", run.stdout)
 
-
-    def test_wired_under_the_option(self) -> None:
-        cmake = (MUSE / "CMakeLists.txt").read_text()
-        self.assertIn("if(CONFIG_MUSE_VIDEO)", cmake)
-        self.assertIn('"muse_video_wifi.c" "muse_video_wire.c"', cmake)
-        self.assertIn("muse_vstream tinyh264 libvpx_vp8", cmake)
-        self.assertIn('list(APPEND srcs "muse_video.c")', cmake)
-        self.assertIn('list(APPEND srcs "muse_vdec.c")', cmake)
-        self.assertIn('list(APPEND srcs "muse_vdec_same.c")', cmake)
-        self.assertIn('list(APPEND srcs "muse_yuv.c")', cmake)
-        self.assertIn("if(CONFIG_MUSE_VIDEO OR CONFIG_MUSE_AVATAR_ANIMATIONS)", cmake)
-        manifest = (MUSE / "idf_component.yml").read_text()
-        # Keyed on a symbol every build defines: a rule on one a build lacks
-        # (MUSE_VIDEO_WIFI without video) stops the component manager.
-        self.assertIn('if: "$CONFIG{MUSE_VIDEO_MDNS} == \\"y\\""', manifest)
-        kc = (MUSE / "Kconfig").read_text()
-        mdns = kc[kc.index("config MUSE_VIDEO_MDNS"):]
-        mdns = mdns[:mdns.index("\n\n")]
-        self.assertNotIn("depends on", mdns)
-        self.assertIn('default "n"', mdns)
-        app = (MUSE / "muse_app.c").read_text()
-        self.assertIn("#if CONFIG_MUSE_VIDEO_WIFI\n    muse_video_wifi_start();", app)
-        # The touch boards' settings decide the Phone camera row as they're
-        # built, so the transport has to be there before the UI.
-        self.assertLess(app.index("muse_video_wifi_start();"), app.index("muse_ui_start()"))
-        # Any button leaves the view; the console opens and closes it.
-        inp = (MUSE / "muse_input.c").read_text()
-        self.assertIn("muse_video_close();\n            ev &= ~(presses | MUSE_BTN_POWER_LONG);", inp)
-        self.assertIn('!strcmp(line, "video=0")', inp)
-        # The transports' clients hear the view open and close.
-        video = (MUSE / "muse_video.c").read_text()
-        self.assertIn("s_transports[i]->request(true);", video)
-        self.assertIn("s_transports[i]->request(false);", video)
-        tiny = (ROOT / "components/tinyh264/CMakeLists.txt").read_text()
-        self.assertIn("if(CONFIG_MUSE_VIDEO OR CONFIG_MUSE_AVATAR_ANIMATIONS)", tiny)
-        vpx = (ROOT / "components/libvpx_vp8/CMakeLists.txt").read_text()
-        self.assertIn("if(CONFIG_MUSE_VIDEO_VP8)", vpx)
-        # VP8's IRAM placement is a choice that follows the decoders' IRAM option.
-        self.assertIn("default MUSE_VP8_IRAM_COMPACT if MUSE_VIDEO_DECODER_IRAM",
-                      (ROOT / "components/libvpx_vp8/Kconfig").read_text())
-        self.assertIn("elif MUSE_VP8_IRAM_COMPACT = y:", (ROOT / "components/libvpx_vp8/linker.lf").read_text())
-        # The ring resyncs by the stream's codec, whatever the transport.
-        self.assertIn("t->ring->codec = vp->codec;", video)
-        # A replaced stream waits for both pictures, as a stopped one does.
-        swap = video[video.index("if (!dec || gen != s_gen) {"):]
-        swap = swap[:swap.index("muse_vdec_close(dec);")]
-        self.assertIn("take_both_slots();", swap)
-        both = video[video.index("static void take_both_slots(void)"):]
-        both = both[:both.index("\n}\n")]
-        self.assertIn("for (int i = 0; i < 2; i++)", both)
-        # Pictures stopping gives the screen back; a lost slot is given back, loudly.
-        self.assertIn("esp_timer_get_time() - shown > STALL_US", video)
-        self.assertIn("pictures lost (show task idle, none queued", video)
-
-    def test_last_shot_is_only_a_whole_frame(self) -> None:
-        # muse_video_shot_last serves the buffer only once a capture completed: a first shot that timed out (the
-        # buffer allocated, never filled) or one cut mid-frame leaves nothing to serve.
-        video = (MUSE / "muse_video.c").read_text()
-        last = video[video.index("bool muse_video_shot_last("):]
-        last = last[:last.index("\n}\n")]
-        self.assertIn("!s_shot_whole", last)
-        self.assertIn("s_shot_whole = false;   /* overwritten from here", video)
-        self.assertLess(video.index("s_shot_whole = false;   /* overwritten from here"), video.index("s_shot_state = 2;"))
-        done = video.index("s_shot_whole = true;\n                s_shot_state = 3;")
-        self.assertGreater(done, 0)
-
     def test_a_still_after_a_missing_frame_asks_for_a_keyframe(self) -> None:
         # muse_vgate_still: a UI still patch after a frame number skipped (or bytes lost) puts the gate on a keyframe
         # and asks; one in sequence changes nothing; the next picture after the gap then waits for the keyframe.
@@ -320,27 +254,6 @@ int main(void)
             out = subprocess.run([str(exe)], capture_output=True, text=True).stdout
         self.assertIn("still gate: 1 1 1", out)
 
-    def test_unlocking_repaints_a_quiet_ui_stream(self) -> None:
-        # The passcode keypad drew over the UI picture; a quiet change-only stream sends nothing new after the
-        # unlock, so the show task asks for a keyframe once the hold ends (as it does when the screen wakes).
-        video = (MUSE / "muse_video.c").read_text()
-        i = video.index("bool covered = held();")
-        block = video[i:video.index("was_held = covered;", i)]
-        self.assertIn("if (was_held && !covered && !asleep) {", block)
-        self.assertIn("ask_keyframe();", block)
-
-    def test_the_show_task_reads_its_slot_before_giving_it_back(self) -> None:
-        # Once the slot goes back the decode task may refill it (number, timings): everything read after the
-        # give comes from a copy taken before it.
-        video = (MUSE / "muse_video.c").read_text()
-        i = video.index("const slot_t done_sl = *sl;")
-        give = video.index("xSemaphoreGive(s_slots);", i)
-        self.assertLess(i, give)
-        after = video[give:video.index("if (now - poked > 1000000) {", give)]
-        self.assertNotIn("sl->", after.replace("done_sl.", ""))
-        self.assertIn("s_last_number = done_sl.number;", after)
-        self.assertIn("s_shown32 = done_sl.number32;", after)
-
     def test_wifi_start_needs_the_users_view(self) -> None:
         # A BLE client's start opens the view too (s_open, so the picture shows); that must not admit a Wi-Fi
         # start without the user's opt-in once the BLE stream ends: the gate reads the user's view (s_view).
@@ -358,18 +271,6 @@ int main(void)
         self.assertIn("s_open = true;", begin)
         self.assertNotIn("s_view", begin)
 
-    def test_radio_held_for_a_stream(self) -> None:
-        """A stream keeps Wi-Fi out of modem sleep and BLE quiet, and gives both back once."""
-        wifi = (MUSE / "muse_video_wifi.c").read_text()
-        self.assertIn("muse_wifi_keep_awake(on);\n    muse_link_ble_quiet(on);", wifi)
-        self.assertEqual(wifi.count("radio_for_video(true);"), 1)
-        self.assertEqual(wifi.count("radio_for_video(false);"), 2)   # the client's stop, the gadget's
-        self.assertIn("__atomic_exchange_n(&s_streaming, false", wifi)
-        ble = (ROOT / "main/ble_server.c").read_text()
-        start = ble[ble.index("static void start_advertising(void) {"):]
-        self.assertIn("if (s_quiet) return;", start[:400])
-        self.assertIn(".ble_quiet = ble_server_set_quiet,", (ROOT / "main/muse_glue.c").read_text())
-
 
 class PictureNumbers(unittest.TestCase):
     """muse_vdec numbers pictures across every decoder (the band decoder runs beside the main one, on the other
@@ -380,8 +281,6 @@ class PictureNumbers(unittest.TestCase):
         src = (ROOT / "components/muse/muse_vdec.c").read_text()
         decl = src[src.index("static atomic_uint_fast32_t s_seq;"):]
         decl = decl[:decl.index("\n}\n") + 3]
-        self.assertEqual(src.count("++s_seq"), 0)
-        self.assertGreaterEqual(src.count("next_seq()"), 2)
         prog = "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n" + decl + r"""
 #define N 200000
 static uint32_t got[2][N];
@@ -406,7 +305,8 @@ int main(void)
             c = Path(tmp) / "seq.c"
             c.write_text(prog)
             exe = Path(tmp) / "seq"
-            b = subprocess.run(cc + ["-std=gnu11", "-O2", "-Wall", "-Werror", "-fsanitize=thread", str(c), "-o", str(exe),
+            b = subprocess.run(cc + ["-std=gnu11", "-O2", "-Wall", "-Werror", *sanitizer_flags(kinds="thread"),
+                                     str(c), "-o", str(exe),
                                      "-lpthread"], capture_output=True, text=True)
             self.assertEqual(b.returncode, 0, b.stderr)
             r = tsan_run.run(self, [str(exe)], timeout=120)

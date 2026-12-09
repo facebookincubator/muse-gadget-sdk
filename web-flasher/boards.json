@@ -153,5 +153,13 @@
     "usb": [
       "303a:1001"
     ]
+  },
+  {
+    "board": "muse-opengnd-sku01",
+    "name": "OpenGND S1",
+    "usb": [
+      "303a:1001"
+    ],
+    "erase": false
   }
 ]

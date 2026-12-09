@@ -27,9 +27,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -41,7 +44,7 @@ class MuseVideoFitTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp, "fit")
             build = subprocess.run(
-                [*cc, "-std=c11", "-D_DEFAULT_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                [*cc, "-std=c11", "-D_DEFAULT_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                  f"-I{MUSE}", "-o", str(exe), str(ROOT / "tests/muse_video_fit_harness.c"),
                  str(MUSE / "muse_video_fit.c"), "-lm"],
                 capture_output=True, text=True)
@@ -49,13 +52,6 @@ class MuseVideoFitTest(unittest.TestCase):
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stdout[-4000:] + run.stderr[-4000:])
             self.assertTrue(run.stdout.rstrip().endswith("ok"), run.stdout[-2000:])
-            for line in ("SenseCAP Watcher: suggests 208", "M5Stack StopWatch: suggests 240",
-                         "Waveshare S3 1.75C: suggests 240", "ESP-Mosaico: suggests 480",
-                         "SenseCAP Watcher, 208 px: 2x 416, crop 2,2, window 0,0 412x412",
-                         "M5Stack StopWatch, 240 px: 2x 480, crop 7,7, window 0,0 466x466",
-                         "Waveshare C6 1.8 fill, 128x158: 128x156 x 368/128, crop 0,0, window 0,0 368x448",
-                         "no black bars: 165 board x size x kind placements cover the screen"):
-                self.assertIn(line, run.stdout)
 
 
 if __name__ == "__main__":

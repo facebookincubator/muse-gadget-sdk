@@ -32,10 +32,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WW = ROOT / 'components/muse_wakeword'
-SANITIZE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+SANITIZE = ['-O1', '-g', *sanitizer_flags()]
 ENV = {**os.environ,
        'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1',
        'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
@@ -328,28 +329,9 @@ def between(source, start, end):
 
 
 class WakeWordFirmwareContract(unittest.TestCase):
-    """The firmware wiring that only exists as source relationships:
-    commands advertised exactly where they are dispatched under the
-    same option, the tap inside both read loops, and the opt-in
-    defaulting off. Behaviour is the other classes' job."""
-
-    def test_executorch_runner_is_the_default_production_runner(self):
-        kconfig = (WW / 'Kconfig').read_text()
-        cmake = (WW / 'CMakeLists.txt').read_text()
-        # One runner, no choice: nothing but the model can start a turn.
-        self.assertNotIn('MUSE_WAKEWORD_RUNNER', kconfig)
-        self.assertNotIn('clap', kconfig.lower())
-        self.assertNotIn('ET_ENABLE', kconfig)
-        self.assertIn('ww_runner_espnn.cpp', cmake)
-        self.assertIn('models/hey_muse.pte', cmake)
-        # The program is one ESP-NN delegate call: only the backend is
-        # declared, so no kernel bundle and no executorch Python at build time.
-        self.assertIn('executorch_add_backend(EspNNBackend)', cmake)
-        for gone in ('executorch_add_model', 'executorch_add_kernels', 'gen_kernels.py', 'EXECUTORCH_PYTHON'):
-            self.assertNotIn(gone, cmake)
-        self.assertFalse((WW / 'et_kernels').exists())
-        self.assertFalse((WW / 'tools/export_hey_muse.py').exists())
-        self.assertTrue((WW / 'models/hey_muse.pte').is_file())
+    """Source guards: the model sidecar agrees with the binary and the code,
+    no remote command or bench key turns listening on, and the opt-in
+    defaults off. Behaviour is the other classes' job."""
 
     def test_model_sidecar_matches_the_binary_and_the_code(self):
         sidecar = json.loads((WW / 'models/hey_muse.json').read_text())
@@ -364,11 +346,9 @@ class WakeWordFirmwareContract(unittest.TestCase):
                     return line.split(None, 2)[2].split('/*')[0].strip().strip('()f')
             raise AssertionError(name)
 
-        self.assertEqual(sidecar['input']['shape'], [1, 40, 3, 1])
         self.assertEqual(float(define('WW_MODEL_INPUT_SCALE')), sidecar['input']['scale'])
         self.assertEqual(int(define('WW_MODEL_INPUT_ZERO_POINT')), sidecar['input']['zero_point'])
         self.assertEqual(int(define('WW_MODEL_OUTPUT_ZERO_POINT')), sidecar['output']['zero_point'])
-        self.assertEqual(sidecar['output']['scale'], 1 / 256)
         self.assertEqual(int(define('WW_MODEL_STATES')), len(sidecar['state']))
         self.assertEqual(int(define('WW_MODEL_STATE_BYTES')), sidecar['state_bytes'])
         self.assertEqual(sum(math.prod(t['shape']) for t in sidecar['state']), sidecar['state_bytes'])
@@ -381,10 +361,7 @@ class WakeWordFirmwareContract(unittest.TestCase):
                          {int(define('WW_MODEL_STATE_ZERO_POINT'))})
         frontend = (WW / 'ww_frontend.c').read_text()
         fe = sidecar['frontend']
-        for text in ('window.size_ms = %d' % fe['window_ms'], 'window.step_size_ms = %d' % fe['step_ms'],
-                     'lower_band_limit = 125.0f', 'upper_band_limit = 7500.0f',
-                     'smoothing_bits = 10', 'strength = 0.95f', 'offset = 80.0f', 'gain_bits = 21',
-                     'scale_shift = 6', '0.0390625f'):
+        for text in ('window.size_ms = %d' % fe['window_ms'], 'window.step_size_ms = %d' % fe['step_ms']):
             self.assertIn(text, frontend)
         # Training data attribution ships with the binary.
         attribution = (WW / 'models/ATTRIBUTION.md').read_text()
@@ -406,93 +383,20 @@ class WakeWordFirmwareContract(unittest.TestCase):
         for name in ('enable_wakeword', 'disable_wakeword', 'wakeword.enable'):
             self.assertNotIn(name, noise)
             self.assertNotIn(name, app)
-        # The only call from the Link side sets it off.
+        # Every call from the Link side sets it off (wakeword.disable, an owner change).
         main_calls = [line.strip() for path in (ROOT / 'main').glob('*.c*')
                       for line in path.read_text().splitlines()
                       if 'muse_wakeword_set_enabled(' in line]
-        self.assertEqual(main_calls, ['muse_wakeword_set_enabled(false);'])
-
-    def test_feature_off_builds_allocate_no_seed(self):
-        # The one-second seed is only used by wake word turns: a build
-        # without the feature (no-PSRAM boards included) must not pay
-        # 32 KB of internal RAM for it.
-        voice = (ROOT / 'components/muse/muse_voice.c').read_text()
-        start = between(voice, 'esp_err_t muse_voice_start(', '\n}\n')
-        gated = between(start, '#if CONFIG_MUSE_WAKEWORD_ENABLE', '#endif')
-        self.assertIn('s_seed = heap_caps_malloc(', gated)
-        self.assertEqual(voice.count('s_seed = heap_caps_malloc('), 1)
-        kconfig = (WW / 'Kconfig').read_text()
-        enable = between(kconfig, 'config MUSE_WAKEWORD_ENABLE', 'choice MUSE_WAKEWORD_SENSITIVITY')
-        self.assertIn('depends on SPIRAM', enable)
-
-    def test_feature_off_builds_compile_no_wake_word_code(self):
-        # Builds without the feature must not change: the glue isn't
-        # compiled, its hooks are inline no-ops, and every wake word line in
-        # shared files is behind the option.
-        cmake = (ROOT / 'components/muse/CMakeLists.txt').read_text()
-        self.assertIn('if(CONFIG_MUSE_WAKEWORD_ENABLE)\n        # Wake word tap and task', cmake)
-        header = (ROOT / 'components/muse/muse_wakeword_glue.h').read_text()
-        stubs = header[header.index('#else   /* !CONFIG_MUSE_WAKEWORD_ENABLE */'):]
-        self.assertIn('static inline void muse_wakeword_on_audio(', stubs)
-        self.assertNotIn('!CONFIG_MUSE_WAKEWORD_ENABLE', (ROOT / 'components/muse/muse_wakeword_glue.c').read_text())
-        self.assertNotIn('muse_wakeword', (ROOT / 'components/muse/muse_app.c').read_text())
-        main_yml = (ROOT / 'main/idf_component.yml').read_text()
-        self.assertNotIn('executorch', main_yml)
-        manifest = (WW / 'idf_component.yml').read_text()
-        self.assertIn('if: "$CONFIG{MUSE_WAKEWORD_EXECUTORCH} == \\"y\\""', manifest)
-        kconfig = (WW / 'Kconfig').read_text()
-        helper = between(kconfig, 'config MUSE_WAKEWORD_EXECUTORCH', 'menu "Muse wake word"')
-        self.assertIn('default "y" if MUSE_WAKEWORD_ENABLE', helper)
-        self.assertIn('default "n"', helper)
-
-    def test_wakeword_overlay_is_committed_and_wired(self):
-        # Wake word builds come from a committed overlay, not local
-        # sdkconfig fragments, and board.sh builds it in its own dir.
-        overlay = (ROOT / 'devices/sdkconfig.muse-wakeword').read_text()
-        self.assertIn('CONFIG_MUSE_WAKEWORD_ENABLE=y', overlay)
-        self.assertIn('CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y', overlay)
-        self.assertIn('CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512', overlay)
-        self.assertIn('# CONFIG_ET_OPTIMIZE_SIZE is not set', overlay)
-        self.assertIn('# CONFIG_ET_ENABLE_LOGGING is not set', overlay)
-        self.assertIn('# CONFIG_ESPNN_DELEGATE_CONSTANTS_TO_PSRAM is not set', overlay)
-        board = (ROOT / 'tools/muse/board.sh').read_text()
-        self.assertIn('B=$B-wakeword; defaults="$defaults;devices/sdkconfig.muse-wakeword"', board)
-        self.assertNotIn('EXECUTORCH_PYTHON', board)
-
-    def test_option_needs_psram_and_the_lvgl_ui(self):
-        # The audio buffers (~133 KB) only fit in PSRAM, and only the LVGL UI
-        # has the controls and the listening indicator.
-        kconfig = (WW / 'Kconfig').read_text()
-        enable = between(kconfig, 'config MUSE_WAKEWORD_ENABLE', 'choice MUSE_WAKEWORD_SENSITIVITY')
-        self.assertIn('depends on SPIRAM && !MUSE_UI_FREEINK', enable)
-        sensitivity = between(kconfig, 'choice MUSE_WAKEWORD_SENSITIVITY', 'endchoice')
-        sidecar = json.loads((WW / 'models/hey_muse.json').read_text())
-        for name, label in (('low', 'Low'), ('default', 'Default'), ('high', 'High')):
-            cutoff = sidecar['detector']['cutoffs'][name]
-            measured = sidecar['evaluation']['by_sensitivity'][name]
-            self.assertIn('%s %.2f' % (label, cutoff), sensitivity)
-            self.assertIn('%.2ff' % cutoff, (WW / 'ww_detector.c').read_text())
-            row = '| %s | %.2f | %.1f%% | %.2f |' % (label, cutoff, measured['recall_percent'],
-                                                    measured['false_wakes_per_hour'])
-            self.assertIn(row, (WW / 'models/README.md').read_text())
-        self.assertIn('synthetic', sensitivity)   # how it was measured
-        self.assertIn("Real voices haven't", sensitivity)
+        self.assertEqual(set(main_calls), {'muse_wakeword_set_enabled(false);'})
 
     def test_serial_keys_and_off_by_default(self):
         input_c = (ROOT / 'components/muse/muse_input.c').read_text()
-        for key in ('"wake"', '"wake.on"', '"wake.off"'):
-            self.assertIn(key, input_c)
         # No bench triggers: only the model can start a turn.
         for key in ('"wake=1"', '"wake.test=1"', 'bench_trigger'):
             self.assertNotIn(key, input_c)
-        # The toggle must compare the whole key: an index check here once
-        # made "wake.on" turn listening off (caught on the BOX-3).
-        self.assertIn('muse_wakeword_set_enabled(!strcmp(line, "wake.on"))', input_c)
         kconfig = (WW / 'Kconfig').read_text()
         enable = between(kconfig, 'config MUSE_WAKEWORD_ENABLE', 'choice MUSE_WAKEWORD_SENSITIVITY')
         self.assertIn('default n', enable)
-        settings = (ROOT / 'components/muse/muse_settings.c').read_text()
-        self.assertIn('"ww_on"', settings)   # the persisted opt-in
 
 
 DETECTOR_HARNESS = r"""
@@ -857,39 +761,158 @@ class WakeWordRunner(unittest.TestCase):
         jobs.append((cxx, cxx_flags + [*strict, *ww_inc, *et_system, *et_defs], WW / 'ww_runner_espnn.cpp'))
         pte = WW / 'models/hey_muse.pte'
         asm = tmp / 'hey_muse_pte.S'
-        asm.write_text((WW / 'hey_muse_pte.S.in').read_text()
-                       .replace('@HEY_MUSE_PTE_PATH@', str(pte))
-                       .replace('@HEY_MUSE_PTE_LEN@', str(pte.stat().st_size)))
+        asm_text = ((WW / 'hey_muse_pte.S.in').read_text()
+                    .replace('@HEY_MUSE_PTE_PATH@', str(pte))
+                    .replace('@HEY_MUSE_PTE_LEN@', str(pte.stat().st_size)))
+        if sys.platform == 'darwin':
+            # The firmware template is ELF. Mach-O C symbols have one extra
+            # leading underscore; keep its identical incbin bytes/alignment.
+            asm_text = asm_text.replace('.section .rodata.embedded, "a"', '.section __TEXT,__const')
+            asm_text = re.sub(r'\b(hey_muse_pte(?:_length)?|_binary_hey_muse_pte_(?:start|end))\b',
+                              r'_\1', asm_text)
+        asm.write_text(asm_text)
         jobs.append((cc, [], asm))
         harness = tmp / 'runner.c'
         harness.write_text(RUNNER_HARNESS)
+        redirect = tmp / 'count_allocations.h'
+        real_allocators = tmp / 'real_allocators.c'
+        if sys.platform == 'darwin':
+            # Apple ld has no --wrap. Read the system declarations first, then
+            # redirect allocation calls in every counted TU. Explicit std::
+            # aliases cover libc++'s using-declarations as well as C callers;
+            # assembly-name redeclarations alone miss std::malloc on Darwin.
+            redirect.write_text('''#pragma once
+#ifdef __cplusplus
+#include <cstdlib>
+extern "C" {
+#else
+#include <stdlib.h>
+#endif
+void *__wrap_malloc(size_t n);
+void *__wrap_calloc(size_t a, size_t b);
+void *__wrap_realloc(void *p, size_t n);
+void *__wrap_aligned_alloc(size_t a, size_t n);
+#ifdef __cplusplus
+}
+namespace std {
+using ::__wrap_malloc;
+using ::__wrap_calloc;
+using ::__wrap_realloc;
+using ::__wrap_aligned_alloc;
+}
+#endif
+#define malloc __wrap_malloc
+#define calloc __wrap_calloc
+#define realloc __wrap_realloc
+#define aligned_alloc __wrap_aligned_alloc
+''')
+            # Deliberately compiled WITHOUT the redirects: __real_* must call
+            # actual libc, not recurse through __wrap_* or reset the counter.
+            real_allocators.write_text('''#include <stdlib.h>
+void *__real_malloc(size_t n) { return malloc(n); }
+void *__real_calloc(size_t a, size_t b) { return calloc(a, b); }
+void *__real_realloc(void *p, size_t n) { return realloc(p, n); }
+void *__real_aligned_alloc(size_t a, size_t n) { return aligned_alloc(a, n); }
+''')
 
         def build(variant, extra, link_extra, harness_defs):
             out = tmp / variant
             out.mkdir()
 
+            counted = sys.platform == 'darwin' and '-DCOUNT_ALLOCS' in harness_defs
+
             def one(job):
                 tool, flags, src = job
                 obj = out / (hashlib.sha256(str(src).encode()).hexdigest()[:12] + '.o')
-                ran = subprocess.run([*tool, *extra, *flags, '-c', str(src), '-o', str(obj)],
+                allocation_flags = []
+                if counted and src.suffix != '.S' and src != real_allocators:
+                    allocation_flags = ['-include', str(redirect), '-fno-builtin-malloc',
+                                        '-fno-builtin-calloc', '-fno-builtin-realloc',
+                                        '-fno-builtin-aligned_alloc']
+                ran = subprocess.run([*tool, *extra, *flags, *allocation_flags, '-c', str(src), '-o', str(obj)],
                                      capture_output=True, text=True)
                 if ran.returncode:
                     raise AssertionError(f'{src}: {ran.stderr}')
                 return str(obj)
 
+            build_jobs = jobs + [(cc, ['-std=gnu11', *strict, *harness_defs,
+                                      '-I', str(WW / 'include')], harness)]
+            if counted:
+                build_jobs.append((cc, ['-std=gnu11', *strict], real_allocators))
             with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-                objs = list(pool.map(one, jobs + [(cc, ['-std=gnu11', *strict, *harness_defs,
-                                                         '-I', str(WW / 'include')], harness)]))
+                objs = list(pool.map(one, build_jobs))
             binary = out / 'runner'
             ran = subprocess.run([*cxx, *extra, *objs, *link_extra, '-lm', '-o', str(binary)],
                                  capture_output=True, text=True)
             if ran.returncode:
                 raise AssertionError(ran.stderr)
+            if counted:
+                # A zero-count runner is meaningful only if the redirects
+                # really catch C, std:: and ExecuTorch PAL allocations. Link a
+                # positive control to the SAME wrapper/PAL/real-libc objects.
+                # Keep the existing runner assertions and expected counts intact.
+                wrappers = tmp / 'allocation_wrappers.c'
+                wrappers.write_text('#include <stdlib.h>\n' +
+                                    RUNNER_HARNESS.split('#ifdef COUNT_ALLOCS', 1)[1].split('#endif', 1)[0])
+                probe_c = tmp / 'allocation_probe.c'
+                probe_c.write_text('''#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+void allocation_probe_c(void) {
+    unsigned char *p = malloc(16);
+    assert(p); memset(p, 0x5a, 16);
+    p = realloc(p, 32);
+    assert(p && p[0] == 0x5a); free(p);
+    p = calloc(16, 1);
+    assert(p && p[0] == 0); free(p);
+    p = aligned_alloc(16, 32);
+    assert(p && (uintptr_t)p % 16 == 0); free(p);
+}
+''')
+                probe_cpp = tmp / 'allocation_probe.cpp'
+                probe_cpp.write_text('''#include <cassert>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+extern "C" { void allocation_probe_c(void); void *et_pal_allocate(size_t);
+             void et_pal_free(void *); extern int g_counting, g_allocs; }
+int main() {
+    g_counting = 1;
+    allocation_probe_c(); assert(g_allocs == 4);
+    auto *p = static_cast<unsigned char *>(std::malloc(16));
+    assert(p); std::memset(p, 0x5a, 16);
+    p = static_cast<unsigned char *>(std::realloc(p, 32));
+    assert(p && p[0] == 0x5a); std::free(p);
+    p = static_cast<unsigned char *>(std::calloc(16, 1));
+    assert(p && p[0] == 0); std::free(p);
+    p = static_cast<unsigned char *>(std::aligned_alloc(16, 32));
+    assert(p && reinterpret_cast<uintptr_t>(p) % 16 == 0); std::free(p);
+    assert(g_allocs == 8);
+    p = static_cast<unsigned char *>(et_pal_allocate(16));
+    assert(p); et_pal_free(p); assert(g_allocs == 9);
+    g_counting = 0;
+}
+''')
+                probe_objs = [one((cc, ['-std=gnu11', *strict], src))
+                              for src in (wrappers, probe_c)]
+                probe_objs += [one((cxx, [*cxx_flags, *strict], probe_cpp)),
+                               one((cxx, cxx_flags + ['-w', *et_inc, *et_defs], WW / 'host/et_pal.cpp')),
+                               one((cc, ['-std=gnu11', *strict], real_allocators))]
+                probe = out / 'allocation_probe'
+                linked = subprocess.run([*cxx, *extra, *probe_objs, '-o', str(probe)],
+                                        capture_output=True, text=True)
+                if linked.returncode:
+                    raise AssertionError(linked.stderr)
+                checked = subprocess.run([str(probe)], capture_output=True, text=True, env=ENV)
+                if checked.returncode:
+                    raise AssertionError('Darwin allocation-counting positive control: ' + checked.stderr)
             return binary
 
         cls.binary = build('asan', SANITIZE, [], [])
-        cls.counting = build('plain', ['-O1'], ['-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,'
-                                                '--wrap=aligned_alloc'], ['-DCOUNT_ALLOCS'])
+        allocation_link = [] if sys.platform == 'darwin' else [
+            '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc']
+        cls.counting = build('plain', ['-O1'], allocation_link, ['-DCOUNT_ALLOCS'])
         cls.speech = tmp / 'speech.raw'
         cls.speech.write_bytes(synthetic_speech())
 

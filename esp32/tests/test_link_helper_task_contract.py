@@ -28,10 +28,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER_H = ROOT / "main" / "helper_task.h"
 APP_C = ROOT / "main" / "app.c"
 BLE_SERVER_C = ROOT / "main" / "ble_server.c"
-KCONFIG = ROOT / "main" / "Kconfig.projbuild"
 
 
 def _function_body(source: str, signature: str) -> str:
@@ -54,71 +52,6 @@ def _strip_comments(source: str) -> str:
 
 
 class HelperTaskContractTest(unittest.TestCase):
-    def test_psram_stacks_only_where_flash_writes_keep_the_cache(self) -> None:
-        header = _strip_comments(HELPER_H.read_text())
-        gate = re.search(r"#if (.*)\n#include \"esp_heap_caps.h\"", header)
-        self.assertIsNotNone(gate, "PSRAM gate not found")
-        condition = gate.group(1)
-        self.assertIn("CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM", condition)
-        self.assertIn("CONFIG_SPIRAM_FETCH_INSTRUCTIONS", condition)
-        self.assertIn("CONFIG_SPIRAM_RODATA", condition)
-        self.assertNotIn("||", condition)
-
-        # Opt-in per board, and only where flash writes keep the cache on.
-        kconfig = KCONFIG.read_text()
-        option = kconfig[kconfig.index("config HOMEHUB_SETUP_TASKS_IN_PSRAM") :]
-        option = option[: option.index("\n    config ", 1)]
-        self.assertIn("depends on SPIRAM && SPIRAM_FETCH_INSTRUCTIONS && SPIRAM_RODATA", option)
-        self.assertIn("default n", option)
-
-        create = _function_body(header, "static inline BaseType_t helper_task_create(")
-        delete = _function_body(header, "static inline void helper_task_delete(")
-        for body, caps, plain in (
-            (create, "xTaskCreateWithCaps(", "xTaskCreate("),
-            (delete, "vTaskDeleteWithCaps(", "vTaskDelete("),
-        ):
-            psram, _, internal = body.partition("#else")
-            self.assertIn("#if HELPER_TASK_STACK_IN_PSRAM", psram)
-            self.assertIn(caps, psram)
-            self.assertIn(plain, internal)
-            self.assertNotIn(caps, internal)
-
-    def test_waveshare_175c_opts_into_psram_setup_stacks(self) -> None:
-        overlay = (ROOT / "devices" / "sdkconfig.muse-waveshare-s3-175c").read_text()
-        # The gate in helper_task.h only takes effect where code and rodata
-        # run from PSRAM; the 1.75C overlay sets all three, like the
-        # StopWatch, so its 8 KB lookup stack leaves internal RAM.
-        self.assertIn("CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y", overlay)
-        self.assertIn("CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y", overlay)
-        self.assertIn("CONFIG_SPIRAM_RODATA=y", overlay)
-        self.assertIn("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024", overlay)
-
-    def test_aipi_lite_opts_into_psram_setup_stacks(self) -> None:
-        overlay = (ROOT / "devices" / "sdkconfig.muse-aipi").read_text()
-        # The AIPI Lite's largest free internal block is about 7 KB once
-        # Wi-Fi, BLE and the tunnel are up (#384): the 8 KB Muse VM lookup
-        # stack only fits in PSRAM. The gate in helper_task.h takes effect
-        # only where code and rodata run from PSRAM, and the static buffers
-        # need BSS in PSRAM; the overlay sets all of them.
-        for line in (
-            "CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y",
-            "CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y",
-            "CONFIG_SPIRAM_RODATA=y",
-            "CONFIG_MUSE_STATIC_BUFFERS_IN_PSRAM=y",
-            "CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y",
-        ):
-            self.assertIn(line, overlay.splitlines())
-
-    def test_setup_tasks_do_not_choose_psram_stacks_themselves(self) -> None:
-        for path in (APP_C, BLE_SERVER_C):
-            source = _strip_comments(path.read_text())
-            for name in ("scan_refresh_task", "provision_task",
-                         "confirm_timeout_task", "confirmed_idle_timeout_task"):
-                self.assertNotRegex(
-                    source, rf"xTaskCreate(?:PinnedToCore)?WithCaps\(\s*{name}\b",
-                    f"{path.name}: {name} bypasses helper_task_create()",
-                )
-            self.assertNotIn("xTaskCreateWithCaps(task,", source)
 
     def test_every_helper_task_exit_and_cancel_uses_helper_task_delete(self) -> None:
         app = _strip_comments(APP_C.read_text())

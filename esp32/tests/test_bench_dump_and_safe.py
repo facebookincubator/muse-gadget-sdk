@@ -25,9 +25,12 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,7 +60,7 @@ def build_and_run(src: str) -> str:
         # here define: GCC's -Waddress and Clang's -Wpointer-bool-conversion both flag that.
         flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-address",
                  "-Wno-pointer-bool-conversion", "-Wno-unknown-warning-option", "-g"]
-        san = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        san = sanitizer_flags()
         r = subprocess.run([*cc, *flags, *san, str(c), "-o", str(exe)], capture_output=True, text=True)
         if r.returncode != 0:
             r = subprocess.run([*cc, *flags, str(c), "-o", str(exe)], capture_output=True, text=True)
@@ -136,11 +139,6 @@ int main(void) {
         self.assertEqual(out[8:11], ["0", "0", "0"], out)   # released mid-dump; ui.dump=buf again mid-dump
         self.assertEqual(out[11:], ["new\n", "0", "0", "0\n"], out)   # the new dump alone; console dump; lock balanced
 
-    def test_ESP_Iris_reads_a_copy(self) -> None:
-        g = (ROOT / "components_mosaico/muse_mosaico_iris/muse_mosaico_iris.c").read_text()
-        self.assertNotIn("muse_video_dump_buffer", g)
-        self.assertIn("muse_video_dump_read(off, out + 4, cap - 4, &total)", function_source(g, "static esp_err_t bench_dump("))
-        self.assertNotIn("muse_video_dump_buffer", (ROOT / "components/muse/muse_video.h").read_text())
 
 
 class SafeConsole(unittest.TestCase):

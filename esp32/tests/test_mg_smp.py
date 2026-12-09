@@ -47,6 +47,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components" / "muse_gadget_ble"
@@ -113,7 +115,7 @@ class Server:
     def build(cls) -> Path:
         if cls.exe is None:
             out = Path(cls.tmp.name) / "mg_smp_esp_server"
-            sanitize = [] if os.environ.get("MG_NO_SANITIZE") else ["-fsanitize=address,undefined"]
+            sanitize = sanitizer_flags()
             r = subprocess.run([*cc(), "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *sanitize,
                                 "-DMG_SMP_TEST_HOOKS",
                                 "-I", str(ROOT / "tests" / "smp_esp_fakes"), "-I", str(MG), "-I", str(SMP),
@@ -555,11 +557,9 @@ class GlueMayChange(unittest.TestCase):
         self.assertIn(".may_change = smp_may_change,", ble)
         self.assertIn(".refusal_rc = smp_refusal_rc,", ble)
         self.assertIn(".may_upload = smp_may_upload,", ble)
-        self.assertIn('#include "mg_smp_gate.h"', ble)
         self.assertIn("#if MG_NO_PERSON   /* no person in the loop: bench, automation and test images */\n"
                       "#define SMP_RELEASE false", ble)
         self.assertIn("\nCONFIG_MUSE_GADGET_AUTOMATION=y\n", (ROOT / "devices" / "sdkconfig.muse-bench").read_text())
-        self.assertNotIn("SMP_SETUP_WINDOW", ble)   # no pre-armed hold
         # The gate takes this connection's matched proof, never owner_ok (true on an unset gadget); Forget ends it.
         self.assertIn("bool ok = !safe && !s_smp_forgot && mg_proto_proof_matched(&s_proto);", fn)
         self.assertNotIn("mg_proto_owner_ok", fn)
@@ -1109,6 +1109,9 @@ class NestingDepth(EspServerBase):
             "length past the request": (m(("z", bytes([0x58, 40]) + bytes(10))), 0),
             "count past the request": (m(("z", bytes([0x98, 40]) + bytes(10))), 0),
             "a pair missing": (bytes([0xa2, 0x61, ord("x"), 0x00]), 0),
+            "an indefinite map ending after a key": (m(("x", b"\xbf\x61k\xff")), 0),
+            "an indefinite body ending after a key": (b"\xbf\x61x\x00\x61y\xff", 0),
+            "an indefinite map of pairs": (m(("x", b"\xbf\x61k\x00\xff")), 1),
             "a head cut short": (bytes([0xa1, 0x61, ord("x"), 0x1a, 0x00]), 0),
             "a stray break": (m(("x", b"\xff")), 0),
             "a chunk of the wrong kind": (m(("x", b"\x7f\x41a\xff")), 0),
@@ -1135,7 +1138,7 @@ int main(int argc, char **argv) {
             Path(t, "d.c").write_text(drv)
             frames = [NestingDepth.request(2, 0, 0, body) for body, _ in cases.values()]
             Path(t, "in.txt").write_text("".join(f.hex() + "\n" for f in frames))
-            r = subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            r = subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                                 "-I", str(MG), "-I", str(SMP), "-I", str(ROOT / "components" / "muse_restart" / "include"),
                                 str(Path(t, "d.c")), str(MG / "mg_smp_front.c"), str(SMP / "mg_smp_sha256.c"),
                                 "-o", str(Path(t, "d"))], capture_output=True, text=True)
@@ -1479,6 +1482,51 @@ class PastTheLength(EspServerBase):
                 self.servers.remove(srv)
 
 
+class UploadKeys(EspServerBase):
+    """An upload request that repeats off, len, sha or data, carries one of them in another type, or holds a chunked
+    string, is refused by the front and the core alike, as Zephyr's gate refuses it (smp/VENDORED.md; zephyr/src/mg_ota_policy.h): rc 3 from the
+    core on a proven link, rc 11 from the front on a link that needs the press, nothing started either way. Before,
+    each took its own reading of such a request (the core the last of a repeated key, the front the first SHA-256 or
+    a sticky bad one), so the upload the core took was not the one the front checked. The well-formed request then
+    goes."""
+
+    @staticmethod
+    def body(*pairs) -> bytes:   # a value of type memoryview goes in as raw CBOR
+        enc = lambda v: bytes(v) if isinstance(v, memoryview) else sl.cbor_encode(v)   # noqa: E731
+        return bytes([0xa0 + len(pairs)]) + b"".join(sl.cbor_encode(k) + enc(v) for k, v in pairs)
+
+    def test_refused_by_front_and_core(self) -> None:
+        env = envelope("6.0.0", 3000, seed=61)
+        sha, n, d = hashlib.sha256(env).digest(), len(env), env[:200]
+        bad = {
+            "sha twice, a bad one first": [("off", 0), ("len", n), ("sha", b"\0"), ("sha", sha), ("data", d)],
+            "sha twice, a bad one last": [("off", 0), ("len", n), ("sha", sha), ("sha", b"\0"), ("data", d)],
+            "sha as text": [("off", 0), ("len", n), ("sha", "x" * 32), ("data", d)],
+            "off twice": [("off", 0), ("off", 0), ("len", n), ("sha", sha), ("data", d)],
+            "len twice": [("off", 0), ("len", n), ("len", n), ("sha", sha), ("data", d)],
+            "data twice": [("off", 0), ("len", n), ("sha", sha), ("data", d), ("data", d)],
+            "len as bytes": [("off", 0), ("len", b"\0\0"), ("sha", sha), ("data", d)],
+            "a chunked string in another key": [("off", 0), ("len", n), ("sha", sha), ("data", d),
+                                                ("x", memoryview(b"\x5f\x41a\xff"))],
+            "a chunked string nested": [("off", 0), ("len", n), ("sha", sha), ("data", d),
+                                        ("x", memoryview(b"\x81\x7f\x61a\xff"))],
+        }
+        for mode, rc in (("proven", 3), ("gate", 11)):
+            with self.subTest(mode=mode):
+                srv = self.server("--auth", "proven") if mode == "proven" else self.server("--gate")
+                lk = srv.link(247)
+                for name, pairs in bad.items():
+                    rsp = NestingDepth.ask(self, srv, lk, NestingDepth.request(2, 1, 1, self.body(*pairs)))
+                    self.assertEqual(rsp, {"rc": rc}, name)
+                    st = lk.status()
+                    self.assertFalse(st["ota_open"] or st["claimed"], name)
+                if mode == "proven":
+                    good = self.body(("off", 0), ("len", n), ("sha", sha), ("data", d))
+                    self.assertEqual(NestingDepth.ask(self, srv, lk, NestingDepth.request(2, 1, 1, good)).get("off"), 200)
+                srv.stop()
+                self.servers.remove(srv)
+
+
 class NoRollbackBootloader(EspServerBase):
     """A unit whose bootloader was built without rollback: proven on its first
     test boot, then every commit says permanent."""
@@ -1622,7 +1670,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as t:
             Path(t, "r.c").write_text(src)
             exe = Path(t, "r")
-            subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            subprocess.run([*cc(), "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                             "-I", str(MG), "-I", str(SMP), "-I", str(ROOT / "components" / "muse_restart" / "include"),
                             str(Path(t, "r.c")), "-o", str(exe)], check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)

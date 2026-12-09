@@ -47,13 +47,15 @@ endif()
 
 # The firmware version (cmake/version.cmake): version.txt's release number,
 # plus +g<commit>[.dirty] unless this is the tagged release. It sets
-# PROJECT_VER, which ESP-IDF then uses instead of reading version.txt itself.
+# PROJECT_VER, which ESP-IDF then uses instead of reading version.txt itself,
+# except in a project with its own version.txt, whose version that stays.
 include("${CMAKE_CURRENT_LIST_DIR}/version.cmake")
 muse_version_setup()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 # Product integration is explicit and per project. Build properties carry it
 # into ESP-IDF's separate early component-requirements expansion as well.
-foreach(property PRODUCT_CONTROL_COMPONENT PRODUCT_CONTROL_EXTENSION_HEADER PRODUCT_CONTROL_EXTENSION_IMPL)
+foreach(property PRODUCT_CONTROL_COMPONENT PRODUCT_CONTROL_EXTENSION_HEADER PRODUCT_CONTROL_EXTENSION_IMPL
+                 DEVICE_KEY_ATTESTATION_COMPONENT)
     idf_build_set_property(${property} "${${property}}")
 endforeach()

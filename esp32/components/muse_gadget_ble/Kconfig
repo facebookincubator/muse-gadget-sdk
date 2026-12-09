@@ -75,6 +75,15 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
             mg_att_confirm.c isn't linked. Off, the page says "phone"
             (client_name, setting 18, is reserved: the apps don't send it).
 
+            The same read is the only evidence the gadget has of a BLE host
+            whose ATT path is dead: three links in a row that exchanged MTU
+            and left the read unanswered for 5 s restart the gadget ("link
+            stall", mg_link_answer.h; README, A dead BLE host), on a boot up
+            at least 10 minutes, doubled for each link-stall restart in a
+            row up to 4 hours, and never during a firmware update or a
+            recording. Off, there is no read to watch and that recovery
+            never runs.
+
     config MUSE_GADGET_BLE_STANDALONE
         bool "BLE-only gadget: no Wi-Fi, no Muse session"
         depends on MUSE_ENABLED || HOMEHUB_VOICE
@@ -349,6 +358,27 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
             mic filter on real audio) has passed: the Muse apps use 24 kHz
             whenever it's listed. The code is built and host-tested either way.
 
+    config MUSE_GADGET_BLE_OPUS
+        bool "Opus codec (CELT only)"
+        # Its codec scratch is on the voice task's and the player's stacks, both in PSRAM.
+        depends on SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+        default n
+        help
+            Opus for capture and playback: CELT-only packets, 16 kHz
+            mono, 20 ms frames, 16 kb/s CBR at complexity 5, so 40 bytes a
+            packet, one per notification (mgcommands.h, audio_opus;
+            mg_opus.h). Built from the CELT layer of xiph.org's libopus
+            1.6.1 (fetched at build time from the release archive and
+            checked against its SHA-256: components/libopus), in fixed
+            point: about 80 KB of flash, a
+            5 KB encoder and a 10 KB decoder (PSRAM), and 20 KB more stack
+            for the voice task and 12 KB more for the player, both in
+            PSRAM. Listed after SBC and LC3: a client picks it. Off by
+            default: a board's overlay turns it on once the board's check
+            (>opus.bench on the USB console: encode and decode time, the
+            stacks they take) has passed, as the Waveshare 1.75C's gadget
+            overlay does.
+
     config MUSE_GADGET_BLE_SBC_BITPOOL
         int "SBC bitpool"
         range 2 60
@@ -432,9 +462,9 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
 
     config MUSE_GADGET_BLE_MANUFACTURER
         string "Manufacturer name (Device Information)"
-        default "Waveshare" if MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_216 || MUSE_BOARD_WAVESHARE_S3_185C || MUSE_BOARD_WAVESHARE_C6_18 || MUSE_BOARD_WAVESHARE_C6_206 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128
+        default "Waveshare" if MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_216 || MUSE_BOARD_WAVESHARE_S3_185C || MUSE_BOARD_WAVESHARE_C6_18 || MUSE_BOARD_WAVESHARE_C6_206 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_WAVESHARE_S3_RLCD42
         default "Seeed Studio" if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_RETERMINAL_STICKY
-        default "M5Stack" if MUSE_BOARD_M5STACK_STOPWATCH || MUSE_BOARD_M5STACK_STICKS3 || MUSE_BOARD_M5STACK_STICKC_PLUS2 || MUSE_BOARD_M5STACK_CORES3 || MUSE_BOARD_M5STACK_CORE2 || MUSE_BOARD_M5STACK_CARDPUTER_ADV
+        default "M5Stack" if MUSE_BOARD_M5STACK_STOPWATCH || MUSE_BOARD_M5STACK_STICKS3 || MUSE_BOARD_M5STACK_STICKC_PLUS2 || MUSE_BOARD_M5STACK_CORES3 || MUSE_BOARD_M5STACK_STACKCHAN || MUSE_BOARD_M5STACK_CORE2 || MUSE_BOARD_M5STACK_CARDPUTER_ADV
         default "Freenove" if MUSE_BOARD_FNK0104B
         default "Guition" if MUSE_BOARD_GUITION_JC3248W535
         default "FoloToy" if MUSE_BOARD_AI_PASSPORT

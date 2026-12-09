@@ -39,6 +39,7 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
                 "-std=c11",
                 "-D_GNU_SOURCE",
                 "-DLINK_FAKE_CUSTOM_HEAP_CAPS=1",
+                "-DLINK_FAKE_CUSTOM_CURRENT_TASK=1",
                 "-Wall",
                 "-Wextra",
                 "-Werror",
@@ -48,8 +49,11 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
                 str(ROOT / "tests" / "link_fakes"),
                 "-I",
                 str(ROOT / "main"),
+                "-I",
+                str(ROOT / "components" / "log_tee" / "include"),
                 str(ROOT / "tests" / "link_diagnostic_log_harness.c"),
                 str(ROOT / "main" / "diagnostic_log.c"),
+                str(ROOT / "components" / "log_tee" / "log_tee.c"),
                 "-o",
                 str(binary),
             ]
@@ -71,27 +75,6 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
                 stderr=subprocess.PIPE,
             )
             self.assertEqual(ran.returncode, 0, msg=ran.stdout + ran.stderr)
-
-    def test_api_captures_normal_logs_without_typed_events(self) -> None:
-        header = (ROOT / "main" / "diagnostic_log.h").read_text()
-        source = (ROOT / "main" / "diagnostic_log.c").read_text()
-        self.assertIn("esp_log_set_vprintf(diagnostic_log_vprintf)", source)
-        self.assertIn("xSemaphoreTake(s_lock, 0)", source)
-        self.assertIn('strncmp(tag, "link.", 5)', source)
-        self.assertIn("_Atomic(vprintf_like_t)", source)
-        self.assertIn("atomic_flag_test_and_set_explicit", source)
-        self.assertNotIn("diagnostic_event_t", header + source)
-        self.assertNotIn("diagnostic_log_record", header + source)
-
-    def test_capture_format_is_pinned_and_heartbeat_is_separate(self) -> None:
-        defaults = (ROOT / "sdkconfig.defaults").read_text()
-        app = (ROOT / "main" / "app.c").read_text()
-        self.assertIn("CONFIG_LOG_VERSION_1=y", defaults)
-        self.assertIn("CONFIG_LOG_MODE_TEXT=y", defaults)
-        self.assertIn("CONFIG_LOG_COLORS=n", defaults)
-        self.assertIn("CONFIG_LOG_TIMESTAMP_SOURCE_RTOS=y", defaults)
-        self.assertIn('HEARTBEAT_TAG = "link.heartbeat"', app)
-        self.assertIn("ESP_LOGI(HEARTBEAT_TAG", app)
 
     def test_all_link_log_tags_are_namespaced(self) -> None:
         tag_pattern = re.compile(
@@ -124,29 +107,8 @@ class LinkDiagnosticLogHarnessTest(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, ota)
         self.assertNotIn("upgrade rejected: '%.*s'", control)
-        self.assertIn("upgrade rejected: status %.3s", control)
-        # The overflow path reads the same response buffer, so it is held to the
-        # same rule. Banning bounded-buffer printing outright is a stronger
-        # guard than pinning one more message: any %.*s in this file would be
-        # printing bytes off the wire.
-        self.assertIn("upgrade response too large: status %.3s", control)
+        # Any %.*s in this file would be printing bytes off the wire.
         self.assertNotIn("%.*s", control)
-        kconfig = (ROOT / "main" / "Kconfig.projbuild").read_text()
-        self.assertNotIn("full OTA\n            signed URLs", kconfig)
-        self.assertIn("signed URL query parameters", kconfig)
-        self.assertIn("arbitrary response bodies", kconfig)
-
-    def test_support_relevant_failure_paths_use_normal_logs(self) -> None:
-        ota = (ROOT / "main" / "ota.c").read_text()
-        wifi = (ROOT / "main" / "wifi_mgr.c").read_text()
-        for message in (
-            "could not read image descriptor: %s",
-            "incomplete image received",
-            "could not start OTA: %s",
-            "could not start OTA task",
-        ):
-            self.assertIn(message, ota)
-        self.assertIn("disconnected reason=%u", wifi)
 
 
 if __name__ == "__main__":

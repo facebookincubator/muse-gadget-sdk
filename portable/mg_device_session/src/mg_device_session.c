@@ -1699,6 +1699,11 @@ void mgds_nudge(mgds_t *t)
 	nudge_flush(t);
 }
 
+bool mgds_clear_owed(const mgds_t *t)
+{
+	return clr_taken(t) || t->state == S_CLEAR_WAIT || t->state == S_CLEARING;
+}
+
 void mgds_clear_done(mgds_t *t, bool erased)
 {
 	if (t->state == S_CLEAR_WAIT) {
@@ -1740,6 +1745,9 @@ static void clear_now(mgds_t *t)
 	if (dget(t) != NULL && (dget(t)->flags & (DF_TAGGED | DF_OWE_ABORT)) != 0) {
 		return; /* never two sealed messages part-way: the data message's last fragment (or abort) first */
 	}
+	if (t->ra & RA_OWE0) {
+		return; /* an owed open_request [0] goes first (ask_poll): the answer ends the session */
+	}
 #endif
 	keys = session_keys(t, &tmp);
 	if (keys != &tmp && keys != NULL) {
@@ -1763,6 +1771,10 @@ static void clear_now(mgds_t *t)
 	}
 	clear_answer(t, r == MGDS_OK);
 }
+
+#if MGDS_DATA
+static void tx_drop(mgds_data_t *d);
+#endif
 
 /* The whole sealed clear (counter || one byte || tag) in b, its counter taken: open it; taken, it waits for
  * clear_now(). */
@@ -1801,6 +1813,17 @@ static void clear_open(mgds_t *t, uint8_t b[CLR_LEN])
 	}
 	t->in_total = CLR_TAKEN;
 	t->in_got = CLR_E_NONE;
+#if MGDS_DATA
+	if (dget(t) != NULL && dget(t)->tx_msg != NULL && dget(t)->tx_off == 0 && (dget(t)->flags & DF_TAGGED)) {
+		/* The port's message whose first fragment the stack refused: reserved, never sent, so it never goes out
+		 * and the answer takes its counter (nothing later took one: pump_saved waits for it). */
+		t->tx_ctr--;
+		tx_drop(dget(t));
+		if (t->p->data_sent != NULL) {
+			t->p->data_sent(t->p->ctx, false);
+		}
+	}
+#endif
 #if MGDS_KEEP_KEYS
 	if (t->state == S_OPEN) {
 		/* Erased now; only the answer waits for what goes out before it, sealed later with the kept keys. The
@@ -2536,6 +2559,9 @@ static void data_state(mgds_t *t, uint8_t st, uint16_t epoch, bool was_open, boo
  * any credentials_saved going out (a save's ask goes right behind its answer). */
 static void ask_poll(mgds_t *t, uint32_t now)
 {
+	if (mgds_clear_owed(t)) {
+		t->ra &= (uint8_t)~(RA_PENDING | RA_OWE1); /* a sealed clear ends this session: nothing reopens it */
+	}
 	if ((t->ra & RA_PENDING) && (int32_t)(now - ASK_DUE(t)) >= 0) {
 		t->ra &= (uint8_t)~RA_PENDING;
 		if (!(t->flags & F_VM_OPEN) && !(t->ra & (RA_BLOCK | RA_OWN0)) && !ASK_QUIET(t)) {
@@ -3033,6 +3059,15 @@ void mgds_woke(mgds_t *t, uint32_t now)
 }
 #endif
 
+/* A taken sealed clear's answer waits for what goes out before it: the session ends with it and nothing reopens
+ * it. Only hello, credit, data (refused, its credit back), abort and a state that closes (it ends the data message
+ * part way out) are taken. */
+static bool clear_takes(uint8_t sub, const uint8_t *p, size_t n)
+{
+	return sub == mg_session_hello || sub == mg_session_credit || sub == mg_session_data || sub == mg_session_abort ||
+	       (sub == mg_session_state && n >= 1u && p[0] != mg_session_state_open);
+}
+
 void mgds_rx(mgds_t *t, const uint8_t *frame, size_t len, uint32_t now)
 {
 	const uint8_t *p;
@@ -3049,7 +3084,8 @@ void mgds_rx(mgds_t *t, const uint8_t *frame, size_t len, uint32_t now)
 	}
 	p = &frame[2];
 	n = len - 2;
-	if ((t->state == S_CLEARING && frame[1] != mg_session_hello) || t->state == S_CLEAR_WAIT) {
+	if ((t->state == S_CLEARING && frame[1] != mg_session_hello) || t->state == S_CLEAR_WAIT ||
+	    (clr_taken(t) && !clear_takes(frame[1], p, n))) {
 		refuse(t, mg_error_code_invalid_value); /* the session ends once the clear's answer is out */
 		return;
 	}

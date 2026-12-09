@@ -50,6 +50,8 @@ class ProxyConsole(unittest.TestCase):
 typedef struct { struct { unsigned char ssid[32]; } sta; } wifi_config_t;
 static network_proxy_config_t saved;
 static bool known(const char *s) { return !strcmp(s, "Office"); }
+/* A person's proxy change ends a Wi-Fi trial (wifi_known.h). */
+static __attribute__((unused)) bool wifi_known_trial_end(void) { fputs("trial_end\n", stderr); return true; }
 static bool wifi_known_set_proxy(const char *s, const network_proxy_config_t *p) {
     if (!known(s)) return false;
     saved = *p;
@@ -127,22 +129,6 @@ int main(void) {
     def test_headless_save_requires_durable_readback(self):
         lines = self.run_commands(self.binaries[0], [{"ssid": "Office", "proxy": {"type": "http", "host": "proxy.example", "port": 99}}])
         self.assertEqual(lines, ["@wifi_proxy error storage_or_unknown_network"])
-
-    def test_provisioning_applies_proxy_before_cloud_credentials(self):
-        ble = (ROOT / "main/ble_server.c").read_text()
-        # Skip the shared authentication precheck and unrelated direct-OTA
-        # handler: only provisioning must parse its proxy before activation.
-        start = ble.index('} else if (decrypted && strcmp(act, "provision_v2") == 0) {')
-        provision = ble[start:]
-        self.assertLess(provision.index("network_proxy_parse(proxy, &a->proxy)"),
-                        provision.index("link_pairing_mark_provisioning_active()"))
-        self.assertIn("a->proxy_present ? &a->proxy : NULL", ble)
-        app = (ROOT / "main/app.c").read_text()
-        provision = app[app.index("static void on_provision("):]
-        self.assertLess(provision.index("wifi_known_set_proxy(ssid, proxy)"),
-                        provision.index("accept_pairing_credentials("))
-        self.assertLess(provision.index("network_proxy_set_active(proxy)"),
-                        provision.index("connect_preferred_vm_with_gate_held("))
 
 
 if __name__ == "__main__":

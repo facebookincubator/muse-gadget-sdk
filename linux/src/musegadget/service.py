@@ -67,6 +67,27 @@ TOKEN_REFRESH_AGE_S = 3 * 3600
 TOKEN_RETRY_S = 300
 
 
+def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
+    """The VM to connect to: the one setup named, else the default, else the first.
+
+    ``preferred_vm_id`` is the VM the Muse app was connected to during setup
+    (pairing.json), matched against the id a session would connect with
+    (``vm_id``, else ``vm_name``). One that fetch_vms no longer lists (a reset
+    replaced it, say) is passed over for the account's default, as on the ESP32.
+    """
+    if isinstance(preferred_vm_id, str) and preferred_vm_id:
+        for vm in vms:
+            if (vm.get("vm_id") or vm.get("vm_name")) == preferred_vm_id:
+                return vm
+    return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
+
+
+def forget_owner_of(pairing: dict) -> None:
+    """The owner of `pairing` is gone: their state goes (config.forget_owner), unless the device was paired again
+    while the session that heard it ran, whose new owner's state stays."""
+    if not config.forget_owner(pairing=pairing):
+        log.warning("paired again meanwhile: the new pairing and its state stay")
+
 @dataclass
 class Backoff:
     failures: int = 0
@@ -137,10 +158,12 @@ class Service:
             # describe() registers and a token refresh names.
             self.identity = self.identity.for_pairing(pairing)
             self._warn_if_sdk_token_changed(pairing)
-            pairing = await self._maybe_refresh(pairing)
-            if pairing is None:
-                await self._sleep(TOKEN_RETRY_S)
+            refreshed = await self._maybe_refresh(pairing)
+            if refreshed is None:
+                if config.load_json(config.PAIRING_FILE) == pairing:   # unchanged: try again later
+                    await self._sleep(TOKEN_RETRY_S)
                 continue
+            pairing = refreshed
 
             api = muse_api.api_root(pairing.get("api_url_v2", ""))
             vms, status = await asyncio.to_thread(
@@ -158,7 +181,7 @@ class Service:
                 token_rejected = True
                 continue
             token_rejected = False
-            vm = next((v for v in vms if v["is_default"]), vms[0] if vms else None)
+            vm = select_vm(vms, pairing.get("preferred_vm_id"))
             if vm is None:
                 await self._sleep(backoff.next_delay())
                 continue
@@ -167,7 +190,7 @@ class Service:
             if outcome is Outcome.STOPPED:
                 return
             if outcome is Outcome.UNPAIRED:
-                config.delete_json(config.PAIRING_FILE)
+                forget_owner_of(pairing)
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S
@@ -278,17 +301,21 @@ class Service:
             self.sdk_token,
         )
         if tokens:
-            pairing = {
+            rotated = {
                 **pairing,
                 "access_token": tokens["access_token"],
                 "refresh_token": tokens["refresh_token"],
                 "access_token_saved_at": int(time.time()),
             }
-            config.save_json(config.PAIRING_FILE, pairing)
+            with config.owner_lock():
+                if config.load_json(config.PAIRING_FILE) != pairing:
+                    log.warning("pairing changed while its token rotated; not saving the rotated one")
+                    return None   # the loop reads the pairing there is now
+                config.save_json(config.PAIRING_FILE, rotated)
             log.info("device token rotated")
-            return pairing
+            return rotated
         if status == 401:
-            config.delete_json(config.PAIRING_FILE)
+            forget_owner_of(pairing)
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         # Transient failure: keep using the current token while it still works.

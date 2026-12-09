@@ -65,3 +65,117 @@ def test_load_json_does_not_mistake_permission_denied_for_missing(tmp_path):
             config.load_json("identity.json", tmp_path)
     finally:
         path.chmod(0o600)
+
+
+def _owned(tmp_path):
+    (tmp_path / config.OWNED_MARK_FILE).touch()   # as when this package makes the directory
+    return tmp_path
+
+
+def test_unpairing_keeps_only_the_device_files(tmp_path):
+    _owned(tmp_path)
+    # Everything an owner left goes, a file no one listed included; the identity, the SDK token and the run record stay.
+    for name in (*config.KEEP_FILES, config.PAIRING_FILE, "a_gadgets_own_notes.json"):
+        (tmp_path / name).write_text("{}")
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "clip").write_text("1")
+    config.forget_owner(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(config.KEEP_FILES)
+    # The command guard example's ledger where its earlier versions kept it is among them: an upgrade keeps its chain.
+    assert "guard-ledger.jsonl" in config.KEEP_FILES
+
+
+def test_unpairing_a_directory_this_package_didnt_make_takes_only_the_pairing(tmp_path):
+    # MUSEGADGET_STATE_DIR pointed at another directory: pairing there (which gives it a device identity) and then
+    # unpairing takes only the pairing; the rest of it stays.
+    (tmp_path / "project.json").write_text("{}")
+    (tmp_path / "src").mkdir()
+    (tmp_path / config.IDENTITY_FILE).write_text("{}")
+    config.save_pairing({"access_token": "a"}, tmp_path)
+    assert (tmp_path / "project.json").exists() and (tmp_path / "src").is_dir()
+    config.forget_owner(tmp_path)
+    assert {p.name for p in tmp_path.iterdir()} - {config.OWNER_LOCK_FILE} == {"project.json", "src", config.IDENTITY_FILE}
+
+
+def test_a_state_directory_this_package_makes_is_swept(tmp_path):
+    d = tmp_path / "state"
+    config.save_json(config.IDENTITY_FILE, {}, d)
+    config.save_pairing({"access_token": "a"}, d)
+    config.save_json("notes.json", {}, d)
+    config.forget_owner(d)
+    assert sorted(p.name for p in d.iterdir()) == sorted({config.IDENTITY_FILE, config.OWNED_MARK_FILE,
+                                                           config.OWNER_LOCK_FILE})
+
+
+def test_a_pairing_saved_meanwhile_stays(tmp_path):
+    _owned(tmp_path)
+    # An unpair for the pairing a session ran with, after a new pairing was saved: the new owner's state stays.
+    (tmp_path / config.IDENTITY_FILE).write_text("{}")
+    config.save_json(config.PAIRING_FILE, {"access_token": "new"}, tmp_path)
+    config.save_json("notes.json", {}, tmp_path)
+    assert not config.forget_owner(tmp_path, pairing={"access_token": "old"})
+    assert config.load_json(config.PAIRING_FILE, tmp_path) and config.load_json("notes.json", tmp_path) == {}
+    assert config.forget_owner(tmp_path, pairing={"access_token": "new"})
+    assert config.load_json(config.PAIRING_FILE, tmp_path) is None
+
+
+def test_pairing_waits_for_an_unpair_under_way(tmp_path):
+    _owned(tmp_path)
+    # The lock orders them across processes: a save can't land inside the sweep, where it would be taken with it.
+    import subprocess, sys, textwrap
+    (tmp_path / config.IDENTITY_FILE).write_text("{}")
+    with config.owner_lock(tmp_path):
+        child = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
+            import sys, time
+            sys.path.insert(0, {str(config.__file__.rsplit("/musegadget/", 1)[0])!r})
+            from pathlib import Path
+            from musegadget import config
+            t = time.monotonic()
+            with config.owner_lock(Path({str(tmp_path)!r})):
+                print(round(time.monotonic() - t, 1))
+        """)], stdout=subprocess.PIPE, text=True)
+        import time
+        time.sleep(0.5)
+    assert float(child.communicate(timeout=10)[0]) >= 0.4
+
+
+def test_unpairing_without_a_state_directory_does_nothing(tmp_path):
+    config.forget_owner(tmp_path / "missing")
+
+
+def test_unpairing_takes_the_pairing_last(tmp_path, monkeypatch):
+    _owned(tmp_path)
+    # Cut short, the device is still paired, so the next unpair finishes it.
+    (tmp_path / config.IDENTITY_FILE).write_text("{}")
+    (tmp_path / config.PAIRING_FILE).write_text("{}")
+    (tmp_path / "notes.json").write_text("{}")
+    order = []
+    real = config.Path.unlink
+    monkeypatch.setattr(config.Path, "unlink", lambda self, *a, **k: (order.append(self.name), real(self, *a, **k)))
+    config.forget_owner(tmp_path)
+    assert order == ["notes.json", config.PAIRING_FILE]
+
+
+def test_a_new_pairing_starts_from_the_devices_files(tmp_path):
+    _owned(tmp_path)
+    # First or forced over another (`musegadget pair --force`): what an earlier owner left doesn't reach the new one.
+    (tmp_path / config.IDENTITY_FILE).write_text("{}")
+    config.save_json(config.PAIRING_FILE, {"access_token": "theirs"}, tmp_path)
+    config.save_json("notes.json", {"x": 1}, tmp_path)
+    config.save_pairing({"access_token": "mine"}, tmp_path)
+    assert config.load_json(config.PAIRING_FILE, tmp_path) == {"access_token": "mine"}
+    assert config.load_json("notes.json", tmp_path) is None and config.load_json(config.IDENTITY_FILE, tmp_path) == {}
+
+
+def test_a_forced_pairing_that_fails_to_save_keeps_the_old_one(tmp_path, monkeypatch):
+    # The old pairing is replaced in one step: a write that fails leaves it, never neither.
+    _owned(tmp_path)
+    config.save_json(config.PAIRING_FILE, {"access_token": "theirs"}, tmp_path)
+
+    def broken(name, data, directory=None):
+        raise OSError("disk full")
+    monkeypatch.setattr(config, "save_json", broken)
+    with pytest.raises(OSError):
+        config.save_pairing({"access_token": "mine"}, tmp_path)
+    assert config.load_json(config.PAIRING_FILE, tmp_path) == {"access_token": "theirs"}
+

@@ -163,21 +163,23 @@ cJSON *muse_apps_store_list_result(void) {
 #define NVS_SPACE "muse_apps"
 #define NVS_FORGET "forget"
 
-static void forget_mark(bool on) {
+// false: the mark wasn't set (or cleared) and committed; *no_room (if not NULL) then says NVS had no room for it.
+static bool forget_mark(bool on, bool *no_room) {
     nvs_handle_t h;
-    if (nvs_open(NVS_SPACE, NVS_READWRITE, &h) != ESP_OK) {
-        ESP_LOGW(TAG, "couldn't %s the unpairing's wipe in NVS", on ? "record" : "clear");
-        return;
+    esp_err_t err = nvs_open(NVS_SPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = on ? nvs_set_u8(h, NVS_FORGET, 1) : nvs_erase_key(h, NVS_FORGET);
+        if (err == ESP_ERR_NVS_NOT_FOUND && !on) err = ESP_OK;   // already cleared
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
     }
-    if (on) {
-        nvs_set_u8(h, NVS_FORGET, 1);
-    } else {
-        nvs_erase_key(h, NVS_FORGET);
-    }
-    nvs_commit(h);
-    nvs_close(h);
+    if (err != ESP_OK) ESP_LOGW(TAG, "couldn't %s the unpairing's wipe in NVS (%d)", on ? "record" : "clear", err);
+    if (no_room) *no_room = err == ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+    return err == ESP_OK;
 }
 
+// Only NVS saying there's no mark (no namespace, no key) means none: a mark it couldn't read is a wipe owed, so the
+// last owner's apps and files are never shown for a read that failed.
 static bool forget_marked(void) {
     nvs_handle_t h;
     uint8_t v = 0;
@@ -186,10 +188,11 @@ static bool forget_marked(void) {
     while ((err = nvs_open(NVS_SPACE, NVS_READONLY, &h)) == ESP_ERR_NVS_NOT_INITIALIZED) {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    if (err != ESP_OK) return false;   // never marked
-    bool marked = nvs_get_u8(h, NVS_FORGET, &v) == ESP_OK && v;
+    if (err == ESP_ERR_NVS_NOT_FOUND) return false;   // never marked
+    if (err != ESP_OK) return true;
+    err = nvs_get_u8(h, NVS_FORGET, &v);
     nvs_close(h);
-    return marked;
+    return err != ESP_ERR_NVS_NOT_FOUND && (err != ESP_OK || v);
 }
 
 // A partition that's there but didn't mount: whatever it holds is still there.
@@ -211,7 +214,8 @@ static bool forget_if_asked(void) {
         ESP_LOGW(TAG, "unpaired: not everything could be removed yet; trying again at the next start");
         return true;
     }
-    forget_mark(false);
+    bool cleared = forget_mark(false, NULL);
+    if (!cleared) return true;   // still marked: no new app or file until a start clears it
     atomic_store(&s_unwiped, false);
     ESP_LOGI(TAG, "unpaired: every app and file removed");
     return true;
@@ -695,11 +699,12 @@ bool muse_apps_store_file_list(const muse_apps_origin_t *o) {
     return post(&r);
 }
 
-void muse_apps_store_forget_all(void) {
+bool muse_apps_store_forget_all(bool *no_room) {
     atomic_fetch_add(&s_epoch, 1);
     atomic_store(&s_unwiped, true);
-    forget_mark(true);   // before anything: kept across a restart until the wipe is done
+    bool marked = forget_mark(true, no_room);   // before anything: kept across a restart until the wipe is done
     atomic_store(&s_forget, true);
     st_req_t r = {.kind = ST_FORGET};
     if (s_q) xQueueSend(s_q, &r, 0);  // full: the flag is seen after the request in hand
+    return marked;
 }

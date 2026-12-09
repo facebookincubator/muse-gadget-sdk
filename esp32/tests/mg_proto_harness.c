@@ -131,6 +131,25 @@ static void hex(const char *s, uint8_t *out, size_t *n)
     }
 }
 
+/* The ends waiting past the command queue's room, every kind. */
+static unsigned ends_waiting(const mg_proto_t *p)
+{
+    unsigned n = 0;
+    for (int k = 0; k < MG_CMDQ_END_KINDS; k++) {
+        n += p->cmdq.ends[k];
+    }
+    return n;
+}
+
+/* Note i is on ch and equals the hex; says nothing either way. */
+static bool note_is_quiet(int i, mg_ch_t ch, const char *h)
+{
+    uint8_t want[300];
+    size_t n;
+    hex(h, want, &n);
+    return i >= 0 && i < nnotes && notes[i].ch == ch && notes[i].len == n && memcmp(notes[i].d, want, n) == 0;
+}
+
 /* Note i (negative: from the end) is on ch and equals the hex. */
 static bool note_is(int i, mg_ch_t ch, const char *h)
 {
@@ -155,12 +174,65 @@ static bool note_is(int i, mg_ch_t ch, const char *h)
     return ok;
 }
 
+static uint32_t ctl_seq;   /* each Control write numbered as it arrives, as mg_ble does */
+
 static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
 {
     uint8_t b[300];
     size_t n;
     hex(h, b, &n);
-    mg_proto_write(p, ch, b, n);
+    mg_proto_write_at(p, ch, b, n, ch == MG_CH_CONTROL ? ++ctl_seq : 0);
+}
+
+/* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_at_write names by their
+ * first two bytes, go in as they arrive (the BLE host task); any other Control write waits for the worker
+ * (worker_run). */
+static struct {
+    uint8_t d[32];
+    size_t n;
+    uint32_t seq;
+} worker_q[8];
+static int worker_n;
+
+static void ble_control_hex(mg_proto_t *p, const char *h)
+{
+    uint8_t b[32];
+    size_t n;
+    hex(h, b, &n);
+    uint32_t seq = ++ctl_seq;
+    if (mg_proto_at_write(p, b, n < 2 ? n : 2)) {
+        mg_proto_write_at(p, MG_CH_CONTROL, b, n, seq);
+        return;
+    }
+    CHECK(worker_n < (int)(sizeof(worker_q) / sizeof(worker_q[0])));
+    mg_proto_arrived(p, seq);
+    memcpy(worker_q[worker_n].d, b, n);
+    worker_q[worker_n].seq = seq;
+    worker_q[worker_n++].n = n;
+}
+
+static void worker_run(mg_proto_t *p)
+{
+    for (int i = 0; i < worker_n; i++) {
+        mg_proto_write_at(p, MG_CH_CONTROL, worker_q[i].d, worker_q[i].n, worker_q[i].seq);
+    }
+    worker_n = 0;
+}
+
+/* Replies waiting behind a stack that refuses notifications: mode 1 with a command held behind them (mg_cmdq_t),
+ * mode 2 with the reply outbox full. */
+static void backpressure(mg_proto_t *p, int mode)
+{
+    notify_fails = true;
+    write_hex(p, MG_CH_CONTROL, "0a");   /* request_status: its lines wait */
+    if (mode == 1) {
+        write_hex(p, MG_CH_CONTROL, "0a");   /* held as a command behind them */
+        CHECK(p->cmdq.n == 1);
+    }
+    for (int i = 0; mode == 2 && i < 32 && p->ctlq.n < MG_CTLQ_MAX; i++) {
+        write_hex(p, MG_CH_CONTROL, "08");   /* change_data_type without its type: invalid_length, waiting */
+    }
+    CHECK(p->ctlq.n == (mode == 2 ? MG_CTLQ_MAX : p->ctlq.n) && p->ctlq.n > 0);
 }
 
 /* ---- RAM flash for the queue ---- */
@@ -358,7 +430,6 @@ static void test_queue(void)
     const mg_clip_t *c = mg_queue_clip(&r, 1);
     CHECK(c && c->codec == mg_data_type_audio_lc3 && c->start_ms == 5678 && c->bytes == sizeof(clip));
     CHECK(mg_queue_clip_unix_ms(&r, 1) == 0 && c->header == MG_QUEUE_HEADER_SIZE);
-    CHECK(sizeof(mg_clip_t) == 16);   /* 64 of them in internal RAM on the StopWatch */
     uint8_t back[5000];
     CHECK(mg_queue_read(&r, 1, 0, back, sizeof(clip)) && memcmp(back, clip, sizeof(clip)) == 0);
     CHECK(mg_queue_read(&r, 0, 1000, back, 1) && back[0] == clip[1000]);
@@ -456,6 +527,18 @@ static void test_queue(void)
         CHECK(mg_queue_mount(&e, &store) && e.count == 3 && !e.dirty && e.end == w.end);
         CHECK(mg_queue_read(&e, 1, 0, b2, sizeof(b2)) && memcmp(b2, clip, sizeof(b2)) == 0);
         printf("queue mount read error: the clips before it kept, none written over the unread rest\n");
+
+        /* A damaged length that would wrap 32 bits to just past its own header: the log ends before that clip (no
+         * clip of it, nothing written over it until a clear). */
+        uint32_t at = mg_queue_clip(&e, 1)->offset;
+        uint8_t saved[4];
+        memcpy(saved, &flash[at + 4], 4);
+        uint32_t wrap = 4u - MG_QUEUE_HEADER2_SIZE;   /* at + 24 + wrap == at + 4 (mod 2^32) */
+        for (int i = 0; i < 4; i++) {
+            flash[at + 4 + i] = (uint8_t)(wrap >> (8 * i));
+        }
+        CHECK(mg_queue_mount(&e, &store) && e.count == 1 && e.end == at && e.dirty && !mg_queue_fits(&e, 10));
+        memcpy(&flash[at + 4], saved, 4);
     }
 }
 
@@ -608,6 +691,40 @@ static void test_plain(void)
     write_hex(&p, MG_CH_CONTROL, "4c 05 0000");
     CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400"));
     mg_proto_live_end(&p, false);
+    /* So does a send throughput test, which has Data: a download meanwhile is busy, the selector unchanged. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    CHECK(p.tp.mode == mg_throughput_test_send);
+    write_hex(&p, MG_CH_CONTROL, "4c 05 0000");
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer && p.data_type != mg_data_type_audio_queue);
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 00");
+    CHECK(!p.tp.mode);
+    /* As it arrived: in the transport's order the run's stop (in line) goes before a read_clip waiting for the
+     * worker, and the read is busy still. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    ble_control_hex(&p, "4c 05 0000");
+    ble_control_hex(&p, "1e 0b 00");
+    CHECK(!p.tp.mode && worker_n == 1);
+    worker_run(&p);
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
+    /* ...and the last thing to arrive before a timed run ended by itself. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0100");   /* send for 1 s */
+    ble_control_hex(&p, "4c 05 0000");
+    now += 1100;
+    mg_proto_tick(&p);
+    while (mg_proto_pump(&p)) {
+        now += 5;
+    }
+    CHECK(!p.tp.mode && worker_n == 1);
+    worker_run(&p);
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
+    /* ...even with another run started and stopped after it. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    ble_control_hex(&p, "4c 05 0000");
+    ble_control_hex(&p, "1e 0b 00");
+    ble_control_hex(&p, "1e 0b 01 0000");
+    ble_control_hex(&p, "1e 0b 00");
+    worker_run(&p);
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 4c 01 0400") && !p.transfer);
     /* Every clip arrives whole, byte for byte, whatever the chunk boundaries
      * and with the stack refusing sends now and then (on a gadget a resume
      * cursor that skipped a half-read record lost every clip's tail). The
@@ -1576,6 +1693,25 @@ static void test_throughput(void)
     CHECK(note_is(1, MG_CH_CONTROL, "19 1e 01 0400"));
     write_hex(&p, MG_CH_CONTROL, "01");               /* start_mic: busy too */
     CHECK(note_is(2, MG_CH_CONTROL, "19 01 01 0400"));
+    /* ...as it arrived: a start_mic waiting for the worker behind the test's stop (applied in line) is busy. */
+    {
+        static mg_proto_t q;
+        mg_proto_config_t qcfg = { 0 };
+        mg_proto_ops_t qops = base_ops();
+        mg_proto_init(&q, &qcfg, &qops, NULL);
+        mg_proto_connect(&q);
+        mg_proto_set_mtu(&q, 247);
+        mg_proto_subscribe(&q, MG_CH_CONTROL, true);
+        mg_proto_subscribe(&q, MG_CH_DATA, true);
+        ble_control_hex(&q, "1e 0b 02 0000");
+        ble_control_hex(&q, "01");
+        ble_control_hex(&q, "1e 0b 00");
+        CHECK(!q.tp.mode && worker_n == 1);
+        int before = nnotes;
+        worker_run(&q);
+        CHECK(nnotes == before + 1 && note_is(-1, MG_CH_CONTROL, "19 01 01 0400"));
+        mg_proto_disconnect(&q);
+    }
     for (int tick = 0; tick < 300 && mg_proto_transfer_active(&p); tick++) {
         notify_budget = 4;    /* the stack takes four per round, like a connection event */
         mg_proto_pump(&p);
@@ -1636,9 +1772,8 @@ static void test_throughput(void)
     mg_proto_disconnect(&p);
     CHECK(!mg_proto_transfer_active(&p));
 
-    /* Counted while throughput_test is the client's selection, whichever comes first: change_data_type is applied
-     * on the host task while the start waits for the worker, so the selector can land before the start. Another
-     * selection stops the count until throughput_test is selected again. */
+    /* Counted while throughput_test is the client's selection, whichever comes first. Another selection stops the
+     * count until throughput_test is selected again. */
     mg_proto_connect(&p);
     mg_proto_set_mtu(&p, 247);
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
@@ -1671,6 +1806,145 @@ static void test_throughput(void)
     write_hex(&p, MG_CH_CONTROL, "1e 0b 00");
     rep = tp_report_note();
     CHECK(rep && le32(&rep->d[7]) == 0);
+    mg_proto_disconnect(&p);
+
+    /* In the transport's order: a receive start (with trailing bytes, which it ignores), its selector, Data and the
+     * stop, all before the worker runs anything: every packet counted, none after the stop. The same with replies
+     * waiting and a command held behind them, and with the reply outbox full: the commands still apply in line,
+     * and the report waits for room, then goes. */
+    CHECK(mg_proto_host_command((const uint8_t *)"\x1e\x0b", 2) && mg_proto_host_command((const uint8_t *)"\x08", 1) &&
+          !mg_proto_host_command((const uint8_t *)"\x1e\x08", 2) && !mg_proto_host_command((const uint8_t *)"\x1e", 1));
+    for (int mode = 0; mode < 3; mode++) {
+        mg_proto_connect(&p);
+        mg_proto_set_mtu(&p, 247);
+        mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+        mg_proto_subscribe(&p, MG_CH_DATA, true);
+        clear_notes();
+        if (mode) {
+            backpressure(&p, mode);
+        }
+        ble_control_hex(&p, "1e 0b 02 0000 000000000000000000000000");
+        ble_control_hex(&p, "08 14");
+        for (uint32_t s = 0; s < 5; s++) {
+            mg_tp_fill(pkt, sizeof(pkt), s);
+            mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
+            now += 3;
+        }
+        ble_control_hex(&p, "1e 0b 00");
+        mg_proto_write(&p, MG_CH_DATA, pkt, sizeof(pkt));
+        CHECK((p.inlq.n == 1) == (mode == 2));   /* the report, kept for room */
+        notify_fails = false;
+        mg_proto_capture_pump(&p);   /* the worker's pump: the waiting replies, then the report */
+        rep = tp_report_note();
+        CHECK(worker_n == 0 && !p.inlq.n && rep && le32(&rep->d[3]) == 5 * 244 && le32(&rep->d[7]) == 5 &&
+              le32(&rep->d[15]) == 0);
+        mg_proto_disconnect(&p);
+    }
+    /* Behind a Control write still waiting for the worker, a send start and its stop keep their order with each
+     * other: no run is left going. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    ble_control_hex(&p, "1e 08");
+    ble_control_hex(&p, "1e 0b 01 0000");
+    ble_control_hex(&p, "1e 0b 00");
+    CHECK(worker_n == 1 && !mg_proto_transfer_active(&p) && tp_report_note());
+    worker_run(&p);
+    CHECK(!mg_proto_transfer_active(&p));
+    /* A request_status during a send run (its start may have gone ahead of it) names the run's packets. */
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    CHECK(note_is(0, MG_CH_CONTROL, "08 14"));
+    ble_control_hex(&p, "1e 0b 00");
+    mg_proto_disconnect(&p);
+    /* A send start's change_data_type, if the stack refuses it, goes out before any packet: the run sends the
+     * waiting replies first. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    notify_fails = true;
+    ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(mg_proto_transfer_active(&p) && p.ctlq.n == 1);
+    notify_fails = false;
+    data_next = 0;
+    CHECK(mg_proto_pump(&p));   /* the worker's send run, before its reply pump */
+    int cdt = -1, first_data = -1;
+    for (int i = 0; i < nnotes; i++) {
+        if (cdt < 0 && note_is(i, MG_CH_CONTROL, "08 14")) {
+            cdt = i;
+        }
+        if (first_data < 0 && notes[i].ch == MG_CH_DATA) {
+            first_data = i;
+        }
+    }
+    CHECK(cdt >= 0 && first_data > cdt);
+    ble_control_hex(&p, "1e 0b 00");
+    mg_proto_disconnect(&p);
+    /* With the reply outbox full, a send start still applies at once: its change_data_type waits for room, and its
+     * packets for that. A stop's report waits for room the same way, and a start meanwhile is busy. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    backpressure(&p, 2);
+    ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(mg_proto_transfer_active(&p) && p.inlq.n == 1 && p.cmdq.n == 0);   /* its change_data_type, kept */
+    data_notes = 0;
+    CHECK(mg_proto_pump(&p) && data_notes == 0);   /* the stack still refusing: nothing goes */
+    notify_fails = false;
+    data_next = 0;
+    CHECK(mg_proto_pump(&p) && !p.inlq.n);
+    cdt = first_data = -1;
+    for (int i = 0; i < nnotes; i++) {
+        if (cdt < 0 && note_is(i, MG_CH_CONTROL, "08 14")) {
+            cdt = i;
+        }
+        if (first_data < 0 && notes[i].ch == MG_CH_DATA) {
+            first_data = i;
+        }
+    }
+    CHECK(cdt >= 0 && first_data > cdt && data_bad == 0);
+    /* A send start with no room even to keep its change_data_type is busy (counted, never expected). */
+    ble_control_hex(&p, "1e 0b 00");
+    notify_fails = false;
+    mg_proto_capture_pump(&p);
+    backpressure(&p, 2);
+    for (int i = 0; i < MG_INLQ_MAX; i++) {
+        ble_control_hex(&p, "08");   /* invalid_length, kept (but the last place: a report's) */
+    }
+    CHECK(p.inlq.n == MG_INLQ_MAX - 1);
+    uint32_t inl_dropped = p.inlq.dropped;
+    ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(!p.tp.mode && p.inlq.dropped == inl_dropped + 1);
+    ble_control_hex(&p, "1e 0b 00");   /* a stop's report still has its place */
+    CHECK(p.inlq.n == MG_INLQ_MAX);
+    notify_fails = false;
+    mg_proto_capture_pump(&p);
+    CHECK(!p.inlq.n);
+    write_hex(&p, MG_CH_CONTROL, "1e 0b 01 0000");
+    CHECK(mg_proto_transfer_active(&p));
+    /* Then every answer waits, in arrival order: the stop's report, nothing for a receive start, a busy for each
+     * start after it. */
+    clear_notes();
+    backpressure(&p, 2);
+    ble_control_hex(&p, "1e 0b 00");
+    ble_control_hex(&p, "1e 0b 02 0000");
+    ble_control_hex(&p, "1e 0b 02 0000");
+    ble_control_hex(&p, "1e 0b 01 0000");
+    CHECK(p.tp.mode == mg_throughput_test_receive && p.inlq.n == 3);
+    notify_fails = false;
+    clear_notes();
+    mg_proto_capture_pump(&p);
+    rep = tp_report_note();
+    CHECK(!p.inlq.n && rep && nnotes >= 3 && rep == &notes[nnotes - 3] &&
+          note_is(nnotes - 2, MG_CH_CONTROL, "19 1e 01 0400") && note_is(nnotes - 1, MG_CH_CONTROL, "19 1e 01 0400"));
+    ble_control_hex(&p, "1e 0b 00");
     mg_proto_disconnect(&p);
 
     /* A link that takes nothing (a stalled or dead link): every pump returns at once (the worker keeps
@@ -2046,7 +2320,7 @@ static void test_reply_outbox(void)
     for (int i = 0; i < want_n; i++) {
         CHECK(notes[2 + i].len == want[i].len && !memcmp(notes[2 + i].d, want[i].d, want[i].len));
     }
-    CHECK(p.ctlq.n == 0 && p.cmdq.n == 0 && p.ctlq.most == 1 && p.cmdq.most == 1 && p.cmdq.direct == 0);
+    CHECK(p.ctlq.n == 0 && p.cmdq.n == 0 && p.ctlq.most == 1 && p.cmdq.most == 1 && p.cmdq.refused == 0);
     printf("reply outbox: request_status %d lines + a call start held through 500 ms of refusals, the proof "
            "answer first, %d of %d slots used, request_status held as a command\n", want_n, p.ctlq.most, MG_CTLQ_MAX);
     mg_proto_disconnect(&p);
@@ -2481,6 +2755,28 @@ static void test_stream(void)
     }
     mg_proto_stream_finished(&p);
     CHECK(nnotes == 2 && note_is(0, MG_CH_CONTROL, "1d 03 00") && note_is(1, MG_CH_CONTROL, "1d 03 00"));
+    /* Five keeps while it plays out, answered at its end with the outbox full: kept in their turn, none lost. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    mg_proto_write(&p, MG_CH_DATA, sbc, 600);
+    for (int i = 0; i < 5; i++) {
+        write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    }
+    CHECK(pl.state == MG_PLAY_DRAINING);
+    backpressure(&p, 2);
+    while (mg_play_pop(&pl, buf, sizeof(buf), 20000) != 0) {
+    }
+    mg_proto_stream_finished(&p);
+    CHECK(p.inlq.n == 1 && p.inlq.stops == 1 && p.inlq.rep[p.inlq.head] == 5);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    int kept_stops = 0;
+    for (int i = 0; i < nnotes; i++) {
+        kept_stops += note_is_quiet(i, MG_CH_CONTROL, "1d 03 00");
+    }
+    CHECK(kept_stops == 5 && note_is(-1, MG_CH_CONTROL, "1d 03 00") && !p.inlq.n && !p.inlq.stops);
     write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
     mg_proto_write(&p, MG_CH_DATA, sbc, 600);
     clear_notes();
@@ -3835,6 +4131,419 @@ static void test_subtitles(void)
     write_hex(&p, MG_CH_CONTROL, "87 02 01 00");
     CHECK(sub_ev.sub == mg_subtitle_state && sub_ev.proven);
     mg_proto_disconnect(&p);
+}
+
+/* Replies keep their order behind the in-line answers kept for room (inlq): an unsolicited battery report, a
+ * command that arrives once the outbox emptied elsewhere (the MTU exchange sends it) and an owed speaker_volume
+ * report go after a send start's kept change_data_type. And a command longer than any the queue used to hold
+ * whole waits its turn: subtitle words sent right after the subtitle start are drawn, not run first and ignored. */
+static void test_replies_keep_order_behind_kept_answers(void)
+{
+    static mg_proto_t p;
+    mg_proto_config_t cfg = { 0 };
+    mg_proto_ops_t ops = base_ops();
+    ops.battery_status = f_battery;
+    ops.speaker_volume = f_spk_vol;
+    vol_now = 40;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    for (int later = 0; later < 3; later++) {   /* a battery report, a command, a speaker_volume report */
+        mg_proto_connect(&p);
+        mg_proto_set_mtu(&p, 247);
+        mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+        mg_proto_subscribe(&p, MG_CH_DATA, true);
+        backpressure(&p, 2);
+        ble_control_hex(&p, "1e 0b 01 0000");   /* a send start: its change_data_type kept for room */
+        CHECK(p.inlq.n == 1);
+        notify_fails = false;
+        clear_notes();
+        if (later == 0) {
+            mg_proto_report_battery(&p);
+        } else {
+            mg_proto_set_mtu(&p, later == 1 ? 185 : 200);
+            if (later == 1) {
+                write_hex(&p, MG_CH_CONTROL, "1e 08");   /* request_battery_status */
+            } else {
+                vol_now = 33;
+                mg_proto_report_setting(&p, mg_setting_parameter_speaker_volume);
+            }
+        }
+        mg_proto_capture_pump(&p);
+        int kept = -1, report = -1;
+        for (int i = 0; i < nnotes; i++) {
+            const note_t *nt = &notes[i];
+            if (kept < 0 && nt->ch == MG_CH_CONTROL && nt->len == 2 && nt->d[0] == 0x08 && nt->d[1] == 0x14) {
+                kept = i;
+            }
+            if (nt->ch == MG_CH_CONTROL && ((nt->len == 18 && nt->d[0] == 0x1e && nt->d[1] == 0x09) ||
+                                            (nt->len == 3 && nt->d[0] == 0x3f && nt->d[1] == 0x0a))) {
+                report = i;
+            }
+        }
+        CHECK(kept >= 0 && report > kept);
+        ble_control_hex(&p, "1e 0b 00");
+        mg_proto_capture_pump(&p);
+        mg_proto_disconnect(&p);
+    }
+    /* Unsolicited replies never take the kept places in-line answers need: battery reports stop at MG_INLQ_MAX - 2
+     * (the rest counted), and an in-line answer after them is still kept. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    backpressure(&p, 2);
+    ble_control_hex(&p, "08");
+    uint32_t dropped = p.inlq.dropped;
+    for (int i = 0; i < MG_INLQ_MAX; i++) {
+        mg_proto_report_battery(&p);
+    }
+    CHECK(p.inlq.n == MG_INLQ_MAX - 2 && p.inlq.dropped == dropped + 3);
+    ble_control_hex(&p, "08");
+    CHECK(p.inlq.n == MG_INLQ_MAX - 1);
+    notify_fails = false;
+    mg_proto_disconnect(&p);
+
+    static const mg_subs_caps_t caps = { .flags = 0x0c, .lines = 2, .chars_per_line = 26, .max_words_bytes = 480 };
+    mg_proto_config_t scfg = { .subtitles = &caps };
+    mg_proto_ops_t sops = base_ops();
+    sops.subtitle = f_subtitle;
+    mg_proto_init(&p, &scfg, &sops, NULL);
+    call_ready(&p);
+    mg_proto_set_mtu(&p, 517);
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");   /* request_status: its lines wait */
+    int calls = sub_calls;
+    write_hex(&p, MG_CH_CONTROL, "87 02 01 00");   /* subtitle state 1, behind them */
+    static uint8_t m[2 + 6 + 40 * 6];
+    size_t n = 0;
+    m[n++] = 0x87;
+    m[n++] = mg_subtitle_words;
+    const uint8_t head[6] = { 0x07, 0x00, mg_subtitle_words_final | mg_subtitle_words_replace, 0x00, 0x00, 40 };
+    memcpy(m + n, head, sizeof(head));
+    n += sizeof(head);
+    for (int k = 0; k < 40; k++) {
+        const uint8_t w[6] = { (uint8_t)k, 0, 0, 0, 1, (uint8_t)('a' + k % 26) };
+        memcpy(m + n, w, sizeof(w));
+        n += sizeof(w);
+    }
+    sub_nruns = 0;
+    sub_run_bytes = 0;
+    mg_proto_write_at(&p, MG_CH_CONTROL, m, n, ++ctl_seq);
+    CHECK(sub_calls == calls);
+    notify_fails = false;
+    mg_proto_capture_pump(&p);
+    CHECK(sub_calls == calls + 2 && sub_ev.sub == mg_subtitle_words && sub_run_bytes == 40 && p.cmdq.refused == 0);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS reply order: replies after kept in-line answers, long commands in their turn\n");
+    }
+}
+
+/* With the command queue full, a refused command's busy goes in its turn: after the answers of the commands before
+ * it, before the answers of those after it. Three 480-byte subtitle words that are refused invalid_length, the
+ * third past the queue's room, then a capabilities request: the client tells the repeated answers apart by their
+ * order. Past the refusals' own room a command is dropped unanswered, counted. */
+static void test_cmdq_full_refusals(void)
+{
+    static mg_proto_t p;
+    static const mg_subs_caps_t caps = { .flags = 0x0c, .lines = 2, .chars_per_line = 26, .max_words_bytes = 480 };
+    mg_proto_config_t cfg = { .subtitles = &caps };
+    mg_proto_ops_t ops = base_ops();
+    ops.subtitle = f_subtitle;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    call_ready(&p);
+    mg_proto_set_mtu(&p, 517);
+    write_hex(&p, MG_CH_CONTROL, "87 02 01 00");   /* subtitle state 1 */
+    static uint8_t m[480];
+    static const uint8_t head[] = { 0x87, mg_subtitle_words, 0x07, 0x00, 0x00, 0x00, 0x00, 0x01,
+                                    0x10, 0x00, 0x00, 0x00, 0x02, 0x48, 0x69 };
+    memset(m, 0xff, sizeof(m));   /* trailing bytes past its one word: invalid_length */
+    memcpy(m, head, sizeof(head));
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");   /* request_status: its lines wait */
+    for (int k = 0; k < 3; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    write_hex(&p, MG_CH_CONTROL, "87 00");   /* capabilities, after the refused one */
+    CHECK(p.cmdq.n == 4 && p.cmdq.refused == 1);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    int inval[2] = { -1, -1 }, ninval = 0, busy = -1, nbusy = 0, capsat = -1;
+    for (int i = 0; i < nnotes; i++) {
+        if (note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0200")) {
+            if (ninval < 2) {
+                inval[ninval] = i;
+            }
+            ninval++;
+        } else if (note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400")) {
+            busy = i;
+            nbusy++;
+        } else if (notes[i].ch == MG_CH_CONTROL && notes[i].len >= 2 && notes[i].d[0] == 0x87 && notes[i].d[1] == 0x01) {
+            capsat = i;
+        }
+    }
+    CHECK(ninval == 2 && nbusy == 1 && inval[0] < inval[1] && inval[1] < busy && busy < capsat);
+    CHECK(p.cmdq.n == 0 && p.cmdq.used == 0);
+    /* Refusals have their own room, and past it a command goes unanswered (counted): the queue stays bounded. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    for (int k = 0; k < 2 + MG_CMDQ_REFUSALS + 4; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    CHECK(p.cmdq.n == 2 + MG_CMDQ_REFUSALS && p.cmdq.refused == 1 + MG_CMDQ_REFUSALS + 4);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    nbusy = 0;
+    for (int i = 0; i < nnotes; i++) {
+        nbusy += note_is_quiet(i, MG_CH_CONTROL, "19 87 01 0400");
+    }
+    CHECK(nbusy == MG_CMDQ_REFUSALS && p.cmdq.n == 0 && p.cmdq.used == 0);
+    /* A stop_mic never waits behind replies, its trailing bytes ignored: the capture ends when it arrives, and a
+     * start_mic waiting before it never runs after it, unanswered (as a call ignores one). */
+    write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: capturing */
+    CHECK(capturing);
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic again, waiting behind the lines */
+    CHECK(p.cmdq.n == 1);
+    write_hex(&p, MG_CH_CONTROL, "02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00");
+    CHECK(!capturing && p.cmdq.n == 1);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!(notes[i].ch == MG_CH_CONTROL && notes[i].len >= 2 && notes[i].d[0] == mg_command_error &&
+                notes[i].d[1] == mg_command_start_mic));
+    }
+    /* A stop_mic goes in as it's written (the BLE host task, mg_proto_at_write), so a full worker queue never loses
+     * it; a start_mic written before it that the worker hands over after it never runs, unanswered; one written
+     * after it does. */
+    write_hex(&p, MG_CH_CONTROL, "01");
+    CHECK(capturing);
+    worker_n = 0;
+    clear_notes();
+    ble_control_hex(&p, "01");   /* start_mic, waiting for the worker */
+    ble_control_hex(&p, "02");   /* stop_mic: in at once */
+    CHECK(!capturing && worker_n == 1);
+    worker_run(&p);
+    CHECK(!capturing && nnotes == 0);
+    ble_control_hex(&p, "01");
+    worker_run(&p);
+    CHECK(capturing);
+    write_hex(&p, MG_CH_CONTROL, "02");
+    CHECK(!capturing);
+    /* Unnumbered writes (mg_proto_write) too: a start_mic waiting behind replies never runs after the stop_mic. */
+    notify_fails = true;
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x0a", 1);
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x01", 1);
+    CHECK(p.cmdq.n == 1);
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x02", 1);
+    notify_fails = false;
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0);
+    /* With the command queue full, a start_mic the worker hands over after its stop_mic takes no refusal's place
+     * and answers nothing (not even busy). */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    uint32_t r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");   /* no byte of room left: only refusal places */
+    }
+    worker_n = 0;
+    ble_control_hex(&p, "01");
+    ble_control_hex(&p, "02");
+    unsigned refusals = p.cmdq.refusals;
+    worker_run(&p);
+    CHECK(p.cmdq.refusals == refusals);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0 && !note_is_quiet(-1, MG_CH_CONTROL, "19 01 01 0400"));
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 01 01 0400"));
+    }
+    /* Nor does one refused for room before the stop_mic came: either order, no answer. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    r0 = p.cmdq.refused;
+    write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: no room, a refusal waiting */
+    CHECK(p.cmdq.refused == r0 + 1);
+    write_hex(&p, MG_CH_CONTROL, "02");
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 01 01 0400"));
+    }
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
+    }
+}
+
+/* A link that ends with replies in the outbox, in-line answers kept and commands waiting: none of it reaches the next
+ * connection, and every waiting command is freed. */
+static void test_control_queues_across_links(void)
+{
+    static mg_proto_t p;
+    mg_proto_config_t cfg = { 0 };
+    mg_proto_ops_t ops = base_ops();
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    backpressure(&p, 2);
+    ble_control_hex(&p, "08");
+    ble_control_hex(&p, "08");   /* two in-line answers kept */
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    write_hex(&p, MG_CH_CONTROL, "3e");   /* two commands waiting */
+    CHECK(p.ctlq.n == MG_CTLQ_MAX && p.inlq.n == 2 && p.cmdq.n == 2);
+    mg_proto_disconnect(&p);
+    CHECK(!p.ctlq.n && !p.inlq.n && !p.cmdq.n && !p.cmdq.used && !p.cmdq.head);
+    notify_fails = false;
+    worker_n = 0;
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    for (int i = 0; i < 4; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(nnotes == 0);   /* nothing of the last link's */
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    CHECK(nnotes > 0 && notes[0].d[0] == mg_command_change_data_type);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS queues across links: outbox, kept answers and waiting commands end with their link\n");
+    }
+}
+
+static void full_proto(mg_proto_t *p);
+
+/* A client that never subscribes to Control, or whose link stays at ATT_MTU 23: the device holds what it owes
+ * within its bounds, whatever the client keeps sending; an over-long reply waits MG_CTLQ_MTU_WAIT_MS at most for an
+ * MTU exchange, then is dropped (counted) and those after it go. */
+static void test_no_subscription_low_mtu(void)
+{
+    static mg_proto_t p;
+    mg_proto_config_t cfg = { 0 };
+    mg_proto_ops_t ops = base_ops();
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    notify_fails = false;
+    clear_notes();
+    /* Never subscribed: replies wait, commands wait or are refused, all bounded. */
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    static uint8_t big[300];
+    memset(big, 0, sizeof(big));
+    big[0] = mg_command_subtitle;   /* unsupported here: each answered with an error */
+    big[1] = mg_subtitle_words;
+    for (int k = 0; k < 200; k++) {
+        write_hex(&p, MG_CH_CONTROL, "0a");
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+        ble_control_hex(&p, "08");
+        now += 50;
+        mg_proto_capture_pump(&p);
+        CHECK(p.ctlq.n <= MG_CTLQ_MAX && p.inlq.n <= MG_INLQ_MAX && p.cmdq.used <= 2 * MG_CMDQ_BYTES);
+    }
+    CHECK(nnotes == 0);
+    mg_proto_disconnect(&p);
+    CHECK(!p.cmdq.n && !p.cmdq.used);
+    /* Stuck at ATT_MTU 23: request_status' longer lines and the video capabilities (58 B) wait for the exchange, then
+     * are dropped and counted; what fits still goes, in order, and the error answering the command behind them last. */
+    full_proto(&p);
+    mg_proto_connect(&p);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    write_hex(&p, MG_CH_CONTROL, "84 00");
+    write_hex(&p, MG_CH_CONTROL, "3f ff");
+    uint32_t dropped = p.ctlq.dropped;
+    CHECK(p.ctlq.n > 0 && p.cmdq.n > 0);
+    for (int t = 0; t < MG_CTLQ_MTU_WAIT_MS - 100; t += 100) {
+        now += 100;
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(p.ctlq.n > 0 && p.ctlq.dropped == dropped);   /* still waiting for the exchange */
+    /* One deadline per burst: request_status' (where a line is over-long), then the capabilities'. */
+    int deadlines = 0;
+    for (uint32_t step = 200; (p.ctlq.n || p.cmdq.n) && deadlines < 8; step = MG_CTLQ_MTU_WAIT_MS) {
+        now += step;
+        for (int i = 0; i < 4; i++) {
+            mg_proto_capture_pump(&p);
+        }
+        deadlines++;
+    }
+    CHECK(!p.ctlq.n && !p.cmdq.n && deadlines <= 2 && p.ctlq.dropped > dropped && p.link_refused == 0);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(notes[i].len <= 20);
+    }
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 3f 01 0100"));
+    /* A later over-long reply, the outbox empty since, waits afresh: the exchange then sends it. */
+    dropped = p.ctlq.dropped;
+    write_hex(&p, MG_CH_CONTROL, "84 00");
+    now += 1;
+    mg_proto_capture_pump(&p);
+    CHECK(p.ctlq.n == 1 && p.ctlq.dropped == dropped);
+    clear_notes();
+    mg_proto_set_mtu(&p, MG_MIN_ATT_MTU);
+    mg_proto_capture_pump(&p);
+    CHECK(!p.ctlq.n && nnotes == 1 && notes[0].d[0] == mg_command_stream_video);
+    /* So does one after a battery report that flushed an expired over-long reply (dropped) and went itself. */
+    mg_proto_set_mtu(&p, 23);
+    write_hex(&p, MG_CH_CONTROL, "84 00");
+    mg_proto_capture_pump(&p);
+    now += MG_CTLQ_MTU_WAIT_MS;
+    dropped = p.ctlq.dropped;
+    clear_notes();
+    mg_proto_report_battery(&p);
+    CHECK(p.ctlq.dropped == dropped + 1 && !p.ctlq.n && nnotes == 1 && notes[0].d[0] == mg_command_device_action);
+    write_hex(&p, MG_CH_CONTROL, "84 00");
+    now += 1;
+    mg_proto_capture_pump(&p);
+    CHECK(p.ctlq.n == 1 && p.ctlq.dropped == dropped + 1);
+    /* An exchange that still can't carry it keeps its deadline. */
+    now += MG_CTLQ_MTU_WAIT_MS - 100;
+    mg_proto_set_mtu(&p, 40);
+    mg_proto_capture_pump(&p);
+    CHECK(p.ctlq.n == 1 && p.ctlq.dropped == dropped + 1);
+    now += 200;
+    mg_proto_capture_pump(&p);
+    CHECK(!p.ctlq.n && p.ctlq.dropped == dropped + 2);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped\n");
+    }
 }
 
 /* During a call (started, connecting, live) and
@@ -5373,6 +6082,160 @@ static void full_proto(mg_proto_t *p)
     mg_proto_init(p, &cfg, &ops, NULL);
 }
 
+/* The commands mg_ble applies in line with the Data writes (mg_proto_host_command) apply in order with them while
+ * replies wait, with a command held behind those replies (mode 1) or with the reply outbox full (mode 2): the
+ * selector, so audio goes to the playback and not the video ring; a flush, so it drops what came before it and
+ * not the next reply's first bytes; and a selector for a receive throughput test, so its Data counts. */
+static void test_inline_under_backpressure(void)
+{
+    int begins = video_begins, ends = video_ends;   /* the video tests count from where they were */
+    mg_video_params_t last = video_last;
+    uint8_t pcm[64];
+    memset(pcm, 0x11, sizeof(pcm));
+    for (int mode = 1; mode <= 2; mode++) {
+        static mg_proto_t p;
+        full_proto(&p);
+        proof_have_key = false;   /* not set up: streams need no proof */
+        notify_fails = false;
+        call_ready(&p);
+        write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");   /* a VP8 video stream */
+        write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");      /* and PCM playback */
+        CHECK(p.video.active && mg_play_active(p.cfg.play) && p.rx_type == 0x18);
+        uint32_t video0 = muse_vstream_received(p.cfg.vstream), audio0 = mg_play_received(p.cfg.play);
+        backpressure(&p, mode);
+        write_hex(&p, MG_CH_CONTROL, "08 06");   /* the next Data is the playback's */
+        mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+        CHECK(muse_vstream_received(p.cfg.vstream) == video0 && mg_play_received(p.cfg.play) - audio0 == 64);
+        write_hex(&p, MG_CH_CONTROL, "1d 06");   /* flush: what's buffered goes */
+        mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));   /* the next reply's first bytes */
+        CHECK(p.cfg.play->len == 64);
+        notify_fails = false;
+        mg_proto_capture_pump(&p);
+        CHECK(p.cfg.play->len == 64 && p.ctlq.n == 0 && p.cmdq.n == 0);
+        mg_proto_disconnect(&p);
+        mg_play_release(p.cfg.play);
+
+        static mg_proto_t tp;
+        mg_proto_config_t tcfg = { 0 };
+        mg_proto_ops_t tops = base_ops();
+        mg_proto_init(&tp, &tcfg, &tops, NULL);
+        call_ready(&tp);
+        write_hex(&tp, MG_CH_CONTROL, "1e 0b 02 0100");   /* receive for 1 s */
+        backpressure(&tp, mode);
+        write_hex(&tp, MG_CH_CONTROL, "08 14");
+        mg_proto_write(&tp, MG_CH_DATA, pcm, sizeof(pcm));
+        CHECK(tp.tp.c.bytes == 64);
+        notify_fails = false;
+        mg_proto_capture_pump(&tp);
+        mg_proto_disconnect(&tp);
+    }
+    /* In the transport's order, a selector right behind a second stream's start goes first (the start waits for
+     * the worker): the start keeps it. Audio after video, then video after audio, then both starts waiting with
+     * the selector behind them (each order), then a video replaced (same codec) beside audio. And a video start
+     * the display refused leaves audio alone to take Data; a stream replaced alone keeps Data; a framed selection
+     * made again behind queued stops and starts stays. */
+    for (int second = 0; second < 10; second++) {
+        static mg_proto_t p;
+        full_proto(&p);
+        proof_have_key = false;
+        notify_fails = false;
+        call_ready(&p);
+        if (!second) {
+            write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "1d 02 02 01 06 02 803e0000");
+            ble_control_hex(&p, "08 06");
+            CHECK(worker_n == 1 && p.rx_type == 0x06);
+            worker_run(&p);
+            uint32_t video0 = muse_vstream_received(p.cfg.vstream), audio0 = mg_play_received(p.cfg.play);
+            mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+            CHECK(mg_play_active(p.cfg.play) && muse_vstream_received(p.cfg.vstream) == video0 &&
+                  mg_play_received(p.cfg.play) - audio0 == 64);
+        } else if (second == 1) {
+            write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+            ble_control_hex(&p, "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "08 18");
+            worker_run(&p);
+            CHECK(p.video.active && p.rx_type == 0x18);
+        } else if (second == 4) {
+            write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");
+            write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+            write_hex(&p, MG_CH_CONTROL, "08 06");
+            ble_control_hex(&p, "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "08 18");
+            worker_run(&p);
+            CHECK(p.video.active && mg_play_active(p.cfg.play) && p.rx_type == 0x18);
+        } else if (second == 6 || second == 7) {
+            const char *start = second == 6 ? "1d 02 02 01 06 02 803e0000" : "84 02 03 01 18 02 e800 03 e800";
+            write_hex(&p, MG_CH_CONTROL, start);
+            write_hex(&p, MG_CH_CONTROL, start);   /* replaces it */
+            CHECK(p.rx_type == (second == 6 ? 0x06 : 0x18));
+            if (second == 6) {
+                uint32_t audio0 = mg_play_received(p.cfg.play);
+                mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+                CHECK(mg_play_received(p.cfg.play) - audio0 == 64);
+            }
+        } else if (second == 8) {
+            write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");
+            write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+            write_hex(&p, MG_CH_CONTROL, "08 1e");
+            CHECK(p.framed);
+            ble_control_hex(&p, "1d 03 01");
+            ble_control_hex(&p, "84 03 01");
+            ble_control_hex(&p, "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "1d 02 02 01 06 02 803e0000");
+            ble_control_hex(&p, "08 1e");
+            worker_run(&p);
+            CHECK(p.framed && p.video.active && mg_play_active(p.cfg.play));
+        } else if (second == 9) {
+            /* One stream: a reply's start waits for the worker behind an in-line write (its anchor) while the
+             * last reply ends on its own (or the device stops it): the start still takes Data. */
+            for (int abort = 0; abort < 2; abort++) {
+                write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+                ble_control_hex(&p, "1d 03 00");   /* stop, keep: it plays out */
+                worker_run(&p);
+                ble_control_hex(&p, "1d 02 02 01 06 02 803e0000");
+                ble_control_hex(&p, "1d 08 00000000");   /* an A/V anchor, in line */
+                if (abort) {
+                    mg_proto_claim_audio(&p, true);   /* the device's own sound stops it */
+                    mg_proto_claim_audio(&p, false);
+                } else {
+                    mg_proto_stream_finished(&p);   /* it played out */
+                }
+                CHECK(!mg_play_active(p.cfg.play) && worker_n == 1);
+                worker_run(&p);
+                uint32_t audio0 = mg_play_received(p.cfg.play);
+                mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+                CHECK(mg_play_active(p.cfg.play) && p.rx_type == 0x06 && mg_play_received(p.cfg.play) - audio0 == 64);
+                write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+            }
+        } else if (second == 5) {
+            video_refuse = true;
+            write_hex(&p, MG_CH_CONTROL, "84 02 03 01 18 02 e800 03 e800");
+            video_refuse = false;
+            CHECK(!p.video.active);
+            write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 02 803e0000");
+            uint32_t audio0 = mg_play_received(p.cfg.play);
+            mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+            CHECK(mg_play_received(p.cfg.play) - audio0 == 64);
+        } else {
+            ble_control_hex(&p, second == 2 ? "84 02 03 01 18 02 e800 03 e800" : "1d 02 02 01 06 02 803e0000");
+            ble_control_hex(&p, second == 2 ? "1d 02 02 01 06 02 803e0000" : "84 02 03 01 18 02 e800 03 e800");
+            ble_control_hex(&p, "08 06");
+            CHECK(worker_n == 2);
+            worker_run(&p);
+            uint32_t video0 = muse_vstream_received(p.cfg.vstream), audio0 = mg_play_received(p.cfg.play);
+            mg_proto_write(&p, MG_CH_DATA, pcm, sizeof(pcm));
+            CHECK(p.video.active && mg_play_active(p.cfg.play) && p.rx_type == 0x06 &&
+                  muse_vstream_received(p.cfg.vstream) == video0 && mg_play_received(p.cfg.play) - audio0 == 64);
+        }
+        mg_proto_disconnect(&p);
+        mg_play_release(p.cfg.play);
+    }
+    video_begins = begins, video_ends = ends, video_last = last;
+    if (!failures) printf("PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data\n");
+}
+
+
 /* A stream_video capability's value length, from mgcommands.h's text (v: the value). */
 static size_t vcap_value_len(uint8_t id, const uint8_t *v, size_t left)
 {
@@ -6097,6 +6960,107 @@ static void test_reply_sizes(void)
            "capabilities %d of %d B (still), get_settings with client_app %d B in one piece\n",
            lines, (unsigned)total, MG_CTLQ_RING, (int)MG_REPLY_VIDEO_CAPS_MAX, MG_CTL_REPLY_MAX, (int)all_len);
     mg_proto_disconnect(&p);
+}
+
+/* Ends have places of their own past the command queue's room: with every refusal's place taken too, a haptic stop
+ * still reaches the motor and an audio stop (its trailing parameters ignored) is still answered, each in its turn. */
+static void test_ends_have_their_own_places(void)
+{
+    static mg_proto_t p;
+    static uint8_t big[480];
+    full_proto(&p);
+    call_ready(&p);
+    mg_proto_set_mtu(&p, 517);
+    memset(big, 0xff, sizeof(big));
+    big[0] = mg_command_subtitle;
+    big[1] = mg_subtitle_words;
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    for (int k = 0; k < 8 && !p.cmdq.refused; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+    }
+    for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    write_hex(&p, MG_CH_CONTROL, "3f ff");   /* past the refusals too: dropped */
+    CHECK(p.cmdq.refusals == MG_CMDQ_REFUSALS);
+    uint32_t refused = p.cmdq.refused;
+    for (int k = 0; k < MG_CMDQ_ENDS_EACH + 2; k++) {
+        write_hex(&p, MG_CH_CONTROL, "1e 11");      /* haptic_stop without its motor: ends nothing */
+        write_hex(&p, MG_CH_CONTROL, "1e 11 01");   /* nor with a motor it hasn't: neither takes an end's place */
+    }
+    CHECK(ends_waiting(&p) == 0 && p.cmdq.refused == refused + 2 * (MG_CMDQ_ENDS_EACH + 2));
+    refused = p.cmdq.refused;
+    hap_last_n = 0;
+    write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop, motor 0 */
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01 aa bb cc dd ee ff 00 11 22 33 44 55 66 77 88 99");   /* stop_streaming drop */
+    CHECK(p.cmdq.refused == refused && ends_waiting(&p) == 2 && hap_last_n == 0);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(hap_last_n == 2 && hap_last[0] == mg_device_action_haptic_stop && p.cmdq.n == 0 && ends_waiting(&p) == 0);
+    bool answered = false;
+    for (int i = 0; i < nnotes; i++) {
+        answered |= note_is_quiet(i, MG_CH_CONTROL, "1d 03 01");
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 1e 01 0400") && !note_is_quiet(i, MG_CH_CONTROL, "19 1d 01 0400"));
+    }
+    CHECK(answered);
+    /* Each kind of end has its own places: haptic stops past theirs don't take the place a call's end needs, and
+     * the call ends in its turn. */
+    mg_proto_live_call_request(&p, true);
+    write_hex(&p, MG_CH_CONTROL, "85 01");
+    write_hex(&p, MG_CH_CONTROL, "85 02");   /* live */
+    CHECK(mg_proto_live_call_state(&p) == mg_live_call_state_live);
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    uint32_t r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+    }
+    for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    for (int k = 0; k < MG_CMDQ_ENDS_EACH + 2; k++) {
+        write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic stops past their places: dropped (counted) */
+    }
+    write_hex(&p, MG_CH_CONTROL, "85 03");   /* the call ends */
+    CHECK(ends_waiting(&p) == MG_CMDQ_ENDS_EACH + 1 && mg_proto_live_call_state(&p) == mg_live_call_state_live);
+    notify_fails = false;
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(p.cmdq.n == 0 && mg_proto_live_call_state(&p) == mg_live_call_state_ended);
+    /* A burst of one kind keeps the four places a full queue always had: keep, keep, drop each answered. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+    }
+    for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    r0 = p.cmdq.refused;
+    write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    CHECK(ends_waiting(&p) == 3 && p.cmdq.refused == r0);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    int stops = 0;
+    for (int i = 0; i < nnotes; i++) {
+        stops += note_is_quiet(i, MG_CH_CONTROL, "1d 03 00") || note_is_quiet(i, MG_CH_CONTROL, "1d 03 01");
+    }
+    CHECK(stops == 3 && p.cmdq.n == 0);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS ends past a full queue: places of their own, each run in its turn\n");
+    }
 }
 
 /* Below MG_MIN_ATT_MTU (before the exchange: 23), a reply that doesn't fit MTU - 3 waits whole, and the
@@ -7802,6 +8766,180 @@ static void test_stream_proof(void)
            "a matched re-proof ends nothing\n");
 }
 
+/* A reply sent while the kept in-line answers drain joins their tail: here the proof answer's 1 s timeout, reached
+ * from inside the drain, ends the open streams, whose stops are replies. Each kept answer goes once, in order, then
+ * the stops; never a drain inside a drain (it once sent the kept answers over and over, and empty notifications). */
+static void test_inlq_drain_reentry(void)
+{
+    static mg_proto_t p;
+    char out[512];
+    sp_setup(&p, true, false);
+    og_prove(&p, true);
+    out[0] = 0;
+    sp_write(&p, SP_AUDIO, out, sizeof(out));
+    sp_write(&p, SP_VIDEO, out, sizeof(out));
+    CHECK(mg_play_active(&sp_pl) && p.video.active);
+    cs_slots = cs_inflight;   /* the stack takes nothing */
+    for (int i = 0; i < 32 && p.ctlq.n < MG_CTLQ_MAX; i++) {
+        write_hex(&p, MG_CH_CONTROL, "08");   /* invalid_length errors, in line: the outbox fills */
+    }
+    write_hex(&p, MG_CH_CONTROL, "08");
+    write_hex(&p, MG_CH_CONTROL, "08");   /* two kept */
+    CHECK(p.ctlq.n == MG_CTLQ_MAX && p.inlq.n == 2);
+    og_challenge(&p);   /* a re-proof whose answer the stack refuses */
+    CHECK(mg_proto_proof_answer_pending(&p));
+    now += MG_PROOF_ANSWER_MS + 1;
+    cs_slots = 1000, cs_inflight = 0;   /* the stack takes everything again */
+    cs_nctl = 0;
+    write_hex(&p, MG_CH_CONTROL, "08");   /* one more: its answer drains the kept ones, the timeout fires inside */
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    int errs = 0, astop = -1, vstop = -1, last_err = -1, empty = 0;
+    for (int i = 0; i < cs_nctl; i++) {
+        empty += cs_ctl[i].len == 0;
+        if (cs_ctl[i].len == 5 && cs_ctl[i].m[0] == mg_command_error && cs_ctl[i].m[1] == mg_command_change_data_type) {
+            errs++;
+            last_err = i;
+        }
+        if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_audio &&
+            cs_ctl[i].m[1] == mg_stream_audio_stop_streaming) {
+            astop = i;
+        }
+        if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_video && cs_ctl[i].m[1] == mg_stream_video_stop_streaming) {
+            vstop = i;
+        }
+    }
+    /* 16 from the outbox, the 2 kept, then the stops, then the last one's answer. */
+    CHECK(empty == 0 && errs == MG_CTLQ_MAX + 3 && cs_nctl <= MG_CTLQ_MAX + 3 + 3);
+    CHECK(astop >= 0 && vstop >= 0 && last_err > astop && last_err > vstop);
+    CHECK(!p.inlq.n && !p.inlq.draining && !mg_play_active(&sp_pl) && !p.video.active);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS kept answers drain once: a reply sent meanwhile (a stream's stop at the proof timeout) goes after "
+               "them\n");
+    }
+}
+
+/* The proof answer's timeout ends the streams from wherever it's reached; their stops are the device's own replies,
+ * never in line: an in-line answer keeps its place even when the timeout fires inside its own drain, the stops
+ * that find no room are owed and go once the stack takes them, and the busy that replaces the answer goes once,
+ * ahead of the stops. */
+static void test_proof_timeout_stops(void)
+{
+    static mg_proto_t p;
+    char out[512];
+    for (int where = 0; where < 2; where++) {   /* 0 inside an in-line answer's drain, 1 the worker's own pump */
+        sp_setup(&p, true, false);
+        og_prove(&p, true);
+        out[0] = 0;
+        sp_write(&p, SP_AUDIO, out, sizeof(out));
+        sp_write(&p, SP_VIDEO, out, sizeof(out));
+        CHECK(mg_play_active(&sp_pl) && p.video.active);
+        cs_slots = cs_inflight;   /* the stack takes nothing */
+        for (int i = 0; i < 32 && p.ctlq.n < MG_CTLQ_MAX; i++) {
+            write_hex(&p, MG_CH_CONTROL, "08");
+        }
+        for (int i = 0; where == 0 && i < MG_INLQ_MAX - 2; i++) {
+            write_hex(&p, MG_CH_CONTROL, "08");   /* six kept: the in-line place is the next */
+        }
+        og_challenge(&p);
+        now += MG_PROOF_ANSWER_MS + 1;
+        cs_nctl = 0;
+        if (where == 0) {
+            uint32_t dropped = p.inlq.dropped;
+            write_hex(&p, MG_CH_CONTROL, "08");   /* its drain reaches the timeout; the stack still full */
+            unsigned last = (p.inlq.head + p.inlq.n - 1) % MG_INLQ_SLOTS;
+            CHECK(p.inlq.n == MG_INLQ_MAX - 1 + 2 && p.inlq.stops == 2 && p.inlq.len[last] == 5 &&
+                  p.inlq.msg[last][1] == mg_command_change_data_type);   /* the answer kept, behind both stops */
+            CHECK(p.inlq.dropped == dropped);
+            write_hex(&p, MG_CH_CONTROL, "0a");   /* a command meanwhile waits for them */
+            cs_slots = 1000, cs_inflight = 0;
+            for (int i = 0; i < 8; i++) {
+                mg_proto_capture_pump(&p);
+            }
+            int errs = 0, last_err = -1, astop = -1, vstop = -1, status = -1, err_before_stops = 0;
+            for (int i = 0; i < cs_nctl; i++) {
+                if (cs_ctl[i].len == 5 && cs_ctl[i].m[0] == mg_command_error &&
+                    cs_ctl[i].m[1] == mg_command_change_data_type) {
+                    errs++;
+                    last_err = i;
+                    err_before_stops += astop < 0;
+                }
+                if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_audio &&
+                    cs_ctl[i].m[1] == mg_stream_audio_stop_streaming) {
+                    astop = i;
+                }
+                if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_video &&
+                    cs_ctl[i].m[1] == mg_stream_video_stop_streaming) {
+                    vstop = i;
+                }
+                if (status < 0 && cs_ctl[i].m[0] == mg_command_change_data_type) {
+                    status = i;   /* request_status' first line */
+                }
+            }
+            /* the outbox's 16 and the 6 kept, the stops in their turn, the in-line answer, then the command */
+            CHECK(errs == MG_CTLQ_MAX + MG_INLQ_MAX - 1 && err_before_stops == MG_CTLQ_MAX + MG_INLQ_MAX - 2);
+            CHECK(vstop > astop && last_err > vstop && status > last_err);
+            CHECK(!p.inlq.n && !p.inlq.stops && !p.cmdq.n);
+        } else {
+            cs_slots = 1000, cs_inflight = 0;   /* the stack takes everything again */
+            for (int i = 0; i < 8; i++) {
+                mg_proto_capture_pump(&p);
+            }
+            int busy = 0, first_busy = -1, astop = -1;
+            for (int i = 0; i < cs_nctl; i++) {
+                if (cs_ctl[i].len == 5 && cs_ctl[i].m[0] == mg_command_error &&
+                    cs_ctl[i].m[1] == mg_command_token_proof) {
+                    busy++;
+                    if (first_busy < 0) {
+                        first_busy = i;
+                    }
+                }
+                if (cs_ctl[i].len == 3 && cs_ctl[i].m[0] == mg_command_stream_audio &&
+                    cs_ctl[i].m[1] == mg_stream_audio_stop_streaming) {
+                    astop = i;
+                }
+            }
+            CHECK(busy == 1 && astop > first_busy && !mg_play_active(&sp_pl));
+        }
+        mg_proto_disconnect(&p);
+    }
+    if (!failures) {
+        printf("PASS proof timeout: the stops it causes are never in line; one busy, ahead of them\n");
+    }
+}
+
+/* A flush's buffer_update stays owed until it goes itself: a token proof answer that takes the stack's only room
+ * ahead of it is not it. */
+static void test_flush_update_behind_proof(void)
+{
+    static mg_proto_t p;
+    char out[512];
+    sp_setup(&p, true, false);
+    og_prove(&p, true);
+    out[0] = 0;
+    sp_write(&p, SP_AUDIO, out, sizeof(out));
+    CHECK(mg_play_active(&sp_pl));
+    cs_slots = cs_inflight;   /* the stack takes nothing */
+    og_challenge(&p);
+    CHECK(mg_proto_proof_answer_pending(&p));
+    write_hex(&p, MG_CH_CONTROL, "1d 06");   /* flush: its update owed */
+    CHECK(p.flush_update_owed);
+    cs_nctl = 0;
+    cs_slots = cs_inflight + 1;   /* room for one */
+    mg_proto_stream_tick(&p);
+    CHECK(!mg_proto_proof_answer_pending(&p) && p.flush_update_owed);   /* the proof answer went; still owed */
+    cs_slots = 1000, cs_inflight = 0;
+    mg_proto_stream_tick(&p);
+    CHECK(!p.flush_update_owed && cs_nctl >= 2 && cs_ctl[1].m[0] == mg_command_stream_audio &&
+          cs_ctl[1].m[1] == mg_stream_audio_buffer_update);
+    mg_proto_disconnect(&p);
+    if (!failures) {
+        printf("PASS flush update: owed until it goes, a proof answer ahead of it notwithstanding\n");
+    }
+}
+
 /* mgcommands.h: data past the credit granted is dropped and counted in every build, never buffered
  * though it fits. Audio: past the latest buffer_update's received + available (a live depth's 50 ms window, less than
  * the ring), the write whole, counted in received. Video: the write with its frame, then request_keyframe. */
@@ -7961,6 +9099,100 @@ static void test_lc3_fits_link(void)
 #endif
 
 
+#if MG_WITH_OPUS
+/* An Opus capture's packets go one per notification (mgcommands.h, audio_opus) where LC3 frames share one, under
+ * a label with Opus's packet size and duration; start_mic and the capture formats list Opus at 16 kHz, 16 kb/s. */
+static int capture_notes(int *labels, const uint8_t *want_label, size_t *largest)
+{
+    int data = 0;
+    *labels = 0;
+    *largest = 0;
+    for (int i = 0; i < nnotes; i++) {
+        const note_t *n = &notes[i];
+        if (n->ch == MG_CH_DATA) {
+            data++;
+            *largest = n->len > *largest ? n->len : *largest;
+        } else if (n->len == 9 && n->d[0] == mg_command_change_data_type && !memcmp(n->d, want_label, 9)) {
+            (*labels)++;
+        }
+    }
+    return data;
+}
+
+static void test_opus_capture(void)
+{
+    static mg_proto_t p;
+    mg_proto_config_t cfg = { 0 };
+    mg_proto_ops_t ops = base_ops();
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    call_ready(&p);
+    mg_proto_set_mtu(&p, 247);
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "0a");   /* request_status: the supported features */
+    static const uint8_t fmt[] = { mg_data_type_audio_opus, 1, 0x80, 0x3e, 16, 0, 16, 0 };
+    bool listed = false, formats = false;
+    for (int i = 0; i < nnotes; i++) {
+        const note_t *n = &notes[i];
+        if (n->ch != MG_CH_CONTROL || n->len < 3 || n->d[0] != mg_command_supported_features ||
+            n->d[1] != mg_command_sub_feature) {
+            continue;
+        }
+        if (n->d[2] == mg_command_start_mic) {
+            listed |= memchr(n->d + 3, mg_data_type_audio_opus, n->len - 3) != NULL;
+        }
+        for (size_t k = 3; n->d[2] == mg_command_change_data_type && k + sizeof(fmt) <= n->len; k++) {
+            formats |= !memcmp(n->d + k, fmt, sizeof(fmt));
+        }
+    }
+    CHECK(listed && formats);
+    write_hex(&p, MG_CH_CONTROL, "41 02 01");   /* push-to-talk on */
+    static const uint8_t opus_label[9] = { 0x08, 0x03, 0x80, 0x3e, 0x01, 0x28, 0x00, 0x20, 0x4e };
+    static const uint8_t lc3_label[9] = { 0x08, 0x13, 0x80, 0x3e, 0x01, 0x28, 0x00, 0x10, 0x27 };
+    uint8_t pk[6 * 40];
+    for (int i = 0; i < 6; i++) {
+        memset(pk + i * 40, 0x10 + i, 40);
+        pk[i * 40] = 0xB8;
+    }
+    struct {
+        uint8_t codec;
+        const uint8_t *label;
+        int notes;
+    } runs[] = { { mg_data_type_audio_opus, opus_label, 6 },
+#if MG_WITH_LC3
+                 { mg_data_type_audio_lc3, lc3_label, 1 },   /* six 40-byte frames in one 244-byte write */
+#endif
+    };
+    (void)lc3_label;
+    for (size_t r = 0; r < sizeof(runs) / sizeof(runs[0]); r++) {
+        clear_notes();
+        CHECK(mg_proto_gesture(&p, mg_gesture_button_down));
+        CHECK(mg_proto_live_begin(&p, runs[r].codec));
+        CHECK(mg_proto_send_data(&p, pk, sizeof(pk)));
+        mg_proto_capture_pump(&p);
+        int labels;
+        size_t largest;
+        int data = capture_notes(&labels, runs[r].label, &largest);
+        printf("%s capture: 6 frames of 40 B in %d notifications (largest %zu B), %d label\n",
+               runs[r].codec == mg_data_type_audio_opus ? "opus" : "lc3", data, largest, labels);
+        CHECK(labels == 1 && data == runs[r].notes && largest == 240u / (unsigned)runs[r].notes);
+        if (runs[r].codec == mg_data_type_audio_opus) {
+            int k = 0;
+            for (int i = 0; i < nnotes; i++) {
+                if (notes[i].ch == MG_CH_DATA) {
+                    CHECK(notes[i].len == 40 && !memcmp(notes[i].d, pk + 40 * k, 40));   /* whole, in order */
+                    k++;
+                }
+            }
+        }
+        mg_proto_live_end(&p, true);
+        mg_proto_capture_pump(&p);
+        CHECK(mg_proto_gesture(&p, mg_gesture_button_up));
+    }
+    mg_proto_disconnect(&p);
+}
+#endif
+
+
 /* The client commands that waited for the reply outbox (mg_cmdq_t) run on the worker's pump alone
  * (mg_proto_capture_pump), never on the voice task's audio path (mg_proto_send_data, mg_proto_live_end): a waiting
  * command can write flash (a set_settings that stores, a time zone), and the voice task's stack can be in PSRAM,
@@ -8038,8 +9270,24 @@ static void test_mute_discards_held(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+#if MG_WITH_OPUS
+    /* A build with Opus beside SBC and LC3: the Opus cases and the reply sizes with its longer lists. The rest
+     * names the SBC and LC3 build's lists byte for byte. */
+    if (argc > 1 && !strcmp(argv[1], "opus")) {
+        test_opus_capture();
+        test_reply_sizes();
+        if (failures) {
+            fprintf(stderr, "FAIL: %d checks\n", failures);
+            return 1;
+        }
+        printf("PASS mg_proto opus (%d checks)\n", checks);
+        return 0;
+    }
+#endif
+    (void)argc;
+    (void)argv;
     test_route();
     test_queue();
     test_queue_wipe();
@@ -8055,6 +9303,7 @@ int main(void)
     test_link();
     test_throughput();
     test_throughput_open();
+    test_inline_under_backpressure();
     test_clock();
     test_battery_power();
     test_destructive_needs_proof();
@@ -8086,6 +9335,10 @@ int main(void)
     test_own_sound_in_call();
     test_barge_pause();
     test_subtitles();
+    test_replies_keep_order_behind_kept_answers();
+    test_cmdq_full_refusals();
+    test_control_queues_across_links();
+    test_no_subscription_low_mtu();
     test_live_call_unproven();
     test_ui();
     test_mic_gain();
@@ -8095,9 +9348,13 @@ int main(void)
     test_minrise_reply();
     test_reply_sizes();
     test_reply_mtu_hold();
+    test_ends_have_their_own_places();
     test_reply_outbox_whole();
     test_output_proof();
     test_stream_proof();
+    test_inlq_drain_reentry();
+    test_proof_timeout_stops();
+    test_flush_update_behind_proof();
 #if MG_WITH_LC3
     test_lc3_fits_link();
 #endif

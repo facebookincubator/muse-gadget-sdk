@@ -1622,16 +1622,19 @@ static void test_sensitive_before_confirm(void)
 /* Token proof (mgcommands.h) against mg-token-proof-v1.json, through the
  * command handler. */
 /* An ownership change's clip erase owed at boot: a clip store that didn't
- * mount keeps the mark (never taken for a build without one); only a build
- * without a store drops it unerased; a mounted one erases, once. */
+ * mount keeps the mark (never taken for a build without one), and so does a
+ * build without the queue on a board with a store, for the next image with
+ * the queue; only a board without a store drops it; a mounted one erases,
+ * once. */
 static void test_clips_owed(void)
 {
-	printf("  owed clip erase: a store that didn't mount keeps the mark\n");
-	CHECK(mg_clips_owed_step(true, false, false) == MG_CLIPS_OWED_KEEP);
-	CHECK(mg_clips_owed_step(true, false, true) == MG_CLIPS_OWED_KEEP);
-	CHECK(mg_clips_owed_step(true, true, false) == MG_CLIPS_OWED_ERASE);
-	CHECK(mg_clips_owed_step(true, true, true) == MG_CLIPS_OWED_KEEP);
-	CHECK(mg_clips_owed_step(false, false, false) == MG_CLIPS_OWED_GONE);
+	printf("  owed clip erase: kept until an image with the queue erases it\n");
+	CHECK(mg_clips_owed_step(true, true, false, false) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(true, true, false, true) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(true, true, true, false) == MG_CLIPS_OWED_ERASE);
+	CHECK(mg_clips_owed_step(true, true, true, true) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(true, false, false, false) == MG_CLIPS_OWED_KEEP);
+	CHECK(mg_clips_owed_step(false, false, false, false) == MG_CLIPS_OWED_GONE);
 }
 
 extern int host_proof_results;
@@ -2278,13 +2281,10 @@ static void setup_all(void)
 #endif
 }
 
-HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
-	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
-#if defined(CONFIG_MG_VM_SESSION)
-	  test_reprovision_ends_session,
-#endif
-	  test_reprovision_boot_recovery, test_rollback, test_boot_recovery, test_boot_unreadable, test_boot_partial_listing, test_commit_doc_limit, test_timeouts,
-	  test_sensitive_before_confirm, test_token_proof, test_token_proof_key_error, test_boot_unreadable_fails_closed, test_unreadable_resetup_refused, test_injected_press_never_confirms, test_press_before_prompt_never_confirms, test_clips_owed, test_reset, test_small_mtu
+#if defined(CONFIG_MG_SDK_TOKEN_SLOT) || defined(CONFIG_MG_SDK_TOKEN_BOARD)
+/* The token source changes one lookup: these builds run provisioning and the source's own tests; the default build
+ * runs the rest. */
+HOST_MAIN(setup_all, test_provision
 #if defined(CONFIG_MG_SDK_TOKEN_SLOT)
 	  , test_token_slot
 #endif
@@ -2292,3 +2292,12 @@ HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids,
 	  , test_token_board, test_board_setup_state
 #endif
 	  )
+#else
+HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
+	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
+#if defined(CONFIG_MG_VM_SESSION)
+	  test_reprovision_ends_session,
+#endif
+	  test_reprovision_boot_recovery, test_rollback, test_boot_recovery, test_boot_unreadable, test_boot_partial_listing, test_commit_doc_limit, test_timeouts,
+	  test_sensitive_before_confirm, test_token_proof, test_token_proof_key_error, test_boot_unreadable_fails_closed, test_unreadable_resetup_refused, test_injected_press_never_confirms, test_press_before_prompt_never_confirms, test_clips_owed, test_reset, test_small_mtu)
+#endif

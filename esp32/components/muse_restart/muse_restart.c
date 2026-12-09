@@ -96,7 +96,7 @@ bool muse_restart_boot_intentional(muse_restart_why_t *why, uint32_t *core)
     if (core) {
         *core = s_core;
     }
-    return s_marked && (s_chip_reason == ESP_RST_SW || s_chip_reason == ESP_RST_WDT);
+    return s_marked && muse_restart_reason_ends_restart(s_chip_reason);
 }
 
 void muse_restart_boot_describe(char *buf, size_t cap)
@@ -109,7 +109,7 @@ void muse_restart_boot_describe(char *buf, size_t cap)
 #else
     int raw1 = -1;
 #endif
-    if (s_marked && (s_chip_reason == ESP_RST_SW || s_chip_reason == ESP_RST_WDT)) {
+    if (s_marked && muse_restart_reason_ends_restart(s_chip_reason)) {
         snprintf(buf, cap, "intentional restart (%s, from core %u)%s; chip: %s, raw 0x%02x/0x%02x",
                  muse_restart_why_name(s_why), (unsigned)s_core,
                  s_chip_reason == ESP_RST_WDT ? ", completed by esp_restart()'s RTC watchdog" : "",
@@ -120,8 +120,11 @@ void muse_restart_boot_describe(char *buf, size_t cap)
                  eff == ESP_RST_SW ? ": esp_restart()" : ", the panic handler's restart",
                  muse_restart_reason_name(s_chip_reason), raw0, raw1);
     } else {
-        snprintf(buf, cap, "%s%s; raw 0x%02x/0x%02x", muse_restart_reason_name(eff),
-                 s_marked ? " (a restart was asked for, but this is something else)" : "", raw0, raw1);
+        /* Marked but not ended as restarts end: off the S31, an RTC watchdog is the restart hanging. */
+        const char *note = !s_marked ? ""
+                           : s_chip_reason == ESP_RST_WDT ? " (a planned restart that hung on its way down)"
+                                                          : " (a restart was asked for, but this is something else)";
+        snprintf(buf, cap, "%s%s; raw 0x%02x/0x%02x", muse_restart_reason_name(eff), note, raw0, raw1);
     }
 }
 
@@ -159,12 +162,17 @@ void muse_restart_log_boot(const char *tag)
 
 esp_err_t esp_iris_mark_planned_restart(void) __attribute__((weak));
 
-static void (*s_pre)(void);
+static void (*s_pre[2])(void);   /* mg_ble's link close, then the owner wipe's last sweep (main/owner_data.c) */
 static volatile bool s_pre_ran;
 
 void muse_restart_set_pre(void (*fn)(void))
 {
-    s_pre = fn;
+    for (size_t i = 0; i < sizeof(s_pre) / sizeof(s_pre[0]); i++) {
+        if (!s_pre[i] || s_pre[i] == fn) {
+            s_pre[i] = fn;
+            return;
+        }
+    }
 }
 
 static struct {
@@ -196,12 +204,18 @@ void muse_boot_marks_log(const char *tag)
     ESP_LOGI(tag, "boot marks (ms since reset): %s", line);
 }
 
+static void run_pre(void)
+{
+    if (s_pre_ran) return;
+    s_pre_ran = true;
+    for (size_t i = 0; i < sizeof(s_pre) / sizeof(s_pre[0]); i++) {
+        if (s_pre[i]) s_pre[i]();   /* in the order set: links closed cleanly first */
+    }
+}
+
 void muse_restart(muse_restart_why_t why)
 {
-    if (s_pre && !s_pre_ran) {
-        s_pre_ran = true;
-        s_pre();   /* close links cleanly first */
-    }
+    run_pre();
     if (esp_iris_mark_planned_restart) {
         (void)esp_iris_mark_planned_restart();   /* ESP-Iris's own record (ESP-Mosaico) */
     }
@@ -365,13 +379,47 @@ bool muse_restart_later(muse_restart_why_t why, int core, uint32_t delay_ms)
                                    configMAX_PRIORITIES - 2, NULL, c) == pdPASS;
 }
 
-void muse_restart_soon(muse_restart_why_t why)
+void muse_restart_soon_after(muse_restart_why_t why, uint32_t delay_ms)
 {
     static atomic_bool s_soon;
     if (atomic_exchange(&s_soon, true)) {
         return;   /* one is on its way */
     }
-    if (!muse_restart_later(why, -1, 0)) {
-        muse_restart(why);   /* no restart task: on this stack */
+    if (delay_ms > UINT32_MAX >> 3) {
+        delay_ms = UINT32_MAX >> 3;   /* muse_restart_later's longest (6 days): never at once for being long */
+    }
+    if (!muse_restart_later(why, -1, delay_ms)) {
+        muse_restart(why);   /* no restart task: on this stack, at once */
+    }
+}
+
+void muse_restart_soon(muse_restart_why_t why)
+{
+    muse_restart_soon_after(why, 0);
+}
+
+/* Out of a failure, on a stack sized for it: the links closed first, then unmarked. */
+static void restart_failure(void)
+{
+    run_pre();
+    ESP_LOGW(TAG, "restarting out of a failure");
+    esp_restart();   /* unmarked on purpose: a loop of them still counts */
+}
+
+static void failure_restart_task(void *arg)
+{
+    (void)arg;
+    restart_failure();
+}
+
+void muse_restart_failure_soon(void)
+{
+    static atomic_bool s_once;
+    if (atomic_exchange(&s_once, true)) {
+        return;   /* one is on its way */
+    }
+    if (xTaskCreatePinnedToCore(failure_restart_task, "muse_restart", MUSE_RESTART_TASK_STACK, NULL,
+                                configMAX_PRIORITIES - 2, NULL, tskNO_AFFINITY) != pdPASS) {
+        esp_restart();   /* no restart task: here, unmarked, without the pre step */
     }
 }

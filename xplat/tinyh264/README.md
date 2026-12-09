@@ -17,8 +17,11 @@ limitations under the License.
 # tinyh264
 
 The H.264 constrained baseline decoder behind Muse video streaming
-(`CONFIG_MUSE_VIDEO`, `../../protocols/VIDEO.md`). It's the Android
-Open Source Project's software decoder (`h264bsd`, originally Hantro's) as
+(`CONFIG_MUSE_VIDEO`, `../../protocols/VIDEO.md`) and the opt-in personal
+avatar clip player (`CONFIG_MUSE_AVATAR_ANIMATIONS`,
+`../../esp32/docs/avatar-sources.md`). The ESP32-S3, ESP32-S31 and ESP32-P4 avatar paths use
+this same portable software decoder. It's the Android Open Source Project's
+software decoder (`h264bsd`, originally Hantro's) as
 packaged by [udevbe/tinyh264](https://github.com/udevbe/tinyh264) at
 `524a702`, Apache-2.0 (`LICENSE`); Espressif's `esp_h264` ships the same code
 as a prebuilt library. The ESP32 firmware builds it with its ESP-IDF
@@ -241,7 +244,8 @@ experimental until a port runs them.
   its id, deactivated if active, so the stream needs a new sequence parameter
   set and an IDR picture; one the kept parameter sets refuse anyway
   (`h264bsdKeepParamSets`) is only refused, as any other, and the kept ones
-  decode on. The parameter sets it holds aren't bounded by it
+  decode on. One stored before the limits were set or lowered is refused
+  when a picture activates it. The parameter sets it holds aren't bounded by it
   (`src/h264bsd_decoder.h`).
 - `H264BSD_BUFFER_GATE=1`: `h264bsdSetBufferGate(dec, fn, ctx)` calls
   `fn(ctx, luma)` with the buffer each new picture is about to be decoded
@@ -267,7 +271,11 @@ experimental until a port runs them.
   vector limit, or bits 8-15 of the flags times 8. A picture whose motion
   reaches further up than D is an error, never a wrong picture; the picture
   returned stays valid until the next call, and `h264bsdPicturePlanes`
-  gives its chroma planes. This mode conceals nothing: a damaged picture is
+  gives its chroma planes. A non-reference picture, which would overwrite
+  the reference, is skipped: an error from `h264bsdDecode` that leaves the
+  reference and the last picture as they were, counted among the refused
+  pictures (`h264bsdLowMemStats`; `H264BSD_ONEREF`'s `h264bsdRefInfo` counts
+  them apart). This mode conceals nothing: a damaged picture is
   dropped, and in place, once one (or a reference picture that reference
   marking can't store) has overwritten part of the reference, the decoder
   waits for an IDR or all-intra reference picture (an all-intra
@@ -283,7 +291,8 @@ experimental until a port runs them.
   418.4 KB.
 - `H264BSD_STRIP=1`: `h264bsdSetStrip(dec, k, fn, ctx)`, for intra-only
   streams on boards that can't hold a picture (`src/h264bsd_strip.c`): the
-  decoder works in a ring of k + 2 macroblock rows and hands each row to
+  decoder works in a ring of k + 2 macroblock rows (at most the picture's)
+  and hands each row to
   `fn` once it's final, in order (k from 1 to 255); `h264bsdDecode` returns
   a NULL picture pointer. P slices, redundant slices and macroblocks out of
   raster order are refused; nothing is concealed. The call itself is
@@ -310,8 +319,8 @@ experimental until a port runs them.
 - `H264BSD_CHANGED_MAP=1`: `h264bsdChangedMap(dec, &clean)` says which
   macroblocks of the picture just returned carry the previous output
   picture's pixels before the loop filter (inter predicted from that very
-  picture with zero motion and no residual, and no luma coefficients where it
-  deblocks), one bit each, when its result
+  picture with zero motion, no residual and no luma coefficients), one bit
+  each, when its result
   has bit 0 set. With bit 1 also set a slice deblocked, and a clean
   macroblock beside a changed one may differ in the 3 luma (1 chroma) pixels
   along their shared edge: a display that redraws only the changed

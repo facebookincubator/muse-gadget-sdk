@@ -47,7 +47,7 @@
 #include "freertos/semphr.h"
 #include "lvgl.h"
 #include "mbedtls/base64.h"
-#include "src/draw/lv_image_decoder_private.h"   /* custom decoder */
+#include "src/image/lv_image_decoder_private.h"  /* custom decoder */
 #include "src/misc/lv_area_private.h"            /* lv_area_intersect, for the ring */
 
 #include "muse_ble.h"
@@ -86,6 +86,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_avatar_theme.h"
 #include "muse_theme_lvgl.h"
 #endif
+#if CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
+#endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
 #include "muse_avatar_motion.h"
 #endif
@@ -110,6 +113,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "esp_attr.h"
 #endif
 
 static const char *TAG = "muse_ui";
@@ -141,6 +147,8 @@ static const char *TAG = "muse_ui";
 #define COLOR_DOT_OFF 0x464646   /* white on, #464646 off */
 #define COLOR_DOT_ON 0xffffff
 #define COLOR_LIT 0xf2efff
+#define COLOR_APPROVAL 0x3fe0d0     /* Muse waits for the owner's OK: unlike busy's amber working accent */
+#define COLOR_NO_CREDITS 0xff6e6e
 #define SETTINGS_TICK_S 0.25f
 #define MENU_IDLE_CLOSE_MS 30000   /* an idle menu closes after 30 s */
 #define STUCK_PRESS_MS 60000       /* a touch held this long stops counting as activity */
@@ -390,6 +398,18 @@ static lv_obj_t *s_pair;
 static lv_obj_t *s_pair_code;
 static lv_obj_t *s_pair_title;
 static lv_obj_t *s_pair_hint;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static lv_obj_t *s_notify_card;
+static lv_obj_t *s_notify_title;
+static lv_obj_t *s_notify_msg;
+static lv_obj_t *s_notify_footer;
+EXT_RAM_BSS_ATTR static char s_notify_title_buf[96];
+EXT_RAM_BSS_ATTR static char s_notify_msg_buf[768];
+static int64_t s_notify_expire_us;
+static bool s_notify_pending_show;
+static bool s_notify_pending_hide;
+static bool s_notify_active;
+#endif
 /* Setting a set-up gadget up again on a touch board: the code line becomes
  * the prompt's Confirm control (a tap elsewhere does nothing; the back gesture
  * or the phone dismisses the prompt). An update's confirm prompt takes the same
@@ -415,12 +435,15 @@ static bool touch_confirms(void)
 #endif
 }
 
+static atomic_bool s_card_shown;   /* sync_card's last answer, for other tasks (muse_ui_card_shown) */
+
 /* A card that asks for a press or a code is up: the pairing confirm, the update prompt, the re-setup prompt (all on
  * s_pair) or a passcode keypad. Nothing of a Live call's subtitles or its controls draws over one, so no caption
  * can lie over a Confirm (muse_subs_card, muse_call_card). LVGL's task: every frame, and as s_pair changes. */
 static void sync_card(void)
 {
     bool card = (s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) || muse_passcode_ui_covering();
+    atomic_store(&s_card_shown, card);
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_card(card);
     muse_call_card(card);
@@ -591,11 +614,14 @@ static const char *s_shown_name;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
 static const char *s_idle_name = "Open Muse app";   /* idle's label: set by the BLE client's state */
 #else
-static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi state */
+static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi and Muse connection states */
 #endif
 static int s_shown_lit = -1;
 static uint32_t s_shown_accent;
 static uint32_t s_shown_status_accent;   /* the label and ring: WORKING recolours within THINKING */
+static muse_presence_t s_presence;   /* Muse's own status (muse_state_presence) */
+static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
+static uint32_t s_presence_version, s_shown_presence_version;
 static bool s_meter_visible = true;
 static int s_ring_value = -1;
 static uint32_t s_caption_version;
@@ -667,6 +693,13 @@ static lv_draw_buf_t *s_strips[STRIPS];
 static bool s_strip_busy[STRIPS];
 #if CONFIG_MUSE_AVATAR_SYNC
 static const muse_avatar_image_t *s_strip_images[STRIPS];
+#if CONFIG_MUSE_PIXEL_AVATAR
+static const muse_pixel_avatar_t *s_strip_pixels[STRIPS];
+static muse_pixel_pose_t s_strip_pixel_pose[STRIPS],s_pixel_pose;
+static muse_pixel_geometry_t s_pixel_geometry;
+static uint32_t s_pixel_revision;
+static bool s_pixel_visible;
+#endif
 static muse_avatar_transform_t s_strip_transform[STRIPS];
 static uint16_t s_strip_background[STRIPS];
 static muse_avatar_transform_t s_avatar_transform={1000,1000,0,MUSE_AVATAR_BILINEAR};
@@ -697,6 +730,10 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
         if (!s_strip_busy[i]) {
             s_strip_busy[i] = true;
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_PIXEL_AVATAR
+            s_strip_pixels[i] = muse_pixel_avatar_acquire();
+            s_strip_pixel_pose[i] = s_pixel_pose;
+#endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
             s_strip_images[i] = muse_avatar_motion_acquire();
             if (!s_strip_images[i])
@@ -708,6 +745,10 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
             /* Keep the image's own backdrop steady while its character bops,
              * including when the user explicitly selected the other UI mode. */
             uint32_t hint=muse_theme_hint();
+#if CONFIG_MUSE_PIXEL_AVATAR
+            /* A pack's transparent cells show the selected background, not the still's backdrop. */
+            if (s_strip_pixels[i]) hint = 0;
+#endif
             s_strip_background[i] = muse_theme_rgb565(hint&0x1000000u?hint:muse_theme_background());
 #endif
 #endif
@@ -735,10 +776,24 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #if CONFIG_MUSE_AVATAR_SYNC
     bool personal = false;
     for (int i = 0; i < STRIPS; i++) {
+#if CONFIG_MUSE_PIXEL_AVATAR
+        if (s_strips[i] == dsc->user_data && s_strip_pixels[i]) {
+            personal = muse_pixel_art_blit(&s_strip_pixels[i]->pack,dsc->header.w,
+                &s_strip_pixel_pose[i],s_strip_background[i],(uint16_t *)buf->data,
+                buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+            break;
+        }
+#endif
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+            personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,muse_avatar_image_alpha(s_strip_images[i]),dsc->header.w,
+                                        &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
+                                        buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+#else
             personal = muse_avatar_blit_transform(&s_strip_images[i]->data,dsc->header.w,
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+#endif
             break;
         }
     }
@@ -759,6 +814,10 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
     for (int i = 0; i < STRIPS; i++) {
         if (s_strips[i] == dsc->user_data) {
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_PIXEL_AVATAR
+            muse_pixel_avatar_release(s_strip_pixels[i]);
+            s_strip_pixels[i] = NULL;
+#endif
             muse_avatar_release(s_strip_images[i]);
             s_strip_images[i] = NULL;
 #endif
@@ -1465,6 +1524,9 @@ static void layout_read(int size)
     /* Keep read replies in a central column clear of dedicated rim hints:
      * 13 of unscii-16's cells wide, at every size. */
     int max_cols = muse_board->rim_controls ? 13 * 16 / cw : 24;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    max_cols = s_w / cw;   /* columns of its widest letter: the page fills the screen's width */
+#endif
     for (int c = 4; c <= max_cols && fits_across(c * cw, top, ring_in); c++) {
         int n = (reply_bottom(c * cw, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
         /* A third of the caption spare for characters wider than a byte. */
@@ -1793,6 +1855,36 @@ static void finish_volume_swipe(void)
     update_tileview_swipe();
 }
 
+/* A board's own volume control (a crown): the level waits here, plus one
+ * (0: none), for the frame tick, so the caller never waits for LVGL. */
+static atomic_int s_volume_hint_next;
+
+void muse_ui_show_volume_hint(int volume)
+{
+    if (volume < 0) volume = 0;
+    if (volume > 100) volume = 100;
+    atomic_store(&s_volume_hint_next, volume + 1);
+}
+
+/* LVGL's task, every frame: shows that level, then holds and fades as after a swipe. */
+static void volume_hint_sync(void)
+{
+    int next = atomic_exchange(&s_volume_hint_next, 0);
+    if (!next || !s_volume_hint) {
+        return;
+    }
+    show_volume_hint(next - 1);
+    lv_anim_t fade;
+    lv_anim_init(&fade);
+    lv_anim_set_var(&fade, s_volume_hint);
+    lv_anim_set_exec_cb(&fade, volume_hint_opacity);
+    lv_anim_set_values(&fade, LV_OPA_COVER, LV_OPA_TRANSP);
+    lv_anim_set_delay(&fade, VOLUME_HINT_HOLD_MS);
+    lv_anim_set_duration(&fade, VOLUME_HINT_FADE_MS);
+    lv_anim_set_completed_cb(&fade, volume_hint_faded);
+    lv_anim_start(&fade);
+}
+
 static void on_volume_swipe(lv_event_t *e)
 {
     /* Do not treat bubbled events from a child control as background drags. */
@@ -2051,6 +2143,9 @@ static void build_screen(void)
         lv_obj_add_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN);
         muse_home_build(face, &s_hg);
     }
+    /* Muse's status shows only in the state label (update_status): a face
+     * without it doesn't wake for an approval. */
+    muse_state_show_presence(!s_home && !(s_small && !s_tall && s_h < 200));
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     /* A live call shows in the name's place (the name's gone once a client is
      * connected); on the home, over its state line. */
@@ -2351,12 +2446,66 @@ static void on_image_clicked(lv_event_t *e)
     image_hide_locked();
 }
 
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static void on_notify_clicked(lv_event_t *e)
+{
+    (void)e;
+    if (!s_image_mutex) return;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    s_notify_active = false;
+    s_notify_expire_us = 0;
+    s_notify_pending_show = false;
+    s_notify_pending_hide = false;
+    if (s_notify_card) {
+        lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    xSemaphoreGive(s_image_mutex);
+}
+
+static void notify_sync(void)
+{
+    if (!s_image_mutex || !s_notify_card) return;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (s_notify_pending_hide) {
+        s_notify_pending_hide = false;
+        s_notify_active = false;
+        s_notify_expire_us = 0;
+        lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_notify_pending_show) {
+        s_notify_pending_show = false;
+        s_notify_active = true;
+        if (s_notify_title) lv_label_set_text(s_notify_title, s_notify_title_buf);
+        if (s_notify_msg) lv_label_set_text(s_notify_msg, s_notify_msg_buf);
+        /* Never raised: made before the pairing card, the cover and the
+         * passcode screens on the top layer, it stays under them. */
+        lv_obj_remove_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+        muse_state_set_asleep(false);
+        muse_state_poke();
+    }
+    if (s_notify_active && s_notify_expire_us > 0 && esp_timer_get_time() >= s_notify_expire_us) {
+        s_notify_active = false;
+        s_notify_expire_us = 0;
+        lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    xSemaphoreGive(s_image_mutex);
+}
+#endif
+
 #if CONFIG_MUSE_WATCHER_CAMERA
 static void on_camera_hint_clicked(lv_event_t *e)
 {
     (void)e;
     if (watcher_camera_preview_active()) watcher_camera_preview_toggle();
 }
+#endif
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static lv_point_t s_swipe_start_pt;
+static int64_t s_swipe_start_us;
+static int64_t s_last_swipe_trigger_us;
+static bool s_swipe_eligible;
+static void wg1200_swipe_release(void);
 #endif
 
 /* When the current touch went down (0: none), for telling a stuck
@@ -2373,6 +2522,9 @@ static void on_any_release(lv_event_t *e)
     s_press_us = 0;
     swipe_sample();   /* the lift's own point, then up (its swiped stays for the click events after it) */
     s_swipe.down = false;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    wg1200_swipe_release();
+#endif
 }
 
 /* ---- a swipe that starts on a control is a swipe (muse_swipe.h) ---- */
@@ -2497,8 +2649,43 @@ static void on_any_press(lv_event_t *e)
     (void)e;
     /* The pairing prompt: a tap anywhere but its Confirm does nothing (the back gesture or the phone dismisses it). */
     swipe_down();
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_indev) {
+        lv_indev_get_point(s_indev, &s_swipe_start_pt);
+        s_swipe_start_us = esp_timer_get_time();
+        s_swipe_eligible = s_face_active && !s_dark &&
+                           (!s_cover || lv_obj_has_flag(s_cover, LV_OBJ_FLAG_HIDDEN)) &&
+                           (!s_pair || lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) &&
+                           (!s_notify_card || lv_obj_has_flag(s_notify_card, LV_OBJ_FLAG_HIDDEN));
+    }
+#endif
     muse_state_poke();
 }
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+/* A swipe down on Muse's face asks for the weather card (on_any_release). */
+static void wg1200_swipe_release(void)
+{
+    if (!s_swipe_eligible || !s_indev) {
+        s_swipe_eligible = false;
+        return;
+    }
+    s_swipe_eligible = false;
+    lv_point_t end_pt = {0, 0};
+    lv_indev_get_point(s_indev, &end_pt);
+    int32_t dx = end_pt.x - s_swipe_start_pt.x;
+    int32_t dy = end_pt.y - s_swipe_start_pt.y;
+    int64_t now_us = esp_timer_get_time();
+    int64_t dt_ms = (now_us - s_swipe_start_us) / 1000;
+    if (dy >= 70 && LV_ABS(dy) > LV_ABS(dx) * 2 &&
+        dt_ms >= 50 && dt_ms <= 1500 &&
+        (now_us - s_last_swipe_trigger_us) > 4000000LL) {
+        s_last_swipe_trigger_us = now_us;
+        image_hide_locked();
+        muse_settings_ui_trigger_wg1200_weather_card();
+    }
+}
+#endif
 
 /* The rim hints' glyph size: the standard icon set's masks generated at 32 px
  * (muse_icons_gen.h), in a 36 px black box as the old symbol labels had. */
@@ -2537,8 +2724,11 @@ static void update_control_hints(muse_mode_t mode)
     lv_obj_set_flag(s_pwr_hint, LV_OBJ_FLAG_HIDDEN, settings);
     static int last_mode = -1;
     if ((int)mode != last_mode) {
-        /* Each rim icon in its key's color: yellow talks, blue is the speaker. */
-        set_control_icon(s_ptt_hint, MUSE_ICON_MIC, mode == MUSE_MODE_LISTENING ? 0xffe680 : 0xffd060);
+        /* Each rim icon in its key's color: yellow talks and blue is the speaker, or
+         * the other way round (rim_talk_blue). */
+        bool listening = mode == MUSE_MODE_LISTENING;
+        set_control_icon(s_ptt_hint, MUSE_ICON_MIC, muse_board->rim_talk_blue ? (listening ? 0x64d4ff : 0x80bfff)
+                                                                              : (listening ? 0xffe680 : 0xffd060));
         last_mode = (int)mode;
     }
     static int last_speaker = -1;
@@ -2546,7 +2736,8 @@ static void update_control_hints(muse_mode_t mode)
     if (speaker_on != last_speaker) {
         last_speaker = speaker_on;
         set_control_icon(s_spk_hint, speaker_on ? MUSE_ICON_VOLUME_UP : MUSE_ICON_VOLUME_OFF,
-                         speaker_on ? 0x80bfff : 0x8e2426);   /* muted */
+                         muse_board->rim_talk_blue ? (speaker_on ? 0xffd060 : 0x8b7845)
+                                                   : (speaker_on ? 0x80bfff : 0x8e2426));   /* off: muted */
     }
 }
 
@@ -2664,6 +2855,45 @@ static void build_overlays(void)
 #endif
         update_control_hints(MUSE_MODE_BOOT);
     }
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* Notification card overlay (wg1200.notify): shows title, wrapped message,
+     * and "Tap to dismiss" footer on the top layer. */
+    s_notify_card = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_notify_card);
+    lv_obj_set_size(s_notify_card, s_small ? s_w - 8 : 420, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(s_notify_card, s_h - 32, 0);
+    lv_obj_center(s_notify_card);
+    lv_obj_set_flex_flow(s_notify_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_notify_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_ver(s_notify_card, s_small ? 10 : 22, 0);
+    lv_obj_set_style_pad_hor(s_notify_card, s_small ? 8 : 22, 0);
+    lv_obj_set_style_pad_row(s_notify_card, s_small ? 6 : 14, 0);
+    lv_obj_set_style_radius(s_notify_card, s_small ? 10 : 24, 0);
+    lv_obj_set_style_bg_opa(s_notify_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_notify_card, lv_color_hex(0x1a1530), 0);
+    lv_obj_set_style_border_color(s_notify_card, lv_color_hex(COLOR_ACCENT), 0);
+    lv_obj_set_style_border_width(s_notify_card, 2, 0);
+    lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(s_notify_card, on_notify_clicked, LV_EVENT_CLICKED, NULL);
+
+    s_notify_title = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_ACCENT);
+    lv_obj_set_width(s_notify_title, lv_pct(100));
+    lv_label_set_long_mode(s_notify_title, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_remove_flag(s_notify_title, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(s_notify_title, "MUSE NOTIFICATION");
+
+    s_notify_msg = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
+    lv_obj_set_width(s_notify_msg, lv_pct(100));
+    lv_obj_set_style_text_line_space(s_notify_msg, 4, 0);
+    lv_label_set_long_mode(s_notify_msg, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_remove_flag(s_notify_msg, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(s_notify_msg, "");
+
+    s_notify_footer = make_label(s_notify_card, font_pick(&lv_font_montserrat_14, FONT_COMPACT), COLOR_DIM);
+    lv_obj_remove_flag(s_notify_footer, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(s_notify_footer, "Tap to dismiss");
+#endif
 
 #if CONFIG_MUSE_HATCH
     /* Answers go out through the voice task, which display-only boards don't run. */
@@ -2818,6 +3048,7 @@ static bool update_sleep(void)
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
         s_dark = true;
+        muse_link_prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
     } else if (!asleep && s_dark) {
         s_dark = false;
         if (s_home) {
@@ -2953,6 +3184,26 @@ static void update_chrome(float now)
         }
     }
     s_idle_name = idle_name(w.state);
+    muse_hatch_status_t h;
+    muse_hatch_status(&h);
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    /*
+     * On Wi-Fi, Ready also needs Muse: a VM the gateway can't reach (a 502
+     * from a sleeping VM, say) says so instead. The retries' Connecting keeps
+     * the last failure, so the label doesn't flicker back to Ready between them.
+     */
+    static bool s_vm_unreachable;
+    if (w.state == MUSE_WIFI_CONNECTED) {
+        if (h.state == MUSE_HATCH_UNREACHABLE) {
+            s_vm_unreachable = true;
+        } else if (h.state != MUSE_HATCH_TESTING) {
+            s_vm_unreachable = false;
+        }
+        if (s_vm_unreachable) s_idle_name = "Can't reach Muse";
+    } else {
+        s_vm_unreachable = false;
+    }
+#endif
     muse_ble_status_t b;
     muse_ble_status(&b);
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -2998,8 +3249,6 @@ static void update_chrome(float now)
 
     /* Paired, the name has done its job (picking this one out in the Muse
      * app) and the speaker button has replies to mute. */
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
     bool paired = h.state != MUSE_HATCH_NOT_SET;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     /* A BLE-only gadget never pairs with Muse itself: a client's session stands in. */
@@ -3186,6 +3435,8 @@ static void update_chrome(float now)
     atomic_store(&s_ask_shown, ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
     if (confirm && !upd && !let_go && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) {
         muse_link_prompt_shown();   /* the setup prompt is on show: it arms (a press from now on may confirm it) */
+    } else if (muse_link_state() == MUSE_LINK_CONFIRM) {
+        muse_link_prompt_hidden();  /* up but replaced or covered (the passkey, an update, the video): disarmed */
     }
 
     bool speaker = muse_settings_speaker_on();   /* also set from settings, the phone and serial */
@@ -3352,13 +3603,62 @@ static void update_status(muse_mode_t mode, float now)
         }
     }
 #endif
+    /* Muse's own status in place of Ready while no turn (or call) runs, so a
+     * request from the phone or a scheduled task shows here too: the
+     * server's label when it sent one, in the owner's language. */
+    muse_state_presence(&s_presence, s_presence_text, sizeof(s_presence_text), &s_presence_version);
+    muse_presence_t presence = mode == MUSE_MODE_IDLE && name == MODE_NAMES[MUSE_MODE_IDLE]
+                                   ? s_presence : MUSE_PRESENCE_UNKNOWN;
+    if (presence == MUSE_PRESENCE_BUSY) {
+        name = "Working";
+        uint32_t working = muse_pixel_working_accent();
+        accent = working ? working : muse_pixel_accent(MUSE_MODE_THINKING);
+    } else if (presence == MUSE_PRESENCE_APPROVAL) {
+        name = "Needs approval";
+        accent = COLOR_APPROVAL;
+    } else if (presence == MUSE_PRESENCE_NO_CREDITS) {
+        name = "Out of credits";
+        accent = COLOR_NO_CREDITS;
+    }
+    bool server_text = presence > MUSE_PRESENCE_IDLE && s_presence_text[0];
+    if (server_text) name = s_presence_text;
 
-    if (name != s_shown_name) {
-        const char *shown = muse_lang_status(name);
+    if (name != s_shown_name || (server_text && s_presence_version != s_shown_presence_version)) {
+        const char *shown = server_text ? name : muse_lang_status(name);   /* the server's is translated already */
         /* The state in the UI font (Montserrat 20), the compact layout in its 8 px cell. */
-        lv_obj_set_style_text_font(s_state_lbl, muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20), 0);
+        const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
+        lv_obj_set_style_text_font(s_state_lbl, font, 0);
+        static bool s_label_cut;   /* sized for a server label: one line, cut with dots */
+        if ((server_text || s_label_cut) && !muse_board->rim_controls) {
+            /* The server's label can be long: one line inside the ring (the
+             * screen's width on a compact one), cut with dots, as tall as
+             * this label's font, which follows its script. The round
+             * StopWatch's label is cut to its safe chord already. */
+            int line = lv_font_get_line_height(font), w = s_small ? s_w : s_w * 3 / 5;
+            if (server_text && muse_board->round) {
+                /* No wider than the circle where the line sits (a compact
+                 * round face's label is near the top). */
+                lv_area_t at;
+                lv_obj_get_coords(s_state_lbl, &at);
+                int r = (s_w < s_h ? s_w : s_h) / 2, d = s_h / 2 - (at.y1 + line / 2);
+                int chord = d > -r && d < r ? 2 * (int)sqrtf((float)(r * r - d * d)) : 0;
+                w = chord < w ? chord : w;
+            }
+            lv_label_set_long_mode(s_state_lbl, server_text ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
+            lv_obj_set_size(s_state_lbl, server_text ? w : LV_SIZE_CONTENT, server_text ? line : LV_SIZE_CONTENT);
+            lv_obj_set_style_text_align(s_state_lbl, LV_TEXT_ALIGN_CENTER, 0);
+            s_label_cut = server_text;
+        }
+        if (s_small) {
+            /* The compact cell's 1 px letter gap, unless it would make the
+             * label wider than the screen ("Can't reach Muse" on 135 px). */
+            lv_point_t sz;
+            lv_text_get_size(&sz, shown, font, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_set_style_text_letter_space(s_state_lbl, sz.x <= s_w ? 1 : 0, 0);
+        }
         lv_label_set_text(s_state_lbl, shown);
         s_shown_name = name;
+        s_shown_presence_version = s_presence_version;
     }
     if ((int)mode != s_shown_state || accent != s_shown_status_accent) {
         muse_theme_set_style_text_color(s_state_lbl, lv_color_hex(accent), 0);
@@ -3373,14 +3673,18 @@ static void update_status(muse_mode_t mode, float now)
         s_shown_lit = -1;
     }
 
-    /* Ring: phase progress while listening/speaking, a spinner while thinking. */
+    /* Ring: phase progress while listening/speaking, a spinner while thinking
+     * or while Muse is busy, and all of it while it waits for an approval. */
+    bool spin = mode == MUSE_MODE_THINKING || (presence == MUSE_PRESENCE_BUSY && !muse_board->epaper);
     int ring = 0;
     if (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING) {
         ring = (int)(muse_state_progress() * RING_RANGE);
-    } else if (mode == MUSE_MODE_THINKING) {
+    } else if (spin) {
         ring = RING_RANGE / 6;
+    } else if (presence == MUSE_PRESENCE_APPROVAL) {
+        ring = RING_RANGE;
     }
-    if (s_ring && mode == MUSE_MODE_THINKING) {
+    if (s_ring && spin) {
         /* Move the indicator rather than rotate the arc: a rotation redraws
          * the whole ring, and with it the whole screen. */
         int start = (int)(now * 300.0f) % 360;
@@ -3396,7 +3700,7 @@ static void update_status(muse_mode_t mode, float now)
         }
     } else if (s_bar) {
         /* Bar along the bottom edge; a sliding segment while thinking. */
-        int x = mode == MUSE_MODE_THINKING ? (int)(now * s_w) % s_w : 0;
+        int x = spin ? (int)(now * s_w) % s_w : 0;
         int w = ring * s_w / RING_RANGE;
         if (ring != s_ring_value || x) {
             lv_obj_set_width(s_bar, w);
@@ -3423,7 +3727,7 @@ static void update_status(muse_mode_t mode, float now)
         }
     }
 
-    static char caption[MUSE_CAPTION_MAX];
+    MUSE_CAPTION_BSS static char caption[MUSE_CAPTION_MAX];
     bool fresh = muse_state_caption(caption, sizeof(caption), &s_caption_version);
     const char *shown = caption;
     int answer = -1;
@@ -3578,6 +3882,11 @@ bool muse_ui_update_prompt_shown(void)
     return atomic_load(&s_ask_shown);
 }
 
+bool muse_ui_card_shown(void)
+{
+    return atomic_load(&s_card_shown);
+}
+
 #if LV_USE_SNAPSHOT
 static volatile int s_bench_page = -1;
 void muse_ui_bench_page(bool settings)
@@ -3721,6 +4030,9 @@ static void volume_watch(void)
 
 static void frame_tick_body(void)
 {
+#if CONFIG_MUSE_PIXEL_AVATAR
+    muse_pixel_avatar_poll(); /* bounded retry; independent of cloud success */
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_UI_THEME
     muse_avatar_theme_tick();
 #endif
@@ -3748,7 +4060,11 @@ static void frame_tick_body(void)
         send_snapshot();
     }
     image_sync();
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    notify_sync();
+#endif
     face_bg_sync();
+    volume_hint_sync();
     s_avatar_up = false;   /* until this frame gets to drawing Muse */
     float mode_t;
     muse_mode_t mode = muse_state_mode(&mode_t);
@@ -3757,7 +4073,12 @@ static void frame_tick_body(void)
     if (mode != s_last_mode) {
         if (muse_voice_in_call()) s_level = 0;   /* do not smooth speaker energy into the mic meter */
         muse_perf_face();
-        if (mode == MUSE_MODE_LISTENING) {
+        bool to_face = mode == MUSE_MODE_LISTENING;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        /* A touchscreen turn has no listening: it starts by thinking. */
+        to_face = to_face || (mode == MUSE_MODE_THINKING && s_last_mode == MUSE_MODE_IDLE);
+#endif
+        if (to_face) {
             image_hide_locked();
             muse_ui_show_face();
         }
@@ -3791,6 +4112,7 @@ static void frame_tick_body(void)
     if (muse_video_tick()) {
         muse_menu_close();
         atomic_store(&s_ask_shown, false);   /* the update card under it isn't on show: its presses don't count */
+        muse_link_prompt_hidden();   /* nor is a setup prompt: disarmed, it arms again once back on show */
         return;   /* video covers everything */
     }
 #endif
@@ -3844,6 +4166,35 @@ static void frame_tick_body(void)
         .working = muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING ? 1.0f : 0,
     };
     bool render_builtin = true;
+#if CONFIG_MUSE_PIXEL_AVATAR
+    bool pixel_drawn=false;
+    const muse_pixel_avatar_t *pixel=muse_pixel_avatar_acquire();
+    if(pixel) {
+        muse_pixel_pose_t p={
+            .time_ms=(uint32_t)(esp_timer_get_time()/1000),
+            .happy=(uint16_t)(pose.happy<0?0:pose.happy>1?1000:pose.happy*1000),
+            .level=(uint16_t)(pose.level<0?0:pose.level>1?1000:pose.level*1000),
+            .mode=(uint8_t)pose.mode,
+            .working=pose.working>0,
+            .reply_has_audio=muse_voice_in_call(),
+        };
+        muse_pixel_geometry_t g;
+        if(muse_pixel_geometry(&pixel->pack,s_muse_src.header.w,&p,&g)) {
+            if(!s_pixel_visible || pixel->revision!=s_pixel_revision ||
+               g.width!=s_pixel_geometry.width || g.height!=s_pixel_geometry.height ||
+               g.left!=s_pixel_geometry.left || g.top!=s_pixel_geometry.top ||
+               g.tint!=s_pixel_geometry.tint || g.tint_amount!=s_pixel_geometry.tint_amount) {
+                s_pixel_pose=p;s_pixel_geometry=g;s_pixel_revision=pixel->revision;
+                lv_obj_invalidate(s_canvas);
+            }
+            s_pixel_visible=true;pixel_drawn=true;render_builtin=false;
+        }
+        muse_pixel_avatar_release(pixel);
+    } else if(s_pixel_visible) {
+        s_pixel_visible=false;s_avatar_visible=false;s_cells_valid=false;lv_obj_invalidate(s_canvas);
+    }
+    if(!pixel_drawn) {
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_tick(&pose);
@@ -3889,6 +4240,9 @@ static void frame_tick_body(void)
         s_avatar_visible = false;
         s_cells_valid = false;
         lv_obj_invalidate(s_canvas);
+    }
+#endif
+#if CONFIG_MUSE_PIXEL_AVATAR
     }
 #endif
     if (render_builtin && (!muse_board->epaper || mode != s_last_epaper_pose)) {
@@ -3997,7 +4351,11 @@ esp_err_t muse_ui_start(void)
      * unscii-16 (doubled from 400 px) on a bigger screen's. Brazilian
      * Portuguese has accented letters on most pages, which unscii lacks, so
      * there a bigger screen starts at Large, Montserrat 28 with the letters. */
-#if CONFIG_MUSE_UI_LANG_PT_BR
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* No speaker, so every caption is read, the long "SENT:" prompt of a
+     * swipe-down card included: Montserrat 14 puts it on a page or two. */
+    muse_settings_set_text_size_default(MUSE_TEXT_XSMALL);
+#elif CONFIG_MUSE_UI_LANG_PT_BR
     muse_settings_set_text_size_default(s_small ? MUSE_TEXT_SMALL : MUSE_TEXT_LARGE);
 #else
     muse_settings_set_text_size_default(s_small ? MUSE_TEXT_SMALL : MUSE_TEXT_XLARGE);
@@ -4247,6 +4605,57 @@ void muse_ui_image_hide(void)
 #endif
     muse_board->display_unlock();
 }
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static void clean_notify_text(char *dst, size_t cap, const char *src, const char *fallback)
+{
+    if (!dst || cap == 0) return;
+    snprintf(dst, cap, "%s", (src && src[0]) ? src : (fallback ? fallback : ""));
+    muse_text_to_ascii(dst, cap);
+    char *p = dst;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (p != dst) {
+        memmove(dst, p, strlen(p) + 1);
+    }
+    if (!dst[0] && fallback && fallback[0]) {
+        snprintf(dst, cap, "%s", fallback);
+    }
+}
+
+bool muse_ui_notify_show(const char *title, const char *message, int duration_s)
+{
+    if (!s_ready || !s_image_mutex || !message || !message[0]) {
+        return false;
+    }
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    clean_notify_text(s_notify_title_buf, sizeof(s_notify_title_buf), title, "MUSE NOTIFICATION");
+    clean_notify_text(s_notify_msg_buf, sizeof(s_notify_msg_buf), message, "");
+    if (!s_notify_msg_buf[0]) {
+        xSemaphoreGive(s_image_mutex);
+        return false;
+    }
+    s_notify_expire_us = duration_s > 0
+        ? esp_timer_get_time() + (int64_t)duration_s * 1000000LL
+        : 0;
+    s_notify_pending_show = true;
+    s_notify_pending_hide = false;
+    muse_state_set_asleep(false);
+    muse_state_poke();
+    xSemaphoreGive(s_image_mutex);
+    return true;
+}
+
+void muse_ui_notify_hide(void)
+{
+    if (!s_ready || !s_image_mutex) {
+        return;
+    }
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    s_notify_pending_hide = true;
+    s_notify_pending_show = false;
+    xSemaphoreGive(s_image_mutex);
+}
+#endif
 
 #if CONFIG_MUSE_WATCHER_CAMERA
 void muse_ui_camera_hint(bool visible)

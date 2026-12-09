@@ -18,7 +18,8 @@ wifi_mgr_connect() targets the strongest BSSID from the last scan. This builds
 the real disconnect handling from main/wifi_mgr.c against fakes and checks that
 a reconnect keeps that BSSID while the AP may come back, and stops pinning it
 once the driver reports the AP isn't there, so another AP of the same network
-can take over.
+can take over. It also checks what a first join's failed attempts say about
+why it failed (wifi_mgr_last_join_failure(), setup's wifi_failed reason).
 """
 
 from __future__ import annotations
@@ -26,9 +27,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,11 +52,14 @@ typedef int esp_err_t;
 #define ESP_FAIL -1
 static const char WIFI_EVENT[] = "WIFI_EVENT";
 static const char IP_EVENT[] = "IP_EVENT";
-enum { WIFI_EVENT_STA_START = 2, WIFI_EVENT_STA_DISCONNECTED = 5 };
+enum { WIFI_EVENT_STA_START = 2, WIFI_EVENT_STA_CONNECTED = 4, WIFI_EVENT_STA_DISCONNECTED = 5 };
 enum { IP_EVENT_STA_GOT_IP = 0 };
 enum {
+    WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT = 15,
     WIFI_REASON_BEACON_TIMEOUT = 200,
     WIFI_REASON_NO_AP_FOUND = 201,
+    WIFI_REASON_AUTH_FAIL = 202,
+    WIFI_REASON_HANDSHAKE_TIMEOUT = 204,
     WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY = 210,
     WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD = 211,
     WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD = 212,
@@ -102,9 +109,12 @@ static void xEventGroupClearBits(EventGroupHandle_t e, int b) { (void)e; (void)b
 static void xEventGroupSetBits(EventGroupHandle_t e, int b) { (void)e; (void)b; }
 static bool s_has_ip;
 static int64_t s_ip_lost_us;
+static _Atomic int64_t s_got_ip_us;
 static atomic_bool s_sta_idle;
 static bool s_connecting, s_keep_connected;
 static int s_retry;
+static atomic_int s_join_failure;
+static atomic_bool s_join_associated;
 #define MAX_INITIAL_RETRY 3
 #define RECONNECT_BACKOFF_MIN_MS 1000
 static int s_reconnect_backoff_ms = 1000;
@@ -150,6 +160,68 @@ int main(void) {
     disconnect(WIFI_REASON_NO_AP_FOUND);
     CHECK(s_reconnects == 3);
     CHECK(s_set_configs == writes);
+
+    // A first join (wifi_mgr_connect()'s window). Nothing heard: it ran out
+    // of time, or gave up without a reason worth showing.
+    s_keep_connected = false;
+    s_connecting = true;
+    CHECK(strcmp(join_failure_name(true), "timeout") == 0);
+    CHECK(strcmp(join_failure_name(false), "") == 0);
+    // Associated, and then time ran out: no address.
+    event_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, NULL);
+    CHECK(strcmp(join_failure_name(true), "no_ip") == 0);
+    // A drop the driver can't explain ends the association and says nothing,
+    // out of time or not: something was heard back.
+    disconnect(WIFI_REASON_BEACON_TIMEOUT);
+    CHECK(strcmp(join_failure_name(true), "") == 0);
+    CHECK(strcmp(join_failure_name(false), "") == 0);
+    // Over the retries, the most telling reason stays.
+    disconnect(WIFI_REASON_NO_AP_FOUND);
+    CHECK(strcmp(join_failure_name(false), "not_found") == 0);
+    disconnect(WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY);
+    CHECK(strcmp(join_failure_name(false), "unsupported_security") == 0);
+    disconnect(WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT);
+    CHECK(strcmp(join_failure_name(false), "wrong_password") == 0);
+    disconnect(WIFI_REASON_NO_AP_FOUND);
+    CHECK(strcmp(join_failure_name(true), "wrong_password") == 0);
+    // A retry that joins took the password: out of time after it, the
+    // address is what was missing, not what an earlier attempt said.
+    event_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, NULL);
+    CHECK(strcmp(join_failure_name(true), "no_ip") == 0);
+    disconnect(WIFI_REASON_BEACON_TIMEOUT);
+    static const struct { uint8_t reason; const char *name; } reasons[] = {
+        {WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD, "not_found"},
+        {WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD, "unsupported_security"},
+        {WIFI_REASON_AUTH_FAIL, "wrong_password"},
+        {WIFI_REASON_HANDSHAKE_TIMEOUT, "wrong_password"},
+    };
+    for (unsigned i = 0; i < sizeof(reasons) / sizeof(reasons[0]); i++) {
+        atomic_store(&s_join_failure, 0);
+        disconnect(reasons[i].reason);
+        CHECK(strcmp(join_failure_name(false), reasons[i].name) == 0);
+    }
+#if CONFIG_MUSE_ENABLED
+    // The firmware's own RSSI floor ending a fast scan says nothing about the
+    // network: the full scan that follows is what counts.
+    static const uint8_t floor_reasons[] = {WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD, WIFI_REASON_NO_AP_FOUND};
+    for (unsigned i = 0; i < sizeof(floor_reasons); i++) {
+        atomic_store(&s_join_failure, 0);
+        s_cfg.sta.threshold.rssi = FAST_SCAN_MIN_RSSI;
+        disconnect(floor_reasons[i]);
+        CHECK(s_cfg.sta.threshold.rssi == 0);   // the floor was dropped
+        CHECK(strcmp(join_failure_name(true), "timeout") == 0);
+        disconnect(WIFI_REASON_BEACON_TIMEOUT);
+        CHECK(strcmp(join_failure_name(true), "") == 0);
+        disconnect(floor_reasons[i]);   // no floor now: the network isn't there
+        CHECK(strcmp(join_failure_name(false), "not_found") == 0);
+    }
+#endif
+    // Once joined, a drop is the reconnect's business, not a join's reason.
+    s_connecting = false;
+    s_keep_connected = true;
+    atomic_store(&s_join_failure, 0);
+    disconnect(WIFI_REASON_AUTH_FAIL);
+    CHECK(strcmp(join_failure_name(false), "") == 0);
     printf("ok\n");
     return 0;
 }
@@ -183,7 +255,7 @@ class WifiReconnectUnpinTest(unittest.TestCase):
                 [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O1",
                  "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                  "-Wno-unused-parameter",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  str(src), "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

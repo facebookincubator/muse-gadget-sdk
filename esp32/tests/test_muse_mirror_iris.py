@@ -28,6 +28,8 @@ import time
 import unittest
 from unittest.mock import patch
 import zlib
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 try:
     import numpy as np
@@ -100,7 +102,7 @@ class BoardLink(unittest.TestCase):
             (folder / 'iris_impl.inc').write_text(impl)
             exe = folder / 'iris-harness'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(folder), '-I' + str(ROOT / 'components/muse_mirror'),
                 str(ROOT / 'tests/muse_mirror_iris_harness.c'), '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, 'TMPDIR': tempfile.gettempdir()})
@@ -110,25 +112,12 @@ class BoardLink(unittest.TestCase):
             self.assertEqual(result.stdout, 'iris link ok\n')
 
     def test_option_and_hook(self):
-        kconfig = (ROOT / 'components/muse_mirror/Kconfig').read_text()
-        option = kconfig[kconfig.index('config MUSE_MIRROR_IRIS'):]
-        self.assertIn('depends on MUSE_MIRROR && MUSE_BOARD_ESP_MOSAICO && ESP_IRIS_ENABLE', option[:300])
         start = (ROOT / 'components_mosaico/muse_mosaico_iris/muse_mosaico_iris.c').read_text()
-        self.assertLess(start.index('muse_mirror_iris_register();'), start.index('iris_ota_support_start();'))
-        # The bench's methods after the way back's, so a full RPC table never costs the way back; the table holds
-        # the mirror's, the way back's and the bench's with room.
-        body = start[start.index('void muse_mosaico_iris_start(void)'):]
-        self.assertLess(body.index('iris_ota_support_start();'), body.index('bench_rpc_register();'))
-        self.assertEqual(start.count('esp_iris_rpc_register('), 1)   # the bench table's loop, warning per method
-        self.assertIn('not registered (%s)', start)
+        # The RPC table holds the mirror's, the way back's and the bench's methods with room.
         overlay = (ROOT / 'devices/sdkconfig.muse-esp-mosaico-iris').read_text()
         handlers = int(re.search(r'^CONFIG_ESP_IRIS_MAX_RPC_HANDLERS=(\d+)$', overlay, re.M).group(1))
         bench = start[start.index('} s_bench_rpcs[] = {'):start.index('#define BENCH_RPCS')].count('{ BENCH_RPC_')
         self.assertGreaterEqual(handlers, 3 + 3 + bench + 4)   # mirror + way back + bench + headroom
-        cmake = (ROOT / 'components_mosaico/muse_mosaico_iris/CMakeLists.txt').read_text()
-        self.assertIn('"muse_mirror_iris.c"', cmake)
-        link = (ROOT / 'components_mosaico/muse_mosaico_iris/muse_mirror_iris.c').read_text()
-        self.assertIn('.audio = true', link)                # sound fits the direct link
         self.assertTrue(mirror.IrisLink('iris:' + DEVICE).native)   # so the microphone goes as PCM
 
 

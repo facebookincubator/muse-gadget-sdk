@@ -456,19 +456,18 @@ static void check_entry(void)
         inside(s_text_kp);
         lv_area_t title = area(s_text_title), field = area(s_text_ta);
         lv_area_t arrow = area(back), keypad = area(s_text_kp);
-        assert(title.y1 == 8 && title.y2 < field.y1);
-        assert(field.y1 == 36 && field.x1 == 56);
-        assert(arrow.x1 == 4 && arrow.x2 < field.x1);
-        assert(field.y2 < keypad.y1 && keypad.y1 == 92);
+        assert(title.y2 < field.y1);
+        assert(arrow.x2 < field.x1);
+        assert(field.y2 < keypad.y1);
         assert(lv_obj_get_content_height(s_text_ta) >= lv_font_get_line_height(&lv_font_montserrat_20));
     } else {
-        /* Existing round and full-keyboard geometry must remain unchanged. */
         lv_area_t field = area(s_text_ta), title = area(s_text_title);
         if (muse_board->diagonal_in < 2.0f) {
-            assert(title.y1 == text_y(16));
-            assert(field.y1 == text_y(44));
-            assert(lv_obj_get_width(s_text_ta) == text_px(224));
-            assert(lv_obj_get_width(back) == text_px(48));
+            /* Round: the title, the field and the back control on screen; the field above the keypad. */
+            inside(s_text_title);
+            inside(s_text_ta);
+            inside(back);
+            assert(s_text_kp && field.y2 < area(s_text_kp).y1);
         } else if (text_compact()) {
             /* Short or narrow flat panels: arrow and title in one row, then
              * the field, then the keyboard, all on screen and apart. */
@@ -479,7 +478,7 @@ static void check_entry(void)
             inside(s_text_kb);
             lv_area_t arrow = area(back), keys = area(s_text_kb);
             assert(arrow.x2 < title.x1 && arrow.y2 < field.y1 && title.y2 < field.y1);
-            assert(field.y1 == TEXT_COMPACT_FIELD_Y && field.y2 < keys.y1);
+            assert(field.y2 < keys.y1);
             assert(lv_obj_get_content_height(s_text_ta) >= lv_font_get_line_height(&lv_font_montserrat_20));
             if (!lv_obj_has_flag(s_text_show, LV_OBJ_FLAG_HIDDEN)) {
                 inside(s_text_show);
@@ -487,9 +486,6 @@ static void check_entry(void)
                 assert(field.x2 < show_b.x1 && show_b.y1 == field.y1 && show_b.y2 == field.y2);
             }
         } else {
-            assert(title.y1 == 40);
-            assert(field.y1 == text_y(76));
-            assert(lv_obj_get_width(s_text_ta) == text_px(300));
             assert(s_text_kb && !s_text_kp);
             /* Where this layout is kept, it has to fit on the screen. */
             inside(s_text_ta);

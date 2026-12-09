@@ -25,7 +25,7 @@ sensors and other devices.
 
 ## The API
 
-Version 1.2, a draft. `api/api.json` defines it, and everything else is
+Version 1.3, a draft. `api/api.json` defines it, and everything else is
 generated from it (`api/README.md` has the design):
 
 - `gadget.h`, here: what apps include, every function, event and constant
@@ -53,6 +53,10 @@ with `EV_DONE`. Each app gets a memory budget of up to 2 MB (less on a board
 short of PSRAM; `device.guide` says) and about 0.7 s of instructions per
 callback.
 
+An app can also build its screen with LVGL's own calls (LVGL 9.6.0, from module
+`lvgl`): include `lvgl.h` after `gadget.h`. [LVGL.md](LVGL.md) says what's
+served and how the gadget's LVGL differs.
+
 The gadget describes itself through `device.guide`: its short Markdown
 usage guide sits beside structured `capabilities` (`board`, `devices`,
 `wasm`). Registered devices describe their fields, actions and events, so
@@ -70,10 +74,14 @@ that the physical gadget lacks a screen or sensors.
 |---|---|
 | `examples/hello.c` (1.3 KB built) | A greeting, a spinner and a seconds count; a tap or a button changes the colour. The starting point `MUSE.md` gives Muse |
 | `examples/stopwatch.c` (5 KB) | A big label in a ring that fills each minute; a tap or the talk button starts and stops it, the second button (or one on screen) takes laps and resets. It blinks while paused, and laps slide in |
+| `examples/stopwatch_lvgl.c` (10 KB) | The stopwatch written as LVGL's docs write code: an arc, labels, shared styles, a flex column, event callbacks, an `lv_timer` and an `lv_anim` ([LVGL.md](LVGL.md)) |
+| `examples/charts_lvgl.c` (10 KB) | LVGL's charts, grid layout, an image from the app's pixels and a gauge drawn on a canvas with `lv_draw_arc` and `lv_draw_label`, moved along by an `lv_timer` ([LVGL.md](LVGL.md)) |
 | `examples/timer.c` (8 KB) | A foreground countdown with hour/minute/second wheels and large fixed-width digits. Tap to pause or resume; double-tap to finish. The talk button goes back to the picker (and there resets the wheels), the second button exits, and tapping the finished screen restores the selected duration |
 | `examples/chat.c` (6 KB) | Muse's chat in bubbles in a scrolling column, the reply growing as Muse writes it, and what Muse is doing at the top. The talk button still talks to Muse (with touch or a second button to close it); the second button asks it for a joke |
 | `examples/dashboard.c` (3 KB) | The battery, a motion chart from the accelerometer, a soil probe if there is one, Muse's latest reply, and a count kept between runs |
 | `examples/canvas_effects.c` | Canvas cards with rounded borders, gradients and shadows, reusing a shared style |
+| `examples/orientation_test.c` | Roll, pitch and yaw from the `orientation` device, the held pose from `accel` events, and the sample rate received |
+| `examples/capacitive_touch_test.c` | The `capacitive_touch` device: the live slider position from pad A (0 %) to pad B (100 %), and each pad press, release and swipe as it arrives |
 
 ### Timer
 

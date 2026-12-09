@@ -22,6 +22,9 @@
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "avatar_sync.h"
 #include "muse_avatar.h"
+#if CONFIG_MUSE_PIXEL_AVATAR && CONFIG_LV_USE_SNAPSHOT
+#include "muse_pixel_avatar.h"
+#endif
 #endif
 
 #include <stdio.h>
@@ -148,6 +151,7 @@ EXT_RAM_BSS_ATTR static network_proxy_config_t s_proxy_next;
 // Muse changed the saved networks and the keeper hasn't written them yet, so
 // NVS is behind the copies here.
 static volatile bool s_editing;
+static unsigned s_edit_setup_gen;   // the setup the oldest unwritten change was made under
 static volatile bool s_chosen;  // s_ssid was just chosen: join it, not whichever is nearest
 static volatile bool s_away;    // no saved network showed up in the last scan
 
@@ -302,6 +306,7 @@ static void op_wifi_set(const char *ssid, const char *pass) {
     strlcpy(s_pass, ssid[0] ? pass : "", sizeof(s_pass));
     s_creds_gen++;
     s_fail[0] = '\0';
+    if (!s_editing) s_edit_setup_gen = app_setup_generation();
     s_editing = true;
     s_chosen = ssid[0] != '\0';
     s_away = false;
@@ -385,6 +390,7 @@ static void op_wifi_forget(const char *ssid) {
     for (int i = 0; i < s_saved_count; i++) {
         if (strcmp(s_saved[i].ssid, ssid) == 0) {
             s_saved[i].forgotten = true;
+            if (!s_editing) s_edit_setup_gen = app_setup_generation();
             s_editing = true;
             found = true;
         }
@@ -417,7 +423,7 @@ static void scan_task(void *arg) {
             muse_wifi_ap_t *ap = &s_aps[s_ap_count++];
             strlcpy(ap->ssid, found[i].ssid, sizeof(ap->ssid));
             ap->rssi = found[i].rssi;
-            ap->secure = found[i].auth_mode != WIFI_AUTH_OPEN;
+            ap->secure = wifi_mgr_authmode_asks_password(found[i].auth_mode);   // not OWE either
             if (saved_locked(ap->ssid)) s_saw_saved_us = now;
         }
         s_scan_gen++;
@@ -477,14 +483,17 @@ static bool op_hatch_linked(void) {
 }
 
 static bool op_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
-                        char **vm_token) {
+                        char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth) {
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     // BLE only: its one caller, the Muse session's VM lookup, never runs (no
     // Wi-Fi), and the account API it would reach needs the network.
     (void)want_vm; (void)vm_id; (void)id_cap; (void)vm_name; (void)name_cap; (void)vm_token;
+    (void)host; (void)host_cap;
+    *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };   // set even on failure (muse_link.h)
     return false;
 #else
-    return s_linked && app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token);
+    return s_linked && app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token,
+                                                host, host_cap, auth);
 #endif
 }
 
@@ -535,6 +544,9 @@ static const muse_link_ops_t s_ops = {
     .ble_started = op_ble_started,
     .hatch_linked = op_hatch_linked,
     .token_stored = config_is_provisioned,   // the device token Link setup stored (else "Not set up")
+    .set_up_or_unreadable = config_set_up_or_unreadable,
+    .setup_gate_take = app_setup_gate_take,
+    .setup_gate_give = app_setup_gate_give,
     .sdk_token = identity_sdk_token,
     .sdk_token_set = op_sdk_token_set,
     .sdk_token_changed = op_sdk_token_changed,
@@ -583,13 +595,24 @@ static void reload_creds(uint32_t *joined_gen) {
 
 // Writes Muse's changes to the saved networks: s_ssid/s_pass go first, then
 // the ones marked forgotten go. Leaves a forgotten network that's in use.
-static void save_saved(uint32_t pending, int64_t *next_try) {
-    // Before reading the copies: a change after this marks them again.
-    s_editing = false;
+// Under the setup operation gate, so none lands during a reset's erase (held
+// until its restart); changes made under an earlier setup are dropped and the
+// copies reload from NVS. false: the gate was busy, try again soon.
+static bool save_saved(uint32_t pending, int64_t *next_try) {
+    static bool waiting;   // logged once per wait, not at every retry
+    if (!app_setup_gate_try()) {
+        if (!waiting) ESP_LOGI(TAG, "saved networks: another setup operation is active; the change waits for it");
+        waiting = true;
+        return false;
+    }
+    waiting = false;
     char gone[MUSE_WIFI_SAVED_MAX][MUSE_SSID_MAX + 1];
     int n_gone = 0;
     char ssid[MUSE_SSID_MAX + 1], pass[MUSE_PASS_MAX + 1];
     portENTER_CRITICAL(&s_lock);
+    // Before reading the copies: a change after this marks them again.
+    s_editing = false;
+    bool stale = s_edit_setup_gen != app_setup_generation();
     for (int i = 0; i < s_saved_count; i++) {
         if (s_saved[i].forgotten) strlcpy(gone[n_gone++], s_saved[i].ssid, sizeof(gone[0]));
     }
@@ -598,6 +621,11 @@ static void save_saved(uint32_t pending, int64_t *next_try) {
     // As op_wifi_set() judged it.
     bool hidden = ssid[0] && s_saved_count && strcmp(s_saved[0].ssid, ssid) == 0 && s_saved[0].hidden;
     portEXIT_CRITICAL(&s_lock);
+    if (stale) {
+        ESP_LOGW(TAG, "wifi changes made before the pairing changed hands; dropped");
+        pending = 0;
+        n_gone = 0;
+    }
 
     if (pending & KEEP_SAVE) {
         // Link's boot scan may have seen it where Muse's list hadn't.
@@ -617,6 +645,8 @@ static void save_saved(uint32_t pending, int64_t *next_try) {
             if (!app_wifi_forget(gone[i])) ESP_LOGW(TAG, "couldn't forget a wifi network");
         }
     }
+    app_setup_gate_give();
+    return true;
 }
 
 // Whether a look has just found no saved network nearby and no scan of Muse's
@@ -637,6 +667,9 @@ static bool none_nearby_lately(void) {
 
 static void save_proxy(int64_t *next_try) {
     // s_proxy_pending owns these fields until the result is published.
+    // The person's own change ends a Wi-Fi trial first, so a revert never
+    // undoes it (this runs outside the setup gate the trial's revert takes).
+    (void)wifi_known_trial_end();
     bool ok = wifi_known_set_proxy(s_proxy_ssid, &s_proxy_next);
     network_proxy_config_t check;
     if (ok) ok = wifi_known_get_proxy(s_proxy_ssid, &check)
@@ -676,6 +709,7 @@ static void keeper_task(void *arg) {
     uint32_t pending = KEEP_BLE;
     bool napped = false;
     bool wifi_stopped = false;
+    uint32_t retry = 0;   // changes the setup operation gate kept from being written
     bool setup_done = config_setup_complete();
     if (setup_done && muse_settings_ble_on()) {
         // Registered devices boot with the phone companion off; the settings
@@ -686,8 +720,9 @@ static void keeper_task(void *arg) {
     stack_monitor_t stack = STACK_MONITOR_INIT;
 
     for (;;) {
-        if (pending & (KEEP_SAVE | KEEP_FORGET)) {
-            save_saved(pending, &next_try);
+        if ((pending & (KEEP_SAVE | KEEP_FORGET)) && !save_saved(pending, &next_try)) {
+            retry = pending & (KEEP_SAVE | KEEP_FORGET);
+        } else if (pending & (KEEP_SAVE | KEEP_FORGET)) {
             reload_creds(&joined_gen);
             next_try = 0;
             backoff = RETRY_MIN_US;
@@ -725,6 +760,9 @@ static void keeper_task(void *arg) {
         bool have = s_ssid[0] != '\0' || WIFI_OVERRIDE;
         napped = napped && s_nap;
         bool stop_wifi = !muse_settings_wifi_on() || !have;
+#if CONFIG_MUSE_PIXEL_AVATAR && CONFIG_LV_USE_SNAPSHOT
+        stop_wifi=stop_wifi || muse_pixel_avatar_test_boot_offline();
+#endif
         wifi_stopped = wifi_stopped && stop_wifi;
         if (stop_wifi) {
             // A dropped connection may still have a reconnect timer pending.
@@ -810,7 +848,9 @@ static void keeper_task(void *arg) {
 
         pending = 0;
         // Napped, there's nothing to check until the nap ends (KEEP_WIFI).
-        xTaskNotifyWait(0, UINT32_MAX, &pending, napped ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+        xTaskNotifyWait(0, UINT32_MAX, &pending, napped && !retry ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+        pending |= retry;
+        retry = 0;
         stack_monitor_poll(&stack);
     }
 }
@@ -1149,7 +1189,15 @@ void muse_glue_led_state(led_state_t state) {
             st = MUSE_LINK_OFFLINE;
             break;
         case LED_STATE_ERROR:
+        case LED_STATE_DEVICE_RELINK_NEEDED:
+        case LED_STATE_DEVICE_REJECTED:
+        case LED_STATE_VM_PROOF_MISMATCH:
+        case LED_STATE_ATTESTATION_FAILED:
             st = MUSE_LINK_ERROR;
+            break;
+        case LED_STATE_DEVICE_WAITING_UNLOCK:
+        case LED_STATE_DEVICE_AUTH_UNAVAILABLE:
+            st = MUSE_LINK_OFFLINE;
             break;
     }
     muse_link_set_state(st);

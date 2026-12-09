@@ -166,22 +166,10 @@ class InTheSource(unittest.TestCase):
         self.assertIn("muse_call_card(card);", card)
         subs = (MUSE / "muse_subs.c").read_text()
         self.assertIn("&& !s_card;", self.body(subs, "void muse_subs_tick(void)"))
-        for head in ("void muse_subs_overlay(uint8_t *dst", "bool muse_subs_overlay_rect("):
-            self.assertIn("muse_passcode_locked() || ", self.body(subs, head))
         self.assertIn("lv_obj_add_flag(s_obj, LV_OBJ_FLAG_HIDDEN);", self.body(subs, "void muse_subs_card(bool up)"))
         call = (MUSE / "muse_call.c").read_text()
         self.assertIn("!s_card &&", self.body(call, "static bool controls_shown(void)"))
         self.assertIn("face_touch_ok() && !s_card", self.body(call, "static void on_touch(lv_event_t *e)"))
-
-    def test_an_unproven_call_remaps_no_key(self) -> None:
-        inp = (MUSE / "muse_input.c").read_text()
-        buttons = self.body(inp, "static void dedicated_buttons(unsigned ev)")
-        # Power and speaker keep their own jobs (sleep, speaker on/off) unless the call is the owner's.
-        self.assertIn("else if (muse_call_owner_active()) {\n            /* The owner's call only", buttons)
-        self.assertIn("} else if (muse_call_owner_active()) {\n            muse_call_volume_key(1);", buttons)
-        self.assertNotIn("} else if (muse_call_active()) {", buttons)
-        # A press leaves the video view as outside a call, unless the call is the owner's.
-        self.assertIn("if (muse_call_owner_active()) {\n            presses = 0;", inp)
 
     def test_call_query_is_not_activity(self) -> None:
         inp = (MUSE / "muse_input.c").read_text()

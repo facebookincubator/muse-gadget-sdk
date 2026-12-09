@@ -1766,7 +1766,7 @@ uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us)
     }
 }
 
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, char *out, size_t cap)
+bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap)
 {
     char id[MUSE_VC_CALL_ID_MAX * 6];
     char dev[MUSE_VC_ID_MAX * 6];
@@ -1774,9 +1774,10 @@ bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting
         return false;
     }
     int n = snprintf(out, cap,
-                     "{\"type\":\"hatch.voice.call.start\",\"call_id\":\"%s\",\"call_media_type\":\"audio\","
-                     "\"device\":\"mcu-wearable\"%s%s%s,\"proactive_greeting_enabled\":%s}\n",
-                     id, dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", greeting ? "true" : "false");
+                     "{\"type\":\"hatch.voice.call.start\",\"call_id\":\"%s\",\"call_media_type\":\"audio\""
+                     "%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
+                     id, dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", greeting ? "true" : "false",
+                     screen ? "" : ",\"screen\":false");
     return n > 0 && (size_t)n < cap;
 }
 

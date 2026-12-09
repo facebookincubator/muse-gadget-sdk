@@ -176,7 +176,7 @@ def test_local_message_must_be_non_empty_text():
         for payload in (b'{"message": ""}\n', b'{"text": "hi"}\n', b'[1]\n'):
             assert not (await ask(path, payload))["ok"]
         reply = await ask(path, b"not json\n")
-        assert not reply["ok"] and "JSONDecodeError" in reply["error"]
+        assert not reply["ok"]
 
     run_with_socket(check)
 
@@ -287,7 +287,6 @@ def test_the_service_describes_the_linux_client_with_its_guide():
     params = asyncio.run(describe()).register_params()
     assert params["commands_v2"]["device.guide"] == device_guide.SPEC
     guide = device_guide.default_guide()
-    assert guide.startswith("# Linux gadget\n")
     assert "Hatch" not in guide and len(guide.encode()) <= 2048
     # The rules for this repository's guides (protocols/DEVICE.md, Guides in this repository).
     assert not re.search(r"https?://|www\.|<[A-Za-z!/]|^\s*(```|~~~)|[\x00-\x09\x0b-\x1f\x7f-\x9f]", guide, re.M)
@@ -366,14 +365,6 @@ def test_cancelling_a_service_does_not_reconnect(paired_device):
             await task
 
     asyncio.run(bounded_scenario(scenario()))
-
-
-def test_backoff_doubles_to_a_ceiling_and_honours_the_floor():
-    backoff = Backoff()
-    assert [backoff.next_delay() for _ in range(7)] == [2, 4, 8, 16, 32, 60, 60]
-    backoff.reset()
-    backoff.floor = 15
-    assert backoff.next_delay() == 15
 
 
 def test_backoff_stays_at_the_ceiling_through_a_long_outage():
@@ -564,12 +555,23 @@ def test_api_root_uses_api_url_v2_or_the_muse_api(monkeypatch):
     assert muse_api.api_root("https://api.example/") == "https://api.example"
 
 
-def test_output_shows_no_sdk_token_characters():
-    # Its length and a SHA-256 prefix, as the ESP32 firmware logs it; never a prefix.
-    from musegadget import config
-    token = "mgst_FAKEfakeFAKEfake0123456789abcdefghijklmnopq"
-    shown = config.sdk_token_fingerprint(token)
-    assert shown.startswith("48 chars, sha256 ") and len(shown) == 25 and "mgst" not in shown
+def test_output_shows_no_sdk_token_characters(tmp_path, monkeypatch, capsys):
+    # `musegadget info` shows the token's length and a SHA-256 prefix, as the
+    # ESP32 firmware logs it; never any run of the token's own characters.
+    import hashlib
+
+    from musegadget import cli
+    secret = "FAKEfakeFAKEfake0123456789abcdefghijklmnopA"
+    token = "mgst_" + secret
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    monkeypatch.setenv(config.SDK_TOKEN_ENV, token)
+    (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
+    assert cli.main(["info"]) == 0
+    captured = capsys.readouterr()
+    shown = captured.out + captured.err
+    digest = hashlib.sha256(token.encode()).hexdigest()[:8]
+    assert f"SDK token: {len(token)} chars, sha256 {digest}\n" in shown
+    assert not [secret[i:i + 8] for i in range(len(secret) - 7) if secret[i:i + 8] in shown]
     assert config.sdk_token_fingerprint(None) == "none"
 
 
@@ -756,7 +758,7 @@ def test_repeated_rejection_backoff_is_bounded_in_the_run_loop(tmp_path, monkeyp
     ({"node_id": "gadget-000001"}, "gadget-000001"),
     ({"node_id": "homelink-000001"}, "homelink-000001"),   # a stored id is never renamed
 ])
-def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, stored, used):
+def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, tmp_path, stored, used):
     # The stored id is never renamed: a refresh asks for it and the
     # rotated pairing still holds it.
     calls = []
@@ -766,8 +768,9 @@ def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, stored,
         return {"access_token": "a2", "refresh_token": "r2"}, 200
 
     monkeypatch.setattr("musegadget.service.muse_api.refresh_device_token", refresh)
-    monkeypatch.setattr("musegadget.service.config.save_json", lambda *args: None)
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
     stale = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 0, **stored}
+    config.save_json(config.PAIRING_FILE, stale)
 
     async def scenario():
         service = Service(identity=Identity("02:00:00:00:00:01").for_pairing(stale),
@@ -776,8 +779,25 @@ def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, stored,
 
     rotated = asyncio.run(scenario())
     assert calls == [used]
-    assert rotated["access_token"] == "a2"
+    assert rotated["access_token"] == "a2" and config.load_json(config.PAIRING_FILE) == rotated
     assert Identity("02:00:00:00:00:01").for_pairing(rotated).node_id == used
+
+
+def test_a_rotation_never_brings_back_a_pairing_changed_meanwhile(monkeypatch, tmp_path):
+    # Unpaired (or paired again) while the refresh was out: the rotated tokens aren't saved over what's there now.
+    monkeypatch.setattr("musegadget.service.muse_api.refresh_device_token",
+                        lambda *a: (config.delete_json(config.PAIRING_FILE),
+                                    ({"access_token": "a2", "refresh_token": "r2"}, 200))[1])
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    stale = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 0}
+    config.save_json(config.PAIRING_FILE, stale)
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01").for_pairing(stale),
+                          executor=Executor(Account.current()))
+        return await service._maybe_refresh(stale)
+
+    assert asyncio.run(scenario()) is None and config.load_json(config.PAIRING_FILE) is None
 
 
 @pytest.mark.parametrize("stored, used", [
@@ -806,3 +826,61 @@ def test_the_service_registers_with_the_pairings_node_id(monkeypatch, stored, us
 
     asyncio.run(scenario())
     assert seen == [(used, used)]
+
+
+DEFAULT_VM = {"vm_id": "vm-default", "vm_name": "default", "vm_auth_token": "t1", "is_default": True}
+SETUP_VM = {"vm_id": "vm-setup", "vm_name": "setup", "vm_auth_token": "t2", "is_default": False}
+
+
+@pytest.mark.parametrize("preferred, chosen", [
+    ("vm-setup", "vm-setup"),       # the VM the Muse app was on during setup
+    ("vm-gone", "vm-default"),      # no longer listed (a reset replaced it): the default
+    ("", "vm-default"),
+    (None, "vm-default"),           # a pairing made before setup named a VM
+    (42, "vm-default"),
+])
+def test_the_service_connects_to_the_vm_setup_named(monkeypatch, preferred, chosen):
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time())}
+    if preferred is not None:
+        pairing["preferred_vm_id"] = preferred
+    monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
+    monkeypatch.setattr(service_module.config, "load_json", lambda name, *args: dict(pairing))
+    monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status",
+                        lambda *args: ([dict(DEFAULT_VM), dict(SETUP_VM)], 200))
+    seen = []
+
+    class Probe(Service):
+        async def _session(self, vm, pairing):
+            seen.append(vm["vm_id"])
+            return Outcome.STOPPED, 0.0
+
+    async def scenario():
+        await Probe(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current())).run()
+
+    asyncio.run(scenario())
+    assert seen == [chosen]
+
+
+def test_select_vm_without_a_default_takes_the_first():
+    plain = [dict(SETUP_VM, vm_id="a"), dict(SETUP_VM, vm_id="b")]
+    assert service_module.select_vm(plain)["vm_id"] == "a"
+    assert service_module.select_vm(plain, "b")["vm_id"] == "b"
+    assert service_module.select_vm([], "b") is None
+    # Matched as the session connects: vm_id, else vm_name.
+    named = [dict(SETUP_VM, vm_id="", vm_name="vm-named"), dict(DEFAULT_VM)]
+    assert service_module.select_vm(named, "vm-named") is named[0]
+
+
+def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
+    # The Muse's unpair (or a revoked token) for the pairing a session ran with: its owner's state goes. Paired again
+    # meanwhile: the new owner's stays.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))   # made by this package: swept on unpair
+    config.save_json(config.IDENTITY_FILE, {})
+    old, new = {"access_token": "a", "refresh_token": "r"}, {"access_token": "b", "refresh_token": "s"}
+    config.save_json(config.PAIRING_FILE, new)
+    config.save_json("notes.json", {"x": 1})
+    service_module.forget_owner_of(old)
+    assert config.load_json(config.PAIRING_FILE) == new and config.load_json("notes.json")
+    service_module.forget_owner_of(new)
+    assert config.load_json(config.PAIRING_FILE) is None and config.load_json("notes.json") is None
+

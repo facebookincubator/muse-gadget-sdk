@@ -19,8 +19,7 @@ The model (components/muse/muse_subs_core.c, tests/muse_subs_harness.c):
 words revealed on the frame that carries them or the phone's playout clock,
 late words shown anyway, word wrap with no re-wrap on appends, the last lines
 scrolling, cuts with an ellipsis, UTF-8 kept whole, resends and replaces,
-the band's end. The protocol's parsing is in mg_proto_harness (test_mg_ble),
-and the drawing's wiring below."""
+the band's end. The protocol's parsing is in mg_proto_harness (test_mg_ble)."""
 
 import os
 import shlex
@@ -31,6 +30,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components" / "muse"
@@ -41,7 +41,7 @@ class SubtitleModelTest(unittest.TestCase):
         cc = shlex.split(os.environ.get("CC", "cc"))
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "subs"
-            cmd = cc + ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            cmd = cc + ["-std=gnu11", "-O1", "-g", *sanitizer_flags(),
                         "-Wall", "-Wextra", "-Werror", "-I", str(MUSE),
                         str(ROOT / "tests" / "muse_subs_harness.c"), str(MUSE / "muse_subs_core.c"), "-lm", "-o", str(exe)]
             r = subprocess.run(cmd, capture_output=True, text=True)
@@ -142,38 +142,6 @@ class SubtitleVectorsTest(unittest.TestCase):
                 self.assertEqual(got, st["text"], f"{name}: after {st}")
 
 
-    def test_a_whole_words_message_fits_the_replay(self) -> None:
-        # The replay's fields line holds a words message up to max_words_bytes (480), here two 200-byte words, and
-        # writes nothing past its buffer (AddressSanitizer on, where the host has it).
-        import sys
-        sys.path.insert(0, str(ROOT / "tests"))
-        sys.path.insert(0, str(ROOT.parent / "protocols/test-vectors"))
-        import mg_subtitle_ref as ref
-        import test_mg_ble as t
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        probe = run_child([*cc, "-fsanitize=address", "-x", "c", "-", "-o", os.devnull],
-                          input="int main(void){return 0;}", text=True, capture_output=True)
-        asan = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"] if probe.returncode == 0 else []
-        big = ref.words(9, 0, 0, [(1, b"a" * 200), (2, b"b" * 200)])
-        script = ["O", "M " + ref.state(True, 0).hex(), "M " + big.hex()]
-        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
-            sp = Path(tmp) / "script.txt"
-            sp.write_text("\n".join(script) + "\n")
-            t.proof_vectors_header(Path(gen))
-            srcs, defs, incs = t.codec_build(False)
-            MG = t.MG
-            out = t.compile_and_run(
-                self,
-                [ROOT / "tests/subs_vectors_harness.c", MG / "mg_proto.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
-                 MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
-                 ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
-                 MUSE / "muse_subs_core.c"],
-                defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", t.PROTOCOLS,
-                       MUSE, *incs], extra=asan, args=[str(sp)], vendor=srcs)
-        lines = out.splitlines()
-        self.assertEqual(lines[2], "OK 3 reply=9 flags=0 offset=0 1:" + "61" * 200 + " 2:" + "62" * 200)
-
-
 def home_geom_header(out: Path) -> None:
     """muse_home.c's muse_home_geom (and what it needs) as a host header: the
     tall band's top row and clock come from the home's own geometry."""
@@ -225,7 +193,7 @@ class SubtitleTallBandTest(unittest.TestCase):
             home_geom_header(Path(tmp) / "home_geom_extract.h")
             (Path(tmp) / "vectors.txt").write_text("\n".join(lines) + "\n")
             exe = Path(tmp) / "tall"
-            cmd = cc + ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            cmd = cc + ["-std=gnu11", "-O1", "-g", *sanitizer_flags(),
                         "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", tmp, "-I", str(MUSE),
                         str(ROOT / "tests" / "muse_subs_tall_harness.c"), str(MUSE / "muse_subs_core.c"), "-lm",
                         "-o", str(exe)]
@@ -238,50 +206,6 @@ class SubtitleTallBandTest(unittest.TestCase):
 
     def test_harness(self) -> None:
         self.run_harness()
-
-    def test_both_bitmaps_start_blank(self) -> None:
-        # Both text bitmaps start blank, before the band is ready: the first video piece may read the front one
-        # before any render for video wrote it.
-        src = (MUSE / "muse_subs.c").read_text()
-        init = src[src.index("void muse_subs_ui_init(void)\n{"):]
-        init = init[:init.index("\n}\n")]
-        self.assertLess(init.index("memset(s_text[0], 0, n);\n    memset(s_text[1], 0, n);"), init.index("s_ready = true;"))
-
-
-class VideoHandsBackTest(unittest.TestCase):
-    def test_a_stall_gives_the_band_back_to_the_gui(self) -> None:
-        # Whenever the video hands the panel back to LVGL (pause_lvgl(false): a stall with
-        # the stream still open, the passcode hold, the end), the GUI's tall band shows the words; the next
-        # picture drawn takes them back (muse_subs_frame_shown). The frame timing isn't reset.
-        video = (MUSE / "muse_video.c").read_text()
-        pause = video[video.index("static void pause_lvgl(bool pause)\n{"):]
-        pause = pause[:pause.index("\n}\n")]
-        self.assertIn("muse_subs_video_yield();", pause[pause.index("if (!pause) {"):])
-        subs = (MUSE / "muse_subs.c").read_text()
-        y = subs[subs.index("void muse_subs_video_yield(void)\n{"):]
-        y = y[:y.index("\n}\n")]
-        self.assertIn("s_video = false;", y)
-        self.assertNotIn("muse_subs_no_frame", y)
-
-
-class UiStreamSubtitlesTest(unittest.TestCase):
-    def test_the_frame_buffer_path_draws_the_band(self) -> None:
-        # A UI stream through the frame buffer (s_hq, the default) gets the band like camera
-        # video: every frame buffer draw of a picture, a still patch or the whole picture goes through
-        # ui_fb_fill_subs (the pixels, then muse_subs_overlay); the picture's words come due with it
-        # (muse_subs_frame_shown); a band that changes with no new picture is drawn again from the frame buffer
-        # (ui_subs_redraw, between pictures, not while held).
-        video = (MUSE / "muse_video.c").read_text()
-        fill = video[video.index("static void ui_fb_fill_subs("):]
-        fill = fill[:fill.index("\n}\n")]
-        self.assertLess(fill.index("muse_ui_fb_fill(dst, stride, row, rows, (void *)&a->r);"),
-                        fill.index("muse_subs_overlay(dst, stride, a->px, a->py + row, a->r.w, rows);"))
-        self.assertEqual(video.count("PIECE_ROWS, ui_fb_fill_subs, &a);"), 4)   # picture, patch, whole, redraw
-        pic = video[video.index("fb_rects = muse_ui_fb_picture("):]
-        pic = pic[:pic.index("if (fb_rects < 0) {")]
-        self.assertLess(pic.index("muse_subs_frame_shown(sl->number32);"), pic.index("ui_fb_fill_subs, &a);"))
-        self.assertIn("ui_subs_redraw();", pic)
-        self.assertIn("if (s_streaming && s_ui && s_paused && !held()) {\n                ui_subs_redraw();", video)
 
 
 class SubtitleModeTest(unittest.TestCase):

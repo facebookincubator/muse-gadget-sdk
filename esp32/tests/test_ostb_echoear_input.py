@@ -43,7 +43,12 @@ static atomic_uint s_touch_talk_events;
 static bool s_talk_down, pending_pair;
 static int down, up, confirmed;
 static int fake_audio(void) { return 0; }
-static struct { const char *talk_button; bool keyboard, touch_talk; int (*audio_init)(void), (*mic_init)(void); } board = {"screen", false, true, fake_audio, 0};
+static struct {
+    const char *talk_button;
+    bool keyboard, touch_talk;
+    int (*audio_init)(void), (*mic_init)(void);
+    bool pairing_on_screen, app_touch_exit;
+} board = {.talk_button = "screen", .touch_talk = true, .audio_init = fake_audio};
 typedef int lv_event_t;
 #define LV_EVENT_PRESSED 1
 #define LV_EVENT_RELEASED 2
@@ -148,6 +153,104 @@ int main(void) {
             (path / 'check.c').write_text(code)
             subprocess.run(cc + ['-std=c11', '-Wall', '-Wextra', '-Werror',
                             '-I', str(ROOT / 'components/muse/boards'),
+                            str(path / 'check.c'), '-o', str(path / 'check')], check=True)
+            subprocess.run([str(path / 'check')], check=True)
+
+    def test_vocat_touch_retries_and_cancels_on_i2c_errors(self):
+        cc = shlex.split(os.environ.get('CC', 'cc'))
+        if not cc or not shutil.which(cc[0]):
+            self.skipTest('C compiler unavailable')
+        board = (ROOT / 'components/muse/boards/board_echoear.c').read_text()
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#define CONFIG_MUSE_BOARD_ESP_VOCAT_1_2 1
+#define LCD_RES 360
+#define ESP_OK 0
+enum { LV_INDEV_STATE_RELEASED, LV_INDEV_STATE_PRESSED };
+typedef int lv_indev_t;
+typedef struct { uint16_t x, y; } esp_lcd_touch_point_data_t;
+typedef struct { int state; esp_lcd_touch_point_data_t point; } lv_indev_data_t;
+static atomic_bool s_touch_irq;
+static lv_indev_t device;
+static lv_indev_t *active = &device;
+static int s_touch, reads, cancellations;
+static bool fail, touching = true;
+static int64_t clock_us;
+static uint16_t x_sample = 100;
+static int64_t esp_timer_get_time(void) { return clock_us; }
+static lv_indev_t *lv_indev_active(void) { return active; }
+static void lv_indev_wait_release(lv_indev_t *indev) { assert(indev == active); cancellations++; }
+static int esp_lcd_touch_read_data(int touch) { (void)touch; reads++; return fail ? -1 : ESP_OK; }
+static int esp_lcd_touch_get_data(int touch, esp_lcd_touch_point_data_t *point, uint8_t *count, int max)
+{
+    (void)touch;
+    assert(max == 1);
+    *count = touching ? 1 : 0;
+    *point = (esp_lcd_touch_point_data_t){x_sample, 170};
+    return ESP_OK;
+}
+''' + function(board, 'touch_read') + r'''
+int main(void)
+{
+    lv_indev_data_t data;
+    touch_read(&device, &data);
+    assert(reads == 0 && data.state == LV_INDEV_STATE_RELEASED);
+
+    /* Retry an IRQ whose first read fails, even without another IRQ. */
+    fail = s_touch_irq = true;
+    touch_read(&device, &data);
+    assert(reads == 1 && data.state == LV_INDEV_STATE_RELEASED);
+    fail = false;
+    clock_us = 10000;
+    touch_read(&device, &data);
+    assert(reads == 2 && data.state == LV_INDEV_STATE_PRESSED && data.point.x == 100);
+
+    /* A failed read while held keeps the point until a successful sample. */
+    fail = true;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_PRESSED && data.point.x == 100 && cancellations == 0);
+    fail = false;
+    x_sample = 200;
+    clock_us = 40000;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_PRESSED && data.point.x == 200);
+    touching = false;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_RELEASED && cancellations == 0);
+
+    /* Sustained failure cancels the gesture, then waits for a new IRQ. */
+    touching = s_touch_irq = true;
+    touch_read(&device, &data);
+    fail = true;
+    touch_read(&device, &data);
+    clock_us += 100000;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_RELEASED && cancellations == 1);
+    const int reads_at_timeout = reads;
+    touch_read(&device, &data);
+    assert(reads == reads_at_timeout && cancellations == 1);
+    fail = false;
+    s_touch_irq = true;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_PRESSED && reads == reads_at_timeout + 1);
+
+    /* Polling on the video task does not change LVGL's state. */
+    active = 0;
+    fail = true;
+    touch_read(&device, &data);
+    clock_us += 100000;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_RELEASED && cancellations == 1);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+            (path / 'check.c').write_text(code)
+            subprocess.run(cc + ['-std=c11', '-Wall', '-Wextra', '-Werror',
                             str(path / 'check.c'), '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)
 

@@ -38,6 +38,8 @@
 #elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
 #include "driver/gpio.h"
 #include "led_strip.h"
+#elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
+#include "xvf3800.h"
 #elif CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306
 #include "driver/i2c_master.h"
 #include "pixel_font.h"
@@ -122,6 +124,10 @@ static const char *TAG = "link.led";
 #endif
 #define LED_STRIP_RMT_RES_HZ (10 * 1000 * 1000)
 // How long the ring stays green after connecting before it goes dark.
+#define RING_CONNECTED_MS    3000
+#elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
+// The XVF3800 owns the ring; this is only its logical size.
+#define RING_LEDS            12
 #define RING_CONNECTED_MS    3000
 #elif CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306
 // ESP32-C3 with a 0.42 inch SSD1306 OLED on I2C: the status and the agent's
@@ -504,6 +510,60 @@ static bool led_hw_init(void) {
     ESP_LOGI(TAG, "LED status ready: %d addressable LED(s) (GPIO=%d)", RING_LEDS, RING_GPIO);
     return true;
 }
+#elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
+// The XVF3800 drives the 12 WS2812 LEDs itself; this backend sends it colours.
+static int s_connected_frames = 0;
+static int s_effect = -1;
+static bool s_ring_powered;
+
+static void ring_effect(int effect) {
+    // The XMOS may still be booting at led_hw_init(): ask for ring power again
+    // once it answers.
+    if (!s_ring_powered) s_ring_powered = xvf3800_ring_power(true) == ESP_OK;
+    if (effect != s_effect && xvf3800_led_effect((uint8_t)effect) == ESP_OK) {
+        s_effect = effect;
+    }
+}
+
+static void ring_show(const rgb_t *px) {
+    uint8_t rgb[RING_LEDS * 3];
+    for (int i = 0; i < RING_LEDS; i++) {
+        rgb[3 * i] = px[i].r;
+        rgb[3 * i + 1] = px[i].g;
+        rgb[3 * i + 2] = px[i].b;
+    }
+    if (xvf3800_led_ring(rgb, RING_LEDS) == ESP_OK) ring_effect(XVF3800_LED_RING);
+}
+
+static void ring_fill(rgb_t c) {
+    rgb_t px[RING_LEDS];
+    for (int i = 0; i < RING_LEDS; i++) px[i] = c;
+    ring_show(px);
+}
+
+static void led_hw_set_color(rgb_t c) {
+    s_connected_frames = 0;
+    if (xvf3800_led_colour(c.r, c.g, c.b) == ESP_OK) ring_effect(XVF3800_LED_SOLID);
+}
+
+// Connected: green for a moment, then dark until something happens.
+static void led_hw_set_connected(void) {
+    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : COLOR_OFF);
+    if (s_connected_frames * 200 < RING_CONNECTED_MS) s_connected_frames++;
+}
+
+static bool led_hw_init(void) {
+    if (xvf3800_init() != ESP_OK) {
+        ESP_LOGE(TAG, "XVF3800 I2C init failed");
+        return false;
+    }
+    s_ring_powered = xvf3800_ring_power(true) == ESP_OK;
+    (void)xvf3800_led_brightness(128);
+    (void)xvf3800_led_colour(0, 0, 0);
+    ring_effect(XVF3800_LED_SOLID);
+    ESP_LOGI(TAG, "LED status ready: XVF3800 12-LED ring (I2C 0x%02x)", XVF3800_I2C_ADDR);
+    return true;
+}
 #elif CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306
 // The LED task does all the drawing, so nothing here needs a lock.
 static i2c_master_dev_handle_t s_oled = NULL;
@@ -617,6 +677,12 @@ static const char *const OLED_LABELS[] = {
     [LED_STATE_WS_DISCONNECTED]          = "Reconnecting",
     [LED_STATE_UNPAIRED]                 = "Not paired",
     [LED_STATE_ERROR]                    = "Error",
+    [LED_STATE_DEVICE_RELINK_NEEDED]     = "Pair again",
+    [LED_STATE_DEVICE_WAITING_UNLOCK]    = "Unlock VM in the app",
+    [LED_STATE_DEVICE_REJECTED]          = "VM refused this device",
+    [LED_STATE_DEVICE_AUTH_UNAVAILABLE]  = "Reconnecting",
+    [LED_STATE_VM_PROOF_MISMATCH]        = "VM check failed",
+    [LED_STATE_ATTESTATION_FAILED]       = "VM check failed",
 };
 
 // Called by the LED task every frame: the status as words, since an OLED has
@@ -1340,7 +1406,7 @@ static bool led_hw_init(void) {
 #endif
 
 #if !CONFIG_HOMEHUB_DISPLAY
-#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
 static void led_hw_set_connected(void) {
     led_hw_set_color(COLOR_GREEN);
 }
@@ -1386,7 +1452,7 @@ static void led_wait(int ms) {
 #endif
 }
 
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
 #define VOICE_FRAME_MS 40
 // Three 200 ms flashes.
 #define VOICE_ERROR_FRAMES 30
@@ -1520,7 +1586,7 @@ static void led_task(void *arg) {
         led_wait(200);
         continue;
 #endif
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
         if (voice_render()) {   // the voice states and the volume win over the bench cue
             s_prompt_shown = false;   // ...and over the update's confirm pattern: a press then isn't the update's
             continue;
@@ -1589,6 +1655,30 @@ static void led_task(void *arg) {
                 break;
             case LED_STATE_ERROR:
                 blink(COLOR_RED, 200, 200);
+                break;
+            case LED_STATE_DEVICE_RELINK_NEEDED:
+                // Purple, the unpaired colour, blinking: pair it again.
+                blink(COLOR_PURPLE, 500, 500);
+                break;
+            case LED_STATE_DEVICE_WAITING_UNLOCK:
+                breathe(COLOR_YELLOW, 3000);
+                break;
+            case LED_STATE_DEVICE_REJECTED:
+                blink(COLOR_RED, 1000, 1000);
+                break;
+            case LED_STATE_DEVICE_AUTH_UNAVAILABLE:
+                blink(COLOR_YELLOW, 150, 850);
+                break;
+            case LED_STATE_VM_PROOF_MISMATCH:
+                // Two red flashes, then a pause.
+                blink(COLOR_RED, 150, 150);
+                blink(COLOR_RED, 150, 850);
+                break;
+            case LED_STATE_ATTESTATION_FAILED:
+                // Three red flashes, then a pause.
+                blink(COLOR_RED, 150, 150);
+                blink(COLOR_RED, 150, 150);
+                blink(COLOR_RED, 150, 850);
                 break;
         }
     }

@@ -15,6 +15,7 @@
 name: xplat codecs
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "xplat/**"
@@ -89,7 +90,7 @@ jobs:
           set -eu
           C="-std=gnu99 -O2 -Werror -isystem /usr/include/newlib"
           ARM="arm-none-eabi-gcc $C -Ixplat/tinyh264/src"
-          RV="clang --target=riscv32-unknown-elf -march=rv32imc -mabi=ilp32 $C -Ixplat/include -DRV_XPULP=1"
+          RV="clang-18 --target=riscv32-unknown-elf -march=rv32imc -mabi=ilp32 $C -Ixplat/include -DRV_XPULP=1"
           for f in xplat/tinyh264/src/*.c; do
             $ARM -mcpu=cortex-m55 -mfloat-abi=hard -DTINYH264_MVE=1 -c "$f" -o /dev/null
             $ARM -mcpu=cortex-m33 -DTINYH264_DSP_MC=1 -c "$f" -o /dev/null

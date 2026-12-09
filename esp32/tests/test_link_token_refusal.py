@@ -20,7 +20,10 @@ boot-validation code against the real config_store.c
 a refresh or mint unpairs but keeps Wi-Fi and stops retrying; a 403 or a
 network failure keeps everything and backs off, also through
 schedule_vm_auth_refresh(); explicit unpairs keep Wi-Fi; the user's factory
-reset (5 s hold, Muse menu/Settings) forgets it; reboot in each state.
+reset (5 s hold, Muse menu/Settings) forgets it; reboot in each state. A first
+Wi-Fi setup (on_provision) on a Muse build forgets a Muse account set by hand
+before it stores anything, so a cut before its commit or an update it takes
+keeps none at boot, and auth_ok goes out only once the commit holds.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from test_link_unpair_storage_contract import _function_body
 ROOT = Path(__file__).resolve().parents[1]
 
 FUNCTIONS = (
+    "static int64_t jittered_us(",
     "static void note_access_token_fresh(",
     "static void auth_lock_take(",
     "static void auth_lock_give(",
@@ -52,6 +56,7 @@ FUNCTIONS = (
     "static void setup_stage_set(",
     "static bool clear_setup_credentials(",
     "static bool setup_wipe_to_clean(",
+    "static bool owner_data_forget_making_room(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",
@@ -68,11 +73,25 @@ FUNCTIONS = (
     "static bool migrate_legacy_auth_token_locked(",
     "static bool ensure_access_token_ready_with_gate_held(",
     "static int fetch_vms_with_refresh_with_gate_held(",
+    "static config_device_key_state_t device_key_state(",
+    "static void load_unbound_vm_choice(",
+    "static config_device_key_state_t load_vm_binding(",
+    "static void note_bound_vm_unavailable_with_gate_held(",
+    "static void note_bound_vm_connected_with_gate_held(",
     "static bool connect_preferred_vm_with_gate_held(",
+    "static void retry_bound_vm_if_due_with_gate_held(",
+    "static cJSON *command_error(",
+    "static cJSON *list_vms_with_gate_held(",
+    "static void list_vms_task(",
+    "static cJSON *list_vms_command(",
     "static void finish_vm_auth_refresh_task(",
     "static void vm_auth_refresh_task(",
     "static void schedule_vm_auth_refresh(",
+    "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
+    "static void keep_update_unpaired_at_boot(",
+    "static bool boot_forget_owner(",
+    "static void boot_finish_late(",
     "static void on_unpair(",
     "static bool reset_setup_checked(",
     "static bool reset_setup_from_control(",
@@ -80,6 +99,11 @@ FUNCTIONS = (
     "static void reset_setup_task(",
     "void app_reset_setup_async(",
     "static void ws_unpaired_task(",
+    "static bool save_setup_endpoints(",
+    "static bool save_setup_vm(",
+    "static bool store_device_key_binding(",
+    "static void on_provision(",
+    "static void muse_keep_vm_session(",
 )
 
 
@@ -97,11 +121,14 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
 
         defines = "\n".join(m.group(0) for m in re.finditer(
-            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|"
-            r"TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
+            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|WIFI_CONNECT_TIMEOUT_MS|"
+            r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} setup_reset_scope_t;$", app, re.MULTILINE
+        ).group(0)
+        defines += "\n" + re.search(
+            r"^typedef struct \{[^}]*\} list_vms_request_t;$", app, re.MULTILINE
         ).group(0)
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))
@@ -125,13 +152,15 @@ class LinkTokenRefusalTest(unittest.TestCase):
                         # config_store.c's TAG and the eFuse fake are only used by
                         # logging and NVS encryption, which link_fakes compile out.
                         [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
-                         f"-DMUSE_BUILD={muse}",
+                         f"-DMUSE_BUILD={muse}", "-DCONFIG_HOMEHUB_DEVICE_KEY_AUTH=1",
                          f"-DWIFI_WITHOUT_PAIRING={unpaired_wifi}",
                          "-I", str(generated),
                          "-I", str(ROOT / "tests" / "link_fakes"),
                          "-I", str(ROOT / "main"),
                          str(ROOT / "tests" / "link_token_refusal_harness.c"),
                          str(ROOT / "main" / "config_store.c"),
+                         str(ROOT / "main" / "device_key.c"),
+                         str(ROOT / "tests" / "link_fakes" / "cJSON.c"),
                          "-o", str(binary)],
                         capture_output=True, text=True,
                     )

@@ -49,9 +49,14 @@ static volatile bool s_asleep;
 static volatile bool s_own_turn;
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-static char s_caption[MUSE_CAPTION_MAX];
+MUSE_CAPTION_BSS static char s_caption[MUSE_CAPTION_MAX];
 static uint32_t s_caption_version;
 static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none pending */
+static muse_presence_t s_presence;   /* Muse's own status (s_lock) */
+static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
+static uint32_t s_presence_version;
+static bool s_approval_woke;   /* the screen woke for the approval pending (s_lock) */
+static volatile bool s_presence_shown;   /* the face shows the status (muse_state_show_presence) */
 static SemaphoreHandle_t s_format_lock;
 static EventGroupHandle_t s_wake;
 static volatile int s_page_cols = 16, s_page_lines = 2;
@@ -137,7 +142,7 @@ float muse_state_progress(void)
  * can never land on a caption set after it. */
 static void set_caption(int64_t until_us, const char *fmt, va_list ap)
 {
-    static char buf[sizeof(s_caption)];   /* too big for some callers' stacks */
+    MUSE_CAPTION_BSS static char buf[sizeof(s_caption)];   /* too big for some callers' stacks */
     xSemaphoreTake(s_format_lock, portMAX_DELAY);
     /* A format the screen's language has ("LISTENING %.1fs"), then a caption
      * passed whole as "%s" (a turn's failure). */
@@ -201,6 +206,67 @@ bool muse_state_caption(char *out, size_t out_len, uint32_t *version)
     if (*version != s_caption_version) {
         strlcpy(out, s_caption, out_len);
         *version = s_caption_version;
+        changed = true;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    return changed;
+}
+
+void muse_state_set_presence(muse_presence_t presence, const char *text)
+{
+    char label[MUSE_PRESENCE_TEXT_MAX];
+    if (strlcpy(label, text ? text : "", sizeof(label)) >= sizeof(label)) {
+        /* Cut before a character that didn't fit whole, not inside it. */
+        size_t n = sizeof(label) - 1, lead = n;
+        while (lead && ((unsigned char)label[lead - 1] & 0xc0) == 0x80) {
+            lead--;
+        }
+        if (lead) {
+            unsigned char c = (unsigned char)label[lead - 1];
+            size_t len = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+            if (n - (lead - 1) < len) {
+                label[lead - 1] = '\0';
+            }
+        }
+    }
+    muse_text_to_label(label, sizeof(label));   /* the state label's font: no emoji, stand-ins for curly quotes */
+
+    portENTER_CRITICAL(&s_lock);
+    /* Wakes once per approval: a reconnect's bootstrap repeating one still
+     * pending (UNKNOWN between them) doesn't count as a new one. */
+    bool approval = presence == MUSE_PRESENCE_APPROVAL && !s_approval_woke;
+    if (presence == MUSE_PRESENCE_APPROVAL) {
+        s_approval_woke = true;
+    } else if (presence != MUSE_PRESENCE_UNKNOWN) {
+        s_approval_woke = false;
+    }
+    if (presence != s_presence || strcmp(label, s_presence_text) != 0) {
+        s_presence = presence;
+        strlcpy(s_presence_text, label, sizeof(s_presence_text));
+        s_presence_version++;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (approval && s_presence_shown) {
+        if (muse_state_asleep()) {
+            muse_state_set_asleep(false);
+        }
+        muse_state_poke();
+    }
+}
+
+void muse_state_show_presence(bool shown)
+{
+    s_presence_shown = shown;
+}
+
+bool muse_state_presence(muse_presence_t *presence, char *text, size_t text_len, uint32_t *version)
+{
+    bool changed = false;
+    portENTER_CRITICAL(&s_lock);
+    if (*version != s_presence_version) {
+        *presence = s_presence;
+        strlcpy(text, s_presence_text, text_len);
+        *version = s_presence_version;
         changed = true;
     }
     portEXIT_CRITICAL(&s_lock);
@@ -347,7 +413,9 @@ void muse_state_wait_awake(uint32_t timeout_ms)
 
 void muse_state_nudge(void)
 {
-    xEventGroupSetBits(s_wake, NUDGE_BIT);
+    if (s_wake) {   /* reachable before muse_state's init (an owner change replayed at boot) */
+        xEventGroupSetBits(s_wake, NUDGE_BIT);
+    }
 }
 
 #if CONFIG_MUSE_REPLY_NOTIFY

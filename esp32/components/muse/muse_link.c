@@ -74,6 +74,11 @@ void muse_link_prompt_shown(void)
     }
 }
 
+void muse_link_prompt_hidden(void)
+{
+    atomic_store(&s_prompt_armed, false);   /* its next showing arms it again, as a new showing */
+}
+
 uint32_t muse_link_prompt_seq(void)
 {
     return atomic_load(&s_prompt_seq);
@@ -122,6 +127,23 @@ bool muse_link_token_stored(void)
     return s_stored;
 }
 
+bool muse_link_set_up_or_unreadable(void)
+{
+    return !s_ops || !s_ops->set_up_or_unreadable || s_ops->set_up_or_unreadable();
+}
+
+bool muse_link_setup_gate_take(int wait_ms)
+{
+    return !s_ops || !s_ops->setup_gate_take || s_ops->setup_gate_take(wait_ms);
+}
+
+void muse_link_setup_gate_give(void)
+{
+    if (s_ops && s_ops->setup_gate_give) {
+        s_ops->setup_gate_give();
+    }
+}
+
 const char *muse_link_sdk_token(void)
 {
     return s_ops && s_ops->sdk_token ? s_ops->sdk_token() : NULL;
@@ -149,9 +171,14 @@ bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX])
 }
 
 bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
-                        char **vm_token)
+                        char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth)
 {
-    return s_ops && s_ops->hatch_vm && s_ops->hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token);
+    *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
+    if (host_cap) {
+        host[0] = '\0';
+    }
+    return s_ops && s_ops->hatch_vm
+        && s_ops->hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token, host, host_cap, auth);
 }
 
 /* Longer than a press takes to be reported (debouncing, a touch read, the input
@@ -163,8 +190,10 @@ static bool press(int64_t released_us, bool talk_key, uint32_t down_seq)
     if (!s_ops || !s_ops->talk_press) {
         return false;
     }
-    if (muse_link_state() == MUSE_LINK_CONFIRM && (!muse_link_prompt_armed() || down_seq != muse_link_prompt_seq())) {
-        ESP_LOGI(TAG, "a press that went down before the pairing prompt showed: it confirms nothing");
+    /* Asleep first: a press that wakes the screen only wakes it, even with the prompt still armed. */
+    if (muse_link_state() == MUSE_LINK_CONFIRM &&
+        (muse_state_asleep() || !muse_link_prompt_armed() || down_seq != muse_link_prompt_seq())) {
+        ESP_LOGI(TAG, "a press while the pairing prompt wasn't on show: it confirms nothing");
         if (muse_state_asleep()) {
             muse_state_set_asleep(false);   /* a dark screen wakes to show it: the next press confirms */
         }

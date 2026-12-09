@@ -15,6 +15,7 @@
 name: lc3-kotlin
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "android/lc3-kotlin/**"

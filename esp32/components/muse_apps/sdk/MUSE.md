@@ -20,15 +20,16 @@ This guide is for you, Muse. My gadget can run small apps that you write: you
 write an app in C, compile it to WebAssembly on your VM, and tell the gadget
 to run it, or install it so I can open it myself from the gadget's launcher.
 The gadget downloads it over its own link to your VM and runs it on its screen
-in place of its face, with LVGL widgets, its buttons and touch, its sensors,
-and the chat. Below: a one-time setup, the loop for making an app,
+in place of its face, with LVGL widgets (through `gadget.h`'s handles, or
+LVGL 9.6's own API as its documentation writes it), its buttons and touch, its
+sensors, and the chat. Below: a one-time setup, the loop for making an app,
 what an app can do, and three files to save.
 
 My gadget only runs apps once I've turned on Run apps in its Settings (or its
 menu): until then it doesn't offer you the app commands. If you don't see
 `app.run`, ask me to turn it on.
 
-This is the gadget apps API, version 1.2. `gadget.h`, at the end of this
+This is the gadget apps API, version 1.3. `gadget.h`, at the end of this
 guide, declares every function, event and constant, with what each does; read
 it before writing an app. Where this guide and the gadget disagree, the
 gadget is right: `device.guide` says what it has.
@@ -56,6 +57,12 @@ gadget is right: `device.guide` says what it has.
    `wasm.api_parts - 1`. Join each part's `text` in order with nothing between
    them and save it as `~/gadget-sdk/api.capabilities.json`. `build.py` checks
    apps against the gadget's own list of functions rather than `gadget.h`'s.
+   If `wasm.lvgl` is there, the gadget serves LVGL's own API too: fetch it the
+   same way, with `"file": "lvgl.capabilities.json"` beside `part` (up to
+   `wasm.lvgl.api_parts - 1`), and save it as
+   `~/gadget-sdk/lvgl.capabilities.json`. It lists LVGL's functions the gadget
+   serves and carries the app's side of LVGL, for apps that include `lvgl.h`
+   (The screen, below).
 4. Build `hello.c` and run it, to check the whole path:
 
    ```sh
@@ -130,9 +137,10 @@ files into from your VM (below), for apps to read without the network.
    `workspace/gadgets/apps/<id>/`.
 
 `app.stop` closes the app and brings the face back, as does a voice call
-starting or the video view opening. The power key, or holding the gadget's
-`exit_hold` button (in `device.guide`) for 2 s, closes it too, back to the
-launcher if I opened it there.
+starting or the video view opening. Use the power key, tap the control named
+by `exit_press`, or hold the `exit_hold` button for 2 s. The applicable exit
+control is listed in `device.guide`. If I opened the app from the launcher,
+closing it returns there.
 
 Installing can also fail:
 
@@ -213,7 +221,7 @@ Every app starts with one line naming itself:
 GADGET_MANIFEST("{\"api\":\"1.0\",\"name\":\"plant\",\"title\":\"Plant\",\"icon\":\"leaf\",\"color\":\"green\",\"requires\":[\"soil_moisture\"],\"uses\":[\"chat.send\",\"battery\"]}");
 ```
 
-- `api`: `"1.2"` (older apps can retain `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
+- `api`: `"1.3"` (older apps can retain `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
   launcher. `icon` and `color`: its look in the launcher (Design, below).
 - `requires`: features and devices the app can't work without; the gadget
   refuses to run it without them. Features: `touch`, `round`, `rect`,
@@ -351,6 +359,80 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
 - Pictures: `ui_image_load(img, "plant.png")` loads a PNG or JPEG from the
   app's folder; `EV_UI` with `UI_LOADED` or `UI_LOAD_FAILED` says when.
 
+### LVGL's own API
+
+Instead of `ui_*`, or beside it, an app can build its screen with LVGL 9.6's
+own calls, as LVGL's documentation and examples write them: include `lvgl.h`
+after `gadget.h`. `build.py` compiles it against LVGL 9.6.0's headers, which it
+fetches from GitHub once into `~/.cache/muse-gadget-sdk/` (or `--lvgl DIR`
+names a checkout of LVGL v9.6.0), with the app's side of LVGL from
+`lvgl.capabilities.json` (setup, step 3).
+
+```c
+#include "gadget.h"
+#include "lvgl.h"
+
+GADGET_MANIFEST("{\"api\":\"1.3\",\"name\":\"seconds\"}");
+
+static lv_obj_t *label;
+
+static void tick(lv_timer_t *t) {
+    LV_UNUSED(t);
+    lv_label_set_text_fmt(label, "%u s", (unsigned)(lv_tick_get() / 1000));
+}
+
+static void clicked(lv_event_t *e) {
+    LV_UNUSED(e);
+    lv_obj_set_style_text_color(label, lv_palette_main(LV_PALETTE_TEAL), 0);
+}
+
+GADGET_EXPORT(on_start) void on_start(void) {
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0x121214), 0);
+    label = lv_label_create(scr);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_28, 0);
+    lv_obj_center(label);
+    lv_obj_add_event_cb(scr, clicked, LV_EVENT_CLICKED, NULL);
+    lv_timer_create(tick, 1000, NULL);
+}
+```
+
+Served: objects, local and shared styles (`lv_style_t`), flex and grid
+layouts, the widgets (label, button, image, line, arc, bar, slider, switch,
+checkbox, roller, dropdown, textarea, keyboard, scale, spinner, table, chart,
+canvas), events, timers, animations, images (a symbol, a file, an
+`lv_image_dsc_t`), drawing on a canvas (`lv_canvas_init_layer`, then
+`lv_draw_rect`, `_label`, `_line`, `_arc`, `_triangle`), `lv_snprintf` and
+`lv_label_set_text_fmt`. `lvgl.capabilities.json` lists every function; a
+call the gadget doesn't serve fails to link, naming it. Where it differs from
+LVGL on a PC:
+
+- An `lv_obj_t *` is a handle, not memory: never read an object through it.
+  It's the same object to `ui_*` calls (`GADGET_LV_HANDLE(obj)` and
+  `GADGET_LV_OBJ(handle)` convert).
+- `lv_screen_active()` is the app's screen, which stays where the gadget put
+  it: it can't be moved, resized, hidden or deleted. Its size is
+  `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
+- Fonts: `lv_font_montserrat_14`, `_16`, `_20`, `_28` and `_48`, as above.
+- Drop shadows and blur (`drop_shadow_*`, `blur_*`) aren't drawn; box
+  shadows (`shadow_*`, up to 64 px) are. Text is whole UTF-8 characters.
+- Callbacks run on the app's turn, just after LVGL's: an event's getters say
+  what it was, it's too late to stop it, draw events don't come, and a held
+  press or a scroll gives only its latest. An animation whose `exec_cb` is one
+  of LVGL's functions, as in `(lv_anim_exec_xcb_t)lv_obj_set_x`, runs smoothly
+  on the gadget; the app's own runs on its turn with the latest value. Up to
+  16 timers, 32 animations and 128 event callbacks.
+- LVGL keeps none of the app's memory: grid tracks, line points and images
+  are copied when set (set them again to change them). A canvas's pixels are
+  the gadget's, RGB565 only: the buffer given to `lv_canvas_set_buffer` isn't
+  used. Each `lv_draw_*` call draws before it returns.
+- A text getter (`lv_label_get_text`) returns a copy, good until that getter
+  is called again.
+- The limits below apply, and charts take 4 series and 1,024 points (no
+  scatter or curve charts). A call LVGL would crash on traps the app, with
+  the reason in `app.status`: a deleted object, the wrong widget, a style
+  `lv_style_init` never saw, a pointer outside the app's memory.
+
 ## The chat, files and state
 
 - **The chat:** with `chat.read`, `chat_open()` follows the chat: the gadget
@@ -384,8 +466,8 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
   them with the room left, `files.remove {name}` removes one. They stay until
   removed, and unpairing the gadget removes them all.
 - **State:** `state_save(name, data, len)` and `state_load` keep small files
-  (64 KB for all of an app's) on your VM in the gadget's folder, for the next
-  run.
+  on your VM in the gadget's folder, for the next run. A save is refused once
+  the files the app saved or loaded since it started would pass 64 KB.
 
 ## Limits
 
@@ -404,7 +486,7 @@ The same on every gadget that runs apps:
   flight, 4 open devices, text of up to 4 KB per string, 200 bytes per log
   line, images and canvases no larger than the screen in all.
 - **No WASI, no stdio.** The gadget refuses a module that imports anything
-  but `gadget`. `printf`, `snprintf`, `sprintf`, `puts`, `time`, `clock` and
+  but `gadget` (and `lvgl`, for `lvgl.h`'s calls; there `lv_snprintf` formats). `printf`, `snprintf`, `sprintf`, `puts`, `time`, `clock` and
   file functions either pull WASI in or add kilobytes of code: don't use
   them. Format numbers yourself (a small integer-to-text loop, as `hello.c`
   has) and take time from `sys_millis()` or `sys_time()`. Pure libc is fine:
@@ -591,7 +673,7 @@ As C defines, for an app:
 <!-- BEGIN gadget.h -->
 ```c
 /*
- * gadget.h: the Muse gadget apps API, version 1.2 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.3 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -617,7 +699,7 @@ As C defines, for an app:
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 2
+#define GADGET_API_MINOR 3
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -1214,7 +1296,7 @@ As C defines, for an app:
 #define DEV_VOC_INDEX 0  /* field */
 #define DEV_LIGHT "light"  /* Ambient light. */
 #define DEV_LIGHT_LUX 0  /* field, lx */
-#define DEV_ACCEL "accel"  /* Acceleration in the screen's frame: x right, y up, z out of the screen. Events from the IMU's own feature engine where it has one. */
+#define DEV_ACCEL "accel"  /* Acceleration in the screen's frame: x right, y up, z out of the screen. Held orientations use the top of the display as 12 o'clock: tilt_left at 9, tilt_right at 3, upright at 12, upside_down at 6. Face up and down refer to the glass facing the ceiling or floor. */
 #define DEV_ACCEL_X 0  /* field, g */
 #define DEV_ACCEL_Y 1  /* field, g */
 #define DEV_ACCEL_Z 2  /* field, g */
@@ -1223,6 +1305,18 @@ As C defines, for an app:
 #define DEV_ACCEL_SHAKE 2  /* event */
 #define DEV_ACCEL_FACE_UP 3  /* event */
 #define DEV_ACCEL_FACE_DOWN 4  /* event */
+#define DEV_ACCEL_TILT_LEFT 5  /* event */
+#define DEV_ACCEL_TILT_RIGHT 6  /* event */
+#define DEV_ACCEL_UPRIGHT 7  /* event */
+#define DEV_ACCEL_UPSIDE_DOWN 8  /* event */
+#define DEV_ORIENTATION "orientation"  /* Screen attitude from accel and gyro. Degrees about intrinsic Y (yaw), X (pitch), then Z (roll). Roll is positive toward 9 o'clock, pitch positive with glass toward the floor, yaw positive when swiveling right. Yaw starts at zero, can drift, and resets when orientation recovers from a sample gap or when measured gravity points opposite the estimate. Use the unit quaternion (w,x,y,z; screen to reference frame) near face up or down, where roll and yaw are coupled. */
+#define DEV_ORIENTATION_ROLL 0  /* field, deg */
+#define DEV_ORIENTATION_PITCH 1  /* field, deg */
+#define DEV_ORIENTATION_YAW 2  /* field, deg */
+#define DEV_ORIENTATION_QW 3  /* field */
+#define DEV_ORIENTATION_QX 4  /* field */
+#define DEV_ORIENTATION_QY 5  /* field */
+#define DEV_ORIENTATION_QZ 6  /* field */
 #define DEV_GYRO "gyro"  /* Rotation rate, in accel's axes. */
 #define DEV_GYRO_X 0  /* field, deg/s */
 #define DEV_GYRO_Y 1  /* field, deg/s */
@@ -1943,22 +2037,37 @@ something whose permission the manifest doesn't ask for.
 The API's functions come from api.capabilities.json: --capabilities FILE, else api.capabilities.json
 beside this script or in api/ under it, else gadget.h's declarations. app.api
 serves the gadget's own, in parts: joined, they're api.capabilities.json.
+
+LVGL: an app that includes "lvgl.h" can also call LVGL's own functions, the
+ones the gadget serves from its "lvgl" module (lvgl.capabilities.json, beside
+this script or in api/; app.api gives the gadget's own). It's compiled against
+the headers of the LVGL release the gadget runs, with lv_conf.h, gadget_lvgl.c
+and gadget_lvgl_support.c from lvgl_app/ here (or the gadget's copy): --lvgl
+DIR names an LVGL checkout at that release, else $GADGET_LVGL, else build.py
+fetches that release's public headers from GitHub once (checking each one's
+SHA-256 against lvgl.capabilities.json) into ~/.cache/muse-gadget-sdk/.
 """
 import argparse
+import atexit
+import concurrent.futures
 import glob
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FEATURES = ["-mcpu=mvp", "-mbulk-memory", "-msign-ext", "-mmutable-globals", "-mnontrapping-fptoint"]
 APP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 LIST_MAX, ENTRY_MAX = 16, 31   # a manifest's requires or uses: entries, characters each
 VALTYPES = {0x7F: "i", 0x7E: "I", 0x7D: "f", 0x7C: "F"}
+LVGL_URL = "https://raw.githubusercontent.com/lvgl/lvgl/v%s/%s"   # a release's file
 
 
 # ---- The module ----
@@ -2049,10 +2158,34 @@ def wamr_to_wasm(sig):
     return params.replace("*~", "ii").replace("$", "i").replace("*", "i"), result
 
 
+def check_lvgl(path, lvgl):
+    """lvgl.capabilities.json can come from the gadget: its release, header paths and names become
+    cache paths, URLs and C, so each must be what an LVGL release has."""
+    bad = None if re.fullmatch(r"\d+\.\d+\.\d+", str(lvgl.get("lvgl"))) else "LVGL release %r" % lvgl.get("lvgl")
+    for name, sig in lvgl.get("functions", {}).items():
+        if not (re.fullmatch(r"(lv|gadget)_\w+", name) and re.fullmatch(r"\([iIfF*~$]*\)[iIfF]?", str(sig))):
+            bad = bad or "function %r" % name
+    for header, digest in lvgl.get("headers", {}).items():
+        if not (re.fullmatch(r"[\w.-]+(/[\w.-]+)*", header) and ".." not in header.split("/")
+                and re.fullmatch(r"[0-9a-f]{16,64}", str(digest))):
+            bad = bad or "header %r" % header
+    if bad:
+        sys.exit("%s names a %s that isn't LVGL's: fetch it from the gadget again" % (path, bad))
+
+
 class Api:
     def __init__(self, capabilities_file=None):
         self.version, self.functions, self.perms, self.module_bytes = None, {}, {}, 256 * 1024
         self.source = None
+        self.lvgl, self.lvgl_version, self.lvgl_headers, self.lvgl_files = {}, None, {}, {}
+        for path in (os.path.join(HERE, "lvgl.capabilities.json"), os.path.join(HERE, "api", "lvgl.capabilities.json")):
+            if os.path.exists(path):
+                lvgl = json.load(open(path, encoding="utf-8"))
+                self.lvgl_version, self.lvgl_headers = lvgl["lvgl"], lvgl.get("headers", {})
+                self.lvgl = {n: wamr_to_wasm(sig) for n, sig in lvgl["functions"].items()}
+                self.lvgl_files = lvgl.get("files", {})   # the gadget's copy (app.api) carries the app's side
+                check_lvgl(path, lvgl)
+                break
         header = os.path.join(HERE, "gadget.h")
         text = open(header, encoding="utf-8").read() if os.path.exists(header) else ""
         # Which calls need which permission: gadget.h's comments say.
@@ -2088,6 +2221,92 @@ class Api:
         self.source = "gadget.h"
 
 
+# ---- LVGL ----
+
+def uses_lvgl(sources):
+    return any(re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', open(src, encoding="utf-8", errors="replace").read())
+               for src in sources)
+
+
+def lvgl_headers(api, given):
+    """A folder holding lvgl/, an LVGL tree at the gadget's release (its lvgl.h and include/)."""
+    if given:
+        given = os.path.abspath(given)
+        if not os.path.exists(os.path.join(given, "lvgl.h")):
+            sys.exit("%s isn't an LVGL checkout (no lvgl.h)" % given)
+        if os.path.basename(given) == "lvgl":
+            return os.path.dirname(given)
+        link = tempfile.mkdtemp(prefix="gadget-lvgl-")   # the app includes "lvgl/lvgl.h"
+        os.symlink(given, os.path.join(link, "lvgl"))
+        atexit.register(shutil.rmtree, link, True)
+        return link
+    version = api.lvgl_version
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-" + version)
+    if os.path.exists(os.path.join(cache, "lvgl", "lvgl.h")):
+        return cache
+    # Just the public headers (about 1.3 MB), each checked against lvgl.capabilities.json.
+    print("Fetching LVGL %s's headers (once) ..." % version, file=sys.stderr)
+
+    def fetch(item):
+        path, digest = item   # the whole SHA-256, or (from the gadget) its first 16 digits
+        data = urllib.request.urlopen(LVGL_URL % (version, path), timeout=60).read()
+        if not hashlib.sha256(data).hexdigest().startswith(digest):
+            raise OSError("%s isn't LVGL %s's" % (path, version))
+        return path, data
+
+    staging = cache + ".part"
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for path, data in pool.map(fetch, sorted(api.lvgl_headers.items())):
+                dest = os.path.join(staging, "lvgl", *path.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                open(dest, "wb").write(data)
+    except OSError as e:
+        shutil.rmtree(staging, ignore_errors=True)
+        sys.exit("Couldn't fetch LVGL %s's headers (%s): pass --lvgl DIR, an LVGL checkout at v%s"
+                 % (version, e, version))
+    shutil.rmtree(cache, ignore_errors=True)
+    os.rename(staging, cache)
+    return cache
+
+
+def lvgl_app(api):
+    """The app's side of LVGL: lv_conf.h, lvgl.h, gadget_lvgl.c and gadget_lvgl_support.c (the SDK's
+    lvgl_app/, or the copy lvgl.capabilities.json carries when it came from the gadget), and
+    gadget_lvgl_imports.h, which declares the functions the gadget serves again as imports."""
+    folder = os.path.join(HERE, "lvgl_app")
+    if not os.path.exists(os.path.join(folder, "lv_conf.h")):
+        if not api.lvgl_files:
+            sys.exit("No lvgl_app/ beside build.py, and lvgl.capabilities.json has no files: fetch it from the "
+                     "gadget again (app.api with \"file\": \"lvgl.capabilities.json\")")
+        blob = json.dumps(api.lvgl_files, sort_keys=True).encode()
+        folder = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk",
+                              "lvgl-app-" + hashlib.sha256(blob).hexdigest()[:16])
+        if not os.path.exists(os.path.join(folder, "lv_conf.h")):
+            os.makedirs(folder, exist_ok=True)
+            for name, text in api.lvgl_files.items():
+                if os.path.basename(name) != name:
+                    sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
+                open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
+    imports = tempfile.mkdtemp(prefix="gadget-lvgl-imports-")
+    atexit.register(shutil.rmtree, imports, True)
+    lines = ["/* Generated by build.py: the LVGL %s functions the gadget serves, declared again as imports" %
+             api.lvgl_version, " * from its \"lvgl\" module. */",
+             "#define GADGET_LVGL_IMPORT(name) __attribute__((import_module(\"lvgl\"), import_name(#name)))"]
+    lines += ["GADGET_LVGL_IMPORT(%s) __typeof__(%s) %s;" % (n, n, n) for n in sorted(api.lvgl) if n.startswith("lv_")]
+    open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    return folder, imports
+
+
+def lvgl_hint(stderr, api):
+    """What the linker's undefined LVGL symbols mean."""
+    missing = sorted(set(re.findall(r"undefined symbol: (lv_\w+)", stderr)))
+    if missing:
+        print("  %s: not among the LVGL %s functions this gadget serves (LVGL.md says what's served)."
+              % (", ".join(missing), api.lvgl_version), file=sys.stderr)
+
+
 # ---- Building ----
 
 def compiler():
@@ -2112,10 +2331,18 @@ def check(path, api):
         return ["%s isn't a module the gadget can read: %s" % (path, e)], []
     if len(data) > api.module_bytes:
         errors.append("%d bytes: the gadget takes up to %d" % (len(data), api.module_bytes))
-    foreign = ["%s.%s" % (m, n) for m, n, _, _, _ in imports if m != "gadget"]
+    foreign = ["%s.%s" % (m, n) for m, n, _, _, _ in imports if m not in ("gadget", "lvgl")]
     if foreign:
         errors.append("imports %s, which gadgets don't offer: printf, snprintf, time and other libc calls that\n"
-                      "  need WASI pull these in. Use only gadget.h and pure libc functions." % ", ".join(foreign))
+                      "  need WASI pull these in. Use only gadget.h, lvgl.h and pure libc functions." % ", ".join(foreign))
+    for mod, name, kind, params, results in imports:
+        if mod != "lvgl":
+            continue
+        if kind != 0 or name not in api.lvgl:
+            errors.append("imports lvgl.%s, which the gadget's LVGL %s doesn't serve" % (name, api.lvgl_version))
+        elif (params, results) != api.lvgl[name]:
+            errors.append("calls %s as (%s)%s, but the gadget's is (%s)%s: include lvgl.h from this SDK"
+                          % (name, params, results, *api.lvgl[name]))
     called = []
     for mod, name, kind, params, results in imports:
         if mod != "gadget":
@@ -2181,6 +2408,7 @@ def main():
     ap.add_argument("-o", "--output", help="default: app.wasm in the app's folder, else NAME.wasm here")
     ap.add_argument("--stack", type=int, default=8192, help="the app's own stack in its memory, bytes")
     ap.add_argument("--capabilities", help="the API to check against: api.capabilities.json, from app.api or the gadget SDK")
+    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched)")
     args = ap.parse_args()
     sources, out = args.sources, args.output
     if len(sources) == 1 and os.path.isdir(sources[0]):
@@ -2192,10 +2420,24 @@ def main():
     out = out or os.path.splitext(os.path.basename(sources[0]))[0] + ".wasm"
     api = Api(args.capabilities)
     cc, name = compiler()
-    cmd = [*cc, "-mexec-model=reactor", "-O2", *FEATURES, "-I", HERE, "-Wall", "-Wextra",
+    lvgl = []
+    if uses_lvgl(sources):
+        if not api.lvgl:
+            sys.exit("The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py")
+        root = lvgl_headers(api, args.lvgl or os.environ.get("GADGET_LVGL"))
+        app_side, imports = lvgl_app(api)
+        # LVGL's own idiom, (lv_anim_exec_xcb_t)lv_obj_set_style_opa, works on the gadget: LVGL's
+        # functions as an exec_cb run there, the missing selector 0.
+        lvgl = ["-DLV_CONF_INCLUDE_SIMPLE", "-I", imports, "-I", app_side, "-isystem", root,
+                "-Wno-unknown-warning-option", "-Wno-cast-function-type-mismatch", "-Wno-cast-function-type"]
+        sources = [*sources, os.path.join(app_side, "gadget_lvgl.c"), os.path.join(app_side, "gadget_lvgl_support.c")]
+    cmd = [*cc, "-mexec-model=reactor", "-O2", *FEATURES, "-I", HERE, "-Wall", "-Wextra", *lvgl,
            "-Wl,--no-entry", "-Wl,--gc-sections", "-Wl,--strip-debug", "-Wl,-z,stack-size=%d" % args.stack,
            *sources, "-o", out]
-    if subprocess.run(cmd).returncode:
+    built = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+    sys.stderr.write(built.stderr)
+    if built.returncode:
+        lvgl_hint(built.stderr, api)
         return 1
     errors, warnings = check(out, api)
     for w in warnings:
@@ -2208,8 +2450,9 @@ def main():
         return 1
     with open(out, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()  # app.install's sha256, if you want the gadget to check it
-    print("%s: %d bytes (%s; API %s from %s), sha256 %s" % (out, os.path.getsize(out), name, api.version, api.source,
-                                                           digest))
+    lvgl_note = "; LVGL %s" % api.lvgl_version if lvgl else ""
+    print("%s: %d bytes (%s; API %s from %s%s), sha256 %s" % (out, os.path.getsize(out), name, api.version, api.source,
+                                                             lvgl_note, digest))
     return 0
 
 

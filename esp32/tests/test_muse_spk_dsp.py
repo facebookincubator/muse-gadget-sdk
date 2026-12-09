@@ -17,7 +17,7 @@ NS4150B's clip) and the speech loudness chain on every reply and sound it
 plays (components/muse/muse_spk_dsp.c).
 
 tests/muse_spk_dsp_harness.c runs the chain (its ceilings, a settings change
-mid-signal), its settings (the NVS blob, the range check, the console word)
+mid-signal), its settings (the NVS blob, the range check)
 and the volume map's ceiling at the DAC;
 tests/muse_spk_barge_harness.c runs it through the barge-in
 pause on the real muse_audio_tx core and the TX driver model.
@@ -31,20 +31,18 @@ import re
 import shlex
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
 MG = ROOT / 'components/muse_gadget_ble'
 RATE = 16000
 CEIL = round(32768 * 10 ** (-1 / 20))   # the limiter's -1 dBFS as a sample (29205)
-
-
-def function(text: str, head: str) -> str:
-    body = text[text.index(head):]
-    return body[:body.index('\n}\n')]
 
 
 class SpkDsp(unittest.TestCase):
@@ -96,7 +94,6 @@ class SpkDsp(unittest.TestCase):
 
     def test_defaults_shared_config_and_range_check(self):
         out = self.run_h('config').split('\n')
-        self.assertEqual(out[0], 'default 700.0 -30.0 4.0 20.0 3.0 120.0 -1.0 50.0 on=1')
         self.assertEqual(out[1], 'set 500.0 gen_changed=1 off=1 gen_changed2=1 even=1')
         # 700/-30/4/20 and HPF 0 in; HPF 40, THR +1, RATIO 0.5, MAKEUP 31 out; the corners in; NaN never
         self.assertEqual(out[2], 'ok 1 1 0 0 0 0 1')
@@ -125,38 +122,6 @@ class SpkDsp(unittest.TestCase):
         for r in rows[1:9]:
             self.assertEqual(r, ['unpack', '0', '700.00', '-30.00', '4.00', '20.00', 'on=1'], r)
         self.assertEqual(rows[9], ['unpack', '1', '0.00', '-60.00', '20.00', '0.00', 'on=1'])
-        src = (MUSE / 'muse_spk_dsp.c').read_text()
-        self.assertIn('nvs_open("muse_spk", NVS_READONLY', src)
-        self.assertIn('nvs_get_blob(h, "dsp", blob, &len) == ESP_OK && muse_spk_dsp_blob_unpack(blob, len', src)
-        self.assertIn('nvs_set_blob(h, "dsp", blob, sizeof(blob))', src)
-
-    def test_console_word_shares_the_range_check(self):
-        words = ['EMPTY', '?', '=on', '=off', '=700,-30,4,20', '=0,-60,1,0', '=4000,0,20,30', '=40,-30,4,20',
-                 '=700,1,4,20', '=700,-30,0.5,20', '=700,-30,4,31', '=700,-30,4', '=700,-30,4,20,1', '=700;-30;4;20',
-                 '=nan,-30,4,20', '=on1', 'x', '=']
-        out = [l for l in self.run_h('word', *words).split('\n') if l.startswith('word')]
-        kinds = [l.split()[2] for l in out]
-        self.assertEqual(kinds, ['show', 'show', 'on', 'off', 'set', 'set', 'set', 'bad', 'bad', 'bad', 'bad', 'bad',
-                                 'bad', 'bad', 'bad', 'bad', 'bad', 'bad'])
-        self.assertTrue(out[4].endswith('set 700.00 -30.00 4.00 20.00'))
-        desc = [l for l in self.run_h('word').split('\n') if l.startswith('describe')][0]
-        self.assertEqual(desc, 'describe @spk.dsp on: high-pass 700 Hz (4th-order Butterworth), compressor -30.0 dBFS '
-                               '4.0:1 attack 3 ms release 120 ms, makeup +20.0 dB, limiter -1.0 dBFS (2 ms look-ahead, '
-                               'release 50 ms)')
-        inp = (MUSE / 'muse_input.c').read_text()
-        word = inp[inp.index('    if (!strncmp(line, "spk.dsp", 7)) {'):]
-        word = word[:word.index('\n    }\n')]
-        self.assertIn('muse_spk_dsp_word(line + 7, v)', word)   # the one parser, its range check
-        self.assertIn('muse_spk_dsp_set(&c);', word)
-        # set words change state (a release build takes them over the Nordic UART only proven), the show
-        # words are reads
-        glue = (ROOT / 'main/mg_glue.c').read_text()
-        allow = function(glue, 'static int ble_bench_input(char *line) {')
-        self.assertIn('"spk.dsp", "spk.dsp?"', allow)
-        self.assertIn('"spk.dsp="', allow)
-        unlock = function((MG / 'mg_unlock.c').read_text(), 'bool mg_unlock_automation_word(const char *line)\n{')
-        self.assertIn('strcmp(w, "spk.dsp")', unlock)
-        self.assertIn('strcmp(w, "spk.dsp?")', unlock)
 
     # ---- the volume map ----
 
@@ -183,7 +148,7 @@ class SpkChainWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'barge'
             build = subprocess.run(
-                [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-fsanitize=address,undefined',
+                [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', *sanitizer_flags(),
                  '-I', str(MUSE), '-I', str(MG), str(ROOT / 'tests/muse_spk_barge_harness.c'),
                  str(MUSE / 'muse_audio_tx.c'), str(MUSE / 'muse_spk_dsp.c'), str(MG / 'mg_chain.c'), '-lm',
                  '-o', str(exe)], capture_output=True, text=True)

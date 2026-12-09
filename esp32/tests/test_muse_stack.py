@@ -41,8 +41,8 @@ FOREVER_TASKS = {
 # healthy mark did on the W175). Each is a plain xTaskCreate*().
 INTERNAL_TASKS = {
     "components/muse_gadget_ble/mg_ble.c": ["worker"],   # SMP: OTA states, image checks, the healthy mark
-    "main/ota.c": ["ota_task"],                          # esp_https_ota
-    "main/app.c": ["ota_verify_task"],                   # esp_ota_mark_app_*
+    "main/ota.c": ["ota_task"],                          # esp_ota_end, esp_ota_set_boot_partition
+    "main/app.c": ["ota_verify_task", "commit_image_task"],   # esp_ota_mark_app_*
     "main/bug_report.c": ["bug_report_task"],            # esp_ota_get_boot_partition / get_state_partition
     "components/muse/muse_f2.c": ["f2_task"],            # esp_image_verify
     "components/muse/muse_input.c": ["input_task", "serial_task"],   # power off, light sleep; the console
@@ -103,7 +103,14 @@ class WiringTest(unittest.TestCase):
         handler = app[start:end]
         for call in FLASH_MAPPING:
             self.assertNotIn(call, handler, f"on_ws_command() calls {call}: a PSRAM stack would assert there")
-        self.assertIn("bug_report_command(", handler)
+        # A product's remote update runs there too, and decides there whether
+        # to restart for its OTA boot (app_start_remote_ota).
+        ota = (ROOT / "main" / "ota.c").read_text()
+        for name in ("void ota_start_or_restart(", "static bool restart_may_roll_back("):
+            start = ota.index(name)
+            decide = code_only(ota[start:ota.index("\n}\n", start)])
+            for call in FLASH_MAPPING:
+                self.assertNotIn(call, decide, f"{name} calls {call}: a PSRAM stack would assert there")
 
 
 if __name__ == "__main__":

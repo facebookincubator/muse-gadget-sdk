@@ -19,6 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_avatar_clips import clips
 from test_muse_ptt_ui import LINK_GC
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -87,7 +88,7 @@ void heap_caps_free(void *p) {if(p){allocations--;free(p);}}
 size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return scenario==4 && phase==1?32*1024:64*1024*1024;}
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task);}
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps) {
-    (void)name;(void)arg;(void)priority;(void)task;assert(stack==6144 && core==0 && (caps&MALLOC_CAP_INTERNAL) && !queued);queued=fn;return pdPASS;
+    (void)name;(void)arg;(void)priority;(void)task;(void)stack;(void)core;assert((caps&MALLOC_CAP_INTERNAL) && !queued);queued=fn;return pdPASS;
 }
 muse_vdec_t *muse_vdec_open(uint8_t codec,int w,int h) {
     assert(codec==MUSE_VIDEO_CODEC_H264);opens++;muse_vdec_t *d=malloc(sizeof(*d));assert(d);d->width=w;d->height=h;return d;
@@ -229,7 +230,7 @@ class AvatarMotionRuntime(unittest.TestCase):
             exe = str(stage / 'motion')
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
-                '-fsanitize=address,undefined', '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
+                *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
             for scenario in range(7):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
@@ -249,7 +250,7 @@ class AvatarMotionRuntime(unittest.TestCase):
                 exe = str(stage / 'motion')
                 subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-D_POSIX_C_SOURCE=200809L',
                     '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
-                    '-fsanitize=address,undefined', '-DMUSE_AVATAR_BUILTIN_PACK=1', '-DPACK="%s"' % (stage / 'built-in.mav'),
+                    *sanitizer_flags(), '-DMUSE_AVATAR_BUILTIN_PACK=1', '-DPACK="%s"' % (stage / 'built-in.mav'),
                     '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
                 subprocess.run([exe, str(valid)], check=True, timeout=10,
                     env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

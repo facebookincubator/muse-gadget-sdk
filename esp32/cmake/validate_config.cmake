@@ -40,7 +40,7 @@ endif()
 # Old generated profiles retain 64 KiB TCP buffers and can exhaust the DMA heap
 # during tunnel bursts even when sdkconfig.defaults has been updated.
 # TCP limits: the no-PSRAM Cardputer and AI Passport have no tunnel and use
-# four-MSS windows.
+# 5760-byte windows.
 # The C5 may use up to 96 KiB (sdkconfig.defaults.esp32c5), and only with the
 # setup that was measured: PSRAM with lwIP and Wi-Fi buffers preferring it, a
 # receive path that takes a whole window (at least 64 dynamic RX buffers and a
@@ -72,6 +72,13 @@ if((NOT CONFIG_LWIP_TCP_SND_BUF_DEFAULT EQUAL 16384 OR
         CONFIG_LWIP_TCP_WND_DEFAULT EQUAL 5760))
     message(FATAL_ERROR
         "ESP32 Device SDK requires TCP send buffer and receive window 16384 (up to 65535 on the C5 with PSRAM, CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, 64+ dynamic RX buffers, a 64+ entry TCP receive mailbox and 1-12 out-of-order segments, or up to 98304 as in sdkconfig.defaults.esp32c5, adding window scaling, PSRAM required at boot, 96+ dynamic RX buffers and a 96+ entry mailbox; 5760 on the no-tunnel Cardputer ADV and AI Passport) for DMA headroom. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
+# A generated sdkconfig from before keeps lwIP's 1440-byte MSS, whose uploads
+# stall on paths narrower than 1480 bytes (sdkconfig.defaults).
+if(CONFIG_LWIP_TCP_MSS GREATER 1200 AND NOT CONFIG_HOMEHUB_PIPELINE_BENCH)
+    message(FATAL_ERROR
+        "ESP32 Device SDK requires a TCP MSS of at most 1200. ${GADGET_CONFIG_REGEN_HINT}")
 endif()
 
 # Both watchdogs on in every BLE gadget profile (the overlays that turn on
@@ -144,6 +151,20 @@ else()
         message(FATAL_ERROR
             "CONFIG_GADGET_SDK_TOKEN is not a valid SDK token. Copy it again from gadgets.muse.ai.")
     endif()
+endif()
+
+# Skipping VM attestation is a bench-only escape hatch (Kconfig makes it
+# depend on the dev build; this also catches a -D or stale-config override).
+if(CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION AND NOT CONFIG_HOMEHUB_DEV_BUILD)
+    message(FATAL_ERROR
+        "HOMEHUB_DEV_SKIP_ATTESTATION is only allowed in dev builds. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
+# A VM attestation verifier only means something with device-key auth.
+# (The product sets DEVICE_KEY_ATTESTATION_COMPONENT before project.cmake.)
+if(DEVICE_KEY_ATTESTATION_COMPONENT AND NOT CONFIG_HOMEHUB_DEVICE_KEY_AUTH)
+    message(FATAL_ERROR
+        "DEVICE_KEY_ATTESTATION_COMPONENT needs CONFIG_HOMEHUB_DEVICE_KEY_AUTH=y. ${GADGET_CONFIG_REGEN_HINT}")
 endif()
 
 # Manufacturer attestation must remain inaccessible to unsigned firmware.

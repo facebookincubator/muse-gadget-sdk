@@ -1,0 +1,534 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// The real main/wifi_mgr.c against a fake radio (tests/test_wifi_join_auth.py):
+// which access point a join can end up on when another one shares the
+// network's name, and what a scan says about whether a network is open.
+//
+// The radio follows ESP-IDF's rules as documented for wifi_sta_config_t: the
+// threshold is the weakest auth mode a join takes (left OPEN with a password
+// of 8 or more characters, the driver takes WPA2 as the floor itself), a
+// pinned BSSID is the only AP tried, an open AP lets anyone in whatever
+// password is set, and a secured one only with its password.
+
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wifi_mgr_fakes.h"
+#include "link_events.h"
+#include "wifi_known.h"
+#include "wifi_mgr.h"
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
+
+esp_event_base_t const WIFI_EVENT = "WIFI_EVENT";
+esp_event_base_t const IP_EVENT = "IP_EVENT";
+
+const char *esp_err_to_name(esp_err_t err) { (void)err; return "error"; }
+void fake_log(const char *tag, const char *fmt, ...) { (void)tag; (void)fmt; }
+void link_events_record(link_event_kind_t kind, const char *fmt, ...) { (void)kind; (void)fmt; }
+void network_proxy_set_active(const struct network_proxy_config *proxy) { (void)proxy; }
+void network_proxy_wipe(void *data, unsigned len) { memset(data, 0, len); }
+size_t fake_strlcpy(char *dst, const char *src, size_t size) {
+    size_t n = strlen(src);
+    if (size) {
+        size_t c = n < size - 1 ? n : size - 1;
+        memcpy(dst, src, c);
+        dst[c] = '\0';
+    }
+    return n;
+}
+// The saved proxy is wifi_known's (test_link_wifi_known): none here.
+bool wifi_known_join_proxy(const char *ssid, wifi_known_auth_t auth, network_proxy_config_t *out) {
+    (void)ssid; (void)auth;
+    memset(out, 0, sizeof(*out));
+    return false;
+}
+
+// ---- FreeRTOS: one task, no waiting -----------------------------------------
+static TickType_t s_ticks;
+static int64_t s_now_us;
+TickType_t xTaskGetTickCount(void) { return s_ticks; }
+void vTaskDelay(TickType_t ticks) { s_ticks += ticks; s_now_us += (int64_t)ticks * 1000; }
+int64_t esp_timer_get_time(void) { return s_now_us; }
+
+struct fake_event_group { EventBits_t bits; };
+EventGroupHandle_t xEventGroupCreate(void) { return calloc(1, sizeof(struct fake_event_group)); }
+EventBits_t xEventGroupSetBits(EventGroupHandle_t g, EventBits_t b) { return g->bits |= b; }
+EventBits_t xEventGroupClearBits(EventGroupHandle_t g, EventBits_t b) {
+    EventBits_t was = g->bits;
+    g->bits &= ~b;
+    return was;
+}
+EventBits_t xEventGroupGetBits(EventGroupHandle_t g) { return g->bits; }
+// The radio answers inside esp_wifi_connect(): whatever it set is there now.
+EventBits_t xEventGroupWaitBits(EventGroupHandle_t g, EventBits_t b, BaseType_t clear,
+                                BaseType_t all, TickType_t wait) {
+    (void)b; (void)clear; (void)all; (void)wait;
+    return g->bits;
+}
+
+struct fake_mutex { int held; };
+SemaphoreHandle_t xSemaphoreCreateMutex(void) { return calloc(1, sizeof(struct fake_mutex)); }
+BaseType_t xSemaphoreTake(SemaphoreHandle_t m, TickType_t wait) {
+    (void)wait;
+    if (m->held) return pdFALSE;
+    m->held = 1;
+    return pdTRUE;
+}
+BaseType_t xSemaphoreGive(SemaphoreHandle_t m) { m->held = 0; return pdTRUE; }
+
+struct fake_timer { int unused; };
+TimerHandle_t xTimerCreate(const char *name, TickType_t period, BaseType_t reload, void *id,
+                           TimerCallbackFunction_t cb) {
+    (void)name; (void)period; (void)reload; (void)id; (void)cb;
+    return calloc(1, sizeof(struct fake_timer));
+}
+BaseType_t xTimerChangePeriod(TimerHandle_t t, TickType_t p, TickType_t w) { (void)t; (void)p; (void)w; return pdTRUE; }
+BaseType_t xTimerStart(TimerHandle_t t, TickType_t w) { (void)t; (void)w; return pdTRUE; }
+BaseType_t xTimerStop(TimerHandle_t t, TickType_t w) { (void)t; (void)w; return pdTRUE; }
+
+// ---- esp_event / esp_netif -------------------------------------------------
+static esp_event_handler_t s_handler;
+esp_err_t esp_event_loop_create_default(void) { return ESP_OK; }
+esp_err_t esp_event_handler_instance_register(esp_event_base_t base, int32_t id, esp_event_handler_t h,
+                                              void *arg, esp_event_handler_instance_t *inst) {
+    (void)base; (void)id; (void)arg; (void)inst;
+    s_handler = h;   // wifi_mgr registers one handler for both bases
+    return ESP_OK;
+}
+struct fake_netif { int unused; };
+static struct fake_netif s_netif;
+esp_err_t esp_netif_init(void) { return ESP_OK; }
+esp_netif_t *esp_netif_create_default_wifi_sta(void) { return &s_netif; }
+
+// ---- The radio ----------------------------------------------------------------
+typedef struct {
+    const char *ssid;
+    uint8_t bssid[6];
+    int8_t rssi;
+    uint8_t channel;
+    wifi_auth_mode_t auth;
+    const char *password;   // a secured AP's
+    bool hidden;            // answers only a scan or join that names it
+    bool present;
+} fake_ap_t;
+
+static fake_ap_t s_aps[8];
+static int s_nap;
+static wifi_config_t s_cfg;
+static int s_joined = -1;   // the AP associated with
+static int s_connect_calls;
+static wifi_config_t s_first_cfg;   // the config of the first association attempt
+static int s_attempts;
+static wifi_ap_record_t s_scan[16];
+static int s_nscan;
+
+static int add_ap(const char *ssid, uint8_t last, int8_t rssi, wifi_auth_mode_t auth, const char *pw) {
+    fake_ap_t *a = &s_aps[s_nap];
+    memset(a, 0, sizeof(*a));
+    a->ssid = ssid;
+    memcpy(a->bssid, "\x02\x00\x00\x00\x00", 5);
+    a->bssid[5] = last;
+    a->rssi = rssi;
+    a->channel = 6;
+    a->auth = auth;
+    a->password = pw;
+    a->present = true;
+    return s_nap++;
+}
+
+// How strong an auth mode is, for the threshold (ESP-IDF: a mixed mode
+// counts as its stronger half when it is the threshold, and an AP's mixed
+// mode can take a join at its weaker half).
+static int ap_strength(wifi_auth_mode_t m) {
+    switch (m) {
+        case WIFI_AUTH_OPEN: return 0;
+        case WIFI_AUTH_WEP: return 1;
+        case WIFI_AUTH_WPA_PSK: return 2;
+        case WIFI_AUTH_WPA2_PSK: case WIFI_AUTH_WPA_WPA2_PSK: case WIFI_AUTH_WPA2_WPA3_PSK: return 3;
+        case WIFI_AUTH_WPA3_PSK: return 4;
+        default: return 9;
+    }
+}
+
+// Whether a join can take an AP of this mode at all: an OWE AP needs a join
+// with OWE on, and an OWE threshold takes OWE APs alone; a WPA3 threshold
+// takes an AP that speaks WPA3 (a WPA2/WPA3 one joined with WPA3).
+static bool ap_takes(wifi_auth_mode_t ap, wifi_auth_mode_t floor, bool owe) {
+    if (floor == WIFI_AUTH_OWE) return owe && ap == WIFI_AUTH_OWE;
+    if (floor == WIFI_AUTH_WPA3_PSK) return ap == WIFI_AUTH_WPA3_PSK || ap == WIFI_AUTH_WPA2_WPA3_PSK;
+    if (ap == WIFI_AUTH_OWE) return owe;
+    return ap_strength(ap) >= ap_strength(floor);
+}
+
+static void deliver_disconnect(int reason, const uint8_t *bssid) {
+    wifi_event_sta_disconnected_t ev = { .reason = (uint8_t)reason, .rssi = -60 };
+    if (bssid) memcpy(ev.bssid, bssid, 6);
+    s_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &ev);
+}
+
+esp_err_t esp_wifi_connect(void) {
+    s_connect_calls++;
+    if (s_attempts++ == 0) s_first_cfg = s_cfg;
+    const char *pw = (const char *)s_cfg.sta.password;
+    wifi_auth_mode_t floor = s_cfg.sta.threshold.authmode;
+    if (floor == WIFI_AUTH_OPEN && strnlen(pw, 64) >= 8) floor = WIFI_AUTH_WPA2_PSK;   // the driver's own default
+    int best = -1;
+    bool named = false;
+    for (int i = 0; i < s_nap; i++) {
+        fake_ap_t *a = &s_aps[i];
+        if (!a->present || strncmp(a->ssid, (const char *)s_cfg.sta.ssid, 32) != 0) continue;
+        if (s_cfg.sta.bssid_set && memcmp(a->bssid, s_cfg.sta.bssid, 6) != 0) continue;
+        named = true;
+        if (!ap_takes(a->auth, floor, s_cfg.sta.owe_enabled)) continue;
+        if (best < 0 || a->rssi > s_aps[best].rssi) best = i;
+    }
+    if (best < 0) {
+        deliver_disconnect(named ? WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD : WIFI_REASON_NO_AP_FOUND, NULL);
+        return ESP_OK;
+    }
+    fake_ap_t *a = &s_aps[best];
+    if (a->auth != WIFI_AUTH_OPEN && a->auth != WIFI_AUTH_OWE && strncmp(pw, a->password, 64) != 0) {
+        deliver_disconnect(WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT, a->bssid);
+        return ESP_OK;
+    }
+    s_joined = best;
+    ip_event_got_ip_t ip = {0};
+    s_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+    return ESP_OK;
+}
+
+esp_err_t esp_wifi_disconnect(void) {
+    if (s_joined >= 0) {
+        uint8_t bssid[6];
+        memcpy(bssid, s_aps[s_joined].bssid, 6);
+        s_joined = -1;
+        deliver_disconnect(8, bssid);   // left on purpose
+    }
+    return ESP_OK;
+}
+
+esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) {
+    if (s_joined < 0) return ESP_FAIL;
+    fake_ap_t *a = &s_aps[s_joined];
+    memset(ap, 0, sizeof(*ap));
+    memcpy(ap->bssid, a->bssid, 6);
+    strncpy((char *)ap->ssid, a->ssid, 32);
+    ap->primary = a->channel;
+    ap->rssi = a->rssi;
+    ap->authmode = a->auth;
+    return ESP_OK;
+}
+
+esp_err_t esp_wifi_get_config(wifi_interface_t ifx, wifi_config_t *conf) { (void)ifx; *conf = s_cfg; return ESP_OK; }
+esp_err_t esp_wifi_set_config(wifi_interface_t ifx, wifi_config_t *conf) { (void)ifx; s_cfg = *conf; return ESP_OK; }
+
+static int by_rssi(const void *a, const void *b) {
+    return ((const wifi_ap_record_t *)b)->rssi - ((const wifi_ap_record_t *)a)->rssi;
+}
+
+static int s_scans;
+esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *sc, bool block) {
+    (void)block;
+    s_scans++;
+    s_nscan = 0;
+    for (int i = 0; i < s_nap; i++) {
+        fake_ap_t *a = &s_aps[i];
+        if (!a->present) continue;
+        if (sc->ssid && strcmp(a->ssid, (const char *)sc->ssid) != 0) continue;
+        wifi_ap_record_t *r = &s_scan[s_nscan++];
+        memset(r, 0, sizeof(*r));
+        memcpy(r->bssid, a->bssid, 6);
+        if (!a->hidden || sc->ssid) strncpy((char *)r->ssid, a->ssid, 32);
+        r->primary = a->channel;
+        r->rssi = a->rssi;
+        r->authmode = a->auth;
+    }
+    qsort(s_scan, (size_t)s_nscan, sizeof(s_scan[0]), by_rssi);
+    return ESP_OK;
+}
+esp_err_t esp_wifi_scan_stop(void) { return ESP_OK; }
+esp_err_t esp_wifi_scan_get_ap_num(uint16_t *n) { *n = (uint16_t)s_nscan; return ESP_OK; }
+esp_err_t esp_wifi_scan_get_ap_records(uint16_t *n, wifi_ap_record_t *out) {
+    if (*n > s_nscan) *n = (uint16_t)s_nscan;
+    memcpy(out, s_scan, *n * sizeof(*out));
+    return ESP_OK;
+}
+esp_err_t esp_wifi_clear_ap_list(void) { s_nscan = 0; return ESP_OK; }
+esp_err_t esp_wifi_init(const wifi_init_config_t *cfg) { (void)cfg; return ESP_OK; }
+esp_err_t esp_wifi_set_storage(wifi_storage_t s) { (void)s; return ESP_OK; }
+esp_err_t esp_wifi_set_mode(wifi_mode_t m) { (void)m; return ESP_OK; }
+esp_err_t esp_wifi_set_country(const wifi_country_t *c) { (void)c; return ESP_OK; }
+esp_err_t esp_wifi_get_country(wifi_country_t *c) { memset(c, 0, sizeof(*c)); return ESP_OK; }
+esp_err_t esp_wifi_start(void) { return ESP_OK; }
+esp_err_t esp_wifi_set_ps(wifi_ps_type_t t) { (void)t; return ESP_OK; }
+esp_err_t esp_wifi_get_mac(wifi_interface_t ifx, uint8_t mac[6]) { (void)ifx; memset(mac, 0, 6); return ESP_OK; }
+
+// ---- Scenarios --------------------------------------------------------------------
+
+static bool join_as(const char *ssid, const char *password, wifi_known_auth_t auth) {
+    s_attempts = 0;
+    return wifi_mgr_connect(ssid, password, auth, 60000);
+}
+
+// As a person typing them in: a password is a secured network, none an open one.
+static bool join(const char *ssid, const char *password) {
+    return join_as(ssid, password, password[0] ? WIFI_KNOWN_AUTH_PSK : WIFI_KNOWN_AUTH_OPEN);
+}
+
+static bool on(int ap) { return s_joined == ap && wifi_mgr_is_connected(); }
+
+static bool first_pinned(int ap) {
+    return s_first_cfg.sta.bssid_set && memcmp(s_first_cfg.sta.bssid, s_aps[ap].bssid, 6) == 0;
+}
+
+static int cached_auth(const char *ssid) {
+    wifi_scan_entry_t seen[25];
+    int n = wifi_mgr_get_cached_scan(seen, 25);
+    for (int i = 0; i < n; i++) if (!strcmp(seen[i].ssid, ssid)) return seen[i].auth_mode;
+    return -1;
+}
+
+int main(int argc, char **argv) {
+    wifi_mgr_init();
+    const char *which = argc > 1 ? argv[1] : "";
+
+    if (!strcmp(which, "floor")) {
+        // A password asks for WPA2 or better, whatever its length.
+        int home = add_ap("home", 1, -70, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(join("home", "longpassword") && on(home));
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_WPA2_PSK);
+        // Without one, only an open network.
+        int cafe = add_ap("cafe", 2, -60, WIFI_AUTH_OPEN, NULL);
+        CHECK(join("cafe", "") && on(cafe));
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_OPEN);
+        printf("PASS floor\n");
+    } else if (!strcmp(which, "no_open_lookalike")) {
+        // A short password (WEP-length) for a network with a stronger open
+        // lookalike nearby: the join never lands on the open one.
+        add_ap("old", 1, -70, WIFI_AUTH_WEP, "abcde");
+        int twin = add_ap("old", 2, -40, WIFI_AUTH_OPEN, NULL);
+        join("old", "abcde");
+        CHECK(s_joined != twin);
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_WPA2_PSK);
+        printf("PASS no_open_lookalike\n");
+    } else if (!strcmp(which, "pin_secured")) {
+        // A scan heard a stronger open lookalike of a secured network: a join
+        // with the password goes straight to the secured AP, first try.
+        int home = add_ap("home", 1, -70, WIFI_AUTH_WPA2_PSK, "longpassword");
+        int twin = add_ap("home", 2, -40, WIFI_AUTH_OPEN, NULL);
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(join("home", "longpassword") && on(home));
+        CHECK(first_pinned(home) && !first_pinned(twin));
+        CHECK(s_connect_calls == 1);
+        CHECK(wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_PSK, -75));
+        CHECK(!wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_SAE, -75));   // WPA2 alone: no WPA3 join
+        CHECK(!wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_PSK, -60));   // the secured AP is -70
+        printf("PASS pin_secured\n");
+    } else if (!strcmp(which, "pin_open")) {
+        // And the reverse: an open network with a stronger secured AP under its name.
+        int cafe = add_ap("cafe", 1, -70, WIFI_AUTH_OPEN, NULL);
+        int other = add_ap("cafe", 2, -40, WIFI_AUTH_WPA2_PSK, "theirpassword");
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(join("cafe", "") && on(cafe));
+        CHECK(first_pinned(cafe) && !first_pinned(other));
+        CHECK(s_connect_calls == 1);
+        printf("PASS pin_open\n");
+    } else if (!strcmp(which, "joined_ap_cached_by_kind")) {
+        // The AP joined (GOT_IP) is cached for its kind: a later join of the
+        // other kind doesn't go to it.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(join("home", "longpassword") && on(home));
+        CHECK(wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_PSK, -75));
+        CHECK(!wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_OPEN, -75));
+        CHECK(!wifi_mgr_has_cached_ap("home", WIFI_KNOWN_AUTH_OWE, -75));
+        printf("PASS joined_ap_cached_by_kind\n");
+    } else if (!strcmp(which, "merge_keeps_secured")) {
+        // The picker's list: a refresh scan that heard only an open lookalike
+        // (the secured AP missed under BLE coexistence) doesn't turn the
+        // network open.
+        int home = add_ap("home", 1, -70, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_cache() == 1);
+        CHECK(cached_auth("home") == WIFI_AUTH_WPA2_PSK);
+        s_aps[home].present = false;
+        add_ap("home", 2, -40, WIFI_AUTH_OPEN, NULL);
+        CHECK(wifi_mgr_scan_and_merge_cache() == 1);
+        CHECK(cached_auth("home") != WIFI_AUTH_OPEN);
+        printf("PASS merge_keeps_secured\n");
+    } else if (!strcmp(which, "network_auth")) {
+        int home = add_ap("home", 1, -70, WIFI_AUTH_WPA2_PSK, "longpassword");
+        add_ap("cafe", 2, -60, WIFI_AUTH_OPEN, NULL);
+        int hidden = add_ap("hid", 3, -60, WIFI_AUTH_OPEN, NULL);
+        s_aps[hidden].hidden = true;
+        add_ap("corp", 7, -60, WIFI_AUTH_WPA2_ENTERPRISE, NULL);
+        CHECK(wifi_mgr_scan_and_cache() == 3);
+        CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);   // the picker showed it secured
+        CHECK(wifi_mgr_network_auth("cafe") == WIFI_KNOWN_AUTH_OPEN);
+        CHECK(wifi_mgr_network_auth("hid") == WIFI_KNOWN_AUTH_OPEN);  // entered by hand: a scan for it answers open
+        CHECK(wifi_mgr_network_auth("gone") == WIFI_KNOWN_AUTH_UNKNOWN);   // nothing answers
+        CHECK(wifi_mgr_network_auth("corp") == WIFI_KNOWN_AUTH_UNSUPPORTED);   // no join here takes it
+        // An open lookalike appears; the secured AP still answers a scan for
+        // the name: secured.
+        add_ap("home", 4, -40, WIFI_AUTH_OPEN, NULL);
+        CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);
+        // A secured AP under an open network's name answers now: secured.
+        add_ap("cafe", 5, -50, WIFI_AUTH_WPA2_PSK, "x1234567");
+        CHECK(wifi_mgr_network_auth("cafe") == WIFI_KNOWN_AUTH_PSK);
+        // Not heard now (coexistence): as the picker showed it.
+        s_aps[home].present = false;
+        for (int i = 0; i < s_nap; i++) if (!strcmp(s_aps[i].ssid, "cafe")) s_aps[i].present = false;
+        add_ap("cafe2", 6, -60, WIFI_AUTH_OPEN, NULL);
+        CHECK(wifi_mgr_scan_and_merge_cache() >= 1);
+        s_aps[s_nap - 1].present = false;
+        CHECK(wifi_mgr_network_auth("cafe2") == WIFI_KNOWN_AUTH_OPEN);
+        // A name longer than 802.11 allows is no network, and never reaches the driver.
+        char long_name[40];
+        memset(long_name, 'A', 33);
+        long_name[33] = '\0';
+        int scans = s_scans;
+        CHECK(wifi_mgr_network_auth(long_name) == WIFI_KNOWN_AUTH_UNKNOWN);
+        wifi_scan_entry_t seen[4];
+        CHECK(wifi_mgr_scan(seen, 4, 0, long_name) == 0);
+        CHECK(s_scans == scans);
+        printf("PASS network_auth\n");
+    } else if (!strcmp(which, "owe")) {
+        // An OWE network (Enhanced Open) joins with no password, as OWE,
+        // never on an open AP under its name; an open join can't take it.
+        int airport = add_ap("airport", 1, -70, WIFI_AUTH_OWE, NULL);
+        int twin = add_ap("airport", 2, -40, WIFI_AUTH_OPEN, NULL);
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        s_aps[twin].present = false;
+        CHECK(wifi_mgr_network_auth("airport") == WIFI_KNOWN_AUTH_OWE);
+        s_aps[twin].present = true;
+        CHECK(join_as("airport", "", WIFI_KNOWN_AUTH_OWE) && on(airport));
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_OWE && s_cfg.sta.owe_enabled);
+        CHECK(first_pinned(airport) && !first_pinned(twin));
+        CHECK(wifi_mgr_has_cached_ap("airport", WIFI_KNOWN_AUTH_OWE, -75));
+        CHECK(!wifi_mgr_has_cached_ap("airport", WIFI_KNOWN_AUTH_PSK, -75));
+        // Joined as open, the same name lands on the open AP only, OWE off.
+        CHECK(join_as("airport", "", WIFI_KNOWN_AUTH_OPEN) && on(twin) && !s_cfg.sta.owe_enabled);
+        s_aps[twin].present = false;
+        CHECK(!join_as("airport", "", WIFI_KNOWN_AUTH_OPEN) && !on(airport));
+        printf("PASS owe\n");
+    } else if (!strcmp(which, "sae")) {
+        // A network saved as WPA3 joins with WPA3 and protected management
+        // frames, never a WPA2 AP under its name (whose handshake would give
+        // the password away to guessing).
+        int twin = add_ap("lab", 1, -40, WIFI_AUTH_WPA2_PSK, "lab-pass");
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(!wifi_mgr_has_cached_ap("lab", WIFI_KNOWN_AUTH_SAE, -75));
+        CHECK(!join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && s_joined != twin);
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_WPA3_PSK && s_cfg.sta.pmf_cfg.required);
+        // The WPA3 AP (or a WPA2/WPA3 one) is joined, the stronger WPA2 one
+        // never.
+        int lab = add_ap("lab", 2, -60, WIFI_AUTH_WPA3_PSK, "lab-pass");
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && on(lab));
+        s_aps[lab].auth = WIFI_AUTH_WPA2_WPA3_PSK;
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && on(lab));
+        // The strongest AP speaking WPA3: pinned from the scan, first try.
+        s_aps[twin].present = false;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(wifi_mgr_has_cached_ap("lab", WIFI_KNOWN_AUTH_SAE, -75));
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_SAE) && on(lab) && first_pinned(lab));
+        s_aps[twin].present = true;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        // As WPA2-or-better, the same password takes any of them; the
+        // strongest here, the WPA2 one.
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_PSK) && on(twin) && !s_cfg.sta.pmf_cfg.required);
+        printf("PASS sae\n");
+    } else if (!strcmp(which, "owe_shadow")) {
+        // An OWE AP never hides an AP that asks for a password under the same
+        // name, whichever is stronger or heard first, in a scan or across
+        // scans: the network asks for a password.
+        for (int hidden = 0; hidden < 2; hidden++) {
+            s_nap = 0;
+            int home = add_ap("home", 1, -70, WIFI_AUTH_WPA2_PSK, "longpassword");
+            int twin = add_ap("home", 2, -40, WIFI_AUTH_OWE, NULL);
+            s_aps[twin].hidden = hidden;
+            CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);
+            // The picker's scan heard only the OWE lookalike; the setup's own
+            // scan hears both.
+            s_aps[home].present = false;
+            s_aps[twin].hidden = false;
+            CHECK(wifi_mgr_scan_and_cache() == 1);
+            CHECK(cached_auth("home") == WIFI_AUTH_OWE);
+            s_aps[home].present = true;
+            s_aps[twin].hidden = hidden;
+            CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);
+            // A refresh that hears the secured AP now makes the cached network
+            // ask for a password.
+            CHECK(wifi_mgr_scan_and_merge_cache() == 1);
+            CHECK(cached_auth("home") == WIFI_AUTH_WPA2_PSK);
+            // And one that misses it again doesn't make it OWE.
+            s_aps[home].present = false;
+            s_aps[twin].hidden = false;
+            CHECK(wifi_mgr_scan_and_merge_cache() == 1);
+            CHECK(cached_auth("home") == WIFI_AUTH_WPA2_PSK);
+        }
+        // An open AP and an OWE one under one name: OWE, which an open join
+        // can't make (OWE over open).
+        s_nap = 0;
+        add_ap("cafe", 1, -40, WIFI_AUTH_OPEN, NULL);
+        add_ap("cafe", 2, -70, WIFI_AUTH_OWE, NULL);
+        CHECK(wifi_mgr_network_auth("cafe") == WIFI_KNOWN_AUTH_OWE);
+        // What a scan list shows as needing a password: not open, not OWE.
+        CHECK(!wifi_mgr_authmode_asks_password(WIFI_AUTH_OPEN) && !wifi_mgr_authmode_asks_password(WIFI_AUTH_OWE));
+        CHECK(wifi_mgr_authmode_asks_password(WIFI_AUTH_WPA2_PSK) && wifi_mgr_authmode_asks_password(WIFI_AUTH_WPA3_PSK)
+              && wifi_mgr_authmode_asks_password(WIFI_AUTH_WPA2_ENTERPRISE));
+        printf("PASS owe_shadow\n");
+    } else if (!strcmp(which, "kind_mismatch")) {
+        // A join whose password doesn't fit its kind, or of a kind nobody
+        // knows, goes to no driver: no password never makes a secured network
+        // an open one.
+        add_ap("home", 1, -40, WIFI_AUTH_OPEN, NULL);   // an open lookalike of a secured network
+        int calls = s_connect_calls;
+        CHECK(!join_as("home", "", WIFI_KNOWN_AUTH_PSK));
+        CHECK(!join_as("home", "", WIFI_KNOWN_AUTH_SAE));
+        CHECK(!join_as("home", "", WIFI_KNOWN_AUTH_UNKNOWN));
+        CHECK(!join_as("home", "", WIFI_KNOWN_AUTH_UNSUPPORTED));
+        CHECK(!join_as("home", "longpassword", WIFI_KNOWN_AUTH_OPEN));
+        CHECK(!join_as("home", "longpassword", WIFI_KNOWN_AUTH_OWE));
+        CHECK(s_connect_calls == calls && s_joined < 0);
+        CHECK(!strcmp(wifi_mgr_last_join_failure(), "unsupported_security"));
+        CHECK(!wifi_mgr_joins(WIFI_KNOWN_AUTH_UNKNOWN) && !wifi_mgr_joins(WIFI_KNOWN_AUTH_UNSUPPORTED));
+        CHECK(wifi_mgr_joins(WIFI_KNOWN_AUTH_OWE) && wifi_mgr_joins(WIFI_KNOWN_AUTH_SAE));   // this build has OWE
+        printf("PASS kind_mismatch\n");
+    } else if (!strcmp(which, "connected")) {
+        // The network the connection in use is on, and since when.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(!wifi_mgr_connected_ssid((char[33]){0}, 33) && wifi_mgr_connected_at_us() == 0);
+        s_now_us = 5000000;
+        CHECK(join("home", "longpassword") && on(home));
+        char ssid[33];
+        CHECK(wifi_mgr_connected_ssid(ssid, sizeof(ssid)) && !strcmp(ssid, "home"));
+        CHECK(wifi_mgr_connected_at_us() == 5000000);
+        CHECK(!wifi_mgr_connected_ssid(ssid, 4));   // a buffer too small for the name
+        wifi_mgr_disconnect();
+        CHECK(!wifi_mgr_connected_ssid(ssid, sizeof(ssid)) && wifi_mgr_connected_at_us() == 0);
+        printf("PASS connected\n");
+    } else {
+        return 2;
+    }
+    return 0;
+}

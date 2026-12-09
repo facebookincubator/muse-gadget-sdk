@@ -1,4 +1,4 @@
-# Muse gadget apps API 1.2 (draft)
+# Muse gadget apps API 1.3 (draft)
 
 <!-- Generated from api.json by gen_api.py. Don't edit: change api.json. -->
 
@@ -36,7 +36,7 @@ The same on every gadget that runs apps.
 | `chat_text_bytes` | 4,096 | Text kept per chat message; longer messages are cut and marked. |
 | `text_bytes` | 4,096 | A text property or string argument. |
 | `read_bytes` | 65,536 | One file_read or state_load. |
-| `state_bytes` | 65,536 | All of one app's state files on the VM. |
+| `state_bytes` | 65,536 | A save is refused past this: one app's state files it saved or loaded since it started. |
 | `name_chars` | 32 | A state name: a-z, 0-9, '-', '_' and '.'. |
 | `log_line_bytes` | 200 | One sys_log line; longer ones are cut. |
 | `image_pixels` | 0 | Decoded images and canvases together: no more pixels than the screen has (0 here means the screen's own count). |
@@ -1246,7 +1246,8 @@ A device with one of these names has exactly these fields, actions and events, s
 | `co2` | ppm (ppm) | — | — | CO2. |
 | `voc` | index | — | — | Volatile organic compounds, as Sensirion's VOC index (1 to 500). |
 | `light` | lux (lx) | — | — | Ambient light. |
-| `accel` | x (g), y (g), z (g) | — | tap, double_tap, shake, face_up, face_down | Acceleration in the screen's frame: x right, y up, z out of the screen. Events from the IMU's own feature engine where it has one. |
+| `accel` | x (g), y (g), z (g) | — | tap, double_tap, shake, face_up, face_down, tilt_left, tilt_right, upright, upside_down | Acceleration in the screen's frame: x right, y up, z out of the screen. Held orientations use the top of the display as 12 o'clock: tilt_left at 9, tilt_right at 3, upright at 12, upside_down at 6. Face up and down refer to the glass facing the ceiling or floor. |
+| `orientation` | roll (deg), pitch (deg), yaw (deg), qw, qx, qy, qz | — | — | Screen attitude from accel and gyro. Degrees about intrinsic Y (yaw), X (pitch), then Z (roll). Roll is positive toward 9 o'clock, pitch positive with glass toward the floor, yaw positive when swiveling right. Yaw starts at zero, can drift, and resets when orientation recovers from a sample gap or when measured gravity points opposite the estimate. Use the unit quaternion (w,x,y,z; screen to reference frame) near face up or down, where roll and yaw are coupled. |
 | `gyro` | x (deg/s), y (deg/s), z (deg/s) | — | — | Rotation rate, in accel's axes. |
 | `steps` | count | — | — | Steps counted since dev_open, from the IMU's step counter. |
 | `battery` | percent (%), volts (V), charging, usb | — | — | charging and usb are 0 or 1; volts is 0 where the board can't measure it. |

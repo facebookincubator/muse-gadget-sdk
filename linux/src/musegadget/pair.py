@@ -86,9 +86,14 @@ def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bo
         # write: the id in use until the next pairing (identity.py).
         "node_id": node_id,
     }
+    preferred_vm_id = getattr(credentials, "preferred_vm_id", "")
+    if preferred_vm_id:
+        # The VM the Muse app was on during setup: Service connects to it
+        # while fetch_vms lists it (service.select_vm).
+        record["preferred_vm_id"] = preferred_vm_id
 
     def save() -> bool:
-        config.save_json(config.PAIRING_FILE, record)
+        config.save_pairing(record)   # the earlier owner's files go first, under the unpair's lock
         return True
 
     if not commit(save):

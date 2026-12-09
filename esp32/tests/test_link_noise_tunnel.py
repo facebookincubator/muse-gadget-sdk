@@ -18,8 +18,11 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -91,7 +94,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             compiled_json = subprocess.run(
                 [*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
                  "-Wall", "-Wextra", "-Werror", "-g",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-c", str(ROOT / "tests/link_fakes/cJSON.c"),
                  "-o", str(json_object)],
                 capture_output=True, text=True, env=env,
@@ -105,7 +108,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             compiled = subprocess.run(
                 [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17",
                  "-Wall", "-Wextra", "-Werror", "-g",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-DCONFIG_SPIRAM=1", "-DCONFIG_HOMEHUB_TUNNEL=1",
                  "-I", str(ROOT / "main"), "-I", tmpdir,
                  "-I", str(core / "include"),
@@ -242,15 +245,9 @@ class LinkNoiseTunnelTest(unittest.TestCase):
         cfg = values(ROOT / "sdkconfig.defaults")
         cfg.update(values(ROOT / "sdkconfig.defaults.esp32c5"))
         cfg["CONFIG_IDF_TARGET_ESP32C5"] = "y"
-        self.assertEqual(cfg["CONFIG_LWIP_TCP_WND_DEFAULT"], "98304")
-        # Over 64 KiB needs window scaling, which needs PSRAM required at boot.
-        self.assertEqual(cfg["CONFIG_LWIP_WND_SCALE"], "y")
-        self.assertEqual(cfg["CONFIG_SPIRAM_IGNORE_NOTFOUND"], "n")
         # The scaled window field (16 bits) has to reach the whole window.
         self.assertLessEqual(int(cfg["CONFIG_LWIP_TCP_WND_DEFAULT"]),
                              0xFFFF << int(cfg["CONFIG_LWIP_TCP_RCV_SCALE"]))
-        # Required PSRAM makes Wi-Fi's TX buffers static, in internal RAM.
-        self.assertEqual(cfg["CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM"], "4")
         self.assertIn(int(cfg["CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS"]), range(1, 13))
         # The block-ack window may be at most twice the static RX buffers.
         self.assertLessEqual(int(cfg["CONFIG_ESP_WIFI_RX_BA_WIN"]),

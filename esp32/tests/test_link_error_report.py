@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +64,7 @@ class LinkErrorReportHarnessTest(unittest.TestCase):
                     *cc, "-std=c11", "-D_GNU_SOURCE", "-DLINK_FAKE_CUSTOM_TIMER=1",
                     f'-DRETAINED_ATTR=__attribute__((section("{RETAINED_SECTION}")))',
                     "-Wall", "-Wextra", "-Werror", "-g",
-                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    *sanitizer_flags(),
                     "-I", str(ROOT / "tests" / "link_fakes"),
                     "-I", str(ROOT / "main"),
                     str(ROOT / "tests" / "link_error_report_harness.c"),
@@ -152,23 +154,111 @@ class LinkErrorReportHarnessTest(unittest.TestCase):
                          {"address": "0x42004000", "cause": "Illegal instruction"})
 
 
+def _function(source: str, signature: str) -> str:
+    start = source.index(signature)
+    return source[start : source.index("\n}\n", start) + 3]
+
+
+# Fakes for the reset paths: a waiting report is s_report, and each step's
+# result is set per case.
+RESET_FAKES = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#define CONFIG_HOMEHUB_ERROR_REPORT 1
+#define ESP_LOGI(tag, ...) ((void)(tag))
+#define ESP_LOGE(tag, ...) ((void)(tag))
+#define LED_STATE_ERROR 0
+#define pdPASS 1
+typedef enum { SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY } setup_reset_scope_t;
+typedef enum { WS_CONTROL_SET_VM, WS_CONTROL_RESET_VM, WS_CONTROL_UNPAIR } ws_control_action_t;
+typedef struct { ws_control_action_t action; char *url; bool setup_credentials_cleared; } ws_control_args_t;
+typedef struct cJSON cJSON;
+static const char *TAG = "test";
+static bool s_report, s_wipe_ok, s_links_ok, s_task_ok;
+static int s_restarts;
+static void setup_stage_set(const char *s) { (void)s; }
+static bool owner_data_forget_making_room(const char *s, bool a, bool b) { (void)s; (void)a; (void)b; return true; }
+static void ui_set_status(const char *s) { (void)s; }
+static void led_status_set_state(int s) { (void)s; }
+static void ble_server_send_status(const char *s) { (void)s; }
+static bool setup_wipe_to_clean(setup_reset_scope_t s) { (void)s; return s_wipe_ok; }
+static bool clear_setup_credentials(setup_reset_scope_t s) { (void)s; return s_wipe_ok; }
+static bool passcode_forget(const char *s) { (void)s; return true; }
+static bool forget_owner_live(bool keep_phone) { (void)keep_phone; return s_links_ok; }
+static void error_report_discard(void) { s_report = false; }
+static void finish_setup_reset_with_gate_held(void) {}
+static bool operation_gate_take(int ms, const char *who) { (void)ms; (void)who; return true; }
+static void operation_gate_give(void) {}
+static const char *ws_control_action_name(ws_control_action_t a) { (void)a; return "test"; }
+static cJSON *command_error(const char *code, const char *msg) { (void)code; (void)msg; return NULL; }
+static cJSON *command_ok_accepted(void) { return NULL; }
+static void free_ws_control_args(ws_control_args_t *a) { free(a); }
+static void restart_after_setup_reset(void) { s_restarts++; }
+static void ws_control_task(void *a) { free_ws_control_args(a); }
+static int xTaskCreate(void (*fn)(void *), const char *n, int stack, void *arg, int prio, void *handle) {
+    (void)n; (void)stack; (void)prio; (void)handle;
+    if (!s_task_ok) return 0;
+    fn(arg);   /* the worker: what it does after the answer doesn't count here */
+    return pdPASS;
+}
+"""
+
+
 class LinkErrorReportResetTest(unittest.TestCase):
-    def test_factory_reset_drops_a_waiting_report(self) -> None:
+    """A waiting crash report goes once the pairing is erased, so it never
+    reaches whoever pairs the device next, whatever fails after the erase."""
+
+    def run_harness(self, functions: list[str], main: str) -> None:
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            self.skipTest("C compiler not available")
         source = (ROOT / "main" / "app.c").read_text()
-        start = source.index("static bool reset_setup_with_gate_held(")
-        body = source[start : source.index("\n}\n", start)]
-        # After the wipe, which stops the control task, and only for a reset
-        # that forgets everything: one that keeps something (an unpair keeps
-        # Wi-Fi) leaves the device with its owner.
-        drop = re.search(
-            r"#if CONFIG_HOMEHUB_ERROR_REPORT\n(?:\s*//.*\n)*"
-            r"\s*if \(scope == SETUP_RESET_(?!KEEP_)[A-Z_]+\) error_report_discard\(\);\n"
-            r"#endif\n",
-            body,
-        )
-        self.assertIsNotNone(drop, body)
-        self.assertLess(body.index("setup_wipe_to_clean(scope)"), drop.start())
-        self.assertLess(drop.end(), body.index("finish_setup_reset_with_gate_held()"))
+        harness = RESET_FAKES + "".join(_function(source, f) for f in functions) + main
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = Path(tmpdir) / "reset_report.c"
+            binary = Path(tmpdir) / "reset_report"
+            src.write_text(harness)
+            compiled = subprocess.run([*cc, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function",
+                                       str(src), "-o", str(binary)], capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_reset_and_unpair_drop_a_waiting_report(self) -> None:
+        self.run_harness(["static bool reset_setup_with_gate_held("], r"""
+static bool kept(setup_reset_scope_t scope, bool wipe_ok, bool links_ok) {
+    s_report = true; s_wipe_ok = wipe_ok; s_links_ok = links_ok;
+    (void)reset_setup_with_gate_held("test", scope);
+    return s_report;
+}
+int main(void) {
+    assert(!kept(SETUP_RESET_FORGET_WIFI, true, true));      /* a factory reset */
+    assert(!kept(SETUP_RESET_KEEP_WIFI, true, true));        /* an unpair */
+    assert(!kept(SETUP_RESET_KEEP_WIFI, true, false));       /* an unpair whose bonds weren't erased */
+    assert(kept(SETUP_RESET_KEEP_DEVICE_KEY, true, true));   /* a refused token: the same owner */
+    assert(kept(SETUP_RESET_KEEP_WIFI, false, true));        /* nothing erased: still paired */
+    return 0;
+}
+""")
+
+    def test_server_unpair_drops_a_waiting_report_before_answering(self) -> None:
+        self.run_harness(["static cJSON *queue_ws_control("], r"""
+static bool kept(ws_control_action_t action, bool wipe_ok, bool links_ok, bool task_ok) {
+    s_report = true; s_wipe_ok = wipe_ok; s_links_ok = links_ok; s_task_ok = task_ok; s_restarts = 0;
+    (void)queue_ws_control(action, NULL);
+    return s_report;
+}
+int main(void) {
+    assert(!kept(WS_CONTROL_UNPAIR, true, true, true));      /* device.unpair accepted */
+    assert(!kept(WS_CONTROL_UNPAIR, true, false, true));     /* bonds not erased: an error, still unpaired */
+    assert(!kept(WS_CONTROL_UNPAIR, true, true, false));     /* no worker: restarts */
+    assert(s_restarts == 1);
+    assert(kept(WS_CONTROL_UNPAIR, false, true, true));      /* nothing erased: still paired */
+    assert(kept(WS_CONTROL_SET_VM, true, true, true));       /* not an unpair */
+    return 0;
+}
+""")
 
 
 if __name__ == "__main__":

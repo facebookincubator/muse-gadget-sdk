@@ -164,7 +164,7 @@ CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y
 CONFIG_NOISE_CORE_X25519_HACL=y
 
 # Community v5 pairing uses ephemeral ECDH without a manufacturer credential.
-# Release overlays opt into deterministic eFuse ECDSA for official v5 pairing.
+# Release overlays opt into deterministic eFuse ECDSA for manufacturer-attested v5 pairing.
 # The production fleet scalar is shared, so deterministic signing is mandatory.
 CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH=n
 CONFIG_MBEDTLS_HARDWARE_ECDSA_SIGN=y
@@ -202,6 +202,13 @@ CONFIG_ESP_WIFI_RX_BA_WIN=32
 # sdkconfig.defaults.esp32c5.
 CONFIG_LWIP_TCP_WND_DEFAULT=16384
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
+# lwIP sends IPv4 without DF and has no path MTU discovery, so a segment
+# bigger than the path gets fragmented, and some networks drop IP fragments:
+# uploads stall while small frames pass. Phone hotspots on IPv6-only
+# carriers (464XLAT) can't carry 1480-byte IPv4 packets. 1200 fits any of
+# them (IPv6's 1280 minimum less translation); it costs about 0.5% more
+# header bytes and 20% more packets on bulk transfers.
+CONFIG_LWIP_TCP_MSS=1200
 CONFIG_LWIP_IP_FORWARD=y
 CONFIG_LWIP_IPV4_NAPT=y
 # net.forward's TCP forwards are NAPT port maps.

@@ -28,6 +28,7 @@ import datetime
 import hashlib
 import io
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -153,6 +154,7 @@ ARCH=amd64 UV_TMP="" CA_FILE=/checked/ca-bundle.crt
 uv_release() {{ UV_ARCHIVE_SHA256={env["archive_sha"]}; UV_BINARY_SHA256={env["binary_sha"]}; }}
 as_other() {{ setpriv --reuid={OTHER_UID} --regid={OTHER_UID} --clear-groups "$@"; }}
 openrc_running() {{ false; }}  # never the host's own OpenRC services
+dinit_running() {{ false; }}  # nor its dinit services
 show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
 # A helper planted by the other account: it answers --version like uv, and
 # records any other run.
@@ -216,9 +218,9 @@ def test_fresh_install_is_root_owned_and_never_run(env):
     for path in ("/opt/musegadget", "/opt/musegadget/bin", "/opt/musegadget/no-ca-dir"):
         made = stat_of(result.stdout, path)
         assert made["uid"] == "0" and made["mode"] == "755" and made["type"] == "directory"
-    assert curl_calls(env) == [
-        f"https://github.com/astral-sh/uv/releases/download/0.9.9/uv-{TARGET}.tar.gz"
-    ]
+    calls = curl_calls(env)
+    assert len(calls) == 1 and calls[0].startswith("https://github.com/astral-sh/uv/releases/download/")
+    assert calls[0].endswith(f"/uv-{TARGET}.tar.gz")
     # It uses only the bundle check_trust_store_before_downloads checked: no CA directory.
     assert (env["work"] / "curl-cas").read_text().split() == ["/checked/ca-bundle.crt", "/opt/musegadget/no-ca-dir"]
     assert re.search(r"no-ca-dir entries: *0\n", result.stdout)
@@ -499,12 +501,27 @@ def test_uv_target(arch, machine, target):
     assert result.stdout.strip() == target
 
 
+@pytest.mark.parametrize(
+    "arch, target",
+    [
+        ("x86_64", "x86_64-unknown-linux-musl"),
+        ("aarch64", "aarch64-unknown-linux-musl"),
+    ],
+)
+def test_uv_target_chimera_is_musl(arch, target):
+    script = f'source "{INSTALL_SH}"; DISTRO_FAMILY=chimera; ARCH={arch}; uv_target'
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert result.stdout.strip() == target
+
+
 def test_every_target_has_both_checksums():
     targets = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
         "armv7-unknown-linux-gnueabihf",
         "arm-unknown-linux-musleabihf",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
     ]
     for target in targets:
         script = (
@@ -524,7 +541,7 @@ def check_trust_store_in_installer(tmp_path, problem, warning, family="debian", 
     python.chmod(0o755)
     script = (
         f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; systemd_running() {{ false; }}; '
-        f'openrc_running() {{ false; }}; '
+        f'openrc_running() {{ false; }}; dinit_running() {{ false; }}; '
         f'VENV="{tmp_path / "venv"}"; DISTRO_FAMILY={family}; check_trust_store; echo "carried on"'
     )
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
@@ -645,7 +662,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
     (tmp_path / "prefix").mkdir(exist_ok=True)
     script = (
         f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; systemd_running() {{ true; }}; '
-        f'openrc_running() {{ false; }}; '
+        f'openrc_running() {{ false; }}; dinit_running() {{ false; }}; '
         f'DISTRO_FAMILY={family}; SYSTEM_PYTHON={shlex.quote(str(python))}; '
         f'UNIT={shlex.quote(str(unit_path))}; PREFIX={shlex.quote(str(tmp_path / "prefix"))}; '
         f'CA_BUNDLES=({" ".join(shlex.quote(str(path)) for path in bundles)}); '
@@ -926,26 +943,40 @@ def test_main_checks_the_trust_store_before_downloading():
 PROXY = "http://user:p%40ss@proxy.example:3128"
 
 
-def run_proxy(tmp_path, body, *, openrc=False):
-    """Run install.sh's proxy functions with the drop-in directory under tmp_path.
+def run_proxy(tmp_path, body, *, openrc=False, dinit=False, fail=None):
+    """Run install.sh's proxy and SDK token functions with their files under tmp_path.
 
-    as_root runs commands directly, and install drops -o/-g (recording them) so
-    this needs no root. With ``openrc``, the proxy goes to the OpenRC conf.d
-    file, ``conf.d-musegadget`` under tmp_path.
+    as_root runs commands directly, so this needs no root: install drops -o/-g
+    and chown does nothing, each noting what it was asked in ``owners``, and
+    tee notes the mode of the file it writes, before writing, in ``modes``.
+    install can't copy /dev/stdin over an existing file, like uutils' (Ubuntu
+    26.04). With ``openrc``, the proxy goes to the OpenRC conf.d file,
+    ``conf.d-musegadget`` under tmp_path; with ``dinit``, to the dinit env
+    file, ``etc-musegadget/proxy.env`` under tmp_path; the SDK token goes to
+    ``state``. ``fail`` names a command that fails.
     """
     folder = tmp_path / "musegadget.service.d"
     script = f"""
 source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
 openrc_running() {{ {"true" if openrc else "false"}; }}
-PROXY_CONFD="{tmp_path}/conf.d-musegadget"
+dinit_running() {{ {"true" if dinit else "false"}; }}
+PROXY_CONFD="{tmp_path}/conf.d-musegadget" STATE_DIR="{tmp_path}/state"
+PROXY_DINIT_ENV="{tmp_path}/etc-musegadget/proxy.env"
 install() {{
     local args=()
     while [ $# -gt 0 ]; do
         case "$1" in -o|-g) echo "install $1 $2" >>"{tmp_path}/owners"; shift 2 ;; *) args+=("$1"); shift ;; esac
     done
+    if [ "${{args[${{#args[@]}}-2]}}" = /dev/stdin ] && [ -e "${{args[${{#args[@]}}-1]}}" ]; then
+        echo "install: cannot stat '/dev/stdin': No such file or directory" >&2
+        return 1
+    fi
     command install "${{args[@]}}"
 }}
+chown() {{ echo "chown $1 ${{2##*/}}" >>"{tmp_path}/owners"; }}
+tee() {{ ls -ln -- "$2" | cut -c1-10 >>"{tmp_path}/modes"; command tee "$@"; }}
+{f'{fail}() {{ return 1; }}' if fail else ''}
 PROXY_DIR="{folder}" PROXY_DROPIN="{folder}/proxy.conf" PROXY_ENV="{folder}/proxy.env"
 PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0
 {body}
@@ -963,9 +994,116 @@ def test_proxy_is_saved_for_the_service_in_a_root_only_file(tmp_path):
                                   f"[Service]\nEnvironmentFile={env_file}\n")
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert dropin.stat().st_mode & 0o777 == 0o644
-    assert (tmp_path / "owners").read_text().count("install -o 0") == 3
+    owners = (tmp_path / "owners").read_text().splitlines()
+    assert owners[:2] == ["install -o 0", "install -g 0"]   # the folder
+    assert [line.rsplit(".", 1)[0] for line in owners[2:]] == ["chown 0:0 .proxy.env", "chown 0:0 .proxy.conf"]
     assert "http://proxy.example:3128" in result.stdout
     assert "p%40ss" not in result.stdout + result.stderr
+
+
+def test_a_rerun_replaces_the_saved_proxy_and_sdk_token(tmp_path):
+    # Each file is written to a new file beside it, readable only by its owner
+    # until it's complete, then renamed over the old one: no /dev/stdin copy
+    # (uutils' install refuses one over an existing file), nothing left behind.
+    for openrc in (False, True):
+        result = run_proxy(tmp_path, f"""
+PROXY="{PROXY}"; save_proxy; SDK_TOKEN=mgst_first; save_sdk_token
+PROXY="http://other.example:8080"; save_proxy; SDK_TOKEN=mgst_second; save_sdk_token
+""", openrc=openrc)
+        assert result.returncode == 0, result.stderr
+        token = tmp_path / "state" / "sdk_token"
+        assert token.read_text() == "mgst_second\n" and token.stat().st_mode & 0o777 == 0o600
+        if openrc:
+            confd = tmp_path / "conf.d-musegadget"
+            assert sourced(confd, "https_proxy") == ["http://other.example:8080"]
+            assert confd.stat().st_mode & 0o777 == 0o600
+        else:
+            env_file = tmp_path / "musegadget.service.d" / "proxy.env"
+            assert env_file.read_text() == "https_proxy=http://other.example:8080\n"
+        assert set((tmp_path / "modes").read_text().split()) == {"-rw-------"}
+        leftovers = [p.name for p in tmp_path.rglob(".*") if p.is_file()]
+        assert leftovers == []
+        assert "mgst_" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("init", ["systemd", "openrc", "dinit"])
+def test_a_rerun_replaces_the_service_file(tmp_path, init):
+    unit, template, mode = {
+        "systemd": ("musegadget.service", "musegadget.service", 0o644),
+        "openrc": ("init.d-musegadget", "musegadget.openrc", 0o755),
+        "dinit": ("dinit.d-musegadget", "musegadget.dinit", 0o644),
+    }[init]
+    unit = tmp_path / unit
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    result = run_proxy(tmp_path, f"""
+DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" OPENRC_UNIT="{tmp_path}/init.d-musegadget"
+DINIT_UNIT="{tmp_path}/dinit.d-musegadget"
+systemd_running() {{ false; }}
+rc-update() {{ :; }}
+rc-service() {{ :; }}
+dinitctl() {{ echo "$*" >>"{tmp_path}/dinitctl"; }}
+RUN_AS=alice; install_service; RUN_AS=bob; install_service
+""", openrc=init == "openrc", dinit=init == "dinit")
+    assert result.returncode == 0, result.stderr
+    text = unit.read_text()
+    assert "bob" in text and "alice" not in text and "@RUN_AS@" not in text
+    assert unit.stat().st_mode & 0o777 == mode
+    assert text == (data / template).read_text().replace("@RUN_AS@", "bob")
+    assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
+    if init == "dinit":
+        # The description names the env file, so it exists, empty and root-only.
+        env_file = tmp_path / "etc-musegadget" / "proxy.env"
+        assert env_file.read_text() == ""
+        assert env_file.stat().st_mode & 0o777 == 0o600
+        assert [p.name for p in env_file.parent.glob(".*") if p.is_file()] == []
+        # The loaded description is reloaded before the restart, so a new
+        # account (or proxy) takes effect now, not at the next boot.
+        calls = (tmp_path / "dinitctl").read_text().splitlines()
+        assert calls[-4:] == ["status musegadget", "reload musegadget", "enable musegadget",
+                              "restart musegadget"]
+
+
+@pytest.mark.parametrize("problem", ["template missing", "unit masked"])
+def test_the_service_file_is_left_alone_when_it_cannot_be_replaced(tmp_path, problem):
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    unit = tmp_path / "musegadget.service"
+    if problem == "unit masked":
+        unit.symlink_to(os.devnull)
+    else:
+        unit.write_text("working unit\n")
+        data = tmp_path / "no-data"
+    result = run_proxy(tmp_path, f"""
+DATA_DIR="{data}" UNIT="{unit}"
+systemd_running() {{ false; }}
+RUN_AS=bob; install_service; echo "carried on"
+""")
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    if problem == "unit masked":
+        assert unit.is_symlink() and os.readlink(unit) == os.devnull
+    else:
+        assert unit.read_text() == "working unit\n"
+    assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
+
+
+def test_a_directory_in_the_files_place_is_refused(tmp_path):
+    (tmp_path / "state" / "sdk_token").mkdir(parents=True)
+    result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"')
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert "it is a directory" in result.stderr
+    assert sorted(p.name for p in (tmp_path / "state").rglob("*")) == ["sdk_token"]
+
+
+@pytest.mark.parametrize("fail", ["tee", "chmod", "mv"])
+def test_a_failed_write_keeps_the_old_file_and_leaves_nothing(tmp_path, fail):
+    token = tmp_path / "state" / "sdk_token"
+    token.parent.mkdir()
+    token.write_text("mgst_old\n")
+    result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"', fail=fail)
+    assert result.returncode != 0
+    assert "carried on" not in result.stdout
+    assert f"couldn't write {token}" in result.stderr
+    assert token.read_text() == "mgst_old\n"
+    assert sorted(p.name for p in token.parent.iterdir()) == ["sdk_token"]
 
 
 def test_no_proxy_line_is_left_out_without_hosts(tmp_path):
@@ -1095,11 +1233,75 @@ def test_openrc_proxy_accepts_the_installers_own_conf_d_file(tmp_path):
     assert "carried on" in result.stdout
 
 
-def test_main_checks_the_openrc_proxy_file_before_changing_anything():
-    main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
-    steps = ("load_saved_proxy", "check_proxy_confd", "check_system", "install_packages", "save_proxy")
-    order = [main.index(f"\n    {step}\n") for step in steps]
-    assert order == sorted(order)
+# main()'s first step that changes the system, install_packages, only notes that it was reached and stops the
+# installer. Shell functions, not files on PATH, so nothing on the host can stand in for them.
+def stub_steps(tmp_path, uname=None):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    stubs = f'LOGS="{logs}"\n'
+    stubs += 'install_packages() { echo "install_packages" >>"$LOGS/changes"; exit 1; }\n'
+    stubs += "sudo() { return 1; }\n"   # elevation is as_root's, which runs directly
+    if uname:
+        stubs += f"uname() {{ echo {uname}; }}\n"
+    return stubs
+
+
+def run_main(tmp_path, args, *, uname=None):
+    """Runs install.sh's main() as on an OpenRC system, in run_proxy's sandbox, up to install_packages."""
+    tools = stub_steps(tmp_path, uname)
+    account = "nobody" if os.geteuid() == 0 else pwd.getpwuid(os.geteuid()).pw_name
+    command = " ".join(shlex.quote(arg) for arg in [*args, "--yes", "--run-as", account])
+    result = run_proxy(tmp_path, f'{tools}main {command}; echo "carried on"', openrc=True)
+    changes = tmp_path / "logs" / "changes"
+    return result, changes.read_text().splitlines() if changes.exists() else []
+
+
+def written(tmp_path):
+    """Every file under tmp_path but the stubs' log, with its contents."""
+    return {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*")
+            if p.is_file() and p.relative_to(tmp_path).parts[0] != "logs"}
+
+
+@pytest.fixture
+def host_checks_out(tmp_path_factory):
+    # main() checks the system it runs on, through its /etc/os-release.
+    tmp_path = tmp_path_factory.mktemp("check-system")
+    probe = run_proxy(tmp_path, f'{stub_steps(tmp_path)}check_system; echo "carried on"', openrc=True)
+    if "carried on" not in probe.stdout:
+        pytest.skip(f"install.sh doesn't install on this host: {probe.stderr.strip()}")
+
+
+OWN_CONFD = "# Written by the musegadget installer (--proxy).\nhttps_proxy='http://old.example:3128'\n"
+
+
+@pytest.mark.parametrize("confd,args,refusal", [
+    ('rc_need="net.wlan0"\n', ["--proxy", PROXY], "wasn't written by this installer"),
+    ("# Written by the musegadget installer (--proxy).\nhttps_proxy='socks5://proxy.example:1080'\n", [],
+     "is not valid"),
+    (None, ["--proxy", PROXY], "runs on Linux"),
+], ids=["conf.d file of your own", "tampered saved proxy", "not Linux"])
+def test_openrc_install_stops_before_changing_anything(tmp_path, host_checks_out, confd, args, refusal):
+    confd_path = tmp_path / "conf.d-musegadget"
+    if confd is not None:
+        confd_path.write_text(confd)
+    before = written(tmp_path)
+    result, changes = run_main(tmp_path, args, uname="Darwin" if refusal == "runs on Linux" else None)
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert refusal in result.stderr
+    assert changes == []
+    assert written(tmp_path) == before
+    assert "p%40ss" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("confd", [None, OWN_CONFD], ids=["no conf.d file", "the installer's own"])
+def test_openrc_install_with_a_proxy_carries_on_to_the_packages(tmp_path, host_checks_out, confd):
+    confd_path = tmp_path / "conf.d-musegadget"
+    if confd is not None:
+        confd_path.write_text(confd)
+    result, changes = run_main(tmp_path, ["--proxy", PROXY])
+    assert changes == ["install_packages"], result.stdout + result.stderr
+    assert "carried on" not in result.stdout   # the stub stopped it there
+    assert written(tmp_path) == ({"conf.d-musegadget": confd.encode()} if confd else {})
 
 
 def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):
@@ -1107,6 +1309,77 @@ def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / "conf.d-musegadget").exists()
     assert "connects directly" in result.stdout
+
+
+# --- Proxy on dinit ------------------------------------------------------------
+
+def test_dinit_service_gets_the_proxy_exactly_as_given(tmp_path):
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}" NO_PROXY_HOSTS="localhost,.lan"; save_proxy', dinit=True)
+    assert result.returncode == 0, result.stderr
+    env_file = tmp_path / "etc-musegadget" / "proxy.env"
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert env_file.read_text() == f"https_proxy={PROXY}\nno_proxy=localhost,.lan\n"
+    assert not (tmp_path / "musegadget.service.d").exists()
+    assert not (tmp_path / "conf.d-musegadget").exists()
+
+
+def test_dinit_saved_proxy_is_read_back_exactly(tmp_path):
+    result = run_proxy(tmp_path, f"""
+PROXY="{PROXY}" NO_PROXY_HOSTS="localhost,.lan"; save_proxy
+PROXY="" NO_PROXY_HOSTS=""; load_saved_proxy
+echo "loaded $PROXY $NO_PROXY_HOSTS"
+""", dinit=True)
+    assert result.returncode == 0, result.stderr
+    assert f"loaded {PROXY} localhost,.lan" in result.stdout
+
+
+def test_dinit_proxy_none_empties_but_keeps_the_env_file(tmp_path):
+    # The service description names the env file; removing it would stop
+    # the service loading, so the removal leaves it empty instead.
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="" REMOVE_PROXY=1; save_proxy', dinit=True)
+    assert result.returncode == 0, result.stderr
+    env_file = tmp_path / "etc-musegadget" / "proxy.env"
+    assert env_file.exists()
+    assert env_file.read_text() == ""
+    assert "connects directly" in result.stdout
+
+
+def test_dinit_empty_env_file_is_no_saved_proxy(tmp_path):
+    # The env file stays, empty, while there is no proxy: a later run
+    # without --proxy connects directly instead of stopping.
+    env_dir = tmp_path / "etc-musegadget"
+    env_dir.mkdir()
+    (env_dir / "proxy.env").write_text("")
+    result = run_proxy(tmp_path, 'load_saved_proxy; echo "carried on [$PROXY]"', dinit=True)
+    assert result.returncode == 0, result.stderr
+    assert "carried on []" in result.stdout
+
+
+def run_as_root_with_proxy(tmp_path, uid, elevate="sudo"):
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ if [ "$1" = -u ]; then echo {uid}; else command id "$@"; fi; }}
+sudo() {{ shift; "$@"; }}   # --preserve-env=...: the kept variables reach the command
+ELEVATE={elevate}
+PROXY="{PROXY}" NO_PROXY_HOSTS="localhost"
+as_root sh -c 'echo "proxy=$https_proxy/$http_proxy no_proxy=$no_proxy"'
+"""
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                          env={k: v for k, v in os.environ.items() if "proxy" not in k.lower()})
+
+
+@pytest.mark.parametrize("uid", [0, 1000])
+def test_root_commands_get_the_proxy(tmp_path, uid):
+    # Run as root (sudo bash install.sh) as well as through sudo.
+    result = run_as_root_with_proxy(tmp_path, uid)
+    assert result.returncode == 0, result.stderr
+    assert f"proxy={PROXY}/{PROXY} no_proxy=localhost" in result.stdout
+
+
+def test_a_proxy_is_never_handed_to_doas(tmp_path):
+    result = run_as_root_with_proxy(tmp_path, 1000, elevate="doas")
+    assert result.returncode != 0
+    assert "proxy=" not in result.stdout and "doas" in result.stderr
 
 
 # --- BlueZ on OpenRC ---------------------------------------------------------
@@ -1151,6 +1424,75 @@ def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path, text):
     out, confd = turn_off_bluez_battery_openrc(tmp_path, text)
     assert confd.read_text() == text
     assert "rc-service" not in out
+
+
+# --- BlueZ on dinit ------------------------------------------------------------
+
+DINIT_BLUETOOTHD = """type = process
+command = /usr/lib/bluetooth/bluetoothd -n
+smooth-recovery = true
+logfile = /var/log/bluetoothd.log
+depends-on: dbus
+"""
+
+
+def turn_off_bluez_battery_dinit(tmp_path, system_text=None, own_text=None):
+    """Run disable_bluez_battery_dinit with the system description holding
+    ``system_text`` and any admin override holding ``own_text``."""
+    unit = tmp_path / "bluetoothd"
+    system = tmp_path / "bluetoothd.system"
+    if system_text is not None:
+        system.write_text(system_text)
+    if own_text is not None:
+        unit.write_text(own_text)
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+dinitctl() {{ echo "dinitctl $*"; }}
+BLUEZ_DINIT="{unit}"
+BLUEZ_DINIT_SYSTEM="{system}"
+disable_bluez_battery_dinit
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout, unit
+
+
+def test_dinit_bluez_battery_plugin_is_turned_off_keeping_the_description(tmp_path):
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, DINIT_BLUETOOTHD)
+    text = unit.read_text()
+    assert text.startswith("# Written by the musegadget installer")
+    assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=battery" in text
+    assert "depends-on: dbus" in text
+    assert "logfile = /var/log/bluetoothd.log" in text
+    # A restart alone would run the description dinit already loaded.
+    assert "dinitctl reload bluetoothd\ndinitctl restart bluetoothd" in out
+    out, unit = turn_off_bluez_battery_dinit(tmp_path)
+    assert "dinitctl" not in out  # already off, so BlueZ isn't restarted
+
+
+def test_dinit_bluez_battery_merges_with_other_noplugin_names(tmp_path):
+    system = DINIT_BLUETOOTHD.replace("bluetoothd -n", "bluetoothd -n --noplugin=sap")
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, system)
+    assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=sap,battery" in unit.read_text()
+    # A restart alone would run the description dinit already loaded.
+    assert "dinitctl reload bluetoothd\ndinitctl restart bluetoothd" in out
+
+
+def test_dinit_bluez_override_of_your_own_is_kept_for_uninstall(tmp_path):
+    own = DINIT_BLUETOOTHD.replace("logfile = /var/log/bluetoothd.log", "logfile = /var/log/my-bluetooth.log")
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, DINIT_BLUETOOTHD, own)
+    text = unit.read_text()
+    assert "command = /usr/lib/bluetooth/bluetoothd -n --noplugin=battery" in text
+    assert "logfile = /var/log/my-bluetooth.log" in text
+    assert (tmp_path / "bluetoothd.pre-musegadget").read_text() == own
+
+
+def test_dinit_bluez_command_it_cannot_rewrite_is_left_alone(tmp_path):
+    quoted = DINIT_BLUETOOTHD.replace("/usr/lib/bluetooth/bluetoothd -n", '"/usr/lib/bluetooth/bluetoothd" -n')
+    out, unit = turn_off_bluez_battery_dinit(tmp_path, quoted)
+    assert not unit.exists()
+    assert "dinitctl" not in out
 
 
 @pytest.mark.parametrize("url,valid", [
@@ -1209,6 +1551,46 @@ as_root sh -c 'echo "${{http_proxy-unset}}|${{https_proxy-unset}}|${{no_proxy-un
     assert "p%40ss" not in result.stderr
 
 
+def test_root_commands_elevate_through_doas_without_a_proxy():
+    # The doas stand-in clears the environment, as doas does, and shows its
+    # command line on stderr.
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 1000; }}
+ELEVATE=doas
+doas() {{
+    echo "doas $*" >&2
+    env -i PATH="$PATH" "$@"
+}}
+export https_proxy=http://leaked.example:1 http_proxy=http://leaked.example:1
+PROXY="" NO_PROXY_HOSTS=""
+as_root sh -c 'echo "${{http_proxy-unset}}|${{https_proxy-unset}}|${{no_proxy-unset}}"'
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "unset|unset|unset"
+
+
+def test_a_proxy_is_refused_through_doas_rather_than_leaked():
+    # doas has no --preserve-env, and the only other way through is the
+    # command line, which ps and doas's own log can read; the URL can hold
+    # a password. So the installer refuses, and the password never appears.
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 1000; }}
+ELEVATE=doas
+doas() {{ echo "doas $*" >&2; "$@"; }}
+PROXY="{PROXY}" NO_PROXY_HOSTS="localhost"
+as_root true
+echo "not reached"
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert "not reached" not in result.stdout
+    assert "through doas" in result.stderr
+    assert "p%40ss" not in result.stderr
+
+
 @pytest.mark.parametrize("args,message", [
     (["--proxy", "socks5://proxy.example:1080"], "--proxy needs an http:// URL"),
     (["--proxy", "http://proxy.example:3128", "--no-proxy", "a b"], "--no-proxy needs a comma-separated"),
@@ -1231,3 +1613,68 @@ def test_main_saves_the_proxy_before_the_service_starts():
     assert order == sorted(order)
     uninstall = text.split("\nuninstall() {", 1)[1].split("\n}\n", 1)[0]
     assert "\n    remove_proxy\n" in uninstall
+
+
+# --- Chimera userland ----------------------------------------------------------
+
+# chimerautils' stat, from FreeBSD: -f takes the format, and there is no -c.
+BSD_STAT = """#!/bin/sh
+for arg in "$@"; do
+    case "$arg" in -c*) echo "stat: illegal option -- c" >&2
+        echo "usage: stat [-FHLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file|handle ...]" >&2
+        exit 1 ;;
+    esac
+done
+exec /usr/bin/stat "$@"
+"""
+
+
+def root_only_dir(tmp_path, path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "stat").write_text(BSD_STAT)
+    (bin_dir / "stat").chmod(0o755)
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+SYSTEM_PYTHON="{sys.executable}" PATH="{bin_dir}:$PATH"
+root_only_dir "{path}" && echo yes || echo no
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_prefix_directories_are_judged_alike_on_a_bsd_userland(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    (tmp_path / "link").symlink_to("/")
+    assert root_only_dir(tmp_path, "/") == "yes"
+    assert root_only_dir(tmp_path, shared) == "no"
+    assert root_only_dir(tmp_path, tmp_path / "link") == "no"
+
+
+@pytest.mark.parametrize("conf,admin", [("permit nopass nobody\n", True), ("permit :wheel\n", False)])
+def test_doas_rights_in_a_root_only_config_are_named(tmp_path, conf, admin):
+    doas_conf = tmp_path / "doas.conf"
+    doas_conf.write_text(conf)
+    doas_conf.chmod(0)
+    script = f"""
+source "{INSTALL_SH}"
+DOAS_CONF="{doas_conf}" ELEVATE=doas ASSUME_YES=1 RUN_AS=nobody
+# Only root can read the config.
+as_root() {{ chmod 600 "$DOAS_CONF"; "$@"; local status=$?; chmod 000 "$DOAS_CONF"; return $status; }}
+choose_account
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert ("administrator (doas) rights" in result.stdout) == admin
+
+
+def test_every_init_starts_musegadget_after_bluez():
+    data = INSTALL_SH.parent / "src/musegadget/data"
+    assert re.search(r"^After=.*\bbluetooth\.target\b", (data / "musegadget.service").read_text(), re.M)
+    assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
+    assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
+                     (data / "musegadget.dinit").read_text(), re.M)

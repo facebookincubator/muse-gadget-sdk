@@ -61,6 +61,8 @@
 #include "mg_voice.h"
 #include "mgcommands.h"
 #include "muse_link.h"   /* set up for the no-route caption */
+#else
+#define MG_VOICE_ENCODER_STACK 0   /* no musegadgets BLE capture, so no codec of its own on the voice task */
 #endif
 
 
@@ -364,11 +366,13 @@ static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
 static atomic_bool s_shutdown;
 static atomic_bool s_reply_waiting;
+static atomic_bool s_wifi_turn;   /* the voice task runs a turn over Wi-Fi (muse_voice_wifi_busy) */
 
 bool muse_voice_reply_waiting(void) { return atomic_load(&s_reply_waiting); }
 
 muse_voice_view_t muse_voice_call_view(void) { return atomic_load(&s_call_view); }
 bool muse_voice_in_call(void) { return muse_voice_call_view() != MUSE_VOICE_VIEW_NONE; }
+bool muse_voice_wifi_busy(void) { return atomic_load(&s_wifi_turn) || muse_voice_in_call(); }
 
 bool muse_voice_reply_holds_panel(void)
 {
@@ -485,11 +489,15 @@ typedef struct {
     size_t frames;
     int64_t at_us;   /* when it was recorded */
     int tries;
+    unsigned owner;  /* s_notes_owner when its recording began */
 } held_note_t;
 
 static int s_held_count;
+/* Advanced by an owner change (muse_voice_notes_forget): a saved note of an earlier one never goes. */
+static atomic_uint s_notes_owner;
 static volatile bool s_waiting;        /* muse_voice_notes_waiting() */
 #if HOLD_NOTES
+static unsigned s_rec_owner;   /* s_notes_owner when the note in s_rec began: one recorded across a change is the last owner's */
 static held_note_t s_held[HELD_MAX];   /* oldest first */
 static int64_t s_next_send_us;
 static int64_t s_send_backoff_us = RETRY_MIN_US;
@@ -827,10 +835,25 @@ static void keep(rec_stats_t *st, const int16_t *pcm, size_t n)
     }
 }
 
+/* Whether the note being recorded is still for the account it began with: one begun before an account change
+ * (muse_voice_notes_forget()) never goes to the next. */
+static bool rec_owner_current(void)
+{
+#if HOLD_NOTES
+    return s_rec_owner == atomic_load(&s_notes_owner);
+#else
+    return true;
+#endif
+}
+
 /* Gives Muse what it has room for of the note being recorded. */
 static void feed_live(void)
 {
 #if HOLD_NOTES
+    if (s_live && !rec_owner_current()) {
+        muse_hatch_turn_cancel();   /* begun before the account changed: none of it goes to the next */
+        s_live = false;
+    }
     if (s_live && s_sent < s_rec_n) {
         s_sent += muse_hatch_turn_audio_wait(s_rec + s_sent, s_rec_n - s_sent, 0);
     }
@@ -1005,7 +1028,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         }
         n += MUSE_AUDIO_CHUNK;
         bool tick = n % (MUSE_AUDIO_CHUNK * 5) == 0;
-        if (tick && s_rec && !s_live && !gave_up && !s_held_count && muse_hatch_ready()) {
+        if (tick && s_rec && !s_live && !gave_up && !s_held_count && muse_hatch_ready() && rec_owner_current()) {
             ESP_LOGI(TAG, "Muse in reach: streaming the note so far");
             go_live();
         }
@@ -1091,7 +1114,7 @@ static bool hatch_reply(bool *delivered, const char *opening)
     static int16_t buf[MUSE_AUDIO_CHUNK];
     static const int16_t silence[MUSE_AUDIO_CHUNK];
     char text[96];
-    static char page[MUSE_CAPTION_MAX];
+    MUSE_CAPTION_BSS static char page[MUSE_CAPTION_MAX];
     char incomplete[sizeof(text)] = "";   /* DONE's reason a reply was cut short (#115) */
     bool done = false, speaking = false, replied = false;
     size_t played = 0;
@@ -1515,6 +1538,7 @@ static void drop_oldest(void)
     if (!s_held_count) {
         s_next_send_us = 0;
         s_send_backoff_us = RETRY_MIN_US;
+        s_waiting = false;   /* nothing left to keep Wi-Fi up for (muse_voice_notes_waiting) */
     }
 }
 
@@ -1580,6 +1604,7 @@ static void hold_rec(bool tried)
         .frames = s_rec_n,
         .at_us = esp_timer_get_time(),
         .tries = tried,
+        .owner = s_rec_owner,
     };
     s_rec = NULL;
     if (tried) {
@@ -1597,9 +1622,11 @@ typedef enum {
 
 /*
  * Gives Muse a note from *sent on, waiting for room as it goes, then ends
- * the turn. Stops for a press only if `yield`.
+ * the turn. Stops for a press only if `yield`, and for an account change
+ * since the note began (`owner`, muse_voice_notes_forget()): none of it goes
+ * to the next account.
  */
-static feed_t feed_rest(const int16_t *pcm, size_t frames, size_t *sent, bool yield, bool wake_owned)
+static feed_t feed_rest(const int16_t *pcm, size_t frames, size_t *sent, bool yield, bool wake_owned, unsigned owner)
 {
     char text[96];
     int64_t moved = esp_timer_get_time();
@@ -1613,6 +1640,9 @@ static feed_t feed_rest(const int16_t *pcm, size_t frames, size_t *sent, bool yi
         }
         if (wake_owned && hands_free_off()) {
             return FEED_FAILED;   /* listening turned off: nothing more goes, no commit */
+        }
+        if (atomic_load(&s_notes_owner) != owner) {
+            return FEED_FAILED;   /* another account now: no commit, and the note goes with its owner */
         }
         if (*sent == frames) {
             break;
@@ -1656,6 +1686,8 @@ static muse_hatch_ev_t wait_landed(void)
     return MUSE_HATCH_EV_NONE;
 }
 
+static void drop_earlier_owners(void);
+
 #if CONFIG_MUSE_RESEND_NOTES
 /*
  * Sends the oldest saved note again, quietly: the screen changes only once
@@ -1668,12 +1700,16 @@ static muse_hatch_ev_t wait_landed(void)
 static bool send_held(bool asleep)
 {
     held_note_t *h = &s_held[0];
+    if (h->owner != atomic_load(&s_notes_owner)) {
+        drop_earlier_owners();   /* the account changed since it was picked: never the next one's turn */
+        return false;
+    }
     ESP_LOGI(TAG, "sending a saved note%s: %.1fs, from %llds ago, try %d", asleep ? " (asleep)" : "",
              (double)h->frames / MUSE_AUDIO_RATE, (long long)((esp_timer_get_time() - h->at_us) / 1000000),
              h->tries + 1);
     muse_hatch_turn_begin();
     size_t sent = 0;
-    feed_t fed = feed_rest(h->pcm, h->frames, &sent, true, false);
+    feed_t fed = feed_rest(h->pcm, h->frames, &sent, true, false, h->owner);
     muse_hatch_ev_t landed = fed == FED ? wait_landed() : MUSE_HATCH_EV_NONE;
     if (landed == MUSE_HATCH_EV_NONE) {
         muse_hatch_turn_cancel();
@@ -1717,6 +1753,10 @@ static bool send_held(bool asleep)
 static bool send_held(bool quiet)
 {
     held_note_t *h = &s_held[0];
+    if (h->owner != atomic_load(&s_notes_owner)) {
+        drop_earlier_owners();   /* the account changed since it was picked: never the next one's turn */
+        return false;
+    }
     ESP_LOGI(TAG, "sending a saved note%s: %.1fs, from %llds ago, try %d", quiet ? " (asleep)" : "",
              (double)h->frames / MUSE_AUDIO_RATE, (long long)((esp_timer_get_time() - h->at_us) / 1000000),
              h->tries + 1);
@@ -1726,7 +1766,7 @@ static bool send_held(bool quiet)
     }
     muse_hatch_turn_begin();
     size_t sent = 0;
-    feed_t fed = feed_rest(h->pcm, h->frames, &sent, true, false);
+    feed_t fed = feed_rest(h->pcm, h->frames, &sent, true, false, h->owner);
     bool delivered = false, interrupted = false;
     if (fed == FED && quiet) {
         delivered = wait_landed() != MUSE_HATCH_EV_NONE;
@@ -1768,6 +1808,21 @@ static bool send_held(bool quiet)
 }
 #endif
 
+/* Drops the saved notes of an earlier owner (muse_voice_notes_forget): the oldest first, so they're the front of
+ * the queue. */
+static void drop_earlier_owners(void)
+{
+    unsigned owner = atomic_load(&s_notes_owner);
+    int dropped = 0;
+    while (s_held_count && s_held[0].owner != owner) {
+        drop_oldest();
+        dropped++;
+    }
+    if (dropped) {
+        ESP_LOGW(TAG, "dropped %d saved note%s: the gadget changed hands", dropped, dropped == 1 ? "" : "s");
+    }
+}
+
 /*
  * Whether to send a saved note now: Muse within reach and the backoff over.
  * Coming within reach starts the backoff over. Keeps s_waiting too.
@@ -1775,6 +1830,7 @@ static bool send_held(bool quiet)
 static bool held_due(void)
 {
     static bool was_ready = true;
+    drop_earlier_owners();
     if (!s_held_count) {
         was_ready = true;
         s_waiting = false;
@@ -1818,7 +1874,7 @@ static bool finish_note(void)
             /* Muse is behind (still connecting, say): the rest from the kept note. */
             muse_state_set_mode(MUSE_MODE_THINKING);
             muse_state_set_caption("Sending voice note");
-            fed = feed_rest(s_rec, s_rec_n, &s_sent, false, true) == FED;
+            fed = feed_rest(s_rec, s_rec_n, &s_sent, false, true, s_rec_owner) == FED;
             if (!fed) {
                 muse_hatch_turn_cancel();
             }
@@ -1859,6 +1915,7 @@ static bool can_record(void)
     }
     bool ready = muse_hatch_ready();
 #if HOLD_NOTES
+    drop_earlier_owners();   /* a press right after an owner change goes live, not behind the last owner's notes */
     muse_hatch_status_t st;
     muse_hatch_status(&st);
     if (st.state == MUSE_HATCH_NOT_SET) {
@@ -1874,6 +1931,7 @@ static bool can_record(void)
     if (ready && s_held_count) {
         s_next_send_us = 0;   /* the saved ones go first, right after */
     }
+    s_rec_owner = atomic_load(&s_notes_owner);   /* the owner this recording is for */
     s_rec = heap_caps_malloc(MAX_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_rec) {
         ESP_LOGE(TAG, "no memory to keep a note");
@@ -2567,6 +2625,7 @@ static void voice_task(void *arg)
     for (;;) {
         bool wake = false;
         AT("loop top");
+        atomic_store(&s_wifi_turn, false);   /* each Wi-Fi turn below sets it until it's done */
         barge_resume();   /* a press decided without a turn (a tap, no route, a waking tap): the reply resumes */
         /* This press came from the wake word glue. One that interrupted a
          * reply (pending_down) keeps that: it is a voice note, not a call. */
@@ -2602,6 +2661,7 @@ static void voice_task(void *arg)
                 set_resting(false);   /* full power while it goes, even asleep */
                 muse_wifi_power(MUSE_WIFI_FULL);
                 claim_audio(true);
+                atomic_store(&s_wifi_turn, true);
                 AT("sending a saved note");
                 pending_down = send_held(asleep);
                 pre_reset();
@@ -2678,6 +2738,7 @@ static void voice_task(void *arg)
                 muse_state_set_asleep(false);
                 muse_wifi_power(MUSE_WIFI_FULL);
                 claim_audio(true);
+                atomic_store(&s_wifi_turn, true);
                 AT("a late reply");
                 pending_down = hatch_reply(&delivered, "Muse has an answer");   /* a late reply: no note to send */
                 pre_reset();
@@ -2860,6 +2921,7 @@ static void voice_task(void *arg)
 #if NOTE_TOGGLE
         if (toggle) {
             note_toggled(true);
+            atomic_store(&s_wifi_turn, true);
             AT("toggled note");
             toggle_t t = toggle_gate(pending_down);
             if (t != TOGGLE_RECORD) {
@@ -2877,6 +2939,7 @@ static void voice_task(void *arg)
 #endif
         size_t held;
         char why[96];
+        atomic_store(&s_wifi_turn, true);
         AT("talk turn (Wi-Fi)");
         /* A toggled note's opening is in the ring already (a reply's tail skipped). */
         muse_wakeword_set_ptt_turn(!synthetic);   /* a real turn pauses the runner */
@@ -2945,9 +3008,10 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
         muse_state_set_caption("Audio didn't start");
         return ESP_FAIL;
     }
-    /* Stack in PSRAM if there is any (this task never writes flash) to spare internal RAM for Wi-Fi/BLE. */
-    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144, NULL, 6, &s_voice_task, MUSE_AUDIO_CORE,
-                                        MUSE_BIG_CAPS) != pdPASS) {
+    /* Stack in PSRAM if there is any (this task never writes flash) to spare internal RAM for Wi-Fi/BLE;
+     * a musegadgets BLE build with Opus adds its encoder's (mg_voice.h). */
+    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144 + MG_VOICE_ENCODER_STACK, NULL, 6, &s_voice_task,
+                                        MUSE_AUDIO_CORE, MUSE_BIG_CAPS) != pdPASS) {
         /* Without the task nothing would ever rest the codecs, which
          * muse_audio_init() left open: on the Watcher that's ~33 mA. */
         muse_audio_power(false);
@@ -3005,6 +3069,17 @@ bool muse_voice_resting(void)
 bool muse_voice_notes_waiting(void)
 {
     return s_waiting;
+}
+
+int muse_voice_notes_saved(void)
+{
+    return __atomic_load_n(&s_held_count, __ATOMIC_RELAXED);
+}
+
+void muse_voice_notes_forget(void)
+{
+    atomic_fetch_add(&s_notes_owner, 1);
+    muse_state_nudge();   /* a resting voice task drops them now (held_due), not at its next look */
 }
 
 /* The redirects above are this file's own: nothing after it (a host test that

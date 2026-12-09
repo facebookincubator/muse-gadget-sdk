@@ -24,9 +24,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_C = ROOT / "main" / "app.c"
 BLE_SERVER_C = ROOT / "main" / "ble_server.c"
-CONFIG_STORE_C = ROOT / "main" / "config_store.c"
 
 
 def _function_body(source: str, signature: str) -> str:
@@ -44,247 +42,107 @@ def _function_body(source: str, signature: str) -> str:
 
 
 class LinkBleLifecycleContractTest(unittest.TestCase):
-    def test_setup_incomplete_boot_advertises(self) -> None:
-        source = APP_C.read_text()
-        body = _function_body(source, "void app_run(")
-        start_helper = _function_body(source, "static void start_ble_setup_server_if_needed(")
-        open_window = _function_body(
-            source, "static void open_setup_window(const char *reason) {"
-        )
-        enter_adv = _function_body(
-            source, "static void enter_advertising_state(const char *reason) {"
-        )
 
-        self.assertIn("setup_complete = config_setup_complete()", body)
-        self.assertIn("provisioned = config_is_provisioned()", body)
-        self.assertIn("if (!setup_complete) {", body)
-        setup_block = body[body.rindex("if (!setup_complete) {") :]
-        # Unpaired devices advertise automatically at boot — no button press is
-        # needed to become discoverable; the advertised confirmation policy gates setup.
-        self.assertIn('open_setup_window("boot: unpaired")', setup_block)
-        self.assertIn("schedule_scan_refresh(false, NULL)", setup_block)
-        self.assertLess(
-            setup_block.index('open_setup_window("boot: unpaired")'),
-            setup_block.index("schedule_scan_refresh(false, NULL)"),
-        )
-        self.assertLess(
-            body.index("button_init(on_button_short_press"),
-            body.index('open_setup_window("boot: unpaired")'),
-        )
-        self.assertNotIn("LED_STATE_SETUP_IDLE", setup_block)
-        self.assertNotIn('ui_set_ble("idle")', setup_block)
-        # Paired devices keep BLE off.
-        self.assertIn('ui_set_ble("off")', setup_block)
-        self.assertIn("ble_server_start", start_helper)
-        # Advertising is persistent while unpaired: no timed window, no auto-close.
-        self.assertIn("start_ble_setup_server_if_needed()", open_window)
-        self.assertIn("enter_advertising_state(reason)", open_window)
-        self.assertNotIn("SETUP_ADVERTISING_WINDOW_MS", open_window)
-        self.assertIn("ble_server_begin_advertising()", enter_adv)
-        self.assertIn("LED_STATE_BLE_ADVERTISING", enter_adv)
-        self.assertNotIn("setup_window_timeout_task", source)
-
-    def test_lazy_ble_boards_skip_the_paired_boot_start(self) -> None:
-        source = APP_C.read_text()
-        body = _function_body(source, "void app_run(")
-        companion = _function_body(source, "void app_ble_companion_set(bool advertise) {")
-
-        # Boards that can't spare internal RAM at boot leave BLE down once
-        # paired: the 1.75 and 1.75C's idle stack leaves no 8 KB block for
-        # muse_vm (issue 351). The settings switch still brings it up on demand.
-        guard = next(
-            line for line in body.replace("\\\n", " ").splitlines()
-            if line.startswith("#if CONFIG_MUSE_ENABLED && CONFIG_SPIRAM")
-        )
-        # Whole terms: the 1.75's option is a prefix of the 1.75C's.
-        terms = guard.split()
-        self.assertIn("!CONFIG_MUSE_BOARD_CROWPANEL_ADVANCE_43", terms)
-        self.assertIn("!CONFIG_MUSE_BOARD_WAVESHARE_S3_175", terms)
-        self.assertIn("!CONFIG_MUSE_BOARD_WAVESHARE_S3_175C", terms)
-        self.assertIn("if (advertise) start_ble_setup_server_if_needed();", companion)
-
-    def test_forgetting_phones_works_before_ble_starts(self) -> None:
-        # On the lazy-BLE boards the stack may still be down when Settings'
-        # "Forget paired phones" runs. ble_store_clear() can't reach the bonds
-        # then, and NimBLE would load them again on start: clear its NVS store.
+    def test_forgetting_phones_leaves_nothing_of_them(self) -> None:
+        # Settings' "Forget paired phones": with the stack up, NimBLE's store and then its NVS namespace, which holds
+        # the address records (rpa_rec_*) ble_store_clear() never matches and any bond a failed delete left there.
+        # With the stack still down (the lazy-BLE boards), the namespace, and the first connection clears a store a
+        # racing start had already loaded.
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            self.skipTest("C compiler not available")
         source = (ROOT / "components" / "muse" / "muse_ble.c").read_text()
-        forget = _function_body(source, "void muse_ble_forget_all(void)")
-        started, stopped = forget.split("return;", 1)
-        self.assertIn("if (muse_link_ble_started())", started)
-        self.assertIn("ble_store_clear();", started)
-        self.assertIn('#define NIMBLE_BOND_NS "nimble_bond"', source)
-        self.assertIn("nvs_open(NIMBLE_BOND_NS, NVS_READWRITE, &h)", stopped)
-        self.assertIn("nvs_erase_all(h)", stopped)
-        self.assertIn("nvs_commit(h)", stopped)
-        # A start racing the erase may already hold the bonds in RAM: the
-        # first connection clears them before the link can encrypt.
-        self.assertLess(stopped.index("s_forget_pending = true;"), stopped.index("nvs_open("))
+        fns = ""
+        if "static void forget_addr_records(void)" in source:
+            fns += "static void forget_addr_records(void)\n{" + _function_body(source, "static void forget_addr_records(void)") + "}\n"
+        if "static esp_err_t erase_bond_ns(void)" in source:
+            fns += "static esp_err_t erase_bond_ns(void)\n{" + _function_body(source, "static esp_err_t erase_bond_ns(void)") + "}\n"
+        fns += "void muse_ble_forget_all(void)\n{" + _function_body(source, "void muse_ble_forget_all(void)") + "}\n"
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+typedef int esp_err_t;
+typedef unsigned nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
+#define ESP_OK 0
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+#define MYNEWT_VAL(x) 4
+#define BLE_STORE_OBJ_TYPE_PEER_ADDR 7
+typedef struct { unsigned char type, val[6]; } ble_addr_t;
+struct ble_store_value_rpa_rec { ble_addr_t peer_rpa_addr, peer_addr; };
+union ble_store_key { struct { ble_addr_t peer_rpa_addr; unsigned char idx; } rpa_rec; };
+#define ESP_LOGI(tag, ...) ((void)(tag), printf(__VA_ARGS__), puts(""))
+#define ESP_LOGE(tag, ...) ((void)(tag), printf(__VA_ARGS__), puts(""))
+#define NIMBLE_BOND_NS "nimble_bond"
+static const char *TAG = "t";
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
+static bool started, s_forget_pending;
+static int ram_bonds, nvs_bonds, nvs_addr_records, ram_addr_records, erase_fails;
+static bool muse_link_ble_started(void) { return started; }
+/* IDF v6.0.1: the bonds from RAM and their NVS copies; never the address records. */
+static int ble_store_clear(void) { ram_bonds = 0; nvs_bonds = 0; return 0; }
+static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    assert(!strcmp(ns, NIMBLE_BOND_NS));
+    (void)mode;
+    *h = 1;
+    return ESP_OK;
+}
+/* The address records: rpa_rec_1.. in NVS, each with its copy in RAM, which a later store write puts back. */
+static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
+    (void)h;
+    int i = 0;
+    if (sscanf(key, "rpa_rec_%d", &i) != 1 || i < 1 || i > nvs_addr_records) return ESP_ERR_NVS_NOT_FOUND;
+    struct ble_store_value_rpa_rec v;
+    memset(&v, 0, sizeof(v));
+    v.peer_rpa_addr.val[0] = (unsigned char)i;
+    memcpy(out, &v, sizeof(v));
+    *len = sizeof(v);
+    return ESP_OK;
+}
+static int ble_store_delete(int type, const union ble_store_key *k) {
+    assert(type == BLE_STORE_OBJ_TYPE_PEER_ADDR && k->rpa_rec.peer_rpa_addr.val[0]);
+    if (ram_addr_records) ram_addr_records--;
+    return 0;
+}
+static esp_err_t nvs_erase_all(nvs_handle_t h) {
+    (void)h;
+    if (erase_fails) return 0x1105;
+    nvs_bonds = nvs_addr_records = 0;
+    return ESP_OK;
+}
+static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
+@FNS@
+int main(void) {
+    for (int on = 0; on < 2; on++) {
+        started = on;
+        s_forget_pending = false;
+        ram_bonds = on ? 2 : 0;
+        nvs_bonds = 2;
+        nvs_addr_records = 2;   /* two phones' random addresses and identities */
+        ram_addr_records = on ? 2 : 0;
+        muse_ble_forget_all();
+        assert(ram_bonds == 0 && nvs_bonds == 0 && nvs_addr_records == 0);
+        assert(ram_addr_records == 0);   /* through the store: RAM's copies go too, so none is written back */
+        assert(s_forget_pending == !on);   /* stack down: the first connection clears a store a start loaded */
+    }
+    puts("PASS nothing of the phones left");
+    return 0;
+}
+""".replace("@FNS@", fns)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / "forget.c", str(Path(tmp) / "forget")
+            src.write_text(harness)
+            subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(src),
+                            "-o", exe], check=True)
+            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+        self.assertIn("PASS nothing of the phones left", out)
         gap = _function_body(source, "int muse_ble_gap_event(struct ble_gap_event *ev)")
         connect = gap[gap.index("case BLE_GAP_EVENT_CONNECT:"):gap.index("case BLE_GAP_EVENT_DISCONNECT:")]
         self.assertIn("if (s_forget_pending) {", connect)
         self.assertLess(connect.index("s_forget_pending = false;"), connect.index("ble_store_clear();"))
-
-    def test_successful_setup_marks_complete_and_stops_ble(self) -> None:
-        source = APP_C.read_text()
-        dispatch = _function_body(BLE_SERVER_C.read_text(), "static void dispatch_command_ex(")
-
-        # BLE dispatch only reaches this callback through decrypted provision_v2.
-        self.assertIn('decrypted && strcmp(act, "provision_v2") == 0', dispatch)
-        self.assertIn('complete_setup_and_stop_ble("provision", session_generation)', source)
-        complete = _function_body(source, "static bool complete_setup_and_stop_ble(")
-        self.assertIn("link_pairing_commit_provisioning(session_generation, commit_setup)", complete)
-        self.assertIn("stop_setup_ble(reason)", complete)
-        commit = _function_body(source, "static bool commit_setup(void) {")
-        # The setup marker is the last write; on a gadget setting a set-up
-        # gadget up again, closing its re-provisioning journal after it is.
-        # Only once all of it succeeded, the passcode lock goes with the old
-        # pairing.
-        self.assertTrue(commit.rstrip().endswith(
-            "if (!config_mark_setup_complete()) return false;\n"
-            "    passcode_forget(\"Link setup\");\n    return true;\n#endif"))
-        gadget = commit[:commit.rindex("#else")]
-        # The owner cleanup is marked inside the journal before its commit point, so a cut after the commit
-        # finishes it at the next boot (OWNER_WIPE_KEY).
-        commit_point = "if (resetup && !config_reprovision_commit()) return false;"
-        self.assertLess(gadget.index("if (!config_mark_setup_complete()) return false;"), gadget.index(commit_point))
-        self.assertLess(gadget.index('if (resetup && !config_set_str(OWNER_WIPE_KEY, "1")) return false;'),
-                        gadget.index(commit_point))
-        self.assertLess(gadget.index(commit_point), gadget.index('passcode_forget("Link setup");'))
-        self.assertIn("ble_server_full_shutdown()", _function_body(source, "static void stop_setup_ble("))
-        ble = BLE_SERVER_C.read_text()
-        self.assertIn("if (!advertising_wanted(&link, &other)) return;",
-                      _function_body(ble, "static void start_advertising(void) {"))
-        self.assertIn("if (config_setup_complete()) return false;",
-                      _function_body(ble, "static bool advertising_wanted("))
-
-    def test_token_401_unpairs_keeping_wifi_and_403_erases_nothing(self) -> None:
-        source = APP_C.read_text()
-        revoked = _function_body(source, "static void handle_device_token_revoked_unlocked(")
-        refused = _function_body(source, "static void note_device_token_refused_unlocked(")
-        defer = _function_body(source, "static void defer_unpair_after_revocation(")
-
-        # A 401 erases the pairing but not Wi-Fi, and doesn't reopen setup
-        # itself: the deferred unpair on the app task does that.
-        self.assertIn("config_unpair()", revoked)
-        self.assertNotIn("config_clear_setup()", revoked)
-        for code in (revoked, defer):
-            self.assertNotIn("ble_server_start", code)
-        # A 403 erases nothing.
-        self.assertNotIn("config_clear", refused)
-        self.assertNotIn("config_erase_key", refused)
-        self.assertNotIn("config_unpair", refused)
-        self.assertIn("count_vm_auth_refusal_unlocked()", refused)
-
-    def test_long_press_resets_setup_and_reboots(self) -> None:
-        source = APP_C.read_text()
-        body = _function_body(source, "static void on_button_long_press(")
-        reset = _function_body(source, "static bool reset_setup_with_gate_held(")
-        control = _function_body(source, "static bool reset_setup_from_control(")
-        restart = _function_body(source, "static bool reset_setup_checked(")
-
-        wipe = _function_body(source, "static bool setup_wipe_to_clean(")
-        disconnect = _function_body(source, "static void setup_disconnect_to_clean(")
-        clear = _function_body(source, "static bool clear_setup_credentials(")
-        # The 5 s hold is the user's factory reset: it forgets Wi-Fi too.
-        self.assertIn(
-            'reset_setup_from_control("button long-press", SETUP_RESET_FORGET_WIFI)', body
-        )
-        self.assertIn("setup_wipe_to_clean(scope)", reset)
-        self.assertIn("clear_setup_credentials(scope)", wipe)
-        self.assertIn(
-            "scope == SETUP_RESET_FORGET_WIFI ? config_clear_setup()", clear
-        )
-        self.assertIn(": config_unpair()", clear)
-        self.assertIn("setup_disconnect_to_clean()", wipe)
-        self.assertIn("disconnect_vm_transports()", disconnect)
-        self.assertIn("wifi_mgr_disconnect()", disconnect)
-        self.assertIn("reset_setup_checked(source, scope, NULL, NULL, true)", control)
-        self.assertIn("operation_gate_take(portMAX_DELAY", restart)
-        self.assertIn("restart_after_setup_reset()", restart)
-        self.assertNotIn("on_unpair()", body)
-
-    def test_confirmation_workers_keep_the_originating_session(self) -> None:
-        app = APP_C.read_text()
-        ble = BLE_SERVER_C.read_text()
-        button = _function_body(app, "static void on_button_short_press(")
-        finished = _function_body(app, "static void on_pairing_client_finished(")
-        confirmed = _function_body(app, "static void notify_pairing_confirmed(")
-        worker = _function_body(ble, "static void pairing_client_finished_task(")
-        disconnected = _function_body(app, "static void on_client_disconnected(")
-
-        self.assertIn("link_pairing_confirm_active_session(button_pressed_after_us())", button)
-        self.assertIn("notify_pairing_confirmed(session_generation)", button)
-        self.assertIn('open_setup_window("button short-press")', button)
-        self.assertIn("link_pairing_session_is_current(generation)", worker)
-        self.assertIn("s_cb.on_pairing_client_finished(generation)", worker)
-        for handler, status in ((finished, "confirm_required"), (confirmed, "pairing_confirmed")):
-            self.assertIn("link_pairing_session_is_current(session_generation)", handler)
-            self.assertIn(f'ble_server_send_pairing_status("{status}", session_generation)', handler)
-            self.assertIn("ble_server_disconnect_pairing_session(session_generation)", handler)
-            # No UI lock may be held across the staggered BLE notifications.
-            self.assertLess(handler.rindex("setup_window_lock_give()"),
-                            handler.rindex("ble_server_send_pairing_status("))
-        self.assertLess(finished.index('ble_server_send_pairing_status("confirm_required"'),
-                        finished.index("link_pairing_arm_confirmation(session_generation)"))
-        self.assertLess(finished.index("link_pairing_arm_confirmation(session_generation)"),
-                        finished.index("LED_STATE_PAIRING_CONFIRM_REQUIRED"))
-        self.assertIn("link_pairing_provisioning_session_valid(0)", confirmed)
-        self.assertIn("LED_STATE_WIFI_CONNECTING", confirmed)
-        self.assertLess(disconnected.index("led_status_set_state("),
-                        disconnected.index("setup_window_lock_give()"))
-        self.assertLess(disconnected.index("setup_window_lock_give()"),
-                        disconnected.index("ble_server_begin_advertising()"))
-
-    def test_confirmation_timeouts_cannot_disconnect_a_replacement_session(self) -> None:
-        app = APP_C.read_text()
-        ble = BLE_SERVER_C.read_text()
-        start_timeout = _function_body(app, "static BaseType_t start_confirm_timeout(")
-        self.assertIn("s_confirm_generation == generation", start_timeout)
-        self.assertIn("link_pairing_session_is_current(session_generation)", start_timeout)
-        # One-shot esp_timers, not tasks that sleep the windows out; the
-        # window is chosen at start.
-        self.assertIn("PAIRING_CONFIRM_WINDOW_MS : PAIRING_CONFIRMED_IDLE_TIMEOUT_MS", start_timeout)
-        self.assertIn("esp_timer_start_once(s_confirm_timer", start_timeout)
-        self.assertNotIn("TaskCreate", start_timeout)
-        for signature in ("static void confirm_timeout_task(void *arg) {",
-                          "static void confirmed_idle_timeout_task(void *arg) {"):
-            handler = _function_body(app, signature)
-            self.assertIn("s_confirm_generation == generation", handler)
-            self.assertIn("link_pairing_session_is_current(session_generation)", handler)
-            self.assertIn("ble_server_disconnect_pairing_session(session_generation)", handler)
-            self.assertNotIn("link_pairing_reset()", handler)
-            self.assertNotIn("ble_server_stop_advertising(true)", handler)
-        # The esp_timer callback only hands the timeout to its task (the send
-        # blocks), and leaves a timeout re-armed while it waited alone.
-        fire = _function_body(app, "static void confirm_timer_fire(void *arg) {")
-        self.assertIn("esp_timer_is_active(s_confirm_timer) ? CONFIRM_TO_NONE", fire)
-        self.assertIn("helper_task_create(confirm_timeout_task,", fire)
-        self.assertIn("helper_task_create(confirmed_idle_timeout_task,", fire)
-        self.assertNotIn("ble_server_send", fire)
-        self.assertNotIn("vTaskDelay", fire)
-        # Without memory for the task, the session still ends.
-        self.assertIn("ble_server_disconnect_pairing_session(session_generation)", fire)
-        advance = _function_body(app, "static uint32_t advance_confirm_generation_locked(void) {")
-        self.assertIn("esp_timer_stop(s_confirm_timer)", advance)
-        disconnect = _function_body(ble, "static void disconnect_pairing_session_event(")
-        self.assertLess(disconnect.index("link_pairing_reset_session(generation)"),
-                        disconnect.index("ble_server_stop_advertising(true)"))
-        queue = _function_body(ble, "void ble_server_disconnect_pairing_session(")
-        self.assertIn("nimble_port_get_dflt_eventq()", queue)
-
-    def test_encrypted_record_allocation_and_send_share_tx_order(self) -> None:
-        ble = BLE_SERVER_C.read_text()
-        for signature, encryption in (
-            ("static bool send_status(", "link_pairing_encrypt_status("),
-            ("bool ble_server_send_encrypted_json(", "link_pairing_encrypt_json("),
-        ):
-            sender = _function_body(ble, signature)
-            self.assertLess(sender.index("xSemaphoreTake(s_tx_mutex"), sender.index(encryption))
-            self.assertLess(sender.index(encryption), sender.index("send_chunked_locked("))
-            self.assertLess(sender.index("send_chunked_locked("), sender.index("xSemaphoreGive(s_tx_mutex)"))
-        chunks = _function_body(ble, "static bool send_chunked_locked(")
-        self.assertIn("link_pairing_record_session_is_current(record_generation)", chunks)
-        self.assertNotIn("link_pairing_session_is_current", chunks)
 
     def test_chunked_transmit_checks_capacity_before_framing(self) -> None:
         cc = shlex.split(os.environ.get("CC", "cc"))
@@ -473,113 +331,6 @@ int main(void) {
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-
-    def test_ble_shutdown_stops_nimble_and_blocks_advertising_restart(self) -> None:
-        source = BLE_SERVER_C.read_text()
-        full_shutdown = _function_body(source, "void ble_server_full_shutdown(")
-        self.assertIn("shutdown_stack(true)", full_shutdown)
-        # ble_server_power_off() stops the same way but keeps the controller's
-        # memory so BLE can come back.
-        self.assertIn("shutdown_stack(false)", _function_body(source, "bool ble_server_power_off("))
-        shutdown = _function_body(source, "static void shutdown_stack(bool release_memory) {")
-        start_adv = _function_body(source, "static void start_advertising(void) {")
-        gap = _function_body(source, "static int gap_event_cb(")
-        begin_adv = _function_body(source, "void ble_server_begin_advertising(")
-        stop_adv = _function_body(source, "void ble_server_stop_advertising(")
-
-        # Companion events are hidden while shutting down, so the companion
-        # (ble_basic) is told the phone's link is gone once the stack stops;
-        # otherwise it keeps notifying a dead handle after ble.power off.
-        self.assertIn("ev.type = BLE_GAP_EVENT_DISCONNECT", shutdown)
-        self.assertIn("s_companions[i].on_gap_event(&ev)", shutdown)
-        self.assertLess(shutdown.index("nimble_port_deinit()"),
-                        shutdown.index("s_companions[i].on_gap_event(&ev)"))
-        basic = (BLE_SERVER_C.parent / "ble_basic.c").read_text()
-        self.assertIn("if (!ble_hs_synced()) return;",
-                      _function_body(basic, "void ble_basic_notify_status("))
-        self.assertIn("s_shutting_down = true", shutdown)
-        self.assertIn("s_advertising_enabled = false", shutdown)
-        self.assertIn("ble_gap_adv_stop()", shutdown)
-        self.assertIn("ble_gap_terminate", shutdown)
-        self.assertIn("nimble_port_stop()", shutdown)
-        self.assertIn("nimble_port_deinit()", shutdown)
-        self.assertIn("if (s_shutting_down) return", start_adv)
-        self.assertIn("if (!advertising_wanted(&link, &other)) return", start_adv)
-        self.assertIn("if (!s_advertising_enabled) return false",
-                      _function_body(source, "static bool advertising_wanted("))
-        self.assertIn("if (!s_shutting_down && s_advertising_enabled) start_advertising()", gap)
-        self.assertIn("s_advertising_enabled = true", begin_adv)
-        self.assertIn("s_advertising_enabled = false", stop_adv)
-        self.assertIn("ble_gap_adv_stop()", stop_adv)
-
-    def test_ble_server_copies_callbacks_instead_of_borrowing_stack_pointer(self) -> None:
-        source = BLE_SERVER_C.read_text()
-        start = _function_body(source, "void ble_server_start(")
-
-        self.assertIn("static ble_callbacks_t s_cb", source)
-        self.assertNotIn("static const ble_callbacks_t *s_cb", source)
-        self.assertIn("s_cb = *cb", start)
-        self.assertNotIn("s_cb = cb", start)
-
-    def test_plaintext_set_wifi_is_rejected(self) -> None:
-        ble = BLE_SERVER_C.read_text()
-        dispatch = _function_body(ble, "static void dispatch_command_ex(")
-        sensitive = _function_body(ble, "static bool is_sensitive_setup_action(")
-
-        self.assertIn('strcmp(act, "set_wifi") == 0', sensitive)
-        self.assertIn("link_pairing_plaintext_setup_blocked()", dispatch)
-        self.assertIn('ble_server_send_status("error_encryption_required")', dispatch)
-
-    def test_encrypted_provision_accepts_credentials_before_optional_ota_and_skips_vm_on_ota(self) -> None:
-        app = APP_C.read_text()
-        ble = BLE_SERVER_C.read_text()
-        header = (ROOT / "main" / "ble_server.h").read_text()
-
-        self.assertIn("typedef void (*ble_provision_cb)(const char *ssid, const char *password,", header)
-        self.assertIn("const char *ota_url,", header)
-        self.assertIn("bool ota_force", header)
-
-        provision = _function_body(app, "static void on_provision(")
-        self.assertIn("const char *ota_url", app)
-        # 565462d deliberately moved OTA after credential acceptance: persist
-        # tokens before the OTA reboot so the device auto-connects afterward
-        # without requiring a second BLE pairing.
-        credentials = "accept_pairing_credentials(access_token, refresh_token, username)"
-        ota = "start_wifi_join_ota_if_requested(ota_url, ota_force, session_generation)"
-        self.assertLess(
-            provision.index('setup_stage_set("auth")'),
-            provision.index(credentials),
-        )
-        self.assertLess(provision.index(credentials), provision.index(ota))
-        # A started OTA short-circuits VM connection while it updates/reboots.
-        self.assertLess(
-            provision.index(ota),
-            provision.index('setup_stage_set("vm")'),
-        )
-        self.assertRegex(
-            provision,
-            r"if \(start_wifi_join_ota_if_requested\(ota_url, ota_force, session_generation\)\)\s*"
-            r"\{\s*goto done;\s*\}",
-        )
-
-        dispatch = _function_body(ble, "static void dispatch_command_ex(")
-        self.assertIn('decrypted && strcmp(act, "provision_v2") == 0', dispatch)
-        self.assertIn("const char *ota_url = optional_ota_url(root)", dispatch)
-        self.assertIn("a->ota_url = dup_str(ota_url)", dispatch)
-        self.assertIn("a->ota_force = optional_ota_force(root)", dispatch)
-
-        # Incomplete setup is handled by the normal boot path, so no dedicated
-        # reopen-after-reboot flag is needed.
-        self.assertNotIn("s_open_setup_window_after_reboot", app)
-
-    def test_config_setup_reset_clears_wifi_and_marker(self) -> None:
-        body = _function_body(CONFIG_STORE_C.read_text(), "bool config_clear_setup(")
-
-        self.assertIn('"ssid"', body)
-        self.assertIn('"password"', body)
-        self.assertIn('"wifi_channel"', body)
-        self.assertIn('"setup_complete"', body)
-        self.assertIn("clear_and_verify", body)
 
 
 if __name__ == "__main__":

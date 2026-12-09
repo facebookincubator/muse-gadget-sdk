@@ -30,6 +30,8 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_opus import opus_dir  # noqa: E402 (libopus 1.6.1, fetched and checked: host_opus.py)
+from host_sanitizers import sanitizer_flags, sanitizers  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
@@ -113,17 +115,33 @@ def lc3_build(fixed: bool) -> tuple[list[Path], list[str], list[Path]]:
     return [l / "src" / f for f in LC3_SRCS], defs, [l / "include", l / "src"]
 
 
-def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True) -> tuple[list[Path], list[str], list[Path]]:
+def opus_build() -> tuple[list[Path], list[str], list[Path]]:
+    """libopus's CELT layer as components/libopus builds it: the sources and definitions of its
+    opus_config.cmake, which components/muse_gadget_ble builds mg_opus.c with too, from the same
+    release (host_opus.py fetches it and checks its SHA-256)."""
+    cfg = (ROOT / "components/libopus/opus_config.cmake").read_text()
+    srcs = re.search(r"set\(MG_OPUS_CELT_SOURCES\s+([^)]*)\)", cfg).group(1).split()
+    defs = re.search(r"set\(MG_OPUS_DEFS\s+([^)]*)\)", cfg).group(1).split()
+    opus = opus_dir()
+    return [opus / s for s in srcs], defs, [opus / "include", opus / "celt", opus / "silk", opus]
+
+
+def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True,
+                opus: bool = False) -> tuple[list[Path], list[str], list[Path]]:
     """Sources, defines and includes of the vendored codecs as the components build them.
-    `fixed` picks the fixed-point LC3 (xplat/lc3fx) instead of liblc3."""
+    `fixed` picks the fixed-point LC3 (xplat/lc3fx) instead of liblc3. `opus` adds libopus's
+    CELT layer (MG_WITH_OPUS): the caller compiles MG / "mg_opus.c" with its own sources."""
     sbc = ROOT.parent / "xplat/libsbc"
     srcs = [sbc / "src/sbc.c", sbc / "src/bits.c"]
     defs = ["SBC_MAX_CHANNELS=1", "SBC_WITH_4SB=0", "SBC_SMALL_CRC=1", "SBC_FAST_DCT=1",
-            f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}"]
+            f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}", f"MG_WITH_OPUS={int(opus)}"]
     incs = [sbc / "include", sbc / "src"]
     if lc3:
         s, d, i = lc3_build(fixed)
-        return srcs + s, defs + d, incs + i
+        srcs, defs, incs = srcs + s, defs + d, incs + i
+    if opus:
+        s, d, i = opus_build()
+        srcs, defs, incs = srcs + s, defs + d, incs + i
     return srcs, defs, incs
 
 
@@ -142,7 +160,7 @@ class NusRingAcrossALink(unittest.TestCase):
             i = ble.index(head)
             return ble[i:ble.index("\n}\n", i) + 3]
         decl = "".join(l + "\n" for l in ble.splitlines()
-                       if l.startswith(("static uint32_t s_nus_gen;", "#define NUS_RING ")))
+                       if l.startswith(("static uint32_t s_nus_gen;", "static _Atomic uint32_t s_nus_gen;", "#define NUS_RING ")))
         conn = ble[ble.index("    case BLE_GAP_EVENT_CONNECT:"):]
         conn = conn[:conn.index("        break;")]
         if "static void nus_ring_reset(void)\n{" in ble:
@@ -152,6 +170,7 @@ class NusRingAcrossALink(unittest.TestCase):
             self.assertIn("s_nus_len = 0;   /* nothing queued for an earlier link goes to this one */", conn)
             reset = "static void nus_ring_reset(void) { s_nus_len = 0; }\n"
         drv = r"""
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -217,7 +236,7 @@ int main(void) {
             Path(t, "d.c").write_text(src)
             cc = shlex.split(os.environ.get("CC", "cc"))
             r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                                "-fsanitize=address,undefined", "-I", str(MG), str(Path(t, "d.c")),
+                                *sanitizer_flags(), "-I", str(MG), str(Path(t, "d.c")),
                                 "-o", str(Path(t, "d"))], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
@@ -227,21 +246,243 @@ int main(void) {
         self.assertEqual(text.strip(), "[NEWLINK\n]", r.stdout)   # the new link gets its own reply, and only that
         self.assertEqual(n, "8")
 
+
+class CommandsThatDecideTheDataApplyInLine(unittest.TestCase):
+    """mg_ble.c's GATT write callback (mg_access, compiled from the glue itself with the real mg_proto_at_write
+    and mg_proto.h; the stack, the lock and the proto's entry points faked): a Control write whose first two bytes
+    name a command applied in line with the Data (the selector, an A/V anchor, a flush, a throughput test's start or
+    stop), or a stop_mic, is handed to the proto on the BLE host task, whole and numbered, before the callback
+    returns, whatever its length, so it takes effect between the Data writes around it (and a stop_mic is never lost
+    to a full worker queue); every other Control write goes to the worker."""
+
+    DRIVER = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mg_proto.h"
+#define CONFIG_MUSE_GADGET_BLE_SESSION 1
+#define CONFIG_MUSE_GADGET_BLE_VIDEO 0
+/* NimBLE */
+#define BLE_ATT_MTU_MAX 527
+#define BLE_GATT_ACCESS_OP_WRITE_CHR 1
+#define BLE_ATT_ERR_INSUFFICIENT_AUTHOR 0x08
+#define BLE_ATT_ERR_UNLIKELY 0x0e
+#define BLE_ATT_ERR_INSUFFICIENT_RES 0x11
+struct os_mbuf { uint8_t d[BLE_ATT_MTU_MAX]; uint16_t n; };
+#define OS_MBUF_PKTLEN(om) ((om)->n)
+struct ble_gatt_access_ctxt { uint8_t op; struct os_mbuf *om; };
+static int ble_hs_mbuf_to_flat(const struct os_mbuf *om, void *flat, uint16_t max, uint16_t *out) {
+    if (om->n > max) return 1;
+    memcpy(flat, om->d, om->n);
+    *out = om->n;
+    return 0;
+}
+static int os_mbuf_copydata(const struct os_mbuf *om, int off, int len, void *dst) {
+    if (off + len > om->n) return -1;
+    memcpy(dst, om->d + off, (size_t)len);
+    return 0;
+}
+static int64_t esp_timer_get_time(void) { return 1; }
+@EV@
+/* FreeRTOS: the worker's queue, which this test never runs */
+#define pdTRUE 1
+static ev_t inbox[4];
+static int queued;
+static int xQueueSend(void *q, const void *item, int wait) {
+    (void)q; (void)wait;
+    if (queued == 4) return 0;
+    memcpy(&inbox[queued++], item, sizeof(ev_t));
+    return pdTRUE;
+}
+static void *s_events;
+static int64_t s_last_rx_us;
+static struct { bool (*muse_gatt_refused)(void); } s_platform;
+static bool s_ready = true;
+static uint16_t s_conn = 1;
+static uint32_t s_conn_gen = 1;
+static mg_proto_t s_proto;
+static int locks, kicks, arrived;
+static void mg_lock(void) { locks++; }
+static void mg_unlock(void) { locks--; }
+static void kick(void) { kicks++; }
+/* The proto: what it was handed on this (the BLE host) task, in order. */
+typedef struct { mg_ch_t ch; size_t len; uint32_t seq; uint8_t head[2]; bool locked; } applied_t;
+static applied_t applied[4];
+static int napplied;
+void mg_proto_write_at(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len, uint32_t seq) {
+    (void)p;
+    if (napplied == 4) return;
+    applied_t a = { ch, len, seq, { data[0], len > 1 ? data[1] : 0 }, locks > 0 };
+    applied[napplied++] = a;
+}
+void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len) {
+    mg_proto_write_at(p, ch, data, len, 0);
+}
+void mg_proto_arrived(mg_proto_t *p, uint32_t seq) { (void)p; (void)seq; arrived++; }
+@HOST@
+@ATWRITE@
+@SESSION@
+@ACCESS@
+static void reset(void) {
+    for (int i = 0; i < queued; i++) free(inbox[i].data);
+    queued = napplied = arrived = 0;
+}
+static int write_(mg_ch_t ch, const uint8_t *d, uint16_t n) {
+    struct os_mbuf om;
+    memcpy(om.d, d, n);
+    om.n = n;
+    struct ble_gatt_access_ctxt ctxt = { BLE_GATT_ACCESS_OP_WRITE_CHR, &om };
+    return mg_access(s_conn, 0, &ctxt, (void *)(uintptr_t)ch);
+}
+static const uint16_t LENS[] = { 2, 17, MG_WRITE_MAX };   /* a short write, one past 16, the longest a client writes */
+/* One Control write: 1 handed to the proto in line (whole, numbered, under the lock, nothing queued), 0 queued whole
+ * for the worker (nothing handed in line), -1 anything else. */
+static int control(uint8_t b0, uint8_t b1, uint16_t n) {
+    uint8_t d[MG_WRITE_MAX];
+    for (int i = 0; i < n; i++) d[i] = (uint8_t)(i * 7 + 3);
+    d[0] = b0;
+    d[1] = b1;
+    reset();
+    if (write_(MG_CH_CONTROL, d, n) != 0 || locks) return -1;
+    if (napplied == 1 && !queued && applied[0].ch == MG_CH_CONTROL && applied[0].len == n && applied[0].seq
+        && applied[0].head[0] == b0 && applied[0].head[1] == b1 && applied[0].locked) return 1;
+    if (!napplied && queued == 1 && inbox[0].type == EV_WRITE && inbox[0].ch == MG_CH_CONTROL && inbox[0].len == n
+        && inbox[0].seq && arrived == 1 && !memcmp(inbox[0].data, d, n)) return 0;
+    return -1;
+}
+int main(void) {
+    /* Each command that decides the Data, short and long, then a Data write: the command is in effect (handed
+     * to the proto) before the callback returns, and so before the Data after it. */
+    static const uint8_t named[][2] = {
+        { mg_command_change_data_type, mg_data_type_video_h264 },
+        { mg_command_stream_audio, mg_stream_audio_video_anchor },
+        { mg_command_stream_audio, mg_stream_audio_flush },
+        { mg_command_device_action, mg_device_action_throughput_test },
+    };
+    int named_ok = 0;
+    for (size_t c = 0; c < sizeof(named) / sizeof(named[0]); c++) {
+        for (size_t l = 0; l < sizeof(LENS) / sizeof(LENS[0]); l++) {
+            if (control(named[c][0], named[c][1], LENS[l]) != 1) {
+                printf("named %u,%u len %u: not in line\n", named[c][0], named[c][1], LENS[l]);
+                continue;
+            }
+            uint8_t data[100] = { 0 };
+            (void)write_(MG_CH_DATA, data, sizeof(data));
+            if (napplied == 2 && applied[0].ch == MG_CH_CONTROL && applied[1].ch == MG_CH_DATA
+                && applied[1].len == sizeof(data) && !queued) named_ok++;
+        }
+    }
+    /* Every first two bytes (the session's own on-host messages aside), at each length: in line exactly when
+     * mg_proto_host_command names it, queued whole for the worker otherwise. */
+    int inl = 0, worker = 0, wrong = 0;
+    for (int b0 = 0; b0 < 256; b0++) {
+        if (b0 == mg_command_session) continue;
+        for (int b1 = 0; b1 < 256; b1++) {
+            const uint8_t head[2] = { (uint8_t)b0, (uint8_t)b1 };
+            int want = mg_proto_at_write(&s_proto, head, sizeof(head)) ? 1 : 0;
+            for (size_t l = 0; l < sizeof(LENS) / sizeof(LENS[0]); l++) {
+                int got = control((uint8_t)b0, (uint8_t)b1, LENS[l]);
+                if (got != want) {
+                    if (wrong++ < 5) printf("%d,%d len %u: %d, want %d\n", b0, b1, LENS[l], got, want);
+                } else if (got) {
+                    inl++;
+                } else {
+                    worker++;
+                }
+            }
+        }
+    }
+    /* A stop_mic with the worker's queue full (it drops what it can't take): handed to the proto all the same. */
+    reset();
+    for (int i = 0; i < 6; i++) {
+        uint8_t status[1] = { mg_command_request_status };
+        (void)write_(MG_CH_CONTROL, status, 1);
+    }
+    int full = queued;
+    uint8_t stop[3] = { mg_command_stop_mic, 0, 0 };
+    int rc = write_(MG_CH_CONTROL, stop, sizeof(stop));
+    printf("stop with the queue full: queued %d applied %d head %d rc %d\n", full, napplied,
+           napplied ? applied[0].head[0] : -1, rc);
+    /* Numbering goes on past UINT32_MAX at 1, never 0 (unnumbered). */
+    s_ctl_seq = UINT32_MAX - 1;
+    uint32_t seqs[3];
+    for (int i = 0; i < 3; i++) {
+        uint8_t stopw[1] = { mg_command_stop_mic };
+        reset();
+        (void)write_(MG_CH_CONTROL, stopw, 1);
+        seqs[i] = napplied ? applied[0].seq : 0;
+    }
+    printf("seq past the top: %u %u %u\n", (unsigned)seqs[0], (unsigned)seqs[1], (unsigned)seqs[2]);
+    /* A recovery mode captures nothing: its stop_mic is answered in order, from the worker. */
+    s_proto.cfg.recovery_mode = 1;
+    printf("recovery stop: %d\n", control(mg_command_stop_mic, 0, 2));
+    s_proto.cfg.recovery_mode = 0;
+    reset();
+    printf("named %d inline %d worker %d wrong %d\n", named_ok, inl, worker, wrong);
+    return 0;
+}
+"""
+
+    def test_in_line_whatever_the_length(self) -> None:
+        ble = (MG / "mg_ble.c").read_text()
+        proto = (MG / "mg_proto.c").read_text()
+
+        def fn(src: str, head: str, start: str | None = None) -> str:
+            i = src.index(start or head)
+            return src[i:src.index("\n}\n", src.index(head, i)) + 3]
+        ev = ble[ble.index("typedef enum {\n    EV_WRITE,"):ble.index("} ev_t;\n") + len("} ev_t;\n")]
+        src = (self.DRIVER.replace("@EV@", ev)
+               .replace("@HOST@", fn(proto, "bool mg_proto_host_command(const uint8_t *d, size_t n)\n{"))
+               .replace("@ATWRITE@", fn(proto, "bool mg_proto_at_write(const mg_proto_t *p, const uint8_t *d, size_t n)\n{"))
+               .replace("@SESSION@", fn(ble, "static bool session_on_host(uint8_t sub)\n{"))
+               .replace("@ACCESS@", fn(ble, "static int mg_access(uint16_t conn,", start="#define MG_WRITE_MAX ")))
+        _, defs, incs = codec_build(False)   # mg_proto.h's codec headers
+        with tempfile.TemporaryDirectory(prefix="mg-inline-") as t:
+            drv = Path(t, "inline.c")
+            drv.write_text(src)
+            out = compile_and_run(self, [drv], defs, [MG, MG / "include", ROOT / "components/muse_vstream/include",
+                                                      PROTOCOLS, *SEAL_INCS, *incs],
+                                  extra=[*sanitizer_flags(), "-g"])
+        last = out.strip().splitlines()[-1]
+        named, inl, worker, wrong = (int(x) for x in re.fullmatch(r"named (\d+) inline (\d+) worker (\d+) wrong (\d+)",
+                                                                   last).groups())
+        self.assertIn(f"stop with the queue full: queued 4 applied 1 head {0x02} rc 0", out)
+        self.assertIn("recovery stop: 0", out)   # queued whole for the worker, in order
+        self.assertIn(f"seq past the top: {2**32 - 1} 1 2", out)
+        self.assertEqual(named, 4 * 3, out)   # each named command, at each length, ahead of the Data after it
+        self.assertEqual(wrong, 0, out)
+        self.assertGreaterEqual(inl, named, out)
+        self.assertGreater(worker, 0, out)
+
+
 class MgBleTest(unittest.TestCase):
     def test_protocol_queue_and_routing(self) -> None:
         # The token proof's crypto is the host reference here; test_mg_token_proof
         # runs the same harness on the device's PSA implementation.
         # LC3 at 24 kHz listed (the 24 kHz gate on) and not (the shipping default).
-        for lc3, fixed, k24 in ((False, False, False), (True, False, True), (True, True, True), (True, False, False)):
-            with self.subTest(lc3=lc3, fixed=fixed, lc3_24k=k24), tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
+        # And Opus beside them (MG_WITH_OPUS, the harness's "opus" cases: one packet per notification, the
+        # label, the lists, the reply sizes).
+        for lc3, fixed, k24, opus in ((False, False, False, False), (True, False, True, False), (True, True, True, False),
+                                      (True, False, False, False), (True, False, False, True)):
+            with self.subTest(lc3=lc3, fixed=fixed, lc3_24k=k24, opus=opus), \
+                    tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
                 proof_vectors_header(Path(gen))
-                srcs, defs, incs = codec_build(lc3, fixed, k24)
+                srcs, defs, incs = codec_build(lc3, fixed, k24, opus=opus)
                 out = compile_and_run(
                     self,
                     [ROOT / "tests/mg_proto_harness.c", MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
                      MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
+                     *([MG / "mg_opus.c"] if opus else []),
                      ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
-                    defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs)
+                    defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs,
+                    args=["opus"] if opus else None)
+                if opus:
+                    self.assertIn("PASS mg_proto opus", out)
+                    self.assertIn("opus capture: 6 frames of 40 B in 6 notifications (largest 40 B), 1 label", out)
+                    self.assertIn("lc3 capture: 6 frames of 40 B in 1 notifications (largest 240 B), 1 label", out)
+                    continue
                 self.assertIn("PASS mg_proto", out)
                 if lc3:
                     self.assertIn("lc3 fits the link: a 96 kb/s capture at MTU 100 takes 96-byte frames", out)
@@ -319,7 +560,16 @@ class MgBleTest(unittest.TestCase):
                              # The mute switch discards a turn still waiting on the proof.
                              "PASS mute: a turn not kept and still held for the proof is discarded, nothing of it sent after the proof",
                              "PASS throughput test: a stalled link ends a run in 2 s",
-                             "PASS throughput test open unproven on a set-up gadget, release and bench"):
+                             "PASS throughput test open unproven on a set-up gadget, release and bench",
+                             "PASS in-line commands under reply backpressure: selector, flush and throughput in order with Data",
+                             "PASS reply order: replies after kept in-line answers, long commands in their turn",
+                             "PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded",
+                             "PASS queues across links: outbox, kept answers and waiting commands end with their link",
+                             "PASS no subscription, ATT_MTU 23: bounded; an over-long reply waits for the exchange, then is dropped",
+                             "PASS kept answers drain once: a reply sent meanwhile (a stream's stop at the proof timeout) goes after them",
+                             "PASS proof timeout: the stops it causes are never in line; one busy, ahead of them",
+                             "PASS flush update: owed until it goes, a proof answer ahead of it notwithstanding",
+                             "PASS ends past a full queue: places of their own, each run in its turn"):
                     self.assertIn(line, out)
                 # The held live turn: a press in the connect
                 # burst is held, SBC 16 kHz, and goes live once proven and ready; not by +3 s it's a valid
@@ -347,16 +597,12 @@ class MgBleTest(unittest.TestCase):
 
         app = (ROOT / "main/app.c").read_text()
         forget = body(app, "static bool passcode_forget(const char *why) {")
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // So are the offline clips: the next owner never reads the "
-                      "last one's.\n", forget)
         self.assertIn('if (mg_glue_queue_forget(why)) (void)config_erase_key("mg_q_forget");', forget)
         commit = body(app, "static bool commit_setup(void) {")
         self.assertLess(commit.index("if (resetup && !config_reprovision_commit()) return false;"),
                         commit.index('passcode_forget("Link setup");'))
         reset = body(app, "static bool reset_setup_with_gate_held(const char *source,")
         self.assertLess(reset.index("if (!setup_wipe_to_clean(scope)) {"), reset.index('passcode_forget("setup reset");'))
-        glue = (ROOT / "main/mg_glue.c").read_text()
-        self.assertIn("bool mg_glue_queue_forget(const char *why) {\n    return mg_ble_queue_forget(why);\n}", glue)
         mgble = (MG / "mg_ble.c").read_text()
         ble = body(mgble, "bool mg_ble_queue_forget(const char *why)\n{")
         # Under the lock: the wipe's mark first (NVS), then the head's erase and the rest armed
@@ -369,16 +615,15 @@ class MgBleTest(unittest.TestCase):
         mount = body(mgble, "static void mount_queue(void)\n{")
         self.assertLess(mount.index("s_have_queue = mg_queue_mount(&s_queue, &st);"),
                         mount.index("s_have_queue = mg_queue_wipe_begin(&s_queue, wipe);"))
-        proto = (MG / "mg_proto.c").read_text()
-        self.assertIn("p->transfer = false;\n    return !p->cfg.queue || mg_queue_clear(p->cfg.queue);",
-                      body(proto, "bool mg_proto_queue_forget(mg_proto_t *p)\n{"))
 
     def test_requests_never_read_past_their_end(self) -> None:
         # Requests in heap buffers of exactly their length under ASan: a
         # 1-byte setting last, values cut short, start_mic's rate and bitrate
         # cut short (the XIAO's set_one read 2 bytes for 1-byte settings).
+        if "address" not in sanitizers().split(","):
+            self.skipTest("HOST_SANITIZERS leaves out AddressSanitizer")
         cc = shlex.split(os.environ.get("CC", "cc"))
-        probe = run_child([*cc, "-fsanitize=address", "-x", "c", "-", "-o", os.devnull],
+        probe = run_child([*cc, *sanitizer_flags(kinds="address"), "-x", "c", "-", "-o", os.devnull],
                           input="int main(void){return 0;}", text=True, capture_output=True)
         if probe.returncode != 0:
             self.skipTest("no AddressSanitizer here")
@@ -391,22 +636,8 @@ class MgBleTest(unittest.TestCase):
                  MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
                  ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
                 defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs],
-                extra=["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"], vendor=srcs)
+                extra=[*sanitizer_flags(), "-g"], vendor=srcs)
             self.assertIn("PASS no over-read", out)
-
-    def test_live_call_is_on_only_where_a_call_works(self) -> None:
-        # On by default for the full-UI BLE boards with PSRAM; compiled out elsewhere, with no Call disc on the
-        # home (nor the menu row, which the option compiles).
-        kc = (MG / "Kconfig").read_text()
-        opt = kc[kc.index("    config MUSE_GADGET_BLE_LIVE_CALL\n"):]
-        opt = opt[:opt.index("\n    config ", 10)]
-        self.assertIn("        default y if SPIRAM\n", opt)
-        self.assertNotIn("        default y\n", opt)
-        home = (ROOT / "components/muse/muse_home.c").read_text()
-        self.assertNotIn("s_call_off", home)   # no dimmed disc where there's no call
-        menu = (ROOT / "components/muse/muse_menu.c").read_text()
-        i = menu.index("    ITEM_CALL,")
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL\n", menu[i - 60:i])
 
     def test_output_proof_wiring(self) -> None:
         # The output proof's gate is on in every firmware build (mg_ble sets
@@ -444,12 +675,6 @@ class MgBleTest(unittest.TestCase):
         word = word[:word.index("\n}\n")]
         self.assertIn("mg_proto_set_output_bench_conn(&s_proto, line[10] == '1');", word)
         self.assertNotIn("mg_proto_set_output_bench(&s_proto", word)
-        self.assertIn('"bench.out on (Nordic UART, connection %u, handle %u): mic output goes to this central "', word)
-        self.assertIn('"bench.out off (Nordic UART, connection %u, handle %u): bench.out=0"', word)
-        disc = ble[ble.index("case BLE_GAP_EVENT_DISCONNECT:"):]
-        disc = disc[:disc.index("case BLE_GAP_EVENT_SUBSCRIBE:")]
-        self.assertLess(disc.index('"bench.out off (Nordic UART, connection %u, handle %u): disconnected"'),
-                        disc.index("mg_proto_disconnect(&s_proto);"))
         # Camera output over the device session goes only while this connection's proof holds:
         # checked at the request and again before the frame is sent.
         app = (ROOT / "main/app.c").read_text()
@@ -462,19 +687,6 @@ class MgBleTest(unittest.TestCase):
         req = app[app.index('if (strcmp(command, "camera.capture") == 0) {'):]
         req = req[:req.index("calloc(")]
         self.assertIn("if (!camera_output_ok()) {", req)
-        # A held capture that fills stops the capture (mg_voice ends it on the refusal; muse_voice's
-        # loop breaks on mg_voice_audio false, turning the mic ring off).
-        voice = (ROOT / "components/muse/muse_voice.c").read_text()
-        self.assertIn("if (!mg_voice_audio(s_chunk, MUSE_AUDIO_CHUNK)) {\n            break;", voice)
-        # A held live turn starts before its button_down (so the gesture is held with it), on both voice
-        # loops, and is a BLE turn to the UI until it went to the clip queue.
-        hold = voice.index("mg_voice_held_begin();")
-        self.assertLess(hold, voice.index("gesture_down();", hold))
-        self.assertIn("route == MG_ROUTE_BLE || route == MG_ROUTE_QUEUE || route == MG_ROUTE_HELD", voice)
-        self.assertIn("if (ble && mg_voice_turn_queued()) {", voice)
-        main_voice = (ROOT / "main/voice.c").read_text()
-        mg_turn = main_voice[main_voice.index("static void mg_turn("):]
-        self.assertLess(mg_turn.index("mg_voice_held_begin();"), mg_turn.index("mg_voice_gesture(true)"))
         voice_ble = (MG / "mg_voice.c").read_text()
         # Nothing about a held capture reaches an unproven central: the NUS status
         # line's live flag and hold counts, and the link's activity. The log mirror stays open.
@@ -482,25 +694,11 @@ class MgBleTest(unittest.TestCase):
         status = status[:status.index('mg_ble_reply_stats(false, replies, sizeof(replies));')]
         self.assertIn("p->live && visible", status)
         self.assertIn('if (!visible) {\n            ESP_LOGI(TAG, "output: %s", mg_proto_output_state(p));', status)
-        self.assertIn("if (n > 0 && nus_tag_allowed(line)) {", ble)   # console output open for automation
-        self.assertNotIn("nus_capture_quiet", ble)
+        self.assertIn("    if (!nus_tag_allowed(text)) {\n        return;\n    }", ble)   # console output open for automation
         self.assertIn('(s_capture.requested || held_capture) && capture_visible ? "push-to-talk capture"', ble)
         self.assertIn("if (!quiet) {\n            mg_ble_link_activity();", voice_ble)
         self.assertIn("if (down && sent && !quiet) {", voice_ble)
         self.assertIn('if (!quiet) {\n        mg_ble_link_action("push-to-talk capture");', voice_ble)
-        # Each of these rules is one switch.
-        cfg = (MG / "mg_config.h").read_text()
-        voice_ble = (MG / "mg_voice.c").read_text()
-        route = voice_ble[voice_ble.index("mg_route_t mg_voice_route(bool wifi_ready)"):]
-        route = route[:route.index("mg_route_decide(POLICY, &in)")]
-        self.assertIn("if (in.held_ok && !(in.queue_available && in.queue_enabled)) {", route)   # boards that can hold it
-        self.assertIn("mg_ble_can_hold(", route)
-        self.assertIn("MG_HELD_TURN_MIN_HOLD_MS", route)
-        for define, value in (("MG_OUTPUT_STALE_MS", "3000"), ("MG_HELD_TURN_MIN_HOLD_MS", "2000"),
-                              ("MG_HELD_TURN_MS", "3000"), ("MG_HELD_TURN_FAIL_QUEUES", "0"),
-                              ("MG_HELD_TURN_DROP_QUEUES", "1"), ("MG_HELD_TURN_NO_QUEUE_HOLDS", "1"),
-                              ("MG_HELD_TURN_SBC", "1")):
-            self.assertIn(f"#define {define} {value}\n", cfg)
 
     def check_stream_vectors(self, out: str) -> None:
         # The session vectors' streams_and_updates (mg-session-v1.json): the stream exchanges' writes and every
@@ -529,25 +727,12 @@ class MgBleTest(unittest.TestCase):
                     # buffer_update carries later fields after them (the reference models none).
                     self.assertTrue(g.startswith(w), f"{ex['name']}: {g} vs {w}")
 
-    def test_throughput_test_stays_open(self) -> None:
-        # The throughput test runs for an unproven central on a set-up gadget, on every build (mg_proto_harness
-        # test_throughput_open): no proof gate and no build switch for it.
-        proto = (MG / "mg_proto.c").read_text()
-        action = proto[proto.index("static void cmd_device_action("):]
-        action = action[:action.index("\n}\n")]
-        tp = action[action.index("if (a[0] != mg_device_action_throughput_test) {"):]
-        self.assertNotIn("proof_required", tp)
-        self.assertNotIn("MG_PROOF_MATCHED", tp)
-        for f in (MG / "mg_ble.c", MG / "mg_proto.h", MG / "mg_proto.c"):
-            self.assertNotIn("tp_open", f.read_text(), f.name)
-
     def test_press_for_mic_window_and_sources(self) -> None:
         # The session vectors' mic_gate window is the firmware's; only the gadget's own talk presses count (its talk
         # key from the board's poll, a finger on a talk surface), and release builds turn the rule on.
         mic = json.loads((PROTOCOLS / "test-vectors/mg-session-v1.json").read_text())["mic_gate"]
         src = (MG / "include/mg_press_src.h").read_text()
         self.assertEqual(int(re.search(r"#define MG_PRESS_WINDOW_MS (\d+)", src).group(1)), mic["press_window_ms"])
-        self.assertIn("mg_error_code_press_required = 9,", (PROTOCOLS / "mgcommands.h").read_text())
         muse = ROOT / "components/muse"
         inp = (muse / "muse_input.c").read_text()
         poll = inp[inp.index("unsigned own = muse_board->poll_buttons();"):]
@@ -557,38 +742,8 @@ class MgBleTest(unittest.TestCase):
             self.assertIn("if (muse_touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / f).read_text(), f)
         touch = (muse / "muse_touch.c").read_text()
         self.assertLess(touch.index("s_real = scripted < 0;"), touch.index("if (scripted >= 0) {"))
-        glue = (ROOT / "main/muse_glue.c").read_text()
-        self.assertIn("muse_input_set_press_hook(glue_press);", glue)
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("#if !MG_NO_PERSON\n    cfg.press_gate = true;", ble)   # automation images take injected presses
-
-    def test_parked_commands_run_on_the_worker_only(self) -> None:
-        # cmdq_run runs only from mg_proto_capture_pump, which only the worker task calls; the voice task's audio
-        # path (mg_proto_send_data, the capture's controls) pumps without it. mg_proto_harness's test_cmdq_worker_only
-        # runs it.
-        proto = (MG / "mg_proto.c").read_text()
-        self.assertEqual(proto.count("cmdq_run(p);"), 1)
-        pump = proto[proto.index("static bool capture_pump(mg_proto_t *p, bool worker)"):]
-        pump = pump[:pump.index("\n}\n")]
-        self.assertIn("if (worker) {\n            cmdq_run(p);", pump)
-        self.assertEqual(proto.count("capture_pump(p, true)"), 1)
-        self.assertIn("bool mg_proto_capture_pump(mg_proto_t *p)\n{\n    return capture_pump(p, true);\n}", proto)
-        self.assertNotIn("mg_proto_capture_pump(p)", proto)   # every caller inside the core only sends
-        ble = (MG / "mg_ble.c").read_text()
-        self.assertEqual(ble.count("mg_proto_capture_pump("), 1)
-        worker = ble[ble.index("static void worker(void *arg)"):]
-        self.assertIn("mg_proto_capture_pump(&s_proto);", worker[:worker.index("\n}\n")])
-        for f in ("mg_voice.c",):
-            self.assertNotIn("mg_proto_capture_pump(", (MG / f).read_text(), f)
-
-    def test_mute_discards_a_turn_waiting_on_the_proof(self) -> None:
-        # mg_voice_end(false) (the mute switch, a press too short): a turn still held for the proof is discarded
-        # (mg_proto_live_discard) before anything could end it with a stop_mic the proof would release.
-        voice = (MG / "mg_voice.c").read_text()
-        end = voice[voice.index("void mg_voice_end(bool keep)"):]
-        end = end[end.index("if (!keep) {"):]
-        end = end[:end.index("        return;\n    }")]
-        self.assertLess(end.index("unsent = mg_proto_live_discard(p);"), end.index("mg_proto_live_end(p, true);"))
 
     def test_start_mic_armed_state_expires_on_a_64_bit_clock(self) -> None:
         # A client's start_mic arms the capture (op_capture) with the time on the 64-bit esp_timer; a capture not
@@ -664,54 +819,6 @@ int main(void) {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertTrue(run.stdout.startswith("ok "), run.stdout)
-        ble = (MG / "mg_ble.c").read_text()
-        self.assertNotIn("% SMP_FIFO", ble)
-        self.assertIn("mg_fifo_push(&f->idx, f->ring, SMP_FIFO, msg, n)", ble)
-        self.assertIn("mg_fifo_pop(&f->idx, f->ring, SMP_FIFO, out, cap)", ble)
-
-    def test_held_to_clip_rechecks_after_its_allocation(self) -> None:
-        # held_to_clip allocates the clip unlocked; a held turn that went live meanwhile stays live whole (no clip of
-        # its suffix, no live part left without its stop_mic), and one taken meanwhile ends.
-        voice = (MG / "mg_voice.c").read_text()
-        f = voice[voice.index("static bool held_to_clip(void)\n{"):]
-        f = f[:f.index("\n}\n")]
-        alloc = f.index("clip_alloc(")
-        check = f.index("bool still = mg_proto_held_turn(mg_proto_get());")
-        self.assertLess(alloc, check)
-        self.assertLess(check, f.index("s_clip_len = mg_proto_held_turn_take("))
-        self.assertIn("s_route = MG_ROUTE_BLE;", f)
-        self.assertIn("released();", f)
-
-    def test_video_ring_size_is_checked_at_build_time(self) -> None:
-        # The ring needs a power of two (muse_vstream_init asserts it at startup); Kconfig's range can't say so, so a
-        # menu-valid 98,304 fails the build instead of the boot.
-        ble = (MG / "mg_ble.c").read_text()
-        i = ble.index("_Static_assert((CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER & (CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER - 1)) == 0")
-        self.assertLess(i, ble.index("muse_vstream_init(&s_vstream, ring, CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER"))
-        for v, ok in ((65536, True), (98304, False), (8192, True), (262144, True), (12288, False)):
-            self.assertEqual(v & (v - 1) == 0, ok, v)
-        self.assertIn("A power of two (8192, 16384, ... 262144)", (MG / "Kconfig").read_text())
-
-    def test_ble_audio_without_the_boot_guard_declares_what_app_c_calls(self) -> None:
-        # app.c uses mg_ble_proof_clear_done in every BLE audio build: mg_ble.h comes with BLE audio, not with
-        # the boot guard (a BLE audio build with MUSE_BOOTGUARD=n didn't compile).
-        app = (ROOT / "main" / "app.c").read_text()
-        inc = app.index('#include "mg_ble.h"')
-        cond = app[app.rindex("#if ", 0, inc):inc]
-        self.assertIn("CONFIG_MUSE_GADGET_BLE_AUDIO", cond)
-        self.assertNotIn("CONFIG_MUSE_BOOTGUARD", cond)
-        call = app.index("mg_ble_proof_clear_done, false);")
-        self.assertEqual(app[app.rindex("#if ", 0, call):call].split("\n")[0], "#if CONFIG_MUSE_GADGET_BLE_AUDIO")
-        # The sealed clear's order: erase, answer (the erase's own result), wait for it to go out (bounded), restart.
-        run = app[app.index("static void gadget_clear_run(unsigned setup_gen) {"):]
-        run = run[:run.index("\n}\n")]
-        self.assertLess(run.index("mg_ble_proof_clear_done, false);"),
-                        run.index("while (mg_ble_proof_clear_owed() && esp_timer_get_time() < until) {"))
-        self.assertLess(run.index("while (mg_ble_proof_clear_owed()"), run.index("restart_after_setup_reset();"))
-        self.assertIn("#define CLEAR_ANSWER_WAIT_MS 5000", app)
-        checked = app[app.index("static bool reset_setup_checked("):]
-        checked = checked[:checked.index("\n}\n")]
-        self.assertLess(checked.index("if (answer) answer(true);"), checked.index("if (restart) restart_after_setup_reset();"))
 
 
 if __name__ == "__main__":

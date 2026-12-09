@@ -23,6 +23,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_link_ota import function_source
+from host_sanitizers import sanitizer_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,9 +61,6 @@ endmacro()
                      + f'include("{ROOT}/main/CMakeLists.txt")\n')
                 ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
                 self.assertEqual(ran.returncode == 0, accepted, ran.stdout + ran.stderr)
-        project = (ROOT / "cmake/project.cmake").read_text()
-        self.assertIn('idf_build_set_property(${property} "${${property}}")', project)
-        self.assertIn('foreach(property PRODUCT_CONTROL_COMPONENT ', project)
 
     def test_control_hook_compile_definitions_are_main_private(self):
         source = (ROOT / "main/CMakeLists.txt").read_text()
@@ -129,9 +127,7 @@ static bool invoke_product(const char *command, cJSON *, noise_ctrl_session_gene
 ''')
             flags = ["-Wall", "-Wextra", "-Werror", "-g", "-I", str(ROOT / "tests/link_fakes"),
                      "-I", str(tmp), "-I", str(ROOT / "main")]
-            sanitizer = os.environ.get("HOST_SANITIZERS", "address,undefined")
-            if sanitizer:
-                flags += [f"-fsanitize={sanitizer}", "-fno-omit-frame-pointer"]
+            flags += sanitizer_flags()
             compiled = subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", *flags,
                                        "-c", str(ROOT / "tests/link_fakes/cJSON.c"), "-o", str(tmp / "json.o")],
                                       capture_output=True, text=True)

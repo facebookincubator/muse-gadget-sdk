@@ -241,10 +241,11 @@ bool muse_apps_post(int type, int a, int b)
     return s_inputs && xQueueSend(s_inputs, &in, 0) == pdTRUE;
 }
 
-static void wake(void)
+void muse_apps_wake(void)
 {
     muse_apps_post(EV_WAKE, 0, 0);
 }
+#define wake muse_apps_wake
 
 static bool listed(char names[][NAME_LEN], int n, const char *name)
 {
@@ -647,6 +648,11 @@ static void ui_release(void)
     }
 }
 
+void muse_apps_ui_unlock(void)
+{
+    ui_release();
+}
+
 /* ---- Operations ---------------------------------------------------------------------------- */
 
 int32_t muse_apps_op_begin(wasm_exec_env_t env, void *buf, uint32_t cap)
@@ -823,6 +829,7 @@ static void on_view_input(int type, int a, int b)
 }
 
 static void on_view_exit(int reason);
+static void crashed(const char *where);
 
 void muse_apps_launcher_close(void)
 {
@@ -844,6 +851,7 @@ static void on_view_exit(int reason)
 
 static void unload(void)
 {
+    muse_apps_lvgl_release(NULL);   /* a load that went no further: its scan */
     if (s_app.env) {
         wasm_runtime_destroy_exec_env(s_app.env);
     }
@@ -874,6 +882,19 @@ static bool call_app(wasm_function_inst_t fn, uint32_t argc, uint32_t *argv, int
     bool ok = wasm_runtime_call_wasm(s_app.env, fn, argc, argv);
     ui_release();
     return ok;
+}
+
+bool muse_apps_call_cb(void *fn, uint32_t argc, uint32_t *argv, const char *where)
+{
+    if (!s_app.running || !fn) {
+        return true;
+    }
+    s_app.events++;
+    if (!call_app(fn, argc, argv, STEP_LIMIT)) {
+        crashed(where);
+        return false;
+    }
+    return true;
 }
 
 static void set_running_id(const char *id)
@@ -1007,16 +1028,17 @@ static void crashed(const char *where)
     }
 }
 
-/* Imports must all be the host API's: an app that imports anything else,
- * or anything that isn't a function, isn't run. */
+/* Imports must all be the host API's (gadget.h's, or LVGL's own from the
+ * "lvgl" module): an app that imports anything else, or anything that isn't
+ * a function, isn't run. */
 static bool imports_allowed(char *err, size_t err_len)
 {
     int32_t count = wasm_runtime_get_import_count(s_app.module);
     for (int32_t i = 0; i < count; i++) {
         wasm_import_t imp;
         wasm_runtime_get_import_type(s_app.module, i, &imp);
-        if (imp.kind != WASM_IMPORT_EXPORT_KIND_FUNC || !imp.module_name || strcmp(imp.module_name, "gadget") ||
-            !imp.linked) {
+        bool ours = imp.module_name && (!strcmp(imp.module_name, "gadget") || !strcmp(imp.module_name, "lvgl"));
+        if (imp.kind != WASM_IMPORT_EXPORT_KIND_FUNC || !ours || !imp.linked) {
             snprintf(err, err_len, "imports %s.%s, which this gadget doesn't offer",
                      imp.module_name ? imp.module_name : "?", imp.name ? imp.name : "?");
             return false;
@@ -1358,6 +1380,9 @@ static void run(req_t *r)
     args.wasm_binary_freeable = true;  /* the loader keeps copies: the download can go */
     s_app.module = wasm_runtime_load_ex(bytes, (uint32_t)len, &args, err, sizeof(err));
     const char *itself = s_app.module ? runs_itself(bytes, len) : NULL;
+    if (s_app.module) {
+        muse_apps_lvgl_scan(bytes, len);   /* LVGL's functions in its function table */
+    }
     free(bytes);
     if (!s_app.module) {
         unload();
@@ -1390,6 +1415,7 @@ static void run(req_t *r)
         run_failed(r, covered, "out_of_memory", s_app.inst ? "no memory for the app's stack" : err);
         return;
     }
+    muse_apps_lvgl_start(s_app.inst);
     wasm_function_inst_t on_start = wasm_runtime_lookup_function(s_app.inst, "on_start");
     s_app.on_frame = wasm_runtime_lookup_function(s_app.inst, "on_frame");
     s_app.on_event = wasm_runtime_lookup_function(s_app.inst, "on_event");
@@ -1656,6 +1682,10 @@ static void turn(void)
             return;
         }
     }
+    /* LVGL's callbacks for the app: events, timers, animations. */
+    if (!s_app.running || !muse_apps_lvgl_turn()) {
+        return;
+    }
     if (!s_app.running || !deliver_changes()) {
         return;
     }
@@ -1751,7 +1781,8 @@ static void *app_task(void *arg)
     if (copy) {
         memcpy(copy, natives, sizeof(natives));
     }
-    if (!copy || !wasm_runtime_full_init(&init) || !wasm_runtime_register_natives("gadget", copy, (uint32_t)count)) {
+    if (!copy || !wasm_runtime_full_init(&init) || !wasm_runtime_register_natives("gadget", copy, (uint32_t)count) ||
+        !muse_apps_lvgl_register()) {
         ESP_LOGE(TAG, "WAMR didn't start: no apps");
         for (req_t r;;) {
             if (xQueueReceive(s_reqs, &r, portMAX_DELAY)) {
@@ -2087,9 +2118,9 @@ cJSON *muse_apps_command(const char *command, cJSON *params, const char *request
 
 /* ---- From the store's task (muse_apps_store.c) ---------------------------------------------------- */
 
-void muse_apps_forget_all(void)
+bool muse_apps_forget_all(bool *no_room)
 {
-    muse_apps_store_forget_all();
+    return muse_apps_store_forget_all(no_room);
 }
 
 void muse_apps_vm_changed(void)
@@ -2182,6 +2213,35 @@ static void split_look(char *id, const char **icon, const char **color)
     }
 }
 
+/* app.put's path: a file in an app's own folder (workspace/gadgets/apps/NAME/...), each part of it
+ * letters, digits, '.', '_' or '-' and neither "." nor "..". */
+static bool app_folder_path(const char *path)
+{
+    static const char dir[] = "workspace/gadgets/apps/";
+    if (strncmp(path, dir, sizeof(dir) - 1)) {
+        return false;
+    }
+    int parts = 0;
+    for (const char *p = path + sizeof(dir) - 1;; p++) {
+        const char *start = p;
+        for (; *p && *p != '/'; p++) {
+            char c = *p;
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+                  c == '_' || c == '-')) {
+                return false;
+            }
+        }
+        size_t n = (size_t)(p - start);
+        if (!n || !strncmp(start, ".", n) || !strncmp(start, "..", n)) {
+            return false;
+        }
+        parts++;
+        if (!*p) {
+            return parts >= 2;
+        }
+    }
+}
+
 static void console_say(const char *json)
 {
     printf("@app %s\n", json);
@@ -2248,6 +2308,11 @@ bool muse_apps_console(const char *line)
         req_t r = {.kind = REQ_PUT, .o = {.from = MUSE_APPS_FROM_CONSOLE}, .bytes = s_stage, .len = s_stage_len};
         if (strlen(line + 8) >= sizeof(r.path)) {   /* cut short, it would write another file */
             console_say("{\"ok\":false,\"error\":{\"code\":\"bad_path\",\"message\":\"the path is too long\"}}");
+            return true;
+        }
+        if (!app_folder_path(line + 8)) {
+            console_say("{\"ok\":false,\"error\":{\"code\":\"bad_path\",\"message\":\"a file in an app's folder: "
+                        "workspace/gadgets/apps/NAME/FILE\"}}");
             return true;
         }
         snprintf(r.path, sizeof(r.path), "%s", line + 8);
@@ -2445,14 +2510,18 @@ bool muse_apps_console(const char *line)
     }
     static const char prefix[] = "app.api";
     size_t prefix_len = sizeof(prefix) - 1;
-    if (!strcmp(line, prefix) || (!strncmp(line, prefix, prefix_len) && line[prefix_len] == '=')) {
+    /* app.api=N, and app.api.lvgl=N for lvgl.capabilities.json */
+    bool lvgl_api = !strncmp(line, "app.api.lvgl", 12) && (line[12] == '=' || !line[12]);
+    const char *rest = lvgl_api ? line + 12 : line + prefix_len;
+    if (lvgl_api || !strcmp(line, prefix) || (!strncmp(line, prefix, prefix_len) && line[prefix_len] == '=')) {
         cJSON *params = cJSON_CreateObject();
-        if (!params) {
+        if (!params || (lvgl_api && !cJSON_AddStringToObject(params, "file", "lvgl.capabilities.json"))) {
+            cJSON_Delete(params);
             console_reply(muse_apps_error("out_of_memory", "could not build the API request"));
             return true;
         }
-        if (line[prefix_len] == '=') {
-            const char *value = line + prefix_len + 1;
+        if (*rest == '=') {
+            const char *value = rest + 1;
             char *end = NULL;
             long part = strtol(value, &end, 10);
             if (end == value || *end) {
@@ -2562,5 +2631,6 @@ void muse_apps_advertise(cJSON *commands)
     add_command(commands, "app.api",
                 "A part of the machine-readable app API: part, parts and text. Join text in order. "
                 "Use device.guide for this gadget's runtime capabilities.",
-                one_param("part", "number", "Required integer 0 to parts - 1; request 0 first to learn parts."), NULL, 0);
+                one_param("part", "number", "Required integer 0 to parts - 1; request 0 first to learn parts."),
+                one_param("file", "string", "lvgl.capabilities.json: LVGL's API (wasm.lvgl) instead."), 0);
 }

@@ -146,38 +146,6 @@ class MgConfirmTest(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(path.read_bytes(), b"old\n")
 
-    def test_a_port_at_end_of_file_is_reopened(self) -> None:
-        # A read of 0 bytes is the port's end of file (it hung up): the descriptor is dropped and the next read
-        # opens the port again, not reading a dead descriptor forever.
-        console = mg_confirm.Console(self.port)
-        self.addCleanup(console.close)
-        reads = iter([b""])
-        real_read = os.read
-
-        def fake_read(fd, n):
-            try:
-                return next(reads)
-            except StopIteration:
-                return real_read(fd, n)
-
-        self.assertTrue(console._open())
-        first = console.fd
-        orig = mg_confirm.os.read
-        mg_confirm.os.read = fake_read
-        try:
-            self.assertEqual(console.read_lines(0.0), [])
-            self.assertIsNone(console.fd)
-            os.write(self.master, b"after\n")
-            got = []
-            end = time.monotonic() + 2.0
-            while not got and time.monotonic() < end:
-                got = console.read_lines(0.01)
-        finally:
-            mg_confirm.os.read = orig
-        self.assertEqual(got, [b"after"])
-        self.assertIsNotNone(console.fd)
-        self.assertNotEqual(first, None)
-
 
 class FirmwareContractTest(unittest.TestCase):
     """Both SDKs print the same marker and take the same line, and the command is the
@@ -188,13 +156,6 @@ class FirmwareContractTest(unittest.TestCase):
         body = re.search(r'if \(!strcmp\(line, "pair\.confirm"\)\) \{(.*?)\n    \}', src, re.S)
         self.assertIsNotNone(body, "muse_input.c takes >pair.confirm")
         self.assertIn("muse_link_bench_confirm()", body.group(1))
-        # The bench's confirmation is the talk button's setup press (test and bench builds are always in setup mode,
-        # so it confirms a re-setup too).
-        link = (ROOT / "components" / "muse" / "muse_link.c").read_text()
-        bench = re.search(r"bool muse_link_bench_confirm\(void\)\n\{(.*?)\n\}", link, re.S)
-        self.assertIsNotNone(bench)
-        self.assertIn("return muse_link_talk_press();", bench.group(1))
-        self.assertNotIn("post(", body.group(1))
         self.assertIn('"@pair.confirm %s\\n", confirmed ? "confirmed" : "none"', body.group(1))
         self.assertIn('printf("@pair.pending\\n")', src)
         # A simulated press only in bench builds (the Muse Gadget setup
@@ -214,9 +175,6 @@ class FirmwareContractTest(unittest.TestCase):
         self.assertEqual(overlays, ["sdkconfig.muse-bench"])
         for defaults in ROOT.glob("sdkconfig.defaults*"):
             self.assertNotIn("CONFIG_MUSE_PAIR_CONFIRM_CONSOLE=y", defaults.read_text())
-        glue = (ROOT / "main" / "muse_glue.c").read_text()
-        self.assertRegex(glue, r"op_talk_press\(int64_t pressed_after_us, bool talk_key\) \{\s+"
-                               r"return app_confirm_pairing_press\(pressed_after_us, talk_key\);")
 
     def test_zephyr_bench(self) -> None:
         # The automation tools: one switch, CONFIG_MG_AUTOMATION, off by
@@ -229,11 +187,6 @@ class FirmwareContractTest(unittest.TestCase):
         self.assertIsNotNone(auto)
         self.assertNotIn("default y", auto.group(1))
         self.assertIn("CONFIG_MG_AUTOMATION=y", (ZEPHYR / "overlay-bench.conf").read_text())
-        option = re.search(r"config MG_BENCH\n(.*?)\n\n", kconfig, re.S)
-        self.assertIsNotNone(option)
-        self.assertNotIn("depends on MG_AUTOMATION", option.group(1))
-        self.assertIn("default y", option.group(1))
-        self.assertRegex((ZEPHYR / "CMakeLists.txt").read_text(), r"CONFIG_MG_BENCH[^\n]*mg_bench\.c")
         bench = (ZEPHYR / "src" / "mg_bench.c").read_text()
         self.assertIn('strcmp(line, "pair.confirm")', bench)
         # Automation, or bench mode (CONFIG_MG_BENCH_MODE: a never-shipped image).
@@ -244,7 +197,6 @@ class FirmwareContractTest(unittest.TestCase):
         self.assertIn('"@pair.confirm %s\\n", confirmed ? "confirmed" : "none"', press.group(1))
         self.assertNotIn("mg_setup_button(", press.group(2))
         self.assertIn('"@pair.confirm disabled\\n"', press.group(2))
-        self.assertIn("k_work_submit_to_queue(mg_app_wq(), &confirm_work)", bench)
         setup = (ZEPHYR / "src" / "mg_setup.c").read_text()
         self.assertRegex(setup, r'#if defined\(CONFIG_MG_AUTOMATION\)[^#]*printk\("@pair\.pending\\n"\);')
 

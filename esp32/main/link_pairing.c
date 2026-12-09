@@ -75,6 +75,9 @@ static void *lp_calloc(size_t n) {
 #define PAIRING_PROVISIONING_TIMEOUT_US (120LL * 1000000LL)
 #define PAIRING_CLIENT_FINISHED_TIMEOUT_US (60LL * 1000000LL)
 #define PAIRING_CONFIRM_TIMEOUT_US (PAIRING_CONFIRM_TIMEOUT_SECONDS * 1000000LL)
+// What app.c sends when a setup runs out of time (link_pairing_encrypt_status()
+// keeps a sealed copy past the deadline: seal_timeout_status_locked()).
+#define PAIRING_TIMEOUT_STATUS "pairing_confirm_timeout"
 // A Muse Gadget's setup confirm (protocols/README.md, The press) is one press
 // or tap while the prompt is up, a first setup and a re-setup alike: no timer
 // on the prompt (it stays until the press, a dismiss, or the phone giving up).
@@ -148,6 +151,14 @@ static int64_t s_deadline_us;
 static uint64_t s_rx_counter;
 static uint64_t s_tx_counter;
 
+// The pairing_confirm_timeout status of a session that ran out of time waiting
+// for the press or for the provision, sealed under its keys as they were
+// cleared, so the timeout that ends the session can still tell the phone why.
+// Sent at most once, for that session only; a reset discards it.
+static char *s_timeout_record;
+static uint32_t s_timeout_record_session;   // s_generation it was sealed in
+static uint32_t s_timeout_record_crypto;    // s_crypto_generation, for the BLE sender's check
+
 // Set when rng_cb() refused a draw (no radio on), so the hello answers
 // error_pairing_unavailable rather than blaming the phone's hello.
 static bool s_rng_refused;
@@ -204,9 +215,17 @@ static void advance_generation_locked(void) {
     if (++s_generation == 0) ++s_generation;
 }
 
+static void discard_timeout_record_locked(void) {
+    free(s_timeout_record);
+    s_timeout_record = NULL;
+    s_timeout_record_session = 0;
+    s_timeout_record_crypto = 0;
+}
+
 static void reset_locked(void) {
     advance_generation_locked();
     s_crypto_generation = s_generation;
+    discard_timeout_record_locked();
     clear_session_locked();
 }
 
@@ -245,10 +264,14 @@ void link_pairing_reset(void) {
     lock_give();
 }
 
+static void seal_timeout_status_locked(void);
+
 static bool expired_locked(void) {
     if (s_state == PAIRING_IDLE || s_deadline_us == 0) return false;
     if (esp_timer_get_time() <= s_deadline_us) return false;
     ESP_LOGW(TAG, "pairing session timed out");
+    // The status that tells the phone, sealed while the keys still exist.
+    seal_timeout_status_locked();
     // Clear expired secrets while retaining the token so its timer can close
     // this connection. An explicit reset or another hello invalidates it.
     clear_session_locked();
@@ -526,7 +549,7 @@ static bool hardware_sign_hash(const uint8_t hash[HASH_BYTES],
 }
 #endif
 
-// Only a protected manufacturer key signs an official v5 transcript. Signing
+// Only a protected manufacturer key signs a manufacturer-attested v5 transcript. Signing
 // errors never select community authentication; the mode is fixed before hello.
 static bool sign_transcript_ecdsa(uint8_t out_sig[PAIRING_SIG_BYTES]) {
     if (pairing_signer() != PAIRING_SIGNER_EFUSE) return false;
@@ -777,6 +800,22 @@ void link_pairing_add_device_info(cJSON *root) {
                                 s_wifi_mode == LINK_WIFI_NONE ? "none" : "optional");
     }
     if (s_mgcommands) cJSON_AddNumberToObject(root, "mgcommands", 1);
+    // The Wi-Fi kinds provision_v2's "auth" takes (protocols/README.md);
+    // firmware without the field sends none and ignores "auth".
+    if (s_wifi_mode != LINK_WIFI_NONE) {
+        static const char *const kinds[] = {
+            "open",
+#if CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA
+            "owe",
+#endif
+            "psk", "sae",
+        };
+        cJSON *list = cJSON_CreateArray();
+        for (size_t i = 0; list && i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+            cJSON_AddItemToArray(list, cJSON_CreateString(kinds[i]));
+        }
+        if (list) cJSON_AddItemToObject(root, "wifi_auth", list);
+    }
 }
 
 bool link_pairing_plaintext_setup_blocked(void) {
@@ -1104,17 +1143,9 @@ bool link_pairing_commit_provisioning(uint32_t generation, bool (*commit)(void))
     return committed;
 }
 
-static char *encrypt_json_for_session(const char *plain_json, uint32_t generation,
-                                      uint32_t *record_generation) {
-    if (record_generation) *record_generation = 0;
-    if (!plain_json) return NULL;
-    lock_take();
-    if ((generation != 0 && generation != s_generation)
-        || expired_locked() || !session_keys_available_locked()) {
-        lock_give();
-        return NULL;
-    }
-
+// Seals plain_json under the session's tx key at its next counter. The lock is
+// held and the keys are present.
+static char *seal_locked(const char *plain_json, uint32_t *record_generation) {
     size_t plain_len = strlen(plain_json);
     uint8_t *cipher = lp_malloc(plain_len);
     uint8_t tag[GCM_TAG_BYTES];
@@ -1128,6 +1159,20 @@ static char *encrypt_json_for_session(const char *plain_json, uint32_t generatio
         }
     }
     free(cipher);
+    return envelope;
+}
+
+static char *encrypt_json_for_session(const char *plain_json, uint32_t generation,
+                                      uint32_t *record_generation) {
+    if (record_generation) *record_generation = 0;
+    if (!plain_json) return NULL;
+    lock_take();
+    if ((generation != 0 && generation != s_generation)
+        || expired_locked() || !session_keys_available_locked()) {
+        lock_give();
+        return NULL;
+    }
+    char *envelope = seal_locked(plain_json, record_generation);
     lock_give();
     return envelope;
 }
@@ -1137,12 +1182,15 @@ char *link_pairing_encrypt_json(const char *plain_json, uint32_t generation,
     return encrypt_json_for_session(plain_json, generation, record_generation);
 }
 
-// Apps read only type and status, so versions that predate sdk_token ignore it.
-static char *status_plain_json(const char *status) {
+// Apps read only type and status, so versions that predate sdk_token or reason
+// ignore them. reason: why (wifi_failed's), or NULL / "" for none.
+static char *status_plain_json(const char *status, const char *reason) {
     cJSON *plain = cJSON_CreateObject();
     if (!plain) return NULL;
     cJSON_AddStringToObject(plain, "type", "status");
     cJSON_AddStringToObject(plain, "status", status);
+    // Out of memory for it: the status alone still tells the app.
+    if (reason && *reason) cJSON_AddStringToObject(plain, "reason", reason);
     if (s_sdk_token && strcmp(status, "pairing_confirmed") == 0
         && !cJSON_AddStringToObject(plain, "sdk_token", s_sdk_token)) {
         cJSON_Delete(plain);
@@ -1157,14 +1205,56 @@ static char *status_plain_json(const char *status) {
     return plain_json;
 }
 
-char *link_pairing_encrypt_status(const char *status, uint32_t generation,
+// Called by expired_locked() before it clears the keys. Every wait app.c ends
+// with pairing_confirm_timeout gets one: the press (a Home Link build's window;
+// a gadget's prompt has no timer), the confirmed session's wait for
+// provision_v2, and after a failed Wi-Fi join the wait for a retry. A
+// handshake that never finished has nothing to tell. In the other expiries of
+// a confirmed session the record goes unused, and the next reset drops it.
+static void seal_timeout_status_locked(void) {
+    discard_timeout_record_locked();
+    if (s_state != PAIRING_CONFIRM_REQUIRED && !session_confirmed_locked()) return;
+    char *plain_json = status_plain_json(PAIRING_TIMEOUT_STATUS, NULL);
+    if (!plain_json) return;
+    uint32_t crypto_generation = 0;
+    s_timeout_record = seal_locked(plain_json, &crypto_generation);
+    free(plain_json);
+    if (s_timeout_record) {
+        s_timeout_record_session = s_generation;
+        s_timeout_record_crypto = crypto_generation;
+    }
+}
+
+// The sealed timeout status, handed over once, for the session it ends. The
+// caller has just tried to encrypt, which saw the expiry (and sealed it) if the
+// deadline had passed. Only reset_locked() moves the generation on once the
+// session is idle, and it drops the record.
+static char *take_timeout_record(uint32_t generation, uint32_t *record_generation) {
+    lock_take();
+    char *record = NULL;
+    if (s_timeout_record && generation != 0 && generation == s_timeout_record_session) {
+        record = s_timeout_record;
+        if (record_generation) *record_generation = s_timeout_record_crypto;
+        s_timeout_record = NULL;
+        discard_timeout_record_locked();
+    }
+    lock_give();
+    return record;
+}
+
+char *link_pairing_encrypt_status(const char *status, const char *reason, uint32_t generation,
                                   uint32_t *record_generation) {
     if (record_generation) *record_generation = 0;
     if (!status) return NULL;
-    char *plain_json = status_plain_json(status);
+    char *plain_json = status_plain_json(status, reason);
     if (!plain_json) return NULL;
 
     char *envelope = encrypt_json_for_session(plain_json, generation, record_generation);
     free(plain_json);
+    // The session ran out of time and its keys are gone: its timeout status
+    // was sealed as they went.
+    if (!envelope && (!reason || !*reason) && strcmp(status, PAIRING_TIMEOUT_STATUS) == 0) {
+        envelope = take_timeout_record(generation, record_generation);
+    }
     return envelope;
 }

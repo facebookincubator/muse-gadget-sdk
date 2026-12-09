@@ -45,6 +45,9 @@
 #if CONFIG_MUSE_VIDEO_WIFI
 #include "muse_video_wifi.h"
 #endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "wg1200_weather.h"
+#endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 #include "muse_review.h"
 #endif
@@ -92,9 +95,20 @@ static void on_setting(muse_setting_t what)
 #endif
         muse_hatch_config_changed();
         break;
+    case MUSE_SETTING_ACCOUNT:
+        muse_account_forget();
+        break;
     default:
         break;   /* brightness, sleep and the speaker are polled where they're used */
     }
+}
+
+void muse_account_forget(void)
+{
+    muse_voice_notes_forget();   /* a note saved for the last account never goes to the next */
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+    muse_review_forget();        /* nor does its latest reply show */
+#endif
 }
 
 const muse_board_t *muse_board;
@@ -132,6 +146,11 @@ void muse_app_run(const muse_board_t *board)
     muse_video_wifi_start();
 #endif
     ESP_ERROR_CHECK(muse_ui_start());
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    /* After muse_ui_start(): ST7701S 9-bit SPI init bit-bangs and releases
+     * GPIO41/48 during display_start(), so SX1262 SPI3_HOST claims them after. */
+    wg1200_weather_init();
+#endif
     ESP_LOGI(TAG, "UI built: free internal %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     muse_boot_mark("ui_built");
 #if CONFIG_MUSE_HEAP_WATCH

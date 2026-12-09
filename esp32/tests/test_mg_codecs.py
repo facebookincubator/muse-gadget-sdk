@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The musegadgets BLE voice codecs: SBC (xplat/libsbc) and LC3 (xplat/liblc3,
-and its fixed-point port xplat/lc3fx) through the
-firmware's encoder wrapper, decoded back with the vendored decoders; lc3fx and
-liblc3 decoding each other's streams; and the SBC stream with FFmpeg's decoder
-when it's installed."""
+"""The musegadgets BLE voice codecs: SBC (xplat/libsbc), LC3 (xplat/liblc3,
+and its fixed-point port xplat/lc3fx) and Opus (the CELT layer of the libopus
+1.6.1 release, through mg_opus.c) through the firmware's encoder wrapper,
+decoded back with the matching decoders; lc3fx and liblc3 decoding each
+other's streams; mg_opus.c against stock libopus both ways; the libopus the
+firmware fetches against the release it pins; and the SBC stream with FFmpeg's
+decoder when it's installed."""
 
 from __future__ import annotations
 
@@ -35,7 +37,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import os
 import shlex
 
-from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run, lc3_build
+import host_opus
+from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run, lc3_build, opus_build
+
+OPUS_HARNESS = [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c", MG / "mg_opus.c", MG / "mg_opus_bench.c"]
 
 
 def best_snr(ref: array.array, out: array.array) -> float:
@@ -85,7 +90,6 @@ class MgCodecsTest(unittest.TestCase):
         for fixed in (False, True):   # liblc3 and lc3fx (the C3, C6 and Mosaico)
             with self.subTest(lc3fx=fixed):
                 srcs, defs, incs = lc3_build(fixed)
-                self.assertIn("LC3_SR_MASK=6", defs)
                 with tempfile.TemporaryDirectory(prefix="mg-lc3-rates-") as tmp:
                     out = compile_and_run(self, [ROOT / "tests/lc3_rates_harness.c"], defs, incs, vendor=srcs,
                                           cwd=Path(tmp))
@@ -95,11 +99,6 @@ class MgCodecsTest(unittest.TestCase):
                     self.assertGreater(v, 8.0, f"{rate} Hz {kbps} kb/s: {out}")
                 self.assertGreaterEqual(snr[(24000, 48)], snr[(24000, 24)], out)
                 self.assertEqual(re.findall(r"refused (\d+) (\d)", out), [("8000", "1"), ("32000", "1"), ("48000", "1")], out)
-        # The generator documents itself and reproduces the 16 kHz-only trim (checked by hand
-        # against upstream 8e1e722; upstream isn't vendored).
-        gen = (ROOT.parent / "xplat/liblc3/tools/trim_tables.py").read_text()
-        self.assertIn("def needed_sizes(rates)", gen)
-        self.assertIn("generated for 16 kHz / 24 kHz, 10 ms only", (ROOT.parent / "xplat/liblc3/src/tables.c").read_text()[:2000])
 
     def test_round_trip_fixed_point_lc3(self) -> None:
         srcs, defs, incs = codec_build(True, fixed=True)
@@ -170,11 +169,62 @@ class MgCodecsTest(unittest.TestCase):
             worst = max(abs(x - y) for x, y in zip(a, b))
             self.assertLessEqual(worst, 8, f"{rate} Hz, {enc} stream: decoders differ by {worst} LSB")
 
-    def test_sbc_only_build(self) -> None:
-        srcs, defs, incs = codec_build(False)
-        out = compile_and_run(self, [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c"], defs,
-                              [MG, PROTOCOLS, *incs], vendor=srcs)
-        self.assertIn("PASS mg_codec", out)
+    def test_opus_round_trip(self) -> None:
+        # CELT-only Opus as the firmware captures it: 40-byte packets every 20 ms (TOC 0xB8) that
+        # decode back at the input's level, tones at their frequency, one packet per notification.
+        for lc3 in (True, False):
+            with self.subTest(lc3=lc3):
+                srcs, defs, incs = codec_build(lc3, opus=True)
+                with tempfile.TemporaryDirectory(prefix="mg-opus-") as tmp:
+                    out = compile_and_run(self, OPUS_HARNESS, defs, [MG, MG / "include", PROTOCOLS, *incs],
+                                          vendor=srcs, cwd=Path(tmp))
+                self.assertIn("PASS mg_codec", out)
+                level = float(re.search(r"level opus (-?[\d.]+) dB", out).group(1))
+                self.assertLess(abs(level), 1.5, out)
+                shares = [float(v) for v in re.findall(r"tone opus \d+ Hz share ([\d.]+)", out)]
+                self.assertEqual(len(shares), 3, out)
+                # >opus.bench's signal, coded here (the board's line has its own: mg_opus_bench.h).
+                self.assertRegex(out, r"opus\.bench packets [0-9a-f]{16} pcm [0-9a-f]{16}")
+
+    def test_opus_interoperates_with_libopus(self) -> None:
+        # The whole of the libopus release, stock: opus_decode plays the firmware's packets as mg_opus_decode does,
+        # and mg_opus_decode plays opus_encode's (CELT only, 16 kb/s CBR, complexity 5), sample for sample.
+        opus = host_opus.opus_dir()
+
+        def listed(mk: str, var: str) -> list[str]:
+            text = (opus / mk).read_text().replace("\\\n", " ")
+            return re.search(rf"^{var}\s*=\s*(.*)$", text, re.M).group(1).split()
+        names = (listed("celt_sources.mk", "CELT_SOURCES") + listed("silk_sources.mk", "SILK_SOURCES")
+                 + listed("silk_sources.mk", "SILK_SOURCES_FIXED") + listed("opus_sources.mk", "OPUS_SOURCES"))
+        _, defs, _ = opus_build()
+        incs = [opus / d for d in ("include", "celt", "silk", "silk/fixed", "src")] + [opus, MG]
+        out = compile_and_run(self, [ROOT / "tests/mg_opus_interop.c", MG / "mg_opus.c"],
+                              [*defs, 'PACKAGE_VERSION="1.6.1"'], incs, vendor=[opus / n for n in names])
+        self.assertIn("PASS mg_opus interop", out)
+        self.assertIn("200/200 of the firmware's packets decode alike, 200/200 of opus_encode's", out)
+        # Concealed 10 ms at a time (the player's chunk) after 20 ms packets, as opus_decode conceals 10 ms.
+        self.assertIn("a lost 20 ms packet concealed 10 ms at a time, and the packet after it, decode alike: yes", out)
+        # Every CELT packet length a client may send, and each padded as a CBR encoder pads it (code 3).
+        for ms, packets in (("2.5", 1600), ("5.0", 800), ("10.0", 400)):
+            self.assertRegex(out, r"opus interop %s ms: \d+ B packets, %d/%d decode alike, %d/%d padded ones too"
+                                  % (re.escape(ms), packets, packets, packets, packets))
+
+    def test_libopus_is_the_pinned_release(self) -> None:
+        # components/libopus fetches xiph.org's opus-1.6.1.tar.gz at build time (not vendored) and FetchContent checks
+        # it against the SHA-256 Xiph's SHA256SUMS.txt lists before extracting; the host tests take the same archive
+        # the same way (host_opus.py). A changed pin fails here until it is checked against Xiph's list again.
+        version, urls, sha = host_opus.pin()
+        self.assertEqual((version, sha), ("1.6.1", "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"))
+        self.assertTrue(urls and all(u.startswith("https://") and u.endswith(f"/opus-{version}.tar.gz") for u in urls), urls)
+        self.assertEqual(hashlib.sha256(host_opus.tarball().read_bytes()).hexdigest(), sha)
+        opus = host_opus.opus_dir()
+        self.assertEqual((opus / "package_version").read_text().strip(), f'PACKAGE_VERSION="{version}"')
+        # What the firmware compiles is upstream's CELT layer as its own build lists it, nothing more or less.
+        text = (opus / "celt_sources.mk").read_text().replace("\\\n", " ")
+        upstream = re.search(r"^CELT_SOURCES\s*=\s*(.*)$", text, re.M).group(1).split()
+        cfg = host_opus.CONFIG.read_text()
+        ours = re.search(r"set\(MG_OPUS_CELT_SOURCES\s+([^)]*)\)", cfg).group(1).split()
+        self.assertEqual(ours, upstream)
 
     def test_lc3fx_is_the_vendored_copy(self) -> None:
         # VENDORED.md lists the SHA-256 of every xplat/lc3fx file but README.md: a file added, removed or

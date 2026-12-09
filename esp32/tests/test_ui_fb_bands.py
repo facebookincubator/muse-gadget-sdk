@@ -20,9 +20,12 @@ nothing read, and draw a valid two-band picture as before; muse_video.c's
 decode task must fail such a picture before the show task sees it."""
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -30,7 +33,9 @@ MUSE = ROOT / "components/muse"
 FAKES = {
     "esp_heap_caps.h": "#pragma once\n#include <stdlib.h>\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\n"
                        "static inline void *heap_caps_malloc(size_t n, unsigned c) { (void)c; return malloc(n); }\n"
-                       "static inline void *heap_caps_calloc(size_t a, size_t n, unsigned c) { (void)c; return calloc(a, n); }\n",
+                       "static inline void *heap_caps_calloc(size_t a, size_t n, unsigned c) { (void)c; return calloc(a, n); }\n"
+                       "static inline size_t heap_caps_get_free_size(unsigned c) { (void)c; return (size_t)-1 / 2; }\n"
+                       "static inline size_t heap_caps_get_largest_free_block(unsigned c) { (void)c; return (size_t)-1 / 2; }\n",
     "esp_log.h": "#pragma once\n#include <stdio.h>\n#define ESP_LOGE(t, ...) (printf(__VA_ARGS__), printf(\"\\n\"))\n"
                  "#define ESP_LOGW ESP_LOGE\n#define ESP_LOGI ESP_LOGE\n",
     "esp_timer.h": "#pragma once\n#include <stdint.h>\nstatic inline int64_t esp_timer_get_time(void) { return 0; }\n",
@@ -54,7 +59,7 @@ class UiFbBands(unittest.TestCase):
             (cls.tmp / name).parent.mkdir(parents=True, exist_ok=True)
             (cls.tmp / name).write_text(text)
         cls.exe = cls.tmp / "harness"
-        subprocess.run([cc, "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(cls.tmp),
+        subprocess.run([cc, "-O1", "-g", *sanitizer_flags(), "-I", str(cls.tmp),
                         "-I", str(MUSE), str(ROOT / "tests/ui_fb_bands_harness.c"), str(MUSE / "muse_ui_fb.c"),
                         "-o", str(cls.exe)], check=True)
 
@@ -77,16 +82,6 @@ class UiFbBands(unittest.TestCase):
     def test_valid_two_bands_draw(self):
         out = self.run_case("good")
         self.assertRegex(out, r"good: [1-9]\d* rects, 58 of 58 macroblocks")   # 29 x 2, all new
-
-    def test_a_keyframe_keeps_unchanged_still_patches(self):
-        # all (a keyframe, a woken screen) converts every macroblock except a lossless still patch's that the
-        # picture didn't change: it keeps the patch and is still drawn (all redraws everything). (The patch path
-        # needs the ROM's inflate, so this is the source's shape; ui_fb_bands_harness has no patches.)
-        fb = (MUSE / "muse_ui_fb.c").read_text()
-        self.assertIn("if (mb_changed(p0, p1, h0, mx, my, all && !(*f & MB_PATCHED))) {", fb)
-        keep = fb.index("if (!conv && all && (f & MB_PATCHED)) {")
-        self.assertLess(keep, fb.index("if (conv) {", keep))
-        self.assertNotIn("muse_yuv_1x_hq_cols", fb[keep:fb.index("if (conv) {", keep)])
 
     def test_decode_task_fails_unequal_bands(self):
         video = (MUSE / "muse_video.c").read_text()

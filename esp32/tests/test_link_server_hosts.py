@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
 from test_link_unpair_storage_contract import _function_body
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -251,15 +252,6 @@ int main(void) {{
     def test_muse_host_setting(self) -> None:
         from test_muse_ptt_ui import FAKE_HEADERS, LINK_GC
 
-        ble = (ROOT / "components/muse/muse_ble.c").read_text()
-        self.assertRegex(ble, r'"hatch\.host"\)\) \{\s*if \(!muse_settings_set_hatch_host\(v\)\) '
-                              r'\{\s*res = "error: server not allowed";')
-        # The on-device editors say so too, as they do for an SDK token.
-        for name in ("muse_settings_ui.c", "eink/muse_eink_settings.cpp"):
-            ui = (ROOT / "components/muse" / name).read_text()
-            self.assertRegex(ui, r"s_host_bad_us = muse_settings_set_hatch_host\(text\) "
-                                 r"\? 0 : esp_timer_get_time\(\);")
-            self.assertIn('(s_hatch_host, "Not allowed");', ui)
         cc = compiler("CC", "cc")
         for custom in (0, 1):
             with self.subTest(custom_hosts=custom), tempfile.TemporaryDirectory() as tmp:
@@ -280,7 +272,7 @@ int main(void) {{
                 compiled = run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                                 "-Wno-unused-parameter", "-Wno-unused-function",
                                 "-DESP_ERR_INVALID_ARG=0x102", "-ffunction-sections",
-                                "-fdata-sections", *LINK_GC, "-fsanitize=address,undefined",
+                                "-fdata-sections", *LINK_GC, *sanitizer_flags(),
                                 *flags, "-include", str(ROOT / "tests/host_compat.h"),
                                 "-I", tmp, str(ROOT / "tests/muse_server_host_settings_harness.c"),
                                 "-o", str(binary)])

@@ -64,6 +64,7 @@ typedef enum {
     MUSE_SETTING_TALK,
     MUSE_SETTING_HAPTICS,
     MUSE_SETTING_DEVELOPER,
+    MUSE_SETTING_ACCOUNT,       /* the hand-set token is about to be replaced or cleared: another account, or none */
 } muse_setting_t;
 
 /* Who changed the speaker (the gadget shows every change it didn't
@@ -100,6 +101,14 @@ esp_err_t muse_settings_set_theme(muse_theme_mode_t mode);
 #endif
 /* A second listener, called after the first (the BLE client's setting reports). */
 void muse_settings_set_observer(muse_setting_cb_t cb);
+/* Called on the writer's task each time the hand-set token is written or erased
+ * (muse_settings_set_hatch_token, muse_settings_forget_owner), whether or not
+ * the store took it: the musegadgets glue reads set up again, so a gadget with
+ * only a hand-set token is set up there too. stored: a token was stored or
+ * replaced, or a write may have been half taken (a new owner's token: proofs
+ * made before it stop counting, mg_ble_setup_changed); false: it was cleared
+ * (only the set-up state is read again, mg_ble_set_up_refresh). */
+void muse_settings_set_token_observer(void (*cb)(bool stored));
 
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */
@@ -147,6 +156,10 @@ void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]);
 void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]);
 void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]);
 size_t muse_settings_hatch_token_len(void);
+/* Whether a Muse token set by hand is there, read fresh and failing closed: any read error other than "not found"
+ * counts as a token. A record NVS erased after a checksum failure reads as none (a known limit; phone-setup writes
+ * still need the passkey bond). */
+bool muse_settings_token_set_or_unreadable(void);
 
 void muse_settings_set_volume(int pct);
 void muse_settings_set_speaker_on(bool on);
@@ -180,17 +193,19 @@ bool muse_settings_haptics(void);
 void muse_settings_set_haptics(bool on);
 /* Developer mode: off by default;
  * five taps on About's card turn it on, the switch at the top of the
- * Developer page turns it off. Persisted; a factory reset clears it. Only
+ * Developer page turns it off. Persisted; an owner change clears it. Only
  * then does Settings show the Developer row. */
 bool muse_settings_developer(void);
 void muse_settings_set_developer(bool on);
-/* A factory reset (Link's setup reset, before its restart): what a reset
- * clears of these settings (Developer mode). Works before muse_settings_init
+/* An owner change (an unpair, a reset, a new owner's setup): the live Muse server, VM and device token set by hand and
+ * Developer mode back to their defaults at once, so Muse's session with the last owner's VM ends now; the rest goes at
+ * the restart that follows. Their records went with every other (main/owner_data.c). Works before muse_settings_init
  * too (SAFE mode never starts Muse). */
-void muse_settings_factory_reset(void);
-/* An unpair or reset: the Muse server, VM and device token set by hand back
- * to their defaults, in storage and here. False: storage didn't take the erase. */
-bool muse_settings_forget_server(void);
+void muse_settings_forget_owner(void);
+/* muse_app.c: what Muse holds in RAM of the account it talked to (the voice notes saved to send later, the latest
+ * reply) goes, before another account is used: at MUSE_SETTING_ACCOUNT and at an owner change (main/app.c). Works
+ * before Muse starts. */
+void muse_account_forget(void);
 void muse_settings_set_text_size(int size);
 void muse_settings_set_wifi_on(bool on);
 void muse_settings_set_ble_on(bool on);

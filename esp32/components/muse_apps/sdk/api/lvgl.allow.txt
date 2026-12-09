@@ -1,0 +1,390 @@
+# LVGL's functions that apps get from the gadget's "lvgl" module (gen_lvgl.py).
+#
+# A function is served when its header is listed here, nothing below denies
+# it, and gen_lvgl.py can convert its arguments and result: objects, styles,
+# fonts, strings, numbers, colours and the plain structures (areas, points)
+# pass; callbacks, other pointers, variadic calls and returned strings don't.
+# `python3 gen_lvgl.py --why NAME` says why a function is or isn't served.
+#
+#   header PATH [CLASS]        the functions declared in PATH; CLASS: the widget
+#                              class their first argument must be (or derive from)
+#   deny GLOB                  not served; the comment above says why
+#   special NAME ID            served by hand in muse_apps_lvgl.c (case LS_ID)
+#   nullable NAME PARAM        PARAM may be NULL
+#   range NAME PARAM LO HI     PARAM must be within LO..HI, or the app traps
+#   grow NAME                  adds text to the object: its text stays within text_bytes
+#   notroot GLOB               the app's screen (its root) can't be an argument
+#   text NAME                  returns LVGL's own text: gadget_lvgl.c in the app keeps a copy
+#   pseudo NAME SIG ID         an import of the SDK's own (WAMR signature SIG), served by hand
+#   app NAME                   defined in the app by sdk/lvgl_app/gadget_lvgl_support.c
+#   struct TYPE                a structure the app passes in its memory: gen_lvgl.py reads
+#                              wasm32's layout and writes converters field by field
+#
+# Callbacks (events, timers, animations) run on the app's task after LVGL's,
+# through gadget_lvgl_support.c's trampolines: muse_apps_lvgl.c keeps what
+# each event, timer or animation step was, and LVGL's own functions passed as
+# an animation's exec_cb or path_cb run on LVGL's task.
+#
+# Coordinates (x, y, offsets) are kept within 4096 px and sizes (w, h) within
+# 0..4096 px, LV_PCT and LV_SIZE_CONTENT passing; style values are bounded as
+# ui_style's are (muse_apps_lvgl.c, clamp_value).
+
+# ---- Objects ----
+header include/lvgl/core/lv_obj.h
+header include/lvgl/core/lv_obj_pos.h
+header include/lvgl/core/lv_obj_scroll.h
+header include/lvgl/core/lv_obj_style.h
+header include/lvgl/core/lv_obj_style_gen.h
+header include/lvgl/core/lv_obj_tree.h
+header include/lvgl/layouts/lv_flex.h
+
+# The object table owns these: deleting frees the slot, a parent must take
+# children (not a roller), the root can't be moved or deleted.
+special lv_obj_delete DELETE
+special lv_obj_clean CLEAN
+special lv_obj_set_parent SET_PARENT
+# The table keeps the slot in LVGL's user data: the app's is kept beside it.
+special lv_obj_set_user_data SET_USER_DATA
+special lv_obj_get_user_data GET_USER_DATA
+# The app's screen is its root; the display is the root's size.
+special lv_screen_active SCREEN_ACTIVE
+special lv_layer_top LAYER_TOP
+special lv_display_get_horizontal_resolution HOR_RES
+special lv_display_get_vertical_resolution VER_RES
+# Shared styles live in app memory: the gadget keeps one of its own for each.
+special lv_style_init STYLE_INIT
+
+# The root stays where the view put it, whole and shown, as with ui_set.
+notroot lv_obj_set_x
+notroot lv_obj_set_y
+notroot lv_obj_set_pos
+notroot lv_obj_set_width
+notroot lv_obj_set_height
+notroot lv_obj_set_size
+notroot lv_obj_set_content_width
+notroot lv_obj_set_content_height
+notroot lv_obj_set_align
+notroot lv_obj_align
+notroot lv_obj_align_to
+notroot lv_obj_center
+notroot lv_obj_move_to
+notroot lv_obj_move_children_by
+notroot lv_obj_set_hidden
+notroot lv_obj_set_floating
+notroot lv_obj_set_ignore_layout
+notroot lv_obj_swap
+notroot lv_obj_move_to_index
+notroot lv_obj_set_style_x
+notroot lv_obj_set_style_y
+notroot lv_obj_set_style_width
+notroot lv_obj_set_style_height
+notroot lv_obj_set_style_size
+notroot lv_obj_remove_style_all
+notroot lv_obj_set_style_min_*
+notroot lv_obj_set_style_max_*
+notroot lv_obj_set_style_align
+notroot lv_obj_fade_out
+
+# Loads another screen over the gadget's.
+deny lv_obj_add_screen_load_event
+# Deleting later would outlive the app's stop.
+deny lv_obj_delete_delayed
+deny lv_obj_delete_async
+# Grids index their tracks unchecked: the gadget copies the app's tracks and
+# checks cells against them, by ui_grid's rules (up to 8 tracks a side; pixels,
+# LV_GRID_FR(1..99), LV_GRID_CONTENT), and a grid layout needs its tracks.
+header include/lvgl/layouts/lv_grid.h
+special lv_obj_set_grid_dsc_array GRID_DSC
+special lv_obj_set_grid_cell GRID_CELL
+special lv_obj_set_layout SET_LAYOUT
+deny lv_obj_set_style_grid_*
+deny lv_style_set_grid_*
+deny lv_obj_set_style_layout
+deny lv_style_set_layout
+deny lv_grid_init
+# Global or diagnostic.
+deny lv_obj_enable_style_refresh
+deny lv_obj_dump_tree
+deny lv_obj_allocate_spec_attr
+deny lv_obj_class_init_obj
+deny lv_obj_redraw
+deny lv_obj_set_id
+deny lv_obj_assign_id
+deny lv_obj_free_id
+deny lv_obj_stringify_id
+deny lv_obj_get_screen
+deny lv_obj_set_external_data
+deny lv_obj_null_on_delete
+deny lv_flex_init
+
+nullable lv_obj_align_to base
+nullable lv_obj_remove_style style
+nullable lv_obj_report_style_change style
+
+# ---- Styles, colours, geometry, text ----
+header include/lvgl/core/lv_style.h
+header include/lvgl/core/lv_style_gen.h
+header include/lvgl/draw/lv_color.h
+header include/lvgl/draw/lv_palette.h
+header include/lvgl/core/lv_area.h
+header include/lvgl/font/lv_text.h
+deny lv_style_register_prop
+deny lv_style_get_num_custom_props
+# LVGL 9.6 draws a drop shadow through a layer as large as the whole object
+# plus four times the radius, not clipped to the screen: a big radius or object
+# overruns the layer buffer's 16-bit sides.
+deny lv_obj_set_style_drop_shadow_*
+deny lv_style_set_drop_shadow_*
+# LVGL keeps the lv_anim_t passed, and reads it (callbacks too) whenever a label
+# scrolls: a running animation's is freed when it ends.
+deny lv_obj_set_style_anim
+deny lv_style_set_anim
+# LVGL 9.6's blur copies whole rows past a layer a few rows high.
+deny lv_obj_set_style_blur_*
+deny lv_style_set_blur_*
+# Gradients the gadget's LVGL draws (no complex gradients): none, vertical, horizontal.
+range lv_obj_set_style_bg_grad_dir value 0 2
+range lv_style_set_bg_grad_dir value 0 2
+
+# ---- Widgets ----
+header include/lvgl/widgets/lv_label.h lv_label_class
+header include/lvgl/widgets/lv_button.h lv_button_class
+header include/lvgl/widgets/lv_image.h lv_image_class
+header include/lvgl/widgets/lv_line.h lv_line_class
+header include/lvgl/widgets/lv_arc.h lv_arc_class
+header include/lvgl/widgets/lv_bar.h lv_bar_class
+header include/lvgl/widgets/lv_slider.h lv_slider_class
+header include/lvgl/widgets/lv_switch.h lv_switch_class
+header include/lvgl/widgets/lv_checkbox.h lv_checkbox_class
+header include/lvgl/widgets/lv_roller.h lv_roller_class
+header include/lvgl/widgets/lv_dropdown.h lv_dropdown_class
+header include/lvgl/widgets/lv_textarea.h lv_textarea_class
+header include/lvgl/widgets/lv_keyboard.h lv_keyboard_class
+header include/lvgl/widgets/lv_scale.h lv_scale_class
+header include/lvgl/widgets/lv_spinner.h lv_spinner_class
+header include/lvgl/widgets/lv_table.h lv_table_class
+
+# LVGL keeps these pointers into app memory, not copies.
+deny *_static
+deny lv_dropdown_set_text
+deny lv_textarea_set_accepted_chars
+deny lv_textarea_set_insert_replace
+# Line points are copied (as ui_line_points does), so _mutable's later changes
+# need another call.
+special lv_line_set_points LINE_POINTS
+special lv_line_set_points_mutable LINE_POINTS
+# A symbol, a file (the gadget's own, "/name" or "S:/name", or the VM's, as
+# ui_image_load fetches it), or an lv_image_dsc_t, copied within the pixel limit.
+special lv_image_set_src IMAGE_SRC
+# Internal children have no handle: these would always return NULL.
+deny lv_dropdown_get_list
+deny lv_textarea_get_label
+# The needle must be a line the scale owns: ui_scale_needle checks it.
+deny lv_scale_set_line_needle_value
+deny lv_scale_set_image_needle_value
+
+nullable lv_keyboard_set_textarea ta
+# Its maps are a 10-entry table, the last unset: text, upper, special, number, 4 user.
+range lv_keyboard_set_mode mode 0 7
+# LVGL draws every tick on each refresh: as ui_* (P_TICKS).
+range lv_scale_set_total_tick_count total_tick_count 0 1000
+
+# ---- Charts ----
+header include/lvgl/widgets/lv_chart.h lv_chart_class
+# Series and cursors are handles. A series is charged to the budget as
+# ui_chart_series's are, up to 4 a chart; points up to 1024; 8 cursors.
+special lv_chart_add_series CHART_ADD_SERIES
+special lv_chart_remove_series CHART_REMOVE_SERIES
+special lv_chart_add_cursor CHART_ADD_CURSOR
+special lv_chart_remove_cursor CHART_REMOVE_CURSOR
+special lv_chart_set_point_count CHART_POINT_COUNT
+# Scatter charts allocate a second array per series, unaccounted: not served.
+special lv_chart_set_type CHART_TYPE
+nullable lv_chart_set_cursor_point ser
+nullable lv_chart_get_series_next ser
+range lv_chart_set_div_line_count hdiv 0 100
+range lv_chart_set_div_line_count vdiv 0 100
+range lv_chart_set_hor_div_line_count cnt 0 100
+range lv_chart_set_ver_div_line_count cnt 0 100
+# LVGL would keep these arrays in app memory.
+deny lv_chart_set_series_ext_*
+
+# ---- Canvases and drawing ----
+header include/lvgl/widgets/lv_canvas.h lv_canvas_class
+# The buffer is the gadget's: RGB565, budgeted and within the pixel limit, as
+# ui_set's W_CANVAS sizes; the app's own buffer isn't used.
+special lv_canvas_set_buffer CANVAS_BUFFER
+deny lv_canvas_set_palette
+# A layer's drawing happens at once: each lv_draw_* call finishes before it
+# returns. Descriptors are read from app memory field by field; pointers in
+# them but the label's text and font are ignored, and sizes are bounded as
+# cv_rect_style's are.
+special lv_canvas_init_layer LAYER_INIT
+special lv_canvas_finish_layer LAYER_FINISH
+special lv_draw_rect_dsc_init DRAW_INIT
+special lv_draw_label_dsc_init DRAW_INIT
+special lv_draw_line_dsc_init DRAW_INIT
+special lv_draw_arc_dsc_init DRAW_INIT
+special lv_draw_triangle_dsc_init DRAW_INIT
+special lv_draw_rect DRAW
+special lv_draw_label DRAW
+special lv_draw_line DRAW
+special lv_draw_arc DRAW
+special lv_draw_triangle DRAW
+struct lv_draw_rect_dsc_t
+struct lv_draw_label_dsc_t
+struct lv_draw_line_dsc_t
+struct lv_draw_arc_dsc_t
+struct lv_draw_triangle_dsc_t
+struct lv_image_dsc_t
+struct lv_layer_t
+
+# A table allocates every cell up to the one set: ui_table_cell's bounds.
+range lv_table_set_row_count row_cnt 0 256
+range lv_table_set_column_count col_cnt 1 16
+range lv_table_set_cell_value row 0 255
+range lv_table_set_cell_value col 0 15
+range lv_table_set_column_width col_id 0 15
+range lv_table_set_cell_ctrl row 0 255
+range lv_table_set_cell_ctrl col 0 15
+range lv_table_clear_cell_ctrl row 0 255
+range lv_table_clear_cell_ctrl col 0 15
+range lv_table_set_selected_cell row 0 255
+range lv_table_set_selected_cell col 0 15
+
+grow lv_label_ins_text
+grow lv_textarea_add_text
+grow lv_textarea_add_char
+grow lv_dropdown_add_option
+
+# ---- Events: callbacks, after LVGL's, with what the event was ----
+header include/lvgl/core/lv_obj_event.h
+header include/lvgl/core/lv_event.h
+special lv_obj_add_event_cb ADD_EVENT
+special lv_obj_remove_event_cb REMOVE_EVENT_CB
+special lv_obj_remove_event_cb_with_user_data REMOVE_EVENT_CB_UD
+special lv_obj_remove_event_dsc REMOVE_EVENT_DSC
+special lv_obj_send_event SEND_EVENT
+special lv_event_get_code EV_CODE
+special lv_event_get_target EV_TARGET
+special lv_event_get_target_obj EV_TARGET
+special lv_event_get_current_target EV_CURRENT
+special lv_event_get_current_target_obj EV_CURRENT
+special lv_event_get_user_data EV_USER_DATA
+special lv_event_get_param EV_PARAM
+special lv_event_get_key EV_KEY
+special lv_event_get_rotary_diff EV_ROTARY
+special lv_event_get_indev EV_INDEV
+special lv_event_get_prev_state EV_PREV_STATE
+# Too late to stop anything once the callback runs: they do nothing.
+special lv_event_stop_bubbling EV_STOP
+special lv_event_stop_trickling EV_STOP
+special lv_event_stop_processing EV_STOP
+# The gadget's own callbacks are in the same list.
+deny lv_obj_get_event_count
+deny lv_obj_remove_event
+# The input device an event came from, as it was then.
+special lv_indev_active INDEV_ACTIVE
+special lv_indev_get_point INDEV_POINT
+special lv_indev_get_vect INDEV_VECT
+special lv_indev_get_gesture_dir INDEV_GESTURE
+special lv_indev_get_key INDEV_KEY
+special lv_indev_get_scroll_dir INDEV_SCROLL_DIR
+special lv_indev_wait_release INDEV_WAIT_RELEASE
+
+# ---- Timers ----
+header include/lvgl/core/lv_timer.h
+special lv_timer_create TIMER_CREATE
+special lv_timer_create_basic TIMER_CREATE
+special lv_timer_delete TIMER_DELETE
+special lv_timer_set_cb TIMER_SET_CB
+special lv_timer_set_user_data TIMER_SET_USER_DATA
+special lv_timer_get_user_data TIMER_GET_USER_DATA
+special lv_timer_set_auto_delete TIMER_AUTO_DELETE
+# LVGL's own timer loop, and every timer's.
+deny lv_timer_handler*
+deny lv_timer_periodic_handler
+deny lv_timer_enable
+deny lv_timer_get_idle
+deny lv_timer_get_time_until_next
+deny lv_timer_get_time_to_next
+deny lv_timer_core_*
+
+# ---- Animations ----
+header include/lvgl/core/lv_anim.h
+special lv_anim_init ANIM_INIT
+special lv_anim_set_var ANIM_SET_VAR
+special lv_anim_set_exec_cb ANIM_SET_EXEC
+special lv_anim_set_custom_exec_cb ANIM_SET_CUSTOM_EXEC
+special lv_anim_set_path_cb ANIM_SET_PATH
+special lv_anim_set_start_cb ANIM_SET_START_CB
+special lv_anim_set_completed_cb ANIM_SET_COMPLETED_CB
+special lv_anim_set_deleted_cb ANIM_SET_DELETED_CB
+special lv_anim_set_get_value_cb ANIM_SET_GET_VALUE
+special lv_anim_set_user_data ANIM_SET_USER_DATA
+special lv_anim_get_user_data ANIM_GET_USER_DATA
+special lv_anim_start ANIM_START
+special lv_anim_delete ANIM_DELETE
+special lv_anim_delete_all ANIM_DELETE_ALL
+special lv_anim_get ANIM_GET
+# LVGL's would delete the gadget's record of the animation: this deletes the
+# app's var, through the object table.
+special lv_obj_delete_anim_completed_cb ANIM_DELETE_VAR
+# Every animation's, the gadget's too.
+deny lv_anim_core_*
+# A speed of 0 (lv_anim_speed below 10) divides by zero: durations are checked by hand.
+deny lv_anim_resolve_speed
+deny lv_anim_get_timer
+deny lv_anim_count_running
+deny lv_anim_refr_now
+deny lv_anim_custom_delete
+deny lv_anim_custom_get
+
+# ---- Time, maths, random numbers ----
+header include/lvgl/tick/lv_tick.h
+header include/lvgl/misc/lv_math.h
+# Would hold LVGL, or change its clock.
+deny lv_delay_ms
+deny lv_delay_set_cb
+deny lv_tick_inc
+deny lv_tick_set_cb
+deny lv_tick_get_cb
+
+# ---- Text LVGL returns ----
+text lv_label_get_text
+text lv_textarea_get_text
+text lv_textarea_get_placeholder_text
+text lv_dropdown_get_options
+text lv_roller_get_options
+text lv_checkbox_get_text
+text lv_table_get_cell_value
+text lv_keyboard_get_button_text
+pseudo gadget_lvgl_text (iiiiii)i TEXT
+
+# ---- In the app: formatting and LVGL's C library calls ----
+app lv_snprintf
+app lv_vsnprintf
+app lv_label_set_text_fmt
+app lv_table_set_cell_value_fmt
+app lv_malloc
+app lv_calloc
+app lv_zalloc
+app lv_malloc_zeroed
+app lv_free
+app lv_realloc
+app lv_memcpy
+app lv_memset
+app lv_memmove
+app lv_memcmp
+app lv_strlen
+app lv_strnlen
+app lv_strlcpy
+app lv_strncpy
+app lv_strcpy
+app lv_strcmp
+app lv_strncmp
+app lv_strdup
+app lv_strndup
+app lv_strcat
+app lv_strncat
+app lv_strchr

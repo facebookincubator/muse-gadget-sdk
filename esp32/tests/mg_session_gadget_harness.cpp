@@ -68,6 +68,7 @@ extern "C" {
 #include "mg_session_seal.h"
 #include "mg_token_proof.h"
 #include "noise_control.h"
+#include "noise_device_key_auth.h"   // the session results the device-key handshake maps to
 #include "ota.h"
 #include "mg_session_vectors.h"
 
@@ -2034,6 +2035,14 @@ static void test_relay() {
 // after the session ends (a leak), over many cycles. Each cycle must open,
 // register and answer every invoke, so a session that never started can't
 // pass on its small footprint.
+#if defined(__SANITIZE_ADDRESS__)
+#define HEAP_COUNTED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HEAP_COUNTED 1
+#endif
+#endif
+#ifdef HEAP_COUNTED   // without AddressSanitizer (HOST_SANITIZERS) there is no count: test_mg_session skips
 #if __has_include(<sanitizer/allocator_interface.h>)
 #include <sanitizer/allocator_interface.h>
 #else  // GCC ships no allocator_interface.h; its libasan has the call
@@ -2118,6 +2127,7 @@ static void test_heap() {
     client_sealed = false;
     if (!failures) printf("PASS gadget heap\n");
 }
+#endif  // HEAP_COUNTED
 
 // ---- task: the active task ------------------
 
@@ -2191,7 +2201,12 @@ int main(int argc, char **argv) {
     } else if (!strcmp(mode, "relay")) {
         test_relay();
     } else if (!strcmp(mode, "heap")) {
+#ifdef HEAP_COUNTED
         test_heap();
+#else
+        fprintf(stderr, "heap needs AddressSanitizer's allocation count\n");
+        return 2;
+#endif
     } else if (!strcmp(mode, "reask")) {
         test_reask();
     } else {

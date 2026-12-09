@@ -327,6 +327,17 @@ config MG_AUDIO_QUEUE
 	  connected (when audio_queue_enabled is set) and serves them with
 	  mg_command_audio_queue.
 
+config MG_CLIP_STORE
+	bool
+	default y if MG_AUDIO_QUEUE
+	default y if $(dt_nodelabel_enabled,audio_queue_partition)
+	default y if $(dt_nodelabel_enabled,slot1_partition)
+	help
+	  The board has a place an image with MG_AUDIO_QUEUE keeps offline
+	  clips. An owner change marks their erase on every build: one without
+	  the queue keeps the mark for the next image that has it, which erases
+	  the store before listing a clip.
+
 config MG_QUEUE_IN_SLOT1
 	bool "Keep offline clips in MCUboot's secondary slot"
 	depends on MG_AUDIO_QUEUE
@@ -340,11 +351,13 @@ config MG_QUEUE_SLOT1_TRAILER
 	hex "Bytes at the end of the slot the queue never writes"
 	depends on MG_QUEUE_IN_SLOT1
 	default 0x3000
+	range 0x1000 0x40000
 	help
 	  MCUboot's image trailer (magic, flags, swap status). With swap using
 	  move it is 3 x (sectors per slot) x (write block) bytes of status plus
 	  about 80 bytes: 3 x 178 x 16 + 80 = 8.6 KB for the XIAO's 712 KB slot
-	  of 4 KB sectors, rounded up to whole sectors.
+	  of 4 KB sectors, rounded up to whole sectors. At least one 4 KB
+	  sector: MCUboot's trailer takes at least the slot's last sector.
 
 config MG_DFU
 	bool "Firmware updates over BLE (MCUmgr SMP)"

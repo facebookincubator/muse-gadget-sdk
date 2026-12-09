@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +41,7 @@ def _cc_command() -> list[str]:
 
 def _sanitizer_flags(cc: list[str], tmp: Path) -> list[str]:
     probe = tmp / "asan_probe"
-    flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    flags = sanitizer_flags()
     proc = run_child(
         [
             *cc,
@@ -94,6 +95,16 @@ class LinkNoiseTransportHarnessTest(unittest.TestCase):
             end = source.index("\n    }", start) + len("\n    }")
             (tmp / "noise_upgrade_result.inc").write_text(source[start:end])
             sanitizer_flags = _sanitizer_flags(cc, tmp)
+            device_auth = ROOT / "components" / "noise_device_key_auth"
+            device_auth_obj = tmp / "noise_device_key_auth.o"
+            c_compiler = shlex.split(os.environ.get("CC", "cc"))
+            built = subprocess.run(
+                [*c_compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-O1",
+                 *sanitizer_flags, "-I", str(device_auth / "include"),
+                 "-c", str(device_auth / "noise_device_key_auth.c"), "-o", str(device_auth_obj)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(built.returncode, 0, msg=built.stdout + built.stderr)
             compile_cmd = [
                 *cc,
                 "-std=c++17",
@@ -107,7 +118,10 @@ class LinkNoiseTransportHarnessTest(unittest.TestCase):
                 str(ROOT / "tests" / "link_fakes"),
                 "-I",
                 str(ROOT / "main"),
+                "-I",
+                str(device_auth / "include"),
                 str(ROOT / "tests" / "link_noise_transport_harness.cpp"),
+                str(device_auth_obj),
                 "-I",
                 str(tmp),
                 "-o",

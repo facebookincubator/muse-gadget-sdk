@@ -396,9 +396,16 @@ static uint32_t checksum(const char *p, size_t n)
 void muse_battery_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
+    /* "rtc": the run kept in RTC memory goes with this namespace. An owner change erases the namespace
+     * (main/owner_data.c), so the run the last owner's restart left in RTC memory is dropped with it. */
     if (nvs_open(NVS_NS, NVS_READWRITE, &s_nvs) != ESP_OK) {
         s_nvs = 0;
     } else {
+        uint8_t witness = 0;
+        if (nvs_get_u8(s_nvs, "rtc", &witness) != ESP_OK) {
+            s_saved.magic = 0;   /* gone for every later boot too, before the new witness can vouch for it */
+            if (nvs_set_u8(s_nvs, "rtc", 1) == ESP_OK) nvs_commit(s_nvs);
+        }
         nvs_get_u16(s_nvs, "boots", &s_boots);
         uint16_t lowbat = 0;
         if (nvs_get_u16(s_nvs, "lowbat_mv", &lowbat) == ESP_OK) {

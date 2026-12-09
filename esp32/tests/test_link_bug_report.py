@@ -27,10 +27,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TUNNEL_SOURCE = ROOT / "main" / "noise_tunnel.cpp"
 
 
 def _cc_command() -> list[str]:
@@ -42,7 +42,7 @@ def _cc_command() -> list[str]:
 
 def _sanitizer_flags(cc: list[str], tmp: Path) -> list[str]:
     binary = tmp / "asan_probe"
-    flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    flags = sanitizer_flags()
     compiled = run_child(
         [*cc, "-x", "c", "-std=c11", *flags, "-o", str(binary), "-"],
         input=b"int main(void) { return 0; }\n",
@@ -61,22 +61,6 @@ def _sanitizer_flags(cc: list[str], tmp: Path) -> list[str]:
 
 
 class LinkBugReportHarnessTest(unittest.TestCase):
-    def test_tunnel_snapshot_state_uses_atomics(self) -> None:
-        source = TUNNEL_SOURCE.read_text()
-        self.assertIn("static std::atomic_bool s_connected{false};", source)
-        self.assertIn(
-            "s_connected.load(std::memory_order_acquire)", source
-        )
-        self.assertIn(
-            "s_connected.store(true, std::memory_order_release)", source
-        )
-        self.assertIn(
-            "s_connected.store(false, std::memory_order_relaxed)", source
-        )
-        self.assertNotIn("volatile bool s_connected", source)
-        # rx_idle_seconds reads a 32-bit copy: 64-bit reads tear on the C5.
-        self.assertIn("static std::atomic<uint32_t> s_last_rx_s{UINT32_MAX};", source)
-        self.assertIn("s_last_rx_s.load(", source)
 
     def test_bug_report_harness_and_opaque_json_contract(self) -> None:
         cc = _cc_command()
@@ -143,11 +127,7 @@ class LinkBugReportHarnessTest(unittest.TestCase):
             )
             report_json = payload_line.removeprefix("PRIMARY_PAYLOAD_JSON=")
             report = json.loads(report_json)
-            source = (ROOT / "main" / "bug_report.c").read_text()
-            header = (ROOT / "main" / "bug_report.h").read_text()
 
-            self.assertNotIn("BUG_REPORT_SIGNATURE", source)
-            self.assertNotIn("BUG_REPORT_ENVELOPE", source + header)
             self.assertLessEqual(len(report_json.encode()), 32 * 1024)
             self.assertEqual(
                 set(report),

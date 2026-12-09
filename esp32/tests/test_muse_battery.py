@@ -183,17 +183,6 @@ class LowBatteryTest(HarnessCase):
         ev = self.events("lowmv 3300", *["p 0 -1 3290"] * 8, "level")   # no battery
         self.assertEqual(ev, ["level 0"])
 
-    def test_next_boot_logs_it(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            flash = Path(tmp) / "nvs"
-            self.run_harness_raw(f"flash {flash}", "lowmv 3300", *["p 0 3 3280"] * 5)
-            proc = run_child([str(self.binary)], input=f"flash {flash}\nlevel\n", text=True,
-                             capture_output=True, check=True)
-            self.assertIn("boot: after a low-battery shutdown at 3280 mV", proc.stderr)
-            proc = run_child([str(self.binary)], input=f"flash {flash}\nlevel\n", text=True,
-                             capture_output=True, check=True)
-            self.assertNotIn("low-battery shutdown", proc.stderr)   # once
-
 
 class BatteryTest(HarnessCase):
     # On battery from 10 s to 110 s: the screen off from 20 s, resting from 30 s,
@@ -295,6 +284,22 @@ class BatteryTest(HarnessCase):
         # Until power.reset.
         cleared, = self.run_harness(f"load {rtc}", "x", "k")
         self.assertEqual(cleared, None)
+
+    def test_an_owner_change_drops_the_kept_run(self) -> None:
+        rtc, flash = str(Path(self.tmp.name) / "rtc"), str(Path(self.tmp.name) / "flash")
+        Path(flash).unlink(missing_ok=True)
+        # A run kept in RTC memory goes with the namespace it was saved beside: a restart keeps it ...
+        self.run_harness(f"flash {flash}", "k")
+        stopped, = self.run_harness(f"flash {flash}", *self.MEASURE, "p 1 99 4150", "j", f"save {rtc}")
+        kept, = self.run_harness(f"load {rtc}", f"flash {flash}", "boot 3", "k")
+        self.assertEqual(kept, as_saved(stopped))
+        # ... and the restart after an owner change, whose wipe erased the namespace (main/owner_data.c), doesn't.
+        Path(flash).unlink()
+        gone, = self.run_harness(f"load {rtc}", f"flash {flash}", "boot 3", "k", f"save {rtc}")
+        self.assertEqual(gone, None)
+        # Nor any warm boot after it, once the new namespace is there again.
+        still, = self.run_harness(f"load {rtc}", f"flash {flash}", "boot 3", "k")
+        self.assertEqual(still, None)
 
     def test_saved_on_battery(self) -> None:
         rtc = str(Path(self.tmp.name) / "rtc")

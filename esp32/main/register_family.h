@@ -19,8 +19,11 @@
  *
  * Every build of this SDK registers as family "gadget" (BLE-only, Wi-Fi +
  * BLE and Wi-Fi only alike); other families are reserved for Muse's own
- * devices. A new setup takes a gadget-<id> node id, and a device set up
- * earlier keeps the id stored with it (identity.h). model_id is the board's overlay id
+ * devices. A product that embeds the SDK names its own family with the
+ * compile definition MUSE_DEVICE_FAMILY (docs/product-integration.md); the
+ * SDK's own builds never set it. A new setup takes a gadget-<id> node id (a
+ * product's MUSE_NODE_ID_PREFIX, identity.c), and a device set up earlier
+ * keeps the id stored with it (identity.h). model_id is the board's overlay id
  * (CONFIG_MUSE_DEVICE_MODEL_ID, muse-gadget-<board>) in either family; the
  * catalog code stays in the advertised name only.
  * Include after sdkconfig.h. */
@@ -32,7 +35,11 @@
 
 static inline const char *register_device_family(void)
 {
+#if defined(MUSE_DEVICE_FAMILY)
+    return MUSE_DEVICE_FAMILY;
+#else
     return "gadget";
+#endif
 }
 
 static inline const char *register_model_id(void)

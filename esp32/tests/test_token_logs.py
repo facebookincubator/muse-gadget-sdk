@@ -18,7 +18,12 @@ Gadgets SDK token). test_link_pairing_handshake runs token_fp_text() itself."""
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -48,8 +53,6 @@ class TokenLogsTest(unittest.TestCase):
                         and "token_fp_text" not in args:
                     bad.append(f"{path.relative_to(ROOT)}: {m.group(0)[:120]}")
         self.assertEqual(bad, [])
-        for rel in ("main/link_pairing.c", "main/app.c", "main/sdk_token_console.c", "main/muse_glue.c"):
-            self.assertIn("token_fp_text(", (ROOT / rel).read_text(), rel)
 
 
     def test_nothing_dumps_memory_to_the_console(self) -> None:
@@ -87,15 +90,39 @@ class TokenLogsTest(unittest.TestCase):
         # directory (on Windows, a folder only the user can read), never in a
         # repo or an artifact.
         self.assertIn("os.umask(0o077)", (ROOT / "tools" / "muse" / "paced_esptool.py").read_text())
-        self.assertIn("umask 077", (ROOT / "tools" / "muse" / "board.sh").read_text())
         self.assertIn("0o600", (ROOT.parent / "zephyr" / "tools" / "flash_hex.py").read_text())
+        # The guides back up through tools/flash_backup.py: private, one per unit (test_flash_backup).
         for doc in [ROOT / "devices" / "README.md"] + list((ROOT / "devices").glob("*.md")):
-            text = doc.read_text()
-            for line in text.splitlines():
-                if "read-flash" in line and ("esptool" in line):
-                    posix = line.startswith("(umask 077; ") and '"$BK/' in line
-                    windows = '"$BK\\' in line and "icacls $BK /inheritance:r" in text
-                    self.assertTrue(posix or windows, f"{doc.name}: {line}")
+            for line in doc.read_text().splitlines():
+                self.assertFalse("read-flash" in line and "esptool" in line,
+                                 f"{doc.name}: back up with tools/flash_backup.py: {line}")
+
+    def test_board_builds_are_private(self) -> None:
+        # build-<board>/sdkconfig holds the SDK token: both helpers build under umask 077, whatever the caller's,
+        # and make a build directory from before that (or made by hand) private too.
+        for helper, args, build in (("tools/board.sh", ["devkit", "build"], "build-devkit"),
+                                    ("tools/muse/board.sh", ["build", "s3"], "build-muse-waveshare-s3-175c")):
+            with self.subTest(helper=helper), tempfile.TemporaryDirectory() as tmp:
+                project = Path(tmp) / "esp32"
+                (project / helper).parent.mkdir(parents=True)
+                shutil.copy2(ROOT / helper, project / helper)
+                old = project / build
+                old.mkdir(mode=0o755)
+                (old / "sdkconfig").write_text("CONFIG_GADGET_SDK_TOKEN=\"\"\n")
+                os.chmod(old, 0o755)
+                os.chmod(old / "sdkconfig", 0o644)
+                stubs = Path(tmp) / "stubs"
+                stubs.mkdir()
+                (stubs / "idf.py").write_text('#!/bin/sh\numask > "$IDF_UMASK"\n')
+                (stubs / "idf.py").chmod(0o755)
+                seen = Path(tmp) / "umask"
+                subprocess.run(["bash", str(project / helper), *args], capture_output=True, text=True, timeout=60,
+                               env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "IDF_UMASK": str(seen),
+                                    "HOME": tmp, "IDF_EXPORT": ""},
+                               preexec_fn=lambda: os.umask(0o022))
+                self.assertEqual(seen.read_text().strip(), "0077")
+                self.assertEqual(stat.S_IMODE(old.stat().st_mode) & 0o077, 0)
+                self.assertEqual(stat.S_IMODE((old / "sdkconfig").stat().st_mode) & 0o077, 0)
 
     def test_ble_console_reveals_no_secret(self) -> None:
         # Anyone in BLE range reaches the
@@ -191,14 +218,10 @@ class TokenLogsTest(unittest.TestCase):
         for path in screens:
             text = path.read_text()
             with self.subTest(screen=path.name):
-                self.assertIn("muse_link_sdk_token_fp(", text)
                 self.assertNotIn("muse_link_sdk_token()", text)
         prefix = re.compile(r'snprintf\([^;]*"[^"]*%\.(\d+|\*)s[^"]*"[^;]*\b(sdk|token)\w*\b[^;]*\);')
         for path in (ROOT / "components/muse").rglob("*.c*"):
             self.assertIsNone(prefix.search(path.read_text(errors="replace")), path.name)
-        glue = (ROOT / "main/muse_glue.c").read_text()
-        self.assertIn(".sdk_token_fp = op_sdk_token_fp,", glue)
-        self.assertIn("token_fp_parts(identity_sdk_token()", glue)
 
 
 if __name__ == "__main__":

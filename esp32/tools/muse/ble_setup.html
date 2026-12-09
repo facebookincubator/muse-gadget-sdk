@@ -121,9 +121,17 @@ const SVC    = '4d757365-0001-4000-8000-6a6f6c6c7900';
 const CMD    = '4d757365-0002-4000-8000-6a6f6c6c7900';
 const STATUS = '4d757365-0003-4000-8000-6a6f6c6c7900';
 const TOKEN_CHUNK = 180;   // stays well under the 512-byte attribute limit
+const RESULT_WAIT_MS = 40000;   // a write may wait 30 s behind another setup step before Muse answers busy
+const DROP_NOTICE = 'hatch.token: error: unfinished token not saved';   // an earlier token's parts, not this one's
 
 const $ = id => document.getElementById(id);
-let device, cmdChar, statusChar, queue = Promise.resolve();
+// link: the current connection ({ device, cmd, status }; a new object for each connection, null while none).
+// A command keeps the link it was asked on and is sent only while that link is still the current one, so nothing
+// asked of one gadget ever goes to another. One connect runs at a time (attempt names the latest), and only the
+// link it accepts drives the page and Disconnect.
+let link = null, attempt = 0, connecting = false, queue = Promise.resolve(), waiter = null, refreshFor = null;
+// A server or VM field the user has typed in: the status poll leaves it alone until Save or a new connection.
+const edited = { host: false, vm: false };
 
 function log(msg, cls) {
   const line = document.createElement('div');
@@ -132,30 +140,109 @@ function log(msg, cls) {
   $('log').prepend(line);
 }
 
-// Commands are serialized: each write waits for the previous one's response.
+// Every GATT operation once connected, writes and status reads alike, goes through queue one at a time: Chrome on
+// Android fails one started while another is in flight. Each write waits for the previous one's response. That
+// response only says Muse took the line; its result (ok, or an error such as busy or locked) comes as the status
+// notification, logged below.
 function send(cmd, value = '') {
+  const to = link;
   queue = queue.then(async () => {
-    await cmdChar.writeValueWithResponse(new TextEncoder().encode(`${cmd}=${value}`));
-  }).catch(e => log(`${cmd} failed: ${e.message}`, 'bad'));
+    if (!to || to !== link) throw new Error('disconnected');
+    await to.cmd.writeValueWithResponse(new TextEncoder().encode(`${cmd}=${value}`));
+  }).catch(e => log(`${cmd} not sent: ${writeError(e)}`, 'bad'));
   return queue;
 }
 
-async function refresh() {
-  const s = JSON.parse(new TextDecoder().decode(await statusChar.readValue()));
+// Steps go one at a time, each only after Muse answered the one before: a step that wasn't taken or came back with
+// an error stops the rest (what names them in the log). Resolves true only when Muse took every step.
+function sendSteps(steps, what) {
+  const to = link;
+  queue = queue.then(async () => {
+    for (const [cmd, value] of steps) {
+      if (!to || to !== link) throw new Error('disconnected');
+      const answer = new Promise((resolve, reject) => {
+        waiter = { cmd, link: to, resolve, reject };
+        setTimeout(() => resolve(null), RESULT_WAIT_MS);
+      });
+      answer.catch(() => {});   // a disconnect may reject it after a failed write stopped waiting
+      try {
+        await to.cmd.writeValueWithResponse(new TextEncoder().encode(`${cmd}=${value}`));
+      } catch (e) {
+        waiter = null;
+        log(`${what} not sent: ${writeError(e)}`, 'bad');
+        return false;
+      }
+      const msg = await answer;
+      waiter = null;
+      if (!msg || msg.includes('error')) {
+        if (!msg) log(`${what} not sent: Muse didn't answer`, 'bad');
+        return false;   // an error result is already in the log
+      }
+    }
+    return true;
+  }).catch(e => { log(`${what} not sent: ${writeError(e)}`, 'bad'); return false; });
+  return queue;
+}
+
+// A token goes in parts, so Muse never gets the empty part that would save a token missing a piece.
+function tokenSteps(token) {
+  const parts = [];
+  for (let i = 0; i < token.length; i += TOKEN_CHUNK) {
+    parts.push([i ? 'hatch.token+' : 'hatch.token', token.slice(i, i + TOKEN_CHUNK)]);
+  }
+  parts.push(['hatch.token+', '']);   // the empty part: the token is whole (Muse saves it only then)
+  return parts;
+}
+
+function writeError(e) {
+  const m = String(e && e.message || e);
+  if (/authenticat|encrypt/i.test(m)) return 'not paired with the code Muse shows: disconnect, forget Muse in your Bluetooth settings and connect again';
+  if (/resources|busy|in progress/i.test(m)) return 'Muse is busy, try again';
+  if (/disconnect/i.test(m)) return 'disconnected';
+  return m;
+}
+
+async function readStatus(c) {
+  return JSON.parse(new TextDecoder().decode(await c.status.readValue()));
+}
+
+// A status read waits its turn behind the writes (a step waiting for its result holds it back); one queued read
+// for a connection covers every request made for it before the read starts.
+function refresh(from = link) {
+  if (!from || refreshFor === from) return;
+  refreshFor = from;
+  queue = queue.then(async () => {
+    if (refreshFor === from) refreshFor = null;
+    if (from !== link) return;
+    const s = await readStatus(from);
+    if (from === link) show(s);   // an answer from a connection that has since been replaced isn't shown
+  }).catch(() => {});
+}
+
+function show(s) {
   const w = s.wifi, h = s.hatch;
   $('conn').textContent = `${s.name} · fw ${s.fw}`;
+  // Everything the gadget sends is escaped: it is the gadget's text, never markup.
   $('status').innerHTML =
-    `Wi-Fi: <b>${w.on ? w.state : 'off'}</b>${w.ssid ? ` (${esc(w.ssid)}${w.ip ? `, ${w.ip}` : ''})` : ''}<br>` +
+    `Wi-Fi: <b>${esc(w.on ? w.state : 'off')}</b>${w.ssid ? ` (${esc(w.ssid)}${w.ip ? `, ${esc(w.ip)}` : ''})` : ''}<br>` +
     `Muse: <b>${esc(h.state)}</b> · token ${h.token ? 'set' : 'not set'}<br>` +
-    (s.battery >= 0 ? `Battery ${s.battery}%` : 'Battery: n/a');
+    (s.battery >= 0 ? `Battery ${esc(s.battery)}%` : 'Battery: n/a');
   if (document.activeElement !== $('ssid') && !$('ssid').value) $('ssid').value = w.ssid;
-  if (document.activeElement !== $('host')) $('host').value = h.host;
-  if (document.activeElement !== $('vm')) $('vm').value = h.vm;
+  if (!edited.host && document.activeElement !== $('host')) $('host').value = h.host;
+  if (!edited.vm && document.activeElement !== $('vm')) $('vm').value = h.vm;
   setRange('volume', s.volume, v => `${v}%`);
   $('speaker').checked = s.speaker;
   setRange('mic', s.mic_gain, v => `${v} dB`);
   setRange('bright', s.brightness, v => `${v}%`);
   $('sleep').value = String(s.sleep);
+}
+
+// A new connection (or none) starts the secrets and the edits over: a token or password typed for one gadget never
+// goes to another, and the next gadget's own server and VM show.
+function forgetTyped() {
+  $('token').value = '';
+  $('pass').value = '';
+  edited.host = edited.vm = false;
 }
 
 function setRange(id, v, fmt) {
@@ -166,28 +253,69 @@ function setRange(id, v, fmt) {
 function esc(s) { return String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`); }
 
 async function connect() {
-  device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'MuseGadget-' }, { namePrefix: 'HomeLink-' }, { namePrefix: 'Muse-' }], optionalServices: [SVC] });
+  const mine = ++attempt;
+  const device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'MuseGadget-' }, { namePrefix: 'HomeLink-' }, { namePrefix: 'Muse-' }], optionalServices: [SVC] });
+  const c = { device, cmd: null, status: null, up: true };
+  // After each wait: an attempt that a newer one replaced, or whose connection ended, stops without installing itself.
+  const still = () => {
+    if (mine !== attempt) throw new Error('Connect replaced by a newer one');
+    if (!c.up) throw new Error('Disconnected');
+  };
   device.addEventListener('gattserverdisconnected', () => {
+    c.up = false;
+    // Whatever was asked of this connection stops here: the waiting token part fails, queued commands aren't sent.
+    if (waiter && waiter.link === c) { waiter.reject(new Error('disconnected')); waiter = null; }
+    if (link !== c) return;
+    link = null;
+    forgetTyped();
     log('Disconnected');
     $('conn').textContent = 'Not connected';
     $('controls').disabled = true;
     $('connect').disabled = false;
     $('disconnect').disabled = true;
-  });
+  }, { once: true });
   log(`Connecting to ${device.name}…`);
-  const server = await device.gatt.connect();
-  const svc = await server.getPrimaryService(SVC);
-  cmdChar = await svc.getCharacteristic(CMD);
-  statusChar = await svc.getCharacteristic(STATUS);
-  // The first protected read triggers pairing: enter the code shown on Muse.
-  log('Pairing: enter the code shown on Muse if asked');
-  await refresh();
-  await statusChar.startNotifications();
-  statusChar.addEventListener('characteristicvaluechanged', e => {
-    const msg = new TextDecoder().decode(e.target.value);
-    log(msg, msg.includes('error') ? 'bad' : 'ok');
-    refresh().catch(() => {});
-  });
+  try {
+    const server = await device.gatt.connect();
+    still();
+    const svc = await server.getPrimaryService(SVC);
+    still();
+    c.cmd = await svc.getCharacteristic(CMD);
+    still();
+    c.status = await svc.getCharacteristic(STATUS);
+    still();
+    // The first protected read triggers pairing: enter the code shown on Muse.
+    log('Pairing: enter the code shown on Muse if asked');
+    const first = await readStatus(c);
+    still();
+    await c.status.startNotifications();
+    still();
+    c.status.addEventListener('characteristicvaluechanged', e => {
+      if (!c.up || link !== c) return;   // only the current connection's results count
+      const msg = new TextDecoder().decode(e.target.value);
+      // Chrome fires this for every readValue() too: a status read's JSON isn't a result, and refreshing on it would
+      // read forever.
+      if (msg.startsWith('{')) return;
+      log(msg, msg.includes('error') ? 'bad' : 'ok');
+      // The result a step's sender waits for; an earlier unfinished token's drop notice isn't it.
+      if (waiter && waiter.link === c && msg.startsWith(`${waiter.cmd}: `) && msg !== DROP_NOTICE) waiter.resolve(msg);
+      refresh(c);
+    });
+    // Shown before it's accepted: a status the page can't show refuses the connection instead of installing it.
+    forgetTyped();   // connecting only while none is up: this gadget's own values show
+    try {
+      show(first);
+    } catch (e) {
+      $('conn').textContent = 'Not connected';
+      $('status').textContent = '';
+      throw new Error(`Muse's status can't be shown: ${e.message}`);
+    }
+  } catch (e) {
+    // A refused attempt closes its own link only: never an accepted connection's or a newer attempt's.
+    if (mine === attempt && link?.device !== device) device.gatt.disconnect();
+    throw e;
+  }
+  link = c;
   log('Connected', 'ok');
   $('controls').disabled = false;
   $('connect').disabled = true;
@@ -196,30 +324,40 @@ async function connect() {
 
 $('connect').onclick = () => {
   if (!navigator.bluetooth) { log('This browser has no Web Bluetooth. Use Chrome (or Bluefy on iOS).', 'bad'); return; }
-  connect().catch(e => log(e.message, 'bad'));
+  if (connecting || link) return;
+  connecting = true;
+  $('connect').disabled = true;
+  connect().catch(e => {
+    log(e.message, 'bad');
+    if (!link) $('connect').disabled = false;
+  }).finally(() => { connecting = false; });
 };
-$('disconnect').onclick = () => device?.gatt.disconnect();
+$('disconnect').onclick = () => link?.device.gatt.disconnect();
 
 $('wifi-join').onclick = async () => {
   const ssid = $('ssid').value.trim();
   if (!ssid) { log('Enter a network name', 'bad'); return; }
-  send('wifi.ssid', ssid);
-  if ($('pass').value) send('wifi.pass', $('pass').value);
-  await send('wifi.connect');
+  // One join: a network name or password Muse didn't take stops it before wifi.connect.
+  const steps = [['wifi.ssid', ssid]];
+  if ($('pass').value) steps.push(['wifi.pass', $('pass').value]);
+  steps.push(['wifi.connect', '']);
+  await sendSteps(steps, 'Wi-Fi details');
   $('pass').value = '';
 };
 $('wifi-forget').onclick = () => { $('ssid').value = ''; send('wifi.forget'); };
 
 $('hatch-save').onclick = async () => {
-  send('hatch.host', $('host').value.trim());
-  send('hatch.vm', $('vm').value.trim());
+  // One save: a server, VM or token part Muse didn't take stops the rest.
+  const steps = [['hatch.host', $('host').value.trim()], ['hatch.vm', $('vm').value.trim()]];
   const token = $('token').value.trim();
-  for (let i = 0; i < token.length; i += TOKEN_CHUNK) {
-    send(i ? 'hatch.token+' : 'hatch.token', token.slice(i, i + TOKEN_CHUNK));
-  }
-  await queue;
+  if (token) steps.push(...tokenSteps(token));
+  const saved = await sendSteps(steps, 'Muse settings');
   $('token').value = '';
+  // Saved: the next status shows what Muse kept. Refused or not sent: what the user typed stays for another try.
+  if (saved) edited.host = edited.vm = false;
 };
+$('host').oninput = () => { edited.host = true; };
+$('vm').oninput = () => { edited.vm = true; };
 $('hatch-test').onclick = () => send('hatch.test');
 
 for (const [id, cmd, fmt] of [['volume', 'volume', v => `${v}%`], ['mic', 'mic_gain', v => `${v} dB`],
@@ -231,7 +369,7 @@ $('speaker').onchange = () => send('speaker', $('speaker').checked ? 1 : 0);
 $('sleep').onchange = () => send('sleep', $('sleep').value);
 
 // Keep Wi-Fi/Muse state fresh while connected.
-setInterval(() => { if (device?.gatt.connected && !$('controls').disabled) refresh().catch(() => {}); }, 3000);
+setInterval(() => { if (link?.device.gatt.connected && !$('controls').disabled) refresh(); }, 3000);
 </script>
 </body>
 </html>

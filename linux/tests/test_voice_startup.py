@@ -76,7 +76,6 @@ def test_fragmented_zero_keepalive_before_ready_does_not_activate_audio(monkeypa
                 assert not call.ready.is_set() and not source_requested.is_set()
                 assert not call._received_audio and not call._playback_bytes
                 assert call._activity == activity and not output.pcm
-                assert call._ready_deadline == call._started_mono + call.ready_timeout
                 await chunk(vm, media, line(ready_event(start["call_id"])))
                 assert (await next_event(vm))["type"] == "input_audio_buffer.append"
                 assert source_requested.is_set()

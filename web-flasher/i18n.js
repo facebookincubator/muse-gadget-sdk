@@ -176,6 +176,7 @@ export const STRINGS = Object.freeze({
     "note.muse-waveshare-s3-175": "Check that your board is the **1.75 without the C** before installing. The 1.75C has different wiring, and its USB port looks the same.",
     "note.muse-waveshare-s3-216": "Muse replaces Waveshare's factory demo. To go back to it later, back up the flash first: `python -m esptool --chip esp32s3 -p PORT -b 921600 read-flash 0 0x1000000 waveshare-2.16-factory.bin`",
     "note.reterminal-sticky": "Flashing takes about 3 minutes; keep the tab in front. Muse replaces Seeed's factory firmware. To go back to it later, back up the flash first: `python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL sticky-factory.bin`",
+    "note.muse-opengnd-sku01": "Muse keeps the S1's factory partitions, and this page never erases the S1. Back up the flash first, into a private folder outside any Git checkout: `BK=~/.local/share/muse-gadgets/backups && install -d -m 700 \"$BK\" && (umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 \"$BK/opengnd-s1-backup.bin\")`",
   }),
   ja: Object.freeze({
     "page.title": "Muse Gadget Webフラッシャー",
@@ -333,6 +334,7 @@ export const STRINGS = Object.freeze({
     "note.muse-waveshare-s3-175": "インストールする前に、お使いのボードが**末尾にCが付かない1.75**であることを確認してください。1.75Cは配線が異なりますが、USBポートの見た目は同じです。",
     "note.muse-waveshare-s3-216": "MuseはWaveshareの工場出荷時デモを上書きします。あとから元に戻せるよう、事前にフラッシュメモリをバックアップしてください：`python -m esptool --chip esp32s3 -p PORT -b 921600 read-flash 0 0x1000000 waveshare-2.16-factory.bin`",
     "note.reterminal-sticky": "書き込みには約3分かかります。タブを前面に表示したままにしてください。MuseはSeeedの工場出荷時ファームウェアを上書きします。あとから元に戻せるよう、事前にフラッシュメモリをバックアップしてください：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL sticky-factory.bin`",
+    "note.muse-opengnd-sku01": "MuseはS1の工場出荷時パーティションを残し、このページはS1を消去（イレース）しません。事前に、Gitのチェックアウトの外にある非公開フォルダへフラッシュメモリをバックアップしてください：`BK=~/.local/share/muse-gadgets/backups && install -d -m 700 \"$BK\" && (umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 \"$BK/opengnd-s1-backup.bin\")`",
   }),
 });
 

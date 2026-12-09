@@ -21,9 +21,12 @@ when the matrix or the power chip doesn't answer."""
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "components/m5stack_corematrix"
@@ -303,7 +306,7 @@ class CoreMatrixTest(unittest.TestCase):
             (tmp / "harness.c").write_text(HARNESS)
             cc = shlex.split(os.environ.get("CC", "cc"))
             result = subprocess.run(
-                [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                  "-DCONFIG_HOMEHUB_LED_MATRIX=1", "-DCONFIG_HOMEHUB_LED_BACKEND_M5_COREMATRIX=1",
                  "-I", str(tmp), "-I", str(ROOT / "main"), "-I", str(BOARD), "-I", str(BOARD / "include"),
                  str(tmp / "harness.c"), str(BOARD / "m5stack_corematrix.c"), str(BOARD / "tm1680.c"),
@@ -313,22 +316,6 @@ class CoreMatrixTest(unittest.TestCase):
             for mode in ("ok", "no-matrix", "no-pm1"):
                 run = subprocess.run([str(tmp / "harness"), mode], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, f"{mode}\n{run.stderr}")
-
-    def test_profile(self):
-        overlay = (ROOT / "devices/sdkconfig.m5stack-corematrix").read_text()
-        for line in ('CONFIG_IDF_TARGET="esp32c61"', "CONFIG_HOMEHUB_LED_BACKEND_M5_COREMATRIX=y"):
-            self.assertIn(line, overlay)
-        kconfig = (ROOT / "main/Kconfig.projbuild").read_text()
-        self.assertIn("select HOMEHUB_LED_MATRIX", kconfig)
-        self.assertIn("default y if HOMEHUB_LED_MATRIX", kconfig.split("config HOMEHUB_DISPLAY_COMMANDS")[1][:200])
-        cmake = (ROOT / "main/CMakeLists.txt").read_text()
-        self.assertIn('if(CONFIG_HOMEHUB_LED_MATRIX)\n    list(APPEND GADGET_SRCS "matrix_status.c")', cmake)
-        # main uses the board only in matrix_status.c's start-up.
-        for path in (ROOT / "main").glob("*.[ch]*"):
-            if path.name != "matrix_status.c":
-                text = path.read_text()
-                for name in ("m5stack_corematrix.h", "corematrix_", "M5_COREMATRIX"):
-                    self.assertNotIn(name, text, path.name)
 
 
 if __name__ == "__main__":

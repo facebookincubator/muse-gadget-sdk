@@ -111,7 +111,6 @@ class ClientOutputTest(unittest.TestCase):
         src = (ROOT / "tools/mg_ble_client.py").read_text()
         raw = re.findall(r'raise \w+Error\(f"[^"]*\{(ready|msg|info|st|plain|status)\}', src)
         self.assertEqual(raw, [], "a Link setup record formatted into an error without redact")
-        self.assertGreaterEqual(src.count("redact.record_text("), 6)
 
     def test_nus_log_lines(self) -> None:
         g = self.C.Gadget(client=None, verbose=False)

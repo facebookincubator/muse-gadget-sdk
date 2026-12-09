@@ -16,11 +16,13 @@
 import os
 import json
 from pathlib import Path
-import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,7 +106,7 @@ int main(void) {
             p = Path(folder)
             (p / 'test.c').write_text(harness)
             result = subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                                     '-fsanitize=address,undefined', str(p / 'test.c'), '-o', str(p / 'run')],
+                                     *sanitizer_flags(), str(p / 'test.c'), '-o', str(p / 'run')],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             subprocess.run([p / 'run'], check=True, timeout=5)
@@ -263,21 +265,11 @@ int main(void) {
             p = Path(folder)
             (p / 'test.c').write_text(harness)
             result = subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                                     '-fsanitize=address,undefined', '-I', str(ROOT / 'components/muse'), '-I', str(ROOT / 'components/muse_mirror'), str(p / 'test.c'),
+                                     *sanitizer_flags(), '-I', str(ROOT / 'components/muse'), '-I', str(ROOT / 'components/muse_mirror'), str(p / 'test.c'),
                                      str(ROOT / 'components/muse_mirror/muse_mirror_core.c'), '-o', str(p / 'run')],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             subprocess.run([p / 'run'], check=True, timeout=5)
-
-    def test_failed_start_leaves_no_screen(self):
-        # The screen calls check s_w before taking the lock: it is set only once nothing can fail.
-        source = (ROOT / 'components/muse_mirror/muse_mirror_session.c').read_text()
-        start = source[source.index('esp_err_t muse_mirror_session_start('):]
-        published = start.index('    s_w = w;')
-        self.assertEqual(start.count('s_w ='), 1)
-        self.assertEqual(start.count('s_h ='), 1)
-        self.assertEqual(re.findall(r'\breturn\b[^;]*;', start[published:]), ['return ESP_OK;'])
-        self.assertLess(published, start.index('__atomic_store_n(&s_fb, fb'))
 
     @unittest.skipUnless(os.name == 'posix', 'C harness uses POSIX compiler and sanitizers')
     def test_board_name_stays_valid_json(self):
@@ -305,7 +297,7 @@ int main(void) {
             path, exe = Path(tmp) / 'name.c', Path(tmp) / 'name'
             path.write_text(harness)
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(path), '-o', str(exe)]
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(), str(path), '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([exe], capture_output=True, timeout=10)

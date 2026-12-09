@@ -157,14 +157,16 @@ static bool key_is(const uint8_t *k, size_t kn, const char *name)
     return kn == strlen(name) && !memcmp(k, name, kn);
 }
 
-/* An upload's body: off, len, sha and data (the rest skipped). */
+/* An upload's body: off, len, sha and data (the rest skipped). False for one the core refuses too (smp/mg_smp.c
+ * parse_req): off or len not an unsigned integer, sha or data not a byte string, any of them twice, or a chunked
+ * string anywhere. */
 static bool read_upload(const uint8_t *body, size_t n, muse_update_req_t *r, const uint8_t **data, bool *has_off,
                         bool *has_len, bool *has_data, bool *sha_bad)
 {
     cbor_t c = { body, n, 0 };
     uint8_t major;
     uint64_t arg;
-    bool indef;
+    bool indef, has_sha = false;
     if (!head(&c, &major, &arg, &indef) || major != 5) {
         return false;
     }
@@ -188,25 +190,28 @@ static bool read_upload(const uint8_t *body, size_t n, muse_update_req_t *r, con
         if (!head(&c, &vm, &v, &vi)) {
             return false;
         }
-        if ((key_is(key, kl, "off") || key_is(key, kl, "len")) && vm == 0) {
-            if (v > UINT32_MAX) {
+        bool is_off = key_is(key, kl, "off"), is_len = key_is(key, kl, "len");
+        bool is_sha = key_is(key, kl, "sha"), is_data = key_is(key, kl, "data");
+        if (is_off || is_len) {
+            bool *seen = is_off ? has_off : has_len;
+            if (vm != 0 || *seen || v > UINT32_MAX) {
                 return false;
             }
-            if (key_is(key, kl, "off")) {
+            *seen = true;
+            if (is_off) {
                 r->off = (uint32_t)v;
-                *has_off = true;
             } else {
                 r->id.len = (uint32_t)v;
-                *has_len = true;
             }
-        } else if ((key_is(key, kl, "sha") || key_is(key, kl, "data")) && vm == 2 && !vi) {
-            if (v > c.n - c.i) {
+        } else if (is_sha || is_data) {
+            bool *seen = is_sha ? &has_sha : has_data;
+            if (vm != 2 || vi || *seen || v > c.n - c.i) {
                 return false;
             }
-            if (key_is(key, kl, "data")) {
+            *seen = true;
+            if (is_data) {
                 *data = c.b + c.i;
                 r->n = (uint32_t)v;
-                *has_data = true;
             } else if (v == 32) {
                 memcpy(r->id.sha, c.b + c.i, 32);
                 r->id.has_sha = true;
@@ -353,9 +358,11 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
      * chunked string's chunks, 4 an array, 5 a map, 6 a tag; 0: the body itself, one item). */
     uint64_t left[MG_SMP_FRONT_MAX_DEPTH + 1];
     uint8_t kind[MG_SMP_FRONT_MAX_DEPTH + 1];
+    bool odd[MG_SMP_FRONT_MAX_DEPTH + 1];   /* an indefinite map holds a key without its value */
     int level = 0;
     left[0] = 1;
     kind[0] = 0;
+    odd[0] = false;
     /* Fails closed: anything it can't walk to the end is refused, so no decoder ever reads it (a length the 32-bit
      * target would truncate, #527's zcbor finding, included). */
     while (level > 0 || left[0] > 0) {
@@ -363,6 +370,9 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
             return false;   /* truncated: an item missing */
         }
         if (left[level] == UINT64_MAX && is_break(&c)) {
+            if (odd[level]) {
+                return false;   /* a map's break between a key and its value (the core refuses it too) */
+            }
             c.i++;
             level--;   /* the container ended (its own item was counted at its head) */
         } else {
@@ -383,6 +393,8 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
             }
             if (left[level] != UINT64_MAX) {
                 left[level]--;
+            } else if (kind[level] == 5) {
+                odd[level] = !odd[level];
             }
             if ((major == 2 || major == 3) && !indef) {
                 if (arg > c.n - c.i) {
@@ -400,6 +412,7 @@ bool mg_smp_front_depth_ok(const uint8_t *req, size_t n)
                 level++;
                 left[level] = items;
                 kind[level] = major;
+                odd[level] = false;
             }
         }
         while (level > 0 && left[level] == 0) {

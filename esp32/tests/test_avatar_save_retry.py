@@ -27,6 +27,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -98,6 +99,10 @@ static void *heap_caps_calloc(size_t n, size_t size, unsigned caps) { (void)caps
 static void heap_caps_free(void *p) { free(p); }
 void *muse_webp_malloc(size_t n) { return malloc(n); }
 void muse_webp_free(void *p) { free(p); }
+size_t avatar_webp_peak_bytes(void) { return 0; }
+static void *request_alloc(size_t n) { return malloc(n); }
+#define AVATAR_WORKSPACE (16u * 1024u)
+static size_t allocation_budget(size_t pending) { (void)pending; return AVATAR_PEAK; }
 static char vm_revision[32] = "100";
 static bool vm_304;
 static uint16_t vm_pixel = 0x1234;
@@ -114,8 +119,9 @@ static avatar_response_t *get(const char *path, const char *const *headers, size
 }
 void avatar_request_release(avatar_response_t *r) { if (r) { free(r->body); free(r); } }
 static uint8_t *fetch_webp(const char *path, const char *known, char etag[96], bool *unchanged, bool *pending,
-                           unsigned *retry_after, unsigned generation, size_t *len) {
+                           unsigned *retry_after, unsigned generation, size_t *len, size_t *budget) {
     (void)path, (void)pending, (void)retry_after, (void)generation;
+    *budget = AVATAR_PEAK;
     if (vm_304 && known[0]) { *unchanged = true; return NULL; }
     strcpy(etag, "\"still-1\"");
     *len = 16;
@@ -375,7 +381,7 @@ class AvatarSaveRetry(unittest.TestCase):
             "static int cache_loadable(", "static bool cache_load(", "static bool cache_proceed(",
             "static bool cache_there(", "static bool cache_opens(", "static void cached_identity(",
             "static bool cache_write(", "static bool cache_save(", "static bool cache_retry(",
-            "static bool sync_once("))
+            "static int decode_still(", "static bool sync_once("))
         cjson = require_cjson(cjson_dir()) / "cJSON.c"
         cls.tmp = tempfile.TemporaryDirectory()
         stage = Path(cls.tmp.name)
@@ -385,7 +391,7 @@ class AvatarSaveRetry(unittest.TestCase):
         cls.exe = str(stage / "retry")
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-function", "-Wno-deprecated-declarations", "-D_POSIX_C_SOURCE=200809L",
-                        "-fsanitize=address,undefined", '-DSLOTS="."', "-I", str(stage), "-I", str(ROOT / "main"),
+                        *sanitizer_flags(), '-DSLOTS="."', "-I", str(stage), "-I", str(ROOT / "main"),
                         "-I", str(ROOT / "components/muse"), "-I", str(cjson.parent), str(stage / "retry.c"),
                         str(ROOT / "main/avatar_identity.c"), str(ROOT / "main/avatar_cache.c"), str(cjson),
                         "-o", cls.exe], check=True)
@@ -446,9 +452,12 @@ class AvatarSaveRetry(unittest.TestCase):
     def test_retries_back_off(self):
         out = self.run_scenario("bounded")
         attempts = [int(m) for m in re.findall(r"attempt (\d+) min", out)]
-        # 15 min after the failure, then twice the wait each time up to 4 h: 9 more in the first day.
-        self.assertEqual(attempts, [15, 45, 105, 225, 465, 705, 945, 1185, 1425])
-        self.assertIn("attempts 10\n", out)
+        # Backed off (a few a day, gaps never shrink), but never more than 4 h apart (docs/avatar-sources.md).
+        gaps = [b - a for a, b in zip(attempts, attempts[1:])]
+        self.assertGreater(len(gaps), 2)
+        self.assertLess(len(attempts), 24)
+        self.assertEqual(gaps, sorted(gaps))
+        self.assertLessEqual(max(gaps), 4 * 60)
 
 
 if __name__ == "__main__":

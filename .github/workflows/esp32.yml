@@ -15,6 +15,7 @@
 name: ESP32 firmware
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -94,8 +95,8 @@ jobs:
             . "$IDF_PATH/export.sh" > /dev/null
             # Fetch cJSON from managed_components/ for discovery and pairing.
             idf.py -B build-host-tests -DSDKCONFIG=build-host-tests/sdkconfig reconfigure
-            # The mirror tests decode its messages with numpy (tools/muse/requirements-mirror.txt).
-            python -m pip install -q "numpy>=1.26"
+            # Mirror messages use numpy; pixel-avatar tests use the shared Pillow compiler.
+            python -m pip install -q "numpy>=1.26" -r ../avatar_pixel/requirements.txt
             # Registry components for the wake word runner tests (ExecuTorch,
             # esp-nn, the microfrontend). No apostrophes in this command: the
             # action wraps it in single quotes.
@@ -446,6 +447,41 @@ jobs:
           - board: olighker-esp32-aio-01-epd420-4c-muse
             target: esp32
             overlays: ";devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse"
+          # Opt-in data-only pixels, white matting and shared software H.264.
+          # Keep these profiles off the web flasher and append to preserve group caches.
+          - board: muse-waveshare-p4-lcd35-avatars
+            target: esp32p4
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd35;devices/sdkconfig.muse-avatar-rendering"
+          - board: muse-waveshare-s3-175c-avatars
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c;devices/sdkconfig.muse-avatar-rendering"
+          - board: muse-waveshare-s3-206-avatars
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-206;devices/sdkconfig.muse-avatar-rendering"
+          - board: muse-wxm-wg1200
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-wxm-wg1200"
+          - board: muse-opengnd-sku01
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-opengnd-sku01"
+          - board: muse-m5stack-stackchan
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stackchan"
+          - board: muse-seeed-wio-tracker-l2
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2"
+          - board: muse-esp-vocat-1-2
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-esp-vocat-1-2"
+          - board: muse-esp-vocat-1-2-apps
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-esp-vocat-1-2;devices/sdkconfig.muse-apps"
+          - board: muse-waveshare-s3-rlcd42
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-rlcd42"
+          - board: muse-lilygo-t-embed-cc1101
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
@@ -478,10 +514,10 @@ jobs:
       # ESP-IDF's -fmacro-prefix-map would no longer apply to __FILE__. The
       # runner's paths are fixed, so the cache hits anyway.
       CCACHE_DIR: /home/runner/.ccache
-      # Each push to main saves 26 of these (about 150 MB each) and one
+      # Each run on main saves 26 of these (about 150 MB each) and one
       # ESP-IDF install (about 2 GB). Over the repository's cache limit GitHub
       # evicts the least recently used entries first; every build job restores
-      # the ESP-IDF install, so older pushes' ccache entries go before it.
+      # the ESP-IDF install, so older runs' ccache entries go before it.
       CCACHE_MAXSIZE: 250M
       BUILD_TIMEOUT_S: "900"
     steps:
@@ -519,10 +555,10 @@ jobs:
           TARGETS: ${{ needs.plan.outputs.targets }}
         run: ../.github/esp32/setup_idf.sh "$IDF_VERSION" "$IDF_COMMIT" "$TARGETS"
 
-      # Only pushes to main save the install, as with ccache below, and only
-      # one group's job (they all install the same).
+      # Only runs on main (a push or a dispatch) save the install, as with
+      # ccache below, and only one group's job (they all install the same).
       - name: Save ESP-IDF
-        if: github.event_name == 'push' && matrix.group == 'g01' && steps.idf.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.group == 'g01' && steps.idf.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -530,11 +566,12 @@ jobs:
             /home/runner/.espressif
           key: ${{ steps.keys.outputs.idf }}
 
-      # Pull requests start from main's objects. A push to main builds from
-      # scratch, so the firmware main publishes never reuses an earlier build's
-      # objects; it saves them for the pull requests after it.
+      # Pull requests start from main's objects. A run on main (a push or a
+      # dispatch) builds from scratch, so the firmware main publishes never
+      # reuses an earlier build's objects; it saves them for the pull requests
+      # after it.
       - name: Restore ccache
-        if: github.event_name != 'push'
+        if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /home/runner/.ccache
@@ -551,7 +588,7 @@ jobs:
           ../.github/esp32/build_group.sh
 
       - name: Save ccache
-        if: always() && github.event_name == 'push'
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /home/runner/.ccache
@@ -567,7 +604,7 @@ jobs:
 
   # The web flasher: a page on GitHub Pages that flashes the boards in
   # web-flasher/boards.json from Chrome or Edge over Web Serial (ESP Web Tools).
-  # PRs assemble it to check it; pushes to main deploy it.
+  # PRs assemble it to check it; runs on main (a push or a dispatch) deploy it.
   web-flasher:
     name: Assemble web flasher
     needs: build
@@ -603,7 +640,7 @@ jobs:
   deploy-web-flasher:
     name: Deploy web flasher
     needs: web-flasher
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

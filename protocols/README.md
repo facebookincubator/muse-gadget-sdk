@@ -26,6 +26,7 @@ place.
 |---|---|
 | [`mgcommands.h`](mgcommands.h) | The musegadgets BLE protocol: advertising, the GATT service (Control and Data), the required standard services (Battery, Device Information, Nordic UART), commands, push-to-talk, audio formats and playback, video, UI and still image streams, UI input, the token proof, recovery mode, the device session (the gadget's own VM session through the phone), the clock, haptics, link modes, offline clips and the legacy skills. |
 | [`UI.md`](UI.md) | UI streaming: a phone's screen or a web page on a gadget at the panel's own size, frames only on change with progressive refinement, the square-to-disc warp, and the gadget's touch back (touch events and HID over GATT). |
+| [`PIXEL_AVATAR.md`](PIXEL_AVATAR.md) | The pixel avatar pack (MSPIX01): its binary layout and bounds, the compiler's inputs and outputs, and how a gadget binds, installs and restores a pack. |
 | [`VIDEO.md`](VIDEO.md) | Video from a phone to a gadget's display: the frame format both transports share, the Wi-Fi protocol, the encoder settings (round-display mask, intra refresh, prebuilt clips), the decoder's optimizations, measured numbers, and video over this protocol (mg_command_stream_video). |
 | [`test-vectors/mg-token-proof-v1.json`](test-vectors/mg-token-proof-v1.json) | Token proof vectors, from [`test-vectors/mg_token_proof_ref.py`](test-vectors/mg_token_proof_ref.py) (Python standard library only; run it to check the file). |
 | [`test-vectors/mg-session-v1.json`](test-vectors/mg-session-v1.json) | Device session exchanges byte for byte, from [`test-vectors/mg_session_ref.py`](test-vectors/mg_session_ref.py), a reference device in Python. |
@@ -61,18 +62,68 @@ Gadgets add:
   this change sends. `mgcommands: 1` says the device also serves the
   musegadgets service. ESP32 BLE-only builds and the Zephyr gadget send
   `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets `wifi: "optional"`;
-  other firmware omits both.
+  other firmware omits both. ESP32 firmware with Wi-Fi also lists, in
+  `wifi_auth`, the kinds `provision_v2`'s `auth` takes (below); firmware
+  without the list ignores `auth`.
 - **`provision_v2`** still needs `access_token`, `refresh_token` and
   `token_type: "device"`. `ssid` and `password`:
-  - `required`: required, as before.
+  - `required`: required, as before. `password` may be the empty string:
+    with a nonempty `ssid`, that joins an open network.
   - `optional`: both absent or empty makes the provisioning **token-only**;
-    a nonempty `ssid` runs the Wi-Fi flow as before.
+    a nonempty `ssid` runs the Wi-Fi flow as before (with an empty
+    `password`, on an open network).
   - `none`: must be absent or empty, else the device answers
     `error_wifi_unsupported` and stores nothing.
+
+  An optional `auth` names the network's kind: `"open"`, `"owe"` (Enhanced
+  Open), `"psk"` (WPA2-Personal or better) or `"sae"` (WPA3-Personal only:
+  the device joins it with WPA3 and protected management frames, never a
+  WPA2 access point). The device saves it with the network. `"open"` and
+  `"owe"` take an empty `password`, `"psk"` and `"sae"` a nonempty one; a
+  mismatch, or a name the firmware doesn't know, answers `wifi_failed`
+  (`unsupported_security`). Absent or `null`, a `password` means a secured
+  network, and an empty one joins only a network the device's own scan shows
+  open or OWE: no access point under that name asks for a password, in a
+  scan for that name (or, when none answers it, in the scan the app listed),
+  and the device hasn't saved it as secured. Otherwise the device answers
+  `wifi_failed` (`unsupported_security`, or `not_found` when no scan heard
+  the name), as for a failed join: the app can send another network. A
+  missing or unreadable saved password never makes a network open. In
+  `wifi_scan_result`, `secure` says whether the network asks for a password
+  (false for an OWE network). A password with no kind keeps a network saved
+  as `"sae"` WPA3.
+
+  A setup that fails puts the device's saved networks back as they were.
+  Where the setup checks the VM before it commits (boards without the full
+  UI), a network over which Muse doesn't answer at all (a captive portal's)
+  fails it as `wifi_failed` with reason `muse_unreachable`, and the network
+  isn't kept. Where it can't (full-UI boards restart to reach Muse; a gadget
+  set up again), the new network is on trial: kept once Muse answers over it,
+  else, after 2 minutes on it without an answer, the networks saved before
+  come back (until the device is on it, nothing is decided). A gadget's
+  re-setup a power cut stops puts them back at the next boot, with its old
+  setup. A first setup has none to go back to, so it keeps its network.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,
   and a re-setup (below) ignores `ota_url` whatever its Wi-Fi.
+- **`wifi_failed`** may say why. The encrypted status gains an optional
+  `reason` (`{"type":"status","status":"wifi_failed","reason":"wrong_password"}`),
+  as far as the Wi-Fi driver told the firmware:
+  - `not_found`: no network with that name in range.
+  - `wrong_password`: the network refused the password. A very weak signal
+    can end the same way, so word it as likely.
+  - `unsupported_security`: the network is there, but not with security
+    this join can use (no password sent for a secured network, a password
+    for an open one, or a mode the chip doesn't speak).
+  - `no_ip`: joined, but no address in time.
+  - `timeout`: nothing heard back in time.
+  - `muse_unreachable`: joined, but Muse didn't answer over the network (a
+    captive portal, a network without internet).
+
+  It is absent when the firmware can't tell, and on firmware before this
+  change; an app treats an absent or unknown `reason` as a plain
+  `wifi_failed`. The session may try again either way (Gadget setup v2).
 - **Token-only provisioning** stores, in one commit, the token pair, the
   token proof key K (mgcommands.h, Token proof), the setup-complete marker and
   a marker that Wi-Fi was skipped, so boot recovery keeps a setup without
@@ -93,6 +144,29 @@ token proof on every musegadgets connection. Apps key K by the BLE
 peripheral they ran Link setup with, so gadget firmware must advertise Link
 setup and the musegadgets service from the same identity address (ESP32
 uses one public-address advertiser that takes turns between the two UUIDs).
+
+### Which VM a set-up device connects to
+
+`provision_v2` may carry `preferred_vm_id`: the `vm_id` of the VM the Muse
+app was connected to during setup, 1 to 64 printable ASCII bytes with no
+spaces. A device that reaches its VM itself (any `wifi` but `"none"`) saves
+it with the endpoints, and each time it connects picks, first match wins:
+
+1. the VM its device key is bound to, when setup sent one, and nothing else;
+2. the VM `device.set_vm` picked;
+3. `preferred_vm_id`, while `fetch_vms` lists it;
+4. the account's default VM (`default: true`), else the first listed.
+
+A value that isn't a VM id is ignored, never refused, and a VM that a reset
+replaced is passed over for the default rather than retried. A setup without
+the field erases the one an earlier setup saved; `device.reset_vm` and
+unpairing erase it too. Firmware and clients that predate it ignore it, as
+they ignore any field they don't know. It is not `vm_id`, which belongs to
+the device key and must come with `device_key`, `device_key_id` and
+`vm_kind`: sent alone, `vm_id` makes a device-key build refuse the setup with
+`error_invalid_device_key`. The ESP32 firmware follows all four rules
+(`main/vm_connect.h`, `vm_select_unbound()`). The Linux client has no device
+key or `device.set_vm`, so only 3 and 4 apply there (`service.select_vm()`).
 
 ### Gadget setup v2
 
@@ -132,7 +206,9 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   every ESP32 build, the Home Link builds without BLE gadget audio, the
   Wi-Fi-only builds and the C5 DevKitC-1 build included. Only firmware Muse
   ships for its own Home Link products (none of this SDK's boards: no
-  capability bit 1, not a `MuseGadget-*` device) registers `"link"`. A set-up device keeps its node id (Node ids,
+  capability bit 1, not a `MuseGadget-*` device) registers `"link"`; built on
+  this SDK, it names that family with `MUSE_DEVICE_FAMILY` (ESP32
+  `docs/product-integration.md`), which no build of the SDK itself sets. A set-up device keeps its node id (Node ids,
   below). `model_id` is the board's own lowercase id on every build (ESP32
   `CONFIG_MUSE_DEVICE_MODEL_ID` from the board's overlay; `DEVICE.md`). A
   catalog product code appears only in the advertised name, never as the

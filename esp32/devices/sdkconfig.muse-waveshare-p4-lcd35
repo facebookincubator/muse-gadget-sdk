@@ -31,7 +31,10 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=n
 CONFIG_HOMEHUB_BUTTON_GPIO=35
-CONFIG_LV_COLOR_DEPTH=16
+CONFIG_LV_COLOR_FORMAT_RGB565=y
+# esp_lvgl_adapter's PPA (2D accelerator) path falls back to LVGL's RGB888
+# blenders, which sdkconfig.muse leaves out.
+CONFIG_LV_DRAW_SW_SUPPORT_RGB888=y
 # Wi-Fi and BLE run on the C6 through ESP-Hosted 2.12 over 4-bit SDIO (slot 1,
 # GPIO14-19); GPIO54 drives the C6's CHIP_PU.
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y

@@ -19,6 +19,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+#if defined(__has_include) && __has_include("sdkconfig.h")
+#include "sdkconfig.h"   /* the board picks MUSE_CAPTION_MAX; host tests build without one */
+#endif
 
 /*
  * Shared state between the voice pipeline (writer) and the UI (reader).
@@ -75,8 +80,16 @@ float muse_state_level(void);
 void muse_state_set_progress(float progress);
 float muse_state_progress(void);
 
-/* Room for a page of reply text; longer captions are cut short. */
+/* Room for a page of reply text; longer captions are cut short. A static
+ * that holds one takes MUSE_CAPTION_BSS. */
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#include "esp_attr.h"
+#define MUSE_CAPTION_MAX 1600               /* its 480 px screen reads replies in a small font */
+#define MUSE_CAPTION_BSS EXT_RAM_BSS_ATTR   /* and pages that size stay out of internal RAM */
+#else
 #define MUSE_CAPTION_MAX 400
+#define MUSE_CAPTION_BSS
+#endif
 
 void muse_state_set_caption(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* Copies the caption if it changed since *version; returns true on change. */
@@ -89,6 +102,44 @@ bool muse_state_caption(char *out, size_t out_len, uint32_t *version);
 void muse_state_set_hint(const char *text);
 /* Whether the caption is a hint that hasn't expired yet. */
 bool muse_state_hint_pending(void);
+
+/*
+ * What Muse itself is doing, from the chat stream's agent.status: the face
+ * shows it in place of Ready while no turn is running, so a request from the
+ * phone or a scheduled task shows on the gadget too.
+ */
+typedef enum {
+    MUSE_PRESENCE_UNKNOWN,      /* not connected, or no status yet: Ready */
+    MUSE_PRESENCE_IDLE,         /* online: Ready */
+    MUSE_PRESENCE_BUSY,         /* responding, working, making something, ... */
+    MUSE_PRESENCE_APPROVAL,     /* an action waits for the owner's OK */
+    MUSE_PRESENCE_NO_CREDITS,
+} muse_presence_t;
+
+/* The server's label, already in the owner's language, kept to whole
+ * characters ("Searching weather"; "" when it sent none). */
+#define MUSE_PRESENCE_TEXT_MAX 64
+
+/* An agent.status activity_code. Codes the firmware doesn't know are busy, as
+ * the API asks; no code at all is unknown. */
+static inline muse_presence_t muse_presence_from_code(const char *code)
+{
+    if (!code || !code[0]) return MUSE_PRESENCE_UNKNOWN;
+    if (!strcmp(code, "online") || !strcmp(code, "idle")) return MUSE_PRESENCE_IDLE;
+    if (!strcmp(code, "needs_approval")) return MUSE_PRESENCE_APPROVAL;
+    if (!strcmp(code, "out_of_credits")) return MUSE_PRESENCE_NO_CREDITS;
+    return MUSE_PRESENCE_BUSY;
+}
+
+/* Sets Muse's status. An approval wakes the screen, once, on a face that
+ * shows the status: not again for a reconnect that finds one still pending. */
+void muse_state_set_presence(muse_presence_t presence, const char *text);
+/* Set by the UI: whether its face shows the status. A face that doesn't (the
+ * v1.0 home, the e-paper UI) never wakes for an approval it can't show. */
+void muse_state_show_presence(bool shown);
+/* Copies the status and its label if either changed since *version; returns
+ * true on change. */
+bool muse_state_presence(muse_presence_t *presence, char *text, size_t text_len, uint32_t *version);
 
 /* How much reply text the screen shows at once, set by the UI: lines of up to
  * `cols` characters. The replies are wrapped and paged to fit. A screen that

@@ -23,6 +23,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -90,18 +91,42 @@ typedef void (*muse_vdec_progress_t)(void *ctx, const muse_pic_t *pic, int rows)
  * padding. */
 muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h);
 /* True if the access unit may make the decoder reallocate its pictures (an
- * H.264 parameter set or IDR slice, with or without a start code before it;
- * a VP8 keyframe): pictures it handed out before may be freed by
- * muse_vdec_decode, so wait for their readers first. */
+ * H.264 parameter set or IDR slice, with or without a start code before it,
+ * or anything while it has no parameter sets active; a VP8 keyframe):
+ * pictures it handed out before may be freed by muse_vdec_decode, so wait for
+ * their readers first. */
 bool muse_vdec_may_realloc(const muse_vdec_t *d, const uint8_t *buf, uint32_t len);
 /* Optional H.264 reference-frame limit; no effect on VP8. Set before decode. */
 void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs);
+/* What H.264 sequence parameter sets ask a decoder from muse_vdec_open for. */
+typedef struct {
+    unsigned refs;   /* num_ref_frames */
+    size_t bytes;    /* all the decoder allocates, itself included: max(refs, 1) + 1 pictures (no output reordering) */
+} muse_vdec_needs_t;
+typedef enum {
+    MUSE_VDEC_SPS_NONE,     /* no sequence parameter set in it */
+    MUSE_VDEC_SPS_READ,     /* *out: the most any of them asks for */
+    MUSE_VDEC_SPS_UNREAD,   /* one it couldn't read (too long, damaged, no memory): its cost is unknown */
+} muse_vdec_sps_t;
+/* The sequence parameter sets in an access unit (start codes, or one NAL
+ * unit without one, as a bottom band may come), each read as tinyh264 reads
+ * it, without touching au. */
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
+/* What an H.264 decoder holds and may come to hold, each counted as
+ * muse_vdec_sps_needs counts a set. */
+typedef struct {
+    size_t held;   /* its pictures and macroblock entries as allocated now (0 mid-activation: never more) */
+    size_t most;   /* the most any set it has stored and may still activate asks for */
+    bool idle;     /* no parameter sets active: its next slice, IDR or not, may allocate (muse_vdec_may_realloc) */
+} muse_vdec_mem_t;
+muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d);
 void muse_vdec_close(muse_vdec_t *d);
 bool muse_vdec_has(uint8_t codec);
 /* Whether a w x h stream of codec has room to decode now (true on every board with PSRAM): a stream start
  * that doesn't fit is refused busy. */
 bool muse_vdec_fits(uint8_t codec, int w, int h);
-/* The stream asked for more memory than there is (its SPS, mid-stream): the caller ends it. */
+/* The last decode failed for memory (the pictures its sequence parameter set asks for): the caller ends the
+ * stream. */
 bool muse_vdec_no_memory(const muse_vdec_t *d);
 /* Takes the decoder's memory now for a cw x ch coded picture (the H.264 low-memory copy opens at the
  * stream's first SPS otherwise; a different SPS reopens it). False if there's no room. */

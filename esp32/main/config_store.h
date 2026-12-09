@@ -19,14 +19,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
+
+#include "device_key.h"
 
 // Persistent key/value config stored in NVS.
-// Setup keys: ssid, password, wifi_channel, wifi_others, wifi_hidden, wifi_proxy (see
+// Setup keys: ssid, password, wifi_auth, wifi_channel, wifi_others, wifi_hidden,
+// wifi_proxy and a Wi-Fi trial's wifi_trial, wifi_trial_f, wifi_trial_o (see
 // wifi_known.h), access_token, refresh_token, vm_url, username, api_url,
 // api_url_v2, noise_host, setup_complete, and on gadgets setup_wifi
 // ("skipped" after token-only setup) and mg_proof_k (the token proof key,
 // hex). Device-level keys are
 // preserved by config_clear_pairing(), config_unpair() and config_clear_setup().
+// Device key: dev_key and dev_key_id (standard base64), bound_vm_id and
+// bound_vm_kind (the kind name the app sent; device_key.h), always written
+// and cleared as a set.
 // auth_token is a legacy alias from early Link firmware and is only kept
 // long enough to migrate by minting a device token pair.
 // All getters return true on success and write a NUL-terminated string
@@ -39,13 +46,32 @@
 #define CONFIG_STORE_FACE_NS "mg_face"
 bool config_erase_face(void);
 
+// True for a key this store keeps in its namespace: the pairing and its re-provisioning journal, the setup marker, the
+// reset's intent, Wi-Fi and the device key. Each scope of an unpair or reset erases these in its own order; an owner
+// change's sweep of the namespace (owner_data_forget_late()) leaves them, and erases every other key there.
+bool config_store_owns(const char *key);
+
 typedef enum {
     CONFIG_KEY_LOOKUP_ERROR = -1,
     CONFIG_KEY_NOT_FOUND = 0,
     CONFIG_KEY_FOUND = 1,
 } config_key_lookup_t;
 
+typedef enum {
+    // No device key: the device is unkeyed and may use any VM.
+    CONFIG_DEVICE_KEY_ABSENT = 0,
+    // All four keys present and well formed.
+    CONFIG_DEVICE_KEY_PRESENT,
+    // Partly present, malformed, or unreadable. Callers treat the device as
+    // keyed with no usable binding: connect nowhere, never fall back to the
+    // keyless path.
+    CONFIG_DEVICE_KEY_UNUSABLE,
+} config_device_key_state_t;
+
 void config_store_init(void);
+
+// True when config_store_init() brought NVS up with encryption.
+bool config_store_encrypted(void);
 
 bool config_get_str(const char *key, char *out, size_t buf_size);
 bool config_set_str(const char *key, const char *value);
@@ -82,26 +108,89 @@ bool config_get_proof_key_hex(char *out, size_t size);
 
 // Pairing convenience: removes tokens (and the token proof key), vm_url,
 // username, account-specific endpoint overrides.
-// WiFi credentials and any device-level keys are preserved.
+// WiFi credentials, the device key and its VM binding, and any device-level
+// keys are preserved: a refused refresh token is an unauthenticated server
+// signal and must not erase the device key.
 bool config_clear_pairing(void);
 
+/* NVS too full for an owner reset's records (its intent here, the owner data
+ * wipe's marks): erases the last owner's entries a set-up gadget can do
+ * without, so boot still sees it set up if power is cut meanwhile: the avatar
+ * face, the account name, the SDK hint, avatar sync's VM, the refresh token
+ * and, for a factory reset (forget_wifi), every Wi-Fi entry but the network's
+ * name. false: one wouldn't erase, or a writer is mid-write. */
+bool config_make_room_for_reset(bool forget_wifi);
+
 // Unpair: config_clear_pairing() plus the setup-complete marker, so the device
-// can pair again. WiFi credentials are preserved. Returns true only after
-// every key is durably erased and a readback reports it absent.
+// can pair again. WiFi credentials and the device key are preserved. This is
+// housekeeping/unauthenticated rejection, NOT an owner reset. Returns true only
+// after every key is durably erased and a readback reports it absent.
 bool config_unpair(void);
 
+// Owner-authorized unpair: persist the reset intent, remove and verify ALL
+// credentials, then the binding, then the intent. WiFi stays. A failed reset
+// refuses config writes, binding replacement, and keyless fallback until resumed.
+// Callers serialize resets/credential writes with their operation gate/auth lock.
+bool config_unpair_owner(void);
+
+// Resume an interrupted owner reset with its original scope. Call immediately
+// after config_store_init(), before WiFi, identity or any credential consumer.
+// Boot only: runtime callers must not reopen writes with this function.
+// False means pending/unreadable reset state: do not start networking/provisioning;
+// retry later. A fresh NVS namespace or absent marker succeeds without writes.
+bool config_resume_owner_reset(void);
+
 // Full local setup reset: removes WiFi, tokens, the token proof key, vm_url,
-// username, endpoint overrides, and the setup-complete and Wi-Fi-skipped
-// markers. Returns true
-// only after every credential is durably erased and a readback reports it absent.
-// Device-level keys are preserved.
+// username, endpoint overrides, the setup-complete and Wi-Fi-skipped markers,
+// and the device key with its VM binding. Uses the same durable, resumable
+// owner-reset protocol as config_unpair_owner(), with the forget-WiFi scope.
+// Returns true only after every credential is durably erased and read back
+// absent. Device-level keys (identity, time floor, settings) are preserved.
+// Reboot after success: writes stay frozen until boot resumes, preventing
+// queued WiFi saves from undoing it. An in-flight config writer makes reset
+// return false with intent retained; retry once that writer finishes, or let
+// the next boot finish the reset.
 bool config_clear_setup(void);
+// A setup boot found unfinished (a gadget's token-only setup cut short, or
+// one with no token proof key): erases what config_clear_setup() does but
+// the device key and its binding, which the next pairing replaces. Not an
+// owner reset: no durable intent, and writes go on without a reboot.
+bool config_clear_unfinished_setup(void);
+
+// Device key. config_set_device_key() writes all four keys, or clears them
+// all and returns false. The getters decode and validate what NVS holds and
+// return false with the output zeroed on any failure; callers wipe the key
+// after use. While a re-provisioning journal is open they read the committed
+// setup's binding, the one kept aside (as config_get_token_pair() does).
+bool config_set_device_key(const device_key_binding_t *binding);
+config_device_key_state_t config_device_key_state(void);
+bool config_get_device_key(uint8_t out[DEVICE_KEY_BYTES]);
+bool config_get_device_key_id(uint8_t out[DEVICE_KEY_ID_BYTES]);
+// vm_id_cap must be at least DEVICE_KEY_VM_ID_MAX + 1. kind may be NULL.
+// kind and kind_name (DEVICE_VM_KIND_NAME_MAX + 1 bytes) may be NULL.
+bool config_get_bound_vm(char *vm_id, size_t vm_id_cap, device_vm_kind_t *kind,
+                         char *kind_name);
+// Removes the device key and its binding, verified absent like the setup
+// clears.
+bool config_clear_device_key(void);
+// The binding as setup stored it (standard base64 for the key and its id, the
+// VM's id and kind as sent), for the gadget's device session to hand over:
+// PRESENT with all four filled, ABSENT with all empty, or UNUSABLE (partly
+// stored, malformed, unreadable, or a value that doesn't fit its buffer) with
+// all wiped. Journal-aware like the getters above.
+config_device_key_state_t config_get_device_key_text(char *key_b64, size_t key_cap,
+                                                     char *key_id_b64, size_t key_id_cap,
+                                                     char *vm_id, size_t vm_id_cap,
+                                                     char *vm_kind, size_t vm_kind_cap);
 
 bool config_is_provisioned(void);
 bool config_setup_complete(void);
 /* Set up, or its marker can't be read (any NVS error but "not found"): who
  * fails closed asks this, so an unreadable marker never reads as unset. */
 bool config_setup_complete_or_unreadable(void);
+/* Set up by Link setup, failing closed: its marker or a device token, or
+ * either of them there but unreadable. A namespace never written reads unset. */
+bool config_set_up_or_unreadable(void);
 bool config_mark_setup_complete(void);
 bool config_clear_setup_complete(void);
 // Token-only gadget setup records that it skipped Wi-Fi, so boot recovery

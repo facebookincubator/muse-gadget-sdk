@@ -117,6 +117,14 @@ size_t muse_apps_mem_budget(void);
  * runtime gives it back when the callback returns). Call it before touching
  * any LVGL object. */
 void muse_apps_ui_lock(void);
+/* App task, outside a callback: gives the lock back now. */
+void muse_apps_ui_unlock(void);
+/* Wakes the app task for its turn (muse_apps_lvgl_turn has work). */
+void muse_apps_wake(void);
+/* App task: calls one of the app's exports (a trampoline) for an LVGL
+ * callback, with a callback's instruction budget; false if it trapped (the app
+ * has stopped, where named in its exit). */
+bool muse_apps_call_cb(void *fn /* wasm_function_inst_t */, uint32_t argc, uint32_t *argv, const char *where);
 
 /* ---- Timers and frames (muse_apps.c) ---- */
 
@@ -127,6 +135,32 @@ void muse_apps_keep_awake(bool on);
 void muse_apps_exit(void);
 
 /* ---- Module hooks: the runtime calls them on the app task ---- */
+
+/* At start, beside the gadget module: registers LVGL's own functions as the
+ * "lvgl" module (muse_apps_lvgl.c). False if WAMR wouldn't take them. */
+bool muse_apps_lvgl_register(void);
+/* The module loaded (its bytes are still there): which function table slots
+ * hold LVGL's functions (muse_apps_lvgl.c). */
+void muse_apps_lvgl_scan(const uint8_t *bytes, size_t len);
+/* The app instantiated, before _initialize and on_start. */
+struct WASMModuleInstanceCommon;     /* wasm_module_inst_t */
+void muse_apps_lvgl_start(struct WASMModuleInstanceCommon *inst);
+/* The app's turn: LVGL's callbacks waiting for it. False if one trapped. */
+bool muse_apps_lvgl_turn(void);
+/* lvgl.capabilities.json, as app.api serves it: the LVGL release, the
+ * functions served (name: WAMR signature), LVGL's public headers (path: the
+ * start of its SHA-256) and the app's side (files: name: text). Written to
+ * out up to cap bytes (NUL-ended when it fits); its length either way. */
+typedef struct {
+    const char *name, *text;
+} muse_apps_lvgl_file_t;
+size_t muse_apps_lvgl_doc(char *out, size_t cap, const muse_apps_lvgl_file_t *files, int n_files);
+/* The LVGL release the module serves, and how many functions. */
+const char *muse_apps_lvgl_version(void);
+int muse_apps_lvgl_count(void);
+/* Frees what muse_apps_lvgl.c holds for the app (muse_apps_ui_priv.h). */
+struct _lv_obj_t;
+void muse_apps_lvgl_release(struct _lv_obj_t *root);
 
 /* The app starts (its view is open, no callback has run yet). */
 void muse_apps_ui_start(void);
@@ -169,7 +203,7 @@ bool muse_apps_store_install_bytes(const muse_apps_origin_t *o, const char *id, 
 bool muse_apps_store_remove(const muse_apps_origin_t *o, const char *id);
 bool muse_apps_store_open(const muse_apps_origin_t *o, const char *id);
 /* The gadget was unpaired: every app goes, before anything else is installed. */
-void muse_apps_store_forget_all(void);
+bool muse_apps_store_forget_all(bool *no_room);
 
 /* The gadget's own files ("files" partition, muse_apps_flash.c): Muse's
  * files.put, files.list and files.remove, answered through muse_apps_reply.

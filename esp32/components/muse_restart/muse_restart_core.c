@@ -47,9 +47,14 @@ int muse_restart_fail_reason(const muse_restart_mark_t *m)
     return m->why == MUSE_RST_UNKNOWN ? MUSE_RST_SW : (int)m->why;
 }
 
+bool muse_restart_reason_ends_restart(int chip_reason)
+{
+    return chip_reason == MUSE_RST_SW || (MUSE_RESTART_WDT_ENDS_RESTART && chip_reason == MUSE_RST_WDT);
+}
+
 int muse_restart_effective_reason2(int chip_reason, bool marked, int fail_reason)
 {
-    if (!marked && fail_reason > 0 && (chip_reason == MUSE_RST_SW || chip_reason == MUSE_RST_WDT)) {
+    if (!marked && fail_reason > 0 && muse_restart_reason_ends_restart(chip_reason)) {
         return fail_reason;
     }
     return muse_restart_effective_reason(chip_reason, marked);
@@ -57,7 +62,7 @@ int muse_restart_effective_reason2(int chip_reason, bool marked, int fail_reason
 
 int muse_restart_effective_reason(int chip_reason, bool marked)
 {
-    if (marked && (chip_reason == MUSE_RST_SW || chip_reason == MUSE_RST_WDT)) {
+    if (marked && muse_restart_reason_ends_restart(chip_reason)) {
         return MUSE_RST_SW;
     }
     return chip_reason;
@@ -74,7 +79,7 @@ const char *muse_restart_reason_name(int reason)
 
 const char *muse_restart_why_name(muse_restart_why_t why)
 {
-    static const char *const names[] = { "?", "other", "console", "OTA", "setup", "SAFE off", "SAFE on" };
+    static const char *const names[] = { "?", "other", "console", "OTA", "setup", "SAFE off", "SAFE on", "link stall" };
     _Static_assert(sizeof(names) / sizeof(names[0]) == MUSE_RESTART_WHY_COUNT, "a name for every why");
     return why >= MUSE_RESTART_OTHER && why < MUSE_RESTART_WHY_COUNT ? names[why] : "?";
 }

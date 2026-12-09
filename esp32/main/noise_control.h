@@ -81,14 +81,27 @@ void noise_ctrl_set_node_id(const char *node_id);
 // tick at once.
 void noise_ctrl_set_power_save(bool on);
 
+// Copies the host the control session dials (the provisioned noise_host, or
+// the default). False when it does not fit `cap`.
+bool noise_ctrl_get_host(char *out, size_t cap);
+
+// Whether this build can bind to a VM that must attest: it has an attestation
+// verifier (noise_device_key_attestation.h) and its control session can
+// receive the largest msg2 (evidence included). Boards without PSRAM cannot.
+bool noise_ctrl_attestation_supported(void);
+
 bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
                         const char *network_ssid);
 
 void noise_ctrl_disconnect(void);
 
+// noise_ctrl_disconnect(), and the session's VM and token are forgotten too:
+// noise_ctrl_reconnect() then has nothing to start.
+void noise_ctrl_forget(void);
+
 // Starts the last session again, after noise_ctrl_disconnect(): the same VM
 // and token, with network_ssid as in noise_ctrl_connect(). False if there was
-// none or it couldn't start.
+// none, or it was forgotten, or it couldn't start.
 bool noise_ctrl_reconnect(const char *network_ssid);
 
 bool noise_ctrl_is_connected(void);

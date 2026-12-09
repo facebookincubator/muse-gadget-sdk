@@ -79,6 +79,7 @@ extern "C" {
 #include "muse_account_api.h"
 #include "muse_link.h"
 #include "muse_settings.h"
+#include "muse_state.h"
 #include "muse_wifi.h"
 }
 #include "muse_chat_priv.h"
@@ -94,7 +95,13 @@ extern "C" {
 #include "muse_resend.h"
 #endif
 
+#include "noise_device_key_attestation.h"
+#include "noise_device_key_auth.h"
+#include "noise_device_key_handshake.h"
+#include "noise_device_key_time.h"
+
 #include <xplat/noise/core/ClientSession.h>
+#include <xplat/noise/core/InitiatorHandshake.h>
 #include <xplat/noise/core/PsaCryptoBackend.h>
 #include <xplat/noise/core/ServiceCodec.h>
 
@@ -140,6 +147,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 
 #define PING_US (20 * 1000000LL)
 #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
+#define PROBE_IDLE_US (5 * 1000000LL)      /* a turn on a connection this quiet pings it first */
+#define PROBE_US (2 * 1000000LL)           /* ... and replaces it if nothing comes back this soon */
 #define IDLE_CLOSE_US (10 * 60 * 1000000LL)
 #define AUTO_RETRY_MIN_US (5 * 1000000LL)  /* connecting without a turn, after a failure */
 #define AUTO_RETRY_MAX_US (120 * 1000000LL)
@@ -168,7 +177,11 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 /* ---- Voice task <-> session task ---- */
 
 enum cmd_type_t : uint8_t {
-    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION,
+    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT,
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    CMD_UI_TEXT,
+#endif
+    CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION,
 #if CONFIG_MUSE_PHOTO_NOTES
     CMD_PHOTO,
 #endif
@@ -213,7 +226,24 @@ static conn_t s_conn;
 static bool s_connected;
 static muse_hatch_vm_t s_vm;       /* cached per-VM credentials */
 static bool s_vm_direct;           /* s_vm.vm_token is the device token itself */
-static char s_host[MUSE_HOST_MAX + 1];
+/* How to authenticate on s_vm: a keyed device's VM gets the device-key
+ * handshake (the same driver as the control session), never the keyless
+ * one. Holds the device key while s_vm is cached; forget_vm() wipes it. */
+static muse_device_auth_t s_vm_auth;
+static uint16_t s_close_code;      /* code of the last WebSocket close frame */
+/* Constant false without device-key auth (main's Kconfig), so such a build
+ * links no device-key handshake. */
+static bool vm_keyed(void)
+{
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    return s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED;
+#else
+    return false;
+#endif
+}
+/* Where s_vm's credential may go: the provisioned server for device credentials,
+ * the Muse setting only for a token entered in Muse. Set with s_vm. */
+static char s_host[(MUSE_DEVICE_HOST_MAX > MUSE_HOST_MAX ? MUSE_DEVICE_HOST_MAX : MUSE_HOST_MAX) + 1];
 /* When to connect without a turn asking: once Wi-Fi is up, again with backoff
  * if that fails or the connection drops, not after an idle close. */
 static int64_t s_auto_next_us;
@@ -270,6 +300,10 @@ struct turn_t {
     uint32_t review;         /* this turn's identity for reply review (typed turns all have gen 0) */
 #endif
     bool text;               /* typed at the console: the reply goes there, unspoken */
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    bool ui_text;            /* also drive on-screen THINKING/SPEAKING captions */
+    int64_t pace_us;
+#endif
     bool end_requested, end_sent, chat_posted, acked;
     int64_t dict_id, chat_id;
     int64_t start_us, end_sent_us, chat_us, last_event_us, last_content_us;
@@ -345,6 +379,11 @@ enum mark_t : uint8_t { M_RELEASE, M_SENT, M_ACK, M_TEXT, M_DONE, M_TTS, M_MP3, 
 static const char *const MARK_NAMES[M_COUNT] = { "release", "sent", "ack", "text", "done", "tts", "mp3", "audio" };
 static int64_t s_marks[M_COUNT];
 static char s_reply_shown[EV_TEXT];   /* the pre-speech caption last sent */
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#define SENT_PAGE_S 8                 /* how long each page of a touchscreen turn's prompt stays up */
+static char *s_sent;                  /* "SENT: <prompt>" of a touchscreen turn, shown until the reply */
+static int s_sent_slot;               /* the SENT_PAGE_S period whose page is up, -1 before the first */
+#endif
 
 static void mark(mark_t m);
 static bool open_note(void);
@@ -429,13 +468,14 @@ static constexpr bool kNoNet = true;
 static constexpr bool kNoNet = false;
 #endif
 
-static bool write_all(esp_tls_t *tls, const void *buf, size_t len)
+/* Writes all of len by `by` (now_us() time; 0: IO_TIMEOUT_US from now, ordinary session traffic). */
+static bool write_all(esp_tls_t *tls, const void *buf, size_t len, int64_t by = 0)
 {
     if (kNoNet) {
         return false;
     }
     const uint8_t *p = static_cast<const uint8_t *>(buf);
-    int64_t deadline = now_us() + IO_TIMEOUT_US;
+    int64_t deadline = by ? by : now_us() + IO_TIMEOUT_US;
     while (len) {
         if (now_us() >= deadline) {
             return false;
@@ -454,13 +494,13 @@ static bool write_all(esp_tls_t *tls, const void *buf, size_t len)
     return true;
 }
 
-/* Reads exactly len bytes, waiting up to the I/O timeout. */
-static bool read_all(esp_tls_t *tls, uint8_t *buf, size_t len)
+/* Reads exactly len bytes by `by` (as write_all: 0 waits up to the I/O timeout). */
+static bool read_all(esp_tls_t *tls, uint8_t *buf, size_t len, int64_t by = 0)
 {
     if (kNoNet) {
         return false;
     }
-    int64_t deadline = now_us() + IO_TIMEOUT_US;
+    int64_t deadline = by ? by : now_us() + IO_TIMEOUT_US;
     while (len) {
         if (now_us() >= deadline) {
             return false;
@@ -519,26 +559,28 @@ static bool ws_send_binary(esp_tls_t *tls, const uint8_t *payload, size_t len)
     return true;
 }
 
-static bool ws_send_ping(esp_tls_t *tls)
+static bool ws_send_ping(esp_tls_t *tls, int64_t by = 0)
 {
     uint8_t frame[6] = { 0x89, 0x80 };
     uint32_t key = esp_random();
     memcpy(frame + 2, &key, 4);
-    return write_all(tls, frame, sizeof(frame));
+    return write_all(tls, frame, sizeof(frame), by);
 }
 
 /*
  * Reads one WebSocket frame. With `wait` false, returns -2 at once if nothing
  * is pending. Returns the payload length, -3 for a ping/pong (answered here),
- * 0 when the peer closed, -1 on error.
+ * 0 when the peer closed, NOISE_DEVICE_KEY_WS_RECV_CLOSED for a close frame (its code in
+ * s_close_code), -1 on error. Its reads and a pong's write end by `by`, as
+ * read_all's (0: the I/O timeout each).
  */
-static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
+static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait, int64_t by = 0)
 {
     if (kNoNet) {
         return -1;
     }
     uint8_t hdr[2];
-    int64_t deadline = now_us() + IO_TIMEOUT_US;
+    int64_t deadline = by ? by : now_us() + IO_TIMEOUT_US;
     for (;;) {
         ssize_t n = esp_tls_conn_read(tls, hdr, 1);
         if (n == 1) {
@@ -556,7 +598,7 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         }
         return n == 0 ? 0 : -1;
     }
-    if (!read_all(tls, hdr + 1, 1)) {
+    if (!read_all(tls, hdr + 1, 1, by)) {
         return -1;
     }
     uint8_t opcode = hdr[0] & 0x0f;
@@ -564,12 +606,12 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
     uint64_t plen = hdr[1] & 0x7f;
     uint8_t ext[8];
     if (plen == 126) {
-        if (!read_all(tls, ext, 2)) {
+        if (!read_all(tls, ext, 2, by)) {
             return -1;
         }
         plen = (ext[0] << 8) | ext[1];
     } else if (plen == 127) {
-        if (!read_all(tls, ext, 8)) {
+        if (!read_all(tls, ext, 8, by)) {
             return -1;
         }
         plen = 0;
@@ -578,7 +620,7 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         }
     }
     uint8_t mask[4] = { 0 };
-    if (masked && !read_all(tls, mask, 4)) {
+    if (masked && !read_all(tls, mask, 4, by)) {
         return -1;
     }
     if (plen > cap) {
@@ -591,7 +633,7 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         ESP_LOGE(TAG, "WS control frame too large: %llu", (unsigned long long)plen);
         return -1;
     }
-    if (!read_all(tls, buf, plen)) {
+    if (!read_all(tls, buf, plen, by)) {
         return -1;
     }
     if (masked) {
@@ -600,14 +642,15 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         }
     }
     if (opcode == 0x8) {
-        ESP_LOGW(TAG, "WS close frame");
-        return -1;
+        s_close_code = noise_device_key_ws_close_code(buf, plen);
+        ESP_LOGW(TAG, "WS close frame: code %u", (unsigned)s_close_code);
+        return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
     }
     if (opcode == 0x9) {
+        /* A pong cut short leaves half a frame on the connection: that fails it, as any failed write does. */
         uint8_t pong[6] = { 0x8A, (uint8_t)(0x80 | plen), 0, 0, 0, 0 };   /* mask key 0 */
-        write_all(tls, pong, sizeof(pong));
-        if (plen) {
-            write_all(tls, buf, plen);
+        if (!write_all(tls, pong, sizeof(pong), by) || (plen && !write_all(tls, buf, plen, by))) {
+            return -1;
         }
         return -3;
     }
@@ -744,13 +787,108 @@ static bool noise_handshake(conn_t *c)
     return c->session->isEstablished();
 }
 
+/* ---- Device-key handshake (shared with the control session) ---- */
+
+static bool device_ws_send(void *ctx, const uint8_t *data, size_t len)
+{
+    return ws_send_binary(static_cast<conn_t *>(ctx)->tls, data, len);
+}
+
+static int device_ws_recv(void *ctx, uint8_t *buf, size_t cap, uint16_t *close_code)
+{
+    ssize_t n = -3;
+    /* ws_recv() answers pings itself and reports them; keep waiting for msg2. */
+    for (int control = 0; n == -3 && control < 8; control++) {
+        n = ws_recv(static_cast<conn_t *>(ctx)->tls, buf, cap, true);
+    }
+    if (n > 0) {
+        return (int)n;
+    }
+    if (n == 0 || n == NOISE_DEVICE_KEY_WS_RECV_CLOSED) {
+        *close_code = n == 0 ? 0 : s_close_code;
+        return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
+    }
+    return NOISE_DEVICE_KEY_WS_RECV_FAILED;
+}
+
+static bool device_trusted_now(void *ctx, uint64_t *now_unix_s)
+{
+    (void)ctx;
+    return noise_device_key_time_trusted_now(now_unix_s) == NOISE_DEVICE_KEY_TIME_TRUSTED;
+}
+
+/* What the settings screen shows for a device-key failure (fits err[48]). */
+static const char *device_auth_error(noise_device_key_auth_result_t result)
+{
+    switch (result) {
+    case NOISE_DEVICE_KEY_AUTH_KEY_UNKNOWN:
+    case NOISE_DEVICE_KEY_AUTH_KEY_REVOKED:
+    case NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE:
+        return "Device needs pairing again";
+    case NOISE_DEVICE_KEY_AUTH_STORE_LOCKED:
+        return "VM locked: unlock it in the app";
+    case NOISE_DEVICE_KEY_AUTH_REJECTED:
+        return "VM refused this device";
+    case NOISE_DEVICE_KEY_AUTH_UNAVAILABLE:
+        return "VM device auth unavailable";
+    case NOISE_DEVICE_KEY_AUTH_VM_PROOF_MISMATCH:
+    case NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID:
+        return "VM failed the device-key check";
+    case NOISE_DEVICE_KEY_AUTH_ATTESTATION_FAILED:
+        return "VM attestation failed";
+    case NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED:
+        return "Waiting for network time";
+    case NOISE_DEVICE_KEY_AUTH_LOCAL_ERROR:
+        return "Device-side error, retrying";
+    default:
+        return "Noise handshake failed";
+    }
+}
+
+static noise_device_key_auth_result_t device_handshake(conn_t *c, noise_device_key_handshake_outcome_t *outcome)
+{
+    noise_device_key_io_t io = { c, device_ws_send, device_ws_recv };
+    noise_device_key_handshake_params_t params = {};
+    params.device_key = s_vm_auth.key;
+    params.key_id = s_vm_auth.key_id;
+#if CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION
+    params.require_attestation = false;
+    if (s_vm_auth.attested) {
+        ESP_LOGW(TAG, "dev build: SKIPPING attestation");
+    }
+#else
+    params.require_attestation = s_vm_auth.attested;
+#endif
+    params.trusted_now = device_trusted_now;
+#if NOISE_DEVICE_KEY_ATTESTATION
+    params.verify_attestation = noise_device_key_attestation_verify_on_worker;
+#endif
+    params.monotonic_us = now_us;
+    params.msg_buf = c->rx;
+    params.msg_buf_cap = SCRATCH;
+    params.max_msg2_payload = SCRATCH - InitiatorHandshake::kMinMessage2Size;
+    params.alloc = psram_alloc;
+    params.free = heap_caps_free;
+    noise_device_key_auth_result_t result = noise_device_key_handshake(*c->crypto, *c->session, io, params, outcome);
+    if (result == NOISE_DEVICE_KEY_AUTH_OK && outcome->authenticated_unix_s) {
+        noise_device_key_time_note_authenticated(outcome->authenticated_unix_s);
+    }
+    ESP_LOGI(TAG, "device-key handshake: %s (%s)", noise_device_key_auth_result_name(result),
+             outcome->detail ? outcome->detail : "");
+    return result;
+}
+
 static bool flush_outbound(conn_t *c)
 {
     while (c->session->HasOutboundWebSocketPayload()) {
         auto r = c->session->WriteNextOutboundWebSocketPayload(
             ByteSpan(c->ws, ClientSession::kMaxOutboundWebSocketPayloadSize));
-        if (!r.ok() || !ws_send_binary(c->tls, c->ws, r.size())) {
-            ESP_LOGE(TAG, "send failed");
+        if (!r.ok()) {
+            ESP_LOGE(TAG, "send prepare failed: %s", r.status().str());
+            return false;
+        }
+        if (!ws_send_binary(c->tls, c->ws, r.size())) {
+            ESP_LOGE(TAG, "send failed (%u bytes)", (unsigned)r.size());
             return false;
         }
     }
@@ -906,6 +1044,7 @@ static void disconnect(const char *why)
         shrink_line(&s);   /* not held while disconnected */
     }
     s_connected = false;
+    muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, nullptr);   /* not known again until the next subscribe */
 #if CONFIG_MUSE_REALTIME_VOICE
     muse_voice_call_disconnected();
 #endif
@@ -916,6 +1055,8 @@ static void forget_vm(void)
     free(s_vm.vm_token);
     s_vm = muse_hatch_vm_t{};
     s_vm_direct = false;
+    memset(&s_vm_auth, 0, sizeof(s_vm_auth));
+    s_host[0] = '\0';
 }
 
 /* Fills s_vm from the account API (or the token itself). */
@@ -927,13 +1068,27 @@ static bool resolve_vm(char *err, size_t err_cap)
     char want[MUSE_VM_MAX + 1];
     muse_settings_hatch_vm(want);
     if (!muse_settings_hatch_token_len()) {
-        /* No token of our own: use Link's Muse account. */
-        if (muse_link_hatch_vm(want, s_vm.vm_id, sizeof(s_vm.vm_id), s_vm.vm_name, sizeof(s_vm.vm_name),
-                               &s_vm.vm_token)) {
-            ESP_LOGI(TAG, "VM %s (%s) via Link", s_vm.vm_id, s_vm.vm_name);
+        /* No token of our own: use the device's Muse account and device key,
+         * when it has one, on the server the device was provisioned with. The
+         * Muse server setting never receives the device's bearer. */
+        bool found = muse_link_hatch_vm(want, s_vm.vm_id, sizeof(s_vm.vm_id), s_vm.vm_name,
+                                        sizeof(s_vm.vm_name), &s_vm.vm_token, s_host,
+                                        sizeof(s_host), &s_vm_auth);
+        if (found && !s_host[0]) {
+            found = false;
+        }
+        if (found && s_vm_auth.mode != MUSE_DEVICE_AUTH_UNUSABLE) {
+            ESP_LOGI(TAG, "VM %s (%s) via device account, %s", s_vm.vm_id, s_vm.vm_name,
+                     s_vm_auth.mode == MUSE_DEVICE_AUTH_KEYED ? "device key" : "keyless");
             return true;
         }
-        strlcpy(err, muse_link_hatch_linked() ? "Can't reach Muse's server" : "Not paired", err_cap);
+        bool unusable = s_vm_auth.mode == MUSE_DEVICE_AUTH_UNUSABLE;
+        forget_vm();
+        if (unusable) {
+            strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE), err_cap);
+        } else {
+            strlcpy(err, muse_link_hatch_linked() ? "Can't reach Muse's server" : "Not paired", err_cap);
+        }
         return false;
     }
     char *token = static_cast<char *>(malloc(MUSE_TOKEN_MAX + 1));
@@ -941,6 +1096,10 @@ static bool resolve_vm(char *err, size_t err_cap)
         strlcpy(err, "Out of memory", err_cap);
         return false;
     }
+    /* Muse's own token goes to Muse's own server setting. */
+    char host[MUSE_HOST_MAX + 1];
+    muse_settings_hatch_host(host);
+    strlcpy(s_host, host[0] ? host : "hatch.metaaivm.com", sizeof(s_host));
     muse_settings_hatch_token(token);
     int rc = muse_hatch_api_find_vm(token, want, &s_vm);
     if (rc == 0) {
@@ -1021,6 +1180,19 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     if (kNoNet) {
         return false;
     }
+#if !CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION
+    /* As the control session does: without trusted time the attestation
+     * check would fail anyway, so don't make the VM produce one. */
+    if (vm_keyed() && s_vm_auth.attested
+        && noise_device_key_time_trusted_now(nullptr) != NOISE_DEVICE_KEY_TIME_TRUSTED) {
+        strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED), err_cap);
+        return false;
+    }
+#endif
+    if (!s_host[0]) {
+        strlcpy(err, "No Muse server", err_cap);
+        return false;
+    }
     conn_t &c = s_conn;
     c.tls = esp_tls_init();
     if (!c.tls) {
@@ -1046,7 +1218,9 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
              cfg.client_session ? ", last session offered" : "");
     tls_resume_keep(c.tls);
 #endif
+    int64_t t_tls = now_us();
     int status = ws_upgrade(c.tls, s_vm.vm_id, s_vm.vm_token);
+    int64_t t_upgrade = now_us();
     *http_status = status;
     if (status != 101) {
         ESP_LOGW(TAG, "upgrade rejected: HTTP %d", status);
@@ -1071,10 +1245,21 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
         strlcpy(err, "Out of memory", err_cap);
         return false;
     }
-    if (!noise_handshake(&c)) {
+    if (vm_keyed()) {
+        noise_device_key_handshake_outcome_t outcome = {};
+        noise_device_key_auth_result_t result = device_handshake(&c, &outcome);
+        if (result != NOISE_DEVICE_KEY_AUTH_OK) {
+            strlcpy(err, device_auth_error(result), err_cap);
+            return false;
+        }
+    } else if (s_vm_auth.mode != MUSE_DEVICE_AUTH_KEYLESS) {
+        strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE), err_cap);
+        return false;
+    } else if (!noise_handshake(&c)) {
         strlcpy(err, "Noise handshake failed", err_cap);
         return false;
     }
+    int64_t t_noise = now_us();
     int fd = -1;
     if (esp_tls_get_conn_sockfd(c.tls, &fd) != ESP_OK || fd < 0) {
         strlcpy(err, "Socket error", err_cap);
@@ -1088,23 +1273,25 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
         strlcpy(err, "Subscribe failed", err_cap);
         return false;
     }
-    ESP_LOGI(TAG, "connected to VM %s in %d ms", s_vm.vm_id, (int)((now_us() - t0) / 1000));
+    ESP_LOGI(TAG, "connected to VM %s in %d ms (tls %d, upgrade %d, noise %d, subscribe %d)",
+             s_vm.vm_id, (int)((now_us() - t0) / 1000), (int)((t_tls - t0) / 1000),
+             (int)((t_upgrade - t_tls) / 1000), (int)((t_noise - t_upgrade) / 1000),
+             (int)((now_us() - t_noise) / 1000));
     return true;
 }
 
+/* Whether s_conn still answers; if not, it is dropped. Below poll_socket(). */
+static bool connection_answers(void);
+
 static bool ensure_connected(void)
 {
-    if (s_connected) {
+    if (s_connected && connection_answers()) {
         return true;
     }
     if (kNoNet || !muse_hatch_configured() || !muse_wifi_connected()) {
         return false;
     }
     muse_hatch_report(MUSE_HATCH_TESTING, "Connecting...");
-    muse_settings_hatch_host(s_host);
-    if (!s_host[0]) {
-        strlcpy(s_host, "hatch.metaaivm.com", sizeof(s_host));
-    }
     char err[48] = "";
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!resolve_vm(err, sizeof(err))) {
@@ -1203,6 +1390,13 @@ static void turn_fail(const char *why)
     if (s_turn.text) {
         muse_hatch_console("error", why, nullptr);
     }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_turn.ui_text) {
+        muse_state_set_progress(0);
+        muse_state_set_mode(MUSE_MODE_IDLE);
+        muse_state_set_caption("%s", why);
+    }
+#endif
     emit(MUSE_HATCH_EV_ERROR, why);
     turn_finish();
 }
@@ -1214,12 +1408,23 @@ static void turn_done(bool complete)
         muse_hatch_console("done", nullptr, "\"messages\":%d,\"complete\":%s", s_turn.nmsgs,
                            complete ? "true" : "false");
     }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_turn.ui_text) {
+        muse_state_set_progress(0);
+        muse_state_set_mode(MUSE_MODE_IDLE);
+        muse_state_set_caption("%s", "");
+    }
+#endif
     emit(MUSE_HATCH_EV_DONE, complete ? nullptr : "REPLY INCOMPLETE");
     turn_finish();
 }
 
 /* Ends any turn in progress and starts a fresh one. False if Hatch can't be reached. */
-static bool turn_start(uint32_t gen, bool text)
+static bool turn_start(uint32_t gen, bool text
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+                       , bool ui_text = false, const char *prompt_text = nullptr
+#endif
+)
 {
     if (s_turn.phase != P_IDLE) {
         if (s_turn.text) {
@@ -1240,11 +1445,40 @@ static bool turn_start(uint32_t gen, bool text)
     s_turn.review = muse_review_turn();
 #endif
     s_turn.text = text;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    s_turn.ui_text = ui_text;
+#endif
     s_turn.tts_msg = -1;
     memset(s_marks, 0, sizeof(s_marks));
     s_reply_shown[0] = '\0';
     s_turn.start_us = now_us();
     resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    free(s_sent);
+    s_sent = nullptr;
+    s_sent_slot = -1;
+    if (ui_text) {
+        if (prompt_text && prompt_text[0]) {
+            /* The whole prompt, however long: its pages take turns on screen. */
+            size_t n = strlen(prompt_text) + sizeof("SENT: ");
+            s_sent = static_cast<char *>(psram_alloc(n));
+            if (s_sent) {
+                snprintf(s_sent, n, "SENT: %s", prompt_text);
+            }
+        }
+        muse_state_set_asleep(false);
+        muse_state_poke();
+        muse_state_set_progress(0);
+        muse_state_set_mode(MUSE_MODE_THINKING);
+        char page[MUSE_CAPTION_MAX];
+        if (s_sent && muse_hatch_caption_at(s_sent, 0, page, sizeof(page)) && page[0]) {
+            strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
+            muse_state_set_caption("%s", page);
+        } else {
+            muse_state_set_caption(s_connected ? "ASKING MUSE..." : "CONNECTING TO MUSE...");
+        }
+    }
+#endif
     if (!ensure_connected()) {
         turn_fail(muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return false;
@@ -1532,6 +1766,30 @@ static void post_chat(const char *text)
 }
 
 /* A typed turn: the text goes straight to the chat. */
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static void text_begin(const char *text, bool ui_text = false)
+{
+    if (!turn_start(0, true, ui_text, text)) {
+        return;
+    }
+    ESP_LOGI(TAG, "typed turn: %u bytes (ui=%d)", (unsigned)strlen(text), (int)ui_text);
+    send_chat(text, "text", false);
+    if (s_turn.phase == P_WAIT_REPLY) {
+        mark(M_SENT);
+        muse_hatch_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
+        if (s_turn.ui_text) {
+            muse_state_set_mode(MUSE_MODE_THINKING);
+            char page[MUSE_CAPTION_MAX];
+            if (s_sent && muse_hatch_caption_at(s_sent, 0, page, sizeof(page)) && page[0]) {
+                strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
+                muse_state_set_caption("%s", page);
+            } else {
+                muse_state_set_caption("WAITING FOR MUSE...");
+            }
+        }
+    }
+}
+#else
 static void text_begin(const char *text)
 {
     if (!turn_start(0, true)) {
@@ -1544,6 +1802,7 @@ static void text_begin(const char *text)
         muse_hatch_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
     }
 }
+#endif
 
 static void on_dictation_line(cJSON *line)
 {
@@ -1780,6 +2039,26 @@ static void show_reply_start(const msg_t &m)
     }
 }
 
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+/* Updates the on-screen reply page for a WG1200 touchscreen text turn. */
+static void show_ui_reply_page(void)
+{
+    if (!s_turn.ui_text) {
+        return;
+    }
+    char page[MUSE_CAPTION_MAX];
+    if (muse_hatch_turn_caption(s_turn.pcm_out, page, sizeof(page)) && page[0]) {
+        if (muse_state_mode(nullptr) != MUSE_MODE_SPEAKING) {
+            muse_state_set_mode(MUSE_MODE_SPEAKING);
+        }
+        if (strcmp(page, s_reply_shown) != 0) {
+            strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
+            muse_state_set_caption("%s", page);
+        }
+    }
+}
+#endif
+
 static void message_done(int i, const char *final_text)
 {
     msg_t &m = s_turn.msgs[i];
@@ -1824,10 +2103,23 @@ static void message_done(int i, const char *final_text)
     if (s_turn.text) {
         /* The whole text if the pieces didn't add up to it (a line skipped, say): the reader uses it instead. */
         size_t n = m.console_bytes;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        if (s_turn.ui_text && !m.len && final_text && final_text[0]) {
+            append_text(m, final_text);
+            n = strlen(final_text);
+            muse_hatch_console("final", final_text, "\"msg\":%d", i);
+        } else
+#endif
         if (final_text && final_text[0] && strlen(final_text) != n) {
             n = strlen(final_text);
             muse_hatch_console("final", final_text, "\"msg\":%d", i);
         }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        if (s_turn.ui_text && m.len && m.tts == TTS_NONE) {
+            m.tts = TTS_QUEUED;
+            show_ui_reply_page();
+        }
+#endif
         muse_hatch_console("message_done", nullptr, "\"msg\":%d,\"bytes\":%u", i, (unsigned)n);
         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
         return;
@@ -2142,6 +2434,22 @@ static void on_event(cJSON *line)
         last = v > last ? v : last;
     }
     cJSON *payload = cJSON_GetObjectItem(line, "payload");
+    if (!strcmp(event, "agent.status") && !cJSON_IsTrue(cJSON_GetObjectItem(payload, "is_thread"))) {
+        /* The main chat's status, whoever asked: the face shows it while idle.
+         * Older servers send only "status", where a finished run is idle too
+         * (as agent_status() reads it). */
+        const char *code = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "activity_code"));
+        if (!code) {
+            code = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "status"));
+            if (code && (!strcmp(code, "completed") || !strcmp(code, "failed"))) {
+                code = "idle";
+            }
+        }
+        muse_presence_t presence = muse_presence_from_code(code);
+        if (presence != MUSE_PRESENCE_UNKNOWN) {
+            muse_state_set_presence(presence, cJSON_GetStringValue(cJSON_GetObjectItem(payload, "activity_text")));
+        }
+    }
     if (!strcmp(event, "widget.state_updated")) {
         muse_options_receive(payload);
         return;
@@ -2209,6 +2517,11 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
             append_text(m, text);
             m.console_bytes += strlen(text);
             muse_hatch_console("text", text, "\"msg\":%d", i);
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+            if (s_turn.ui_text) {
+                show_ui_reply_page();
+            }
+#endif
         } else if (text && text[0]) {
             add_reply_text(i, text);
         }
@@ -2270,11 +2583,44 @@ static void on_chat_ack(stream_t *s)
 
 /* ---- Turn: speech ---- */
 
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static bool has_reply_text(void)
+{
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (s_turn.msgs[i].len > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 static void start_tts(void)
 {
     if (s_turn.tts_msg >= 0) {
         return;
     }
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_turn.ui_text && !has_reply_text() && s_sent && s_turn.chat_us > 0) {
+        /* The prompt's pages take turns until the reply starts: it's there to
+         * check what went out, not to be read at speaking pace. */
+        int64_t elapsed_us = now_us() - s_turn.chat_us;
+        int slot = elapsed_us > 0 ? (int)(elapsed_us / (SENT_PAGE_S * 1000000LL)) : 0;
+        if (slot != s_sent_slot) {
+            s_sent_slot = slot;
+            char page[MUSE_CAPTION_MAX];
+            int pages = muse_chat_caption_page(s_sent, 0, page, sizeof(page));
+            if (pages > 1 && slot % pages) {
+                muse_chat_caption_page(s_sent, slot % pages, page, sizeof(page));
+            }
+            if (page[0]) {
+                strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
+                muse_state_set_caption("%s", page);
+            }
+        }
+        return;
+    }
+#endif
     for (int i = 0; i < s_turn.nmsgs; i++) {
         msg_t &m = s_turn.msgs[i];
         if (m.tts != TTS_QUEUED) {
@@ -2304,8 +2650,19 @@ static void start_tts(void)
         m.tts = TTS_ACTIVE;
         s_turn.tts_msg = i;
         s_turn.silent = true;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        s_turn.pace_us = now_us();
+#endif
         ESP_LOGI(TAG, "showing message %s (%u chars)", m.id, (unsigned)m.len);
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        if (s_turn.ui_text) {
+            show_ui_reply_page();
+        } else {
+            show_reply_start(m);
+        }
+#else
         show_reply_start(m);
+#endif
         return;
     }
 }
@@ -2342,6 +2699,27 @@ static void pace_silently(void)
     static const int16_t zeros[256] = {};
     msg_t &m = s_turn.msgs[s_turn.tts_msg];
     uint32_t end = m.pcm_start + m.pcm_frames + TEXT_HOLD_S * MIC_RATE;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_turn.ui_text) {
+        int64_t now = now_us();
+        int64_t dt_us = now - s_turn.pace_us;
+        if (dt_us > 0) {
+            uint32_t adv = (uint32_t)(dt_us * MIC_RATE / 1000000LL);
+            if (adv > 0) {
+                s_turn.pcm_out += adv;
+                s_turn.pace_us = now;
+            }
+        }
+        show_ui_reply_page();
+        if (s_turn.pcm_out >= end) {
+            m.pcm_end = s_turn.pcm_out;
+            m.tts = TTS_FINISHED;
+            s_turn.tts_msg = -1;
+            s_turn.silent = false;
+        }
+        return;
+    }
+#endif
     while (s_turn.pcm_out < end && xStreamBufferSpacesAvailable(s_out) >= sizeof(zeros)) {
         uint32_t n = end - s_turn.pcm_out < 256 ? end - s_turn.pcm_out : 256;
         xStreamBufferSend(s_out, zeros, n * sizeof(int16_t), 0);
@@ -2671,23 +3049,44 @@ static bool on_frame(const DecodedServiceFrame &f)
     return true;
 }
 
-/* Handles whatever the server sent. Returns false if the connection failed. */
-static bool poll_socket(void)
+/* A device-auth close (4403/4410/4503...) that ended the connection; reported
+ * by drop_connection(). Never erases the device key. */
+static noise_device_key_auth_result_t s_device_close = NOISE_DEVICE_KEY_AUTH_OK;
+
+/* Whether reading the socket waits for local room: TCP pushes back on the VM. */
+static bool reads_held(void)
+{
+    /* The MP3 buffer is nearly full. */
+    if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
+        return true;
+    }
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (muse_voice_call_rx_full()) {
+        return true;   /* the voice task is behind on the call's audio */
+    }
+#endif
+    return false;
+}
+
+/* Handles whatever the server sent (a close behind a pong included, before a turn uses the connection); a frame
+ * begun is read to its end by `by` (0: the I/O timeout). Returns false if the connection failed. */
+static bool poll_socket(int64_t by = 0)
 {
     static HeaderView hdrs[16];
     for (int budget = 0; budget < 8; budget++) {
-        /* Hold off while the MP3 buffer is nearly full: TCP pushes back on the VM. */
-        if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
+        if (reads_held()) {
             return true;
         }
-#if CONFIG_MUSE_REALTIME_VOICE
-        if (muse_voice_call_rx_full()) {
-            return true;   /* the voice task is behind on the call's audio */
-        }
-#endif
-        ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false);
+        ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false, by);
         if (n == -2) {
             return true;
+        }
+        if (n == NOISE_DEVICE_KEY_WS_RECV_CLOSED) {
+            if (vm_keyed()) {
+                s_device_close = noise_device_key_auth_result_for_close_code(s_close_code);
+            }
+            ESP_LOGW(TAG, "server closed the connection (code %u)", (unsigned)s_close_code);
+            return false;
         }
         if (n == 0 || n == -1) {
             ESP_LOGW(TAG, "%s", n ? "receive error" : "server closed the connection");
@@ -2720,12 +3119,55 @@ static bool poll_socket(void)
 static void drop_connection(const char *why)
 {
     bool in_turn = s_turn.phase != P_IDLE;
+    noise_device_key_auth_result_t device = s_device_close;
+    s_device_close = NOISE_DEVICE_KEY_AUTH_OK;
     disconnect(why);
     s_auto_next_us = now_us() + s_auto_backoff_us;
     if (in_turn) {
         turn_fail("LOST CONNECTION TO MUSE");
     }
+    if (device != NOISE_DEVICE_KEY_AUTH_OK && device != NOISE_DEVICE_KEY_AUTH_CLOSED) {
+        /* 4403 also covers a stale bearer: fetch fresh credentials next time. */
+        if (device == NOISE_DEVICE_KEY_AUTH_REJECTED) {
+            forget_vm();
+        }
+        muse_hatch_report(MUSE_HATCH_UNREACHABLE, device_auth_error(device));
+        return;
+    }
     muse_hatch_report(MUSE_HATCH_UNTESTED, "");
+}
+
+/*
+ * A connection the network forgot while idle (a phone hotspot or carrier NAT
+ * that drops quiet flows, a roam) still looks connected: a turn on it stalls
+ * until a send times out or DEAD_US passes, and fails. Before a turn or a call
+ * uses one that has been silent PROBE_IDLE_US, it's pinged; nothing back within
+ * PROBE_US and it's replaced. The probe's own I/O ends by then too: a ping the
+ * socket won't take, or a frame that starts and stalls, would otherwise hold
+ * it for the session's 15 s I/O timeout. The mic fills the turn's backlog
+ * meanwhile. Not while reads wait for local room: the silence is ours, not the
+ * network's.
+ */
+static bool connection_answers(void)
+{
+    int64_t sent = now_us();
+    if (sent - s_conn.last_rx_us < PROBE_IDLE_US || reads_held()) {
+        return true;
+    }
+    s_conn.last_ping_us = sent;
+    int64_t by = sent + PROBE_US;
+    bool pinged = ws_send_ping(s_conn.tls, by), ok = pinged;
+    while (ok && now_us() < by) {
+        ok = poll_socket(by) && s_connected;
+        if (ok && s_conn.last_rx_us >= sent) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_connected) {
+        drop_connection(!pinged ? "ping failed" : ok ? "no answer to a ping" : "receive failed");
+    }
+    return false;
 }
 
 /* A realtime call is starting, running or ending. */
@@ -2754,6 +3196,11 @@ static void handle(const cmd_t &cmd)
         }
         disconnect("settings changed");
         pending_clear();
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+        /* A reply the old session stored before this ran (one held back, then let through) goes with it: the turns
+         * it took are before the floor this sets. */
+        muse_review_forget();
+#endif
         forget_vm();
         s_auto_next_us = 0;
         s_auto_backoff_us = AUTO_RETRY_MIN_US;
@@ -2775,10 +3222,17 @@ static void handle(const cmd_t &cmd)
         }
         break;
     case CMD_TEXT:
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    case CMD_UI_TEXT:
+#endif
         if (s_turn.phase != P_IDLE && !s_turn.text) {
             muse_hatch_console("error", "BUSY WITH A VOICE TURN", nullptr);
         } else {
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+            text_begin(cmd.text, cmd.type == CMD_UI_TEXT);
+#else
             text_begin(cmd.text);
+#endif
         }
         free(cmd.text);
         break;
@@ -2845,6 +3299,27 @@ static void handle(const cmd_t &cmd)
         }
         if (!turn_start(cmd.gen, false)) {
             muse_options_result(s_option_send->generation, MUSE_OPTIONS_STALE, false, "Reconnect and continue in the Muse app.");
+            break;
+        }
+        /* While turn_start() checked the connection, the question may have
+         * changed: the phone answered it, or the connection was gone and was
+         * replaced (what Muse said meanwhile never arrived, so
+         * muse_options_disconnected() said to check the Muse app). Or a press
+         * came, as when Muse is busy. Then the answer isn't sent. */
+        muse_options_t now;
+        bool changed = !muse_options_snapshot(&now) || now.generation != s_option_send->generation ||
+                       now.status != MUSE_OPTIONS_SENDING;
+        if (changed || cmd.gen != s_gen.load()) {
+            if (!changed) {
+                muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse is busy. Try again.");
+            }
+            ev_t ev = {};
+            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.gen = cmd.gen;
+            if (changed && now.status == MUSE_OPTIONS_UNCERTAIN) {
+                strlcpy(ev.text, "LOST CONNECTION TO MUSE", sizeof(ev.text));
+            }
+            xQueueSend(s_events, &ev, 0);
             break;
         }
         char interaction[40];
@@ -3163,6 +3638,23 @@ extern "C" void muse_hatch_text_turn(char *text)
         free(text);
     }
 }
+
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+extern "C" void muse_chat_ui_text_turn(char *text)
+{
+    cmd_t cmd{ CMD_UI_TEXT, 0, text };
+    if (!s_cmds || !muse_hatch_configured()) {
+        muse_hatch_console("error", "MUSE NOT SET UP", nullptr);
+        muse_state_set_asleep(false);
+        muse_state_set_mode(MUSE_MODE_ERROR);
+        muse_state_set_caption("MUSE NOT SET UP");
+        free(text);
+    } else if (xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        muse_hatch_console("error", "BUSY", nullptr);
+        free(text);
+    }
+}
+#endif
 
 extern "C" void muse_hatch_text_cancel(void)
 {

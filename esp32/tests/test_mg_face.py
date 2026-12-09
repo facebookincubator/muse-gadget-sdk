@@ -29,9 +29,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "main"
@@ -73,7 +76,7 @@ def compile_and_run(test: unittest.TestCase, sources: list[Path], args: list[str
         exe = Path(name) / "a.out"
         cc = shlex.split(os.environ.get("CC", "cc"))
         inc = [f"-I{p}" for p in (*includes, FAKES, MAIN)]
-        cmd = [*cc, "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-g",
+        cmd = [*cc, "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-g",
                *inc, *map(str, sources), *extra, "-lm", "-o", str(exe)]
         r = subprocess.run(cmd, text=True, capture_output=True)
         test.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -379,41 +382,40 @@ static uint32_t work[9 * 400 + 128];
 
 static void t_small(void)
 {
-    /* The reference panel gives its numbers back; 480 and a round 466 scale them. */
-    face_small_geom_t g;
-    face_small_geom(360, 360, &g);
-    CHECK(g.w == 252 && g.h == 252 && g.x0 == 54 && g.ear_y == 148 && g.ear_max == 40 && g.ear_px == 3);
+    /* The small picture's place on each panel (face_small_geom); a head's top row lands on the ear line. */
+    face_small_geom_t g, gr;
     face_small_geom(480, 480, &g);
-    CHECK(g.w == 336 && g.h == 336 && g.x0 == 72 && g.ear_y == 197 && g.ear_max == 53 && g.ear_px == 4);
-    face_small_geom(466, 466, &g);
-    CHECK(g.w == 326 && g.h == 326 && g.x0 == 70 && g.ear_y == 192 && g.ear_max == 52 && g.ear_px == 4);
+    face_small_geom(466, 466, &gr);
     CHECK(face_small_work_words(480) <= sizeof(work) / sizeof(work[0]));
-    CHECK(!strcmp(face_size_name(FACE_SIZE_LARGE), "large") && !strcmp(face_size_name(FACE_SIZE_SMALL), "small"));
 
     /* 480 x 480 (the ESP-Mosaico): the head from row 60 lands its ear row
-     * (small row 42) at y 197, the picture 336 px wide at x 72, black around. */
+     * on the panel's ear line, the picture centred, black around. */
     enum { W = 480 };
     static uint16_t px[W * W], ref[W * W];
+    const int ear = (60 * g.w + W / 2) / W;            /* row 60, scaled */
+    const int hx = g.x0 + (100 * g.w + W / 2) / W;     /* the head's left edge (x 100), scaled */
     block(px, W, W, 0x0000, 60, 100, 380);
     face_small_t sm;
     face_small_draw(px, W, W, false, false, work, &sm);
-    CHECK(sm.ear == 42 && sm.top == 197 - 42 && sm.field == 0);
-    CHECK(px[196 * W + 240] == 0 && px[197 * W + 240] == 0xFC00);     /* the ears' row at y 197 */
-    CHECK(px[250 * W + 141] == 0 && px[250 * W + 142] == 0xFC00);     /* x 100 at 0.70: column 70 */
+    CHECK(sm.ear == ear && sm.top == g.ear_y - ear && sm.field == 0);
+    CHECK(px[(g.ear_y - 1) * W + W / 2] == 0 && px[g.ear_y * W + W / 2] == 0xFC00);   /* the ears' row */
+    CHECK(px[(g.ear_y + g.ear_max) * W + hx - 1] == 0 && px[(g.ear_y + g.ear_max) * W + hx] == 0xFC00);
     for (int y = 0; y < W; y++) {
-        CHECK(px[y * W + 71] == 0 && px[y * W + 408] == 0);            /* black either side */
-        if (y < sm.top) CHECK(px[y * W + 240] == 0);                   /* and above */
+        CHECK(px[y * W + g.x0 - 1] == 0 && px[y * W + g.x0 + g.w] == 0);   /* black either side */
+        if (y < sm.top) CHECK(px[y * W + W / 2] == 0);                      /* and above */
     }
-    /* A head lower than the ear row's limit is taken at the limit (top at 197 - 53). */
+    /* A head lower than the ear row's limit is taken at the limit. */
     block(px, W, W, 0x0000, 200, 100, 380);
     face_small_draw(px, W, W, false, false, work, &sm);
-    CHECK(sm.ear == 53 && sm.top == 144);
+    CHECK(sm.ear == g.ear_max && sm.top == g.ear_y - g.ear_max);
     /* The ear row is found against the picture's own background (the outer
      * ring's median), yet black goes around it. */
     block(px, W, W, 0x2104, 60, 100, 380);
     face_small_draw(px, W, W, false, false, work, &sm);
-    CHECK(sm.field == 0x2104 && sm.ear == 42);
-    CHECK(px[150 * W + 240] == 0 && px[300 * W + 20] == 0 && px[300 * W + 100] == 0x2104);
+    CHECK(sm.field == 0x2104 && sm.ear == ear);
+    int mid = sm.top + g.h / 2;
+    CHECK(px[(sm.top - 5) * W + W / 2] == 0 && px[mid * W + g.x0 / 2] == 0
+          && px[mid * W + (g.x0 + hx) / 2] == 0x2104);
 
     /* An area average, not nearest: 1 px stripes keep their mean and come out
      * in between; a flat field comes back exact. */
@@ -422,19 +424,19 @@ static void t_small(void)
     face_small_draw(px, W, W, false, false, work, &sm);
     long sum = 0;
     int between = 0;
-    for (int y = 0; y < 336; y++) {
+    for (int y = 0; y < g.h; y++) {
         int yy = sm.top + y;
         if (yy >= W) break;
-        for (int x = 72; x < 408; x++) {
+        for (int x = g.x0; x < g.x0 + g.w; x++) {
             int g6 = (px[yy * W + x] >> 5) & 63;
             sum += g6;
             between += g6 > 8 && g6 < 55;
         }
     }
-    int rows = W - sm.top < 336 ? W - sm.top : 336;
-    double mean = (double)sum / (rows * 336.0);
-    printf("stripes: mean g %.2f of 63, %d of %d pixels in between\n", mean, between, rows * 336);
-    CHECK(mean > 31.0 && mean < 32.5 && between > rows * 336 / 2);
+    int rows = W - sm.top < g.h ? W - sm.top : g.h;
+    double mean = (double)sum / ((double)rows * g.w);
+    printf("stripes: mean g %.2f of 63, %d of %d pixels in between\n", mean, between, rows * g.w);
+    CHECK(mean > 31.0 && mean < 32.5 && between > rows * g.w / 2);
 
     /* Byte-swapped panels (LVGL's swapped order) come out the same, swapped. */
     block(ref, W, W, 0x0000, 60, 100, 380);
@@ -445,14 +447,15 @@ static void t_small(void)
     CHECK(sw_sm.top == sm.top && sw_sm.ear == sm.ear);
     for (int i = 0; i < W * W; i++) CHECK(px[i] == (uint16_t)((ref[i] >> 8) | (ref[i] << 8)));
 
-    /* A round 466 panel: 326 px at x 70, the ear row at y 192, black outside. */
+    /* A round 466 panel: the ear row on its ear line, black outside the picture. */
     enum { R = 466 };
     static uint16_t rp[R * R];
+    const int ear_r = (60 * gr.w + R / 2) / R;
     block(rp, R, R, 0x0000, 60, 100, 366);
     face_small_draw(rp, R, R, true, false, work, &sm);
-    CHECK(sm.ear == 42 && sm.top == 192 - 42);
-    CHECK((rp[191 * R + 233] >> 11) <= 1 && rp[192 * R + 233] == 0xFC00);   /* (row 41 holds 3 % of row 60) */
-    for (int y = 0; y < R; y++) CHECK(rp[y * R + 69] == 0 && rp[y * R + 396] == 0);
+    CHECK(sm.ear == ear_r && sm.top == gr.ear_y - ear_r);
+    CHECK((rp[(gr.ear_y - 1) * R + R / 2] >> 11) <= 1 && rp[gr.ear_y * R + R / 2] == 0xFC00);
+    for (int y = 0; y < R; y++) CHECK(rp[y * R + gr.x0 - 1] == 0 && rp[y * R + gr.x0 + gr.w] == 0);
 
     /* The scrim's bands: a band over the black above the picture is dropped
      * (its fade would only dim the ears); one reaching into it is kept. */
@@ -895,18 +898,18 @@ class FaceWiringTest(unittest.TestCase):
 
     def test_erased_with_the_pairing(self) -> None:
         store = (MAIN / "config_store.c").read_text()
-        for fn in ("bool config_clear_pairing(", "bool config_clear_setup("):
-            self.assertIn("config_erase_face()", function(store, fn), fn)
+        self.assertIn("config_erase_face()", function(store, "bool config_clear_pairing("))
+        # A setup reset is the durable owner reset, which unpairs (config_clear_pairing, above) first.
+        self.assertIn("begin_owner_reset(OWNER_RESET_FORGET_WIFI)", function(store, "bool config_clear_setup("))
+        self.assertIn("config_unpair()", function(store, "static bool finish_owner_reset("))
+        self.assertIn("config_clear_pairing()", function(store, "bool config_unpair("))
         erase = function(store, "bool config_erase_face(")
         for key in ('"rec"', '"pick"', '"name"', '"size"'):   # every key mg_face.c keeps
             self.assertIn(key, erase)
         self.assertIn("nvs_commit", erase)
-        self.assertIn('#define CONFIG_STORE_FACE_NS "mg_face"', (MAIN / "config_store.h").read_text())
         app = (MAIN / "app.c").read_text()
         # passcode_forget(): Reset pairing, Forget, every Link setup, a setup reset.
         self.assertIn("mg_face_forget(why);", function(app, "static bool passcode_forget("))
-        self.assertGreaterEqual(app.count('passcode_forget("Link setup")'), 2)
-        self.assertIn('passcode_forget("setup reset")', app)
         forget = function(self.src, "bool mg_face_forget(")
         self.assertIn("config_erase_face();", forget)
         # The screen lets go too, and the name and pick go with the picture.

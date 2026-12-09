@@ -90,7 +90,6 @@ static void xEventGroupWaitBits(int a, int b, int c, int d, int e) {
 }
 static void load_creds(void) {}
 static void reload_creds(uint32_t *g) { (void)g; }
-static void save_saved(uint32_t p, int64_t *t) { (void)p; (void)t; }
 static bool config_setup_complete(void) { return false; }
 static bool config_is_provisioned(void) { return true; }
 static bool muse_settings_ble_on(void) { return false; }
@@ -132,14 +131,31 @@ static int s_lock, s_proxy_result, s_saved_count = 1;
 static bool s_proxy_pending, proxy_write_ok = true, proxy_read_ok = true;
 static char s_proxy_ssid[33] = "Office", ap_ssid[33] = "Office";
 static network_proxy_config_t s_proxy_next = {2}, active_proxy;
-static struct { char ssid[33]; network_proxy_config_t proxy; } s_saved[1] = {{"Office", {0}}};
+static struct { char ssid[33]; network_proxy_config_t proxy; bool hidden, forgotten; } s_saved[1] = {{"Office", {0}, false, false}};
 static bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) { (void)ssid; (void)p; return proxy_write_ok; }
 static bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *p) { (void)ssid; *p = s_proxy_next; return proxy_read_ok; }
+static int trial_ends;   /* a person's proxy change ends a Wi-Fi trial (wifi_known.h) */
+static bool wifi_known_trial_end(void) { trial_ends++; return true; }
 static bool network_proxy_equal(const network_proxy_config_t *a, const network_proxy_config_t *b) { return a->type == b->type; }
 static void network_proxy_wipe(void *p, unsigned n) { memset(p, 0, n); }
 static void network_proxy_set_active(const network_proxy_config_t *p) { active_proxy = *p; }
 static int esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) { strcpy((char *)ap->ssid, ap_ssid); return ESP_OK; }
 static void set_fail(const char *s) { (void)s; }
+#undef strlcpy
+#define strlcpy(d, s, n) ((size_t)snprintf((d), (n), "%s", (s)))
+#define MUSE_WIFI_SAVED_MAX 1
+#define MUSE_SSID_MAX 32
+#define MUSE_PASS_MAX 64
+static char s_pass[MUSE_PASS_MAX + 1];
+static unsigned s_edit_setup_gen, setup_gen;
+static int creds_saves, forgets;
+static bool gate_held;
+static bool app_setup_gate_try(void) { if (gate_busy || gate_held) return false; return gate_held = true; }
+static void app_setup_gate_give(void) { assert(gate_held); gate_held = false; }
+static unsigned app_setup_generation(void) { return setup_gen; }
+static void app_wifi_set_credentials(const char *ssid, const char *pass, bool hidden) { (void)ssid; (void)pass; (void)hidden; creds_saves++; }
+static bool app_wifi_forget(const char *ssid) { (void)ssid; forgets++; return true; }
+static bool wifi_mgr_cached_scan_has(const char *ssid) { (void)ssid; return false; }
 static void stack_monitor_poll(stack_monitor_t *s) { (void)s; }
 static void apply_tick(void) {
     tick_t *t = &ticks[at];
@@ -159,7 +175,7 @@ static void xTaskNotifyWait(int a, unsigned b, uint32_t *pending, int wait) {
     apply_tick();
     *pending = KEEP_WIFI;
 }
-''' + constants + function_source(glue, "static void save_proxy(") + function_source(glue, "static void keeper_task(") + r'''
+''' + constants + function_source(glue, "static bool save_saved(") + function_source(glue, "static void save_proxy(") + function_source(glue, "static void keeper_task(") + r'''
 static void run(void) {
     apply_tick();
     if (!setjmp(tick_end)) keeper_task(NULL);
@@ -224,6 +240,7 @@ int main(int argc, char **argv) {
         int64_t next = 99; save_proxy(&next);
         assert(disconnects == 1 && next == 0 && active_proxy.type == 2);
         assert(!s_proxy_pending && s_proxy_result == 0 && s_saved[0].proxy.type == 2 && s_proxy_next.type == 0);
+        assert(trial_ends == 1);   // the person's change, ended first: a revert never undoes it
         break;
     }
     case 10: { // Failed persistence/readback keeps the working connection intact.
@@ -231,6 +248,7 @@ int main(int argc, char **argv) {
         int64_t next = 99; save_proxy(&next);
         assert(disconnects == 0 && next == 99 && active_proxy.type == 0);
         assert(!s_proxy_pending && s_proxy_result == -2 && s_proxy_next.type == 0);
+        assert(trial_ends == 1);   // the person's change ended the trial before it was written
         break;
     }
     case 11: { // Editing another network never interrupts the active one.
@@ -238,6 +256,27 @@ int main(int argc, char **argv) {
         int64_t next = 99; save_proxy(&next);
         assert(disconnects == 0 && next == 99 && active_proxy.type == 0);
         assert(!s_proxy_pending && s_proxy_result == 0 && s_saved[0].proxy.type == 2);
+        break;
+    }
+    case 12: { // Wi-Fi changes made before the pairing changed hands are dropped, under the gate.
+        s_editing = true; s_edit_setup_gen = 1; setup_gen = 2; s_saved[0].forgotten = true; strcpy(s_ssid, "Home");
+        int64_t next = 99;
+        assert(save_saved(KEEP_SAVE | KEEP_FORGET, &next));
+        assert(creds_saves == 0 && forgets == 0 && !gate_held && !s_editing && next == 99);
+        break;
+    }
+    case 13: { // A busy gate writes nothing; the changes stay pending for the next pass.
+        s_editing = true; gate_busy = true; strcpy(s_ssid, "Home");
+        int64_t next = 99;
+        assert(!save_saved(KEEP_SAVE, &next));
+        assert(creds_saves == 0 && s_editing);
+        break;
+    }
+    case 14: { // Changes made under the current setup are written.
+        s_editing = true; s_edit_setup_gen = setup_gen = 3; s_saved[0].forgotten = true; strcpy(s_ssid, "Home");
+        int64_t next = 99;
+        assert(save_saved(KEEP_SAVE | KEEP_FORGET, &next));
+        assert(creds_saves == 1 && forgets == 1 && !gate_held && !s_editing);
         break;
     }
     default: return 2;
@@ -294,6 +333,11 @@ int main(int argc, char **argv) {
 
     def test_another_networks_proxy_keeps_active_connection(self):
         self.run_case(11)
+
+    def test_wifi_changes_from_before_a_reset_are_dropped(self):
+        for case in (12, 13, 14):
+            with self.subTest(case=case):
+                self.run_case(case)
 
 
 if __name__ == "__main__":

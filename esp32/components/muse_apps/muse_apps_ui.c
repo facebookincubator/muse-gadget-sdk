@@ -121,6 +121,7 @@ typedef struct {
     void *ext;          /* by type: image_t, a canvas, line points, chart_t, roller_t */
     int32_t *grid;      /* ui_grid's column and row tracks */
     int32_t needle_of;  /* a line: the scale it's the needle of (its handle), or 0 */
+    uint32_t app_data;  /* lv_obj_set_user_data's (LVGL's own user data holds the slot) */
     uint8_t type;       /* GADGET_W_ */
 } slot_t;
 
@@ -280,6 +281,44 @@ static int32_t font_id(const void *font)
     return GADGET_FONT_DEFAULT;
 }
 
+lv_obj_t *muse_apps_ui_obj(int32_t handle)
+{
+    slot_t *s = find(handle);
+    return s ? s->obj : NULL;
+}
+
+int32_t muse_apps_ui_handle(const lv_obj_t *obj)
+{
+    slot_t *s = slot_of((lv_obj_t *)obj);
+    return s ? handle_of(index_of(s)) : 0;
+}
+
+lv_obj_t *muse_apps_ui_root(void)
+{
+    return s_ui ? s_ui->slots[0].obj : NULL;
+}
+
+uint32_t *muse_apps_ui_app_data(int32_t handle)
+{
+    slot_t *s = find(handle);
+    return s ? &s->app_data : NULL;
+}
+
+void muse_apps_ui_screen(int *w, int *h)
+{
+    bool round;
+    muse_app_view_size(w, h, &round);
+}
+
+int32_t muse_apps_ui_canvas_buffer(int32_t canvas, int32_t w, int32_t h)
+{
+    slot_t *s = obj_arg(canvas);
+    if (!s || s->type != GADGET_W_CANVAS) {
+        return GADGET_ERR_HANDLE;
+    }
+    return muse_apps_canvas_resize(s->obj, &s->ext, w, h);
+}
+
 lv_obj_t *muse_apps_ui_canvas(int32_t handle, void **ext)
 {
     slot_t *s = find(handle);
@@ -405,7 +444,7 @@ enum { K_INT = 1, K_COORD, K_RGB, K_OPA, K_BOOL, K_FONT, K_ANGLE, K_SCALE, K_TEX
 /* Shadows, radii and dashes within 64 px, as cv_rect_style's: LVGL sizes a
  * shadow's corner buffer from them, and steps a dash in 16 bits. */
 #define SHADOW_MAX 64
-#define STYLES_PER_OBJECT 32   /* limits.styles_per_object: LVGL aborts past 63 on one object */
+#define STYLES_PER_OBJECT 32   /* limits.styles_per_object: LVGL refuses one past 63 on an object */
 
 typedef struct {
     lv_style_prop_t prop;
@@ -1739,6 +1778,7 @@ static void on_delete(lv_event_t *e)
     }
     slot_t *s = &s_ui->slots[idx];
     anim_stop((int)idx, 0);
+    muse_apps_lvgl_object_gone(handle_of((int)idx));
     switch (s->type) {
     case GADGET_W_IMAGE: image_free(s); break;
     case GADGET_W_CANVAS: muse_apps_canvas_free(s->ext); break;
@@ -1812,7 +1852,7 @@ static void chart_guard(lv_event_t *e)
     }
 }
 
-/* LVGL 9.5 divides by a vertical slider's track (its height less the top and
+/* LVGL (9.5 and 9.6) divides by a vertical slider's track (its height less the top and
  * bottom padding) when a pointer drags or lets go of it. With no track there's
  * no value to work out, so skip that. */
 static void slider_guard(lv_event_t *e)
@@ -2131,23 +2171,16 @@ static int parse_tracks(const char *spec, int32_t *out)
     return n ? n : -1;
 }
 
-int32_t gadget_ui_grid(wasm_exec_env_t env, int32_t obj, const char *columns, const char *rows)
+/* Tracks (each ending in LV_GRID_TEMPLATE_LAST) as the object's grid. */
+static int32_t grid_set(slot_t *s, const int32_t cols[MAX_GRID + 1], const int32_t rws[MAX_GRID + 1])
 {
-    (void)env;
-    slot_t *s = obj_arg(obj);
-    if (!s) {
-        return GADGET_ERR_HANDLE;
-    }
-    int32_t cols[MAX_GRID + 1], rws[MAX_GRID + 1];
-    if (parse_tracks(columns, cols) < 0 || parse_tracks(rows, rws) < 0) {
-        return GADGET_ERR_ARG;
-    }
-    int32_t *grid = muse_apps_alloc(sizeof(cols) + sizeof(rws));   /* LVGL keeps pointers to them */
+    const size_t half = (MAX_GRID + 1) * sizeof(int32_t);
+    int32_t *grid = muse_apps_alloc(2 * half);   /* LVGL keeps pointers to them */
     if (!grid) {
         return GADGET_ERR_NO_MEMORY;
     }
-    memcpy(grid, cols, sizeof(cols));
-    memcpy(grid + MAX_GRID + 1, rws, sizeof(rws));
+    memcpy(grid, cols, half);
+    memcpy(grid + MAX_GRID + 1, rws, half);
     /* Children placed for more tracks than these go to the first cell. */
     for (uint32_t i = 0; i < lv_obj_get_child_count(s->obj); i++) {
         lv_obj_t *child = lv_obj_get_child(s->obj, (int32_t)i);
@@ -2162,11 +2195,61 @@ int32_t gadget_ui_grid(wasm_exec_env_t env, int32_t obj, const char *columns, co
     return 0;
 }
 
-int32_t gadget_ui_grid_cell(wasm_exec_env_t env, int32_t obj, int32_t col, int32_t col_span, int32_t row,
-                            int32_t row_span)
+int32_t gadget_ui_grid(wasm_exec_env_t env, int32_t obj, const char *columns, const char *rows)
 {
     (void)env;
     slot_t *s = obj_arg(obj);
+    if (!s) {
+        return GADGET_ERR_HANDLE;
+    }
+    int32_t cols[MAX_GRID + 1], rws[MAX_GRID + 1];
+    if (parse_tracks(columns, cols) < 0 || parse_tracks(rows, rws) < 0) {
+        return GADGET_ERR_ARG;
+    }
+    return grid_set(s, cols, rws);
+}
+
+/* What parse_tracks gives: pixels, LV_GRID_FR(1..99), LV_GRID_CONTENT. */
+static bool track_ok(int32_t v)
+{
+    return (v >= 0 && v <= 10000) || v == LV_GRID_CONTENT || (v >= LV_GRID_FR(1) && v <= LV_GRID_FR(99));
+}
+
+int32_t muse_apps_ui_grid_tracks(int32_t obj, const int32_t *cols, int n_cols, const int32_t *rows, int n_rows)
+{
+    slot_t *s = obj_arg(obj);
+    if (!s) {
+        return GADGET_ERR_HANDLE;
+    }
+    if (n_cols < 1 || n_cols > MAX_GRID || n_rows < 1 || n_rows > MAX_GRID) {
+        return GADGET_ERR_ARG;
+    }
+    int32_t c[MAX_GRID + 1], r[MAX_GRID + 1];
+    for (int i = 0; i < n_cols; i++) {
+        if (!track_ok(cols[i])) {
+            return GADGET_ERR_ARG;
+        }
+        c[i] = cols[i];
+    }
+    for (int i = 0; i < n_rows; i++) {
+        if (!track_ok(rows[i])) {
+            return GADGET_ERR_ARG;
+        }
+        r[i] = rows[i];
+    }
+    c[n_cols] = r[n_rows] = LV_GRID_TEMPLATE_LAST;
+    return grid_set(s, c, r);
+}
+
+bool muse_apps_ui_has_grid(int32_t obj)
+{
+    slot_t *s = obj_arg(obj);
+    return s && s->grid;
+}
+
+static int32_t grid_cell(slot_t *s, lv_grid_align_t col_align, int32_t col, int32_t col_span,
+                         lv_grid_align_t row_align, int32_t row, int32_t row_span)
+{
     if (!s) {
         return GADGET_ERR_HANDLE;
     }
@@ -2181,8 +2264,26 @@ int32_t gadget_ui_grid_cell(wasm_exec_env_t env, int32_t obj, int32_t col, int32
     if (!track_fits(col, col_span, cols) || !track_fits(row, row_span, rws)) {
         return GADGET_ERR_ARG;
     }
-    lv_obj_set_grid_cell(s->obj, LV_GRID_ALIGN_STRETCH, col, col_span, LV_GRID_ALIGN_STRETCH, row, row_span);
+    lv_obj_set_grid_cell(s->obj, col_align, col, col_span, row_align, row, row_span);
     return 0;
+}
+
+int32_t gadget_ui_grid_cell(wasm_exec_env_t env, int32_t obj, int32_t col, int32_t col_span, int32_t row,
+                            int32_t row_span)
+{
+    (void)env;
+    return grid_cell(obj_arg(obj), LV_GRID_ALIGN_STRETCH, col, col_span, LV_GRID_ALIGN_STRETCH, row, row_span);
+}
+
+int32_t muse_apps_ui_grid_cell(int32_t obj, int32_t col_align, int32_t col, int32_t col_span, int32_t row_align,
+                               int32_t row, int32_t row_span)
+{
+    if (col_align < 0 || col_align > LV_GRID_ALIGN_SPACE_BETWEEN || row_align < 0 ||
+        row_align > LV_GRID_ALIGN_SPACE_BETWEEN) {
+        return GADGET_ERR_ARG;
+    }
+    return grid_cell(obj_arg(obj), (lv_grid_align_t)col_align, col, col_span, (lv_grid_align_t)row_align, row,
+                     row_span);
 }
 
 int32_t gadget_ui_scroll_to(wasm_exec_env_t env, int32_t obj, int32_t x, int32_t y, int32_t animate)
@@ -2360,32 +2461,57 @@ static slot_t *chart_arg(int32_t chart)
     return s && s->type == GADGET_W_CHART ? s : NULL;
 }
 
+#define SERIES_BYTES(o) (lv_chart_get_point_count(o) * sizeof(int32_t) + 32)
+
+lv_chart_series_t *muse_apps_ui_chart_add(int32_t chart, lv_color_t color, lv_chart_axis_t axis, int32_t *err)
+{
+    slot_t *s = chart_arg(chart);
+    chart_t *c = s ? chart_ext(s) : NULL;
+    *err = !s ? GADGET_ERR_HANDLE : !c ? GADGET_ERR_NO_MEMORY : c->n >= MAX_SERIES ? GADGET_ERR_LIMIT : 0;
+    if (*err) {
+        return NULL;
+    }
+    size_t bytes = SERIES_BYTES(s->obj);
+    if (!muse_apps_charge(bytes)) {
+        *err = GADGET_ERR_NO_MEMORY;
+        return NULL;
+    }
+    s->charged += bytes;
+    lv_chart_series_t *ser = lv_chart_add_series(s->obj, color, axis);
+    if (!ser) {
+        *err = GADGET_ERR_NO_MEMORY;
+        return NULL;
+    }
+    c->ser[c->n++] = ser;
+    return ser;
+}
+
+void muse_apps_ui_chart_remove(int32_t chart, lv_chart_series_t *ser)
+{
+    slot_t *s = chart_arg(chart);
+    chart_t *c = s ? s->ext : NULL;
+    for (int i = 0; c && i < c->n; i++) {
+        if (c->ser[i] == ser) {
+            size_t bytes = SERIES_BYTES(s->obj);
+            lv_chart_remove_series(s->obj, ser);
+            bytes = bytes > s->charged ? s->charged : bytes;
+            muse_apps_uncharge(bytes);
+            s->charged -= bytes;
+            memmove(&c->ser[i], &c->ser[i + 1], (size_t)(c->n - i - 1) * sizeof(c->ser[0]));
+            c->n--;
+            return;
+        }
+    }
+}
+
 int32_t gadget_ui_chart_series(wasm_exec_env_t env, int32_t chart, int32_t color)
 {
     (void)env;
-    slot_t *s = chart_arg(chart);
-    if (!s) {
-        return GADGET_ERR_HANDLE;
+    int32_t err;
+    if (!muse_apps_ui_chart_add(chart, lv_color_hex((uint32_t)color & 0xFFFFFF), LV_CHART_AXIS_PRIMARY_Y, &err)) {
+        return err;
     }
-    chart_t *c = chart_ext(s);
-    if (!c) {
-        return GADGET_ERR_NO_MEMORY;
-    }
-    if (c->n >= MAX_SERIES) {
-        return GADGET_ERR_LIMIT;
-    }
-    size_t bytes = lv_chart_get_point_count(s->obj) * sizeof(int32_t) + 32;
-    if (!muse_apps_charge(bytes)) {
-        return GADGET_ERR_NO_MEMORY;
-    }
-    s->charged += bytes;
-    lv_chart_series_t *ser = lv_chart_add_series(s->obj, lv_color_hex((uint32_t)color & 0xFFFFFF),
-                                                 LV_CHART_AXIS_PRIMARY_Y);
-    if (!ser) {
-        return GADGET_ERR_NO_MEMORY;
-    }
-    c->ser[c->n++] = ser;
-    return c->n;
+    return ((chart_t *)chart_arg(chart)->ext)->n;
 }
 
 static lv_chart_series_t *series_of(slot_t *s, int32_t series)
@@ -2495,7 +2621,7 @@ int32_t gadget_ui_scale_needle(wasm_exec_env_t env, int32_t scale, int32_t line,
 
 /* Room on the object for another of the app's styles: a shared one, or a
  * local selector it doesn't have yet (ui_style). The theme's don't count. */
-static bool style_room(lv_obj_t *o, bool local, lv_style_selector_t sel)
+bool muse_apps_ui_style_room(lv_obj_t *o, bool local, lv_style_selector_t sel)
 {
     uint32_t n = 0;
     for (uint32_t i = 0; i < o->style_cnt; i++) {
@@ -2519,7 +2645,7 @@ int32_t gadget_ui_style(wasm_exec_env_t env, int32_t obj, int32_t selector, int3
     if (!selector_in(selector, &sel)) {
         return GADGET_ERR_ARG;
     }
-    if (!style_room(s->obj, true, sel)) {
+    if (!muse_apps_ui_style_room(s->obj, true, sel)) {
         return GADGET_ERR_LIMIT;
     }
     return style_set(s->obj, NULL, sel, prop, value);
@@ -2582,7 +2708,7 @@ int32_t gadget_ui_style_add(wasm_exec_env_t env, int32_t obj, int32_t style, int
     if (!selector_in(selector, &sel)) {
         return GADGET_ERR_ARG;
     }
-    if (!style_room(s->obj, false, sel)) {
+    if (!muse_apps_ui_style_room(s->obj, false, sel)) {
         return GADGET_ERR_LIMIT;
     }
     lv_obj_add_style(s->obj, st, sel);
@@ -2667,6 +2793,48 @@ int32_t gadget_ui_animate_stop(wasm_exec_env_t env, int32_t obj, int32_t prop)
 }
 
 /* ---- Image natives and the loader ----------------------------------------------------------------- */
+
+int32_t muse_apps_ui_image_copy(int32_t obj, const lv_image_header_t *header, const void *data, uint32_t size)
+{
+    slot_t *s = obj_arg(obj);
+    if (!s || s->type != GADGET_W_IMAGE) {
+        return GADGET_ERR_HANDLE;
+    }
+    image_t *img = heap_caps_aligned_alloc(8, IMAGE_HEAD + size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!img) {
+        return GADGET_ERR_NO_MEMORY;
+    }
+    memset(img, 0, sizeof(*img));
+    img->dsc.header = *header;
+    img->dsc.data_size = size;
+    img->dsc.data = (const uint8_t *)img + IMAGE_HEAD;
+    memcpy((uint8_t *)img + IMAGE_HEAD, data, size);
+    img->pixels = (uint32_t)header->w * header->h;
+    img->bytes = IMAGE_HEAD + size;
+    int32_t err = image_attach(s, img);
+    if (err) {
+        heap_caps_free(img);
+    }
+    return err;
+}
+
+int32_t muse_apps_ui_image_symbol(int32_t obj, const char *symbol)
+{
+    slot_t *s = obj_arg(obj);
+    if (!s || s->type != GADGET_W_IMAGE) {
+        return GADGET_ERR_HANDLE;
+    }
+    lv_image_set_src(s->obj, symbol);   /* LVGL keeps a copy */
+    image_t *old = s->ext;
+    if (old) {
+        muse_apps_ui_pixels_give(old->pixels);
+        IMAGE_DROP(&old->dsc);
+        muse_apps_uncharge(old->bytes);
+        heap_caps_free(old);
+        s->ext = NULL;
+    }
+    return 0;
+}
 
 int32_t gadget_ui_image_set(wasm_exec_env_t env, int32_t obj, const void *data, uint32_t data_len)
 {
@@ -2961,6 +3129,7 @@ void muse_apps_ui_stop(void)
         muse_apps_free(s_ui);
         s_ui = NULL;
     }
+    muse_apps_lvgl_release(muse_app_view_root());   /* its shared styles, now nothing uses them */
     s_session++;   /* image loads still running find the app gone */
     muse_app_view_unlock();
 }

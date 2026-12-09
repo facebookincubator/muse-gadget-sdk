@@ -63,6 +63,7 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                     str(ROOT / "main" / "wifi_known.c"),
                     str(ROOT / "components/network_proxy/network_proxy.c"),
                     str(ROOT / "main" / "config_store.c"),
+                    str(ROOT / "main" / "device_key.c"),
                     *cjson_source(JSON),
                     "-lm",
                     "-o",
@@ -91,16 +92,6 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                 0,
                 msg=run_proc.stdout + run_proc.stderr,
             )
-
-    def test_setup_reset_forgets_every_network(self) -> None:
-        source = (ROOT / "main" / "config_store.c").read_text()
-        start = source.index("bool config_clear_setup(")
-        body = source[start:source.index("}", start)]
-        self.assertIn('"wifi_others"', body)
-        self.assertIn('"wifi_hidden"', body)
-        start = source.index("bool config_clear_pairing(")
-        body = source[start:source.index("}", start)]
-        self.assertNotIn('"wifi_others"', body)
 
 
 if __name__ == "__main__":

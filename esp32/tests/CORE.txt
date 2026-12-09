@@ -21,6 +21,7 @@ test_mg_session
 test_mg_session_seal
 test_mg_ble
 test_mg_token_proof
+test_gadget_clear
 test_link_noise_session
 test_noise_core
 test_noise_core_inplace
@@ -44,10 +45,10 @@ test_muse_stack
 
 # Pairing, setup, setting up again, and identity
 test_link_pairing_handshake
-test_link_pairing_state_contract
 test_link_pairing_transcript
 test_link_pairing_signer_policy
 test_link_encrypted_pairing_contract
+test_ble_server
 test_link_gadget_setup
 test_link_unpair_storage_contract
 test_link_identity

@@ -191,7 +191,8 @@ void muse_state_set_caption(const char *fmt,...) {
 }
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
 void muse_state_poke(void) { ++pokes; poked_us=clock_us; }
-void muse_state_nudge(void) {}
+static int nudges;
+void muse_state_nudge(void) { nudges++; }
 void muse_state_make_happy(void) {}
 bool muse_state_asleep(void) { return sleep_state; }
 static int wakes;
@@ -243,7 +244,7 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
  * 190-215) record or send their notes. */
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
-static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215); }
+static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218; }
 void muse_hatch_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
@@ -270,7 +271,8 @@ static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
 muse_hatch_ev_t muse_hatch_turn_event(char *p,size_t n) {
     if(ev_script_at<ev_script_n && turn_ends>ev_script_gate) {
-        snprintf(p,n,"%s",ev_script[ev_script_at].text);
+        const char *text=ev_script[ev_script_at].text;   /* never NULL; GCC without ASan can't tell */
+        snprintf(p,n,"%s",text?text:"");
         if(ev_script[ev_script_at].ev==MUSE_HATCH_EV_ERROR) last_fail=ev_script[ev_script_at].fail;
         return ev_script[ev_script_at++].ev;
     }
@@ -405,6 +407,8 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     ++frame; clock_us+=scenario==141?0:scenario==22?1000:20000; assert(frame<1200);
     if (frame==1 && first_read_us) clock_us=before+first_read_us;
     if(scenario==141 && frame==2) push(MUSE_PTT_UP);
+    if(scenario==217 && frame==7) { muse_voice_notes_forget(); ready=true; }   /* another account, then Muse in reach */
+    if(scenario==217 && frame==30) push(MUSE_PTT_UP);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if(scenario==188 && (frame==2 || frame==5 || frame==8)) {   /* a hands-free turn whose backlog overload lost */
         int16_t seed[MUSE_AUDIO_CHUNK]={0};
@@ -652,7 +656,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_MUSE_RESEND_NOTES
-    if(scenario>=210 && scenario<=215) {
+    if(scenario>=210 && scenario<=218) {
         /* Notes that didn't send (CONFIG_MUSE_RESEND_NOTES): this build keeps
          * HELD_MAX 3 in 1024 KB. */
         assert(HELD_MAX==3 && HELD_BYTES==1024*1024);
@@ -691,10 +695,13 @@ int main(int argc,char **argv) {
                 assert(s_next_send_us==clock_us+waits[i]*1000000);
             }
             assert(!strcmp(caption,"IDLE") && mode_sets==sets);   /* nothing on screen */
+            (void)held_due();
+            assert(muse_voice_notes_waiting());   /* from the last half hour: worth keeping Wi-Fi up for */
             script(MUSE_HATCH_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
             script(MUSE_HATCH_EV_DONE,MUSE_CHAT_FAIL_NONE,"");
             assert(!send_held(false));
             assert(!s_held_count && !s_next_send_us && !strcmp(caption,"Saved note sent"));
+            assert(!muse_voice_notes_waiting());   /* the last one landed: nothing to wait for */
             assert(mode==MUSE_MODE_THINKING);   /* the reply played, as any turn's */
         }
         if(scenario==212) {
@@ -740,6 +747,56 @@ int main(int argc,char **argv) {
             assert(strcmp(caption,"Notes still waiting to send"));
             s_rec_n=SECS(3); hold_rec(false);
             assert(s_held_count==3 && s_held[2].frames==SECS(3));
+        }
+        if(scenario==216) {
+            /* An owner change (a Link setup): a note recorded before it never goes, nor does one recorded across it
+             * (begun before, saved after); one recorded after it does. The change wakes the voice task. */
+#define START(secs) do { assert(can_record() && s_rec); s_rec_n=SECS(secs); s_sent=0; s_live=s_tried=false; } while(0)
+            START(2); hold_rec(false);
+            assert(s_held_count==1 && muse_voice_notes_saved()==1);
+            START(5);                    /* recording when the gadget changes hands */
+            int woken=nudges;
+            muse_voice_notes_forget();
+            assert(nudges==woken+1);
+            hold_rec(false);             /* saved after the change, begun before it */
+            assert(s_held_count==2);
+            assert(!held_due() && !s_held_count && muse_voice_notes_saved()==0);   /* both the last owner's */
+            START(4); hold_rec(false);   /* the new owner's */
+            assert(held_due() && s_held_count==1 && s_held[0].frames==SECS(4) && muse_voice_notes_saved()==1);
+            muse_voice_notes_forget();
+            assert(!held_due() && !s_held_count && !s_waiting);
+            /* A press right after an owner change, before the voice task looked: the last owner's notes go at its
+             * start, so the new note goes live (record() saves it only behind notes still held). */
+            START(2); hold_rec(false);
+            assert(s_held_count==1 && held_due() && muse_voice_notes_waiting());   /* worth keeping Wi-Fi up for */
+            muse_voice_notes_forget();
+            assert(can_record() && s_rec && !s_held_count);
+            assert(!muse_voice_notes_waiting());   /* the last of them gone: nothing to wait for */
+            free(s_rec); s_rec=NULL;
+#undef START
+        }
+        if(scenario==218) {
+            /* A saved note picked to send, then the account changes before its turn opens: no turn for the next
+             * account, and the note goes with its owner. */
+            REC(3,false); hold_rec(false);
+            assert(s_held_count==1 && held_due());
+            muse_voice_notes_forget();
+            int before=notes;
+            assert(!send_held(false));
+            assert(notes==before && !s_held_count);
+        }
+        if(scenario==217) {
+            /* Muse comes within reach while a note begun for an earlier account is being recorded: none of it
+             * streams to the account set now, and it isn't kept for that account either. */
+            ready=false;
+            assert(can_record() && s_rec);
+            size_t got=0; char why[64]="";
+            int before=notes;
+            (void)record(false,false,&got,why,sizeof(why));
+            assert(notes==before && !s_live);   /* never streamed */
+            hold_rec(false);
+            assert(!held_due() && !s_held_count);
+            free(s_rec); s_rec=NULL;
         }
 #undef REC
 #undef SECS

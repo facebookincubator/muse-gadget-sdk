@@ -14,6 +14,7 @@
 
 """Exercise production PSRAM reply handlers and turn completion with host-side event sinks."""
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -23,6 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON = cjson_dir()
@@ -60,6 +62,7 @@ class ChatSession(unittest.TestCase):
 #include "muse_options.h"
 #include "minimp3.h"
 #include "muse_chat_priv.h"
+#include "muse_state.h"
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 #include "muse_review.h"
 #include "muse_text.h"
@@ -74,6 +77,14 @@ static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
 static int64_t s_last_seq, s_last_row_seq, s_marks[4];
 static void *psram_alloc(size_t n) { return malloc(n); }
+static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
+static char presence_text[MUSE_PRESENCE_TEXT_MAX];
+static int presence_sets;
+void muse_state_set_presence(muse_presence_t p, const char *text) {
+    presence = p;
+    strlcpy(presence_text, text ? text : "", sizeof(presence_text));
+    presence_sets++;
+}
 static int captions, console_events;
 static char last_caption[EV_TEXT];
 static int done_events;
@@ -471,6 +482,39 @@ static void status(const char *code) {
     on_event(root);
     cJSON_Delete(root);
 }
+static void status_line(const char *json) {
+    cJSON *line = cJSON_Parse(json);
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+}
+/* The main chat's agent.status sets Muse's status for the face, whoever
+ * asked and whether or not a turn runs; a thread's, or one with no code, doesn't. */
+static void presence_follows_the_main_chat() {
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"online","activity_text":"online","is_thread":false}})");
+    assert(presence == MUSE_PRESENCE_IDLE && !strcmp(presence_text, "online") && presence_sets == 1);
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"working","activity_text":"Searching weather","message_id":"m1"}})");
+    assert(presence == MUSE_PRESENCE_BUSY && !strcmp(presence_text, "Searching weather"));
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"working","activity_text":"Side chat","is_thread":true}})");
+    assert(presence_sets == 2 && !strcmp(presence_text, "Searching weather"));
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_text":"no code"}})");
+    assert(presence_sets == 2);
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"needs_approval","activity_text":"Needs approval"}})");
+    assert(presence == MUSE_PRESENCE_APPROVAL);
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"out_of_credits"}})");
+    assert(presence == MUSE_PRESENCE_NO_CREDITS && !presence_text[0]);
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"brand_new_code","activity_text":"Doing a new thing"}})");
+    assert(presence == MUSE_PRESENCE_BUSY && !strcmp(presence_text, "Doing a new thing"));
+    status_line(R"({"type":"event","event":"agent.status","payload":{"status":"running"}})");   /* an older server */
+    assert(presence == MUSE_PRESENCE_BUSY);
+    status_line(R"({"type":"event","event":"agent.status","payload":{"status":"completed"}})");
+    assert(presence == MUSE_PRESENCE_IDLE);
+    status_line(R"({"type":"event","event":"task.status","payload":{"status":"running"}})");   /* not Muse's status */
+    assert(presence == MUSE_PRESENCE_IDLE && presence_sets == 7);
+    begin();   /* the board's own turn: the face shows the turn, the status still follows */
+    status("responding");
+    assert(presence == MUSE_PRESENCE_BUSY && presence_sets == 8);
+}
 /* Plays out the turn's messages and lets it settle, as check_turn sees it. */
 static void settle() {
     for (int i = 0; i < s_turn.nmsgs; i++) s_turn.msgs[i].tts = TTS_FINISHED;
@@ -815,6 +859,7 @@ static void canonical_reply_never_reads_another_message() {
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
+    case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
     case 37: canonical_reply_during_notice(); break;
     case 38: canonical_reply_is_bounded_at_a_whole_character(); break;
@@ -1076,6 +1121,9 @@ int main(int argc, char **argv) {
     def test_slow_reply_detaches_only_while_muse_says_it_is_working(self):
         self.run_case(23)
 
+    def test_the_main_chats_status_reaches_the_face(self):
+        self.run_case(43)
+
     def test_transcript_only_progress_and_final_reply_play_after_detaching(self):
         self.run_case(36)
 
@@ -1130,6 +1178,10 @@ class ChatSessionWebSocket(unittest.TestCase):
         source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
         io = source[source.index('static bool write_all('):source.index('static bool ws_send_binary(')]
         recv = source[source.index('static ssize_t ws_recv('):source.index('/* Query escaping')]
+        # Close frames report through the shared device-key WebSocket result.
+        auth = (ROOT / 'components/noise_device_key_auth/include/noise_device_key_auth.h').read_text()
+        closed = re.search(r'^#define NOISE_DEVICE_KEY_WS_RECV_CLOSED .*$', auth, re.M).group(0)
+        close_state = re.search(r'^static uint16_t s_close_code;.*$', source, re.M).group(0)
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -1157,13 +1209,16 @@ static ssize_t esp_tls_conn_read(esp_tls_t *, void *buf, size_t len) {
     in_pos += n;
     return (ssize_t)n;
 }
+static uint16_t noise_device_key_ws_close_code(const uint8_t *p, size_t len) {
+    return len >= 2 ? (uint16_t)(p[0] << 8 | p[1]) : 0;
+}
 static ssize_t esp_tls_conn_write(esp_tls_t *, const void *buf, size_t len) {
     assert(sent_len + len <= sizeof(sent));
     memcpy(sent + sent_len, buf, len);
     sent_len += len;
     return (ssize_t)len;
 }
-''' + io + recv + r'''
+''' + closed + '\n' + close_state + '\n' + io + recv + r'''
 static void reset() { in_len = in_pos = sent_len = 0; last_error = nullptr; clock_us = 0; }
 static void push(uint8_t b) { assert(in_len < sizeof(in)); in[in_len++] = b; }
 /* A server frame with the shortest length form; masked if asked. */
@@ -1234,7 +1289,7 @@ int main(int argc, char **argv) {
         (out / 'ws.cpp').write_text(code)
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+             *sanitizer_flags('-fno-sanitize-recover=undefined'),
              str(out / 'ws.cpp'), '-o', str(out / 'ws')],
             capture_output=True, text=True)
         if result.returncode:
@@ -1346,7 +1401,7 @@ int main(int argc, char **argv) {
         (out / 'start.cpp').write_text(code)
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+             *sanitizer_flags('-fno-sanitize-recover=undefined'),
              str(out / 'start.cpp'), '-o', str(out / 'start')],
             capture_output=True, text=True)
         if result.returncode:
@@ -1530,7 +1585,7 @@ int main(int argc, char **argv) {
         (out / 'lines.cpp').write_text(code)
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+             *sanitizer_flags('-fno-sanitize-recover=undefined'),
              str(out / 'lines.cpp'), '-o', str(out / 'lines')],
             capture_output=True, text=True)
         if result.returncode:

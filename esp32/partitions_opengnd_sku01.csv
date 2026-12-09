@@ -1,0 +1,21 @@
+# OpenGND S1 (SKU-01) 16 MB partition table, aligned with the vendor's layout.
+#
+# The table sits at 0x10000 (CONFIG_PARTITION_TABLE_OFFSET=0x10000).
+#   - fctry (0x11000) and ft_state (0x3B000) hold the vendor's factory data;
+#     a normal flash leaves them in place (a full erase does not).
+#   - otadata (0x35000), ota_0 (0x40000) and ota_1 (0x790000) match the
+#     vendor's slots, so its own updater can install this image.
+#   - lang_pack (0xEE0000) and emote_gen (0xF00000) are the vendor's asset
+#     partitions; this firmware doesn't use them.
+#
+# Name,       Type, SubType,  Offset,   Size,     Flags
+fctry,        data, nvs,      0x11000,  0x4000,
+nvs,          data, nvs,      0x15000,  0x20000,
+otadata,      data, ota,      0x35000,  0x2000,
+phy_init,     data, phy,      0x37000,  0x4000,
+ft_state,     data, nvs,      0x3B000,  0x4000,
+nvs_keys,     data, nvs_keys, 0x3F000,  0x1000,
+ota_0,        app,  ota_0,    0x40000,  0x750000,
+ota_1,        app,  ota_1,    0x790000, 0x750000,
+lang_pack,    data, spiffs,   0xEE0000, 0x20000,
+emote_gen,    data, spiffs,   0xF00000, 0x100000,

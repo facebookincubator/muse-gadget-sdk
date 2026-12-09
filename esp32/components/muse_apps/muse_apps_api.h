@@ -1,5 +1,5 @@
 /*
- * muse_apps_api.h: the firmware's side of the apps API 1.2.
+ * muse_apps_api.h: the firmware's side of the apps API 1.3.
  * Generated from components/muse_apps/sdk/api/api.json by gen_api.py. Don't edit it.
  *
  * Copyright (c) Meta Platforms, Inc. and affiliates.
@@ -20,7 +20,7 @@
 #pragma once
 
 #define MUSE_APPS_API_MAJOR 1
-#define MUSE_APPS_API_MINOR 2
+#define MUSE_APPS_API_MINOR 3
 
 /* Every import: GADGET_FN(name, WAMR signature, permission or NULL). */
 #define MUSE_APPS_FUNCTIONS(GADGET_FN) \
@@ -508,6 +508,18 @@
 #define GADGET_DEV_ACCEL_SHAKE 2
 #define GADGET_DEV_ACCEL_FACE_UP 3
 #define GADGET_DEV_ACCEL_FACE_DOWN 4
+#define GADGET_DEV_ACCEL_TILT_LEFT 5
+#define GADGET_DEV_ACCEL_TILT_RIGHT 6
+#define GADGET_DEV_ACCEL_UPRIGHT 7
+#define GADGET_DEV_ACCEL_UPSIDE_DOWN 8
+#define GADGET_DEV_ORIENTATION "orientation"
+#define GADGET_DEV_ORIENTATION_ROLL 0
+#define GADGET_DEV_ORIENTATION_PITCH 1
+#define GADGET_DEV_ORIENTATION_YAW 2
+#define GADGET_DEV_ORIENTATION_QW 3
+#define GADGET_DEV_ORIENTATION_QX 4
+#define GADGET_DEV_ORIENTATION_QY 5
+#define GADGET_DEV_ORIENTATION_QZ 6
 #define GADGET_DEV_GYRO "gyro"
 #define GADGET_DEV_GYRO_X 0
 #define GADGET_DEV_GYRO_Y 1
@@ -866,7 +878,8 @@ __attribute__((weak)) int32_t gadget_dev_event(wasm_exec_env_t env, int32_t devi
     GADGET_DEV(co2, "ppm", "", "") \
     GADGET_DEV(voc, "index", "", "") \
     GADGET_DEV(light, "lux", "", "") \
-    GADGET_DEV(accel, "x,y,z", "", "tap,double_tap,shake,face_up,face_down") \
+    GADGET_DEV(accel, "x,y,z", "", "tap,double_tap,shake,face_up,face_down,tilt_left,tilt_right,upright,upside_down") \
+    GADGET_DEV(orientation, "roll,pitch,yaw,qw,qx,qy,qz", "", "") \
     GADGET_DEV(gyro, "x,y,z", "", "") \
     GADGET_DEV(steps, "count", "", "") \
     GADGET_DEV(battery, "percent,volts,charging,usb", "", "") \

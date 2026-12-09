@@ -52,6 +52,32 @@ typedef struct {
 // anything else.
 int64_t vm_api_parse_http_date(const char *s);
 
+// A Retry-After header's delta-seconds (capped at a day); 0 for none, an
+// HTTP-date or anything else.
+unsigned vm_api_parse_retry_after(const char *s);
+
+// A wait of ms plus a random part of its half, so devices that failed
+// together don't retry in the same instant. Never shorter than ms.
+uint32_t vm_api_jittered_ms(uint32_t ms);
+
+// Bounds the vm_api calls the calling task makes until vm_api_budget_end(),
+// for an answer someone is waiting on (device.list_vms): no request starts,
+// and no retry waits, past ms from now; the call fails then, never as an auth
+// failure. A request already started keeps its own timeout (a refresh cut
+// short could lose the tokens issued in its place), and ESP-IDF applies that
+// to each read and write, so it doesn't bound a call in time: not for a
+// watched task. One budget at a time (its callers hold the operation gate);
+// other tasks' calls are unaffected.
+void vm_api_budget_begin(uint32_t ms);
+void vm_api_budget_end(void);
+
+// When the API last answered, with any HTTP status (esp_timer time; 0: not
+// since boot). Over HTTPS, so over a connection whose certificate checked out:
+// the network the device is on reaches Muse.
+int64_t vm_api_last_answer_us(void);
+// When a request to the API last went out (esp_timer time; 0: none since boot).
+int64_t vm_api_last_request_us(void);
+
 typedef enum {
     VM_TOKEN_REFRESH_NONE = 0,
     VM_TOKEN_REFRESH_ACCESS_TOKEN,

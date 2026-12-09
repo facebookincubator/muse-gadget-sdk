@@ -24,13 +24,17 @@ if(CONFIG_MUSE_WASM_APPS)
         "muse_apps_vm.c")      # whole files on the VM: app.run's download
     # The installed apps (store, catalog), the gadget's own files (flash) and
     # the launcher (launcher, icons) beside the API's modules.
-    foreach(module ui canvas chat files dev store catalog launcher icons flash capabilities)
+    foreach(module ui lvgl lvgl_cb lvgl_draw canvas chat files dev store catalog launcher icons flash capabilities)
         if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/muse_apps_${module}.c")
             list(APPEND srcs "muse_apps_${module}.c")
         endif()
     endforeach()
-    # What app.api serves: generated from components/muse_apps/sdk/api/api.json by gen_api.py.
+    # What app.api serves: generated from components/muse_apps/sdk/api/api.json by gen_api.py,
+    # and the app's side of LVGL (lvgl.capabilities.json carries them to apps' builds).
     list(APPEND embed "${CMAKE_CURRENT_LIST_DIR}/sdk/api/api.capabilities.json")
+    foreach(kit lv_conf.h lvgl.h gadget_lvgl.c gadget_lvgl_support.c)
+        list(APPEND embed "${CMAKE_CURRENT_LIST_DIR}/sdk/lvgl_app/${kit}")
+    endforeach()
 endif()
 
 idf_component_register(
@@ -38,8 +42,9 @@ idf_component_register(
     INCLUDE_DIRS "include"
     EMBED_TXTFILES ${embed}
     # muse_vstream: muse_video.h includes its header (CONFIG_MUSE_VIDEO).
+    # lwip: esp_sntp.h (sys_time leaves SNTP alone when something else started it).
     PRIV_REQUIRES muse muse_vstream capabilities_registry esp_timer esp_hw_support esp_netif esp_partition pthread mbedtls
-                  nvs_flash
+                  nvs_flash lwip
     # Whole, so the modules' imports override the weak stubs.
     WHOLE_ARCHIVE
 )

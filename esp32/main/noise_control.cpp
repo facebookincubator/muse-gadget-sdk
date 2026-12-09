@@ -60,6 +60,7 @@
 
 extern "C" {
 #include "cJSON.h"
+#include "config_store.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
 #include "session_image_core.h"
@@ -83,7 +84,13 @@ extern "C" {
 #include PRODUCT_CONTROL_EXTENSION_HEADER
 #endif
 
+#include "noise_device_key_attestation.h"
+#include "noise_device_key_auth.h"
+#include "noise_device_key_handshake.h"
+#include "noise_device_key_time.h"
+
 #include <xplat/noise/core/ClientSession.h>
+#include <xplat/noise/core/InitiatorHandshake.h>
 #include <xplat/noise/core/PsaCryptoBackend.h>
 #include <xplat/noise/core/ServiceCodec.h>
 
@@ -159,8 +166,8 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // With PSRAM and extra daemon requests, use the protocol's largest frame, as
 // Muse's chat session does, so display.draw_file can take large replies in few
 // frames. Control and tunnel traffic alone need only 12 KB: the two buffers save
-// 104 KB of PSRAM. WebSocket and handshake buffers remain independent of this
-// service-frame scratch.
+// 104 KB of PSRAM. A device-key handshake's msg2 uses its separate WebSocket
+// and attestation buffers, not this service-frame scratch.
 // Chat events arrive one per frame; a frame over that ends the session (it
 // can't be skipped: Noise's nonces and the ordered framer would desync), the
 // request in flight ends with NOISE_CTRL_REQ_TOO_LARGE, and the session
@@ -235,6 +242,15 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #else
 #define INBOUND_IN_PLACE 0
 #endif
+
+// A device-key msg2 arrives whole in the WebSocket buffer. One from a VM that
+// must attest carries its evidence (up to NOISE_DEVICE_KEY_MSG2_PAYLOAD_MAX), so
+// only a build with a verifier and a buffer that holds the largest one can
+// bind to such a VM; the small no-PSRAM buffers cannot.
+static constexpr size_t ATTESTED_MSG2_WIRE_MAX =
+    InitiatorHandshake::kMinMessage2Size + NOISE_DEVICE_KEY_MSG2_PAYLOAD_MAX;
+static constexpr bool ATTESTATION_SUPPORTED =
+    NOISE_DEVICE_KEY_ATTESTATION && WS_BUF_SIZE >= ATTESTED_MSG2_WIRE_MAX;
 
 static char s_node_id[64];
 // A frame too big for this board's buffers is ending the session.
@@ -387,6 +403,8 @@ static void copy_reset_reason(StringView reason, char *out, size_t out_len) {
 }
 
 static constexpr int64_t WS_FRAME_TIMEOUT_US = 15000000;
+// Status code of the last WebSocket close frame (0: none). Session task only.
+static uint16_t s_last_close_code = 0;
 
 // A TLS read or write that would block (the session's socket is non-blocking
 // once it's up): wait a tick and try again. Every loop that calls this is
@@ -544,8 +562,10 @@ static bool ws_send_ping(esp_tls_t *tls) {
     return write_all(tls, frame, sizeof(frame)) == static_cast<ssize_t>(sizeof(frame));
 }
 
-// Read a complete WS frame. Returns payload length, or -1 on error, 0 on
-// connection close. `buf` must be large enough for the payload. Handles
+// Read a complete WS frame. Returns payload length, -1 on error, 0 on
+// connection close, NOISE_DEVICE_KEY_WS_RECV_CLOSED for a close frame (its code in
+// s_last_close_code), or NOISE_DEVICE_KEY_WS_RECV_TOO_LARGE when the header announces
+// more than `buf_cap` (nothing past the header is read). Handles
 // ping/pong frames transparently. Does NOT handle fragmentation (the
 // server's ingress proxy controls framing and won't fragment).
 // Does NOT handle text frames — all Noise traffic is binary.
@@ -618,7 +638,7 @@ static ssize_t ws_recv_frame(esp_tls_t *tls, uint8_t *buf, size_t buf_cap) {
     if (payload_len > buf_cap) {
         ESP_LOGE(TAG, "WS frame too large: %llu > %u",
                  (unsigned long long)payload_len, (unsigned)buf_cap);
-        return -1;
+        return NOISE_DEVICE_KEY_WS_RECV_TOO_LARGE;
     }
     // RFC 6455 §5.5: control frames carry at most 125 bytes. A longer ping
     // can't be echoed in a pong's 7-bit length field, so fail the connection
@@ -651,10 +671,11 @@ static ssize_t ws_recv_frame(esp_tls_t *tls, uint8_t *buf, size_t buf_cap) {
         }
     }
 
-    // Handle close frame
+    // Close frame: keep its code; device-key sessions act on it.
     if (opcode == 0x8) {
-        ESP_LOGW(TAG, "WS close frame received");
-        return -1;
+        s_last_close_code = noise_device_key_ws_close_code(buf, plen);
+        ESP_LOGW(TAG, "WS close frame received: code %u", (unsigned)s_last_close_code);
+        return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
     }
 
     // Handle ping → send pong echoing the payload (RFC 6455 §5.5.3)
@@ -679,7 +700,8 @@ static ssize_t ws_recv_frame(esp_tls_t *tls, uint8_t *buf, size_t buf_cap) {
   } // for (;;)
 }
 
-// Non-blocking variant: returns -2 when no data is available.
+// Non-blocking variant: returns -2 when no data is available and -3 for a
+// ping or pong.
 static ssize_t ws_recv_frame_nonblock(esp_tls_t *tls, uint8_t *buf, size_t cap) {
     int64_t deadline = esp_timer_get_time() + WS_FRAME_TIMEOUT_US;
     if (!s_running) return -1;
@@ -771,7 +793,11 @@ static ssize_t ws_recv_frame_nonblock(esp_tls_t *tls, uint8_t *buf, size_t cap) 
         for (size_t i = 0; i < plen; i++) buf[i] ^= mask_key[i & 3];
     }
 
-    if (opcode == 0x8) return -1;
+    if (opcode == 0x8) {
+        s_last_close_code = noise_device_key_ws_close_code(buf, plen);
+        ESP_LOGW(TAG, "WS close frame received: code %u", (unsigned)s_last_close_code);
+        return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
+    }
     if (opcode == 0x9) {
         // Echo ping payload in pong (RFC 6455 §5.5.3)
         uint8_t pong_hdr[6];
@@ -979,6 +1005,204 @@ static bool noise_handshake(esp_tls_t *tls, ClientSession &session,
     ESP_LOGI(TAG, "handshake msg3 sent (%u bytes), session established",
              (unsigned)msg3.size());
     return session.isEstablished();
+}
+
+// ---- Device-key handshake ---------------------------------------------------
+
+#if CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION
+#define SKIP_ATTESTATION 1
+#else
+#define SKIP_ATTESTATION 0
+#endif
+
+// Device-key credentials for one session: read from NVS when the session
+// starts and wiped when it ends.
+struct session_auth {
+    config_device_key_state_t state = CONFIG_DEVICE_KEY_ABSENT;
+    uint8_t key[DEVICE_KEY_BYTES] = {};
+    uint8_t key_id[DEVICE_KEY_ID_BYTES] = {};
+    device_vm_kind_t vm_kind = DEVICE_VM_KIND_NONE;
+    char vm_kind_name[DEVICE_VM_KIND_NAME_MAX + 1] = {};
+    char key_id_hint[DEVICE_KEY_ID_HINT_LEN + 1] = {};
+    bool require_attestation = false;
+
+    session_auth() = default;
+    session_auth(const session_auth &) = delete;
+    session_auth &operator=(const session_auth &) = delete;
+    ~session_auth() { device_key_wipe(key, sizeof(key)); }
+
+    // Constant false without device-key auth, so the device-key handshake
+    // and what only it uses are not linked into such a build.
+    bool keyed() const {
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+        return state == CONFIG_DEVICE_KEY_PRESENT;
+#else
+        return false;
+#endif
+    }
+};
+
+// What device.health reports about device-key auth. Session task only.
+struct device_auth_status {
+    const char *mode = "keyless";  // "keyless", "device_key" or "unusable"
+    char vm_kind_name[DEVICE_VM_KIND_NAME_MAX + 1] = {};
+    char key_id_hint[DEVICE_KEY_ID_HINT_LEN + 1] = {};
+    bool attested = false;          // this session's VM attestation verified
+    bool attestation_skipped = false;
+    // The previous session's device-auth outcome.
+    noise_device_key_auth_result_t previous = NOISE_DEVICE_KEY_AUTH_OK;
+    // The most recent failure, kept after recovery for device.health.
+    noise_device_key_auth_result_t last_failure = NOISE_DEVICE_KEY_AUTH_OK;
+    uint16_t last_close_code = 0;
+    uint64_t last_failure_us = 0;
+};
+static device_auth_status s_device_auth;
+
+// Reads the binding for this session. ABSENT keeps today's keyless path;
+// anything that is not a complete, usable binding to this VM fails closed, as
+// does a binding to a VM that must attest on a build that cannot check it.
+static noise_device_key_auth_result_t load_session_auth(session_auth *auth,
+                                                   const char **detail) {
+    *detail = "stored device key unusable";
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    auth->state = config_device_key_state();
+#else
+    auth->state = CONFIG_DEVICE_KEY_ABSENT;   // no device-key auth in this build (Kconfig)
+#endif
+    s_device_auth.attested = false;
+    s_device_auth.attestation_skipped = false;
+    if (auth->state == CONFIG_DEVICE_KEY_ABSENT) {
+        s_device_auth.mode = "keyless";
+        s_device_auth.vm_kind_name[0] = '\0';
+        s_device_auth.key_id_hint[0] = '\0';
+        return NOISE_DEVICE_KEY_AUTH_OK;
+    }
+    char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1] = {0};
+    bool usable = auth->state == CONFIG_DEVICE_KEY_PRESENT
+        && config_get_device_key(auth->key)
+        && config_get_device_key_id(auth->key_id)
+        && config_get_bound_vm(bound_vm_id, sizeof(bound_vm_id), &auth->vm_kind,
+                               auth->vm_kind_name)
+        && (auth->vm_kind == DEVICE_VM_KIND_STANDARD || auth->vm_kind == DEVICE_VM_KIND_ATTESTED);
+    // app.c's connect_vm_target() already refuses any other VM; this is the
+    // check next to the key's use.
+    if (usable && strcmp(bound_vm_id, s_vm_id) != 0) {
+        ESP_LOGE(TAG, "device key is bound to %s, not %s", bound_vm_id, s_vm_id);
+        usable = false;
+    }
+    // Dialling would only make the VM produce evidence this build cannot check
+    // (no verifier) or drops at msg2's header. Relink to a standard VM.
+    if (usable && auth->vm_kind == DEVICE_VM_KIND_ATTESTED && !ATTESTATION_SUPPORTED) {
+        ESP_LOGE(TAG, "bound to a %s VM, which must attest, but this build has %s",
+                 auth->vm_kind_name,
+                 NOISE_DEVICE_KEY_ATTESTATION ? "no room for its msg2" : "no attestation verifier");
+        *detail = "attestation_unsupported";
+        usable = false;
+    }
+    if (!usable) {
+        device_key_wipe(auth->key, sizeof(auth->key));
+        auth->state = CONFIG_DEVICE_KEY_UNUSABLE;
+        s_device_auth.mode = "unusable";
+        return NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE;
+    }
+    device_key_id_hint(auth->key_id, auth->key_id_hint);
+    auth->require_attestation = auth->vm_kind == DEVICE_VM_KIND_ATTESTED && !SKIP_ATTESTATION;
+    s_device_auth.mode = "device_key";
+    memcpy(s_device_auth.vm_kind_name, auth->vm_kind_name, sizeof(s_device_auth.vm_kind_name));
+    memcpy(s_device_auth.key_id_hint, auth->key_id_hint, sizeof(s_device_auth.key_id_hint));
+    s_device_auth.attestation_skipped =
+        auth->vm_kind == DEVICE_VM_KIND_ATTESTED && !auth->require_attestation;
+    return NOISE_DEVICE_KEY_AUTH_OK;
+}
+
+struct ws_handshake_io {
+    esp_tls_t *tls;
+};
+
+static bool ws_handshake_send(void *ctx, const uint8_t *data, size_t len) {
+    return ws_send_binary(static_cast<ws_handshake_io *>(ctx)->tls, data, len);
+}
+
+static int ws_handshake_recv(void *ctx, uint8_t *buf, size_t cap, uint16_t *close_code) {
+    ssize_t n = ws_recv_frame(static_cast<ws_handshake_io *>(ctx)->tls, buf, cap);
+    if (n > 0) return static_cast<int>(n);
+    if (n == 0 || n == NOISE_DEVICE_KEY_WS_RECV_CLOSED) {
+        *close_code = n == 0 ? 0 : s_last_close_code;
+        return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
+    }
+    return n == NOISE_DEVICE_KEY_WS_RECV_TOO_LARGE ? NOISE_DEVICE_KEY_WS_RECV_TOO_LARGE : NOISE_DEVICE_KEY_WS_RECV_FAILED;
+}
+
+static bool trusted_wall_clock(void *ctx, uint64_t *now_unix_s) {
+    (void)ctx;
+    return noise_device_key_time_trusted_now(now_unix_s) == NOISE_DEVICE_KEY_TIME_TRUSTED;
+}
+
+static void *handshake_alloc(size_t size) {
+    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                   MALLOC_CAP_DEFAULT);
+}
+
+static void handshake_free(void *ptr) {
+    heap_caps_free(ptr);
+}
+
+#if NOISE_DEVICE_KEY_ATTESTATION
+static bool session_stopping(void *arg) {
+    (void)arg;
+    return !s_running;
+}
+
+// A disconnect or reconnect does not wait out an attestation check: the
+// session task stops waiting within one poll and the worker finishes on its own.
+static noise_device_key_attestation_worker_ctx_t s_attestation_worker = {session_stopping, nullptr};
+#endif
+
+// DeviceAuthInitiator through the shared driver: msg2's payload goes to a
+// separate PSRAM buffer, a VM's attestation (when it must attest) is checked on
+// a worker task within the server's handshake timeout, and any failure fails
+// closed with its own result.
+static noise_device_key_auth_result_t device_handshake(esp_tls_t *tls, CryptoBackend &crypto,
+                                                  ClientSession &session,
+                                                  const session_auth &auth,
+                                                  uint8_t *buf, size_t buf_len,
+                                                  noise_device_key_handshake_outcome_t *outcome) {
+    ws_handshake_io io_ctx = {tls};
+    noise_device_key_io_t io = {&io_ctx, ws_handshake_send, ws_handshake_recv};
+    noise_device_key_handshake_params_t params = {};
+    params.device_key = auth.key;
+    params.key_id = auth.key_id;
+    params.require_attestation = auth.require_attestation;
+    params.trusted_now = trusted_wall_clock;
+#if NOISE_DEVICE_KEY_ATTESTATION
+    params.verify_attestation = noise_device_key_attestation_verify_on_worker;
+    params.attestation_ctx = &s_attestation_worker;
+#endif
+    params.monotonic_us = esp_timer_get_time;
+    params.msg_buf = buf;
+    params.msg_buf_cap = buf_len;
+    params.max_msg2_payload = buf_len - InitiatorHandshake::kMinMessage2Size;
+    params.alloc = handshake_alloc;
+    params.free = handshake_free;
+    ESP_LOGI(TAG, "device-key handshake: key_id_hint=%s vm_kind=%s",
+             auth.key_id_hint, auth.vm_kind_name);
+    if (auth.vm_kind == DEVICE_VM_KIND_ATTESTED && !auth.require_attestation) {
+        ESP_LOGW(TAG, "dev build: SKIPPING attestation "
+                      "(CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION)");
+    }
+    noise_device_key_auth_result_t result =
+        noise_device_key_handshake(crypto, session, io, params, outcome);
+    if (result == NOISE_DEVICE_KEY_AUTH_OK) {
+        ESP_LOGI(TAG, "device-key handshake ok (%s)", outcome->detail);
+        if (outcome->authenticated_unix_s) {
+            noise_device_key_time_note_authenticated(outcome->authenticated_unix_s);
+        }
+    } else {
+        ESP_LOGW(TAG, "device-key handshake failed: %s (%s)",
+                 noise_device_key_auth_result_name(result),
+                 outcome->detail ? outcome->detail : "");
+    }
+    return result;
 }
 
 // ---- Session: send Noise-encrypted WS frames --------------------------------
@@ -1679,6 +1903,17 @@ extern "C" const char muse_device_guide_md[];
     return param;
 }
 
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+static cJSON *int_param(const char *description) {
+    cJSON *param = cJSON_CreateObject();
+    cJSON_AddStringToObject(param, "type", "integer");
+    if (description) {
+        cJSON_AddStringToObject(param, "description", description);
+    }
+    return param;
+}
+#endif
+
 #if CONFIG_HOMEHUB_NET_FORWARD && CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE
 static cJSON *integer_param(void) {
     cJSON *param = cJSON_CreateObject();
@@ -1756,8 +1991,8 @@ static char *build_register_json(void) {
     cJSON_AddStringToObject(params, "platform", "esp32");
     const esp_app_desc_t *desc = esp_app_get_description();
     cJSON_AddStringToObject(params, "version", desc ? desc->version : "unknown");
-    // Every build registers as "gadget"; model_id is the board's overlay id
-    // (register_family.h).
+    // "gadget" unless the product names its family; model_id is the board's
+    // overlay id (register_family.h).
     cJSON_AddStringToObject(params, "device_family", register_device_family());
     cJSON_AddStringToObject(params, "model_id", register_model_id());
     cJSON_AddBoolToObject(params, "is_wakeup_supported", false);
@@ -1841,9 +2076,8 @@ static char *build_register_json(void) {
                  "the rest stay dark, with no dithering, so draw it in white "
                  "#ffffff (lit) on black #000000 (dark) at exactly %dx%d: "
                  "icons, symbols and simple shapes work, photos and words "
-                 "don't. Plain http:// uses the least device memory. Replies "
-                 "when the image is drawn. Hides the status picture until "
-                 "display.show_animation.",
+                 "don't. Replies when the image is drawn. Hides the status "
+                 "picture until display.show_animation.",
                  disp_w, disp_h, disp_w * 2, disp_w, disp_h);
 #else
         bool mono = bits == 1;
@@ -1863,8 +2097,8 @@ static char *build_register_json(void) {
                  "baseline "
                  "(not progressive) JPEG, shrunk 1/2, 1/4 or 1/8 on the "
                  "device if needed and centred across, or raw RGB565 (high "
-                 "byte first, %d bytes per row).%s Plain http:// uses the least "
-                 "device memory. Replies when the image is drawn. Hides the "
+                 "byte first, %d bytes per row).%s Replies when the image "
+                 "is drawn. Hides the "
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE
                  "avatar until display.show_animation, a tap or the talk button. "
                  "Some Muse screens are round and cut off the corners, so keep "
@@ -1928,7 +2162,7 @@ static char *build_register_json(void) {
         // a URL there): only display.draw_file, from the VM.
         cJSON *url_required = cJSON_CreateObject();
         cJSON_AddItemToObject(url_required, "url",
-                              string_param("http:// or https:// URL of the image."));
+                              string_param("https:// URL of the image."));
         add_command(commands, "display.draw_url", desc, url_required, row_params());
         // The six-colour e-paper may first finish a status screen refresh,
         // then takes as long again for the image.
@@ -1982,7 +2216,7 @@ static char *build_register_json(void) {
                  "Clears the canvas before drawing and replies after one full refresh.", gray_desc);
         cJSON *gray_required = cJSON_CreateObject();
         cJSON_AddItemToObject(gray_required, "url",
-                              string_param("HTTP or HTTPS URL of the image."));
+                              string_param("https:// URL of the image."));
         add_command(commands, gray_command, gray_help, gray_required, row_params());
         cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, gray_command), "timeout_ms", 150000);
 #endif
@@ -2091,6 +2325,31 @@ static char *build_register_json(void) {
                 "in seconds; a sensor with no recent reading is null.",
                 nullptr, nullptr);
 #endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    add_command(commands, "sensors.read",
+                "Read BMP390 and WS1001/WS1300 LoRa sensors: "
+                "gateway_temperature, barometric_pressure, outdoor_temperature, "
+                "outdoor_humidity, wind_speed, wind_gust, wind_direction, "
+                "rain_rate, rain_daily, uv_index, illuminance, "
+                "solar_irradiance, station_battery, lora_rssi, lora_snr "
+                "(each with age_s, or null with no current value) and lora_radio.",
+                nullptr, nullptr);
+    {
+        cJSON *notify_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(notify_required, "message",
+                              string_param("Card body text."));
+        cJSON *notify_optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(notify_optional, "title",
+                              string_param("Card heading."));
+        cJSON_AddItemToObject(notify_optional, "beep_ms",
+                              int_param("Buzzer ms (0-1000, default 120)."));
+        cJSON_AddItemToObject(notify_optional, "duration_s",
+                              int_param("Seconds shown (0 = until tapped, default 30)."));
+        add_command(commands, "wg1200.notify",
+                    "Show a notification card on the 480x480 screen and optional beep.",
+                    notify_required, notify_optional);
+    }
+#endif
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     add_command(commands, "wakeword.disable",
@@ -2189,6 +2448,36 @@ static void queue_result(noise_ctrl_session_generation_t session_generation,
 
 // ---- Inbound message dispatch -----------------------------------------------
 
+// Device-key state for device.health: how this session authenticated, the
+// clock attestation checks depend on, and the last device-auth failure.
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+static void add_device_auth_health(cJSON *health, cJSON *warnings) {
+    cJSON *auth = cJSON_AddObjectToObject(health, "device_auth");
+    if (!auth) return;
+    cJSON_AddStringToObject(auth, "mode", s_device_auth.mode);
+    if (strcmp(s_device_auth.mode, "device_key") == 0) {
+        cJSON_AddStringToObject(auth, "key_id_hint", s_device_auth.key_id_hint);
+        cJSON_AddStringToObject(auth, "vm_kind", s_device_auth.vm_kind_name);
+        cJSON_AddBoolToObject(auth, "attested", s_device_auth.attested);
+    }
+    cJSON_AddStringToObject(auth, "time", noise_device_key_time_status_name(noise_device_key_time_trusted_now(nullptr)));
+    if (s_device_auth.last_failure != NOISE_DEVICE_KEY_AUTH_OK) {
+        cJSON_AddStringToObject(auth, "last_failure",
+                                noise_device_key_auth_result_name(s_device_auth.last_failure));
+        cJSON_AddNumberToObject(
+            auth, "last_failure_age_s",
+            (double)((esp_timer_get_time() - s_device_auth.last_failure_us) / 1000000));
+        if (s_device_auth.last_close_code) {
+            cJSON_AddNumberToObject(auth, "last_close_code", s_device_auth.last_close_code);
+        }
+    }
+    if (s_device_auth.attestation_skipped) {
+        cJSON_AddBoolToObject(auth, "attestation_skipped", true);
+        cJSON_AddItemToArray(warnings, cJSON_CreateString("attestation_skipped"));
+    }
+}
+#endif
+
 extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
     char wifi_ssid[sizeof(s_wifi_ssid)];
     copy_wifi_ssid(wifi_ssid, sizeof(wifi_ssid));
@@ -2202,7 +2491,8 @@ extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
 #endif
     cJSON_AddItemToObject(health, "levels", cJSON_CreateObject());
     cJSON_AddItemToObject(health, "critical", cJSON_CreateArray());
-    cJSON_AddItemToObject(health, "warnings", cJSON_CreateArray());
+    cJSON *warnings = cJSON_CreateArray();
+    cJSON_AddItemToObject(health, "warnings", warnings);
 
     cJSON *metrics = cJSON_CreateObject();
     cJSON_AddNumberToObject(metrics, "uptime_seconds",
@@ -2265,6 +2555,9 @@ extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
     link_events_add_json(health, "connectivity_events",
                          for_bug_report ? LINK_EVENTS_CAPACITY
                                         : LINK_EVENTS_HEALTH_MAX);
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+    add_device_auth_health(health, warnings);
+#endif
     if (!for_bug_report && wifi_ssid[0]) {
         cJSON_AddStringToObject(health, "network_ssid", wifi_ssid);
     }
@@ -2508,12 +2801,71 @@ enum session_result_t {
     SESSION_OK,
     SESSION_FAILED,
     SESSION_AUTH_FAILED,
+    // Device-key sessions. None of these erases the
+    // device key or its binding: each is retried with its own backoff.
+    SESSION_DEVICE_KEY_UNKNOWN,       // close 4404: relink needed
+    SESSION_DEVICE_KEY_REVOKED,       // close 4410: relink needed
+    SESSION_DEVICE_STORE_LOCKED,      // close 4423: waiting for owner unlock
+    SESSION_DEVICE_REJECTED,          // close 4403
+    SESSION_DEVICE_AUTH_UNAVAILABLE,  // close 4503
+    SESSION_VM_PROOF_MISMATCH,
+    SESSION_DEVICE_HANDSHAKE_INVALID,
+    SESSION_ATTESTATION_FAILED,
+    SESSION_TIME_UNTRUSTED,
+    SESSION_DEVICE_KEY_UNUSABLE,
+    SESSION_DEVICE_AUTH_LOCAL_ERROR,
 };
+
+static const struct {
+    session_result_t session;
+    noise_device_key_auth_result_t device;
+} DEVICE_SESSION_RESULTS[] = {
+    {SESSION_DEVICE_KEY_UNKNOWN, NOISE_DEVICE_KEY_AUTH_KEY_UNKNOWN},
+    {SESSION_DEVICE_KEY_REVOKED, NOISE_DEVICE_KEY_AUTH_KEY_REVOKED},
+    {SESSION_DEVICE_STORE_LOCKED, NOISE_DEVICE_KEY_AUTH_STORE_LOCKED},
+    {SESSION_DEVICE_REJECTED, NOISE_DEVICE_KEY_AUTH_REJECTED},
+    {SESSION_DEVICE_AUTH_UNAVAILABLE, NOISE_DEVICE_KEY_AUTH_UNAVAILABLE},
+    {SESSION_VM_PROOF_MISMATCH, NOISE_DEVICE_KEY_AUTH_VM_PROOF_MISMATCH},
+    {SESSION_DEVICE_HANDSHAKE_INVALID, NOISE_DEVICE_KEY_AUTH_HANDSHAKE_INVALID},
+    {SESSION_ATTESTATION_FAILED, NOISE_DEVICE_KEY_AUTH_ATTESTATION_FAILED},
+    {SESSION_TIME_UNTRUSTED, NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED},
+    {SESSION_DEVICE_KEY_UNUSABLE, NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE},
+    {SESSION_DEVICE_AUTH_LOCAL_ERROR, NOISE_DEVICE_KEY_AUTH_LOCAL_ERROR},
+};
+
+// IO_FAILED and CLOSED are network failures: today's SESSION_FAILED.
+static session_result_t session_result_for(noise_device_key_auth_result_t device) {
+    for (const auto &entry : DEVICE_SESSION_RESULTS) {
+        if (entry.device == device) return entry.session;
+    }
+    return device == NOISE_DEVICE_KEY_AUTH_OK ? SESSION_OK : SESSION_FAILED;
+}
+
+static noise_device_key_auth_result_t device_auth_result_of(session_result_t session) {
+    for (const auto &entry : DEVICE_SESSION_RESULTS) {
+        if (entry.session == session) return entry.device;
+    }
+    return NOISE_DEVICE_KEY_AUTH_OK;
+}
+
+// Consecutive sessions that ended in the same device-auth result; drives the
+// per-result backoff. Session task only.
+static uint32_t s_device_auth_streak = 0;
 
 static bool update_reconnect_policy(session_result_t result,
                                     uint64_t up_ms,
                                     uint32_t *backoff_ms,
                                     uint8_t *short_failures) {
+    noise_device_key_auth_result_t device = device_auth_result_of(result);
+    if (device != NOISE_DEVICE_KEY_AUTH_OK) {
+        // Unauthenticated signals: retry (never erase the key), slower for
+        // results only the owner can fix. No VM refresh: it would restart the
+        // session task and reset this backoff.
+        *short_failures = 0;
+        *backoff_ms = noise_device_key_auth_retry_delay_ms(
+            device, s_device_auth_streak ? s_device_auth_streak : 1);
+        return false;
+    }
     if (result == SESSION_AUTH_FAILED) {
         *short_failures = 0;
         *backoff_ms = RECONNECT_AUTH_FAILED_MS;
@@ -2541,6 +2893,41 @@ static void reconnect_delay(uint32_t delay_ms) {
         vTaskDelay(pdMS_TO_TICKS(step));
         delay_ms -= step;
     }
+}
+
+// A wait at a random point in [ms, ms + ms/4]: devices dropped together (a VM
+// or ingress restart) don't all reconnect in the same instant, and no wait is
+// shorter than its policy's (the 60 s after a refused session, say).
+static uint32_t jittered_ms(uint32_t ms) {
+    uint32_t quarter = ms / 4;
+    return ms + (quarter ? esp_random() % (quarter + 1) : 0);
+}
+
+// Counts consecutive sessions ending in the same device-auth result and
+// records each change in the connectivity history.
+static void note_device_auth_result(noise_device_key_auth_result_t result,
+                                    uint16_t close_code, const char *detail) {
+    if (result == NOISE_DEVICE_KEY_AUTH_OK) {
+        s_device_auth.previous = result;
+        s_device_auth_streak = 0;
+        return;
+    }
+    if (result == s_device_auth.previous) {
+        if (s_device_auth_streak < UINT32_MAX) s_device_auth_streak++;
+    } else {
+        s_device_auth_streak = 1;
+        if (close_code) {
+            link_events_record(LINK_EVENT_DEVICE_AUTH, "%s: close %u",
+                               noise_device_key_auth_result_name(result), (unsigned)close_code);
+        } else {
+            link_events_record(LINK_EVENT_DEVICE_AUTH, "%s: %s",
+                               noise_device_key_auth_result_name(result), detail ? detail : "");
+        }
+    }
+    s_device_auth.previous = result;
+    s_device_auth.last_failure = result;
+    s_device_auth.last_close_code = close_code;
+    s_device_auth.last_failure_us = esp_timer_get_time();
 }
 
 // ---- Session loop -----------------------------------------------------------
@@ -2997,6 +3384,27 @@ static session_result_t run_session(stack_monitor_t *stack) {
     pending_json_body control_tx;
     identity_fetch identity = {};
 
+    // 0. Pick the handshake before touching the network. A keyed device never
+    // falls back to the keyless handshake, and one bound to a VM that must
+    // attest needs a trusted clock to check the attestation.
+    session_auth auth;
+    const char *auth_detail = nullptr;
+    noise_device_key_auth_result_t auth_check = load_session_auth(&auth, &auth_detail);
+    if (auth_check == NOISE_DEVICE_KEY_AUTH_OK && auth.require_attestation) {
+        noise_device_key_time_status_t clock = noise_device_key_time_trusted_now(nullptr);
+        if (clock != NOISE_DEVICE_KEY_TIME_TRUSTED) {
+            ESP_LOGW(TAG, "no trusted time for attestation yet (%s)",
+                     noise_device_key_time_status_name(clock));
+            auth_check = NOISE_DEVICE_KEY_AUTH_TIME_UNTRUSTED;
+            auth_detail = noise_device_key_time_status_name(clock);
+        }
+    }
+    if (auth_check != NOISE_DEVICE_KEY_AUTH_OK) {
+        note_device_auth_result(auth_check, 0, auth_detail);
+        note_attempt_failed(noise_device_key_auth_result_name(auth_check));
+        return session_result_for(auth_check);
+    }
+
     // 1. TLS connect. One copy of the host for the whole handshake: setup can
     // rewrite s_noise_host from another task (noise_ctrl_set_host()), and a
     // kept session must be filed under the host it was made with.
@@ -3124,8 +3532,21 @@ static session_result_t run_session(stack_monitor_t *stack) {
 
     {  // Scoped block for event loop — avoids goto crossing variable init.
 
-    // 3. Noise handshake
-    if (!noise_handshake(tls, session, ws_buf, ws_buf_size)) {
+    // 3. Noise handshake: the device-key handshake for a keyed device, today's
+    // handshake for an unkeyed one.
+    if (auth.keyed()) {
+        noise_device_key_handshake_outcome_t outcome = {};
+        noise_device_key_auth_result_t handshake = device_handshake(
+            tls, crypto, session, auth, ws_buf, ws_buf_size, &outcome);
+        device_key_wipe(auth.key, sizeof(auth.key));
+        if (handshake != NOISE_DEVICE_KEY_AUTH_OK) {
+            note_device_auth_result(handshake, outcome.close_code, outcome.detail);
+            result = session_result_for(handshake);
+            end_reason = noise_device_key_auth_result_name(handshake);
+            goto cleanup;
+        }
+        s_device_auth.attested = outcome.attested;
+    } else if (!noise_handshake(tls, session, ws_buf, ws_buf_size)) {
         ESP_LOGE(TAG, "Noise handshake failed");
         result = SESSION_AUTH_FAILED;
         end_reason = "Noise handshake failed";
@@ -3205,18 +3626,27 @@ static session_result_t run_session(stack_monitor_t *stack) {
         lwip_fcntl(sockfd, F_SETFL, flags | O_NONBLOCK);
     }
 
-    s_connected = true;
-    notify_status("ws_connected");
-    session_up_us = esp_timer_get_time();
-    if (s_failed_attempts) {
-        link_events_record(LINK_EVENT_SESSION_UP,
-                           "established after %us: %u failed attempts, last: %s",
-                           (unsigned)((session_up_us - s_session_down_us) / 1000000),
-                           (unsigned)s_failed_attempts, s_last_attempt_failure);
-    } else {
-        link_events_record(LINK_EVENT_SESSION_UP, "established");
-    }
-    s_failed_attempts = 0;
+    // A keyed session is up once the VM sends something over it: the server
+    // checks msg3 only after the handshake, and refuses with close 4403.
+    bool announced = false;
+    session_result_t closed_result = SESSION_FAILED;
+    auto announce_session_up = [&]() {
+        announced = true;
+        s_connected = true;
+        notify_status("ws_connected");
+        session_up_us = esp_timer_get_time();
+        if (s_failed_attempts) {
+            link_events_record(LINK_EVENT_SESSION_UP,
+                               "established after %us: %u failed attempts, last: %s",
+                               (unsigned)((session_up_us - s_session_down_us) / 1000000),
+                               (unsigned)s_failed_attempts, s_last_attempt_failure);
+        } else {
+            link_events_record(LINK_EVENT_SESSION_UP, "established");
+        }
+        s_failed_attempts = 0;
+        if (auth.keyed()) note_device_auth_result(NOISE_DEVICE_KEY_AUTH_OK, 0, nullptr);
+    };
+    if (!auth.keyed()) announce_session_up();
 
     HeaderView hdr_storage[16];
     bool error = false;
@@ -3303,6 +3733,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
                     error = true;
                     break;
                 }
+                if (!announced) announce_session_up();
                 if (inbound.frame_status == InboundFrameStatus::Complete) {
                     if (inbound.frame.stream_id != TUNNEL_STREAM_ID) rx_drain = false;
                     if (!dispatch_inbound_frame(inbound.frame, identity, session_generation, &end_reason)) {
@@ -3319,6 +3750,21 @@ static session_result_t run_session(stack_monitor_t *stack) {
             } else if (n == 0) {
                 ESP_LOGI(TAG, "peer closed");
                 end_reason = "server closed connection";
+                error = true;
+                break;
+            } else if (n == NOISE_DEVICE_KEY_WS_RECV_CLOSED) {
+                // 4403 (msg3 refused), 4410 (revoked), 4503: unauthenticated, so
+                // the key stays; the result picks the backoff and LED.
+                noise_device_key_auth_result_t closed = auth.keyed()
+                    ? noise_device_key_auth_result_for_close_code(s_last_close_code)
+                    : NOISE_DEVICE_KEY_AUTH_CLOSED;
+                if (closed != NOISE_DEVICE_KEY_AUTH_CLOSED) {
+                    note_device_auth_result(closed, s_last_close_code, nullptr);
+                    closed_result = session_result_for(closed);
+                    end_reason = noise_device_key_auth_result_name(closed);
+                } else {
+                    end_reason = "server closed connection";
+                }
                 error = true;
                 break;
             } else if (n == -1) {
@@ -3491,17 +3937,19 @@ static session_result_t run_session(stack_monitor_t *stack) {
     noise_tunnel_on_session_down();
     ESP_LOGI(TAG, "session ending (rx idle %llus at teardown)",
              (unsigned long long)((esp_timer_get_time() - last_rx_us) / 1000000));
-    s_session_down_us = esp_timer_get_time();
-    link_events_record(LINK_EVENT_SESSION_DOWN, "%s after %us up, rx idle %us",
-                       end_reason,
-                       (unsigned)((s_session_down_us - session_up_us) / 1000000),
-                       (unsigned)((s_session_down_us - last_rx_us) / 1000000));
+    if (announced) {
+        s_session_down_us = esp_timer_get_time();
+        link_events_record(LINK_EVENT_SESSION_DOWN, "%s after %us up, rx idle %us",
+                           end_reason,
+                           (unsigned)((s_session_down_us - session_up_us) / 1000000),
+                           (unsigned)((s_session_down_us - last_rx_us) / 1000000));
+        notify_status("ws_disconnected");
+    }
     // Silence alone can't say which hop failed; check the internet while the
     // reconnect runs.
     if (went_silent) link_probe_on_stall();
-    notify_status("ws_disconnected");
     // Clean exit (s_running went false) — no backoff needed.
-    if (!error) result = SESSION_OK;
+    result = error ? closed_result : SESSION_OK;
     }  // end event loop scope
 
 cleanup:
@@ -3555,10 +4003,15 @@ static void noise_ctrl_task(void *arg) {
         if (result == SESSION_AUTH_FAILED) {
             notify_status("ws_auth_failed");
         }
+        noise_device_key_auth_result_t device = device_auth_result_of(result);
+        if (device != NOISE_DEVICE_KEY_AUTH_OK) {
+            notify_status(noise_device_key_auth_ws_status(device));
+        }
+        uint32_t wait_ms = jittered_ms(backoff);
         ESP_LOGI(TAG, "reconnect in %u ms (last session %llu ms)",
-                 (unsigned)backoff, (unsigned long long)up_ms);
+                 (unsigned)wait_ms, (unsigned long long)up_ms);
         stack_monitor_record(&stack);
-        reconnect_delay(backoff);
+        reconnect_delay(wait_ms);
     }
     stack_monitor_record(NULL);
     s_task = nullptr;
@@ -4734,11 +5187,29 @@ extern "C" void noise_ctrl_set_node_id(const char *node_id) {
     snprintf(s_node_id, sizeof(s_node_id), "%s", node_id);
 }
 
+extern "C" bool noise_ctrl_attestation_supported(void) {
+    return ATTESTATION_SUPPORTED;
+}
+
+extern "C" bool noise_ctrl_get_host(char *out, size_t cap) {
+    size_t len = strnlen(s_noise_host, sizeof(s_noise_host));
+    if (!out || len >= cap) return false;
+    memcpy(out, s_noise_host, len + 1);
+    return true;
+}
+
 extern "C" void noise_ctrl_set_host(const char *host) {
     bool allowed = muse_server_noise_allowed(host);
     if (!allowed) ESP_LOGW(TAG, "Noise host not allowed in this build; using the default");
     snprintf(s_noise_host, sizeof(s_noise_host), "%s",
              allowed && host && *host ? host : NOISE_DEFAULT_HOST);
+}
+
+// The cached VM token, wiped before it's freed. Under s_connect_mutex.
+static void drop_auth_token(void) {
+    if (s_auth_token) device_key_wipe(s_auth_token, strlen(s_auth_token));
+    free(s_auth_token);
+    s_auth_token = nullptr;
 }
 
 extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
@@ -4752,6 +5223,9 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     if (s_task) {
         ESP_LOGI(TAG, "stopping existing session before reconnect");
         s_running = false;
+        // Every wait in the session task is bounded: the TLS connect by its
+        // timeout, the rest by s_running or a deadline, an attestation check
+        // included (s_attestation_worker).
         while (s_task) {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
@@ -4760,7 +5234,7 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     strncpy(s_vm_id, vm_id, sizeof(s_vm_id) - 1);
     s_vm_id[sizeof(s_vm_id) - 1] = '\0';
     store_wifi_ssid(network_ssid);
-    free(s_auth_token);
+    drop_auth_token();
     s_auth_token = strdup(auth_token);
 
     s_running = true;
@@ -4798,16 +5272,19 @@ extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     char *token = s_auth_token ? strdup(s_auth_token) : nullptr;
     xSemaphoreGive(s_connect_mutex);
     bool ok = token && noise_ctrl_connect(vm_id, token, network_ssid);
+    if (token) device_key_wipe(token, strlen(token));
     free(token);
     return ok;
 }
 
-extern "C" void noise_ctrl_disconnect(void) {
+// forget: the VM and token go too, so noise_ctrl_reconnect() has nothing to start.
+static void end_session(bool forget) {
     if (!s_connect_mutex) return;
     xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
     s_running = false;
-    // Wait for the task to exit, then drain any orphaned queue items
-    // so their request_id strings and cJSON trees are freed.
+    // Wait for the task to exit (bounded, see noise_ctrl_connect), then drain
+    // any orphaned queue items so their request_id strings and cJSON trees
+    // are freed.
     while (s_task != nullptr) {
         xSemaphoreGive(s_connect_mutex);
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -4821,7 +5298,19 @@ extern "C" void noise_ctrl_disconnect(void) {
             cJSON_Delete(stale.result);
         }
     }
+    if (forget) {
+        s_vm_id[0] = '\0';
+        drop_auth_token();
+    }
     xSemaphoreGive(s_connect_mutex);
+}
+
+extern "C" void noise_ctrl_disconnect(void) {
+    end_session(false);
+}
+
+extern "C" void noise_ctrl_forget(void) {
+    end_session(true);
 }
 
 extern "C" bool noise_ctrl_is_connected(void) {

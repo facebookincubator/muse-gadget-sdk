@@ -27,7 +27,12 @@
 #include "muse_mem.h"   /* MUSE_SIMD_CAPS: main SRAM for what the SIMD code touches */
 #endif
 #endif
+#include "h264bsd_byte_stream.h"
 #include "h264bsd_decoder.h"
+#include "h264bsd_macroblock_layer.h"
+#include "h264bsd_nal_unit.h"
+#include "h264bsd_seq_param_set.h"
+#include "h264bsd_util.h"
 #include "muse_vdec_same.h"
 #if CONFIG_MUSE_VIDEO_VP8
 #include "vpx/vp8dx.h"
@@ -48,6 +53,7 @@ struct muse_vdec {
     int same_next;
     const u8 *prev_out;   /* the previous picture h264bsdDecode returned */
     uint32_t prev_seq;
+    bool no_mem;          /* the last decode failed for memory */
 #if CONFIG_MUSE_VIDEO_VP8
     vpx_codec_ctx_t vp8;
     bool vp8_open;
@@ -197,6 +203,142 @@ void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
     if (d && d->h264) h264bsdSetMaxReferences(d->h264, (u32)max_refs);
 }
 
+/* The most of a sequence parameter set read once its trailing zero bytes go
+ * (tinyh264 drops them too): real ones are tens of bytes. tinyh264 reads the
+ * fields from the front and ignores what follows them, so a longer one can't
+ * be measured and its access unit is refused (muse_video_admit.h). */
+#define SPS_MAX 2048
+
+/* What a decoder takes: h264bsdInitDpb's pictures of mbs macroblocks,
+ * h264bsdActivateParamSets' entry and slice group map word for each of
+ * entries macroblocks, the decoder itself, and under 4 KB besides (the
+ * parameter sets and their kept copies, the DPB's lists, the macroblock
+ * layer). */
+static size_t dec_bytes(size_t pics, size_t mbs, size_t entries)
+{
+    return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + entries * (sizeof(mbStorage_t) + sizeof(u32)) +
+           sizeof(storage_t) + sizeof(struct muse_vdec) + 4096;
+}
+
+/* ... for a sequence parameter set: no output reordering, so the references
+ * and the one decoding. */
+static size_t sps_bytes(const seqParamSet_t *sps)
+{
+    size_t mbs = (size_t)sps->picWidthInMbs * sps->picHeightInMbs;
+    return dec_bytes((sps->numRefFrames > 1 ? sps->numRefFrames : 1) + 1, mbs, mbs);
+}
+
+/* No parameter sets active (a new decoder, or one whose activation failed):
+ * its next slice, IDR or not, activates them and allocates (tinyh264's first
+ * activation, h264bsdActivateParamSets). */
+static bool h264_idle(const storage_t *s)
+{
+    return s->activePpsId == MAX_NUM_PIC_PARAM_SETS || s->pendingActivation;
+}
+
+static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)
+{
+    while (len && !nal[len - 1]) {
+        len--;
+    }
+    if (!len || len > SPS_MAX) {
+        return MUSE_VDEC_SPS_UNREAD;
+    }
+    u8 *copy = malloc(len);   /* the parse takes emulation prevention bytes out in place */
+    if (!copy) {
+        return MUSE_VDEC_SPS_UNREAD;
+    }
+    memcpy(copy, nal, len);
+    strmData_t strm;
+    nalUnit_t unit;
+    seqParamSet_t sps;
+    u32 read;
+    memset(&sps, 0, sizeof(sps));
+    bool ok = h264bsdExtractNalUnit(copy, len, &strm, &read) == HANTRO_OK &&
+              h264bsdDecodeNalUnit(&strm, &unit) == HANTRO_OK && unit.nalUnitType == NAL_SEQ_PARAM_SET &&
+              h264bsdDecodeSeqParamSet(&strm, &sps) == HANTRO_OK;
+    FREE(sps.offsetForRefFrame);
+    FREE(sps.vuiParameters);
+    free(copy);
+    if (!ok) {
+        return MUSE_VDEC_SPS_UNREAD;
+    }
+    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps_bytes(&sps) };
+    return MUSE_VDEC_SPS_READ;
+}
+
+/* Folds one set into what the access unit asks: the most of each, and an
+ * unread one wins. */
+static muse_vdec_sps_t needs_max(muse_vdec_sps_t got, muse_vdec_needs_t *acc, const uint8_t *nal, uint32_t len)
+{
+    muse_vdec_needs_t n;
+    if (got == MUSE_VDEC_SPS_UNREAD || sps_needs(nal, len, &n) == MUSE_VDEC_SPS_UNREAD) {
+        return MUSE_VDEC_SPS_UNREAD;
+    }
+    acc->refs = got == MUSE_VDEC_SPS_READ && acc->refs > n.refs ? acc->refs : n.refs;
+    acc->bytes = got == MUSE_VDEC_SPS_READ && acc->bytes > n.bytes ? acc->bytes : n.bytes;
+    return MUSE_VDEC_SPS_READ;
+}
+
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out)
+{
+    muse_vdec_sps_t got = MUSE_VDEC_SPS_NONE;
+    /* No start code first: one NAL unit to tinyh264 (muse_vdec_may_realloc). */
+    if (len && (len <= 3 || au[0] || au[1] || (au[2] & 0xfe))) {
+        return (au[0] & 0x1f) == NAL_SEQ_PARAM_SET ? needs_max(got, out, au, len) : got;
+    }
+    for (uint32_t i = 0; i + 3 < len; i++) {
+        if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
+            if ((au[i + 3] & 0x1f) == NAL_SEQ_PARAM_SET) {
+                uint32_t end = i + 4;
+                while (end + 2 < len && !(au[end] == 0 && au[end + 1] == 0 && au[end + 2] == 1)) {
+                    end++;
+                }
+                if (end + 2 >= len) {
+                    end = len;
+                }
+                got = needs_max(got, out, au + i, end - i);
+            }
+            i += 2;
+        }
+    }
+    return got;
+}
+
+muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d)
+{
+    muse_vdec_mem_t m = { 0, 0, false };
+    const storage_t *s = d ? d->h264 : NULL;
+    if (!s) {
+        return m;
+    }
+    m.idle = h264_idle(s);
+    /* What the DPB and the macroblock entries hold, whichever set they were
+     * allocated for (one replaced since keeps them until the next IDR
+     * picture). A pending activation has changed picSizeInMbs but not yet
+     * the pictures: 0 then. */
+    size_t mbs = s->picSizeInMbs, pics = 0;
+    for (u32 i = 0; s->dpb->buffer && !s->pendingActivation && i <= s->dpb->dpbSize && i <= MAX_NUM_REF_PICS; i++) {
+        pics += s->dpb->buffer[i].pAllocatedData != NULL;
+    }
+    if (pics) {
+        m.held = dec_bytes(pics, mbs, s->mb ? mbs : 0);
+    }
+    /* Any set it stored may be activated by an IDR picture naming it, except
+     * one of another size or profile once the stream's is locked
+     * (h264bsdActivateParamSets). */
+    for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
+        const seqParamSet_t *sps = s->sps[i];
+        if (sps && !(s->lockWidthMbs && (sps->picWidthInMbs != s->lockWidthMbs ||
+                                         sps->picHeightInMbs != s->lockHeightMbs ||
+                                         sps->profileIdc != s->lockProfileIdc))) {
+            size_t b = sps_bytes(sps);
+            m.most = b > m.most ? b : m.most;
+        }
+    }
+    return m;
+}
+
 void muse_vdec_close(muse_vdec_t *d)
 {
     if (!d) {
@@ -256,7 +398,11 @@ bool muse_vdec_may_realloc(const muse_vdec_t *d, const uint8_t *buf, uint32_t le
         return len > 0 && !(buf[0] & 1);   /* a keyframe (a new size reallocates) */
     }
 #endif
-    (void)d;
+    /* A decoder with no parameter sets active activates them at its next
+     * slice, whatever the slice: anything counts then. */
+    if (d->h264 && h264_idle(d->h264)) {
+        return true;
+    }
     /* tinyh264 reallocates its pictures when an IDR slice activates a
      * sequence parameter set other than the active one, and that set (or the
      * picture parameter set naming it) may have come in an earlier access
@@ -352,6 +498,7 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t
      * damaged bytes that parse as one never take over (VIDEO.md, Trust). */
     h264bsdAllowParamSetChange(d->h264, idr);
     u32 rc = h264bsdDecode(d->h264, (u8 *)buf, len, &p, &w, &h);
+    d->no_mem = rc == H264BSD_MEMALLOC_ERROR;
     if (rc == H264BSD_PIC_RDY && p) {
         muse_vcrop_t c = h264_window(d, (int)w, (int)h);
         h264_pic(pic, p, (int)w, (int)h, &c);
@@ -409,8 +556,7 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t
 
 bool muse_vdec_no_memory(const muse_vdec_t *d)
 {
-    (void)d;
-    return false;
+    return d && d->no_mem;
 }
 
 bool muse_vdec_fits(uint8_t codec, int w, int h)

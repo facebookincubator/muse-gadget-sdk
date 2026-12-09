@@ -33,10 +33,13 @@ command.
   computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
   or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
-  or Gentoo (with OpenRC), already on your network. Debian/Ubuntu support
-  32-bit and 64-bit; Arch/Fedora/openSUSE/Gentoo require x86_64 or aarch64.
+  or Gentoo (with OpenRC), or Chimera (with dinit), already on your
+  network. Debian/Ubuntu support 32-bit and 64-bit;
+  Arch/Fedora/openSUSE/Gentoo/Chimera require x86_64 or aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
-- **An account with sudo** on the machine.
+- **An account with sudo** on the machine (doas on Chimera). Chimera
+  doesn't ship bash, which runs the installer: install it first with
+  `doas apk add bash`.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
   (Account > SDK tokens). Every gadget needs one to pair, including ones you
   build for yourself. Read the [Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms)
@@ -95,7 +98,7 @@ calls send their media directly, not through the proxy.
 
 When the installer says pairing is open, go to the Muse app:
 
-1. Turn on **Settings > Devices > Developer mode**.
+1. Turn on **Allow community devices** (**Settings > Devices > Developer mode**).
 2. Add a device (**Settings > Devices > Add Device**, the **+** icon in the
    top right). It shows up as `MuseGadgetXXXXXX`, with the name the
    installer printed.

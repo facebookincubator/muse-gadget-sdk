@@ -75,7 +75,7 @@ DEFAULT_POLICY = {
     "block_sudo": True,
     # Paths a gadget command may never read or write. "~" is expanded
     # against the account's home directory.
-    "sensitive_paths": ["/var/lib/musegadget/", "~/.ssh/", "/etc/shadow"],
+    "sensitive_paths": ["/var/lib/musegadget/", "/var/lib/musegadget-guard/", "~/.ssh/", "/etc/shadow"],
     # Prefixes a gadget command may never write to.
     "system_write_paths": ["/etc/", "/opt/musegadget/", "/usr/"],
     # First words of shell commands that only read state.

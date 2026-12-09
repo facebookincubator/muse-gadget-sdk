@@ -147,8 +147,12 @@ static void send_error(mg_session_t *s, uint16_t code)
  * the bench app) gets the legacy one byte [result], which takes no
  * counter: exactly as before 5.7.
  */
+static inline bool clear_taken(const mg_session_t *s);
 static void send_saved(mg_session_t *s, bool saved, const uint8_t *pt)
 {
+    if (clear_taken(s)) {
+        return;   /* a clear taken: nothing more goes before its answer */
+    }
     if (!s->saved_sealed) {
         /* A sealed client without sealed_saved: the one-byte answer. */
         uint8_t m[3] = { mg_command_session, mg_session_credentials_saved, saved ? 1 : 0 };
@@ -234,6 +238,29 @@ static void drop_cred_out(mg_session_t *s)
     s->cred_out_len = s->cred_out_off = s->cred_out_cap = 0;
 }
 
+/* A sealed message whose first fragment the stack refused never goes out: dropped with its counter given back, so
+ * the next sealed message (or a clear's answer) takes it and the client sees no gap. Only the head can be sealed
+ * and not started. */
+static void drop_unstarted(mg_session_t *s)
+{
+    mg_session_out_t *m = s->out_head;
+    if (!s->sealed || !m || s->out_off != 0 || m->seal_pending) {
+        return;
+    }
+    if (s->out_spent) {
+        s->out_spent = false;   /* it held the last one */
+    } else {
+        s->ctr_out--;
+    }
+    s->out_head = m->next;
+    if (!s->out_head) {
+        s->out_tail = NULL;
+    }
+    s->out_bytes -= m->len;
+    mgseal_wipe(m->data, m->len);
+    m_free(s, m);
+}
+
 /*
  * The session's end (a state other than open, a new hello, the connection):
  * every message either way and every partial one goes, and credit is the
@@ -257,16 +284,7 @@ static void end_session(mg_session_t *s, bool tell)
     } else if (s->ring) {
         memset(s->ring + s->cfg.max_message, 0, (s->cfg.max_message + 7) / 8);
     }
-    if (s->sealed && s->out_head && s->out_off == 0 && !s->out_head->seal_pending) {
-        /* Sealed, its first fragment refused by the stack, never out: dropped with its counter given back, as at a
-         * clear, so the next sealed message takes it and the client sees no gap. Only the
-         * head can be sealed and not started. */
-        if (s->out_spent) {
-            s->out_spent = false;   /* it held the last one */
-        } else {
-            s->ctr_out--;
-        }
-    }
+    drop_unstarted(s);
     while (s->out_head) {
         mg_session_out_t *m = s->out_head;
         s->out_head = m->next;
@@ -526,22 +544,25 @@ static bool pump_clear(mg_session_t *s)
     return true;
 }
 
-/* A taken sealed clear, once what goes out before it is out (the credentials, a credentials_saved, an update
- * waiting to be stored): erase, then the sealed answer [1] ([0] if the erase failed) on the next device -> client
- * counter, from the erase's own result (now, or when a board's erase running elsewhere ends), once a data message
- * part-way is out. */
+/* A device message part way out (the credentials, data, a credentials_saved): the clear's answer goes after it. */
+static bool part_way_out(const mg_session_t *s)
+{
+    return s->cred_out || s->out_off != 0 || s->saved_off != 0;
+}
+
+/* A taken sealed clear, once an update waiting to be stored is stored: erase, then the sealed answer [1] ([0] if
+ * the erase failed) on the next device -> client counter, from the erase's own result (now, or when a board's erase
+ * running elsewhere ends), once a message part way out is out. */
 static void clear_now(mg_session_t *s)
 {
-    if (s->clr_due && s->out_off == 0) {
-        s->clr_due = false;   /* the data message part way out is out: the answer goes now */
+    if (s->clr_due && !part_way_out(s)) {
+        s->clr_due = false;   /* the message part way out is out: the answer goes now */
         clear_answer(s, s->clr_ok);
         return;
     }
-    /* The erase itself waits only for what it would undo or what needs the stored pair (the credentials, a
-     * credentials_saved, an update waiting to be stored); never for a data message part way out, which is sealed
-     * whole already: only the answer waits for that. */
-    if (!s->clr_pending || !s->keys || s->cred_out || s->saved_count || s->upd_sealed || s->upd_access
-        || s->upd_taken) {
+    /* The erase itself waits only for what it would undo (an update waiting to be stored); never for a message part
+     * way out (the credentials, data, a credentials_saved), sealed whole already: only the answer waits for that. */
+    if (!s->clr_pending || !s->keys || s->upd_sealed || s->upd_access || s->upd_taken) {
         return;
     }
     s->clr_pending = false;
@@ -563,10 +584,10 @@ void mg_session_clear_done(mg_session_t *s, bool erased)
     mg_session_pump(s);
 }
 
-/* The erase's result: its answer now, or once the data message part way out is out (clear_now()). */
+/* The erase's result: its answer now, or once the message part way out is out (clear_now()). */
 static void clear_result(mg_session_t *s, bool ok)
 {
-    if (s->out_off != 0) {
+    if (part_way_out(s)) {
         s->clr_due = true;
         s->clr_ok = ok;
         return;
@@ -629,8 +650,7 @@ static void on_clear(mg_session_t *s, const uint8_t *p, size_t n)
             send_error(s, mg_error_code_invalid_length);   /* not the whole counter */
             return;
         }
-        if (total != MG_SESSION_CLEAR_SEALED || s->clr_pending || s->clr_erasing || s->clearing
-            || !counter_ok(s, rd_be32(rest))) {
+        if (total != MG_SESSION_CLEAR_SEALED || clear_taken(s) || !counter_ok(s, rd_be32(rest))) {
             send_error(s, mg_error_code_invalid_value);
             return;
         }
@@ -681,6 +701,28 @@ static void on_clear(mg_session_t *s, const uint8_t *p, size_t n)
          * receiver takes only the next counter; mg-session-v1.json, "sealed clear while the credentials wait"). */
         drop_cred_out(s);
         s->ctr_out = 0;
+    }
+    /* What hasn't started never goes (mgcommands.h): a sealed data message the stack refused gives its counter to
+     * the answer, and credentials_saved answers not yet out go, but for one part way out. */
+    drop_unstarted(s);
+    while (s->saved_count > (s->saved_off ? 1 : 0)) {
+        s->saved_count--;
+        mgseal_wipe(s->saved_q[(s->saved_head + s->saved_count) % MG_SESSION_SAVED_HELD], MG_SESSION_SAVED_PT);
+    }
+    uint8_t keep = 0;   /* and the one-byte credentials_saved answers waiting with the control replies */
+    for (uint8_t i = 0; i < s->ctl_count; i++) {
+        uint8_t from = (uint8_t)((s->ctl_head + i) % MG_SESSION_CTL_HELD);
+        if (s->ctl_len[from] >= 2 && s->ctl[from][0] == mg_command_session
+            && s->ctl[from][1] == mg_session_credentials_saved) {
+            continue;
+        }
+        uint8_t to = (uint8_t)((s->ctl_head + keep++) % MG_SESSION_CTL_HELD);
+        memmove(s->ctl[to], s->ctl[from], s->ctl_len[from]);
+        s->ctl_len[to] = s->ctl_len[from];
+    }
+    s->ctl_count = keep;
+    if (s->open_request == 1) {
+        s->open_request = -1;   /* an open asked for and not yet out: this session is ending */
     }
     s->clr_pending = true;
     clear_now(s);
@@ -819,8 +861,8 @@ bool mg_session_pump(mg_session_t *s)
 
 size_t mg_session_room(const mg_session_t *s)
 {
-    if (!s->open || s->out_bytes >= s->cfg.out_max) {
-        return 0;
+    if (!s->open || clear_taken(s) || s->out_bytes >= s->cfg.out_max) {
+        return 0;   /* a clear taken: no new message starts before the session ends */
     }
     size_t room = s->cfg.out_max - s->out_bytes;
     if (s->sealed) {
@@ -865,6 +907,9 @@ bool mg_session_send(mg_session_t *s, const uint8_t *msg, size_t len)
 
 void mg_session_request(mg_session_t *s, bool open)
 {
+    if (open && clear_taken(s)) {
+        return;   /* the session ends once the clear's answer is out: never ask for an open it would refuse */
+    }
     s->open_request = open ? 1 : 0;
     mg_session_pump(s);
 }
@@ -1700,6 +1745,7 @@ bool mg_session_take_update(mg_session_t *s, char **access, char **refresh, uint
             break;
         }
         if (!s->upd_prev) {
+            clear_now(s);         /* nothing to store: a clear taken meanwhile erases now */
             mg_session_pump(s);   /* its refusal */
             return false;
         }
@@ -1739,6 +1785,7 @@ void mg_session_update_saved(mg_session_t *s, uint32_t gen, bool saved)
     }
     send_saved(s, saved, s->taken_pt);
     mgseal_wipe(s->taken_pt, sizeof(s->taken_pt));
+    clear_now(s);   /* a clear taken meanwhile erases now, whatever the stack takes */
     mg_session_pump(s);
 }
 
@@ -1774,9 +1821,13 @@ void mg_session_write(mg_session_t *s, const uint8_t *a, size_t n, bool proof)
     }
     const uint8_t *p = a + 1;
     size_t pn = n - 1;
-    if ((s->clearing || s->clr_erasing) && a[0] != mg_session_hello && a[0] != mg_session_credit) {
-        /* The session ends once the clear's answer is out. Credit still counts: the answer, or the data message
-         * part way out before it, may be waiting for it. */
+    /* A sealed clear taken: the session ends once its answer is out, and nothing reopens it. Credit still counts:
+     * the answer, or the data message part way out before it, may be waiting for it. Data is refused at its end,
+     * its credit back (on_data), or aborted. Until the answer starts, a state that closes ends the message part
+     * way out, so the answer goes once the erase is done. */
+    bool closes = a[0] == mg_session_state && pn && p[0] != mg_session_state_open && !s->clearing;
+    if (clear_taken(s) && !closes && a[0] != mg_session_hello && a[0] != mg_session_credit
+        && a[0] != mg_session_data && a[0] != mg_session_abort) {
         send_error(s, mg_error_code_invalid_value);
         mg_session_pump(s);
         return;
@@ -1930,7 +1981,7 @@ typedef struct {
     const char *p, *end;
     int depth;
     uint64_t expires;   /* the update's access_expires_at (0: none) */
-    bool expires_seen;
+    bool expires_seen, access_seen, refresh_seen;
 } jr_t;
 
 static const char EXP_KEY[] = "access_expires_at";
@@ -2181,9 +2232,12 @@ static bool jr_members(jr_t *r, bool object, char *access, char *refresh, size_t
             jr_ws(r);
         }
         if (into) {
-            /* The last of a repeated key wins, as in most readers. */
             bool fits = false;
-            *got = false;
+            bool *seen = into == access ? &r->access_seen : &r->refresh_seen;
+            if (*seen) {
+                return false;   /* a duplicate: invalid_value, as layer 2 */
+            }
+            *seen = true;
             if (r->p < r->end && *r->p == '"') {
                 if (!jr_string(r, into, cap, &fits)) {
                     return false;
@@ -2244,7 +2298,7 @@ static bool jr_value(jr_t *r)
 bool mg_session_parse_update(const char *json, size_t len, char *access, char *refresh, size_t cap,
                              uint64_t *expires)
 {
-    jr_t r = { json, json + len, 0, 0, false };
+    jr_t r = { json, json + len, 0, 0, false, false, false };
     bool got_a = false, got_r = false;
     access[0] = refresh[0] = '\0';
     if (expires) {

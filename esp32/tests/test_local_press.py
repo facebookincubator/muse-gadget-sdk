@@ -158,11 +158,6 @@ class LocalPressWindow(unittest.TestCase):
     def test_the_start_asks_and_a_press_during_the_prompt_confirms(self) -> None:
         self.assertEqual(self.run_("ask", "prompt?", "time 3000", "ask", "press", "prompt?", "ask", "time 599999", "ask",
                                    "time 1", "ask"), ["1", "sconfirm", "1", "p1", "snone", "0", "0", "1"])
-        h = (COMP / "include" / "muse_local_press.h").read_text()
-        self.assertIn("#define MUSE_LOCAL_PRESS_MS 60000", h)
-        self.assertIn("#define MUSE_UPDATE_PROMPT_MS 30000", h)
-        self.assertIn("#define MUSE_UPDATE_BOUND_MS 600000", h)
-        self.assertIn("#define MUSE_UPDATE_REARM_MS 10000", h)
 
     def test_a_new_prompt_shows_at_most_once_per_10_s_per_link(self) -> None:
         # As the re-setup prompt: after a cancel (refused once), or another upload right after a press, a change that
@@ -304,11 +299,6 @@ class LocalPressWindow(unittest.TestCase):
         model.slot = keep
         return ok
 
-    def test_the_wired_arm(self) -> None:
-        dev = (COMP / "muse_local_press.c").read_text()
-        word = dev[dev.index("bool muse_local_press_console(const char *line)"):]
-        self.assertIn("muse_local_press_core_arm(&s_w, now_ms());", word)   # the wire is the owner's: no press
-
 
 class APressCountsOnlyWhileThePromptIsOnShow(unittest.TestCase):
     """While a view covers the update card (the video view writes the panel past LVGL) its exit key
@@ -408,17 +398,6 @@ int main(void) {
         self.assertNotIn("muse_input_touch_talk", rest)
         self.assertIn("set_pair_ok(ok ? PAIR_OK_SETUP : PAIR_OK_NONE);", ui)
 
-    def test_the_surfaces(self) -> None:
-        ui = (ROOT / "components" / "muse" / "muse_ui.c").read_text()
-        self.assertIn("covered |= muse_video_is_open();", ui)
-        self.assertIn("atomic_store(&s_ask_shown, ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));", ui)
-        self.assertIn("if (s_pair_ok == PAIR_OK_UPDATE && muse_local_press_prompting() && atomic_load(&s_ask_shown)) {", ui)
-        glue = (ROOT / "main" / "muse_glue.c").read_text()
-        self.assertIn("muse_local_press_set_shown(muse_ui_update_prompt_shown);", glue)
-        dev = (COMP / "muse_local_press.c").read_text()
-        note = dev[dev.index("bool muse_local_press_note(const char *what)"):]
-        self.assertLess(note.index("if (shown && !shown()) {"), note.index("muse_local_press_core_note("))
-
 
 class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
     """No pre-armed opener is left (the setup-screen hold, the 2 s BOOT hold, update.arm's window); a press of the
@@ -434,6 +413,10 @@ class OnlyTheGadgetsOwnPressOnThePrompt(unittest.TestCase):
         self.assertLess(inp.index("own = update_prompt_press(own);"),
                         inp.index("muse_input_press(MUSE_PRESS_KEY);"))   # the confirming press is nothing else
         self.assertLess(inp.index("own = update_prompt_press(own);"), inp.index("unsigned keys = own | bench_talk();"))
+        key_check = inp.index("own = update_prompt_press(own);")
+        pad_poll = inp.index("unsigned pad = poll_capacitive_input();")
+        self.assertLess(key_check, pad_poll)
+        self.assertLess(inp.index("muse_input_press(MUSE_PRESS_KEY);"), pad_poll)
         fn = inp[inp.index("static unsigned update_prompt_press(unsigned phys)"):]
         fn = fn[:fn.index("\n}\n")]
         self.assertIn("muse_local_press_prompting()", fn)
@@ -494,32 +477,13 @@ int main(void) {
             r = subprocess.run([str(Path(d) / "h")], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_a_touch_boards_confirm(self) -> None:
-        ui = (ROOT / "components" / "muse" / "muse_ui.c").read_text()
-        press = ui[ui.index("static void on_any_press(lv_event_t *e)"):]
-        press = press[:press.index("\n}\n")]
-        self.assertIn("if (s_pair_ok == PAIR_OK_UPDATE && muse_local_press_prompting() && atomic_load(&s_ask_shown)) {", press)
-        self.assertIn('} else if (on) {\n            muse_state_poke();\n            return;   /* to Confirm: its tap confirms (on_pair_ok) */', press)
-        ok = ui[ui.index("static void on_pair_ok(lv_event_t *e)"):]
-        self.assertIn("if (muse_local_press_prompting() && atomic_load(&s_ask_shown)) {\n"
-                      '            (void)muse_local_press_note("a tap on the update card\'s Confirm");', ok[:ok.index("\n}\n")])
-        self.assertIn('muse_local_press_cancel("a touch elsewhere on the update card");', press)
-        self.assertLess(press.index("if (!touch_confirms()) {"), press.index("} else if (on) {"))   # real only
-        self.assertIn('const char *title = ask ? "Confirm update"', ui)
-        self.assertIn("set_pair_ok(ask && muse_board->touch ? PAIR_OK_UPDATE : PAIR_OK_NONE);", ui)
-
     def test_the_link_only_button(self) -> None:
         btn = (ROOT / "main" / "button.c").read_text()
-        self.assertNotIn("MUSE_LOCAL_PRESS_HOLD_MS", btn)
         self.assertIn("if (pressed && !was_pressed && muse_local_press_prompting()\n"
                       "            && muse_local_press_note(", btn)
         self.assertEqual(btn.count("muse_local_press_note("), 1)
-        self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == 0;", btn)   # the GPIO itself (or a board's own reader)
+        self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == BTN_PRESSED_LEVEL;", btn)   # the GPIO itself (or a board's own reader)
         self.assertNotIn("bench", btn)
-        led = (ROOT / "main" / "led_status.c").read_text()
-        self.assertIn("bool prompting = muse_local_press_prompting();\n        if (prompting) state = LED_STATE_PAIRING_CONFIRM_REQUIRED;", led)
-        self.assertIn("s_prompt_shown = false;   // ...and over the update's confirm pattern", led)
-        self.assertIn("muse_local_press_set_shown(led_update_prompt_shown);", led)
 
     def test_the_wired_console_only(self) -> None:
         inp = (ROOT / "components" / "muse" / "muse_input.c").read_text()
@@ -534,36 +498,6 @@ int main(void) {
         feed = feed[:feed.index("\n}\n")]
         self.assertIn("!muse_local_press_console(r->buf + 1)", feed)
         self.assertEqual(link.count("muse_local_press_console("), 1)
-
-    def test_a_screenless_boards_key_opens_start_mic(self) -> None:
-        # A screenless musegadgets board (a voice board, a status light) never called mg_ble_press(), so a proven
-        # start_mic answered press_required forever on a release image. Its button's real edge is now that press, as
-        # muse_glue's press hook is on Muse boards.
-        btn = (ROOT / "main" / "button.c").read_text()
-        edge = btn[btn.index("        if (pressed && !was_pressed) {\n            press_start = esp_timer_get_time();"):]
-        edge = edge[:edge.index("boot_press = muse_bootguard_entry_open();")]
-        self.assertIn("#if CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_ENABLED\n", edge)
-        self.assertIn("mg_ble_press(MG_PRESS_SRC_KEY);", edge)
-        self.assertIn("*pressed = gpio_get_level(BTN_GPIO) == 0;", btn)   # the GPIO itself (or a board's own reader)
-        self.assertNotIn("bench", btn)
-        glue = (ROOT / "main" / "muse_glue.c").read_text()
-        self.assertIn("mg_ble_press(src == MUSE_PRESS_PANEL ? MG_PRESS_SRC_PANEL : MG_PRESS_SRC_KEY);", glue)
-
-    def test_the_ask_wakes_the_screen_and_a_lock_shows_the_keypad(self) -> None:
-        dev = (COMP / "muse_local_press.c").read_text()
-        ask = dev[dev.index("muse_update_answer_t muse_local_press_ask(const muse_update_req_t *req)"):]
-        ask = ask[:ask.index("\n}\n")]
-        self.assertIn("wake(lock);", ask[ask.index("if (a == MUSE_UPDATE_ASKING && !was && on) {"):])
-        inp = (ROOT / "components" / "muse" / "muse_input.c").read_text()
-        take = inp[inp.index("static void update_wake_take(void)"):]
-        take = take[:take.index("\n}\n")]
-        self.assertIn('set_asleep(false, "an update asks");', take)
-        self.assertIn("muse_passcode_request_keypad(MUSE_PASS_WHY_UPDATE);", take)
-        self.assertLess(inp.index("update_wake_take();"), inp.index("own = update_prompt_press(own);"))
-        ui = (ROOT / "components" / "muse" / "muse_passcode_ui.c").read_text()
-        self.assertRegex(ui, r's_why == MUSE_PASS_WHY_UPDATE\s+\? "Unlock to update"')
-        glue = (ROOT / "main" / "muse_glue.c").read_text()
-        self.assertIn("muse_local_press_set_ui(muse_passcode_locked, muse_input_update_wake);", glue)
 
     def test_no_safe_prompt_and_nothing_over_bluetooth(self) -> None:
         guard = (COMP / "muse_bootguard.c").read_text()

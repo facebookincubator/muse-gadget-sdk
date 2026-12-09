@@ -27,9 +27,12 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "main/noise_control.cpp"
@@ -41,7 +44,7 @@ class LinkTlsResume(unittest.TestCase):
         start = source.index("// TLS session resumption for the VM WebSocket")
         end = source.index("#endif", source.index("static void tls_resume_failed(", start))
         cxx = shlex.split(os.environ.get("CXX", "c++"))
-        sanitize = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        sanitize = sanitizer_flags()
         env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1",
                "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,8 +88,6 @@ class TlsResumeTest(unittest.TestCase):
                 self.assertIn("tls_resume_forget", body)
 
     def test_defaults_on_and_no_peer_certificates_kept(self) -> None:
-        defaults = (ROOT / "sdkconfig.defaults").read_text()
-        self.assertRegex(defaults, r"(?m)^CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y$")
         for path in [ROOT / "sdkconfig.defaults", *sorted((ROOT / "devices").glob("sdkconfig.*"))]:
             text = path.read_text()
             with self.subTest(path.name):

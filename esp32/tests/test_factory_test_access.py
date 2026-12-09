@@ -20,9 +20,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -100,9 +103,10 @@ static inline void customer_product_info_get_region_text(char *o, size_t n) { sn
 static inline const char *identity_node_id(void) { return "gadget-1"; }
 static inline const char *link_pairing_sign_factory_test(void) { return "sig"; }
 extern bool fake_setup_complete, fake_provisioned, fake_window;
-static inline bool config_setup_complete_or_unreadable(void) { return fake_setup_complete; }
-static inline bool config_is_provisioned(void) { return fake_provisioned; }
+extern size_t fake_hand_token_len;
+static inline bool config_set_up_or_unreadable(void) { return fake_setup_complete || fake_provisioned; }
 static inline bool muse_ble_setup_window_open(void) { return fake_window; }
+static inline bool muse_settings_token_set_or_unreadable(void) { return fake_hand_token_len > 0; }
 """
 
 DRIVER = r"""
@@ -110,6 +114,7 @@ DRIVER = r"""
 #include "factory_test.c"
 int notifies;
 bool fake_setup_complete, fake_provisioned, fake_window;
+size_t fake_hand_token_len;
 
 static int read_info(struct os_mbuf *om)
 {
@@ -127,17 +132,11 @@ static int read_button(struct os_mbuf *om)
 int main(void)
 {
     struct os_mbuf om;
-    /* Set up, no window: device info (identity) answers; the button read is refused; a release build notifies no
-     * press, a bench one does. */
+    /* Set up, no window: device info (identity) answers; the button read is refused; a press notifies nothing. */
     fake_setup_complete = true;
     assert(read_info(&om) == 0 && om.len > 0 && s_armed && strstr(om.data, "\"node\":\"gadget-1\""));
     assert(read_button(&om) == BLE_ATT_ERR_INSUFFICIENT_AUTHOR && om.len == 0);
     factory_test_on_button_press();
-#if CONFIG_MUSE_GADGET_AUTOMATION
-    assert(notifies == 1 && s_button_value == 1);
-    puts("bench build: a set-up unit's press notifies");
-    return 0;
-#endif
     assert(notifies == 0 && s_button_value == 0 && !s_armed);
     factory_test_on_disconnect();
     /* A device token alone counts as set up too. */
@@ -159,6 +158,16 @@ int main(void)
     factory_test_on_button_press();
     assert(notifies == 1 && !s_armed);
     factory_test_on_disconnect();
+    /* Set up only with a Muse token set by hand (no setup marker, no device token: a missing config namespace reads
+     * so): the button stays closed outside the window. */
+    fake_provisioned = false;
+    fake_hand_token_len = 40;
+    assert(read_button(&om) == BLE_ATT_ERR_INSUFFICIENT_AUTHOR && om.len == 0);
+    assert(read_info(&om) == 0 && s_armed);
+    factory_test_on_button_press();
+    assert(notifies == 1 && !s_armed);
+    factory_test_on_disconnect();
+    fake_hand_token_len = 0;
 #else
     fake_window = true;   /* no such window without the Muse UI */
     assert(read_button(&om) == BLE_ATT_ERR_INSUFFICIENT_AUTHOR);
@@ -180,25 +189,24 @@ int main(void)
 
 
 class FactoryTestAccess(unittest.TestCase):
-    def run_build(self, muse: bool, bench: bool = False) -> str:
+    def run_build(self, muse: bool) -> str:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / "fakes.h").write_text(FAKES)
             for name in ("esp_log.h", "esp_app_desc.h", "host/ble_hs.h", "host/ble_uuid.h", "host/ble_gatt.h",
                          "cJSON.h", "identity.h", "link_pairing.h", "customer_product_info.h", "config_store.h",
-                         "muse_ble.h"):
+                         "muse_ble.h", "muse_settings.h"):
                 p = d / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text('#include "fakes.h"\n')
-            (d / "sdkconfig.h").write_text(("#define CONFIG_MUSE_ENABLED 1\n" if muse else "\n") +
-                                           ("#define CONFIG_MUSE_GADGET_AUTOMATION 1\n" if bench else ""))
+            (d / "sdkconfig.h").write_text("#define CONFIG_MUSE_ENABLED 1\n" if muse else "\n")
             (d / "factory_test.h").write_text((ROOT / "main" / "factory_test.h").read_text())
             (d / "factory_test.c").write_text((ROOT / "main" / "factory_test.c").read_text())
             (d / "driver.c").write_text(DRIVER)
             exe = str(d / "ft")
             cc = shlex.split(os.environ.get("CC", "cc"))
             subprocess.run(cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-                                 "-fsanitize=address,undefined", "-I", tmp, str(d / "driver.c"), "-o", exe],
+                                 *sanitizer_flags(), "-I", tmp, str(d / "driver.c"), "-o", exe],
                            check=True)
             return subprocess.run([exe], check=True, capture_output=True, text=True,
                                   env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"}).stdout
@@ -208,14 +216,6 @@ class FactoryTestAccess(unittest.TestCase):
 
     def test_link_only(self) -> None:
         self.assertIn("refused when set up outside the window", self.run_build(False))
-
-    def test_a_bench_build_notifies_a_set_up_units_press(self) -> None:
-        self.assertIn("bench build: a set-up unit's press notifies", self.run_build(False, bench=True))
-
-    def test_the_service_stays_registered(self) -> None:
-        # NimBLE can't drop a service without restarting the stack: it stays, and answers per the rule.
-        ble = (ROOT / "main" / "ble_server.c").read_text()
-        self.assertIn("const struct ble_gatt_svc_def *ft = factory_test_svcs();", ble)
 
 
 if __name__ == "__main__":

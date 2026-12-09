@@ -41,22 +41,37 @@ something whose permission the manifest doesn't ask for.
 The API's functions come from api.capabilities.json: --capabilities FILE, else api.capabilities.json
 beside this script or in api/ under it, else gadget.h's declarations. app.api
 serves the gadget's own, in parts: joined, they're api.capabilities.json.
+
+LVGL: an app that includes "lvgl.h" can also call LVGL's own functions, the
+ones the gadget serves from its "lvgl" module (lvgl.capabilities.json, beside
+this script or in api/; app.api gives the gadget's own). It's compiled against
+the headers of the LVGL release the gadget runs, with lv_conf.h, gadget_lvgl.c
+and gadget_lvgl_support.c from lvgl_app/ here (or the gadget's copy): --lvgl
+DIR names an LVGL checkout at that release, else $GADGET_LVGL, else build.py
+fetches that release's public headers from GitHub once (checking each one's
+SHA-256 against lvgl.capabilities.json) into ~/.cache/muse-gadget-sdk/.
 """
 import argparse
+import atexit
+import concurrent.futures
 import glob
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FEATURES = ["-mcpu=mvp", "-mbulk-memory", "-msign-ext", "-mmutable-globals", "-mnontrapping-fptoint"]
 APP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 LIST_MAX, ENTRY_MAX = 16, 31   # a manifest's requires or uses: entries, characters each
 VALTYPES = {0x7F: "i", 0x7E: "I", 0x7D: "f", 0x7C: "F"}
+LVGL_URL = "https://raw.githubusercontent.com/lvgl/lvgl/v%s/%s"   # a release's file
 
 
 # ---- The module ----
@@ -147,10 +162,34 @@ def wamr_to_wasm(sig):
     return params.replace("*~", "ii").replace("$", "i").replace("*", "i"), result
 
 
+def check_lvgl(path, lvgl):
+    """lvgl.capabilities.json can come from the gadget: its release, header paths and names become
+    cache paths, URLs and C, so each must be what an LVGL release has."""
+    bad = None if re.fullmatch(r"\d+\.\d+\.\d+", str(lvgl.get("lvgl"))) else "LVGL release %r" % lvgl.get("lvgl")
+    for name, sig in lvgl.get("functions", {}).items():
+        if not (re.fullmatch(r"(lv|gadget)_\w+", name) and re.fullmatch(r"\([iIfF*~$]*\)[iIfF]?", str(sig))):
+            bad = bad or "function %r" % name
+    for header, digest in lvgl.get("headers", {}).items():
+        if not (re.fullmatch(r"[\w.-]+(/[\w.-]+)*", header) and ".." not in header.split("/")
+                and re.fullmatch(r"[0-9a-f]{16,64}", str(digest))):
+            bad = bad or "header %r" % header
+    if bad:
+        sys.exit("%s names a %s that isn't LVGL's: fetch it from the gadget again" % (path, bad))
+
+
 class Api:
     def __init__(self, capabilities_file=None):
         self.version, self.functions, self.perms, self.module_bytes = None, {}, {}, 256 * 1024
         self.source = None
+        self.lvgl, self.lvgl_version, self.lvgl_headers, self.lvgl_files = {}, None, {}, {}
+        for path in (os.path.join(HERE, "lvgl.capabilities.json"), os.path.join(HERE, "api", "lvgl.capabilities.json")):
+            if os.path.exists(path):
+                lvgl = json.load(open(path, encoding="utf-8"))
+                self.lvgl_version, self.lvgl_headers = lvgl["lvgl"], lvgl.get("headers", {})
+                self.lvgl = {n: wamr_to_wasm(sig) for n, sig in lvgl["functions"].items()}
+                self.lvgl_files = lvgl.get("files", {})   # the gadget's copy (app.api) carries the app's side
+                check_lvgl(path, lvgl)
+                break
         header = os.path.join(HERE, "gadget.h")
         text = open(header, encoding="utf-8").read() if os.path.exists(header) else ""
         # Which calls need which permission: gadget.h's comments say.
@@ -186,6 +225,92 @@ class Api:
         self.source = "gadget.h"
 
 
+# ---- LVGL ----
+
+def uses_lvgl(sources):
+    return any(re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', open(src, encoding="utf-8", errors="replace").read())
+               for src in sources)
+
+
+def lvgl_headers(api, given):
+    """A folder holding lvgl/, an LVGL tree at the gadget's release (its lvgl.h and include/)."""
+    if given:
+        given = os.path.abspath(given)
+        if not os.path.exists(os.path.join(given, "lvgl.h")):
+            sys.exit("%s isn't an LVGL checkout (no lvgl.h)" % given)
+        if os.path.basename(given) == "lvgl":
+            return os.path.dirname(given)
+        link = tempfile.mkdtemp(prefix="gadget-lvgl-")   # the app includes "lvgl/lvgl.h"
+        os.symlink(given, os.path.join(link, "lvgl"))
+        atexit.register(shutil.rmtree, link, True)
+        return link
+    version = api.lvgl_version
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-" + version)
+    if os.path.exists(os.path.join(cache, "lvgl", "lvgl.h")):
+        return cache
+    # Just the public headers (about 1.3 MB), each checked against lvgl.capabilities.json.
+    print("Fetching LVGL %s's headers (once) ..." % version, file=sys.stderr)
+
+    def fetch(item):
+        path, digest = item   # the whole SHA-256, or (from the gadget) its first 16 digits
+        data = urllib.request.urlopen(LVGL_URL % (version, path), timeout=60).read()
+        if not hashlib.sha256(data).hexdigest().startswith(digest):
+            raise OSError("%s isn't LVGL %s's" % (path, version))
+        return path, data
+
+    staging = cache + ".part"
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for path, data in pool.map(fetch, sorted(api.lvgl_headers.items())):
+                dest = os.path.join(staging, "lvgl", *path.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                open(dest, "wb").write(data)
+    except OSError as e:
+        shutil.rmtree(staging, ignore_errors=True)
+        sys.exit("Couldn't fetch LVGL %s's headers (%s): pass --lvgl DIR, an LVGL checkout at v%s"
+                 % (version, e, version))
+    shutil.rmtree(cache, ignore_errors=True)
+    os.rename(staging, cache)
+    return cache
+
+
+def lvgl_app(api):
+    """The app's side of LVGL: lv_conf.h, lvgl.h, gadget_lvgl.c and gadget_lvgl_support.c (the SDK's
+    lvgl_app/, or the copy lvgl.capabilities.json carries when it came from the gadget), and
+    gadget_lvgl_imports.h, which declares the functions the gadget serves again as imports."""
+    folder = os.path.join(HERE, "lvgl_app")
+    if not os.path.exists(os.path.join(folder, "lv_conf.h")):
+        if not api.lvgl_files:
+            sys.exit("No lvgl_app/ beside build.py, and lvgl.capabilities.json has no files: fetch it from the "
+                     "gadget again (app.api with \"file\": \"lvgl.capabilities.json\")")
+        blob = json.dumps(api.lvgl_files, sort_keys=True).encode()
+        folder = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk",
+                              "lvgl-app-" + hashlib.sha256(blob).hexdigest()[:16])
+        if not os.path.exists(os.path.join(folder, "lv_conf.h")):
+            os.makedirs(folder, exist_ok=True)
+            for name, text in api.lvgl_files.items():
+                if os.path.basename(name) != name:
+                    sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
+                open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
+    imports = tempfile.mkdtemp(prefix="gadget-lvgl-imports-")
+    atexit.register(shutil.rmtree, imports, True)
+    lines = ["/* Generated by build.py: the LVGL %s functions the gadget serves, declared again as imports" %
+             api.lvgl_version, " * from its \"lvgl\" module. */",
+             "#define GADGET_LVGL_IMPORT(name) __attribute__((import_module(\"lvgl\"), import_name(#name)))"]
+    lines += ["GADGET_LVGL_IMPORT(%s) __typeof__(%s) %s;" % (n, n, n) for n in sorted(api.lvgl) if n.startswith("lv_")]
+    open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    return folder, imports
+
+
+def lvgl_hint(stderr, api):
+    """What the linker's undefined LVGL symbols mean."""
+    missing = sorted(set(re.findall(r"undefined symbol: (lv_\w+)", stderr)))
+    if missing:
+        print("  %s: not among the LVGL %s functions this gadget serves (LVGL.md says what's served)."
+              % (", ".join(missing), api.lvgl_version), file=sys.stderr)
+
+
 # ---- Building ----
 
 def compiler():
@@ -210,10 +335,18 @@ def check(path, api):
         return ["%s isn't a module the gadget can read: %s" % (path, e)], []
     if len(data) > api.module_bytes:
         errors.append("%d bytes: the gadget takes up to %d" % (len(data), api.module_bytes))
-    foreign = ["%s.%s" % (m, n) for m, n, _, _, _ in imports if m != "gadget"]
+    foreign = ["%s.%s" % (m, n) for m, n, _, _, _ in imports if m not in ("gadget", "lvgl")]
     if foreign:
         errors.append("imports %s, which gadgets don't offer: printf, snprintf, time and other libc calls that\n"
-                      "  need WASI pull these in. Use only gadget.h and pure libc functions." % ", ".join(foreign))
+                      "  need WASI pull these in. Use only gadget.h, lvgl.h and pure libc functions." % ", ".join(foreign))
+    for mod, name, kind, params, results in imports:
+        if mod != "lvgl":
+            continue
+        if kind != 0 or name not in api.lvgl:
+            errors.append("imports lvgl.%s, which the gadget's LVGL %s doesn't serve" % (name, api.lvgl_version))
+        elif (params, results) != api.lvgl[name]:
+            errors.append("calls %s as (%s)%s, but the gadget's is (%s)%s: include lvgl.h from this SDK"
+                          % (name, params, results, *api.lvgl[name]))
     called = []
     for mod, name, kind, params, results in imports:
         if mod != "gadget":
@@ -279,6 +412,7 @@ def main():
     ap.add_argument("-o", "--output", help="default: app.wasm in the app's folder, else NAME.wasm here")
     ap.add_argument("--stack", type=int, default=8192, help="the app's own stack in its memory, bytes")
     ap.add_argument("--capabilities", help="the API to check against: api.capabilities.json, from app.api or the gadget SDK")
+    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched)")
     args = ap.parse_args()
     sources, out = args.sources, args.output
     if len(sources) == 1 and os.path.isdir(sources[0]):
@@ -290,10 +424,24 @@ def main():
     out = out or os.path.splitext(os.path.basename(sources[0]))[0] + ".wasm"
     api = Api(args.capabilities)
     cc, name = compiler()
-    cmd = [*cc, "-mexec-model=reactor", "-O2", *FEATURES, "-I", HERE, "-Wall", "-Wextra",
+    lvgl = []
+    if uses_lvgl(sources):
+        if not api.lvgl:
+            sys.exit("The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py")
+        root = lvgl_headers(api, args.lvgl or os.environ.get("GADGET_LVGL"))
+        app_side, imports = lvgl_app(api)
+        # LVGL's own idiom, (lv_anim_exec_xcb_t)lv_obj_set_style_opa, works on the gadget: LVGL's
+        # functions as an exec_cb run there, the missing selector 0.
+        lvgl = ["-DLV_CONF_INCLUDE_SIMPLE", "-I", imports, "-I", app_side, "-isystem", root,
+                "-Wno-unknown-warning-option", "-Wno-cast-function-type-mismatch", "-Wno-cast-function-type"]
+        sources = [*sources, os.path.join(app_side, "gadget_lvgl.c"), os.path.join(app_side, "gadget_lvgl_support.c")]
+    cmd = [*cc, "-mexec-model=reactor", "-O2", *FEATURES, "-I", HERE, "-Wall", "-Wextra", *lvgl,
            "-Wl,--no-entry", "-Wl,--gc-sections", "-Wl,--strip-debug", "-Wl,-z,stack-size=%d" % args.stack,
            *sources, "-o", out]
-    if subprocess.run(cmd).returncode:
+    built = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+    sys.stderr.write(built.stderr)
+    if built.returncode:
+        lvgl_hint(built.stderr, api)
         return 1
     errors, warnings = check(out, api)
     for w in warnings:
@@ -306,8 +454,9 @@ def main():
         return 1
     with open(out, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()  # app.install's sha256, if you want the gadget to check it
-    print("%s: %d bytes (%s; API %s from %s), sha256 %s" % (out, os.path.getsize(out), name, api.version, api.source,
-                                                           digest))
+    lvgl_note = "; LVGL %s" % api.lvgl_version if lvgl else ""
+    print("%s: %d bytes (%s; API %s from %s%s), sha256 %s" % (out, os.path.getsize(out), name, api.version, api.source,
+                                                             lvgl_note, digest))
     return 0
 
 

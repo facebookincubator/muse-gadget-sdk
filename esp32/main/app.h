@@ -20,7 +20,27 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sdkconfig.h"
+#include "ota.h"
+
+// C linkage for a product control extension, which compiles as C++ inside
+// noise_control.cpp (docs/product-integration.md).
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void app_run(void);
+
+// For authenticated remote commands: reserve the same operation gate as BLE
+// setup, reset and rollback before starting the shared updater. False means
+// busy/unavailable: no callback and no ownership transfer. True means admitted;
+// a non-NULL cb runs exactly once (possibly inline, before this function
+// returns), so the caller must not touch its context afterward. The gate stays
+// held while cb runs and until reboot on APPLIED and RESTARTING (the OTA boot,
+// CONFIG_HOMEHUB_OTA_BOOT); the other results release it after cb returns.
+// A reentrant start from cb is therefore busy. cb may be NULL; url is copied
+// by ota_start before return. Authentication and stale replies are the caller's.
+bool app_start_remote_ota(const char *url, bool force, ota_status_cb cb, void *user);
 
 // How joining one of the saved Wi-Fi networks went.
 typedef enum {
@@ -41,6 +61,8 @@ bool app_setup_mode(void);
 bool app_resetup_open(void);
 
 #if CONFIG_MUSE_ENABLED
+#include "muse_link.h"
+
 // Muse (muse_glue.c) drives setup through these; all are safe from any task.
 
 // Remembers a Wi-Fi network first among the saved ones (hidden: it doesn't
@@ -61,6 +83,15 @@ int64_t app_wifi_none_nearby_at(void);
 // Drops the VM session and leaves Wi-Fi, so the radio can sleep;
 // app_wifi_join_saved() brings both back. Returns false when busy.
 bool app_wifi_nap(void);
+// The setup operation gate, for Muse's phone setup writes (muse_ble.c): held
+// while one runs, so none lands during or after Reset pairing's erase. Take
+// waits up to wait_ms (never from the NimBLE host); true once held.
+bool app_setup_gate_take(int wait_ms);
+bool app_setup_gate_try(void);
+void app_setup_gate_give(void);
+// Changes whenever the pairing changes hands (a setup, a reset, an unpair), under that gate: work queued under an
+// earlier setup can tell, and is dropped.
+unsigned app_setup_generation(void);
 // Starts the BLE server if needed and keeps it advertising (or not) for Muse's
 // phone-setup service once setup is complete.
 void app_ble_companion_set(bool advertise);
@@ -90,19 +121,40 @@ bool app_gadget_session_busy(void);
 // (config_get_token_pair()). From any task.
 bool app_gadget_read_token_pair(char *access_token, size_t access_size, char *refresh_token,
                                 size_t refresh_size, uint64_t *access_expires_at);
+// The device key and its binding as setup stored them (mgcommands.h, Device
+// session): standard base64 for the key and its id; all "" without a key.
+typedef struct {
+    char device_key[48];
+    char key_id[28];
+    char vm_id[65];
+    char vm_kind[4];   // as setup stored it, at most 3 bytes on the wire; a longer kind can't be handed over
+} app_session_binding_t;
 // The device session's credential in one snapshot under that lock: the node
-// id ("" if none stored), the pair with its expiry and the token proof key
-// (hex, "" if none), all one setup's. False with no pair, or while a
-// re-setup holds the pair (app_gadget_session_busy()). From any task.
+// id ("" if none stored), the pair with its expiry, the token proof key
+// (hex, "" if none) and the device key binding, all one setup's. False with
+// no pair, while a re-setup holds the pair (app_gadget_session_busy()), or
+// with a device key that can't be read whole. From any task.
 bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access_token,
                                    size_t access_size, char *refresh_token, size_t refresh_size,
                                    uint64_t *access_expires_at, char *proof_k_hex,
-                                   size_t proof_k_size);
+                                   size_t proof_k_size, app_session_binding_t *binding);
 #endif
 
 #if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_VOICE
+#include "muse_link.h"
+
 // Looks up a VM credential from the paired account (want_vm: a VM id, or empty
-// for the preferred VM). *vm_token is heap; free() it.
+// for the preferred VM). *vm_token is heap; free() it. host gets the server
+// the device's control session dials (provisioned noise_host), the only one the
+// credential may be sent to; false when it does not fit host_cap. *auth says
+// how to authenticate: a keyed device returns its device key (the caller wipes
+// it) and only its bound VM; an unusable stored key returns false with
+// MUSE_DEVICE_AUTH_UNUSABLE.
 bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
-                              char *vm_name, size_t name_cap, char **vm_token);
+                              char *vm_name, size_t name_cap, char **vm_token,
+                              char *host, size_t host_cap, muse_device_auth_t *auth);
+#endif
+
+#ifdef __cplusplus
+}
 #endif

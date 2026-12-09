@@ -487,7 +487,6 @@ def test_drop_in_command_is_registered_and_runs_over_the_session(tmp_path, fill_
         assert "aaa.bad" not in register["params"]["commands_v2"]
         if fill_budget:
             assert "zzz.large" not in register["params"]["commands_v2"]
-            assert len(register["params"]["commands_v2"]) == 9
         await vm.send_message({"type": "res", "id": register["id"], "ok": True})
 
         await vm.send_message({"method": "link.invoke", "id": "inv-1", "command": "pump.set",

@@ -58,6 +58,7 @@
 
 #include "cJSON.h"
 #include "config_store.h"
+#include "device_key.h"
 #include "link_pairing.h"
 #include "resetup_gap.h"
 #include "app.h"
@@ -195,11 +196,15 @@ typedef struct {
     char *username;
     char *ota_url;
     bool ota_force;
+    wifi_known_auth_t auth;
     char *api_url;
     char *api_url_v2;
     char *noise_host;
     bool proxy_present;
     network_proxy_config_t proxy;
+    bool has_device_key;
+    device_key_binding_t device_key;
+    char preferred_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
     uint32_t session_generation;
 } provision_args_t;
 
@@ -237,6 +242,7 @@ static void provision_task(void *arg) {
         && link_pairing_provisioning_session_valid(a->session_generation)) {
         s_cb.on_provision(a->ssid ? a->ssid : "",
                           a->password ? a->password : "",
+                          a->auth,
                           a->access_token ? a->access_token : "",
                           a->refresh_token ? a->refresh_token : "",
                           a->username ? a->username : "",
@@ -246,6 +252,8 @@ static void provision_task(void *arg) {
                           a->api_url_v2 ? a->api_url_v2 : "",
                           a->noise_host ? a->noise_host : "",
                           a->proxy_present ? &a->proxy : NULL,
+                          a->has_device_key ? &a->device_key : NULL,
+                          a->preferred_vm_id,
                           a->session_generation);
     }
     secure_free_str(a->ssid);
@@ -258,6 +266,7 @@ static void provision_task(void *arg) {
     secure_free_str(a->api_url_v2);
     secure_free_str(a->noise_host);
     network_proxy_wipe(&a->proxy, sizeof(a->proxy));
+    mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key));
     free(a);
     stack_monitor_record(NULL);
     helper_task_delete(NULL);
@@ -272,14 +281,16 @@ static void scan_task(void *arg) {
 typedef struct {
     char *url;
     bool force;
+    uint32_t session_generation;
 } ota_args_t;
 
 static void ble_ota_task(void *arg) {
     ota_args_t *a = (ota_args_t *)arg;
-    if (s_cb.on_ota) {
-        s_cb.on_ota(a->url ? a->url : "", a->force);
+    if (s_cb.on_ota
+        && link_pairing_provisioning_session_valid(a->session_generation)) {
+        s_cb.on_ota(a->url ? a->url : "", a->force, a->session_generation);
     }
-    free(a->url);
+    secure_free_str(a->url);
     free(a);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
@@ -313,6 +324,20 @@ static bool setup_hosts_allowed(cJSON *root) {
     return muse_server_api_allowed(optional_str(root, "api_url"))
            && muse_server_api_allowed(optional_str(root, "api_url_v2"))
            && muse_server_noise_allowed(optional_str(root, "noise_host"));
+}
+
+// preferred_vm_id: the VM the phone was connected to during setup, which the
+// device then connects to while fetch_vms lists it (app.c). Only a hint, so a
+// value that isn't a VM id is dropped rather than refusing the setup.
+static void copy_preferred_vm_id(cJSON *root, char out[DEVICE_KEY_VM_ID_MAX + 1]) {
+    out[0] = '\0';
+    cJSON *item = cJSON_GetObjectItem(root, "preferred_vm_id");
+    if (!item || (cJSON_IsString(item) && item->valuestring && !item->valuestring[0])) return;   // none named
+    if (!cJSON_IsString(item) || !device_key_vm_id_valid(item->valuestring)) {
+        ESP_LOGW(TAG, "provision_v2: preferred_vm_id isn't a VM id; ignored");
+        return;
+    }
+    memcpy(out, item->valuestring, strlen(item->valuestring) + 1);   // valid: at most DEVICE_KEY_VM_ID_MAX
 }
 
 static void unpair_task(void *arg) {
@@ -529,10 +554,13 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                     delete_command_json(root, decrypted);
                     return;
                 }
-                if (xTaskCreate(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
-                    free(a->url);
+                a->session_generation = link_pairing_mark_provisioning_active();
+                if (a->session_generation == 0
+                    || xTaskCreate(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
+                    uint32_t generation = a->session_generation;
+                    secure_free_str(a->url);
                     free(a);
-                    ble_server_send_status("error_operation_in_progress");
+                    ble_server_send_pairing_status("error_operation_in_progress", generation);
                 }
             }
         }
@@ -560,9 +588,11 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                          && cJSON_IsString(rt) && rt->valuestring && *rt->valuestring
                          && cJSON_IsString(tt) && tt->valuestring
                          && strcmp(tt->valuestring, "device") == 0;
+        // The password is a string, which may be empty: an open network
+        // has none.
         bool wifi_ok = cJSON_IsString(s) && cJSON_IsString(p)
                        && s->valuestring && p->valuestring
-                       && *s->valuestring && *p->valuestring;
+                       && *s->valuestring;
         // A gadget whose Wi-Fi is optional or absent provisions tokens only
         // when ssid and password are both absent or empty.
         bool token_only = wifi != LINK_WIFI_REQUIRED
@@ -589,10 +619,33 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                 delete_command_json(root, decrypted);
                 return;
             }
+#if CONFIG_HOMEHUB_DEVICE_KEY_AUTH
+            // Parsed straight into the worker's arguments, so no copy of the
+            // key sits on the BLE host stack. INVALID leaves it wiped. A build
+            // without device-key auth ignores the fields.
+            device_key_fields_t device_key_fields =
+                device_key_parse_provision(root, &a->device_key);
+            if (device_key_fields == DEVICE_KEY_FIELDS_INVALID) {
+                network_proxy_wipe(&a->proxy, sizeof(a->proxy));
+                free(a);
+                ble_server_send_status("error_invalid_device_key");
+                delete_command_json(root, decrypted);
+                return;
+            }
+            a->has_device_key = device_key_fields == DEVICE_KEY_FIELDS_VALID;
+#endif
+            copy_preferred_vm_id(root, a->preferred_vm_id);
             // Token-only: no ssid reaches on_provision, which skips Wi-Fi.
             if (!token_only) {
                 a->ssid = dup_str(s->valuestring);
                 a->password = dup_str(p->valuestring);
+                // The network's kind, when the app says it (protocols/README.md;
+                // null is none): a value that isn't a kind this firmware knows
+                // is refused there.
+                cJSON *wa = cJSON_GetObjectItemCaseSensitive(root, "auth");
+                a->auth = !wa || cJSON_IsNull(wa) ? WIFI_KNOWN_AUTH_UNKNOWN
+                        : cJSON_IsString(wa) ? wifi_known_auth_from_name(wa->valuestring)
+                        : WIFI_KNOWN_AUTH_UNSUPPORTED;
             }
             a->access_token = dup_str(at->valuestring);
             a->refresh_token = dup_str(rt->valuestring);
@@ -615,6 +668,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                 secure_free_str(a->username);
                 secure_free_str(a->ota_url);
                 network_proxy_wipe(&a->proxy, sizeof(a->proxy));
+                mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key));
                 free(a);
                 ble_server_send_status("error_operation_in_progress");
                 delete_command_json(root, decrypted);
@@ -628,6 +682,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                     secure_free_str(a->refresh_token);
                     secure_free_str(a->username);
                     network_proxy_wipe(&a->proxy, sizeof(a->proxy));
+                    mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key));
                     free(a);
                     ble_server_send_status("error_operation_in_progress");
                     delete_command_json(root, decrypted);
@@ -667,6 +722,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                 secure_free_str(a->api_url_v2);
                 secure_free_str(a->noise_host);
                 network_proxy_wipe(&a->proxy, sizeof(a->proxy));
+                mbedtls_platform_zeroize(&a->device_key, sizeof(a->device_key));
                 free(a);
                 ble_server_send_pairing_status("error_operation_in_progress", generation);
                 ble_server_disconnect_pairing_session(generation);
@@ -939,12 +995,12 @@ static bool send_chunked_locked(const char *data, uint32_t record_generation) {
     return true;
 }
 
-static bool send_status(const char *status, uint32_t generation) {
+static bool send_status(const char *status, const char *reason, uint32_t generation) {
     if (!status || !s_tx_mutex || s_shutting_down) return false;
     bool sent = false;
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
     uint32_t record_generation = 0;
-    char *encrypted = link_pairing_encrypt_status(status, generation, &record_generation);
+    char *encrypted = link_pairing_encrypt_status(status, reason, generation, &record_generation);
     if (encrypted) {
         snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
         sent = send_chunked_locked(encrypted, record_generation);
@@ -959,16 +1015,25 @@ static bool send_status(const char *status, uint32_t generation) {
         sent = notify_payload((const uint8_t *)s_last_status, n);
     }
     xSemaphoreGive(s_tx_mutex);
-    if (sent) ESP_LOGI(TAG, "status: %s", status);
+    if (sent && reason && *reason) {
+        ESP_LOGI(TAG, "status: %s (%s)", status, reason);
+    } else if (sent) {
+        ESP_LOGI(TAG, "status: %s", status);
+    }
     return sent;
 }
 
 void ble_server_send_status(const char *status) {
-    send_status(status, 0);
+    send_status(status, NULL, 0);
 }
 
 bool ble_server_send_pairing_status(const char *status, uint32_t generation) {
-    return generation != 0 && send_status(status, generation);
+    return generation != 0 && send_status(status, NULL, generation);
+}
+
+bool ble_server_send_pairing_status_reason(const char *status, const char *reason,
+                                           uint32_t generation) {
+    return generation != 0 && send_status(status, reason, generation);
 }
 
 void ble_server_send_chunked(const char *data) {
@@ -1773,27 +1838,91 @@ bool ble_server_is_started(void) {
     return s_started && !s_shutting_down;
 }
 
-void ble_server_forget_bonds(void) {
-    if (ble_server_is_started()) {
-        int rc = ble_store_clear();
-        ESP_LOGI(TAG, "forgot all bonded phones (rc=%d)", rc);
-        return;
-    }
-#if CONFIG_BT_NIMBLE_NVS_PERSIST
+// NimBLE's NVS namespace, whichever image wrote it: with BLE off, with BLE on after its RAM store is cleared, or with
+// this image keeping its bonds in RAM only (an earlier image's would come back with a later one that reads them).
+// Never written: nothing to erase, and opening it to write would take an entry. Checked.
+static bool forget_stored_bonds(void) {
     nvs_handle_t h;
-    esp_err_t err = nvs_open("nimble_bond", NVS_READWRITE, &h);
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (err == ESP_OK) {
+        nvs_close(h);
+        err = nvs_open("nimble_bond", NVS_READWRITE, &h);
+    }
     if (err == ESP_OK) {
         err = nvs_erase_all(h);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
-    } else {
+    if (err != ESP_OK) {
         ESP_LOGE(TAG, "couldn't forget bonded phones: %s", esp_err_to_name(err));
+        return false;
     }
-#endif
+    return true;
 }
+
+bool ble_server_forget_bonds(void) {
+    if (ble_server_is_started()) {
+        int rc = ble_store_clear();
+        if (rc != 0) {
+            ESP_LOGE(TAG, "couldn't forget bonded phones (rc=%d)", rc);
+            return false;
+        }
+        /* NimBLE drops a bond from RAM before its NVS delete, so an earlier delete that failed can leave one in
+         * flash that an empty RAM store no longer shows: erase the namespace too (RAM is empty, so they agree). An
+         * image that keeps its bonds in RAM erases an earlier image's there. */
+        if (!forget_stored_bonds()) {
+            return false;
+        }
+        ESP_LOGI(TAG, "forgot all bonded phones");
+        return true;
+    }
+    if (!forget_stored_bonds()) {
+        return false;
+    }
+    ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
+    return true;
+}
+
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+// NimBLE's address records (rpa_rec_*: a phone's random address and its identity) outlive ble_gap_unpair() and
+// ble_store_clear() (mg_hogp.c): every one but the kept phone's goes through the store, from RAM and NVS alike, read
+// from its NVS copy since the store can't list them. False: one couldn't be deleted.
+static bool forget_addr_records_but(const ble_addr_t *keep) {
+    ble_addr_t gone[MYNEWT_VAL(BLE_STORE_MAX_BONDS) + 1];
+    int n = 0;
+    bool ok = true;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;   // never written: none
+    if (err != ESP_OK) return false;                  // can't tell: the caller forgets them all
+    for (int i = 0; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n < (int)(sizeof(gone) / sizeof(gone[0])); i++) {
+        char key[16];
+        struct ble_store_value_rpa_rec v;
+        size_t len = sizeof(v);
+        snprintf(key, sizeof(key), "rpa_rec_%d", i);
+        err = nvs_get_blob(h, key, &v, &len);
+        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (err != ESP_OK || len != sizeof(v)) {
+            ok = false;   // a record it can't read may be an earlier phone's
+            continue;
+        }
+        if (ble_addr_cmp(&v.peer_addr, keep) != 0) gone[n++] = v.peer_rpa_addr;
+    }
+    nvs_close(h);
+    for (int i = 0; i < n; i++) {
+        union ble_store_key k;
+        memset(&k, 0, sizeof(k));
+        k.rpa_rec.peer_rpa_addr = gone[i];
+        int rc = ble_store_delete(BLE_STORE_OBJ_TYPE_PEER_ADDR, &k);
+        if (rc != 0 && rc != BLE_HS_ENOENT) {
+            ESP_LOGE(TAG, "couldn't forget a phone's address record (rc=%d)", rc);
+            ok = false;
+        }
+    }
+    return ok;
+}
+#endif
 
 bool ble_server_forget_bonds_but_connected(void) {
     if (!ble_server_is_started() || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return false;
@@ -1813,6 +1942,14 @@ bool ble_server_forget_bonds_but_connected(void) {
         dropped++;
     }
     ESP_LOGI(TAG, "forgot %d bonded phone(s); the connected one keeps its bond", dropped);
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+    // Their address records too: not erased, false, as for a bond that stayed.
+    if (!forget_addr_records_but(&desc.peer_id_addr)) return false;
+#else
+    // An earlier image's: this one's store is RAM, the connected phone's bond with it. Not erased: false, as for a
+    // bond that stayed.
+    if (!forget_stored_bonds()) return false;
+#endif
     return true;
 }
 

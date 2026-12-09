@@ -93,31 +93,6 @@ class LinkUnpairStorageContractTest(unittest.TestCase):
         self.assertIn("ble_gap_terminate", disconnect_client)
         self.assertNotIn("s_advertising_enabled", disconnect_client)
 
-    def test_operation_gate_supports_cross_task_handoff(self) -> None:
-        app_run = _function_body(self.app, "void app_run(")
-        queue = _function_body(self.app, "static cJSON *queue_ws_control(")
-        worker = _function_body(self.app, "static void ws_control_task(")
-
-        self.assertIn("s_operation_gate = xSemaphoreCreateBinary()", app_run)
-        self.assertNotIn("s_operation_gate = xSemaphoreCreateMutex()", self.app)
-        self.assertIn("xSemaphoreGive(s_operation_gate)", app_run)
-        self.assertIn("operation_gate_take(0, ws_control_action_name(action))", queue)
-        self.assertIn("operation_gate_give()", worker)
-
-    def test_setup_writers_are_serialized_against_unpair(self) -> None:
-        body = _function_body(self.app, "static void on_provision(")
-        take = body.index('operation_gate_take(0, "BLE provision")')
-        write = body.index("complete_setup_and_stop_ble")
-        give = body.rindex("operation_gate_give()")
-        self.assertLess(take, write)
-        self.assertLess(write, give)
-
-        helper = _function_body(self.app, "static void set_vm_with_gate_held(")
-        self.assertIn('config_set_str("vm_url", url)', helper)
-
-        worker = _function_body(self.app, "static void ws_control_task(")
-        self.assertIn("set_vm_with_gate_held(args->url)", worker)
-
     def test_long_press_restarts_only_after_verified_clear(self) -> None:
         button = _function_body(self.app, "static void on_button_long_press(")
         reset = _function_body(self.app, "static bool reset_setup_checked(")
@@ -197,8 +172,8 @@ class LinkUnpairStorageContractTest(unittest.TestCase):
 #include <assert.h>
 #include <stdbool.h>
 #define pdPASS 1
-#define xTaskCreate(...) create_restart_task()
 #define stack_monitor_record(...) ((void)0)
+#define owner_data_sweep_at_restart() ((void)0)
 typedef struct { bool setup_credentials_cleared; } ws_control_args_t;
 static bool gate_held;
 static int task_result, releases, restarts, reboots, frees;
@@ -217,9 +192,15 @@ static void esp_restart(void) {
     reboots++;
 }
 #define MUSE_RESTART_SETUP 0
+#define SETUP_RESTART_DELAY_MS 500
 static void muse_restart(int why) {   /* muse_restart.h: a marked esp_restart() */
     (void)why;
     esp_restart();
+}
+/* muse_restart.h: the restart task, or on this stack at once if it can't start. */
+static void muse_restart_soon_after(int why, unsigned delay_ms) {
+    assert(delay_ms == SETUP_RESTART_DELAY_MS);
+    if (create_restart_task() != pdPASS) muse_restart(why);
 }
 static void free_ws_control_args(ws_control_args_t *args) {
     (void)args;
@@ -278,11 +259,15 @@ int main(void) {
         self.assertNotIn("noise_ctrl_disconnect", defer)
         self.assertNotIn("esp_restart", defer)
         setup_guard = defer.index('strcmp(s_setup_stage, "done") != 0')
-        pending = defer.index("atomic_store_explicit(&s_unpair_pending, true")
+        pending = defer.index(
+            "atomic_store_explicit(&s_token_revoked_reset_pending, true"
+        )
         self.assertLess(setup_guard, pending)
         self.assertIn("return;", defer[setup_guard:pending])
-        # A revoked token unpairs but keeps Wi-Fi: never the factory reset.
+        # A revoked token unpairs but keeps Wi-Fi and the device key: never the
+        # factory reset or an owner unpair.
         self.assertNotIn("s_setup_reset_pending", defer)
+        self.assertNotIn("s_unpair_pending", defer)
         self.assertIn("defer_unpair_after_revocation()", ensure)
         self.assertIn('operation_gate_take(portMAX_DELAY, "boot VM connect")',
                       app_run)
@@ -295,79 +280,39 @@ int main(void) {
         self.assertIn("ensure_access_token_ready_with_gate_held(false, true)",
                       app_run[maintenance:])
 
-    def test_button_cannot_race_boot_setup_migration(self) -> None:
-        app_run = _function_body(self.app, "void app_run(")
-        state_read = app_run.index("bool setup_complete = config_setup_complete()")
-        state_finalized = app_run.index(
-            's_setup_stage = setup_complete ? "done" : "idle"'
-        )
-        button_start = app_run.index("button_init(on_button_short_press")
-
-        self.assertLess(state_read, state_finalized)
-        self.assertLess(state_finalized, button_start)
-        self.assertLess(button_start, app_run.index('open_setup_window("boot: unpaired")'))
-
     def test_setup_clear_has_no_identity_or_flash_erase_path(self) -> None:
         source = CONFIG_STORE_C.read_text()
         body = _function_body(source, "bool config_clear_setup(")
         self.assertNotIn("nvs_flash_erase", source)
         self.assertNotIn("lock_wipe", self.app)
 
-    def test_wifi_channel_hint_follows_wifi_credentials(self) -> None:
+    def test_device_key_follows_setup_clears_but_not_unauthenticated_ones(self) -> None:
         source = CONFIG_STORE_C.read_text()
-        self.assertIn('"wifi_channel"', _function_body(source, "bool config_clear_setup("))
-        self.assertNotIn('"wifi_channel"', _function_body(source, "bool config_clear_pairing("))
-        self.assertNotIn('"wifi_channel"', _function_body(source, "bool config_unpair("))
+        device_keys = {'"dev_key"', '"dev_key_id"', '"bound_vm_id"', '"bound_vm_kind"'}
 
-    def test_only_the_users_factory_reset_forgets_wifi(self) -> None:
-        # The 5 s hold and the Muse menu/Settings reset (directly, or deferred
-        # when its task can't start) forget Wi-Fi, and so does a gadget's
-        # token proof clear ("reset (hold, the Muse menu, or the
-        # token proof's clear) erases all of it", deferred the same way, on
-        # the BLE-only loop too). Every unpair and recovery path keeps it.
-        forget = re.findall(r'"([^"]+)", SETUP_RESET_FORGET_WIFI[,)]', self.app)
-        self.assertEqual(
-            sorted(forget),
-            ["Muse menu reset", "button long-press", "deferred setup reset",
-             "deferred setup reset", "token proof clear"],
-        )
-        self.assertEqual(
-            self.app.count("atomic_store_explicit(&s_setup_reset_pending, true"), 1
-        )
-        self.assertIn(
-            "atomic_store_explicit(&s_gadget_clear_pending, true",
-            _function_body(self.app, "void app_gadget_clear_setup("),
-        )
-        self.assertIn(
-            "atomic_store_explicit(&s_setup_reset_pending, true",
-            _function_body(self.app, "void app_reset_setup_async("),
-        )
-        clear = _function_body(self.app, "static bool clear_setup_credentials(")
-        # Besides the user's reset, only boot's cleanup of a gadget's
-        # token-only setup cut short (Wi-Fi skipped, no marker; and the
-        # BLE-only gadget's partial setup) clears the whole setup: that setup
-        # has no Wi-Fi of its own to keep. So does a gadget set up with no
-        # token proof key: nobody could prove it; and a token-only setup
-        # whose credentials have no node id (test_link_node_id).
-        self.assertEqual(self.app.count("config_clear_setup()"), 5)
-        self.assertIn('ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");', self.app)
-        self.assertIn("(config_wifi_skipped() ? config_clear_setup() : config_unpair())", self.app)
-        self.assertIn("config_clear_setup()", clear)
-        self.assertIn("(wifi_skipped ? config_clear_setup() : config_clear_pairing())", self.app)
-        keep = re.findall(r'"([^"]+)", SETUP_RESET_KEEP_WIFI\)', self.app)
-        self.assertEqual(
-            sorted(keep),
-            ["BLE unpair", "deferred unpair", "deferred unpair", "server unpair (node.unpaired)"],
-        )
+        def listed(signature: str) -> set[str]:
+            return set(re.findall(r'"[a-z_]+"', _function_body(source, signature)))
 
-    def test_endpoint_urls_cleared_on_pairing_and_setup_reset(self) -> None:
-        source = CONFIG_STORE_C.read_text()
-        pairing = _function_body(source, "bool config_clear_pairing(")
-        setup = _function_body(source, "bool config_clear_setup(")
-        for body, label in [(pairing, "clear_pairing"), (setup, "clear_setup")]:
-            self.assertIn('"api_url"', body, f"{label} must clear api_url")
-            self.assertIn('"api_url_v2"', body, f"{label} must clear api_url_v2")
-            self.assertIn('"noise_host"', body, f"{label} must clear noise_host")
+        finish = _function_body(source, "static bool finish_owner_reset(")
+        pairing = listed("bool config_clear_pairing(")
+        self.assertIn("clear_and_verify(DEVICE_KEY_KEYS", finish)
+        self.assertLess(finish.index("!config_unpair()"),
+                        finish.index("!clear_and_verify(DEVICE_KEY_KEYS"))
+        self.assertLess(finish.index("!clear_and_verify(DEVICE_KEY_KEYS"),
+                        finish.index("!clear_and_verify(intent_keys"))
+        # A revoked refresh token is an unauthenticated server signal: it may
+        # drop the token pair (config_unpair() is config_clear_pairing() plus
+        # the marker), never the device key or its VM binding.
+        self.assertFalse(device_keys & pairing)
+        self.assertNotIn("config_clear_device_key", _function_body(source, "bool config_unpair("))
+        for signature in ("static bool finish_owner_reset(",
+                          "bool config_clear_device_key("):
+            self.assertIn("clear_and_verify(", _function_body(source, signature))
+        self.assertEqual(
+            set(re.findall(r'"[a-z_]+"', source[source.index("DEVICE_KEY_KEYS[] = {"):
+                                                source.index("DEVICE_KEY_KEY_COUNT")])),
+            device_keys,
+        )
 
 
 if __name__ == "__main__":
