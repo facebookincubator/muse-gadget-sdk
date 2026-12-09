@@ -233,9 +233,9 @@ static uint8_t heard_bit(uint8_t authmode) {
 
 // Every network a scan heard since boot, every kind of access point any scan
 // heard for it (HEARD_*), only ever added to: what a picker's scan or a
-// join's own scan saw (wifi_mgr_heard_network_auth()). Room for more than one
-// scan's worth; when it's full, the one heard least recently goes. Under
-// s_bssid_lock.
+// join's own scan saw (wifi_mgr_heard_network_auth()). When it's full, the
+// one heard least recently goes (a scan notes the networks it lists and
+// keeps last). Under s_bssid_lock.
 #define HEARD_MAX (SCAN_MAX_RECORDS + 24)
 static struct { char ssid[SSID_MAX + 1]; uint8_t kinds; uint32_t heard; } s_heard[HEARD_MAX];
 static int s_heard_count;
@@ -1247,9 +1247,17 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
     for (int i = 0; i < n; i++) out[i] = slots[i].e;
     free(slots);
 
-    // What it heard, into what scans have heard: every network, the listed
-    // ones and then the kept ones last, as what scans heard keeps those most
-    // recently heard.
+    // What it heard, into what scans have heard: every network, with what
+    // was heard of it before (taken first, so no entry this scan makes room
+    // for loses it), the listed ones and then the kept ones last, as what
+    // scans heard keeps those most recently heard.
+    for (int i = 0; i < n_heard; i++) {
+        portENTER_CRITICAL(&s_bssid_lock);
+        for (int j = 0; j < s_heard_count; j++) {
+            if (strcmp(s_heard[j].ssid, heard[i].ssid) == 0) heard[i].kinds |= s_heard[j].kinds;
+        }
+        portEXIT_CRITICAL(&s_bssid_lock);
+    }
     for (int pass = 0; pass < 3; pass++) {
         for (int i = 0; i < n_heard; i++) {
             bool listed = false;

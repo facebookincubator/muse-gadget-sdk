@@ -138,6 +138,9 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_what_a_scan_heard_of_every_network_counts(self) -> None:
         self.run_case("many_networks")
 
+    def test_what_was_heard_before_stays_with_a_listed_network(self) -> None:
+        self.run_case("history_kept")
+
     def test_a_scan_whose_count_fails_is_no_scan(self) -> None:
         self.run_case("ap_num_fails")
 

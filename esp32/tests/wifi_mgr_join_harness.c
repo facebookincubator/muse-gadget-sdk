@@ -745,6 +745,35 @@ int main(int argc, char **argv) {
         CHECK(wifi_mgr_scan(seen, 40, 0, NULL) == 40);
         CHECK(wifi_mgr_heard_network_auth("late", true) == WIFI_KNOWN_AUTH_PSK);
         printf("PASS many_networks\n");
+    } else if (!strcmp(which, "history_kept")) {
+        // What scans heard before stays with a network a scan lists, however
+        // many others the scan makes room for: Guest, heard as OWE, and
+        // Office, heard taking WPA2, are the oldest of a full history when a
+        // 16-entry picker scan lists Guest open and Office's WPA3 radio alone
+        // and leaves one new network out.
+        add_ap("guest", 8, -50, WIFI_AUTH_OWE, NULL);
+        wifi_scan_entry_t seen[64];
+        CHECK(wifi_mgr_scan(seen, 40, 0, NULL) == 1);   // the oldest
+        s_nap = 0;
+        add_ap("office", 9, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan(seen, 40, 0, NULL) == 1);   // the next oldest
+        s_nap = 0;
+        static char names[62][16];
+        for (int k = 0; k < 62; k++) {
+            snprintf(names[k], sizeof(names[k]), "f-%d", k);
+            add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-30 - k / 2), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        CHECK(wifi_mgr_scan(seen, 64, 0, NULL) == 62);   // the history full, Guest and Office the oldest
+        s_nap = 0;
+        add_ap("guest", 10, -20, WIFI_AUTH_OPEN, NULL);
+        add_ap("office", 11, -21, WIFI_AUTH_WPA3_PSK, "longpassword");
+        for (int k = 0; k < 14; k++) add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-30 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+        add_ap("newbie", 12, -90, WIFI_AUTH_WPA2_PSK, "longpassword");
+        s_order = 2;
+        CHECK(wifi_mgr_scan(seen, 16, 0, NULL) == 16);
+        CHECK(wifi_mgr_heard_network_auth("guest", false) == WIFI_KNOWN_AUTH_OWE);
+        CHECK(wifi_mgr_heard_network_auth("office", true) == WIFI_KNOWN_AUTH_PSK);
+        printf("PASS history_kept\n");
     } else if (!strcmp(which, "ap_num_fails")) {
         // A scan whose count can't be read is no scan: nothing changes.
         int lab = add_ap("lab", 8, -40, WIFI_AUTH_WPA2_PSK, "lab-pass");
