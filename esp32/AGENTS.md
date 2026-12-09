@@ -1225,15 +1225,17 @@ the design, the Wi-Fi protocol and the numbers.
   damaged) never reaches the decoders and is a decode error: a keyframe is
   asked for (`tests/test_video_admit.py`). Everything else is held at the
   reserve where it's allocated: muse_vdec.c is tinyh264's allocator
-  (`TINYH264_CUSTOM_ALLOC`), and a stream's decoders
+  (`TINYH264_CUSTOM_ALLOC`), and a stream's H.264 decoders
   (`muse_vdec_open_reserve`) never take a block that would leave less than
-  512 KB of PSRAM free: the decoder itself, the parameter sets it stores
-  (tinyh264 keeps up to 32 sequence and 256 picture sets), each parse beside
-  the set it replaces, the copy of a keyframe's sets kept beside the old one,
-  and the copy that puts them back after damage. A decoder out of memory
-  ends the stream; a copy that doesn't fit waits (the next keyframe makes
-  it, or damage asks for one); the check's own reading of a set stays within
-  the reserve too.
+  512 KB of PSRAM free, the heap's own charge for it included (one block at
+  a time across the two bands' tasks): the decoder itself, the parameter
+  sets it stores (tinyh264 keeps up to 32 sequence and 256 picture sets),
+  each parse beside the set it replaces, the copy of a keyframe's sets kept
+  beside the old one, the copy that puts them back after damage, and the
+  maps of unchanged macroblocks. A decoder out of memory ends the stream; a
+  copy or map that doesn't fit waits (the next keyframe makes it, or damage
+  asks for one); the check's own reading of a set stays within the reserve
+  too. VP8's frame buffers are libvpx's: no reserve.
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to

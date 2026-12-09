@@ -81,6 +81,7 @@ static size_t reserve_set(size_t reserve)
  * component's CMakeLists.txt); host tests that count the decoder's memory
  * build it with MUSE_VDEC_HOST_HEAP and their own heap. */
 #if defined(ESP_PLATFORM) || MUSE_VDEC_HOST_HEAP
+#include <pthread.h>
 #define MUSE_VDEC_ALLOCATES 1
 #if !TINYH264_CUSTOM_ALLOC
 #error "muse_vdec.c is tinyh264's allocator: build tinyh264 with TINYH264_CUSTOM_ALLOC=1"
@@ -102,12 +103,13 @@ size_t muse_vdec_heap_free_bytes(void);
 #define HEAP_RELEASE(p) muse_vdec_heap_free(p)
 #endif
 
-/* Blocks being allocated within a reserve that the heap's free count doesn't
- * show yet: the two bands' decoders, on two tasks, each count the other's. */
-static atomic_size_t s_pending;
+/* One block within a reserve at a time: the two bands' decoders, on two
+ * tasks, each see what the other took. */
+static pthread_mutex_t s_reserve_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* A block from PSRAM that leaves t_reserve free. *refused: the reserve said
- * no, not the heap. */
+/* A block from PSRAM that leaves t_reserve free, the heap's own charge for it
+ * (its header, alignment) included: checked again once taken. *refused: the
+ * reserve said no, not the heap. */
 static void *big_block(size_t n, bool *refused)
 {
     size_t reserve = t_reserve;
@@ -115,15 +117,17 @@ static void *big_block(size_t n, bool *refused)
     if (!reserve) {
         return HEAP_BIG(n);
     }
-    size_t pending = atomic_fetch_add(&s_pending, n) + n;
+    pthread_mutex_lock(&s_reserve_lock);
     size_t free_now = HEAP_BIG_FREE();
-    void *p = NULL;
-    if (free_now >= pending && free_now - pending >= reserve) {
-        p = HEAP_BIG(n);
-    } else {
+    void *p = free_now >= reserve && free_now - reserve >= n ? HEAP_BIG(n) : NULL;
+    if (p && HEAP_BIG_FREE() < reserve) {
+        HEAP_RELEASE(p);
+        p = NULL;
         *refused = true;
+    } else if (!p) {
+        *refused = free_now < reserve || free_now - reserve < n;
     }
-    atomic_fetch_sub(&s_pending, n);
+    pthread_mutex_unlock(&s_reserve_lock);
     return p;
 }
 
@@ -297,6 +301,27 @@ static void vdec_delete(muse_vdec_t *d)
 #endif
 }
 
+/* A map of unchanged macroblocks (muse_vdec_same.h), read once per macroblock
+ * per picture: main SRAM while it has room, else PSRAM within the reserve, as
+ * the decoder's hot blocks. Optional: NULL, and pictures come without one. */
+static uint8_t *map_new(size_t mbs)
+{
+#if MUSE_VDEC_ALLOCATES
+    return tinyh264_alloc_hot(mbs);
+#else
+    return malloc(mbs);
+#endif
+}
+
+static void map_delete(uint8_t *map)
+{
+#if MUSE_VDEC_ALLOCATES
+    tinyh264_free(map);
+#else
+    free(map);
+#endif
+}
+
 static muse_vdec_t *vdec_open(uint8_t codec, int max_w, int max_h, size_t reserve)
 {
     muse_vdec_t *d = vdec_new();
@@ -340,6 +365,9 @@ muse_vdec_t *muse_vdec_open_reserve(uint8_t codec, int max_w, int max_h, size_t 
     if (!muse_vdec_has(codec)) {
         return NULL;
     }
+    if (codec != MUSE_VIDEO_CODEC_H264) {
+        reserve = 0;   /* VP8's frame buffers are libvpx's: no reserve to keep for its wrapper alone */
+    }
     size_t was = reserve_set(reserve);
     muse_vdec_t *d = vdec_open(codec, max_w, max_h, reserve);
     reserve_set(was);
@@ -364,14 +392,15 @@ void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
 
 /* What a decoder takes: h264bsdInitDpb's pictures of mbs macroblocks,
  * h264bsdActivateParamSets' entry and slice group map word for each of
- * entries macroblocks, the decoder itself, and under 4 KB besides (the
+ * entries macroblocks and the two maps of unchanged ones (a byte each,
+ * muse_vdec_same.h), the decoder itself, and under 4 KB besides (the
  * parameter sets and their kept copies, the DPB's lists, the macroblock
- * layer). muse_video_admit's estimate of a set's pictures before they're
- * taken; whatever the decoder allocates, never past its reserve
- * (tinyh264_alloc). */
+ * layer, the heap's headers). muse_video_admit's estimate of a set's
+ * pictures before they're taken; whatever the decoder allocates, never past
+ * its reserve (tinyh264_alloc). */
 static size_t dec_bytes(size_t pics, size_t mbs, size_t entries)
 {
-    return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + entries * (sizeof(mbStorage_t) + sizeof(u32)) +
+    return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + entries * (sizeof(mbStorage_t) + sizeof(u32) + 2) +
            sizeof(storage_t) + sizeof(struct muse_vdec) + 4096;
 }
 
@@ -525,8 +554,8 @@ void muse_vdec_close(muse_vdec_t *d)
         h264bsdShutdown(d->h264);
         h264bsdFree(d->h264);
     }
-    free(d->same[0]);
-    free(d->same[1]);
+    map_delete(d->same[0]);
+    map_delete(d->same[1]);
     vdec_delete(d);
 }
 
@@ -687,13 +716,13 @@ static muse_vdec_result_t h264_decode(muse_vdec_t *d, const uint8_t *buf, uint32
         pic->seq = next_seq();
         size_t mbs = (size_t)(w / 16) * (h / 16);
         if (mbs > d->same_cap) {
-            free(d->same[0]);
-            free(d->same[1]);
-            d->same[0] = malloc(mbs);   /* internal RAM: read once per macroblock per picture */
-            d->same[1] = malloc(mbs);
+            map_delete(d->same[0]);
+            map_delete(d->same[1]);
+            d->same[0] = map_new(mbs);
+            d->same[1] = map_new(mbs);
             if (!d->same[0] || !d->same[1]) {
-                free(d->same[0]);
-                free(d->same[1]);
+                map_delete(d->same[0]);
+                map_delete(d->same[1]);
                 d->same[0] = d->same[1] = NULL;
             }
             d->same_cap = d->same[0] ? mbs : 0;

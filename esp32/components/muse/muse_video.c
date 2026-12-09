@@ -3293,7 +3293,9 @@ static void decode_task(void *arg)
                 if (s_call) {
                     s_call_fail = mem ? "Video unavailable: low memory" : "Video unavailable: unsupported stream";
                 }
-                s_vl.refused = mem ? "no memory for the stream's pictures" : "more reference frames than supported";
+                s_vl.refused = !mem ? "more reference frames than supported"
+                               : ai.grow ? "no memory for the stream's pictures"
+                                         : "no memory to read the stream's parameter sets";
                 if (s_tp && s_tp->stop) {
                     s_tp->stop();
                 }

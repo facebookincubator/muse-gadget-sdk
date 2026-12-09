@@ -38,6 +38,7 @@ RESERVE = 512 * 1024   # muse_video.c's VIDEO_RESERVE
 MAX_REFS = 4           # muse_video.c's VIDEO_MAX_REFS
 
 HARNESS = r"""
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,32 +47,61 @@ HARNESS = r"""
 #include "muse_vstream.h"
 
 /* The decoders' heap under muse_vdec.c's allocator (MUSE_VDEC_HOST_HEAP): its
- * blocks counted, now and the most at once; past g_cap (0: none) a block
- * fails. PSRAM free: g_free less what the decoders took since g_base. */
+ * blocks counted with the 16 bytes a heap keeps beside each, now and the most
+ * at once; past g_cap (0: none) a block fails. PSRAM free: g_free less what
+ * the decoders took since g_base. The two bands decode on two threads. */
 static size_t g_now, g_peak, g_cap, g_base;
 static long long g_free = 1LL << 40;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 void *muse_vdec_heap_alloc(size_t n)
 {
-    if (g_cap && g_now + n > g_cap) return NULL;
-    size_t *p = malloc(n + 16);
-    if (!p) return NULL;
-    *p = n;
-    g_now += n;
-    if (g_now > g_peak) g_peak = g_now;
-    return (char *)p + 16;
+    pthread_mutex_lock(&g_lock);
+    size_t *p = g_cap && g_now + n + 16 > g_cap ? NULL : malloc(n + 16);
+    if (p) {
+        *p = n + 16;
+        g_now += n + 16;
+        if (g_now > g_peak) g_peak = g_now;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return p ? (char *)p + 16 : NULL;
 }
 void muse_vdec_heap_free(void *q)
 {
     if (!q) return;
     size_t *p = (size_t *)((char *)q - 16);
+    pthread_mutex_lock(&g_lock);
     g_now -= *p;
+    pthread_mutex_unlock(&g_lock);
     free(p);
 }
 static long long psram_free(size_t taken) { return g_free - ((long long)taken - (long long)g_base); }
 size_t muse_vdec_heap_free_bytes(void)
 {
+    pthread_mutex_lock(&g_lock);
     long long f = psram_free(g_now);
+    pthread_mutex_unlock(&g_lock);
     return f > 0 ? (size_t)f : 0;
+}
+
+/* The bottom band, as muse_video.c's band task takes it: its decoder opened
+ * for its first access unit, then decoded, beside the top band. */
+typedef struct {
+    muse_vdec_t *d;
+    const uint8_t *au;
+    uint32_t len;
+    int w, h, ended;
+    unsigned refs;
+    size_t reserve;
+} band_job_t;
+static void *band_task(void *arg)
+{
+    band_job_t *j = arg;
+    if (!j->d && (j->d = muse_vdec_open_reserve(MUSE_VIDEO_CODEC_H264, j->w, j->h, j->reserve))) {
+        muse_vdec_limit_refs(j->d, j->refs);
+    }
+    muse_pic_t pic;
+    j->ended = !j->d || (muse_vdec_decode(j->d, j->au, j->len, &pic) == MUSE_VDEC_ERROR && muse_vdec_no_memory(j->d));
+    return NULL;
 }
 
 static uint8_t *load(const char *path, uint32_t *len)
@@ -101,8 +131,8 @@ int main(int argc, char **argv)
     if (argc >= 9 && !strcmp(argv[1], "admit")) {
         /* admit MAX_REFS FREE RESERVE W H TOP BOTTOM|- [TOP BOTTOM|-]...: access units of one stream in turn,
          * as muse_video.c's decode task takes them: the top band's decoder opened at the start (W x H), the
-         * bottom band's at its first access unit once that's let through (as the band task opens it), both
-         * leaving RESERVE free (muse_vdec_open_reserve); PSRAM free what FREE leaves past the decoders' blocks
+         * bottom band's at its first access unit once that's let through (as the band task opens it, on a
+         * thread of its own decoding beside the top band), both leaving RESERVE free (muse_vdec_open_reserve); PSRAM free what FREE leaves past the decoders' blocks
          * from then on; checked only when it may make a decoder allocate (muse_vdec_may_realloc, each band's
          * own, or no bottom decoder yet), decoded when the check lets it through; the stream ends at a refusal
          * or when a decoder runs out of memory (muse_vdec_no_memory, or a bottom decoder that can't open), as
@@ -116,6 +146,7 @@ int main(int argc, char **argv)
         muse_vdec_t *d[2] = { muse_vdec_open_reserve(MUSE_VIDEO_CODEC_H264, w, h, reserve), NULL };
         if (!d[0]) return 2;
         muse_vdec_limit_refs(d[0], refs);
+        band_job_t job = { NULL, NULL, 0, w, h, 0, refs, reserve };
         g_base = g_now;
         g_free = strtoll(argv[3], NULL, 10);
         long long low = g_free;
@@ -138,12 +169,18 @@ int main(int argc, char **argv)
             int rc = 9, ended = 0;
             if (v == MUSE_VADMIT_OK || v == MUSE_VADMIT_NONE) {
                 muse_pic_t pic;
+                pthread_t band;
+                job.d = d[1];
+                job.au = a1;
+                job.len = l1;
+                if (a1 && pthread_create(&band, NULL, band_task, &job)) return 2;
                 rc = (int)muse_vdec_decode(d[0], a0, l0, &pic);
                 ended = out_of_memory(d[0], (muse_vdec_result_t)rc);
-                if (a1 && !d[1] && (d[1] = muse_vdec_open_reserve(MUSE_VIDEO_CODEC_H264, w, h, reserve))) {
-                    muse_vdec_limit_refs(d[1], refs);
+                if (a1) {
+                    pthread_join(band, NULL);
+                    d[1] = job.d;
+                    ended |= job.ended;
                 }
-                if (a1) ended |= !d[1] || out_of_memory(d[1], muse_vdec_decode(d[1], a1, l1, &pic));
             }
             if (psram_free(g_peak) < low) low = psram_free(g_peak);
             printf("%s %u %zu %d %lld %d\n", names[v], info.refs, info.need, rc, now, ended);
@@ -163,6 +200,21 @@ int main(int argc, char **argv)
         if (!d) return 2;
         printf("%zu\n", g_now - before);
         muse_vdec_close(d);
+        return 0;
+    }
+    if (argc == 6 && !strcmp(argv[1], "codec")) {
+        /* codec VP8|H264 FREE RESERVE FILE: with FREE bytes of PSRAM, a decoder for the codec opened leaving
+         * RESERVE free, and FILE decoded: whether it opened, and the result */
+        uint8_t codec = !strcmp(argv[2], "VP8") ? MUSE_VIDEO_CODEC_VP8 : MUSE_VIDEO_CODEC_H264;
+        uint32_t len;
+        uint8_t *au = load(argv[5], &len);
+        g_base = g_now;
+        g_free = strtoll(argv[3], NULL, 10);
+        muse_vdec_t *d = muse_vdec_open_reserve(codec, 240, 240, (size_t)strtoull(argv[4], NULL, 10));
+        muse_pic_t pic;
+        printf("%d %d\n", d != NULL, d ? (int)muse_vdec_decode(d, au, len, &pic) : 9);
+        muse_vdec_close(d);
+        free(au);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "vui")) {
@@ -218,8 +270,8 @@ class VideoAdmit(unittest.TestCase):
             objs.append(str(obj))
         (cls.tmp / "harness.c").write_text(HARNESS)
         cls.exe = cls.tmp / "admit"
-        r = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", *warn, *alloc, *inc, str(cls.tmp / "harness.c"), *objs,
-                            "-lm", "-o", str(cls.exe)], capture_output=True, text=True)
+        r = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-pthread", *warn, *alloc, *inc, str(cls.tmp / "harness.c"),
+                            *objs, "-lm", "-o", str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(r.stdout + r.stderr[-8000:])
 
@@ -632,6 +684,19 @@ class VideoAdmit(unittest.TestCase):
         self.assertEqual((self.outcomes(verdicts), verdicts[-1][3]), (["ok", "ok", "ok"], 1))
         self.assertGreaterEqual(low, RESERVE)
 
+    def test_the_heaps_own_charge_counts_against_the_reserve(self):
+        # A heap keeps a header beside each block. Checked by what the decoder asked for alone, its last block
+        # took PSRAM those bytes into the reserve: with one byte too few for the decoder as the heap charges it,
+        # it opened. It doesn't now; with that byte it does.
+        stream = self.file("ui240.264", sps(15, 15) + pps() + idr(225))
+        r = subprocess.run([str(self.exe), "open", "240", "240"], capture_output=True, text=True, check=True)
+        opening = int(r.stdout)
+        for free, opened in ((RESERVE + opening, "1"), (RESERVE + opening - 1, "0")):
+            with self.subTest(free=free):
+                r = subprocess.run([str(self.exe), "codec", "H264", str(free), str(RESERVE), stream],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual((r.returncode, r.stdout.split()[0]), (0, opened), r.stderr)
+
     def test_damaged_frames_near_the_reserve_are_dropped_and_the_stream_goes_on(self):
         # A frame tinyh264 can't decode puts back the sets of the last keyframe (h264bsdRestoreParamSets, a copy
         # beside them), and none of it may take the reserve; the stream goes on at its next keyframe. A damaged
@@ -657,6 +722,36 @@ class VideoAdmit(unittest.TestCase):
         rc, _, no_mem = self.decode(466, 466, path, cap=peak // 2)
         self.assertEqual((rc, no_mem), (-1, True))
         self.assertFalse(self.decode(466, 466, path)[2])
+
+class Vp8Reserve(unittest.TestCase):
+    """The reserve is the H.264 decoders': a VP8 stream's frame buffers are libvpx's, and its decoder opens and
+    plays with less than the reserve free, as it did before the reserve; an H.264 one doesn't open."""
+
+    def test_a_vp8_stream_opens_below_the_reserve(self):
+        vp8 = ROOT.parent / "xplat/libvpx_vp8/src"
+        key = (ROOT / "tests/vectors/vp8/p0_keyframes.ivf").read_bytes()
+        key = key[32 + 12:32 + 12 + int.from_bytes(key[32:36], "little")]   # the IVF's first frame, a keyframe
+        with tempfile.TemporaryDirectory(prefix="video-admit-vp8-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "harness.c").write_text(HARNESS)
+            (tmp / "key.ivf").write_bytes(key)
+            (tmp / "ui.264").write_bytes(sps(15, 15) + pps() + idr(225))
+            exe = tmp / "admit"
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", "-pthread", "-DTINYH264_CUSTOM_ALLOC=1",
+                                "-DMUSE_VDEC_HOST_HEAP=1", "-DCONFIG_MUSE_VIDEO_VP8=1", "-I", str(MUSE), "-I",
+                                str(ROOT / "components/muse_vstream/include"), "-I", str(TINY), "-I", str(vp8),
+                                str(tmp / "harness.c"), str(MUSE / "muse_vdec.c"), str(MUSE / "muse_vdec_same.c"),
+                                *sorted(map(str, TINY.glob("*.c"))), *sorted(map(str, vp8.rglob("*.c"))), "-lm",
+                                "-o", str(exe)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-8000:])
+            below = str(RESERVE - 64 * 1024)
+            for codec, path, want in (("VP8", "key.ivf", "1 1"), ("H264", "ui.264", "0 9")):
+                with self.subTest(codec):
+                    r = subprocess.run([str(exe), "codec", codec, below, str(RESERVE), str(tmp / path)],
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

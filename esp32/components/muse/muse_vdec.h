@@ -91,9 +91,9 @@ typedef void (*muse_vdec_progress_t)(void *ctx, const muse_pic_t *pic, int rows)
  * padding. */
 muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h);
 /* The same, for a stream whose H.264 decoder never takes PSRAM's last reserve bytes: each of its blocks (the
- * decoder itself, pictures, parameter sets, their parses and kept copies) that would leave less free isn't
- * allocated, and the decode that wanted it fails for memory (muse_vdec_no_memory) or, for a parse, as a damaged
- * access unit. 0: no limit (muse_vdec_open). */
+ * decoder itself, pictures, parameter sets, their parses and kept copies, its maps of unchanged macroblocks) that
+ * would leave less free isn't allocated, and the decode that wanted it fails for memory (muse_vdec_no_memory), or
+ * goes on without it (a kept copy, a map). 0: no limit (muse_vdec_open). VP8: no limit (libvpx's memory). */
 muse_vdec_t *muse_vdec_open_reserve(uint8_t codec, int max_w, int max_h, size_t reserve);
 /* Main SRAM the decoder's blocks keep free when one goes there instead of PSRAM (muse_vdec.c, tinyh264's
  * allocator); LVGL's fallback keeps the same (muse_lv_mem.c). */
