@@ -56,7 +56,7 @@ class WifiJoinAuthTest(unittest.TestCase):
         built = subprocess.run(
             # GNU C for strnlen, as the firmware; its callbacks' unused parameters are ESP-IDF's.
             [*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Dstrlcpy=fake_strlcpy",
-             *sanitizer_flags(),
+             "-pthread", *sanitizer_flags(),
              # ESP-IDF's default: stations join OWE networks.
              "-DCONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=1",
              # The fakes first: they stand in for ESP-IDF's headers of the same names.
@@ -167,6 +167,18 @@ class WifiJoinAuthTest(unittest.TestCase):
 
     def test_the_network_in_use_and_since_when(self) -> None:
         self.run_case("connected")
+
+    def test_an_answer_is_noted_against_the_connection_it_came_over(self) -> None:
+        self.run_case("answered")
+
+    def test_the_scan_list_keeps_every_kind_it_heard(self) -> None:
+        self.run_case("cached_kinds")
+
+    def test_a_scan_reads_a_bounded_number_of_records_whatever_the_count(self) -> None:
+        self.run_case("records_bound")
+
+    def test_config_changes_from_two_tasks_both_stand(self) -> None:
+        self.run_case("cfg_race")
 
 
 if __name__ == "__main__":

@@ -267,9 +267,12 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertIn("if (!muse_passcode_platform_save(&s_p.rec)) {\n        if (s_store_failed_ms < 0)", pc)
         self.assertIn("return erased;", fn((ROOT / "main" / "mg_face.c").read_text(), "bool mg_face_forget(const char *why)\n{"))
         run = APP[APP.index("void app_run(void) {"):]
-        recover = 'bool restored = config_reprovision_recover() == CONFIG_RECOVER_RESTORED;'
+        recover = 'bool restored = recover_cut_resetup(&rolled_back);'
         self.assertLess(run.index("bool owner_wipe = wipe_mark != CONFIG_KEY_NOT_FOUND;"), run.index(recover))
-        self.assertLess(run.index("bool rolled_back = config_reprovision_open();"), run.index(recover))
+        # The journal read once (a failed read again), one it can't read counts as open.
+        rc = fn(APP, "static bool recover_cut_resetup(bool *rolled_back) {")
+        self.assertIn("*rolled_back = journal != CONFIG_JOURNAL_CLOSED;", rc)
+        self.assertLess(rc.index("put_back_cut_resetup_wifi("), rc.index("config_reprovision_recover()"))
         self.assertIn("if (owner_wipe && !rolled_back) {", run)
         # Replayed at once, before Wi-Fi, BLE or SAFE mode let anyone use the gadget.
         due = run[run.index("if (owner_wipe && !rolled_back) {"):]

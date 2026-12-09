@@ -123,6 +123,9 @@ static int s_reconnect_backoff_ms = 1000;
 static void schedule_reconnect(void) { s_reconnects++; }
 static void cache_connected_ap(void) {}
 static void cache_disconnect_rssi(const wifi_event_sta_disconnected_t *ev) { (void)ev; }
+/* One task here: the config lock (test_wifi_join_auth's cfg_race tests it). */
+static void sta_cfg_lock(void) {}
+static void sta_cfg_unlock(void) {}
 """
 
 HARNESS = r"""

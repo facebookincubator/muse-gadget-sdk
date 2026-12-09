@@ -25,7 +25,9 @@
 // password is set, and a secured one only with its password.
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdatomic.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -83,15 +85,30 @@ EventBits_t xEventGroupWaitBits(EventGroupHandle_t g, EventBits_t b, BaseType_t 
     return g->bits;
 }
 
-struct fake_mutex { int held; };
-SemaphoreHandle_t xSemaphoreCreateMutex(void) { return calloc(1, sizeof(struct fake_mutex)); }
+// One task, but a case may run two threads (cfg_race): a mutex another
+// thread holds is waited for; one this thread holds, or a take that doesn't
+// wait, fails at once, as before.
+struct fake_mutex { pthread_mutex_t m; _Atomic int held; pthread_t owner; };
+SemaphoreHandle_t xSemaphoreCreateMutex(void) {
+    struct fake_mutex *f = calloc(1, sizeof(*f));
+    pthread_mutex_init(&f->m, NULL);
+    return f;
+}
 BaseType_t xSemaphoreTake(SemaphoreHandle_t m, TickType_t wait) {
-    (void)wait;
-    if (m->held) return pdFALSE;
+    if (pthread_mutex_trylock(&m->m) != 0) {
+        if (wait == 0 || (m->held && pthread_equal(m->owner, pthread_self()))) return pdFALSE;
+        pthread_mutex_lock(&m->m);
+    }
+    m->owner = pthread_self();
     m->held = 1;
     return pdTRUE;
 }
-BaseType_t xSemaphoreGive(SemaphoreHandle_t m) { m->held = 0; return pdTRUE; }
+BaseType_t xSemaphoreGive(SemaphoreHandle_t m) {
+    if (!m->held) return pdTRUE;
+    m->held = 0;
+    pthread_mutex_unlock(&m->m);
+    return pdTRUE;
+}
 
 struct fake_timer { int unused; };
 TimerHandle_t xTimerCreate(const char *name, TickType_t period, BaseType_t reload, void *id,
@@ -129,14 +146,14 @@ typedef struct {
     bool present;
 } fake_ap_t;
 
-static fake_ap_t s_aps[200];
+static fake_ap_t s_aps[640];
 static int s_nap;
 static wifi_config_t s_cfg;
 static int s_joined = -1;   // the AP associated with
 static int s_connect_calls;
 static wifi_config_t s_first_cfg;   // the config of the first association attempt
 static int s_attempts;
-static wifi_ap_record_t s_scan[200];
+static wifi_ap_record_t s_scan[640];
 static int s_nscan;
 static int s_order;            // esp_wifi_scan_get_ap_record()'s order
 static int s_fail_after = -1;  // and a read that fails partway
@@ -249,7 +266,22 @@ esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) {
     return ESP_OK;
 }
 
-esp_err_t esp_wifi_get_config(wifi_interface_t ifx, wifi_config_t *conf) { (void)ifx; *conf = s_cfg; return ESP_OK; }
+// cfg_race: the first read of the config by the thread named stops there,
+// its copy taken, until the case lets it go on.
+static pthread_t s_stall_thread;
+static _Atomic int s_stall;   // 1: armed, 2: stalled, 3: go on
+esp_err_t esp_wifi_get_config(wifi_interface_t ifx, wifi_config_t *conf) {
+    (void)ifx;
+    *conf = s_cfg;
+    if (s_stall == 1 && pthread_equal(pthread_self(), s_stall_thread)) {
+        s_stall = 2;
+        while (s_stall != 3) {
+            struct timespec t = { 0, 1000000 };
+            nanosleep(&t, NULL);
+        }
+    }
+    return ESP_OK;
+}
 esp_err_t esp_wifi_set_config(wifi_interface_t ifx, wifi_config_t *conf) { (void)ifx; s_cfg = *conf; return ESP_OK; }
 
 static int by_rssi(const void *a, const void *b) {
@@ -279,9 +311,10 @@ esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *sc, bool block) {
 }
 esp_err_t esp_wifi_scan_stop(void) { return ESP_OK; }
 static bool s_ap_num_fails;
+static int s_claimed = -1;   // a count of its own (a coprocessor's word), else what the scan heard
 esp_err_t esp_wifi_scan_get_ap_num(uint16_t *n) {
     if (s_ap_num_fails) return ESP_FAIL;
-    *n = (uint16_t)s_nscan;
+    *n = (uint16_t)(s_claimed >= 0 ? s_claimed : s_nscan);
     return ESP_OK;
 }
 esp_err_t esp_wifi_scan_get_ap_records(uint16_t *n, wifi_ap_record_t *out) {
@@ -292,9 +325,11 @@ esp_err_t esp_wifi_scan_get_ap_records(uint16_t *n, wifi_ap_record_t *out) {
 // One record at a time (ESP-IDF promises no order): weakest first,
 // strongest first, or as the access points were added (s_order 0, 1, 2).
 // s_fail_after >= 0: the read fails after that many more records.
+static int s_records_read;
 esp_err_t esp_wifi_scan_get_ap_record(wifi_ap_record_t *out) {
     if (s_nscan <= 0 || s_fail_after == 0) return ESP_FAIL;
     if (s_fail_after > 0) s_fail_after--;
+    s_records_read++;
     *out = s_order ? s_scan[s_popped++] : s_scan[s_nscan - 1];
     if (--s_nscan == 0) s_popped = 0;
     return ESP_OK;
@@ -332,6 +367,22 @@ static int cached_auth(const char *ssid) {
     int n = wifi_mgr_get_cached_scan(seen, 25);
     for (int i = 0; i < n; i++) if (!strcmp(seen[i].ssid, ssid)) return seen[i].auth_mode;
     return -1;
+}
+
+static _Atomic int s_ups;
+static void count_up(void) { s_ups++; }
+
+static bool s_held;
+static void *race_disconnect(void *arg) {
+    (void)arg;
+    s_stall_thread = pthread_self();
+    deliver_disconnect(WIFI_REASON_NO_AP_FOUND, NULL);
+    return NULL;
+}
+static void *race_hold(void *arg) {
+    (void)arg;
+    s_held = wifi_mgr_require_wpa3();
+    return NULL;
 }
 
 int main(int argc, char **argv) {
@@ -898,8 +949,8 @@ int main(int argc, char **argv) {
         CHECK(wifi_mgr_heard_network_auth("duo", true) == WIFI_KNOWN_AUTH_PSK);
         printf("PASS heard_merge\n");
     } else if (!strcmp(which, "link_stats")) {
-        // The connections to the network last joined, each that got an
-        // address, and the time connected to it, since another was joined.
+        // The connections to each network, each that got an address, and the
+        // time connected to it, whichever networks were joined in between.
         int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
         uint32_t links, epoch, home_epoch;
         int64_t on_us;
@@ -916,11 +967,114 @@ int main(int argc, char **argv) {
         CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 2 && on_us >= 7000000 && on_us < 9000000);
         int cafe = add_ap("cafe", 2, -40, WIFI_AUTH_OPEN, NULL);
         CHECK(join("cafe", "") && on(cafe));
-        CHECK(!wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 0 && on_us == 0);   // another since
-        CHECK(wifi_mgr_link_stats("cafe", &links, &on_us, &epoch) && links == 1);
+        s_now_us += 3000000;
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 2 && on_us >= 7000000 && on_us < 9000000
+              && epoch == home_epoch);   // another since: home's own count stands
+        CHECK(wifi_mgr_link_stats("cafe", &links, &on_us, &epoch) && links == 1 && on_us >= 3000000);
         CHECK(join("home", "longpassword") && on(home));
-        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 1 && epoch != home_epoch);   // counted afresh, told apart
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 3 && epoch == home_epoch);
+        // Four other networks joined since: home made room, its count starts
+        // afresh, told apart from the old one.
+        static const char *const others[] = { "a", "b", "c", "d" };
+        for (int i = 0; i < 4; i++) {
+            add_ap(others[i], (uint8_t)(10 + i), -40, WIFI_AUTH_OPEN, NULL);
+            CHECK(join(others[i], ""));
+        }
+        CHECK(!wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 0);
+        CHECK(join("home", "longpassword") && on(home));
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 1 && epoch != home_epoch);
         printf("PASS link_stats\n");
+    } else if (!strcmp(which, "answered")) {
+        // An answer from Muse is noted against the connection it came over,
+        // whatever happens to the link after, and only that network's.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        int cafe = add_ap("cafe", 2, -40, WIFI_AUTH_OPEN, NULL);
+        wifi_mgr_on_link_up(count_up);
+        CHECK(wifi_mgr_link_answered_us("home") == 0);
+        s_now_us = 5000000;
+        CHECK(join("home", "longpassword") && on(home) && s_ups == 1);   // the hook, once the connection is counted
+        s_now_us = 6000000;
+        wifi_mgr_note_answer();
+        wifi_mgr_disconnect();
+        CHECK(wifi_mgr_link_answered_us("home") == 6000000);   // dropped since: still noted
+        s_now_us = 7000000;
+        wifi_mgr_note_answer();   // off Wi-Fi: no connection to note it against
+        CHECK(join("cafe", "") && on(cafe) && s_ups == 2);
+        s_now_us = 8000000;
+        wifi_mgr_note_answer();
+        CHECK(wifi_mgr_link_answered_us("home") == 6000000 && wifi_mgr_link_answered_us("cafe") == 8000000);
+        printf("PASS answered\n");
+    } else if (!strcmp(which, "cached_kinds")) {
+        // The scan list keeps every kind it heard for a network: one heard
+        // with a WPA2 AP and an OWE one, long after other scans pushed it out
+        // of what scans heard, is still OWE with no password, not open.
+        add_ap("duo", 18, -40, WIFI_AUTH_WPA2_PSK, "longpassword");
+        add_ap("duo", 19, -50, WIFI_AUTH_OWE, NULL);
+        CHECK(wifi_mgr_scan_and_cache() == 1);
+        s_nap = 0;
+        add_early(64);
+        static char more[16][16];
+        for (int k = 0; k < 16; k++) {
+            snprintf(more[k], sizeof(more[k]), "late-%d", k);
+            add_ap(more[k], (uint8_t)(100 + k), (int8_t)(-30 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);   // 80 other networks heard since
+        CHECK(wifi_mgr_heard_network_auth("duo", false) == WIFI_KNOWN_AUTH_OWE);
+        CHECK(wifi_mgr_heard_network_auth("duo", true) == WIFI_KNOWN_AUTH_PSK);
+        // A refresh that hears only the WPA2 AP (BLE coexistence missing the
+        // other) keeps the OWE the list heard before.
+        s_nap = 0;
+        add_ap("duo", 18, -40, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_merge_cache() >= 1);
+        s_nap = 0;
+        add_early(64);
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);
+        CHECK(wifi_mgr_heard_network_auth("duo", false) == WIFI_KNOWN_AUTH_OWE);
+        CHECK(wifi_mgr_heard_network_auth("duo", true) == WIFI_KNOWN_AUTH_PSK);
+        printf("PASS cached_kinds\n");
+    } else if (!strcmp(which, "records_bound")) {
+        // A count past what any driver holds (a coprocessor's word for it):
+        // the scan reads SCAN_RECORDS_MAX records, no more, and goes by them.
+        static char names[600][12];
+        for (int k = 0; k < 600; k++) {
+            snprintf(names[k], sizeof(names[k]), "n-%d", k);
+            add_ap(names[k], (uint8_t)k, (int8_t)(-30 - k % 60), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        s_claimed = 65535;
+        s_records_read = 0;
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 8);
+        CHECK(s_records_read == 512);
+        s_claimed = -1;
+        printf("PASS records_bound\n");
+    } else if (!strcmp(which, "cfg_race")) {
+        // A reconnect's unpinning (the event loop) and a hold to WPA3 (another
+        // task) at once: neither writes back a copy of the config read before
+        // the other's change; both stand.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA3_PSK, "longpassword");
+        CHECK(join_as("home", "longpassword", WIFI_KNOWN_AUTH_PSK) && on(home));
+        s_cfg.sta.bssid_set = true;
+        memcpy(s_cfg.sta.bssid, s_aps[home].bssid, 6);
+        s_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        s_cfg.sta.pmf_cfg.required = false;
+        s_joined = -1;   // the AP gone: the drop's reason says so
+        pthread_t loop, task;
+        s_stall = 1;
+        CHECK(pthread_create(&loop, NULL, race_disconnect, NULL) == 0);
+        while (s_stall != 2) {
+            struct timespec t = { 0, 1000000 };
+            nanosleep(&t, NULL);
+        }
+        CHECK(pthread_create(&task, NULL, race_hold, NULL) == 0);
+        struct timespec t = { 0, 200000000 };
+        nanosleep(&t, NULL);   // the hold, if nothing stops it, is done by now
+        s_stall = 3;
+        CHECK(pthread_join(loop, NULL) == 0 && pthread_join(task, NULL) == 0);
+        CHECK(s_held);
+        CHECK(!s_cfg.sta.bssid_set);   // unpinned
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_WPA3_PSK && s_cfg.sta.pmf_cfg.required);   // still held
+        printf("PASS cfg_race\n");
     } else if (!strcmp(which, "broadcasts")) {
         // Whether the AP joined broadcasts its name: as the last scan naming no
         // network heard it; a probe naming the network is answered by a hidden

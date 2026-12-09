@@ -676,8 +676,14 @@ static bool join_saved_network(const wifi_known_list_t *list, int k,
         return false;
     }
     // A scan showing a network by its name says nothing of a hidden one
-    // under the same name: only the access point joined broadcasting it does.
-    if (hidden == 0 && !wifi_mgr_joined_ap_broadcasts()) hidden = -1;
+    // under the same name: only the access point joined broadcasting it does,
+    // however the join found it (a network not known to be hidden or not is
+    // known then).
+    if (wifi_mgr_joined_ap_broadcasts()) {
+        if (hidden < 0 && net->hidden_unknown) hidden = 0;
+    } else if (hidden == 0) {
+        hidden = -1;
+    }
     bool now_hidden = hidden < 0 ? net->hidden : hidden != 0;
     bool learned = hidden >= 0 && net->hidden_unknown;   // whether it's hidden, known now
     wifi_known_auth_t now_auth = joined_kind(net->ssid, net->auth);
@@ -917,6 +923,9 @@ static bool remember_joined_wifi(const char *ssid, const char *password, wifi_kn
 
 static void wifi_trial_clock_start(const char *ssid, int prior_joins);
 static void wifi_trial_clock_give_back(const char *prior);
+// A cut-short re-setup's revert boot couldn't owe (put_back_cut_resetup_wifi()):
+// done this boot as an owed one is, until it holds.
+static bool s_trial_revert_due;
 
 // Saves the network a setup joined, with the proxy the setup sent (else the
 // one it kept, wifi_known_remember()) and its channel. *before gets the saved
@@ -936,9 +945,13 @@ static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_a
     // A trial already running: what it used up, given back with it if this
     // setup fails (give_back_trial()).
     int prior_joins = wifi_known_trial_joins(0);
-    if (!*before || !wifi_known_trial_begin(*before, ssid)) return false;
+    if (!*before) return false;
+    // From here the trial may have changed, even if beginning it stops
+    // partway (a rename whose old count couldn't be erased): a setup that
+    // fails gives it back all the same, with its clock.
     wifi_trial_clock_start(ssid, prior_joins);   // this setup's network: timed from here, even under an old trial's name
     *on_trial = true;
+    if (!wifi_known_trial_begin(*before, ssid)) return false;
     if (!remember_joined_wifi(ssid, password, auth) || (proxy && !wifi_known_set_proxy(ssid, proxy))) return false;
     persist_connected_wifi_channel();
     return true;
@@ -2695,10 +2708,11 @@ static void on_provision(const char *ssid, const char *password,
     // networks say anything of this one or of a trial: what it puts back is
     // what this setup starts from. One that can't be done is given up (its
     // trial ends), so it never fails every setup after it.
-    if (wifi_known_trial_revert_owed() && !wifi_known_trial_revert()) {
+    if ((wifi_known_trial_revert_owed() || s_trial_revert_due) && !wifi_known_trial_revert()) {
         ESP_LOGW(TAG, "couldn't put back the Wi-Fi networks a cut-short re-setup owes: giving that up");
         (void)wifi_known_trial_end();
     }
+    s_trial_revert_due = false;
     // The network's kind: the app's word for it when it sends one, else the
     // device's own scan with no password (the Muse apps send none for an open
     // network they listed), secured with one. A password that doesn't fit the
@@ -4708,14 +4722,33 @@ static char s_trial_for[WIFI_KNOWN_SSID_MAX + 1];
 static int64_t s_trial_on_us;
 static uint32_t s_trial_links, s_trial_epoch;
 static int64_t s_trial_link_on_us;
+// When this boot's clock of that trial started (its setup; 0: the boot): an
+// answer over its network since keeps it.
+static int64_t s_trial_since_us;
 // A revert that didn't hold is tried again from here, not at every tick.
 #define WIFI_TRIAL_RETRY_US (60LL * 1000 * 1000)
 static int64_t s_trial_retry_us;
+// A re-provisioning journal boot couldn't read: nothing of the trial is
+// decided this boot (neither a revert it may owe, nor Muse keeping a network
+// whose setup may not have committed); the next boot tells.
+static bool s_trial_undecided;
+// The clock moves on the heartbeat's count (wifi_trial_count(), outside the
+// operation gate) and in a setup (under it): one at a time.
+static SemaphoreHandle_t s_trial_clock_lock;
+
+static void trial_clock_take(void) {
+    if (s_trial_clock_lock) xSemaphoreTake(s_trial_clock_lock, portMAX_DELAY);
+}
+
+static void trial_clock_give(void) {
+    if (s_trial_clock_lock) xSemaphoreGive(s_trial_clock_lock);
+}
 
 static void wifi_trial_clock_reset(void) {
     s_trial_for[0] = '\0';
     s_trial_on_us = s_trial_link_on_us = 0;
     s_trial_links = s_trial_epoch = 0;
+    s_trial_since_us = 0;
     s_trial_retry_us = 0;
 }
 
@@ -4723,7 +4756,7 @@ static void wifi_trial_clock_reset(void) {
 // before), given back if that setup fails (wifi_trial_clock_give_back()).
 static struct {
     char trial_for[WIFI_KNOWN_SSID_MAX + 1];
-    int64_t on_us, link_on_us, retry_us;
+    int64_t on_us, link_on_us, since_us, retry_us;
     uint32_t links, epoch;
     int joins;
 } s_trial_taken;
@@ -4731,30 +4764,65 @@ static struct {
 // A trial begins (save_setup_wifi()): its network's connections and time are
 // counted from now, not from before the setup.
 static void wifi_trial_clock_start(const char *ssid, int prior_joins) {
+    trial_clock_take();
     memcpy(s_trial_taken.trial_for, s_trial_for, sizeof(s_trial_taken.trial_for));
     s_trial_taken.on_us = s_trial_on_us;
     s_trial_taken.link_on_us = s_trial_link_on_us;
+    s_trial_taken.since_us = s_trial_since_us;
     s_trial_taken.retry_us = s_trial_retry_us;
     s_trial_taken.links = s_trial_links;
     s_trial_taken.epoch = s_trial_epoch;
     s_trial_taken.joins = prior_joins;
     wifi_trial_clock_reset();
     snprintf(s_trial_for, sizeof(s_trial_for), "%s", ssid);
+    s_trial_since_us = esp_timer_get_time();
     (void)wifi_mgr_link_stats(ssid, &s_trial_links, &s_trial_link_on_us, &s_trial_epoch);
+    trial_clock_give();
 }
 
 // A failed setup gave the trial it took over back (give_back_trial()): with
 // the joins and time it had used up, so it doesn't start over.
 static void wifi_trial_clock_give_back(const char *prior) {
     (void)wifi_known_trial_joins(s_trial_taken.joins);
+    trial_clock_take();
     wifi_trial_clock_reset();
-    if (strcmp(s_trial_taken.trial_for, prior) != 0) return;   // not timed yet this boot
-    memcpy(s_trial_for, s_trial_taken.trial_for, sizeof(s_trial_for));
-    s_trial_on_us = s_trial_taken.on_us;
-    s_trial_link_on_us = s_trial_taken.link_on_us;
-    s_trial_retry_us = s_trial_taken.retry_us;
-    s_trial_links = s_trial_taken.links;
-    s_trial_epoch = s_trial_taken.epoch;
+    if (strcmp(s_trial_taken.trial_for, prior) == 0) {   // else not timed yet this boot
+        memcpy(s_trial_for, s_trial_taken.trial_for, sizeof(s_trial_for));
+        s_trial_on_us = s_trial_taken.on_us;
+        s_trial_link_on_us = s_trial_taken.link_on_us;
+        s_trial_since_us = s_trial_taken.since_us;
+        s_trial_retry_us = s_trial_taken.retry_us;
+        s_trial_links = s_trial_taken.links;
+        s_trial_epoch = s_trial_taken.epoch;
+    }
+    trial_clock_give();
+}
+
+// The network on trial's connections and time since the last count, as
+// wifi_mgr counts them (its own count, whichever networks were joined in
+// between), its joins stored as they come: the heartbeat runs as a
+// connection gets its address (heartbeat_wake()), so a restart right after a
+// join doesn't lose it, nor does a setup holding the operation gate. A trial
+// this boot hasn't timed yet (a restart since it began, or another name) is
+// counted from the boot, or from when its network last took over.
+static void wifi_trial_count(const char *trial) {
+    trial_clock_take();
+    if (strcmp(s_trial_for, trial) != 0) {
+        wifi_trial_clock_reset();
+        snprintf(s_trial_for, sizeof(s_trial_for), "%s", trial);
+    }
+    uint32_t links, epoch;
+    int64_t link_on_us;
+    (void)wifi_mgr_link_stats(trial, &links, &link_on_us, &epoch);
+    bool same = epoch == s_trial_epoch;
+    uint32_t added = same && links >= s_trial_links ? links - s_trial_links : links;
+    s_trial_on_us += same && link_on_us >= s_trial_link_on_us ? link_on_us - s_trial_link_on_us : link_on_us;
+    s_trial_links = links;
+    s_trial_link_on_us = link_on_us;
+    s_trial_epoch = epoch;
+    trial_clock_give();
+    // To the trial of that name alone: a setup renaming it meanwhile gets none.
+    if (added) (void)wifi_known_trial_count_joins(trial, added > INT32_MAX ? INT32_MAX : (int)added);
 }
 
 // A network a setup committed without hearing from Muse over it is kept once
@@ -4771,6 +4839,8 @@ static void wifi_trial_clock_give_back(const char *prior) {
 static void wifi_trial_tick(void) {
     char trial[WIFI_KNOWN_SSID_MAX + 1];
     if (!wifi_known_trial_ssid(trial, sizeof(trial))) return;
+    wifi_trial_count(trial);
+    if (s_trial_undecided) return;
     if (!operation_gate_try()) return;   // busy: next tick
     // Again under the gate: a setup or an edit may have changed it.
     if (!wifi_known_trial_ssid(trial, sizeof(trial))) {
@@ -4788,35 +4858,25 @@ static void wifi_trial_tick(void) {
         operation_gate_give();
         return;
     }
-    // A trial this boot hasn't timed yet (a restart since it began, or another
-    // name): counted from the boot, or from when its network last took over.
-    if (strcmp(s_trial_for, trial) != 0) {
-        wifi_trial_clock_reset();
-        snprintf(s_trial_for, sizeof(s_trial_for), "%s", trial);
-    }
+    if (strcmp(s_trial_for, trial) != 0) wifi_trial_count(trial);   // renamed meanwhile: its own clock
     char on[WIFI_KNOWN_SSID_MAX + 1] = "";
     bool on_trial_network = wifi_mgr_connected_ssid(on, sizeof(on)) && strcmp(on, trial) == 0;
     // When it joined (0: the link dropped since): a connection's own answer.
     int64_t joined = on_trial_network ? wifi_mgr_connected_at_us() : 0;
-    // Its connections and time since the last tick: all of them since the
-    // count started over, if another network took over in between.
-    uint32_t links, epoch;
-    int64_t link_on_us;
-    (void)wifi_mgr_link_stats(trial, &links, &link_on_us, &epoch);
-    bool same = epoch == s_trial_epoch;
-    uint32_t added = same && links >= s_trial_links ? links - s_trial_links : links;
-    s_trial_on_us += same && link_on_us >= s_trial_link_on_us ? link_on_us - s_trial_link_on_us : link_on_us;
-    s_trial_links = links;
-    s_trial_link_on_us = link_on_us;
-    s_trial_epoch = epoch;
+    // Muse answered over it: an answer that came in over a connection to it
+    // since its clock started (noted as it came, however the link fared
+    // since: wifi_mgr_note_answer()), or one since the connection in use
+    // joined, or the VM session running over it.
+    bool answered = wifi_mgr_link_answered_us(trial) > s_trial_since_us
+                    || (joined > 0 && (noise_ctrl_is_connected() || vm_api_last_answer_us() >= joined));
     const char *revert = NULL;   // why the networks from before come back
-    if (wifi_known_trial_revert_owed()) {
+    if (wifi_known_trial_revert_owed() || s_trial_revert_due) {
         revert = "the re-setup that saved it was cut short";
     } else if (!config_setup_complete()) {
         revert = "the setup that saved it never finished";
-    } else if (joined > 0 && (noise_ctrl_is_connected() || vm_api_last_answer_us() >= joined)) {
+    } else if (answered) {
         if (wifi_known_trial_end()) ESP_LOGI(TAG, "Muse answered over Wi-Fi %s: keeping it", trial);
-    } else if (wifi_known_trial_joins(added > INT32_MAX ? INT32_MAX : (int)added) > WIFI_TRIAL_JOINS) {
+    } else if (wifi_known_trial_joins(0) > WIFI_TRIAL_JOINS) {
         revert = "it kept dropping before Muse answered";
     } else if (s_trial_on_us >= WIFI_TRIAL_US) {
         revert = "Muse didn't answer over it";
@@ -4825,6 +4885,7 @@ static void wifi_trial_tick(void) {
     if (revert && wifi_known_trial_revert()) {
         ESP_LOGW(TAG, "Wi-Fi %s on trial: %s; back to the networks saved before", trial, revert);
         s_trial_retry_us = 0;
+        s_trial_revert_due = false;
         // Wherever the device is now (the driver's own reconnect may have
         // taken the network on trial again while the networks were put
         // back), it leaves that network, or the attempt; only another network
@@ -4850,18 +4911,55 @@ static void wifi_trial_tick(void) {
 // setup that failed puts the networks back. The trial it began kept them, so
 // they come back from there; a revert that doesn't hold stays owed, for the
 // heartbeat (wifi_trial_tick()).
-static void put_back_cut_resetup_wifi(bool cut_short) {
-    if (!cut_short) return;
+static bool put_back_cut_resetup_wifi(bool cut_short) {
+    if (!cut_short) return true;
     // Owed first, before anything of the trial is read (one whose name can't
     // be read now is a trial all the same), and until it's done: Muse
     // answering over that network later doesn't keep it. No trial: nothing.
-    (void)wifi_known_trial_owe_revert();
-    if (wifi_known_trial_revert()) return;   // put back, or no trial to
-    if (wifi_known_trial_revert_owed()) {
+    bool owed = wifi_known_trial_owe_revert();
+    if (wifi_known_trial_revert()) return true;   // put back, or no trial to
+    if (owed || wifi_known_trial_revert_owed()) {
         ESP_LOGW(TAG, "re-setup cut short: couldn't put the Wi-Fi networks back yet (owed)");
-    } else {
-        ESP_LOGE(TAG, "re-setup cut short: the Wi-Fi networks neither put back nor owed");
+        return true;
     }
+    // Neither: owed this boot all the same, and the journal stays open (the
+    // caller leaves it), so the next boot does all this again.
+    ESP_LOGE(TAG, "re-setup cut short: the Wi-Fi networks neither put back nor owed; the journal stays open");
+    s_trial_revert_due = true;
+    return false;
+}
+
+// A re-provisioning a power cut stopped: its Wi-Fi goes back first, owed from
+// before the journal is closed, so a power cut in between never leaves the
+// network kept; until its Wi-Fi is put back or owed, the journal stays open
+// (readers take the setup kept aside, as after a rollback that failed) for
+// the next boot to do it all again. A journal that can't be read is left so,
+// and decides nothing of the Wi-Fi this boot. *rolled_back: a journal was
+// (or may be) open; true if the old setup is back.
+static bool recover_cut_resetup(bool *rolled_back) {
+    config_journal_t journal = config_reprovision_state();
+    *rolled_back = journal != CONFIG_JOURNAL_CLOSED;   // one it can't read counts as open
+    if (journal == CONFIG_JOURNAL_UNKNOWN) {
+        s_trial_undecided = true;
+    } else if (!put_back_cut_resetup_wifi(journal == CONFIG_JOURNAL_OPEN)) {
+        return false;
+    }
+    return config_reprovision_recover() == CONFIG_RECOVER_RESTORED;
+}
+#endif
+
+// The heartbeat runs at once as a connection gets its address (wifi_mgr's
+// event loop, so only a semaphore given): a join of the network on trial is
+// counted then (wifi_trial_count()), not up to a pause later.
+#if CONFIG_MUSE_ENABLED
+static void heartbeat_wake(void) {
+    if (s_muse_joined) xSemaphoreGive(s_muse_joined);
+}
+#else
+static SemaphoreHandle_t s_heartbeat_wake;   // Link's pause
+
+static void heartbeat_wake(void) {
+    if (s_heartbeat_wake) xSemaphoreGive(s_heartbeat_wake);
 }
 #endif
 
@@ -4952,8 +5050,9 @@ static void muse_keep_vm_session(void) {
 }
 
 // The heartbeat's pause, cut short once Muse joins Wi-Fi so the VM session
-// starts at once. Napping off Wi-Fi, there's nothing for the heartbeat to do,
-// and each tick wakes the CPU.
+// starts at once (and as any connection gets its address: heartbeat_wake()).
+// Napping off Wi-Fi, there's nothing for the heartbeat to do, and each tick
+// wakes the CPU.
 static void muse_heartbeat_pause(void) {
 #if CONFIG_MUSE_PIXEL_AVATAR
     int remaining=s_muse_napping?60000:5000;
@@ -5755,11 +5854,8 @@ void app_run(void) {
     config_key_lookup_t wipe_mark = config_key_lookup(OWNER_WIPE_KEY);
     if (wipe_mark == CONFIG_KEY_LOOKUP_ERROR) wipe_mark = config_key_lookup(OWNER_WIPE_KEY);   // a read that failed: again
     bool owner_wipe = wipe_mark != CONFIG_KEY_NOT_FOUND;   // a mark it still can't read is owed
-    bool rolled_back = config_reprovision_open();   // a journal marker it can't read counts as open
-    // Its Wi-Fi goes back first, owed from before the journal is closed, so
-    // a power cut in between never leaves the network kept.
-    put_back_cut_resetup_wifi(rolled_back);
-    bool restored = config_reprovision_recover() == CONFIG_RECOVER_RESTORED;
+    bool rolled_back;
+    bool restored = recover_cut_resetup(&rolled_back);
     if (restored) (void)config_erase_key("mg_q_forget");
     if (owner_wipe && !rolled_back) {
         // Now, before Wi-Fi, BLE or SAFE mode let anyone use the gadget: the cleanup's mark retires once the passcode
@@ -5777,6 +5873,14 @@ void app_run(void) {
 #endif
     identity_init();
     muse_boot_mark("identity");
+    // Before any join: the trial's clock, and what counts its network's joins
+    // and answers as they come (wifi_trial_tick()).
+    s_trial_clock_lock = xSemaphoreCreateMutex();
+#if !CONFIG_MUSE_ENABLED
+    s_heartbeat_wake = xSemaphoreCreateBinary();
+#endif
+    vm_api_on_answer(wifi_mgr_note_answer);   // an answer over a network on trial keeps it (wifi_trial_tick())
+    wifi_mgr_on_link_up(heartbeat_wake);
 #if CONFIG_MUSE_ENABLED
     muse_glue_storage_ready();
 #endif
@@ -6370,7 +6474,12 @@ void app_run(void) {
 #if CONFIG_MUSE_ENABLED
         muse_heartbeat_pause();
 #else
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        // Cut short as a connection gets its address (heartbeat_wake()).
+        if (s_heartbeat_wake) {
+            (void)xSemaphoreTake(s_heartbeat_wake, pdMS_TO_TICKS(5000));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5000));
+        }
 #endif
         mg_face_tick();   // the avatar face's worker, only while it has work (mg_face.h)
     }

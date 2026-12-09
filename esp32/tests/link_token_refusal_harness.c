@@ -447,6 +447,7 @@ static bool wifi_mgr_joins(wifi_known_auth_t auth) { return auth != WIFI_KNOWN_A
 static bool wifi_known_trial_ssid(char *ssid, size_t cap) { (void)ssid; (void)cap; return false; }
 static bool wifi_known_trial_rename(const char *ssid) { (void)ssid; return true; }
 static bool wifi_known_trial_revert_owed(void) { return false; }
+static bool s_trial_revert_due;   // app.c's: a cut-short re-setup's revert boot couldn't owe
 static bool wifi_known_trial_revert(void) { return true; }
 int64_t vm_api_last_answer_us(void) { return 0; }
 static void wifi_mgr_disconnect(void) {}

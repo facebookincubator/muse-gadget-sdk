@@ -120,6 +120,9 @@ bool wifi_known_trial_revert_owed(void);
 // Counts joins of the network on trial (added: how many more); the total
 // since the trial took that name.
 int wifi_known_trial_joins(int added);
+// The same for the trial of network ssid alone: -1 (nothing counted) if
+// none of that name runs.
+int wifi_known_trial_count_joins(const char *ssid, int added);
 
 // Whether a network named ssid is saved (*found) and its kind. False when
 // the saved networks couldn't be read well enough to tell.

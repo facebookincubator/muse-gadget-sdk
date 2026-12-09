@@ -27,6 +27,7 @@ typedef struct {
     char ssid[33];
     int8_t rssi;
     uint8_t auth_mode;
+    uint8_t kinds;   // every kind of access point the scan heard for it (wifi_mgr's own)
 } wifi_scan_entry_t;
 
 void wifi_mgr_init(void);
@@ -88,10 +89,20 @@ bool wifi_mgr_connected_ssid(char *ssid, size_t cap);
 // connected. A reconnect, to the same network or another, moves it.
 int64_t wifi_mgr_connected_at_us(void);
 // The connections to ssid (each that got an address) and the time connected
-// to it in all, since the device last connected to another network (*epoch
-// tells those spans apart: it changes each time another network takes over);
-// false (and 0s) when the last network connected to is another.
+// to it in all, counted whichever networks were joined in between, for the
+// few networks joined last; *epoch tells one count of a name from an earlier
+// one, started over once the network had made room for others. False (and
+// 0s) for a network not among them.
 bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_us, uint32_t *epoch);
+// An answer from Muse's API just came in (vm_api): noted against the
+// connection in use, if one is. wifi_mgr_link_answered_us(): when one last
+// came in over a connection to ssid (as wifi_mgr_link_stats() counts them),
+// 0 for none.
+void wifi_mgr_note_answer(void);
+int64_t wifi_mgr_link_answered_us(const char *ssid);
+// Called (from the event loop) each time a connection gets its address, once
+// it's counted: a short call, no flash.
+void wifi_mgr_on_link_up(void (*hook)(void));
 // Whether the access point the connection in use joined speaks WPA3 alone.
 bool wifi_mgr_connected_wpa3_only(void);
 // Holds the connection in use to WPA3 with protected management frames, for

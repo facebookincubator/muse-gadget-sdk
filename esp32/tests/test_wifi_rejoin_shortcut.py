@@ -397,6 +397,24 @@ int main(int argc, char **argv) {
         assert(s_named_any == 0 && s_named_count == 0);
         break;
     }
+    case 24: {   /* a network whose visibility isn't known, joined first-only (Settings: the
+                    network just typed in, no scan of its own): at an AP that broadcasts its name,
+                    saved not hidden, so a rejoin away from it never names it; at a hidden one,
+                    still unknown */
+        char joined[WIFI_KNOWN_SSID_MAX + 1];
+        s_home_unknown = true;
+        s_now = 0; s_ap_here = true; s_ap_rssi = -55; s_password_ok = true; s_ap_channel = 0;
+        s_bssid_cache_count = 0;
+        s_ap_hidden = false;
+        s_remembered_hidden = -1;
+        assert(join_saved_networks(20000, JOIN_FIRST, false, joined) == APP_WIFI_JOINED);
+        assert(s_remembered_hidden == 0);
+        s_ap_hidden = true;
+        s_remembered_hidden = -1;
+        assert(join_saved_networks(20000, JOIN_FIRST, false, joined) == APP_WIFI_JOINED);
+        assert(s_remembered_hidden == -1);
+        break;
+    }
     default: return 2;
     }
     return 0;
@@ -504,6 +522,9 @@ class WifiRejoinShortcut(unittest.TestCase):
 
     def test_network_missing_from_the_boot_scan_gets_a_scan_not_a_named_probe(self):
         self.run_case(18)
+
+    def test_an_unknown_network_joined_at_a_broadcasting_ap_is_saved_visible(self):
+        self.run_case(24)
 
 
 if __name__ == "__main__":

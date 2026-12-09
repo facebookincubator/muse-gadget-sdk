@@ -461,14 +461,30 @@ static int trial(void) {
         // With what it had used up (its joins, its time): no fresh budget.
         EXPECT(g_clock_joins == 3 && find("clock_back:Cafe") > find("trial_rename:Cafe"),
                "the earlier trial's budget given back with it");
-        // A trial that can't begin stops the setup before anything is saved.
+        // A trial that can't begin stops the setup before anything is saved,
+        // and what beginning it may have done partway goes: no trial before,
+        // none after.
         reset();
         g_set_up = again;
         g_trial_ok = false;
         provision("pw", NULL, NULL);
         EXPECT(has("fail:storage:error_storage") && !has("set:ssid") && !has("setup_complete"),
                "no trial, nothing saved");
-        EXPECT(!has("trial_end") && !has("trial_rename:Cafe"), "and no trial to end");
+        EXPECT(find("trial_begin") < find("trial_end") && !has("trial_rename:Cafe"), "and no trial left");
+        // One that can't take an earlier setup's trial over (a rename that
+        // stopped partway: the new name in, the old count not erased) gives
+        // that trial back its name, with what it had used up.
+        reset();
+        g_set_up = again;
+        g_prior_trial = "Cafe";
+        g_trial_joins = 3;
+        g_trial_ok = false;
+        provision("pw", NULL, NULL);
+        EXPECT(has("fail:storage:error_storage") && !has("set:ssid"), "not taken over: nothing saved");
+        EXPECT(find("trial_begin") < find("trial_rename:Cafe") && !has("trial_end"),
+               "not taken over: the earlier trial given back its name");
+        EXPECT(g_clock_joins == 3 && find("clock_back:Cafe") > find("trial_rename:Cafe"),
+               "not taken over: its budget given back with it");
         // A join that fails saved nothing: no trial.
         reset();
         g_set_up = again;
@@ -598,7 +614,7 @@ static int owed_revert(void) {
            && has("setup_complete"), "an owed revert that can't be done: given up, the setup goes on");
     // A setup's trial times its own network from 0, even under an older
     // trial's name.
-    EXPECT(find("trial_clock") > find("trial_begin"), "the trial's clock starts over");
+    EXPECT(has("trial_clock") && find("trial_clock") < find("set:ssid"), "the trial's clock starts over");
     return 0;
 }
 

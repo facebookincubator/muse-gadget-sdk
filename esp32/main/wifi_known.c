@@ -785,6 +785,25 @@ int wifi_known_trial_joins(int added) {
     return joins;
 }
 
+int wifi_known_trial_count_joins(const char *ssid, int added) {
+    char name[WIFI_KNOWN_SSID_MAX + 1];
+    int joins = -1;
+    lock();
+    // The trial by that name only: a rename (a setup's) is under the lock too.
+    if (ssid && trial_running_locked() && config_get_str(TRIAL_KEY, name, sizeof(name)) && !strcmp(name, ssid)) {
+        char text[12] = {0};
+        joins = config_get_str(TRIAL_JOINS_KEY, text, sizeof(text)) ? atoi(text) : 0;
+        if (joins < 0) joins = 0;
+        if (added > 0) {
+            joins = joins > 1000000 - added ? 1000000 : joins + added;
+            snprintf(text, sizeof(text), "%d", joins);
+            if (!config_set_str(TRIAL_JOINS_KEY, text)) ESP_LOGW(TAG, "couldn't count a Wi-Fi trial's join");
+        }
+    }
+    unlock();
+    return joins;
+}
+
 bool wifi_known_trial_end(void) {
     lock();
     bool ok = erase_trial_locked();

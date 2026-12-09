@@ -1197,6 +1197,10 @@ static void test_trial_owed_and_joins(void) {
     CHECK(!wifi_known_trial_revert_owed(), "a trial owes nothing of itself");
     CHECK(wifi_known_trial_joins(0) == 0 && wifi_known_trial_joins(1) == 1 && wifi_known_trial_joins(2) == 3,
           "joins add up");
+    // Counted to the trial of that name alone: a setup renaming it in between gets none.
+    CHECK(wifi_known_trial_count_joins("Cafe", 2) == 5 && wifi_known_trial_joins(0) == 5, "its own joins counted");
+    CHECK(wifi_known_trial_count_joins("Lab", 4) == -1 && wifi_known_trial_joins(0) == 5, "another network's: none");
+    CHECK(wifi_known_trial_count_joins("Cafe", 0) == 5, "none added: the count");
     CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_revert_owed(), "owed");
     CHECK(wifi_known_trial_rename("Cafe2") && wifi_known_trial_revert_owed() && wifi_known_trial_joins(0) == 0,
           "another name: still owed, joins start over");

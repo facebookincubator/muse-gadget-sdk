@@ -253,6 +253,7 @@ static bool wifi_mgr_require_wpa3(void) { ev("require_wpa3"); return !g_require_
 /* A revert a re-setup a power cut stopped owes (wifi_known_trial_revert_owed), and
  * whether it holds. */
 static bool g_revert_owed, g_revert_fails;
+static bool s_trial_revert_due;   /* app.c's: a cut-short re-setup's revert boot couldn't owe */
 bool wifi_known_trial_revert_owed(void) { return g_revert_owed; }
 bool wifi_known_trial_revert(void) {
     ev("trial_revert");

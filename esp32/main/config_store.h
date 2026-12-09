@@ -212,6 +212,14 @@ bool config_mark_wifi_skipped(void);
 // config_clear_setup() erase the journal first.
 bool config_reprovision_begin(void);
 bool config_reprovision_open(void);
+// The journal as one read tells it (a read that fails is tried once more):
+// open, closed, or unknown (it can't be read).
+typedef enum {
+    CONFIG_JOURNAL_CLOSED = 0,
+    CONFIG_JOURNAL_OPEN = 1,
+    CONFIG_JOURNAL_UNKNOWN = 2,
+} config_journal_t;
+config_journal_t config_reprovision_state(void);
 bool config_reprovision_commit(void);
 // true once no journal is open (the old values are back, or none was open).
 bool config_reprovision_rollback(void);

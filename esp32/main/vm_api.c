@@ -38,6 +38,7 @@ static char s_api_base[256] = VM_API_DEFAULT_BASE_URL;
 // When the API was last asked, and last answered (vm_api_last_answer_us()).
 static _Atomic int64_t s_last_request_us;
 static _Atomic int64_t s_last_answer_us;
+static void (*s_answer_hook)(void);   // vm_api_on_answer()
 static char s_sdk_token[64];
 #define FETCH_PATH "/fetch_vms"
 #define MINT_TOKEN_PATH "/device_token/mint"
@@ -154,6 +155,10 @@ void vm_api_budget_end(void) {
 
 int64_t vm_api_last_answer_us(void) {
     return atomic_load(&s_last_answer_us);
+}
+
+void vm_api_on_answer(void (*hook)(void)) {
+    s_answer_hook = hook;
 }
 
 int64_t vm_api_last_request_us(void) {
@@ -315,6 +320,8 @@ static int http_json(const char *url, esp_http_client_method_t method,
         // does), whatever the answer says.
         if (*status_out >= 100 && strncasecmp(url, "https://", 8) == 0) {
             atomic_store(&s_last_answer_us, esp_timer_get_time());
+            void (*hook)(void) = s_answer_hook;
+            if (hook) hook();
         }
         if (!resp->redirected) break;
         // A 3xx whose body didn't all arrive is still a redirect: not followed;

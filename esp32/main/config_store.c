@@ -1004,6 +1004,13 @@ static bool erase_backups(void) {
     return ok;
 }
 
+config_journal_t config_reprovision_state(void) {
+    journal_state_t state = journal_state();
+    if (state == JOURNAL_UNKNOWN) state = journal_state();   // a read that failed: again
+    return state == JOURNAL_OPEN ? CONFIG_JOURNAL_OPEN
+           : state == JOURNAL_CLOSED ? CONFIG_JOURNAL_CLOSED : CONFIG_JOURNAL_UNKNOWN;
+}
+
 bool config_reprovision_open(void) {
     // A marker that can't be read counts as open: the kept-aside setup stays
     // the one in use rather than a half-written new one.
