@@ -226,27 +226,37 @@ def inspect_app(image: bytes) -> AppImage:
     return AppImage(text(48, 32), text(16, 32), text(112, 32), at, signed)
 
 
+def check_dualboot_layout(parts: list[Partition]) -> None:
+    """Refuses a table that isn't partitions_wg1200_dualboot.csv where this tool
+    and the bootloader rely on it: otadata, ota_1 and muse_nvs in place, and
+    exactly two OTA app slots (the bootloader reads otadata against that count).
+    The same rules hold for a table composed here and one a boot log prints."""
+    find_partition(parts, "otadata")
+    find_partition(parts, APP_PARTITION)
+    if not any(part.label == "muse_nvs" for part in parts):     # the stock table has otadata and ota_1 too
+        raise BootError("partition table has no `muse_nvs` partition: not the dual-boot table "
+                        "(partitions_wg1200_dualboot.csv); WeatherXM's stock table has none")
+    ota_apps = sorted(part.subtype for part in parts if part.type == 0x00 and 0x10 <= part.subtype <= 0x1F)
+    if ota_apps != [0x10, 0x11]:
+        raise BootError("partition table: OTA app partitions are "
+                        f"{', '.join(f'{st:#04x}' for st in ota_apps) or 'none'}, not ota_0 and ota_1 (0x10, 0x11)")
+    for label, entry in (("otadata", OTADATA_ENTRY), (APP_PARTITION, APP_ENTRY), ("muse_nvs", MUSE_NVS_ENTRY)):
+        part = find_partition(parts, label)
+        if (part.type, part.subtype, part.offset, part.size) != entry:
+            raise BootError(f"partition table: {part.label} is {part.size:#x} bytes at {part.offset:#x} "
+                            f"(type {part.type:#04x}/{part.subtype:#04x}), not the dual-boot table's "
+                            f"{entry[3]:#x} bytes at {entry[2]:#x} (type {entry[0]:#04x}/{entry[1]:#04x})")
+
+
 def compose_flash(bootloader: bytes, table: bytes, app: bytes, otadata: bytes | None = None,
                   flash_size: int = FLASH_SIZE) -> tuple[bytes, dict[str, tuple[int, int]]]:
     """The flash of a WG1200 with Muse installed: 0xFF but for the four files.
 
     Returns the image and where each file went (offset, length)."""
     parts = parse_partition_table(table)
+    check_dualboot_layout(parts)
     ota = find_partition(parts, "otadata")
     slot = find_partition(parts, APP_PARTITION)
-    if not any(part.label == "muse_nvs" for part in parts):     # the stock table has otadata and ota_1 too
-        raise BootError("partition table has no `muse_nvs` partition: not the dual-boot table "
-                        "(partitions_wg1200_dualboot.csv); WeatherXM's stock table has none")
-    # The bootloader counts the OTA app partitions to read otadata: the WG1200's two.
-    ota_apps = sorted(part.subtype for part in parts if part.type == 0x00 and 0x10 <= part.subtype <= 0x1F)
-    if ota_apps != [0x10, 0x11]:
-        raise BootError("partition table: OTA app partitions are "
-                        f"{', '.join(f'{st:#04x}' for st in ota_apps) or 'none'}, not ota_0 and ota_1 (0x10, 0x11)")
-    for part, entry in ((ota, OTADATA_ENTRY), (slot, APP_ENTRY), (find_partition(parts, "muse_nvs"), MUSE_NVS_ENTRY)):
-        if (part.type, part.subtype, part.offset, part.size) != entry:
-            raise BootError(f"partition table: {part.label} is {part.size:#x} bytes at {part.offset:#x} "
-                            f"(type {part.type:#04x}/{part.subtype:#04x}), not the dual-boot table's "
-                            f"{entry[3]:#x} bytes at {entry[2]:#x} (type {entry[0]:#04x}/{entry[1]:#04x})")
     if otadata is None:
         otadata = make_otadata(1)
     if otadata_slot(otadata) != 1:
@@ -283,7 +293,7 @@ def make_efuse() -> bytes:
 # Each stage and the line that shows it, in boot order.
 STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("rom", "ROM loaded the second-stage bootloader", re.compile(r"boot: ESP-IDF \S+ 2nd stage bootloader")),
-    # The end of the table it printed, once that held both DUALBOOT_ROWS.
+    # The end of the table it printed, once that table passes check_dualboot_layout.
     ("bootloader", "bootloader read the dual-boot partition table", re.compile(r"boot: End of partition table")),
     ("app-loaded", "bootloader loaded the app from ota_1",
      re.compile(r"boot: Loaded app from partition at offset 0x820000")),
@@ -292,12 +302,10 @@ STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("muse-init", "Muse picked the WG1200 board", re.compile(r"board: WeatherXM WG1200")),
 ]
 STAGE_NAMES = [name for name, _, _ in STAGES]
-# The dual-boot table's ota_1 and muse_nvs rows, in any order (the stock table
-# has no muse_nvs).
-DUALBOOT_ROWS = [
-    re.compile(r"boot:\s+\d+ ota_1\s+OTA app\s+00 11 00820000 00400000\s*$"),
-    re.compile(r"boot:\s+\d+ muse_nvs\s+WiFi data\s+01 02 00f21000 00010000\s*$"),
-]
+# A row of the partition table the bootloader prints: label, usage, then type,
+# subtype, offset and length in hex.
+TABLE_ROW_RE = re.compile(r"boot:\s+\d+\s+(\S+)\s+.*?\s([0-9a-fA-F]{2}) ([0-9a-fA-F]{2}) "
+                          r"([0-9a-fA-F]{8}) ([0-9a-fA-F]{8})\s*$")
 
 # A CPU exception or memory fault: never expected, at any stage.
 FAULT_RE = re.compile(r"Guru Meditation Error|Stack smashing protect failure|Stack canary watchpoint|"
@@ -307,16 +315,26 @@ ABORT_RE = re.compile(r"abort\(\) was called|assert failed|ESP_ERROR_CHECK faile
 # The one stop the emulated machine always reaches: the board driver's init
 # finds no PCA9535 on I2C0 (boards/board_wxm_wg1200.c, ESP_RETURN_ON_ERROR's line)
 # and muse_app.c's ESP_ERROR_CHECK(board->init()) stops the boot.
-NO_HARDWARE_RE = re.compile(r"E \(\d+\) board_wg1200: init\(\d+\): PCA9535 probe\s*$")
+# (Its timestamp is ticks or, with CONFIG_LOG_TIMESTAMP_SOURCE_SYSTEM, a clock.)
+NO_HARDWARE_RE = re.compile(r"E \([^)]*\) board_wg1200: init\(\d+\): PCA9535 probe\s*$")
 # The probe found nothing: ESP_ERR_NOT_FOUND (a NACK) or ESP_ERR_TIMEOUT (what QEMU's I2C gives).
 NO_HARDWARE_STOP_RE = re.compile(r"ESP_ERROR_CHECK failed: esp_err_t 0x10[57]\b")
 # Builds that print ESP_ERROR_CHECK's details name the expression after it
 # ("expression: ..."); then it calls abort(), and the chip restarts.
+CHECK_EXPRESSION_RE = re.compile(r"(?:^|\s)expression: (\S.*?)\s*$")
 ABORT_CALLED_RE = re.compile(r"abort\(\) was called")
-REBOOT_RE = re.compile(r"^Rebooting\.\.\.")
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")       # log colours (CONFIG_LOG_COLORS)
+REBOOT_RE = re.compile(r"(?:^|\s)Rebooting\.\.\.")
 TABLE_START_RE = re.compile(r"boot: Partition Table:")
-SECOND_BOOT_RE = re.compile(r"^ESP-ROM:")
+SECOND_BOOT_RE = re.compile(r"(?:^|\s)ESP-ROM:")
+# What a capture adds to each line: log colours (CONFIG_LOG_COLORS) and the
+# timestamp `idf.py monitor --timestamps` puts in front.
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+MONITOR_STAMP_RE = re.compile(r"^\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]?\s+")
+
+
+def plain(line: str) -> str:
+    """A captured line as the firmware printed it."""
+    return MONITOR_STAMP_RE.sub("", ANSI_RE.sub("", line), count=1)
 
 
 @dataclass
@@ -341,15 +359,15 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         raise BootError(f"unknown stage `{until}` (stages: {', '.join(STAGE_NAMES)})", EXIT_ENV)
     wanted = STAGES[:STAGE_NAMES.index(until) + 1]
     result = BootResult()
-    lines = ANSI_RE.sub("", text.replace("\r", "")).split("\n")
+    lines = [plain(line) for line in text.replace("\r", "").split("\n")]
     booted = False
     hardware_missing = False
-    rows = [False] * len(DUALBOOT_ROWS)
+    table: list[Partition] = []     # this boot's printed partition table
     stopping = ""                   # board->init()'s ESP_ERROR_CHECK line, until its abort
     stopped = False
     past = False                    # a stop after the stage asked for: only faults still count
     for line in lines:
-        if SECOND_BOOT_RE.match(line):
+        if SECOND_BOOT_RE.search(line):
             if booted or result.reached:
                 result.ended = True
                 break               # the restart after a stop: the first boot is over
@@ -362,12 +380,13 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
             continue
         if stopping:
             if stopped:
-                if REBOOT_RE.match(line):
+                if REBOOT_RE.search(line):
                     result.ended = True
                 continue            # the rest of the first boot: only a fault (above) still counts
-            if line.startswith("expression: ") and line[len("expression: "):].strip() != "board->init()":
+            expression = CHECK_EXPRESSION_RE.search(line)
+            if expression and expression.group(1) != "board->init()":
                 result.failure = (f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: "
-                                  f"ESP_ERROR_CHECK({line[len('expression: '):].strip()})")
+                                  f"ESP_ERROR_CHECK({expression.group(1)})")
                 return result
             if ABORT_CALLED_RE.search(line):
                 stopped = True      # the abort() that ESP_ERROR_CHECK calls
@@ -379,10 +398,11 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         if done and NO_HARDWARE_RE.search(line):
             hardware_missing = True
         if TABLE_START_RE.search(line):
-            rows = [False] * len(DUALBOOT_ROWS)     # only this boot's table counts
-        for i, row in enumerate(DUALBOOT_ROWS):
-            if row.search(line):
-                rows[i] = True
+            table = []              # only this boot's table counts
+        row = TABLE_ROW_RE.search(line)
+        if row:
+            table.append(Partition(row.group(1), int(row.group(2), 16), int(row.group(3), 16),
+                                   int(row.group(4), 16), int(row.group(5), 16)))
         if ABORT_RE.search(line):
             if not done:
                 result.failure = f"the firmware stopped after `{result.last}`: {line.strip()}"
@@ -397,8 +417,13 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
             past = True             # the rest of this boot is read for faults only
             continue
         if not done and wanted[len(result.reached)][2].search(line):
-            if wanted[len(result.reached)][0] != "bootloader" or all(rows):
-                result.reached.append(wanted[len(result.reached)][0])
+            if wanted[len(result.reached)][0] == "bootloader":
+                try:
+                    check_dualboot_layout(table)
+                except BootError as exc:
+                    result.failure = f"the bootloader read another partition table after `{result.last}`: {exc}"
+                    return result
+            result.reached.append(wanted[len(result.reached)][0])
     if len(result.reached) < len(wanted):
         missing = wanted[len(result.reached)]
         result.failure = f"never reached `{missing[0]}` ({missing[1]}); got as far as `{result.last}`"
@@ -529,11 +554,11 @@ def first_boot(text: str) -> str:
     out: list[str] = []
     booted = False
     for line in text.replace("\r", "").split("\n"):
-        if SECOND_BOOT_RE.match(line):
+        if SECOND_BOOT_RE.search(plain(line)):
             if booted:
                 break
             booted = True
-        elif STAGES[0][2].search(ANSI_RE.sub("", line)):
+        elif STAGES[0][2].search(plain(line)):
             booted = True
         out.append(line)
     return "\n".join(out).rstrip("\n") + "\n"
@@ -557,6 +582,7 @@ def check_output(out: Path) -> None:
             raise BootError(f"{out}: a symbolic link; give the file itself", EXIT_ENV)
         if out.exists() and not out.is_file():
             raise BootError(f"{out}: not a regular file", EXIT_ENV)
+        out.parent.mkdir(parents=True, exist_ok=True)       # a file in the way fails here, not after a boot
     except OSError as exc:
         raise BootError(f"{out}: {exc.strerror}", EXIT_ENV) from exc
 
@@ -679,7 +705,6 @@ def _main(argv: list[str] | None) -> int:
             cmd = qemu_command(qemu, flash_path, efuse_path, uart_path, not args.no_octal_psram)
             log(f"booting in {qemu} (up to {args.timeout:.0f} s, until `{args.until}`)")
             text, own = run_qemu(cmd, uart_path, args.until, args.timeout)
-        args.log.parent.mkdir(parents=True, exist_ok=True)
         saved = first_boot(text).replace("\0", "")     # the Wi-Fi library prints one: keep the log plain text
         write_private(args.log, saved.encode())
         log(f"UART0 log of the first boot: {args.log} ({len(saved.splitlines())} lines)")

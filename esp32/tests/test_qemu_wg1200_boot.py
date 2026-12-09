@@ -365,6 +365,30 @@ class BootLogTest(unittest.TestCase):
         self.assertEqual(result.reached, ["rom", "bootloader", "app-loaded", "app-start", "app-main", "muse-init"])
         self.assertIn("no PCA9535", result.note)
 
+    def test_monitor_timestamps_and_clock_timestamps(self) -> None:
+        def stamped(lines: list[str]) -> list[str]:
+            return [f"2026-12-09 10:00:00.{i:03d} {line}" for i, line in enumerate(lines)]
+        self.assertTrue(boot.check_boot_log(log_of(stamped(FULL))).ok)
+        # Boot 1 resets after muse-init without the stop; boot 2 can't lend it its own.
+        two = ROM + BOOTLOADER_LOG + LOADED + APP_START + APP_MAIN + MUSE_INIT + ["Rebooting..."] + FULL
+        self.assertFalse(boot.check_boot_log(log_of(stamped(two))).ok)
+        self.assertNotIn("PCA9535 probe", boot.first_boot(log_of(stamped(two))))
+        # Another ESP_ERROR_CHECK, named, under the same prefix.
+        named = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2] + ["expression: muse_settings_init()"] + NO_HARDWARE[2:]
+        self.assertFalse(boot.check_boot_log(log_of(stamped(named))).ok)
+        # CONFIG_LOG_TIMESTAMP_SOURCE_SYSTEM prints a clock in the log line.
+        clock = [line.replace("E (360) board_wg1200", "E (00:00:00.360) board_wg1200") for line in FULL]
+        self.assertTrue(boot.check_boot_log(log_of(clock)).ok)
+
+    def test_the_printed_table_follows_the_same_rules_as_composing(self) -> None:
+        at = FULL.index(BOOTLOADER_LOG[6]) + 1      # after muse_nvs's row
+        ota2 = FULL[:at] + ["I (24) boot: 10 ota_2            OTA app          00 12 00f31000 00010000"] + FULL[at:]
+        result = boot.check_boot_log(log_of(ota2), "bootloader")
+        self.assertFalse(result.ok)
+        self.assertIn("not ota_0 and ota_1", result.failure)
+        moved = [line.replace("01 00 00013000 00002000", "01 00 00016000 00002000") for line in FULL]
+        self.assertFalse(boot.check_boot_log(log_of(moved), "bootloader").ok)
+
     def test_a_fault_after_a_later_stop_still_fails_an_earlier_stage(self) -> None:
         corrupt = HARDWARE_BUILD_IN_QEMU[:-1] + ["Backtrace: 0x40388dad:0x3fceb150 |<-CORRUPTED", "Rebooting..."]
         result = boot.check_boot_log(log_of(corrupt), "app-start")
@@ -609,6 +633,12 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(code, 2, out)
             self.assertIn("not a regular file", out)
             self.assertNotIn("qemu-system-xtensa", out)     # stopped before looking for QEMU
+            # A file where the log's directory would be.
+            blocker = Path(tmp) / "file"
+            blocker.write_text("x")
+            code, out = self.run_main("--build-dir", build, "--log", blocker / "uart.log", "--qemu", Path(tmp) / "no-qemu")
+            self.assertEqual(code, 2, out)
+            self.assertNotIn("qemu-system-xtensa", out)
 
     def test_a_missing_build_is_an_environment_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
