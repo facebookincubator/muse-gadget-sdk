@@ -3332,6 +3332,19 @@ For app authoring and the guide to send Muse, see
   release has the fix (then drop the file) or re-derive the edit and the hash
   (`tests/test_lvgl_transform_fix.py` runs the edit on upstream's row walks,
   `tests/vectors/lvgl/transform_rows_9.6.0.c`).
+- LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
+  bits and keeps its width, height and stride in 16-bit header fields
+  unchecked, so a large enough shape (a transform layer for an object much
+  larger than the screen) gets an allocation smaller than its header says.
+  The build compiles a copy with the sizes in 64 bits that refuses shapes the
+  header can't hold, strides shorter than a row, odd RGB565A8 strides (its
+  alpha plane's rows are half the stride) and sizes past 2 GB,
+  `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`,
+  the simulator through its own CMakeLists); configure stops unless LVGL is
+  9.6.0, each edit matches once and the result has the pinned sha256. **On an
+  LVGL version bump**, check whether the release has the fix (then drop the
+  file) or re-derive the edits and the hash (`tests/test_lvgl_draw_buf_fix.py`
+  runs them on `tests/vectors/lvgl/draw_buf_9.6.0.c`).
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass

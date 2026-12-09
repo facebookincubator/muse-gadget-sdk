@@ -699,6 +699,10 @@ their upstream licenses:
   LVGL 9.6.0's image-transform row walks, kept verbatim as the fixture for
   [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), is MIT and
   retains LVGL's notice.
+- [`tests/vectors/lvgl/draw_buf_9.6.0.c`](tests/vectors/lvgl/draw_buf_9.6.0.c),
+  LVGL 9.6.0's `src/draw/lv_draw_buf.c`, kept verbatim as the fixture for
+  [`cmake/lvgl_draw_buf_fix.cmake`](cmake/lvgl_draw_buf_fix.cmake), is MIT and
+  retains LVGL's notice.
 - [`components/muse/boards/echoear_display_init.h`](components/muse/boards/echoear_display_init.h),
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
