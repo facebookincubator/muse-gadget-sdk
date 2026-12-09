@@ -728,7 +728,13 @@ once its setup is committed. The factory-test service
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
 Link setup (community pairing v5 and `provision_v2`, with the press) is the
-way a phone sets Wi-Fi up.
+way a phone sets Wi-Fi up. A setup that runs out of time (no `provision_v2`
+within 2 minutes of the press, no retry within 2 minutes of a failed Wi-Fi
+join, or on Home Link no press within its 60 s window) ends with an encrypted
+`pairing_confirm_timeout` and a disconnect, and the phone has to start again,
+press included. The status is sealed as the session's keys are cleared
+(`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
+the deadline.
 
 To skip BLE Wi-Fi provisioning while you iterate, set
 `CONFIG_HOMEHUB_WIFI_SSID` and `CONFIG_HOMEHUB_WIFI_PASSWORD` in `menuconfig`.
