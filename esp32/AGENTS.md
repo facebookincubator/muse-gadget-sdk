@@ -1577,11 +1577,12 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, in order, whole at any length; past 1 KB
   waiting, refused busy in its turn, except an end: a stream's stop, a
-  haptic stop or a call's end waits in a place of its own) and runs once the
+  haptic stop or a call's end waits in places of its own, four per kind) and runs once the
   outbox and the kept in-line answers (where a stream's stop that finds no
   room also waits, in its turn) are out, so one command's answer always fits;
-  a stop_mic never waits (the capture ends when it arrives; a start_mic
-  waiting before it never runs, unanswered); a token
+  a stop_mic is applied when it's written, on the BLE host task, never queued
+  for the worker nor lost to its full queue (the capture ends then; a
+  start_mic written before it never runs, unanswered); a token
   proof and the
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V

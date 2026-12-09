@@ -131,6 +131,16 @@ static void hex(const char *s, uint8_t *out, size_t *n)
     }
 }
 
+/* The ends waiting past the command queue's room, every kind. */
+static unsigned ends_waiting(const mg_proto_t *p)
+{
+    unsigned n = 0;
+    for (int k = 0; k < MG_CMDQ_END_KINDS; k++) {
+        n += p->cmdq.ends[k];
+    }
+    return n;
+}
+
 /* Note i is on ch and equals the hex; says nothing either way. */
 static bool note_is_quiet(int i, mg_ch_t ch, const char *h)
 {
@@ -174,7 +184,7 @@ static void write_hex(mg_proto_t *p, mg_ch_t ch, const char *h)
     mg_proto_write_at(p, ch, b, n, ch == MG_CH_CONTROL ? ++ctl_seq : 0);
 }
 
-/* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_host_command names by their
+/* The order mg_ble gives a client's writes: Data, and the Control commands mg_proto_at_write names by their
  * first two bytes, go in as they arrive (the BLE host task); any other Control write waits for the worker
  * (worker_run). */
 static struct {
@@ -190,7 +200,7 @@ static void ble_control_hex(mg_proto_t *p, const char *h)
     size_t n;
     hex(h, b, &n);
     uint32_t seq = ++ctl_seq;
-    if (mg_proto_host_command(b, n < 2 ? n : 2)) {
+    if (mg_proto_at_write(p, b, n < 2 ? n : 2)) {
         mg_proto_write_at(p, MG_CH_CONTROL, b, n, seq);
         return;
     }
@@ -4313,6 +4323,85 @@ static void test_cmdq_full_refusals(void)
         CHECK(!(notes[i].ch == MG_CH_CONTROL && notes[i].len >= 2 && notes[i].d[0] == mg_command_error &&
                 notes[i].d[1] == mg_command_start_mic));
     }
+    /* A stop_mic goes in as it's written (the BLE host task, mg_proto_at_write), so a full worker queue never loses
+     * it; a start_mic written before it that the worker hands over after it never runs, unanswered; one written
+     * after it does. */
+    write_hex(&p, MG_CH_CONTROL, "01");
+    CHECK(capturing);
+    worker_n = 0;
+    clear_notes();
+    ble_control_hex(&p, "01");   /* start_mic, waiting for the worker */
+    ble_control_hex(&p, "02");   /* stop_mic: in at once */
+    CHECK(!capturing && worker_n == 1);
+    worker_run(&p);
+    CHECK(!capturing && nnotes == 0);
+    ble_control_hex(&p, "01");
+    worker_run(&p);
+    CHECK(capturing);
+    write_hex(&p, MG_CH_CONTROL, "02");
+    CHECK(!capturing);
+    /* Unnumbered writes (mg_proto_write) too: a start_mic waiting behind replies never runs after the stop_mic. */
+    notify_fails = true;
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x0a", 1);
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x01", 1);
+    CHECK(p.cmdq.n == 1);
+    mg_proto_write(&p, MG_CH_CONTROL, (const uint8_t *)"\x02", 1);
+    notify_fails = false;
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0);
+    /* With the command queue full, a start_mic the worker hands over after its stop_mic takes no refusal's place
+     * and answers nothing (not even busy). */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    uint32_t r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");   /* no byte of room left: only refusal places */
+    }
+    worker_n = 0;
+    ble_control_hex(&p, "01");
+    ble_control_hex(&p, "02");
+    unsigned refusals = p.cmdq.refusals;
+    worker_run(&p);
+    CHECK(p.cmdq.refusals == refusals);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0 && !note_is_quiet(-1, MG_CH_CONTROL, "19 01 01 0400"));
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 01 01 0400"));
+    }
+    /* Nor does one refused for room before the stop_mic came: either order, no answer. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, m, sizeof(m), ++ctl_seq);
+    }
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 64 && p.cmdq.refused == r0; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    r0 = p.cmdq.refused;
+    write_hex(&p, MG_CH_CONTROL, "01");   /* start_mic: no room, a refusal waiting */
+    CHECK(p.cmdq.refused == r0 + 1);
+    write_hex(&p, MG_CH_CONTROL, "02");
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(!capturing && p.cmdq.n == 0);
+    for (int i = 0; i < nnotes; i++) {
+        CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 01 01 0400"));
+    }
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS queue full: a refused command's busy in its turn, repeated commands told apart, bounded\n");
@@ -6896,28 +6985,78 @@ static void test_ends_have_their_own_places(void)
     write_hex(&p, MG_CH_CONTROL, "3f ff");   /* past the refusals too: dropped */
     CHECK(p.cmdq.refusals == MG_CMDQ_REFUSALS);
     uint32_t refused = p.cmdq.refused;
-    for (int k = 0; k < MG_CMDQ_ENDS; k++) {
+    for (int k = 0; k < MG_CMDQ_ENDS_EACH + 2; k++) {
         write_hex(&p, MG_CH_CONTROL, "1e 11");      /* haptic_stop without its motor: ends nothing */
         write_hex(&p, MG_CH_CONTROL, "1e 11 01");   /* nor with a motor it hasn't: neither takes an end's place */
     }
-    CHECK(p.cmdq.ends == 0 && p.cmdq.refused == refused + 2 * MG_CMDQ_ENDS);
+    CHECK(ends_waiting(&p) == 0 && p.cmdq.refused == refused + 2 * (MG_CMDQ_ENDS_EACH + 2));
     refused = p.cmdq.refused;
     hap_last_n = 0;
     write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic_stop, motor 0 */
     write_hex(&p, MG_CH_CONTROL, "1d 03 01 aa bb cc dd ee ff 00 11 22 33 44 55 66 77 88 99");   /* stop_streaming drop */
-    CHECK(p.cmdq.refused == refused && p.cmdq.ends == 2 && hap_last_n == 0);
+    CHECK(p.cmdq.refused == refused && ends_waiting(&p) == 2 && hap_last_n == 0);
     notify_fails = false;
     clear_notes();
     for (int i = 0; i < 8; i++) {
         mg_proto_capture_pump(&p);
     }
-    CHECK(hap_last_n == 2 && hap_last[0] == mg_device_action_haptic_stop && p.cmdq.n == 0 && p.cmdq.ends == 0);
+    CHECK(hap_last_n == 2 && hap_last[0] == mg_device_action_haptic_stop && p.cmdq.n == 0 && ends_waiting(&p) == 0);
     bool answered = false;
     for (int i = 0; i < nnotes; i++) {
         answered |= note_is_quiet(i, MG_CH_CONTROL, "1d 03 01");
         CHECK(!note_is_quiet(i, MG_CH_CONTROL, "19 1e 01 0400") && !note_is_quiet(i, MG_CH_CONTROL, "19 1d 01 0400"));
     }
     CHECK(answered);
+    /* Each kind of end has its own places: haptic stops past theirs don't take the place a call's end needs, and
+     * the call ends in its turn. */
+    mg_proto_live_call_request(&p, true);
+    write_hex(&p, MG_CH_CONTROL, "85 01");
+    write_hex(&p, MG_CH_CONTROL, "85 02");   /* live */
+    CHECK(mg_proto_live_call_state(&p) == mg_live_call_state_live);
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    uint32_t r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+    }
+    for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    for (int k = 0; k < MG_CMDQ_ENDS_EACH + 2; k++) {
+        write_hex(&p, MG_CH_CONTROL, "1e 11 00");   /* haptic stops past their places: dropped (counted) */
+    }
+    write_hex(&p, MG_CH_CONTROL, "85 03");   /* the call ends */
+    CHECK(ends_waiting(&p) == MG_CMDQ_ENDS_EACH + 1 && mg_proto_live_call_state(&p) == mg_live_call_state_live);
+    notify_fails = false;
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    CHECK(p.cmdq.n == 0 && mg_proto_live_call_state(&p) == mg_live_call_state_ended);
+    /* A burst of one kind keeps the four places a full queue always had: keep, keep, drop each answered. */
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    r0 = p.cmdq.refused;
+    for (int k = 0; k < 8 && p.cmdq.refused == r0; k++) {
+        mg_proto_write_at(&p, MG_CH_CONTROL, big, sizeof(big), ++ctl_seq);
+    }
+    for (int k = 0; k < 64 && p.cmdq.refusals < MG_CMDQ_REFUSALS; k++) {
+        write_hex(&p, MG_CH_CONTROL, "3f ff");
+    }
+    r0 = p.cmdq.refused;
+    write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    CHECK(ends_waiting(&p) == 3 && p.cmdq.refused == r0);
+    notify_fails = false;
+    clear_notes();
+    for (int i = 0; i < 8; i++) {
+        mg_proto_capture_pump(&p);
+    }
+    int stops = 0;
+    for (int i = 0; i < nnotes; i++) {
+        stops += note_is_quiet(i, MG_CH_CONTROL, "1d 03 00") || note_is_quiet(i, MG_CH_CONTROL, "1d 03 01");
+    }
+    CHECK(stops == 3 && p.cmdq.n == 0);
     mg_proto_disconnect(&p);
     if (!failures) {
         printf("PASS ends past a full queue: places of their own, each run in its turn\n");
