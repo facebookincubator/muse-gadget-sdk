@@ -23,7 +23,9 @@
  * asks for, one in the access unit (every set read as tinyh264 reads it,
  * muse_vdec_sps_needs) or one it stored earlier (muse_vdec_memory). Which
  * one a picture names isn't resolved: the most demanding counts. What that
- * is beyond what the decoders hold now must fit in free PSRAM with the
+ * is beyond what the decoders hold now, and what storing the access unit's
+ * parameter sets adds (tinyh264 keeps up to 32 sequence and 256 picture
+ * parameter sets, about 60 KB a decoder), must fit in free PSRAM with the
  * reserve to spare, so the first keyframe admits the stream, and a set
  * asking for more is counted when it may be used, against what's free then,
  * whichever band it's in. A set that can't be read is never decoded: its
@@ -56,20 +58,21 @@ static inline muse_vadmit_t muse_video_admit(const uint8_t *au0, uint32_t len0, 
                                              size_t reserve, muse_vadmit_info_t *info)
 {
     muse_vdec_needs_t n[2];
-    muse_vdec_sps_t has[2] = { muse_vdec_sps_needs(au0, len0, &n[0]),
-                               au1 ? muse_vdec_sps_needs(au1, len1, &n[1]) : MUSE_VDEC_SPS_NONE };
+    muse_vdec_sps_t has[2] = { muse_vdec_sps_needs(au0, len0, &mem[0], &n[0]),
+                               au1 ? muse_vdec_sps_needs(au1, len1, &mem[1], &n[1]) : MUSE_VDEC_SPS_NONE };
     *info = (muse_vadmit_info_t){ 0, 0, 0 };
     if (has[0] == MUSE_VDEC_SPS_UNREAD || has[1] == MUSE_VDEC_SPS_UNREAD) {
         return MUSE_VADMIT_UNREAD;
     }
     for (int b = 0; b < 2; b++) {
-        size_t want = mem[b].most;
+        size_t want = mem[b].most, sets = 0;
         if (has[b] == MUSE_VDEC_SPS_READ) {
             info->refs = n[b].refs > info->refs ? n[b].refs : info->refs;
             want = n[b].bytes > want ? n[b].bytes : want;
+            sets = n[b].sets;
         }
-        info->need += want;
-        info->grow += want > mem[b].held ? want - mem[b].held : 0;
+        info->need += want + sets;
+        info->grow += (want > mem[b].held ? want - mem[b].held : 0) + sets;
     }
     if (has[0] == MUSE_VDEC_SPS_NONE && has[1] == MUSE_VDEC_SPS_NONE && !info->grow) {
         return MUSE_VADMIT_NONE;

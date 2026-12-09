@@ -28,7 +28,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_video_untrusted import band, idr, non_idr, pps, sps  # noqa: E402
+from test_video_untrusted import Bits, band, idr, nal, non_idr, pps, sps  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -40,6 +40,7 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "h264bsd_vui.h"
 #include "muse_video_admit.h"
 #include "muse_vstream.h"
 
@@ -90,8 +91,8 @@ int main(int argc, char **argv)
          * what FREE leaves past tinyh264's allocations, decoded when the check lets it through, the stream
          * ended at a refusal; checked only when it may make a decoder allocate (muse_vdec_may_realloc, each
          * band's own). A "take=N -" pair instead: something else takes N bytes of PSRAM from then on. Each
-         * access unit's verdict and the top band's decode result (9: not decoded), then the least PSRAM free
-         * once a decode was done. */
+         * access unit's verdict, the top band's decode result (9: not decoded) and the PSRAM free its check saw,
+         * then the least PSRAM free once a decode was done. */
         long long free0 = strtoll(argv[3], NULL, 10), low = free0;
         muse_vdec_t *d[2] = { muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])),
                               muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])) };
@@ -121,7 +122,7 @@ int main(int argc, char **argv)
                 if (a1) muse_vdec_decode(d[1], a1, l1, &pic);
                 if (free0 - (long long)(g_peak - base) < low) low = free0 - (long long)(g_peak - base);
             }
-            printf("%s %u %zu %d\n", names[v], info.refs, info.need, rc);
+            printf("%s %u %zu %d %lld\n", names[v], info.refs, info.need, rc, now);
             free(a0);
             free(a1);
             if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) break;
@@ -129,6 +130,10 @@ int main(int argc, char **argv)
         printf("low %lld\n", low);
         muse_vdec_close(d[0]);
         muse_vdec_close(d[1]);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "vui")) {
+        printf("%zu\n", sizeof(vuiParameters_t));   /* what a set's VUI takes */
         return 0;
     }
     if (argc == 6 && !strcmp(argv[1], "peak")) {
@@ -193,18 +198,25 @@ class VideoAdmit(unittest.TestCase):
         f.write_bytes(data)
         return str(f)
 
-    def stream(self, free, *aus):
-        """Access units of one 466 x 466 stream in turn ((top, bottom) pairs, one file: one band, or take(n):
-        something else takes n bytes of PSRAM), run as on the gadget with free bytes of PSRAM: each access unit's
-        verdict, and the least PSRAM free once a decode was done."""
+    def run_stream(self, free, *aus):
         args = []
         for a in aus:
             args += list(a) if isinstance(a, tuple) else [a, "-"]
         r = subprocess.run([str(self.exe), "admit", str(MAX_REFS), str(free), str(RESERVE), "466", "466", *args],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        lines = [line.split() for line in r.stdout.splitlines()]
-        return [(v, int(refs), int(need), int(rc)) for v, refs, need, rc in lines[:-1]], int(lines[-1][1])
+        return [line.split() for line in r.stdout.splitlines()]
+
+    def stream(self, free, *aus):
+        """Access units of one 466 x 466 stream in turn ((top, bottom) pairs, one file: one band, or take(n):
+        something else takes n bytes of PSRAM), run as on the gadget with free bytes of PSRAM: each access unit's
+        verdict, and the least PSRAM free once a decode was done."""
+        lines = self.run_stream(free, *aus)
+        return [(v, int(refs), int(need), int(rc)) for v, refs, need, rc, _ in lines[:-1]], int(lines[-1][1])
+
+    def free_seen(self, free, *aus):
+        """The PSRAM free each access unit's check saw (stream())."""
+        return [int(line[4]) for line in self.run_stream(free, *aus)[:-1]]
 
     @staticmethod
     def take(n):
@@ -277,8 +289,12 @@ class VideoAdmit(unittest.TestCase):
         two = self.file("two.264", sps(30, 30, 14, num_ref_frames=1) + sps(30, 30, 14, sps_id=1, num_ref_frames=MAX_REFS + 1))
         self.assertEqual(self.admit(1 << 30, two)[:2], ("refs", MAX_REFS + 1))
 
-    def test_access_units_without_a_set_change_nothing(self):
-        self.assertEqual(self.admit(1 << 30, self.file("slice.264", pps() + idr(225)))[0], "none")
+    def test_access_units_without_a_sequence_set_ask_for_no_pictures(self):
+        self.assertEqual(self.admit(1 << 30, self.file("slice.264", idr(225)))[0], "none")
+        # A picture parameter set alone asks for no pictures, but a decoder that hasn't stored its id stores it.
+        verdict, refs, need = self.admit(1 << 30, self.file("pps-slice.264", pps() + idr(225)))
+        self.assertEqual((verdict, refs), ("ok", 0))
+        self.assertLess(need, 1024)
         # One without a start code first, as a bottom band may come, is read too.
         self.assertEqual(self.admit(1 << 30, self.file("bare.264", sps(15, 15, num_ref_frames=2)[4:]))[:2], ("ok", 2))
 
@@ -379,6 +395,158 @@ class VideoAdmit(unittest.TestCase):
         need = self.admit(1 << 30, self.ui_stream(1))[2]
         self.assertEqual(self.keeps_the_reserve(need + RESERVE, *[self.ui_stream(1)] * 3), ["ok"] * 3)
         self.assertEqual(self.pictures(need + RESERVE, *[self.ui_stream(1)] * 3), [True] * 3)
+
+    @staticmethod
+    def poc1_sps(sps_id):
+        """A 466 x 466 one-reference sequence parameter set with picture order count type 1 and 255 offsets: the
+        most a stored set takes (its offsets are an array of their own)."""
+        b = Bits()
+        for v in (66, 0, 30):
+            b.u(8, v)
+        b.ue(sps_id)
+        b.ue(0)       # log2_max_frame_num_minus4
+        b.ue(1)       # pic_order_cnt_type
+        b.u(1, 1)     # delta_pic_order_always_zero_flag
+        b.ue(0)       # offset_for_non_ref_pic (se)
+        b.ue(0)       # offset_for_top_to_bottom_field (se)
+        b.ue(255)     # num_ref_frames_in_pic_order_cnt_cycle
+        for _ in range(255):
+            b.ue(0)
+        b.ue(1)       # num_ref_frames
+        b.u(1, 0)
+        b.ue(29)
+        b.ue(29)
+        b.u(1, 1)
+        b.u(1, 1)
+        b.u(1, 1)     # frame_cropping_flag
+        for v in (0, 0, 0, 7):
+            b.ue(v)
+        b.u(1, 0)     # vui_parameters_present_flag
+        return nal(0x67, b)
+
+    def test_stored_parameter_sets_are_counted(self):
+        # tinyh264 keeps up to 32 sequence and 256 picture parameter sets, each in a block of its own, a sequence
+        # set's 255 offsets in another. A one-reference stream admitted with only the reserve left past it, then
+        # 31 more sequence sets and 255 more picture sets (about 60 KB to store) took PSRAM 52 KB into the reserve,
+        # and the picture sets alone into it too. Counted, they're refused and the reserve stays.
+        first = self.ui_stream(1)
+        need = self.admit(1 << 30, first)[2]
+        seqs = b"".join(self.poc1_sps(i) for i in range(1, 32))
+        pics = b"".join(pps(pps_id=i) for i in range(1, 256))
+        both = self.file("all-sets.264", seqs + pics)
+        alone = self.file("pic-sets.264", pics)
+        self.assertEqual(self.keeps_the_reserve(need + RESERVE, first, both), ["ok", "memory"])
+        self.assertEqual(self.keeps_the_reserve(need + RESERVE, first, alone), ["ok", "memory"])
+        # With room for them they're taken, and the stream plays on.
+        verdicts, low = self.stream(need + RESERVE + 128 * 1024, first, both, first)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "ok", "ok"])
+        self.assertGreaterEqual(low, RESERVE)
+
+    def test_a_replaced_active_set_is_checked_at_the_next_slice(self):
+        # A one-reference stream's first picture, then its active sequence set replaced by one asking for four
+        # (it fits then), then something else takes PSRAM. tinyh264 marks the active sets replaced
+        # (activePpsId 257, as 256 for none): the next slice is checked against what's free then, as a new
+        # decoder's is, rather than reaching the decoder unchecked.
+        need = {k: self.admit(1 << 30, self.ui_stream(k))[2] for k in (1, 4)}
+        free = need[4] + RESERVE + 64 * 1024
+        first = self.file("p1.264", sps(30, 30, 14, num_ref_frames=1) + pps() + non_idr(900))
+        replaced = self.file("sps4-alone.264", sps(30, 30, 14, num_ref_frames=4))
+        slice_ = self.file("p-next.264", non_idr(900))
+        self.assertEqual(self.keeps_the_reserve(free, first, replaced, self.take(need[4] - need[1]), slice_),
+                         ["ok", "ok", "memory"])
+
+    @staticmethod
+    def sps_vui(sps_id=0):
+        """sps(30, 30, 14, sps_id) with VUI parameters (all their flags off): a block of its own, as the phones'
+        sets have (every stream in vectors/h264)."""
+        b = Bits()
+        for v in (66, 0, 30):
+            b.u(8, v)
+        for v in (sps_id, 0, 2, 1):   # id, log2_max_frame_num_minus4, pic_order_cnt_type, num_ref_frames
+            b.ue(v)
+        b.u(1, 0)
+        b.ue(29)
+        b.ue(29)
+        b.u(1, 1)
+        b.u(1, 1)
+        b.u(1, 1)     # frame_cropping_flag
+        for v in (0, 0, 0, 7):
+            b.ue(v)
+        b.u(1, 1)     # vui_parameters_present_flag
+        for _ in range(9):
+            b.u(1, 0)
+        return nal(0x67, b)
+
+    def near_the_reserve(self, *aus, above):
+        """The access units, something else taking PSRAM before the last until its check sees the reserve and
+        above more free; the verdicts and the least free, as stream()."""
+        free = self.admit(1 << 30, aus[0])[2] + RESERVE + 64 * 1024
+        seen = self.free_seen(free, *aus)[-1]
+        return self.stream(free, *aus[:-1], self.take(seen - RESERVE - above), aus[-1])
+
+    def keeps_the_reserve_near(self, *aus, above):
+        verdicts, low = self.near_the_reserve(*aus, above=above)
+        self.assertGreaterEqual(low, RESERVE, f"the decoders took the reserve: {verdicts}")
+        return [v[0] for v in verdicts]
+
+    def vui_bytes(self):
+        return int(subprocess.run([str(self.exe), "vui"], capture_output=True, text=True, check=True).stdout)
+
+    def test_a_steady_stream_resending_its_sets_keeps_playing(self):
+        # Each keyframe of a phone's stream re-sends its sets, VUI and all; tinyh264 parses each and lets the
+        # copy it replaces go (one set at a time: the decoder's slack). Nothing stays, so with little more than
+        # the reserve free (something else took the rest) the stream plays on.
+        key = self.file("vui-key.264", self.sps_vui() + pps() + idr(900))
+        verdicts, _ = self.near_the_reserve(key, key, above=200)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "ok"])
+        # So does an access unit of nothing but that set, sent eight times.
+        sets = self.file("vui-sets.264", self.sps_vui() * 8)
+        verdicts, _ = self.near_the_reserve(key, sets, above=200)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "ok"])
+        # And one replacing a stored set back and forth, with and without VUI, eight times: each replacement
+        # lets the one before go, so it holds one VUI at most (and the kept copy's, if a keyframe takes it).
+        stored = self.file("vui-1.264", self.sps_vui(1))
+        swaps = self.file("vui-swaps.264", (sps(30, 30, 14, sps_id=1) + self.sps_vui(1)) * 8)
+        verdicts, _ = self.near_the_reserve(key, stored, swaps, above=3 * self.vui_bytes())
+        self.assertEqual([v[0] for v in verdicts], ["ok", "ok", "ok"])
+
+    def test_a_set_gaining_vui_counts_its_kept_copy_too(self):
+        # A keyframe whose sequence set gains VUI stores it twice: the set, and the copy kept from that keyframe
+        # (h264bsdKeepParamSets) to put back after damage. With room for one VUI past the reserve but not two,
+        # it's refused and the reserve stays.
+        plain = self.file("plain-key.264", sps(30, 30, 14) + pps() + idr(900))
+        key = self.file("vui-key.264", self.sps_vui() + pps() + idr(900))
+        vui = self.vui_bytes()
+        verdicts, low = self.near_the_reserve(plain, key, above=vui * 3 // 2)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "memory"])
+        self.assertGreaterEqual(low, RESERVE)
+        # Likewise a set with VUI stored earlier that a later keyframe takes without sending it again: the kept
+        # copy takes its VUI then. With room for less than that, refused; a set without VUI the same way fits.
+        later = self.file("idr-pps1.264", idr(900, pps_id=1))
+        with_vui = self.file("vui-1-sets.264", self.sps_vui(1) + pps(pps_id=1, sps_id=1))
+        verdicts, low = self.near_the_reserve(plain, with_vui, later, above=vui * 3 // 4)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "ok", "memory"])
+        self.assertGreaterEqual(low, RESERVE)
+        without = self.file("plain-1-sets.264", sps(30, 30, 14, sps_id=1) + pps(pps_id=1, sps_id=1))
+        self.assertEqual(self.keeps_the_reserve_near(plain, without, later, above=vui * 3 // 4), ["ok", "ok", "none"])
+
+    def test_picture_sets_with_an_emulation_byte_past_their_id_are_counted(self):
+        # A picture parameter set is read from its first bytes for its id. One whose emulation prevention byte
+        # falls at the end of those bytes (00 00 03 there, its pair after) was counted as nothing, and 255 of
+        # them took PSRAM into the reserve; tinyh264, seeing all of it, stores it.
+        first = self.ui_stream(1)
+        need = self.admit(1 << 30, first)[2]
+        sets = b""
+        for i in range(1, 256):
+            p = pps(pps_id=i)
+            q = p + b"\xff" * (13 - len(p[1:])) + b"\x00\x00\x03\x00\x80"   # p[1:]: from the 3-byte start code
+            self.assertEqual(q[1:17][-3:], b"\x00\x00\x03")
+            sets += q
+        split = self.file("split-pps.264", sets)
+        self.assertEqual(self.keeps_the_reserve(need + RESERVE, first, split), ["ok", "memory"])
+        # Sent again once stored, they add nothing: their ids are read.
+        verdicts, _ = self.near_the_reserve(first, split, split, above=200)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "ok", "ok"])
 
     def test_a_decoder_without_memory_for_its_pictures_says_so(self):
         # A fragmented heap: the total fit, a picture's block doesn't.

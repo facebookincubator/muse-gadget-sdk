@@ -1214,9 +1214,15 @@ the design, the Wi-Fi protocol and the numbers.
   may then use asks for, one in the access unit (every set read as tinyh264
   reads it, trailing zero bytes dropped) or one it stored earlier
   (`muse_vdec_memory`); which one a picture names isn't resolved, so the most
-  demanding counts. What that is beyond what the decoders hold then must
-  fit, so the first keyframe admits the stream and a set asking for more is
-  counted when it may be used.
+  demanding counts. What that is beyond what the decoders hold then, and
+  what storing the access unit's parameter sets adds (a set with an id new to
+  the decoder, a sequence set's arrays: tinyh264 keeps up to 32 sequence and
+  256 picture sets, about 60 KB a decoder), must fit, so the first keyframe
+  admits the stream and a set asking for more is counted when it may be used.
+  Only what stays counts: a keyframe re-sending its own sets adds nothing,
+  and one set's parse or copy replacing another is within the decoder's
+  slack. A decoder whose active sets were replaced (tinyh264's ids 256 and
+  257) is checked at its next slice, as a new one is.
   Decoders that don't fit in free PSRAM with 512 KB to spare
   (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
   reordering), more than 4 reference frames, or a decoder that can't take its

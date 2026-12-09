@@ -98,28 +98,39 @@ muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h);
 bool muse_vdec_may_realloc(const muse_vdec_t *d, const uint8_t *buf, uint32_t len);
 /* Optional H.264 reference-frame limit; no effect on VP8. Set before decode. */
 void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs);
-/* What H.264 sequence parameter sets ask a decoder from muse_vdec_open for. */
-typedef struct {
-    unsigned refs;   /* num_ref_frames */
-    size_t bytes;    /* all the decoder allocates, itself included: max(refs, 1) + 1 pictures (no output reordering) */
-} muse_vdec_needs_t;
-typedef enum {
-    MUSE_VDEC_SPS_NONE,     /* no sequence parameter set in it */
-    MUSE_VDEC_SPS_READ,     /* *out: the most any of them asks for */
-    MUSE_VDEC_SPS_UNREAD,   /* one it couldn't read (too long, damaged, no memory): its cost is unknown */
-} muse_vdec_sps_t;
-/* The sequence parameter sets in an access unit (start codes, or one NAL
- * unit without one, as a bottom band may come), each read as tinyh264 reads
- * it, without touching au. */
-muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
 /* What an H.264 decoder holds and may come to hold, each counted as
- * muse_vdec_sps_needs counts a set. */
+ * muse_vdec_sps_needs counts a set, and the parameter set ids it stores. */
 typedef struct {
     size_t held;   /* its pictures and macroblock entries as allocated now (0 mid-activation: never more) */
-    size_t most;   /* the most any set it has stored and may still activate asks for */
+    size_t most;   /* the most any set it has stored and may still activate asks for, its kept copy's growth too */
     bool idle;     /* no parameter sets active: its next slice, IDR or not, may allocate (muse_vdec_may_realloc) */
+    uint32_t sps_ids;          /* the sequence parameter set ids it stores (tinyh264 keeps up to 32), a bit each */
+    uint32_t pps_ids[8];       /* the picture parameter set ids (up to 256), likewise */
+    uint16_t sps_arrays[32];   /* each stored sequence set's arrays (picture order count offsets, VUI), in bytes */
+    uint16_t kept_arrays;      /* the kept copy's (the active sets a keyframe made a picture with), likewise */
 } muse_vdec_mem_t;
 muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d);
+/* What an access unit's H.264 parameter sets ask of a decoder from muse_vdec_open. */
+typedef struct {
+    unsigned refs;   /* the most num_ref_frames of its sequence parameter sets (0: none) */
+    size_t bytes;    /* the most any of those asks the decoder to allocate, itself included: max(refs, 1) + 1
+                      * pictures (no output reordering); 0 for none */
+    size_t sets;     /* what storing its parameter sets adds to those the decoder stores: a set with a new id,
+                      * a sequence set's arrays beyond its id's, and the kept copy's growth if a keyframe makes it
+                      * active (each parse and copy replacing another one at a time: dec_bytes' slack) */
+} muse_vdec_needs_t;
+typedef enum {
+    MUSE_VDEC_SPS_NONE,     /* no parameter set in it */
+    MUSE_VDEC_SPS_READ,     /* *out: what they ask for */
+    MUSE_VDEC_SPS_UNREAD,   /* a sequence parameter set it couldn't read (too long, damaged, no memory): its cost is
+                             * unknown */
+} muse_vdec_sps_t;
+/* The parameter sets in an access unit (start codes, or one NAL unit without
+ * one, as a bottom band may come), each read as tinyh264 reads it, without
+ * touching au, against the ids a decoder stores (stored: muse_vdec_memory's;
+ * zeros for a new decoder). */
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, const muse_vdec_mem_t *stored,
+                                    muse_vdec_needs_t *out);
 void muse_vdec_close(muse_vdec_t *d);
 bool muse_vdec_has(uint8_t codec);
 /* Whether a w x h stream of codec has room to decode now (true on every board with PSRAM): a stream start
