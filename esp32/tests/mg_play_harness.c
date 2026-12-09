@@ -1317,6 +1317,51 @@ static void test_live_frames_past_the_credit(void)
 #endif
 }
 
+/* A live SBC call with no bitrate named: after small frames (16 B, bitpool 4) a valid larger one (200 B at
+ * bitpool 96, or the largest mono frame, 256 B at bitpool 124) must still fit once what's held has played: the
+ * credit at the stream's past rate peaked at 110 B (170 with the output empty) and the call went silent. With the
+ * ring empty the credit admits the largest frame, and it plays. */
+static void test_live_sbc_frame_growth(void)
+{
+    static uint8_t small[64], mid[256], big[320];
+    size_t fs = 0, fm = 0, fb = 0;
+    sbc_tone(16000, 4, small, sizeof(small), &fs, 0.008);
+    sbc_tone(16000, 96, mid, sizeof(mid), &fm, 0.008);
+    sbc_tone(16000, 124, big, sizeof(big), &fb, 0.008);
+    CHECK(fs == 16 && fm == 200 && fb == 256);
+    uint8_t out[MG_PLAY_MAX_POP];
+    static mg_play_t p;
+    mg_play_init(&p, 16384);
+    p.out_us = 30000;
+    mg_play_params_t pp = { .codec = mg_data_type_audio_sbc, .live_depth_ms = 70 };
+    CHECK(mg_play_check(&pp) == 0 && mg_play_start(&p, &pp));
+    p.keep_open = true;   /* a call's stream: open however long it runs empty */
+    for (int i = 0; i < 3; i++) {
+        CHECK(mg_play_write(&p, small, fs));
+    }
+    uint32_t most = 0;
+    for (int i = 0; i < 500; i++) {   /* 5 s: what's held plays, then the call waits for its next frame */
+        mg_play_pop(&p, out, sizeof(out), MG_PLAY_CHUNK_US);
+        mg_play_set_pending(&p, 0);
+        uint32_t c = mg_play_credit(&p, 15000);
+        most = c > most ? c : most;
+    }
+    bool empty = !p.len && p.state == MG_PLAY_PLAYING;
+    bool took_mid = mg_play_credit(&p, 15000) >= fm && mg_play_write(&p, mid, fm);
+    size_t played = mg_play_pop(&p, out, sizeof(out), MG_PLAY_CHUNK_US);
+    mg_play_set_pending(&p, 0);
+    while (p.len) {
+        mg_play_pop(&p, out, sizeof(out), MG_PLAY_CHUNK_US);
+        mg_play_set_pending(&p, 0);
+    }
+    bool took_big = mg_play_credit(&p, 15000) >= fb && mg_play_write(&p, big, fb);
+    printf("live SBC 16 B frames then 200 B and 256 B ones, no bitrate named: credit %u B with the ring empty; "
+           "200 B frame %s, 256 B frame %s\n", most, took_mid && played ? "played" : "stuck", took_big ? "taken" : "stuck");
+    CHECK(empty && most >= fb && took_mid && played == fm && took_big);
+    mg_play_stop(&p, false);
+    mg_play_release(&p);
+}
+
 /* The stream's clock follows the audio, whatever its frames' length: a reply in 20 ms Opus packets or 8 ms SBC
  * frames, played as the playback task plays it (a pop whenever it holds under 10 ms), that runs dry after
  * 1.2 s has its underrun at 1.2 s on the clock: after the reply's first second, so the next reply's start stays
@@ -1399,6 +1444,7 @@ int main(int argc, char **argv)
     test_live();
     test_live_feed();
     test_live_frames_past_the_credit();
+    test_live_sbc_frame_growth();
     test_clock_follows_audio();
 #if MG_WITH_LC3
     test_live_start_within_credit();

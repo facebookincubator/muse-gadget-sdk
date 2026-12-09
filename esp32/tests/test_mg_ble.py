@@ -529,6 +529,11 @@ class MgBleTest(unittest.TestCase):
                              "queue mount read error: the clips before it kept, none written over the unread rest",
                              "stop answers: two keeps while draining, two keeps at the end; keep then drop, two drops at once",
                              "credit overrun, every build: audio past the credit dropped whole and counted (received 1344); video past it dropped and counted, a keyframe asked for once",
+                             # A buffer_update never takes back what the last one allowed (frames in flight within it).
+                             "grant never shrinks: 2240 B granted before the first frame, then received 60 + available 2180; 2220 B sent within the first grant, 0 B dropped",
+                             "grant at 4 GiB: received 0xffffffc0 + available wraps; a 60 B frame within it taken",
+                             # A credit back at the same available bytes after what was sent played: the total moved, and is announced.
+                             "moved grant announced: available 256 B (the empty ring's floor), 240 B sent within it and played, available 256 B again; next tick raises the total",
                              "queue wipe: the log gone at once, the whole store erased sector by sector (blank ones skipped), no clips meanwhile; a power cut resumes from the mark; residue past an own clear wiped too",
                              # The clips go when the pairing changes hands.
                              "output proof, ownership change: the clips cleared; the next proven owner finds none, after a reboot too",

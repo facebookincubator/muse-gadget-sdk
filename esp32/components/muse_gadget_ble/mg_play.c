@@ -37,6 +37,9 @@ static void *big_alloc(size_t n)
 #define LC3_FRAME_US 10000
 #define LC3_MIN_BYTES 20
 #define LC3_MAX_BYTES 400
+/* The largest mono SBC frame: 16 blocks of 8 subbands at bitpool 124, the most libsbc takes there (sbc.c,
+ * check_frame): 4 + (32 + 16 x 124) / 8 bytes. */
+#define SBC_MAX_FRAME_BYTES 256
 /* Opus: CBR packets of start_streaming's frame size, each with its TOC (mg_opus.h): a TOC and some CELT. */
 #define OPUS_MIN_BYTES 2
 #define OPUS_MAX_BYTES 400
@@ -343,6 +346,19 @@ static uint64_t stream_bytes(const mg_play_t *p, uint64_t us)
     }
 }
 
+/* The largest frame the stream may send next: LC3's and Opus's are all start_streaming's size, SBC's vary. */
+static uint32_t largest_frame(const mg_play_t *p)
+{
+    switch (p->params.codec) {
+    case mg_data_type_audio_sbc:
+        return SBC_MAX_FRAME_BYTES;
+    case mg_data_type_audio_pcm:
+        return 2;
+    default:
+        return p->params.frame_bytes;
+    }
+}
+
 uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us)
 {
     uint32_t room = mg_play_available(p);
@@ -354,15 +370,19 @@ uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us)
      * While an anchor holds the reply's start, no more than the depth itself (mgcommands.h). */
     flight_us = flight_us < MG_PLAY_LIVE_FLIGHT_MAX_US ? flight_us : MG_PLAY_LIVE_FLIGHT_MAX_US;
     uint64_t window = (uint64_t)p->live_us + (p->anchor_holding ? 0 : flight_us + p->live_allow_us);
-    if (queued >= window) {
-        return 0;
-    }
-    uint64_t bytes = stream_bytes(p, window - queued);
+    uint64_t bytes = queued < window ? stream_bytes(p, window - queued) : 0;
     if ((p->params.codec == mg_data_type_audio_lc3 || p->params.codec == mg_data_type_audio_opus) &&
         p->params.frame_bytes) {
         bytes -= bytes % p->params.frame_bytes;   /* whole frames */
     } else if (p->params.codec == mg_data_type_audio_pcm) {
         bytes &= ~(uint64_t)1;
+    }
+    /* With the ring empty, room for the largest frame the stream may send next: the client writes whole frames
+     * (mgcommands.h), and a credit at the stream's past rate (SBC without a bitrate) can stay under a larger
+     * frame for good. At most that many bytes past the depth (more ms of small frames: the client's live pacing
+     * still bounds what it sends). */
+    if (!p->len && bytes < largest_frame(p)) {
+        bytes = largest_frame(p);
     }
     return bytes < room ? (uint32_t)bytes : room;
 }

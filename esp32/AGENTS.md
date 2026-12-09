@@ -2042,7 +2042,15 @@ its constants.
   (`mg_play_t.live_allow_us`: 0, +20 ms per underrun to 40 ms, -5 ms per
   5 s of audio played clean; kept across streams, reset at connect; logged
   `live depth: in-flight allowance 20 ms (underrun)`). Writes already past
-  it are kept, not credited again until the depth falls. A live stream
+  it are kept, not credited again until the depth falls. With the ring empty
+  the credit admits at least the largest frame the stream may send (256 B for
+  SBC: a credit at a no-bitrate stream's past rate stayed under a larger valid
+  frame and a call went silent), and a buffer_update never lowers received +
+  available below the last one's within a stream (`play_credit` in
+  `mg_proto.c`): bytes the client sent within a grant are never dropped as
+  past a later, smaller one, and the cadence announces a moved total even
+  when available is unchanged (the floor again after a frame played). A
+  live stream
   starts at its threshold, or once the credit can't admit another frame of
   the stream's size with nothing in flight, or once the client has sent
   nothing for 100 ms while it holds audio (a frame larger than the credit, a

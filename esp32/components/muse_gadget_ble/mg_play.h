@@ -353,7 +353,8 @@ uint32_t mg_play_available(const mg_play_t *p);
  * (LC3: frame bytes per 10 ms; PCM: 2 bytes a sample; SBC and Opus: the
  * larger of the bitrate given and what its writes brought, an Opus packet
  * lasting what its TOC says; before either, 20 ms an Opus packet, else the
- * maximum bitrate), rounded down once,
+ * maximum bitrate), rounded down once, and with the ring empty at least the
+ * largest frame the stream may send (256 B for SBC),
  * in whole LC3 or Opus frames or PCM samples, within the ring's room; 0 when that comes to
  * nothing. Writes already past it are kept, not dropped: they just aren't
  * credited again until the depth falls.
