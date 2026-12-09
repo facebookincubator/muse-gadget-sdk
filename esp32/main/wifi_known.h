@@ -62,6 +62,8 @@ void wifi_known_init(void);
 // Reads the list. Returns the count (0 if nothing is saved).
 int wifi_known_load(wifi_known_list_t *list);
 
+#define WIFI_KNOWN_HIDDEN_UNKNOWN (-2)
+
 // Puts a network first, adding it or moving it up, and drops the oldest
 // beyond WIFI_KNOWN_MAX. hidden: 1 or 0 sets the flag (and so whether it's
 // hidden is known), -1 keeps the saved one (0 for a new network),
@@ -71,7 +73,6 @@ int wifi_known_load(wifi_known_list_t *list);
 // Refused when the password doesn't fit the kind. A trial
 // (wifi_known_trial_begin()) stays: a person's edit ends it
 // (app_wifi_set_credentials()), a setup's own save doesn't.
-#define WIFI_KNOWN_HIDDEN_UNKNOWN (-2)
 bool wifi_known_remember(const char *ssid, const char *password, wifi_known_auth_t auth, int hidden);
 
 // Forgets one network. If it was first, the next one takes its place.

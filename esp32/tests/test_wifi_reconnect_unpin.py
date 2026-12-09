@@ -79,7 +79,6 @@ typedef struct {
 } wifi_sta_config_t;
 typedef union { wifi_sta_config_t sta; } wifi_config_t;
 typedef struct { uint8_t reason; int8_t rssi; } wifi_event_sta_disconnected_t;
-typedef struct { uint8_t authmode; } wifi_event_sta_connected_t;
 typedef struct { struct { uint32_t addr; } ip; } esp_ip_info_t;
 typedef struct { esp_ip_info_t ip_info; } ip_event_got_ip_t;
 #define IPSTR "%u"

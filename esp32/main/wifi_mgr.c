@@ -81,6 +81,7 @@ static _Atomic int64_t s_got_ip_us;   // when the connection in use got its addr
 // time connected since another network was (wifi_mgr_link_stats()).
 static portMUX_TYPE s_link_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_link_ssid[SSID_MAX + 1];
+static uint32_t s_link_epoch;      // counts the times another network took over
 static uint32_t s_link_count;
 static int64_t s_link_closed_us;   // time connected over its connections that ended
 static bool s_link_up;             // one is in use
@@ -197,11 +198,13 @@ static uint8_t s_named_bssids[SCAN_MAX_RECORDS][6];
 static int s_named_count;
 // Every network a scan heard since boot, summed up as a scan sums its access
 // points up and only ever raised (auth_rank()): what a picker's scan or a
-// join's own scan saw (wifi_mgr_heard_network_auth()). The oldest goes when
-// it's full. Under s_bssid_lock.
-#define HEARD_MAX 32
-static struct { char ssid[SSID_MAX + 1]; uint8_t auth_mode; } s_heard[HEARD_MAX];
-static int s_heard_count, s_heard_next;
+// join's own scan saw (wifi_mgr_heard_network_auth()). Room for more than one
+// scan's worth; when it's full, the one heard least recently goes. Under
+// s_bssid_lock.
+#define HEARD_MAX (SCAN_MAX_RECORDS + 24)
+static struct { char ssid[SSID_MAX + 1]; uint8_t auth_mode; uint32_t heard; } s_heard[HEARD_MAX];
+static int s_heard_count;
+static uint32_t s_heard_seq;
 
 // The access point just joined goes into the cache too (the one actually
 // associated with, replacing a scan's strongest for that SSID), so a rejoin
@@ -289,6 +292,7 @@ static void note_link_up(void) {
     portENTER_CRITICAL(&s_link_lock);
     if (strcmp(ssid, s_link_ssid) != 0) {
         memcpy(s_link_ssid, ssid, sizeof(s_link_ssid));
+        s_link_epoch++;
         s_link_count = 0;
         s_link_closed_us = 0;
     } else if (s_link_up) {
@@ -820,14 +824,16 @@ int64_t wifi_mgr_connected_at_us(void) {
     return wifi_mgr_is_connected() ? atomic_load(&s_got_ip_us) : 0;
 }
 
-bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_us) {
+bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_us, uint32_t *epoch) {
     *links = 0;
     *connected_us = 0;
+    *epoch = 0;
     if (!ssid || !*ssid) return false;
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_link_lock);
     bool latest = s_link_count && strcmp(ssid, s_link_ssid) == 0;
     if (latest) {
+        *epoch = s_link_epoch;
         *links = s_link_count;
         *connected_us = s_link_closed_us + (s_link_up ? now - s_link_open_us : 0);
     }
@@ -873,19 +879,20 @@ esp_netif_t *wifi_mgr_get_netif(void) {
 // A network a scan summed up, into what scans have heard (s_heard).
 static void note_heard(const wifi_scan_entry_t *e) {
     portENTER_CRITICAL(&s_bssid_lock);
-    int at = -1;
+    int at = -1, oldest = 0;
     for (int i = 0; i < s_heard_count && at < 0; i++) {
         if (strcmp(s_heard[i].ssid, e->ssid) == 0) at = i;
+        if (s_heard[i].heard < s_heard[oldest].heard) oldest = i;
     }
     if (at < 0) {
-        at = s_heard_count < HEARD_MAX ? s_heard_count++ : s_heard_next;
-        s_heard_next = (at + 1) % HEARD_MAX;
+        at = s_heard_count < HEARD_MAX ? s_heard_count++ : oldest;
         memcpy(s_heard[at].ssid, e->ssid, sizeof(s_heard[at].ssid));
         s_heard[at].ssid[SSID_MAX] = '\0';
         s_heard[at].auth_mode = e->auth_mode;
     } else if (auth_rank(e->auth_mode) > auth_rank(s_heard[at].auth_mode)) {
         s_heard[at].auth_mode = e->auth_mode;
     }
+    s_heard[at].heard = ++s_heard_seq;
     portEXIT_CRITICAL(&s_bssid_lock);
 }
 
@@ -942,6 +949,13 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
         xSemaphoreGive(s_scan_mutex);
         return -1;
     }
+    // The access points broadcasting a name are this scan's alone, none if it
+    // heard none: a scan naming no network is the only one that tells.
+    if (!target_ssid) {
+        portENTER_CRITICAL(&s_bssid_lock);
+        s_named_count = 0;
+        portEXIT_CRITICAL(&s_bssid_lock);
+    }
 
     uint16_t total = 0;
     esp_wifi_scan_get_ap_num(&total);
@@ -960,11 +974,8 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
     }
     esp_wifi_scan_get_ap_records(&want, recs);
 
-    // The access points broadcasting a name, as only a scan naming no network
-    // tells.
     if (!target_ssid) {
         portENTER_CRITICAL(&s_bssid_lock);
-        s_named_count = 0;
         for (int i = 0; i < want; i++) {
             if (recs[i].ssid[0]) memcpy(s_named_bssids[s_named_count++], recs[i].bssid, 6);
         }
@@ -1118,7 +1129,8 @@ wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) {
         if (strcmp(s_heard[i].ssid, ssid) == 0) auth = s_heard[i].auth_mode;
     }
     portEXIT_CRITICAL(&s_bssid_lock);
-    return heard_kind(auth, -1);
+    // Gone from it (more networks heard since): the cached scan list's word.
+    return heard_kind(auth >= 0 ? auth : cached_scan_auth(ssid), -1);
 }
 
 int wifi_mgr_get_cached_scan(wifi_scan_entry_t *out, int max_entries) {

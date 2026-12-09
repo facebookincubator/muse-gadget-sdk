@@ -641,17 +641,17 @@ static int find_saved_network(const wifi_known_list_t *list, const char *ssid) {
     return -1;
 }
 
-// A network joined with a password at an access point that speaks WPA3
-// alone is WPA3 (SAE) from then on, so no WPA2 lookalike gets its handshake:
-// saved so, and the connection in use held to it for its reconnects too.
-// Unless a scan (a picker's, a join's own) heard an access point of that
-// name taking WPA2 (a network with both kinds).
+// The kind a network just joined is saved as, raising the connection in use
+// with it: one joined with a password at an access point that speaks WPA3
+// alone, which the scans (a picker's, the join's own) heard asking for a
+// password only that way, is WPA3 (SAE) from then on, so no WPA2 lookalike
+// gets its handshake. Saved so only once the connection in use is held to
+// WPA3 for its reconnects too; heard any other way, or not at all (a network
+// with both kinds, or no word of it), it stays as it was.
 static wifi_known_auth_t joined_kind(const char *ssid, wifi_known_auth_t kind) {
     if (kind != WIFI_KNOWN_AUTH_PSK || !wifi_mgr_connected_wpa3_only()) return kind;
-    wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid);
-    if (heard == WIFI_KNOWN_AUTH_PSK || heard == WIFI_KNOWN_AUTH_UNSUPPORTED) return kind;
-    (void)wifi_mgr_require_wpa3();
-    return WIFI_KNOWN_AUTH_SAE;
+    if (wifi_mgr_heard_network_auth(ssid) != WIFI_KNOWN_AUTH_SAE) return kind;
+    return wifi_mgr_require_wpa3() ? WIFI_KNOWN_AUTH_SAE : kind;
 }
 
 // Joins saved network k. The one joined goes first in the list, so it's tried
@@ -4696,13 +4696,17 @@ static void link_keep_wifi(void) {
 // start over when another network is joined in between.
 static char s_trial_for[WIFI_KNOWN_SSID_MAX + 1];
 static int64_t s_trial_on_us;
-static uint32_t s_trial_links;
+static uint32_t s_trial_links, s_trial_epoch;
 static int64_t s_trial_link_on_us;
+// A revert that didn't hold is tried again from here, not at every tick.
+#define WIFI_TRIAL_RETRY_US (60LL * 1000 * 1000)
+static int64_t s_trial_retry_us;
 
 static void wifi_trial_clock_reset(void) {
     s_trial_for[0] = '\0';
     s_trial_on_us = s_trial_link_on_us = 0;
-    s_trial_links = 0;
+    s_trial_links = s_trial_epoch = 0;
+    s_trial_retry_us = 0;
 }
 
 // A trial begins (save_setup_wifi()): its network's connections and time are
@@ -4710,7 +4714,7 @@ static void wifi_trial_clock_reset(void) {
 static void wifi_trial_clock_start(const char *ssid) {
     wifi_trial_clock_reset();
     snprintf(s_trial_for, sizeof(s_trial_for), "%s", ssid);
-    (void)wifi_mgr_link_stats(ssid, &s_trial_links, &s_trial_link_on_us);
+    (void)wifi_mgr_link_stats(ssid, &s_trial_links, &s_trial_link_on_us, &s_trial_epoch);
 }
 
 // A network a setup committed without hearing from Muse over it is kept once
@@ -4754,15 +4758,17 @@ static void wifi_trial_tick(void) {
     bool on_trial_network = wifi_mgr_connected_ssid(on, sizeof(on)) && strcmp(on, trial) == 0;
     // When it joined (0: the link dropped since): a connection's own answer.
     int64_t joined = on_trial_network ? wifi_mgr_connected_at_us() : 0;
-    // Its connections and time since the last tick (all of them since the
-    // count started over, if another network was joined in between).
-    uint32_t links;
+    // Its connections and time since the last tick: all of them since the
+    // count started over, if another network took over in between.
+    uint32_t links, epoch;
     int64_t link_on_us;
-    (void)wifi_mgr_link_stats(trial, &links, &link_on_us);
-    uint32_t added = links >= s_trial_links ? links - s_trial_links : links;
-    s_trial_on_us += link_on_us >= s_trial_link_on_us ? link_on_us - s_trial_link_on_us : link_on_us;
+    (void)wifi_mgr_link_stats(trial, &links, &link_on_us, &epoch);
+    bool same = epoch == s_trial_epoch;
+    uint32_t added = same && links >= s_trial_links ? links - s_trial_links : links;
+    s_trial_on_us += same && link_on_us >= s_trial_link_on_us ? link_on_us - s_trial_link_on_us : link_on_us;
     s_trial_links = links;
     s_trial_link_on_us = link_on_us;
+    s_trial_epoch = epoch;
     const char *revert = NULL;   // why the networks from before come back
     if (wifi_known_trial_revert_owed()) {
         revert = "the re-setup that saved it was cut short";
@@ -4775,16 +4781,21 @@ static void wifi_trial_tick(void) {
     } else if (s_trial_on_us >= WIFI_TRIAL_US) {
         revert = "Muse didn't answer over it";
     }
+    if (revert && esp_timer_get_time() < s_trial_retry_us) revert = NULL;   // one that didn't hold: later
     if (revert && wifi_known_trial_revert()) {
         ESP_LOGW(TAG, "Wi-Fi %s on trial: %s; back to the networks saved before", trial, revert);
-        if (on_trial_network) {
+        s_trial_retry_us = 0;
+        // Off it as well as on it: off, the driver's own reconnect may still
+        // be after it. On another network, that one stays.
+        if (on_trial_network || !wifi_mgr_is_connected()) {
             wifi_mgr_disconnect();
             atomic_store(&s_link_wifi_left, true);   // Link's heartbeat rejoins (Muse's keeper does by itself)
         }
-    } else if (revert && !wifi_known_trial_revert_owed()) {
+    } else if (revert) {
         // Decided: owed from here, until it holds (nothing keeps the network,
         // and a half-done one is finished, not taken for a forget).
-        (void)wifi_known_trial_owe_revert();
+        s_trial_retry_us = esp_timer_get_time() + WIFI_TRIAL_RETRY_US;
+        if (!wifi_known_trial_revert_owed()) (void)wifi_known_trial_owe_revert();
     }
     operation_gate_give();
 }
@@ -4796,15 +4807,16 @@ static void wifi_trial_tick(void) {
 // they come back from there; a revert that doesn't hold stays owed, for the
 // heartbeat (wifi_trial_tick()).
 static void put_back_cut_resetup_wifi(bool cut_short) {
-    char trial[WIFI_KNOWN_SSID_MAX + 1];
-    if (!cut_short || !wifi_known_trial_ssid(trial, sizeof(trial))) return;
-    // Owed until it's done: Muse answering over that network later doesn't
-    // keep it.
-    if (!wifi_known_trial_owe_revert()) ESP_LOGW(TAG, "couldn't store the Wi-Fi revert a cut-short re-setup owes");
-    if (wifi_known_trial_revert()) {
-        ESP_LOGI(TAG, "re-setup cut short: Wi-Fi %s goes, back to the networks saved before", trial);
+    if (!cut_short) return;
+    // Owed first, before anything of the trial is read (one whose name can't
+    // be read now is a trial all the same), and until it's done: Muse
+    // answering over that network later doesn't keep it. No trial: nothing.
+    (void)wifi_known_trial_owe_revert();
+    if (wifi_known_trial_revert()) return;   // put back, or no trial to
+    if (wifi_known_trial_revert_owed()) {
+        ESP_LOGW(TAG, "re-setup cut short: couldn't put the Wi-Fi networks back yet (owed)");
     } else {
-        ESP_LOGW(TAG, "re-setup cut short: couldn't put the Wi-Fi networks back yet");
+        ESP_LOGE(TAG, "re-setup cut short: the Wi-Fi networks neither put back nor owed");
     }
 }
 #endif

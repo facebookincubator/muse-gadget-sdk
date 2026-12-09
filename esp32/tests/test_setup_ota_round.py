@@ -242,7 +242,8 @@ static bool g_wpa3_only;
 static wifi_known_auth_t g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
 static bool wifi_mgr_connected_wpa3_only(void) { return g_wpa3_only; }
 static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) { (void)ssid; return g_listed; }
-static bool wifi_mgr_require_wpa3(void) { ev("require_wpa3"); return true; }
+static bool g_require_fails;
+static bool wifi_mgr_require_wpa3(void) { ev("require_wpa3"); return !g_require_fails; }
 /* A revert a re-setup a power cut stopped owes (wifi_known_trial_revert_owed), and
  * whether it holds. */
 static bool g_revert_owed, g_revert_fails;

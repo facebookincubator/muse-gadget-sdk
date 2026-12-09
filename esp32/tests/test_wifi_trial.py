@@ -94,7 +94,7 @@ static atomic_bool s_link_wifi_left;
 /* wifi_mgr's count of the network last connected to: its connections and the
  * time connected over those that ended, and when the one in use began. */
 static char g_link_ssid[33];
-static uint32_t g_links;
+static uint32_t g_links, g_link_epoch;
 static int64_t g_link_closed_us, g_link_open_us;
 static int g_joins;                /* joins of the network on trial, as stored */
 static bool g_owed;                /* a revert owed (a re-setup cut short) */
@@ -138,8 +138,9 @@ static int64_t wifi_mgr_connected_at_us(void) {
     return g_on[0] ? g_joined_us : 0;
 }
 static int64_t esp_timer_get_time(void) { return g_now_us; }
-static bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *on_us) {
+static bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *on_us, uint32_t *epoch) {
     bool latest = g_links && !strcmp(ssid, g_link_ssid);
+    *epoch = latest ? g_link_epoch : 0;
     *links = latest ? g_links : 0;
     *on_us = latest ? g_link_closed_us + (g_link_open_us ? esp_timer_get_time() - g_link_open_us : 0) : 0;
     return latest;
@@ -148,6 +149,7 @@ static int64_t vm_api_last_answer_us(void) { return g_answer_us; }
 static bool noise_ctrl_is_connected(void) { return g_session; }
 static bool config_setup_complete(void) { return g_set_up; }
 static void wifi_mgr_disconnect(void) { ev("disconnect"); g_on[0] = '\0'; }
+static __attribute__((unused)) bool wifi_mgr_is_connected(void) { return g_on[0] != '\0'; }
 
 @DEFINE@
 @FUNCTION@
@@ -175,6 +177,7 @@ static void reset(void) {
     g_joined_us = 100 * SEC;
     g_now_us = 101 * SEC;
     snprintf(g_link_ssid, sizeof(g_link_ssid), "%s", g_trial);
+    g_link_epoch++;
     g_links = 1;
     g_link_closed_us = 0;
     g_link_open_us = 100 * SEC;
@@ -199,6 +202,7 @@ static void join_net(const char *name, int at, int between) {
     drop(at);
     if (strcmp(name, g_link_ssid)) {
         snprintf(g_link_ssid, sizeof(g_link_ssid), "%s", name);
+        g_link_epoch++;
         g_links = 0;
         g_link_closed_us = 0;
     }
@@ -302,7 +306,14 @@ int main(void) {
     g_set_up = false;
     drop(100);
     tick();
-    EXPECT(has("revert") && !has("disconnect"), "no setup: reverted");
+    EXPECT(has("revert") && has("disconnect") && atomic_load(&s_link_wifi_left),
+           "no setup, off Wi-Fi: reverted, and the driver's own reconnect to it stopped");
+    // On another network, that one stays.
+    reset();
+    g_set_up = false;
+    join_net("Home", 100, 0);
+    tick();
+    EXPECT(has("revert") && !has("disconnect"), "no setup, on another network: reverted, that one kept");
     reset();
     g_set_up = false;
     g_answer_us = 101 * SEC;
@@ -381,6 +392,15 @@ int main(void) {
     g_now_us = 115 * SEC;
     tick();                                    // joins 2-6, none seen by a tick
     EXPECT(has("revert") && g_joins == 6, "six joins, none at a tick: reverted");
+    // Another network and back between two ticks: the count that started
+    // over says as much as before, but this join still counts.
+    reset();
+    tick();                                    // join 1
+    join_net("Home", 110, 0);
+    rejoin(112, 0);                            // 1 connection again, a new count
+    g_now_us = 115 * SEC;
+    tick();
+    EXPECT(g_joins == 2, "away and back between ticks: counted");
     // A network joined in between starts wifi_mgr's count over: the trial's
     // joins go on from where they were.
     reset();
@@ -436,9 +456,14 @@ int main(void) {
     g_now_us = 102 * SEC;
     g_answer_us = 102 * SEC;
     tick();
-    EXPECT(has("revert") && !has("keep") && g_trial[0], "Muse answering doesn't keep it");
+    EXPECT(!has("keep") && g_trial[0], "Muse answering doesn't keep it");
+    g_n = 0;
+    g_now_us = 162 * SEC;
+    tick();
+    EXPECT(has("revert") && !has("keep") && g_trial[0], "a minute on: tried again");
     g_n = 0;
     g_revert_ok = true;
+    g_now_us = 223 * SEC;
     tick();
     EXPECT(has("revert") && !g_trial[0], "tried again: reverted");
 
@@ -460,9 +485,14 @@ int main(void) {
     g_answer_us = 230 * SEC;                   // Muse answering now keeps nothing: it's owed
     g_now_us = 231 * SEC;
     tick();
-    EXPECT(has("revert") && !has("keep") && g_trial[0], "owed: Muse answering doesn't keep it");
+    EXPECT(!has("revert") && !has("keep") && g_trial[0], "owed, the next tick: neither kept nor tried yet");
+    g_n = 0;
+    g_now_us = 281 * SEC;                      // a minute after the one that didn't hold
+    tick();
+    EXPECT(has("revert") && !has("keep") && g_trial[0], "a minute on: tried again, not kept");
     g_n = 0;
     g_revert_ok = true;
+    g_now_us = 342 * SEC;
     tick();
     EXPECT(has("revert") && has("disconnect") && !g_trial[0], "tried again: reverted");
     // A half-done revert (a save stopped partway) can take the network out
@@ -489,24 +519,28 @@ CUT_RESETUP = r'''
 
 #define ESP_LOGI(tag, ...) ((void)(tag), (void)sizeof(printf(__VA_ARGS__)))
 #define ESP_LOGW ESP_LOGI
+#define ESP_LOGE ESP_LOGI
 static const char *TAG = "test";
-static char g_trial[33];
+/* A trial running (g_running): a revert puts the networks back unless it
+ * fails or its name can't be read; none running, there's nothing to do. */
 static int g_reverts;
-static bool g_revert_ok = true;
+static bool g_revert_ok = true, g_owed, g_running, g_name_unread;
+bool wifi_known_trial_owe_revert(void) { if (g_running) g_owed = true; return g_running; }
+bool wifi_known_trial_revert_owed(void) { return g_running && g_owed; }
 bool wifi_known_trial_ssid(char *ssid, size_t cap) {
-    if (!g_trial[0]) return false;
-    snprintf(ssid, cap, "%s", g_trial);
+    if (!g_running || g_name_unread) return false;
+    snprintf(ssid, cap, "Cafe");
     return true;
 }
-static bool g_owed;
-bool wifi_known_trial_owe_revert(void) { if (g_trial[0]) g_owed = true; return g_trial[0]; }
 bool wifi_known_trial_revert(void) {
+    if (!g_running) return true;
     g_reverts++;
-    if (g_revert_ok) {
-        g_trial[0] = '\0';
+    if (g_revert_ok && !g_name_unread) {
+        g_running = false;
         g_owed = false;
+        return true;
     }
-    return g_revert_ok;
+    return false;
 }
 
 @FUNCTION@
@@ -516,24 +550,31 @@ bool wifi_known_trial_revert(void) {
 int main(void) {
     // Boot put back the old setup of a re-provisioning a power cut stopped:
     // the network it began a trial for goes too.
-    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    g_running = true;
     put_back_cut_resetup_wifi(true);
-    EXPECT(g_reverts == 1 && !g_trial[0], "cut short: back to the networks from before");
+    EXPECT(g_reverts == 1 && !g_running, "cut short: back to the networks from before");
     // No re-provisioning put back: a trial (an earlier setup's) runs on.
-    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    g_running = true;
     g_reverts = 0;
     put_back_cut_resetup_wifi(false);
-    EXPECT(g_reverts == 0 && g_trial[0], "nothing cut short: the trial stays");
+    EXPECT(g_reverts == 0 && g_running && !g_owed, "nothing cut short: the trial stays");
     // No trial: nothing to put back.
-    g_trial[0] = '\0';
+    g_running = false;
+    g_reverts = 0;
     put_back_cut_resetup_wifi(true);
-    EXPECT(g_reverts == 0, "no trial: nothing");
+    EXPECT(g_reverts == 0 && !g_owed, "no trial: nothing");
     // A revert that doesn't hold stays owed, for the heartbeat: nothing keeps
     // the network meanwhile.
-    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    g_running = true;
     g_revert_ok = false;
     put_back_cut_resetup_wifi(true);
-    EXPECT(g_reverts == 1 && g_trial[0] && g_owed, "revert failed: still on trial, the revert owed");
+    EXPECT(g_reverts == 1 && g_running && g_owed, "revert failed: still on trial, the revert owed");
+    // A trial whose name can't be read now is owed all the same.
+    g_owed = false;
+    g_revert_ok = true;
+    g_name_unread = true;
+    put_back_cut_resetup_wifi(true);
+    EXPECT(g_running && g_owed, "name unread: owed");
     puts("PASS cut resetup");
     return 0;
 }

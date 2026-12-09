@@ -87,6 +87,7 @@ static void reset(void) {
     g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
     g_revert_owed = false;
     g_revert_fails = false;
+    g_require_fails = false;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -544,24 +545,31 @@ static int wpa3(void) {
     g_listed = WIFI_KNOWN_AUTH_PSK;
     provision("pw", NULL, NULL);
     EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_PSK, "listed WPA2: WPA2 or better");
-    // Joined at an access point that speaks WPA3 alone: saved as WPA3, the
-    // app's psk included (WPA2 or better), unless one taking WPA2 was heard.
-    const wifi_known_auth_t sent[] = { WIFI_KNOWN_AUTH_UNKNOWN, WIFI_KNOWN_AUTH_PSK };
+    // The app's psk (WPA2 or better) joined at an access point that speaks
+    // WPA3 alone, heard asking for a password only that way: saved as WPA3,
+    // the connection held to it. Not where one taking WPA2 was heard, nor with
+    // no word of how it's heard, nor if the connection can't be held to WPA3.
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_SAE;
+    g_wpa3_only = true;
+    provision_as("pw", WIFI_KNOWN_AUTH_PSK, NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_SAE && has("require_wpa3"),
+           "a WPA3 join: WPA3, and the connection held to it");
+    const wifi_known_auth_t heard[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_UNKNOWN };
     for (int i = 0; i < 2; i++) {
         reset();
-        g_network_auth = WIFI_KNOWN_AUTH_UNKNOWN;   // not heard (yet)
+        g_listed = heard[i];
         g_wpa3_only = true;
-        provision_as("pw", sent[i], NULL, NULL);
-        EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_SAE && has("require_wpa3"),
-               "a WPA3 join: WPA3, and the connection held to it");
-        reset();
-        g_network_auth = WIFI_KNOWN_AUTH_UNKNOWN;
-        g_wpa3_only = true;
-        g_listed = WIFI_KNOWN_AUTH_PSK;
-        provision_as("pw", sent[i], NULL, NULL);
+        provision_as("pw", WIFI_KNOWN_AUTH_PSK, NULL, NULL);
         EXPECT(g_saved_kind == WIFI_KNOWN_AUTH_PSK && !has("require_wpa3"),
-               "a WPA3 join where WPA2 was heard: WPA2 or better");
+               "a WPA3 join where WPA2 was heard, or with no word: WPA2 or better");
     }
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_SAE;
+    g_wpa3_only = true;
+    g_require_fails = true;
+    provision_as("pw", WIFI_KNOWN_AUTH_PSK, NULL, NULL);
+    EXPECT(g_saved_kind == WIFI_KNOWN_AUTH_PSK, "not held to WPA3: saved as it was");
     return 0;
 }
 

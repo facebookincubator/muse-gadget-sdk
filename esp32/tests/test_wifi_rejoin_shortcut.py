@@ -70,10 +70,10 @@ static wifi_known_auth_t s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
 static bool s_home_unknown, s_wpa3_only;
 static wifi_known_auth_t s_listed = WIFI_KNOWN_AUTH_UNKNOWN;
 static int s_named_any;   /* scans that named a network, on one channel or all */
-static bool s_required, s_lookalike;   /* held to WPA3; a visible lookalike of a hidden home */
+static bool s_required, s_require_fails, s_lookalike;   /* held to WPA3 (or not); a visible lookalike of a hidden home */
 static bool wifi_mgr_connected_wpa3_only(void) { return s_wpa3_only; }
 static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) { (void)ssid; return s_listed; }
-static bool wifi_mgr_require_wpa3(void) { s_required = true; return true; }
+static bool wifi_mgr_require_wpa3(void) { s_required = !s_require_fails; return !s_require_fails; }
 static bool s_ap_hidden;
 /* The AP joined broadcasts its name unless it's the hidden one. */
 static bool wifi_mgr_joined_ap_broadcasts(void) { return !s_ap_hidden; }
@@ -331,16 +331,27 @@ int main(int argc, char **argv) {
         assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
         assert(s_named_any == 0 && s_remembered_hidden == 0);
         break;
-    case 21:   /* joined at an AP that speaks WPA3 alone: saved as WPA3 (still not hidden); not
-                  where an AP of its name was heard taking WPA2 */
+    case 21:   /* joined at an AP that speaks WPA3 alone, heard asking for a password only that
+                  way: saved as WPA3 (still not hidden), the connection held to it; not where an
+                  AP of its name was heard taking WPA2, nor with no word of how it's heard, nor if
+                  the connection can't be held to WPA3 */
         s_wpa3_only = true;
+        s_listed = WIFI_KNOWN_AUTH_SAE;
         assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
         assert(s_remembered_auth == WIFI_KNOWN_AUTH_SAE && s_remembered_hidden == 0 && s_required);
+        const wifi_known_auth_t heard[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_UNKNOWN };
+        for (int i = 0; i < 2; i++) {
+            s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+            s_required = false;
+            s_listed = heard[i];
+            assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
+            assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN && !s_required);
+        }
+        s_listed = WIFI_KNOWN_AUTH_SAE;
+        s_require_fails = true;
         s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
-        s_required = false;
-        s_listed = WIFI_KNOWN_AUTH_PSK;
         assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
-        assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN && !s_required);
+        assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN);
         break;
     case 22:   /* a hidden home whose visibility isn't known, a neighbour beaconing its name: the
                   scan shows the name and the join takes the hidden AP, which broadcasts nothing,

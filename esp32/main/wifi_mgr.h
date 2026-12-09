@@ -88,9 +88,10 @@ bool wifi_mgr_connected_ssid(char *ssid, size_t cap);
 // connected. A reconnect, to the same network or another, moves it.
 int64_t wifi_mgr_connected_at_us(void);
 // The connections to ssid (each that got an address) and the time connected
-// to it in all, since the device last connected to another network; false
-// (and 0s) when the last network connected to is another.
-bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_us);
+// to it in all, since the device last connected to another network (*epoch
+// tells those spans apart: it changes each time another network takes over);
+// false (and 0s) when the last network connected to is another.
+bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_us, uint32_t *epoch);
 // Whether the access point the connection in use joined speaks WPA3 alone.
 bool wifi_mgr_connected_wpa3_only(void);
 // Holds the connection in use to WPA3 with protected management frames, for

@@ -209,9 +209,6 @@ esp_err_t esp_wifi_connect(void) {
         return ESP_OK;
     }
     s_joined = best;
-    wifi_event_sta_connected_t joined = { .channel = a->channel, .authmode = (uint8_t)a->auth };
-    memcpy(joined.bssid, a->bssid, 6);
-    s_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &joined);
     ip_event_got_ip_t ip = {0};
     s_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
     return ESP_OK;
@@ -476,12 +473,31 @@ int main(int argc, char **argv) {
         s_nap = 0;
         add_ap("mixed", 5, -50, WIFI_AUTH_WPA2_WPA3_PSK, "pw-mixed");
         CHECK(wifi_mgr_network_auth("mixed") == WIFI_KNOWN_AUTH_PSK);
+        // What scans heard outlasts more networks than a scan shows: one heard
+        // again stays (the one heard least recently goes), and one gone from it
+        // is the cached scan list's word.
+        s_nap = 0;
+        add_ap("cafe", 7, -50, WIFI_AUTH_OWE, NULL);
+        CHECK(wifi_mgr_scan_and_cache() == 1);   // home isn't in the cached list: only what scans heard has it
+        for (int round = 0; round < 12; round++) {
+            s_nap = 0;
+            add_ap("home", 8, -55, WIFI_AUTH_WPA2_PSK, "longpassword");
+            static char names[12][7][16];   // the fake APs keep their names by pointer
+            for (int k = 0; k < 7; k++) {
+                snprintf(names[round][k], sizeof(names[round][k]), "net-%d-%d", round, k);
+                add_ap(names[round][k], (uint8_t)(16 + k), -60, WIFI_AUTH_WPA2_PSK, "longpassword");
+            }
+            wifi_scan_entry_t flood[8];
+            CHECK(wifi_mgr_scan(flood, 8, 0, NULL) == 8);
+            CHECK(wifi_mgr_heard_network_auth("home") == WIFI_KNOWN_AUTH_PSK);   // heard every time: kept
+        }
+        CHECK(wifi_mgr_heard_network_auth("cafe") == WIFI_KNOWN_AUTH_OWE);   // gone from it: the cached list
         // A plain scan (a picker's) is heard too.
         s_nap = 0;
-        add_ap("cafe", 6, -50, WIFI_AUTH_OWE, NULL);
-        CHECK(wifi_mgr_heard_network_auth("cafe") == WIFI_KNOWN_AUTH_UNKNOWN);
+        add_ap("lounge", 6, -50, WIFI_AUTH_OWE, NULL);
+        CHECK(wifi_mgr_heard_network_auth("lounge") == WIFI_KNOWN_AUTH_UNKNOWN);
         wifi_scan_entry_t seen[8];
-        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1 && wifi_mgr_heard_network_auth("cafe") == WIFI_KNOWN_AUTH_OWE);
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1 && wifi_mgr_heard_network_auth("lounge") == WIFI_KNOWN_AUTH_OWE);
         // Whether the AP the connection in use joined speaks WPA3 alone.
         s_nap = 0;
         lab = add_ap("lab", 1, -50, WIFI_AUTH_WPA3_PSK, "lab-pass");
@@ -501,24 +517,25 @@ int main(int argc, char **argv) {
         // The connections to the network last joined, each that got an
         // address, and the time connected to it, since another was joined.
         int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
-        uint32_t links;
+        uint32_t links, epoch, home_epoch;
         int64_t on_us;
-        CHECK(!wifi_mgr_link_stats("home", &links, &on_us) && links == 0 && on_us == 0);
+        CHECK(!wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 0 && on_us == 0);
         CHECK(join("home", "longpassword") && on(home));
         s_now_us += 5000000;
-        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 1 && on_us >= 5000000 && on_us < 6000000);
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 1 && on_us >= 5000000 && on_us < 6000000);
+        home_epoch = epoch;
         wifi_mgr_disconnect();
         s_now_us += 60000000;   // off it a minute: not counted
-        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 1 && on_us >= 5000000 && on_us < 6000000);
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 1 && on_us >= 5000000 && on_us < 6000000);
         CHECK(join("home", "longpassword") && on(home));
         s_now_us += 2000000;
-        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 2 && on_us >= 7000000 && on_us < 9000000);
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 2 && on_us >= 7000000 && on_us < 9000000);
         int cafe = add_ap("cafe", 2, -40, WIFI_AUTH_OPEN, NULL);
         CHECK(join("cafe", "") && on(cafe));
-        CHECK(!wifi_mgr_link_stats("home", &links, &on_us) && links == 0 && on_us == 0);   // another since
-        CHECK(wifi_mgr_link_stats("cafe", &links, &on_us) && links == 1);
+        CHECK(!wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 0 && on_us == 0);   // another since
+        CHECK(wifi_mgr_link_stats("cafe", &links, &on_us, &epoch) && links == 1);
         CHECK(join("home", "longpassword") && on(home));
-        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 1);   // counted afresh
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 1 && epoch != home_epoch);   // counted afresh, told apart
         printf("PASS link_stats\n");
     } else if (!strcmp(which, "broadcasts")) {
         // Whether the AP joined broadcasts its name: as the last scan naming no
@@ -536,6 +553,12 @@ int main(int argc, char **argv) {
         int twin = add_ap("hid", 3, -80, WIFI_AUTH_OPEN, NULL);
         CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 2 && on(hid) && !wifi_mgr_joined_ap_broadcasts());
         (void)twin;
+        // A scan that heard nothing leaves no access point broadcasting from
+        // before (one that has since hidden its name may have the same BSSID).
+        CHECK(join("home", "longpassword") && on(home));
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) >= 1 && wifi_mgr_joined_ap_broadcasts());
+        for (int i = 0; i < s_nap; i++) s_aps[i].present = false;   // nothing answers now
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 0 && on(home) && !wifi_mgr_joined_ap_broadcasts());
         printf("PASS broadcasts\n");
     } else if (!strcmp(which, "owe_shadow")) {
         // An OWE AP never hides an AP that asks for a password under the same

@@ -105,9 +105,11 @@ Gadgets add:
   fails it as `wifi_failed` with reason `muse_unreachable`, and the network
   isn't kept. Where it can't (full-UI boards restart to reach Muse; a gadget
   set up again), the new network is on trial: kept once Muse answers over it,
-  else, after 2 minutes on it in all without an answer (however often it
-  drops and rejoins), or more than 5 joins of it without one, the networks
-  saved before come back (until the device is on it, nothing is decided). A
+  else, after 2 minutes on it without an answer (added up over its
+  connections since the device started, however often it drops and
+  rejoins), or more than 5 joins of it without one (counted across
+  restarts), the networks saved before come back (until the device has been
+  on it, nothing is decided). A
   gadget's re-setup a power cut stops puts them back at the next boot, with
   its old setup, and nothing keeps its network until they are. A first setup
   has none to go back to, so it keeps its network.
