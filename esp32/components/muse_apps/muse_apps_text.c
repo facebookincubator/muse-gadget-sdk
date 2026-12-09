@@ -251,7 +251,7 @@ static bool accepted(const lv_textarea_t *ta, const char *p, size_t n)
  * it a character at a time (lv_textarea_add_text), each only while there's
  * room and if accepted (lv_textarea.c's char_is_accepted, which LVGL checks
  * after it asks); otherwise all of it. */
-size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars)
+size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, bool replaces)
 {
     const lv_textarea_t *ta = (const lv_textarea_t *)o;
     size_t len = strlen(add), took = 0;
@@ -260,7 +260,7 @@ size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars)
         *chars = muse_apps_text_chars(add);
         return len;
     }
-    const char *text = textarea_text(o);
+    const char *text = replaces ? "" : textarea_text(o);   /* a setter: LVGL clears the text first */
     size_t have = muse_apps_text_chars(text ? text : "");
     for (size_t k = 0; k < len && (!ta->max_length || have < ta->max_length);) {
         int n = char_len((const unsigned char *)add + k);
@@ -276,20 +276,22 @@ size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars)
 }
 
 /* What LVGL holds for the object's text now, the way it will hold it: a
- * password's bullets before LVGL hides the last character typed, and the text
- * LVGL's widgets start with (only theirs is static: apps can't set static
- * text), which LVGL copies once anything is added to it. */
+ * password's bullets before LVGL hides the last character typed. Text LVGL's
+ * widgets start with is static (apps can't set static text): it holds
+ * nothing, until LVGL copies a dropdown's to add an option. */
 static size_t text_held(lv_obj_t *o)
 {
     if (lv_obj_has_class(o, &lv_label_class)) {
         return str_held(((const lv_label_t *)o)->text);
     }
     if (lv_obj_has_class(o, &lv_checkbox_class)) {
-        return str_held(((const lv_checkbox_t *)o)->txt);
+        const lv_checkbox_t *c = (const lv_checkbox_t *)o;
+        return c->static_txt ? 0 : str_held(c->txt);
     }
     if (lv_obj_has_class(o, &lv_textarea_class)) {
         const lv_textarea_t *ta = (const lv_textarea_t *)o;
-        size_t n = str_held(ta->placeholder_txt) + str_held(ta->pwd_bullet) + str_held(ta->accepted_chars);
+        size_t n = str_held(ta->placeholder_txt) + str_held(ta->pwd_bullet) +
+                   (ta->static_accepted_chars ? 0 : str_held(ta->accepted_chars));
         if (!ta->pwd_mode) {
             return n + str_held(lv_label_get_text(ta->label));
         }
@@ -297,7 +299,7 @@ static size_t text_held(lv_obj_t *o)
     }
     if (lv_obj_has_class(o, &lv_dropdown_class)) {
         const lv_dropdown_t *d = (const lv_dropdown_t *)o;
-        return str_held(d->options) + str_held(d->text);
+        return (d->static_options ? 0 : str_held(d->options)) + (d->static_text ? 0 : str_held(d->text));
     }
     if (lv_obj_has_class(o, &lv_roller_class)) {
         lv_obj_t *label = lv_obj_get_child(o, 0);   /* its options, repeated when infinite */
@@ -347,6 +349,9 @@ static size_t text_most(lv_obj_t *o, size_t held, const muse_apps_text_call_t *c
     }
     if (lv_obj_has_class(o, &lv_roller_class)) {
         return held + (c->copies ? c->copies : ROLLER_PAGES) * c->n;
+    }
+    if (c->adds && lv_obj_has_class(o, &lv_dropdown_class) && ((const lv_dropdown_t *)o)->static_options) {
+        return held + c->n + str_held(lv_dropdown_get_options(o));   /* LVGL copies its own options to add one */
     }
     return held + c->n;
 }
@@ -497,7 +502,7 @@ bool muse_apps_text_insert(lv_obj_t *ta, uint32_t *held, const char *add)
     }
     /* The text grows by what LVGL takes of it (sizing it to the text as it inserts). */
     muse_apps_text_call_t c = {.adds = true};
-    c.n = muse_apps_text_takes(ta, add, &c.chars);
+    c.n = muse_apps_text_takes(ta, add, &c.chars, false);
     size_t to = text_most(ta, text_held(ta), &c, true);
     return !c.n || to <= *held || charge_to(held, to);   /* only ever more: muse_apps_text_settle follows after */
 }

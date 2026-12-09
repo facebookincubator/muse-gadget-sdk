@@ -123,9 +123,9 @@ bool muse_apps_text_insert(lv_obj_t *textarea, uint32_t *held, const char *add);
  * its charge follows what it holds: what a delete frees, other text can take. */
 void muse_apps_text_settle(lv_obj_t *textarea, uint32_t *held);
 /* How much of add (bytes; *chars its characters) a text area takes, within
- * its max length and accepted characters, and how many times an infinite
- * roller would keep options. */
-size_t muse_apps_text_takes(lv_obj_t *textarea, const char *add, size_t *chars);
+ * its max length and accepted characters (replaces: as its new text), and how
+ * many times an infinite roller would keep options. */
+size_t muse_apps_text_takes(lv_obj_t *textarea, const char *add, size_t *chars, bool replaces);
 uint32_t muse_apps_text_roller_pages(lv_obj_t *roller, const char *options);
 /* Whole UTF-8 characters only; how many characters (a byte outside one counts as one). */
 bool muse_apps_text_utf8_ok(const char *s);

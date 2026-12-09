@@ -80,8 +80,9 @@ A call the gadget doesn't serve fails at link time, naming it.
   transform it, remove all its styles or its theme, shrink where it takes
   touches, stop it taking them or bubble its events to the gadget's screen
   are refused (`ui_set` too, for touches and bubbling); setting it as it is
-  (`LV_OPA_COVER`, a translate of 0, `LV_SCALE_NONE`) is fine. Whatever else
-  the app does to it goes back when the app stops.
+  (`LV_OPA_COVER`, a translate of 0, `LV_SCALE_NONE`) or styling its parts
+  (its scrollbar) is fine. Whatever the app does to it otherwise (shared
+  styles, states, `ui_set`) goes back when the app stops.
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one give its
   size.
 - Objects LVGL makes itself (a dropdown's list, a textarea's label) have no
@@ -129,7 +130,9 @@ A call the gadget doesn't serve fails at link time, naming it.
   isn't whole UTF-8 characters, a password bullet of more than one character,
   an infinite roller whose options have no height (a letter space of minus
   the line), a speed of 0 (`lv_anim_speed` below 10), more than 1000 scale
-  ticks, or text past the app's memory budget.
+  ticks, `LV_PCT` or `LV_SIZE_CONTENT` for a part's size (a local style
+  on a part other than the main one: a part's size is pixels), or text past
+  the app's memory budget.
   A chart axis, arc or scale whose min equals its max runs min to min + 1.
 - The text LVGL keeps counts against the budget, as `ui_*`'s does: a label's,
   a dropdown's options, an infinite roller's up to 15 times, a password beside

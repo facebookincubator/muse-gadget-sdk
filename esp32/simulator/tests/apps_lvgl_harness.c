@@ -875,6 +875,7 @@ int main(void)
     call("lv_obj_set_style_opa", 3, ROOT, LV_OPA_COVER, 0);
     call("lv_obj_set_style_translate_x", 3, ROOT, 0, 0);
     call("lv_obj_set_style_transform_scale", 3, ROOT, LV_SCALE_NONE, 0);
+    call("lv_obj_set_style_bg_opa", 3, ROOT, LV_OPA_50, LV_PART_SCROLLBAR);   /* its scrollbar, not itself */
     expect_ok();
     call("lv_obj_set_ext_click_area", 2, ROOT, -20);
     expect_trap("stays where the gadget put it");
@@ -919,10 +920,10 @@ int main(void)
         expect_trap("is pixels");
         call("lv_obj_set_style_size", 4, ch, LV_PCT(0), LV_SIZE_CONTENT, LV_PART_INDICATOR);
         expect_trap("is pixels");
-        int32_t st = 3400;   /* a shared style, which any part may take */
+        int32_t st = 3400;   /* a shared style sizes objects too (a chart's guard bounds its points) */
         call("lv_style_init", 1, st);
-        call("lv_style_set_size", 3, st, LV_PCT(0), 4);
-        expect_trap("is pixels");
+        call("lv_style_set_size", 3, st, LV_PCT(100), LV_SIZE_CONTENT);
+        expect_ok();
         call("lv_obj_set_style_width", 3, ch, LV_PCT(50), 0);   /* its own size may be */
         expect_ok();
         call("lv_obj_delete", 1, ch);
@@ -1871,8 +1872,33 @@ int main(void)
         call("lv_textarea_add_text", 2, ta3, put_str(47200, "BC"));
         expect_ok();
         assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ta3)), "AB"));
+        s_budget = SIZE_MAX;
+        call("lv_textarea_set_max_length", 2, ta3, 1);
+        call("lv_textarea_set_text", 2, ta3, put_str(47200, "A"));
+        s_budget = s_charged;
+        call("lv_textarea_set_text", 2, ta3, put_str(47200, "BC"));   /* LVGL keeps the B, in the A's room */
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ta3)), "B"));
         call("lv_textarea_set_max_length", 2, ta3, 0);
         s_budget = SIZE_MAX;
+        /* The text LVGL's widgets start with is static: dropping it needs nothing, replacing it only the new
+         * text's room, and LVGL's copy to add an option is charged. */
+        int32_t dd5 = (int32_t)call("lv_dropdown_create", 1, ROOT), cb5 = (int32_t)call("lv_checkbox_create", 1, ROOT);
+        s_budget = s_charged;
+        call("lv_dropdown_clear_options", 1, dd5);
+        expect_ok();
+        s_budget = s_charged + 2;
+        call("lv_checkbox_set_text", 2, cb5, put_str(47200, "x"));
+        expect_ok();
+        s_budget = SIZE_MAX;
+        int32_t dd6 = (int32_t)call("lv_dropdown_create", 1, ROOT);
+        size_t before6 = s_charged;
+        call("lv_dropdown_add_option", 3, dd6, put_str(47200, "X"), LV_DROPDOWN_POS_LAST);
+        expect_ok();
+        assert(s_charged - before6 == strlen(lv_dropdown_get_options(muse_apps_ui_obj(dd6))) + 1);
+        call("lv_obj_delete", 1, dd5);
+        call("lv_obj_delete", 1, cb5);
+        call("lv_obj_delete", 1, dd6);
         int32_t la3 = (int32_t)call("lv_label_create", 1, ROOT);
         call("lv_label_set_text", 2, la3, put_str(47200, "a"));
         s_budget = s_charged + 1;

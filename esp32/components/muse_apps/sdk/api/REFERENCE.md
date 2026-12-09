@@ -1167,7 +1167,7 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_TRANSLATE_Y` | coord | style | rw |  |
 | `P_LENGTH` | int | style | rw | A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). |
 | `P_CLIP_CORNER` | bool | style | rw | Clips children to the rounded corners. |
-| `P_ANIM_DURATION` | int | style | rw | Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. |
+| `P_ANIM_DURATION` | int | style | rw | Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. |
 | `P_TEXT` | text | label, checkbox, textarea, dropdown | rw | The text. On a dropdown, fixed text to show in place of the selected option. |
 | `P_LONG_MODE` | long_mode | label | rw |  |
 | `P_VALUE` | int | arc, bar, slider | rw |  |

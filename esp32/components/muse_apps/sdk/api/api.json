@@ -1579,7 +1579,7 @@
     [151, "translate_y", "coord", "style", "rw", ""],
     [152, "length", "int", "style", "rw", "A scale's tick length (PART_INDICATOR major, PART_ITEMS minor)."],
     [153, "clip_corner", "bool", "style", "rw", "Clips children to the rounded corners."],
-    [154, "anim_duration", "int", "style", "rw", "Milliseconds for a widget's own animations: a label's scrolling, a roller's spin."],
+    [154, "anim_duration", "int", "style", "rw", "Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767."],
     [
       200,
       "text",

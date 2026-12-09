@@ -414,7 +414,8 @@ LVGL on a PC:
 - `lv_screen_active()` is the app's screen, which stays where the gadget put
   it: it can't be moved, resized, hidden, deleted, faded, made see-through or
   transformed (setting it opaque is fine), and keeps taking its touches;
-  whatever the app changes on it goes back when the app stops.
+  whatever the app changes on it goes back when the app stops. A part's size
+  (`LV_PART_INDICATOR` and the like) is pixels, not `LV_PCT`.
   Its size is
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
 - Fonts: `lv_font_montserrat_14`, `_16`, `_20`, `_28` and `_48`, as above.
@@ -1238,7 +1239,7 @@ As C defines, for an app:
 #define P_TRANSLATE_Y 151  /* coord, style */
 #define P_LENGTH 152  /* int, style. A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). */
 #define P_CLIP_CORNER 153  /* bool, style. Clips children to the rounded corners. */
-#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. */
+#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. */
 #define P_TEXT 200  /* text, label, checkbox, textarea, dropdown. The text. On a dropdown, fixed text to show in place of the selected option. */
 #define P_LONG_MODE 201  /* long_mode, label */
 #define P_VALUE 202  /* int, arc, bar, slider */

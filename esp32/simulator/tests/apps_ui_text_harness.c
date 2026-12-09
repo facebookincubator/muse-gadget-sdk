@@ -170,6 +170,13 @@ static int32_t make(int32_t type)
     return h;
 }
 
+static int s_drawn;
+static void count_draw(lv_event_t *e)
+{
+    (void)e;
+    s_drawn++;
+}
+
 int main(void)
 {
     static uint8_t buf[320 * 24 * 2];
@@ -319,6 +326,32 @@ int main(void)
     lv_obj_update_layout(fo);
     lv_obj_send_event(fo, LV_EVENT_PRESSED, NULL);
     assert(gadget_ui_delete(NULL, flat) == 0 && s_charged == base);
+
+    /* A crowded chart whose indicator a shared style makes LV_PCT wide (2^28 px) isn't drawn: its points'
+     * buffer would wrap in 32 bits. */
+    {
+        int32_t wide = make(GADGET_W_CHART);
+        lv_obj_t *wo = muse_apps_ui_obj(wide);
+        static lv_style_t pct;
+        lv_style_init(&pct);
+        lv_style_set_width(&pct, LV_PCT(0));
+        lv_obj_set_size(wo, 2, 40);
+        lv_obj_set_style_pad_all(wo, 0, 0);
+        lv_obj_set_style_border_width(wo, 0, 0);
+        lv_chart_set_point_count(wo, 3);
+        lv_chart_add_series(wo, lv_color_hex(0xFF0000), LV_CHART_AXIS_PRIMARY_Y);
+        lv_obj_add_style(wo, &pct, LV_PART_INDICATOR);
+        lv_obj_add_event_cb(wo, count_draw, LV_EVENT_DRAW_MAIN, NULL);
+        s_drawn = 0;
+        lv_refr_now(NULL);
+        assert(s_drawn == 0);
+        lv_obj_remove_style(wo, &pct, LV_PART_INDICATOR);   /* in pixels it's drawn */
+        lv_obj_invalidate(wo);
+        lv_refr_now(NULL);
+        assert(s_drawn > 0);
+        assert(gadget_ui_delete(NULL, wide) == 0 && s_charged == base);
+        lv_style_reset(&pct);
+    }
 
     /* Widths and pads aren't negative: LVGL sizes things and allocates from them. */
     int32_t wd = make(GADGET_W_OBJ);

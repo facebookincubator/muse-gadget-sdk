@@ -504,7 +504,9 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
         c.copies = a[2].u == LV_ROLLER_MODE_INFINITE ? muse_apps_text_roller_pages(o, text) : 1;
     }
     if (adds && text && lv_obj_has_class(o, &lv_textarea_class)) {
-        c.n = muse_apps_text_takes(o, text, &c.chars);   /* what LVGL takes of it (0: none) */
+        c.n = muse_apps_text_takes(o, text, &c.chars, false);   /* what LVGL takes of it (0: none) */
+    } else if (f->fn == (void *)lv_textarea_set_text && text) {
+        c.n = muse_apps_text_takes(o, text, &c.chars, true) + 1;
     }
     if (f->flags & LF_CELL) {
         c.cell = true;
@@ -526,13 +528,18 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
 }
 
 /* A style setter on the app's screen that leaves it as the gadget shows it
- * (opaque, unmoved, untransformed), as apps commonly set it: fine. */
-static bool root_look_kept(const muse_lvgl_fn_t *f, uint32_t v)
+ * (opaque, unmoved, untransformed), as apps commonly set it, or that styles
+ * one of its parts (a scrollbar) rather than the screen itself: fine. */
+static bool root_look_kept(const muse_lvgl_fn_t *f, const muse_lvgl_shape_t *sh, const uint64_t *raw, unsigned base)
 {
     const char *n = f->name;
-    if (strncmp(n, "lv_obj_set_style_", 17)) {
+    if (strncmp(n, "lv_obj_set_style_", 17) || sh->n < 3) {
         return false;
     }
+    if (lv_obj_style_get_selector_part((lv_style_selector_t)raw[base + sh->n - 1]) != LV_PART_MAIN) {
+        return true;
+    }
+    uint32_t v = (uint32_t)raw[base + 1];
     n += 17;
     if (!strncmp(n, "opa", 3) || !strncmp(n, "bg_opa", 6)) {
         return (uint8_t)v == LV_OPA_COVER;
@@ -594,7 +601,7 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
             if ((f->flags & LF_NOT_ROOT) && a[i].p && a[i].p == root &&
                 (i == 0 || (i == 1 && (f->fn == (void *)lv_obj_swap || f->fn == (void *)lv_arc_align_obj_to_angle ||
                                        f->fn == (void *)lv_arc_rotate_obj_to_angle))) &&
-                !(i == 0 && sh->n > 1 && root_look_kept(f, (uint32_t)raw[base + 1]))) {
+                !(i == 0 && root_look_kept(f, sh, raw, base))) {
                 fail(inst, f, "the app's screen stays where the gadget put it, opaque and untransformed");
                 return;
             }
@@ -714,17 +721,16 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
         fail(inst, f, "an object takes 32 of the app's styles");
         return;
     }
-    /* LV_PCT and LV_SIZE_CONTENT size an object, its main part; a part's size,
-     * or a shared style's, is pixels: widgets allocate from it as it is (a
-     * chart its points, from its indicator's width). */
-    bool shared_style = !strncmp(f->name, "lv_style_set_", 13);
-    if ((f->flags & LF_LOCAL_STYLE) || shared_style) {
+    /* LV_PCT and LV_SIZE_CONTENT size an object, its main part; a part's size
+     * is pixels (LVGL reads LV_PCT there as a huge width). A shared style can
+     * size objects, so takes them; what a chart allocates from its
+     * indicator's width chart_guard bounds whatever the style. */
+    if (f->flags & LF_LOCAL_STYLE &&
+        lv_obj_style_get_selector_part((lv_style_selector_t)a[sh->n - 1].u) != LV_PART_MAIN) {
         uint32_t sizes = f->sizes | (f->clamp == LC_SIZE ? 1u << 1 : 0);   /* lv_obj_set_style_size's two too */
-        bool main = (f->flags & LF_LOCAL_STYLE) &&
-                    lv_obj_style_get_selector_part((lv_style_selector_t)a[sh->n - 1].u) == LV_PART_MAIN;
-        for (unsigned i = 0; i < sh->n && !main; i++) {
+        for (unsigned i = 0; i < sh->n; i++) {
             if ((sizes & (1u << i)) && LV_COORD_IS_SPEC((int32_t)a[i].u)) {
-                fail(inst, f, "a part's size, or a shared style's, is pixels, not LV_PCT or LV_SIZE_CONTENT");
+                fail(inst, f, "a part's size is pixels, not LV_PCT or LV_SIZE_CONTENT");
                 return;
             }
         }

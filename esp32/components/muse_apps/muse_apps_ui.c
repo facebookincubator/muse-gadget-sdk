@@ -1474,8 +1474,11 @@ static int32_t text_set(slot_t *s, int32_t prop, const char *text)
     /* An empty placeholder, filter or dropdown text is none: LVGL keeps nothing for it. */
     bool none = !*text && (prop == GADGET_P_PLACEHOLDER || prop == GADGET_P_ACCEPTED_CHARS ||
                            (prop == GADGET_P_TEXT && t == GADGET_W_DROPDOWN));
-    size_t n = none ? 0 : len + 1;
-    if (!text_begin(&op, s, (muse_apps_text_call_t){.n = n, .chars = muse_apps_text_chars(text), .replaced = old})) {
+    size_t n = none ? 0 : len + 1, chars = muse_apps_text_chars(text);
+    if (prop == GADGET_P_TEXT && t == GADGET_W_TEXTAREA) {
+        n = muse_apps_text_takes(o, text, &chars, true) + 1;   /* within its max length and accepted characters */
+    }
+    if (!text_begin(&op, s, (muse_apps_text_call_t){.n = n, .chars = chars, .replaced = old})) {
         muse_apps_free(copy);
         return GADGET_ERR_NO_MEMORY;
     }
@@ -3198,6 +3201,9 @@ static void root_keep(ui_t *ui, lv_obj_t *root)
                 ui->root_props[ui->n_root_props++] = (root_prop_t){(lv_style_prop_t)p, st->selector, v};
             }
         }
+    }
+    if (ui->n_root_props == ROOT_PROPS) {
+        ESP_LOGW(TAG, "the root has %d or more style properties: those past it won't come back", ROOT_PROPS);
     }
     for (int b = 0; b < 32; b++) {
         ui->root_flags |= lv_obj_has_flag(root, 1u << b) ? 1u << b : 0;
