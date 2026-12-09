@@ -32,12 +32,13 @@ and solar readings with `sensors.read`, draws `480×480` cards on the console,
 and raises buzzer alerts with `wg1200.notify`. It installs with a
 non-destructive dual-boot into `ota_1`: the stock WeatherXM firmware and the
 station's identity stay on the unit. From Muse, the screen or a 10-second hold
-of the top button boots WeatherXM; `wg1200_dualboot.sh boot-muse` over USB
-boots Muse again.
+of the top button boots WeatherXM; over USB,
+`wg1200_dualboot.sh boot-weatherxm` and `boot-muse` switch either way.
 
-Retail WG1200 units boot only WeatherXM-signed firmware and can't run builds of
-this source: use an unfused development unit, or one fused with your own key
-(see [Signing and updates](#signing-and-updates)).
+Retail WG1200 units boot only images signed with WeatherXM's key: an unsigned
+or self-signed build of this source does not boot on them. Use an unfused
+development unit, or one fused with your own key (see
+[Signing and updates](#signing-and-updates)).
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/) (retail product)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
@@ -278,9 +279,9 @@ QEMU.
   sensor array:
   - Cold boot and reboot in `ota_1`, 8 MB octal PSRAM, and both USB ports
     (`303a:1001` USB Serial/JTAG and `1a86:7523` CH340) answering `>status`.
-  - Non-destructive `ota_1` ↔ `ota_0` switching via touchscreen, 10 s button
-    hold and `>boot.weatherxm`, with stock WeatherXM station identity and NVS
-    preserved.
+  - Non-destructive switching from `ota_1` to `ota_0` via touchscreen, 10 s
+    button hold and `>boot.weatherxm`, with stock WeatherXM station identity
+    and NVS preserved.
   - BLE pairing, Wi-Fi, Home Link Noise control session, `device.guide`, and
     the `10.42.0.1` Home Link tunnel (`int=82K/62K dma=74K/62K psram=3491K`).
   - `BMP390` barometric pressure, `SX1262` `EU868` LoRa packet reception and
