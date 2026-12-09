@@ -33,7 +33,6 @@
 #include "h264bsd_nal_unit.h"
 #include "h264bsd_seq_param_set.h"
 #include "h264bsd_util.h"
-#include "h264bsd_vlc.h"
 #include "muse_vdec_same.h"
 #if CONFIG_MUSE_VIDEO_VP8
 #include "vpx/vp8dx.h"
@@ -55,11 +54,135 @@ struct muse_vdec {
     const u8 *prev_out;   /* the previous picture h264bsdDecode returned */
     uint32_t prev_seq;
     bool no_mem;          /* the last decode failed for memory */
+    size_t reserve;       /* PSRAM its H.264 decoder's blocks leave free (muse_vdec_open_reserve; 0: no limit) */
 #if CONFIG_MUSE_VIDEO_VP8
     vpx_codec_ctx_t vp8;
     bool vp8_open;
 #endif
 };
+
+/* ---- tinyh264's memory (TINYH264_CUSTOM_ALLOC, h264bsd_util.h) ---------- */
+
+/* The PSRAM the calling task's tinyh264 work leaves free: a block that would
+ * leave less isn't allocated (NULL, which tinyh264 answers with
+ * MEMORY_ALLOCATION_ERROR). A video decoder's own reserve around each call
+ * into it (muse_vdec_open_reserve), and muse_vdec_sps_needs' caller's around
+ * its parse; 0 otherwise: no limit (an avatar clip's decoder). */
+static _Thread_local size_t t_reserve;
+
+static size_t reserve_set(size_t reserve)
+{
+    size_t was = t_reserve;
+    t_reserve = reserve;
+    return was;
+}
+
+/* The firmware builds tinyh264 with this file as its allocator (its
+ * component's CMakeLists.txt); host tests that count the decoder's memory
+ * build it with MUSE_VDEC_HOST_HEAP and their own heap. */
+#if defined(ESP_PLATFORM) || MUSE_VDEC_HOST_HEAP
+#define MUSE_VDEC_ALLOCATES 1
+#if !TINYH264_CUSTOM_ALLOC
+#error "muse_vdec.c is tinyh264's allocator: build tinyh264 with TINYH264_CUSTOM_ALLOC=1"
+#endif
+#if defined(ESP_PLATFORM) && CONFIG_SPIRAM
+#define HEAP_BIG(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define HEAP_BIG_FREE() heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define HEAP_RELEASE(p) free(p)
+#elif defined(ESP_PLATFORM)
+#define HEAP_BIG(n) malloc(n)
+#define HEAP_BIG_FREE() SIZE_MAX   /* no PSRAM, no reserve to keep */
+#define HEAP_RELEASE(p) free(p)
+#else
+void *muse_vdec_heap_alloc(size_t n);
+void muse_vdec_heap_free(void *p);
+size_t muse_vdec_heap_free_bytes(void);
+#define HEAP_BIG(n) muse_vdec_heap_alloc(n)
+#define HEAP_BIG_FREE() muse_vdec_heap_free_bytes()
+#define HEAP_RELEASE(p) muse_vdec_heap_free(p)
+#endif
+
+/* Blocks being allocated within a reserve that the heap's free count doesn't
+ * show yet: the two bands' decoders, on two tasks, each count the other's. */
+static atomic_size_t s_pending;
+
+/* A block from PSRAM that leaves t_reserve free. *refused: the reserve said
+ * no, not the heap. */
+static void *big_block(size_t n, bool *refused)
+{
+    size_t reserve = t_reserve;
+    *refused = false;
+    if (!reserve) {
+        return HEAP_BIG(n);
+    }
+    size_t pending = atomic_fetch_add(&s_pending, n) + n;
+    size_t free_now = HEAP_BIG_FREE();
+    void *p = NULL;
+    if (free_now >= pending && free_now - pending >= reserve) {
+        p = HEAP_BIG(n);
+    } else {
+        *refused = true;
+    }
+    atomic_fetch_sub(&s_pending, n);
+    return p;
+}
+
+#if defined(ESP_PLATFORM) && CONFIG_SPIRAM
+/* Every block goes to PSRAM (behind the data cache). Through plain malloc the
+ * small ones would go to internal RAM (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
+ * and, once main SRAM runs low, to LP RAM, which the heap also hands out
+ * (CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP) and which is several times
+ * slower: on the ESP32-S31 a 480 px stream with three such blocks in LP RAM
+ * took 170 ms a frame instead of 30. Falls back to main SRAM (MALLOC_CAP_DMA,
+ * which LP RAM lacks) only while MUSE_VDEC_HOT_FLOOR stays free past the
+ * block: a mid-size block parked there eats the room the hot blocks are
+ * careful to keep, and a picture-sized one was never going to fit anyway. */
+static bool sram_room(size_t n)
+{
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) >= n + MUSE_VDEC_HOT_FLOOR;
+}
+
+static void *sram_block(size_t n)
+{
+    return heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
+}
+
+void *tinyh264_alloc(size_t n)
+{
+    bool refused;
+    void *p = big_block(n, &refused);
+    return p || refused || !sram_room(n) ? p : sram_block(n);
+}
+
+/* The two small blocks used for every macroblock (the macroblock layer and
+ * the slice group map): main SRAM when it stays well stocked, which is a
+ * little faster than PSRAM (on the S3, with BLE, the UI and video, a few KB
+ * there is the difference between headroom and a failed BLE or task
+ * allocation), else PSRAM; never LP RAM. */
+void *tinyh264_alloc_hot(size_t n)
+{
+    void *p = sram_room(n) ? sram_block(n) : NULL;
+    bool refused;
+    return p ? p : big_block(n, &refused);
+}
+#else
+void *tinyh264_alloc(size_t n)
+{
+    bool refused;
+    return big_block(n, &refused);
+}
+
+void *tinyh264_alloc_hot(size_t n)
+{
+    return tinyh264_alloc(n);
+}
+#endif
+
+void tinyh264_free(void *p)
+{
+    HEAP_RELEASE(p);
+}
+#endif
 
 bool muse_vdec_has(uint8_t codec)
 {
@@ -150,32 +273,45 @@ static void vp8_progress(void *ctx, const unsigned char *y, const unsigned char 
 }
 #endif
 
-muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h)
+/* The decoder itself: in PSRAM where there is some, like its own memory, and
+ * within its reserve (tinyh264_alloc). */
+static muse_vdec_t *vdec_new(void)
 {
-    if (!muse_vdec_has(codec)) {
-        return NULL;
+#if MUSE_VDEC_ALLOCATES
+    muse_vdec_t *d = tinyh264_alloc(sizeof(*d));
+    if (d) {
+        memset(d, 0, sizeof(*d));
     }
-    /* In PSRAM where there is some, like the decoders' own memory: small
-     * internal blocks can land in slow LP RAM (h264bsd_util.h). */
-#if defined(ESP_PLATFORM) && CONFIG_SPIRAM
-    muse_vdec_t *d = heap_caps_calloc(1, sizeof(*d), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!d) {
-        d = calloc(1, sizeof(*d));
-    }
+    return d;
 #else
-    muse_vdec_t *d = calloc(1, sizeof(*d));
+    return calloc(1, sizeof(struct muse_vdec));
 #endif
+}
+
+static void vdec_delete(muse_vdec_t *d)
+{
+#if MUSE_VDEC_ALLOCATES
+    tinyh264_free(d);
+#else
+    free(d);
+#endif
+}
+
+static muse_vdec_t *vdec_open(uint8_t codec, int max_w, int max_h, size_t reserve)
+{
+    muse_vdec_t *d = vdec_new();
     if (!d) {
         return NULL;
     }
     d->codec = codec;
     d->max_w = max_w;
     d->max_h = max_h;
+    d->reserve = reserve;
 #if CONFIG_MUSE_VIDEO_VP8
     if (codec == MUSE_VIDEO_CODEC_VP8) {
         vpx_codec_dec_cfg_t cfg = { .threads = 1 };
         if (vpx_codec_dec_init(&d->vp8, vpx_codec_vp8_dx(), &cfg, 0) != VPX_CODEC_OK) {
-            free(d);
+            vdec_delete(d);
             return NULL;
         }
         d->vp8_open = true;
@@ -187,7 +323,7 @@ muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h)
         if (d->h264) {
             h264bsdFree(d->h264);
         }
-        free(d);
+        vdec_delete(d);
         return NULL;
     }
     /* The picture after cropping: at most the stream's size in whole
@@ -197,6 +333,22 @@ muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h)
     h264bsdSetMaxSize(d->h264, mw + 2 > 12 ? mw + 2 : 12, mh + 2 > 6 ? mh + 2 : 6);
     h264bsdSetMaxCropped(d->h264, mw * 16, mh * 16);
     return d;
+}
+
+muse_vdec_t *muse_vdec_open_reserve(uint8_t codec, int max_w, int max_h, size_t reserve)
+{
+    if (!muse_vdec_has(codec)) {
+        return NULL;
+    }
+    size_t was = reserve_set(reserve);
+    muse_vdec_t *d = vdec_open(codec, max_w, max_h, reserve);
+    reserve_set(was);
+    return d;
+}
+
+muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h)
+{
+    return muse_vdec_open_reserve(codec, max_w, max_h, 0);
 }
 
 void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
@@ -213,9 +365,10 @@ void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
 /* What a decoder takes: h264bsdInitDpb's pictures of mbs macroblocks,
  * h264bsdActivateParamSets' entry and slice group map word for each of
  * entries macroblocks, the decoder itself, and under 4 KB besides (the
- * kept copy's two sets, the DPB's lists, the macroblock layer). The
- * parameter sets it stores, the kept copy's arrays, and each parse or copy
- * beside the one it replaces are counted as they come (muse_vdec_sps_needs). */
+ * parameter sets and their kept copies, the DPB's lists, the macroblock
+ * layer). muse_video_admit's estimate of a set's pictures before they're
+ * taken; whatever the decoder allocates, never past its reserve
+ * (tinyh264_alloc). */
 static size_t dec_bytes(size_t pics, size_t mbs, size_t entries)
 {
     return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + entries * (sizeof(mbStorage_t) + sizeof(u32)) +
@@ -240,59 +393,7 @@ static bool h264_idle(const storage_t *s)
     return s->activePpsId >= MAX_NUM_PIC_PARAM_SETS || s->pendingActivation;
 }
 
-/* A block tinyh264 allocates, with what the heap keeps beside it. */
-#define BLOCK(n) ((n) + 16)
-
-/* A sequence parameter set's arrays: its picture order count offsets and its
- * VUI. Picture parameter sets have none (tinyh264 takes one slice group only). */
-static size_t sps_arrays(const seqParamSet_t *sps)
-{
-    return (sps->offsetForRefFrame && sps->numRefFramesInPicOrderCntCycle
-                ? BLOCK(sps->numRefFramesInPicOrderCntCycle * sizeof(i32))
-                : 0) +
-           (sps->vuiParameters ? BLOCK(sizeof(vuiParameters_t)) : 0);
-}
-
-/* What a decoder stores as an access unit's parameter sets are read in turn. */
-typedef struct {
-    muse_vdec_mem_t m;     /* the decoder's before the access unit, with the ids it adds */
-    uint16_t cur[32];      /* each sequence set id's arrays as stored so far */
-    size_t now;            /* what its stored sets take so far: the arrays, and the blocks of ids it adds */
-    size_t most;           /* the most they took at once meanwhile, each parse beside the set it replaces */
-} sets_t;
-
-_Static_assert(MAX_NUM_SEQ_PARAM_SETS <= 32 && MAX_NUM_PIC_PARAM_SETS <= 8 * 32, "muse_vdec_mem_t's id masks");
-
-static bool take_id(uint32_t *ids, uint32_t id)
-{
-    bool fresh = !(ids[id / 32] & (1u << (id % 32)));
-    ids[id / 32] |= 1u << (id % 32);
-    return fresh;
-}
-
-/* One sequence parameter set, as h264bsdStoreSeqParamSet stores it: a new id
- * adds the set, and its arrays replace its id's. They're parsed (allocated)
- * before the ones they replace go: both are there for a moment. */
-static void sps_stored(sets_t *st, uint32_t id, size_t arrays)
-{
-    size_t block = take_id(&st->m.sps_ids, id) ? BLOCK(sizeof(seqParamSet_t)) : 0;
-    size_t at_once = st->now + arrays + block;
-    st->most = at_once > st->most ? at_once : st->most;
-    st->now = at_once - st->cur[id];
-    st->cur[id] = (uint16_t)arrays;
-}
-
-/* A keyframe that makes a set with these arrays active copies it
- * (h264bsdKeepParamSets), arrays and all, over the kept copy: what that copy
- * grows by. It's part of what taking that set asks for, once, whether the set
- * was stored earlier (muse_vdec_memory) or comes again (sps_needs); the copy
- * is made before the one it replaces goes (muse_vdec_needs_t.copy). */
-static size_t kept_growth(size_t arrays, size_t kept_arrays)
-{
-    return arrays > kept_arrays ? arrays - kept_arrays : 0;
-}
-
-static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, sets_t *st, muse_vdec_needs_t *out)
+static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)
 {
     while (len && !nal[len - 1]) {
         len--;
@@ -300,171 +401,90 @@ static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, sets_t *st, m
     if (!len || len > SPS_MAX) {
         return MUSE_VDEC_SPS_UNREAD;
     }
-    u8 *copy = malloc(len);   /* the parse takes emulation prevention bytes out in place */
+    u8 *copy = h264bsdMalloc(len);   /* the parse takes emulation prevention bytes out in place */
     if (!copy) {
-        return MUSE_VDEC_SPS_UNREAD;
+        return MUSE_VDEC_SPS_NO_MEMORY;
     }
     memcpy(copy, nal, len);
     strmData_t strm;
     nalUnit_t unit;
     seqParamSet_t sps;
-    u32 read;
+    u32 read, rc = HANTRO_NOK;
     memset(&sps, 0, sizeof(sps));
     bool ok = h264bsdExtractNalUnit(copy, len, &strm, &read) == HANTRO_OK &&
               h264bsdDecodeNalUnit(&strm, &unit) == HANTRO_OK && unit.nalUnitType == NAL_SEQ_PARAM_SET &&
-              h264bsdDecodeSeqParamSet(&strm, &sps) == HANTRO_OK;
-    size_t arrays = sps_arrays(&sps);
+              (rc = h264bsdDecodeSeqParamSet(&strm, &sps)) == HANTRO_OK;
     FREE(sps.offsetForRefFrame);
     FREE(sps.vuiParameters);
-    free(copy);
-    if (!ok || sps.seqParameterSetId >= MAX_NUM_SEQ_PARAM_SETS) {
+    FREE(copy);
+    if (rc == MEMORY_ALLOCATION_ERROR) {
+        return MUSE_VDEC_SPS_NO_MEMORY;
+    }
+    if (!ok) {
         return MUSE_VDEC_SPS_UNREAD;
     }
-    sps_stored(st, sps.seqParameterSetId, arrays);
-    *out = (muse_vdec_needs_t){ .refs = sps.numRefFrames,
-                                .bytes = sps_bytes(&sps) + kept_growth(arrays, st->m.kept_arrays) };
+    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps_bytes(&sps) };
     return MUSE_VDEC_SPS_READ;
 }
 
-/* One picture parameter set, as h264bsdStorePicParamSet stores it: a new id
- * adds the set. Its id, its first field, is read from its first bytes as
- * tinyh264 reads it; one that can't be read there counts as new (tinyh264,
- * seeing all of it, may store it). false: an id tinyh264 refuses (past 255,
- * h264bsdDecodePicParamSet), a damaged set. */
-static bool pps_stored(const uint8_t *nal, uint32_t len, sets_t *st)
+/* Folds one set into what the access unit asks: the most of each, and one
+ * that can't be read (or not within the reserve) wins. */
+static muse_vdec_sps_t needs_max(muse_vdec_sps_t got, muse_vdec_needs_t *acc, const uint8_t *nal, uint32_t len)
 {
-    u8 head[16];   /* a start code, the NAL header and an Exp-Golomb id: 9 bytes at most, emulation prevention included */
-    u32 n = len < sizeof(head) ? len : sizeof(head), read, id;
-    memcpy(head, nal, n);
-    if (n < len && head[n - 3] == 0 && head[n - 2] == 0 && head[n - 1] == 3) {
-        n--;   /* an emulation prevention byte whose next byte is past the copy */
-    }
-    strmData_t strm;
-    nalUnit_t unit;
-    if (h264bsdExtractNalUnit(head, n, &strm, &read) == HANTRO_OK && h264bsdDecodeNalUnit(&strm, &unit) == HANTRO_OK &&
-        unit.nalUnitType == NAL_PIC_PARAM_SET && h264bsdDecodeExpGolombUnsigned(&strm, &id) == HANTRO_OK) {
-        if (id >= MAX_NUM_PIC_PARAM_SETS) {
-            return false;
-        }
-        if (!take_id(st->m.pps_ids, id)) {
-            return true;   /* stored: the store reuses its block */
-        }
-    }
-    st->now += BLOCK(sizeof(picParamSet_t));
-    st->most = st->now > st->most ? st->now : st->most;
-    return true;
-}
-
-/* Folds one parameter set (its NAL unit, from its start code if it has one; type: its header's) into what the
- * access unit asks: the most of the sequence parameter sets' refs and bytes, and an unread one wins. */
-static muse_vdec_sps_t needs_add(muse_vdec_sps_t got, muse_vdec_needs_t *acc, uint8_t type, const uint8_t *nal,
-                                 uint32_t len, sets_t *st)
-{
-    muse_vdec_needs_t n = { 0 };
-    if (got == MUSE_VDEC_SPS_UNREAD) {
+    muse_vdec_needs_t n;
+    muse_vdec_sps_t one;
+    if (got == MUSE_VDEC_SPS_UNREAD || got == MUSE_VDEC_SPS_NO_MEMORY) {
         return got;
     }
-    if (type == NAL_SEQ_PARAM_SET) {
-        if (sps_needs(nal, len, st, &n) == MUSE_VDEC_SPS_UNREAD) {
-            return MUSE_VDEC_SPS_UNREAD;
-        }
-    } else if (!pps_stored(nal, len, st)) {
-        return MUSE_VDEC_SPS_UNREAD;
+    if ((one = sps_needs(nal, len, &n)) != MUSE_VDEC_SPS_READ) {
+        return one;
     }
-    acc->refs = acc->refs > n.refs ? acc->refs : n.refs;
-    acc->bytes = acc->bytes > n.bytes ? acc->bytes : n.bytes;
+    acc->refs = got == MUSE_VDEC_SPS_READ && acc->refs > n.refs ? acc->refs : n.refs;
+    acc->bytes = got == MUSE_VDEC_SPS_READ && acc->bytes > n.bytes ? acc->bytes : n.bytes;
     return MUSE_VDEC_SPS_READ;
 }
 
-static bool is_set(uint8_t type)
+static muse_vdec_sps_t sets_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out)
 {
-    return type == NAL_SEQ_PARAM_SET || type == NAL_PIC_PARAM_SET;
-}
-
-/* An IDR slice (NAL unit type 5) in the access unit: muse_vdec_decode keeps its sets. */
-static bool au_has_idr(const uint8_t *buf, uint32_t len)
-{
+    muse_vdec_sps_t got = MUSE_VDEC_SPS_NONE;
+    /* No start code first: one NAL unit to tinyh264 (muse_vdec_may_realloc). */
+    if (len && (len <= 3 || au[0] || au[1] || (au[2] & 0xfe))) {
+        return (au[0] & 0x1f) == NAL_SEQ_PARAM_SET ? needs_max(got, out, au, len) : got;
+    }
     for (uint32_t i = 0; i + 3 < len; i++) {
-        if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
-            uint8_t t = buf[i + 3] & 0x1f;
-            if (t == 5) {
-                return true;
-            }
-            if (t == 1) {
-                return false;   /* a picture's first slice decides */
+        if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
+            if ((au[i + 3] & 0x1f) == NAL_SEQ_PARAM_SET) {
+                uint32_t end = i + 4;
+                while (end + 2 < len && !(au[end] == 0 && au[end + 1] == 0 && au[end + 2] == 1)) {
+                    end++;
+                }
+                if (end + 2 >= len) {
+                    end = len;
+                }
+                got = needs_max(got, out, au + i, end - i);
             }
             i += 2;
         }
     }
-    return false;
-}
-
-muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, const muse_vdec_mem_t *stored,
-                                    muse_vdec_needs_t *out)
-{
-    muse_vdec_sps_t got = MUSE_VDEC_SPS_NONE;
-    sets_t st = { 0 };
-    if (stored) {
-        st.m = *stored;
-    }
-    memcpy(st.cur, st.m.sps_arrays, sizeof(st.cur));
-    for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
-        st.now += st.cur[i];
-    }
-    size_t before = st.most = st.now;
-    *out = (muse_vdec_needs_t){ 0 };
-    /* No start code first: one NAL unit to tinyh264 (muse_vdec_may_realloc). */
-    if (len && (len <= 3 || au[0] || au[1] || (au[2] & 0xfe))) {
-        got = is_set(au[0] & 0x1f) ? needs_add(got, out, au[0] & 0x1f, au, len, &st) : got;
-    } else {
-        for (uint32_t i = 0; i + 3 < len; i++) {
-            if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
-                if (is_set(au[i + 3] & 0x1f)) {
-                    uint32_t end = i + 4;
-                    while (end + 2 < len && !(au[end] == 0 && au[end + 1] == 0 && au[end + 2] == 1)) {
-                        end++;
-                    }
-                    if (end + 2 >= len) {
-                        end = len;
-                    }
-                    got = needs_add(got, out, au[i + 3] & 0x1f, au + i, end - i, &st);
-                }
-                i += 2;
-            }
-        }
-    }
-    if (got != MUSE_VDEC_SPS_UNREAD) {
-        out->sets = st.now > before ? st.now - before : 0;
-        out->at_once = st.most - before;   /* never below: most starts there */
-        /* A keyframe that makes a picture copies the active sets over the kept
-         * copy, the new one made before the old one goes. */
-        out->copy = au_has_idr(au, len) ? st.m.kept : 0;
-    }
     return got;
 }
 
-size_t muse_vdec_open_bytes(void)
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, size_t reserve, muse_vdec_needs_t *out)
 {
-    return dec_bytes(0, 0, 0);
+    size_t was = reserve_set(reserve);
+    muse_vdec_sps_t got = sets_needs(au, len, out);
+    reserve_set(was);
+    return got;
 }
 
 muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d)
 {
-    muse_vdec_mem_t m = { .open = d != NULL };
+    muse_vdec_mem_t m = { 0, 0, false };
     const storage_t *s = d ? d->h264 : NULL;
     if (!s) {
         return m;
     }
     m.idle = h264_idle(s);
-    for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
-        m.sps_ids |= (uint32_t)(s->sps[i] != NULL) << i;
-        m.sps_arrays[i] = s->sps[i] ? (uint16_t)sps_arrays(s->sps[i]) : 0;
-    }
-    m.kept_arrays = s->goodSps ? (uint16_t)sps_arrays(s->goodSps) : 0;
-    m.kept = s->goodSps && s->goodPps ? BLOCK(sizeof(seqParamSet_t)) + m.kept_arrays + BLOCK(sizeof(picParamSet_t)) : 0;
-    for (u32 i = 0; i < MAX_NUM_PIC_PARAM_SETS; i++) {
-        m.pps_ids[i / 32] |= (uint32_t)(s->pps[i] != NULL) << (i % 32);
-    }
     /* What the DPB and the macroblock entries hold, whichever set they were
      * allocated for (one replaced since keeps them until the next IDR
      * picture). A pending activation has changed picSizeInMbs but not yet
@@ -478,14 +498,13 @@ muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d)
     }
     /* Any set it stored may be activated by an IDR picture naming it, except
      * one of another size or profile once the stream's is locked
-     * (h264bsdActivateParamSets), and the picture's kept copy then takes its
-     * arrays (h264bsdKeepParamSets). */
+     * (h264bsdActivateParamSets). */
     for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
         const seqParamSet_t *sps = s->sps[i];
         if (sps && !(s->lockWidthMbs && (sps->picWidthInMbs != s->lockWidthMbs ||
                                          sps->picHeightInMbs != s->lockHeightMbs ||
                                          sps->profileIdc != s->lockProfileIdc))) {
-            size_t b = sps_bytes(sps) + kept_growth(m.sps_arrays[i], m.kept_arrays);
+            size_t b = sps_bytes(sps);
             m.most = b > m.most ? b : m.most;
         }
     }
@@ -508,7 +527,7 @@ void muse_vdec_close(muse_vdec_t *d)
     }
     free(d->same[0]);
     free(d->same[1]);
-    free(d);
+    vdec_delete(d);
 }
 
 void muse_vdec_set_progress(muse_vdec_t *d, muse_vdec_progress_t cb, void *ctx)
@@ -576,6 +595,24 @@ bool muse_vdec_may_realloc(const muse_vdec_t *d, const uint8_t *buf, uint32_t le
     return false;
 }
 
+/* An IDR slice (NAL unit type 5) in the access unit. */
+static bool au_has_idr(const uint8_t *buf, uint32_t len)
+{
+    for (uint32_t i = 0; i + 3 < len; i++) {
+        if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
+            uint8_t t = buf[i + 3] & 0x1f;
+            if (t == 5) {
+                return true;
+            }
+            if (t == 1) {
+                return false;   /* a picture's first slice decides */
+            }
+            i += 2;
+        }
+    }
+    return false;
+}
+
 /* Only parameter sets (SPS, PPS; access unit delimiters too), at least one:
  * an access unit that may rightly make no picture. Read before decoding (the
  * decoder edits its input in place). */
@@ -594,6 +631,8 @@ static bool au_ps_only(const uint8_t *buf, uint32_t len)
     }
     return ps;
 }
+
+static muse_vdec_result_t h264_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t len, muse_pic_t *pic);
 
 muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t len, muse_pic_t *pic)
 {
@@ -616,6 +655,14 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t
         return MUSE_VDEC_PICTURE;
     }
 #endif
+    size_t was = reserve_set(d->reserve);   /* its blocks, its parses, its kept copies and their restoring */
+    muse_vdec_result_t rc = h264_decode(d, buf, len, pic);
+    reserve_set(was);
+    return rc;
+}
+
+static muse_vdec_result_t h264_decode(muse_vdec_t *d, const uint8_t *buf, uint32_t len, muse_pic_t *pic)
+{
     u8 *p = NULL;
     u32 w = 0, h = 0;
     /* Each access unit decodes on its own, whatever came before it: a

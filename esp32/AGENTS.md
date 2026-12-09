@@ -1207,36 +1207,33 @@ the design, the Wi-Fi protocol and the numbers.
   decoding` and `memory after the stream` on `muse_video` (free, largest,
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
-  An H.264 stream's memory is checked before the decoders see any access
+  An H.264 stream's pictures are checked before the decoders see any access
   unit that may make them allocate (a parameter set, an IDR slice, or
-  anything while a decoder has no parameter sets active;
-  `muse_video_admit.h`): each band's decoder may come to hold what any set it
-  may then use asks for, one in the access unit (every set read as tinyh264
-  reads it, trailing zero bytes dropped) or one it stored earlier
+  anything while a decoder has no parameter sets active, or its active ones
+  replaced; `muse_video_admit.h`): each band's decoder may come to hold what
+  any set it may then use asks for, one in the access unit (every set read
+  as tinyh264 reads it, trailing zero bytes dropped) or one it stored earlier
   (`muse_vdec_memory`); which one a picture names isn't resolved, so the most
-  demanding counts, with what the kept copy grows by when a keyframe takes it
-  (once, stored or sent again). The bottom band's decoder, opened for its
-  first access unit, counts at least what opening it takes, sets or not.
-  What that is beyond what the decoders hold then, and what storing the
-  access unit's parameter sets adds (a set with an id new to the decoder, a
-  sequence set's arrays: tinyh264 keeps up to 32 sequence and 256 picture
-  sets, up to about 90 KB a decoder), must fit, so the first keyframe admits
-  the stream and a set asking for more is counted when it may be used.
-  What's there for a moment must fit too, at its most: each set's parse
-  beside the one it replaces as the sets are read in turn (replacements one
-  after another hold one at a time), then the pictures and a keyframe's copy
-  of its sets beside the kept one. A keyframe re-sending its own sets keeps
-  nothing more, so a steady stream plays on while that moment fits. A
-  decoder whose active sets were replaced (tinyh264's ids 256 and 257) is
-  checked at its next slice, as a new one is.
+  demanding counts. What that is beyond what the decoders hold then must
+  fit, so the first keyframe admits the stream and a set asking for more is
+  counted when it may be used.
   Decoders that don't fit in free PSRAM with 512 KB to spare
   (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
   reordering), more than 4 reference frames, or a decoder that can't take its
   pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
   with a reason; an access unit with a set that can't be read (past 2 KB,
-  damaged, or a picture set id past tinyh264's 255) never reaches the
-  decoders and is a decode error: a keyframe is asked for
-  (`tests/test_video_admit.py`).
+  damaged) never reaches the decoders and is a decode error: a keyframe is
+  asked for (`tests/test_video_admit.py`). Everything else is held at the
+  reserve where it's allocated: muse_vdec.c is tinyh264's allocator
+  (`TINYH264_CUSTOM_ALLOC`), and a stream's decoders
+  (`muse_vdec_open_reserve`) never take a block that would leave less than
+  512 KB of PSRAM free: the decoder itself, the parameter sets it stores
+  (tinyh264 keeps up to 32 sequence and 256 picture sets), each parse beside
+  the set it replaces, the copy of a keyframe's sets kept beside the old one,
+  and the copy that puts them back after damage. A decoder out of memory
+  ends the stream; a copy that doesn't fit waits (the next keyframe makes
+  it, or damage asks for one); the check's own reading of a set stays within
+  the reserve too.
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to

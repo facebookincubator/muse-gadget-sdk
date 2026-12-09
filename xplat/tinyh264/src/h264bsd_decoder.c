@@ -364,9 +364,20 @@ u32 h264bsdDecodeInternal(storage_t *pStorage, u8 *byteStrm, u32 len,
                     EPRINT("SEQ_PARAM_SET");
                     FREE(seqParamSet.offsetForRefFrame);
                     FREE(seqParamSet.vuiParameters);
-                    return(H264BSD_ERROR);
+                    /* OPT: a set it had no memory to read is no damage */
+                    return(tmp == MEMORY_ALLOCATION_ERROR ?
+                        H264BSD_MEMALLOC_ERROR : H264BSD_ERROR);
                 }
                 tmp = h264bsdStoreSeqParamSet(pStorage, &seqParamSet);
+                /* OPT: no memory to store it: its arrays aren't taken (they
+                 * were lost), and the caller hears of it (it went on, the
+                 * set missing) */
+                if (tmp == MEMORY_ALLOCATION_ERROR)
+                {
+                    FREE(seqParamSet.offsetForRefFrame);
+                    FREE(seqParamSet.vuiParameters);
+                    return(H264BSD_MEMALLOC_ERROR);
+                }
 #if H264BSD_LIMITS
                 if (tmp == H264BSD_SPS_PAST_LIMITS)
                 {
@@ -386,9 +397,18 @@ u32 h264bsdDecodeInternal(storage_t *pStorage, u8 *byteStrm, u32 len,
                     FREE(picParamSet.topLeft);
                     FREE(picParamSet.bottomRight);
                     FREE(picParamSet.sliceGroupId);
-                    return(H264BSD_ERROR);
+                    return(tmp == MEMORY_ALLOCATION_ERROR ?   /* OPT: as above */
+                        H264BSD_MEMALLOC_ERROR : H264BSD_ERROR);
                 }
                 tmp = h264bsdStorePicParamSet(pStorage, &picParamSet);
+                if (tmp == MEMORY_ALLOCATION_ERROR)   /* OPT: as above */
+                {
+                    FREE(picParamSet.runLength);
+                    FREE(picParamSet.topLeft);
+                    FREE(picParamSet.bottomRight);
+                    FREE(picParamSet.sliceGroupId);
+                    return(H264BSD_MEMALLOC_ERROR);
+                }
                 break;
 
             case NAL_CODED_SLICE_IDR:

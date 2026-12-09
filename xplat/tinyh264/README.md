@@ -178,8 +178,8 @@ switches) and compares the vectors' pictures, under ASan and UBSan where
 the host has them. `TINYH264_MVE` and the DSP instructions are experimental:
 they have run on QEMU's Cortex-M55 and M33, by hand and not on hardware; CI
 only compiles them (Arm GCC, for a Cortex-M55 and a Cortex-M33) and runs the
-DSP's plain-C stand-ins. The memory and API
-switches from `TINYH264_CUSTOM_ALLOC` down are checked on the host only (those
+DSP's plain-C stand-ins. The ESP32 firmware builds `TINYH264_CUSTOM_ALLOC`
+in; the memory and API switches after it are checked on the host only (those
 tests and a corpus of 256 streams); no board here builds them in, so they are
 experimental until a port runs them.
 
@@ -230,7 +230,12 @@ experimental until a port runs them.
   `tinyh264_alloc`, `tinyh264_alloc_hot` (the blocks read for every
   macroblock, where faster memory pays) and `tinyh264_free`, which the port
   defines; a fixed arena, say, so the decoder never touches a system heap.
-  Blocks are aligned as `malloc`'s are.
+  Blocks are aligned as `malloc`'s are. The ESP32 firmware's is
+  `esp32/components/muse/muse_vdec.c`: PSRAM first, main SRAM above a floor,
+  and never past a video stream's PSRAM reserve. A block the port refuses is
+  handled: no memory to read or store a parameter set is
+  `H264BSD_MEMALLOC_ERROR`, as for pictures (upstream lost a set it had no
+  memory to store, its arrays with it, and went on).
 - `TINYH264_PIC_ALIGN=N`: picture buffers aligned to N bytes (a power of two,
   at least 16, checked at compile time; 16 by default), for a GPU or DMA
   engine that reads the planes in place.

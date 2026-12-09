@@ -2897,9 +2897,10 @@ static void band_task(void *arg)
         if (!dec || gen != j->gen) {
             muse_vdec_close(dec);
             gen = j->gen;
-            /* The decode task admitted the whole stream, both bands and
-             * opening this decoder, before this job (muse_video_admit.h). */
-            dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+            /* The decode task admitted the whole stream, both bands, before
+             * this job (muse_video_admit.h); nothing the decoder takes
+             * passes the reserve (muse_vdec_open_reserve). */
+            dec = muse_vdec_open_reserve(s_params.codec, s_params.width, s_params.height, VIDEO_RESERVE);
             if (dec) {
                 muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
             }
@@ -3098,7 +3099,7 @@ static void decode_task(void *arg)
             }
             s_dec_holds = false;
             gen = s_gen;
-            dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+            dec = muse_vdec_open_reserve(s_params.codec, s_params.width, s_params.height, VIDEO_RESERVE);
             if (dec) {
                 muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
             }
@@ -3280,7 +3281,10 @@ static void decode_task(void *arg)
             }
             if ((v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) && gen == s_gen) {
                 bool mem = v == MUSE_VADMIT_MEMORY;
-                if (mem) {
+                if (mem && !ai.grow) {
+                    ESP_LOGE(TAG, "stream refused: its sequence parameter sets don't parse within the %u B reserve, "
+                             "PSRAM %u B free", (unsigned)VIDEO_RESERVE, (unsigned)free_now);
+                } else if (mem) {
                     ESP_LOGE(TAG, "stream refused: its decoders need %u B more (+%u B reserve), PSRAM %u B free",
                              (unsigned)ai.grow, (unsigned)VIDEO_RESERVE, (unsigned)free_now);
                 } else {
@@ -3296,13 +3300,12 @@ static void decode_task(void *arg)
                 s_streaming = false;
             }
             if (v == MUSE_VADMIT_UNREAD) {
-                /* Damaged (a picture set id tinyh264 refuses too), or past
-                 * what the check reads: a decode error, the stream goes on
-                 * from a keyframe (asked for as after one). */
+                /* Damaged, or past what the check reads: a decode error, the
+                 * stream goes on from a keyframe (asked for as after one). */
                 static int64_t told;
                 if (now - told > 2000000) {
                     told = now;
-                    ESP_LOGW(TAG, "frame %u dropped: a parameter set the check can't read (too long, damaged, or no memory)",
+                    ESP_LOGW(TAG, "frame %u dropped: a sequence parameter set the check can't read (too long or damaged)",
                              fr.number);
                 }
                 muse_vgate_result(&gate, false, false, key, now, &ask);

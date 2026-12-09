@@ -139,13 +139,14 @@ class AvatarClips(unittest.TestCase):
 #define MALLOC_CAP_8BIT 2
 #define MALLOC_CAP_INTERNAL 4
 #define MALLOC_CAP_DMA 8
-static size_t test_heap_free_size=MUSE_TEST_FREE_INTERNAL;
-static unsigned test_heap_last_caps;
+__attribute__((weak)) size_t test_heap_free_size=MUSE_TEST_FREE_INTERNAL;   /* one for every file: the */
+__attribute__((weak)) unsigned test_heap_last_caps;                          /* allocator is muse_vdec.c's */
 static inline size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return test_heap_free_size;}
 static inline void *heap_caps_malloc(size_t n,unsigned caps) {test_heap_last_caps=caps;return malloc(n);}
 static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_heap_last_caps=caps;return calloc(n,bytes);}
 ''')
-                command+=['-DESP_PLATFORM=1','-DMUSE_TEST_FREE_INTERNAL=%d'%heap_free]
+                command+=['-DESP_PLATFORM=1','-DMUSE_TEST_FREE_INTERNAL=%d'%heap_free,
+                          '-DTINYH264_CUSTOM_ALLOC=1']   # as the firmware builds it: muse_vdec.c is its allocator
             (Path(tmp)/'sdkconfig.h').write_text(config)
             command+=['-I',tmp,'-w','-fno-sanitize=shift-base',str(MUSE/'muse_vdec.c'),str(MUSE/'muse_vdec_same.c')]+[str(p) for p in sorted((ROOT.parent/'xplat/tinyh264/src').glob('*.c'))]
         else:command+=['-Wall','-Wextra','-Werror']
@@ -178,13 +179,15 @@ static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_
     def test_hot_decoder_allocator_keeps_upstream_internal_floor(self):
         source=r'''
 #include <assert.h>
+#include "esp_heap_caps.h"
 #include "h264bsd_util.h"
+#include "muse_vdec.h"
 int main(void) {
     const size_t n=64;
-    test_heap_free_size=H264BSD_HOT_FLOOR+n;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n;
     void *p=h264bsdMallocHot(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT|MALLOC_CAP_DMA));free(p);
-    test_heap_free_size=H264BSD_HOT_FLOOR+n-1;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n-1;
     p=h264bsdMallocHot(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
     p=h264bsdMalloc(n);assert(p);
