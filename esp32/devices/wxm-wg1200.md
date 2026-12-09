@@ -16,34 +16,47 @@ limitations under the License.
 
 # WeatherXM WG1200
 
-This profile runs Muse's full LVGL avatar UI, touch settings, BLE setup, Wi-Fi,
-the home-network tunnel, indoor barometric pressure (`BMP390`), outdoor sub-GHz
-LoRa weather-station reception (`SX1262` for `WS1001` and `WS1300` arrays) and
-non-destructive dual-boot (`ota_1`) on the **WeatherXM WG1200** desktop gateway
-(the indoor console of the [WeatherXM D1 Wi-Fi Weather Station](https://weatherxm.com/stations/),
-an OEM variant of the Seeed SenseCAP Indicator D1L).
+![WeatherXM WG1200 running Muse Gadget](images/wxm-wg1200.jpg)
+
+The **WeatherXM WG1200** is the indoor console of the
+[WeatherXM D1 Wi-Fi Weather Station](https://weatherxm.com/stations/): a
+desktop unit with a 4.0-inch 480×480 touchscreen that receives an outdoor
+weather-station sensor array over sub-GHz LoRa and sends its readings out over
+Wi-Fi. It also carries an indoor barometer and a passive buzzer.
+
+This profile runs Muse's full LVGL avatar UI, touch settings, BLE setup, Wi-Fi
+and the home-network tunnel on the WG1200, alongside indoor barometric pressure
+(`BMP390`) and outdoor LoRa reception (`SX1262` for `WS1001` and `WS1300`
+arrays). Muse reads the outdoor array's temperature, humidity, wind, rain, UV
+and solar readings with `sensors.read`, draws `480×480` cards on the console,
+and raises buzzer alerts with `wg1200.notify`. It installs with a
+non-destructive dual-boot into `ota_1`: the stock WeatherXM firmware and the
+station's identity stay on the unit, and the screen, the top button or USB
+switches between the two.
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
-- [Seeed SenseCAP Indicator reference](https://wiki.seeedstudio.com/SenseCAP_Indicator_Get_Started/)
 
-## Hardware differences from the Seeed SenseCAP Indicator
+## Hardware overview
 
-Although the WG1200 shares the 4.0-inch 480×480 RGB565 panel and enclosure of
-the standard Seeed SenseCAP Indicator (`sdkconfig.sensecap-indicator`), the
-**WG1200 v1.1 PCB** differs in flash layout, sensors, audio and boot security:
+WG1200 v1.1 PCB:
 
-| Subsystem | Seeed SenseCAP Indicator | WeatherXM WG1200 v1.1 |
-|---|---|---|
-| **Module & flash** | 8 MB flash (partition table at `0x8000`), 8 MB octal PSRAM | `ESP32-S3-WROOM-1-N16R8`: **16 MB QSPI flash** (bootloader expects partition table at **`0xC000`**), **8 MB octal PSRAM** |
-| **Secondary MCU** | RP2040 on UART (`GPIO19`/`GPIO20`) reading air sensors and buzzer | **RP2040 removed** (`GPIO19`/`GPIO20` unpopulated) |
-| **Indoor barometer** | None on ESP32 bus | **Bosch BMP390** (`0x77`) on `I2C0` (`GPIO39` SDA, `GPIO40` SCL), power-gated and I2C-isolated via `PCA9535 IO1_2` |
-| **Buzzer** | Driven by RP2040 | Passive SMD buzzer driven via **`PCA9535 IO1_5`** (square wave over I2C); no speaker or microphone |
-| **Sub-GHz radio** | Unused | **Semtech SX1262** on `SPI3_HOST` (`SCLK=41`, `MOSI=48`, `MISO=47`, shared with `ST7701S` 9-bit SPI init pins released after panel init; `NSS=IO0_0`, `RST=IO0_1`, `BUSY=IO0_2`, `DIO1=IO0_3`) |
-| **Touch & RGB timing** | Status-screen build (`MUSE_ENABLED=n`), 16 MHz PCLK | **FT6336U** touch (`0x48` GX / `0x38` DX, `TP_INT=IO0_6`, `TP_RST=IO0_7`), 12 MHz PCLK with 10-line internal DMA bounce buffers (`480×10`) |
-| **Buttons** | `GPIO0` BOOT, `GPIO38` top | **`GPIO10`** BOOT, **`GPIO38`** active-low top user button |
-| **USB** | CH340 bridge | Internal USB 2.0 hub exposing **both** native ESP32-S3 USB Serial/JTAG (`303a:1001`) and CH340 UART0 (`1a86:7523`) |
-| **Secure Boot** | Unsigned | Retail WG1200 bootloaders enforce **RSA-3072 Secure Boot V2** app verification |
+| Component | Specification |
+|---|---|
+| **Module** | `ESP32-S3-WROOM-1-N16R8` (ESP32-S3, 2.4 GHz Wi-Fi, BLE) |
+| **Memory** | **16 MB QSPI flash** (bootloader expects the partition table at **`0xC000`**), **8 MB octal PSRAM** |
+| **Display** | 4.0-inch 480×480 RGB565 LCD (`ST7701S`, 9-bit SPI init), 12 MHz PCLK with 10-line internal DMA bounce buffers (`480×10`) |
+| **Touch** | **FT6336U** (`0x48` GX / `0x38` DX, `TP_INT=IO0_6`, `TP_RST=IO0_7`) |
+| **Sub-GHz radio** | **Semtech SX1262** on `SPI3_HOST` (`SCLK=41`, `MOSI=48`, `MISO=47`, shared with `ST7701S` 9-bit SPI init pins released after panel init; `NSS=IO0_0`, `RST=IO0_1`, `BUSY=IO0_2`, `DIO1=IO0_3`), receiving outdoor `WS1001` / `WS1300` sensor arrays (`EU868`, `US915`, `AS923`) |
+| **Indoor barometer** | **Bosch BMP390** (`0x77`) on `I2C0` (`GPIO39` SDA, `GPIO40` SCL), power-gated and I2C-isolated via `PCA9535 IO1_2` |
+| **IO expander** | **`PCA9535PW`** (pin map below) |
+| **Audio** | Passive SMD buzzer driven via **`PCA9535 IO1_5`** (square wave over I2C); no speaker or microphone |
+| **Buttons** | **`GPIO10`** BOOT, **`GPIO38`** active-low top user button |
+| **USB** | Internal USB 2.0 hub exposing **both** native ESP32-S3 USB Serial/JTAG (`303a:1001`) and CH340 UART0 (`1a86:7523`) |
+| **Power** | Wall-powered over USB-C; no battery or fuel gauge |
+| **Storage** | MicroSD slot (`PCA9535 IO1_3`/`IO1_4`), unused |
+| **Secondary MCU** | None (`GPIO19`/`GPIO20` unpopulated) |
+| **Boot security** | Retail WG1200 bootloaders enforce **RSA-3072 Secure Boot V2** app verification |
 
 ### `PCA9535PW` (`0x20` / `0x39`) pin map
 
