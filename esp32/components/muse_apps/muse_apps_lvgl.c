@@ -130,7 +130,25 @@ void *muse_apps_lvgl_app_bytes(wasm_module_inst_t inst, uint32_t addr, uint32_t 
 }
 #define app_bytes muse_apps_lvgl_app_bytes
 
-/* A NUL-terminated string at an app address, within MAX_TEXT; NULL if not. */
+/* Whole UTF-8 characters only: LVGL steps a lead byte's length, past the end of
+ * a cut-off character (lv_label_ins_text then writes past the text). */
+static bool utf8_ok(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; *p;) {
+        int more = *p < 0x80 ? 0 : (*p & 0xE0) == 0xC0 ? 1 : (*p & 0xF0) == 0xE0 ? 2 : (*p & 0xF8) == 0xF0 ? 3 : -1;
+        if (more < 0) {
+            return false;
+        }
+        for (p++; more--; p++) {
+            if ((*p & 0xC0) != 0x80) {   /* the NUL too: never read past it */
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* A NUL-terminated UTF-8 string at an app address, within MAX_TEXT; NULL if not. */
 const char *muse_apps_lvgl_app_string(wasm_module_inst_t inst, uint32_t addr)
 {
     uint64_t end;
@@ -139,7 +157,7 @@ const char *muse_apps_lvgl_app_string(wasm_module_inst_t inst, uint32_t addr)
     }
     const char *s = wasm_runtime_addr_app_to_native(inst, addr);
     size_t room = end - addr > MAX_TEXT + 1 ? MAX_TEXT + 1 : (size_t)(end - addr);
-    return memchr(s, 0, room) ? s : NULL;
+    return memchr(s, 0, room) && utf8_ok(s) ? s : NULL;
 }
 #define app_string muse_apps_lvgl_app_string
 
@@ -382,6 +400,13 @@ static const char *bad_pair(const muse_lvgl_fn_t *f, const muse_lvgl_arg_t *a)
     if (f->fn == (void *)lv_keyboard_set_textarea && a[1].p && !lv_obj_has_class(a[1].p, &lv_textarea_class)) {
         return "the keyboard's target must be an lv_textarea";   /* LVGL types into it as one */
     }
+    /* A duration that's a speed (lv_anim_speed) of 0: LVGL divides by it when the animation starts. */
+    if ((f->fn == (void *)lv_anim_set_duration || f->fn == (void *)lv_anim_set_reverse_duration ||
+         f->fn == (void *)lv_anim_set_reverse_time || f->fn == (void *)lv_obj_fade_in || f->fn == (void *)lv_obj_fade_out ||
+         f->fn == (void *)lv_obj_set_style_anim_duration || f->fn == (void *)lv_style_set_anim_duration) &&
+        (a[1].u & 0x80000000u) && !(a[1].u & 0x3FFu)) {
+        return "a speed of 0 (lv_anim_speed takes 10 and up)";
+    }
     return NULL;
 }
 
@@ -465,7 +490,8 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
         case LK_STR_NULL:
             a[i].p = v ? (void *)app_string(inst, v) : NULL;
             if (!a[i].p && (v || sh->kind[i] == LK_STR)) {
-                fail(inst, f, v ? "text not ended within %d bytes" : "text can't be NULL here", MAX_TEXT);
+                fail(inst, f, v ? "text not ended within %d bytes, or not whole UTF-8 characters" : "text can't be NULL here",
+                     MAX_TEXT);
                 return;
             }
             text = a[i].p;
@@ -609,8 +635,8 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     }
 
     muse_lvgl_call(f->shape, f->fn, a, &r);
-    if (o && lv_obj_has_class(o, &lv_chart_class)) {
-        muse_apps_lvgl_chart_ranges(o);
+    if (o) {
+        muse_apps_lvgl_ranges(o);
     }
 
     for (unsigned i = 0; i < sh->n; i++) {

@@ -566,7 +566,7 @@ def served(decls, allow, widgets):
             m = re.match(r"lv_(?:obj_set_style|style_set)_(\w+)$", name)
             prop = m.group(1) if m else None
             entry["clamp"] = next((c for c, props in PROP_CLAMPS.items() if prop in props), CALL_CLAMPS.get(name, "NONE"))
-            if name.startswith("lv_obj_"):
+            if name.startswith(("lv_obj_", "lv_style_")):
                 for i, (pname, t) in enumerate(f["params"]):
                     if kinds[i][0] == "INT" and t == "int32_t" and i < 8:
                         entry["coords"] |= (1 << i) if pname in COORD_NAMES else 0

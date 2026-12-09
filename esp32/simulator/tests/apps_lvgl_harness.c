@@ -285,6 +285,7 @@ int32_t gadget_ui_create(wasm_exec_env_t env, int32_t type, int32_t parent)
     case GADGET_W_IMAGE: o = lv_image_create(p); break;
     case GADGET_W_LINE: o = lv_line_create(p); break;
     case GADGET_W_KEYBOARD: o = lv_keyboard_create(p); break;
+    case GADGET_W_SCALE: o = lv_scale_create(p); break;
     default: return GADGET_ERR_ARG;
     }
     for (int i = 1; i < MAX_OBJ; i++) {
@@ -1408,6 +1409,81 @@ int main(void)
     expect_trap("more than 4 layers");
     call("lv_canvas_finish_layer", 2, canvas, 27000);
     expect_ok();
+
+    /* ---- Values LVGL would divide by, index with or overrun: refused or bounded ---- */
+    {
+        int32_t arc = (int32_t)call("lv_arc_create", 1, ROOT);
+        call("lv_arc_set_range", 3, arc, 5, 5);   /* a flat range is one unit wide */
+        expect_ok();
+        assert(lv_arc_get_min_value(muse_apps_ui_obj(arc)) == 5 && lv_arc_get_max_value(muse_apps_ui_obj(arc)) == 6);
+        int32_t scale = (int32_t)call("lv_scale_create", 1, ROOT);
+        call("lv_scale_set_range", 3, scale, 7, 7);
+        expect_ok();
+        assert(lv_scale_get_range_max_value(muse_apps_ui_obj(scale)) == 8);
+        call("lv_obj_set_style_bg_grad_dir", 3, arc, 6, 0);   /* not a gradient the gadget's LVGL draws */
+        expect_trap("not 0 to 2");
+        call("lv_style_init", 1, 5600);
+        call("lv_style_set_size", 3, 5600, 100000, 100000);   /* sizes within 4096 px, as lv_obj_set_size */
+        call("lv_obj_add_style", 3, scale, 5600, 0);
+        expect_ok();
+        assert(lv_obj_get_style_width(muse_apps_ui_obj(scale), 0) == 4096);
+        call("lv_obj_set_style_size", 4, ROOT, 10, 10, 0);
+        expect_trap("stays where the gadget put it");
+        call("lv_anim_init", 1, 9100);
+        call("lv_anim_set_duration", 2, 9100, (int)0x80000000u);   /* lv_anim_speed of 0 */
+        expect_trap("a speed of 0");
+        call("lv_obj_fade_in", 3, arc, (int)0x80000000u, 0);
+        expect_trap("a speed of 0");
+        /* Text is whole UTF-8 characters: LVGL steps a cut-off one past the end. */
+        call("lv_label_set_text", 2, label, put_str(5700, "ab\xf0"));
+        expect_trap("UTF-8");
+        call("lv_label_set_text", 2, label, put_str(5700, "ab\xe2\x82\xac"));
+        expect_ok();
+        call("lv_label_ins_text", 3, label, LV_LABEL_POS_LAST, put_str(5720, "c\xc3"));
+        expect_trap("UTF-8");
+        /* An RGB565A8 image's stride is even: its alpha plane is read at stride / 2. */
+        int32_t img = (int32_t)call("lv_image_create", 1, ROOT);
+        lv_image_dsc_t odd = {.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8, .w = 1, .h = 4,
+                                         .stride = 3}, .data_size = 3 * 4 + 1 * 4};
+        uint8_t app_dsc[MUSE_LVGL_APP_SIZE_lv_image_dsc_t];
+        muse_lvgl_out_lv_image_dsc_t(&odd, app_dsc);
+        put(5800, app_dsc, sizeof(app_dsc));
+        muse_lvgl_put(s_mem + 5800 + MUSE_LVGL_APP_PTR_lv_image_dsc_t_data, 4, 5900);
+        call("lv_image_set_src", 2, img, 5800);
+        expect_trap("its pixels");
+        /* A canvas rectangle with a gradient LVGL can't draw gets none; a polyline's points are bounded. */
+        int32_t cv2 = (int32_t)call("lv_canvas_create", 1, ROOT);
+        call("lv_canvas_set_buffer", 5, cv2, 0, 32, 16, LV_COLOR_FORMAT_RGB565);
+        call("lv_canvas_init_layer", 2, cv2, 27500);
+        call("lv_draw_rect_dsc_init", 1, 27700);
+        lv_draw_rect_dsc_t g;
+        lv_draw_rect_dsc_init(&g);
+        g.bg_grad.dir = (lv_grad_dir_t)6;
+        g.bg_grad.stops_count = 0;
+        muse_lvgl_out_lv_draw_rect_dsc_t(&g, s_mem + 27700);
+        lv_area_t gbox = {0, 0, 31, 15};
+        call("lv_draw_rect", 3, 27500, 27700, put(27900, &gbox, sizeof(gbox)));
+        expect_ok();
+        call("lv_draw_line_dsc_init", 1, 28000);
+        lv_draw_line_dsc_t pl;
+        lv_draw_line_dsc_init(&pl);
+        pl.point_cnt = 2;
+        pl.width = 2;
+        pl.color = lv_color_hex(0xFF0000);
+        muse_lvgl_out_lv_draw_line_dsc_t(&pl, s_mem + 28000);
+        const lv_point_precise_t huge[] = {{0, 0}, {0x04000000, 0x04000000}};
+        muse_lvgl_put(s_mem + 28000 + MUSE_LVGL_APP_PTR_lv_draw_line_dsc_t_points, 4, put(28200, huge, sizeof(huge)));
+        call("lv_draw_line", 2, 27500, 28000);
+        expect_ok();
+        lv_color32_t diag = lv_canvas_get_px(muse_apps_ui_obj(cv2), 8, 8);
+        assert(diag.red > 200 && diag.green < 50);   /* drawn as the diagonal it is */
+        call("lv_canvas_finish_layer", 2, cv2, 27500);
+        call("lv_obj_delete", 1, cv2);
+        call("lv_obj_delete", 1, img);
+        call("lv_obj_delete", 1, arc);
+        call("lv_obj_delete", 1, scale);
+        expect_ok();
+    }
 
     /* ---- lvgl.capabilities.json, as app.api serves it ---- */
     const muse_apps_lvgl_file_t kit[] = {{"lv_conf.h", "#define \"X\"\n\t"}};

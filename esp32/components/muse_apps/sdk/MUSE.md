@@ -414,8 +414,8 @@ LVGL on a PC:
   it: it can't be moved, resized, hidden or deleted. Its size is
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
 - Fonts: `lv_font_montserrat_14`, `_16`, `_20`, `_28` and `_48`, as above.
-- Drop shadows (`drop_shadow_*` styles) aren't drawn; box shadows
-  (`shadow_*`, up to 64 px) are.
+- Drop shadows and blur (`drop_shadow_*`, `blur_*`) aren't drawn; box
+  shadows (`shadow_*`, up to 64 px) are. Text is whole UTF-8 characters.
 - Callbacks run on the app's turn, just after LVGL's: an event's getters say
   what it was, it's too late to stop it, draw events don't come, and a held
   press or a scroll gives only its latest. An animation whose `exec_cb` is one

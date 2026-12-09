@@ -90,7 +90,9 @@ A call the gadget doesn't serve fails at link time, naming it.
   Positions are kept within 4096 px; shadows, radii and dashes within 64 px.
 - Drop shadows (`drop_shadow_*` styles, and a draw descriptor's
   `base.drop_shadow_*`) aren't drawn: LVGL 9.6 draws one through a layer as
-  large as the whole shape, not just what's on screen. `lv_obj_set_style_anim`
+  large as the whole shape, not just what's on screen. Blur (`blur_*`) isn't
+  served: LVGL 9.6 copies rows past a layer a few rows high. Gradients are
+  none, vertical or horizontal, from two stops or more. `lv_obj_set_style_anim`
   and `lv_style_set_anim` aren't served: LVGL would keep the animation.
 - Callbacks (events, timers, animations) run just after LVGL's, on the
   app's turn: the event's getters say what it was then, it's too late to
@@ -117,8 +119,9 @@ A call the gadget doesn't serve fails at link time, naming it.
   the reason (`app.status` shows it): a deleted object, the wrong widget
   (`lv_arc_set_value` on a label), a style `lv_style_init` never saw, a
   pointer outside the app's memory, a limit above, an object swapped with its
-  own parent or child, or a keyboard given anything but a textarea. A chart
-  axis whose min equals its max draws as min to min + 1.
+  own parent or child, a keyboard given anything but a textarea, text that
+  isn't whole UTF-8 characters, or a speed of 0 (`lv_anim_speed` below 10).
+  A chart axis, arc or scale whose min equals its max runs min to min + 1.
 
 ## Building
 

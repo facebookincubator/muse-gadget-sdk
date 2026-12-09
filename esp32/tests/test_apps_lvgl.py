@@ -149,6 +149,10 @@ class AppsLvglTest(unittest.TestCase):
                 "GADGET_EXPORT(on_start) void on_start(void) {\n"
                 "    lv_obj_set_style_drop_shadow_opa(lv_screen_active(), LV_OPA_50, 0);\n}\n",
                 "lv_obj_set_style_drop_shadow_opa: not among the LVGL"),
+            "a blur (rows copied past a short layer)": (
+                "GADGET_EXPORT(on_start) void on_start(void) {\n"
+                "    lv_obj_set_style_blur_radius(lv_screen_active(), 24, 0);\n}\n",
+                "lv_obj_set_style_blur_radius: not among the LVGL"),
             "a function LVGL has but the gadget doesn't serve": (
                 '__attribute__((import_module("lvgl"), import_name("lv_obj_dump_tree"))) void make(void);\n'
                 "GADGET_EXPORT(on_start) void on_start(void) { make(); }\n",

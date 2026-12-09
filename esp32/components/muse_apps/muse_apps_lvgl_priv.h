@@ -84,7 +84,7 @@ bool muse_apps_lvgl_draw_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *
 lv_chart_series_t *muse_apps_lvgl_series(lv_obj_t *chart, uint32_t handle);
 uint32_t muse_apps_lvgl_series_handle(lv_obj_t *chart, lv_chart_series_t *ser);
 lv_chart_cursor_t *muse_apps_lvgl_cursor(lv_obj_t *chart, uint32_t handle);
-/* A chart's axes after a call: LVGL divides by each one's max - min when it draws. */
-void muse_apps_lvgl_chart_ranges(lv_obj_t *chart);
+/* A chart's axes, an arc's or a scale's range after a call: LVGL divides by max - min. */
+void muse_apps_lvgl_ranges(lv_obj_t *o);
 /* The app stopped: frees its handles and layers. */
 void muse_apps_lvgl_draw_release(void);

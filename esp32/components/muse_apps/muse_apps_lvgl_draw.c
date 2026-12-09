@@ -218,12 +218,27 @@ static void axis_fix(int32_t *min, int32_t *max)
     }
 }
 
-void muse_apps_lvgl_chart_ranges(lv_obj_t *chart)
+void muse_apps_lvgl_ranges(lv_obj_t *o)
 {
-    lv_chart_t *c = (lv_chart_t *)chart;
-    for (int i = 0; i < 2; i++) {
-        axis_fix(&c->ymin[i], &c->ymax[i]);
-        axis_fix(&c->xmin[i], &c->xmax[i]);
+    if (lv_obj_has_class(o, &lv_chart_class)) {
+        lv_chart_t *c = (lv_chart_t *)o;
+        for (int i = 0; i < 2; i++) {
+            axis_fix(&c->ymin[i], &c->ymax[i]);
+            axis_fix(&c->xmin[i], &c->xmax[i]);
+        }
+    } else if (lv_obj_has_class(o, &lv_arc_class) || lv_obj_has_class(o, &lv_scale_class)) {
+        bool arc = lv_obj_has_class(o, &lv_arc_class);
+        int32_t lo = arc ? lv_arc_get_min_value(o) : lv_scale_get_range_min_value(o);
+        int32_t hi = arc ? lv_arc_get_max_value(o) : lv_scale_get_range_max_value(o);
+        int32_t lo2 = lo, hi2 = hi;
+        axis_fix(&lo2, &hi2);
+        if (lo2 != lo || hi2 != hi) {
+            if (arc) {
+                lv_arc_set_range(o, lo2, hi2);
+            } else {
+                lv_scale_set_range(o, lo2, hi2);
+            }
+        }
     }
 }
 
@@ -268,6 +283,11 @@ static void clamp_grad(lv_grad_dsc_t *g)
 {
     if (g->stops_count > LV_GRADIENT_MAX_STOPS) {   /* LVGL indexes its stops with this */
         g->stops_count = LV_GRADIENT_MAX_STOPS;
+    }
+    /* What the gadget's LVGL draws (no complex gradients), from two stops: LVGL sizes its
+     * gradient cache by the direction and reads stops[count - 1]. */
+    if (g->dir > LV_GRAD_DIR_HOR || g->stops_count < 2) {
+        g->dir = LV_GRAD_DIR_NONE;
     }
 }
 
@@ -350,6 +370,7 @@ static void draw(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, const uint64_
         }
     }
     const uint8_t *p = NULL;
+    lv_point_precise_t *points = NULL;   /* a polyline's, until its drawing has finished */
     if (f->fn == (void *)lv_draw_rect && (p = app_bytes(inst, dsc, MUSE_LVGL_APP_SIZE_lv_draw_rect_dsc_t))) {
         lv_draw_rect_dsc_t d;
         lv_draw_rect_dsc_init(&d);
@@ -401,14 +422,23 @@ static void draw(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, const uint64_
         d.dash_gap = clamp(d.dash_gap, 0, SHADOW_MAX);
         uint32_t pts = ptr_at(p, MUSE_LVGL_APP_PTR_lv_draw_line_dsc_t_points);
         d.points = NULL;
-        if (pts) {   /* a polyline: LVGL copies the points before this returns */
+        if (pts) {   /* a polyline: its points copied and kept within PX, as p1 and p2 */
             uint32_t n = (uint32_t)d.point_cnt;
-            d.points = n <= MAX_POLYLINE && !(pts & 3) ? app_bytes(inst, pts, n * sizeof(lv_point_precise_t)) : NULL;
-            if (!d.points) {
+            const void *src = n <= MAX_POLYLINE && !(pts & 3) ? app_bytes(inst, pts, n * sizeof(lv_point_precise_t)) : NULL;
+            if (!src) {
                 fail(inst, f, "%ld points at 0x%x: up to %d, aligned, in the app's memory", (long)d.point_cnt,
                      (unsigned)pts, MAX_POLYLINE);
                 return;
             }
+            if (n && !(points = muse_apps_alloc(n * sizeof(lv_point_precise_t)))) {
+                fail(inst, f, "out of memory");
+                return;
+            }
+            for (uint32_t i = 0; i < n; i++) {
+                memcpy(&points[i], (const uint8_t *)src + i * sizeof(lv_point_precise_t), sizeof(lv_point_precise_t));
+                clamp_point(&points[i]);
+            }
+            d.points = points;
         }
         d.point_cnt = d.points ? d.point_cnt : 0;
         lv_draw_line(l->layer, &d);
@@ -439,6 +469,7 @@ static void draw(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, const uint64_
         return;
     }
     lv_canvas_finish_layer(canvas, l->layer);   /* drawn now; the layer can take more */
+    muse_apps_free(points);
 }
 
 static void layer_init(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, uint32_t canvas_h, uint32_t app)
@@ -558,7 +589,7 @@ static void image_src(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, int32_t 
         uint32_t need = stride * h->h + (h->cf == LV_COLOR_FORMAT_RGB565A8 ? stride / 2 * h->h : 0);
         uint32_t data_at = ptr_at(p, MUSE_LVGL_APP_PTR_lv_image_dsc_t_data);
         const void *data = app_bytes(inst, data_at, need);
-        if (stride < min || d.data_size < need || !data) {
+        if (stride < min || d.data_size < need || !data || (h->cf == LV_COLOR_FORMAT_RGB565A8 && (stride & 1))) {
             fail(inst, f, "its pixels: %u bytes of %u at 0x%x, stride %u", (unsigned)d.data_size, (unsigned)need,
                  (unsigned)data_at, (unsigned)stride);
             return;

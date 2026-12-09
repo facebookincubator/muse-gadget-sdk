@@ -78,6 +78,7 @@ notroot lv_obj_set_style_x
 notroot lv_obj_set_style_y
 notroot lv_obj_set_style_width
 notroot lv_obj_set_style_height
+notroot lv_obj_set_style_size
 notroot lv_obj_set_style_min_*
 notroot lv_obj_set_style_max_*
 notroot lv_obj_set_style_align
@@ -137,6 +138,12 @@ deny lv_style_set_drop_shadow_*
 # scrolls: a running animation's is freed when it ends.
 deny lv_obj_set_style_anim
 deny lv_style_set_anim
+# LVGL 9.6's blur copies whole rows past a layer a few rows high.
+deny lv_obj_set_style_blur_*
+deny lv_style_set_blur_*
+# Gradients the gadget's LVGL draws (no complex gradients): none, vertical, horizontal.
+range lv_obj_set_style_bg_grad_dir value 0 2
+range lv_style_set_bg_grad_dir value 0 2
 
 # ---- Widgets ----
 header include/lvgl/widgets/lv_label.h lv_label_class
@@ -322,6 +329,8 @@ special lv_anim_get ANIM_GET
 special lv_obj_delete_anim_completed_cb ANIM_DELETE_VAR
 # Every animation's, the gadget's too.
 deny lv_anim_core_*
+# A speed of 0 (lv_anim_speed below 10) divides by zero: durations are checked by hand.
+deny lv_anim_resolve_speed
 deny lv_anim_get_timer
 deny lv_anim_count_running
 deny lv_anim_refr_now
