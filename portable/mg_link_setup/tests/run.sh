@@ -36,7 +36,7 @@ BUILTIN=(src/crypto/mgls_crypto_builtin.c src/crypto/mgls_uecc.c)
 INC=(-Iinclude -Isrc -Isrc/crypto -I"$REPO/protocols" -I"$B")
 STRICT=(-std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
 	-Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Werror)
-SAN=(-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+SAN=(-g -O1 $(python3 "$REPO/esp32/tests/host_sanitizers.py" -fno-sanitize-recover=all))   # HOST_SANITIZERS
 
 step() { printf '\n== %s\n' "$*"; }
 

@@ -19,9 +19,12 @@ BodyChunks anywhere."""
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "main/noise_control.cpp"
@@ -34,7 +37,7 @@ class LinkControlStream(unittest.TestCase):
         end = source.index("\n}\n", source.index("static void process_inbound_body_chunk(", start)) + 3
         cc = shlex.split(os.environ.get("CC", "cc"))
         cxx = shlex.split(os.environ.get("CXX", "c++"))
-        sanitize = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        sanitize = sanitizer_flags()
         env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1",
                "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
         with tempfile.TemporaryDirectory() as tmp:

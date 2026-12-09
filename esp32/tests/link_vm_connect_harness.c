@@ -24,7 +24,9 @@
 // connection is built from, so it is where those rules either hold or do not.
 //
 // A device with a device key adds a fourth: it connects only to the VM its key
-// is bound to. vm_find_bound() is that selection.
+// is bound to. vm_find_bound() is that selection. A device without one takes
+// the VM device.set_vm picked, else the one setup named, else the default
+// (vm_select_unbound()).
 
 #include <assert.h>
 #include <stdio.h>
@@ -310,6 +312,41 @@ static void test_binding_uses_the_id_the_connection_would_use(void) {
     assert(vm_entry_has_id(&mismatched, vm_id));
 }
 
+// ---- a device without a device key ------------------------------------------
+
+static void test_an_unbound_device_takes_the_vm_setup_named(void) {
+    // a is the account's default; setup named b, the VM the app was on.
+    vm_info_t vms[2] = { vm_a(), vm_b() };
+    assert(vm_select_unbound(vms, 2, "", UUID_B) == &vms[1]);
+    assert(vm_select_unbound(vms, 2, NULL, UUID_B) == &vms[1]);
+    // Matched as a binding is: the id the connection would use, exactly.
+    vm_info_t derived[2] = { vm_a(), vm_b() };
+    derived[1].vm_id = NULL;
+    assert(vm_select_unbound(derived, 2, "", UUID_B) == &derived[1]);
+    assert(vm_select_unbound(vms, 2, "", "68146A24-537D-4A0D-8727-C330445C62DF") == &vms[0]);
+}
+
+static void test_a_vm_set_vm_picked_wins_over_setups(void) {
+    vm_info_t vms[2] = { vm_a(), vm_b() };
+    assert(vm_select_unbound(vms, 2, vms[0].vm_url, UUID_B) == &vms[0]);
+    // A picked URL fetch_vms no longer lists falls through to setup's VM.
+    assert(vm_select_unbound(vms, 2, "wss://gone.vm.example/", UUID_B) == &vms[1]);
+}
+
+static void test_otherwise_the_default_or_nothing(void) {
+    // A reset replaced the VM setup named: the default, never nothing.
+    vm_info_t vms[2] = { vm_b(), vm_a() };
+    assert(vm_select_unbound(vms, 2, "", "5a1d5b9e-0000-4000-8000-000000000000") == &vms[1]);
+    assert(vm_select_unbound(vms, 2, "", "") == &vms[1]);
+    assert(vm_select_unbound(vms, 2, NULL, NULL) == &vms[1]);
+    // No default marked: the first listed, as vm_find_default() does.
+    vm_info_t plain[2] = { vm_b(), vm_a() };
+    plain[1].is_default = false;
+    assert(vm_select_unbound(plain, 2, "", "") == &plain[0]);
+    assert(vm_select_unbound(plain, 0, "", UUID_A) == NULL);
+    assert(vm_select_unbound(NULL, 2, "", UUID_A) == NULL);
+}
+
 int main(void) {
     test_the_token_is_this_entrys_token_byte_for_byte();
     test_a_token_with_awkward_bytes_survives_unchanged();
@@ -328,6 +365,10 @@ int main(void) {
     test_a_bound_device_gets_only_its_bound_vm();
     test_a_missing_bound_vm_selects_nothing();
     test_the_bound_id_must_match_exactly();
+
+    test_an_unbound_device_takes_the_vm_setup_named();
+    test_a_vm_set_vm_picked_wins_over_setups();
+    test_otherwise_the_default_or_nothing();
     test_binding_uses_the_id_the_connection_would_use();
 
     printf("link_vm_connect_harness: all tests passed\n");

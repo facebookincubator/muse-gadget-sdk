@@ -256,7 +256,9 @@ static int bil_pie(unsigned char *src, int src_stride, int xoffset,
   } else if (!xoffset) {
     f(src, src_stride, dst, dst_stride, w, pie_tab[yoffset], src_stride);
   } else {
-    unsigned char tmp[17 * 16] __attribute__((aligned(16)));
+    /* 16 bytes past the 17 rows: a row load also reads the 16-byte block
+     * after it, and the second pass loads row 16 */
+    unsigned char tmp[17 * 16 + 16] __attribute__((aligned(16)));
     f(src, src_stride, tmp, 16, w + 1, pie_tab[xoffset], 1);
     f(tmp, 16, dst, dst_stride, w, pie_tab[yoffset], 16);
   }

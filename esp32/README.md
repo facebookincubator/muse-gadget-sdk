@@ -225,8 +225,10 @@ error) after the keeper writes and reads back the value. Headless boards answer
 `saved` after readback; the change applies to subsequent cloud connections.
 
 The encrypted BLE `provision_v2` object optionally accepts the same `proxy`
-object. An absent field preserves the saved setting for that SSID; an explicit
-`{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
+object. An absent field preserves the saved setting for that SSID, unless the
+network's password came or went (an open network now, or the reverse): a
+proxy stays with the network it was set up for, so that one gets none. An
+explicit `{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
 Wi-Fi or credentials change. The Muse phone app needs its own change to send
 this field. An `api_url`, `api_url_v2` or `noise_host` other than the Muse
 app's produces `error_invalid_host`, also before anything changes, unless the
@@ -339,6 +341,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-S3-Touch-LCD-1.46 (also 1.46B, 1.46C) | UI, touch, hold-the-face or BOOT push-to-talk, settings, images | `tools/muse/board.sh build 146` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.43 | UI, touch, settings, images; no built-in audio | `tools/muse/board.sh build 143` |
 | LilyGO T-Display-S3 AMOLED 1.75 | UI, touch, settings; text replies, no audio | `tools/muse/board.sh build lilygo175` |
+| LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |
@@ -354,6 +357,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | DFRobot UNIHIKER K10 | UI, A push-to-talk, B menu, RGB status LEDs | [K10 setup](devices/dfrobot-unihiker-k10.md), `tools/muse/board.sh build k10` |
 | WeatherXM WG1200 | 4" 480×480 touch UI, text replies, buzzer, BMP390 + SX1262 LoRa weather sensors, images, dual-boot | [WG1200 setup](devices/wxm-wg1200.md), `tools/muse/board.sh build wg1200` |
 | OpenGND S1 | UI, touch, knob push-to-talk, volume crown, battery | `tools/muse/board.sh build opengnd-sku01` |
+| Waveshare ESP32-S3-RLCD-4.2 | UI on a 4.2" reflective LCD, BOOT push-to-talk, musegadgets BLE audio; voice unverified | `tools/muse/board.sh build rlcd42` |
 
 See [`devices/`](devices) for each board's hardware, features, and product
 page.
@@ -519,7 +523,9 @@ speaker don't have it, and builds without it don't change. With it on:
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the
-  speaker button (mute outside a call) in every build; red stays power. Use **Settings > Sound > Voice notes** for
+  speaker button (mute outside a call) with live calls and on the Muse Gadgets
+  BLE builds; the Wi-Fi build without live calls talks on blue and mutes on
+  yellow. Red stays power. Use **Settings > Sound > Voice notes** for
   the old note-and-text mode. Interrupting playback does not cancel detached
   background work, whose results may arrive later.
 - **Other boards:** tap the talk button to start a call, press again to hang up;
@@ -726,6 +732,9 @@ their upstream licenses:
 - [`components/muse/boards/waveshare_s3_185b_init.h`](components/muse/boards/waveshare_s3_185b_init.h),
   the Waveshare 1.85B panel initialization tables from Waveshare's BSP, is
   Apache-2.0, as its header says.
+- [`components/muse/boards/waveshare_s3_rlcd42_init.h`](components/muse/boards/waveshare_s3_rlcd42_init.h),
+  the Waveshare RLCD-4.2 panel initialization sequence from Waveshare's
+  example for the board, is Apache-2.0, as its header says.
 - The CO5300 initialization sequence in
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
@@ -762,6 +771,13 @@ their upstream licenses:
   ([`cmake/avatar_webp.cmake`](cmake/avatar_webp.cmake)), is BSD-3-Clause
   under Google's copyright, with Google's patent grant. See
   [`licenses/libwebp.txt`](licenses/libwebp.txt).
+- libopus 1.6.1's CELT encoder and decoder, built in with the opt-in Opus over
+  musegadgets BLE (`CONFIG_MUSE_GADGET_BLE_OPUS`) from the release archive
+  fetched at build time and checked against its SHA-256
+  ([`components/libopus/opus_config.cmake`](components/libopus/opus_config.cmake)),
+  are BSD-3-Clause under Xiph.Org's and the other contributors' copyright,
+  with the patent licenses its `COPYING` names. See
+  [`licenses/libopus.txt`](licenses/libopus.txt).
 - [`components/muse_wakeword/models/hey_muse.pte`](components/muse_wakeword/models),
   the opt-in wake word model, was trained for this SDK on public-domain, CC0
   and CC BY data; [`ATTRIBUTION.md`](components/muse_wakeword/models/ATTRIBUTION.md)

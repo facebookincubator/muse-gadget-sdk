@@ -25,7 +25,8 @@
 #include "device_key.h"
 
 // device_key is NULL when provision_v2 carried no device key fields; the
-// callee must not keep the pointer.
+// callee must not keep the pointer. preferred_vm_id is the VM the phone was
+// connected to during setup, or "" when it named none (or none valid).
 typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *access_token,
                                  const char *refresh_token,
@@ -37,6 +38,7 @@ typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *noise_host,
                                  const network_proxy_config_t *proxy,
                                  const device_key_binding_t *device_key,
+                                 const char *preferred_vm_id,
                                  uint32_t session_generation);
 // The worker must recheck this originating confirmed/provisioning generation
 // after taking the operation gate; never resolve it to the current BLE client.
@@ -200,8 +202,9 @@ void ble_server_full_shutdown(void);
 
 // Forgets every bonded phone: the stack's store when it's up, else where
 // NimBLE keeps the bonds (CONFIG_BT_NIMBLE_NVS_PERSIST), so they don't come
-// back when it starts. Every unpair and reset calls it.
-void ble_server_forget_bonds(void);
+// back when it starts. Every unpair and reset calls it. False: the store
+// didn't take the erase, so a bond may remain.
+bool ble_server_forget_bonds(void);
 // Forgets every bonded phone but the one connected now (by its identity
 // address): an owner change's new phone keeps its bond. False: the stack
 // isn't up, no phone is connected, or a bond couldn't be erased; the caller

@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_child import run_child  # noqa: E402 (input through a file, never a pipe)
+from host_sanitizers import sanitizer_flags as host_sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,7 +195,7 @@ def split_flags(flags: list[str]) -> tuple[list[str], list[str]]:
 
 def sanitizer_flags(cxx: list[str], tmp: Path) -> list[str]:
     """ASan+UBSan flags when the toolchain can build and run them, else []."""
-    flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    flags = host_sanitizer_flags()
     probe = tmp / "asan_probe"
     built = run_child(
         [*cxx, "-std=c++17", *flags, "-o", str(probe), "-x", "c++", "-"],

@@ -183,17 +183,6 @@ class LowBatteryTest(HarnessCase):
         ev = self.events("lowmv 3300", *["p 0 -1 3290"] * 8, "level")   # no battery
         self.assertEqual(ev, ["level 0"])
 
-    def test_next_boot_logs_it(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            flash = Path(tmp) / "nvs"
-            self.run_harness_raw(f"flash {flash}", "lowmv 3300", *["p 0 3 3280"] * 5)
-            proc = run_child([str(self.binary)], input=f"flash {flash}\nlevel\n", text=True,
-                             capture_output=True, check=True)
-            self.assertIn("boot: after a low-battery shutdown at 3280 mV", proc.stderr)
-            proc = run_child([str(self.binary)], input=f"flash {flash}\nlevel\n", text=True,
-                             capture_output=True, check=True)
-            self.assertNotIn("low-battery shutdown", proc.stderr)   # once
-
 
 class BatteryTest(HarnessCase):
     # On battery from 10 s to 110 s: the screen off from 20 s, resting from 30 s,

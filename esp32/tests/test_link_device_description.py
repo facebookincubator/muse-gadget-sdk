@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import HOST_CJSON, cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +112,7 @@ class DeviceDescriptionTest(unittest.TestCase):
         if not cc or shutil.which(cc[0]) is None:
             self.skipTest("C compiler unavailable")
         flags = ["-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-DCJSON_NESTING_LIMIT=16", "-I", str(CJSON), "-I", str(ROOT / "main")]
         sources = [HOST_CJSON]
         if ble:

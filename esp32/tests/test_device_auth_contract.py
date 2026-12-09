@@ -24,7 +24,11 @@ binding.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -454,6 +458,46 @@ class TrustedTimeTest(unittest.TestCase):
         self.assertLess(load, init.index("s_retaining = true;"))
         self.assertIn("esp_register_shutdown_handler(retain_floor_on_shutdown)", init)
         self.assertRegex(self.time, r"#define PERSIST_CHECK_US \(60LL \* 1000000\)")
+
+
+class BuildTimeFloorTest(unittest.TestCase):
+    """The component's CMake turns the build time (SOURCE_DATE_EPOCH when set) into the
+    unsigned floor noise_device_key_time.c compiles in."""
+
+    def floor(self, epoch: str) -> str:
+        if not shutil.which("cmake"):
+            self.skipTest("cmake required to evaluate the component's CMake")
+        component = ROOT / "components" / "noise_device_key_auth" / "CMakeLists.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            # The production CMakeLists with ESP-IDF's registration and target
+            # settings stubbed: only its source properties matter here.
+            (stage / "CMakeLists.txt").write_text('''cmake_minimum_required(VERSION 3.16)
+project(build_time_floor NONE)
+function(idf_build_get_property var)
+    set(${var} "" PARENT_SCOPE)
+endfunction()
+function(idf_component_register)
+    set(COMPONENT_LIB stub PARENT_SCOPE)
+endfunction()
+function(target_compile_features)
+endfunction()
+function(target_compile_options)
+endfunction()
+function(target_compile_definitions)
+endfunction()
+include("%s")
+get_source_file_property(defs noise_device_key_time.c COMPILE_DEFINITIONS)
+file(WRITE "${CMAKE_BINARY_DIR}/floor.txt" "${defs}")
+''' % component.as_posix())
+            subprocess.run(["cmake", "-S", str(stage), "-B", str(stage / "build")], check=True,
+                           capture_output=True, timeout=60, env={**os.environ, "SOURCE_DATE_EPOCH": epoch})
+            return (stage / "build" / "floor.txt").read_text()
+
+    def test_an_early_epoch_keeps_the_source_minimum(self) -> None:
+        # SOURCE_DATE_EPOCH=0 once wrapped to about 2^64 and refused every clock.
+        self.assertEqual(self.floor("0"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=1796083200ULL")
+        self.assertEqual(self.floor("1800000000"), "NOISE_DEVICE_KEY_BUILD_TIME_FLOOR=1799913600ULL")
 
 
 class KconfigTest(unittest.TestCase):

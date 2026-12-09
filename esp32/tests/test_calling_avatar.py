@@ -26,7 +26,6 @@ muse_ui_face_plain_set and muse_ui_face_image) runs on the host against a
 harness with synthetic pixels; the screen's wiring is read from muse_call.c.
 """
 
-import re
 import sys
 import tempfile
 import unittest
@@ -170,66 +169,6 @@ int main(void)
     return 0;
 }
 """
-
-STEPS_WORD_HARNESS = r"""
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-#define MUSE_CALL_BENCH_IMAGE @BENCH@
-static volatile bool s_steps_word;   /* as muse_call.c: off at boot */
-@VIS@
-@WORD@
-int main(void)
-{
-    printf("boot=%d\n", muse_call_steps_visible(MUSE_CALL_BENCH_IMAGE, s_steps_word));
-    bool w = muse_call_steps_word("call.steps=1");
-    printf("after_on=%d\n", w && muse_call_steps_visible(MUSE_CALL_BENCH_IMAGE, s_steps_word));
-    muse_call_steps_word("call.steps?");
-    muse_call_steps_word("call.steps=0");
-    printf("after_off=%d\n", muse_call_steps_visible(MUSE_CALL_BENCH_IMAGE, s_steps_word));
-    printf("not_word=%d\n", muse_call_steps_word("call.stepsx") || muse_call_steps_word("call.steps=2"));
-    return 0;
-}
-"""
-
-STEP_HARNESS = r"""
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-typedef enum { MUSE_CALL_NONE, MUSE_CALL_ASKED, MUSE_CALL_CONNECTING, MUSE_CALL_LIVE } muse_call_phase_t;
-@STEP@
-int main(void)
-{
-    printf("none=%s|\n", muse_call_step_name(MUSE_CALL_NONE, true));
-    printf("asked=%s|\n", muse_call_step_name(MUSE_CALL_ASKED, true));
-    printf("asked_noapp=%s|\n", muse_call_step_name(MUSE_CALL_ASKED, false));
-    printf("connecting=%s|\n", muse_call_step_name(MUSE_CALL_CONNECTING, true));
-    printf("live=%s|\n", muse_call_step_name(MUSE_CALL_LIVE, true));
-    return 0;
-}
-"""
-
-
-def guarded(text: str, guard: str) -> list[tuple[int, str, bool]]:
-    """Each line with whether it sits inside #if guard (not its #else)."""
-    stack, out = [], []
-    for i, ln in enumerate(text.split("\n"), 1):
-        s = ln.strip()
-        m = re.match(r"#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", s)
-        if m:
-            kind, rest = m.group(1), m.group(2)
-            if kind in ("if", "ifdef", "ifndef"):
-                stack.append([kind != "ifndef" and guard in rest, False])
-            elif kind == "elif" and stack:
-                stack[-1] = [guard in rest, False]
-            elif kind == "else" and stack:
-                stack[-1][1] = True
-            elif kind == "endif" and stack:
-                stack.pop()
-            continue
-        out.append((i, ln, any(g and not e for g, e in stack)))
-    return out
-
 
 class CallingAvatarTest(unittest.TestCase):
     face = (MAIN / "mg_face.c").read_text()

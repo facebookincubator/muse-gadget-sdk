@@ -195,13 +195,12 @@ hardware and its serial port before flashing. Use the board aliases in
 are connected, supply the intended port explicitly.
 
 Keep a verified 16 MB original flash backup outside Git. The first command
-enters the ROM loader and resets the device. Replace `PORT` with your port,
-and choose a backup file name that identifies your exact unit.
+enters the ROM loader and resets the device. Replace `PORT` with your port;
+the backup is named after the unit's MAC (`tools/flash_backup.py`).
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT --after no-reset read-flash 0 0x1000000 "$BK/echoear-original.bin")
-python -m esptool --chip esp32s3 -p PORT --before no-reset --after no-reset verify-flash 0 "$BK/echoear-original.bin"
+F=$(tools/flash_backup.py echoear --chip esp32s3 -p PORT --after no-reset 0 0x1000000) &&
+python -m esptool --chip esp32s3 -p PORT --before no-reset --after no-reset verify-flash 0 "$F"
 ```
 
 Keep the device in the loader between reading and verifying. Booting the app

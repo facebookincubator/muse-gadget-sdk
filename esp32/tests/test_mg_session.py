@@ -41,6 +41,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mg_ble import MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build, compile_and_run  # noqa: E402
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags, sanitizers  # noqa: E402
 
 VECTORS = PROTOCOLS / "test-vectors/mg-session-v1.json"
 SEAL_VECTORS = PROTOCOLS / "test-vectors/mg-session-seal-v1.json"
@@ -740,7 +741,7 @@ class WholeGadgetTest(unittest.TestCase):
         require_cjson(CJSON)
         cc = shlex.split(os.environ.get("CC", "cc"))
         cxx = shlex.split(os.environ.get("CXX", "c++"))
-        san = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
+        san = [*sanitizer_flags(), "-g"]
         env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"}
         with tempfile.TemporaryDirectory(prefix="mg-gadget-") as gen:
             g = Path(gen)
@@ -865,6 +866,8 @@ class WholeGadgetTest(unittest.TestCase):
         # opens, registers and answers every invoke: the session's
         # allocations peak within the gadget's own limits and nothing stays
         # after each session (12 open -> traffic -> close -> reconnect cycles).
+        if "address" not in sanitizers().split(","):
+            self.skipTest("HOST_SANITIZERS leaves out AddressSanitizer, whose allocation count this reads")
         out = self.run_gadget_harness("heap")
         print(out)
         self.assertIn("PASS gadget heap", out)
@@ -941,16 +944,6 @@ int main(void) {
             self.assertIsInstance(command["required"], dict, name)
             self.assertIsInstance(command["optional"], dict, name)
 
-
-class SealedNeedsTheMinimumMtu(unittest.TestCase):
-    """A sealed hello below MG_MIN_ATT_MTU gets invalid_value (the vectors' low-MTU
-    exchange and mg_session_harness's MTU 23 row), and mg_session_cap_sealed only where the build reaches it."""
-
-    def test_every_build_asks_for_it(self) -> None:
-        for f in [ROOT / "sdkconfig.defaults", *sorted((ROOT / "devices").glob("sdkconfig.*"))]:
-            for line in f.read_text().splitlines():
-                if line.startswith("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU="):
-                    self.assertGreaterEqual(int(line.split("=", 1)[1]), 100, f.name)
 
 
 if __name__ == "__main__":

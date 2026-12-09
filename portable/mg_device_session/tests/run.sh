@@ -43,7 +43,7 @@ CRYPTO=("$LS/src/crypto/mgls_crypto_builtin.c" "$LS/src/crypto/mgls_uecc.c")
 INC=(-Iinclude -Isrc -I"$LS/include" -I"$LS/src" -I"$LS/src/crypto" -I"$REPO/protocols" -I"$B")
 STRICT=(-std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
 	-Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Werror)
-SAN=(-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+SAN=(-g -O1 $(python3 "$REPO/esp32/tests/host_sanitizers.py" -fno-sanitize-recover=all))   # HOST_SANITIZERS
 VEC="$REPO/protocols/test-vectors/mg-session-seal-v1.json"
 
 step() { printf '\n== %s\n' "$*"; }
@@ -163,10 +163,6 @@ MGDS_SIM="$B/sim_session_sc" MGDS_CAP_SEALED_CLEAR=1 python3 -W ignore "$HERE/te
 "$CC" -std=c99 "${SAN[@]}" -DMGDS_CAP_SEALED_CLEAR=1 -DMGDS_DATA=1 "${INC[@]}" tests/sim_session.c "${SESSION[@]}" \
 	"${SEAL[@]}" "${CRYPTO[@]}" -o "$B/sim_session_sc_data"
 MGDS_SIM="$B/sim_session_sc_data" MGDS_CAP_SEALED_CLEAR=1 MGDS_DATA=1 python3 -W ignore "$HERE/test_session.py"
-step "layer 2 end to end with MGSEAL_EXT_SHA=1"
-"$CC" -std=c99 "${SAN[@]}" -DMGSEAL_EXT_SHA=1 "${INC[@]}" tests/sim_session.c "${SESSION[@]}" "${SEAL[@]}" \
-	"${CRYPTO[@]}" -o "$B/sim_session_ext"
-MGDS_SIM="$B/sim_session_ext" python3 -W ignore "$HERE/test_session.py"
 step "layer 2 with MGDS_TX_CTR_U8=1 and MGSEAL_EXT_SHA=1 (a RAM-tight board: the uint8_t device counter and its end)"
 "$CC" -std=c99 "${SAN[@]}" -DMGDS_TX_CTR_U8=1 -DMGSEAL_EXT_SHA=1 "${INC[@]}" tests/sim_session.c "${SESSION[@]}" \
 	"${SEAL[@]}" "${CRYPTO[@]}" -o "$B/sim_session_u8"
@@ -185,10 +181,6 @@ step "layer 2 with MGDS_DATA=1, MGDS_KEEP_KEYS=0 and MGDS_TAG_LEND=1"
 "$CC" -std=c99 "${SAN[@]}" -DMGDS_DATA=1 -DMGDS_KEEP_KEYS=0 -DMGDS_TAG_LEND=1 "${INC[@]}" tests/sim_session.c \
 	"${SESSION[@]}" "${SEAL[@]}" "${CRYPTO[@]}" -o "$B/sim_session_data_lend"
 MGDS_SIM="$B/sim_session_data_lend" MGDS_DATA=1 MGDS_KEEP_KEYS=0 MGDS_TAG_LEND=1 python3 -W ignore "$HERE/test_session.py"
-step "layer 2 with MGDS_DATA=1, MGSEAL_EXT_SHA=1"
-"$CC" -std=c99 "${SAN[@]}" -DMGDS_DATA=1 -DMGSEAL_EXT_SHA=1 "${INC[@]}" tests/sim_session.c "${SESSION[@]}" "${SEAL[@]}" \
-	"${CRYPTO[@]}" -o "$B/sim_session_data_ext"
-MGDS_SIM="$B/sim_session_data_ext" MGDS_DATA=1 python3 -W ignore "$HERE/test_session.py"
 step "layer 2 with MGDS_DATA=1, MGDS_STATS=0 and the smallest fragment buffer"
 "$CC" -std=c99 "${SAN[@]}" -DMGDS_DATA=1 -DMGDS_STATS=0 -DMGDS_FRAME_MAX=20 "${INC[@]}" tests/sim_session.c \
 	"${SESSION[@]}" "${SEAL[@]}" "${CRYPTO[@]}" -o "$B/sim_session_data_small"

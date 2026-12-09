@@ -147,3 +147,11 @@ uint32_t log_tee_missed(void)
 {
     return (uint32_t)atomic_load_explicit(&s_missed, memory_order_relaxed);
 }
+
+vprintf_like_t log_tee_set_console(vprintf_like_t console)
+{
+    if (!console || !start()) {
+        return NULL;
+    }
+    return atomic_exchange_explicit(&s_console, console, memory_order_acq_rel);
+}

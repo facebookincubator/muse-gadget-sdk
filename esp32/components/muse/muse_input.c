@@ -130,6 +130,9 @@
 #include "mg_minrise.h"   /* >ptt.minrise (the bench guard) */
 #include "mg_voice.h"
 #endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+#include "mg_opus_bench.h"   /* >opus.bench */
+#endif
 #if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL
 #include "mg_ble.h"
 #endif
@@ -952,13 +955,15 @@ static void watcher_buttons(unsigned ev)
 {
     static muse_wheel_t wheel;
     static int64_t press_us;
+    static uint32_t press_seq;   /* the prompt's showing at the press: a hold decided later is still that press */
     bool down = wheel.down;
     if (ev & MUSE_BTN_TALK_PRESS) down = true;
     else if (ev & MUSE_BTN_TALK_RELEASE) down = false;   /* let go before the hold timer runs */
     if (down && !wheel.down) {
         press_us = esp_timer_get_time();
+        press_seq = s_down_seq;
     }
-    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_talk_released_us, muse_link_prompt_seq());   /* one press, any press */
+    bool confirmed = down && !wheel.down && muse_link_confirm_press(s_talk_released_us, press_seq);   /* one press, any press */
     bool asleep = muse_state_asleep();
     uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -985,6 +990,7 @@ static void watcher_buttons(unsigned ev)
     } else if (action == MUSE_WHEEL_TALK_DOWN) {
         muse_review_close();
         s_post_at_us = press_us;   /* the hold threshold counts from the press, not the wheel's decision */
+        s_down_seq = press_seq;    /* a prompt that showed mid-hold isn't confirmed by it */
         talk_input(MUSE_BTN_TALK_PRESS);
         s_post_at_us = 0;
     }
@@ -2173,6 +2179,19 @@ static bool console_command(char *line, bool whole)
     }
     if (!strcmp(line, "review.close")) {
         muse_review_close();
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_GADGET_BLE_OPUS
+    /* opus.bench, opus.bench=dump: Opus's encoder and decoder timed on a
+     * generated signal (mg_opus_bench.h), on their own task; the result is
+     * one @opus.bench line. Cable console only (ble_console in main/mg_glue.c
+     * doesn't pass it): a diagnostic, it sends nothing and never takes the mic. */
+    if (!strcmp(line, "opus.bench") || !strcmp(line, "opus.bench=dump")) {
+        if (!mg_opus_bench_start(line[10] == '=')) {
+            printf("@opus.bench busy or no memory\n");
+            fflush(stdout);
+        }
         return true;
     }
 #endif

@@ -25,6 +25,13 @@
 # every musegadgets connection.
 CONFIG_MUSE_GADGET_BLE_AUDIO=y
 
+# Opus beside SBC and LC3 (components/muse_gadget_ble/mg_opus.h): CELT-only
+# packets, 16 kHz mono, 20 ms, 16 kb/s CBR, for capture and playback; a client
+# picks it. Checked here with >opus.bench: 4.7 ms
+# to encode and 1.7 ms to decode a 20 ms packet (32% of one core for both),
+# 19 KB of the voice task's 26 KB stack and 11 KB of the player's 16 KB used.
+CONFIG_MUSE_GADGET_BLE_OPUS=y
+
 # Advertises MuseGadget-W175-XXXXXX, XXXXXX the Bluetooth address's last
 # three bytes.
 CONFIG_HOMEHUB_BLE_PRODUCT_CODE="W175"

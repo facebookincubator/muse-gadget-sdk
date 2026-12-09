@@ -72,6 +72,27 @@ class Credentials:
     api_url: str
     api_url_v2: str
     noise_host: str
+    # The VM the Muse app was connected to during setup, or "" (preferred_vm()).
+    preferred_vm_id: str = ""
+
+
+VM_ID_MAX = 64   # the ESP32's DEVICE_KEY_VM_ID_MAX
+
+
+def preferred_vm(value: object) -> str:
+    """provision_v2's ``preferred_vm_id`` when it is a VM id, else "".
+
+    A VM id is 1 to 64 printable ASCII characters with no spaces, as on the
+    ESP32. It is only a hint, so anything else is dropped rather than refusing
+    the setup.
+    """
+    if value is None or value == "":
+        return ""
+    if (isinstance(value, str) and 0 < len(value) <= VM_ID_MAX
+            and all("!" <= c <= "~" for c in value)):
+        return value
+    log.warning("setup's preferred_vm_id isn't a VM id; ignored")
+    return ""
 
 
 class ProvisionFailed(Exception):
@@ -280,6 +301,7 @@ class SetupController:
             api_url=text("api_url"),
             api_url_v2=text("api_url_v2"),
             noise_host=text("noise_host"),
+            preferred_vm_id=preferred_vm(command.get("preferred_vm_id")),
         )
         threading.Thread(
             target=self._run_provision, args=(credentials, generation),

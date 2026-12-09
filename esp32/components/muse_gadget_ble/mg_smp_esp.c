@@ -23,8 +23,9 @@
  * esp_ota_mark_app_valid_cancel_rollback(). Before any of that, write() holds
  * the app's first MUSE_IMAGE_HEAD_BYTES and writes nothing until they say the
  * image is this board's (muse_image_check: the image header's chip id and the
- * board description's product code and board profile); another chip's or
- * board's image is refused (EINVAL) with the slot untouched. The core keeps the active-hash
+ * board description's product code, board profile and device model when both
+ * carry one); another chip's, board's or model's image is refused (EINVAL)
+ * with the slot untouched. The core keeps the active-hash
  * record through record_get/put (one NVS blob) and matches it on the version
  * and the build id (the image's ELF SHA-256, first four bytes).
  */

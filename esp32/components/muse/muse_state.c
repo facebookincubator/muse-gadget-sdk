@@ -347,7 +347,9 @@ void muse_state_wait_awake(uint32_t timeout_ms)
 
 void muse_state_nudge(void)
 {
-    xEventGroupSetBits(s_wake, NUDGE_BIT);
+    if (s_wake) {   /* reachable before muse_state's init (an owner change replayed at boot) */
+        xEventGroupSetBits(s_wake, NUDGE_BIT);
+    }
 }
 
 #if CONFIG_MUSE_REPLY_NOTIFY

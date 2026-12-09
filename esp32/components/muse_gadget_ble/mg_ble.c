@@ -48,6 +48,7 @@
 #include "muse_local_press.h"
 #endif
 #include "host/ble_gap.h"
+#include "mg_link_answer.h"
 #include "mg_link_close.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
@@ -105,7 +106,12 @@ static const char *PLAY_TAG = "mg.play";   /* on the Nordic UART mirror (tag pre
 #else
 #define WORKER_STACK 6144
 #endif
+#if MG_WITH_OPUS
+/* Opus decodes on the player with its scratch arrays on its stack (mg_opus.h), which goes in PSRAM. */
+#define PLAYER_STACK (4096 + MG_OPUS_DECODE_STACK)
+#else
 #define PLAYER_STACK 4096
+#endif
 #define PLAY_CHUNK (MG_PLAY_OUT_RATE * (MG_PLAY_CHUNK_US / 1000) / 1000)   /* 10 ms at 16 kHz: what the player writes at a time */
 #define PLAY_TAIL_CHUNKS 5                /* silence after a stream, so the DMA holds no stale audio */
 #define PLAY_FLUSH_FADE (MG_PLAY_OUT_RATE / 200)   /* a flush fades the FIFO's first 5 ms out, then silence */
@@ -162,17 +168,21 @@ static bool s_update_ui_attached;   /* a screen draws the update card */
 static int64_t s_restart_hold_until;
 #endif
 
+/* The restart timer, created on first use: false if it can't be (esp_timer allocates it in internal RAM). */
+static bool restart_timer_ready(void)
+{
+    const esp_timer_create_args_t a = { .callback = restart_fire, .name = "mg_restart" };
+    return s_restart_timer || esp_timer_create(&a, &s_restart_timer) == ESP_OK;
+}
+
 static void restart_after(uint32_t ms, int why)
 {
 #if CONFIG_MUSE_GADGET_BLE_SMP
     s_restart_hold_until = esp_timer_get_time() + 500 * 1000;   /* the longest wait for "Installing" */
 #endif
-    if (!s_restart_timer) {
-        const esp_timer_create_args_t a = { .callback = restart_fire, .name = "mg_restart" };
-        if (esp_timer_create(&a, &s_restart_timer) != ESP_OK) {
-            muse_restart_soon((muse_restart_why_t)why);
-            return;
-        }
+    if (!restart_timer_ready()) {
+        muse_restart_soon((muse_restart_why_t)why);
+        return;
     }
     s_restart_why = why;
     s_restart_closing = false;
@@ -185,6 +195,7 @@ static volatile bool s_smp_forgot;   /* Forget erased the token: no proof opens 
 #endif
 static mg_capture_req_t s_capture;
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
+static mg_link_answer_t s_answer;   /* whether our own GATT request is answered, link by link; mg_lock */
 static uint16_t s_handle[MG_CH_COUNT];
 static uint16_t s_bas_handle, s_nus_tx_handle;
 /* The log mirror's owner gate (nus_owner_refresh): a release build of a set-up gadget mirrors only to the
@@ -2166,10 +2177,15 @@ int64_t mg_unix_ms_now(void)
     return ms == INT64_MIN || ms < 0 ? 0 : ms;
 }
 
+/* Offline clips handed to the worker and not yet saved (a recording to the link-stall restart). */
+static atomic_uint s_clips_owed;
+
 bool mg_queue_submit(uint8_t codec, uint32_t start_ms, uint64_t start_unix_ms, uint8_t *data, uint32_t bytes)
 {
     ev_t ev = { .type = EV_CLIP, .codec = codec, .start_ms = start_ms, .start_unix_ms = start_unix_ms, .len = bytes, .data = data };
+    atomic_fetch_add(&s_clips_owed, 1);   /* before the send: the worker may take it at once */
     if (!s_events || xQueueSend(s_events, &ev, pdMS_TO_TICKS(100)) != pdTRUE) {
+        atomic_fetch_sub(&s_clips_owed, 1);
         free(data);
         return false;
     }
@@ -2756,6 +2772,20 @@ static int64_t op_mono(void *ctx)
  */
 #define MG_WRITE_MAX (BLE_ATT_MTU_MAX - 3)
 
+/* Control writes numbered as they arrive: those run later on the worker leave Data's route to any chosen after them,
+ * and a start_mic before a stop_mic never runs (mg_proto_write_at). Never 0, which means unnumbered: after
+ * UINT32_MAX it restarts at 1. The proto compares these numbers plainly (seq_hi, rx_mine, the throughput runs), so
+ * their order holds only until that restart (2^32 Control writes since boot). The host task is its only writer. */
+static uint32_t s_ctl_seq;
+
+static uint32_t ctl_seq_next(void)
+{
+    if (!++s_ctl_seq) {
+        s_ctl_seq = 1;
+    }
+    return s_ctl_seq;
+}
+
 static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)attr;
@@ -2774,10 +2804,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
      * hold the link fast as busy, and starts are actions of their own. */
     mg_ch_t ch = (mg_ch_t)(uintptr_t)arg;
     static uint8_t s_rx[MG_WRITE_MAX];   /* the host task is its only writer: Data and the commands in line with it */
-    /* Control writes numbered as they arrive: those run later on the worker leave Data's route to any chosen
-     * after them (mg_proto_write_at). The host task is its only writer. */
-    static uint32_t s_ctl_seq;
-    uint32_t seq = ch == MG_CH_CONTROL ? ++s_ctl_seq : 0;
+    uint32_t seq = ch == MG_CH_CONTROL ? ctl_seq_next() : 0;
     if (ch == MG_CH_DATA) {
         /*
          * Playback audio: straight into the ring, here on the host task, so
@@ -2820,7 +2847,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
 #endif
     uint8_t cmd[2];
     uint16_t cn = len < sizeof(cmd) ? len : sizeof(cmd);   /* its first bytes name it */
-    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_host_command(cmd, cn)) {
+    if (ch == MG_CH_CONTROL && os_mbuf_copydata(ctxt->om, 0, cn, cmd) == 0 && mg_proto_at_write(&s_proto, cmd, cn)) {
         /*
          * change_data_type picks which stream the Data writes after it
          * belong to (video and audio playback interleaved), so it must take
@@ -2838,6 +2865,10 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
          * still sends a send test's packets, the answers kept for room (inlq) and any reply the stack refused.
          * Every Control write carries its arrival (seq): a start the worker runs later leaves a selector sent
          * after it alone. (mg_proto_host_command)
+         *
+         * And a stop_mic: the capture ends when it's written, never queued behind other writes nor lost to a full
+         * worker queue (which drops a write); a start_mic written before it that the worker runs later never runs
+         * (mg_proto, by arrival). (mg_proto_at_write)
          */
         uint16_t n = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, s_rx, sizeof(s_rx), &n) == 0 && n) {
@@ -3932,6 +3963,9 @@ static int gap_name_read_cb(uint16_t conn, const struct ble_gatt_error *err, str
         }
         bool ok = n && mg_proto_utf8_text_ok(b, n);
         mg_lock();
+        if (gen == s_gap_name_conn_gen) {
+            mg_link_answer_answered(&s_answer);   /* the peer answered our request */
+        }
         if (gen == s_gap_name_conn_gen && s_gap_name_state == GAP_NAME_ASKED) {
             s_gap_name_state = GAP_NAME_SETTLED;
             if (ok) {
@@ -3948,6 +3982,12 @@ static int gap_name_read_cb(uint16_t conn, const struct ble_gatt_error *err, str
     }
     mg_lock();
     bool mine = gen == s_gap_name_conn_gen && s_gap_name_state == GAP_NAME_ASKED;
+    /* The end of the read or an ATT error is an answer; the link going (ENOTCONN), the GATT timeout and
+     * the host's own failures aren't. */
+    if (gen == s_gap_name_conn_gen &&
+        (status == BLE_HS_EDONE || (status >= BLE_HS_ERR_ATT_BASE && status < BLE_HS_ERR_ATT_BASE + 0x100))) {
+        mg_link_answer_answered(&s_answer);
+    }
     if (mine) {
         s_gap_name_state = GAP_NAME_SETTLED;   /* done with none, or an ATT error: not asked again */
         s_gap_name_fails++;
@@ -3977,6 +4017,11 @@ static void gap_name_tick(void)
     int rc = ble_gattc_read_by_uuid(conn, 1, 0xFFFF, BLE_UUID16_DECLARE(GAP_NAME_UUID16), gap_name_read_cb,
                                     (void *)(uintptr_t)gen);
     if (rc == 0) {
+        mg_lock();
+        if (gen == s_gap_name_conn_gen) {
+            mg_link_answer_asked(&s_answer, esp_timer_get_time());   /* our request is out */
+        }
+        mg_unlock();
         return;
     }
     mg_lock();
@@ -4027,6 +4072,118 @@ void mg_ble_peer(mg_ble_peer_t *out)
 #endif
     }
     mg_unlock();
+}
+
+/* Link-stall restarts in a row (mg_link_answer.h), kept across them: RTC no-init memory, or internal RAM a reset
+ * doesn't clear where there's none (muse_retained.h's rule). */
+#if (CONFIG_SOC_RTC_FAST_MEM_SUPPORTED || CONFIG_SOC_RTC_SLOW_MEM_SUPPORTED) && !CONFIG_MUSE_POWER_TEST
+static RTC_NOINIT_ATTR mg_link_stall_t s_stall_rec;
+#else
+static __NOINIT_ATTR mg_link_stall_t s_stall_rec;
+#endif
+static bool s_stall_restarting;    /* worker: the link-stall restart is on its way */
+static volatile bool s_stall_fire; /* its timer fired: the worker checks once more, then restarts or calls it off */
+static const char *s_stall_held;   /* worker: what the due restart waits for (logged once per hold) */
+
+/* At start: the backoff carries on only after a link-stall restart. */
+static void link_stall_boot(void)
+{
+    muse_restart_why_t why;
+    uint32_t core;
+    bool from_stall = muse_restart_boot_intentional(&why, &core) && why == MUSE_RESTART_LINK_STALL;
+    mg_link_stall_boot(&s_stall_rec, from_stall, &s_answer);
+    if (s_answer.restarts) {
+        ESP_LOGW(TAG, "link: boot %u in a row after a link-stall restart: the next waits for %u min up",
+                 (unsigned)s_answer.restarts, (unsigned)(mg_link_answer_floor_ms(s_answer.restarts) / 60000));
+    }
+}
+
+/* A link ended with our own GATT request unanswered (mg_link_answer.h): the worker decides on the restart. Host
+ * task. */
+static void link_unanswered(uint32_t in_a_row)
+{
+    ESP_LOGW(TAG, "link: our GATT request went unanswered for %u s or more (%u link%s in a row)",
+             (unsigned)(MG_LINK_ANSWER_WAIT_MS / 1000), (unsigned)in_a_row, in_a_row == 1 ? "" : "s");
+    kick();
+}
+
+/* What a due link-stall restart waits for, NULL for nothing: a firmware update under way (an upload, its confirm
+ * press, or an updated image not yet confirmed, which a restart would roll back), a recording (an utterance
+ * open, an offline clip not yet saved, a held turn, a capture still to go out) or what the board reports
+ * (mg_ble_platform_t.link_stall_hold). Worker task. */
+static const char *link_stall_hold(void)
+{
+#if CONFIG_MUSE_GADGET_BLE_SMP
+    if (mg_smp_upload_active() || muse_local_press_prompting() || mg_smp_esp_pending_verify()) {
+        return "a firmware update";
+    }
+#endif
+    if (mg_voice_capturing() || atomic_load(&s_clips_owed)) {
+        return "a recording";
+    }
+    mg_lock();
+    bool held = mg_proto_held_turn(&s_proto) || mg_proto_capture_pending(&s_proto);
+    mg_unlock();
+    if (held) {
+        return "a recording";
+    }
+    return s_platform.link_stall_hold ? s_platform.link_stall_hold() : NULL;
+}
+
+/* The link-stall restart once it's due (mg_link_answer_restart_due) with no link up, nothing holding it and no
+ * other restart on its way; a held one goes when the hold ends, if it's still due then. Armed, it goes 300 ms on
+ * only if all of that still holds then (restart_fire hands it back here), else it's off until it's due and free
+ * again. Worker task. */
+static void link_stall_check(void)
+{
+    bool armed = s_stall_restarting;
+    if (armed && !s_stall_fire) {
+        return;   /* its timer hasn't fired */
+    }
+    s_stall_fire = false;
+    int64_t up = esp_timer_get_time() / 1000;
+    mg_lock();
+    bool linked = s_conn != BLE_HS_CONN_HANDLE_NONE;
+    bool due = !linked &&
+               mg_link_answer_restart_due(&s_answer, up > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)up);
+    uint32_t in_a_row = s_answer.in_a_row;
+    mg_unlock();
+    if (!due) {
+        if (armed) {
+            s_stall_restarting = false;
+            ESP_LOGW(TAG, "link: the link-stall restart is off: %s", linked ? "a link came up" : "no longer due");
+        }
+        s_stall_held = NULL;
+        return;
+    }
+    if (s_restart_on_disc || (s_restart_timer && esp_timer_is_active(s_restart_timer))) {
+        s_stall_restarting = false;   /* another restart is on its way (ours, if it went, is decided again) */
+        return;
+    }
+    const char *hold = link_stall_hold();
+    if (hold) {
+        s_stall_restarting = false;
+        if (hold != s_stall_held) {
+            ESP_LOGW(TAG, "link: %u links in a row unanswered: the restart waits for %s to end", (unsigned)in_a_row,
+                     hold);
+        }
+        s_stall_held = hold;
+        return;
+    }
+    s_stall_held = NULL;
+    if (!armed && restart_timer_ready()) {
+        s_stall_restarting = true;
+        restart_after(300, MUSE_RESTART_LINK_STALL);
+        return;
+    }
+    /* Armed and still due, or no timer for its second look (all of it was just checked): it goes now, its backoff
+     * recorded. */
+    mg_lock();
+    mg_link_stall_restarting(&s_stall_rec, &s_answer);
+    mg_unlock();
+    ESP_LOGE(TAG, "link: %u links in a row unanswered: the BLE host is dead, restarting (link-stall restart %u in a "
+                  "row)", (unsigned)in_a_row, (unsigned)s_stall_rec.restarts);
+    muse_restart_soon(MUSE_RESTART_LINK_STALL);
 }
 
 /* A disconnect with reason 0x216 (local host) that our code didn't ask for (no ble_gap_terminate() within
@@ -4178,6 +4335,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             s_nus_owner = !NUS_MIRROR_RELEASE || !s_set_up;   /* a new link waits for its own proof */
             nus_ring_reset();   /* nothing queued for an earlier link goes to this one */
             gap_name_connect();   /* the central's GAP name, read 1.5 s on */
+            mg_link_answer_start(&s_answer);
             mg_unlock();
             bench_mark_sync();   /* the USB console's switch, kept across connections, shows again */
         }
@@ -4200,7 +4358,12 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             ESP_LOGW(TAG, "bench.out off (Nordic UART, connection %u, handle %u): disconnected", (unsigned)s_conn_gen,
                      (unsigned)s_conn);
         }
+        if (mg_proto_proof_matched(&s_proto)) {
+            mg_link_answer_proven(&s_answer);   /* before the disconnect resets the proof */
+        }
         mg_proto_disconnect(&s_proto);   /* ends the Nordic UART's bench switch with its connection */
+        bool unanswered = mg_link_answer_end(&s_answer, esp_timer_get_time());
+        uint32_t unanswered_run = s_answer.in_a_row;
         gap_name_disconnect();
         s_capture.requested = false;
         s_conn = BLE_HS_CONN_HANDLE_NONE;
@@ -4216,6 +4379,9 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
         }
         link_wake_sync();             /* a listening window ends with the link: no override left */
         link_wake_link_changed(true);
+        if (unanswered) {
+            link_unanswered(unanswered_run);
+        }
         break;
     case BLE_GAP_EVENT_SUBSCRIBE: {
         uint16_t h = ev->subscribe.attr_handle;
@@ -4244,6 +4410,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     case BLE_GAP_EVENT_MTU:
         mg_lock();
         mg_proto_set_mtu(&s_proto, ev->mtu.value);
+        mg_link_answer_mtu(&s_answer);   /* the peer is a GATT client */
         mg_unlock();
         break;
     case BLE_GAP_EVENT_CONN_UPDATE: {
@@ -4468,6 +4635,11 @@ static void restart_fire(void *arg)
         return;
     }
 #endif
+    if (s_restart_why == MUSE_RESTART_LINK_STALL) {
+        s_stall_fire = true;   /* the worker checks it once more (link_stall_check) */
+        kick();
+        return;
+    }
     uint16_t conn = s_conn;
     if (!s_restart_closing && conn != BLE_HS_CONN_HANDLE_NONE &&
         ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM) == 0) {
@@ -5050,6 +5222,7 @@ static void worker(void *arg)
                 break;
             case EV_CLIP:
                 save_clip(ev.codec, ev.start_ms, ev.start_unix_ms, ev.data, ev.len);
+                atomic_fetch_sub(&s_clips_owed, 1);
                 break;
             case EV_KICK:
                 break;
@@ -5091,6 +5264,7 @@ static void worker(void *arg)
         link_wake_tick();          /* a switch's pending notification */
         haptic_poll();             /* a haptic step the timer found due */
         gap_name_tick();           /* the central's GAP name, once it's due */
+        link_stall_check();        /* a dead host's restart, once it's due and nothing holds it */
         mg_lock();
         nus_owner_refresh();       /* the log mirror follows this connection's proof */
         mg_unlock();
@@ -5113,7 +5287,10 @@ static void worker(void *arg)
 
 static const char *codec_name(uint8_t codec)
 {
-    return codec == mg_data_type_audio_sbc ? "sbc" : codec == mg_data_type_audio_lc3 ? "lc3" : "pcm";
+    return codec == mg_data_type_audio_sbc    ? "sbc"
+           : codec == mg_data_type_audio_lc3  ? "lc3"
+           : codec == mg_data_type_audio_opus ? "opus"
+                                              : "pcm";
 }
 
 /* One line per stream, on the Nordic UART mirror: what a client can check playback by. */
@@ -5585,6 +5762,20 @@ void mg_ble_setup_changed(void)
     }
 }
 
+void mg_ble_set_up_refresh(void)
+{
+    uint8_t k[MG_TOKEN_PROOF_KEY_LEN];
+    s_set_up = (s_platform.proof_key && s_platform.proof_key(k)) || (s_platform.set_up && s_platform.set_up());
+    mg_token_proof_wipe(k, sizeof(k));
+    if (s_ready) {
+        xSemaphoreTake(s_store_lock, portMAX_DELAY);   /* as mg_ble_setup_changed, without its proof reset */
+        mg_lock();
+        link_check();
+        mg_unlock();
+        xSemaphoreGive(s_store_lock);
+    }
+}
+
 /* The wipe's durable mark: how far the last owner's clips reached, written before the first erase and cleared only
  * once every sector is erased, by queue and no-queue images alike, so a boot that finds it (a power cut, a setup
  * reset's own restart) begins again whichever image it runs. */
@@ -5607,15 +5798,20 @@ static bool queue_wipe_mark(uint32_t to)
     return err == ESP_OK;
 }
 
+/* Only NVS saying there's no mark means none: one it couldn't read is the whole partition owed. */
 static uint32_t queue_wipe_marked(void)
 {
     nvs_handle_t h;
     uint32_t to = 0;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u32(h, NVS_QUEUE_WIPE, &to);
+    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_u32(h, NVS_QUEUE_WIPE, &to);
         nvs_close(h);
     }
-    return to;
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return 0;
+    }
+    return err == ESP_OK ? to : UINT32_MAX;
 }
 
 #if CONFIG_MUSE_GADGET_BLE_QUEUE
@@ -5843,6 +6039,7 @@ void mg_ble_init(const mg_ble_platform_t *platform)
 #endif
     muse_restart_set_pre(pre_restart);
     restart_schedule_boot();
+    link_stall_boot();
     s_lock = xSemaphoreCreateRecursiveMutex();
     s_store_lock = xSemaphoreCreateMutex();
     s_events = xQueueCreate(16, sizeof(ev_t));
@@ -6101,7 +6298,15 @@ void mg_ble_init(const mg_ble_platform_t *platform)
         return;
     }
     /* Above the voice loop (6), so the speaker isn't starved while it encodes. */
-    if (speaker && muse_task_create(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player, tskNO_AFFINITY) != pdPASS) {
+#if MG_WITH_OPUS
+    /* The player never maps flash (muse_stack.h), so its larger stack can be in PSRAM on any board. */
+    bool player_made = speaker && (xTaskCreatePinnedToCoreWithCaps(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player,
+                                                                   tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ||
+                                   muse_task_create(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player, tskNO_AFFINITY) == pdPASS);
+#else
+    bool player_made = speaker && muse_task_create(player, "mg_play", PLAYER_STACK, NULL, 7, &s_player, tskNO_AFFINITY) == pdPASS;
+#endif
+    if (speaker && !player_made) {
         ESP_LOGE(TAG, "no memory for the player");
         /* No speaker after all. Not a second mg_proto_init(): that wiped the state the first one allocated (the
          * credentials session and its blocks) while the worker already ran on it. */
@@ -6111,8 +6316,8 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     }
     s_ready = true;
     muse_boot_mark("mg_ready");   /* request_status answered from here (before the first connectable advert) */
-    ESP_LOGI(TAG, "musegadgets BLE ready: %s%s, queue %s, playback %s, video %s, session %s", "SBC",
-             MG_WITH_LC3 ? "+LC3" : "", s_have_queue ? "on" : "off", s_player ? "on" : "off",
+    ESP_LOGI(TAG, "musegadgets BLE ready: %s%s%s, queue %s, playback %s, video %s, session %s", "SBC",
+             MG_WITH_LC3 ? "+LC3" : "", MG_WITH_OPUS ? "+Opus" : "", s_have_queue ? "on" : "off", s_player ? "on" : "off",
              s_vstream.buf ? "on" : "off", mg_proto_session_offered(&s_proto) ? "on" : "off");
     if (s_platform.refresh_advertising) {
         s_platform.refresh_advertising();

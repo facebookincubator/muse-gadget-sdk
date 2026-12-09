@@ -36,9 +36,12 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "cmake/lvgl_transform_fix.cmake"
@@ -215,7 +218,7 @@ class LvglTransformFix(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("transform_walk_start(&tw, x, x_to, x_offs, xs_base, xs_step, ys_base, ys_step);",
                       fixed.read_text())
-        flags = ["-O2", "-Wall", "-Werror", "-fsanitize=undefined", "-fno-sanitize-recover=undefined"]
+        flags = ["-O2", "-Wall", "-Werror", *sanitizer_flags("-fno-sanitize-recover=undefined", kinds="undefined")]
         r = subprocess.run([cc, *flags, str(fixed), "-o", str(exe)], capture_output=True, text=True)
         if r.returncode:   # a compiler without UBSan
             flags = flags[:3]

@@ -271,6 +271,13 @@ typedef struct {
      * from the worker; must be cheap.
      */
     bool (*boot_healthy)(void);
+    /*
+     * What the board has under way beyond this component that a link-stall
+     * restart waits for (a Wi-Fi update, a voice turn over Wi-Fi): a static
+     * string for the log, NULL for nothing. Polled from the worker; must be
+     * cheap. NULL: nothing.
+     */
+    const char *(*link_stall_hold)(void);
     /* SAFE on the public address: the musegadgets service refuses
      * every write (a phone's saved record reconnecting by address finds no
      * Muse to talk to). NULL: never. */
@@ -326,6 +333,11 @@ void mg_ble_init(const mg_ble_platform_t *platform);
  * gadget is set up, and drops a token proof made with the old key. */
 void mg_ble_setup_changed(void);
 
+/* The hand-set Muse token was cleared (a reset, an unpair, Settings): re-reads
+ * whether the gadget is set up, and nothing else. A connection's proof and
+ * session stay, so a sealed clear's pending answer still goes out. */
+void mg_ble_set_up_refresh(void);
+
 /* Erases the settings kept on the device (7, 13, 14, the buzz, the queue):
  * defaults from the next boot (a factory reset; the caller restarts). */
 void mg_ble_settings_reset(void);
@@ -378,8 +390,8 @@ void mg_ble_call_stats(mg_ble_call_stats_t *out);
 
 /* Control's queue counts (no silent drops), as on the BLE
  * console's status line: replies dropped (no room in the outbox), held for
- * the MTU exchange, notifications refused for length, commands past the
- * command queue, capture controls past the capture outbox, device session
+ * the MTU exchange, notifications refused for length, commands refused at
+ * the full command queue, capture controls past the capture outbox, device session
  * answers dropped, touch events refused; replies waiting now and the most
  * ever. Counts only. As "k=v ..." text, or (json) an object. Any task. */
 int mg_ble_reply_stats(bool json, char *out, size_t n);

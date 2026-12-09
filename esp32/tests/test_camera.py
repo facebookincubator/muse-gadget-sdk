@@ -23,9 +23,12 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CAMERA = ROOT / "components" / "camera"
@@ -65,7 +68,7 @@ class CameraTest(unittest.TestCase):
             self.skipTest("C compiler not available")
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "sscma_proto_harness"
-            proc = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            proc = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                                    "-I", str(CAMERA), str(ROOT / "tests" / "sscma_proto_harness.c"),
                                    str(CAMERA / "sscma_proto.c"), "-o", str(binary)],
                                   text=True, capture_output=True)
