@@ -31,14 +31,15 @@ arrays). Muse reads the outdoor array's temperature, humidity, wind, rain, UV
 and solar readings with `sensors.read`, draws `480×480` cards on the console,
 and raises buzzer alerts with `wg1200.notify`. It installs with a
 non-destructive dual-boot into `ota_1`: the stock WeatherXM firmware and the
-station's identity stay on the unit. From Muse, the screen or a 10-second hold
-of the top button boots WeatherXM; over USB,
-`tools/wg1200_dualboot.sh boot-weatherxm` and `boot-muse` switch either way.
+station's identity stay on the unit. From Muse, the screen, a 10-second hold of
+the top button or the `>boot.weatherxm` serial command boots WeatherXM; over
+USB, `tools/wg1200_dualboot.sh boot-weatherxm` and `boot-muse` switch either
+way.
 
-Retail WG1200 units boot only images signed with WeatherXM's key, so a build of
-this source does not boot on them. Use an unfused development unit, which boots
-the build's `muse-gadget.bin` (signed with the SDK's development key); see
-[Signing and updates](#signing-and-updates).
+Retail WG1200 units boot only images signed with WeatherXM's key, not the
+build's `muse-gadget.bin`, which is signed with the SDK's development key. Use
+an unfused development unit, or one fused with your own key (see
+[Signing and updates](#signing-and-updates)).
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/) (retail product)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
@@ -136,9 +137,11 @@ attached that could be the WG1200, pass its port or USB serial number
   (`muse-gadget-unsigned.bin`) stops there.
 - On a unit fused with your own key,
   `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install` signs the
-  image before writing it. The script reads the unit's partition table first,
-  so the unit's ROM download mode must still allow flash reads (Secure Download
-  Mode does not).
+  image before writing it.
+- Every `tools/wg1200_dualboot.sh` command that touches the unit (`backup`,
+  `install`, `boot-weatherxm`, `boot-muse`) reads its partition table first, so
+  it needs a unit whose ROM download mode still allows flash reads (Secure
+  Download Mode does not).
 - Muse's over-the-air update is off on this board: from `ota_1` the next
   update slot is `ota_0`.
 

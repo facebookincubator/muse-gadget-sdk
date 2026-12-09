@@ -1455,8 +1455,9 @@ requests a `480×480` forecast card scored against live station readings.
 Muse installs into `ota_1` (`0x820000`) with NVS isolated in `muse_nvs`
 (`0xF21000`), leaving stock WeatherXM firmware (`factory` and `ota_0`), station
 certificates and encrypted NVS untouched. Retail WG1200 bootloaders enforce
-RSA-3072 Secure Boot V2 and boot only WeatherXM-signed images, so a build of
-this source needs an unfused development unit.
+RSA-3072 Secure Boot V2 and boot only WeatherXM-signed images, not the build's
+development-signed `muse-gadget.bin`: use an unfused development unit or one
+fused with your own key.
 WeatherXM distributes its own signed firmware. When flashing from source,
 `tools/muse/board.sh flash wg1200` delegates to
 `tools/wg1200_dualboot.sh install` rather than overwriting `0x0` or `factory`.
