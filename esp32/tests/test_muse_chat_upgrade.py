@@ -15,7 +15,8 @@
 """The Muse chat session's WebSocket upgrade (muse_chat_session.cpp ws_upgrade) reads the response's status
 from the bytes it got, never past them: its 4 KB buffer has no terminator, and a response can fill all of it.
 Runs the real function under ASan with a fake TLS read; the buffer comes from malloc filled with digits, so a
-parse past the bytes read shows as a wrong status even without ASan."""
+parse past the bytes read shows as a wrong status even without ASan. The request it sends declares the
+largest BodyChunk its 64 KB receive buffers take (max_body_chunk)."""
 
 import os
 import shlex
@@ -55,7 +56,8 @@ static int64_t clock_us;
 static int64_t now_us() { return clock_us += 1000; }
 static void vTaskDelay(int) {}
 static void query_escape(const char *in, char *out, size_t cap) { snprintf(out, cap, "%s", in); }
-static bool write_all(esp_tls_t *, const void *, size_t) { return true; }
+static std::string sent;
+static bool write_all(esp_tls_t *, const void *p, size_t n) { sent.append((const char *)p, n); return true; }
 
 static std::string response;
 static size_t response_at, chunk;
@@ -85,10 +87,14 @@ class ChatUpgradeStatus(unittest.TestCase):
     def setUpClass(cls):
         source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
         upgrade = source[source.index('static int ws_upgrade('):source.index('static bool noise_handshake(')]
+        # SCRATCH and the max_body_chunk derived from it, as the session declares them.
+        sizing = source[source.index('#define SCRATCH '):source.index('#define NDJSON_LINE_MAX')]
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         out = Path(cls.tmp.name)
-        (out / 'driver.cpp').write_text(DRIVER + upgrade + r'''
+        (out / 'driver.cpp').write_text('#include <xplat/noise/core/ClientSession.h>\n'
+                                        'using namespace musegadgets::noise::core;\n'
+                                        + DRIVER + sizing + upgrade + r'''
 #undef malloc
 int main(int, char **argv)
 {
@@ -98,6 +104,7 @@ int main(int, char **argv)
     response.assign(buf, n);
     esp_tls_t tls = {};
     printf("%d\n", ws_upgrade(&tls, "vm-1", "token"));
+    printf("%s\n", sent.substr(0, sent.find("\r\n")).c_str());
     return 0;
 }
 ''')
@@ -105,15 +112,24 @@ int main(int, char **argv)
         result = subprocess.run(
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-O1', '-g', *sanitizer_flags(),
+             '-I', str(ROOT / 'components/noise_core/include'),
              str(out / 'driver.cpp'), '-o', str(cls.binary)],
             capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
 
-    def status(self, response: bytes, chunk: int = 1460) -> int:
+    def run_upgrade(self, response: bytes, chunk: int = 1460) -> list:
         ran = run_child([str(self.binary), str(chunk)], input=response, capture_output=True, env=ENV)
         self.assertEqual(ran.returncode, 0, ran.stderr.decode(errors='replace'))
-        return int(ran.stdout)
+        return ran.stdout.decode().splitlines()
+
+    def status(self, response: bytes, chunk: int = 1460) -> int:
+        return int(self.run_upgrade(response, chunk)[0])
+
+    def test_the_request_declares_what_its_buffers_take(self):
+        # 64 KB less the 16-byte tag and a BodyChunk frame's 55 bytes of framing at most.
+        line = self.run_upgrade(b'HTTP/1.1 101 Switching Protocols\r\n\r\n')[1]
+        self.assertEqual(line, 'GET /noise?vm_id=vm-1&max_body_chunk=65465 HTTP/1.1')
 
     def test_a_full_buffer_with_no_terminator(self):
         # Every byte after "HTTP/1.1 " a digit, to the end of the buffer and beyond.

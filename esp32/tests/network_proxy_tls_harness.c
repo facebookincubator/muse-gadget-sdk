@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
     int port = atoi(argv[3]), ms = atoi(argv[4]);
     if (!strcmp(mode, "local")) return network_proxy_local_host(host) ? 0 : 3;
     char request[512], response[64] = {0};
-    int n = noise_upgrade_build_request("/v1/noise", "test-vm", host, "fake-device-token", request, sizeof(request));
+    int n = noise_upgrade_build_request("/v1/noise", "test-vm", host, "fake-device-token", 12217, request, sizeof(request));
     assert(n > 0);
     esp_tls_t *tls = NULL;
     esp_transport_handle_t http = NULL;

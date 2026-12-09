@@ -33,6 +33,7 @@ static const char *s_auth_token = "synthetic";
 static const char *s_vm_id = "synthetic-vm";
 static const char *s_noise_host = "synthetic.example";
 #define NOISE_PATH "/v1/noise"
+static constexpr unsigned MAX_BODY_CHUNK = 12217;   // noise_control.cpp derives it from its buffers
 #define ESP_TLS_ERR_SSL_WANT_READ (-6900)
 #define ESP_TLS_ERR_SSL_WANT_WRITE (-6901)
 static constexpr int64_t WS_FRAME_TIMEOUT_US = 15000000;

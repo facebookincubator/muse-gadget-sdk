@@ -202,6 +202,8 @@ never has a command's parameters, output or error message.
 - Connect to `wss://<noise_host>/v1/noise?vm_id=<vm_id>` with the per-VM bearer
   from `fetch_vms` in an `Authorization` header. A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
+- Declare no `max_body_chunk` on the upgrade (the ESP32 firmware does): the
+  128 KiB receive limit already takes the protocol's largest frame, 64 KiB.
 - `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a

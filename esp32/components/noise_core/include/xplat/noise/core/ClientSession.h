@@ -64,6 +64,33 @@ class ClientSession {
   static constexpr size_t kMaxOutboundWebSocketPayloadSize =
       OrderedTransportFramer::kMaxEncodedFrameSize + Transport::kTagSize;
 
+  // What one server BodyChunk frame adds around its `data`, at most: the
+  // transport frame's fields, the response envelope's payload key and length,
+  // the ServiceFrame's stream id (a 10-byte varint at most) and body_chunk key
+  // and length, then the BodyChunk's data key and length and its end_body.
+  // Lengths take 3 varint bytes, enough for any frame.
+  static constexpr size_t kInboundBodyChunkFraming =
+      OrderedTransportFramer::kProtoOverhead + 4 + (1 + 10) + 4 + 4 + 2;
+  // The `max_body_chunk` a server takes on the /v1/noise upgrade: it raises a
+  // smaller value to the floor and lowers a larger one to one transport frame.
+  static constexpr size_t kMinDeclaredBodyChunk = 1024;
+  static constexpr size_t kMaxDeclaredBodyChunk =
+      OrderedTransportFramer::kMaxChunkPayload;
+
+  // The `max_body_chunk` to declare for a receive path whose WebSocket payload
+  // buffer and decrypt/reassembly scratch each hold at least `receiveBuffer`
+  // bytes: the most BodyChunk data whose frame, tag included, still fits.
+  // Zero when even the floor would not fit.
+  [[nodiscard]] static constexpr size_t MaxInboundBodyChunk(
+      size_t receiveBuffer) noexcept {
+    const size_t framed = kInboundBodyChunkFraming + Transport::kTagSize;
+    if (receiveBuffer < framed + kMinDeclaredBodyChunk) {
+      return 0;
+    }
+    const size_t data = receiveBuffer - framed;
+    return data < kMaxDeclaredBodyChunk ? data : kMaxDeclaredBodyChunk;
+  }
+
   explicit ClientSession(CryptoBackend& backend) noexcept;
   ~ClientSession() noexcept;
 
