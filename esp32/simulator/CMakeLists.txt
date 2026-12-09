@@ -145,15 +145,18 @@ if(NOT MUSE_SIM_FETCH_DEPS)
                 "was not found and MUSE_SIM_FETCH_DEPS is OFF")
     endif()
     # A system library is already compiled, so the build cannot apply the
-    # firmware's fix for LVGL 9.6's image transform reads to it
-    # (cmake/lvgl_transform_fix.cmake); the simulator would then render
-    # differently from a board, and its sanitizer tests would fault.
+    # firmware's fixes for LVGL 9.6's image transform reads and draw buffer
+    # sizes to it (cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake);
+    # the simulator would then render differently from a board, and its
+    # sanitizer tests would fault.
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
-    if(MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_TRANSFORM_FIX_VERSION)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_draw_buf_fix.cmake")
+    if(MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_TRANSFORM_FIX_VERSION OR
+       MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_DRAW_BUF_FIX_VERSION)
         message(FATAL_ERROR
-                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform fix: "
-                "build with MUSE_SIM_FETCH_DEPS=ON until an LVGL release has the fix "
-                "(cmake/lvgl_transform_fix.cmake)")
+                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform and draw "
+                "buffer fixes: build with MUSE_SIM_FETCH_DEPS=ON until an LVGL release has them "
+                "(cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake)")
     endif()
 else()
     set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)
@@ -178,6 +181,12 @@ else()
                                  "${CMAKE_BINARY_DIR}/lvgl_transform_fix" MUSE_SIM_LVGL_TRANSFORM_FIXED)
     muse_lvgl_transform_fix_target(lvgl "${MUSE_SIM_LVGL_TRANSFORM_FIXED}"
                                    "${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c")
+    # And its fix for LVGL 9.6's draw buffer sizes (cmake/lvgl_draw_buf_fix.cmake).
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_draw_buf_fix.cmake")
+    muse_lvgl_draw_buf_fix_file("${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_draw_buf_fix"
+                                MUSE_SIM_LVGL_DRAW_BUF_FIXED)
+    muse_lvgl_draw_buf_fix_target(lvgl "${MUSE_SIM_LVGL_DRAW_BUF_FIXED}"
+                                  "${lvgl_SOURCE_DIR}/src/draw/lv_draw_buf.c")
 
     # Both LVGL's SDL display driver and its SDL2 OS abstraction include SDL
     # headers while LVGL itself is compiled.
@@ -492,6 +501,22 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SANITIZERS)
         target_compile_options(muse_apps_lvgl_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(muse_apps_lvgl_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    # A draw buffer is never smaller than its header says (LVGL 9.6's
+    # lv_draw_buf.c, cmake/lvgl_draw_buf_fix.cmake). Worth the sanitizers:
+    # unpatched, drawing a large transform layer writes past its buffer.
+    add_executable(muse_draw_buf_test tests/draw_buf_harness.c)
+    target_link_libraries(muse_draw_buf_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET}
+                          Threads::Threads m)
+    target_compile_options(muse_draw_buf_test PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME muse_draw_buf COMMAND muse_draw_buf_test)
+    set_tests_properties(muse_draw_buf PROPERTIES TIMEOUT 120)
+    if(APPLE)
+        target_link_libraries(muse_draw_buf_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
+    endif()
+    if(MUSE_SIM_SANITIZERS)
+        target_compile_options(muse_draw_buf_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(muse_draw_buf_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(
         NAME muse_simulator_headless
