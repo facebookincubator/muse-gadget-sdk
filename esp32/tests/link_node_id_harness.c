@@ -300,13 +300,11 @@ static void old_gadget_setup(void) {
     config_set_str("setup_complete", "1");
 }
 
-// The node id the device session's credentials hand over (mg_glue.c,
-// session_credentials()): the one stored with the current pair, else the id
-// in use.
+// The node id the device session's credentials hand over (mg_glue.c session_credentials(), run by
+// test_link_node_id.py's HandoverTest): the one stored with the current pair, journal-aware.
 static const char *handover_node(void) {
     static char node[64];
-    if (!config_get_node_id(node, sizeof(node))) snprintf(node, sizeof(node), "%s", identity_node_id());
-    return node;
+    return config_get_node_id(node, sizeof(node)) ? node : "";
 }
 
 static void test_gadget_commit_stores_its_id(void) {
