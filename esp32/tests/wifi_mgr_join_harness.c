@@ -129,15 +129,18 @@ typedef struct {
     bool present;
 } fake_ap_t;
 
-static fake_ap_t s_aps[64];
+static fake_ap_t s_aps[160];
 static int s_nap;
 static wifi_config_t s_cfg;
 static int s_joined = -1;   // the AP associated with
 static int s_connect_calls;
 static wifi_config_t s_first_cfg;   // the config of the first association attempt
 static int s_attempts;
-static wifi_ap_record_t s_scan[64];
+static wifi_ap_record_t s_scan[160];
 static int s_nscan;
+static int s_order;            // esp_wifi_scan_get_ap_record()'s order
+static int s_fail_after = -1;  // and a read that fails partway
+static int s_popped;
 
 static int add_ap(const char *ssid, uint8_t last, int8_t rssi, wifi_auth_mode_t auth, const char *pw) {
     fake_ap_t *a = &s_aps[s_nap];
@@ -260,7 +263,8 @@ esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *sc, bool block) {
         r->rssi = a->rssi;
         r->authmode = a->auth;
     }
-    qsort(s_scan, (size_t)s_nscan, sizeof(s_scan[0]), by_rssi);
+    if (s_order != 2) qsort(s_scan, (size_t)s_nscan, sizeof(s_scan[0]), by_rssi);
+    s_popped = 0;
     return ESP_OK;
 }
 esp_err_t esp_wifi_scan_stop(void) { return ESP_OK; }
@@ -270,18 +274,14 @@ esp_err_t esp_wifi_scan_get_ap_records(uint16_t *n, wifi_ap_record_t *out) {
     memcpy(out, s_scan, *n * sizeof(*out));
     return ESP_OK;
 }
-// One record at a time, weakest first, or strongest first with
-// s_strongest_first (ESP-IDF promises no order).
-static bool s_strongest_first;
-static int s_popped;
+// One record at a time (ESP-IDF promises no order): weakest first,
+// strongest first, or as the access points were added (s_order 0, 1, 2).
+// s_fail_after >= 0: the read fails after that many more records.
 esp_err_t esp_wifi_scan_get_ap_record(wifi_ap_record_t *out) {
-    if (s_nscan <= 0) { s_popped = 0; return ESP_FAIL; }
-    if (s_strongest_first) {
-        *out = s_scan[s_popped++];
-        if (--s_nscan == 0) s_popped = 0;
-    } else {
-        *out = s_scan[s_popped + --s_nscan];
-    }
+    if (s_nscan <= 0 || s_fail_after == 0) return ESP_FAIL;
+    if (s_fail_after > 0) s_fail_after--;
+    *out = s_order ? s_scan[s_popped++] : s_scan[s_nscan - 1];
+    if (--s_nscan == 0) s_popped = 0;
     return ESP_OK;
 }
 esp_err_t esp_wifi_clear_ap_list(void) { s_nscan = 0; s_popped = 0; return ESP_OK; }
@@ -538,8 +538,8 @@ int main(int argc, char **argv) {
         }
         int home = add_ap("home", 8, -88, WIFI_AUTH_WPA2_PSK, "longpassword");
         wifi_scan_entry_t seen[40];
-        for (int order = 0; order < 2; order++) {   // whichever order the records come in
-            s_strongest_first = order;
+        for (int order = 0; order < 3; order++) {   // whichever order the records come in
+            s_order = order;
             int n = wifi_mgr_scan(seen, 40, 0, NULL);
             bool there = false;
             for (int i = 0; i < n; i++) there = there || !strcmp(seen[i].ssid, "home");
@@ -547,7 +547,7 @@ int main(int argc, char **argv) {
             for (int i = 1; i < n; i++) CHECK(seen[i - 1].rssi >= seen[i].rssi);
             CHECK(!strcmp(seen[0].ssid, "near-0") && !strcmp(seen[39].ssid, "near-39"));
         }
-        s_strongest_first = false;
+        s_order = 0;
         int n;
         bool there;
         const char *keep[] = { "home" };
@@ -560,6 +560,101 @@ int main(int argc, char **argv) {
         CHECK(join("home", "longpassword") && on(home));
         CHECK(wifi_mgr_scan_keeping(seen, 40, 0, NULL, keep, 1) == 40 && wifi_mgr_joined_ap_broadcasts());
         printf("PASS dense\n");
+    } else if (!strcmp(which, "order")) {
+        // A scan's summary doesn't depend on the order its records come in: a
+        // mixed network's weak WPA2 radio counts however many stronger
+        // networks come between it and its WPA3 one.
+        add_ap("office", 8, -80, WIFI_AUTH_WPA2_PSK, "longpassword");
+        static char names[16][16];
+        for (int k = 0; k < 16; k++) {
+            snprintf(names[k], sizeof(names[k]), "near-%d", k);
+            add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-40 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        add_ap("office", 9, -30, WIFI_AUTH_WPA3_PSK, "longpassword");
+        for (int order = 0; order < 3; order++) {
+            s_order = order;
+            wifi_scan_entry_t seen[16];
+            CHECK(wifi_mgr_scan(seen, 16, 0, NULL) == 16);
+            CHECK(!strcmp(seen[0].ssid, "office") && seen[0].auth_mode == WIFI_AUTH_WPA2_PSK);
+            CHECK(wifi_mgr_heard_network_auth("office") == WIFI_KNOWN_AUTH_PSK);
+            CHECK(!strcmp(seen[15].ssid, "near-14"));
+        }
+        printf("PASS order\n");
+    } else if (!strcmp(which, "deep")) {
+        // Past the records a scan holds (a very crowded place) the strongest
+        // count, and the kept networks' however weak, in any order: a mixed
+        // network's WPA2 radio, the 126th strongest other, still counts.
+        add_ap("mixed", 8, -21, WIFI_AUTH_WPA3_PSK, "longpassword");
+        add_ap("home", 10, -99, WIFI_AUTH_WPA2_PSK, "longpassword");
+        add_ap("home2", 11, -100, WIFI_AUTH_WPA2_PSK, "longpassword");
+        static char names[138][16];
+        for (int k = 0; k < 124; k++) {
+            snprintf(names[k], sizeof(names[k]), "n-%d", k);
+            add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-22 - k * 58 / 124), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        add_ap("mixed", 9, -81, WIFI_AUTH_WPA2_PSK, "longpassword");   // the 128th record added
+        for (int k = 124; k < 138; k++) {
+            snprintf(names[k], sizeof(names[k]), "n-%d", k);
+            add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-85 - (k - 124)), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        const char *keep[] = { "home", "home2" };
+        for (int order = 0; order < 3; order++) {
+            s_order = order;
+            wifi_scan_entry_t seen[40];
+            CHECK(wifi_mgr_scan_keeping(seen, 40, 0, NULL, keep, 2) == 40);
+            CHECK(!strcmp(seen[0].ssid, "mixed") && seen[0].auth_mode == WIFI_AUTH_WPA2_PSK);
+            CHECK(!strcmp(seen[38].ssid, "home") && !strcmp(seen[39].ssid, "home2"));
+            for (int i = 1; i < 40; i++) CHECK(seen[i - 1].rssi >= seen[i].rssi);
+        }
+        printf("PASS deep\n");
+    } else if (!strcmp(which, "broadcasts_late")) {
+        // The access points broadcasting a name a scan remembers are the
+        // strongest, whichever order they come in: the joined AP, heard last
+        // after 45 weaker ones, is known to broadcast.
+        static char names[45][16];
+        for (int k = 0; k < 45; k++) {
+            snprintf(names[k], sizeof(names[k]), "far-%d", k);
+            add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-50 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        int lab = add_ap("lab", 8, -20, WIFI_AUTH_WPA2_PSK, "lab-pass");
+        s_order = 2;
+        wifi_scan_entry_t seen[40];
+        CHECK(wifi_mgr_scan(seen, 40, 0, NULL) == 40);
+        CHECK(join("lab", "lab-pass") && on(lab));
+        CHECK(wifi_mgr_joined_ap_broadcasts());
+        printf("PASS broadcasts_late\n");
+    } else if (!strcmp(which, "short_read")) {
+        // A read that fails partway is no scan: nothing from it is used, so a
+        // mixed network's missing WPA2 radio can't make it WPA3-only.
+        add_ap("mixed", 9, -40, WIFI_AUTH_WPA3_PSK, "longpassword");
+        add_ap("mixed", 10, -60, WIFI_AUTH_WPA2_PSK, "longpassword");
+        s_order = 1;
+        s_fail_after = 1;
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == -1);
+        CHECK(wifi_mgr_heard_network_auth("mixed") == WIFI_KNOWN_AUTH_UNKNOWN);
+        CHECK(!wifi_mgr_has_cached_ap("mixed", WIFI_KNOWN_AUTH_SAE, INT8_MIN));
+        s_fail_after = -1;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        CHECK(wifi_mgr_heard_network_auth("mixed") == WIFI_KNOWN_AUTH_PSK);
+        printf("PASS short_read\n");
+    } else if (!strcmp(which, "cache_keeps_saved")) {
+        // A full BSSID cache makes room for every saved network a scan keeps:
+        // one never pushes another out.
+        static char names[30][16];
+        for (int k = 0; k < 30; k++) {
+            snprintf(names[k], sizeof(names[k]), "near-%d", k);
+            add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-30 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        wifi_scan_entry_t seen[40];
+        CHECK(wifi_mgr_scan(seen, 40, 0, NULL) == 30);   // fills the cache
+        add_ap("k1", 8, -80, WIFI_AUTH_WPA2_PSK, "longpassword");
+        add_ap("k2", 9, -85, WIFI_AUTH_WPA2_PSK, "longpassword");
+        const char *keep[] = { "k1", "k2" };
+        CHECK(wifi_mgr_scan_keeping(seen, 40, 0, NULL, keep, 2) == 32);
+        CHECK(wifi_mgr_has_cached_ap("k1", WIFI_KNOWN_AUTH_PSK, INT8_MIN));
+        CHECK(wifi_mgr_has_cached_ap("k2", WIFI_KNOWN_AUTH_PSK, INT8_MIN));
+        printf("PASS cache_keeps_saved\n");
     } else if (!strcmp(which, "heard_merge")) {
         // What scans heard, merged with the cached list's word by auth_rank:
         // a hearing of only some of its access points, after it went from what
@@ -567,7 +662,8 @@ int main(int argc, char **argv) {
         add_ap("cafe", 7, -50, WIFI_AUTH_OWE, NULL);
         add_ap("mixed", 9, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
         add_ap("mixed", 10, -60, WIFI_AUTH_WPA3_PSK, "longpassword");
-        CHECK(wifi_mgr_scan_and_cache() == 2);
+        add_ap("cafe2", 12, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_cache() == 3);
         static char names[12][7][16];
         for (int round = 0; round < 12; round++) {
             s_nap = 0;
@@ -581,10 +677,12 @@ int main(int argc, char **argv) {
         s_nap = 0;
         add_ap("cafe", 11, -40, WIFI_AUTH_OPEN, NULL);   // only an open lookalike heard now
         add_ap("mixed", 10, -60, WIFI_AUTH_WPA3_PSK, "longpassword");   // only the WPA3 AP
+        add_ap("cafe2", 13, -45, WIFI_AUTH_OWE, NULL);   // a password before, OWE now
         wifi_scan_entry_t seen[8];
-        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 2);
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 3);
         CHECK(wifi_mgr_heard_network_auth("cafe") == WIFI_KNOWN_AUTH_OWE);
         CHECK(wifi_mgr_heard_network_auth("mixed") == WIFI_KNOWN_AUTH_PSK);
+        CHECK(wifi_mgr_heard_network_auth("cafe2") == WIFI_KNOWN_AUTH_OWE);   // never open
         printf("PASS heard_merge\n");
     } else if (!strcmp(which, "link_stats")) {
         // The connections to the network last joined, each that got an

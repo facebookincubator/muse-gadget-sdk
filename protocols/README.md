@@ -110,10 +110,10 @@ Gadgets add:
   connections since the device started, however often it drops and
   rejoins), or more than 5 joins of it without one (counted across
   restarts), the networks saved before come back (until the device has been
-  on it, nothing is decided). A
-  gadget's re-setup a power cut stops puts them back at the next boot, with
-  its old setup, and nothing keeps its network until they are. A first setup
-  has none to go back to, so it keeps its network.
+  on it, nothing is decided). A gadget's re-setup a power cut stops puts them
+  back at the next boot, with its old setup, and nothing keeps its network
+  until they are. A first setup has none to go back to, so it keeps its
+  network.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,

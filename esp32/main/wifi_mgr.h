@@ -146,6 +146,7 @@ wifi_known_auth_t wifi_mgr_network_auth(const char *ssid);
 
 // The kind the device's scans since boot (the pickers' and joins' own) heard
 // ssid as, summed up as wifi_mgr_network_auth() does and never lowered, with
-// the cached scan list's word merged in (whichever asks more of a join); no
-// scan of its own: unknown if neither has it.
+// the cached scan list's word merged in (whichever asks more of a join; OWE
+// where one says OWE and the other a password); no scan of its own: unknown
+// if neither has it.
 wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid);

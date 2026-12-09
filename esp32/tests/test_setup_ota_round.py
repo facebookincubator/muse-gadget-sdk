@@ -201,8 +201,12 @@ static wifi_known_list_t g_saved_copy;
 wifi_known_list_t *wifi_known_snapshot(void) { ev("snapshot"); return &g_saved_copy; }
 bool wifi_known_put_back(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("put_back"); return true; }
 void wifi_known_drop(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("drop"); }
+static const char *g_prior_trial;
+static int g_trial_joins;
 bool wifi_known_trial_begin(const wifi_known_list_t *before, const char *ssid) {
-    assert(before == &g_saved_copy); (void)ssid; ev("trial_begin"); return g_trial_ok;
+    assert(before == &g_saved_copy); (void)ssid; ev("trial_begin");
+    if (g_trial_ok && g_prior_trial[0]) g_trial_joins = 0;   /* another network takes the trial: its joins start over */
+    return g_trial_ok;
 }
 bool wifi_known_trial_end(void) { ev("trial_end"); return true; }
 /* A trial an earlier setup left running (its network's name), given back by one that fails. */

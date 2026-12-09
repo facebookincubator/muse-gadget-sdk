@@ -111,6 +111,21 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_heard_and_cached_evidence_merge_by_strength(self) -> None:
         self.run_case("heard_merge")
 
+    def test_a_scan_does_not_depend_on_record_order(self) -> None:
+        self.run_case("order")
+
+    def test_a_very_crowded_scan_keeps_the_strongest_and_the_saved(self) -> None:
+        self.run_case("deep")
+
+    def test_the_strongest_broadcasters_are_remembered_in_any_order(self) -> None:
+        self.run_case("broadcasts_late")
+
+    def test_a_read_that_fails_partway_is_no_scan(self) -> None:
+        self.run_case("short_read")
+
+    def test_a_full_cache_makes_room_for_every_saved_network(self) -> None:
+        self.run_case("cache_keeps_saved")
+
     def test_connections_and_time_are_counted_per_network(self) -> None:
         self.run_case("link_stats")
 

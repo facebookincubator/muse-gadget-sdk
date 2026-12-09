@@ -464,17 +464,18 @@ int main(void) {
         wifi_trial_clock_start("Other", joins);   // the setup (wifi_known renamed it: joins 0)
         g_joins = 0;
         snprintf(g_trial, sizeof(g_trial), "Other");
-        g_now_us = 205 * SEC;                  // its join fails: still on the first one
+        join_net("Other", 202, 0);             // it joins Other, then fails
         snprintf(g_trial, sizeof(g_trial), "%s", name);
         wifi_trial_clock_give_back(name);      // renamed back (joins 0), then given back
         EXPECT(g_joins == joins, "its joins given back");
+        join_net(name, 206, 0);                // back on the first one
         g_n = 0;
-        g_now_us = 210 * SEC;
-        tick();                                // 110 s
-        EXPECT(!has("revert"), "110 s: waits");
-        g_now_us = 221 * SEC;
-        tick();                                // 121 s
-        EXPECT(has("revert"), "its time given back: 121 s in all, reverted");
+        g_now_us = 215 * SEC;
+        tick();                                // 100 s + 9 s
+        EXPECT(!has("revert"), "109 s: waits");
+        g_now_us = 228 * SEC;
+        tick();                                // 100 s + 22 s (Other's time not counted)
+        EXPECT(has("revert"), "its time given back: 122 s in all, reverted");
     }
 
     // An answer over a later connection keeps it.
