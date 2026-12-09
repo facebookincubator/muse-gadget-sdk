@@ -268,7 +268,9 @@ def make_efuse() -> bytes:
 # Each stage and the line that shows it, in boot order.
 STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("rom", "ROM loaded the second-stage bootloader", re.compile(r"boot: ESP-IDF \S+ 2nd stage bootloader")),
-    ("bootloader", "bootloader read the dual-boot partition table",     # its own row: the stock table lacks it
+    # The dual-boot table's own muse_nvs row (the stock table lacks it), after its
+    # ota_1 row (OTA1_ROW_RE).
+    ("bootloader", "bootloader read the dual-boot partition table",
      re.compile(r"boot:\s+\d+ muse_nvs\s+WiFi data\s+01 02 00f21000 00010000")),
     ("app-loaded", "bootloader loaded the app from ota_1",
      re.compile(r"boot: Loaded app from partition at offset 0x820000")),
@@ -277,6 +279,7 @@ STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("muse-init", "Muse picked the WG1200 board", re.compile(r"board: WeatherXM WG1200")),
 ]
 STAGE_NAMES = [name for name, _, _ in STAGES]
+OTA1_ROW_RE = re.compile(r"boot:\s+\d+ ota_1\s+OTA app\s+00 11 00820000 00400000")
 
 # A CPU exception or memory fault: never expected, at any stage.
 FAULT_RE = re.compile(r"Guru Meditation Error|Stack smashing protect failure|Stack canary watchpoint|"
@@ -288,6 +291,8 @@ ABORT_RE = re.compile(r"abort\(\) was called|assert failed|ESP_ERROR_CHECK faile
 # and muse_app.c's ESP_ERROR_CHECK(board->init()) stops the boot.
 NO_HARDWARE_RE = re.compile(r"E \(\d+\) board_wg1200: init\(\d+\): PCA9535 probe\s*$")
 NO_HARDWARE_STOP_RE = re.compile(r"ESP_ERROR_CHECK failed: esp_err_t ")
+# Builds that print ESP_ERROR_CHECK's details name the expression after it.
+CHECK_EXPRESSION_RE = re.compile(r"^expression: (.*?)\s*$")
 SECOND_BOOT_RE = re.compile(r"^ESP-ROM:")
 
 
@@ -315,6 +320,8 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
     lines = text.replace("\r", "").split("\n")
     booted = False
     hardware_missing = False
+    ota1_row = False
+    stopping = ""                   # board->init()'s ESP_ERROR_CHECK line, until its abort
     for line in lines:
         if SECOND_BOOT_RE.match(line):
             if booted:
@@ -324,26 +331,44 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         if FAULT_RE.search(line):
             result.failure = f"CPU exception after `{result.last}`: {line.strip()}"
             return result
+        if stopping:
+            expression = CHECK_EXPRESSION_RE.match(line)
+            if expression and expression.group(1) != "board->init()":
+                result.failure = (f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: "
+                                  f"ESP_ERROR_CHECK({expression.group(1)})")
+                return result
+            if ABORT_RE.search(line):
+                break               # the abort() that ESP_ERROR_CHECK calls
+            continue
         if done and NO_HARDWARE_RE.search(line):
             hardware_missing = True
+        if OTA1_ROW_RE.search(line):
+            ota1_row = True
         if ABORT_RE.search(line):
             if not done:
                 result.failure = f"the firmware stopped after `{result.last}`: {line.strip()}"
                 return result
             if until == STAGE_NAMES[-1]:
                 if hardware_missing and NO_HARDWARE_STOP_RE.search(line):
-                    result.note = "then stopped at board init: the emulated machine has no PCA9535 (expected)"
-                    break
+                    stopping = line.strip()
+                    continue
                 result.failure = f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: {line.strip()}"
                 return result
             result.note = f"a later stop is outside this check: {line.strip()}"
             break                   # past the stage asked for
         if not done and wanted[len(result.reached)][2].search(line):
-            result.reached.append(wanted[len(result.reached)][0])
+            if wanted[len(result.reached)][0] != "bootloader" or ota1_row:
+                result.reached.append(wanted[len(result.reached)][0])
     if len(result.reached) < len(wanted):
         missing = wanted[len(result.reached)]
         result.failure = f"never reached `{missing[0]}` ({missing[1]}); got as far as `{result.last}`"
         return result
+    if until == STAGE_NAMES[-1]:
+        if not stopping:
+            # Without the PCA9535 the boot cannot go on: no stop means a hang or a cut log.
+            result.failure = f"never reached the stop at board init (no PCA9535) after `{result.last}`"
+            return result
+        result.note = "then stopped at board init: the emulated machine has no PCA9535 (expected)"
     result.ok = True
     return result
 
@@ -477,14 +502,22 @@ def report(result: BootResult, until: str) -> int:
 
 def write_private(out: Path, data: bytes) -> None:
     """Writes data over out through a new 0600 file beside it, whatever out's old
-    mode (as tools/muse/mcuboot_wrap.py does): the app can hold the SDK token."""
-    fd, tmp = tempfile.mkstemp(prefix=out.name + ".", dir=out.parent)
+    mode (as tools/muse/mcuboot_wrap.py does): the app can hold the SDK token.
+    Only a regular file is replaced: never a device such as /dev/null."""
+    if out.exists() and not out.is_file():
+        raise BootError(f"{out}: not a regular file")
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=out.name + ".", dir=out.parent)
+    except OSError as exc:
+        raise BootError(f"{out}: cannot write beside it: {exc.strerror}") from exc
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.replace(tmp, out)
-    except BaseException:
+    except BaseException as exc:
         Path(tmp).unlink(missing_ok=True)
+        if isinstance(exc, OSError):
+            raise BootError(f"{out}: {exc.strerror}") from exc
         raise
 
 

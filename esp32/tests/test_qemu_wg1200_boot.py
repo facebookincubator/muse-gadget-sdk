@@ -356,6 +356,17 @@ class BootLogTest(unittest.TestCase):
         # After the probe line, a stop other than board->init()'s ESP_ERROR_CHECK.
         then_other = FULL[:-len(NO_HARDWARE)] + [NO_HARDWARE[0], "assert failed: muse_ui_start muse_ui.c:812 (x)"]
         self.assertFalse(boot.check_boot_log(log_of(then_other)).ok)
+        # Another ESP_ERROR_CHECK, in a build that names the expression.
+        named = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2] + ['file: "./components/muse/muse_app.c" line 123',
+                                                             "func: muse_app_start",
+                                                             "expression: muse_settings_init()"] + NO_HARDWARE[2:]
+        self.assertFalse(boot.check_boot_log(log_of(named)).ok)
+        named[-len(NO_HARDWARE) + 2 - 1] = "expression: board->init()"
+        self.assertTrue(boot.check_boot_log(log_of(named)).ok)
+        # Muse picked the board and then nothing stopped it: a hang, or a cut log.
+        hung = boot.check_boot_log(log_of(FULL[:-len(NO_HARDWARE)]))
+        self.assertFalse(hung.ok)
+        self.assertIn("never reached the stop at board init", hung.failure)
         # Asked for an earlier stage, a later stop is outside the check.
         result = boot.check_boot_log(log_of(other), "app-main")
         self.assertTrue(result.ok)
@@ -385,6 +396,9 @@ class BootLogTest(unittest.TestCase):
         result = boot.check_boot_log(log_of(stock), "bootloader")
         self.assertFalse(result.ok)
         self.assertEqual(result.reached, ["rom"])
+        # muse_nvs is there, but ota_1 is not the 4 MB slot at 0x820000.
+        moved = [line.replace("00820000 00400000", "00820000 003f0000") for line in FULL]
+        self.assertFalse(boot.check_boot_log(log_of(moved), "bootloader").ok)
 
     def test_stages_out_of_order_do_not_count(self) -> None:
         result = boot.check_boot_log(log_of(ROM + APP_MAIN + MUSE_INIT + BOOTLOADER_LOG))
@@ -475,6 +489,11 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(ota.read_bytes(), boot.make_otadata(1))
             if os.name == "posix":
                 self.assertEqual(ota.stat().st_mode & 0o777, 0o600)
+            # Never replaces what isn't a regular file (a device, a directory).
+            code, out = self.run_main("--write-otadata", tmp)
+            self.assertEqual(code, 1, out)
+            self.assertIn("not a regular file", out)
+            self.assertTrue(Path(tmp).is_dir())
 
     def test_a_missing_build_is_an_environment_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
