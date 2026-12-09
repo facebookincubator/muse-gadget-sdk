@@ -87,6 +87,10 @@ bool wifi_mgr_connected_ssid(char *ssid, size_t cap);
 // When the connection in use got its address (esp_timer time); 0 when not
 // connected. A reconnect, to the same network or another, moves it.
 int64_t wifi_mgr_connected_at_us(void);
+// Connections that got an address since boot (each reconnect counts).
+uint32_t wifi_mgr_link_count(void);
+// Whether the access point the connection in use joined speaks WPA3 alone.
+bool wifi_mgr_connected_wpa3_only(void);
 
 // While wifi_mgr_connect() is joining a network, copies its name out and
 // returns true.
@@ -119,9 +123,10 @@ bool wifi_mgr_cached_scan_has(const char *ssid);
 
 // What kind of network ssid is, as the device hears it: WIFI_KNOWN_AUTH_PSK
 // if an access point with that name asks for a password, in a scan for it
-// alone or in the cached scan the phone picked it from (UNSUPPORTED if it asks
-// in a way no join here takes: WEP, WPA alone, enterprise); else OWE or OPEN,
-// as they show it; UNKNOWN if neither heard it. Scans: takes seconds.
+// alone or in the cached scan the phone picked it from (SAE if every one that
+// does speaks WPA3 alone; UNSUPPORTED if it asks in a way no join here takes:
+// WEP, WPA alone, enterprise); else OWE or OPEN, as they show it; UNKNOWN if
+// neither heard it. Scans: takes seconds.
 wifi_known_auth_t wifi_mgr_network_auth(const char *ssid);
 
 // The kind the cached scan list (the one the pickers show) gives ssid, with no

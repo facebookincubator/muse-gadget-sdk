@@ -209,6 +209,9 @@ esp_err_t esp_wifi_connect(void) {
         return ESP_OK;
     }
     s_joined = best;
+    wifi_event_sta_connected_t joined = { .channel = a->channel, .authmode = (uint8_t)a->auth };
+    memcpy(joined.bssid, a->bssid, 6);
+    s_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &joined);
     ip_event_got_ip_t ip = {0};
     s_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
     return ESP_OK;
@@ -457,6 +460,32 @@ int main(int argc, char **argv) {
         // strongest here, the WPA2 one.
         CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_PSK) && on(twin) && !s_cfg.sta.pmf_cfg.required);
         printf("PASS sae\n");
+    } else if (!strcmp(which, "wpa3_only")) {
+        // A network whose APs asking for a password all speak WPA3 alone is
+        // WPA3 (SAE); one taking WPA2 (or WPA2/WPA3) makes it WPA2 or better,
+        // in a scan or across cached scans.
+        int lab = add_ap("lab", 1, -50, WIFI_AUTH_WPA3_PSK, "lab-pass");
+        add_ap("lab", 2, -60, WIFI_AUTH_WPA3_PSK, "lab-pass");
+        add_ap("lab", 4, -45, WIFI_AUTH_OPEN, NULL);   // an open lookalike changes nothing
+        CHECK(wifi_mgr_network_auth("lab") == WIFI_KNOWN_AUTH_SAE);
+        CHECK(wifi_mgr_scan_and_cache() == 1 && wifi_mgr_listed_network_auth("lab") == WIFI_KNOWN_AUTH_SAE);
+        int old = add_ap("lab", 3, -70, WIFI_AUTH_WPA2_PSK, "lab-pass");
+        CHECK(wifi_mgr_scan_and_merge_cache() == 1 && wifi_mgr_listed_network_auth("lab") == WIFI_KNOWN_AUTH_PSK);
+        s_aps[old].present = false;   // missed by a later scan: still WPA2 or better
+        CHECK(wifi_mgr_scan_and_merge_cache() == 1 && wifi_mgr_listed_network_auth("lab") == WIFI_KNOWN_AUTH_PSK);
+        s_nap = 0;
+        add_ap("mixed", 5, -50, WIFI_AUTH_WPA2_WPA3_PSK, "pw-mixed");
+        CHECK(wifi_mgr_network_auth("mixed") == WIFI_KNOWN_AUTH_PSK);
+        // Whether the AP the connection in use joined speaks WPA3 alone.
+        s_nap = 0;
+        lab = add_ap("lab", 1, -50, WIFI_AUTH_WPA3_PSK, "lab-pass");
+        CHECK(!wifi_mgr_connected_wpa3_only());
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_PSK) && on(lab) && wifi_mgr_connected_wpa3_only());
+        wifi_mgr_disconnect();
+        CHECK(!wifi_mgr_connected_wpa3_only());
+        s_aps[lab].auth = WIFI_AUTH_WPA2_WPA3_PSK;
+        CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_PSK) && on(lab) && !wifi_mgr_connected_wpa3_only());
+        printf("PASS wpa3_only\n");
     } else if (!strcmp(which, "owe_shadow")) {
         // An OWE AP never hides an AP that asks for a password under the same
         // name, whichever is stronger or heard first, in a scan or across

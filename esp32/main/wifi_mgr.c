@@ -77,6 +77,8 @@ static int s_reconnect_backoff_ms = 1000;  // grows on consecutive failures
 static bool s_has_ip = false;
 static int64_t s_ip_lost_us = 0;
 static _Atomic int64_t s_got_ip_us;   // when the connection in use got its address (wifi_mgr_connected_at_us())
+static _Atomic uint32_t s_links;      // connections that got an address since boot (wifi_mgr_link_count())
+static _Atomic int s_connected_authmode = -1;   // the joined AP's auth mode; -1 off a network
 #define MAX_INITIAL_RETRY        3
 #define RECONNECT_BACKOFF_MIN_MS 1000
 #define RECONNECT_BACKOFF_MAX_MS 60000
@@ -135,13 +137,17 @@ static bool ap_fits_join(uint8_t authmode, wifi_known_auth_t auth) {
 
 // How much an AP asks of a join, to sum a network's APs up in one auth mode:
 // a password (or a kind no join here takes) over OWE over open, so an open or
-// OWE lookalike never hides the AP that asks for a password.
+// OWE lookalike never hides the AP that asks for a password. Among those
+// asking for one, an AP that takes WPA2 over one that speaks WPA3 alone: the
+// sum is WPA3 only when every AP heard asking for a password is (and a WPA3
+// network is saved so, wifi_mgr_network_auth()).
 static int auth_rank(uint8_t authmode) {
-    return authmode == WIFI_AUTH_OPEN ? 0 : authmode == WIFI_AUTH_OWE ? 1 : 2;
+    return authmode == WIFI_AUTH_OPEN ? 0 : authmode == WIFI_AUTH_OWE ? 1
+           : authmode == WIFI_AUTH_WPA3_PSK ? 2 : 3;
 }
 
 bool wifi_mgr_authmode_asks_password(uint8_t authmode) {
-    return auth_rank(authmode) == 2;
+    return auth_rank(authmode) >= 2;
 }
 
 // The cached AP for ssid that a join of this kind can take, or -1. Called
@@ -362,6 +368,8 @@ static void event_handler(void *arg, esp_event_base_t base,
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         // Don't auto-connect — wait for explicit wifi_mgr_connect() call.
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        const wifi_event_sta_connected_t *joined = (const wifi_event_sta_connected_t *)data;
+        atomic_store(&s_connected_authmode, joined ? (int)joined->authmode : -1);
         if (s_connecting) {
             // Joined: the network is there and took the password, whatever an
             // earlier attempt's reason said.
@@ -373,6 +381,7 @@ static void event_handler(void *arg, esp_event_base_t base,
             (const wifi_event_sta_disconnected_t *)data;
         ESP_LOGW(TAG, "station disconnected reason=%u rssi=%d",
                  ev ? ev->reason : 0, ev ? ev->rssi : 0);
+        atomic_store(&s_connected_authmode, -1);
 
         if (s_has_ip) {
             s_has_ip = false;
@@ -419,6 +428,7 @@ static void event_handler(void *arg, esp_event_base_t base,
         ESP_LOGI(TAG, "got IP " IPSTR, IP2STR(&ev->ip_info.ip));
         cache_connected_ap();
         atomic_store(&s_got_ip_us, esp_timer_get_time());
+        atomic_fetch_add(&s_links, 1);
         if (!s_has_ip) {
             s_has_ip = true;
             if (s_ip_lost_us) {
@@ -762,6 +772,14 @@ int64_t wifi_mgr_connected_at_us(void) {
     return wifi_mgr_is_connected() ? atomic_load(&s_got_ip_us) : 0;
 }
 
+uint32_t wifi_mgr_link_count(void) {
+    return atomic_load(&s_links);
+}
+
+bool wifi_mgr_connected_wpa3_only(void) {
+    return wifi_mgr_is_connected() && atomic_load(&s_connected_authmode) == WIFI_AUTH_WPA3_PSK;
+}
+
 esp_netif_t *wifi_mgr_get_netif(void) {
     return s_sta_netif;
 }
@@ -945,7 +963,10 @@ static int scan_auth(const char *ssid) {
 // What two scans' auth modes for a network say together (-1: not heard): a
 // password asked for in either wins, as a scan under BLE coexistence can miss
 // the secured access points; then OWE over open.
+// The kind a network summed up in this auth mode is saved as: WPA3 alone
+// (SAE) where only WPA3 was heard, else the kind of join that takes it.
 static wifi_known_auth_t heard_as(int authmode) {
+    if (authmode == WIFI_AUTH_WPA3_PSK) return WIFI_KNOWN_AUTH_SAE;
     wifi_known_auth_t kind = ap_kind((uint8_t)authmode);
     return kind == WIFI_KNOWN_AUTH_UNKNOWN ? WIFI_KNOWN_AUTH_UNSUPPORTED : kind;
 }

@@ -23,9 +23,11 @@ clock:
 - Muse answering over the network on trial keeps it: any answer from the API
   since the device joined it, or the VM session running. An answer from before
   that join (another network's) doesn't count.
-- Two minutes on it without one (a captive portal's), or no finished setup,
-  put the networks from before back; the device leaves the network on trial
-  for them.
+- Two minutes on it without one (a captive portal's), summed over its
+  connections (a network that keeps dropping goes all the same), more than
+  WIFI_TRIAL_JOINS joins of it without one, no finished setup, or a revert
+  owed (a re-setup cut short; nothing keeps the network then) put the networks
+  from before back; the device leaves the network on trial for them.
 - On another network or none, nothing is decided (it was never tried); nor
   when the link drops between reads, nor while another setup operation holds
   the gate, nor once the trial ended meanwhile; a revert that doesn't hold is
@@ -87,6 +89,12 @@ static int64_t g_answer_us;        /* when Muse's API last answered */
 static bool g_session;             /* the VM session runs */
 static bool g_set_up = true;
 static atomic_bool s_link_wifi_left;
+static uint32_t g_links;           /* connections that got an address since boot */
+static int g_joins;                /* joins of the network on trial, as stored */
+static bool g_owed;                /* a revert owed (a re-setup cut short) */
+static __attribute__((unused)) uint32_t wifi_mgr_link_count(void) { return g_links; }
+int wifi_known_trial_joins(int added) { return g_joins += added; }
+bool wifi_known_trial_revert_owed(void) { return g_owed && g_trial[0]; }
 
 bool wifi_known_trial_ssid(char *ssid, size_t cap) {
     if (!g_trial[0]) return false;
@@ -102,7 +110,10 @@ bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
 }
 bool wifi_known_trial_revert(void) {
     ev("revert");
-    if (g_revert_ok) g_trial[0] = '\0';
+    if (g_revert_ok) {
+        g_trial[0] = '\0';
+        g_owed = false;
+    }
     return g_revert_ok;
 }
 static bool operation_gate_try(void) {
@@ -136,23 +147,36 @@ static void wifi_mgr_disconnect(void) { ev("disconnect"); g_on[0] = '\0'; }
 
 #define SEC 1000000LL
 
-/* Cafe on trial; the device joined it at 100 s, now 101 s. */
+/* A new network on trial (Cafe1, Cafe2, ...: a trial of its own, its time at
+ * 0); the device joined it at 100 s, now 101 s. */
 static void reset(void) {
+    static int trials;
     g_n = 0;
-    snprintf(g_trial, sizeof(g_trial), "Cafe");
+    snprintf(g_trial, sizeof(g_trial), "Cafe%d", ++trials);
     g_revert_ok = true;
     g_gate_free = true;
     g_ends_under_gate = false;
     g_drops_between = false;
     g_saved = true;
     g_lookup_ok = true;
-    snprintf(g_on, sizeof(g_on), "Cafe");
+    snprintf(g_on, sizeof(g_on), "%s", g_trial);
     g_joined_us = 100 * SEC;
     g_now_us = 101 * SEC;
     g_answer_us = 0;
     g_session = false;
     g_set_up = true;
     atomic_store(&s_link_wifi_left, false);
+    g_links = 1;
+    g_joins = 0;
+    g_owed = false;
+}
+
+/* The device joins the network on trial again at `at` seconds (the
+ * connections before, `between` of them, too short for a tick to see). */
+static void rejoin(int at, int between) {
+    snprintf(g_on, sizeof(g_on), "%s", g_trial);
+    g_joined_us = at * SEC;
+    g_links += 1 + between;
 }
 
 static void tick(void) { wifi_trial_tick(); }
@@ -270,6 +294,94 @@ int main(void) {
     tick();
     EXPECT(has("revert"), "unreadable: decided as ever");
 
+    // Time on it adds up over its connections: a network that keeps dropping
+    // (here every minute, Muse never answering) goes once it has had two
+    // minutes in all.
+    reset();
+    g_now_us = 159 * SEC;
+    tick();                                    // 59 s
+    rejoin(160, 0);
+    g_now_us = 219 * SEC;
+    tick();                                    // 118 s
+    EXPECT(!has("revert"), "118 s over two connections: waits");
+    rejoin(220, 0);
+    g_now_us = 223 * SEC;
+    tick();                                    // 121 s
+    EXPECT(has("revert") && has("disconnect"), "121 s over three connections: reverted");
+    // Time off it isn't counted.
+    reset();
+    g_now_us = 160 * SEC;
+    tick();                                    // 60 s
+    g_on[0] = '\0';
+    g_now_us = 900 * SEC;
+    tick();
+    rejoin(1000, 0);
+    g_now_us = 1059 * SEC;
+    tick();                                    // 119 s
+    EXPECT(!has("revert"), "time off it isn't counted");
+    g_now_us = 1061 * SEC;
+    tick();                                    // 121 s
+    EXPECT(has("revert"), "two minutes on it in all: reverted");
+    // Joins add up too, those too short for a tick to see included: past
+    // WIFI_TRIAL_JOINS without an answer, it goes, however little time.
+    reset();
+    tick();                                    // join 1
+    rejoin(110, 2);
+    g_now_us = 111 * SEC;
+    tick();                                    // joins 2-4
+    EXPECT(!has("revert") && g_joins == 4, "four joins: waits");
+    rejoin(120, 1);
+    g_now_us = 121 * SEC;
+    tick();                                    // joins 5, 6
+    EXPECT(has("revert") && has("disconnect") && g_joins == 6, "six joins without an answer: reverted");
+    // A trial that ended (an edit, here) and a later one by the same name:
+    // the later one's time is its own.
+    reset();
+    g_now_us = 200 * SEC;
+    tick();                                    // 100 s
+    char name[33];
+    snprintf(name, sizeof(name), "%s", g_trial);
+    g_trial[0] = '\0';
+    tick();                                    // no trial
+    snprintf(g_trial, sizeof(g_trial), "%s", name);
+    rejoin(300, 0);
+    g_now_us = 330 * SEC;
+    tick();                                    // 30 s of its own
+    EXPECT(!has("revert"), "the same name again: its own time");
+
+    // An answer over a later connection keeps it.
+    reset();
+    tick();
+    rejoin(200, 3);
+    g_answer_us = 201 * SEC;
+    g_now_us = 202 * SEC;
+    tick();
+    EXPECT(has("keep") && !has("revert"), "an answer on a later join keeps it");
+
+    // A revert owed (a re-setup a power cut stopped): done, whatever Muse
+    // says over the network, and tried again until it holds.
+    reset();
+    g_owed = true;
+    g_answer_us = 101 * SEC;
+    g_session = true;
+    tick();
+    EXPECT(has("revert") && has("disconnect") && !has("keep"), "owed: reverted, not kept");
+    reset();
+    g_owed = true;
+    g_revert_ok = false;
+    g_answer_us = 101 * SEC;
+    tick();
+    EXPECT(has("revert") && !has("keep") && g_trial[0], "owed, the revert doesn't hold: still owed");
+    g_n = 0;
+    g_now_us = 102 * SEC;
+    g_answer_us = 102 * SEC;
+    tick();
+    EXPECT(has("revert") && !has("keep") && g_trial[0], "Muse answering doesn't keep it");
+    g_n = 0;
+    g_revert_ok = true;
+    tick();
+    EXPECT(has("revert") && !g_trial[0], "tried again: reverted");
+
     // Another setup operation holding the gate: nothing decided now.
     reset();
     g_gate_free = false;
@@ -314,7 +426,16 @@ bool wifi_known_trial_ssid(char *ssid, size_t cap) {
     snprintf(ssid, cap, "%s", g_trial);
     return true;
 }
-bool wifi_known_trial_revert(void) { g_reverts++; if (g_revert_ok) g_trial[0] = '\0'; return g_revert_ok; }
+static bool g_owed;
+bool wifi_known_trial_owe_revert(void) { if (g_trial[0]) g_owed = true; return g_trial[0]; }
+bool wifi_known_trial_revert(void) {
+    g_reverts++;
+    if (g_revert_ok) {
+        g_trial[0] = '\0';
+        g_owed = false;
+    }
+    return g_revert_ok;
+}
 
 @FUNCTION@
 
@@ -335,11 +456,12 @@ int main(void) {
     g_trial[0] = '\0';
     put_back_cut_resetup_wifi(true);
     EXPECT(g_reverts == 0, "no trial: nothing");
-    // A revert that doesn't hold leaves the trial for the heartbeat.
+    // A revert that doesn't hold stays owed, for the heartbeat: nothing keeps
+    // the network meanwhile.
     snprintf(g_trial, sizeof(g_trial), "Cafe");
     g_revert_ok = false;
     put_back_cut_resetup_wifi(true);
-    EXPECT(g_reverts == 1 && g_trial[0], "revert failed: still on trial");
+    EXPECT(g_reverts == 1 && g_trial[0] && g_owed, "revert failed: still on trial, the revert owed");
     puts("PASS cut resetup");
     return 0;
 }
@@ -352,7 +474,8 @@ class WifiTrialTest(unittest.TestCase):
         if not compiler or shutil.which(compiler[0]) is None:
             self.skipTest("C compiler unavailable")
         app = APP.read_text()
-        define = re.search(r"^#define WIFI_TRIAL_US .*$", app, re.M)
+        # WIFI_TRIAL_US and what follows it, up to the comment before the function.
+        define = re.search(r"^#define WIFI_TRIAL_US .*?(?=^// A network a setup committed)", app, re.M | re.S)
         self.assertIsNotNone(define, "app.c's WIFI_TRIAL_US")
         source = HARNESS.replace("@DEFINE@", define.group(0)).replace(
             "@FUNCTION@", function_source(app, "static void wifi_trial_tick(void) {"))

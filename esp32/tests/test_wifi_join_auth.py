@@ -102,6 +102,9 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_a_wpa3_network_never_joins_a_wpa2_lookalike(self) -> None:
         self.run_case("sae")
 
+    def test_a_network_heard_only_as_wpa3_is_wpa3(self) -> None:
+        self.run_case("wpa3_only")
+
     def test_an_owe_lookalike_never_hides_a_secured_access_point(self) -> None:
         self.run_case("owe_shadow")
 

@@ -266,7 +266,8 @@ static void test_empty_and_round_trip(void) {
     CHECK(fake_get("password") && strcmp(fake_get("password"), "home-pass") == 0,
           "password key");
     CHECK(!fake_get("wifi_others"), "one network needs no list");
-    CHECK(!fake_get("wifi_hidden"), "no hidden flag");
+    CHECK(fake_get("wifi_hidden") && !strcmp(fake_get("wifi_hidden"), "0") && !s_list.nets[0].hidden_unknown,
+          "saved as not hidden");
 
     remember("Office", "office \"pass\" \\ 1", 0);
     remember("Cafe", "", 0);
@@ -405,7 +406,7 @@ static void test_hidden_flag(void) {
           "wifi_hidden key");
 
     remember("Seen", "ps", 0);
-    CHECK(!fake_get("wifi_hidden"), "flag follows the first network");
+    CHECK(fake_get("wifi_hidden") && !strcmp(fake_get("wifi_hidden"), "0"), "flag follows the first network");
     CHECK(load() == 2 && !s_list.nets[0].hidden && s_list.nets[1].hidden,
           "flag kept in the list");
 
@@ -1135,6 +1136,66 @@ static void test_trial(void) {
     CHECK(config_resume_owner_reset(), "reboot after the reset");
 }
 
+// Whether a network is hidden isn't known for one firmware before the list
+// set up (no "wifi_hidden"), or a setup saves so: it stays unknown, wherever
+// it moves, until a join says (wifi_known.h).
+static void test_hidden_unknown(void) {
+    fake_reset();
+    fake_put("ssid", "Old");
+    fake_put("password", "old-pass");
+    CHECK(load() == 1 && s_list.nets[0].hidden_unknown && !s_list.nets[0].hidden, "set up before it was stored");
+    remember("Old", "old-pass", -1);   // a join that doesn't say
+    CHECK(load() == 1 && s_list.nets[0].hidden_unknown && !fake_get("wifi_hidden"), "a join's save keeps it unknown");
+    remember("New", "new-pass", 0);
+    CHECK(load() == 2 && !s_list.nets[0].hidden_unknown && s_list.nets[1].hidden_unknown,
+          "unknown among the others too");
+    remember("Old", "old-pass", -1);
+    CHECK(load() == 2 && s_list.nets[0].hidden_unknown && !fake_get("wifi_hidden"), "and back first");
+    remember("Old", "old-pass", 0);    // a scan showed it
+    CHECK(load() == 2 && !s_list.nets[0].hidden_unknown && !s_list.nets[0].hidden
+          && fake_get("wifi_hidden") && !strcmp(fake_get("wifi_hidden"), "0"), "known not hidden once seen");
+    remember("Setup", "setup-pass", WIFI_KNOWN_HIDDEN_UNKNOWN);
+    CHECK(load() == 3 && s_list.nets[0].hidden_unknown && !s_list.nets[0].hidden && !fake_get("wifi_hidden"),
+          "a setup no scan showed it to: unknown");
+    remember("Setup", "setup-pass", 1);
+    CHECK(load() == 3 && s_list.nets[0].hidden && !s_list.nets[0].hidden_unknown, "said hidden: hidden");
+}
+
+// A revert owed outlasts everything but its own doing, a person's edit or a
+// forget; joins of the network on trial add up until another takes its name.
+static void test_trial_owed_and_joins(void) {
+    char name[WIFI_KNOWN_SSID_MAX + 1];
+    fake_reset();
+    CHECK(!wifi_known_trial_owe_revert() && !wifi_known_trial_revert_owed(), "no trial: nothing owed");
+    CHECK(wifi_known_trial_joins(1) == 0 && !fake_get("wifi_trial_n"), "no trial: no joins");
+    start_trial();
+    CHECK(!wifi_known_trial_revert_owed(), "a trial owes nothing of itself");
+    CHECK(wifi_known_trial_joins(0) == 0 && wifi_known_trial_joins(1) == 1 && wifi_known_trial_joins(2) == 3,
+          "joins add up");
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_revert_owed(), "owed");
+    CHECK(wifi_known_trial_rename("Cafe2") && wifi_known_trial_revert_owed() && wifi_known_trial_joins(0) == 0,
+          "another name: still owed, joins start over");
+    CHECK(wifi_known_trial_rename("Cafe"), "named back");
+    // Not done (its copy can't be read now): still owed.
+    s_unreadable = "wifi_trial_f";
+    CHECK(!wifi_known_trial_revert(), "the revert doesn't hold");
+    s_unreadable = NULL;
+    CHECK(wifi_known_trial_revert_owed() && trial_name(name), "still owed");
+    CHECK(wifi_known_trial_revert() && !wifi_known_trial_revert_owed() && !trial_name(name)
+          && !fake_get("wifi_trial_r") && !fake_get("wifi_trial_n"), "done: nothing owed");
+    expect_order((const char *[]){"Lab", "Home"}, 2);
+    start_trial();
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_end() && !wifi_known_trial_revert_owed(),
+          "an edit ends it");
+    start_trial();
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_forget("Home") && !wifi_known_trial_revert_owed(),
+          "a forget ends it");
+    start_trial();
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_joins(1) == 1, "owed, joined");
+    CHECK(config_clear_setup() && !fake_get("wifi_trial_r") && !fake_get("wifi_trial_n"), "a reset forgets both");
+    CHECK(config_resume_owner_reset(), "reboot after the reset");
+}
+
 int main(void) {
     wifi_known_init();
     test_power_cut_never_pairs_a_proxy_with_an_open_network();
@@ -1160,6 +1221,8 @@ int main(void) {
     test_one_failed_allocation_drops_no_network();
     test_put_back_needs_nothing_read();
     test_trial();
+    test_hidden_unknown();
+    test_trial_owed_and_joins();
     puts("wifi_known: ok");
     return 0;
 }

@@ -421,6 +421,8 @@ static void ui_set_wifi(const char *ssid) { (void)ssid; }
 // The network's kind and the trial: their own tests (test_link_open_wifi_setup, test_link_wifi_known).
 #define WIFI_KNOWN_SSID_MAX 32
 static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; return WIFI_KNOWN_AUTH_OPEN; }
+static wifi_known_auth_t joined_kind(const char *ssid, wifi_known_auth_t kind) { (void)ssid; return kind; }
+static wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) { (void)ssid; return WIFI_KNOWN_AUTH_UNKNOWN; }
 static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid; *found = false; *auth = WIFI_KNOWN_AUTH_UNKNOWN; return true;
 }

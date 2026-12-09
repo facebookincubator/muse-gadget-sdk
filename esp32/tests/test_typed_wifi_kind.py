@@ -16,9 +16,12 @@
 and the kind the phone's scan list shows.
 
 Runs app.c's real app_wifi_set_credentials() against fakes of the saved
-networks and the last scan: a password is a secured network; none is an open
-network, or an OWE one where the scan list shows it so (WPA3 stays WPA3). The
-person's change ends a Wi-Fi trial (wifi_known.h), so a revert never undoes it.
+networks and the last scan: a password is a secured network (WPA3 where it was
+saved so or the scan list shows it so); none is an open network, or an OWE one
+where it was saved so or the scan list shows it so. The person's change ends a
+Wi-Fi trial (wifi_known.h), so a revert never undoes it. A setup's network is
+saved not hidden where the cached scan shows it, else with its visibility not
+known (remember_joined_wifi()).
 
 The scan list the phone gets (app.c's send_cached_scan_to_client, with
 wifi_mgr.c's own rule) marks a network secure when it asks for a password:
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -56,13 +60,15 @@ HARNESS = r'''
 static const char *TAG = "test";
 
 static bool g_heard_open, g_heard_owe;   /* what the scan list shows under the name */
+static bool g_heard_wpa3;                /* the scan list shows it speaking WPA3 alone */
 static wifi_known_auth_t g_was = WIFI_KNOWN_AUTH_UNKNOWN;   /* the kind it's saved as, if it is */
 static wifi_known_auth_t g_saved = (wifi_known_auth_t)-1;
 static char g_saved_pass[65];
-/* As wifi_mgr.c sums a network's access points up: OWE over open. */
+/* As wifi_mgr.c sums a network's access points up: a password over OWE over open. */
 static wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) {
     (void)ssid;
-    return g_heard_owe ? WIFI_KNOWN_AUTH_OWE : g_heard_open ? WIFI_KNOWN_AUTH_OPEN : WIFI_KNOWN_AUTH_UNKNOWN;
+    return g_heard_wpa3 ? WIFI_KNOWN_AUTH_SAE : g_heard_owe ? WIFI_KNOWN_AUTH_OWE
+           : g_heard_open ? WIFI_KNOWN_AUTH_OPEN : WIFI_KNOWN_AUTH_UNKNOWN;
 }
 static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid;
@@ -70,9 +76,11 @@ static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *
     *auth = g_was;
     return true;
 }
+static int g_saved_hidden;
 static bool wifi_known_remember(const char *ssid, const char *pass, wifi_known_auth_t auth, int hidden) {
-    (void)ssid; (void)hidden;
+    (void)ssid;
     g_saved = auth;
+    g_saved_hidden = hidden;
     snprintf(g_saved_pass, sizeof(g_saved_pass), "%s", pass);
     return true;
 }
@@ -80,8 +88,12 @@ static void wifi_known_forget_all(void) {}
 static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
 static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
+static bool g_cached;   /* the cached scan shows the network by name */
+static bool wifi_mgr_cached_scan_has(const char *ssid) { (void)ssid; return g_cached; }
 
+@HIDDEN_UNKNOWN@
 @FUNCTION@
+@REMEMBER@
 
 #define EXPECT(cond, what) do { if (!(cond)) { fprintf(stderr, "FAILED: %s\n", what); exit(1); } } while (0)
 
@@ -105,12 +117,28 @@ int main(void) {
     EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_SAE, "saved WPA3: stays WPA3");
     g_was = WIFI_KNOWN_AUTH_PSK;
     EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_PSK, "saved WPA2: secured");
+    // A network saved as OWE stays OWE, whatever open access point the scan
+    // list shows by its name.
+    g_was = WIFI_KNOWN_AUTH_OWE;
+    EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_OWE, "saved OWE, listed open: OWE");
     g_was = WIFI_KNOWN_AUTH_UNKNOWN;
+    // Listed as speaking WPA3 alone: WPA3.
+    g_heard_wpa3 = true;
+    EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_SAE, "listed WPA3 alone: WPA3");
+    g_heard_wpa3 = false;
     EXPECT(typed(NULL, false, true) == WIFI_KNOWN_AUTH_OWE && !g_saved_pass[0], "no password at all");
     // The person's change ends a Wi-Fi trial, so a revert never undoes it.
     g_trial_ends = 0;
     typed("secret", false, false);
     EXPECT(g_trial_ends == 1, "a typed network ends the trial");
+    // A setup's network: not hidden where the cached scan shows it by name;
+    // else whether it's hidden isn't known (asked for by name until a scan
+    // shows it), never saved hidden on that one miss.
+    g_cached = true;
+    EXPECT(remember_joined_wifi("net", "secret", WIFI_KNOWN_AUTH_PSK) && g_saved_hidden == 0, "seen: not hidden");
+    g_cached = false;
+    EXPECT(remember_joined_wifi("net", "secret", WIFI_KNOWN_AUTH_PSK) && g_saved_hidden == WIFI_KNOWN_HIDDEN_UNKNOWN,
+           "not seen: unknown, not hidden");
     puts("PASS typed wifi kind");
     return 0;
 }
@@ -168,8 +196,14 @@ class TypedWifiKindTest(unittest.TestCase):
         compiler = shlex.split(os.environ.get("CC", "cc"))
         if not compiler or shutil.which(compiler[0]) is None:
             self.skipTest("C compiler unavailable")
+        app = APP.read_text()
+        hidden_unknown = re.search(r"^#define WIFI_KNOWN_HIDDEN_UNKNOWN .*$",
+                                   (ROOT / "main" / "wifi_known.h").read_text(), re.M)
+        self.assertIsNotNone(hidden_unknown, "wifi_known.h's WIFI_KNOWN_HIDDEN_UNKNOWN")
         source = HARNESS.replace("@FUNCTION@", function_source(
-            APP.read_text(), "void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden) {"))
+            app, "void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden) {")).replace(
+            "@REMEMBER@", function_source(app, "static bool remember_joined_wifi(")).replace(
+            "@HIDDEN_UNKNOWN@", hidden_unknown.group(0))
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)
             (tmp / "harness.c").write_text(source)

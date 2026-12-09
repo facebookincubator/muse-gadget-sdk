@@ -23,8 +23,9 @@
 
 // The Wi-Fi networks this device remembers, most recently joined first.
 // The first is kept in the "ssid" and "password" keys, as before, so code
-// that only knows one network still finds it; "wifi_hidden" marks it as a
-// network that doesn't broadcast its name, and "wifi_auth" says what kind of
+// that only knows one network still finds it; "wifi_hidden" says whether it
+// broadcasts its name ("1" hidden, "0" not; absent for one set up by firmware
+// before this list, which never stored it), and "wifi_auth" says what kind of
 // network it is (wifi_known_auth_t). The rest are a JSON list in
 // "wifi_others". "wifi_channel" belongs to the first network and is erased
 // whenever a different network becomes first.
@@ -44,6 +45,10 @@ typedef struct {
     network_proxy_config_t proxy;
     wifi_known_auth_t auth;
     bool hidden;          // joined by name; doesn't show in scans
+    // Whether it's hidden isn't known: set up by firmware before this list
+    // (which never stored it), or by a setup no scan had shown it to. Asked
+    // for by name until a scan shows it, not hidden then.
+    bool hidden_unknown;
 } wifi_known_net_t;
 
 typedef struct {
@@ -58,12 +63,15 @@ void wifi_known_init(void);
 int wifi_known_load(wifi_known_list_t *list);
 
 // Puts a network first, adding it or moving it up, and drops the oldest
-// beyond WIFI_KNOWN_MAX. hidden: 1 or 0 sets the flag, -1 keeps the saved
-// one (0 for a new network). A saved network keeps its proxy, unless it
+// beyond WIFI_KNOWN_MAX. hidden: 1 or 0 sets the flag (and so whether it's
+// hidden is known), -1 keeps the saved one (0 for a new network),
+// WIFI_KNOWN_HIDDEN_UNKNOWN says it isn't known. A saved network keeps its
+// proxy, unless it
 // changed between secured and not (an open network now, or the reverse).
 // Refused when the password doesn't fit the kind. A trial
 // (wifi_known_trial_begin()) stays: a person's edit ends it
 // (app_wifi_set_credentials()), a setup's own save doesn't.
+#define WIFI_KNOWN_HIDDEN_UNKNOWN (-2)
 bool wifi_known_remember(const char *ssid, const char *password, wifi_known_auth_t auth, int hidden);
 
 // Forgets one network. If it was first, the next one takes its place.
@@ -102,6 +110,15 @@ bool wifi_known_trial_rename(const char *ssid);
 bool wifi_known_trial_ssid(char *ssid, size_t cap);
 bool wifi_known_trial_end(void);
 bool wifi_known_trial_revert(void);
+// A revert owed (a re-setup a power cut stopped, whose old setup boot put
+// back): kept until the networks from before are back, so nothing, not even
+// Muse answering over the network on trial, keeps that network. False if it
+// couldn't be stored (or no trial runs).
+bool wifi_known_trial_owe_revert(void);
+bool wifi_known_trial_revert_owed(void);
+// Counts joins of the network on trial (added: how many more); the total
+// since the trial took that name.
+int wifi_known_trial_joins(int added);
 
 // Whether a network named ssid is saved (*found) and its kind. False when
 // the saved networks couldn't be read well enough to tell.

@@ -83,6 +83,9 @@ static void reset(void) {
     g_lookup_ok = true;
     g_owe_joins = true;
     g_asks = true;
+    g_wpa3_only = false;
+    g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_revert_owed = false;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -510,6 +513,69 @@ static int saved_floor(void) {
     return 0;
 }
 
+static int owe_floor(void) {
+    // A network saved as OWE, sent with no password and no kind, stays OWE
+    // when the scan hears only an open access point by its name: never joined
+    // or saved as open.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+    g_network_auth = WIFI_KNOWN_AUTH_OPEN;
+    provision("", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OWE && g_saved_kind == WIFI_KNOWN_AUTH_OWE && has("setup_complete"),
+           "saved OWE, an open lookalike heard: OWE");
+    // The app naming it open changes it.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+    provision_as("", WIFI_KNOWN_AUTH_OPEN, NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OPEN && g_saved_kind == WIFI_KNOWN_AUTH_OPEN, "named open: open");
+    return 0;
+}
+
+static int wpa3(void) {
+    // A password and no kind: WPA3 where the scan list shows every access
+    // point asking for one speaks WPA3 alone (no scan of its own).
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_SAE;
+    provision("pw", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_SAE && g_saved_kind == WIFI_KNOWN_AUTH_SAE && !has("network_auth"),
+           "listed WPA3 alone: WPA3");
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_PSK;
+    provision("pw", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_PSK, "listed WPA2: WPA2 or better");
+    // Joined at an access point that speaks WPA3 alone: saved as WPA3, the
+    // app's psk included (WPA2 or better), unless one taking WPA2 was heard.
+    const wifi_known_auth_t sent[] = { WIFI_KNOWN_AUTH_UNKNOWN, WIFI_KNOWN_AUTH_PSK };
+    for (int i = 0; i < 2; i++) {
+        reset();
+        g_network_auth = WIFI_KNOWN_AUTH_UNKNOWN;   // not heard (yet)
+        g_wpa3_only = true;
+        provision_as("pw", sent[i], NULL, NULL);
+        EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_SAE, "a WPA3 join: WPA3");
+        reset();
+        g_network_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+        g_wpa3_only = true;
+        g_listed = WIFI_KNOWN_AUTH_PSK;
+        provision_as("pw", sent[i], NULL, NULL);
+        EXPECT(g_saved_kind == WIFI_KNOWN_AUTH_PSK, "a WPA3 join where WPA2 was heard: WPA2 or better");
+    }
+    return 0;
+}
+
+static int owed_revert(void) {
+    // A revert a cut-short re-setup owes is done first: what it puts back is
+    // what this setup starts from.
+    reset();
+    g_revert_owed = true;
+    provision("", NULL, NULL);
+    EXPECT(has("trial_revert") && find("trial_revert") < find("snapshot") && has("setup_complete"),
+           "the owed revert, then the setup");
+    // A setup's trial times its own network from 0, even under an older
+    // trial's name.
+    EXPECT(find("trial_clock") > find("trial_begin"), "the trial's clock starts over");
+    return 0;
+}
+
 static int owe_unsupported(void) {
     // A build that can't join OWE refuses an OWE network before any join, so
     // a set-up gadget never leaves the network it's on for nothing.
@@ -536,6 +602,9 @@ int main(int argc, char **argv) {
            : !strcmp(which, "captive_portal") ? captive_portal()
            : !strcmp(which, "trial") ? trial()
            : !strcmp(which, "saved_floor") ? saved_floor()
+           : !strcmp(which, "owe_floor") ? owe_floor()
+           : !strcmp(which, "wpa3") ? wpa3()
+           : !strcmp(which, "owed_revert") ? owed_revert()
            : !strcmp(which, "owe_unsupported") ? owe_unsupported() : 2;
     if (rc == 0) printf("PASS %s\n", which);
     return rc;
@@ -599,6 +668,15 @@ class LinkOpenWifiSetupTest(unittest.TestCase):
 
     def test_a_network_saved_as_secured_stays_secured(self) -> None:
         self.run_case("saved_floor")
+
+    def test_a_network_saved_as_owe_stays_owe(self) -> None:
+        self.run_case("owe_floor")
+
+    def test_a_wpa3_network_is_saved_as_wpa3(self) -> None:
+        self.run_case("wpa3")
+
+    def test_an_owed_revert_comes_before_a_new_setup(self) -> None:
+        self.run_case("owed_revert")
 
     def test_owe_on_a_build_without_it_is_refused_untouched(self) -> None:
         self.run_case("owe_unsupported")

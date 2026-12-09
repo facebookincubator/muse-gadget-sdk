@@ -50,6 +50,7 @@ FUNCTIONS = (
     "static bool save_setup_wifi(",
     "static void commit_setup_wifi(",
     "static void give_back_trial(",
+    "static wifi_known_auth_t joined_kind(",
     "static bool put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",
     "static void ble_ota_status(const ota_event_t *ev, void *user) {",
@@ -233,6 +234,18 @@ static bool wifi_mgr_joins(wifi_known_auth_t auth) {
            || (auth == WIFI_KNOWN_AUTH_OWE && g_owe_joins);
 }
 static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; ev("network_auth"); return g_network_auth; }
+/* The access point the join took speaks WPA3 alone (wifi_mgr_connected_wpa3_only), and
+ * the kind the scan list gives the network (wifi_mgr_listed_network_auth). */
+static bool g_wpa3_only;
+static wifi_known_auth_t g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
+static bool wifi_mgr_connected_wpa3_only(void) { return g_wpa3_only; }
+static wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) { (void)ssid; return g_listed; }
+/* A revert a re-setup a power cut stopped owes (wifi_known_trial_revert_owed). */
+static bool g_revert_owed;
+bool wifi_known_trial_revert_owed(void) { return g_revert_owed; }
+bool wifi_known_trial_revert(void) { ev("trial_revert"); g_revert_owed = false; return true; }
+/* The heartbeat's clock for the network on trial (wifi_trial_tick()), started over. */
+static void wifi_trial_clock_reset(void) { ev("trial_clock"); }
 bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
     (void)ssid; (void)p; ev("set:proxy"); return true;
 }

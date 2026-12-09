@@ -79,6 +79,7 @@ typedef struct {
 } wifi_sta_config_t;
 typedef union { wifi_sta_config_t sta; } wifi_config_t;
 typedef struct { uint8_t reason; int8_t rssi; } wifi_event_sta_disconnected_t;
+typedef struct { uint8_t authmode; } wifi_event_sta_connected_t;
 typedef struct { struct { uint32_t addr; } ip; } esp_ip_info_t;
 typedef struct { esp_ip_info_t ip_info; } ip_event_got_ip_t;
 #define IPSTR "%u"
@@ -110,6 +111,8 @@ static void xEventGroupSetBits(EventGroupHandle_t e, int b) { (void)e; (void)b; 
 static bool s_has_ip;
 static int64_t s_ip_lost_us;
 static _Atomic int64_t s_got_ip_us;
+static _Atomic uint32_t s_links;
+static _Atomic int s_connected_authmode = -1;
 static atomic_bool s_sta_idle;
 static bool s_connecting, s_keep_connected;
 static int s_retry;

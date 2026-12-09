@@ -85,13 +85,17 @@ Gadgets add:
   network, and an empty one joins only a network the device's own scan shows
   open or OWE: no access point under that name asks for a password, in a
   scan for that name (or, when none answers it, in the scan the app listed),
-  and the device hasn't saved it as secured. Otherwise the device answers
-  `wifi_failed` (`unsupported_security`, or `not_found` when no scan heard
-  the name), as for a failed join: the app can send another network. A
+  and the device hasn't saved it as secured. One the device saved as OWE
+  stays OWE, whatever open access point has its name. Otherwise the device
+  answers `wifi_failed` (`unsupported_security`, or `not_found` when no scan
+  heard the name), as for a failed join: the app can send another network. A
   missing or unreadable saved password never makes a network open. In
   `wifi_scan_result`, `secure` says whether the network asks for a password
-  (false for an OWE network). A password with no kind keeps a network saved
-  as `"sae"` WPA3.
+  (false for an OWE network). A password with no kind means `"sae"` where the
+  device saved the network so, or its scan list shows every access point
+  asking for a password speaking WPA3 alone, and a network joined at an
+  access point that speaks WPA3 alone is saved as `"sae"` unless one taking
+  WPA2 was heard under its name.
 
   A setup that fails puts the device's saved networks back as they were.
   Where the setup checks the VM before it commits (boards without the full
@@ -99,10 +103,12 @@ Gadgets add:
   fails it as `wifi_failed` with reason `muse_unreachable`, and the network
   isn't kept. Where it can't (full-UI boards restart to reach Muse; a gadget
   set up again), the new network is on trial: kept once Muse answers over it,
-  else, after 2 minutes on it without an answer, the networks saved before
-  come back (until the device is on it, nothing is decided). A gadget's
-  re-setup a power cut stops puts them back at the next boot, with its old
-  setup. A first setup has none to go back to, so it keeps its network.
+  else, after 2 minutes on it in all without an answer (however often it
+  drops and rejoins), or more than 5 joins of it without one, the networks
+  saved before come back (until the device is on it, nothing is decided). A
+  gadget's re-setup a power cut stops puts them back at the next boot, with
+  its old setup, and nothing keeps its network until they are. A first setup
+  has none to go back to, so it keeps its network.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,
