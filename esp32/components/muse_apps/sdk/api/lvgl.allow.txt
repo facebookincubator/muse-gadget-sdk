@@ -306,6 +306,9 @@ special lv_anim_start ANIM_START
 special lv_anim_delete ANIM_DELETE
 special lv_anim_delete_all ANIM_DELETE_ALL
 special lv_anim_get ANIM_GET
+# LVGL's would delete the gadget's record of the animation: this deletes the
+# app's var, through the object table.
+special lv_obj_delete_anim_completed_cb ANIM_DELETE_VAR
 # Every animation's, the gadget's too.
 deny lv_anim_core_*
 deny lv_anim_get_timer

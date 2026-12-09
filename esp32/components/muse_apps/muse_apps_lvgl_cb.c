@@ -642,6 +642,11 @@ static void anim_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, uint6
         return;
     case LS_ANIM_SET_USER_DATA: a->user_data = (void *)(uintptr_t)a1; return;
     case LS_ANIM_GET_USER_DATA: ret_u32(raw, (uint32_t)(uintptr_t)a->user_data); return;
+    case LS_ANIM_DELETE_VAR:   /* lv_obj_delete_anim_completed_cb(a): a's object, if it's still there */
+        if (muse_apps_ui_obj((int32_t)c->var) && gadget_ui_delete(NULL, (int32_t)c->var) < 0) {
+            muse_apps_lvgl_fail(inst, f, "the app's screen stays where the gadget put it");
+        }
+        return;
     default: muse_apps_lvgl_fail(inst, f, "not served"); return;
     }
 }

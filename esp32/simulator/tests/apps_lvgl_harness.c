@@ -605,6 +605,13 @@ static void on_exec(uint32_t var, uint32_t value)
     s_exec_value = (int32_t)value;
 }
 
+/* The app's table slot holding lvgl.lv_obj_delete_anim_completed_cb: calling it reaches the import. */
+static void delete_done(uint32_t a, uint32_t unused)
+{
+    (void)unused;
+    call("lv_obj_delete_anim_completed_cb", 1, a);
+}
+
 /* A module's import and element sections, as wasm-ld writes them: the
  * function imports in order, then table slots from offset. */
 static size_t module_bytes(uint8_t *out, const char *const *imports, int n, uint32_t offset)
@@ -970,6 +977,35 @@ int main(void)
     call("lv_obj_delete", 1, mover);
     run_lvgl(30);
     assert(!call("lv_anim_get", 2, mover, 0));
+    /* lv_obj_delete_anim_completed_cb as a completed_cb, as LVGL's docs use it: its object goes. */
+    s_slots[30] = delete_done;
+    int32_t fading = (int32_t)call("lv_obj_create", 1, ROOT);
+    call("lv_anim_init", 1, A);
+    call("lv_anim_set_var", 2, A, fading);
+    call("lv_anim_set_exec_cb", 2, A, 5);
+    call("lv_anim_set_values", 3, A, 0, 50);
+    call("lv_anim_set_duration", 2, A, 50);
+    call("lv_anim_set_completed_cb", 2, A, 30);
+    call("lv_anim_start", 1, A);
+    expect_ok();
+    run_lvgl(80);
+    assert(muse_apps_lvgl_turn() && !muse_apps_ui_obj(fading));
+    expect_ok();
+    /* Called directly on a running one, it deletes that object too; never the app's screen. */
+    fading = (int32_t)call("lv_obj_create", 1, ROOT);
+    call("lv_anim_set_var", 2, A, fading);
+    call("lv_anim_set_completed_cb", 2, A, 0);
+    call("lv_anim_set_duration", 2, A, 500);
+    anim = call("lv_anim_start", 1, A);
+    run_lvgl(20);
+    call("lv_obj_delete_anim_completed_cb", 1, anim);
+    expect_ok();
+    assert(!muse_apps_ui_obj(fading));
+    run_lvgl(20);
+    call("lv_anim_set_var", 2, A, ROOT);
+    call("lv_obj_delete_anim_completed_cb", 1, A);
+    expect_trap("the app's screen");
+    assert(muse_apps_ui_root());
 
     /* ---- Grids: the app's tracks copied and checked ---- */
     int32_t grid = (int32_t)call("lv_obj_create", 1, ROOT);
