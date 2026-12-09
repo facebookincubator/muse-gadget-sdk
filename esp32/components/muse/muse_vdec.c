@@ -89,7 +89,7 @@ static size_t reserve_set(size_t reserve)
 #if defined(ESP_PLATFORM) && CONFIG_SPIRAM
 #define HEAP_BIG(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define HEAP_BIG_FREE() heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-#define HEAP_RELEASE(p) free(p)
+#define HEAP_RELEASE(p) heap_caps_free(p)
 #elif defined(ESP_PLATFORM)
 #define HEAP_BIG(n) malloc(n)
 #define HEAP_BIG_FREE() SIZE_MAX   /* no PSRAM, no reserve to keep */
@@ -145,17 +145,18 @@ static void *big_block(size_t n)
  * parked there eats the room the hot blocks are careful to keep, and a
  * picture-sized one was never going to fit anyway. Each memory keeps its own
  * floor. */
-#define SRAM_FREE() heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)
+/* Main SRAM as LVGL counts its floor (muse_lv_mem.c): malloc()'s DMA-capable
+ * heaps, not the DMA reserve (main.c: no MALLOC_CAP_DEFAULT) or LP RAM. */
+#define SRAM_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT | MALLOC_CAP_DMA)
+#define SRAM_FREE() heap_caps_get_free_size(SRAM_CAPS)
 
 /* A block from main SRAM that leaves MUSE_VDEC_HOT_FLOOR free. */
 static void *sram_block(size_t n)
 {
     pthread_mutex_lock(&s_floor_lock);
-    void *p = room(SRAM_FREE(), MUSE_VDEC_HOT_FLOOR, n)
-                  ? heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA)
-                  : NULL;
+    void *p = room(SRAM_FREE(), MUSE_VDEC_HOT_FLOOR, n) ? heap_caps_malloc(n, SRAM_CAPS | MALLOC_CAP_8BIT) : NULL;
     if (p && SRAM_FREE() < MUSE_VDEC_HOT_FLOOR) {
-        free(p);
+        heap_caps_free(p);
         p = NULL;
     }
     pthread_mutex_unlock(&s_floor_lock);

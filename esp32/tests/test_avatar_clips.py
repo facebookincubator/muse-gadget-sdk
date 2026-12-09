@@ -139,12 +139,14 @@ class AvatarClips(unittest.TestCase):
 #define MALLOC_CAP_8BIT 2
 #define MALLOC_CAP_INTERNAL 4
 #define MALLOC_CAP_DMA 8
+#define MALLOC_CAP_DEFAULT 16
 __attribute__((weak)) size_t test_heap_free_size=MUSE_TEST_FREE_INTERNAL;   /* one for every file: the */
 __attribute__((weak)) size_t test_heap_free_psram=(size_t)8<<20;            /* allocator is muse_vdec.c's */
 __attribute__((weak)) unsigned test_heap_last_caps;
 static inline size_t heap_caps_get_free_size(unsigned caps) {return caps&MALLOC_CAP_SPIRAM?test_heap_free_psram:test_heap_free_size;}
 static inline void *heap_caps_malloc(size_t n,unsigned caps) {test_heap_last_caps=caps;return malloc(n);}
 static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_heap_last_caps=caps;return calloc(n,bytes);}
+static inline void heap_caps_free(void *p) {free(p);}
 ''')
                 command+=['-DESP_PLATFORM=1','-DMUSE_TEST_FREE_INTERNAL=%d'%heap_free,
                           '-DTINYH264_CUSTOM_ALLOC=1']   # as the firmware builds it: muse_vdec.c is its allocator
@@ -187,7 +189,7 @@ int main(void) {
     const size_t n=64;
     test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n+MUSE_VDEC_HEAP_CHARGE;   /* room for it as the heap charges it */
     void *p=h264bsdMallocHot(n);assert(p);
-    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT|MALLOC_CAP_DMA));free(p);
+    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_DEFAULT|MALLOC_CAP_DMA|MALLOC_CAP_8BIT));free(p);
     test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n+MUSE_VDEC_HEAP_CHARGE-1;
     p=h264bsdMallocHot(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
@@ -215,7 +217,7 @@ int main(void) {
     test_heap_free_psram=reserve;
     test_heap_free_size=MUSE_VDEC_HOT_FLOOR+64*1024;
     assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_READ);
-    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT|MALLOC_CAP_DMA));
+    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_DEFAULT|MALLOC_CAP_DMA|MALLOC_CAP_8BIT));
     test_heap_free_size=MUSE_VDEC_HOT_FLOOR;   /* main SRAM at its floor too: no room, either one */
     assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_NO_MEMORY);
     test_heap_free_psram=reserve+64*1024;      /* PSRAM with room: PSRAM */

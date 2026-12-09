@@ -89,7 +89,7 @@ typedef struct {
     muse_vdec_t *d;
     const uint8_t *au;
     uint32_t len;
-    int w, h, ended;
+    int w, h, ended, rc;
     unsigned refs;
     size_t reserve;
 } band_job_t;
@@ -100,7 +100,8 @@ static void *band_task(void *arg)
         muse_vdec_limit_refs(j->d, j->refs);
     }
     muse_pic_t pic;
-    j->ended = !j->d || (muse_vdec_decode(j->d, j->au, j->len, &pic) == MUSE_VDEC_ERROR && muse_vdec_no_memory(j->d));
+    j->rc = j->d ? (int)muse_vdec_decode(j->d, j->au, j->len, &pic) : 9;
+    j->ended = !j->d || (j->rc == MUSE_VDEC_ERROR && muse_vdec_no_memory(j->d));
     return NULL;
 }
 
@@ -138,15 +139,16 @@ int main(int argc, char **argv)
          * or when a decoder runs out of memory (muse_vdec_no_memory, or a bottom decoder that can't open), as
          * muse_video.c ends it. A "take=N -" pair instead: something else takes N bytes of PSRAM from then on
          * (a negative N gives them back). Each access unit's verdict, its sets' references and the decoders'
-         * need, the top band's decode result (9: not decoded), the PSRAM free its check saw and whether a
-         * decoder ran out of memory; then the least PSRAM free at any moment, the checks' own reading included. */
+         * need, the top band's decode result (9: not decoded), the PSRAM free its check saw, whether a decoder
+         * ran out of memory and the bottom band's result; then the least PSRAM free at any moment, the checks'
+         * own reading included. */
         unsigned refs = (unsigned)atoi(argv[2]);
         size_t reserve = (size_t)strtoull(argv[4], NULL, 10);
         int w = atoi(argv[5]), h = atoi(argv[6]);
         muse_vdec_t *d[2] = { muse_vdec_open_reserve(MUSE_VIDEO_CODEC_H264, w, h, reserve), NULL };
         if (!d[0]) return 2;
         muse_vdec_limit_refs(d[0], refs);
-        band_job_t job = { NULL, NULL, 0, w, h, 0, refs, reserve };
+        band_job_t job = { NULL, NULL, 0, w, h, 0, 9, refs, reserve };
         g_base = g_now;
         g_free = strtoll(argv[3], NULL, 10);
         long long low = g_free;
@@ -167,6 +169,7 @@ int main(int argc, char **argv)
                 v = muse_video_admit(a0, l0, a1, l1, refs, mem, now > 0 ? (size_t)now : 0, reserve, &info);
             }
             int rc = 9, ended = 0;
+            job.rc = 9;
             if (v == MUSE_VADMIT_OK || v == MUSE_VADMIT_NONE) {
                 muse_pic_t pic;
                 pthread_t band;
@@ -183,7 +186,7 @@ int main(int argc, char **argv)
                 }
             }
             if (psram_free(g_peak) < low) low = psram_free(g_peak);
-            printf("%s %u %zu %d %lld %d\n", names[v], info.refs, info.need, rc, now, ended);
+            printf("%s %u %zu %d %lld %d %d\n", names[v], info.refs, info.need, rc, now, ended, a1 ? job.rc : 9);
             free(a0);
             free(a1);
             if (v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY || ended) break;
@@ -297,10 +300,10 @@ class VideoAdmit(unittest.TestCase):
     def stream(self, free, *aus):
         """Access units of one 466 x 466 stream in turn ((top, bottom) pairs, one file: one band, or take(n):
         something else takes n bytes of PSRAM), run as on the gadget with free bytes of PSRAM: each access unit's
-        verdict, references, need, decode result and whether a decoder ran out of memory there (the stream
-        ended), and the least PSRAM free at any moment."""
+        verdict, references, need, decode result, whether a decoder ran out of memory there (the stream
+        ended) and the bottom band's decode result, and the least PSRAM free at any moment."""
         lines = self.run_stream(free, *aus)
-        return ([(v, int(refs), int(need), int(rc), end == "1") for v, refs, need, rc, _, end in lines[:-1]],
+        return ([(v, int(refs), int(need), int(rc), end == "1", int(rc1)) for v, refs, need, rc, _, end, rc1 in lines[:-1]],
                 int(lines[-1][1]))
 
     def free_seen(self, free, *aus):
@@ -369,7 +372,7 @@ class VideoAdmit(unittest.TestCase):
         took = self.peak(480, 272, top) + self.peak(480, 194, bottom)
         self.assertLess(abs(need - took), 32 * 1024)
         verdicts, low = self.stream(need + RESERVE, (top, bottom))
-        self.assertEqual((self.outcomes(verdicts), verdicts[0][3]), (["ok"], 1))
+        self.assertEqual((self.outcomes(verdicts), verdicts[0][3], verdicts[0][5]), (["ok"], 1, 1), "both bands' pictures")
         self.assertGreaterEqual(low, RESERVE)
         self.assertEqual(self.admit(need + RESERVE - 1, (top, bottom))[0], "memory")
 
@@ -771,6 +774,60 @@ class Vp8Reserve(unittest.TestCase):
                     r = subprocess.run([str(exe), "codec", codec, below, str(RESERVE), str(tmp / path)],
                                        capture_output=True, text=True, timeout=60)
                     self.assertEqual((r.returncode, r.stdout.split()[:2]), (0, want), r.stderr)
+
+
+class SramFloor(unittest.TestCase):
+    """Main SRAM's floor counted as LVGL counts it (muse_lv_mem.c): malloc()'s DMA-capable heaps, not the DMA
+    reserve (main.c registers it without MALLOC_CAP_DEFAULT). With PSRAM at a stream's reserve and main SRAM just
+    past its floor, a set's 255 offsets (1,020 B) can't be read: the free bytes of the DMA reserve counted with main
+    SRAM's let the block into main SRAM, under its floor. It isn't now; with main SRAM's room it is."""
+
+    def test_the_dma_reserve_isnt_main_srams_room(self):
+        from test_lv_mem_floor import HEAP
+        heap = HEAP.replace("extern size_t g_free[3];", "extern size_t g_free[3], g_low[3];").replace(
+            "g_free[h] -= n;", "g_free[h] -= n;\n            if (g_free[h] < g_low[h]) g_low[h] = g_free[h];")
+        harness = r"""
+#include <stdio.h>
+#include "esp_heap_caps.h"
+#include "muse_vdec.h"
+size_t g_free[3], g_low[3];
+int main(int argc, char **argv)
+{
+    static const uint8_t set[] = { SET };
+    const size_t reserve = 512 * 1024;
+    muse_vdec_needs_t n;
+    g_free[H_PSRAM] = reserve;                                  /* PSRAM at the reserve */
+    g_free[H_MAIN] = MUSE_VDEC_HOT_FLOOR + (size_t)atoi(argv[1]);   /* main SRAM past its floor by that */
+    g_free[H_RESERVE] = 4096;                                   /* and the DMA reserve with room */
+    for (int h = 0; h < 3; h++) g_low[h] = g_free[h];
+    int got = muse_vdec_sps_needs(set, sizeof(set), reserve, &n);
+    printf("%d %zu\n", got, g_low[H_MAIN]);
+    return 0;
+}
+""".replace("SET", ",".join(str(b) for b in VideoAdmit.poc1_sps(1)))
+        with tempfile.TemporaryDirectory(prefix="video-admit-sram-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "esp_heap_caps.h").write_text(heap)
+            (tmp / "sdkconfig.h").write_text("#define CONFIG_SPIRAM 1\n#define CONFIG_IDF_TARGET_ESP32S3 1\n"
+                                             "#define CONFIG_MUSE_VIDEO_VP8 0\n")
+            (tmp / "harness.c").write_text(harness)
+            exe = tmp / "sram"
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", "-pthread", "-DESP_PLATFORM=1",
+                                "-DTINYH264_CUSTOM_ALLOC=1", "-I", str(tmp), "-I", str(MUSE), "-I",
+                                str(ROOT / "components/muse_vstream/include"), "-I", str(TINY), str(tmp / "harness.c"),
+                                str(MUSE / "muse_vdec.c"), str(MUSE / "muse_vdec_same.c"),
+                                *sorted(map(str, TINY.glob("*.c"))), "-lm", "-o", str(exe)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-8000:])
+            floor = 32 * 1024   # MUSE_VDEC_HOT_FLOOR
+            for past, read in ((512, False), (4096, True)):
+                with self.subTest(past=past):
+                    r = subprocess.run([str(exe), str(past)], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    got, low = map(int, r.stdout.split())
+                    self.assertEqual(got == 1, read)   # MUSE_VDEC_SPS_READ
+                    self.assertGreaterEqual(low, floor, "main SRAM under its floor")
 
 
 if __name__ == "__main__":
