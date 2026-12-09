@@ -284,6 +284,10 @@ static __attribute__((unused)) void ota_finish(ota_result_t result) {
 }
 static wifi_known_list_t *s_ota_wifi_before;
 static void ble_ota_status(const ota_event_t *ev, void *user);
+/* What was set by hand on the unset gadget goes (app.c owner_change_forget(), test_link_token_refusal.py). */
+static __attribute__((unused)) bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
+    (void)why; (void)keep_phone; (void)owned; ev("forget_hand_set"); return true;
+}
 #if !PAIR_THEN_RESTART
 /* The VM check: it asks the API (g_asks; not when it fails before, on a
  * binding it can't use), which answers (g_answered) or not at all. */
@@ -314,6 +318,12 @@ static bool provision_token_only_with_gate_held(const char *a, const char *r, co
 }
 static uint32_t s_consumed_session;
 static struct { bool attempted, have_key; } s_gadget_commit;
+#if !PAIR_THEN_RESTART
+/* An owner change restarts after auth_ok (app.c owner_data_restart_owed()); none happens here. */
+static bool owner_data_restart_owed(void) { return false; }
+static void vTaskDelay(TickType_t t) { (void)t; }
+static void restart_after_setup_reset(void) { ev("restart"); }
+#endif
 static bool reprovision_begin_holding_session_tokens(void) { ev("journal_open"); return true; }
 static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; ev("drop_session"); }
 static bool gadget_commit_prepare(bool token_only, const char *a, const char *r) {
@@ -397,8 +407,8 @@ static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) {
 static void vTaskDelay(TickType_t t) { (void)t; }
 #define MUSE_RESTART_SETUP 0
 #define SETUP_RESTART_DELAY_MS 500
-static void stack_monitor_record(void *m) { (void)m; }
-static void muse_restart_soon_after(int why, int ms) { (void)why; (void)ms; ev("restart"); }   /* the restart task */
+/* The restart task, after an owner change's last sweep (owner_data.h). */
+static void __attribute__((unused)) restart_after_setup_reset(void) { ev("restart"); }
 #endif
 
 @FUNCTIONS@
@@ -461,7 +471,7 @@ static void provision(const char *ota_url, const device_key_binding_t *k) {
 static const char *const kCredentials[] = {
     "store_tokens", "set_device_key", "clear_device_key", "commit_image", "connect_vm",
     "setup_complete", "set:api_url", "set:api_url_v2", "set:noise_host", "noise_host_live",
-    "erase:vm_url", "set:setup_vm",
+    "erase:vm_url", "set:setup_vm", "forget_hand_set",
 };
 
 static void expect_ota_round_stores_only_wifi(const char *what) {
@@ -505,6 +515,9 @@ int main(void) {
     EXPECT(find("commit_image") < find("set_device_key"), "commit before the key");
     EXPECT(find("commit_image") < find("store_tokens"), "commit before the tokens");
     EXPECT(find("set_device_key") < find("store_tokens"), "key before the tokens");
+    // What was set by hand goes once the image is committed (the update round is past) and before the key.
+    EXPECT(find("commit_image") < find("forget_hand_set") && find("forget_hand_set") < find("set_device_key"),
+           "the hand-set account forgotten between the update round and the key");
     EXPECT(has("setup_complete"), "keyed setup completes");
     EXPECT(!atomic_load(&s_ota_pending_verify), "no longer pending");
     // Server endpoints are saved only with this setup's stored credentials,

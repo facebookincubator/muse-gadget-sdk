@@ -111,7 +111,7 @@ typedef struct {
     size_t len;
     char value[SAVED_MAX];
 } nvs_key_t;
-static nvs_key_t s_nvs_keys[4];
+static nvs_key_t s_nvs_keys[5];
 static char s_flash[512];
 
 static nvs_key_t *nvs_find(const char *key, bool add)
@@ -167,6 +167,17 @@ esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, 
     memcpy(k->value, value, length);
     k->len = length;
     return ESP_OK;
+}
+
+esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *value)
+{
+    size_t length = sizeof(*value);
+    return nvs_get_blob(handle, key, value, &length);
+}
+
+esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t value)
+{
+    return nvs_set_blob(handle, key, &value, sizeof(value));
 }
 
 esp_err_t nvs_get_u16(nvs_handle_t handle, const char *key, uint16_t *value)

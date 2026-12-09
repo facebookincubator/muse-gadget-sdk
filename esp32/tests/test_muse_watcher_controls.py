@@ -415,9 +415,34 @@ static void locked_camera(void) {
     input(1, 1200); input(2, 1250); input(0, 1600);
     assert(!cameras && !talks && asleep);
 }
+/* The account changed (muse_account_forget(): another hand-set token, an owner change): the last reply goes, and a
+ * late part of a turn from before never brings it back. */
+static void forget(void) {
+    cols = 10; lines = 2;
+    assert(muse_review_init() == ESP_OK);
+    muse_review_snapshot_t state;
+    static char text[MUSE_REVIEW_CAP];
+    uint32_t before = muse_review_turn();
+    muse_review_store(before, "the last owner's reply");
+    assert(muse_review_step(1) && muse_review_active());
+    muse_review_snapshot(text, sizeof(text), &state);
+    uint32_t revision = state.revision, epoch = state.epoch;
+    muse_review_forget();
+    muse_review_snapshot(text, sizeof(text), &state);
+    assert(!state.available && !text[0] && state.revision != revision && !muse_review_active());
+    assert(state.epoch != epoch);   /* a copy from before (the latest-reply screen's) goes, whatever comes next */
+    assert(!muse_review_step(1));   /* turning the wheel shows nothing */
+    muse_review_store(before, "a late part of it");
+    muse_review_snapshot(text, sizeof(text), &state);
+    assert(!state.available && !muse_review_step(1));
+    muse_review_store(muse_review_turn(), "the new owner's");
+    muse_review_snapshot(text, sizeof(text), &state);
+    assert(state.available && !strcmp(text, "the new owner's"));
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     if (!strcmp(argv[1], "click")) click();
+    else if (!strcmp(argv[1], "forget")) forget();
     else if (!strcmp(argv[1], "locked")) locked_camera();
     else if (!strcmp(argv[1], "pairing")) pairing();
     else if (!strcmp(argv[1], "pages")) pages();
@@ -468,6 +493,9 @@ int main(int argc, char **argv) {
 
     def test_review_retains_and_replaces_reply(self):
         self.run_case("retained")
+
+    def test_an_account_change_forgets_the_last_reply(self):
+        self.run_case("forget")
 
     def test_review_handles_long_reply(self):
         self.run_case("long")

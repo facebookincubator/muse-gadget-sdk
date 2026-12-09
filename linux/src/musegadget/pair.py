@@ -94,7 +94,7 @@ def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bo
         record["node_id"] = node_id
 
     def save() -> bool:
-        config.save_json(config.PAIRING_FILE, record)
+        config.save_pairing(record)   # the earlier owner's files go first, under the unpair's lock
         return True
 
     if not commit(save):

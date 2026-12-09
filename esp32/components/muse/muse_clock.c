@@ -26,7 +26,7 @@
 
 static const char *TAG = "muse_clock";
 
-#define NVS_NS MUSE_CLOCK_NS   /* muse_owner_keys.h: an owner change erases the offset */
+#define NVS_NS MUSE_CLOCK_NS   /* muse_owner_keys.h */
 #define SYNCED_MAGIC 0x434C4B53u   /* "CLKS" */
 
 /* Survives a software restart, as the system time does. */
@@ -101,7 +101,9 @@ void muse_clock_forget_owner(void)
     load();
     portENTER_CRITICAL(&s_mux);
     s_offset = 0;
-    s_saved_offset = 0;   /* what NVS holds once its record is erased: the next owner's offset is stored, any value */
+    s_flags = 0;
+    s_saved_offset = 0;   /* what NVS holds once its records are erased: the next owner's are stored, any value */
+    s_saved_flags = 0;
     portEXIT_CRITICAL(&s_mux);
 }
 

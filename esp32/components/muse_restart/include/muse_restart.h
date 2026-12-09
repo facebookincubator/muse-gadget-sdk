@@ -163,7 +163,9 @@ void muse_restart(muse_restart_why_t why) __attribute__((noreturn));
  * and esp_restart()'s shutdown handlers (the radios) all run on it. */
 #define MUSE_RESTART_TASK_STACK 4096
 /* A step muse_restart() runs first, once (mg_ble closes the phone's link
- * cleanly so it sees the restart at once); it must return within ~300 ms. */
+ * cleanly so it sees the restart at once; main/owner_data.c erases what was
+ * written back since an owner change); it must return within ~300 ms. Two at
+ * most, run in the order set; setting one again changes nothing. */
 void muse_restart_set_pre(void (*fn)(void));
 
 /* The same from a task pinned to that core (-1: either), delay_ms later (a

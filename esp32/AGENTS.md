@@ -694,18 +694,28 @@ an unpair, a new setup) are dropped (`main/muse_glue.c`). The USB console (the o
 `muse_line_origin.h`) takes them in every build with no window, set up or
 not: the wired console is fully open, so an automated
 run never waits on a person. Every unpair and reset also clears the bonded phones
-(NimBLE's NVS namespace whichever image wrote it) and the Muse server, VM, device
-token and Developer mode set by hand, and answers `error_storage` if an erase
-fails (`tests/test_link_reset_forgets_pairings.py`), and wipes the owner's apps,
-files, offline clips, crash dump and NVS records on every build, with or without
-the UI, apps, the avatar or the queue (`main/owner_data.c`,
-`tests/test_owner_data.py`). The wake word and photo notes turn off at once. The
-records (`components/muse/muse_owner_keys.h`: the hand-set Muse server, VM and
-token, the owner's opt-ins, clock offset and HID keymap, a WG1200's card prompt,
-station fix and rain) are erased and read back; the passcode and its marker go on
-every image once the pairing's erase is verified, and Muse's own Wi-Fi copy with
-a reset that forgets Wi-Fi. A boot that finds an unpair cut short finishes it the
-same way. The partitions are marked in NVS before the pairing's erase (no reset
+(NimBLE's NVS namespace whichever image wrote it, `tests/test_link_reset_forgets_pairings.py`)
+and wipes everything else the owner left, on every build, with or without the UI,
+apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`):
+every entry in the Muse's NVS partition but a short keep list
+(`components/muse/muse_owner_keys.h`: the unit's calibration and firmware state,
+its maker's SDK token, the wipe's own marks, and Wi-Fi on an unpair), whichever
+image or component wrote it, so a setting added later goes too; and every data
+partition but firmware state, NVS partitions and the kept labels (apps, files,
+offline clips, a crash dump, any partition a table adds). Keep something only
+when it belongs to the unit, not its owner, and add a new board's vendor or asset
+partition to `MUSE_KEEP_PARTITIONS` (the test runs every table here). The wake
+word, photo notes and voice notes turn off at once; the passcode lock, the avatar's face and
+what the owner left in Link's store go once the pairing's erase is verified,
+and a boot that finds that cut short on an unpaired gadget finishes it. A boot
+that finds an unpair cut short finishes it the same way. Every owner change
+restarts the gadget before a new owner uses it (after its answer, a new owner's
+`auth_ok`, or at boot), so nothing the last owner's settings left in RAM stays;
+the restart's last step erases again whatever a component wrote back meanwhile
+(`owner_data_sweep_at_restart()`), and Muse's session with the last owner's VM
+ends at once (`muse_settings_forget_owner()`). The phones bonded over BLE go with
+the late part when no phone is kept (its mark stays until they have).
+The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it or for the reset's own record, the
 last owner's entries a set-up gadget can do without, the refresh token among
 them, go first to make room, so a power cut never leaves an unpaired gadget
@@ -713,19 +723,31 @@ with their data), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
 short; a mark that can't be read is a wipe owed. On avatar builds without apps
 the files close to the avatar until the next boot (erased at once unless it has
-them mounted, else at that boot before it mounts them), and the gadget restarts
-before a new owner uses it: after a BLE unpair, a new owner's setup (once
-`auth_ok` is out, the setup gate held until then) or a boot that forgot an owner.
-With apps, the store removes apps and files through LittleFS, since it keeps both
-mounted and serving reads: their freed blocks stay on the flash until reused, as
-erased NVS entries do. A first Link setup on a Muse build forgets all of this
-too, keeping the setting-up phone's bond: on a gadget before its setup marker, on
-the Wi-Fi build before the setup stores its Wi-Fi or tokens, so a setup on the
-Wi-Fi build that fails after joining Wi-Fi has already forgotten them (set the
-hand-set account again by phone setup or the console)
-(`tests/test_link_gadget_setup.py`, `tests/test_link_token_refusal.py`). Every
-owner change drops the Wi-Fi voice notes saved to send later, one being recorded
-included (`components/muse/muse_voice.c`, `tests/test_muse_ptt_ui.py`). Every
+them mounted, else at that boot before it mounts them). With apps, the store
+removes apps and files through LittleFS, since it keeps both mounted and serving
+reads. Freed flash (erased NVS entries, those LittleFS blocks) stays until
+reused: an owner change doesn't encrypt or scrub it. A first Link setup forgets
+all of this too, on every image (a Link image's leftovers would otherwise reach
+a later Muse one, which prefers a hand-set account), keeping the setting-up
+phone's bond: on a gadget before its setup marker, on the Wi-Fi build just before
+the setup stores its device key and tokens, so a setup that stops at its Wi-Fi
+or an update round keeps them, and one that fails after that has forgotten them
+(set the hand-set account again by phone setup or the console). With no pairing
+to erase first, its late part goes at once, and with no owner before it, it
+restarts only if it closed the avatar's files
+(`owner_data_forget_unowned()`, `tests/test_link_gadget_setup.py`,
+`tests/test_link_token_refusal.py`, `tests/test_setup_ota_round.py`). What an
+owner change drops beside the records goes in one place on every path
+(`forget_owner_live()` in `main/app.c`, `tests/test_link_reset_forgets_pairings.py`):
+the bonded phones, Muse's hand-set account and session, the voice notes saved to
+send later, the latest reply, the clock's offset and the BLE gadget's HID keymap
+and settings; the VM session and
+what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
+Another hand-set token (Settings, phone setup) or none drops the saved voice
+notes and the latest reply too, before the new token can be read
+(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`). Settings' "Forget paired
+phones" erases NimBLE's NVS namespace with its store, address records included
+(`tests/test_link_ble_lifecycle_contract.py`). Every
 build without BLE gadget audio, Home Link boards included, sends `auth_ok` only
 once its setup is committed. The factory-test service
 (`main/factory_test.c`) answers only while the gadget isn't set up or the
@@ -1253,7 +1275,7 @@ gate it.
 (`../protocols/mgcommands.h`): a phone, browser or gateway connects over BLE,
 turns on push-to-talk, and gets each utterance as SBC (the default) or LC3
 (10 ms frames, 16-96 kb/s; the client's start_mic rate and bitrate, settings
-13 and 14 (kept on the device with setting 7, reset by a factory reset), and the capture list are as in
+13 and 14 (kept on the device with setting 7, reset by an unpair or reset), and the capture list are as in
 `../protocols/mgcommands.h`; captures are 16 kHz until a board's mic
 runs at 24 kHz, `mg_proto_config_t.capture_24k`), or, on a board that turns
 it on, Opus (CELT-only, 16 kHz mono, 20 ms,
@@ -1381,14 +1403,16 @@ its constants.
   After the commit `mg_glue_setup_changed()` drops a token proof made with
   the old key, and on Muse boards the VM session reconnects with the new
   pair. A committed re-setup is an owner change: the last owner's passcode,
-  face and offline clips go (`passcode_forget()`), and so do their apps and
-  files (`owner_data_forget()`), the Muse server, VM and token set by hand, and the earlier phones' bonds
+  face and offline clips go (`passcode_forget()`), and so do their settings,
+  apps and files (`owner_data_forget()`) and the earlier phones' bonds
   (`owner_change_forget()`; the phone that just set the gadget up keeps its
-  own, `ble_server_forget_bonds_but_connected()`). The owner change's mark
+  own, `ble_server_forget_bonds_but_connected()`), and the gadget restarts once
+  `auth_ok` is out. The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the
   face record's erase, the passcode store and the server's erase are
   verified (`owner_wipe_retire()`); until then the next boot does the
-  cleanup again, every bond included. A failed setup erases the mark with
+  cleanup again, every bond included, before Wi-Fi, BLE or SAFE mode let
+  anyone use the gadget. A failed setup erases the mark with
   its rollback: the owner who keeps the gadget keeps all of it. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a
   new setup takes a new hello and press; a failed attempt's session may

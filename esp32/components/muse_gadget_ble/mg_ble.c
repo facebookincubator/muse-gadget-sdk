@@ -1951,6 +1951,26 @@ static void hid_visibility_for(uint16_t conn)
     mg_hogp_set_visible(show);   /* not connected yet for mg_hogp: applied at its connect, no Service Changed */
 }
 
+/* An owner change (mg_ble_owner_forget()): the last owner's keymap and the service's visibility go, nothing
+ * written back. */
+static void hid_owner_forget(void)
+{
+    if (!s_hid) {
+        return;
+    }
+    mg_lock();
+    mg_hid_map_t m;
+    memset(&m, 0, sizeof(m));   /* a fresh map, as at boot with none saved */
+    m.mode = mg_hid_mode_off;
+    mg_hid_set_map(s_hid, &m);
+    s_proto.hid_mode = mg_hid_mode_off;
+    mg_unlock();
+    s_hid_show = -1;
+    s_hid_saved_shown = false;
+    mg_hogp_set_visible(false);
+    ESP_LOGI(TAG, "HID: the last owner's keymap is gone");
+}
+
 /* Encryption with a bond: a HID host's service if it should have had it at
  * connect but its address wasn't resolved then. */
 static void hid_show_on_encryption(void)
@@ -2217,19 +2237,6 @@ static void load_settings(mg_settings_t *s)
             s->capture_rate = (uint16_t)(b[8] | b[9] << 8);   /* 13 and 14; mg_proto_init checks them */
             s->capture_kbps = (uint16_t)(b[10] | b[11] << 8);
         }
-    }
-    nvs_close(h);
-}
-
-void mg_ble_settings_reset(void)
-{
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    esp_err_t err = nvs_erase_key(h, NVS_SETTINGS);
-    if ((err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK) {
-        ESP_LOGI(TAG, "settings back to defaults (factory reset)");
     }
     nvs_close(h);
 }
@@ -5760,6 +5767,23 @@ void mg_ble_setup_changed(void)
         mg_unlock();
         xSemaphoreGive(s_store_lock);
     }
+}
+
+void mg_ble_owner_forget(void)
+{
+    if (!s_lock) {
+        return;   /* not started yet: it loads what the wipe left (nothing) when it starts */
+    }
+#if CONFIG_MUSE_GADGET_BLE_HID
+    hid_owner_forget();
+#endif
+    /* The settings kept on the device (7, 13, 14, the buzz, the queue): what a boot with no record loads, so a save
+     * later doesn't write the last owner's back. */
+    mg_settings_t s;
+    load_settings(&s);
+    mg_lock();
+    s_proto.settings = s;
+    mg_unlock();
 }
 
 void mg_ble_set_up_refresh(void)

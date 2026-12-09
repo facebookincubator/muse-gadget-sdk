@@ -338,9 +338,10 @@ void mg_ble_setup_changed(void);
  * session stay, so a sealed clear's pending answer still goes out. */
 void mg_ble_set_up_refresh(void);
 
-/* Erases the settings kept on the device (7, 13, 14, the buzz, the queue):
- * defaults from the next boot (a factory reset; the caller restarts). */
-void mg_ble_settings_reset(void);
+/* An owner change: the last owner's HID keymap, the HID service's visibility and the device settings (7, 13, 14,
+ * the buzz, the queue) go at once, without writing them back (their records went with the rest, main/owner_data.c). */
+void mg_ble_owner_forget(void);
+
 
 /* The pairing changed hands (a setup reset, or a new setup's commit): the
  * offline clips go, so the next owner can't read the last one's, and a clip

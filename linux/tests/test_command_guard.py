@@ -405,3 +405,13 @@ def test_guarded_service_run_command_never_raises(guard, monkeypatch):
     result = svc.run_command("system.run", {"command": "echo hi"})
     assert result["ok"] is False
     assert result["error"].startswith("guard: block:")
+
+
+def test_the_ledger_outlives_an_unpair():
+    # Unpairing clears the client's state directory but its own files (config.forget_owner): the guard's record of
+    # what Muse ran stays, out of Muse's reach.
+    from command_guard.guard import DEFAULT_LEDGER_PATH
+    from musegadget import config
+    assert not DEFAULT_LEDGER_PATH.startswith(str(config.DEFAULT_STATE_DIR) + "/")
+    assert policy_module.load_policy(home="/home/x").is_sensitive(DEFAULT_LEDGER_PATH)
+

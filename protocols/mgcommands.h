@@ -2003,8 +2003,9 @@ MG_ENUM(uint8_t, mg_setting_parameter_t) {
   mg_setting_parameter_ptt_buzz_volume_percent = 6,
   // Codec for device-initiated capture (push-to-talk turns). Persisted on
   // device: remembered across connections and reboots; SBC on a fresh device
-  // or after a factory reset. Clients still send their chosen codec at every
-  // connect, and get_settings answers the remembered value.
+  // or after a factory reset (the ESP32's, after any unpair too). Clients still
+  // send their chosen codec at every connect, and get_settings answers the
+  // remembered value.
   // value: uint8_t mg_data_type_t. Default mg_data_type_audio_sbc.
   mg_setting_parameter_audio_codec = 7,
   // Record push-to-talk utterances to the offline queue while no client is
@@ -2032,8 +2033,9 @@ MG_ENUM(uint8_t, mg_setting_parameter_t) {
   // capture's codec takes it, else 16000.
   // Talk holds in a call are device-initiated capture too.
   // Persisted on device: remembered across connections and reboots; 16000 on
-  // a fresh device or after a factory reset. Clients still send their chosen rate
-  // at every connect, and get_settings answers the remembered value. Only
+  // a fresh device or after a factory reset (the ESP32's, after any unpair too).
+  // Clients still send their chosen rate at every connect, and get_settings
+  // answers the remembered value. Only
   // devices that capture at more than one rate list it; a rate the device
   // doesn't list for any codec gets invalid_value and changes nothing. See
   // Capture formats.
@@ -2043,7 +2045,8 @@ MG_ENUM(uint8_t, mg_setting_parameter_t) {
   // choice of bitrates (LC3), clamped into the device's range for its codec
   // and rate. Persisted on device: remembered across connections and
   // reboots; MG_CAPTURE_DEFAULT_BITRATE_KBPS on a fresh device or after a
-  // factory reset. Clients still send their chosen bitrate at every connect,
+  // factory reset (the ESP32's, after any unpair too). Clients still send their
+  // chosen bitrate at every connect,
   // and get_settings answers the remembered value. Only devices that
   // capture at a choice of bitrates list it; a value outside every listed
   // range gets invalid_value and changes nothing. See Capture formats.

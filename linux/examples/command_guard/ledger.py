@@ -127,7 +127,7 @@ class Ledger:
     def append(self, *, command: str, params_summary: dict, layer1: str,
                layer2: str, final: str, reason: str) -> dict:
         directory = os.path.dirname(os.path.abspath(self.path))
-        os.makedirs(directory, exist_ok=True)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
         # Serialise between threads of this process first...
         with self._lock:
             # "a+" so we can both read the current tail and append atomically

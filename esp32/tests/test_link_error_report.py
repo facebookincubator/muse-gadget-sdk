@@ -185,7 +185,7 @@ static void ble_server_send_status(const char *s) { (void)s; }
 static bool setup_wipe_to_clean(setup_reset_scope_t s) { (void)s; return s_wipe_ok; }
 static bool clear_setup_credentials(setup_reset_scope_t s) { (void)s; return s_wipe_ok; }
 static bool passcode_forget(const char *s) { (void)s; return true; }
-static bool forget_owner_links(void) { return s_links_ok; }
+static bool forget_owner_live(bool keep_phone) { (void)keep_phone; return s_links_ok; }
 static void error_report_discard(void) { s_report = false; }
 static void finish_setup_reset_with_gate_held(void) {}
 static bool operation_gate_take(int ms, const char *who) { (void)ms; (void)who; return true; }

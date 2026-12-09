@@ -178,6 +178,24 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_owner_change_drops_the_saved_notes(self):
         self.run_case('voice', 216, board=4, realtime=0)
 
+    def test_a_note_begun_for_an_earlier_account_never_streams_to_the_next(self):
+        self.run_case('voice', 217, board=4, realtime=0)
+
+    def test_a_saved_note_picked_before_an_account_change_never_goes(self):
+        self.run_case('voice', 218, board=4, realtime=0)
+
+    def test_another_hand_set_account_drops_the_saved_notes(self):
+        # Another hand-set token (Settings, phone setup) or none: muse_settings.c tells Muse before the new token can
+        # be read (MUSE_SETTING_ACCOUNT, tests/muse_settings_reset_harness.c), and muse_app.c's listener drops the
+        # saved notes (scenario 216's muse_voice_notes_forget()) and the latest reply (test_muse_watcher_controls).
+        app = (MUSE / 'muse_app.c').read_text()
+        case = app[app.index('    case MUSE_SETTING_ACCOUNT:'):]
+        self.assertTrue(case.startswith('    case MUSE_SETTING_ACCOUNT:\n        muse_account_forget();'))
+        forget = app[app.index('void muse_account_forget(void)\n{'):]
+        forget = forget[:forget.index('\n}\n')]
+        self.assertIn('muse_voice_notes_forget();', forget)
+        self.assertIn('muse_review_forget();', forget)
+
     def test_reply_ring_advances_without_rewinding_across_messages(self):
         for board, realtime in ((1, 1), (0, 1), (3, 0)):
             with self.subTest(board=board, realtime=realtime):

@@ -29,7 +29,7 @@ Run it exactly like ``musegadget run``, but through this example:
 
     sudo PYTHONPATH=linux/examples \\
     MUSEGADGET_GUARD_POLICY=/path/policy.json \\
-    MUSEGADGET_GUARD_LEDGER=/var/lib/musegadget/guard-ledger.jsonl \\
+    MUSEGADGET_GUARD_LEDGER=/var/lib/musegadget-guard/ledger.jsonl \\
     /opt/musegadget/venv/bin/python -m command_guard.service run --run-as pi
 
 or from your own code:

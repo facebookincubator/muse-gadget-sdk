@@ -14,10 +14,11 @@
  * limitations under the License.
  */
 
-/* muse_settings.c on the host (tests/test_link_reset_forgets_pairings.py): an owner change puts the live Muse
- * server, VM, device token and Developer mode back to their defaults (main/owner_data.c erases their records), and
- * the owner's wake word and photo notes, off, keep no record a later image could read as on; a hand-set token counts
- * as set up before init and while it can't be read, and a token the store doesn't take is an error. */
+/* muse_settings.c on the host (tests/test_link_reset_forgets_pairings.py): after an owner change (main/owner_data.c
+ * erases every record of the namespace but Wi-Fi, and the gadget restarts) the Muse server, VM, device token and
+ * Developer mode boot at their defaults, and the owner's wake word and photo notes, off, keep no record a later image
+ * could read as on; a hand-set token counts as set up before init and while it can't
+ * be read, and a token the store doesn't take is an error. */
 #include <assert.h>
 #include "esp_log.h"
 #ifndef ESP_ERR_NVS_NOT_FOUND
@@ -111,15 +112,21 @@ void nvs_close(nvs_handle_t h) { (void)h; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t h, TickType_t wait) { (void)wait; assert(h == (void *)1); return pdTRUE; }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t h) { assert(h == (void *)1); return pdTRUE; }
-static unsigned server_notices, developer_notices;
+static unsigned server_notices, developer_notices, account_notices;
+static size_t token_len_at_account;
 static void changed(muse_setting_t what)
 {
     server_notices += what == MUSE_SETTING_HATCH;
     developer_notices += what == MUSE_SETTING_DEVELOPER;
+    if (what == MUSE_SETTING_ACCOUNT) {
+        account_notices++;
+        token_len_at_account = muse_settings_hatch_token_len();   /* what Muse could still read then */
+    }
 }
 
 int main(void)
 {
+    const __typeof__(s) at_boot = s;   /* this file's RAM as a boot finds it */
     /* Before muse_settings_init() (a boot that never runs it): no lock taken (the fake lock asserts on NULL), the
      * store read on its own handle, an error that isn't "nothing there" counted as set up. */
     assert(!muse_settings_token_set_or_unreadable());   /* no token */
@@ -138,13 +145,27 @@ int main(void)
     muse_settings_set_hatch_vm("vm-b");
     assert(muse_settings_set_hatch_token("tok-5", false) == ESP_OK);
     muse_settings_set_developer(true);
+    /* The owner change: the live server, VM, token and Developer mode go at once, and the UI and chat follow (Muse's
+     * session with the last owner's VM ends now, not at the restart). */
     unsigned servers = server_notices, developers = developer_notices;
     muse_settings_forget_owner();
     muse_settings_hatch_host(host);
     muse_settings_hatch_vm(vm);
     assert(!strcmp(host, "hatch.metaaivm.com") && !vm[0] && muse_settings_hatch_token_len() == 0);
     assert(!muse_settings_developer());
-    assert(server_notices == servers + 1 && developer_notices == developers + 1);   /* the UI and chat follow now */
+    assert(server_notices == servers + 1 && developer_notices == developers + 1);
+    /* Every record goes but Wi-Fi's, then the restart (this file's RAM as a boot finds it): the defaults again. */
+    for (int i = 0; i < 8; i++) {
+        if (strcmp(nv[i].key, MUSE_SETTINGS_KEY_SSID) && strcmp(nv[i].key, MUSE_SETTINGS_KEY_PASS)) {
+            memset(&nv[i], 0, sizeof(nv[i]));
+        }
+    }
+    s = at_boot;
+    assert(muse_settings_init() == ESP_OK);
+    muse_settings_hatch_host(host);
+    muse_settings_hatch_vm(vm);
+    assert(!strcmp(host, "hatch.metaaivm.com") && !vm[0] && muse_settings_hatch_token_len() == 0);
+    assert(!muse_settings_developer());
 
     /* The opt-ins: on is a record, off is none, which takes no entry and is what an owner change leaves. */
     muse_settings_set_wakeword_on(true);
@@ -163,6 +184,21 @@ int main(void)
     token_err = 0;
     assert(muse_settings_set_hatch_token("", false) == ESP_OK && stored("token"));   /* stored empty: none */
     assert(!muse_settings_token_set_or_unreadable());
+
+    /* Another account (Settings, phone setup) or none: Muse hears of it before the new token can be read, so what
+     * it holds of the last account (saved voice notes, the latest reply: muse_account_forget()) goes first. The same
+     * token again is no change. */
+    assert(muse_settings_set_hatch_token("tok-a", false) == ESP_OK);
+    unsigned accounts = account_notices;
+    assert(muse_settings_set_hatch_token("tok-bbb", false) == ESP_OK);
+    assert(account_notices == accounts + 1 && token_len_at_account == 5);   /* while "tok-a" was the token */
+    assert(muse_settings_set_hatch_token("tok-bbb", false) == ESP_OK && account_notices == accounts + 1);
+    assert(muse_settings_set_hatch_token("+more", true) == ESP_OK && account_notices == accounts + 2);
+    static char huge[MUSE_TOKEN_MAX + 1];
+    memset(huge, 'x', MUSE_TOKEN_MAX - 4);   /* with "tok-bbb+more", over the most it holds */
+    assert(muse_settings_set_hatch_token(huge, true) == ESP_ERR_INVALID_SIZE && account_notices == accounts + 2);
+    assert(muse_settings_set_hatch_token("", false) == ESP_OK && account_notices == accounts + 3);
+    assert(token_len_at_account == 12);   /* told while "tok-bbb+more" was the token */
 
     /* A token the store doesn't take: an error, and RAM keeps the token it had. */
     refuse = "token";

@@ -31,6 +31,7 @@
 static SemaphoreHandle_t s_lock;
 static char *s_text;
 static uint32_t s_turn, s_next_turn, s_version;
+static uint32_t s_first_turn;   /* the first turn whose reply may still be stored (muse_review_forget()) */
 static bool s_have_turn, s_active, s_shortened, s_failed;
 static uint32_t s_content_version;
 static int s_page, s_pages;   /* s_pages: 0 until the text is paged */
@@ -59,6 +60,10 @@ void muse_review_store_complete(uint32_t turn, const char *text, bool shortened)
 {
     if (!s_lock || !text || !text[0]) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if ((int32_t)(turn - s_first_turn) < 0) {   /* a turn handed out before the account changed: never stored */
+        xSemaphoreGive(s_lock);
+        return;
+    }
     if (!s_text) s_text = heap_caps_malloc(REVIEW_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_failed = !s_text;
 #ifdef ESP_PLATFORM
@@ -98,6 +103,19 @@ void muse_review_store_complete(uint32_t turn, const char *text, bool shortened)
     xSemaphoreGive(s_lock);
 }
 
+void muse_review_forget(void)
+{
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_text) memset(s_text, 0, REVIEW_CAP);
+    s_have_turn = s_active = s_shortened = s_failed = false;
+    s_page = s_pages = 0;
+    s_content_version++;
+    s_version++;
+    s_first_turn = s_next_turn + 1;
+    xSemaphoreGive(s_lock);
+}
+
 void muse_review_unavailable(void)
 {
     if (!s_lock) return;
@@ -113,6 +131,7 @@ void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapsho
     if (!s_lock) { snapshot->failed = true; return; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snapshot->revision = s_content_version;
+    snapshot->epoch = s_first_turn;
     snapshot->available = s_text && s_text[0];
     snapshot->failed = s_failed;
     snapshot->shortened = s_shortened;

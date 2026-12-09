@@ -17,7 +17,7 @@
 Runs app.c's real gadget_clear_run, reset_setup_checked and
 restart_after_setup_reset (gadget_clear_harness.c) against a fake erase,
 device session, restart and clock; and again with app.c's own reset
-(reset_setup_with_gate_held, forget_owner_links) over faked storage.
+(reset_setup_with_gate_held, forget_owner_live) over faked storage.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ FUNCTIONS = (
     "static void gadget_clear_run(",
 )
 RESET_FUNCTIONS = (
-    "static bool forget_owner_links(",
+    "static bool forget_owner_live(",
     "static bool reset_setup_with_gate_held(",
 )
 

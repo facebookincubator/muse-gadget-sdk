@@ -504,6 +504,9 @@ bool config_clear_pairing(void) {
         "avatar_vm",     // avatar sync's VM: every image erases it, whether or not it syncs the avatar
         "tok_exp",
         "tok_update",
+        // A token-only setup's mark that it skipped Wi-Fi: the setup's, not the network's. Kept, an unpair that keeps
+        // Wi-Fi would read as that setup cut short at the next boot, which clears the Wi-Fi saved since.
+        "setup_wifi",
     };
     journal_change_begin();   // the journal's marker and copies go too
     journal_state_t journal = journal_state();
@@ -557,6 +560,28 @@ static const char *const WIFI_KEYS[] = {
     "wifi_proxy", "setup_wifi", "wifi_trial", "wifi_trial_f", "wifi_trial_o",
 };
 #define WIFI_KEY_COUNT (sizeof(WIFI_KEYS) / sizeof(WIFI_KEYS[0]))
+
+bool config_store_owns(const char *key) {
+    // Not in REPROVISION_KEYS, WIFI_KEYS or DEVICE_KEY_KEYS: the markers and the journals. Avatar sync's VM isn't
+    // this store's to keep: config_clear_pairing() erases it with the pairing, and every owner change's sweep does,
+    // so a new owner's setup never starts from the last owner's VM.
+    static const char *const own[] = {
+        "setup_complete", "rp_open", "tok_update", "owner_reset",
+    };
+    for (size_t i = 0; i < REPROVISION_COUNT; i++) {
+        if (!strcmp(key, REPROVISION_KEYS[i][0]) || !strcmp(key, REPROVISION_KEYS[i][1])) return true;
+    }
+    for (size_t i = 0; i < WIFI_KEY_COUNT; i++) {
+        if (!strcmp(key, WIFI_KEYS[i])) return true;
+    }
+    for (size_t i = 0; i < DEVICE_KEY_KEY_COUNT; i++) {
+        if (!strcmp(key, DEVICE_KEY_KEYS[i]) || !strcmp(key, DEVICE_KEY_KEPT_KEYS[i])) return true;
+    }
+    for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        if (!strcmp(key, own[i])) return true;
+    }
+    return false;
+}
 
 static bool finish_owner_reset(owner_reset_t scope) {
     // The intent is already durable. An older writer may still be inside NVS;

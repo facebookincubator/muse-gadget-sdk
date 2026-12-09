@@ -454,8 +454,8 @@ def cmd_info(args: argparse.Namespace) -> int:
 
 
 def cmd_unpair(args: argparse.Namespace) -> int:
-    config.delete_json(config.PAIRING_FILE)
-    print("Pairing removed. The device identity is kept.")
+    config.forget_owner()
+    print("Pairing and the owner's data removed. The device identity is kept.")
     return 0
 
 

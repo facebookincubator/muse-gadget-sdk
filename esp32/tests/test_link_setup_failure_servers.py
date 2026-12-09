@@ -109,7 +109,11 @@ static bool owner_data_forget_making_room(const char *why, bool forget_wifi, boo
     return !wipe_unrecorded;
 }
 static bool passcode_forget(const char *why) { (void)why; assert(wiped); passcode_forgets++; return true; }
-static bool forget_owner_links(void) { assert(wiped); owner_links++; return true; }
+static bool forget_owner_live(bool keep_phone) { assert(wiped && !keep_phone); owner_links++; return true; }
+/* A re-setup that ended with no owner restarts before a new one (owner_data_restart_owed()). */
+static int restarts;
+static bool owner_data_restart_owed(void) { return owner_wipes > 0; }
+static void restart_after_setup_reset(void) { restarts++; }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; }
@@ -140,7 +144,7 @@ static void new_setup_live(void) {
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
-    owner_wipes = passcode_forgets = owner_links = 0;
+    owner_wipes = passcode_forgets = owner_links = restarts = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
 }
@@ -159,7 +163,7 @@ int main(void) {
         assert(rolled_back && !wiped && releases == 1);
         assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, reasons[i]));
         assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
-        assert(owner_wipes == 0 && passcode_forgets == 0 && owner_links == 0);   /* the owner keeps the gadget */
+        assert(owner_wipes == 0 && passcode_forgets == 0 && owner_links == 0 && restarts == 0);   /* the owner keeps it */
         /* A re-setup whose old setup can't be put back: the gadget ends up with no owner, so the last one's things
          * go as at any unpair, the wipe recorded before the pairing's erase. */
         new_setup_live();
@@ -168,6 +172,7 @@ int main(void) {
         setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
         assert(owner_wipes == 1 && owner_wipe_before_erase && passcode_forgets == 1 && owner_links == 1);
+        assert(restarts == 1);   /* before a new owner sets it up */
         /* ...and one whose wipe can't be recorded keeps the pairing (its journal open for the next boot), never an
          * unpaired gadget with the last owner's things left. */
         new_setup_live();

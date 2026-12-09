@@ -514,12 +514,12 @@ void mg_glue_setup_changed(void) {
     mg_ble_setup_changed();
 }
 
-void mg_glue_settings_reset(void) {
-    mg_ble_settings_reset();
-}
-
 bool mg_glue_queue_forget(const char *why) {
     return mg_ble_queue_forget(why);
+}
+
+void mg_glue_owner_forget(void) {
+    mg_ble_owner_forget();
 }
 
 static void register_companion(void) {

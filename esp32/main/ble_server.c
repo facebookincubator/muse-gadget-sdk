@@ -1884,6 +1884,46 @@ bool ble_server_forget_bonds(void) {
     return true;
 }
 
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+// NimBLE's address records (rpa_rec_*: a phone's random address and its identity) outlive ble_gap_unpair() and
+// ble_store_clear() (mg_hogp.c): every one but the kept phone's goes through the store, from RAM and NVS alike, read
+// from its NVS copy since the store can't list them. False: one couldn't be deleted.
+static bool forget_addr_records_but(const ble_addr_t *keep) {
+    ble_addr_t gone[MYNEWT_VAL(BLE_STORE_MAX_BONDS) + 1];
+    int n = 0;
+    bool ok = true;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;   // never written: none
+    if (err != ESP_OK) return false;                  // can't tell: the caller forgets them all
+    for (int i = 0; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n < (int)(sizeof(gone) / sizeof(gone[0])); i++) {
+        char key[16];
+        struct ble_store_value_rpa_rec v;
+        size_t len = sizeof(v);
+        snprintf(key, sizeof(key), "rpa_rec_%d", i);
+        err = nvs_get_blob(h, key, &v, &len);
+        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (err != ESP_OK || len != sizeof(v)) {
+            ok = false;   // a record it can't read may be an earlier phone's
+            continue;
+        }
+        if (ble_addr_cmp(&v.peer_addr, keep) != 0) gone[n++] = v.peer_rpa_addr;
+    }
+    nvs_close(h);
+    for (int i = 0; i < n; i++) {
+        union ble_store_key k;
+        memset(&k, 0, sizeof(k));
+        k.rpa_rec.peer_rpa_addr = gone[i];
+        int rc = ble_store_delete(BLE_STORE_OBJ_TYPE_PEER_ADDR, &k);
+        if (rc != 0 && rc != BLE_HS_ENOENT) {
+            ESP_LOGE(TAG, "couldn't forget a phone's address record (rc=%d)", rc);
+            ok = false;
+        }
+    }
+    return ok;
+}
+#endif
+
 bool ble_server_forget_bonds_but_connected(void) {
     if (!ble_server_is_started() || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return false;
     struct ble_gap_conn_desc desc;
@@ -1902,7 +1942,10 @@ bool ble_server_forget_bonds_but_connected(void) {
         dropped++;
     }
     ESP_LOGI(TAG, "forgot %d bonded phone(s); the connected one keeps its bond", dropped);
-#if !CONFIG_BT_NIMBLE_NVS_PERSIST
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+    // Their address records too: not erased, false, as for a bond that stayed.
+    if (!forget_addr_records_but(&desc.peer_id_addr)) return false;
+#else
     // An earlier image's: this one's store is RAM, the connected phone's bond with it. Not erased: false, as for a
     // bond that stayed.
     if (!forget_stored_bonds()) return false;

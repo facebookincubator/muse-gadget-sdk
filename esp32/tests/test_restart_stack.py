@@ -405,7 +405,7 @@ static BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, u
 }
 static void esp_restart(void) { restarts++; }
 static void pre(void) { pres++; }
-static void (*s_pre)(void) = pre;
+static void (*s_pre[2])(void) = {pre};
 static volatile bool s_pre_ran;
 @SOURCES@
 int main(int argc, char **argv) {

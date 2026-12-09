@@ -146,7 +146,15 @@ sudo musegadget info                 # identity and pairing state
 
 State lives in `/var/lib/musegadget` (mode 0700): `identity.json` survives
 unpairing, `pairing.json` holds the device tokens, and `error_report.json`
-exists only while the service runs or a crash report waits to be sent. The local socket is
+exists only while the service runs or a crash report waits to be sent.
+Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
+token) removes everything there but `config.KEEP_FILES` (the identity, the SDK
+token, that run record and the pairing lock), so a file added later goes with
+the owner too; the pairing goes last. Pairing, token rotation and unpairing hold
+`config.owner_lock()`, so an unpair for an older pairing leaves a newer one, and
+a new pairing, first or forced, starts from those files alone
+(`config.save_pairing()`). Only the default state directory, or one this package
+made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. The local socket is
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
 Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
@@ -358,7 +366,9 @@ listed here. Everything else is internal and can change.
 - `config.load_json(name)`, `config.save_json(name, data)` and
   `config.delete_json(name)` read, write and remove one JSON file in the state
   directory. `save_json` writes atomically and makes the file readable only by
-  its owner.
+  its owner. Unpairing removes every file there but `config.KEEP_FILES`
+  (`config.forget_owner()`): keep what belongs to the device rather than its
+  owner somewhere else.
 - `config.sdk_token()` returns the SDK token from `MUSEGADGET_SDK_TOKEN` or the
   state directory, or `None`. It raises `ValueError` for a token that
   gadgets.muse.ai could not have issued.
