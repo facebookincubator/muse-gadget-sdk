@@ -31,8 +31,9 @@ arrays). Muse reads the outdoor array's temperature, humidity, wind, rain, UV
 and solar readings with `sensors.read`, draws `480×480` cards on the console,
 and raises buzzer alerts with `wg1200.notify`. It installs with a
 non-destructive dual-boot into `ota_1`: the stock WeatherXM firmware and the
-station's identity stay on the unit, and the screen, the top button or USB
-switches between the two.
+station's identity stay on the unit. From Muse, the screen or a 10-second hold
+of the top button boots WeatherXM; `wg1200_dualboot.sh boot-muse` over USB
+boots Muse again.
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
@@ -55,7 +56,7 @@ WG1200 v1.1 PCB:
 | **USB** | Internal USB 2.0 hub exposing **both** native ESP32-S3 USB Serial/JTAG (`303a:1001`) and CH340 UART0 (`1a86:7523`) |
 | **Power** | Wall-powered over USB-C; no battery or fuel gauge |
 | **Storage** | MicroSD slot (`PCA9535 IO1_3`/`IO1_4`), unused |
-| **Secondary MCU** | None (`GPIO19`/`GPIO20` unpopulated) |
+| **Secondary MCU** | None (no RP2040) |
 | **Boot security** | Retail WG1200 bootloaders enforce **RSA-3072 Secure Boot V2** app verification |
 
 ### `PCA9535PW` (`0x20` / `0x39`) pin map
