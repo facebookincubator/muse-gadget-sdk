@@ -184,7 +184,8 @@ build whose prefix is `homelink`; any other build unpairs the device at boot,
 as an unpair does, and it is set up again (`identity_unstored_id_usable()`).
 A product moving to this SDK from firmware that stored no id must define the
 prefix in the same update, or its devices are unpaired on that update.
-`test_link_node_id.py` checks both.
+`test_link_node_id.py` checks the ids; `test_link_token_refusal.py` and
+`test_link_gadget_setup.py` the boot's unpair.
 
 ## Firmware version
 

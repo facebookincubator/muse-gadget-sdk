@@ -201,24 +201,6 @@ static bool identity_refresh_node_id(void) { return false; }
 /* A community build: credentials stored without a node id aren't its (identity.h). */
 static bool s_unstored_usable;   /* a Home Link build (MUSE_NODE_ID_PREFIX "homelink") */
 static bool identity_unstored_id_usable(void) { return s_unstored_usable; }
-/* The running image (esp_ota_ops.h): an update still to be verified, or not; one kept is marked valid. */
-typedef int esp_partition_t;
-typedef enum { ESP_OTA_IMG_PENDING_VERIFY = 1, ESP_OTA_IMG_VALID = 2 } esp_ota_img_states_t;
-static const esp_partition_t s_running_slot;
-static bool s_image_pending;
-static int s_ota_kept;
-static const esp_partition_t *esp_ota_get_running_partition(void) { return &s_running_slot; }
-static esp_err_t esp_ota_get_state_partition(const esp_partition_t *slot, esp_ota_img_states_t *state) {
-    (void)slot;
-    *state = s_image_pending ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID;
-    return ESP_OK;
-}
-static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) {
-    s_ota_kept += s_image_pending;
-    s_image_pending = false;
-    return ESP_OK;
-}
-static void ota_verify_forget(void) {}
 static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
@@ -366,6 +348,19 @@ static atomic_bool s_setup_reset_pending;
 static atomic_bool s_unpair_pending;
 static atomic_bool s_token_revoked_reset_pending;
 static atomic_bool s_ota_pending_verify;
+/* The running image's commit (app.c commit_pending_image_on_this_stack(), run by test_setup_ota_round.py): an update
+ * still to be verified, kept unless the commit fails. */
+static bool s_image_pending, s_commit_fails;
+static int s_ota_kept;
+static bool commit_pending_image_on_this_stack(const char *reason) {
+    (void)reason;
+    if (!s_image_pending) return true;
+    if (s_commit_fails) return false;
+    s_ota_kept++;
+    s_image_pending = false;
+    atomic_store(&s_ota_pending_verify, false);
+    return true;
+}
 static int64_t s_bound_vm_retry_at_us = 0;
 static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
@@ -1281,6 +1276,17 @@ static void reboot_handles_each_state(void) {
     CHECK(!atomic_load(&s_ota_pending_verify) && !s_image_pending && s_ota_kept == 1 && !s_boot_setup_complete,
           "unverifiable update rolled back");
     s_ota_kept = 0;
+    // One that can't be kept leaves the unpair to the next boot: nothing erased, no restart into the old image.
+    paired_device();
+    CHECK(config_erase_key("node_id"), "fixture");
+    reset_counters();
+    atomic_store(&s_ota_pending_verify, true);
+    s_image_pending = s_commit_fails = true;
+    boot();
+    CHECK(s_boot_setup_complete && has("access_token") && s_owner_wipes == 0 && s_restarts == 0,
+          "unpaired with an update the restart rolls back");
+    s_image_pending = s_commit_fails = false;
+    atomic_store(&s_ota_pending_verify, false);
     // A Home Link build keeps them: they were issued for its homelink- id.
     paired_device();
     CHECK(config_erase_key("node_id"), "fixture");

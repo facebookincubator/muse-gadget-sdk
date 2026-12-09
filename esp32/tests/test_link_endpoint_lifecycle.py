@@ -96,7 +96,7 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 typedef int esp_partition_t;
 typedef int esp_ota_img_states_t;
 static atomic_bool s_ota_pending_verify;
-static void keep_update_unpaired_at_boot(void) {}   /* app.c: an update still to be verified is kept */
+static bool commit_pending_image_on_this_stack(const char *why) { (void)why; return true; }   /* test_setup_ota_round.py */
 static char stored[5][256];
 static bool complete, provisioned, booting, checked_setup;
 static const char *fail_key;

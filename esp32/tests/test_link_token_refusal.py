@@ -89,7 +89,6 @@ FUNCTIONS = (
     "static void schedule_vm_auth_refresh(",
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
-    "static void keep_update_unpaired_at_boot(",
     "static bool boot_forget_owner(",
     "static void boot_finish_late(",
     "static void on_unpair(",

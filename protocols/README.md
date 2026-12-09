@@ -227,8 +227,8 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   `gadget-<id>`. A stored id is never renamed. Credentials from a setup that
   stored no id (firmware before ids were stored) were issued for
   `homelink-<id>` and are never used under another id: ESP32 firmware clears
-  them at boot and the Linux client refuses them, and the device is set up
-  again. Apps pass the id through. A credentials-only gadget registers no
+  them at boot (Home Link firmware, whose id they are, keeps them) and the
+  Linux client refuses them, and the device is set up again. Apps pass the id through. A credentials-only gadget registers no
   node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new

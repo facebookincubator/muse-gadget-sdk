@@ -324,9 +324,10 @@ static bool identity_refresh_node_id(void) { refreshes++; return true; }
 static const char *identity_node_id(void) { return get("node_id") ? get("node_id") : "@NODE@"; }
 /* A community build: credentials stored without a node id aren't this build's (identity.h). */
 static bool identity_unstored_id_usable(void) { return false; }
-/* app.c's: an update still to be verified is kept by a boot unpairing credentials without their node id. */
+/* app.c's commit of an update still to be verified, asked for by a boot unpairing credentials without their node id
+ * (test_setup_ota_round.py runs it). */
 static int updates_kept;
-static void keep_update_unpaired_at_boot(void) { updates_kept++; }
+static bool commit_pending_image_on_this_stack(const char *why) { (void)why; updates_kept++; return true; }
 static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, identity_node_id())); noise_node_sets++; }
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }

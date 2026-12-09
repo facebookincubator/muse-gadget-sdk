@@ -3052,22 +3052,6 @@ static bool reset_setup_with_gate_held(const char *source,
     return true;
 }
 
-// A boot unpairing credentials without their node id (identity.h) keeps an update still to be verified, a Wi-Fi OTA's
-// or a Bluetooth one's: unpaired, it has no session to prove itself with, and the unpair's restart would roll back to
-// the old image, without its pairing.
-static void keep_update_unpaired_at_boot(void) {
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t state;
-    if (!running || esp_ota_get_state_partition(running, &state) != ESP_OK || state != ESP_OTA_IMG_PENDING_VERIFY
-        || esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
-        return;
-    }
-#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
-    atomic_store(&s_ota_pending_verify, false);
-    ota_verify_forget();
-#endif
-}
-
 // A boot that finds an owner change a power cut stopped (an unpair cut short, a setup with no saved Wi-Fi or no
 // proof key) finishes it as a reset does: the last owner's data recorded before the pairing's erase, then, once that
 // erase is verified, their passcode, face and bonded phones, and a restart. forget_wifi: erase_pairing forgets Link's
@@ -5353,9 +5337,13 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d id=%d); clearing for a fresh setup",
                  setup_complete, have_key, !no_id);
         if (setup_complete) {   // it had an owner
-            if (no_id) keep_update_unpaired_at_boot();
-            setup_complete = !boot_forget_owner(no_id ? "set up with no node id" : "set up with no proof key",
-                                                config_clear_unfinished_setup, true);
+            // Credentials without their id go once an update still to be verified is kept (as app_run() does).
+            if (no_id && !commit_pending_image_on_this_stack("unpairing credentials without a node id")) {
+                ESP_LOGE(TAG, "the update to verify couldn't be kept; the unpair waits for the next boot");
+            } else {
+                setup_complete = !boot_forget_owner(no_id ? "set up with no node id" : "set up with no proof key",
+                                                    config_clear_unfinished_setup, true);
+            }
         } else if (!config_clear_unfinished_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
@@ -5777,17 +5765,23 @@ void app_run(void) {
     if (setup_complete && provisioned && !identity_unstored_id_usable()
         && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
         ESP_LOGW(TAG, "set up with no node id at boot; unpairing for a fresh setup");
-        keep_update_unpaired_at_boot();
-        // As an unpair: the owner's data by the keep list, then the pairing (a token-only setup's whole, as it
-        // skipped Wi-Fi; else the tokens, Wi-Fi kept), then their passcode, face and bonded phones, and a restart.
-        bool skipped = config_wifi_skipped();
-        if (boot_forget_owner("set up with no node id", skipped ? config_clear_unfinished_setup : config_unpair,
-                              skipped)) {
-            setup_complete = false;
-            provisioned = config_is_provisioned();
+        // An update still to be verified, a Wi-Fi OTA's or a Bluetooth one's, is kept first: unpaired, it has no
+        // session to prove itself with, and the unpair's restart would roll back to the old image, without its
+        // pairing. One that can't be kept leaves the unpair to the next boot.
+        if (!commit_pending_image_on_this_stack("unpairing credentials without a node id")) {
+            ESP_LOGE(TAG, "the update to verify couldn't be kept; the unpair waits for the next boot");
+        } else {
+            // As an unpair: the owner's data by the keep list, then the pairing (a token-only setup's whole, as it
+            // skipped Wi-Fi; else the tokens, Wi-Fi kept), then their passcode, face and bonded phones, a restart.
+            bool skipped = config_wifi_skipped();
+            if (boot_forget_owner("set up with no node id", skipped ? config_clear_unfinished_setup : config_unpair,
+                                  skipped)) {
+                setup_complete = false;
+                provisioned = config_is_provisioned();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-            mg_glue_setup_changed();
+                mg_glue_setup_changed();
 #endif
+            }
         }
     }
 
