@@ -86,9 +86,11 @@ class ChatUpgradeStatus(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
-        upgrade = source[source.index('static int ws_upgrade('):source.index('static bool noise_handshake(')]
-        # SCRATCH and the max_body_chunk derived from it, as the session declares them.
-        sizing = source[source.index('#define SCRATCH '):source.index('#define NDJSON_LINE_MAX')]
+        # ws_upgrade() with the max_body_chunk declaration above it, derived from SCRATCH.
+        upgrade = source[source.index('/* Declared as max_body_chunk on the upgrade'):
+                         source.index('static bool noise_handshake(')]
+        scratch = source.index('#define SCRATCH ')
+        sizing = source[scratch:source.index('\n', scratch) + 1]
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         out = Path(cls.tmp.name)

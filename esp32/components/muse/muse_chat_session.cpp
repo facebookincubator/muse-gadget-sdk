@@ -119,12 +119,6 @@ static const char *TAG = "muse_chat_session";
 #define DICT_RATE 24000
 #define DICT_CHUNK_BYTES 8192              /* ~170 ms at 24 kHz */
 #define SCRATCH (64 * 1024)                /* inbound frames reassemble up to this */
-/* Declared as max_body_chunk on the upgrade: a server frame's BodyChunk data
- * stays under this, so the frame fits rx, tf and sr (each SCRATCH). */
-static constexpr size_t MAX_BODY_CHUNK = ClientSession::MaxInboundBodyChunk(SCRATCH);
-static_assert(MAX_BODY_CHUNK >= ClientSession::kMinDeclaredBodyChunk &&
-                  MAX_BODY_CHUNK + ClientSession::kInboundBodyChunkFraming + Transport::kTagSize <= SCRATCH,
-              "a frame at max_body_chunk must fit the receive buffers");
 #define NDJSON_LINE_MAX (16 * 1024)               /* one NDJSON line / the chat ack */
 #define SUB_LINE_MAX (256 * 1024)          /* an event line grows its buffer up to this */
 #define CHAT_PART (16 * 1024)              /* one body chunk of a long typed message */
@@ -685,6 +679,13 @@ static void query_escape(const char *in, char *out, size_t cap)
     }
     out[o] = '\0';
 }
+
+/* Declared as max_body_chunk on the upgrade: a server frame's BodyChunk data
+ * stays under this, so the frame fits rx, tf and sr (each SCRATCH). */
+static constexpr size_t MAX_BODY_CHUNK = ClientSession::MaxInboundBodyChunk(SCRATCH);
+static_assert(MAX_BODY_CHUNK >= ClientSession::kMinDeclaredBodyChunk &&
+                  MAX_BODY_CHUNK + ClientSession::kInboundBodyChunkFraming + Transport::kTagSize <= SCRATCH,
+              "a frame at max_body_chunk must fit the receive buffers");
 
 /* Returns the HTTP status of the upgrade (101 on success), or 0. */
 static int ws_upgrade(esp_tls_t *tls, const char *vm_id, const char *token)
