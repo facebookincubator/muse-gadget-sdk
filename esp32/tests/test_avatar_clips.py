@@ -185,10 +185,10 @@ static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_
 #include "muse_vdec.h"
 int main(void) {
     const size_t n=64;
-    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n+MUSE_VDEC_HEAP_CHARGE;   /* room for it as the heap charges it */
     void *p=h264bsdMallocHot(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT|MALLOC_CAP_DMA));free(p);
-    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n-1;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n+MUSE_VDEC_HEAP_CHARGE-1;
     p=h264bsdMallocHot(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
     p=h264bsdMalloc(n);assert(p);

@@ -1227,9 +1227,12 @@ the design, the Wi-Fi protocol and the numbers.
   reserve where it's allocated: muse_vdec.c is tinyh264's allocator
   (`TINYH264_CUSTOM_ALLOC`), and a stream's H.264 decoders
   (`muse_vdec_open_reserve`) never take a block that would leave less than
-  512 KB of PSRAM free, the heap's own charge for it included (one block at
-  a time across the two bands' tasks; a small block PSRAM can't give above
-  the reserve goes to main SRAM while its own 32 KB floor stays free): the decoder itself, the parameter
+  512 KB of PSRAM free as the heap stands when it's taken, the heap's own
+  charge for it included (one block past a floor at a time across the
+  decoders' tasks; another allocator taking memory at that same moment isn't
+  ordered against it, and a block that then leaves less is given back; a
+  small block PSRAM can't give above the reserve goes to main SRAM while its
+  own 32 KB floor stays free, checked the same way): the decoder itself, the parameter
   sets it stores (tinyh264 keeps up to 32 sequence and 256 picture sets),
   each parse beside the set it replaces, the copy of a keyframe's sets kept
   beside the old one, the copy that puts them back after damage, and the

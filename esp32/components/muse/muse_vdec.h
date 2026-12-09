@@ -92,12 +92,18 @@ typedef void (*muse_vdec_progress_t)(void *ctx, const muse_pic_t *pic, int rows)
 muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h);
 /* The same, for a stream whose H.264 decoder never takes PSRAM's last reserve bytes: each of its blocks (the
  * decoder itself, pictures, parameter sets, their parses and kept copies, its maps of unchanged macroblocks) that
- * would leave less free isn't allocated, and the decode that wanted it fails for memory (muse_vdec_no_memory), or
- * goes on without it (a kept copy, a map). 0: no limit (muse_vdec_open). VP8: no limit (libvpx's memory). */
+ * would leave less free, as the heap stands when it's taken, isn't allocated (a small one goes to main SRAM while
+ * its floor stays free), and the decode that wanted it fails for memory (muse_vdec_no_memory), or goes on without
+ * it (a kept copy, a map). Another allocator taking memory at that same moment isn't ordered against it: a block
+ * that then leaves less is given back. 0: no limit (muse_vdec_open). VP8: no limit (libvpx's memory). */
 muse_vdec_t *muse_vdec_open_reserve(uint8_t codec, int max_w, int max_h, size_t reserve);
 /* Main SRAM the decoder's blocks keep free when one goes there instead of PSRAM (muse_vdec.c, tinyh264's
  * allocator); LVGL's fallback keeps the same (muse_lv_mem.c). */
 #define MUSE_VDEC_HOT_FLOOR (32 * 1024)
+/* The most a heap keeps beside a block (its header, alignment; ESP-IDF's takes up to 16 bytes): a block past a
+ * floor (the reserve, MUSE_VDEC_HOT_FLOOR) is taken only with this much more room than its size, so the heap's
+ * charge for it doesn't reach into the floor either. */
+#define MUSE_VDEC_HEAP_CHARGE 32
 /* True if the access unit may make the decoder reallocate its pictures (an
  * H.264 parameter set or IDR slice, with or without a start code before it,
  * or anything while it has no parameter sets active; a VP8 keyframe):

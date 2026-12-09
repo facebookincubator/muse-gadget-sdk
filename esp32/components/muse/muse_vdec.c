@@ -103,33 +103,33 @@ size_t muse_vdec_heap_free_bytes(void);
 #define HEAP_RELEASE(p) muse_vdec_heap_free(p)
 #endif
 
-/* One block within a reserve at a time: the two bands' decoders, on two
- * tasks, each see what the other took. */
-static pthread_mutex_t s_reserve_lock = PTHREAD_MUTEX_INITIALIZER;
+/* One block past a floor at a time across the decoders (the two bands' on
+ * two tasks, an avatar's on another): each sees what the others took. Other
+ * allocators can take memory at the same moment; a block that then leaves
+ * less than its floor is given back. */
+static pthread_mutex_t s_floor_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* The most a heap keeps beside a block (its header, alignment; ESP-IDF's
- * takes up to 16 bytes): a block is taken only with that much more than its
- * size above the reserve, so the heap's charge never reaches into it. */
-#define HEAP_CHARGE 32
+/* Room for a block of n bytes past a floor, the heap's charge for it
+ * (MUSE_VDEC_HEAP_CHARGE) included. */
+static bool room(size_t free_now, size_t floor, size_t n)
+{
+    return free_now >= floor && free_now - floor >= n && free_now - floor - n >= MUSE_VDEC_HEAP_CHARGE;
+}
 
-/* A block from PSRAM that leaves t_reserve free, the heap's own charge for it
- * included (checked again once taken: a heap that charged more gets it
- * back). */
+/* A block from PSRAM that leaves t_reserve free. */
 static void *big_block(size_t n)
 {
     size_t reserve = t_reserve;
     if (!reserve) {
         return HEAP_BIG(n);
     }
-    pthread_mutex_lock(&s_reserve_lock);
-    size_t free_now = HEAP_BIG_FREE();
-    void *p = free_now >= reserve && free_now - reserve >= n && free_now - reserve - n >= HEAP_CHARGE ? HEAP_BIG(n)
-                                                                                                      : NULL;
+    pthread_mutex_lock(&s_floor_lock);
+    void *p = room(HEAP_BIG_FREE(), reserve, n) ? HEAP_BIG(n) : NULL;
     if (p && HEAP_BIG_FREE() < reserve) {
         HEAP_RELEASE(p);
         p = NULL;
     }
-    pthread_mutex_unlock(&s_reserve_lock);
+    pthread_mutex_unlock(&s_floor_lock);
     return p;
 }
 
@@ -145,20 +145,27 @@ static void *big_block(size_t n)
  * parked there eats the room the hot blocks are careful to keep, and a
  * picture-sized one was never going to fit anyway. Each memory keeps its own
  * floor. */
-static bool sram_room(size_t n)
-{
-    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) >= n + MUSE_VDEC_HOT_FLOOR;
-}
+#define SRAM_FREE() heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)
 
+/* A block from main SRAM that leaves MUSE_VDEC_HOT_FLOOR free. */
 static void *sram_block(size_t n)
 {
-    return heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
+    pthread_mutex_lock(&s_floor_lock);
+    void *p = room(SRAM_FREE(), MUSE_VDEC_HOT_FLOOR, n)
+                  ? heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA)
+                  : NULL;
+    if (p && SRAM_FREE() < MUSE_VDEC_HOT_FLOOR) {
+        free(p);
+        p = NULL;
+    }
+    pthread_mutex_unlock(&s_floor_lock);
+    return p;
 }
 
 void *tinyh264_alloc(size_t n)
 {
     void *p = big_block(n);
-    return p || !sram_room(n) ? p : sram_block(n);
+    return p ? p : sram_block(n);
 }
 
 /* The two small blocks used for every macroblock (the macroblock layer and
@@ -168,7 +175,7 @@ void *tinyh264_alloc(size_t n)
  * allocation), else PSRAM; never LP RAM. */
 void *tinyh264_alloc_hot(size_t n)
 {
-    void *p = sram_room(n) ? sram_block(n) : NULL;
+    void *p = sram_block(n);
     return p ? p : big_block(n);
 }
 #else
