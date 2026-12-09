@@ -65,11 +65,16 @@ static wifi_known_auth_t g_was = WIFI_KNOWN_AUTH_UNKNOWN;   /* the kind it's sav
 static bool g_lookup_fails;   /* the saved networks can't be read to tell */
 static wifi_known_auth_t g_saved = (wifi_known_auth_t)-1;
 static char g_saved_pass[65];
-/* As wifi_mgr.c sums a network's access points up: a password over OWE over open. */
-static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) {
+/* As wifi_mgr.c answers for a join with a password or without one: with one,
+ * WPA3 alone where that's all that asks for one; without, OWE where any access
+ * point speaks it, else open; where nothing heard takes such a join, the
+ * other kind's answer. */
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password) {
     (void)ssid;
-    return g_heard_wpa3 ? WIFI_KNOWN_AUTH_SAE : g_heard_owe ? WIFI_KNOWN_AUTH_OWE
-           : g_heard_open ? WIFI_KNOWN_AUTH_OPEN : WIFI_KNOWN_AUTH_UNKNOWN;
+    if (with_password && g_heard_wpa3) return WIFI_KNOWN_AUTH_SAE;
+    if (g_heard_owe) return WIFI_KNOWN_AUTH_OWE;
+    if (g_heard_open) return WIFI_KNOWN_AUTH_OPEN;
+    return g_heard_wpa3 ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_UNKNOWN;
 }
 static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid;
@@ -128,6 +133,9 @@ int main(void) {
     // Listed as speaking WPA3 alone: WPA3.
     g_heard_wpa3 = true;
     EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_SAE, "listed WPA3 alone: WPA3");
+    // WPA3 alone and OWE under one name: each answer for its own join.
+    EXPECT(typed("", false, true) == WIFI_KNOWN_AUTH_OWE, "WPA3 and OWE, no password: OWE");
+    EXPECT(typed("secret", false, true) == WIFI_KNOWN_AUTH_SAE, "WPA3 and OWE, a password: WPA3");
     g_heard_wpa3 = false;
     EXPECT(typed(NULL, false, true) == WIFI_KNOWN_AUTH_OWE && !g_saved_pass[0], "no password at all");
     // The person's change ends a Wi-Fi trial, so a revert never undoes it.

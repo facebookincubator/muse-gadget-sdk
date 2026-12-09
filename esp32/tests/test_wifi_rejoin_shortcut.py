@@ -72,7 +72,7 @@ static wifi_known_auth_t s_listed = WIFI_KNOWN_AUTH_UNKNOWN;
 static int s_named_any;   /* scans that named a network, on one channel or all */
 static bool s_required, s_require_fails, s_lookalike;   /* held to WPA3 (or not); a visible lookalike of a hidden home */
 static bool wifi_mgr_connected_wpa3_only(void) { return s_wpa3_only; }
-static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) { (void)ssid; return s_listed; }
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password) { (void)ssid; (void)with_password; return s_listed; }
 static bool wifi_mgr_require_wpa3(void) { s_required = !s_require_fails; return !s_require_fails; }
 static bool s_ap_hidden;
 /* The AP joined broadcasts its name unless it's the hidden one. */

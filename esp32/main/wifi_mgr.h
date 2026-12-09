@@ -110,8 +110,9 @@ bool wifi_mgr_joining(char *ssid, size_t cap);
 // SSIDs written (≤ max_entries) — per-BSSID records are collapsed to one entry
 // per SSID (best RSSI), hidden/blank SSIDs dropped, ordered by RSSI desc.
 // channel 0 scans every channel. A target_ssid probes for that network alone,
-// which also finds it if it hides its name. Returns -1 if no scan ran (another
-// scan or a connect had the radio).
+// which also finds it if it hides its name. Returns -1 if there's no scan to
+// go by: none ran (another scan or a connect had the radio, no memory), or
+// reading its records failed partway (nothing from it is used).
 int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
                   const char *target_ssid);
 // wifi_mgr_scan(), keeping the networks named in keep (n_keep of them: the
@@ -144,9 +145,12 @@ bool wifi_mgr_cached_scan_has(const char *ssid);
 // neither heard it. Scans: takes seconds.
 wifi_known_auth_t wifi_mgr_network_auth(const char *ssid);
 
-// The kind the device's scans since boot (the pickers' and joins' own) heard
-// ssid as, summed up as wifi_mgr_network_auth() does and never lowered, with
-// the cached scan list's word merged in (whichever asks more of a join; OWE
-// where one says OWE and the other a password); no scan of its own: unknown
-// if neither has it.
-wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid);
+// The kind a join of ssid takes by what the device's scans since boot (the
+// pickers' and joins' own) heard of it, every kind of access point any heard,
+// with the cached scan list's word added; no scan of its own. With a
+// password: WPA3 alone (SAE) only where every access point heard asking for
+// one speaks WPA3 alone, and every scan held all of its records; else WPA2
+// or better. Without one: OWE where an OWE access point was heard, else
+// open. Where nothing heard takes such a join, the other kind's answer;
+// unknown if nothing was heard.
+wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password);

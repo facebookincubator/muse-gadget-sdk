@@ -123,6 +123,15 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_a_read_that_fails_partway_is_no_scan(self) -> None:
         self.run_case("short_read")
 
+    def test_a_failed_read_leaves_what_the_last_scan_knew(self) -> None:
+        self.run_case("short_read_keeps")
+
+    def test_records_a_scan_did_not_hold_are_no_word_of_wpa3_alone(self) -> None:
+        self.run_case("partial")
+
+    def test_a_saved_network_with_many_access_points_keeps_its_strongest(self) -> None:
+        self.run_case("kept_full")
+
     def test_a_full_cache_makes_room_for_every_saved_network(self) -> None:
         self.run_case("cache_keeps_saved")
 

@@ -655,7 +655,7 @@ static int find_saved_network(const wifi_known_list_t *list, const char *ssid) {
 // with both kinds, or no word of it), it stays as it was.
 static wifi_known_auth_t joined_kind(const char *ssid, wifi_known_auth_t kind) {
     if (kind != WIFI_KNOWN_AUTH_PSK || !wifi_mgr_connected_wpa3_only()) return kind;
-    if (wifi_mgr_heard_network_auth(ssid) != WIFI_KNOWN_AUTH_SAE) return kind;
+    if (wifi_mgr_heard_network_auth(ssid, true) != WIFI_KNOWN_AUTH_SAE) return kind;
     return wifi_mgr_require_wpa3() ? WIFI_KNOWN_AUTH_SAE : kind;
 }
 
@@ -2720,7 +2720,7 @@ static void on_provision(const char *ssid, const char *password,
         goto done;
     }
     wifi_known_auth_t kind = auth != WIFI_KNOWN_AUTH_UNKNOWN ? auth
-                             : *password ? (saved == WIFI_KNOWN_AUTH_SAE || wifi_mgr_heard_network_auth(ssid) == WIFI_KNOWN_AUTH_SAE
+                             : *password ? (saved == WIFI_KNOWN_AUTH_SAE || wifi_mgr_heard_network_auth(ssid, true) == WIFI_KNOWN_AUTH_SAE
                                                 ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
                              : saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE || saved == WIFI_KNOWN_AUTH_OWE ? saved
                              : wifi_mgr_network_auth(ssid);
@@ -4885,7 +4885,7 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
         ESP_LOGW(TAG, "the saved Wi-Fi networks can't be read: not saving another");
         return;
     }
-    wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid);
+    wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid, pass[0] != '\0');
     wifi_known_auth_t kind = pass[0] ? (saved == WIFI_KNOWN_AUTH_SAE || heard == WIFI_KNOWN_AUTH_SAE
                                             ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
                              : saved == WIFI_KNOWN_AUTH_OWE || heard == WIFI_KNOWN_AUTH_OWE ? WIFI_KNOWN_AUTH_OWE
