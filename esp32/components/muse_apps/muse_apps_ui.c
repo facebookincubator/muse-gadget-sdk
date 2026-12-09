@@ -716,6 +716,15 @@ uint32_t *muse_apps_ui_text_held(lv_obj_t *obj)
     return s ? &s->text : NULL;
 }
 
+void muse_apps_ui_each_text_area(void (*fn)(lv_obj_t *textarea, uint32_t *held))
+{
+    for (int i = 1; s_ui && i < MAX_OBJECTS; i++) {
+        if (s_ui->slots[i].obj && lv_obj_has_class(s_ui->slots[i].obj, &lv_textarea_class)) {
+            fn(s_ui->slots[i].obj, &s_ui->slots[i].text);
+        }
+    }
+}
+
 /* The root stays where the view put it, whole and shown, takes the touches
  * on it (enabled: LVGL sends a disabled object no presses) and keeps its
  * events from the gadget's screen: the object properties it refuses at v. */

@@ -519,7 +519,7 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
         c.copies = a[2].u == LV_ROLLER_MODE_INFINITE ? muse_apps_text_roller_pages(o, text) : 1;
     }
     if (adds && text && lv_obj_has_class(o, &lv_textarea_class)) {
-        c.n = muse_apps_text_takes(o, text, &c.chars, false);   /* what LVGL takes of it (0: none) */
+        c.n = muse_apps_text_takes(o, text, &c.chars, &c.last, false);   /* what LVGL takes of it (0: none) */
     } else if (f->fn == (void *)lv_textarea_set_text && text) {
         muse_apps_text_area_set(o, text, &c);
     }
@@ -548,9 +548,14 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
  * property's removal that leaves it so: fine. */
 static bool root_look_kept(const muse_lvgl_fn_t *f, const muse_lvgl_shape_t *sh, const uint64_t *raw, unsigned base)
 {
-    if (f->fn == (void *)lv_obj_remove_local_style_prop) {   /* what's left is LVGL's default, for a part or itself */
+    if (f->fn == (void *)lv_obj_remove_local_style_prop) {
+        /* What's left: a part's own look; for a state (pressed, say), the
+         * screen's default-state value, which stays as the gadget shows it;
+         * for the default state, LVGL's default, which may not (a clear
+         * background). */
         lv_style_prop_t p = (lv_style_prop_t)raw[base + 1];
-        return lv_obj_style_get_selector_part((lv_style_selector_t)raw[base + 2]) != LV_PART_MAIN ||
+        lv_style_selector_t sel = (lv_style_selector_t)raw[base + 2];
+        return lv_obj_style_get_selector_part(sel) != LV_PART_MAIN || lv_obj_style_get_selector_state(sel) ||
                muse_apps_root_keeps(p, lv_style_prop_get_default(p), false);
     }
     const char *n = f->name;

@@ -283,11 +283,14 @@ static bool accepted(const lv_textarea_t *ta, const char *p, size_t n)
  * one-line text area and taking each other only while there's room and if
  * accepted (lv_textarea.c's add_char and char_is_accepted, which LVGL checks
  * after it asks); otherwise all of it. */
-size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, bool replaces)
+size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, size_t *last, bool replaces)
 {
     const lv_textarea_t *ta = (const lv_textarea_t *)o;
     size_t len = strlen(add), took = 0;
     *chars = 0;
+    if (last) {
+        *last = 0;   /* none: LVGL inserts the text whole */
+    }
     if (!ta->max_length && !ta->accepted_chars) {
         *chars = muse_apps_text_chars(add);
         return len;
@@ -302,6 +305,9 @@ size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, bool re
             took += step;
             (*chars)++;
             have++;
+            if (last) {
+                *last = step;
+            }
         }
         k += step;
     }
@@ -310,7 +316,7 @@ size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, bool re
 
 void muse_apps_text_area_set(lv_obj_t *o, const char *text, muse_apps_text_call_t *c)
 {
-    size_t n = muse_apps_text_takes(o, text, &c->chars, true);
+    size_t n = muse_apps_text_takes(o, text, &c->chars, NULL, true);
     /* In password mode LVGL keeps a copy of all of it as well (lv_textarea_set_text's pwd_tmp). */
     c->n = (((const lv_textarea_t *)o)->pwd_mode ? strlen(text) : n) + 1;
 }
@@ -381,24 +387,57 @@ static size_t text_most(lv_obj_t *o, size_t held, const muse_apps_text_call_t *c
         }
         if (ta->pwd_mode && password_text) {   /* LVGL keeps all it's given, and shows what fits */
             size_t chars = ta->max_length ? LV_MIN(c->chars, ta->max_length) : c->chars;
-            return c->adds ? held + c->n + LV_MAX(c->n, chars * bullet) : held + c->n + chars * bullet + 1;
+            if (!c->adds) {
+                return held + c->n + chars * bullet + 1;
+            }
+            /* What's added shows as itself until LVGL hides it: all of it when
+             * LVGL inserts it whole; when it adds a character at a time, each
+             * masks those before it, so a bullet each and the last one as it is. */
+            size_t shown = c->last && chars ? (chars - 1) * bullet + c->last : c->n;
+            return held + c->n + LV_MAX(shown, chars * bullet);
         }
         return held + c->n;
     }
     if (lv_obj_has_class(o, &lv_roller_class)) {
         return held + (c->copies ? c->copies : ROLLER_PAGES) * c->n;
     }
-    if (c->adds && lv_obj_has_class(o, &lv_dropdown_class) && ((const lv_dropdown_t *)o)->static_options) {
-        return held + c->n + str_held(lv_dropdown_get_options(o));   /* LVGL copies its own options to add one */
+    if (c->adds && lv_obj_has_class(o, &lv_dropdown_class)) {
+        /* LVGL copies its own options to add one to them; with none (cleared:
+         * NULL) it sets the new one alone. */
+        const lv_dropdown_t *d = (const lv_dropdown_t *)o;
+        return held + c->n + (d->static_options && d->option_cnt ? str_held(d->options) : 0);
     }
     return held + c->n;
+}
+
+/* The object an app's call is changing, between begin and end: what LVGL
+ * inserts into it meanwhile is the call's, and charged with it. */
+static lv_obj_t *s_calling;
+static uint32_t *s_charging;   /* the charge charge_to is raising */
+
+/* A text area that holds less than its charge gives the rest back: a
+ * password's characters LVGL masked after their show time, outside any call
+ * or event (LVGL's own animation). */
+static void refund(lv_obj_t *ta, uint32_t *held)
+{
+    size_t now = text_held(ta);
+    if (held != s_charging && ta != s_calling && now < *held) {
+        muse_apps_uncharge(*held - now);
+        *held = (uint32_t)now;
+    }
 }
 
 static bool charge_to(uint32_t *held, size_t to)
 {
     if (to > *held) {
+        /* Past the budget: first what text areas have stopped holding since. */
         if (!muse_apps_charge(to - *held)) {
-            return false;
+            s_charging = held;
+            muse_apps_ui_each_text_area(refund);
+            s_charging = NULL;
+            if (!muse_apps_charge(to - *held)) {
+                return false;
+            }
         }
     } else {
         muse_apps_uncharge(*held - to);
@@ -435,10 +474,6 @@ void muse_apps_text_fit(lv_obj_t *o)
 {
     fit(o, 0);
 }
-
-/* The object an app's call is changing, between begin and end: what LVGL
- * inserts into it meanwhile is the call's, and charged with it. */
-static lv_obj_t *s_calling;
 
 static bool begin(muse_apps_text_t *t, lv_obj_t *o, uint32_t *held, const muse_apps_text_call_t *c);
 
@@ -540,7 +575,7 @@ bool muse_apps_text_insert(lv_obj_t *ta, uint32_t *held, const char *add)
     }
     /* The text grows by what LVGL takes of it (sizing it to the text as it inserts). */
     muse_apps_text_call_t c = {.adds = true};
-    c.n = muse_apps_text_takes(ta, add, &c.chars, false);
+    c.n = muse_apps_text_takes(ta, add, &c.chars, &c.last, false);
     size_t to = text_most(ta, text_held(ta), &c, true);
     return !c.n || to <= *held || charge_to(held, to);   /* only ever more: muse_apps_text_settle follows after */
 }

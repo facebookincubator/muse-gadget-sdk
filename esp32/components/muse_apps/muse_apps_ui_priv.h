@@ -77,6 +77,8 @@ int32_t muse_apps_ui_image_symbol(int32_t obj, const char *symbol);
 /* Where a live object's text charge is kept (muse_apps_text.c), or NULL for
  * an object the app didn't make. */
 uint32_t *muse_apps_ui_text_held(lv_obj_t *obj);
+/* Each live text area the app made, with its text charge. */
+void muse_apps_ui_each_text_area(void (*fn)(lv_obj_t *textarea, uint32_t *held));
 /* Whether a roller can lay out infinite pages: LVGL divides by an option's
  * height, the font's line plus the letter space. */
 bool muse_apps_ui_roller_can_loop(lv_obj_t *roller);
@@ -146,6 +148,7 @@ static inline bool muse_apps_root_style_keeps(const lv_style_t *st, bool own)
 typedef struct {
     size_t n;                       /* bytes of text it brings, its NUL (or a new option's newline) included; 0: none */
     size_t chars;                   /* the characters in it (a password keeps a bullet for each) */
+    size_t last;                    /* a text area's add one character at a time: the last one's bytes (0: whole) */
     const char *replaced;           /* the text it replaces (a setter's), as the object holds it; NULL: none */
     bool adds;                      /* it adds to the text (inserts) rather than setting a field */
     bool bullet;                    /* it replaces a text area's password bullet */
@@ -178,9 +181,11 @@ bool muse_apps_text_insert(lv_obj_t *textarea, uint32_t *held, const char *add);
  * its charge follows what it holds: what a delete frees, other text can take. */
 void muse_apps_text_settle(lv_obj_t *textarea, uint32_t *held);
 /* How much of add (bytes; *chars its characters) a text area takes, within
- * its max length and accepted characters (replaces: as its new text), and how
- * many times an infinite roller would keep options. */
-size_t muse_apps_text_takes(lv_obj_t *textarea, const char *add, size_t *chars, bool replaces);
+ * its max length and accepted characters (replaces: as its new text; *last,
+ * if given: the bytes of the last character when LVGL adds them one at a
+ * time, 0 when it inserts the text whole), and how many times an infinite
+ * roller would keep options. */
+size_t muse_apps_text_takes(lv_obj_t *textarea, const char *add, size_t *chars, size_t *last, bool replaces);
 /* A text area's new text (lv_textarea_set_text, ui_set_text's P_TEXT) as a
  * call brings it: the characters LVGL shows, within its max length and
  * accepted characters, and the bytes it keeps (all of text too in password

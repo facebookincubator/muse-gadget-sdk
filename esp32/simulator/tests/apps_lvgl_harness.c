@@ -216,6 +216,15 @@ uint32_t *muse_apps_ui_text_held(lv_obj_t *o)
     return i > 0 ? &s_text[i] : NULL;
 }
 
+void muse_apps_ui_each_text_area(void (*fn)(lv_obj_t *textarea, uint32_t *held))
+{
+    for (int i = 1; i < MAX_OBJ; i++) {
+        if (s_objs[i] && lv_obj_has_class(s_objs[i], &lv_textarea_class)) {
+            fn(s_objs[i], &s_text[i]);
+        }
+    }
+}
+
 bool muse_apps_ui_roller_can_loop(lv_obj_t *roller)
 {
     return lv_font_get_line_height(lv_obj_get_style_text_font(roller, LV_PART_MAIN)) +
@@ -981,6 +990,12 @@ int main(void)
     /* Its own property comes off it when LVGL's default leaves it so: a part's, not its background's. */
     call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, LV_PART_SCROLLBAR);
     expect_ok();
+    call("lv_obj_set_style_bg_opa", 3, ROOT, LV_OPA_COVER, LV_STATE_PRESSED);   /* opaque when pressed too */
+    call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, LV_STATE_PRESSED);   /* back to its own */
+    expect_ok();
+    lv_obj_add_state(root_o, LV_STATE_PRESSED);
+    assert(lv_obj_get_style_bg_opa(root_o, 0) == LV_OPA_COVER);
+    lv_obj_remove_state(root_o, LV_STATE_PRESSED);
     call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, 0);   /* clear by default */
     expect_trap("stays where the gadget put it");
     /* A part's size is pixels and widths aren't negative: a chart 2 px wide with more points than
@@ -2021,6 +2036,63 @@ int main(void)
         expect_ok();
         assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ol)), "\xC3\xA9"));
         call("lv_obj_delete", 1, ol);
+        assert(s_charged == base);
+
+        /* A password LVGL adds to a character at a time (its max length) masks those before each one: the
+         * last shows as itself, beside a bullet for each before it. */
+        int32_t pa = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_password_mode", 2, pa, 1);
+        call("lv_textarea_set_password_bullet", 2, pa, put_str(47200, "\xE2\x80\xA2"));
+        call("lv_textarea_set_password_show_time", 2, pa, 1000);
+        call("lv_textarea_set_max_length", 2, pa, 2);
+        call("lv_textarea_set_placeholder_text", 2, pa, put_str(47200, ""));   /* charged what it holds now */
+        s_budget = s_charged + 11;   /* "a" and the emoji kept (5), shown as a bullet and the emoji (7) */
+        call("lv_textarea_add_text", 2, pa, put_str(47200, "a\xF0\x9F\x98\x80"));
+        expect_trap("past the app's memory budget");
+        s_budget = s_charged + 12;
+        call("lv_textarea_add_text", 2, pa, put_str(47200, "a\xF0\x9F\x98\x80"));
+        expect_ok();
+        assert(s_charged <= s_budget && !strcmp(lv_textarea_get_text(muse_apps_ui_obj(pa)), "a\xF0\x9F\x98\x80"));
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pa);
+        assert(s_charged == base);
+
+        /* What LVGL frees when it masks a password's characters after their show time (its own animation,
+         * no call or event) is room again for other text. */
+        int32_t pm2 = (int32_t)call("lv_textarea_create", 1, ROOT), pl2 = (int32_t)call("lv_label_create", 1, ROOT);
+        call("lv_textarea_set_password_mode", 2, pm2, 1);
+        call("lv_textarea_set_password_bullet", 2, pm2, put_str(47200, "*"));
+        call("lv_textarea_set_password_show_time", 2, pm2, 100);
+        char accents[201];
+        for (int i = 0; i < 100; i++) {
+            memcpy(accents + 2 * i, "\xC3\xA9", 2);
+        }
+        accents[200] = '\0';
+        call("lv_textarea_add_text", 2, pm2, put_str(47200, accents));
+        expect_ok();
+        run_lvgl(200);   /* masked: 100 bytes of bullets where 200 showed */
+        assert(strspn(lv_label_get_text(lv_textarea_get_label(muse_apps_ui_obj(pm2))), "*") == 100);
+        s_budget = s_charged;
+        char fifty[51];
+        memset(fifty, 'x', 50);
+        fifty[50] = '\0';
+        call("lv_label_set_text", 2, pl2, put_str(47200, fifty));
+        expect_ok();
+        assert(s_charged <= s_budget);
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pm2);
+        call("lv_obj_delete", 1, pl2);
+        assert(s_charged == base);
+
+        /* A cleared dropdown's first option is set alone: it needs room for itself. */
+        int32_t dc = (int32_t)call("lv_dropdown_create", 1, ROOT);
+        call("lv_dropdown_clear_options", 1, dc);
+        s_budget = s_charged + 2;   /* "x" and its end */
+        call("lv_dropdown_add_option", 3, dc, put_str(47200, "x"), LV_DROPDOWN_POS_LAST);
+        expect_ok();
+        assert(!strcmp(lv_dropdown_get_options(muse_apps_ui_obj(dc)), "x") && s_charged <= s_budget);
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, dc);
         assert(s_charged == base);
 
         /* A password's new text needs room for all of it, however little shows: LVGL keeps a copy of all it's
