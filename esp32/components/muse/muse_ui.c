@@ -2143,6 +2143,9 @@ static void build_screen(void)
         lv_obj_add_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN);
         muse_home_build(face, &s_hg);
     }
+    /* Muse's status shows only in the state label (update_status): a face
+     * without it doesn't wake for an approval. */
+    muse_state_show_presence(!s_home && !(s_small && !s_tall && s_h < 200));
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     /* A live call shows in the name's place (the name's gone once a client is
      * connected); on the home, over its state line. */
@@ -3626,9 +3629,10 @@ static void update_status(muse_mode_t mode, float now)
         const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
         lv_obj_set_style_text_font(s_state_lbl, font, 0);
         static bool s_label_cut;   /* sized for a server label: one line, cut with dots */
-        if (server_text != s_label_cut && !muse_board->rim_controls) {
+        if ((server_text || s_label_cut) && !muse_board->rim_controls) {
             /* The server's label can be long: one line inside the ring (the
-             * screen's width on a compact one), cut with dots. The round
+             * screen's width on a compact one), cut with dots, as tall as
+             * this label's font, which follows its script. The round
              * StopWatch's label is cut to its safe chord already. */
             lv_label_set_long_mode(s_state_lbl, server_text ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
             lv_obj_set_size(s_state_lbl, server_text ? (s_small ? s_w : s_w * 3 / 5) : LV_SIZE_CONTENT,
