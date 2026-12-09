@@ -212,14 +212,12 @@ static portMUX_TYPE s_bssid_lock = portMUX_INITIALIZER_UNLOCKED;
 // wifi_mgr_joined_ap_broadcasts(). Under s_bssid_lock.
 static uint8_t s_named_bssids[SCAN_MAX_RECORDS][6];
 static int s_named_count;
-// What scans heard of a network: one bit per kind of access point, and
-// whether a scan held only some of its records (a very crowded place).
+// What scans heard of a network: one bit per kind of access point.
 #define HEARD_OPEN    0x01
 #define HEARD_OWE     0x02
 #define HEARD_WPA3    0x04   // WPA3 alone
 #define HEARD_WPA2    0x08   // takes WPA2 (WPA2/WPA3 too)
 #define HEARD_OTHER   0x10   // a password no join here takes (WEP, WPA alone, enterprise)
-#define HEARD_PARTIAL 0x20
 
 static uint8_t heard_bit(uint8_t authmode) {
     switch (authmode) {
@@ -967,83 +965,41 @@ static int rec_by_strength(const void *a, const void *b) {
     return ((const scan_rec_t *)b)->rssi - ((const scan_rec_t *)a)->rssi;
 }
 
-// What a scan heard of each network, from every record it read (held or
-// not, in the result or past max_entries): SCAN_MAX_RECORDS networks, the
-// kept ones first; any others go by a hash of the name (a collision only
-// takes a network for one), SCAN_UNTRACKED_MAX of them, then all others,
-// and are marked as heard only in part (HEARD_PARTIAL).
-#define SCAN_UNTRACKED_MAX 64
+// What a scan heard of each network it read a record of, held or not, listed
+// or past max_entries: every kind of access point (HEARD_*). One entry per
+// network, as many as the scan has records.
 typedef struct {
-    struct { char ssid[33]; uint8_t kinds; bool kept; } net[SCAN_MAX_RECORDS];
-    int count;
-    uint32_t untracked[SCAN_UNTRACKED_MAX];
-    int n_untracked;
-    bool all_untracked;
+    char ssid[33];
+    uint8_t kinds;
 } scan_heard_t;
 
-static uint32_t ssid_hash(const char *ssid) {
-    uint32_t h = 2166136261u;   // FNV-1a
-    for (; *ssid; ssid++) h = (h ^ (uint8_t)*ssid) * 16777619u;
-    return h;
-}
-
-static bool untracked(const scan_heard_t *h, const char *ssid) {
-    if (h->all_untracked) return true;
-    uint32_t x = ssid_hash(ssid);
-    for (int i = 0; i < h->n_untracked; i++) {
-        if (h->untracked[i] == x) return true;
-    }
-    return false;
-}
-
-static void untrack(scan_heard_t *h, const char *ssid) {
-    if (untracked(h, ssid)) return;
-    if (h->n_untracked == SCAN_UNTRACKED_MAX) h->all_untracked = true;
-    else h->untracked[h->n_untracked++] = ssid_hash(ssid);
-}
-
-static void scan_heard_add(scan_heard_t *h, const char *ssid, uint8_t bit, bool kept) {
-    int at = -1;
-    for (int i = 0; i < h->count && at < 0; i++) {
-        if (strcmp(h->net[i].ssid, ssid) == 0) at = i;
-    }
-    if (at < 0 && h->count < SCAN_MAX_RECORDS) {
-        at = h->count++;
-    } else if (at < 0) {
-        for (int i = h->count - 1; kept && i >= 0 && at < 0; i--) {   // a kept one takes another's place
-            if (!h->net[i].kept) at = i;
-        }
-        if (at < 0) {
-            untrack(h, ssid);
+static void scan_heard_add(scan_heard_t *h, int *n, const char *ssid, uint8_t bit) {
+    for (int i = 0; i < *n; i++) {
+        if (strcmp(h[i].ssid, ssid) == 0) {
+            h[i].kinds |= bit;
             return;
         }
-        untrack(h, h->net[at].ssid);
     }
-    if (strcmp(h->net[at].ssid, ssid) != 0) {
-        strlcpy(h->net[at].ssid, ssid, sizeof(h->net[at].ssid));
-        h->net[at].kinds = 0;
-        h->net[at].kept = kept;
-    }
-    h->net[at].kinds |= bit;
+    strlcpy(h[*n].ssid, ssid, sizeof(h[*n].ssid));
+    h[*n].kinds = bit;
+    (*n)++;
 }
 
-static uint8_t scan_heard_kinds(const scan_heard_t *h, const char *ssid) {
-    uint8_t kinds = untracked(h, ssid) ? HEARD_PARTIAL : 0;
-    for (int i = 0; i < h->count; i++) {
-        if (strcmp(h->net[i].ssid, ssid) == 0) return kinds | h->net[i].kinds;
+static uint8_t scan_heard_kinds(const scan_heard_t *h, int n, const char *ssid) {
+    for (int i = 0; i < n; i++) {
+        if (strcmp(h[i].ssid, ssid) == 0) return h[i].kinds;
     }
-    return kinds;
+    return 0;
 }
 
 // A network's auth mode summed up (auth_rank()) from every kind of access
-// point heard for it, its held records' sum (held) as far as it goes: a
-// password over OWE over open, and WPA3 alone only where nothing else asking
-// for one was heard and the scan heard all of it.
+// point the scan heard for it, its held records' sum (held) as far as it
+// goes: a password over OWE over open, and WPA3 alone only where nothing else
+// asking for one was heard.
 static uint8_t summed_auth(uint8_t held, uint8_t kinds) {
-    bool wpa3 = kinds & HEARD_WPA3, others = kinds & (HEARD_WPA2 | HEARD_OTHER);
     if (auth_rank(held) > 2) return held;
-    if (others) return wpa3 ? WIFI_AUTH_WPA2_WPA3_PSK : WIFI_AUTH_WPA2_PSK;
-    if (wpa3) return (kinds & HEARD_PARTIAL) ? WIFI_AUTH_WPA2_WPA3_PSK : WIFI_AUTH_WPA3_PSK;
+    if (kinds & (HEARD_WPA2 | HEARD_OTHER)) return (kinds & HEARD_WPA3) ? WIFI_AUTH_WPA2_WPA3_PSK : WIFI_AUTH_WPA2_PSK;
+    if (kinds & HEARD_WPA3) return WIFI_AUTH_WPA3_PSK;
     return held == WIFI_AUTH_OPEN && (kinds & HEARD_OWE) ? WIFI_AUTH_OWE : held;
 }
 
@@ -1136,15 +1092,16 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
     // in no particular order). What each says of its network goes into heard,
     // whether the record is held or not. Records are held SCAN_READ_MAX in
     // all: each kept network's (the caller's saved ones) first, at least one
-    // of each however weak, then the strongest; then strongest first, as one
-    // sorted batch read would give them, so what follows never depends on the
-    // order they came in. A read that fails partway is no scan to go by:
-    // nothing from it is used.
+    // of each however weak (its strongest), then the strongest others; then
+    // strongest first, as one sorted batch read would give them, so what
+    // follows never depends on the order they came in. A read that fails
+    // partway is no scan to go by: nothing from it is used.
     int cap = total < SCAN_READ_MAX ? total : SCAN_READ_MAX;
     int slot_cap = max_entries < total ? max_entries : total;
     scan_rec_t *recs = calloc((size_t)cap, sizeof(*recs));
     scan_slot_t *slots = calloc((size_t)slot_cap, sizeof(*slots));
-    scan_heard_t *heard = calloc(1, sizeof(*heard));
+    scan_heard_t *heard = calloc((size_t)total, sizeof(*heard));
+    int n_heard = 0;
     int *held_of = n_keep > 0 ? calloc((size_t)n_keep, sizeof(int)) : NULL;
     if (!recs || !slots || !heard || (n_keep > 0 && !held_of)) {
         free(recs);
@@ -1157,33 +1114,36 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
     }
     int held = 0, records = 0;
     wifi_ap_record_t rec;
-    while (esp_wifi_scan_get_ap_record(&rec) == ESP_OK) {
+    while (records < total && esp_wifi_scan_get_ap_record(&rec) == ESP_OK) {
         records++;
         rec.ssid[sizeof(rec.ssid) - 1] = '\0';
         const char *ssid = (const char *)rec.ssid;
         if (ssid[0] == '\0') continue;   // hidden: no name to go by
         int kept = kept_index(ssid, keep, n_keep);
-        scan_heard_add(heard, ssid, heard_bit((uint8_t)rec.authmode), kept >= 0);
+        scan_heard_add(heard, &n_heard, ssid, heard_bit((uint8_t)rec.authmode));
         int at = held < cap ? held++ : -1;
         if (at < 0) {
-            // Full: the weakest other goes, for a stronger or a kept one; with
-            // none but kept ones, the weakest of a kept network with more than
-            // one, for a stronger kept one or a kept network's first.
-            int weakest = -1;
+            // Full: the weakest other goes, for a stronger or a kept one. With
+            // none but kept ones, a kept one's record takes the place of the
+            // weakest of its own network's or of one with more than one held:
+            // a network's first whatever its strength, else a stronger one.
+            int other = -1, mine = -1;
             for (int j = 0; j < cap; j++) {
-                bool k = recs[j].kept >= 0;
-                if (k && held_of[recs[j].kept] < 2) continue;
-                if (weakest < 0 || (!k && recs[weakest].kept >= 0)
-                    || (k == (recs[weakest].kept >= 0) && recs[j].rssi < recs[weakest].rssi)) {
-                    weakest = j;
+                int k = recs[j].kept;
+                if (k < 0) {
+                    if (other < 0 || recs[j].rssi < recs[other].rssi) other = j;
+                } else if ((k == kept || held_of[k] > 1) && (mine < 0 || recs[j].rssi < recs[mine].rssi)) {
+                    mine = j;
                 }
             }
-            bool wins = weakest >= 0
-                        && (recs[weakest].kept < 0 ? kept >= 0 || rec.rssi > recs[weakest].rssi
-                                                   : kept >= 0 && (held_of[kept] == 0 || rec.rssi > recs[weakest].rssi));
-            if (!wins) continue;
-            if (recs[weakest].kept >= 0) held_of[recs[weakest].kept]--;
-            at = weakest;
+            if (other >= 0 && (kept >= 0 || rec.rssi > recs[other].rssi)) {
+                at = other;
+            } else if (other < 0 && kept >= 0 && mine >= 0 && (held_of[kept] == 0 || rec.rssi > recs[mine].rssi)) {
+                at = mine;
+                held_of[recs[mine].kept]--;
+            } else {
+                continue;
+            }
         }
         strlcpy(recs[at].ssid, ssid, sizeof(recs[at].ssid));
         memcpy(recs[at].bssid, rec.bssid, sizeof(recs[at].bssid));
@@ -1261,7 +1221,7 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
     }
     free(recs);
     for (int i = 0; i < n; i++) {
-        slots[i].e.auth_mode = summed_auth(slots[i].e.auth_mode, scan_heard_kinds(heard, slots[i].e.ssid));
+        slots[i].e.auth_mode = summed_auth(slots[i].e.auth_mode, scan_heard_kinds(heard, n_heard, slots[i].e.ssid));
     }
 
     // Strongest first, as the pickers show them; into the BSSID cache the
@@ -1287,14 +1247,17 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
     for (int i = 0; i < n; i++) out[i] = slots[i].e;
     free(slots);
 
-    // What it heard, into what scans have heard: every network it tracked,
-    // and those it didn't marked as heard only in part.
-    portENTER_CRITICAL(&s_bssid_lock);
-    for (int i = 0; i < s_heard_count && (heard->n_untracked || heard->all_untracked); i++) {
-        if (untracked(heard, s_heard[i].ssid)) s_heard[i].kinds |= HEARD_PARTIAL;
+    // What it heard, into what scans have heard: every network, the listed
+    // ones and then the kept ones last, as what scans heard keeps those most
+    // recently heard.
+    for (int pass = 0; pass < 3; pass++) {
+        for (int i = 0; i < n_heard; i++) {
+            bool listed = false;
+            for (int j = 0; j < n && !listed; j++) listed = strcmp(out[j].ssid, heard[i].ssid) == 0;
+            int last = kept_index(heard[i].ssid, keep, n_keep) >= 0 ? 2 : listed ? 1 : 0;
+            if (last == pass) note_heard(heard[i].ssid, heard[i].kinds);
+        }
     }
-    portEXIT_CRITICAL(&s_bssid_lock);
-    for (int i = 0; i < heard->count; i++) note_heard(heard->net[i].ssid, heard->net[i].kinds);
     free(heard);
     xSemaphoreGive(s_scan_mutex);
 
@@ -1410,7 +1373,7 @@ wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_passwo
     }
     if (kinds & HEARD_WPA2) return WIFI_KNOWN_AUTH_PSK;
     if (kinds & HEARD_OTHER) return WIFI_KNOWN_AUTH_UNSUPPORTED;
-    return kinds & HEARD_PARTIAL ? WIFI_KNOWN_AUTH_PSK : WIFI_KNOWN_AUTH_SAE;
+    return WIFI_KNOWN_AUTH_SAE;
 }
 
 int wifi_mgr_get_cached_scan(wifi_scan_entry_t *out, int max_entries) {

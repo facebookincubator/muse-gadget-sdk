@@ -129,14 +129,14 @@ typedef struct {
     bool present;
 } fake_ap_t;
 
-static fake_ap_t s_aps[160];
+static fake_ap_t s_aps[200];
 static int s_nap;
 static wifi_config_t s_cfg;
 static int s_joined = -1;   // the AP associated with
 static int s_connect_calls;
 static wifi_config_t s_first_cfg;   // the config of the first association attempt
 static int s_attempts;
-static wifi_ap_record_t s_scan[160];
+static wifi_ap_record_t s_scan[200];
 static int s_nscan;
 static int s_order;            // esp_wifi_scan_get_ap_record()'s order
 static int s_fail_after = -1;  // and a read that fails partway
@@ -154,6 +154,16 @@ static int add_ap(const char *ssid, uint8_t last, int8_t rssi, wifi_auth_mode_t 
     a->password = pw;
     a->present = true;
     return s_nap++;
+}
+
+// 45-ish networks of a WPA2 AP each, at -40..-84 dBm, for a scan to meet
+// before the ones a case is about.
+static void add_early(int count) {
+    static char names[64][16];
+    for (int k = 0; k < count && k < 64; k++) {
+        snprintf(names[k], sizeof(names[k]), "early-%d", k);
+        add_ap(names[k], (uint8_t)(160 + k % 90), (int8_t)(-40 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+    }
 }
 
 // How strong an auth mode is, for the threshold (ESP-IDF: a mixed mode
@@ -613,6 +623,7 @@ int main(int argc, char **argv) {
         }
         printf("PASS deep\n");
     } else if (!strcmp(which, "partial")) {
+        add_early(45);
         // A scan that held only some of a network's records (a very crowded
         // place, no keep list: the boot scan's, a picker's) is no word that it
         // speaks WPA3 alone: its WPA2 radio, 129th strongest, went unheld.
@@ -646,8 +657,11 @@ int main(int argc, char **argv) {
         CHECK(join("corp", "longpassword") && on(best));
         printf("PASS kept_full\n");
     } else if (!strcmp(which, "unheld_owe")) {
+        // 45 networks heard before the rest (as added), weaker than all but the
+        // last of them: past the first 40 networks a scan meets.
+        add_early(45);
         // What a record says counts whether the scan holds it or not: an open
-        // AP strongest and the same network's OWE AP 129th, a join without a
+        // AP strongest and the same network's OWE AP weakest, a join without a
         // password is OWE, never open.
         add_ap("guest", 8, -21, WIFI_AUTH_OPEN, NULL);
         static char names[127][16];
@@ -676,7 +690,9 @@ int main(int argc, char **argv) {
             snprintf(names[k], sizeof(names[k]), "near-%d", k);
             add_ap(names[k], (uint8_t)(16 + k), (int8_t)(-30 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
         }
+        add_early(45);
         add_ap("office", 9, -80, WIFI_AUTH_WPA2_PSK, "longpassword");
+        s_order = 2;
         wifi_scan_entry_t seen[16];
         CHECK(wifi_mgr_scan(seen, 16, 0, NULL) == 16);
         s_nap = 0;
@@ -687,10 +703,10 @@ int main(int argc, char **argv) {
     } else if (!strcmp(which, "kept_each")) {
         // Every saved network keeps a record however many the others have:
         // Backup's only AP, weak, stays when a stronger Corp AP comes after
-        // 127 of Corp's.
+        // 127 of Corp's; and a stronger Backup AP later takes its place.
         add_ap("backup", 8, -95, WIFI_AUTH_WPA2_PSK, "longpassword");
         for (int k = 0; k < 127; k++) {
-            add_ap("corp", (uint8_t)(16 + k), (int8_t)(-60 - k / 4), WIFI_AUTH_WPA2_PSK, "longpassword");
+            add_ap("corp", (uint8_t)(16 + k), (int8_t)(-40 - k / 8), WIFI_AUTH_WPA2_PSK, "longpassword");   // all stronger than -70
         }
         add_ap("corp", 9, -20, WIFI_AUTH_WPA2_PSK, "longpassword");
         const char *keep[] = { "corp", "backup" };
@@ -700,10 +716,20 @@ int main(int argc, char **argv) {
             CHECK(wifi_mgr_scan_keeping(seen, 40, 0, NULL, keep, 2) == 2);
             CHECK(!strcmp(seen[0].ssid, "corp") && seen[0].rssi == -20 && !strcmp(seen[1].ssid, "backup"));
         }
+        int better = add_ap("backup", 10, -70, WIFI_AUTH_WPA2_PSK, "longpassword");
+        for (int order = 0; order < 3; order++) {
+            s_order = order;
+            wifi_scan_entry_t seen[40];
+            CHECK(wifi_mgr_scan_keeping(seen, 40, 0, NULL, keep, 2) == 2);
+            CHECK(!strcmp(seen[1].ssid, "backup") && seen[1].rssi == -70);
+        }
+        CHECK(wifi_mgr_has_cached_ap("backup", WIFI_KNOWN_AUTH_PSK, -70));
+        CHECK(join("backup", "longpassword") && on(better));
         printf("PASS kept_each\n");
-    } else if (!strcmp(which, "untracked")) {
-        // A network a scan heard but couldn't track (past the networks it
-        // keeps word of) is heard only in part: no WPA3-alone word stands.
+    } else if (!strcmp(which, "many_networks")) {
+        // What a scan heard of every network counts, however many it heard
+        // and wherever this one came: late's WPA2 radio, 45th network heard,
+        // keeps an earlier WPA3-only hearing from standing.
         add_ap("late", 8, -40, WIFI_AUTH_WPA3_PSK, "longpassword");
         wifi_scan_entry_t seen[40];
         CHECK(wifi_mgr_scan(seen, 40, 0, NULL) == 1);
@@ -718,7 +744,7 @@ int main(int argc, char **argv) {
         s_order = 2;
         CHECK(wifi_mgr_scan(seen, 40, 0, NULL) == 40);
         CHECK(wifi_mgr_heard_network_auth("late", true) == WIFI_KNOWN_AUTH_PSK);
-        printf("PASS untracked\n");
+        printf("PASS many_networks\n");
     } else if (!strcmp(which, "ap_num_fails")) {
         // A scan whose count can't be read is no scan: nothing changes.
         int lab = add_ap("lab", 8, -40, WIFI_AUTH_WPA2_PSK, "lab-pass");

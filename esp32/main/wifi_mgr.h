@@ -149,8 +149,7 @@ wifi_known_auth_t wifi_mgr_network_auth(const char *ssid);
 // pickers' and joins' own) heard of it, every kind of access point any heard,
 // with the cached scan list's word added; no scan of its own. With a
 // password: WPA3 alone (SAE) only where every access point heard asking for
-// one speaks WPA3 alone, and every scan held all of its records; else WPA2
-// or better. Without one: OWE where an OWE access point was heard, else
+// one speaks WPA3 alone; else WPA2 or better. Without one: OWE where an OWE access point was heard, else
 // open. Where nothing heard takes such a join, the other kind's answer;
 // unknown if nothing was heard.
 wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password);

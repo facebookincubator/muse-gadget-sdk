@@ -135,8 +135,8 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_every_saved_network_keeps_a_record(self) -> None:
         self.run_case("kept_each")
 
-    def test_a_network_heard_but_not_tracked_is_heard_in_part(self) -> None:
-        self.run_case("untracked")
+    def test_what_a_scan_heard_of_every_network_counts(self) -> None:
+        self.run_case("many_networks")
 
     def test_a_scan_whose_count_fails_is_no_scan(self) -> None:
         self.run_case("ap_num_fails")
