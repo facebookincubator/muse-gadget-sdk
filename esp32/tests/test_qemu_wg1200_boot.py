@@ -23,6 +23,7 @@ import binascii
 import hashlib
 import importlib.util
 import io
+import os
 import struct
 import subprocess
 import sys
@@ -187,6 +188,17 @@ class OtadataTest(unittest.TestCase):
         self.assertEqual(boot.otadata_slot(boot.make_otadata(0)), 0)    # ota_0: WeatherXM
         self.assertEqual(boot.otadata_slot(boot.make_otadata(-1)), -1)  # blank: factory
 
+    def test_an_invalid_or_aborted_entry_does_not_count(self) -> None:
+        # ESP-IDF's bootloader skips a CRC-correct record marked invalid or aborted.
+        for state in (3, 4):
+            data = bytearray(boot.make_otadata(1))
+            struct.pack_into("<I", data, 0x1000 + 24, state)    # sequence 2's state
+            self.assertEqual(boot.otadata_slot(bytes(data)), 0)
+
+    def test_short_otadata_is_refused(self) -> None:
+        with self.assertRaisesRegex(boot.BootError, "shorter than its two"):
+            boot.otadata_slot(boot.make_otadata(1)[:0x1010])
+
     def test_a_damaged_entry_does_not_count(self) -> None:
         data = bytearray(boot.make_otadata(1))
         data[0x1000] ^= 0xFF        # sequence 2's entry: its CRC no longer matches
@@ -260,6 +272,15 @@ class ComposeFlashTest(unittest.TestCase):
             with self.assertRaisesRegex(boot.BootError, "does not select ota_1"):
                 boot.compose_flash(BOOTLOADER, self.table, self.app, boot.make_otadata(slot))
 
+    def test_refuses_the_stock_table(self) -> None:
+        # WeatherXM's own table has otadata and ota_1 too; only the dual-boot one adds muse_nvs.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "stock.csv"
+            csv.write_text("\n".join(line for line in (ROOT / "partitions_wg1200_dualboot.csv").read_text().splitlines()
+                                     if not line.startswith("muse_nvs")))
+            with self.assertRaisesRegex(boot.BootError, "no `muse_nvs` partition"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
     def test_refuses_a_table_without_ota_1(self) -> None:
         other = b"".join(struct.pack("<2sBBII16sI", b"\xaa\x50", t, s, o, z, n, 0) for t, s, o, z, n in (
             (0x01, 0x02, 0x9000, 0x6000, b"nvs"), (0x01, 0x00, 0xF000, 0x2000, b"otadata"),
@@ -315,8 +336,15 @@ class BootLogTest(unittest.TestCase):
     def test_only_the_missing_hardware_stop_is_accepted_after_muse_init(self) -> None:
         other = FULL[:-len(NO_HARDWARE)] + ["assert failed: muse_ui_start muse_ui.c:812 (screen)", "Rebooting..."]
         result = boot.check_boot_log(log_of(other))
-        self.assertTrue(result.ok)          # muse-init was reached before it
-        self.assertNotIn("expected", result.note)
+        self.assertFalse(result.ok)
+        self.assertIn("not at the PCA9535 probe", result.failure)
+        # The board found its expander, then something else stopped the boot.
+        found = FULL[:-len(NO_HARDWARE)] + ["I (360) board_wg1200: PCA9535 detected at 0x20",
+                                            "assert failed: wxm_boot_guard_init wxm_boot_mgr.c:90 (x)"]
+        self.assertFalse(boot.check_boot_log(log_of(found)).ok)
+        # Asked for an earlier stage, a later stop is outside the check.
+        result = boot.check_boot_log(log_of(other), "app-main")
+        self.assertTrue(result.ok)
         self.assertIn("outside this check", result.note)
 
     def test_a_boot_that_stalls_names_the_stage_it_missed(self) -> None:
@@ -403,6 +431,8 @@ class CommandLineTest(unittest.TestCase):
             self.assertIn("muse-gadget 1.0.0+g0badc0de (ESP-IDF v6.0.3), signed", out)
             self.assertEqual(flash.stat().st_size, 16 * 1024 * 1024)
             self.assertEqual(flash.read_bytes()[0x820000], 0xE9)
+            if os.name == "posix":      # the app may hold the build's SDK token
+                self.assertEqual(flash.stat().st_mode & 0o077, 0)
 
     def test_inspect_and_write_otadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

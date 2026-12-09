@@ -29,6 +29,10 @@ the boot got:
     app-main    app_main ran
     muse-init   Muse picked the WG1200 board
 
+The bootloader at 0x0 is the build's own: a unit keeps WeatherXM's Secure Boot
+V2 bootloader there (wg1200_dualboot.sh never writes 0x0), so the `rom` and
+`bootloader` stages check this build's bootloader, not the unit's.
+
 Each stage needs the ones before it, in that order, with no panic on the way.
 The emulated machine has no WG1200 peripherals: after muse-init the board
 driver finds no PCA9535 I/O expander and stops the boot. That stop, and only
@@ -159,12 +163,18 @@ def make_otadata(slot: int) -> bytes:
     raise BootError(f"otadata: no WG1200 OTA slot {slot}")
 
 
+OTA_IMG_INVALID, OTA_IMG_ABORTED = 3, 4    # esp_ota_img_states_t: the bootloader skips these
+
+
 def otadata_slot(otadata: bytes, slots: int = 2) -> int:
     """The OTA slot the bootloader takes from otadata (-1: none valid, factory)."""
+    if len(otadata) < 2 * SECTOR:
+        raise BootError(f"otadata: {len(otadata)} bytes, shorter than its two {SECTOR}-byte sectors")
     best = 0
     for at in (0, SECTOR):
-        seq, _, _, crc = struct.unpack_from("<I20sII", otadata, at)
-        if seq != 0xFFFFFFFF and crc == binascii.crc32(struct.pack("<I", seq), 0xFFFFFFFF) & 0xFFFFFFFF:
+        seq, _, state, crc = struct.unpack_from("<I20sII", otadata, at)
+        if (seq != 0xFFFFFFFF and state not in (OTA_IMG_INVALID, OTA_IMG_ABORTED) and
+                crc == binascii.crc32(struct.pack("<I", seq), 0xFFFFFFFF) & 0xFFFFFFFF):
             best = max(best, seq)
     return (best - 1) % slots if best else -1
 
@@ -217,6 +227,7 @@ def compose_flash(bootloader: bytes, table: bytes, app: bytes, otadata: bytes | 
     parts = parse_partition_table(table)
     ota = find_partition(parts, "otadata")
     slot = find_partition(parts, APP_PARTITION)
+    find_partition(parts, "muse_nvs")       # the dual-boot table's own: the stock table has ota_1 too
     if otadata is None:
         otadata = make_otadata(1)
     if otadata_slot(otadata) != 1:
@@ -269,8 +280,8 @@ FAULT_RE = re.compile(r"Guru Meditation Error|Stack smashing protect failure|Sta
 # The firmware stopping itself.
 ABORT_RE = re.compile(r"abort\(\) was called|assert failed|ESP_ERROR_CHECK failed")
 # The one stop the emulated machine always reaches: the board driver's init
-# finds no PCA9535 on I2C0 (boards/board_wxm_wg1200.c).
-NO_HARDWARE_RE = re.compile(r"board_wg1200: .*(PCA9535|I2C0 bus)")
+# finds no PCA9535 on I2C0 (boards/board_wxm_wg1200.c, ESP_RETURN_ON_ERROR's line).
+NO_HARDWARE_RE = re.compile(r"E \(\d+\) board_wg1200: init\(\d+\): (PCA9535 probe|I2C0 bus)")
 SECOND_BOOT_RE = re.compile(r"^ESP-ROM:")
 
 
@@ -310,11 +321,14 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         if NO_HARDWARE_RE.search(line):
             hardware_missing = True
         if ABORT_RE.search(line):
-            if done and until == "muse-init" and hardware_missing:
-                result.note = "then stopped at board init: the emulated machine has no PCA9535 (expected)"
-                break
             if not done:
                 result.failure = f"the firmware stopped after `{result.last}`: {line.strip()}"
+                return result
+            if until == STAGE_NAMES[-1]:
+                if hardware_missing:
+                    result.note = "then stopped at board init: the emulated machine has no PCA9535 (expected)"
+                    break
+                result.failure = f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: {line.strip()}"
                 return result
             result.note = f"a later stop is outside this check: {line.strip()}"
             break                   # past the stage asked for
@@ -456,6 +470,16 @@ def report(result: BootResult, until: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The flash image, the app's log and the otadata it writes are private, as
+    # tools/muse/board.sh keeps build outputs: an app can hold the SDK token.
+    old_umask = os.umask(0o077)
+    try:
+        return _main(argv)
+    finally:
+        os.umask(old_umask)
+
+
+def _main(argv: list[str] | None) -> int:
     ap = argparse.ArgumentParser(description="Boot a WG1200 Muse build in Espressif's ESP32-S3 QEMU and check "
                                              "how far the boot gets.")
     ap.add_argument("--build-dir", type=Path, help="an ESP-IDF build directory (bootloader/bootloader.bin, "
@@ -530,10 +554,12 @@ def main(argv: list[str] | None = None) -> int:
             signal.signal(sig, on_signal)
 
         with tempfile.TemporaryDirectory(prefix="wg1200-qemu-") as tmp:
-            flash_path = args.flash_out or Path(tmp) / "flash.bin"
+            flash_path = Path(tmp) / "flash.bin"     # QEMU writes to it: --flash-out keeps the composed image
             efuse_path = Path(tmp) / "efuse.bin"
             uart_path = Path(tmp) / "uart.log"
             flash_path.write_bytes(flash)
+            if args.flash_out:
+                args.flash_out.write_bytes(flash)
             efuse_path.write_bytes(make_efuse())
             cmd = qemu_command(qemu, flash_path, efuse_path, uart_path, not args.no_octal_psram)
             log(f"booting in {qemu} (up to {args.timeout:.0f} s, until `{args.until}`)")
