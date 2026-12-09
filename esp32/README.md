@@ -92,9 +92,11 @@ commands outside the sandbox.
 This firmware is built with Espressif's ESP-IDF, **version 6.0.3**. Other
 versions aren't supported. If you already have it installed, skip ahead.
 
-On macOS, install the prerequisites first with `brew install cmake ninja
-dfu-util python3`. On Linux, follow
-[Espressif's prerequisites](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32c5/get-started/linux-macos-setup.html).
+Espressif's v6 guides lead with their new installer (EIM). These steps use the
+`install.sh` setup instead, which v6.0.3 still supports. On macOS, install the
+prerequisites first with `brew install cmake ninja dfu-util python3`. On Linux,
+follow
+[Espressif's prerequisites](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32c5/get-started/linux-macos-setup-legacy.html#for-linux-users).
 Then:
 
 ```sh
@@ -120,7 +122,16 @@ idf.py build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`.
+`build/muse-gadget.bin`. For another board:
+
+1. Build it once with its command or setup page from [Boards](#boards).
+   `tools/board.sh` builds in `build-<board>/`, and
+   `tools/muse/board.sh dir <board>`, with the same `MUSE_*` settings as the
+   build, prints a UI board's directory.
+2. Set `CONFIG_GADGET_SDK_TOKEN="mgst_…"` in that directory's `sdkconfig`, or
+   run `idf.py -B <dir> menuconfig` with the ESP-IDF that built it (ESP-IDF
+   master for ESP-Mosaico).
+3. Build it again the same way.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,
@@ -137,26 +148,35 @@ other than its current one.
 
 ### 3. Flash
 
-Plug in the board and flash it:
+Plug in the board. For the DevKitC-1 build in `build/`, flash it with:
 
 ```sh
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
 Replace the port with your board's. On macOS, `ls /dev/cu.usb*` lists the
-connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`. The
-monitor shows the device's log; press `Ctrl-]` to quit. If flashing can't
-connect, hold **BOOT**, tap **RESET**, release **BOOT**, and try again.
+connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`, and if
+you can't open it, add yourself to the `dialout` group (`uucp` on some
+distributions) and log in again. The monitor shows the device's log; press
+`Ctrl-]` to quit. If flashing can't connect, hold **BOOT**, tap **RESET**,
+release **BOOT**, and try again.
 
-Reflashing keeps your pairing and Wi-Fi settings. To start completely fresh,
-run `idf.py -p PORT erase-flash` first.
+Flash any other board as [`devices/README.md`](devices/README.md) and its
+setup page say, and read them before the first flash: some boards need a backup
+or an erase first (the SenseCAP Watcher's factory data, the AI Passport's stock
+layout), and some have their own installer.
+
+Reflashing keeps your pairing and Wi-Fi settings. To start a DevKitC-1
+completely fresh, run `idf.py -p PORT erase-flash` first.
 
 ### 4. Set it up with Muse
 
-In the Muse app, turn on **Settings > Devices > Developer mode**, then add the
-device (**Settings > Devices > Add Device**, the **+** icon in the top right).
-It shows up as `MuseGadget-XXXXXX`. On boards with a status light, orange means
-ready for setup and blue means the app is waiting for button confirmation.
+In the Muse app, turn on **Allow community devices** under **Settings >
+Devices > Developer mode**, then add the device (**Settings > Devices > Add
+Device**, the **+** icon in the top right).
+It shows up as `MuseGadget-XXXXXX`. On boards with a status light, breathing
+orange means ready for setup and breathing blue means the app is waiting for
+button confirmation.
 When the device asks you to confirm, briefly press its pairing button. On
 display boards, follow the on-screen prompt instead: it may show a pairing code
 to enter in the app, or ask you to press the button.
@@ -166,6 +186,7 @@ not apply to it. Use the display and its BOOT button for setup.
 
 | Status light | What it means |
 |---|---|
+| Orange | Starting up, or the Muse app is connected for setup |
 | Orange, breathing | Ready for setup |
 | Blue, breathing | Press the button to confirm pairing |
 | Blue | Joining Wi-Fi and connecting to Muse |
