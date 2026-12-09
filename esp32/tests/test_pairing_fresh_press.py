@@ -5060,5 +5060,115 @@ class AScreenlessBoardsKeyOpensStartMic(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "ok")
 
 
+BLE_CLICK_HARNESS = r'''
+#include <assert.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "fakes.h"
+#include "stack_monitor.h"
+static int64_t clock_us, end_us, down_from_us, down_to_us, armed_at_us, read_at_us = -1;
+static jmp_buf done;
+int64_t esp_timer_get_time(void) { return clock_us; }
+int gpio_get_level(int gpio) { (void)gpio; return clock_us >= down_from_us && clock_us < down_to_us ? 0 : 1; }
+/* Link's prompt armings, counted (link_pairing.c s_confirm_seq): 0, then 1 once it arms. */
+uint32_t link_pairing_confirm_seq(void) { return clock_us >= armed_at_us; }
+void link_pairing_button_read(uint32_t seq) { (void)seq; }
+void link_pairing_set_arm_hook(bool (*hook)(void)) { (void)hook; }
+void stack_monitor_poll(stack_monitor_t *s) { (void)s; }
+void mg_ble_press(uint8_t src) { (void)src; }
+bool button_read_now(void);
+/* The wait between reads: Link arms in it, on its own task, and its arming reads the button (button_read_now). */
+uint32_t ulTaskNotifyTake(int clear, int ticks) {
+    (void)clear;
+    int64_t to = clock_us + (int64_t)ticks * 1000;
+    if (armed_at_us > clock_us && armed_at_us <= to && read_at_us != armed_at_us) {
+        clock_us = read_at_us = armed_at_us;
+        (void)button_read_now();
+    }
+    clock_us = to;
+    if (clock_us >= end_us) longjmp(done, 1);
+    return 0;
+}
+#include "button.c"
+/* link_pairing_confirm_active_session(): confirms only a press seen up under the arming now in force. */
+static bool link_confirms(uint32_t up_seq) { return clock_us >= armed_at_us && up_seq == link_pairing_confirm_seq(); }
+static int claims, shorts, confirms;
+static int64_t short_at_us;
+/* app.c on_button_confirm(): no prompt shows yet -> false (the press goes on as a click); one shows -> it takes the
+ * press at its down edge and confirms by its up evidence. */
+static bool on_claim(uint32_t up_seq) {
+    claims++;
+    if (clock_us < armed_at_us) return false;
+    confirms += link_confirms(up_seq);
+    return true;
+}
+/* app.c on_button_short_press(): link_pairing_confirm_active_session(button_press_up_seq()). */
+static void on_short(void) { shorts++; short_at_us = clock_us; confirms += link_confirms(button_press_up_seq()); }
+static void on_other(void) { assert(0); }
+static void run(int64_t from, int64_t to, int64_t armed, int64_t end) {
+    claims = shorts = confirms = 0; short_at_us = -1; read_at_us = -1; s_press_up_seq = 0; s_up_seq = 0;
+    down_from_us = from * 1000; down_to_us = to * 1000; armed_at_us = armed * 1000; clock_us = 0; end_us = end * 1000;
+    if (!setjmp(done)) button_task(NULL);
+}
+int main(void) {
+    static int lock;
+    s_task = &lock; s_read_lock = &lock;   /* button_init's */
+    s_short_press_cb = on_short; s_double_press_cb = on_other; s_long_press_cb = on_other;
+    button_set_confirm(on_claim);
+    /* #644: a click made and released before the prompt arms at 300 ms; its short press is reported ~400 ms after
+     * the release, after the arming: Link refuses it. */
+    run(100, 200, 300, 1500);
+    assert(claims == 1 && shorts == 1 && short_at_us > 300 * 1000);
+    assert(button_press_up_seq() == 0 && confirms == 0);
+    /* Released just before the arming (the last poll before it reads the button up). */
+    run(110, 260, 290, 1500);
+    assert(claims == 1 && shorts == 1 && short_at_us > 290 * 1000 && confirms == 0);
+    /* Armed while the click is down (press before, release after): neither the down-edge claim nor the click. */
+    run(210, 380, 300, 1500);
+    assert(claims == 1 && shorts == 1 && confirms == 0);
+    /* Control: a click made after the arming is the prompt's at its down edge, and confirms. */
+    run(1010, 1150, 300, 2500);
+    assert(claims == 1 && shorts == 0 && confirms == 1);
+    puts("ok");
+    return 0;
+}
+'''
+
+
+class AClickBeforeThePromptConfirmsNothingOnAScreenlessGadget(unittest.TestCase):
+    """A screenless BLE gadget reports a single click DOUBLE_CLICK_MS after its release, so a click made before Link's
+    prompt arms reaches on_button_short_press() after the arming (the down-edge claim declined it: no prompt showed
+    then). It carries where the button was last seen up, before the arming, so it confirms nothing."""
+
+    def test_a_click_reported_after_the_arming(self):
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or not shutil.which(cc[0]):
+            self.skipTest("C compiler unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            inc = out / "inc"
+            for name in ("driver/gpio.h", "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/task.h", "esp_log.h",
+                         "esp_timer.h", "muse_bootguard.h", "muse_local_press.h"):
+                (inc / name).parent.mkdir(parents=True, exist_ok=True)
+                (inc / name).write_text('#include "fakes.h"\n')
+            (inc / "cJSON.h").write_text("typedef struct cJSON cJSON;\n")   # link_pairing.h's, unused here
+            (inc / "sdkconfig.h").write_text("#pragma once\n#define CONFIG_MUSE_GADGET_BLE_AUDIO 1\n"
+                                             "#define CONFIG_MUSE_ENABLED 0\n#include \"fakes.h\"\n")
+            (inc / "mg_ble.h").write_text("#pragma once\n#include <stdint.h>\nvoid mg_ble_press(uint8_t src);\n")
+            (inc / "fakes.h").write_text(BUTTON_FAKES)
+            (out / "h.c").write_text(BLE_CLICK_HARNESS)
+            r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                "-Wno-unused-parameter", "-g", *sanitizer_flags(),
+                                "-I", str(inc), "-I", str(ROOT / "main"),
+                                "-I", str(ROOT / "components/muse_gadget_ble/include"), str(out / "h.c"),
+                                "-o", str(out / "h")], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(out / "h")], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout.strip(), "ok")
+
+
 if __name__ == "__main__":
     unittest.main()
