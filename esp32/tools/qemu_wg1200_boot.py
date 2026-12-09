@@ -237,6 +237,11 @@ def compose_flash(bootloader: bytes, table: bytes, app: bytes, otadata: bytes | 
     if not any(part.label == "muse_nvs" for part in parts):     # the stock table has otadata and ota_1 too
         raise BootError("partition table has no `muse_nvs` partition: not the dual-boot table "
                         "(partitions_wg1200_dualboot.csv); WeatherXM's stock table has none")
+    # The bootloader counts the OTA app partitions to read otadata: the WG1200's two.
+    ota_apps = sorted(part.subtype for part in parts if part.type == 0x00 and 0x10 <= part.subtype <= 0x1F)
+    if ota_apps != [0x10, 0x11]:
+        raise BootError("partition table: OTA app partitions are "
+                        f"{', '.join(f'{st:#04x}' for st in ota_apps) or 'none'}, not ota_0 and ota_1 (0x10, 0x11)")
     for part, entry in ((ota, OTADATA_ENTRY), (slot, APP_ENTRY), (find_partition(parts, "muse_nvs"), MUSE_NVS_ENTRY)):
         if (part.type, part.subtype, part.offset, part.size) != entry:
             raise BootError(f"partition table: {part.label} is {part.size:#x} bytes at {part.offset:#x} "
@@ -342,6 +347,7 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
     rows = [False] * len(DUALBOOT_ROWS)
     stopping = ""                   # board->init()'s ESP_ERROR_CHECK line, until its abort
     stopped = False
+    past = False                    # a stop after the stage asked for: only faults still count
     for line in lines:
         if SECOND_BOOT_RE.match(line):
             if booted or result.reached:
@@ -352,6 +358,8 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         if FAULT_RE.search(line):
             result.failure = f"CPU exception after `{result.last}`: {line.strip()}"
             return result
+        if past:
+            continue
         if stopping:
             if stopped:
                 if REBOOT_RE.match(line):
@@ -386,7 +394,8 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
                 result.failure = f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: {line.strip()}"
                 return result
             result.note = f"a later stop is outside this check: {line.strip()}"
-            break                   # past the stage asked for
+            past = True             # the rest of this boot is read for faults only
+            continue
         if not done and wanted[len(result.reached)][2].search(line):
             if wanted[len(result.reached)][0] != "bootloader" or all(rows):
                 result.reached.append(wanted[len(result.reached)][0])
@@ -407,8 +416,8 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
 def log_decides(text: str, until: str) -> bool:
     """Whether a growing log already says how the boot ended."""
     result = check_boot_log(complete_lines(text), until)
-    if result.failure and not result.failure.startswith("never reached"):
-        return True                 # a panic: nothing more to wait for
+    if result.failure and (result.ended or not result.failure.startswith("never reached")):
+        return True                 # a panic, or the boot ended short: nothing more to wait for
     if not result.ok:
         return False
     # muse-init: wait for the board-init stop and the rest of that boot (a fault in
@@ -515,13 +524,16 @@ def run_qemu(cmd: list[str], uart_log: Path, until: str, timeout: float) -> tupl
 
 # ---------------------------------------------------------------------------
 def first_boot(text: str) -> str:
-    """The log up to the chip's first restart."""
+    """The log up to the chip's first restart: a ROM banner once a boot has begun
+    (its own ROM banner or its bootloader's first line), as check_boot_log ends it."""
     out: list[str] = []
     booted = False
     for line in text.replace("\r", "").split("\n"):
         if SECOND_BOOT_RE.match(line):
             if booted:
                 break
+            booted = True
+        elif STAGES[0][2].search(ANSI_RE.sub("", line)):
             booted = True
         out.append(line)
     return "\n".join(out).rstrip("\n") + "\n"

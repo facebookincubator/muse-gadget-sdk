@@ -308,6 +308,26 @@ class ComposeFlashTest(unittest.TestCase):
             with self.assertRaisesRegex(boot.BootError, "ota_1 is .* \\(type 0x00/0x10\\)"):
                 boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
 
+    def test_refuses_a_table_without_ota_0(self) -> None:
+        # The bootloader would count one OTA slot and read otadata's sequence 2 as slot 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "no_ota0.csv"
+            csv.write_text("\n".join(line for line in (ROOT / "partitions_wg1200_dualboot.csv").read_text().splitlines()
+                                     if not line.startswith("ota_0,")))
+            with self.assertRaisesRegex(boot.BootError, "not ota_0 and ota_1"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
+    def test_refuses_a_table_with_a_third_ota_slot(self) -> None:
+        # With three slots, a valid sequence 0 alone selects slot 0, not ota_1.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "ota2.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text() + "ota_2,app,0x12,0xF31000,64K,\n")
+            crc = binascii.crc32(struct.pack("<I", 0), 0xFFFFFFFF) & 0xFFFFFFFF
+            head = struct.pack("<I20sII", 0, b"\xff" * 20, 2, crc)
+            otadata = head + b"\xff" * (2 * boot.SECTOR - len(head))
+            with self.assertRaisesRegex(boot.BootError, "not ota_0 and ota_1"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app, otadata)
+
     def test_refuses_a_table_whose_otadata_is_elsewhere(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             csv = Path(tmp) / "moved.csv"
@@ -344,6 +364,12 @@ class BootLogTest(unittest.TestCase):
         self.assertTrue(result.ok, result.failure)
         self.assertEqual(result.reached, ["rom", "bootloader", "app-loaded", "app-start", "app-main", "muse-init"])
         self.assertIn("no PCA9535", result.note)
+
+    def test_a_fault_after_a_later_stop_still_fails_an_earlier_stage(self) -> None:
+        corrupt = HARDWARE_BUILD_IN_QEMU[:-1] + ["Backtrace: 0x40388dad:0x3fceb150 |<-CORRUPTED", "Rebooting..."]
+        result = boot.check_boot_log(log_of(corrupt), "app-start")
+        self.assertFalse(result.ok)
+        self.assertIn("CPU exception", result.failure)
 
     def test_the_hardware_build_passes_up_to_app_start_only(self) -> None:
         text = log_of(HARDWARE_BUILD_IN_QEMU)
@@ -413,6 +439,9 @@ class BootLogTest(unittest.TestCase):
         # no stop ends that boot, whatever the next boot does.
         reset = BOOTLOADER_LOG + LOADED + APP_START + APP_MAIN + MUSE_INIT + FULL
         self.assertFalse(boot.check_boot_log(log_of(reset)).ok)
+        # The saved log and the live wait end that boot at the same place.
+        self.assertNotIn("PCA9535 probe", boot.first_boot(log_of(reset)))
+        self.assertTrue(boot.log_decides(log_of(reset), "muse-init"))
         # A line still arriving is not read: "board->in" is not another expression.
         self.assertFalse(boot.log_decides(log_of(cut) + "expression: board->in", "muse-init"))
         # The expected stop, then a corrupted backtrace: a fault still fails.
