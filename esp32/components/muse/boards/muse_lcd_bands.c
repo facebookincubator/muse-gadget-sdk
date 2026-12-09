@@ -86,10 +86,11 @@ static volatile uint32_t s_lost_pieces, s_lost_flushes;
 static volatile bool s_redraw;           /* a band was lost: draw the whole screen again */
 #define SEND_AT(where) do { s_send_at = (where); s_send_at_us = esp_timer_get_time(); } while (0)
 
-/* Tearing effect (muse_lcd_bands_set_te): the last scan's start, the period, the blanking. */
+/* Tearing effect (muse_lcd_bands_set_te): TE's last falling edge, the period (0 until two gaps between rising edges
+ * agree, on_te), the blanking, and the last such gap. */
 static bool s_te_on;
 static int s_te_gpio = -1;
-static volatile int64_t s_te_rise, s_te_fall, s_te_period, s_te_blank;
+static volatile int64_t s_te_rise, s_te_fall, s_te_period, s_te_blank, s_te_gap;
 
 /* Writes timed against the scan, for the stats (te_hold, te_done). */
 typedef struct {
@@ -389,15 +390,17 @@ void muse_lcd_bands_set_te_phase(int lead_us, const char *glass)
 /* The scan timing, read whole (the interrupt writes each value as two words); *fall: the scan's start. */
 static bool te_now(int64_t *fall, int64_t *p, int64_t *scan)
 {
-    int64_t f, q;
+    int64_t f, q, b;
     do {
         f = s_te_fall;
         q = s_te_period;
-    } while (f != s_te_fall || q != s_te_period);
+        b = s_te_blank;
+    } while (f != s_te_fall || q != s_te_period || b != s_te_blank);
     *fall = f - s_te_lead;
     *p = q;
-    *scan = q - s_te_blank;
-    return s_te_on && s_rows && q && esp_timer_get_time() - f < 4 * q;   /* else no TE: the panel is asleep */
+    *scan = q - b;
+    /* else no TE: the panel is asleep, or the line hasn't settled (on_te) */
+    return s_te_on && s_rows && q && b > 0 && b < q && esp_timer_get_time() - f < 4 * q;
 }
 
 /*
@@ -406,8 +409,9 @@ static bool te_now(int64_t *fall, int64_t *p, int64_t *scan)
  * wire's own pace: 4 clocks a pixel, 16 bits over QSPI's four lines at 80 MHz, 50 ns a pixel; nothing writes
  * faster) plus a margin, 600 us at least: it never catches the scan. At most by what still lets its slowest write
  * (w +15 %) end before the next scan reaches its last row, and never within 3 ms of the next scan at its first row.
- * Already in that window: at once; ahead of it: it waits; past it: the next scan's. False: no such window (the
- * old hold, te_hold).
+ * Already in that window: at once; ahead of it: it waits; past it: the next scan's. After a wait it looks again with
+ * the TE edges that came meanwhile (a task woken late), up to three times. 1: it waited, 0: at once, -1: no TE or no
+ * such window (the old hold, te_hold).
  */
 #define TE_BEHIND_MIN_US 600
 #define TE_MARGIN_US 400
@@ -425,23 +429,43 @@ static void wait_until_us(int64_t t)
     if (d > 0) esp_rom_delay_us((uint32_t)d);
 }
 
-static bool start_behind(int y, int n, int64_t w, int64_t px)
+static int start_behind(int y, int n, int64_t w, int64_t px)
 {
-    int64_t fall, p, scan;
-    if (!s_te_glass || !te_now(&fall, &p, &scan) || p <= 0 || n <= 0 || w <= 0) return false;
-    int64_t ry = scan * y / s_rows, scan_n = scan * n / s_rows;
-    int64_t w_lo = px * LCD_WIRE_FLOOR_NS_PX / 1000, w_hi = w * 115 / 100 + 400;
-    int64_t bmin = scan_n - w_lo + TE_MARGIN_US;
-    if (bmin < TE_BEHIND_MIN_US) bmin = TE_BEHIND_MIN_US;
-    int64_t bmax = p + scan_n - w_hi - TE_MARGIN_US;
-    if (bmax > p - TE_NEXT_GAP_US) bmax = p - TE_NEXT_GAP_US;
-    if (bmin > bmax) return false;
-    int64_t now = esp_timer_get_time(), f = fall;
-    while (f + ry > now) f -= p;   /* (the latest scan that has reached row y) */
-    while (f + p + ry <= now) f += p;
-    int64_t behind = now - (f + ry);
-    if (behind < bmin || behind > bmax) wait_until_us(behind < bmin ? f + ry + bmin : f + p + ry + bmin);
-    return true;
+    if (!s_te_glass || n <= 0 || w <= 0) {
+        return -1;
+    }
+    for (int tries = 0; tries < 3; tries++) {
+        int64_t fall, p, scan;
+        if (!te_now(&fall, &p, &scan) || p <= 0) {
+            return -1;
+        }
+        int64_t ry = scan * y / s_rows, scan_n = scan * n / s_rows;
+        int64_t w_lo = px * LCD_WIRE_FLOOR_NS_PX / 1000, w_hi = w * 115 / 100 + 400;
+        int64_t bmin = scan_n - w_lo + TE_MARGIN_US;
+        if (bmin < TE_BEHIND_MIN_US) {
+            bmin = TE_BEHIND_MIN_US;
+        }
+        int64_t bmax = p + scan_n - w_hi - TE_MARGIN_US;
+        if (bmax > p - TE_NEXT_GAP_US) {
+            bmax = p - TE_NEXT_GAP_US;
+        }
+        if (bmin > bmax) {
+            return -1;
+        }
+        int64_t now = esp_timer_get_time(), f = fall;
+        while (f + ry > now) {
+            f -= p;   /* (the latest scan that has reached row y) */
+        }
+        while (f + p + ry <= now) {
+            f += p;
+        }
+        int64_t behind = now - (f + ry);
+        if (behind >= bmin && behind <= bmax) {
+            return tries > 0;
+        }
+        wait_until_us(behind < bmin ? f + ry + bmin : f + p + ry + bmin);
+    }
+    return 1;   /* woken late three times running: it goes now */
 }
 
 /*
@@ -546,7 +570,12 @@ static void te_band(int y1, int y2, size_t bytes)
     }
     if (s_ns_per_kb) {
         int64_t w = s_fixed_us + (int64_t)bytes * s_ns_per_kb / 1024 / 1000;
-        if (!start_behind(y1, y2 - y1, w, (int64_t)bytes / 2)) te_hold(&s_te_ui, y1, y2, w, 50);
+        int held = start_behind(y1, y2 - y1, w, (int64_t)bytes / 2);
+        if (held < 0) {
+            te_hold(&s_te_ui, y1, y2, w, 50);
+        } else {
+            s_te_ui.held += held;
+        }
     }
     s_band_p = te_now(&s_band_fall, &s_band_p, &s_band_scan) ? s_band_p : 0;
     s_band_start = esp_timer_get_time();
@@ -1039,14 +1068,21 @@ uint32_t muse_lcd_bands_writes(void)
     return s_writes;
 }
 
+/* A gap between rising edges is the period only once it matches the gap before it (within an eighth) and is a 20 to
+ * 250 Hz refresh. Otherwise the line stopped (the panel asleep or its rail off), an edge was missed, or it is noise:
+ * te_now reports no TE until two gaps agree again, so nothing waits out the dark or times a band by a wrong period. */
+#define TE_PERIOD_MIN_US 4000
+#define TE_PERIOD_MAX_US 50000
+
 static void IRAM_ATTR on_te(void *arg)
 {
     (void)arg;
     int64_t t = esp_timer_get_time();
     if (gpio_get_level(s_te_gpio)) {
-        if (s_te_rise) {
-            s_te_period = t - s_te_rise;
-        }
+        int64_t q = s_te_rise ? t - s_te_rise : 0, d = q - s_te_gap;
+        d = d < 0 ? -d : d;
+        s_te_period = q >= TE_PERIOD_MIN_US && q <= TE_PERIOD_MAX_US && d <= q / 8 ? q : 0;
+        s_te_gap = q;
         s_te_rise = t;
     } else {
         s_te_blank = t - s_te_rise;
