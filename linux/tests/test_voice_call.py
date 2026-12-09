@@ -190,7 +190,7 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
 def test_a_gadget_with_a_screen_leaves_it_out_of_admission():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", screen=True, idle_timeout=0.1)
+            call = VoiceCall(session, device_id="gadget-synthetic", screen=True, idle_timeout=0.1)
             task = asyncio.create_task(call.run(source(), Output()))
             media, start = await admit(vm, screen=True)
             await asyncio.wait_for(hangup(vm, media, start), 1)

@@ -137,9 +137,10 @@ def test_the_pairing_keeps_the_vm_setup_named(state, monkeypatch, preferred):
     monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",
                         lambda *args: ([{"vm_id": "vm"}], 200))
     credentials = types.SimpleNamespace(**vars(_credentials()), preferred_vm_id=preferred)
-    pair_module._verify_and_save(credentials, lambda save: save())
+    pair_module._verify_and_save(credentials, lambda save: save(), "gadget-abcdef")
     saved = config.load_json(config.PAIRING_FILE)
     assert saved.get("preferred_vm_id") == (preferred or None)
+    assert saved["node_id"] == "gadget-abcdef"
 
 
 class CapturingController(CompletingController):

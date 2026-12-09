@@ -840,7 +840,8 @@ SETUP_VM = {"vm_id": "vm-setup", "vm_name": "setup", "vm_auth_token": "t2", "is_
     (42, "vm-default"),
 ])
 def test_the_service_connects_to_the_vm_setup_named(monkeypatch, preferred, chosen):
-    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time())}
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time()),
+               "node_id": "gadget-000001"}
     if preferred is not None:
         pairing["preferred_vm_id"] = preferred
     monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
