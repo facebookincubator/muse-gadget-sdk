@@ -351,6 +351,27 @@ static void transcript_and_lines(void) {
     assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"Hello"));
     assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_REPLY);
 }
+static void numbered(int seq,const char *event,const char *id,const char *parent,const char *text) {
+    char line[512];
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"seq\":%d,\"event\":\"%s\",\"payload\":{\"message_id\":\"%s\",\"reply_to_message_id\":\"%s\",\"text\":\"%s\"}}\n",seq,event,id,parent,text);
+    sub(line);
+}
+/* The user's row is numbered with the rows, far above the live events; Muse's row keeps the number
+ * it took when it started, so a newer user row can come first. */
+static void rows_and_live_events_numbered_apart(void) {
+    begin(); release(); note_ack();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","reply","note","");
+    numbered(6,"delta.text_append","reply","","Noon");
+    numbered(6,"delta.text_append","reply","","Noon");   /* a repeated live event is still dropped */
+    numbered(7,"delta.message_done","reply","","");
+    assert_replied("Noon");
+    char text[72]; assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
+    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"What time is it?"));
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(980,"message.assistant","late","note","And later");
+    assert_replied("Noon And later");
+}
 static void text_modality(void) {
     char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_HATCH_NOTE_TAIL)];
     size_t n=muse_note_head(body,sizeof(body),muse_chat_node_id());
@@ -559,6 +580,7 @@ int main(int argc,char **argv) {
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
+    case 25: rows_and_live_events_numbered_apart(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -661,3 +683,6 @@ int main(int argc,char **argv) {
 
     def test_a_row_without_text_after_the_shown_row_keeps_its_text(self):
         self.run_case(24)
+
+    def test_rows_and_live_events_are_numbered_apart(self):
+        self.run_case(25)

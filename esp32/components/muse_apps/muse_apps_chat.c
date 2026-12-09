@@ -625,7 +625,9 @@ typedef struct {
     int count;
     int32_t next_id;
     int busy;                   /* -1 until a status says */
-    uint64_t last_seq;
+    /* Rows are numbered in the chat's order, apart from live events, and Muse's row keeps the number
+     * it took when it started, so a newer user row can come first: each of the three keeps its own. */
+    uint64_t last_seq, last_user_seq, last_reply_seq;
     uint32_t conn;
     chat_post_fn post;
     void *post_ctx;
@@ -639,7 +641,7 @@ static void chat_store_init(chat_store_t *s, int32_t next_id, chat_post_fn post,
     }
     s->next_id = next_id > 0 ? next_id : 1;
     s->busy = -1;
-    s->last_seq = 0;
+    s->last_seq = s->last_user_seq = s->last_reply_seq = 0;
     s->conn = 0;
     s->post = post;
     s->post_ctx = ctx;
@@ -649,7 +651,7 @@ static void chat_store_init(chat_store_t *s, int32_t next_id, chat_post_fn post,
 static void chat_store_connected(chat_store_t *s)
 {
     s->conn++;
-    s->last_seq = 0;
+    s->last_seq = s->last_user_seq = s->last_reply_seq = 0;
 }
 
 static bool tell(chat_store_t *s, int what, int value)
@@ -832,11 +834,13 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         if (strcmp(r->type, "event")) {
             return;
         }
+        uint64_t *last = !strcmp(r->event, "message.user") ? &s->last_user_seq
+                         : !strcmp(r->event, "message.assistant") ? &s->last_reply_seq : &s->last_seq;
         if (r->seq) {
-            if (r->seq <= s->last_seq) {
+            if (r->seq <= *last) {
                 return;   /* seen already */
             }
-            s->last_seq = r->seq;
+            *last = r->seq;
         }
     }
     const char *ev = r->event;

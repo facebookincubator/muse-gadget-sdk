@@ -2650,6 +2650,10 @@ static void on_event(cJSON *line)
         return;   /* the subscription ack */
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
+    if (!strcmp(event, "message.user")) {
+        /* Nothing here reads it, and its seq on either counter would hide a later reply's events. */
+        return;
+    }
     cJSON *seq = cJSON_GetObjectItem(line, "seq");
     if (cJSON_IsNumber(seq)) {
         int64_t &last = strcmp(event, "message.assistant") ? s_last_seq : s_last_row_seq;

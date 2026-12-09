@@ -217,6 +217,37 @@ static void test_subscription(void)
     free(snap);
 }
 
+/* The user's row is numbered with the rows, far above the live events; Muse's row keeps the number
+ * it took when it started, so a newer user row can come first. */
+static void test_rows_and_live_events_numbered_apart(void)
+{
+    chat_row_t *row = malloc(sizeof(*row));
+    chat_store_t *s = new_store();
+    chat_store_connected(s);
+    told_reset();
+    feed_lines(s, row,
+               "{\"event\":\"message.user\",\"payload\":{\"display_text\":\"What time is it?\",\"message_id\":\"u1\"},\"seq\":977,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"m1\"},\"seq\":5,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"m1\",\"text\":\"Noon\"},\"seq\":6,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"m1\",\"text\":\"DUPLICATE\"},\"seq\":6,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"m1\"},\"seq\":7,\"type\":\"event\"}\n"
+               "{\"event\":\"message.user\",\"payload\":{\"display_text\":\"Sent from the app\",\"message_id\":\"u2\"},\"seq\":981,\"type\":\"event\"}\n"
+               "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"And later\",\"message_id\":\"m2\"},\"seq\":980,\"type\":\"event\"}\n",
+               0);
+    const told_t want[] = {
+        {GADGET_CHAT_MESSAGE, 1}, {GADGET_CHAT_DONE, 1},
+        {GADGET_CHAT_MESSAGE, 2}, {GADGET_CHAT_TEXT, 2}, {GADGET_CHAT_DONE, 2},
+        {GADGET_CHAT_MESSAGE, 3}, {GADGET_CHAT_DONE, 3},
+        {GADGET_CHAT_MESSAGE, 4}, {GADGET_CHAT_DONE, 4},
+    };
+    CHECK(told_is(want, sizeof(want) / sizeof(want[0])), "every message told");
+    if (!told_is(want, sizeof(want) / sizeof(want[0]))) dump_told();
+    CHECK(!strcmp(text_of(s, 2), "Noon"), "the reply's deltas, the repeat dropped: %s", text_of(s, 2));
+    CHECK(!strcmp(text_of(s, 4), "And later"), "the reply row below the newer user row: %s", text_of(s, 4));
+    free(s);
+    free(row);
+}
+
 /* The parser reads a line longer than any buffer it has: a 4 KB text cut on a
  * character, the rest of the line still read. */
 static void test_long_text(void)
@@ -373,6 +404,7 @@ static void test_clean_and_prefix(void)
 int main(void)
 {
     test_subscription();
+    test_rows_and_live_events_numbered_apart();
     test_long_text();
     test_eviction();
     test_history();

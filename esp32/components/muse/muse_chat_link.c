@@ -135,7 +135,9 @@ static void id_remove(char (*ids)[80], const char *id)
         if (!strcmp(ids[i], id)) ids[i][0] = '\0';
     }
 }
-static uint64_t s_last_seq, s_last_row_seq;   /* live events, persisted rows: each its own sequence */
+/* Rows are numbered in the chat's order, apart from live events, and Muse's row keeps the number
+ * it took when it started, so a newer user row can come first: each of the three keeps its own. */
+static uint64_t s_last_seq, s_last_user_seq, s_last_reply_seq;
 static bool s_early_evicted, s_skipped_big;
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
@@ -411,15 +413,14 @@ static void text_append(char *out, size_t cap, const char *text)
 /* Called with the receive lock held; never waits on the voice task. */
 static void subscription_event(void)
 {
-    uint64_t *last = !strcmp(s_row.event, "message.assistant") || !strcmp(s_row.event, "message.user") ? &s_last_row_seq
-                                                                                                     : &s_last_seq;
+    bool full = !strcmp(s_row.event, "message.assistant");
+    bool user = !strcmp(s_row.event, "message.user");
+    uint64_t *last = user ? &s_last_user_seq : full ? &s_last_reply_seq : &s_last_seq;
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
     bool append = !strcmp(s_row.event, "delta.text_append");
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
-    bool full = !strcmp(s_row.event, "message.assistant");
-    bool user = !strcmp(s_row.event, "message.user");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
     if (!related(&s_row)) return;
     if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
@@ -555,7 +556,7 @@ static void rx_clear(rx_t *rx)
         rx->body = NULL;
         s_skipped_big = false;
         s_pending_count = 0;
-        s_last_seq = s_last_row_seq = 0;
+        s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
         s_early_evicted = false;
         s_note_id[0] = s_parent_id[0] = 0;
         memset(&s_rejected, 0, sizeof(s_rejected));
