@@ -2158,6 +2158,21 @@ def wamr_to_wasm(sig):
     return params.replace("*~", "ii").replace("$", "i").replace("*", "i"), result
 
 
+def check_lvgl(path, lvgl):
+    """lvgl.capabilities.json can come from the gadget: its release, header paths and names become
+    cache paths, URLs and C, so each must be what an LVGL release has."""
+    bad = None if re.fullmatch(r"\d+\.\d+\.\d+", str(lvgl.get("lvgl"))) else "LVGL release %r" % lvgl.get("lvgl")
+    for name, sig in lvgl.get("functions", {}).items():
+        if not (re.fullmatch(r"(lv|gadget)_\w+", name) and re.fullmatch(r"\([iIfF*~$]*\)[iIfF]?", str(sig))):
+            bad = bad or "function %r" % name
+    for header, digest in lvgl.get("headers", {}).items():
+        if not (re.fullmatch(r"[\w.-]+(/[\w.-]+)*", header) and ".." not in header.split("/")
+                and re.fullmatch(r"[0-9a-f]{16,64}", str(digest))):
+            bad = bad or "header %r" % header
+    if bad:
+        sys.exit("%s names a %s that isn't LVGL's: fetch it from the gadget again" % (path, bad))
+
+
 class Api:
     def __init__(self, capabilities_file=None):
         self.version, self.functions, self.perms, self.module_bytes = None, {}, {}, 256 * 1024
@@ -2169,6 +2184,7 @@ class Api:
                 self.lvgl_version, self.lvgl_headers = lvgl["lvgl"], lvgl.get("headers", {})
                 self.lvgl = {n: wamr_to_wasm(sig) for n, sig in lvgl["functions"].items()}
                 self.lvgl_files = lvgl.get("files", {})   # the gadget's copy (app.api) carries the app's side
+                check_lvgl(path, lvgl)
                 break
         header = os.path.join(HERE, "gadget.h")
         text = open(header, encoding="utf-8").read() if os.path.exists(header) else ""

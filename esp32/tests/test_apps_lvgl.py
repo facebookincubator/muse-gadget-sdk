@@ -165,6 +165,34 @@ class AppsLvglTest(unittest.TestCase):
                     self.assertIn(message, r.stderr)
                     self.assertFalse(out.exists())
 
+    def test_build_refuses_a_gadgets_lvgl_file_naming_paths_outside_lvgl(self):
+        """The gadget's lvgl.capabilities.json names the cache folder, the URLs fetched and files written:
+        a release, header or name that isn't LVGL's stops build.py before it fetches or writes anything."""
+        good = dict(CAPS)
+        cases = {
+            "release": dict(good, lvgl="../../../../tmp/x"),
+            "header": dict(good, headers={"../../../../.profile": "0" * 64}),
+            "unchecked header": dict(good, headers={"lvgl.h": ""}),
+            "name": dict(good, functions={'lv_x;\n#include "/etc/passwd"': "(i)"}),
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for what, caps in cases.items():
+                with self.subTest(what):
+                    folder = Path(d) / what.replace(" ", "_")
+                    folder.mkdir()
+                    shutil.copy(SDK / "build.py", folder)
+                    shutil.copy(SDK / "gadget.h", folder)
+                    (folder / "lvgl.capabilities.json").write_text(json.dumps(caps))
+                    src = folder / "t.c"
+                    src.write_text('#include "gadget.h"\n#include "lvgl.h"\n')
+                    env = {k: v for k, v in os.environ.items() if k != "GADGET_LVGL"}
+                    env["HOME"] = str(folder)
+                    r = subprocess.run([sys.executable, str(folder / "build.py"), str(src)], capture_output=True,
+                                       text=True, cwd=folder, env=env)
+                    self.assertEqual(r.returncode, 1, r.stderr)
+                    self.assertIn("isn't LVGL's", r.stderr)
+                    self.assertFalse((folder / ".cache").exists())
+
     def test_formatting_matches_libc(self):
         """lv_snprintf (gadget_lvgl_support.c, which apps link instead of libc's stdio) against the host's."""
         lvgl = pinned_lvgl()
