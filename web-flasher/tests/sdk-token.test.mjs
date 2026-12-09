@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { installPacedSerial } from "../paced-serial.js";
-import { sendSdkToken } from "../sdk-token.js";
+import { sendSdkToken, sendSdkTokenAcrossPorts } from "../sdk-token.js";
 
 const token = "mgst_" + "A".repeat(43);
 
@@ -160,4 +160,70 @@ test("rejects an invalid token before opening the port", async () => {
   const p = port();
   await assert.rejects(sendSdkToken(p, "invalid"), (error) => error.i18n?.key === "token.invalid");
   assert.equal(p.calls, 0);
+});
+
+function replyPort(reply = null) {
+  let controller;
+  const p = {
+    calls: 0, writes: [], closes: 0,
+    readable: null, writable: null,
+    async open() {
+      this.calls++;
+      this.readable = new ReadableStream({ start(c) { controller = c; } });
+      this.writable = new WritableStream({
+        write(value) {
+          p.writes.push(new TextDecoder().decode(value));
+          if (reply) controller.enqueue(new TextEncoder().encode(reply));
+        },
+      });
+    },
+    async setSignals() {},
+    async close() {
+      this.closes++;
+      this.readable = this.writable = null;
+    },
+  };
+  return p;
+}
+
+test("sendSdkTokenAcrossPorts falls back to the next port when the first is silent", async () => {
+  const silent = replyPort(null);
+  const consolePort = replyPort("@sdk_token ok\n");
+  const silences = [];
+  const used = await sendSdkTokenAcrossPorts(silent, [consolePort], token, {
+    timeoutMs: 1200,
+    retryMs: 100,
+    onSilent: (p) => silences.push(p),
+  });
+  assert.equal(used, consolePort);
+  assert.deepEqual(silences, [silent]);
+  assert.equal(silent.closes, 1);
+  assert.equal(consolePort.closes, 1);
+});
+
+test("sendSdkTokenAcrossPorts stops immediately on a non-silence error", async () => {
+  const rejected = replyPort("@sdk_token error invalid\n");
+  const other = replyPort("@sdk_token ok\n");
+  await assert.rejects(
+    sendSdkTokenAcrossPorts(rejected, [other], token, { timeoutMs: 1500, retryMs: 100 }),
+    (error) => error.i18n?.key === "token.rejected",
+  );
+  assert.equal(other.calls, 0);
+});
+
+test("sendSdkTokenAcrossPorts throws token.noAnswer when every port stays silent", async () => {
+  const first = replyPort(null);
+  const second = replyPort(null);
+  const silences = [];
+  await assert.rejects(
+    sendSdkTokenAcrossPorts(first, [second], token, {
+      timeoutMs: 1200,
+      retryMs: 100,
+      onSilent: (p) => silences.push(p),
+    }),
+    (error) => error.i18n?.key === "token.noAnswer",
+  );
+  assert.deepEqual(silences, [first]);
+  assert.equal(first.calls, 1);
+  assert.equal(second.calls, 1);
 });

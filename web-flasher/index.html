@@ -282,7 +282,7 @@ limitations under the License.
     } from "./flasher-core.js";
     import { installFlasherHooks } from "./flasher-hooks.js";
     import { installPacedSerial } from "./paced-serial.js";
-    import { isSdkToken, sendSdkToken } from "./sdk-token.js";
+    import { isSdkToken, sendSdkTokenAcrossPorts } from "./sdk-token.js";
     import { createTokenMemory } from "./token-memory.js";
     import { readGadgetVersion } from "./version-read.js";
     import { DeviceSettingsSession, SETTINGS, statusRows } from "./device-settings.js";
@@ -462,10 +462,18 @@ limitations under the License.
 
     // While the token goes out, Device settings can't take a port.
     let tokenSending = false;
-    // Sends the token over `port`, saying how it goes in statusEl. `says`
+    const sameKindPorts = async (port) => {
+      const { usbVendorId: v, usbProductId: p } = port.getInfo?.() ?? {};
+      if (v === undefined) return [];
+      return ((await navigator.serial.getPorts?.()) ?? []).filter(
+        (o) => o !== port && !o.readable && !o.writable && o.getInfo?.().usbVendorId === v && o.getInfo?.().usbProductId === p,
+      );
+    };
+    // Sends the token over `port` (and any `alternates` of the same USB kind
+    // while the gadget stays silent), saying how it goes in statusEl. `says`
     // gives what to say while sending, once the gadget stored it and on a
     // failure (the install step names the version it checked).
-    const send = async (port, statusEl, says = {}) => {
+    const send = async (port, statusEl, says = {}, { alternates = [], hintOtherPort = false } = {}) => {
       if (tokenSending) return;
       const value = token();
       showStatus(statusEl, says.sending ?? message("token.sending"));
@@ -473,8 +481,9 @@ limitations under the License.
       tokenSending = true;
       renderSettings();
       try {
-        await sendSdkToken(port, value, {
+        await sendSdkTokenAcrossPorts(port, alternates, value, {
           onWriteTimeout: (error) => showStatus(statusEl, error, "error"),
+          onSilent: (tried) => log.add("token", `no answer over ${portName(tried)}; trying another port of the same kind`),
         });
         memory.sent(value);
         log.add("token", `the gadget stored it and restarts with it${memory.saved() ? "; saved on this computer" : ""}`);
@@ -482,7 +491,10 @@ limitations under the License.
         showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
       } catch (e) {
         log.add("token", `failed: ${e.message}`);
-        showStatus(statusEl, says.failed?.(e) ?? e, "error");
+        const shown = hintOtherPort && !alternates.length && e?.i18n?.key === "token.noAnswer"
+          ? message("token.noAnswerTryOther")
+          : e;
+        showStatus(statusEl, says.failed?.(e) ?? shown, "error");
       } finally {
         tokenSending = false;
         renderSettings();
@@ -673,7 +685,12 @@ limitations under the License.
         return;
       }
       const port = await askForPort();
-      if (port) await send(port, $("token-status"));
+      if (port) {
+        await send(port, $("token-status"), {}, {
+          alternates: await sameKindPorts(port),
+          hintOtherPort: true,
+        });
+      }
     });
 
     $("check-version").disabled = !pacing;
