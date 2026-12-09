@@ -72,7 +72,9 @@ class ClientSession {
   static constexpr size_t kInboundBodyChunkFraming =
       OrderedTransportFramer::kProtoOverhead + 4 + (1 + 10) + 4 + 4 + 2;
   // The `max_body_chunk` a server takes on the /v1/noise upgrade: it raises a
-  // smaller value to the floor and lowers a larger one to one transport frame.
+  // smaller value to the floor and lowers a larger one to the transport
+  // framer's chunk payload (a BodyChunk that size spans two transport frames,
+  // which reassembly takes).
   static constexpr size_t kMinDeclaredBodyChunk = 1024;
   static constexpr size_t kMaxDeclaredBodyChunk =
       OrderedTransportFramer::kMaxChunkPayload;

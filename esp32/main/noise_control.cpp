@@ -245,7 +245,8 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 
 // The most BodyChunk data one inbound frame may carry here, declared as
 // max_body_chunk on the /v1/noise upgrade: the server splits larger Gadget API
-// body writes into chunks this size, and fails a Link invoke too large for one
+// body writes into chunks this size (not Link's control and tunnel streams,
+// whose chunks keep their framing), and fails a Link invoke too large for one
 // rather than send it (a frame over SVC_FRAME_SCRATCH or WS_RX_BUF_SIZE ends
 // the session). Daemon replies aren't split: a large one still ends the
 // session (NOISE_CTRL_REQ_TOO_LARGE).
@@ -878,7 +879,7 @@ static noise_upgrade_result_t ws_upgrade(esp_tls_t *tls) {
     }
     int req_len = noise_upgrade_build_request(
         NOISE_PATH, s_vm_id, s_noise_host,
-        s_auth_token ? s_auth_token : "", MAX_BODY_CHUNK, req, req_cap);
+        s_auth_token ? s_auth_token : "", static_cast<unsigned>(MAX_BODY_CHUNK), req, req_cap);
 
     if (req_len <= 0) {
         ESP_LOGE(TAG, "upgrade request rejected before send");

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Link's /v1/noise upgrade declares max_body_chunk from the build's own receive buffers.
 
-Compiles noise_control.cpp's buffer sizing for each build class with the real upgrade builder and
-the real codec: the request carries the class's value, and a server BodyChunk frame of that size,
-with every field at its widest, decodes within SVC_FRAME_SCRATCH and WS_RX_BUF_SIZE. The sizing's
-static_asserts compile in each class too. No board, IDF build, credential or network.
+Compiles noise_control.cpp's buffer sizing and its ws_upgrade() for each build class, with the real
+codec: the request Link sends carries the class's value, and a server BodyChunk frame of that
+size, with every field at its widest, decodes within SVC_FRAME_SCRATCH and WS_RX_BUF_SIZE. The
+sizing's static_asserts compile in each class too. No board, IDF build, credential or network.
 """
 import os
 from pathlib import Path
@@ -30,20 +30,41 @@ CLASSES = [
     ("no daemon requests", 1, 1, 0, "", 0, 12217),
 ]
 
-PROGRAM = r'''
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <vector>
+# What ws_upgrade() needs around it; it writes the request into `sent` and reads a 101.
+UPGRADE_STUBS = r'''
+#include <string>
+#include <sys/types.h>
+#include "esp_log.h"
 #include "noise_upgrade.h"
+static const char *TAG = "max-body-chunk-test";
+struct esp_tls_t {};
+static bool s_running = true;
+static char s_vm_id[128] = "vm-1";
+static char *s_auth_token = const_cast<char *>("token");
+static char s_noise_host[256] = "vm.example";
+#define NOISE_PATH "/v1/noise"
+#define ESP_TLS_ERR_SSL_WANT_READ (-6900)
+#define ESP_TLS_ERR_SSL_WANT_WRITE (-6901)
+static constexpr int64_t WS_FRAME_TIMEOUT_US = 15000000;
+static int64_t esp_timer_get_time() { return 0; }
+static void io_retry_wait(void) {}
+static std::string sent;
+static ssize_t write_all(esp_tls_t *, const char *data, size_t n) { sent.append(data, n); return n; }
+static const std::string reply = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+static size_t reply_at;
+static ssize_t esp_tls_conn_read(esp_tls_t *, char *out, size_t n) {
+    size_t take = std::min(n, reply.size() - reply_at);
+    memcpy(out, reply.data() + reply_at, take);
+    reply_at += take;
+    return take;
+}
+'''
 
+PROGRAM = r'''
 static void request_line() {
-    char req[1024];
-    int n = noise_upgrade_build_request("/v1/noise", "vm-1", "vm.example", "token",
-                                        MAX_BODY_CHUNK, req, sizeof(req));
-    assert(n > 0);
-    printf("%.*s\n", (int)(strstr(req, "\r\n") - req), req);
+    esp_tls_t tls;
+    assert(ws_upgrade(&tls) == NOISE_UPGRADE_OK);
+    printf("%s\n", sent.substr(0, sent.find("\r\n")).c_str());
 }
 
 // A server frame carrying MAX_BODY_CHUNK bytes of data, as received: it must decrypt
@@ -98,6 +119,8 @@ class MaxBodyChunk(unittest.TestCase):
         control = (ROOT / "main/noise_control.cpp").read_text()
         start = control.index("#if (CONFIG_MUSE_ENABLED && !CONFIG_SPIRAM && !CONFIG_HOMEHUB_TUNNEL)")
         cls.sizing = control[start:control.index("static char s_node_id[64];", start)]
+        cls.upgrade = control[control.index("static bool upgrade_status_readable("):
+                              control.index("// ---- Noise handshake")]
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
 
@@ -109,15 +132,19 @@ class MaxBodyChunk(unittest.TestCase):
         out = Path(self.tmp.name)
         src, exe = out / "limit.cpp", out / "limit"
         src.write_text(config + "#define NOISE_DEVICE_KEY_ATTESTATION 1\n"
+                       "#include <algorithm>\n#include <cassert>\n#include <cstdint>\n#include <cstdio>\n"
+                       "#include <cstring>\n#include <vector>\n"
                        "#include <xplat/noise/core/ClientSession.h>\n"
                        "#include <xplat/noise/core/InitiatorHandshake.h>\n"
                        '#include "noise_device_key_auth.h"\n'
-                       "using namespace musegadgets::noise::core;\n" + self.sizing + PROGRAM)
+                       "using namespace musegadgets::noise::core;\n"
+                       + self.sizing + UPGRADE_STUBS + self.upgrade + PROGRAM)
         built = subprocess.run(
             [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17", "-Wall", "-Wextra", "-Werror",
              "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-const-variable",
              "-I", str(CORE / "include"), "-I", str(ROOT / "components/noise_device_key_auth/include"),
-             "-I", str(ROOT / "main"), str(src), str(CORE / "src/ServiceCodec.cpp"),
+             "-I", str(ROOT / "tests/link_fakes"), "-I", str(ROOT / "main"),
+             str(src), str(CORE / "src/ServiceCodec.cpp"),
              str(CORE / "src/TransportFrameCodec.cpp"), str(CORE / "src/Status.cpp"), "-o", str(exe)],
             capture_output=True, text=True, timeout=120)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
