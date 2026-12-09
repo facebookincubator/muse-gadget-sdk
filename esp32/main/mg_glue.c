@@ -357,6 +357,13 @@ static bool session_credentials(mg_session_creds_t *c) {
         mg_token_proof_wipe(hex, sizeof(hex));
         return false;
     }
+    if (!c->node_id[0] && !identity_unstored_id_usable()) {   // tokens issued for another id: none handed over
+        mg_token_proof_wipe(hex, sizeof(hex));
+        mg_token_proof_wipe(&binding, sizeof(binding));
+        mg_token_proof_wipe(c->access_token, sizeof(c->access_token));
+        mg_token_proof_wipe(c->refresh_token, sizeof(c->refresh_token));
+        return false;
+    }
     memcpy(c->device_key, binding.device_key, sizeof(c->device_key));
     memcpy(c->key_id, binding.key_id, sizeof(c->key_id));
     memcpy(c->vm_id, binding.vm_id, sizeof(c->vm_id));
@@ -364,16 +371,7 @@ static bool session_credentials(mg_session_creds_t *c) {
     mg_token_proof_wipe(&binding, sizeof(binding));
     _Static_assert(sizeof(c->proof_k) == MG_TOKEN_PROOF_KEY_LEN, "K");
     c->proof_k_set = proof_key_from_hex(hex, sizeof(hex), c->proof_k);
-    if (!c->node_id[0]) {
-        if (!identity_unstored_id_usable()) {
-            mg_token_proof_wipe(c->access_token, sizeof(c->access_token));
-            mg_token_proof_wipe(c->refresh_token, sizeof(c->refresh_token));
-            mg_token_proof_wipe(c->proof_k, sizeof(c->proof_k));
-            c->proof_k_set = false;
-            return false;
-        }
-        snprintf(c->node_id, sizeof(c->node_id), "%s", identity_node_id());
-    }
+    if (!c->node_id[0]) snprintf(c->node_id, sizeof(c->node_id), "%s", identity_node_id());
     return true;
 }
 #endif

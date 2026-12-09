@@ -1135,7 +1135,6 @@ static bool passcode_forget(const char *why) {
     return lock && face;
 }
 
-
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 // The mark retires only once the cleanup is verified: the face and passcode records erased and the passcode store
 // clean (its save worked). Until then it stays, and the next boot does the cleanup again. A boot's replay restarts
