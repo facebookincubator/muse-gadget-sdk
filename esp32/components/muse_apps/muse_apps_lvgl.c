@@ -480,6 +480,19 @@ static uint32_t flag_setter(const void *fn)
     return 0;
 }
 
+/* Whether a call disables the object it names: LVGL sends a disabled object
+ * no presses. */
+static bool disables(const void *fn, const muse_lvgl_arg_t *a)
+{
+    if (fn == (void *)lv_obj_add_state) {
+        return a[1].u & LV_STATE_DISABLED;
+    }
+    if (fn == (void *)lv_obj_set_state) {
+        return (a[1].u & LV_STATE_DISABLED) && a[2].u;
+    }
+    return fn == (void *)lv_obj_set_disabled && a[1].u;
+}
+
 /* What a call that can change an object's text brings (lv_textarea_add_char:
  * a character) and replaces (a setter: what its getter gives), and what it
  * does to a table, a roller or a text area's password. */
@@ -531,9 +544,15 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
 
 /* A style setter on the app's screen that leaves it as the gadget shows it
  * (opaque, unmoved, untransformed), as apps commonly set it, or that styles
- * one of its parts (a scrollbar) rather than the screen itself: fine. */
+ * one of its parts (a scrollbar) rather than the screen itself, or a local
+ * property's removal that leaves it so: fine. */
 static bool root_look_kept(const muse_lvgl_fn_t *f, const muse_lvgl_shape_t *sh, const uint64_t *raw, unsigned base)
 {
+    if (f->fn == (void *)lv_obj_remove_local_style_prop) {   /* what's left is LVGL's default, for a part or itself */
+        lv_style_prop_t p = (lv_style_prop_t)raw[base + 1];
+        return lv_obj_style_get_selector_part((lv_style_selector_t)raw[base + 2]) != LV_PART_MAIN ||
+               muse_apps_root_keeps(p, lv_style_prop_get_default(p), false);
+    }
     const char *n = f->name;
     if (strncmp(n, "lv_obj_set_style_", 17) || sh->n < 3) {
         return false;
@@ -555,15 +574,15 @@ static bool root_look_kept(const muse_lvgl_fn_t *f, const muse_lvgl_shape_t *sh,
     return (!strncmp(n, "translate_", 10) || !strncmp(n, "transform_", 10)) && v == 0;
 }
 
-/* After a call that names the app's screen or a shared style: anything on
- * the screen's main part that doesn't keep it as the gadget shows it
- * (muse_apps_root_keeps), a shared style given to it, set, copied or merged
- * into, or a property of its own, comes off it again, before it's drawn.
- * false: something did. */
+/* After a call that names the app's screen or a shared style it has:
+ * anything on the screen's main part that doesn't keep it as the gadget
+ * shows it (muse_apps_root_keeps), a shared style given to it, set, copied
+ * or merged into, or a property of its own, comes off it again, before it's
+ * drawn. false: something did. */
 static bool root_kept(lv_obj_t *root)
 {
     bool kept = true;
-    for (uint32_t i = root->style_cnt; i-- > 0;) {   /* removing one leaves those before it */
+    for (uint32_t i = root->style_cnt; i-- > 0;) {
         const lv_obj_style_t *st = &root->styles[i];
         if (st->is_theme || st->is_trans || lv_obj_style_get_selector_part(st->selector) != LV_PART_MAIN ||
             muse_apps_root_style_keeps(st->style, st->is_local)) {
@@ -571,7 +590,11 @@ static bool root_kept(lv_obj_t *root)
         }
         kept = false;
         if (!st->is_local) {
+            /* LVGL takes off every entry the selector matches (LV_STATE_ANY
+             * matches all states, and a style can be on it more than once),
+             * so the list may shrink by more than one: look again from its end. */
             lv_obj_remove_style(root, (lv_style_t *)st->style, st->selector);
+            i = root->style_cnt;
             continue;
         }
         for (int p = 1; p < LV_STYLE_NUM_BUILT_IN_PROPS; p++) {   /* its own: the property back as the gadget's */
@@ -613,7 +636,7 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     void *out[MUSE_LVGL_MAX_ARGS] = {0};
     lv_obj_t *root = muse_apps_ui_root();
     const char *text = NULL;
-    bool names_root = false;   /* the app's screen, or a shared style it may have */
+    bool names_root = false;   /* the app's screen, or a shared style it has */
     for (unsigned i = 0; i < sh->n; i++) {
         uint32_t v = (uint32_t)raw[base + i];
         switch (sh->kind[i]) {
@@ -663,7 +686,9 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
                 fail(inst, f, "0x%x isn't a style lv_style_init set up", (unsigned)v);
                 return;
             }
-            names_root |= a[i].p != NULL;
+            for (uint32_t k = 0; a[i].p && root && !names_root && k < root->style_cnt; k++) {
+                names_root = root->styles[k].style == a[i].p;   /* one the screen has */
+            }
             break;
         }
         case LK_TIMER:
@@ -794,6 +819,10 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
             fail(inst, f, "the app's screen takes its touches and keeps its events");
             return;
         }
+    }
+    if (o == root && disables(f->fn, a)) {
+        fail(inst, f, "the app's screen takes its touches and keeps its events");
+        return;
     }
     if (f->fn == (void *)lv_obj_remove_style && o == root && !a[1].p) {
         fail(inst, f, "the app's screen keeps the look the gadget gave it (remove the app's own styles)");

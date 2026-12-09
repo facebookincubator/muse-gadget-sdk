@@ -746,7 +746,12 @@ int main(void)
     lv_display_set_buffers(disp, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flush);
     s_objs[0] = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(s_objs[0]);   /* as muse_app_view.c makes it */
     lv_obj_set_size(s_objs[0], 320, 240);
+    lv_obj_set_style_bg_color(s_objs[0], lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_objs[0], LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_objs[0], LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_flag(s_objs[0], LV_OBJ_FLAG_CLICKABLE);
     const int32_t ROOT = GADGET_UI_ROOT;
 
     /* Every entry names a function, its signature and a shape it can be called with. */
@@ -889,6 +894,16 @@ int main(void)
     expect_trap("takes its touches");
     call("lv_obj_set_hidden", 2, ROOT, 1);
     expect_trap("stays where the gadget put it");
+    call("lv_obj_set_disabled", 2, ROOT, 1);   /* LVGL sends a disabled object no presses */
+    expect_trap("takes its touches");
+    call("lv_obj_add_state", 2, ROOT, LV_STATE_DISABLED);
+    expect_trap("takes its touches");
+    call("lv_obj_set_state", 3, ROOT, LV_STATE_CHECKED | LV_STATE_DISABLED, 1);
+    expect_trap("takes its touches");
+    assert(!lv_obj_has_state(muse_apps_ui_root(), LV_STATE_DISABLED));
+    call("lv_obj_set_disabled", 2, ROOT, 0);
+    call("lv_obj_set_state", 3, ROOT, LV_STATE_DISABLED, 0);
+    expect_ok();
     call("lv_obj_set_hidden", 2, ROOT, 0);   /* the safe way, by any of them */
     call("lv_obj_set_clickable", 2, ROOT, 1);
     call("lv_obj_set_event_bubble", 2, ROOT, 0);
@@ -940,6 +955,34 @@ int main(void)
     expect_ok();
     call("lv_obj_remove_style", 3, ROOT, 30100, 0);
     expect_ok();
+    /* LVGL takes off every entry a removal's selector matches (LV_STATE_ANY all of a style's states, or a
+     * style it has twice): what's left of the list is looked at, never past its end. */
+    call("lv_style_init", 1, 30300);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_ANY);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_CHECKED);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_FOCUSED);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_PRESSED);
+    expect_ok();
+    call("lv_style_set_opa", 2, 30300, LV_OPA_50);
+    expect_trap("stays where the gadget put it");
+    lv_obj_add_state(root_o, LV_STATE_PRESSED);
+    assert(lv_obj_get_style_opa(root_o, 0) == LV_OPA_COVER);
+    lv_obj_remove_state(root_o, LV_STATE_PRESSED);
+    call("lv_obj_remove_style", 3, ROOT, 30000, LV_PART_SCROLLBAR);   /* nothing after them */
+    call("lv_style_init", 1, 30400);
+    call("lv_style_init", 1, 30500);
+    call("lv_obj_add_style", 3, ROOT, 30400, 0);
+    call("lv_obj_add_style", 3, ROOT, 30500, 0);
+    call("lv_obj_replace_style", 4, ROOT, 30400, 30500, 0);   /* 30500 twice */
+    expect_ok();
+    call("lv_style_set_bg_opa", 2, 30500, LV_OPA_TRANSP);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_bg_opa(root_o, 0) != LV_OPA_TRANSP);
+    /* Its own property comes off it when LVGL's default leaves it so: a part's, not its background's. */
+    call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, LV_PART_SCROLLBAR);
+    expect_ok();
+    call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, 0);   /* clear by default */
+    expect_trap("stays where the gadget put it");
     /* A part's size is pixels and widths aren't negative: a chart 2 px wide with more points than
      * pixels sizes the buffer for its points from its indicator's width and its line's. */
     {
@@ -1962,6 +2005,22 @@ int main(void)
         expect_ok();
         s_budget = SIZE_MAX;
         call("lv_obj_delete", 1, pw2);
+        assert(s_charged == base);
+
+        /* A one-line text area skips line breaks in what it's sent: the character after one takes the room. */
+        int32_t ol = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_one_line", 2, ol, 1);
+        call("lv_textarea_set_max_length", 2, ol, 1);
+        call("lv_textarea_set_text", 2, ol, put_str(47200, "A"));
+        s_budget = s_charged;
+        call("lv_textarea_set_text", 2, ol, put_str(47200, "\n\xC3\xA9"));
+        expect_trap("past the app's memory budget");
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ol)), "A"));
+        s_budget = SIZE_MAX;
+        call("lv_textarea_set_text", 2, ol, put_str(47200, "\n\xC3\xA9"));
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ol)), "\xC3\xA9"));
+        call("lv_obj_delete", 1, ol);
         assert(s_charged == base);
 
         /* A password's new text needs room for all of it, however little shows: LVGL keeps a copy of all it's

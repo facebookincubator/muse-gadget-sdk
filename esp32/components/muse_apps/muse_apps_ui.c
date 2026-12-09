@@ -716,16 +716,21 @@ uint32_t *muse_apps_ui_text_held(lv_obj_t *obj)
     return s ? &s->text : NULL;
 }
 
+/* The root stays where the view put it, whole and shown, takes the touches
+ * on it (enabled: LVGL sends a disabled object no presses) and keeps its
+ * events from the gadget's screen: the object properties it refuses at v. */
+static bool root_refuses(int32_t prop, int32_t v)
+{
+    return (prop >= GADGET_P_X && prop <= GADGET_P_HIDDEN) || prop == GADGET_P_FLOATING || prop == GADGET_P_INDEX ||
+           (prop == GADGET_P_CLICKABLE && !v) || (prop == GADGET_P_DISABLED && v) || (prop == GADGET_P_EVENT_BUBBLE && v);
+}
+
 static int32_t obj_set(slot_t *s, int32_t prop, int32_t v)
 {
     lv_obj_t *o = s->obj;
     int32_t c;
     uint8_t m = 0;
-    /* The root stays where the view put it, whole and shown, takes the
-     * touches on it and keeps its events from the gadget's screen. */
-    if (is_root(s) && ((prop >= GADGET_P_X && prop <= GADGET_P_HIDDEN) || prop == GADGET_P_FLOATING ||
-                       prop == GADGET_P_INDEX || (prop == GADGET_P_CLICKABLE && !v) ||
-                       (prop == GADGET_P_EVENT_BUBBLE && v))) {
+    if (is_root(s) && root_refuses(prop, v)) {
         return GADGET_ERR_UNSUPPORTED;
     }
     switch (prop) {
@@ -2874,9 +2879,9 @@ int32_t gadget_ui_animate(wasm_exec_env_t env, int32_t obj, int32_t prop, int32_
     }
     const style_map_t *m = style_entry(prop);
     lv_style_value_t val;
-    if (is_root(s) && m && m->kind != K_PADS && !style_value(m->kind, to, &val) &&
-        !root_takes(s->obj, NULL, LV_PART_MAIN, m->prop, val)) {
-        return GADGET_ERR_UNSUPPORTED;   /* as ui_set */
+    if (is_root(s) && (root_refuses(prop, to) || (m && m->kind != K_PADS && !style_value(m->kind, to, &val) &&
+                                                  !root_takes(s->obj, NULL, LV_PART_MAIN, m->prop, val)))) {
+        return GADGET_ERR_UNSUPPORTED;   /* as ui_set: before it takes a slot, or each step would be refused */
     }
     if (type == PT_coord && (coord_special(from) || coord_special(to))) {
         return GADGET_ERR_ARG;   /* between pixels only */

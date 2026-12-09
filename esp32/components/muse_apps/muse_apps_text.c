@@ -264,7 +264,7 @@ uint32_t muse_apps_text_roller_pages(lv_obj_t *o, const char *options)
 /* Whether a text area's accepted characters (if any) take the character at p, n bytes. */
 static bool accepted(const lv_textarea_t *ta, const char *p, size_t n)
 {
-    if (!ta->accepted_chars) {
+    if (!ta->accepted_chars || !*ta->accepted_chars) {   /* an empty list, as none */
         return true;
     }
     for (const char *q = ta->accepted_chars; *q;) {
@@ -279,8 +279,9 @@ static bool accepted(const lv_textarea_t *ta, const char *p, size_t n)
 
 /* How much of the text a text area is sent LVGL takes at most, in bytes
  * (*chars its characters): with a max length or accepted characters it adds
- * it a character at a time (lv_textarea_add_text), each only while there's
- * room and if accepted (lv_textarea.c's char_is_accepted, which LVGL checks
+ * it a character at a time (lv_textarea_add_text), skipping line breaks in a
+ * one-line text area and taking each other only while there's room and if
+ * accepted (lv_textarea.c's add_char and char_is_accepted, which LVGL checks
  * after it asks); otherwise all of it. */
 size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, bool replaces)
 {
@@ -296,7 +297,8 @@ size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, bool re
     for (size_t k = 0; k < len && (!ta->max_length || have < ta->max_length);) {
         int n = char_len((const unsigned char *)add + k);
         size_t step = n ? (size_t)n : 1;
-        if (accepted(ta, add + k, step)) {
+        bool line_break = step == 1 && (add[k] == '\n' || add[k] == '\r');
+        if (!(ta->one_line && line_break) && accepted(ta, add + k, step)) {
             took += step;
             (*chars)++;
             have++;

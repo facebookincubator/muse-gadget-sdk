@@ -589,10 +589,13 @@ int main(void)
      * as it is, or styling its parts, is fine. */
     assert(gadget_ui_set(NULL, ROOT, GADGET_P_CLICKABLE, 0) == GADGET_ERR_UNSUPPORTED);
     assert(gadget_ui_set(NULL, ROOT, GADGET_P_EVENT_BUBBLE, 1) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_DISABLED, 1) == GADGET_ERR_UNSUPPORTED);   /* no presses */
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_DISABLED, 0) == 0 && !lv_obj_has_state(s_root, LV_STATE_DISABLED));
     assert(gadget_ui_set(NULL, ROOT, GADGET_P_OPA, 0) == GADGET_ERR_UNSUPPORTED);
     assert(gadget_ui_set(NULL, ROOT, GADGET_P_RADIUS, 10) == GADGET_ERR_UNSUPPORTED);
     assert(gadget_ui_style(NULL, ROOT, GADGET_STATE_PRESSED, GADGET_P_TRANSLATE_X, 10) == GADGET_ERR_UNSUPPORTED);
     assert(gadget_ui_animate(NULL, ROOT, GADGET_P_TRANSFORM_SCALE, 50, 100, 0) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_animate(NULL, ROOT, GADGET_P_X, 10, 100, 0) == GADGET_ERR_UNSUPPORTED);   /* as ui_set */
     int32_t clear = gadget_ui_style_create(NULL), outlined = gadget_ui_style_create(NULL);
     assert(clear > 0 && outlined > 0);
     assert(gadget_ui_style_set(NULL, clear, GADGET_P_BG_OPA, 0) == 0);   /* not the screen's: fine */

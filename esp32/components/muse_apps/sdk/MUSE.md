@@ -415,10 +415,9 @@ LVGL on a PC:
   it: it can't be moved, resized, hidden, deleted, faded, made see-through,
   rounded or transformed, by its own style or a shared one (setting it opaque
   is fine), and keeps taking its touches; whatever else the app changes on it
-  goes back when the app stops. A part's size
-  (`LV_PART_INDICATOR` and the like) is pixels, not `LV_PCT`.
-  Its size is
+  goes back when the app stops. Its size is
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
+- A part's size (`LV_PART_INDICATOR` and the like) is pixels, not `LV_PCT`.
 - Fonts: `lv_font_montserrat_14`, `_16`, `_20`, `_28` and `_48`, as above.
 - Drop shadows and blur (`drop_shadow_*`, `blur_*`) aren't drawn; box
   shadows (`shadow_*`, up to 64 px) are. Text is whole UTF-8 characters, and
