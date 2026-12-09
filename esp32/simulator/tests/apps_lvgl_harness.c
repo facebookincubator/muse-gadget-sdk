@@ -50,6 +50,7 @@
 #include "lvgl.h"
 #include "src/core/lv_obj_private.h"
 #include "src/core/lv_obj_style_private.h"
+#include "src/widgets/chart/lv_chart_private.h"   /* a cursor's series */
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "src/misc/cache/instance/lv_image_header_cache.h"
 
@@ -251,6 +252,7 @@ static void forget(lv_event_t *e)
     lv_obj_t *o = lv_event_get_target_obj(e);
     for (int i = 1; i < MAX_OBJ; i++) {
         if (s_objs[i] == o) {
+            muse_apps_lvgl_object_gone(handle_at(i));   /* as muse_apps_ui.c's on_delete */
             s_objs[i] = NULL;
             s_data[i] = 0;
             s_has_grid[i] = false;
@@ -282,6 +284,7 @@ int32_t gadget_ui_create(wasm_exec_env_t env, int32_t type, int32_t parent)
     case GADGET_W_CANVAS: o = lv_canvas_create(p); break;
     case GADGET_W_IMAGE: o = lv_image_create(p); break;
     case GADGET_W_LINE: o = lv_line_create(p); break;
+    case GADGET_W_KEYBOARD: o = lv_keyboard_create(p); break;
     default: return GADGET_ERR_ARG;
     }
     for (int i = 1; i < MAX_OBJ; i++) {
@@ -846,6 +849,40 @@ int main(void)
     call("lv_roller_get_selected_str", 3, roller, MEM_SIZE - 4, 16);
     expect_trap("outside the app's memory");
 
+    /* The root can be what an object aligns to, but it doesn't move. */
+    call("lv_obj_align_to", 5, label, ROOT, LV_ALIGN_TOP_MID, 0, 4);
+    expect_ok();
+    call("lv_obj_align_to", 5, ROOT, label, LV_ALIGN_TOP_MID, 0, 4);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_swap", 2, label, ROOT);
+    expect_trap("stays where the gadget put it");
+    /* Swapped with its own child or parent, an object would become its own parent. */
+    int32_t outer = (int32_t)call("lv_obj_create", 1, ROOT);
+    int32_t inner = (int32_t)call("lv_obj_create", 1, outer);
+    call("lv_obj_swap", 2, outer, inner);
+    expect_trap("swap with itself or a");
+    call("lv_obj_swap", 2, inner, outer);
+    expect_trap("swap with itself or a");
+    int32_t beside = (int32_t)call("lv_obj_create", 1, ROOT);
+    call("lv_obj_swap", 2, outer, beside);
+    expect_ok();
+    /* A keyboard types into a textarea, nothing else; its modes are LVGL's eight. */
+    int32_t kb = (int32_t)call("lv_keyboard_create", 1, ROOT);
+    call("lv_keyboard_set_textarea", 2, kb, label);
+    expect_trap("must be an lv_textarea");
+    int32_t typed = (int32_t)call("lv_textarea_create", 1, ROOT);
+    call("lv_keyboard_set_textarea", 2, kb, typed);
+    expect_ok();
+    call("lv_keyboard_set_mode", 2, kb, 9);
+    expect_trap("not 0 to 7");
+    call("lv_keyboard_set_mode", 2, kb, LV_KEYBOARD_MODE_NUMBER);
+    expect_ok();
+    call("lv_obj_delete", 1, kb);
+    call("lv_obj_delete", 1, typed);
+    call("lv_obj_delete", 1, outer);
+    call("lv_obj_delete", 1, beside);
+    expect_ok();
+
     /* ---- Events: they run on the app's turn, with what they were ---- */
     muse_apps_lvgl_start((wasm_module_inst_t)s_mem);
     s_slots[10] = on_click;
@@ -910,6 +947,21 @@ int main(void)
     assert(muse_apps_lvgl_turn());
     assert(call("lv_timer_get_paused", 1, kept) == 1);   /* not deleted: paused */
     expect_ok();
+    /* A tick dropped while the app is 64 callbacks behind doesn't silence the timer. */
+    int32_t busy = (int32_t)call("lv_button_create", 1, ROOT);
+    call("lv_obj_add_event_cb", 4, busy, 10, LV_EVENT_CLICKED, 0);
+    uint32_t steady = call("lv_timer_create", 3, 11, 10, 0);
+    for (int i = 0; i < 64; i++) {
+        call("lv_obj_send_event", 3, busy, LV_EVENT_CLICKED, 0);
+    }
+    run_lvgl(12);   /* its tick finds the queue full */
+    assert(muse_apps_lvgl_turn());
+    uint32_t runs = s_timer_runs;
+    run_lvgl(12);
+    assert(muse_apps_lvgl_turn() && s_timer_runs == runs + 1);
+    call("lv_timer_delete", 1, steady);
+    call("lv_obj_delete", 1, busy);
+    expect_ok();
     call("lv_timer_delete", 1, kept);
     call("lv_timer_resume", 1, kept);
     expect_trap("isn't one of the app's timers");
@@ -961,6 +1013,34 @@ int main(void)
     assert(call("lv_anim_get", 2, 0x77, 21) == anim);
     assert(call("lv_anim_delete", 2, 0x77, 0) == 1);
     assert(!call("lv_anim_get", 2, 0x77, 21));
+    /* An animation that ends before the app's turn still gives the app its last value. */
+    s_exec_runs = 0;
+    call("lv_anim_set_var", 2, A, 0x79);
+    call("lv_anim_set_values", 3, A, 0, 1000);
+    call("lv_anim_set_duration", 2, A, 50);
+    call("lv_anim_start", 1, A);
+    run_lvgl(100);
+    assert(muse_apps_lvgl_turn() && s_exec_runs == 1 && s_exec_var == 0x79 && s_exec_value == 1000);
+    /* An object deleted mid-animation: the app's exec_cb isn't called for it again. */
+    int32_t moving = (int32_t)call("lv_obj_create", 1, ROOT);
+    call("lv_anim_set_var", 2, A, moving);
+    call("lv_anim_set_duration", 2, A, 100);
+    call("lv_anim_start", 1, A);
+    run_lvgl(30);
+    call("lv_obj_delete", 1, moving);
+    s_exec_runs = 0;
+    run_lvgl(30);
+    assert(muse_apps_lvgl_turn() && s_exec_runs == 0);
+    /* An exec that fails on its first, early step (no such object): no animation, nothing half made. */
+    call("lv_anim_set_var", 2, A, 0x7777);
+    call("lv_anim_set_exec_cb", 2, A, 5);
+    assert(call("lv_anim_start", 1, A) == 0);
+    expect_ok();
+    run_lvgl(20);
+    /* Only (object, value) setters run on LVGL's side; anything else runs on the app's turn. */
+    assert(muse_apps_lvgl_exec_ok(fn_named("lv_obj_set_x")) && muse_apps_lvgl_exec_ok(fn_named("lv_obj_set_style_opa")));
+    assert(!muse_apps_lvgl_exec_ok(fn_named("lv_anim_set_duration")) && !muse_apps_lvgl_exec_ok(fn_named("lv_label_set_text")));
+    call("lv_anim_set_exec_cb", 2, A, 21);
     /* Paths are LVGL's; get_value callbacks aren't served. */
     call("lv_anim_set_path_cb", 2, A, 21);
     expect_trap("one of LVGL's lv_anim_path_*");
@@ -1065,6 +1145,12 @@ int main(void)
     expect_trap("aren't served");
     call("lv_chart_set_type", 2, chart, LV_CHART_TYPE_BAR);
     expect_ok();
+    /* A flat axis range (every value the same) still draws: LVGL divides by max - min. */
+    lv_obj_set_size(co, 120, 80);
+    call("lv_chart_set_axis_range", 4, chart, LV_CHART_AXIS_PRIMARY_Y, 3, 3);
+    expect_ok();
+    lv_refr_now(NULL);
+    call("lv_chart_set_axis_range", 4, chart, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
     call("lv_chart_set_div_line_count", 3, chart, 500, 3);
     expect_trap("not 0 to 100");
     uint32_t cur = call("lv_chart_add_cursor", 3, chart, 21000, LV_DIR_ALL);
@@ -1082,8 +1168,14 @@ int main(void)
     }
     call("lv_chart_add_series", 3, chart, 21000, 0);
     expect_trap("a chart takes 4 series");
+    uint32_t cur2 = call("lv_chart_add_cursor", 3, chart, 21000, LV_DIR_ALL);
+    call("lv_chart_set_cursor_point", 4, chart, cur2, ser, 1);
+    expect_ok();
     call("lv_chart_remove_series", 2, chart, ser);
     expect_ok();
+    /* A cursor on the removed series lets go of it (LVGL would draw from the freed series). */
+    assert(!muse_apps_lvgl_cursor(muse_apps_ui_obj(chart), cur2)->ser);
+    lv_refr_now(NULL);
     call("lv_chart_set_next_value", 3, chart, ser, 9);
     expect_trap("isn't one of this chart's series");
     uint32_t ser2 = call("lv_chart_add_series", 3, chart2, 21000, 0);
@@ -1181,6 +1273,25 @@ int main(void)
     expect_ok();
     lv_color32_t at = lv_canvas_get_px(cv, 20, 15);
     assert(at.green > 200 && at.red < 50 && at.blue < 50);   /* drawn before the call returned */
+    /* A negative spread, or an empty area, gives LVGL no shadow sized below zero. */
+    rd.bg_opa = 0;
+    rd.shadow_opa = LV_OPA_COVER;
+    rd.shadow_width = 64;
+    rd.shadow_spread = -32;
+    muse_lvgl_out_lv_draw_rect_dsc_t(&rd, s_mem + RECT);
+    lv_area_t tiny = {20, 15, 21, 16};
+    call("lv_draw_rect", 3, LAYER, RECT, put(AREA, &tiny, sizeof(tiny)));
+    expect_ok();
+    rd.shadow_spread = 0;
+    muse_lvgl_out_lv_draw_rect_dsc_t(&rd, s_mem + RECT);
+    lv_area_t inverted = {30, 25, 1, 1};
+    call("lv_draw_rect", 3, LAYER, RECT, put(AREA, &inverted, sizeof(inverted)));
+    expect_ok();
+    rd.bg_opa = LV_OPA_COVER;
+    rd.shadow_opa = 0;
+    rd.shadow_width = 0;
+    muse_lvgl_out_lv_draw_rect_dsc_t(&rd, s_mem + RECT);
+    put(AREA, &rbox, sizeof(rbox));
 
     call("lv_draw_label_dsc_init", 1, LABEL);
     expect_ok();
@@ -1236,6 +1347,17 @@ int main(void)
     muse_lvgl_put(s_mem + LINE + MUSE_LVGL_APP_PTR_lv_draw_line_dsc_t_points, 4, 22000);
     call("lv_draw_line", 2, LAYER, LINE);
     expect_trap("up to 1024");
+    /* No drop shadows: a polyline's would be a layer as large as its points' bounds. */
+    const lv_point_precise_t far[] = {{0, 0}, {65525, 65528}};
+    put(22600, far, sizeof(far));
+    lnd.point_cnt = 2;
+    lnd.base.drop_shadow_opa = LV_OPA_COVER;
+    lnd.base.drop_shadow_blur_radius = 1;
+    muse_lvgl_out_lv_draw_line_dsc_t(&lnd, s_mem + LINE);
+    muse_lvgl_put(s_mem + LINE + MUSE_LVGL_APP_PTR_lv_draw_line_dsc_t_points, 4, 22600);
+    call("lv_draw_line", 2, LAYER, LINE);
+    expect_ok();
+    lnd.base.drop_shadow_opa = 0;
 
     call("lv_draw_arc_dsc_init", 1, ARC);
     lv_draw_arc_dsc_t ad;

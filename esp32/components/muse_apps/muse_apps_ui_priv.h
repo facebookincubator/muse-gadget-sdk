@@ -79,6 +79,8 @@ int32_t muse_apps_ui_image_symbol(int32_t obj, const char *symbol);
 /* The app stopped and its objects are gone: frees its shared styles,
  * taking them off the root first (root may be NULL). */
 void muse_apps_lvgl_release(lv_obj_t *root);
+/* One of the app's objects is going: the app's animations of it go too (muse_apps_lvgl_cb.c). */
+void muse_apps_lvgl_object_gone(int32_t handle);
 
 /* ---- muse_apps_canvas.c gives the object table ---- */
 

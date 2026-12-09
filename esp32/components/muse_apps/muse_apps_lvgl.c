@@ -364,6 +364,39 @@ static void special(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_lvg
 
 /* ---- The import ---- */
 
+/* Calls whose second object LVGL would misuse: what's wrong, or NULL. */
+static const char *bad_pair(const muse_lvgl_fn_t *f, const muse_lvgl_arg_t *a)
+{
+    if (f->fn == (void *)lv_obj_swap) {   /* swapped with its own parent or child, an object becomes its own parent */
+        for (lv_obj_t *p = a[0].p; p; p = lv_obj_get_parent(p)) {
+            if (p == a[1].p) {
+                return "an object can't swap with itself or a parent";
+            }
+        }
+        for (lv_obj_t *p = a[1].p; p; p = lv_obj_get_parent(p)) {
+            if (p == a[0].p) {
+                return "an object can't swap with itself or a child";
+            }
+        }
+    }
+    if (f->fn == (void *)lv_keyboard_set_textarea && a[1].p && !lv_obj_has_class(a[1].p, &lv_textarea_class)) {
+        return "the keyboard's target must be an lv_textarea";   /* LVGL types into it as one */
+    }
+    return NULL;
+}
+
+/* An LVGL function an animation can run on LVGL's task: (object, value[, selector]) and
+ * nothing from app memory, so it never reads the app's memory while the app runs. */
+bool muse_apps_lvgl_exec_ok(const muse_lvgl_fn_t *f)
+{
+    if (!f || f->special || (f->flags & LF_CREATE)) {
+        return false;
+    }
+    const muse_lvgl_shape_t *sh = &s_lvgl_shapes[f->shape];
+    return sh->ret != LR_SRET && (sh->n == 2 || sh->n == 3) && sh->kind[0] == LK_OBJ && sh->kind[1] == LK_INT &&
+           (sh->n == 2 || sh->kind[2] == LK_INT);
+}
+
 /* Text an LF_GROW call would leave on the object, past MAX_TEXT. */
 static bool grows_too_far(lv_obj_t *o, const char *add)
 {
@@ -422,7 +455,8 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
                 fail(inst, f, v ? "0x%x isn't a live object" : "an object can't be NULL here", (unsigned)v);
                 return;
             }
-            if ((f->flags & LF_NOT_ROOT) && a[i].p && a[i].p == root) {
+            /* The object moved is the first; lv_obj_align_to may align to the root. */
+            if ((f->flags & LF_NOT_ROOT) && a[i].p && a[i].p == root && (i == 0 || f->fn == (void *)lv_obj_swap)) {
                 fail(inst, f, "the app's screen stays where the gadget put it");
                 return;
             }
@@ -568,8 +602,16 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
         fail(inst, f, "past %d bytes of text", MAX_TEXT);
         return;
     }
+    const char *bad = sh->n >= 2 ? bad_pair(f, a) : NULL;
+    if (bad) {
+        fail(inst, f, "%s", bad);
+        return;
+    }
 
     muse_lvgl_call(f->shape, f->fn, a, &r);
+    if (o && lv_obj_has_class(o, &lv_chart_class)) {
+        muse_apps_lvgl_chart_ranges(o);
+    }
 
     for (unsigned i = 0; i < sh->n; i++) {
         if (out[i]) {

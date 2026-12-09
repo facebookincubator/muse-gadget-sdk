@@ -55,6 +55,8 @@ uint32_t muse_apps_lvgl_font_app(const lv_font_t *font);
 /* The LVGL function the app's function table holds at slot (an exec_cb or
  * path_cb it took the address of), or NULL for one of its own. */
 const muse_lvgl_fn_t *muse_apps_lvgl_slot_fn(uint32_t slot);
+/* Whether an animation can run f on LVGL's task as its exec_cb. */
+bool muse_apps_lvgl_exec_ok(const muse_lvgl_fn_t *f);
 /* Calls f as the import does, from LVGL's task: a bad argument fails the
  * call, not the app. False if it failed. */
 bool muse_apps_lvgl_soft_call(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, uint64_t *raw);
@@ -82,5 +84,7 @@ bool muse_apps_lvgl_draw_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *
 lv_chart_series_t *muse_apps_lvgl_series(lv_obj_t *chart, uint32_t handle);
 uint32_t muse_apps_lvgl_series_handle(lv_obj_t *chart, lv_chart_series_t *ser);
 lv_chart_cursor_t *muse_apps_lvgl_cursor(lv_obj_t *chart, uint32_t handle);
+/* A chart's axes after a call: LVGL divides by each one's max - min when it draws. */
+void muse_apps_lvgl_chart_ranges(lv_obj_t *chart);
 /* The app stopped: frees its handles and layers. */
 void muse_apps_lvgl_draw_release(void);

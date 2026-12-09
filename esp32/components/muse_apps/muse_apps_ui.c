@@ -1778,6 +1778,7 @@ static void on_delete(lv_event_t *e)
     }
     slot_t *s = &s_ui->slots[idx];
     anim_stop((int)idx, 0);
+    muse_apps_lvgl_object_gone(handle_of((int)idx));
     switch (s->type) {
     case GADGET_W_IMAGE: image_free(s); break;
     case GADGET_W_CANVAS: muse_apps_canvas_free(s->ext); break;

@@ -84,6 +84,8 @@ typedef struct {
     anim_calls_t c;
     uint8_t pending;      /* callbacks waiting that name it */
     bool exec_queued;     /* an app exec_cb is waiting: only the latest value counts */
+    bool finished;        /* LVGL ran it to its end: its last value is still the app's to apply */
+    bool doomed;          /* its exec failed inside lv_anim_start: deleted once that returns */
     int32_t value;
     uint16_t gen;
 } anim_rec_t;
@@ -152,22 +154,24 @@ static uint16_t next_gen(uint16_t gen)
 
 /* ---- The queue (LVGL's lock held: LVGL's task, or the app's in a call) ---- */
 
-static void push(const q_t *q)
+/* False if it was dropped: the caller marks nothing pending for it. */
+static bool push(const q_t *q)
 {
     cb_t *s = s_cb;
     if (!s || s->closing) {
-        return;
+        return false;
     }
     if (s->q_len == QUEUE_LEN) {
         if (!s->dropped++) {
             ESP_LOGW(TAG, "the app's LVGL callbacks are %d behind: dropping", QUEUE_LEN);
         }
-        return;
+        return false;
     }
     s->queue[(s->q_head + s->q_len++) % QUEUE_LEN] = *q;
     if (s->q_len == 1) {
         muse_apps_wake();
     }
+    return true;
 }
 
 /* The event that came last again (a held press, a scroll): only the latest counts. */
@@ -306,9 +310,8 @@ static void on_timer(lv_timer_t *t)
     if (!s || m < s->timers || m >= s->timers + MAX_TIMERS || m->t != t || !m->cb || m->pending) {
         return;
     }
-    m->pending = true;
     q_t q = {.kind = Q_TIMER, .idx = (uint8_t)(m - s->timers), .gen = m->gen};
-    push(&q);
+    m->pending = push(&q);
 }
 
 static void timer_free(timer_rec_t *m)
@@ -357,11 +360,14 @@ static void rec_free_if_done(anim_rec_t *r)
     }
 }
 
-static void queue_anim(anim_rec_t *r, uint8_t kind)
+static bool queue_anim(anim_rec_t *r, uint8_t kind)
 {
     q_t q = {.kind = kind, .idx = (uint8_t)(r - s_cb->anims), .gen = r->gen};
+    if (!push(&q)) {
+        return false;
+    }
     r->pending++;
-    push(&q);
+    return true;
 }
 
 static void anim_exec(void *var, int32_t v)
@@ -373,14 +379,17 @@ static void anim_exec(void *var, int32_t v)
     if (r->c.exec_fn) {
         uint64_t raw[MUSE_LVGL_MAX_ARGS + 1] = {r->c.var, (uint32_t)v};
         if (!muse_apps_lvgl_soft_call(s_cb->inst, r->c.exec_fn, raw)) {
-            lv_anim_delete(r, NULL);   /* its object went, or the call doesn't take (var, value) */
+            if (r->running == (lv_anim_t *)1) {
+                r->doomed = true;   /* inside lv_anim_start, which still uses it */
+            } else {
+                lv_anim_delete(r, NULL);   /* its object went, or the call doesn't take (var, value) */
+            }
         }
         return;
     }
     r->value = v;
     if (r->c.exec && !r->exec_queued) {
-        r->exec_queued = true;
-        queue_anim(r, Q_EXEC);
+        r->exec_queued = queue_anim(r, Q_EXEC);
     }
 }
 
@@ -390,8 +399,7 @@ static void anim_custom_exec(lv_anim_t *a, int32_t v)
     if (r && r->c.custom_exec && !r->exec_queued) {
         r->value = v;
         r->copy = *a;
-        r->exec_queued = true;
-        queue_anim(r, Q_CUSTOM_EXEC);
+        r->exec_queued = queue_anim(r, Q_CUSTOM_EXEC);
     } else if (r) {
         r->value = v;
     }
@@ -411,6 +419,7 @@ static void anim_completed(lv_anim_t *a)
     anim_rec_t *r = rec_of(a->var);
     if (r) {
         r->copy = *a;
+        r->finished = true;
         if (r->c.completed_cb) {
             queue_anim(r, Q_COMPLETED);
         }
@@ -479,6 +488,20 @@ static int delete_anims(uint32_t var, uint32_t exec, bool all)
         }
     }
     return n;
+}
+
+/* As LVGL deletes an object's animations with it: an app's exec_cb never sees the object gone. */
+void muse_apps_lvgl_object_gone(int32_t handle)
+{
+    for (int i = 0; s_cb && i < MAX_ANIMS; i++) {
+        anim_rec_t *r = &s_cb->anims[i];
+        if (r->used && r->c.var == (uint32_t)handle) {
+            r->finished = false;   /* a last value waiting has nothing to go to */
+            if (r->running) {
+                lv_anim_delete(r, NULL);
+            }
+        }
+    }
 }
 
 /* ---- Calls by hand ---- */
@@ -600,6 +623,11 @@ static void anim_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, uint6
         r->copy = tmp;
         r->running = (lv_anim_t *)1;   /* early_apply runs exec now: it's live */
         r->running = lv_anim_start(&tmp);
+        if (r->running && r->doomed) {
+            lv_anim_delete(r, NULL);   /* its first step failed */
+            ret_u32(raw, 0);
+            return;
+        }
         if (!r->running) {
             r->used = false;
             ret_u32(raw, 0);
@@ -619,7 +647,7 @@ static void anim_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, uint6
     case LS_ANIM_SET_EXEC: {
         const muse_lvgl_fn_t *fn = muse_apps_lvgl_slot_fn(a1);
         c->exec = a1;
-        c->exec_fn = fn && !fn->special && !(fn->flags & LF_CREATE) ? fn : NULL;
+        c->exec_fn = muse_apps_lvgl_exec_ok(fn) ? fn : NULL;   /* else it's called on the app's turn */
         return;
     }
     case LS_ANIM_SET_CUSTOM_EXEC: c->custom_exec = a1; return;
@@ -872,7 +900,11 @@ void muse_apps_lvgl_cb_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *f,
 static bool call_cb(cb_t *s, uint32_t fn, uint32_t a, uint32_t b, bool two, const char *where)
 {
     uint32_t argv[3] = {fn, a, b};
-    return muse_apps_call_cb(two ? s->cb2 : s->cb1, two ? 3 : 2, argv, where);
+    if (!muse_apps_call_cb(two ? s->cb2 : s->cb1, two ? 3 : 2, argv, where)) {
+        return false;   /* it trapped: the app has stopped */
+    }
+    muse_apps_ui_lock();   /* the call gave LVGL's lock back as it returned: the rest touches LVGL's state */
+    return true;
 }
 
 bool muse_apps_lvgl_turn(void)
@@ -932,13 +964,13 @@ bool muse_apps_lvgl_turn(void)
             switch (q.kind) {
             case Q_EXEC:
                 r->exec_queued = false;
-                if (r->running) {
+                if (r->running || r->finished) {
                     ok = call_cb(s, r->c.exec, r->c.var, (uint32_t)r->value, true, "an LVGL animation's exec_cb");
                 }
                 break;
             case Q_CUSTOM_EXEC:
                 r->exec_queued = false;
-                if (r->running) {
+                if (r->running || r->finished) {
                     ok = call_cb(s, r->c.custom_exec, h, (uint32_t)r->value, true, "an LVGL animation's exec_cb");
                 }
                 break;

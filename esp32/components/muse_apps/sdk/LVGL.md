@@ -88,8 +88,10 @@ A call the gadget doesn't serve fails at link time, naming it.
 - The `ui_*` limits apply: 256 objects, text up to 4096 bytes (a label's or
   textarea's whole text included), tables up to 256 rows and 16 columns.
   Positions are kept within 4096 px; shadows, radii and dashes within 64 px.
-- Drop shadows (`drop_shadow_*` styles) aren't served: LVGL 9.6 draws one
-  through a layer as large as the whole object, not just what's on screen.
+- Drop shadows (`drop_shadow_*` styles, and a draw descriptor's
+  `base.drop_shadow_*`) aren't drawn: LVGL 9.6 draws one through a layer as
+  large as the whole shape, not just what's on screen. `lv_obj_set_style_anim`
+  and `lv_style_set_anim` aren't served: LVGL would keep the animation.
 - Callbacks (events, timers, animations) run just after LVGL's, on the
   app's turn: the event's getters say what it was then, it's too late to
   stop it (`lv_event_stop_bubbling` does nothing), and draw events aren't
@@ -114,7 +116,9 @@ A call the gadget doesn't serve fails at link time, naming it.
 - LVGL can't refuse a call, so a call it would crash on traps the app with
   the reason (`app.status` shows it): a deleted object, the wrong widget
   (`lv_arc_set_value` on a label), a style `lv_style_init` never saw, a
-  pointer outside the app's memory, or a limit above.
+  pointer outside the app's memory, a limit above, an object swapped with its
+  own parent or child, or a keyboard given anything but a textarea. A chart
+  axis whose min equals its max draws as min to min + 1.
 
 ## Building
 

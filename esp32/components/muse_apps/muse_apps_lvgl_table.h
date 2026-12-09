@@ -24,7 +24,7 @@
 #include "lvgl.h"
 
 #define MUSE_LVGL_VERSION "9.6.0"
-#define MUSE_LVGL_COUNT 1019
+#define MUSE_LVGL_COUNT 1017
 #define MUSE_LVGL_MAX_ARGS 7
 
 _Static_assert(LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR == 6 && LVGL_VERSION_PATCH == 0,
@@ -87,7 +87,7 @@ typedef struct {
     int32_t lo, hi;
 } muse_lvgl_range_t;
 
-#define MUSE_LVGL_RANGES 15
+#define MUSE_LVGL_RANGES 16
 #define MUSE_LVGL_TEXTS 8
 
 /* The data and the calls: muse_apps_lvgl.c's alone (it defines MUSE_LVGL_TABLE_DATA). */
@@ -277,7 +277,6 @@ static const muse_lvgl_shape_t s_lvgl_shapes[] = {
     {2, LR_VOID, 0, {LK_OBJ, LK_INT}, {0, 4}},
     {3, LR_VOID, 0, {LK_OBJ, LK_INT, LK_INT}, {0, 4, 1}},
     {3, LR_VOID, 0, {LK_OBJ, LK_INT, LK_INT}, {0, 4, 4}},
-    {3, LR_VOID, 0, {LK_OBJ, LK_ANIM, LK_INT}, {0, 0, 4}},
     {3, LR_VOID, 0, {LK_OBJ, LK_INT, LK_INT}, {0, 4, 4}},
     {3, LR_VOID, 0, {LK_OBJ, LK_BYVAL, LK_INT}, {0, 3, 4}},
     {3, LR_VOID, 0, {LK_OBJ, LK_INT, LK_INT}, {0, 1, 4}},
@@ -332,7 +331,6 @@ static const muse_lvgl_shape_t s_lvgl_shapes[] = {
     {2, LR_INT, 1, {LK_STYLE, LK_INT}, {0, 1}},
     {1, LR_VOID, 0, {LK_STYLE}, {0}},
     {2, LR_VOID, 0, {LK_STYLE, LK_INT}, {0, 4}},
-    {2, LR_VOID, 0, {LK_STYLE, LK_ANIM}, {0, 0}},
     {2, LR_VOID, 0, {LK_STYLE, LK_INT}, {0, 4}},
     {2, LR_VOID, 0, {LK_STYLE, LK_BYVAL}, {0, 3}},
     {2, LR_VOID, 0, {LK_STYLE, LK_INT}, {0, 1}},
@@ -373,17 +371,18 @@ static const muse_lvgl_range_t s_lvgl_ranges[] = {
     {136, 2, 0, 100},
     {137, 1, 0, 100},
     {148, 1, 0, 100},
-    {956, 1, 0, 255},
-    {956, 2, 0, 15},
-    {962, 1, 0, 255},
-    {962, 2, 0, 15},
-    {963, 1, 0, 255},
-    {963, 2, 0, 15},
-    {964, 1, 1, 16},
-    {965, 1, 0, 15},
-    {966, 1, 0, 256},
-    {967, 1, 0, 255},
-    {967, 2, 0, 15},
+    {267, 1, 0, 7},
+    {954, 1, 0, 255},
+    {954, 2, 0, 15},
+    {960, 1, 0, 255},
+    {960, 2, 0, 15},
+    {961, 1, 0, 255},
+    {961, 2, 0, 15},
+    {962, 1, 1, 16},
+    {963, 1, 0, 15},
+    {964, 1, 0, 256},
+    {965, 1, 0, 255},
+    {965, 2, 0, 15},
 };
 
 static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
@@ -654,7 +653,7 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_keyboard_get_popovers", "(i)i", (void *)lv_keyboard_get_popovers, 108, 8, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_keyboard_get_selected_button", "(i)i", (void *)lv_keyboard_get_selected_button, 45, 8, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_keyboard_get_textarea", "(i)i", (void *)lv_keyboard_get_textarea, 109, 8, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_keyboard_set_mode", "(ii)", (void *)lv_keyboard_set_mode, 110, 8, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_keyboard_set_mode", "(ii)", (void *)lv_keyboard_set_mode, 110, 8, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 5},
     {"lv_keyboard_set_popovers", "(ii)", (void *)lv_keyboard_set_popovers, 98, 8, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_keyboard_set_textarea", "(ii)", (void *)lv_keyboard_set_textarea, 111, 8, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_label_create", "(i)i", (void *)lv_label_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 2, 0},
@@ -1024,161 +1023,160 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_obj_set_state_user_3", "(ii)", (void *)lv_obj_set_state_user_3, 98, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_state_user_4", "(ii)", (void *)lv_obj_set_state_user_4, 98, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_style_align", "(iii)", (void *)lv_obj_set_style_align, 180, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_anim", "(iii)", (void *)lv_obj_set_style_anim, 181, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_anim_duration", "(iii)", (void *)lv_obj_set_style_anim_duration, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_arc_color", "(iii)", (void *)lv_obj_set_style_arc_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_arc_opa", "(iii)", (void *)lv_obj_set_style_arc_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_arc_rounded", "(iii)", (void *)lv_obj_set_style_arc_rounded, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_arc_width", "(iii)", (void *)lv_obj_set_style_arc_width, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_base_dir", "(iii)", (void *)lv_obj_set_style_base_dir, 187, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_color", "(iii)", (void *)lv_obj_set_style_bg_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_grad_color", "(iii)", (void *)lv_obj_set_style_bg_grad_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_grad_dir", "(iii)", (void *)lv_obj_set_style_bg_grad_dir, 188, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_grad_opa", "(iii)", (void *)lv_obj_set_style_bg_grad_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_grad_stop", "(iii)", (void *)lv_obj_set_style_bg_grad_stop, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_image_opa", "(iii)", (void *)lv_obj_set_style_bg_image_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_image_recolor", "(iii)", (void *)lv_obj_set_style_bg_image_recolor, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_image_recolor_opa", "(iii)", (void *)lv_obj_set_style_bg_image_recolor_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_image_tiled", "(iii)", (void *)lv_obj_set_style_bg_image_tiled, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_main_opa", "(iii)", (void *)lv_obj_set_style_bg_main_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_main_stop", "(iii)", (void *)lv_obj_set_style_bg_main_stop, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_bg_opa", "(iii)", (void *)lv_obj_set_style_bg_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_blend_mode", "(iii)", (void *)lv_obj_set_style_blend_mode, 189, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_blur_backdrop", "(iii)", (void *)lv_obj_set_style_blur_backdrop, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_blur_quality", "(iii)", (void *)lv_obj_set_style_blur_quality, 190, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_blur_radius", "(iii)", (void *)lv_obj_set_style_blur_radius, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_border_color", "(iii)", (void *)lv_obj_set_style_border_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_border_opa", "(iii)", (void *)lv_obj_set_style_border_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_border_post", "(iii)", (void *)lv_obj_set_style_border_post, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_border_side", "(iii)", (void *)lv_obj_set_style_border_side, 191, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_border_width", "(iii)", (void *)lv_obj_set_style_border_width, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_clip_corner", "(iii)", (void *)lv_obj_set_style_clip_corner, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_color_filter_opa", "(iii)", (void *)lv_obj_set_style_color_filter_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_enabled", "(iiii)", (void *)lv_obj_set_style_enabled, 192, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_flex_cross_place", "(iii)", (void *)lv_obj_set_style_flex_cross_place, 193, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_flex_flow", "(iii)", (void *)lv_obj_set_style_flex_flow, 194, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_flex_grow", "(iii)", (void *)lv_obj_set_style_flex_grow, 195, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_flex_main_place", "(iii)", (void *)lv_obj_set_style_flex_main_place, 193, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_flex_track_place", "(iii)", (void *)lv_obj_set_style_flex_track_place, 193, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_height", "(iii)", (void *)lv_obj_set_style_height, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_image_opa", "(iii)", (void *)lv_obj_set_style_image_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_image_recolor", "(iii)", (void *)lv_obj_set_style_image_recolor, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_image_recolor_opa", "(iii)", (void *)lv_obj_set_style_image_recolor_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_length", "(iii)", (void *)lv_obj_set_style_length, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_line_color", "(iii)", (void *)lv_obj_set_style_line_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_line_dash_gap", "(iii)", (void *)lv_obj_set_style_line_dash_gap, 186, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_line_dash_width", "(iii)", (void *)lv_obj_set_style_line_dash_width, 186, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_line_opa", "(iii)", (void *)lv_obj_set_style_line_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_line_rounded", "(iii)", (void *)lv_obj_set_style_line_rounded, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_line_width", "(iii)", (void *)lv_obj_set_style_line_width, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_margin_all", "(iii)", (void *)lv_obj_set_style_margin_all, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_margin_bottom", "(iii)", (void *)lv_obj_set_style_margin_bottom, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_margin_hor", "(iii)", (void *)lv_obj_set_style_margin_hor, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_margin_left", "(iii)", (void *)lv_obj_set_style_margin_left, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_margin_right", "(iii)", (void *)lv_obj_set_style_margin_right, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_margin_top", "(iii)", (void *)lv_obj_set_style_margin_top, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_margin_ver", "(iii)", (void *)lv_obj_set_style_margin_ver, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_max_height", "(iii)", (void *)lv_obj_set_style_max_height, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_max_width", "(iii)", (void *)lv_obj_set_style_max_width, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_min_height", "(iii)", (void *)lv_obj_set_style_min_height, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_min_width", "(iii)", (void *)lv_obj_set_style_min_width, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_opa", "(iii)", (void *)lv_obj_set_style_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_opa_layered", "(iii)", (void *)lv_obj_set_style_opa_layered, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_outline_color", "(iii)", (void *)lv_obj_set_style_outline_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_outline_opa", "(iii)", (void *)lv_obj_set_style_outline_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_outline_pad", "(iii)", (void *)lv_obj_set_style_outline_pad, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_outline_width", "(iii)", (void *)lv_obj_set_style_outline_width, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_all", "(iii)", (void *)lv_obj_set_style_pad_all, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_bottom", "(iii)", (void *)lv_obj_set_style_pad_bottom, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_column", "(iii)", (void *)lv_obj_set_style_pad_column, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_gap", "(iii)", (void *)lv_obj_set_style_pad_gap, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_hor", "(iii)", (void *)lv_obj_set_style_pad_hor, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_left", "(iii)", (void *)lv_obj_set_style_pad_left, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_radial", "(iii)", (void *)lv_obj_set_style_pad_radial, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_right", "(iii)", (void *)lv_obj_set_style_pad_right, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_row", "(iii)", (void *)lv_obj_set_style_pad_row, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_top", "(iii)", (void *)lv_obj_set_style_pad_top, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_pad_ver", "(iii)", (void *)lv_obj_set_style_pad_ver, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_radial_offset", "(iii)", (void *)lv_obj_set_style_radial_offset, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_radius", "(iii)", (void *)lv_obj_set_style_radius, 186, 0, LF_LOCAL_STYLE, LC_RADIUS, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_recolor", "(iii)", (void *)lv_obj_set_style_recolor, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_recolor_opa", "(iii)", (void *)lv_obj_set_style_recolor_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_rotary_sensitivity", "(iii)", (void *)lv_obj_set_style_rotary_sensitivity, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_shadow_color", "(iii)", (void *)lv_obj_set_style_shadow_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_shadow_offset_x", "(iii)", (void *)lv_obj_set_style_shadow_offset_x, 186, 0, LF_LOCAL_STYLE, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_shadow_offset_y", "(iii)", (void *)lv_obj_set_style_shadow_offset_y, 186, 0, LF_LOCAL_STYLE, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_shadow_opa", "(iii)", (void *)lv_obj_set_style_shadow_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_shadow_spread", "(iii)", (void *)lv_obj_set_style_shadow_spread, 186, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_shadow_width", "(iii)", (void *)lv_obj_set_style_shadow_width, 186, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_size", "(iiii)", (void *)lv_obj_set_style_size, 196, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x06, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_align", "(iii)", (void *)lv_obj_set_style_text_align, 197, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_color", "(iii)", (void *)lv_obj_set_style_text_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_decor", "(iii)", (void *)lv_obj_set_style_text_decor, 198, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_font", "(iii)", (void *)lv_obj_set_style_text_font, 199, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_leading_trim", "(iii)", (void *)lv_obj_set_style_text_leading_trim, 200, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_letter_space", "(iii)", (void *)lv_obj_set_style_text_letter_space, 186, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_line_space", "(iii)", (void *)lv_obj_set_style_text_line_space, 186, 0, LF_LOCAL_STYLE, LC_SPACE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_opa", "(iii)", (void *)lv_obj_set_style_text_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_outline_stroke_color", "(iii)", (void *)lv_obj_set_style_text_outline_stroke_color, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_outline_stroke_opa", "(iii)", (void *)lv_obj_set_style_text_outline_stroke_opa, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_text_outline_stroke_width", "(iii)", (void *)lv_obj_set_style_text_outline_stroke_width, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_height", "(iii)", (void *)lv_obj_set_style_transform_height, 186, 0, LF_LOCAL_STYLE, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_pivot_x", "(iii)", (void *)lv_obj_set_style_transform_pivot_x, 186, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_pivot_y", "(iii)", (void *)lv_obj_set_style_transform_pivot_y, 186, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_rotation", "(iii)", (void *)lv_obj_set_style_transform_rotation, 186, 0, LF_LOCAL_STYLE, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_scale", "(iii)", (void *)lv_obj_set_style_transform_scale, 186, 0, LF_LOCAL_STYLE, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_scale_x", "(iii)", (void *)lv_obj_set_style_transform_scale_x, 186, 0, LF_LOCAL_STYLE, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_scale_y", "(iii)", (void *)lv_obj_set_style_transform_scale_y, 186, 0, LF_LOCAL_STYLE, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_skew_x", "(iii)", (void *)lv_obj_set_style_transform_skew_x, 186, 0, LF_LOCAL_STYLE, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_skew_y", "(iii)", (void *)lv_obj_set_style_transform_skew_y, 186, 0, LF_LOCAL_STYLE, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_transform_width", "(iii)", (void *)lv_obj_set_style_transform_width, 186, 0, LF_LOCAL_STYLE, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_translate_radial", "(iii)", (void *)lv_obj_set_style_translate_radial, 186, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_translate_x", "(iii)", (void *)lv_obj_set_style_translate_x, 186, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_translate_y", "(iii)", (void *)lv_obj_set_style_translate_y, 186, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_width", "(iii)", (void *)lv_obj_set_style_width, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_x", "(iii)", (void *)lv_obj_set_style_x, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_set_style_y", "(iii)", (void *)lv_obj_set_style_y, 186, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_anim_duration", "(iii)", (void *)lv_obj_set_style_anim_duration, 181, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_arc_color", "(iii)", (void *)lv_obj_set_style_arc_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_arc_opa", "(iii)", (void *)lv_obj_set_style_arc_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_arc_rounded", "(iii)", (void *)lv_obj_set_style_arc_rounded, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_arc_width", "(iii)", (void *)lv_obj_set_style_arc_width, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_base_dir", "(iii)", (void *)lv_obj_set_style_base_dir, 186, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_color", "(iii)", (void *)lv_obj_set_style_bg_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_grad_color", "(iii)", (void *)lv_obj_set_style_bg_grad_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_grad_dir", "(iii)", (void *)lv_obj_set_style_bg_grad_dir, 187, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_grad_opa", "(iii)", (void *)lv_obj_set_style_bg_grad_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_grad_stop", "(iii)", (void *)lv_obj_set_style_bg_grad_stop, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_image_opa", "(iii)", (void *)lv_obj_set_style_bg_image_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_image_recolor", "(iii)", (void *)lv_obj_set_style_bg_image_recolor, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_image_recolor_opa", "(iii)", (void *)lv_obj_set_style_bg_image_recolor_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_image_tiled", "(iii)", (void *)lv_obj_set_style_bg_image_tiled, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_main_opa", "(iii)", (void *)lv_obj_set_style_bg_main_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_main_stop", "(iii)", (void *)lv_obj_set_style_bg_main_stop, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_bg_opa", "(iii)", (void *)lv_obj_set_style_bg_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_blend_mode", "(iii)", (void *)lv_obj_set_style_blend_mode, 188, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_blur_backdrop", "(iii)", (void *)lv_obj_set_style_blur_backdrop, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_blur_quality", "(iii)", (void *)lv_obj_set_style_blur_quality, 189, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_blur_radius", "(iii)", (void *)lv_obj_set_style_blur_radius, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_border_color", "(iii)", (void *)lv_obj_set_style_border_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_border_opa", "(iii)", (void *)lv_obj_set_style_border_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_border_post", "(iii)", (void *)lv_obj_set_style_border_post, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_border_side", "(iii)", (void *)lv_obj_set_style_border_side, 190, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_border_width", "(iii)", (void *)lv_obj_set_style_border_width, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_clip_corner", "(iii)", (void *)lv_obj_set_style_clip_corner, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_color_filter_opa", "(iii)", (void *)lv_obj_set_style_color_filter_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_enabled", "(iiii)", (void *)lv_obj_set_style_enabled, 191, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_flex_cross_place", "(iii)", (void *)lv_obj_set_style_flex_cross_place, 192, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_flex_flow", "(iii)", (void *)lv_obj_set_style_flex_flow, 193, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_flex_grow", "(iii)", (void *)lv_obj_set_style_flex_grow, 194, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_flex_main_place", "(iii)", (void *)lv_obj_set_style_flex_main_place, 192, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_flex_track_place", "(iii)", (void *)lv_obj_set_style_flex_track_place, 192, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_height", "(iii)", (void *)lv_obj_set_style_height, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_image_opa", "(iii)", (void *)lv_obj_set_style_image_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_image_recolor", "(iii)", (void *)lv_obj_set_style_image_recolor, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_image_recolor_opa", "(iii)", (void *)lv_obj_set_style_image_recolor_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_length", "(iii)", (void *)lv_obj_set_style_length, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_line_color", "(iii)", (void *)lv_obj_set_style_line_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_line_dash_gap", "(iii)", (void *)lv_obj_set_style_line_dash_gap, 185, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_line_dash_width", "(iii)", (void *)lv_obj_set_style_line_dash_width, 185, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_line_opa", "(iii)", (void *)lv_obj_set_style_line_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_line_rounded", "(iii)", (void *)lv_obj_set_style_line_rounded, 184, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_line_width", "(iii)", (void *)lv_obj_set_style_line_width, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_margin_all", "(iii)", (void *)lv_obj_set_style_margin_all, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_margin_bottom", "(iii)", (void *)lv_obj_set_style_margin_bottom, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_margin_hor", "(iii)", (void *)lv_obj_set_style_margin_hor, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_margin_left", "(iii)", (void *)lv_obj_set_style_margin_left, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_margin_right", "(iii)", (void *)lv_obj_set_style_margin_right, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_margin_top", "(iii)", (void *)lv_obj_set_style_margin_top, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_margin_ver", "(iii)", (void *)lv_obj_set_style_margin_ver, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_max_height", "(iii)", (void *)lv_obj_set_style_max_height, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_max_width", "(iii)", (void *)lv_obj_set_style_max_width, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_min_height", "(iii)", (void *)lv_obj_set_style_min_height, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_min_width", "(iii)", (void *)lv_obj_set_style_min_width, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_opa", "(iii)", (void *)lv_obj_set_style_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_opa_layered", "(iii)", (void *)lv_obj_set_style_opa_layered, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_outline_color", "(iii)", (void *)lv_obj_set_style_outline_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_outline_opa", "(iii)", (void *)lv_obj_set_style_outline_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_outline_pad", "(iii)", (void *)lv_obj_set_style_outline_pad, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_outline_width", "(iii)", (void *)lv_obj_set_style_outline_width, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_all", "(iii)", (void *)lv_obj_set_style_pad_all, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_bottom", "(iii)", (void *)lv_obj_set_style_pad_bottom, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_column", "(iii)", (void *)lv_obj_set_style_pad_column, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_gap", "(iii)", (void *)lv_obj_set_style_pad_gap, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_hor", "(iii)", (void *)lv_obj_set_style_pad_hor, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_left", "(iii)", (void *)lv_obj_set_style_pad_left, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_radial", "(iii)", (void *)lv_obj_set_style_pad_radial, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_right", "(iii)", (void *)lv_obj_set_style_pad_right, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_row", "(iii)", (void *)lv_obj_set_style_pad_row, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_top", "(iii)", (void *)lv_obj_set_style_pad_top, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_pad_ver", "(iii)", (void *)lv_obj_set_style_pad_ver, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_radial_offset", "(iii)", (void *)lv_obj_set_style_radial_offset, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_radius", "(iii)", (void *)lv_obj_set_style_radius, 185, 0, LF_LOCAL_STYLE, LC_RADIUS, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_recolor", "(iii)", (void *)lv_obj_set_style_recolor, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_recolor_opa", "(iii)", (void *)lv_obj_set_style_recolor_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_rotary_sensitivity", "(iii)", (void *)lv_obj_set_style_rotary_sensitivity, 181, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_shadow_color", "(iii)", (void *)lv_obj_set_style_shadow_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_shadow_offset_x", "(iii)", (void *)lv_obj_set_style_shadow_offset_x, 185, 0, LF_LOCAL_STYLE, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_shadow_offset_y", "(iii)", (void *)lv_obj_set_style_shadow_offset_y, 185, 0, LF_LOCAL_STYLE, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_shadow_opa", "(iii)", (void *)lv_obj_set_style_shadow_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_shadow_spread", "(iii)", (void *)lv_obj_set_style_shadow_spread, 185, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_shadow_width", "(iii)", (void *)lv_obj_set_style_shadow_width, 185, 0, LF_LOCAL_STYLE, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_size", "(iiii)", (void *)lv_obj_set_style_size, 195, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x06, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_align", "(iii)", (void *)lv_obj_set_style_text_align, 196, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_color", "(iii)", (void *)lv_obj_set_style_text_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_decor", "(iii)", (void *)lv_obj_set_style_text_decor, 197, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_font", "(iii)", (void *)lv_obj_set_style_text_font, 198, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_leading_trim", "(iii)", (void *)lv_obj_set_style_text_leading_trim, 199, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_letter_space", "(iii)", (void *)lv_obj_set_style_text_letter_space, 185, 0, LF_LOCAL_STYLE, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_line_space", "(iii)", (void *)lv_obj_set_style_text_line_space, 185, 0, LF_LOCAL_STYLE, LC_SPACE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_opa", "(iii)", (void *)lv_obj_set_style_text_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_outline_stroke_color", "(iii)", (void *)lv_obj_set_style_text_outline_stroke_color, 182, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_outline_stroke_opa", "(iii)", (void *)lv_obj_set_style_text_outline_stroke_opa, 183, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_text_outline_stroke_width", "(iii)", (void *)lv_obj_set_style_text_outline_stroke_width, 185, 0, LF_LOCAL_STYLE, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_height", "(iii)", (void *)lv_obj_set_style_transform_height, 185, 0, LF_LOCAL_STYLE, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_pivot_x", "(iii)", (void *)lv_obj_set_style_transform_pivot_x, 185, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_pivot_y", "(iii)", (void *)lv_obj_set_style_transform_pivot_y, 185, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_rotation", "(iii)", (void *)lv_obj_set_style_transform_rotation, 185, 0, LF_LOCAL_STYLE, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_scale", "(iii)", (void *)lv_obj_set_style_transform_scale, 185, 0, LF_LOCAL_STYLE, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_scale_x", "(iii)", (void *)lv_obj_set_style_transform_scale_x, 185, 0, LF_LOCAL_STYLE, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_scale_y", "(iii)", (void *)lv_obj_set_style_transform_scale_y, 185, 0, LF_LOCAL_STYLE, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_skew_x", "(iii)", (void *)lv_obj_set_style_transform_skew_x, 185, 0, LF_LOCAL_STYLE, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_skew_y", "(iii)", (void *)lv_obj_set_style_transform_skew_y, 185, 0, LF_LOCAL_STYLE, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_transform_width", "(iii)", (void *)lv_obj_set_style_transform_width, 185, 0, LF_LOCAL_STYLE, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_translate_radial", "(iii)", (void *)lv_obj_set_style_translate_radial, 185, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_translate_x", "(iii)", (void *)lv_obj_set_style_translate_x, 185, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_translate_y", "(iii)", (void *)lv_obj_set_style_translate_y, 185, 0, LF_LOCAL_STYLE, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_width", "(iii)", (void *)lv_obj_set_style_width, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_x", "(iii)", (void *)lv_obj_set_style_x, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_style_y", "(iii)", (void *)lv_obj_set_style_y, 185, 0, LF_LOCAL_STYLE | LF_NOT_ROOT, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_user_data", "(ii)", (void *)lv_obj_set_user_data, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_SET_USER_DATA, 0, 0},
-    {"lv_obj_set_user_flag", "(iii)", (void *)lv_obj_set_user_flag, 201, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_set_user_flag", "(iii)", (void *)lv_obj_set_user_flag, 200, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_width", "(ii)", (void *)lv_obj_set_width, 21, 0, LF_NOT_ROOT, LC_NONE, 0x00, 0x02, LS_NONE, 0, 0},
     {"lv_obj_set_x", "(ii)", (void *)lv_obj_set_x, 21, 0, LF_NOT_ROOT, LC_NONE, 0x02, 0x00, LS_NONE, 0, 0},
     {"lv_obj_set_y", "(ii)", (void *)lv_obj_set_y, 21, 0, LF_NOT_ROOT, LC_NONE, 0x02, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_stop_scroll_anim", "(i)", (void *)lv_obj_stop_scroll_anim, 202, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_style_apply_recolor", "(iiii)", (void *)lv_obj_style_apply_recolor, 203, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_stop_scroll_anim", "(i)", (void *)lv_obj_stop_scroll_anim, 201, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_style_apply_recolor", "(iiii)", (void *)lv_obj_style_apply_recolor, 202, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_style_get_disabled", "(iii)i", (void *)lv_obj_style_get_disabled, 143, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_style_set_disabled", "(iiii)", (void *)lv_obj_style_set_disabled, 192, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_swap", "(ii)", (void *)lv_obj_swap, 204, 0, LF_NOT_ROOT, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_transform_point", "(iii)", (void *)lv_obj_transform_point, 205, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_update_layout", "(i)", (void *)lv_obj_update_layout, 202, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_style_set_disabled", "(iiii)", (void *)lv_obj_style_set_disabled, 191, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_swap", "(ii)", (void *)lv_obj_swap, 203, 0, LF_NOT_ROOT, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_transform_point", "(iii)", (void *)lv_obj_transform_point, 204, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_update_layout", "(i)", (void *)lv_obj_update_layout, 201, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_update_snap", "(ii)", (void *)lv_obj_update_snap, 163, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_palette_darken", "(iii)", (void *)lv_palette_darken, 206, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_palette_lighten", "(iii)", (void *)lv_palette_lighten, 206, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_palette_main", "(ii)", (void *)lv_palette_main, 207, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_pct", "(i)i", (void *)lv_pct, 208, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_pct_to_px", "(ii)i", (void *)lv_pct_to_px, 209, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_point_from_precise", "(ii)", (void *)lv_point_from_precise, 210, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_point_precise_set", "(iii)", (void *)lv_point_precise_set, 211, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_point_precise_swap", "(ii)", (void *)lv_point_precise_swap, 212, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_point_set", "(iii)", (void *)lv_point_set, 213, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_point_swap", "(ii)", (void *)lv_point_swap, 214, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_point_to_precise", "(ii)", (void *)lv_point_to_precise, 215, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_point_transform", "(iiiiii)", (void *)lv_point_transform, 216, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_rand", "(ii)i", (void *)lv_rand, 217, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_rand_set_seed", "(i)", (void *)lv_rand_set_seed, 218, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_palette_darken", "(iii)", (void *)lv_palette_darken, 205, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_palette_lighten", "(iii)", (void *)lv_palette_lighten, 205, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_palette_main", "(ii)", (void *)lv_palette_main, 206, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_pct", "(i)i", (void *)lv_pct, 207, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_pct_to_px", "(ii)i", (void *)lv_pct_to_px, 208, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_point_from_precise", "(ii)", (void *)lv_point_from_precise, 209, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_point_precise_set", "(iii)", (void *)lv_point_precise_set, 210, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_point_precise_swap", "(ii)", (void *)lv_point_precise_swap, 211, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_point_set", "(iii)", (void *)lv_point_set, 212, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_point_swap", "(ii)", (void *)lv_point_swap, 213, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_point_to_precise", "(ii)", (void *)lv_point_to_precise, 214, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_point_transform", "(iiiiii)", (void *)lv_point_transform, 215, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_rand", "(ii)i", (void *)lv_rand, 216, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_rand_set_seed", "(i)", (void *)lv_rand_set_seed, 217, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_roller_create", "(i)i", (void *)lv_roller_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 11, 0},
     {"lv_roller_get_option_count", "(i)i", (void *)lv_roller_get_option_count, 45, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_roller_get_option_str", "(iiii)i", (void *)lv_roller_get_option_str, 219, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_roller_get_option_str", "(iiii)i", (void *)lv_roller_get_option_str, 218, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_roller_get_selected", "(i)i", (void *)lv_roller_get_selected, 45, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_roller_get_selected_str", "(iii)", (void *)lv_roller_get_selected_str, 96, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_roller_set_options", "(iii)", (void *)lv_roller_set_options, 220, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_roller_set_selected", "(iii)", (void *)lv_roller_set_selected, 221, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_roller_set_selected_str", "(iii)i", (void *)lv_roller_set_selected_str, 222, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_roller_set_options", "(iii)", (void *)lv_roller_set_options, 219, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_roller_set_selected", "(iii)", (void *)lv_roller_set_selected, 220, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_roller_set_selected_str", "(iii)i", (void *)lv_roller_set_selected_str, 221, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_roller_set_visible_row_count", "(ii)", (void *)lv_roller_set_visible_row_count, 20, 11, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_create", "(i)i", (void *)lv_scale_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 15, 0},
     {"lv_scale_get_angle_range", "(i)i", (void *)lv_scale_get_angle_range, 15, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_get_label_show", "(i)i", (void *)lv_scale_get_label_show, 34, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_get_major_tick_every", "(i)i", (void *)lv_scale_get_major_tick_every, 44, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_scale_get_mode", "(i)i", (void *)lv_scale_get_mode, 223, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_scale_get_mode", "(i)i", (void *)lv_scale_get_mode, 222, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_get_range_max_value", "(i)i", (void *)lv_scale_get_range_max_value, 44, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_get_range_min_value", "(i)i", (void *)lv_scale_get_range_min_value, 44, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_get_rotation", "(i)i", (void *)lv_scale_get_rotation, 44, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1189,7 +1187,7 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_scale_set_major_tick_every", "(ii)", (void *)lv_scale_set_major_tick_every, 20, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_set_max_value", "(ii)", (void *)lv_scale_set_max_value, 21, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_set_min_value", "(ii)", (void *)lv_scale_set_min_value, 21, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_scale_set_mode", "(ii)", (void *)lv_scale_set_mode, 224, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_scale_set_mode", "(ii)", (void *)lv_scale_set_mode, 223, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_set_post_draw", "(ii)", (void *)lv_scale_set_post_draw, 98, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_set_range", "(iii)", (void *)lv_scale_set_range, 23, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_set_rotation", "(ii)", (void *)lv_scale_set_rotation, 21, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1199,15 +1197,15 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_slider_get_left_value", "(i)i", (void *)lv_slider_get_left_value, 16, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_get_max_value", "(i)i", (void *)lv_slider_get_max_value, 16, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_get_min_value", "(i)i", (void *)lv_slider_get_min_value, 16, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_slider_get_mode", "(i)i", (void *)lv_slider_get_mode, 225, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_slider_get_orientation", "(i)i", (void *)lv_slider_get_orientation, 226, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_slider_get_mode", "(i)i", (void *)lv_slider_get_mode, 224, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_slider_get_orientation", "(i)i", (void *)lv_slider_get_orientation, 225, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_get_value", "(i)i", (void *)lv_slider_get_value, 16, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_is_dragged", "(i)i", (void *)lv_slider_is_dragged, 108, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_is_symmetrical", "(i)i", (void *)lv_slider_is_symmetrical, 34, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_set_max_value", "(ii)", (void *)lv_slider_set_max_value, 21, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_set_min_value", "(ii)", (void *)lv_slider_set_min_value, 21, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_slider_set_mode", "(ii)", (void *)lv_slider_set_mode, 227, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_slider_set_orientation", "(ii)", (void *)lv_slider_set_orientation, 228, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_slider_set_mode", "(ii)", (void *)lv_slider_set_mode, 226, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_slider_set_orientation", "(ii)", (void *)lv_slider_set_orientation, 227, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_set_range", "(iii)", (void *)lv_slider_set_range, 23, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_set_start_value", "(iii)", (void *)lv_slider_set_start_value, 37, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_slider_set_value", "(iii)", (void *)lv_slider_set_value, 37, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1217,145 +1215,144 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_spinner_set_anim_duration", "(ii)", (void *)lv_spinner_set_anim_duration, 20, 14, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_spinner_set_anim_params", "(iii)", (void *)lv_spinner_set_anim_params, 60, 14, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_spinner_set_arc_sweep", "(ii)", (void *)lv_spinner_set_arc_sweep, 20, 14, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_sqrt32", "(i)i", (void *)lv_sqrt32, 229, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_copy", "(ii)", (void *)lv_style_copy, 230, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_sqrt32", "(i)i", (void *)lv_sqrt32, 228, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_copy", "(ii)", (void *)lv_style_copy, 229, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_init", "(i)", (void *)lv_style_init, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_STYLE_INIT, 0, 0},
-    {"lv_style_is_const", "(i)i", (void *)lv_style_is_const, 231, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_is_empty", "(i)i", (void *)lv_style_is_empty, 231, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_merge", "(ii)", (void *)lv_style_merge, 230, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_prop_lookup_flags", "(i)i", (void *)lv_style_prop_lookup_flags, 232, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_remove_prop", "(ii)i", (void *)lv_style_remove_prop, 233, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_reset", "(i)", (void *)lv_style_reset, 234, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_align", "(ii)", (void *)lv_style_set_align, 235, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_anim", "(ii)", (void *)lv_style_set_anim, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_anim_duration", "(ii)", (void *)lv_style_set_anim_duration, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_arc_color", "(ii)", (void *)lv_style_set_arc_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_arc_opa", "(ii)", (void *)lv_style_set_arc_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_arc_rounded", "(ii)", (void *)lv_style_set_arc_rounded, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_arc_width", "(ii)", (void *)lv_style_set_arc_width, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_base_dir", "(ii)", (void *)lv_style_set_base_dir, 242, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_color", "(ii)", (void *)lv_style_set_bg_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_grad_color", "(ii)", (void *)lv_style_set_bg_grad_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_grad_dir", "(ii)", (void *)lv_style_set_bg_grad_dir, 243, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_grad_opa", "(ii)", (void *)lv_style_set_bg_grad_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_grad_stop", "(ii)", (void *)lv_style_set_bg_grad_stop, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_image_opa", "(ii)", (void *)lv_style_set_bg_image_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_image_recolor", "(ii)", (void *)lv_style_set_bg_image_recolor, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_image_recolor_opa", "(ii)", (void *)lv_style_set_bg_image_recolor_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_image_tiled", "(ii)", (void *)lv_style_set_bg_image_tiled, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_main_opa", "(ii)", (void *)lv_style_set_bg_main_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_main_stop", "(ii)", (void *)lv_style_set_bg_main_stop, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_opa", "(ii)", (void *)lv_style_set_bg_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_blend_mode", "(ii)", (void *)lv_style_set_blend_mode, 244, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_blur_backdrop", "(ii)", (void *)lv_style_set_blur_backdrop, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_blur_quality", "(ii)", (void *)lv_style_set_blur_quality, 245, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_blur_radius", "(ii)", (void *)lv_style_set_blur_radius, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_border_color", "(ii)", (void *)lv_style_set_border_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_border_opa", "(ii)", (void *)lv_style_set_border_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_border_post", "(ii)", (void *)lv_style_set_border_post, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_border_side", "(ii)", (void *)lv_style_set_border_side, 246, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_border_width", "(ii)", (void *)lv_style_set_border_width, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_clip_corner", "(ii)", (void *)lv_style_set_clip_corner, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_color_filter_opa", "(ii)", (void *)lv_style_set_color_filter_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_flex_cross_place", "(ii)", (void *)lv_style_set_flex_cross_place, 247, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_flex_flow", "(ii)", (void *)lv_style_set_flex_flow, 248, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_flex_grow", "(ii)", (void *)lv_style_set_flex_grow, 249, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_flex_main_place", "(ii)", (void *)lv_style_set_flex_main_place, 247, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_flex_track_place", "(ii)", (void *)lv_style_set_flex_track_place, 247, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_height", "(ii)", (void *)lv_style_set_height, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_image_opa", "(ii)", (void *)lv_style_set_image_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_image_recolor", "(ii)", (void *)lv_style_set_image_recolor, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_image_recolor_opa", "(ii)", (void *)lv_style_set_image_recolor_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_length", "(ii)", (void *)lv_style_set_length, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_line_color", "(ii)", (void *)lv_style_set_line_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_line_dash_gap", "(ii)", (void *)lv_style_set_line_dash_gap, 241, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_line_dash_width", "(ii)", (void *)lv_style_set_line_dash_width, 241, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_line_opa", "(ii)", (void *)lv_style_set_line_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_line_rounded", "(ii)", (void *)lv_style_set_line_rounded, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_line_width", "(ii)", (void *)lv_style_set_line_width, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_margin_all", "(ii)", (void *)lv_style_set_margin_all, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_margin_bottom", "(ii)", (void *)lv_style_set_margin_bottom, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_margin_hor", "(ii)", (void *)lv_style_set_margin_hor, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_margin_left", "(ii)", (void *)lv_style_set_margin_left, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_margin_right", "(ii)", (void *)lv_style_set_margin_right, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_margin_top", "(ii)", (void *)lv_style_set_margin_top, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_margin_ver", "(ii)", (void *)lv_style_set_margin_ver, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_max_height", "(ii)", (void *)lv_style_set_max_height, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_max_width", "(ii)", (void *)lv_style_set_max_width, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_min_height", "(ii)", (void *)lv_style_set_min_height, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_min_width", "(ii)", (void *)lv_style_set_min_width, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_opa", "(ii)", (void *)lv_style_set_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_opa_layered", "(ii)", (void *)lv_style_set_opa_layered, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_outline_color", "(ii)", (void *)lv_style_set_outline_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_outline_opa", "(ii)", (void *)lv_style_set_outline_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_outline_pad", "(ii)", (void *)lv_style_set_outline_pad, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_outline_width", "(ii)", (void *)lv_style_set_outline_width, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_all", "(ii)", (void *)lv_style_set_pad_all, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_bottom", "(ii)", (void *)lv_style_set_pad_bottom, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_column", "(ii)", (void *)lv_style_set_pad_column, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_gap", "(ii)", (void *)lv_style_set_pad_gap, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_hor", "(ii)", (void *)lv_style_set_pad_hor, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_left", "(ii)", (void *)lv_style_set_pad_left, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_radial", "(ii)", (void *)lv_style_set_pad_radial, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_right", "(ii)", (void *)lv_style_set_pad_right, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_row", "(ii)", (void *)lv_style_set_pad_row, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_top", "(ii)", (void *)lv_style_set_pad_top, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_pad_ver", "(ii)", (void *)lv_style_set_pad_ver, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_radial_offset", "(ii)", (void *)lv_style_set_radial_offset, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_radius", "(ii)", (void *)lv_style_set_radius, 241, 0, 0, LC_RADIUS, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_recolor", "(ii)", (void *)lv_style_set_recolor, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_recolor_opa", "(ii)", (void *)lv_style_set_recolor_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_rotary_sensitivity", "(ii)", (void *)lv_style_set_rotary_sensitivity, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_shadow_color", "(ii)", (void *)lv_style_set_shadow_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_shadow_offset_x", "(ii)", (void *)lv_style_set_shadow_offset_x, 241, 0, 0, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_shadow_offset_y", "(ii)", (void *)lv_style_set_shadow_offset_y, 241, 0, 0, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_shadow_opa", "(ii)", (void *)lv_style_set_shadow_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_shadow_spread", "(ii)", (void *)lv_style_set_shadow_spread, 241, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_shadow_width", "(ii)", (void *)lv_style_set_shadow_width, 241, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_size", "(iii)", (void *)lv_style_set_size, 250, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_align", "(ii)", (void *)lv_style_set_text_align, 251, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_color", "(ii)", (void *)lv_style_set_text_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_decor", "(ii)", (void *)lv_style_set_text_decor, 252, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_font", "(ii)", (void *)lv_style_set_text_font, 253, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_leading_trim", "(ii)", (void *)lv_style_set_text_leading_trim, 254, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_letter_space", "(ii)", (void *)lv_style_set_text_letter_space, 241, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_line_space", "(ii)", (void *)lv_style_set_text_line_space, 241, 0, 0, LC_SPACE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_opa", "(ii)", (void *)lv_style_set_text_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_outline_stroke_color", "(ii)", (void *)lv_style_set_text_outline_stroke_color, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_outline_stroke_opa", "(ii)", (void *)lv_style_set_text_outline_stroke_opa, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_text_outline_stroke_width", "(ii)", (void *)lv_style_set_text_outline_stroke_width, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_height", "(ii)", (void *)lv_style_set_transform_height, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_pivot_x", "(ii)", (void *)lv_style_set_transform_pivot_x, 241, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_pivot_y", "(ii)", (void *)lv_style_set_transform_pivot_y, 241, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_rotation", "(ii)", (void *)lv_style_set_transform_rotation, 241, 0, 0, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_scale", "(ii)", (void *)lv_style_set_transform_scale, 241, 0, 0, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_scale_x", "(ii)", (void *)lv_style_set_transform_scale_x, 241, 0, 0, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_scale_y", "(ii)", (void *)lv_style_set_transform_scale_y, 241, 0, 0, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_skew_x", "(ii)", (void *)lv_style_set_transform_skew_x, 241, 0, 0, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_skew_y", "(ii)", (void *)lv_style_set_transform_skew_y, 241, 0, 0, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_transform_width", "(ii)", (void *)lv_style_set_transform_width, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_translate_radial", "(ii)", (void *)lv_style_set_translate_radial, 241, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_translate_x", "(ii)", (void *)lv_style_set_translate_x, 241, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_translate_y", "(ii)", (void *)lv_style_set_translate_y, 241, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_width", "(ii)", (void *)lv_style_set_width, 241, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_x", "(ii)", (void *)lv_style_set_x, 241, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_y", "(ii)", (void *)lv_style_set_y, 241, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_is_const", "(i)i", (void *)lv_style_is_const, 230, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_is_empty", "(i)i", (void *)lv_style_is_empty, 230, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_merge", "(ii)", (void *)lv_style_merge, 229, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_prop_lookup_flags", "(i)i", (void *)lv_style_prop_lookup_flags, 231, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_remove_prop", "(ii)i", (void *)lv_style_remove_prop, 232, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_reset", "(i)", (void *)lv_style_reset, 233, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_align", "(ii)", (void *)lv_style_set_align, 234, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_anim_duration", "(ii)", (void *)lv_style_set_anim_duration, 235, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_arc_color", "(ii)", (void *)lv_style_set_arc_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_arc_opa", "(ii)", (void *)lv_style_set_arc_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_arc_rounded", "(ii)", (void *)lv_style_set_arc_rounded, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_arc_width", "(ii)", (void *)lv_style_set_arc_width, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_base_dir", "(ii)", (void *)lv_style_set_base_dir, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_color", "(ii)", (void *)lv_style_set_bg_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_grad_color", "(ii)", (void *)lv_style_set_bg_grad_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_grad_dir", "(ii)", (void *)lv_style_set_bg_grad_dir, 241, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_grad_opa", "(ii)", (void *)lv_style_set_bg_grad_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_grad_stop", "(ii)", (void *)lv_style_set_bg_grad_stop, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_image_opa", "(ii)", (void *)lv_style_set_bg_image_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_image_recolor", "(ii)", (void *)lv_style_set_bg_image_recolor, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_image_recolor_opa", "(ii)", (void *)lv_style_set_bg_image_recolor_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_image_tiled", "(ii)", (void *)lv_style_set_bg_image_tiled, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_main_opa", "(ii)", (void *)lv_style_set_bg_main_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_main_stop", "(ii)", (void *)lv_style_set_bg_main_stop, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_bg_opa", "(ii)", (void *)lv_style_set_bg_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_blend_mode", "(ii)", (void *)lv_style_set_blend_mode, 242, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_blur_backdrop", "(ii)", (void *)lv_style_set_blur_backdrop, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_blur_quality", "(ii)", (void *)lv_style_set_blur_quality, 243, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_blur_radius", "(ii)", (void *)lv_style_set_blur_radius, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_border_color", "(ii)", (void *)lv_style_set_border_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_border_opa", "(ii)", (void *)lv_style_set_border_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_border_post", "(ii)", (void *)lv_style_set_border_post, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_border_side", "(ii)", (void *)lv_style_set_border_side, 244, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_border_width", "(ii)", (void *)lv_style_set_border_width, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_clip_corner", "(ii)", (void *)lv_style_set_clip_corner, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_color_filter_opa", "(ii)", (void *)lv_style_set_color_filter_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_flex_cross_place", "(ii)", (void *)lv_style_set_flex_cross_place, 245, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_flex_flow", "(ii)", (void *)lv_style_set_flex_flow, 246, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_flex_grow", "(ii)", (void *)lv_style_set_flex_grow, 247, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_flex_main_place", "(ii)", (void *)lv_style_set_flex_main_place, 245, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_flex_track_place", "(ii)", (void *)lv_style_set_flex_track_place, 245, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_height", "(ii)", (void *)lv_style_set_height, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_image_opa", "(ii)", (void *)lv_style_set_image_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_image_recolor", "(ii)", (void *)lv_style_set_image_recolor, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_image_recolor_opa", "(ii)", (void *)lv_style_set_image_recolor_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_length", "(ii)", (void *)lv_style_set_length, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_line_color", "(ii)", (void *)lv_style_set_line_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_line_dash_gap", "(ii)", (void *)lv_style_set_line_dash_gap, 239, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_line_dash_width", "(ii)", (void *)lv_style_set_line_dash_width, 239, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_line_opa", "(ii)", (void *)lv_style_set_line_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_line_rounded", "(ii)", (void *)lv_style_set_line_rounded, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_line_width", "(ii)", (void *)lv_style_set_line_width, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_margin_all", "(ii)", (void *)lv_style_set_margin_all, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_margin_bottom", "(ii)", (void *)lv_style_set_margin_bottom, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_margin_hor", "(ii)", (void *)lv_style_set_margin_hor, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_margin_left", "(ii)", (void *)lv_style_set_margin_left, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_margin_right", "(ii)", (void *)lv_style_set_margin_right, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_margin_top", "(ii)", (void *)lv_style_set_margin_top, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_margin_ver", "(ii)", (void *)lv_style_set_margin_ver, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_max_height", "(ii)", (void *)lv_style_set_max_height, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_max_width", "(ii)", (void *)lv_style_set_max_width, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_min_height", "(ii)", (void *)lv_style_set_min_height, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_min_width", "(ii)", (void *)lv_style_set_min_width, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_opa", "(ii)", (void *)lv_style_set_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_opa_layered", "(ii)", (void *)lv_style_set_opa_layered, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_outline_color", "(ii)", (void *)lv_style_set_outline_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_outline_opa", "(ii)", (void *)lv_style_set_outline_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_outline_pad", "(ii)", (void *)lv_style_set_outline_pad, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_outline_width", "(ii)", (void *)lv_style_set_outline_width, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_all", "(ii)", (void *)lv_style_set_pad_all, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_bottom", "(ii)", (void *)lv_style_set_pad_bottom, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_column", "(ii)", (void *)lv_style_set_pad_column, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_gap", "(ii)", (void *)lv_style_set_pad_gap, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_hor", "(ii)", (void *)lv_style_set_pad_hor, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_left", "(ii)", (void *)lv_style_set_pad_left, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_radial", "(ii)", (void *)lv_style_set_pad_radial, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_right", "(ii)", (void *)lv_style_set_pad_right, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_row", "(ii)", (void *)lv_style_set_pad_row, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_top", "(ii)", (void *)lv_style_set_pad_top, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_pad_ver", "(ii)", (void *)lv_style_set_pad_ver, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_radial_offset", "(ii)", (void *)lv_style_set_radial_offset, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_radius", "(ii)", (void *)lv_style_set_radius, 239, 0, 0, LC_RADIUS, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_recolor", "(ii)", (void *)lv_style_set_recolor, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_recolor_opa", "(ii)", (void *)lv_style_set_recolor_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_rotary_sensitivity", "(ii)", (void *)lv_style_set_rotary_sensitivity, 235, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_shadow_color", "(ii)", (void *)lv_style_set_shadow_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_shadow_offset_x", "(ii)", (void *)lv_style_set_shadow_offset_x, 239, 0, 0, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_shadow_offset_y", "(ii)", (void *)lv_style_set_shadow_offset_y, 239, 0, 0, LC_OFFSET, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_shadow_opa", "(ii)", (void *)lv_style_set_shadow_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_shadow_spread", "(ii)", (void *)lv_style_set_shadow_spread, 239, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_shadow_width", "(ii)", (void *)lv_style_set_shadow_width, 239, 0, 0, LC_SHADOW, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_size", "(iii)", (void *)lv_style_set_size, 248, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_align", "(ii)", (void *)lv_style_set_text_align, 249, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_color", "(ii)", (void *)lv_style_set_text_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_decor", "(ii)", (void *)lv_style_set_text_decor, 250, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_font", "(ii)", (void *)lv_style_set_text_font, 251, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_leading_trim", "(ii)", (void *)lv_style_set_text_leading_trim, 252, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_letter_space", "(ii)", (void *)lv_style_set_text_letter_space, 239, 0, 0, LC_INT16, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_line_space", "(ii)", (void *)lv_style_set_text_line_space, 239, 0, 0, LC_SPACE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_opa", "(ii)", (void *)lv_style_set_text_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_outline_stroke_color", "(ii)", (void *)lv_style_set_text_outline_stroke_color, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_outline_stroke_opa", "(ii)", (void *)lv_style_set_text_outline_stroke_opa, 237, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_text_outline_stroke_width", "(ii)", (void *)lv_style_set_text_outline_stroke_width, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_height", "(ii)", (void *)lv_style_set_transform_height, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_pivot_x", "(ii)", (void *)lv_style_set_transform_pivot_x, 239, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_pivot_y", "(ii)", (void *)lv_style_set_transform_pivot_y, 239, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_rotation", "(ii)", (void *)lv_style_set_transform_rotation, 239, 0, 0, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_scale", "(ii)", (void *)lv_style_set_transform_scale, 239, 0, 0, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_scale_x", "(ii)", (void *)lv_style_set_transform_scale_x, 239, 0, 0, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_scale_y", "(ii)", (void *)lv_style_set_transform_scale_y, 239, 0, 0, LC_SCALE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_skew_x", "(ii)", (void *)lv_style_set_transform_skew_x, 239, 0, 0, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_skew_y", "(ii)", (void *)lv_style_set_transform_skew_y, 239, 0, 0, LC_ANGLE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_transform_width", "(ii)", (void *)lv_style_set_transform_width, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_translate_radial", "(ii)", (void *)lv_style_set_translate_radial, 239, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_translate_x", "(ii)", (void *)lv_style_set_translate_x, 239, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_translate_y", "(ii)", (void *)lv_style_set_translate_y, 239, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_width", "(ii)", (void *)lv_style_set_width, 239, 0, 0, LC_SIZE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_x", "(ii)", (void *)lv_style_set_x, 239, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_style_set_y", "(ii)", (void *)lv_style_set_y, 239, 0, 0, LC_COORD, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_switch_create", "(i)i", (void *)lv_switch_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 9, 0},
-    {"lv_switch_get_orientation", "(i)i", (void *)lv_switch_get_orientation, 255, 15, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_switch_set_orientation", "(ii)", (void *)lv_switch_set_orientation, 256, 15, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_table_clear_cell_ctrl", "(iiii)", (void *)lv_table_clear_cell_ctrl, 257, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 5},
+    {"lv_switch_get_orientation", "(i)i", (void *)lv_switch_get_orientation, 253, 15, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_switch_set_orientation", "(ii)", (void *)lv_switch_set_orientation, 254, 15, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_table_clear_cell_ctrl", "(iiii)", (void *)lv_table_clear_cell_ctrl, 255, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 6},
     {"lv_table_create", "(i)i", (void *)lv_table_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 18, 0},
     {"lv_table_get_column_count", "(i)i", (void *)lv_table_get_column_count, 15, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_table_get_column_width", "(ii)i", (void *)lv_table_get_column_width, 258, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_table_get_column_width", "(ii)i", (void *)lv_table_get_column_width, 256, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_table_get_row_count", "(i)i", (void *)lv_table_get_row_count, 15, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_table_has_cell_ctrl", "(iiii)i", (void *)lv_table_has_cell_ctrl, 259, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_table_set_cell_ctrl", "(iiii)", (void *)lv_table_set_cell_ctrl, 257, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 7},
-    {"lv_table_set_cell_value", "(iiii)", (void *)lv_table_set_cell_value, 260, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 9},
-    {"lv_table_set_column_count", "(ii)", (void *)lv_table_set_column_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 11},
-    {"lv_table_set_column_width", "(iii)", (void *)lv_table_set_column_width, 261, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 12},
-    {"lv_table_set_row_count", "(ii)", (void *)lv_table_set_row_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 13},
-    {"lv_table_set_selected_cell", "(iii)", (void *)lv_table_set_selected_cell, 262, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 14},
-    {"lv_text_get_size", "(iiiiiii)", (void *)lv_text_get_size, 263, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_table_has_cell_ctrl", "(iiii)i", (void *)lv_table_has_cell_ctrl, 257, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_table_set_cell_ctrl", "(iiii)", (void *)lv_table_set_cell_ctrl, 255, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 8},
+    {"lv_table_set_cell_value", "(iiii)", (void *)lv_table_set_cell_value, 258, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 10},
+    {"lv_table_set_column_count", "(ii)", (void *)lv_table_set_column_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 12},
+    {"lv_table_set_column_width", "(iii)", (void *)lv_table_set_column_width, 259, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 13},
+    {"lv_table_set_row_count", "(ii)", (void *)lv_table_set_row_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 14},
+    {"lv_table_set_selected_cell", "(iii)", (void *)lv_table_set_selected_cell, 260, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 15},
+    {"lv_text_get_size", "(iiiiiii)", (void *)lv_text_get_size, 261, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_add_char", "(ii)", (void *)lv_textarea_add_char, 20, 17, LF_GROW, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_add_text", "(ii)", (void *)lv_textarea_add_text, 69, 17, LF_GROW, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_clear_selection", "(i)", (void *)lv_textarea_clear_selection, 53, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1374,7 +1371,7 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_textarea_get_password_mode", "(i)i", (void *)lv_textarea_get_password_mode, 108, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_get_password_show_time", "(i)i", (void *)lv_textarea_get_password_show_time, 15, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_get_text_selection", "(i)i", (void *)lv_textarea_get_text_selection, 34, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_textarea_set_align", "(ii)", (void *)lv_textarea_set_align, 264, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_textarea_set_align", "(ii)", (void *)lv_textarea_set_align, 262, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_set_cursor_click_pos", "(ii)", (void *)lv_textarea_set_cursor_click_pos, 98, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_set_cursor_pos", "(ii)", (void *)lv_textarea_set_cursor_pos, 21, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_set_max_length", "(ii)", (void *)lv_textarea_set_max_length, 20, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1386,25 +1383,25 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_textarea_set_text", "(ii)", (void *)lv_textarea_set_text, 69, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_set_text_selection", "(ii)", (void *)lv_textarea_set_text_selection, 98, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_text_is_selected", "(i)i", (void *)lv_textarea_text_is_selected, 108, 17, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_tick_diff", "(ii)i", (void *)lv_tick_diff, 217, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_tick_diff", "(ii)i", (void *)lv_tick_diff, 216, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_tick_elaps", "(i)i", (void *)lv_tick_elaps, 10, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_tick_get", "()i", (void *)lv_tick_get, 99, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_timer_create", "(iii)i", (void *)lv_timer_create, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TIMER_CREATE, 0, 0},
     {"lv_timer_create_basic", "()i", (void *)lv_timer_create_basic, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TIMER_CREATE, 0, 0},
     {"lv_timer_delete", "(i)", (void *)lv_timer_delete, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TIMER_DELETE, 0, 0},
-    {"lv_timer_get_paused", "(i)i", (void *)lv_timer_get_paused, 265, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_timer_get_paused", "(i)i", (void *)lv_timer_get_paused, 263, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_timer_get_user_data", "(i)i", (void *)lv_timer_get_user_data, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TIMER_GET_USER_DATA, 0, 0},
-    {"lv_timer_pause", "(i)", (void *)lv_timer_pause, 266, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_timer_ready", "(i)", (void *)lv_timer_ready, 266, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_timer_reset", "(i)", (void *)lv_timer_reset, 266, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_timer_resume", "(i)", (void *)lv_timer_resume, 266, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_timer_pause", "(i)", (void *)lv_timer_pause, 264, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_timer_ready", "(i)", (void *)lv_timer_ready, 264, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_timer_reset", "(i)", (void *)lv_timer_reset, 264, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_timer_resume", "(i)", (void *)lv_timer_resume, 264, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_timer_set_auto_delete", "(ii)", (void *)lv_timer_set_auto_delete, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TIMER_AUTO_DELETE, 0, 0},
     {"lv_timer_set_cb", "(ii)", (void *)lv_timer_set_cb, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TIMER_SET_CB, 0, 0},
-    {"lv_timer_set_period", "(ii)", (void *)lv_timer_set_period, 267, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_timer_set_repeat_count", "(ii)", (void *)lv_timer_set_repeat_count, 268, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_timer_set_period", "(ii)", (void *)lv_timer_set_period, 265, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_timer_set_repeat_count", "(ii)", (void *)lv_timer_set_repeat_count, 266, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_timer_set_user_data", "(ii)", (void *)lv_timer_set_user_data, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TIMER_SET_USER_DATA, 0, 0},
-    {"lv_trigo_cos", "(i)i", (void *)lv_trigo_cos, 269, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_trigo_sin", "(i)i", (void *)lv_trigo_sin, 269, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_trigo_cos", "(i)i", (void *)lv_trigo_cos, 267, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_trigo_sin", "(i)i", (void *)lv_trigo_sin, 267, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"gadget_lvgl_text", "(iiiiii)i", (void *)NULL, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_TEXT, 0, 0},
 };
 
@@ -2177,369 +2174,361 @@ static void muse_lvgl_call(uint16_t shape, void *fn, const muse_lvgl_arg_t *a, m
         break;
     }
     case 181: {
-        ((void (*)(lv_obj_t *, const lv_anim_t *, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (const lv_anim_t *)a[1].p, (lv_style_selector_t)a[2].u);
-        break;
-    }
-    case 182: {
         ((void (*)(lv_obj_t *, uint32_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 183: {
+    case 182: {
         lv_color_t v1;
         memcpy(&v1, a[1].w, sizeof(v1));
         ((void (*)(lv_obj_t *, lv_color_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, v1, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 184: {
+    case 183: {
         ((void (*)(lv_obj_t *, lv_opa_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_opa_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 185: {
+    case 184: {
         ((void (*)(lv_obj_t *, _Bool, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (_Bool)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 186: {
+    case 185: {
         ((void (*)(lv_obj_t *, int32_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (int32_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 187: {
+    case 186: {
         ((void (*)(lv_obj_t *, lv_base_dir_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_base_dir_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 188: {
+    case 187: {
         ((void (*)(lv_obj_t *, lv_grad_dir_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_grad_dir_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 189: {
+    case 188: {
         ((void (*)(lv_obj_t *, lv_blend_mode_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_blend_mode_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 190: {
+    case 189: {
         ((void (*)(lv_obj_t *, lv_blur_quality_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_blur_quality_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 191: {
+    case 190: {
         ((void (*)(lv_obj_t *, lv_border_side_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_border_side_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 192: {
+    case 191: {
         ((void (*)(lv_obj_t *, const lv_style_t *, lv_style_selector_t, _Bool))fn)((lv_obj_t *)a[0].p, (const lv_style_t *)a[1].p, (lv_style_selector_t)a[2].u, (_Bool)a[3].u);
         break;
     }
-    case 193: {
+    case 192: {
         ((void (*)(lv_obj_t *, lv_flex_align_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_flex_align_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 194: {
+    case 193: {
         ((void (*)(lv_obj_t *, lv_flex_flow_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_flex_flow_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 195: {
+    case 194: {
         ((void (*)(lv_obj_t *, uint8_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (uint8_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 196: {
+    case 195: {
         ((void (*)(lv_obj_t *, int32_t, int32_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (int32_t)a[1].u, (int32_t)a[2].u, (lv_style_selector_t)a[3].u);
         break;
     }
-    case 197: {
+    case 196: {
         ((void (*)(lv_obj_t *, lv_text_align_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_text_align_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 198: {
+    case 197: {
         ((void (*)(lv_obj_t *, lv_text_decor_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_text_decor_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 199: {
+    case 198: {
         ((void (*)(lv_obj_t *, const lv_font_t *, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (const lv_font_t *)a[1].p, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 200: {
+    case 199: {
         ((void (*)(lv_obj_t *, lv_text_leading_trim_t, lv_style_selector_t))fn)((lv_obj_t *)a[0].p, (lv_text_leading_trim_t)a[1].u, (lv_style_selector_t)a[2].u);
         break;
     }
-    case 201: {
+    case 200: {
         ((void (*)(lv_obj_t *, uint32_t, _Bool))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u, (_Bool)a[2].u);
         break;
     }
-    case 202: {
+    case 201: {
         ((void (*)(const lv_obj_t *))fn)((const lv_obj_t *)a[0].p);
         break;
     }
-    case 203: {
+    case 202: {
         lv_color32_t v2;
         memcpy(&v2, a[2].w, sizeof(v2));
         lv_color32_t v = ((lv_color32_t (*)(const lv_obj_t *, lv_part_t, lv_color32_t))fn)((const lv_obj_t *)a[0].p, (lv_part_t)a[1].u, v2);
         memcpy(r->w, &v, sizeof(v));
         break;
     }
-    case 204: {
+    case 203: {
         ((void (*)(lv_obj_t *, lv_obj_t *))fn)((lv_obj_t *)a[0].p, (lv_obj_t *)a[1].p);
         break;
     }
-    case 205: {
+    case 204: {
         ((void (*)(const lv_obj_t *, lv_point_t *, lv_obj_point_transform_flag_t))fn)((const lv_obj_t *)a[0].p, (lv_point_t *)a[1].p, (lv_obj_point_transform_flag_t)a[2].u);
         break;
     }
-    case 206: {
+    case 205: {
         lv_color_t v = ((lv_color_t (*)(lv_palette_t, uint8_t))fn)((lv_palette_t)a[0].u, (uint8_t)a[1].u);
         memcpy(r->w, &v, sizeof(v));
         break;
     }
-    case 207: {
+    case 206: {
         lv_color_t v = ((lv_color_t (*)(lv_palette_t))fn)((lv_palette_t)a[0].u);
         memcpy(r->w, &v, sizeof(v));
         break;
     }
-    case 208: {
+    case 207: {
         r->u = (uint32_t)((int32_t (*)(int32_t))fn)((int32_t)a[0].u);
         break;
     }
-    case 209: {
+    case 208: {
         r->u = (uint32_t)((int32_t (*)(int32_t, int32_t))fn)((int32_t)a[0].u, (int32_t)a[1].u);
         break;
     }
-    case 210: {
+    case 209: {
         lv_point_t v = ((lv_point_t (*)(const lv_point_precise_t *))fn)((const lv_point_precise_t *)a[0].p);
         memcpy(r->w, &v, sizeof(v));
         break;
     }
-    case 211: {
+    case 210: {
         ((void (*)(lv_point_precise_t *, lv_value_precise_t, lv_value_precise_t))fn)((lv_point_precise_t *)a[0].p, (lv_value_precise_t)a[1].u, (lv_value_precise_t)a[2].u);
         break;
     }
-    case 212: {
+    case 211: {
         ((void (*)(lv_point_precise_t *, lv_point_precise_t *))fn)((lv_point_precise_t *)a[0].p, (lv_point_precise_t *)a[1].p);
         break;
     }
-    case 213: {
+    case 212: {
         ((void (*)(lv_point_t *, int32_t, int32_t))fn)((lv_point_t *)a[0].p, (int32_t)a[1].u, (int32_t)a[2].u);
         break;
     }
-    case 214: {
+    case 213: {
         ((void (*)(lv_point_t *, lv_point_t *))fn)((lv_point_t *)a[0].p, (lv_point_t *)a[1].p);
         break;
     }
-    case 215: {
+    case 214: {
         lv_point_precise_t v = ((lv_point_precise_t (*)(const lv_point_t *))fn)((const lv_point_t *)a[0].p);
         memcpy(r->w, &v, sizeof(v));
         break;
     }
-    case 216: {
+    case 215: {
         ((void (*)(lv_point_t *, int32_t, int32_t, int32_t, const lv_point_t *, _Bool))fn)((lv_point_t *)a[0].p, (int32_t)a[1].u, (int32_t)a[2].u, (int32_t)a[3].u, (const lv_point_t *)a[4].p, (_Bool)a[5].u);
         break;
     }
-    case 217: {
+    case 216: {
         r->u = (uint32_t)((uint32_t (*)(uint32_t, uint32_t))fn)((uint32_t)a[0].u, (uint32_t)a[1].u);
         break;
     }
-    case 218: {
+    case 217: {
         ((void (*)(uint32_t))fn)((uint32_t)a[0].u);
         break;
     }
-    case 219: {
+    case 218: {
         r->u = (uint32_t)((lv_result_t (*)(const lv_obj_t *, uint32_t, char *, uint32_t))fn)((const lv_obj_t *)a[0].p, (uint32_t)a[1].u, (char *)a[2].p, (uint32_t)a[3].u);
         break;
     }
-    case 220: {
+    case 219: {
         ((void (*)(lv_obj_t *, const char *, lv_roller_mode_t))fn)((lv_obj_t *)a[0].p, (const char *)a[1].p, (lv_roller_mode_t)a[2].u);
         break;
     }
-    case 221: {
+    case 220: {
         ((void (*)(lv_obj_t *, uint32_t, lv_anim_enable_t))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u, (lv_anim_enable_t)a[2].u);
         break;
     }
-    case 222: {
+    case 221: {
         r->u = (uint32_t)((_Bool (*)(lv_obj_t *, const char *, lv_anim_enable_t))fn)((lv_obj_t *)a[0].p, (const char *)a[1].p, (lv_anim_enable_t)a[2].u);
         break;
     }
-    case 223: {
+    case 222: {
         r->u = (uint32_t)((lv_scale_mode_t (*)(lv_obj_t *))fn)((lv_obj_t *)a[0].p);
         break;
     }
-    case 224: {
+    case 223: {
         ((void (*)(lv_obj_t *, lv_scale_mode_t))fn)((lv_obj_t *)a[0].p, (lv_scale_mode_t)a[1].u);
         break;
     }
-    case 225: {
+    case 224: {
         r->u = (uint32_t)((lv_slider_mode_t (*)(lv_obj_t *))fn)((lv_obj_t *)a[0].p);
         break;
     }
-    case 226: {
+    case 225: {
         r->u = (uint32_t)((lv_slider_orientation_t (*)(lv_obj_t *))fn)((lv_obj_t *)a[0].p);
         break;
     }
-    case 227: {
+    case 226: {
         ((void (*)(lv_obj_t *, lv_slider_mode_t))fn)((lv_obj_t *)a[0].p, (lv_slider_mode_t)a[1].u);
         break;
     }
-    case 228: {
+    case 227: {
         ((void (*)(lv_obj_t *, lv_slider_orientation_t))fn)((lv_obj_t *)a[0].p, (lv_slider_orientation_t)a[1].u);
         break;
     }
-    case 229: {
+    case 228: {
         r->u = (uint32_t)((int32_t (*)(uint32_t))fn)((uint32_t)a[0].u);
         break;
     }
-    case 230: {
+    case 229: {
         ((void (*)(lv_style_t *, const lv_style_t *))fn)((lv_style_t *)a[0].p, (const lv_style_t *)a[1].p);
         break;
     }
-    case 231: {
+    case 230: {
         r->u = (uint32_t)((_Bool (*)(const lv_style_t *))fn)((const lv_style_t *)a[0].p);
         break;
     }
-    case 232: {
+    case 231: {
         r->u = (uint32_t)((uint8_t (*)(lv_style_prop_t))fn)((lv_style_prop_t)a[0].u);
         break;
     }
-    case 233: {
+    case 232: {
         r->u = (uint32_t)((_Bool (*)(lv_style_t *, lv_style_prop_t))fn)((lv_style_t *)a[0].p, (lv_style_prop_t)a[1].u);
         break;
     }
-    case 234: {
+    case 233: {
         ((void (*)(lv_style_t *))fn)((lv_style_t *)a[0].p);
         break;
     }
-    case 235: {
+    case 234: {
         ((void (*)(lv_style_t *, lv_align_t))fn)((lv_style_t *)a[0].p, (lv_align_t)a[1].u);
         break;
     }
-    case 236: {
-        ((void (*)(lv_style_t *, const lv_anim_t *))fn)((lv_style_t *)a[0].p, (const lv_anim_t *)a[1].p);
-        break;
-    }
-    case 237: {
+    case 235: {
         ((void (*)(lv_style_t *, uint32_t))fn)((lv_style_t *)a[0].p, (uint32_t)a[1].u);
         break;
     }
-    case 238: {
+    case 236: {
         lv_color_t v1;
         memcpy(&v1, a[1].w, sizeof(v1));
         ((void (*)(lv_style_t *, lv_color_t))fn)((lv_style_t *)a[0].p, v1);
         break;
     }
-    case 239: {
+    case 237: {
         ((void (*)(lv_style_t *, lv_opa_t))fn)((lv_style_t *)a[0].p, (lv_opa_t)a[1].u);
         break;
     }
-    case 240: {
+    case 238: {
         ((void (*)(lv_style_t *, _Bool))fn)((lv_style_t *)a[0].p, (_Bool)a[1].u);
         break;
     }
-    case 241: {
+    case 239: {
         ((void (*)(lv_style_t *, int32_t))fn)((lv_style_t *)a[0].p, (int32_t)a[1].u);
         break;
     }
-    case 242: {
+    case 240: {
         ((void (*)(lv_style_t *, lv_base_dir_t))fn)((lv_style_t *)a[0].p, (lv_base_dir_t)a[1].u);
         break;
     }
-    case 243: {
+    case 241: {
         ((void (*)(lv_style_t *, lv_grad_dir_t))fn)((lv_style_t *)a[0].p, (lv_grad_dir_t)a[1].u);
         break;
     }
-    case 244: {
+    case 242: {
         ((void (*)(lv_style_t *, lv_blend_mode_t))fn)((lv_style_t *)a[0].p, (lv_blend_mode_t)a[1].u);
         break;
     }
-    case 245: {
+    case 243: {
         ((void (*)(lv_style_t *, lv_blur_quality_t))fn)((lv_style_t *)a[0].p, (lv_blur_quality_t)a[1].u);
         break;
     }
-    case 246: {
+    case 244: {
         ((void (*)(lv_style_t *, lv_border_side_t))fn)((lv_style_t *)a[0].p, (lv_border_side_t)a[1].u);
         break;
     }
-    case 247: {
+    case 245: {
         ((void (*)(lv_style_t *, lv_flex_align_t))fn)((lv_style_t *)a[0].p, (lv_flex_align_t)a[1].u);
         break;
     }
-    case 248: {
+    case 246: {
         ((void (*)(lv_style_t *, lv_flex_flow_t))fn)((lv_style_t *)a[0].p, (lv_flex_flow_t)a[1].u);
         break;
     }
-    case 249: {
+    case 247: {
         ((void (*)(lv_style_t *, uint8_t))fn)((lv_style_t *)a[0].p, (uint8_t)a[1].u);
         break;
     }
-    case 250: {
+    case 248: {
         ((void (*)(lv_style_t *, int32_t, int32_t))fn)((lv_style_t *)a[0].p, (int32_t)a[1].u, (int32_t)a[2].u);
         break;
     }
-    case 251: {
+    case 249: {
         ((void (*)(lv_style_t *, lv_text_align_t))fn)((lv_style_t *)a[0].p, (lv_text_align_t)a[1].u);
         break;
     }
-    case 252: {
+    case 250: {
         ((void (*)(lv_style_t *, lv_text_decor_t))fn)((lv_style_t *)a[0].p, (lv_text_decor_t)a[1].u);
         break;
     }
-    case 253: {
+    case 251: {
         ((void (*)(lv_style_t *, const lv_font_t *))fn)((lv_style_t *)a[0].p, (const lv_font_t *)a[1].p);
         break;
     }
-    case 254: {
+    case 252: {
         ((void (*)(lv_style_t *, lv_text_leading_trim_t))fn)((lv_style_t *)a[0].p, (lv_text_leading_trim_t)a[1].u);
         break;
     }
-    case 255: {
+    case 253: {
         r->u = (uint32_t)((lv_switch_orientation_t (*)(lv_obj_t *))fn)((lv_obj_t *)a[0].p);
         break;
     }
-    case 256: {
+    case 254: {
         ((void (*)(lv_obj_t *, lv_switch_orientation_t))fn)((lv_obj_t *)a[0].p, (lv_switch_orientation_t)a[1].u);
         break;
     }
-    case 257: {
+    case 255: {
         ((void (*)(lv_obj_t *, uint32_t, uint32_t, lv_table_cell_ctrl_t))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u, (uint32_t)a[2].u, (lv_table_cell_ctrl_t)a[3].u);
         break;
     }
-    case 258: {
+    case 256: {
         r->u = (uint32_t)((int32_t (*)(lv_obj_t *, uint32_t))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u);
         break;
     }
-    case 259: {
+    case 257: {
         r->u = (uint32_t)((_Bool (*)(lv_obj_t *, uint32_t, uint32_t, lv_table_cell_ctrl_t))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u, (uint32_t)a[2].u, (lv_table_cell_ctrl_t)a[3].u);
         break;
     }
-    case 260: {
+    case 258: {
         ((void (*)(lv_obj_t *, uint32_t, uint32_t, const char *))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u, (uint32_t)a[2].u, (const char *)a[3].p);
         break;
     }
-    case 261: {
+    case 259: {
         ((void (*)(lv_obj_t *, uint32_t, int32_t))fn)((lv_obj_t *)a[0].p, (uint32_t)a[1].u, (int32_t)a[2].u);
         break;
     }
-    case 262: {
+    case 260: {
         ((void (*)(lv_obj_t *, uint16_t, uint16_t))fn)((lv_obj_t *)a[0].p, (uint16_t)a[1].u, (uint16_t)a[2].u);
         break;
     }
-    case 263: {
+    case 261: {
         ((void (*)(lv_point_t *, const char *, const lv_font_t *, int32_t, int32_t, int32_t, lv_text_flag_t))fn)((lv_point_t *)a[0].p, (const char *)a[1].p, (const lv_font_t *)a[2].p, (int32_t)a[3].u, (int32_t)a[4].u, (int32_t)a[5].u, (lv_text_flag_t)a[6].u);
         break;
     }
-    case 264: {
+    case 262: {
         ((void (*)(lv_obj_t *, lv_text_align_t))fn)((lv_obj_t *)a[0].p, (lv_text_align_t)a[1].u);
         break;
     }
-    case 265: {
+    case 263: {
         r->u = (uint32_t)((_Bool (*)(lv_timer_t *))fn)((lv_timer_t *)a[0].p);
         break;
     }
-    case 266: {
+    case 264: {
         ((void (*)(lv_timer_t *))fn)((lv_timer_t *)a[0].p);
         break;
     }
-    case 267: {
+    case 265: {
         ((void (*)(lv_timer_t *, uint32_t))fn)((lv_timer_t *)a[0].p, (uint32_t)a[1].u);
         break;
     }
-    case 268: {
+    case 266: {
         ((void (*)(lv_timer_t *, int32_t))fn)((lv_timer_t *)a[0].p, (int32_t)a[1].u);
         break;
     }
-    case 269: {
+    case 267: {
         r->u = (uint32_t)((int32_t (*)(int16_t))fn)((int16_t)a[0].u);
         break;
     }

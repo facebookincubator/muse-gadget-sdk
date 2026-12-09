@@ -133,6 +133,10 @@ deny lv_style_get_num_custom_props
 # overruns the layer buffer's 16-bit sides.
 deny lv_obj_set_style_drop_shadow_*
 deny lv_style_set_drop_shadow_*
+# LVGL keeps the lv_anim_t passed, and reads it (callbacks too) whenever a label
+# scrolls: a running animation's is freed when it ends.
+deny lv_obj_set_style_anim
+deny lv_style_set_anim
 
 # ---- Widgets ----
 header include/lvgl/widgets/lv_label.h lv_label_class
@@ -172,6 +176,8 @@ deny lv_scale_set_line_needle_value
 deny lv_scale_set_image_needle_value
 
 nullable lv_keyboard_set_textarea ta
+# Its maps are a 10-entry table, the last unset: text, upper, special, number, 4 user.
+range lv_keyboard_set_mode mode 0 7
 
 # ---- Charts ----
 header include/lvgl/widgets/lv_chart.h lv_chart_class

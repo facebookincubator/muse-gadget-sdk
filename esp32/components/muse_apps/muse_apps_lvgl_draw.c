@@ -194,6 +194,39 @@ lv_chart_cursor_t *muse_apps_lvgl_cursor(lv_obj_t *chart, uint32_t v)
     return h && chart && muse_apps_ui_obj(h->chart) == chart && alive(h, false) ? h->p : NULL;
 }
 
+/* LVGL keeps a cursor's series, unchecked: cursors on one about to be freed let go of it. */
+static void cursors_forget(lv_obj_t *chart, const lv_chart_series_t *ser)
+{
+    lv_chart_cursor_t *c;
+    LV_LL_READ(&((lv_chart_t *)chart)->cursor_ll, c) {
+        if (c->ser == ser) {
+            c->ser = NULL;
+            c->point_id = LV_CHART_POINT_NONE;
+        }
+    }
+}
+
+/* An axis range LVGL can divide by: max - min not 0 and within int32. */
+static void axis_fix(int32_t *min, int32_t *max)
+{
+    int64_t d = (int64_t)*max - *min;
+    if (d == 0) {
+        *max = *min == INT32_MAX ? INT32_MAX : *min + 1;
+        *min = *max - 1;
+    } else if (d > INT32_MAX || d < -INT32_MAX) {
+        *max = (int32_t)(d > 0 ? (int64_t)*min + INT32_MAX : (int64_t)*min - INT32_MAX);
+    }
+}
+
+void muse_apps_lvgl_chart_ranges(lv_obj_t *chart)
+{
+    lv_chart_t *c = (lv_chart_t *)chart;
+    for (int i = 0; i < 2; i++) {
+        axis_fix(&c->ymin[i], &c->ymax[i]);
+        axis_fix(&c->xmin[i], &c->xmax[i]);
+    }
+}
+
 /* ---- Layers ---- */
 
 static layer_t *layer_at(uint32_t app)
@@ -225,6 +258,7 @@ static void layer_free(layer_t *l)
 
 static void clamp_base(lv_draw_dsc_base_t *b)
 {
+    b->drop_shadow_opa = 0;   /* not served: LVGL draws one through a layer the size of the whole shape */
     b->drop_shadow_blur_radius = clamp(b->drop_shadow_blur_radius, 0, SHADOW_MAX);
     b->drop_shadow_ofs_x = (int16_t)clamp(b->drop_shadow_ofs_x, -SHADOW_MAX, SHADOW_MAX);
     b->drop_shadow_ofs_y = (int16_t)clamp(b->drop_shadow_ofs_y, -SHADOW_MAX, SHADOW_MAX);
@@ -311,6 +345,9 @@ static void draw(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, const uint64_
         coords.y1 = clamp_px(coords.y1);
         coords.x2 = clamp_px(coords.x2);
         coords.y2 = clamp_px(coords.y2);
+        if (coords.x2 < coords.x1 || coords.y2 < coords.y1) {
+            return;   /* an empty area draws nothing (LVGL's shadow maths would go negative) */
+        }
     }
     const uint8_t *p = NULL;
     if (f->fn == (void *)lv_draw_rect && (p = app_bytes(inst, dsc, MUSE_LVGL_APP_SIZE_lv_draw_rect_dsc_t))) {
@@ -324,7 +361,7 @@ static void draw(wasm_module_inst_t inst, const muse_lvgl_fn_t *f, const uint64_
         d.outline_width = clamp(d.outline_width, 0, SHADOW_MAX);
         d.outline_pad = clamp(d.outline_pad, -SHADOW_MAX, SHADOW_MAX);
         d.shadow_width = clamp(d.shadow_width, 0, SHADOW_MAX);
-        d.shadow_spread = clamp(d.shadow_spread, -SHADOW_MAX, SHADOW_MAX);
+        d.shadow_spread = clamp(d.shadow_spread, 0, SHADOW_MAX);   /* as cv_rect_style: LVGL's core would invert */
         d.shadow_offset_x = clamp(d.shadow_offset_x, -SHADOW_MAX, SHADOW_MAX);
         d.shadow_offset_y = clamp(d.shadow_offset_y, -SHADOW_MAX, SHADOW_MAX);
         lv_draw_rect(l->layer, &d, &coords);
@@ -657,6 +694,7 @@ bool muse_apps_lvgl_draw_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *
         if (o && !ser) {
             fail(inst, f, "0x%x isn't one of this chart's series", (unsigned)a1);
         } else if (ser) {
+            cursors_forget(o, ser);
             muse_apps_ui_chart_remove((int32_t)a0, ser);
             entry(a1, true)->p = NULL;
         }
