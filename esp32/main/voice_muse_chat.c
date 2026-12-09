@@ -33,7 +33,6 @@
 #include "wifi_mgr.h"
 
 #include "muse_link.h"
-#include "muse_state.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_wifi.h"

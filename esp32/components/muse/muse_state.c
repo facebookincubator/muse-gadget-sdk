@@ -56,6 +56,7 @@ static muse_presence_t s_presence;   /* Muse's own status (s_lock) */
 static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
 static uint32_t s_presence_version;
 static bool s_approval_woke;   /* the screen woke for the approval pending (s_lock) */
+static volatile bool s_presence_shown;   /* the face shows the status (muse_state_show_presence) */
 static SemaphoreHandle_t s_format_lock;
 static EventGroupHandle_t s_wake;
 static volatile int s_page_cols = 16, s_page_lines = 2;
@@ -241,16 +242,21 @@ void muse_state_set_presence(muse_presence_t presence, const char *text)
     }
     if (presence != s_presence || strcmp(label, s_presence_text) != 0) {
         s_presence = presence;
-        memcpy(s_presence_text, label, sizeof(label));
+        strlcpy(s_presence_text, label, sizeof(s_presence_text));
         s_presence_version++;
     }
     portEXIT_CRITICAL(&s_lock);
-    if (approval) {
+    if (approval && s_presence_shown) {
         if (muse_state_asleep()) {
             muse_state_set_asleep(false);
         }
         muse_state_poke();
     }
+}
+
+void muse_state_show_presence(bool shown)
+{
+    s_presence_shown = shown;
 }
 
 bool muse_state_presence(muse_presence_t *presence, char *text, size_t text_len, uint32_t *version)

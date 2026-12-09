@@ -203,6 +203,10 @@ int main(int argc, char **argv) {
         assert(muse_state_presence(&p, text, sizeof(text), &v) && text[0] == 0);
         muse_state_set_asleep(true);
         muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
+        assert(muse_state_asleep());   /* a face that can't show it stays dark */
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, NULL);
+        muse_state_show_presence(true);
+        muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
         assert(!muse_state_asleep());   /* woken to say so */
         muse_state_set_asleep(true);
         muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");

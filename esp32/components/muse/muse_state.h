@@ -131,9 +131,12 @@ static inline muse_presence_t muse_presence_from_code(const char *code)
     return MUSE_PRESENCE_BUSY;
 }
 
-/* Sets Muse's status. An approval wakes the screen, once: not again for a
- * reconnect that finds the same one pending. */
+/* Sets Muse's status. An approval wakes the screen, once, on a face that
+ * shows the status: not again for a reconnect that finds one still pending. */
 void muse_state_set_presence(muse_presence_t presence, const char *text);
+/* Set by the UI: whether its face shows the status. A face that doesn't (the
+ * v1.0 home, the e-paper UI) never wakes for an approval it can't show. */
+void muse_state_show_presence(bool shown);
 /* Copies the status and its label if either changed since *version; returns
  * true on change. */
 bool muse_state_presence(muse_presence_t *presence, char *text, size_t text_len, uint32_t *version);

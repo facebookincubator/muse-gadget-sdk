@@ -952,9 +952,11 @@ and a disconnect clears it back to Ready. `muse_presence_from_code()` sorts
 The label is the server's, already in the owner's language, one line cut
 with dots; "Working", "Needs approval" or "Out of credits" when it sent none.
 Approval details (`approvals.snapshot`) never show: a shared screen only says
-that one is waiting. A reconnect that finds the same approval still pending
-doesn't wake the screen again. Boards without PSRAM, whose replies ride Link's
-session, keep Ready.
+that one is waiting. An approval still pending after a reconnect doesn't
+wake the screen again. Boards without PSRAM, whose replies ride Link's
+session, keep Ready, and so do faces without the state label (the v1.0 home
+of BLE gadget builds, the e-paper UI), which don't wake for an approval
+either (`muse_state_show_presence()`).
 
 The status lasts as long as the subscription: the session closes 10 minutes
 after its last turn (`IDLE_CLOSE_US`), and the face goes back to Ready until
