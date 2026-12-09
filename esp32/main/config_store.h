@@ -123,9 +123,10 @@ bool config_clear_pairing(void);
 /* NVS too full for an owner reset's records (its intent here, the owner data
  * wipe's marks): erases the last owner's entries a set-up gadget can do
  * without, so boot still sees it set up if power is cut meanwhile: the avatar
- * face, the account name, the SDK hint, avatar sync's VM, the refresh token
- * and, for a factory reset (forget_wifi), every Wi-Fi entry but the network's
- * name. false: one wouldn't erase, or a writer is mid-write. */
+ * face (on a set-up gadget only: an unset one's was set by hand), the account
+ * name, the SDK hint, avatar sync's VM, the refresh token and, for a factory
+ * reset (forget_wifi), every Wi-Fi entry but the network's name. false: one
+ * wouldn't erase, or a writer is mid-write. */
 bool config_make_room_for_reset(bool forget_wifi);
 
 // Unpair: config_clear_pairing() plus the setup-complete marker, so the device

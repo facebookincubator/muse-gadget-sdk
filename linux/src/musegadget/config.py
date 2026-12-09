@@ -231,6 +231,15 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None) 
     return True
 
 
+def pairing_is(owner: object) -> bool:
+    """Whether the pairing saved now is still that owner's (pairing_owner()): what anything acting for an owner (a
+    session's sends and commands, a voice call's audio) asks at the moment it acts. Can't tell: as if gone."""
+    try:
+        return pairing_owner(load_json(PAIRING_FILE)) == owner
+    except OSError:
+        return False
+
+
 def pairing_owner(pairing: object) -> object:
     """What names a pairing's owner whatever its tokens: the id save_pairing() gave it, or, for one saved before
     pairings had ids, its refresh token (only the service rotates that, between sessions). None: not paired."""

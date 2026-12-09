@@ -300,6 +300,7 @@ int main(void)
 	(void)mg_settings_load();
 	mg_clock_load();
 	(void)mg_setup_store_load();
+	mg_setup_owner_resume(); /* a re-setup's erase of the last owner's settings, owed from before */
 
 	/* A bench-mode image's scripted SAFE / setup-reset request, taken as
 	 * the boot hold would be (board hooks don't apply: the request is the

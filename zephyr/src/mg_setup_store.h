@@ -124,12 +124,6 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 				     size_t refresh_len, const uint8_t k[MG_SETUP_K_LEN],
 				     const struct mg_setup_device_key *dk);
 
-/* Whether mg_setup_store_commit_device_key() takes these credentials: 0, or
- * the -EINVAL / -EMSGSIZE it would refuse them with, nothing read or written.
- * Setup asks before anything of the last owner's goes. */
-int mg_setup_store_check(const char *access, size_t access_len, const char *refresh,
-			 size_t refresh_len, const struct mg_setup_device_key *dk);
-
 /*
  * Replaces the token pair of a complete setup in one commit (above); K, the
  * device key and its VM binding stay. 0 once the new pair is durable; otherwise the old
@@ -185,5 +179,16 @@ int mg_setup_store_mark_clips(void);
 bool mg_setup_store_clips_due(void);
 /* Clears both marks (the record keeps its set). 0, or the first error. */
 int mg_setup_store_clips_gone(void);
+
+/*
+ * What the last owner left beside the set (their settings) must go when a
+ * re-setup changes the owner. The re-setup's commit record carries the mark,
+ * so a failed or abandoned re-setup erases none of it, and a power loss or a
+ * failed erase after the commit leaves it owed: the setup erases it right
+ * after the commit, boot first if it's still owed (mg_setup_owner_resume()).
+ * owner_gone clears the mark (the record keeps its set): 0, or the error.
+ */
+bool mg_setup_store_owner_due(void);
+int mg_setup_store_owner_gone(void);
 
 #endif

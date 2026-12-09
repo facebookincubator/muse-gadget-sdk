@@ -202,6 +202,24 @@ static int forget_owner_settings(void)
 	return err;
 }
 
+/* A re-setup's erase of what the last owner left beside the setup, owed in its commit record: done, the mark goes;
+ * not all erased, it stays for the next boot. */
+static void forget_owner_owed(const char *why)
+{
+	if (forget_owner_settings()) {
+		LOG_WRN("the last owner's settings' erase owed (%s): at the next boot", why);
+		return;
+	}
+	(void)mg_setup_store_owner_gone();
+}
+
+void mg_setup_owner_resume(void)
+{
+	if (mg_setup_store_owner_due()) {
+		forget_owner_owed("owed from before");
+	}
+}
+
 /* Forget: the clips' mark first, so they go even after a power loss; with
  * no mark stored the setup stays. On every build with a clip store on the
  * board: one without the queue leaves the erase to the next image with it.
@@ -1160,25 +1178,9 @@ static void handle_provision(const struct mg_json_obj *o)
 		provision_failed("error_storage", gen);
 		return;
 	}
-	/* Credentials the store won't take fail the setup before anything of the
-	 * last owner's goes: the owner who keeps the gadget keeps it whole. */
-	if (mg_setup_store_check(at->str, at->str_len, rt->str, rt->str_len, have_dk ? &key : NULL)) {
-		mg_psa_wipe(dk, sizeof(dk));
-		mg_psa_wipe(kid, sizeof(kid));
-		provision_failed("error_storage", gen);
-		return;
-	}
-	/* Another owner: what the last one left beside the setup goes first, so
-	 * no cut after the commit leaves it for the new one; one that can't go
-	 * fails the setup (the old owner keeps the gadget, without it). */
-	if (again && forget_owner_settings()) {
-		mg_psa_wipe(dk, sizeof(dk));
-		mg_psa_wipe(kid, sizeof(kid));
-		provision_failed("error_storage", gen);
-		return;
-	}
 	/* The store rolls back what it wrote: a set-up gadget keeps its old
-	 * tokens, K and device key, one that wasn't keeps nothing. */
+	 * tokens, K and device key, and all its owner left beside them, one that
+	 * wasn't keeps nothing. */
 	/* K and the stored set take the offered node id (gadget-). */
 	if (mg_token_proof_derive_key(at->str, at->str_len, mg_identity_offer_node_id(), k) ||
 	    mg_setup_store_commit_device_key(at->str, at->str_len, rt->str, rt->str_len, k,
@@ -1192,6 +1194,12 @@ static void handle_provision(const struct mg_json_obj *o)
 	mg_psa_wipe(k, sizeof(k));
 	mg_psa_wipe(dk, sizeof(dk));
 	mg_psa_wipe(kid, sizeof(kid));
+	/* Another owner: what the last one left beside the setup goes now the
+	 * new set is durable, its erase owed in the commit record until it has
+	 * (boot finishes it: mg_setup_owner_resume()). */
+	if (again) {
+		forget_owner_owed("set up again");
+	}
 	forget_clips("set up again");
 	/* The old tokens, K and device key are gone: no proof made with them
 	 * stands, and no device session opened with them goes on. */

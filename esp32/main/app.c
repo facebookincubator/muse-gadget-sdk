@@ -2774,11 +2774,6 @@ static void on_provision(const char *ssid, const char *password,
         setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
-#if CONFIG_HOMEHUB_ERROR_REPORT
-    // A crash report from before this setup is nobody's to send: the VM check below opens the new owner's session,
-    // which would send it once registered.
-    error_report_discard();
-#endif
 #endif
     // Before the token pair: once Wi-Fi and tokens are in NVS, a reboot
     // promotes them to a finished setup (the legacy-pair path in app_run), so
@@ -2814,6 +2809,11 @@ static void on_provision(const char *ssid, const char *password,
 #endif
     if (check_vm) {
         setup_stage_set("vm");
+#if CONFIG_HOMEHUB_ERROR_REPORT
+        // A crash report from before this setup is nobody's to send: the check opens the new owner's session, which
+        // would send it once registered. Every build that checks (a re-setup never does: check_vm).
+        error_report_discard();
+#endif
         // The new tokens are for the id this setup offered: register with it.
         // Until the commit it isn't the id in use; done: puts that back if the
         // setup fails.
@@ -5822,6 +5822,10 @@ void app_run(void) {
         if (commit_owed && !strcmp(mark, SETUP_STAGED_COMMITTING)) {
             ESP_LOGW(TAG, "a setup's commit was cut short; finishing it");
             if (finish_staged_commit("a setup's commit cut short")) {
+                // Its wipe closed the avatar's files until a restart (owner_data_restart_owed()), as the setup's own
+                // restart would have taken them: the restart now, before anyone uses the gadget (as
+                // boot_forget_owner() does). It boots set up.
+                if (owner_data_restart_owed()) restart_after_setup_reset();
                 setup_complete = true;
                 commit_owed = false;
                 staged = config_key_lookup(SETUP_STAGED_KEY);

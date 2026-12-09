@@ -676,7 +676,9 @@ bool config_make_room_for_reset(bool forget_wifi) {
     // A writer already inside NVS could put one back after its erase.
     if (atomic_load(&s_config_writers) != 0) return false;
     ESP_LOGW(TAG, "NVS full: erasing the last owner's entries a set-up gadget can do without");
-    (void)config_erase_face();   // best effort, as config_clear_pairing() takes it
+    // The face is a set-up gadget's owner's (best effort, as config_clear_pairing() takes it). One never set up (a
+    // first setup's failure cleanup) has no last owner: its face was set by hand, and stays.
+    if (config_key_lookup(SETUP_COMPLETE_KEY) == CONFIG_KEY_FOUND) (void)config_erase_face();
     bool ok = clear_and_verify(keys, sizeof(keys) / sizeof(keys[0]));
     if (forget_wifi) ok = clear_and_verify(wifi, sizeof(wifi) / sizeof(wifi[0])) && ok;
     return ok;

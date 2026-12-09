@@ -193,8 +193,11 @@ static bool clear_setup_credentials(setup_reset_scope_t scope) {
 typedef int config_key_lookup_t;
 #define SETUP_STAGED_KEY "setup_staged"
 #define SETUP_STAGED_COMMITTING "commit"
-/* A Wi-Fi setup's commit a boot finishes (app.c, run by test_link_token_refusal.py): no staged mark here. */
+/* A Wi-Fi setup's commit a boot finishes, and the restart its wipe can owe (app.c, run by test_link_token_refusal.py):
+ * no staged mark here. */
 static bool finish_staged_commit(const char *why) { (void)why; return false; }
+static bool owner_data_restart_owed(void) { return false; }
+static void restart_after_setup_reset(void) {}
 #define GADGET_PROOF 0   /* app.c's: a Wi-Fi build here (no token proof key) */
 static int config_key_lookup(const char *key) {
     if (!strcmp(key, SETUP_STAGED_KEY)) return CONFIG_KEY_NOT_FOUND;   /* a Wi-Fi setup's staged mark: none here */

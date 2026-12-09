@@ -271,8 +271,11 @@ never has a command's parameters, output or error message.
 
 ## Realtime voice
 
-- `musegadget voice-call` uses the paired store and exact `--vm-id`; never
-  add an owner-token fallback or change the account's default VM. Its
+- `musegadget voice-call` uses the paired store and exact `--vm-id` (the id a
+  session names the VM with, `muse_api.vm_session_id()`); never
+  add an owner-token fallback or change the account's default VM. Its audio
+  goes only while the pairing it started with is the saved one (`owner_guard`):
+  an unpair or a new pairing meanwhile ends the call. Its
   `LinkSession(register_device=False)` waits for transport readiness without
   the control stream or `link.register`, preserving the normal run service's live
   transport. Reuse the persistent identity for attribution only.
@@ -481,11 +484,13 @@ run_command=...)` is one encrypted session with a Muse VM.
 - `run_command(name, params, timeout_ms)` is the synchronous callback, with
   the same threading and result contract as `Service.run_command`.
 - `owner_guard`, optional, is called under the send lock right before
-  anything is encrypted, and before a command Muse sent starts; when it
-  returns false the send raises `ConnectionError` and nothing goes, and the
-  command doesn't run. `Service` passes its pairing check, so nothing reaches
-  the Muse of a pairing that was removed or replaced, and none of its
-  commands runs, not even one that was waiting for the lock or a slot.
+  anything is encrypted, and in the worker thread right before a command
+  Muse sent starts; when it returns false the send raises `ConnectionError`
+  and nothing goes, and the command doesn't run. `Service` and `voice-call`
+  pass `config.pairing_is()` for the pairing they started with, so nothing
+  reaches the Muse of a pairing that was removed or replaced, and none of its
+  commands runs, not even one that was waiting for the lock, a slot or a
+  worker.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
 - `muse_name` is the name the user gave their Muse, or `None`. The session

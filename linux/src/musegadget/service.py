@@ -252,8 +252,8 @@ class Service:
             device=self.describe(),
             run_command=self.run_command,
             invoke_slots=self._invoke_slots,
-            # Nothing goes on it once its pairing is removed or replaced, even a send that was waiting for the lock.
-            owner_guard=lambda: self._pairing_is(owner),
+            # Nothing goes on it, and none of its commands starts, once its pairing is removed or replaced.
+            owner_guard=lambda: config.pairing_is(owner),
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])
         started = time.monotonic()
@@ -281,15 +281,7 @@ class Service:
 
     def _owner_unchanged(self) -> bool:
         """Whether the pairing saved is still the one the session runs with (a token rotation keeps its owner)."""
-        return self._pairing_is(self._owner)
-
-    @staticmethod
-    def _pairing_is(owner: object) -> bool:
-        """Whether the pairing saved is still that owner's (config.pairing_owner())."""
-        try:
-            return config.pairing_owner(config.load_json(config.PAIRING_FILE)) == owner
-        except OSError:
-            return False   # can't tell: as if gone, never routed to an owner who may be
+        return config.pairing_is(self._owner)
 
     async def _watch_owner(self, session: LinkSession, stop: asyncio.Event) -> None:
         """Ends the session the moment the service stops or its pairing is removed or replaced: routing to it stops

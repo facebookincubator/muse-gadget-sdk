@@ -207,6 +207,7 @@ static void boot(void)
 
 	mg_identity_init("MuseGadget-", "", addr);
 	(void)mg_setup_store_load();
+	mg_setup_owner_resume(); /* as main.c, right after the store's load */
 	mg_setup_init();
 	mg_token_proof_connection_reset();
 }
@@ -911,12 +912,13 @@ static void test_reprovision(void)
 	/* The last owner's settings beside the setup (a first setup kept what was
 	 * set before it): another owner's commit erases them. */
 	CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0);
-	/* They can't go: the setup fails before its commit, the old owner keeps the gadget. */
-	host_settings_fail_delete(1);
+	/* The new set can't be stored (a failed write): the setup fails, and the
+	 * old owner keeps the gadget whole, their settings with it. */
+	host_settings_fail_save(1);
 	provision("access-two", "refresh-2");
 	CHECK(status_is(app_recv_enc(), "error_storage"));
-	host_settings_fail_delete(0);
 	CHECK(mg_setup_store_complete() && holds_k_for(pv->access_token));
+	CHECK(host_settings_len("mg/cfg") == 1 && host_settings_len("mg/clk") == 1);
 	/* Credentials the store refuses whole (each token within its limit, the
 	 * document they'd make past MG_SESSION_MAX_CREDENTIALS): the setup fails
 	 * before anything of the last owner's goes. */
@@ -939,7 +941,7 @@ static void test_reprovision(void)
 	provision("access-two", "refresh-2");
 	CHECK(status_is(app_recv_enc(), "auth_ok"));
 	CHECK(host_settings_len("mg/cfg") < 0 && host_settings_len("mg/clk") < 0 &&
-	      host_owner_forgets == owner_forgets + 1);
+	      host_owner_forgets == owner_forgets + 1 && !mg_setup_store_owner_due());
 	/* The commit replaced tokens and K, and the proof made with the old K
 	 * no longer stands. */
 	CHECK(!mg_token_proof_matched());
@@ -968,11 +970,19 @@ static void test_reprovision(void)
 	 * the first slot. */
 	connect();
 	handshake();
+	/* Committed, the last owner's settings' erase fails (a listing that ends
+	 * early leaves mg/cfg): the new owner has the gadget, and the erase stays
+	 * owed in the commit record until the next boot finishes it. */
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0);
+	host_settings_list_only(0);
 	provision("access-three", "refresh-3");
 	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	host_settings_list_only(-1);
+	CHECK(holds_k_for("access-three") && mg_setup_store_owner_due() && host_settings_len("mg/cfg") == 1);
+	boot();
+	CHECK(host_settings_len("mg/cfg") < 0 && host_settings_len("mg/clk") < 0 && !mg_setup_store_owner_due());
 	CHECK(holds_k_for("access-three") && host_settings_len("mg/setup/at") == 12 &&
 	      host_settings_len("mg/setup/at1") < 0 && host_settings_count() == 4);
-	boot();
 	CHECK(mg_setup_store_complete() && holds_k_for("access-three"));
 	CHECK(live_proof("access-two") == 0 && live_proof("access-three") == 1);
 

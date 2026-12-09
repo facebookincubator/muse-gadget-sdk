@@ -105,9 +105,14 @@ static int nvs_used(void) {
     for (int i = 0; i < MAX_KEYS; i++) n += s_nvs[i].used;
     return n;
 }
+static const char *s_full_at_key;   /* NVS turns full at this key's write: it and every write after it need room freed */
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
     (void)h;
     if (s_nvs_fail_key && strcmp(key, s_nvs_fail_key) == 0) return ESP_FAIL;
+    if (s_full_at_key && strcmp(key, s_full_at_key) == 0) {
+        s_full_at_key = NULL;
+        s_nvs_room = nvs_used();
+    }
     if (s_nvs_room && nvs_used() >= s_nvs_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write needs an entry */
     nvs_put(key, value);
     return ESP_OK;
@@ -408,7 +413,8 @@ static bool s_late_after_disconnect;
 static bool owner_data_forget_late(bool bonds) { s_late_after_disconnect = bonds && s_disconnects > 0; return true; }
 static bool owner_data_short_of_room(void) { return s_wipe_full || (s_wipe_needs_room && has("refresh_token")); }
 // Any forget this run: a restart before a new owner (owner_data.h).
-static bool owner_data_restart_owed(void) { return s_owner_wipes > 0; }
+static bool s_forget_closes_files, s_files_closed;   /* a first setup's wipe closed the avatar's files (owner_data.c) */
+static bool owner_data_restart_owed(void) { return s_owner_wipes > 0 || s_files_closed; }
 // A late part a power cut stopped once the pairing had gone (owner_data_late_owed()).
 static bool s_late_owed;
 static bool owner_data_late_owed(void) { return s_late_owed; }
@@ -434,6 +440,7 @@ static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
     CHECK(!s_in_provision || PAIR_THEN_RESTART || s_fetches > 0, "forgot before the VM check");
     s_first_setup_forgets++;
     if (s_owner_forget_fails) return false;
+    if (s_forget_closes_files) s_files_closed = true;
     int i = nvs_find("hand_token");
     if (i >= 0) s_nvs[i].used = false;
     if (s_cut_after_forget) longjmp(s_power_cut, 1);
@@ -1581,6 +1588,23 @@ static void first_setup_never_keeps_a_hand_set_account(void) {
     boot();
     CHECK(s_boot_setup_complete && s_boot_provisioned && has("setup_complete") && has("access_token")
           && !has(SETUP_STAGED_KEY), "commit cut: boot dropped a setup whose commit began");
+    CHECK(s_restarts == 0, "commit cut: a restart nothing owed");
+    // Its wipe closing the avatar's files until a restart (an avatar build): the boot that finishes it restarts, as
+    // the setup's own restart would have, before anyone uses the gadget.
+    unset_device_with_a_hand_set_account();
+    s_cut_after_forget = true;
+    if (!setjmp(s_power_cut)) {
+        provision(NULL);
+        CHECK(false, "no cut");
+    }
+    s_cut_after_forget = false;
+    s_in_provision = false;
+    s_files_closed = false;   // RAM: gone with the cut
+    s_forget_closes_files = true;
+    boot();
+    s_forget_closes_files = s_files_closed = false;
+    CHECK(has("setup_complete") && !has(SETUP_STAGED_KEY) && s_restarts == 1,
+          "commit cut: the boot that finished it left the avatar's files closed");
     // Its erase failing at that boot: neither finished nor dropped, and its tokens unused; the next boot finishes it.
     unset_device_with_a_hand_set_account();
     s_cut_after_forget = true;
@@ -1647,6 +1671,17 @@ static void first_setup_never_keeps_a_hand_set_account(void) {
     CHECK(s_auth_oks == 0 && !has("setup_complete") && !has("access_token") && !has(SETUP_STAGED_KEY),
           "revoked staged token: setup stored");
     CHECK(has("hand_token") && has("pick") && s_owner_wipes == 0, "revoked staged token: what was set by hand went");
+
+    // NVS full partway (at the setup's endpoints, its tokens stored): the failure's clean-up makes room for its
+    // records with what the setup stored, never the face set by hand on a gadget nobody set up.
+    unset_device_with_a_hand_set_account();
+    nvs_put("pick", "2");
+    s_full_at_key = "noise_host";
+    provision(NULL);
+    s_full_at_key = NULL;
+    s_nvs_room = 0;
+    CHECK(s_auth_oks == 0 && !has("setup_complete") && !has("access_token"), "NVS full: setup stored");
+    CHECK(has("hand_token") && has("pick"), "NVS full: the failed setup's clean-up took what was set by hand");
 #endif
 
     // The hand-set account can't be erased: the setup fails before storing its tokens, its Wi-Fi put back.

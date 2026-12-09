@@ -728,7 +728,7 @@ The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it or for the reset's own record, the
 last owner's entries a set-up gadget can do without, the refresh token among
 them, go first to make room, so a power cut never leaves an unpaired gadget
-with their data), asked again once the old session is gone, erased a sector at a
+with their data; a gadget nobody set up keeps its face, set by hand), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
 short; a mark that can't be read is a wipe owed. On avatar builds without apps
 the files close to the avatar until the next boot (erased at once unless it has
@@ -741,11 +741,15 @@ a later Muse one, which prefers a hand-set account), keeping the setting-up
 phone's bond, at the setup's commit, just before its marker. The Wi-Fi build
 stages what the setup stores first (`SETUP_STAGED_KEY`: a boot drops staged
 credentials, never taking them for a pair from older firmware,
-`main/setup_boot.h`) and checks the VM where the board checks one, so a setup
+`main/setup_boot.h`) and checks the VM where the board checks one (a crash
+report from before the setup goes just before that check, on every build that
+checks), so a setup
 that fails anywhere before its commit (a captive portal, refused tokens, an
-update round, a power cut) keeps what was set by hand. With no pairing
+update round, a power cut) keeps what was set by hand. Its commit marks itself
+first (`SETUP_STAGED_COMMITTING`), so a boot that finds it cut short once what
+was set by hand began to go finishes it rather than drop it. With no pairing
 to erase first, its late part goes at once, and with no owner before it, it
-restarts only if it closed the avatar's files
+restarts only if it closed the avatar's files, the boot that finishes it too
 (`owner_data_forget_unowned()`, `tests/test_link_gadget_setup.py`,
 `tests/test_link_token_refusal.py`, `tests/test_setup_ota_round.py`). What an
 owner change drops beside the records goes in one place on every path

@@ -235,6 +235,7 @@ def main():
         failed += signing_key_check()
         failed += image_id_check()
         failed += owner_keys_check()
+        failed += owner_resume_check()
         sys.exit(1 if failed else 0)
 
 
@@ -424,6 +425,19 @@ def owner_keys_check():
     print("owner_keys: ok" if not missing and known
           else f"owner_keys: FAILED (written but not in forget_owner_settings()'s known[]: {', '.join(missing)})")
     return 0 if not missing and known else 1
+
+
+def owner_resume_check():
+    """main.c finishes a re-setup's owed erase of the last owner's settings right after the setup store's load, before
+    anything else at boot reads or saves them (test_setup's boot() does the same)."""
+    main_c = (SRC / "main.c").read_text()
+    load = main_c.find("(void)mg_setup_store_load();")
+    resume = main_c.find("mg_setup_owner_resume();", load)
+    between = main_c[load:resume] if load >= 0 and resume >= 0 else ""
+    ok = bool(between) and between.count(";") == 1
+    print("owner_resume: ok" if ok else "owner_resume: FAILED (main.c must call mg_setup_owner_resume() right after "
+          "mg_setup_store_load())")
+    return 0 if ok else 1
 
 
 def image_id_check():

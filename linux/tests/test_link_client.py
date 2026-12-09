@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import dataclasses
 import io
 import json
 import struct
+import threading
 import wave
 
 import pytest
@@ -457,6 +459,33 @@ def test_a_send_waiting_for_the_lock_goes_nowhere_once_its_guard_says_no():
             request.stream_id, ApplicationResponse(status=200, body=b"{}", end_body=True),
         ))
         await asyncio.wait_for(reply, 2)
+        task.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_a_command_queued_for_a_worker_never_runs_once_its_pairing_is_gone():
+    # The executor busy: a link.invoke admitted while the pairing was the saved one waits for a worker; the pairing
+    # changes meanwhile, so it never starts (the check is at execution, not when it was queued).
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=1))
+        allowed = [True]
+        ran = []
+        session, vm = make_session(lambda *a: ran.append(a) or {"ok": True}, [], owner_guard=lambda: allowed[0])
+        task = asyncio.ensure_future(session.run(asyncio.Event()))
+        await vm.handshake()
+        await vm.accept_control_stream()
+        await vm.next_message()  # link.register
+        busy = threading.Event()
+        blocker = loop.run_in_executor(None, busy.wait)   # the only worker, taken
+        await vm.send_message({"method": "link.invoke", "id": "queued", "command": "system.run", "params": {}})
+        await asyncio.sleep(0.1)   # admitted, waiting for the worker
+        allowed[0] = False   # the pairing changed
+        busy.set()
+        await blocker
+        await asyncio.sleep(0.1)
+        assert ran == []
         task.cancel()
 
     asyncio.run(scenario())
