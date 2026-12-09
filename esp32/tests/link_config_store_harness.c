@@ -234,7 +234,7 @@ static void test_erase_propagates_commit_failure(void) {
 
 static void test_setup_clear_verifies_credentials_and_preserves_identity(void) {
     static const char *const setup_keys[] = {
-        "access_token", "refresh_token", "auth_token", "vm_url", "username",
+        "access_token", "refresh_token", "auth_token", "vm_url", "setup_vm", "username",
         "pair_sdk_hint", "ssid", "password", "wifi_channel",
         "setup_complete", "api_url", "api_url_v2", "noise_host",
         "dev_key", "dev_key_id", "bound_vm_id", "bound_vm_kind",
@@ -294,7 +294,7 @@ static void test_setup_clear_fails_closed_on_uncommitted_credential(void) {
 
 static void test_unpair_clears_pairing_and_marker_but_keeps_wifi(void) {
     static const char *const pairing_keys[] = {
-        "access_token", "refresh_token", "auth_token", "vm_url", "username",
+        "access_token", "refresh_token", "auth_token", "vm_url", "setup_vm", "username",
         "pair_sdk_hint", "api_url", "api_url_v2", "noise_host", "setup_complete",
     };
     static const char *const wifi_keys[] = {

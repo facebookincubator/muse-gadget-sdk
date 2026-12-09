@@ -104,6 +104,7 @@ static const char *TAG = "board";
 #define LCD_D1 GPIO_NUM_42
 #define LCD_D2 GPIO_NUM_46
 #define LCD_D3 GPIO_NUM_45
+#define LCD_TE GPIO_NUM_38          /* OLED_TE (M5's StopWatch pin map: G38) */
 #define DRAW_BUF_LINES 118         /* four bands to the screen (muse_lcd_bands.h) */
 #define LCD_CHUNK_BYTES (LCD_RES * 8 * 2)
 #define LCD_LEVEL_BOOT 0xA0        /* M5GFX's brightness, until the UI sets its own */
@@ -840,11 +841,12 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
-/* M5GFX's Panel_StopWatch init, less the tearing line: COLMOD and MADCTL come
- * from the driver first. Brightness (0x51) and display on (0x29) follow in
- * panel_setup(), once the panel's memory is black. */
+/* M5GFX's Panel_StopWatch init, with the tearing line on: COLMOD and MADCTL
+ * come from the driver first. Brightness (0x51) and display on (0x29) follow
+ * in panel_setup(), once the panel's memory is black. */
 static const co5300_lcd_init_cmd_t s_lcd_init[] = {
     { 0x11, NULL, 0, 150 },                     /* sleep out */
+    { 0x35, (uint8_t[]){ 0x00 }, 1, 0 },        /* tearing effect on, V-blank only: OLED_TE on G38 */
     { 0xC4, (uint8_t[]){ 0x80 }, 1, 0 },
     { 0x53, (uint8_t[]){ 0x20 }, 1, 0 },        /* brightness control on */
 };
@@ -963,6 +965,10 @@ static lv_display_t *display_start(lv_indev_t **touch)
         return NULL;
     }
     lv_display_add_event_cb(disp, round_area, LV_EVENT_INVALIDATE_AREA, NULL);
+    /* Each band timed against the panel's scan (the 466x466 CO5300's phase, measured on the same glass on the
+     * Waveshare 1.75C: the scan starts ~0.24 ms before TE's falling edge). */
+    muse_lcd_bands_set_te_phase(300, "the 1.75-inch 466x466 CO5300");
+    muse_lcd_bands_set_te(LCD_TE);
 
     tp_reset();
     *touch = lv_indev_create();

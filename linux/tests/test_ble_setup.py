@@ -268,6 +268,29 @@ def test_provision_requires_device_tokens(change):
     assert h.pairing.state is PairingState.READY
 
 
+@pytest.mark.parametrize(
+    "value, kept",
+    [
+        ("4e024627-69ec-4c83-a7fa-9ff8b8d73c61", "4e024627-69ec-4c83-a7fa-9ff8b8d73c61"),
+        ("x" * 64, "x" * 64),
+        (None, ""),
+        ("", ""),
+        ("vm one", ""),
+        ("x" * 65, ""),
+        (42, ""),
+    ],
+)
+def test_provision_passes_on_the_vm_the_app_named(value, kept):
+    # preferred_vm_id is the VM the Muse app was connected to during setup. It
+    # is only a hint: a value that isn't a VM id is dropped, never refused.
+    h = Harness()
+    h.pair()
+    command = dict(PROVISION) if value is None else {**PROVISION, "preferred_vm_id": value}
+    h.send_encrypted(command)
+    h.wait_for_status("auth_ok")
+    assert h.saved[0].preferred_vm_id == kept
+
+
 def test_offline_device_reports_wifi_failure_and_can_retry():
     h = Harness(online=False)
     h.pair()

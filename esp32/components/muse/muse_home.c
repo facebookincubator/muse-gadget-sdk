@@ -347,10 +347,11 @@ static void top_tick(void)
 {
     top_state_t bt = TOP_OFF, wifi = TOP_OFF;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    muse_ble_status_t b;
-    muse_ble_status(&b);
-    if (b.state != MUSE_BLE_OFF) {
-        bt = mg_ble_link() == MG_LINK_READY ? TOP_ON : TOP_FLASH;   /* advertising, or the app not ready yet */
+    /* The gadget link alone: solid once the app's session is ready (push-to-talk
+     * on), flashing while it advertises or the app connects, off with BLE down.
+     * Not the Phone-setup radio (ble_on), which a gadget link doesn't use. */
+    if (muse_link_ble_started()) {
+        bt = mg_ble_link() == MG_LINK_READY ? TOP_ON : TOP_FLASH;
     }
 #else
     muse_ble_status_t b;

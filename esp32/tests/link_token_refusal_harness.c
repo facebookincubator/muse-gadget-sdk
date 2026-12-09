@@ -1284,7 +1284,7 @@ static void unset_device_with_a_hand_set_account(void) {
 
 static void provision(const char *ota_url) {
     on_provision("home", "wifi-secret", "access-new", "refresh-new", "user2", ota_url, false,
-                 NULL, "https://api.example", "noise.example", NULL, NULL, 7);
+                 NULL, "https://api.example", "noise.example", NULL, NULL, "", 7);
 }
 
 static void first_setup_never_keeps_a_hand_set_account(void) {

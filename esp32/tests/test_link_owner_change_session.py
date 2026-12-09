@@ -192,6 +192,8 @@ static void gadget_commit_clear(void) {}
 static bool config_reprovision_open(void) { return resetup; }
 static void setup_stage_set(const char *s) { (void)s; }
 static bool save_setup_endpoints(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; return true; }
+static bool config_erase_key(const char *key) { (void)key; return true; }
+static bool save_setup_vm(const char *preferred_vm_id) { (void)preferred_vm_id; return true; }
 static void auth_lock_take(void) {}
 static void auth_lock_give(void) {}
 static void store_pairing_username_unlocked(const char *u) { (void)u; }
@@ -221,6 +223,7 @@ static bool provision_token_only_with_gate_held(const char *access_token, const 
                                                 const char *username, const char *api_url,
                                                 const char *api_url_v2, const char *noise_host,
                                                 const device_key_binding_t *device_key,
+                                                const char *preferred_vm_id,
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
@@ -264,7 +267,7 @@ static void set_up(const char *access) {
 static void re_setup(const char *access) {
     resetup = config_is_provisioned();
     nstarts = 0;
-    assert(!provision_token_only_with_gate_held(access, "refresh", "", "", "", "", NULL, 7));
+    assert(!provision_token_only_with_gate_held(access, "refresh", "", "", "", "", NULL, "", 7));
     assert(!strcmp(stored_access, access));
 }
 
