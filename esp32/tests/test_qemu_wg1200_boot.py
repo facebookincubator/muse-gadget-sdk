@@ -299,6 +299,15 @@ class ComposeFlashTest(unittest.TestCase):
             with self.assertRaisesRegex(boot.BootError, "ota_1 is 0x3f0000 bytes at 0x820000"):
                 boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
 
+    def test_refuses_a_table_whose_ota_slots_swap_subtypes(self) -> None:
+        # Same labels and places, but the bootloader's ota_1 would be the 0x420000 slot.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "swapped.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text()
+                           .replace("ota_0,app,ota_0,", "ota_0,app,ota_1,").replace("ota_1,app,ota_1,", "ota_1,app,ota_0,"))
+            with self.assertRaisesRegex(boot.BootError, "ota_1 is .* \\(type 0x00/0x10\\)"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
     def test_refuses_a_table_whose_muse_nvs_is_elsewhere(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             csv = Path(tmp) / "moved.csv"
@@ -389,6 +398,13 @@ class BootLogTest(unittest.TestCase):
         cut = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2]
         self.assertFalse(boot.check_boot_log(log_of(cut)).ok)
         self.assertFalse(boot.log_decides(log_of(cut), "muse-init"))
+        # Another error from the check: not a probe that found nothing.
+        bad_arg = [line.replace("0x107 (ESP_ERR_TIMEOUT)", "0x102 (ESP_ERR_INVALID_ARG)") for line in FULL]
+        self.assertFalse(boot.check_boot_log(log_of(bad_arg)).ok)
+        # A capture that opens at the bootloader: a restart after muse-init with
+        # no stop ends that boot, whatever the next boot does.
+        reset = BOOTLOADER_LOG + LOADED + APP_START + APP_MAIN + MUSE_INIT + FULL
+        self.assertFalse(boot.check_boot_log(log_of(reset)).ok)
         # A line still arriving is not read: "board->in" is not another expression.
         self.assertFalse(boot.log_decides(log_of(cut) + "expression: board->in", "muse-init"))
         # The expected stop, then a corrupted backtrace: a fault still fails.
@@ -462,6 +478,8 @@ class BootLogTest(unittest.TestCase):
         # muse-init waits for the board-init stop, so the saved log shows it.
         self.assertFalse(boot.log_decides(log_of(FULL[:-len(NO_HARDWARE)]), "muse-init"))
         self.assertTrue(boot.log_decides(log_of(FULL), "muse-init"))
+        # After the stop, a live run waits for the rest of that boot (its backtrace) up to the restart.
+        self.assertFalse(boot.log_decides(log_of(FULL[:-2]), "muse-init"))
         self.assertTrue(boot.log_decides(log_of(HARDWARE_BUILD_IN_QEMU), "muse-init"))    # a stop: no use waiting
 
 
