@@ -107,25 +107,27 @@ size_t muse_vdec_heap_free_bytes(void);
  * tasks, each see what the other took. */
 static pthread_mutex_t s_reserve_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* The most a heap keeps beside a block (its header, alignment; ESP-IDF's
+ * takes up to 16 bytes): a block is taken only with that much more than its
+ * size above the reserve, so the heap's charge never reaches into it. */
+#define HEAP_CHARGE 32
+
 /* A block from PSRAM that leaves t_reserve free, the heap's own charge for it
- * (its header, alignment) included: checked again once taken. *refused: the
- * reserve said no, not the heap. */
-static void *big_block(size_t n, bool *refused)
+ * included (checked again once taken: a heap that charged more gets it
+ * back). */
+static void *big_block(size_t n)
 {
     size_t reserve = t_reserve;
-    *refused = false;
     if (!reserve) {
         return HEAP_BIG(n);
     }
     pthread_mutex_lock(&s_reserve_lock);
     size_t free_now = HEAP_BIG_FREE();
-    void *p = free_now >= reserve && free_now - reserve >= n ? HEAP_BIG(n) : NULL;
+    void *p = free_now >= reserve && free_now - reserve >= n && free_now - reserve - n >= HEAP_CHARGE ? HEAP_BIG(n)
+                                                                                                      : NULL;
     if (p && HEAP_BIG_FREE() < reserve) {
         HEAP_RELEASE(p);
         p = NULL;
-        *refused = true;
-    } else if (!p) {
-        *refused = free_now < reserve || free_now - reserve < n;
     }
     pthread_mutex_unlock(&s_reserve_lock);
     return p;
@@ -138,9 +140,11 @@ static void *big_block(size_t n, bool *refused)
  * (CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP) and which is several times
  * slower: on the ESP32-S31 a 480 px stream with three such blocks in LP RAM
  * took 170 ms a frame instead of 30. Falls back to main SRAM (MALLOC_CAP_DMA,
- * which LP RAM lacks) only while MUSE_VDEC_HOT_FLOOR stays free past the
- * block: a mid-size block parked there eats the room the hot blocks are
- * careful to keep, and a picture-sized one was never going to fit anyway. */
+ * which LP RAM lacks) when PSRAM can't give it (or not above the reserve)
+ * only while MUSE_VDEC_HOT_FLOOR stays free past the block: a mid-size block
+ * parked there eats the room the hot blocks are careful to keep, and a
+ * picture-sized one was never going to fit anyway. Each memory keeps its own
+ * floor. */
 static bool sram_room(size_t n)
 {
     return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) >= n + MUSE_VDEC_HOT_FLOOR;
@@ -153,9 +157,8 @@ static void *sram_block(size_t n)
 
 void *tinyh264_alloc(size_t n)
 {
-    bool refused;
-    void *p = big_block(n, &refused);
-    return p || refused || !sram_room(n) ? p : sram_block(n);
+    void *p = big_block(n);
+    return p || !sram_room(n) ? p : sram_block(n);
 }
 
 /* The two small blocks used for every macroblock (the macroblock layer and
@@ -166,14 +169,12 @@ void *tinyh264_alloc(size_t n)
 void *tinyh264_alloc_hot(size_t n)
 {
     void *p = sram_room(n) ? sram_block(n) : NULL;
-    bool refused;
-    return p ? p : big_block(n, &refused);
+    return p ? p : big_block(n);
 }
 #else
 void *tinyh264_alloc(size_t n)
 {
-    bool refused;
-    return big_block(n, &refused);
+    return big_block(n);
 }
 
 void *tinyh264_alloc_hot(size_t n)
@@ -412,14 +413,15 @@ static size_t sps_bytes(const seqParamSet_t *sps)
     return dec_bytes((sps->numRefFrames > 1 ? sps->numRefFrames : 1) + 1, mbs, mbs);
 }
 
-/* No parameter sets active (a new decoder, one whose activation failed, or
- * one whose active set was replaced: tinyh264 marks those MAX_NUM_PIC_PARAM_SETS
- * and MAX_NUM_PIC_PARAM_SETS + 1): its next slice, IDR or not, activates them
- * and may allocate (h264bsdActivateParamSets; a non-IDR slice whose set
- * changed the pictures is refused there), so it's checked as a new one is. */
+/* No parameter sets active (a new decoder, or one whose activation failed):
+ * its next slice, IDR or not, activates them and allocates (tinyh264's first
+ * activation, h264bsdActivateParamSets). A replaced active set (tinyh264's
+ * MAX_NUM_PIC_PARAM_SETS + 1) is no such decoder: outside a keyframe its next
+ * slice keeps the pictures or is refused (h264bsdActivateParamSets), and a
+ * keyframe is checked anyway. */
 static bool h264_idle(const storage_t *s)
 {
-    return s->activePpsId >= MAX_NUM_PIC_PARAM_SETS || s->pendingActivation;
+    return s->activePpsId == MAX_NUM_PIC_PARAM_SETS || s->pendingActivation;
 }
 
 static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, muse_vdec_needs_t *out)

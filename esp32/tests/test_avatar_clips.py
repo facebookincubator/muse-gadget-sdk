@@ -140,8 +140,9 @@ class AvatarClips(unittest.TestCase):
 #define MALLOC_CAP_INTERNAL 4
 #define MALLOC_CAP_DMA 8
 __attribute__((weak)) size_t test_heap_free_size=MUSE_TEST_FREE_INTERNAL;   /* one for every file: the */
-__attribute__((weak)) unsigned test_heap_last_caps;                          /* allocator is muse_vdec.c's */
-static inline size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return test_heap_free_size;}
+__attribute__((weak)) size_t test_heap_free_psram=(size_t)8<<20;            /* allocator is muse_vdec.c's */
+__attribute__((weak)) unsigned test_heap_last_caps;
+static inline size_t heap_caps_get_free_size(unsigned caps) {return caps&MALLOC_CAP_SPIRAM?test_heap_free_psram:test_heap_free_size;}
 static inline void *heap_caps_malloc(size_t n,unsigned caps) {test_heap_last_caps=caps;return malloc(n);}
 static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_heap_last_caps=caps;return calloc(n,bytes);}
 ''')
@@ -194,6 +195,34 @@ int main(void) {
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
 }
 '''
+        for target in ('ESP32S3','ESP32P4'):
+            with self.subTest(target=target),tempfile.TemporaryDirectory() as tmp:
+                exe=self.compile(tmp,source,True,target)
+                subprocess.run([str(exe)],check=True,timeout=30)
+    def test_a_set_is_read_from_main_sram_when_psram_is_at_the_reserve(self):
+        # Each memory keeps its own floor: with PSRAM at a stream's reserve and main SRAM well stocked, the copy
+        # a sequence parameter set is read from goes to main SRAM. Refused there too, an unchanged keyframe ended
+        # a stream that needed neither floor crossed.
+        from test_video_untrusted import sps
+        source=r'''
+#include <assert.h>
+#include "esp_heap_caps.h"
+#include "muse_vdec.h"
+int main(void) {
+    static const uint8_t set[]={SET};   /* 240 x 240, one reference */
+    const size_t reserve=512*1024;
+    muse_vdec_needs_t n;
+    test_heap_free_psram=reserve;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+64*1024;
+    assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_READ);
+    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT|MALLOC_CAP_DMA));
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR;   /* main SRAM at its floor too: no room, either one */
+    assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_NO_MEMORY);
+    test_heap_free_psram=reserve+64*1024;      /* PSRAM with room: PSRAM */
+    assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_READ);
+    assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+}
+'''.replace('SET',','.join(str(b) for b in sps(15,15)))
         for target in ('ESP32S3','ESP32P4'):
             with self.subTest(target=target),tempfile.TemporaryDirectory() as tmp:
                 exe=self.compile(tmp,source,True,target)

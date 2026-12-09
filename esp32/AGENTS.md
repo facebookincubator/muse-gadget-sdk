@@ -1209,10 +1209,10 @@ the design, the Wi-Fi protocol and the numbers.
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
   An H.264 stream's pictures are checked before the decoders see any access
   unit that may make them allocate (a parameter set, an IDR slice, or
-  anything while a decoder has no parameter sets active, or its active ones
-  replaced; `muse_video_admit.h`): each band's decoder may come to hold what
-  any set it may then use asks for, one in the access unit (every set read
-  as tinyh264 reads it, trailing zero bytes dropped) or one it stored earlier
+  anything while a decoder has no parameter sets active;
+  `muse_video_admit.h`): each band's decoder may come to hold what any set it
+  may then use asks for, one in the access unit (every set read as tinyh264
+  reads it, trailing zero bytes dropped) or one it stored earlier
   (`muse_vdec_memory`); which one a picture names isn't resolved, so the most
   demanding counts. What that is beyond what the decoders hold then must
   fit, so the first keyframe admits the stream and a set asking for more is
@@ -1228,7 +1228,8 @@ the design, the Wi-Fi protocol and the numbers.
   (`TINYH264_CUSTOM_ALLOC`), and a stream's H.264 decoders
   (`muse_vdec_open_reserve`) never take a block that would leave less than
   512 KB of PSRAM free, the heap's own charge for it included (one block at
-  a time across the two bands' tasks): the decoder itself, the parameter
+  a time across the two bands' tasks; a small block PSRAM can't give above
+  the reserve goes to main SRAM while its own 32 KB floor stays free): the decoder itself, the parameter
   sets it stores (tinyh264 keeps up to 32 sequence and 256 picture sets),
   each parse beside the set it replaces, the copy of a keyframe's sets kept
   beside the old one, the copy that puts them back after damage, and the

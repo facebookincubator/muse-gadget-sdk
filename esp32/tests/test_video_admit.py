@@ -204,15 +204,16 @@ int main(int argc, char **argv)
     }
     if (argc == 6 && !strcmp(argv[1], "codec")) {
         /* codec VP8|H264 FREE RESERVE FILE: with FREE bytes of PSRAM, a decoder for the codec opened leaving
-         * RESERVE free, and FILE decoded: whether it opened, and the result */
+         * RESERVE free, and FILE decoded: whether it opened, the result, and the least PSRAM free meanwhile */
         uint8_t codec = !strcmp(argv[2], "VP8") ? MUSE_VIDEO_CODEC_VP8 : MUSE_VIDEO_CODEC_H264;
         uint32_t len;
         uint8_t *au = load(argv[5], &len);
-        g_base = g_now;
+        g_base = g_peak = g_now;
         g_free = strtoll(argv[3], NULL, 10);
         muse_vdec_t *d = muse_vdec_open_reserve(codec, 240, 240, (size_t)strtoull(argv[4], NULL, 10));
         muse_pic_t pic;
-        printf("%d %d\n", d != NULL, d ? (int)muse_vdec_decode(d, au, len, &pic) : 9);
+        int rc = d ? (int)muse_vdec_decode(d, au, len, &pic) : 9;
+        printf("%d %d %lld\n", d != NULL, rc, psram_free(g_peak));
         muse_vdec_close(d);
         free(au);
         return 0;
@@ -493,18 +494,29 @@ class VideoAdmit(unittest.TestCase):
         self.assertEqual(self.keeps_the_reserve(need + RESERVE, *[self.ui_stream(1)] * 3), ["ok"] * 3)
         self.assertEqual(self.pictures(need + RESERVE, *[self.ui_stream(1)] * 3), [True] * 3)
 
-    def test_a_replaced_active_set_is_checked_at_the_next_slice(self):
-        # A one-reference stream's first picture, then its active sequence set replaced by one asking for four
-        # (it fits then), then something else takes PSRAM. tinyh264 marks the active sets replaced
-        # (activePpsId 257, as 256 for none): the next slice is checked against what's free then, as a new
-        # decoder's is, rather than reaching the decoder unchecked.
-        need = {k: self.admit(1 << 30, self.ui_stream(k))[2] for k in (1, 4)}
-        free = need[4] + RESERVE + 64 * 1024
-        first = self.file("p1.264", sps(30, 30, 14, num_ref_frames=1) + pps() + non_idr(900))
-        replaced = self.file("sps4-alone.264", sps(30, 30, 14, num_ref_frames=4))
-        slice_ = self.file("p-next.264", non_idr(900))
-        self.assertEqual(self.keeps_the_reserve(free, first, replaced, self.take(need[4] - need[1]), slice_),
-                         ["ok", "ok", "memory"])
+    def test_a_replaced_active_set_takes_effect_at_a_keyframe(self):
+        # tinyh264 marks an active set that was replaced (activePpsId 257) and takes the new one at the next
+        # keyframe; outside one a slice keeps the pictures or is refused. Treated as a new decoder, a picture
+        # that only went back to another picture set of the same sequence set was charged for a bigger set
+        # stored beside it, and the stream stopped. It plays, and the reserve stays.
+        key = self.file("key-sps4.264", sps(30, 30, 14) + sps(30, 30, 14, sps_id=1, num_ref_frames=4) + pps() +
+                        idr(900))
+        p1 = self.file("p-pps1.264", pps(pps_id=1) + non_idr(900, pps_id=1, frame_num=1))
+        replaced = self.file("pps1-sps4.264", pps(pps_id=1, sps_id=1))
+        p0 = self.file("p-pps0.264", non_idr(900, pps_id=0, frame_num=2))
+        verdicts, low = self.near_the_reserve(key, p1, replaced, p0, above=1024)
+        self.assertEqual((self.outcomes(verdicts)[-1], verdicts[-1][3]), ("none", 1))
+        self.assertGreaterEqual(low, RESERVE)
+        # A slice after its active sequence set was replaced by one asking for four references, with no room for
+        # them: refused (not a keyframe), nothing allocated, the reserve kept, the stream goes on.
+        first = self.file("p1.264", sps(30, 30, 14) + pps() + non_idr(900))
+        sps4 = self.file("sps4-alone.264", sps(30, 30, 14, num_ref_frames=4))
+        slice_ = self.file("p-next.264", non_idr(900, frame_num=2))
+        free = self.admit(1 << 30, self.ui_stream(4))[2] + RESERVE + 64 * 1024   # room for four when it comes
+        seen = self.free_seen(free, first, sps4, slice_)[-1]
+        verdicts, low = self.stream(free, first, sps4, self.take(seen - RESERVE - 1024), slice_)
+        self.assertEqual((self.outcomes(verdicts), verdicts[-1][3]), (["ok", "ok", "none"], -1))
+        self.assertGreaterEqual(low, RESERVE)
 
     @staticmethod
     def poc1_sps(sps_id):
@@ -687,15 +699,17 @@ class VideoAdmit(unittest.TestCase):
     def test_the_heaps_own_charge_counts_against_the_reserve(self):
         # A heap keeps a header beside each block. Checked by what the decoder asked for alone, its last block
         # took PSRAM those bytes into the reserve: with one byte too few for the decoder as the heap charges it,
-        # it opened. It doesn't now; with that byte it does.
+        # it opened. It doesn't now, and the reserve stays at every moment; with room to spare it opens.
         stream = self.file("ui240.264", sps(15, 15) + pps() + idr(225))
         r = subprocess.run([str(self.exe), "open", "240", "240"], capture_output=True, text=True, check=True)
         opening = int(r.stdout)
-        for free, opened in ((RESERVE + opening, "1"), (RESERVE + opening - 1, "0")):
+        for free, opened in ((RESERVE + opening + 1024, "1"), (RESERVE + opening - 1, "0")):
             with self.subTest(free=free):
                 r = subprocess.run([str(self.exe), "codec", "H264", str(free), str(RESERVE), stream],
                                    capture_output=True, text=True, timeout=60)
-                self.assertEqual((r.returncode, r.stdout.split()[0]), (0, opened), r.stderr)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split()[0], opened)
+                self.assertGreaterEqual(int(r.stdout.split()[2]), RESERVE)
 
     def test_damaged_frames_near_the_reserve_are_dropped_and_the_stream_goes_on(self):
         # A frame tinyh264 can't decode puts back the sets of the last keyframe (h264bsdRestoreParamSets, a copy
@@ -746,11 +760,11 @@ class Vp8Reserve(unittest.TestCase):
                                 "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-8000:])
             below = str(RESERVE - 64 * 1024)
-            for codec, path, want in (("VP8", "key.ivf", "1 1"), ("H264", "ui.264", "0 9")):
+            for codec, path, want in (("VP8", "key.ivf", ["1", "1"]), ("H264", "ui.264", ["0", "9"])):
                 with self.subTest(codec):
                     r = subprocess.run([str(exe), "codec", codec, below, str(RESERVE), str(tmp / path)],
                                        capture_output=True, text=True, timeout=60)
-                    self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr)
+                    self.assertEqual((r.returncode, r.stdout.split()[:2]), (0, want), r.stderr)
 
 
 if __name__ == "__main__":

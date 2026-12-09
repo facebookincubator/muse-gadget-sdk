@@ -126,8 +126,7 @@ muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, size_t rese
 typedef struct {
     size_t held;   /* its pictures and macroblock entries as allocated now (0 mid-activation: never more) */
     size_t most;   /* the most any set it has stored and may still activate asks for */
-    bool idle;     /* no parameter sets active (or its active ones replaced): its next slice, IDR or not, may
-                    * allocate (muse_vdec_may_realloc) */
+    bool idle;     /* no parameter sets active: its next slice, IDR or not, may allocate (muse_vdec_may_realloc) */
 } muse_vdec_mem_t;
 muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d);
 void muse_vdec_close(muse_vdec_t *d);
