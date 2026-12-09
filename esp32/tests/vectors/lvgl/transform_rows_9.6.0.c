@@ -264,3 +264,110 @@ static void transform_safe_interval(int32_t base, int32_t step, int32_t lo, int3
     *res_from = xa;
     *res_to = xb;
 }
+
+static void rgb565a8_row_checked(const uint8_t * src, int32_t src_w, int32_t src_h, int32_t src_stride,
+                                 const lv_opa_t * src_alpha, int32_t alpha_stride,
+                                 int32_t xs_base, int32_t ys_base, int32_t xs_step, int32_t ys_step,
+                                 int32_t x_from, int32_t x_to, int32_t x_offs, int32_t xs_clamp_ups,
+                                 uint16_t * cbuf, uint8_t * abuf, bool src_has_a8, bool aa)
+{
+    int32_t x;
+    for(x = x_from; x < x_to; x++) {
+        int32_t x_abs = x + x_offs;
+        int32_t xs_ups = xs_base + ((xs_step * x_abs) >> 8);
+        int32_t ys_ups = ys_base + ((ys_step * x_abs) >> 8);
+        if(xs_ups > xs_clamp_ups) xs_ups = xs_clamp_ups;
+
+        int32_t xs_int = xs_ups >> 8;
+        int32_t ys_int = ys_ups >> 8;
+
+        /*Fully out of the image*/
+        if(xs_int < 0 || xs_int >= src_w || ys_int < 0 || ys_int >= src_h) {
+            cbuf[x] = 0;
+            abuf[x] = 0x00;
+            continue;
+        }
+
+        if(!aa) {
+            uint16_t c = ((const lv_draw_sw_halfword_t *)(src + ys_int * src_stride + xs_int * 2))->u16;
+            cbuf[x] = c;
+            abuf[x] = src_has_a8 ? src_alpha[ys_int * alpha_stride + xs_int] : 0xFF;
+            continue;
+        }
+
+        /*Sample the 2x2 neighborhood. Taps outside the image count as fully transparent,
+         *so the edge fades out on its own and needs no dedicated handling.*/
+        int32_t xs_ofs = xs_ups - 0x80;
+        int32_t ys_ofs = ys_ups - 0x80;
+        int32_t x0 = xs_ofs >> 8;
+        int32_t y0 = ys_ofs >> 8;
+
+        uint32_t e[4] = {0, 0, 0, 0};
+        uint32_t a[4] = {0, 0, 0, 0};
+        int32_t i;
+        for(i = 0; i < 4; i++) {
+            int32_t sx = x0 + (i & 1);
+            int32_t sy = y0 + (i >> 1);
+            if(sx >= 0 && sx < src_w && sy >= 0 && sy < src_h) {
+                uint16_t c = ((const lv_draw_sw_halfword_t *)(src + sy * src_stride + sx * 2))->u16;
+                uint16_t cc = c;
+                e[i] = (cc | ((uint32_t)cc << 16)) & 0x7E0F81F;
+                a[i] = src_has_a8 ? src_alpha[sy * alpha_stride + sx] : 0xFF;
+            }
+        }
+
+        uint32_t t[4];
+        uint32_t av = transform_alpha_weights(a[0], a[1], a[2], a[3], xs_ofs & 0xFF, ys_ofs & 0xFF, t);
+        abuf[x] = (uint8_t)av;
+        if(av == 0) {
+            cbuf[x] = 0;
+            continue;
+        }
+
+        uint32_t acc = ((e[0] * t[0] + e[1] * t[1] + e[2] * t[2] + e[3] * t[3]) >> 5) & 0x7E0F81F;
+        cbuf[x] = (uint16_t)(acc | (acc >> 16));
+    }
+}
+
+static void transform_rgb565a8(const uint8_t * src, int32_t src_w, int32_t src_h, int32_t src_stride,
+                               int32_t xs_ups, int32_t ys_ups, int32_t xs_step, int32_t ys_step,
+                               int32_t x_start, int32_t x_end, int32_t xs_clamp_ups,
+                               uint16_t * cbuf, uint8_t * abuf, bool src_has_a8, bool aa)
+{
+    const lv_opa_t * src_alpha = src + src_stride * src_h;
+
+    /*Must be signed type, because we would use negative array index calculated from stride*/
+    int32_t alpha_stride = src_stride / 2; /*alpha map stride is always half of RGB map stride*/
+
+    /*The destination is indexed from zero while the source coordinates are calculated from the
+     *absolute (image local) x coordinate to keep the partial rendering deterministic*/
+    int32_t w = x_end - x_start;
+
+    /*In the middle of the row the pixel and all its neighbors are inside the source image,
+     *so neither bounds checking nor edge handling is needed there*/
+    int32_t fast_from, fast_to;
+    transform_safe_range(xs_ups, ys_ups, xs_step, ys_step, src_w, src_h, x_start, x_end, aa, &fast_from, &fast_to);
+    fast_from -= x_start;
+    fast_to -= x_start;
+
+    rgb565a8_row_checked(src, src_w, src_h, src_stride, src_alpha, alpha_stride, xs_ups, ys_ups, xs_step, ys_step,
+                         0, fast_from, x_start, xs_clamp_ups, cbuf, abuf, src_has_a8, aa);
+
+    if(aa) {
+        rgb565a8_row_fast(src, src_stride, src_alpha, alpha_stride, xs_ups, ys_ups, xs_step, ys_step,
+                          fast_from, fast_to, x_start, cbuf, abuf, src_has_a8);
+    }
+    else {
+        int32_t x;
+        for(x = fast_from; x < fast_to; x++) {
+            int32_t x_abs = x + x_start;
+            int32_t xs_int = (xs_ups + ((xs_step * x_abs) >> 8)) >> 8;
+            int32_t ys_int = (ys_ups + ((ys_step * x_abs) >> 8)) >> 8;
+            cbuf[x] = ((const lv_draw_sw_halfword_t *)(src + ys_int * src_stride + xs_int * 2))->u16;
+            abuf[x] = src_has_a8 ? src_alpha[ys_int * alpha_stride + xs_int] : 0xFF;
+        }
+    }
+
+    rgb565a8_row_checked(src, src_w, src_h, src_stride, src_alpha, alpha_stride, xs_ups, ys_ups, xs_step, ys_step,
+                         fast_to, w, x_start, xs_clamp_ups, cbuf, abuf, src_has_a8, aa);
+}
