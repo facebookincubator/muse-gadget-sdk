@@ -289,6 +289,15 @@ class ComposeFlashTest(unittest.TestCase):
             with self.assertRaisesRegex(boot.BootError, "no `muse_nvs` partition"):
                 boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
 
+    def test_refuses_a_table_whose_ota_1_is_elsewhere(self) -> None:
+        # As tools/wg1200_dualboot.sh does: ota_1 is the 4 MB at 0x820000.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "moved.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text().replace(
+                "ota_1,app,ota_1,0x820000,4M,", "ota_1,app,ota_1,0x820000,0x3F0000,"))
+            with self.assertRaisesRegex(boot.BootError, "ota_1 is 0x3f0000 bytes at 0x820000"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
     def test_refuses_a_table_without_ota_1(self) -> None:
         other = b"".join(struct.pack("<2sBBII16sI", b"\xaa\x50", t, s, o, z, n, 0) for t, s, o, z, n in (
             (0x01, 0x02, 0x9000, 0x6000, b"nvs"), (0x01, 0x00, 0xF000, 0x2000, b"otadata"),
@@ -367,6 +376,13 @@ class BootLogTest(unittest.TestCase):
         hung = boot.check_boot_log(log_of(FULL[:-len(NO_HARDWARE)]))
         self.assertFalse(hung.ok)
         self.assertIn("never reached the stop at board init", hung.failure)
+        # Cut after the check's header: no abort() yet, so not decided either.
+        cut = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2]
+        self.assertFalse(boot.check_boot_log(log_of(cut)).ok)
+        self.assertFalse(boot.log_decides(log_of(cut), "muse-init"))
+        # A second stop between the check and its abort().
+        twice = cut + ["assert failed: muse_ui_start muse_ui.c:812 (x)"] + NO_HARDWARE[2:]
+        self.assertFalse(boot.check_boot_log(log_of(twice)).ok)
         # Asked for an earlier stage, a later stop is outside the check.
         result = boot.check_boot_log(log_of(other), "app-main")
         self.assertTrue(result.ok)
@@ -489,11 +505,31 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(ota.read_bytes(), boot.make_otadata(1))
             if os.name == "posix":
                 self.assertEqual(ota.stat().st_mode & 0o777, 0o600)
-            # Never replaces what isn't a regular file (a device, a directory).
+            # Never replaces what isn't a regular file (a device, a directory) ...
             code, out = self.run_main("--write-otadata", tmp)
-            self.assertEqual(code, 1, out)
+            self.assertEqual(code, 2, out)
             self.assertIn("not a regular file", out)
             self.assertTrue(Path(tmp).is_dir())
+            # ... nor a symbolic link, which would leave its file stale.
+            link = Path(tmp) / "latest.bin"
+            link.symlink_to(ota)
+            code, out = self.run_main("--write-otadata", link)
+            self.assertEqual(code, 2, out)
+            self.assertIn("symbolic link", out)
+            self.assertTrue(link.is_symlink())
+
+    def test_a_bad_log_path_is_refused_before_the_boot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            (build / "bootloader").mkdir(parents=True)
+            (build / "partition_table").mkdir()
+            (build / "bootloader/bootloader.bin").write_bytes(BOOTLOADER)
+            (build / "partition_table/partition-table.bin").write_bytes(table_from_csv())
+            (build / "muse-gadget.bin").write_bytes(app_image(signed=True))
+            code, out = self.run_main("--build-dir", build, "--log", tmp, "--qemu", Path(tmp) / "no-qemu")
+            self.assertEqual(code, 2, out)
+            self.assertIn("not a regular file", out)
+            self.assertNotIn("qemu-system-xtensa", out)     # stopped before looking for QEMU
 
     def test_a_missing_build_is_an_environment_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

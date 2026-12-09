@@ -85,6 +85,7 @@ BOOTLOADER_OFFSET = 0x0
 PARTITION_TABLE_OFFSET = 0xC000          # CONFIG_PARTITION_TABLE_OFFSET, devices/sdkconfig.muse-wxm-wg1200
 PARTITION_TABLE_SIZE = 0x1000
 APP_PARTITION = "ota_1"                  # where tools/wg1200_dualboot.sh installs Muse
+APP_OFFSET, APP_SIZE = 0x820000, 0x400000   # its place in partitions_wg1200_dualboot.csv
 SECTOR = 0x1000
 
 EXIT_FAIL = 1
@@ -229,6 +230,9 @@ def compose_flash(bootloader: bytes, table: bytes, app: bytes, otadata: bytes | 
     parts = parse_partition_table(table)
     ota = find_partition(parts, "otadata")
     slot = find_partition(parts, APP_PARTITION)
+    if (slot.offset, slot.size) != (APP_OFFSET, APP_SIZE):
+        raise BootError(f"partition table: {APP_PARTITION} is {slot.size:#x} bytes at {slot.offset:#x}, not the "
+                        f"dual-boot table's {APP_SIZE:#x} bytes at {APP_OFFSET:#x}")
     if not any(part.label == "muse_nvs" for part in parts):     # the stock table has otadata and ota_1 too
         raise BootError("partition table has no `muse_nvs` partition: this is WeatherXM's stock table, "
                         "not the dual-boot one (partitions_wg1200_dualboot.csv)")
@@ -291,8 +295,10 @@ ABORT_RE = re.compile(r"abort\(\) was called|assert failed|ESP_ERROR_CHECK faile
 # and muse_app.c's ESP_ERROR_CHECK(board->init()) stops the boot.
 NO_HARDWARE_RE = re.compile(r"E \(\d+\) board_wg1200: init\(\d+\): PCA9535 probe\s*$")
 NO_HARDWARE_STOP_RE = re.compile(r"ESP_ERROR_CHECK failed: esp_err_t ")
-# Builds that print ESP_ERROR_CHECK's details name the expression after it.
+# Builds that print ESP_ERROR_CHECK's details name the expression after it;
+# then it calls abort().
 CHECK_EXPRESSION_RE = re.compile(r"^expression: (.*?)\s*$")
+ABORT_CALLED_RE = re.compile(r"abort\(\) was called")
 SECOND_BOOT_RE = re.compile(r"^ESP-ROM:")
 
 
@@ -322,6 +328,7 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
     hardware_missing = False
     ota1_row = False
     stopping = ""                   # board->init()'s ESP_ERROR_CHECK line, until its abort
+    stopped = False
     for line in lines:
         if SECOND_BOOT_RE.match(line):
             if booted:
@@ -337,8 +344,12 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
                 result.failure = (f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: "
                                   f"ESP_ERROR_CHECK({expression.group(1)})")
                 return result
+            if ABORT_CALLED_RE.search(line):
+                stopped = True      # the abort() that ESP_ERROR_CHECK calls
+                break
             if ABORT_RE.search(line):
-                break               # the abort() that ESP_ERROR_CHECK calls
+                result.failure = f"the firmware stopped again after `{stopping}`: {line.strip()}"
+                return result
             continue
         if done and NO_HARDWARE_RE.search(line):
             hardware_missing = True
@@ -364,7 +375,7 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
         result.failure = f"never reached `{missing[0]}` ({missing[1]}); got as far as `{result.last}`"
         return result
     if until == STAGE_NAMES[-1]:
-        if not stopping:
+        if not stopped:
             # Without the PCA9535 the boot cannot go on: no stop means a hang or a cut log.
             result.failure = f"never reached the stop at board init (no PCA9535) after `{result.last}`"
             return result
@@ -500,16 +511,23 @@ def report(result: BootResult, until: str) -> int:
     return EXIT_FAIL
 
 
+def check_output(out: Path) -> None:
+    """Outputs replace only a regular file: never a device such as /dev/null, nor
+    a symbolic link (the file it points to would keep its old contents)."""
+    if out.is_symlink():
+        raise BootError(f"{out}: a symbolic link; give the file itself", EXIT_ENV)
+    if out.exists() and not out.is_file():
+        raise BootError(f"{out}: not a regular file", EXIT_ENV)
+
+
 def write_private(out: Path, data: bytes) -> None:
     """Writes data over out through a new 0600 file beside it, whatever out's old
-    mode (as tools/muse/mcuboot_wrap.py does): the app can hold the SDK token.
-    Only a regular file is replaced: never a device such as /dev/null."""
-    if out.exists() and not out.is_file():
-        raise BootError(f"{out}: not a regular file")
+    mode (as tools/muse/mcuboot_wrap.py does): the app can hold the SDK token."""
+    check_output(out)
     try:
         fd, tmp = tempfile.mkstemp(prefix=out.name + ".", dir=out.parent)
     except OSError as exc:
-        raise BootError(f"{out}: cannot write beside it: {exc.strerror}") from exc
+        raise BootError(f"{out}: cannot write beside it: {exc.strerror}", EXIT_ENV) from exc
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -517,7 +535,7 @@ def write_private(out: Path, data: bytes) -> None:
     except BaseException as exc:
         Path(tmp).unlink(missing_ok=True)
         if isinstance(exc, OSError):
-            raise BootError(f"{out}: {exc.strerror}") from exc
+            raise BootError(f"{out}: {exc.strerror}", EXIT_ENV) from exc
         raise
 
 
@@ -598,6 +616,9 @@ def _main(argv: list[str] | None) -> int:
             log(f"flash image written to {args.flash_out}")
             return 0
 
+        for out in (args.log, args.flash_out):     # before the boot, not after it
+            if out:
+                check_output(out)
         qemu = find_qemu(args.qemu)
 
         def on_signal(signum, _frame):
