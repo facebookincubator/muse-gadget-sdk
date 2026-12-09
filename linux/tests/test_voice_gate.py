@@ -120,7 +120,7 @@ def test_ids_are_bounded_for_whole_call_without_eviction():
 
 def test_conflicting_active_turn_identity_is_rejected_before_gate_admission():
     async def scenario():
-        call = VoiceCall(None, device_id="homelink-synthetic")
+        call = VoiceCall(None, device_id="gadget-synthetic")
         call._track_turn(turn("old", "same-submission"))
         with pytest.raises(ValueError, match="conflicting voice turn identity"):
             call._track_turn(turn("current", "same-submission"))
@@ -141,7 +141,7 @@ def test_mapper_response_tracking_is_separate_and_only_matching_done_closes_it()
 @pytest.mark.parametrize("completed", [False, True])
 def test_barge_in_does_not_cancel_unknown_or_completed_mapper_response(completed):
     async def scenario():
-        call = VoiceCall(None, device_id="homelink-synthetic")
+        call = VoiceCall(None, device_id="gadget-synthetic")
         call._output = Output()
         sent = []
 
@@ -168,7 +168,7 @@ def test_real_call_drops_trailing_provider_audio_and_keeps_next_reply_prefix(int
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(silent_source(), output))
             media, start = await admit(vm)
             await chunk(vm, media, line({"type": "response.created", "response": {"id": "mapper-old"}})
@@ -206,7 +206,7 @@ def test_real_call_drops_trailing_provider_audio_and_keeps_next_reply_prefix(int
 def test_reply_gate_overflow_explicitly_ends_call(monkeypatch, overflow):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(silent_source(), Output()))
             media, start = await admit(vm)
             if overflow == "waiting_audio":

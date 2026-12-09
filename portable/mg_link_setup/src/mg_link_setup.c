@@ -216,11 +216,11 @@ static void derive_identity(mgls_t *s)
 		hex_byte(&ws->id_mac[i * 3], a[i], 0);
 		ws->id_mac[i * 3 + 2] = i < 5 ? ':' : '\0';
 	}
-	memcpy(ws->id_node, "homelink-", 9);
+	memcpy(ws->id_node, "gadget-", 7);
 	for (int i = 0; i < 3; i++) {
-		hex_byte(&ws->id_node[9 + i * 2], a[3 + i], 0);
+		hex_byte(&ws->id_node[7 + i * 2], a[3 + i], 0);
 	}
-	ws->id_node[15] = '\0';
+	ws->id_node[13] = '\0';
 	memcpy(ws->id_dev, "hatch-link:", 11);
 	memcpy(&ws->id_dev[11], ws->id_mac, 18);
 }

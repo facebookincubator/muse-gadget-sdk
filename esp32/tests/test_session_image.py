@@ -112,11 +112,11 @@ int main(void) {
     }
 
     char body[320];
-    size_t n = simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", "homelink-5afc3c");
+    size_t n = simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", "gadget-5afc3c");
     printf("body %zu %s\n", n, body);
     n = simg_chat_body(body, sizeof(body), "Evil\" name\\ \n", "node\"\\ x");
     printf("body2 %s\n", body);
-    printf("small %zu\n", simg_chat_body(body, 20, "MuseGadget-SCW1-5AFC3C", "homelink-5afc3c"));
+    printf("small %zu\n", simg_chat_body(body, 20, "MuseGadget-SCW1-5AFC3C", "gadget-5afc3c"));
 
     /* The test's run: press, Muse takes it, calls, the picture shows, ends. */
     simg_run_t r;
@@ -220,7 +220,7 @@ class CoreTest(unittest.TestCase):
         size, raw = next(l for l in lines if l.startswith("body ")).split(" ", 2)[1:]
         body = json.loads(raw)
         self.assertEqual(int(size), len(raw))
-        self.assertEqual(body, {"node_id": "homelink-5afc3c",
+        self.assertEqual(body, {"node_id": "gadget-5afc3c",
                                 "message": "Please make a random picture (any subject you like) and show it on my "
                                            "gadget MuseGadget-SCW1-5AFC3C for 5 seconds.",
                                 "output_modality": "text"})

@@ -165,6 +165,28 @@ target_compile_definitions(${COMPONENT_LIB} INTERFACE MUSE_DEVICE_FAMILY="<famil
 
 `model_id` stays the board's `CONFIG_MUSE_DEVICE_MODEL_ID` either way.
 
+## Node id prefix
+
+Every build of the SDK offers node ids `gadget-XXXXXX` at setup
+(`main/identity.c`). Firmware for a product whose devices hold Muse's Home
+Link device token offers `homelink-XXXXXX` instead: it defines
+`MUSE_NODE_ID_PREFIX` for `main`, as it defines `MUSE_DEVICE_FAMILY`:
+
+```cmake
+target_compile_definitions(${COMPONENT_LIB} INTERFACE MUSE_NODE_ID_PREFIX="homelink")
+```
+
+It is a product identity, not a setting: community builds never set it.
+Setup stores the id it offered with the device tokens, and a device keeps a
+stored id until it is set up again. Credentials stored without one (firmware
+before ids were stored, which offered `homelink-XXXXXX`) are kept only by a
+build whose prefix is `homelink`; any other build unpairs the device at boot,
+as an unpair does, and it is set up again (`identity_unstored_id_usable()`).
+A product moving to this SDK from firmware that stored no id must define the
+prefix in the same update, or its devices are unpaired on that update.
+`test_link_node_id.py` checks the ids; `test_link_token_refusal.py` and
+`test_link_gadget_setup.py` the boot's unpair.
+
 ## Firmware version
 
 The SDK's own builds take their version from `esp32/version.txt` and the SDK's

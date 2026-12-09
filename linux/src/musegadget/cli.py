@@ -218,6 +218,10 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
         print("Not paired; run `musegadget pair` first.", file=sys.stderr)
         return 1
     ident = identity.load_or_create()
+    if ident.paired is None:
+        # Its tokens are another id's (identity.py): never used under this one.
+        print(f"{config.NO_NODE_ID} Run `musegadget pair --force` to pair again.", file=sys.stderr)
+        return 1
     # WebSocket debug logs include the Authorization header. Never enable them
     # for a credentialed call, even when the CLI was invoked with -v.
     logging.getLogger("websockets").setLevel(logging.WARNING)
@@ -226,6 +230,11 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
         current_pairing = config.load_json(config.PAIRING_FILE)
         if not current_pairing or not current_pairing.get("access_token"):
             raise ConnectionError("paired device credentials are no longer available")
+        # This call's pairing names the id its tokens are for (a pair --force
+        # meanwhile may have replaced the one this command started with).
+        node_id = ident.paired_node_id(current_pairing)
+        if node_id is None:
+            raise ConnectionError(config.NO_NODE_ID)
         # The whole lookup within its limit, not just each socket operation:
         # wake word capture is queued for exactly the start's stage limits.
         vms, status = await asyncio.wait_for(asyncio.to_thread(
@@ -242,14 +251,14 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             noise_host=server_hosts.noise_host(current_pairing.get("noise_host")),
             vm_id=vm["vm_id"], vm_auth_token=vm["vm_auth_token"], app_id=args.app_id,
             register_device=False,
-            device=DeviceDescription(ident.node_id, "Muse voice", __version__, {}),
+            device=DeviceDescription(node_id, "Muse voice", __version__, {}),
             run_command=lambda *unused: {"ok": False, "error": "unsupported command"},
         )
         stop = asyncio.Event()
         connection = asyncio.create_task(session.run(stop))
         try:
             await session.wait_transport_ready(TRANSPORT_READY_TIMEOUT_S)
-            options = dict(device_id=ident.node_id, thread_id=args.thread_id,
+            options = dict(device_id=node_id, thread_id=args.thread_id,
                            half_duplex=not args.full_duplex, mic_threshold=args.mic_threshold,
                            idle_timeout=args.idle_timeout, overall_timeout=args.overall_timeout)
             if video is None:
@@ -440,12 +449,15 @@ def cmd_info(args: argparse.Namespace) -> int:
     except ValueError:
         sdk_token = hint = "not valid"
     paired_with = (pairing or {}).get("sdk_token_hint")
+    problem = None if pairing is None else config.pairing_problem(pairing)
     print(f"version:   {__version__}")
-    print(f"node id:   {ident.node_id}{'' if pairing else ' (when paired)'}")
+    print(f"node id:   {ident.node_id}{'' if pairing and problem is None else ' (when paired)'}")
     print(f"BLE name:  {ident.ble_name}")
     print(f"SDK token: {sdk_token}")
     if pairing is None:
         print("paired:    no")
+    elif problem is not None:
+        print(f"paired:    no. {problem} Run `musegadget pair --force` to pair again.")
     elif paired_with is not None and paired_with != hint:
         print("paired:    yes, with another SDK token; run `musegadget pair --force` to use this one")
     else:

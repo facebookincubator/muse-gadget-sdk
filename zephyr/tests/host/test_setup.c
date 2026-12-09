@@ -18,7 +18,7 @@
  * Muse Link setup on the gadget, driven as the Muse app drives it: mg_setup.c
  * with real PSA crypto, the real store over an in-memory settings fake, and
  * the app's side computed here. The gadget's identity, firmware version and
- * ephemeral key are those of the community_v5 vector, so pairing_ready must
+ * ephemeral key are those of the community_gadget_v5 vector, so pairing_ready must
  * carry the vector's transcript hash and session id, and the vector's own
  * client_finished record must open.
  */
@@ -201,16 +201,10 @@ static void hello(void)
 
 /* ---- setup ---- */
 
-/* The vectors were made for a homelink- node id: the tests offer that form,
- * as a build without CONFIG_MG_NODE_ID_GADGET does (gadget- is
- * test_node_ids'). */
-static bool offer_gadget;
-
 static void boot(void)
 {
 	static const uint8_t addr[6] = {0x02, 0, 0, 0, 0, 0x01};
 
-	mg_identity_set_offer_gadget(offer_gadget);
 	mg_identity_init("MuseGadget-", "", addr);
 	(void)mg_setup_store_load();
 	mg_setup_init();
@@ -362,7 +356,7 @@ static void test_device_info(void)
 
 	CHECK(m && mg_json_parse(m, strlen(m), &o) == 0);
 	CHECK_STR(mg_json_str(&o, "type"), "device_info");
-	CHECK_STR(mg_json_str(&o, "node_id"), "homelink-000001");
+	CHECK_STR(mg_json_str(&o, "node_id"), "gadget-000001");
 	CHECK_STR(mg_json_str(&o, "version"), "1.0.0");
 	CHECK_STR(mg_json_str(&o, "device_id"), "hatch-link:02:00:00:00:00:01");
 	CHECK_STR(mg_json_str(&o, "mac"), "02:00:00:00:00:01");
@@ -437,11 +431,11 @@ static void test_plaintext_rules(void)
 
 static void test_provision(void)
 {
-	const struct proof_vec *pv = &proof_vecs[2]; /* node homelink-000001 */
+	const struct proof_vec *pv = &proof_vecs[2]; /* node gadget-000001 */
 	char msg[1400];
 
 	printf("  token-only provision_v2\n");
-	CHECK_STR(pv->node_id, "homelink-000001");
+	CHECK_STR(pv->node_id, "gadget-000001");
 	fresh();
 	handshake();
 
@@ -711,16 +705,16 @@ static void provision(const char *access, const char *refresh)
 	app_send_enc(msg);
 }
 
-/* The store holds K for this access token (node homelink-000001). */
+/* The store holds K for this access token (node gadget-000001). */
 static bool holds_k_for(const char *access)
 {
 	uint8_t want[32], got[32];
 
-	return mg_token_proof_derive_key(access, strlen(access), "homelink-000001", want) == 0 &&
+	return mg_token_proof_derive_key(access, strlen(access), "gadget-000001", want) == 0 &&
 	       mg_setup_store_get_k(got) == 0 && memcmp(want, got, 32) == 0;
 }
 
-/* The proof vector for homelink-000001, frame by frame: 1 if the device's
+/* The proof vector for gadget-000001, frame by frame: 1 if the device's
  * response and result are the vector's (it holds that vector's K), 0 if its
  * MAC differs (it holds another K), -1 on anything else. */
 static int vector_proof(const struct proof_vec *pv)
@@ -751,7 +745,7 @@ static int live_proof(const char *access)
 {
 	uint8_t k[32], cn[16] = {7}, frame[1 + 32], mac[32];
 
-	mg_token_proof_derive_key(access, strlen(access), "homelink-000001", k);
+	mg_token_proof_derive_key(access, strlen(access), "gadget-000001", k);
 	host_notes_clear();
 	seen = 0;
 	mg_token_proof_connection_reset();
@@ -893,7 +887,7 @@ static void test_resetup_bad_takeover(void)
 
 static void test_reprovision(void)
 {
-	const struct proof_vec *pv = &proof_vecs[2]; /* node homelink-000001 */
+	const struct proof_vec *pv = &proof_vecs[2]; /* node gadget-000001 */
 
 	printf("  re-provisioning a set-up gadget\n");
 	fresh();
@@ -1183,7 +1177,7 @@ static const char *session_credentials(void)
 	size_t plen = 0;
 
 	if (len <= MGSEAL_OVERHEAD ||
-	    mgseal_keys(&keys, lp_k, lp_cn, lp_dn, "homelink-000001", 15) != MGSEAL_OK ||
+	    mgseal_keys(&keys, lp_k, lp_cn, lp_dn, "gadget-000001", 13) != MGSEAL_OK ||
 	    mgseal_open(&keys, MGSEAL_DIR_DEVICE, 0, (uint8_t *)json, len, &plen) != MGSEAL_OK) {
 		return "";
 	}
@@ -1216,7 +1210,7 @@ static void test_reprovision_ends_session(void)
 				  '{',
 				  '}'};
 
-	static const struct mg_vm_identity id = {.node_id = "homelink-000001"};
+	static const struct mg_vm_identity id = {.node_id = "gadget-000001"};
 
 	printf("  re-provisioning ends the device session\n");
 	mg_vm_link_set_identity(&id);
@@ -1234,7 +1228,7 @@ static void test_reprovision_ends_session(void)
 	session_hello();
 	CHECK(host_nnotes > 1 && host_notes[0].data[1] == mg_session_hello);
 	CHECK_STR(session_credentials(),
-		  "{\"node_id\":\"homelink-000001\",\"access_token\":\"acc-k\",\"refresh_token\":"
+		  "{\"node_id\":\"gadget-000001\",\"access_token\":\"acc-k\",\"refresh_token\":"
 		  "\"ref-k\",\"device_key\":\"8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8=\","
 		  "\"key_id\":\"oKGio6SlpqeoqaqrrK2urw==\",\"vm_id\":\"vm-k\",\"vm_kind\":\"cvm\"}");
 	mg_vm_session_rx(open, sizeof(open));
@@ -1259,7 +1253,7 @@ static void test_reprovision_ends_session(void)
 	host_notes_clear();
 	session_hello();
 	CHECK_STR(session_credentials(),
-		  "{\"node_id\":\"homelink-000001\",\"access_token\":\"access-two\","
+		  "{\"node_id\":\"gadget-000001\",\"access_token\":\"access-two\","
 		  "\"refresh_token\":\"refresh-2\"}");
 	/* A failed re-setup ends nothing. */
 	mg_vm_session_rx(open, sizeof(open));
@@ -2077,7 +2071,6 @@ static void test_node_ids(void)
 	static const uint8_t k[MG_SETUP_K_LEN] = {1};
 
 	printf("  node ids: gadget- at a new setup, a stored homelink- kept\n");
-	offer_gadget = true;
 	fresh();
 	CHECK_STR(mg_identity_node_id(), "gadget-000001");
 	app_send("{\"action\":\"get_device_info\"}");
@@ -2121,20 +2114,6 @@ static void test_node_ids(void)
 	/* Erased: the offer again. */
 	CHECK(mg_setup_store_erase() == 0);
 	CHECK_STR(mg_identity_node_id(), "gadget-000001");
-	/* CONFIG_MG_NODE_ID_GADGET off: a setup offers and
-	 * stores homelink-, and a gadget- set stays gadget- (the id goes with K,
-	 * whatever a later image offers). */
-	CHECK(mg_setup_store_commit("a5", 2, "r5", 2, k) == 0);
-	mg_identity_set_offer_gadget(false);
-	CHECK_STR(mg_identity_node_id(), "gadget-000001");
-	CHECK_STR(mg_identity_offer_node_id(), "homelink-000001");
-	CHECK(mg_setup_store_commit("a6", 2, "r6", 2, k) == 0);
-	CHECK(!mg_setup_store_gadget_node());
-	CHECK_STR(mg_identity_node_id(), "homelink-000001");
-	mg_identity_set_offer_gadget(true); /* and a later gadget- image keeps it */
-	boot();
-	CHECK_STR(mg_identity_node_id(), "homelink-000001");
-	offer_gadget = false;
 	fresh();
 }
 
@@ -2292,8 +2271,8 @@ static void test_board_setup_state(void)
 static void setup_all(void)
 {
 	CHECK(mg_psa_init() == 0);
-	V = &link_vecs[0];
-	CHECK_STR(V->name, "community_v5");
+	V = &link_vecs[2];
+	CHECK_STR(V->name, "community_gadget_v5");
 	memcpy(dev_tx, V->mobile_rx_key, 32);
 	memcpy(dev_rx, V->mobile_tx_key, 32);
 	host_log_verbose = getenv("HOST_VERBOSE") != NULL;

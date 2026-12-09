@@ -510,19 +510,6 @@ menu "ESP32 Device SDK"
             authorization headers, signed URL query parameters, private keys,
             or arbitrary response bodies.
 
-    config MUSE_GADGET_NODE_ID_PREFIX
-        bool "New setups offer gadget- node ids"
-        default n
-        help
-            On, a Muse Gadget build (musegadgets BLE) offers node_id
-            "gadget-XXXXXX" to a new setup instead of "homelink-XXXXXX".
-            Off by default; bench builds turn it on
-            (devices/sdkconfig.muse-bench). Either way setup stores the id
-            with the device tokens (with K at a gadget setup's commit) and a
-            stored id is kept: a device set up with either prefix keeps it
-            until it is set up again. A plain Home Link build always offers
-            "homelink-XXXXXX".
-
     config HOMEHUB_DEVICE_KEY_AUTH
         bool "Device-key authentication (VM-issued keys)"
         default n
@@ -563,8 +550,7 @@ menu "ESP32 Device SDK"
             The device advertises as "<prefix><suffix>-XXXXXX", where XXXXXX
             is the last three Wi-Fi STA MAC octets. Keep prefix and suffix
             together at most 22 characters so the name fits the BLE scan
-            response. The backend node_id ("gadget-XXXXXX" for a gadget's new
-            setup with MUSE_GADGET_NODE_ID_PREFIX, else "homelink-XXXXXX";
+            response. The backend node_id ("gadget-XXXXXX" for a new setup;
             a set-up unit keeps its stored one) does not change.
             A product in the Muse Gadget catalog keeps the prefix and sets
             HOMEHUB_BLE_PRODUCT_CODE.

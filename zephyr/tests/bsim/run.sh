@@ -16,10 +16,7 @@
 # Runs one BabbleSim scenario: the gadget image and the test central on a
 # simulated 2.4 GHz channel. Exit status 0 means both devices passed.
 #
-#   run.sh GADGET_EXE CENTRAL_EXE offline|setup|setup_homelink [SIM_SECONDS]
-#
-# setup_homelink: the setup scenario against a gadget built with the default
-# node id (CONFIG_MG_NODE_ID_GADGET=n: homelink-).
+#   run.sh GADGET_EXE CENTRAL_EXE offline|setup [SIM_SECONDS]
 #
 # Needs BSIM_OUT_PATH (BabbleSim built with `make everything`). The images
 # come from `west build -b nrf54l15bsim/nrf54l15/cpuapp`, see ../../AGENTS.md.
@@ -32,7 +29,7 @@ seconds=${4:-30}
 
 case $scenario in
 offline) gadget_test=gadget_offline ;;
-setup | setup_homelink) gadget_test=gadget_setup ;;
+setup) gadget_test=gadget_setup ;;
 *)
 	echo "unknown scenario $scenario" >&2
 	exit 2

@@ -322,6 +322,12 @@ static const char *identity_setup_node_id(void) { return "@NODE@"; }
 static int refreshes, noise_node_sets;
 static bool identity_refresh_node_id(void) { refreshes++; return true; }
 static const char *identity_node_id(void) { return get("node_id") ? get("node_id") : "@NODE@"; }
+/* A community build: credentials stored without a node id aren't this build's (identity.h). */
+static bool identity_unstored_id_usable(void) { return false; }
+/* app.c's commit of an update still to be verified, asked for by a boot unpairing credentials without their node id
+ * (test_setup_ota_round.py runs it). */
+static int updates_kept;
+static bool commit_pending_image_on_this_stack(const char *why) { (void)why; updates_kept++; return true; }
 static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, identity_node_id())); noise_node_sets++; }
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }
@@ -423,7 +429,7 @@ static void reset(void) {
     fail_key = NULL;
     journal_fails = NULL;
     session_valid = true;
-    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = 0;
+    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = updates_kept = 0;
     owner_forget_fails = false;
     files_close = restart_owed = false;
     restarts = restart_events = 0;
@@ -528,17 +534,28 @@ int main(void) {
     run();
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed") && count() == 0 && !stops);
 
-    /* A BLE-only gadget's boot: set up means the marker and the key. */
+    /* A BLE-only gadget's boot: set up means the marker, the key and the node id. */
     reset();
     config_set_str("setup_complete", "1");
     config_set_str("mg_proof_k", "@K@");
+    config_set_str("node_id", "@NODE@");
     config_set_str("access_token", "a");
-    assert(standalone_boot() && count() == 3 && owner_wipes == 0);
+    assert(standalone_boot() && count() == 4 && owner_wipes == 0 && updates_kept == 0);
     reset();
-    config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
+    config_set_str("setup_complete", "1");       /* no node id: set up before ids were stored */
+    config_set_str("mg_proof_k", "@K@");
     config_set_str("access_token", "a");
     assert(!standalone_boot() && count() == 0);
-    assert(owner_wipes == 1);                    /* it had an owner: their apps, files and clips go */
+    assert(owner_wipes == 1 && updates_kept == 1);   /* an unpair: their apps, files and clips go; an update is kept */
+    reset();
+    config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
+    config_set_str("node_id", "gadget-000001");
+    config_set_str("access_token", "a");
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 0);
+    reset();
+    config_set_str("setup_complete", "1");       /* nor an id: set up before ids were stored */
+    config_set_str("access_token", "a");
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 1);
     reset();
     config_set_str("setup_wifi", "skipped");     /* cut off midway */
     config_set_str("access_token", "a");

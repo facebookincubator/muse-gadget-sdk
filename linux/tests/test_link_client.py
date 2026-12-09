@@ -38,7 +38,7 @@ from musegadget.noise.envelope import ServiceType, decode_service_frame, decode_
 from musegadget.noise.transport import encode_response_envelope
 
 DEVICE = DeviceDescription(
-    node_id="homelink-abcdef", display_name="pi", version="0.1.0",
+    node_id="gadget-abcdef", display_name="pi", version="0.1.0",
     commands={"system.run": {"description": "run", "required": {}, "optional": {}}},
 )
 
@@ -102,7 +102,7 @@ class FakeVm:
 
     async def answer_me(self, request: ServiceFrame, status: int = 200) -> None:
         body = json.dumps({"ok": True, "result": {
-            "api_version": 1, "device_node_id": "homelink-abcdef", "muse_name": self.muse_name,
+            "api_version": 1, "device_node_id": "gadget-abcdef", "muse_name": self.muse_name,
         }}).encode() if status == 200 else b'{"ok":false}'
         await self.send_frame(ServiceFrame.response(
             request.stream_id, ApplicationResponse(status=status, body=body, end_body=True),
@@ -169,7 +169,7 @@ def test_register_invoke_result_and_unpair():
         register = await vm.next_message()
         assert register["method"] == "link.register"
         params = register["params"]
-        assert params["node_id"] == "homelink-abcdef"
+        assert params["node_id"] == "gadget-abcdef"
         assert (params["platform"], params["device_family"]) == ("linux", "gadget")
         assert "system.run" in params["commands_v2"]
         await vm.send_message({"type": "res", "id": register["id"], "ok": True})
@@ -414,7 +414,7 @@ def test_send_chat_posts_a_device_attributed_message_on_the_same_session():
         assert (request.kind, request.value.verb, request.value.path, request.value.end_body) == (
             "request", "POST", "/chat/stream", True)
         assert json.loads(request.value.body) == {
-            "message": "porch light on", "output_modality": "text", "device_id": "homelink-abcdef",
+            "message": "porch light on", "output_modality": "text", "device_id": "gadget-abcdef",
             "session_id": "side-1"}
         headers = {h.key.lower(): h.value for h in request.value.headers}
         assert headers["content-type"] == "application/json"
@@ -467,9 +467,9 @@ def test_drop_in_command_is_registered_and_runs_over_the_session(tmp_path, fill_
 
         session = LinkSession(
             noise_host="gw.example", vm_id="vm", vm_auth_token="tok",
-            device=DeviceDescription(node_id="homelink-abcdef", display_name="pi",
+            device=DeviceDescription(node_id="gadget-abcdef", display_name="pi",
                                      version="0.1.0", commands=executor.specs(
-                                         node_id="homelink-abcdef", display_name="pi", version="0.1.0")),
+                                         node_id="gadget-abcdef", display_name="pi", version="0.1.0")),
             run_command=executor.run, connect=connect,
         )
         vm = FakeVm(vm_ws)
@@ -769,7 +769,7 @@ def test_largest_image_uploads_in_chunks_as_an_image_item_after_its_text():
         assert chunks > 100
         text, image = uploaded.pop("items")
         assert uploaded == {
-            "message": "who is it?", "output_modality": "text", "device_id": "homelink-abcdef",
+            "message": "who is it?", "output_modality": "text", "device_id": "gadget-abcdef",
             "session_id": "porch-chat",
         }
         assert text == {"type": "text", "text": "who is it?"}
@@ -846,7 +846,7 @@ def test_twenty_second_voice_note_uploads_in_bounded_chunks():
         assert chunks > 40
         uploaded = json.loads(body)
         assert {key: uploaded[key] for key in ("message", "device_id", "session_id")} == {
-            "message": "", "device_id": "homelink-abcdef",
+            "message": "", "device_id": "gadget-abcdef",
             "session_id": "robot-chat",
         }
         assert "output_modality" not in uploaded
@@ -890,10 +890,10 @@ def test_voice_note_sends_its_message_as_a_text_item_before_the_audio(message, i
 
 @pytest.mark.parametrize("send, body", [
     (lambda session: session.send_chat("Hello", output_modality="voice"),
-     {"message": "Hello", "device_id": "homelink-abcdef", "output_modality": "voice"}),
+     {"message": "Hello", "device_id": "gadget-abcdef", "output_modality": "voice"}),
     (lambda session: session.send_voice(
         b"WAV", "existing-chat", message="Use concise robot replies.", output_modality="voice"),
-     {"message": "Use concise robot replies.", "device_id": "homelink-abcdef",
+     {"message": "Use concise robot replies.", "device_id": "gadget-abcdef",
       "session_id": "existing-chat", "output_modality": "voice",
       "items": [{"type": "text", "text": "Use concise robot replies."},
                 {"type": "file", "mime_type": "audio/wav", "filename": "voice_note.wav",

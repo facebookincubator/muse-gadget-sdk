@@ -155,7 +155,7 @@ void muse_hatch_tail_words(const char *src, char *out, size_t cap)
 
 const char *muse_voice_call_device_id(void)
 {
-    return "homelink-00a1b2";
+    return "gadget-00a1b2";
 }
 
 /* ---- The session ---- */

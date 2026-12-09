@@ -140,7 +140,7 @@ class DeviceDescriptionTest(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         return ran.stdout
 
-    def registrations(self, defines: list[str], node_id: str = "homelink-0a1b2c",
+    def registrations(self, defines: list[str], node_id: str = "gadget-0a1b2c",
                       display_name: str = "MuseGadget-0A1B2C", ble: bool = False,
                       ssid: str = "0123456789abcdef0123456789abcdef", apps: bool = False,
                       apps_on: bool = True) -> list[str]:
