@@ -147,6 +147,8 @@ static const char *TAG = "muse_ui";
 #define COLOR_DOT_OFF 0x464646   /* white on, #464646 off */
 #define COLOR_DOT_ON 0xffffff
 #define COLOR_LIT 0xf2efff
+#define COLOR_APPROVAL 0x3fe0d0     /* Muse waits for the owner's OK: unlike busy's amber working accent */
+#define COLOR_NO_CREDITS 0xff6e6e
 #define SETTINGS_TICK_S 0.25f
 #define MENU_IDLE_CLOSE_MS 30000   /* an idle menu closes after 30 s */
 #define STUCK_PRESS_MS 60000       /* a touch held this long stops counting as activity */
@@ -617,6 +619,9 @@ static const char *s_idle_name = "Ready";   /* idle's label: set by the Wi-Fi an
 static int s_shown_lit = -1;
 static uint32_t s_shown_accent;
 static uint32_t s_shown_status_accent;   /* the label and ring: WORKING recolours within THINKING */
+static muse_presence_t s_presence;   /* Muse's own status (muse_state_presence) */
+static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
+static uint32_t s_presence_version, s_shown_presence_version;
 static bool s_meter_visible = true;
 static int s_ring_value = -1;
 static uint32_t s_caption_version;
@@ -2138,6 +2143,9 @@ static void build_screen(void)
         lv_obj_add_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN);
         muse_home_build(face, &s_hg);
     }
+    /* Muse's status shows only in the state label (update_status): a face
+     * without it doesn't wake for an approval. */
+    muse_state_show_presence(!s_home && !(s_small && !s_tall && s_h < 200));
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     /* A live call shows in the name's place (the name's gone once a client is
      * connected); on the home, over its state line. */
@@ -3595,12 +3603,52 @@ static void update_status(muse_mode_t mode, float now)
         }
     }
 #endif
+    /* Muse's own status in place of Ready while no turn (or call) runs, so a
+     * request from the phone or a scheduled task shows here too: the
+     * server's label when it sent one, in the owner's language. */
+    muse_state_presence(&s_presence, s_presence_text, sizeof(s_presence_text), &s_presence_version);
+    muse_presence_t presence = mode == MUSE_MODE_IDLE && name == MODE_NAMES[MUSE_MODE_IDLE]
+                                   ? s_presence : MUSE_PRESENCE_UNKNOWN;
+    if (presence == MUSE_PRESENCE_BUSY) {
+        name = "Working";
+        uint32_t working = muse_pixel_working_accent();
+        accent = working ? working : muse_pixel_accent(MUSE_MODE_THINKING);
+    } else if (presence == MUSE_PRESENCE_APPROVAL) {
+        name = "Needs approval";
+        accent = COLOR_APPROVAL;
+    } else if (presence == MUSE_PRESENCE_NO_CREDITS) {
+        name = "Out of credits";
+        accent = COLOR_NO_CREDITS;
+    }
+    bool server_text = presence > MUSE_PRESENCE_IDLE && s_presence_text[0];
+    if (server_text) name = s_presence_text;
 
-    if (name != s_shown_name) {
-        const char *shown = muse_lang_status(name);
+    if (name != s_shown_name || (server_text && s_presence_version != s_shown_presence_version)) {
+        const char *shown = server_text ? name : muse_lang_status(name);   /* the server's is translated already */
         /* The state in the UI font (Montserrat 20), the compact layout in its 8 px cell. */
         const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
         lv_obj_set_style_text_font(s_state_lbl, font, 0);
+        static bool s_label_cut;   /* sized for a server label: one line, cut with dots */
+        if ((server_text || s_label_cut) && !muse_board->rim_controls) {
+            /* The server's label can be long: one line inside the ring (the
+             * screen's width on a compact one), cut with dots, as tall as
+             * this label's font, which follows its script. The round
+             * StopWatch's label is cut to its safe chord already. */
+            int line = lv_font_get_line_height(font), w = s_small ? s_w : s_w * 3 / 5;
+            if (server_text && muse_board->round) {
+                /* No wider than the circle where the line sits (a compact
+                 * round face's label is near the top). */
+                lv_area_t at;
+                lv_obj_get_coords(s_state_lbl, &at);
+                int r = (s_w < s_h ? s_w : s_h) / 2, d = s_h / 2 - (at.y1 + line / 2);
+                int chord = d > -r && d < r ? 2 * (int)sqrtf((float)(r * r - d * d)) : 0;
+                w = chord < w ? chord : w;
+            }
+            lv_label_set_long_mode(s_state_lbl, server_text ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
+            lv_obj_set_size(s_state_lbl, server_text ? w : LV_SIZE_CONTENT, server_text ? line : LV_SIZE_CONTENT);
+            lv_obj_set_style_text_align(s_state_lbl, LV_TEXT_ALIGN_CENTER, 0);
+            s_label_cut = server_text;
+        }
         if (s_small) {
             /* The compact cell's 1 px letter gap, unless it would make the
              * label wider than the screen ("Can't reach Muse" on 135 px). */
@@ -3610,6 +3658,7 @@ static void update_status(muse_mode_t mode, float now)
         }
         lv_label_set_text(s_state_lbl, shown);
         s_shown_name = name;
+        s_shown_presence_version = s_presence_version;
     }
     if ((int)mode != s_shown_state || accent != s_shown_status_accent) {
         muse_theme_set_style_text_color(s_state_lbl, lv_color_hex(accent), 0);
@@ -3624,14 +3673,18 @@ static void update_status(muse_mode_t mode, float now)
         s_shown_lit = -1;
     }
 
-    /* Ring: phase progress while listening/speaking, a spinner while thinking. */
+    /* Ring: phase progress while listening/speaking, a spinner while thinking
+     * or while Muse is busy, and all of it while it waits for an approval. */
+    bool spin = mode == MUSE_MODE_THINKING || (presence == MUSE_PRESENCE_BUSY && !muse_board->epaper);
     int ring = 0;
     if (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING) {
         ring = (int)(muse_state_progress() * RING_RANGE);
-    } else if (mode == MUSE_MODE_THINKING) {
+    } else if (spin) {
         ring = RING_RANGE / 6;
+    } else if (presence == MUSE_PRESENCE_APPROVAL) {
+        ring = RING_RANGE;
     }
-    if (s_ring && mode == MUSE_MODE_THINKING) {
+    if (s_ring && spin) {
         /* Move the indicator rather than rotate the arc: a rotation redraws
          * the whole ring, and with it the whole screen. */
         int start = (int)(now * 300.0f) % 360;
@@ -3647,7 +3700,7 @@ static void update_status(muse_mode_t mode, float now)
         }
     } else if (s_bar) {
         /* Bar along the bottom edge; a sliding segment while thinking. */
-        int x = mode == MUSE_MODE_THINKING ? (int)(now * s_w) % s_w : 0;
+        int x = spin ? (int)(now * s_w) % s_w : 0;
         int w = ring * s_w / RING_RANGE;
         if (ring != s_ring_value || x) {
             lv_obj_set_width(s_bar, w);

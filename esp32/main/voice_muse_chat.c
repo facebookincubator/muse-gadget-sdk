@@ -111,6 +111,12 @@ __attribute__((weak)) void muse_state_page(const char *text, int *cols, int *lin
     *lines = 2;
 }
 
+// No face to show Muse's status on (muse_state.h).
+__attribute__((weak)) void muse_state_set_presence(muse_presence_t presence, const char *text) {
+    (void)presence;
+    (void)text;
+}
+
 #if CONFIG_MUSE_REALTIME_VOICE
 // The call names Link's node as its device (a RAM string set at boot).
 const char *muse_voice_call_device_id(void) {

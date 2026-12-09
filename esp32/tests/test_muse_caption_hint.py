@@ -171,6 +171,54 @@ int main(int argc, char **argv) {
         muse_text_keep_latin();
         muse_state_set_caption("%s", "\u201cXin chào\u201d");
         assert(look() && strcmp(shown, "\"Xin chào\"") == 0);
+    } else if (test == 9) {   /* Muse's status: the server's label kept whole, an approval wakes once */
+        assert(muse_presence_from_code(NULL) == MUSE_PRESENCE_UNKNOWN);
+        assert(muse_presence_from_code("") == MUSE_PRESENCE_UNKNOWN);
+        assert(muse_presence_from_code("online") == MUSE_PRESENCE_IDLE);
+        assert(muse_presence_from_code("needs_approval") == MUSE_PRESENCE_APPROVAL);
+        assert(muse_presence_from_code("out_of_credits") == MUSE_PRESENCE_NO_CREDITS);
+        assert(muse_presence_from_code("working") == MUSE_PRESENCE_BUSY);
+        assert(muse_presence_from_code("waiting_for_subagents") == MUSE_PRESENCE_BUSY);
+        assert(muse_presence_from_code("something_new") == MUSE_PRESENCE_BUSY);
+        uint32_t v = 0;
+        muse_presence_t p = MUSE_PRESENCE_IDLE;
+        char text[MUSE_PRESENCE_TEXT_MAX];
+        assert(!muse_state_presence(&p, text, sizeof(text), &v));   /* nothing set yet */
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, "Searching weather");
+        assert(muse_state_presence(&p, text, sizeof(text), &v));
+        assert(p == MUSE_PRESENCE_BUSY && strcmp(text, "Searching weather") == 0);
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, "Searching weather");
+        assert(!muse_state_presence(&p, text, sizeof(text), &v));   /* the same again: no redraw */
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, "\u201cBooking\u201d");
+        assert(muse_state_presence(&p, text, sizeof(text), &v) && strcmp(text, "\"Booking\"") == 0);
+        char longer[MUSE_PRESENCE_TEXT_MAX + 8];   /* a 2-byte letter across the cut */
+        memset(longer, 'a', sizeof(longer));
+        longer[MUSE_PRESENCE_TEXT_MAX - 2] = (char)0xc3;
+        longer[MUSE_PRESENCE_TEXT_MAX - 1] = (char)0xa9;
+        longer[sizeof(longer) - 1] = 0;
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, longer);
+        assert(muse_state_presence(&p, text, sizeof(text), &v));
+        assert(strlen(text) == MUSE_PRESENCE_TEXT_MAX - 2);   /* cut before the letter, not inside it */
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, NULL);
+        assert(muse_state_presence(&p, text, sizeof(text), &v) && text[0] == 0);
+        muse_state_set_asleep(true);
+        muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
+        assert(muse_state_asleep());   /* a face that can't show it stays dark */
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, NULL);
+        muse_state_show_presence(true);
+        muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
+        assert(!muse_state_asleep());   /* woken to say so */
+        muse_state_set_asleep(true);
+        muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
+        assert(muse_state_asleep());   /* only when it starts */
+        muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);   /* a reconnect */
+        muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
+        assert(muse_state_asleep());   /* the same one still pending: no second wake */
+        muse_state_set_presence(MUSE_PRESENCE_BUSY, "Sending");
+        muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
+        assert(!muse_state_asleep());   /* a new approval wakes it again */
+        muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);
+        assert(muse_state_presence(&p, text, sizeof(text), &v) && p == MUSE_PRESENCE_UNKNOWN);
     } else {
         return 2;
     }
@@ -206,6 +254,9 @@ class CaptionHint(unittest.TestCase):
     def run_case(self, n):
         out = subprocess.run([str(self.exe), str(n)], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_muse_status_keeps_whole_characters_and_wakes_once_for_approval(self):
+        self.run_case(9)
 
     def test_hint_expires_once(self):
         self.run_case(0)

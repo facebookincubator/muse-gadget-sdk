@@ -26,6 +26,8 @@ through the commands it lists.
   button (or the on-screen microphone on touch-only boards) records a voice
   note, sent on release. On boards set to toggle recording, one press starts
   the note and the next sends it. Replies show on the screen.
+- When idle, its screen can show what Muse is doing: working, waiting for
+  the user's approval in the Muse app, or out of credits.
 - If it lists `display.*` commands, Muse can show images on its screen. An
   image replaces the usual screen until `display.show_animation` or a press
   on the device; bring it back when the user is done.

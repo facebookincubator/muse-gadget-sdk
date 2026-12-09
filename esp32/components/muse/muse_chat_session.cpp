@@ -79,9 +79,7 @@ extern "C" {
 #include "muse_account_api.h"
 #include "muse_link.h"
 #include "muse_settings.h"
-#if CONFIG_MUSE_BOARD_WXM_WG1200
 #include "muse_state.h"
-#endif
 #include "muse_wifi.h"
 }
 #include "muse_chat_priv.h"
@@ -1046,6 +1044,7 @@ static void disconnect(const char *why)
         shrink_line(&s);   /* not held while disconnected */
     }
     s_connected = false;
+    muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, nullptr);   /* not known again until the next subscribe */
 #if CONFIG_MUSE_REALTIME_VOICE
     muse_voice_call_disconnected();
 #endif
@@ -2435,6 +2434,22 @@ static void on_event(cJSON *line)
         last = v > last ? v : last;
     }
     cJSON *payload = cJSON_GetObjectItem(line, "payload");
+    if (!strcmp(event, "agent.status") && !cJSON_IsTrue(cJSON_GetObjectItem(payload, "is_thread"))) {
+        /* The main chat's status, whoever asked: the face shows it while idle.
+         * Older servers send only "status", where a finished run is idle too
+         * (as agent_status() reads it). */
+        const char *code = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "activity_code"));
+        if (!code) {
+            code = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "status"));
+            if (code && (!strcmp(code, "completed") || !strcmp(code, "failed"))) {
+                code = "idle";
+            }
+        }
+        muse_presence_t presence = muse_presence_from_code(code);
+        if (presence != MUSE_PRESENCE_UNKNOWN) {
+            muse_state_set_presence(presence, cJSON_GetStringValue(cJSON_GetObjectItem(payload, "activity_text")));
+        }
+    }
     if (!strcmp(event, "widget.state_updated")) {
         muse_options_receive(payload);
         return;
