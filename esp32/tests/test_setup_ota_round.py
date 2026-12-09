@@ -332,7 +332,11 @@ bool link_pairing_commit_provisioning(uint32_t g, bool (*commit)(void)) {
     return commit();
 }
 static void gadget_commit_clear(void) { memset(&s_gadget_commit, 0, sizeof(s_gadget_commit)); }
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+static void forget_vm_session(void) { ev("disconnect_vm"); }   /* a gadget set up again (app.c on_provision) */
+#else
 static void disconnect_vm_transports(void) { ev("disconnect_vm"); }
+#endif
 static void mg_glue_setup_changed(void) {}
 static void session_tokens_release(void) {}
 static void stop_setup_ble(const char *why) { (void)why; ev("stop_ble"); }

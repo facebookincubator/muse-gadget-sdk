@@ -5205,6 +5205,13 @@ extern "C" void noise_ctrl_set_host(const char *host) {
              allowed && host && *host ? host : NOISE_DEFAULT_HOST);
 }
 
+// The cached VM token, wiped before it's freed. Under s_connect_mutex.
+static void drop_auth_token(void) {
+    if (s_auth_token) device_key_wipe(s_auth_token, strlen(s_auth_token));
+    free(s_auth_token);
+    s_auth_token = nullptr;
+}
+
 extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
                                    const char *network_ssid) {
     if (!vm_id || !*vm_id || !auth_token || !*auth_token || !s_connect_mutex) {
@@ -5227,7 +5234,7 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     strncpy(s_vm_id, vm_id, sizeof(s_vm_id) - 1);
     s_vm_id[sizeof(s_vm_id) - 1] = '\0';
     store_wifi_ssid(network_ssid);
-    free(s_auth_token);
+    drop_auth_token();
     s_auth_token = strdup(auth_token);
 
     s_running = true;
@@ -5265,11 +5272,13 @@ extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     char *token = s_auth_token ? strdup(s_auth_token) : nullptr;
     xSemaphoreGive(s_connect_mutex);
     bool ok = token && noise_ctrl_connect(vm_id, token, network_ssid);
+    if (token) device_key_wipe(token, strlen(token));
     free(token);
     return ok;
 }
 
-extern "C" void noise_ctrl_disconnect(void) {
+// forget: the VM and token go too, so noise_ctrl_reconnect() has nothing to start.
+static void end_session(bool forget) {
     if (!s_connect_mutex) return;
     xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
     s_running = false;
@@ -5289,7 +5298,19 @@ extern "C" void noise_ctrl_disconnect(void) {
             cJSON_Delete(stale.result);
         }
     }
+    if (forget) {
+        s_vm_id[0] = '\0';
+        drop_auth_token();
+    }
     xSemaphoreGive(s_connect_mutex);
+}
+
+extern "C" void noise_ctrl_disconnect(void) {
+    end_session(false);
+}
+
+extern "C" void noise_ctrl_forget(void) {
+    end_session(true);
 }
 
 extern "C" bool noise_ctrl_is_connected(void) {

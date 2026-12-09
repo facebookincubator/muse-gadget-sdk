@@ -906,13 +906,31 @@ static bool put_back_setup_wifi(wifi_known_list_t **before) {
     return ok;
 }
 
-static void disconnect_vm_transports(void) {
-    // The tunnel is multiplexed on the control session; disconnecting the
-    // control channel tears down both.
-    noise_ctrl_disconnect();
+// The tunnel is multiplexed on the control session; ending the control
+// channel tears down both. forget: as forget_vm_session().
+static void end_vm_transports(bool forget) {
+    if (forget) {
+        noise_ctrl_forget();
+    } else {
+        noise_ctrl_disconnect();
+    }
     tunnel_netif_set_link(false);
     strcpy(s_ui_ws, "down");
     strcpy(s_ui_raw, "down");
+}
+
+static void disconnect_vm_transports(void) {
+    end_vm_transports(false);
+}
+
+// Whenever a setup, unpair or reset changes whose VM and token the device
+// uses: the session ends and nothing of it is kept to resume after a nap
+// (noise_ctrl_reconnect()), so the next one starts from the stored setup.
+static void forget_vm_session(void) {
+    end_vm_transports(true);
+#if CONFIG_MUSE_ENABLED
+    s_muse_resume_vm = false;
+#endif
 }
 
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -1022,12 +1040,9 @@ static bool clear_setup_credentials(setup_reset_scope_t scope) {
 static void setup_disconnect_to_clean(void) {
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
     // A BLE-only gadget never starts Wi-Fi, the VM session or the tunnel.
-    disconnect_vm_transports();
+    forget_vm_session();
     vm_api_set_base_url(NULL);
     noise_ctrl_set_host(NULL);
-#if CONFIG_MUSE_ENABLED
-    s_muse_resume_vm = false;
-#endif
     wifi_mgr_disconnect();
 #endif
     ui_set_vm(NULL);
@@ -2479,12 +2494,11 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     ESP_LOGI(TAG, "token-only setup %s (access %u B, refresh %u B); Wi-Fi skipped",
              again ? "replaced the old one" : "stored",
              (unsigned)strlen(access_token), (unsigned)strlen(refresh_token));
-#if !CONFIG_MUSE_GADGET_BLE_STANDALONE && CONFIG_MUSE_ENABLED
-    if (again) {
-        // A VM session still runs on the old access token: Muse's session
-        // keeper reconnects with the new pair.
-        disconnect_vm_transports();
-    }
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // A session on the old setup's VM and token ends, and nothing of it is
+    // kept to resume: Muse's session keeper, or Link's heartbeat, connects
+    // with the new pair.
+    forget_vm_session();
 #endif
     setup_stage_set("done");
     ui_set_status("auth_ok");
@@ -2772,11 +2786,10 @@ static void on_provision(const char *ssid, const char *password,
     commit_setup_wifi(&wifi_before, vm_checked);
     joined = false;
     s_consumed_session = session_generation;
-#if !PAIR_THEN_RESTART
     // Sessions that ran on the old setup (its tokens, its device key binding)
-    // end, and each starts again on the committed one.
-    if (reprovisioning) disconnect_vm_transports();
-#endif
+    // end, and each starts again on the committed one; on a build that
+    // restarts next too, so none runs for the old setup until then.
+    if (reprovisioning) forget_vm_session();
     setup_stage_set("done");
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
@@ -5322,6 +5335,7 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     (void)json_strdup_string;
     (void)set_vm_with_gate_held;
     (void)reset_default_vm_with_gate_held;
+    (void)forget_vm_session;   // nor a Wi-Fi VM session to forget
 #if CONFIG_HOMEHUB_TUNNEL
     (void)discover_task;
     (void)discover_try_begin;

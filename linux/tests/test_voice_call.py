@@ -64,19 +64,22 @@ async def source(*frames):
 
 
 async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="homelink-synthetic",
-                thread_id=None):
+                thread_id=None, screen=False):
     request = await vm.next_frame()
     assert request.value.path.startswith("/voice/realtime?")
     assert not request.value.end_body
     frame = await vm.next_frame()
     assert frame.stream_id == request.stream_id and not frame.value.end_body
     start = json.loads(frame.value.data)
-    # The whole record: no device class, so Muse keeps a call's opening (#344).
+    # The whole record: no device class, so Muse keeps a call's opening (#344),
+    # and "screen": false unless the gadget has a screen.
     expected = {"type": "hatch.voice.call.start", "call_id": start["call_id"],
                 "device_id": device_id, "call_media_type": "audio",
                 "proactive_greeting_enabled": False}
     if thread_id:
         expected["thread_id"] = thread_id
+    if not screen:
+        expected["screen"] = False
     assert start == expected
     assert parse_qs(urlsplit(request.value.path).query) == {"call_id": [start["call_id"]]}
     offer = await next_event(vm)
@@ -182,6 +185,17 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
     with wave.open(str(output_path), "rb") as wav:
         assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 24000)
         assert wav.readframes(wav.getnframes()) == TONE * 2
+
+
+def test_a_gadget_with_a_screen_leaves_it_out_of_admission():
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            call = VoiceCall(session, device_id="homelink-synthetic", screen=True, idle_timeout=0.1)
+            task = asyncio.create_task(call.run(source(), Output()))
+            media, start = await admit(vm, screen=True)
+            await asyncio.wait_for(hangup(vm, media, start), 1)
+            assert await task == "idle_timeout"
+    asyncio.run(scenario())
 
 
 def test_cancellation_during_cleanup_after_a_failure_is_recorded():
