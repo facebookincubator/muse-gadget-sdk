@@ -290,8 +290,10 @@ static bool reprovision_begin_holding_session_tokens(void) {
 }
 static void session_tokens_release(void) { tokens_held = false; }
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's cleanup, marked before the commit */
-/* A failed re-setup's servers back in RAM (tests/test_link_setup_failure_servers.py): not this harness's. */
+/* A failed re-setup's servers back in RAM (tests/test_link_setup_failure_servers.py) and the old setup's session
+ * forgotten at the commit (tests/test_link_owner_change_session.py): not this harness's. */
 static void disconnect_vm_transports(void) {}
+static void forget_vm_session(void) {}
 static void endpoints_from_store(void) {}
 static bool config_mark_setup_complete(void) { return config_set_str("setup_complete", "1"); }
 static bool config_setup_complete(void) { return get("setup_complete") && !strcmp(get("setup_complete"), "1"); }
@@ -1644,7 +1646,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         self.assertLess(provision.index("bool check_vm = !reprovisioning;"),
                         provision.index("connect_preferred_vm_with_gate_held(session_generation)"))
         after_commit = wifi_path[wifi_path.index(mark):wifi_path.index(auth_ok)]
-        self.assertIn("if (reprovisioning) disconnect_vm_transports();", after_commit)
+        self.assertIn("if (reprovisioning) forget_vm_session();", after_commit)
         refuse = provision.index("if (session_generation == s_consumed_session)")
         begin = provision.index("reprovision_begin_holding_session_tokens()")
         self.assertLess(refuse, begin)

@@ -181,7 +181,7 @@ static int config_key_lookup(const char *key) {
     (void)key;
     return provisioned ? 1 : CONFIG_KEY_NOT_FOUND;
 }
-static void disconnect_vm_transports(void) { disconnects++; }
+static void forget_vm_session(void) { disconnects++; }
 void diagnostic_log_clear(void) {
     assert(disconnects > log_clears);
     log_clears++;
