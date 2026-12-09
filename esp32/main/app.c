@@ -646,7 +646,8 @@ static bool join_cancelled(bool *cancelled) {
 
 // Joins whichever saved network is in range: the first on its saved channel
 // if it's there, else the ones a scan shows, strongest first, then any hidden
-// ones, which only answer a probe that names them. Tries at most
+// ones, which only answer a probe that names them, then the first by name if
+// no scan showed it (older firmware didn't store whether it's hidden). Tries at most
 // WIFI_JOIN_TRIES within timeout_ms. led: show joining on the LED. joined gets
 // the network's name (WIFI_KNOWN_SSID_MAX + 1 bytes). Cancelled by setup, it
 // stops before its next scan or attempt and is APP_WIFI_BUSY. Needs an
@@ -661,6 +662,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     bool scanned = false;
     bool ok = false;
     bool cancelled = false;
+    bool fresh_scan = true;   // the scan below ran now, not the boot scan's cache
     int n = -1;
     uint8_t channel = 0;
     joined[0] = '\0';
@@ -722,6 +724,9 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
 
     if (join_cancelled(&cancelled)) goto done;
     n = mode == JOIN_ANY_CACHED ? wifi_mgr_get_cached_scan(seen, WIFI_JOIN_SCAN_MAX) : 0;
+    // The boot scan can predate the network (a router that came up after
+    // it): missing from it says nothing about whether the network is hidden.
+    fresh_scan = n <= 0;
     if (n <= 0) n = join_scan(deadline, seen, 0, NULL);
     scanned = scanned || n >= 0;
     while (tries < WIFI_JOIN_TRIES) {
@@ -746,8 +751,21 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (ok) goto done;
     }
 
-    for (int k = 0; k < list->count && tries < WIFI_JOIN_TRIES; k++) {
-        if (!list->nets[k].hidden || tried[k]) continue;
+    // Networks no scan shows, asked for by name: the hidden ones, then the
+    // one joined last, whose visibility firmware before the saved-network list
+    // never stored (it always joined by name), so a hidden one it set up reads
+    // as visible. The known hidden ones go first, so that guess never takes
+    // their time. Found only by name after a fresh scan, it's saved as hidden
+    // from then on.
+    int by_name[WIFI_KNOWN_MAX + 1];
+    int names = 0;
+    for (int k = 0; k < list->count; k++) {
+        if (list->nets[k].hidden) by_name[names++] = k;
+    }
+    if (!list->nets[0].hidden) by_name[names++] = 0;
+    for (int i = 0; i < names && tries < WIFI_JOIN_TRIES; i++) {
+        int k = by_name[i];
+        if (tried[k]) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
         if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, list->nets[k].ssid);
@@ -756,7 +774,8 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (n <= 0) continue;
         tried[k] = true;
         tries++;
-        ok = join_saved_network(list, k, join_ms_left(deadline), led, 1, joined);
+        int hidden = list->nets[k].hidden || fresh_scan ? 1 : -1;
+        ok = join_saved_network(list, k, join_ms_left(deadline), led, hidden, joined);
         if (ok) goto done;
     }
 
@@ -2900,6 +2919,14 @@ static bool reset_setup_with_gate_held(const char *source,
         ble_server_send_status("error_storage");
         return false;
     }
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    // A factory reset or an unpair: the device may change hands, so a waiting
+    // crash report doesn't go to whoever pairs it next, even if the cleanup
+    // below fails. A refused token's reset keeps it, since the device stays
+    // with its owner. The wipe has stopped the control task, so nothing is
+    // sending it.
+    if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
+#endif
     bool forgot = passcode_forget("setup reset");
     bool links = forget_owner_links();
     if (!forgot || !links) {
@@ -2910,11 +2937,6 @@ static bool reset_setup_with_gate_held(const char *source,
         ble_server_send_status("error_storage");
         return false;
     }
-#if CONFIG_HOMEHUB_ERROR_REPORT
-    // A factory reset forgets everything, and the device may change hands.
-    // The wipe has stopped the control task, so nothing is sending it.
-    if (scope == SETUP_RESET_FORGET_WIFI) error_report_discard();
-#endif
     finish_setup_reset_with_gate_held();
     return true;
 }
@@ -3406,6 +3428,14 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
                                  "failed to clear setup credentials");
         }
         args->setup_credentials_cleared = true;
+#if CONFIG_HOMEHUB_ERROR_REPORT
+        // An unpair, as in reset_setup_with_gate_held(): a waiting crash
+        // report doesn't go to whoever pairs the device next. Here, once the
+        // pairing's erase is verified, so a failure below or a worker that
+        // can't start (a restart) keeps nothing; this is the session task
+        // that sends it, so nothing is sending it.
+        error_report_discard();
+#endif
         if (!forget_owner_links()) {
             operation_gate_give();
             free_ws_control_args(args);

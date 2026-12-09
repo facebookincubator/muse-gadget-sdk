@@ -43,10 +43,10 @@ boot's reset reason can be trusted: a watchdog reset is a real one.
   closes the links and restarts unmarked. The other plain `esp_restart()`
   calls (the boot guard's, a BLE stack that won't stop) are listed in
   `tests/test_restart_stack.py`, which refuses any new one.
-- `esp_reset_reason()` is wrapped (`-Wl,--wrap`) for the whole image: an RTC
-  watchdog reset right after a marked restart reads as a software restart;
-  any other watchdog reset, and task or interrupt watchdogs and panics always,
-  stay what they are. ESP-Iris's crash report and crash-loop counter, the
+- `esp_reset_reason()` is wrapped (`-Wl,--wrap`) for the whole image: on the
+  S31, an RTC watchdog reset right after a marked restart reads as a software
+  restart (below); any other watchdog reset, and task or interrupt watchdogs
+  and panics always, stay what they are. ESP-Iris's crash report and crash-loop counter, the
   battery log and bug reports all see that.
 - The boot log says how each boot began, now and again 15 s later (for a log
   capture that starts late): `link.main: boot: intentional restart (console,
@@ -89,5 +89,12 @@ and ESP-Iris's crash count stayed 0. A panic's restart still goes through
 `esp_restart_noos()` and may read as a watchdog reset (0x10); the panic's own
 record says what happened.
 
-Tests: `tests/test_muse_restart.py` (the marker, the reason with and without
-it, and the wiring: the wrap, planned restarts marked, failure restarts plain).
+Only the S31 takes an RTC watchdog reset after the marker for the planned
+restart (`MUSE_RESTART_WDT_ENDS_RESTART`). Other chips' `esp_restart()` resets
+the chip itself, so there that reset is a restart that hung on its way down,
+and it is reported as a watchdog.
+
+Tests: `tests/test_muse_restart.py` (the marker, and the reason with and
+without it, built for the S31 and for another chip) and
+`tests/test_restart_stack.py` (planned restarts marked, failure restarts
+plain).

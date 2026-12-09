@@ -20,6 +20,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Whether an RTC watchdog reset can be how a planned restart ends: only on the
+ * ESP32-S31, whose esp_restart() can finish that way (below). Elsewhere
+ * esp_restart() resets the chip itself, so a watchdog reset after a planned
+ * restart's marker is a restart that hung, and is reported as a watchdog.
+ * Host tests set it either way. */
+#ifndef MUSE_RESTART_WDT_ENDS_RESTART
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && CONFIG_IDF_TARGET_ESP32S31
+#define MUSE_RESTART_WDT_ENDS_RESTART 1
+#else
+#define MUSE_RESTART_WDT_ENDS_RESTART 0
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -36,8 +52,10 @@ extern "C" {
  * ESP-Iris's crash-loop counter would count each as a failed boot (three
  * within 30 s and it boots the recovery firmware). So muse_restart() leaves a
  * marker in RTC memory first (it survives every reset but a power loss), and
- * the next boot's reason takes it into account: an RTC watchdog reset right
- * after a marked restart is that restart; any other watchdog reset is real.
+ * the next boot's reason takes it into account: on the S31, an RTC watchdog
+ * reset right after a marked restart is that restart; any other watchdog reset
+ * is real, as is any watchdog reset on the other chips, where esp_restart()
+ * never ends that way (MUSE_RESTART_WDT_ENDS_RESTART).
  */
 typedef enum {
     MUSE_RESTART_OTHER = 1,
@@ -102,17 +120,24 @@ static inline void muse_restart_fail_set(muse_restart_mark_t *m, int reason, uin
 /* The reason a valid failure marker holds (software when the handler set none), else 0. */
 int muse_restart_fail_reason(const muse_restart_mark_t *m);
 
+/* Whether the chip's reason is how a restart esp_restart() began ends: a
+ * software reset, or on the S31 also an RTC watchdog reset
+ * (MUSE_RESTART_WDT_ENDS_RESTART). */
+bool muse_restart_reason_ends_restart(int chip_reason);
+
 /*
  * The reason this boot reports, from the chip's (esp_reset_reason()) and
- * whether the last boot left a marker: SW for an intentional restart, whether
- * the chip said SW or RTC watchdog; the chip's reason otherwise. Task and
- * interrupt watchdogs, panics and the rest are never masked (they fire before
- * esp_restart() arms its own watchdog, or have nothing to do with it).
+ * whether the last boot left a marker: SW for an intentional restart that
+ * ended as restarts do (muse_restart_reason_ends_restart()); the chip's reason
+ * otherwise. Task and interrupt watchdogs, panics and the rest are never
+ * masked (they fire before esp_restart() arms its own watchdog, or have
+ * nothing to do with it).
  */
 int muse_restart_effective_reason(int chip_reason, bool marked);
 
-/* The same with a failure marker's reason too (0: none): after a software or
- * RTC watchdog reset, the failure the marker names. */
+/* The same with a failure marker's reason too (0: none): after a reset that
+ * ends a restart (muse_restart_reason_ends_restart()), the failure the marker
+ * names. */
 int muse_restart_effective_reason2(int chip_reason, bool marked, int fail_reason);
 
 /* Short names for logs: "software", "watchdog", ... */
