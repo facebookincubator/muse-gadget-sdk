@@ -116,6 +116,9 @@ bool wifi_known_trial_revert(void);
 // Muse answering over the network on trial, keeps that network. False if it
 // couldn't be stored (or no trial runs).
 bool wifi_known_trial_owe_revert(void);
+// Takes an owed revert back (the failed setup that owed it put the networks
+// back itself). False if it couldn't be erased.
+bool wifi_known_trial_owe_clear(void);
 bool wifi_known_trial_revert_owed(void);
 // Counts joins of the network on trial (added: how many more); the total
 // since the trial took that name.

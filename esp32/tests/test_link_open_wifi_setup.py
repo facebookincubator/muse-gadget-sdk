@@ -461,6 +461,22 @@ static int trial(void) {
         // With what it had used up (its joins, its time): no fresh budget.
         EXPECT(g_clock_joins == 3 && find("clock_back:Cafe") > find("trial_rename:Cafe"),
                "the earlier trial's budget given back with it");
+        // Given back under the clock's lock, its name and its clock together:
+        // the heartbeat's count never sees the one without the other.
+        {
+            int r = find("trial_rename:Cafe"), b = find("clock_back:Cafe"), lock = -1, unlock = -1;
+            for (int k = 0; k < r; k++) if (!strcmp(g_events[k], "clock_lock")) lock = k;
+            for (int k = g_n - 1; k > b; k--) if (!strcmp(g_events[k], "clock_unlock")) unlock = k;
+            bool held = lock >= 0 && unlock > b;
+            for (int k = lock + 1; held && k < unlock; k++) if (!strcmp(g_events[k], "clock_unlock")) held = false;
+            EXPECT(held, "given back under the clock's lock");
+        }
+        // The revert the failure owed (a re-setup's, before its journal went)
+        // is taken back once its networks are: the earlier trial isn't left
+        // owing one. A first setup's failure owes none.
+        EXPECT(again ? has("owe") && find("owe") < find("put_back") && find("owe_clear") > find("trial_rename:Cafe")
+                     : !has("owe") && !has("owe_clear"),
+               "the failure's owed revert taken back with the put-back");
         // A trial that can't begin stops the setup before anything is saved,
         // and what beginning it may have done partway goes: no trial before,
         // none after.

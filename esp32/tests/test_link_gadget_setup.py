@@ -246,6 +246,9 @@ static char saved_keys[32][16], saved_vals[32][128];
 static bool journal_open;
 static const char *journal_fails;   /* "begin" or "commit" */
 static bool config_reprovision_open(void) { return journal_open; }
+/* app.c's: a network the setup saved on trial (none here), owed back by a failure. */
+static bool s_setup_wifi_out, s_setup_wifi_owed_now;
+static bool wifi_known_trial_owe_revert(void) { return true; }
 static bool config_reprovision_begin(void) {
     if (journal_fails && !strcmp(journal_fails, "begin")) return false;
     memcpy(saved_keys, keys, sizeof(keys));

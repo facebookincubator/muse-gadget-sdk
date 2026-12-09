@@ -765,6 +765,13 @@ bool wifi_known_trial_owe_revert(void) {
     return ok;
 }
 
+bool wifi_known_trial_owe_clear(void) {
+    lock();
+    bool ok = config_erase_key(TRIAL_OWED_KEY);
+    unlock();
+    return ok;
+}
+
 bool wifi_known_trial_revert_owed(void) {
     // One it can't read is owed: nothing keeps the network it's for.
     return trial_running_locked() && config_key_lookup(TRIAL_OWED_KEY) != CONFIG_KEY_NOT_FOUND;

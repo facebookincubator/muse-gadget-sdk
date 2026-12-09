@@ -109,10 +109,18 @@ int wifi_known_trial_count_joins(const char *ssid, int added) {
     if (g_count_fails) return WIFI_KNOWN_TRIAL_UNSTORED;
     return g_joins += added;
 }
-/* FreeRTOS: one task, nothing waits. */
+/* FreeRTOS: one task, nothing waits; g_on_lock, armed, runs once as a lock is
+ * asked for (another task's work done just before it's had). */
 typedef int *SemaphoreHandle_t;
 #define portMAX_DELAY 0
-static int xSemaphoreTake(SemaphoreHandle_t m, int wait) { (void)m; (void)wait; return 1; }
+static void (*g_on_lock)(void);
+static int xSemaphoreTake(SemaphoreHandle_t m, int wait) {
+    (void)m; (void)wait;
+    void (*hook)(void) = g_on_lock;
+    g_on_lock = NULL;
+    if (hook) hook();
+    return 1;
+}
 static int xSemaphoreGive(SemaphoreHandle_t m) { (void)m; return 1; }
 static bool g_owe_fails;           /* the owed marker can't be written */
 bool wifi_known_trial_owe_revert(void) { ev("owe"); if (g_owe_fails) return false; g_owed = true; return true; }
@@ -256,6 +264,17 @@ static void answer(int at) {
 static void rejoin(int at, int between) { join_net(g_trial, at, between); }
 
 static void tick(void) { wifi_trial_tick(); }
+
+/* A setup taking the trial over for Home, as save_setup_wifi() does: under the
+ * clock's lock, the clock kept, the trial renamed, its clock started. */
+static void setup_takes_over_for_home(void) {
+    trial_clock_take();
+    wifi_trial_clock_take_over(g_joins);
+    snprintf(g_trial, sizeof(g_trial), "Home");
+    g_joins = 0;
+    wifi_trial_clock_start("Home");
+    trial_clock_give();
+}
 
 int main(void) {
     // No trial: nothing to do, the gate untouched.
@@ -697,6 +716,28 @@ int main(void) {
     g_now_us = 106 * SEC;
     tick();
     EXPECT(g_joins == 1, "stored the next time");
+    // A setup taking the trial over just as the heartbeat's count asks for the
+    // clock's lock (the count waits for the setup): the count reads the
+    // trial's name with the lock, so it never resets the new trial's clock to
+    // the old one's and then charges the new one its network's time from
+    // before the setup.
+    {
+        static int clock_lock;
+        s_trial_clock_lock = &clock_lock;      // the clock's lock taken for real from here
+        reset();
+        tick();                                // the earlier trial, timed
+        join_net("Home", 110, 0);              // the network the setup is for, joined at 110 s
+        g_now_us = 400 * SEC;                  // 290 s on Home later
+        g_n = 0;
+        g_on_lock = setup_takes_over_for_home;
+        tick();
+        EXPECT(!strcmp(g_trial, "Home") && !has("revert"), "the setup as the count waits: no revert");
+        g_n = 0;
+        g_now_us = 410 * SEC;
+        tick();
+        EXPECT(!has("revert"), "the setup as the count waits: 10 s of its own, not 300 s");
+        s_trial_clock_lock = NULL;
+    }
     // A setup taking an earlier trial over: the heartbeat's count of the old
     // trial while it does (before the rename) leaves the new one timed from
     // its setup, not charged with time on its network from before.

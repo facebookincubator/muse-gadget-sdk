@@ -448,6 +448,8 @@ static bool wifi_known_trial_ssid(char *ssid, size_t cap) { (void)ssid; (void)ca
 static bool wifi_known_trial_rename(const char *ssid) { (void)ssid; return true; }
 static bool wifi_known_trial_revert_owed(void) { return false; }
 static bool s_trial_revert_due;   // app.c's: a cut-short re-setup's revert boot couldn't owe
+static bool s_setup_wifi_out, s_setup_wifi_owed_before, s_setup_wifi_owed_now;   // app.c's: a setup's network out on trial
+static bool wifi_known_trial_owe_clear(void) { return true; }
 static bool wifi_known_trial_revert(void) { return true; }
 int64_t vm_api_last_answer_us(void) { return 0; }
 static void wifi_mgr_disconnect(void) {}

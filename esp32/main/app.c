@@ -932,6 +932,12 @@ static void wifi_trial_clock_give_back(const char *prior);
 // A cut-short re-setup's revert boot couldn't owe (put_back_cut_resetup_wifi()):
 // done this boot as an owed one is, until it holds.
 static bool s_trial_revert_due;
+// A setup's network saved on trial and neither committed nor put back yet
+// (save_setup_wifi() to on_provision()'s done:): a re-setup that fails owes
+// its revert before its journal is rolled back (setup_fail_for_session()), so
+// a power cut before the put-back still reverts it at boot; the put-back,
+// once it holds, takes back only that one (one owed before the setup stays).
+static bool s_setup_wifi_out, s_setup_wifi_owed_before, s_setup_wifi_owed_now;
 
 // Saves the network a setup joined, with the proxy the setup sent (else the
 // one it kept, wifi_known_remember()) and its channel. *before gets the saved
@@ -955,6 +961,9 @@ static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_a
     // waits meanwhile (the clock's lock), so it never times the old trial
     // under the new name, nor the new one from before the setup.
     *on_trial = true;
+    s_setup_wifi_out = true;
+    s_setup_wifi_owed_before = wifi_known_trial_revert_owed();
+    s_setup_wifi_owed_now = false;
     trial_clock_take();
     // A trial already running: what it used up, given back with it if this
     // setup fails (give_back_trial()).
@@ -974,17 +983,22 @@ static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_a
 static void commit_setup_wifi(wifi_known_list_t **before, bool checked) {
     wifi_known_drop(*before);
     *before = NULL;
+    s_setup_wifi_out = false;
     if (checked && !wifi_known_trial_end()) ESP_LOGW(TAG, "couldn't end the Wi-Fi trial");
 }
 
 // A setup that didn't commit gives the trial back as it found it: the one
 // running before (prior, its network's name), or none.
 static void give_back_trial(const char *prior) {
+    // The name and its clock together, under the clock's lock: the
+    // heartbeat's count never sees the one without the other.
+    trial_clock_take();
     if (!(prior[0] ? wifi_known_trial_rename(prior) : wifi_known_trial_end())) {
         ESP_LOGW(TAG, "couldn't give the Wi-Fi trial back");
     } else if (prior[0]) {
         wifi_trial_clock_give_back(prior);   // with what it had used up: no fresh budget
     }
+    trial_clock_give();
 }
 
 // Puts the saved networks back as they were before a setup that didn't
@@ -1398,6 +1412,10 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     // it was (protocols/README.md, Gadget setup v2). If the old values can't
     // be put back, it ends up clean, never with parts of two setups.
     bool resetup = config_reprovision_open();
+    // A network this re-setup saved on trial is owed back first, before the
+    // journal goes: a power cut before on_provision() puts it back (done:)
+    // still reverts it at boot.
+    if (resetup && s_setup_wifi_out) s_setup_wifi_owed_now = wifi_known_trial_owe_revert();
     bool restored = resetup && config_reprovision_rollback();
     // An owner change marked before a commit that then failed (commit_setup): the owner who keeps the gadget is
     // never wiped by it at the next boot. Not journaled, so the rollback doesn't take it.
@@ -2644,6 +2662,7 @@ static void on_provision(const char *ssid, const char *password,
         ble_server_send_pairing_status("error_operation_in_progress", session_generation);
         return;
     }
+    s_setup_wifi_out = s_setup_wifi_owed_now = false;   // none of this setup's yet
     // A queued callback may be stale before it ever owned the operation gate.
     // It has no partial state to roll back and must not erase a later setup.
     if (!link_pairing_provisioning_session_valid(session_generation)) goto done;
@@ -2943,7 +2962,13 @@ done:
     // A setup that saved its network and then didn't commit (a committed one
     // has no copy left): the saved networks go back to what they were, and so
     // does the trial: the one running before, or none.
-    if (wifi_before && put_back_setup_wifi(&wifi_before) && on_trial) give_back_trial(prior_trial);
+    if (wifi_before && put_back_setup_wifi(&wifi_before) && on_trial) {
+        give_back_trial(prior_trial);
+        // Put back: the revert the failure owed is done (one owed before the
+        // setup stays). Not put back, it stays owed.
+        if (s_setup_wifi_owed_now && !s_setup_wifi_owed_before) (void)wifi_known_trial_owe_clear();
+    }
+    s_setup_wifi_out = s_setup_wifi_owed_now = false;
     // A set-up gadget whose setup again failed once it tried a network (its
     // old setup restored) leaves that one: Muse's keeper (Link's heartbeat
     // without the UI) joins the saved ones again, with their own proxies, as
@@ -4801,11 +4826,11 @@ static void wifi_trial_clock_start(const char *ssid) {
     s_trial_links_epoch = s_trial_epoch;
 }
 
-// A failed setup gave the trial it took over back (give_back_trial()): with
-// the joins and time it had used up, so it doesn't start over.
+// A failed setup gave the trial it took over back (give_back_trial(), the
+// clock's lock held): with the joins and time it had used up, so it doesn't
+// start over.
 static void wifi_trial_clock_give_back(const char *prior) {
     (void)wifi_known_trial_joins(s_trial_taken.joins);
-    trial_clock_take();
     wifi_trial_clock_reset();
     if (strcmp(s_trial_taken.trial_for, prior) == 0) {   // else not timed yet this boot
         memcpy(s_trial_for, s_trial_taken.trial_for, sizeof(s_trial_for));
@@ -4817,7 +4842,6 @@ static void wifi_trial_clock_give_back(const char *prior) {
         s_trial_links_epoch = s_trial_taken.links_epoch;
         s_trial_epoch = s_trial_taken.epoch;
     }
-    trial_clock_give();
 }
 
 // The network on trial's connections and time since the last count, as
@@ -4829,9 +4853,17 @@ static void wifi_trial_clock_give_back(const char *prior) {
 // operation gate. A trial this boot hasn't timed yet (a restart since it
 // began, or another name) is counted from the boot, or from when its network
 // last took over. A count that couldn't be stored is counted again next
-// time; one for a trial renamed meanwhile goes to none.
-static void wifi_trial_count(const char *trial) {
+// time; one for a trial renamed meanwhile goes to none. The trial's name is
+// read under the clock's lock, which a setup holds while it takes the trial
+// over and a failed one while it gives it back: the name and the clock are
+// always one trial's. False (and nothing counted) with no trial; trial gets
+// its network's name (cap WIFI_KNOWN_SSID_MAX + 1).
+static bool wifi_trial_count(char *trial, size_t cap) {
     trial_clock_take();
+    if (!wifi_known_trial_ssid(trial, cap)) {
+        trial_clock_give();
+        return false;
+    }
     if (strcmp(s_trial_for, trial) != 0) {
         wifi_trial_clock_reset();
         snprintf(s_trial_for, sizeof(s_trial_for), "%s", trial);
@@ -4851,11 +4883,12 @@ static void wifi_trial_count(const char *trial) {
         s_trial_links_epoch = epoch;
     }
     trial_clock_give();
+    return true;
 }
 
 static void wifi_trial_count_join(void) {
     char trial[WIFI_KNOWN_SSID_MAX + 1];
-    if (wifi_known_trial_ssid(trial, sizeof(trial))) wifi_trial_count(trial);
+    (void)wifi_trial_count(trial, sizeof(trial));
 }
 
 // A network a setup committed without hearing from Muse over it is kept once
@@ -4871,8 +4904,7 @@ static void wifi_trial_count_join(void) {
 // setup, a join or an update. From the heartbeat.
 static void wifi_trial_tick(void) {
     char trial[WIFI_KNOWN_SSID_MAX + 1];
-    if (!wifi_known_trial_ssid(trial, sizeof(trial))) return;
-    wifi_trial_count(trial);
+    if (!wifi_trial_count(trial, sizeof(trial))) return;
     if (s_trial_undecided) return;
     if (!operation_gate_try()) return;   // busy: next tick
     // Again under the gate: a setup or an edit may have changed it.
@@ -4892,7 +4924,12 @@ static void wifi_trial_tick(void) {
         operation_gate_give();
         return;
     }
-    if (strcmp(s_trial_for, trial) != 0) wifi_trial_count(trial);   // renamed meanwhile: its own clock
+    // Renamed meanwhile (a setup took it over between the count and the
+    // gate): its own clock, the name read again with it.
+    if (strcmp(s_trial_for, trial) != 0 && !wifi_trial_count(trial, sizeof(trial))) {
+        operation_gate_give();
+        return;
+    }
     char on[WIFI_KNOWN_SSID_MAX + 1] = "";
     bool on_trial_network = wifi_mgr_connected_ssid(on, sizeof(on)) && strcmp(on, trial) == 0;
     // When it joined (0: the link dropped since): a connection's own answer.

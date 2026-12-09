@@ -167,9 +167,13 @@ static bool g_set_up;             /* a set-up gadget set up again: its old setup
 static bool wifi_mgr_is_connected(void) { return g_connected; }
 static __attribute__((unused)) void wifi_mgr_disconnect(void) { ev("wifi_disconnect"); }
 static __attribute__((unused)) bool config_setup_complete(void) { return g_set_up; }
+/* app.c's: a setup's network out on trial (save_setup_wifi() to done:). */
+static __attribute__((unused)) bool s_setup_wifi_out, s_setup_wifi_owed_before, s_setup_wifi_owed_now;
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
     (void)g;
     char e[48];
+    /* A re-setup's failure owes its network's revert before its journal is rolled back (app.c). */
+    if (g_set_up && s_setup_wifi_out) { ev("owe"); s_setup_wifi_owed_now = true; }
     snprintf(e, sizeof(e), "fail:%s:%s", stage, status);
     ev(e);
     snprintf(e, sizeof(e), "reason:%s", reason);
@@ -255,6 +259,7 @@ static bool wifi_mgr_require_wpa3(void) { ev("require_wpa3"); return !g_require_
 static bool g_revert_owed, g_revert_fails;
 static bool s_trial_revert_due;   /* app.c's: a cut-short re-setup's revert boot couldn't owe */
 bool wifi_known_trial_revert_owed(void) { return g_revert_owed; }
+bool wifi_known_trial_owe_clear(void) { ev("owe_clear"); g_revert_owed = false; return true; }
 bool wifi_known_trial_revert(void) {
     ev("trial_revert");
     if (g_revert_fails) return false;
