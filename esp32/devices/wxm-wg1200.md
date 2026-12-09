@@ -33,12 +33,12 @@ and raises buzzer alerts with `wg1200.notify`. It installs with a
 non-destructive dual-boot into `ota_1`: the stock WeatherXM firmware and the
 station's identity stay on the unit. From Muse, the screen or a 10-second hold
 of the top button boots WeatherXM; over USB,
-`wg1200_dualboot.sh boot-weatherxm` and `boot-muse` switch either way.
+`tools/wg1200_dualboot.sh boot-weatherxm` and `boot-muse` switch either way.
 
 Retail WG1200 units boot only images signed with WeatherXM's key, so a build of
 this source does not boot on them. Use an unfused development unit, which boots
-the build's `muse-gadget.bin` (signed with the SDK's development key), or one
-fused with your own key (see [Signing and updates](#signing-and-updates)).
+the build's `muse-gadget.bin` (signed with the SDK's development key); see
+[Signing and updates](#signing-and-updates).
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/) (retail product)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
@@ -132,10 +132,13 @@ attached that could be the WG1200, pass its port or USB serial number
 - WeatherXM distributes its own signed firmware.
 - Unfused development units boot the build's `muse-gadget.bin`, which the build
   signs with the SDK's shared development key (`dev_signing_key.pem`). The app
-  checks its own signature at startup, so an unsigned image
-  (`muse-gadget-unsigned.bin`) stops there. On a unit fused with your own key,
+  requires a signature block on itself at startup, so an unsigned image
+  (`muse-gadget-unsigned.bin`) stops there.
+- On a unit fused with your own key,
   `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install` signs the
-  image before writing it.
+  image before writing it. The script reads the unit's partition table first,
+  so the unit's ROM download mode must still allow flash reads (Secure Download
+  Mode does not).
 - Muse's over-the-air update is off on this board: from `ota_1` the next
   update slot is `ota_0`.
 
@@ -280,8 +283,8 @@ QEMU.
   it).
 - Wall-powered over USB-C; there is no internal battery or fuel gauge, and the
   MicroSD slot (`PCA9535 IO1_3`/`IO1_4`) is unused.
-- Checked on a retail WG1200 v1.1 unit paired with an outdoor `WS1001` LoRa
-  sensor array:
+- Checked on a retail WG1200 v1.1 unit, running a WeatherXM-signed build of
+  this source, paired with an outdoor `WS1001` LoRa sensor array:
   - Cold boot and reboot in `ota_1`, 8 MB octal PSRAM, and both USB ports
     (`303a:1001` USB Serial/JTAG and `1a86:7523` CH340) answering `>status`.
   - Non-destructive switching from `ota_1` to `ota_0` via touchscreen, 10 s
