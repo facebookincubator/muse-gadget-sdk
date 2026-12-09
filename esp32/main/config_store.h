@@ -26,11 +26,11 @@
 // Persistent key/value config stored in NVS.
 // Setup keys: ssid, password, wifi_auth, wifi_channel, wifi_others, wifi_hidden,
 // wifi_proxy and a Wi-Fi trial's wifi_trial, wifi_trial_f, wifi_trial_o,
-// wifi_trial_r, wifi_trial_n (see wifi_known.h), access_token, refresh_token, vm_url, username, api_url,
-// api_url_v2, noise_host, setup_complete, and on gadgets setup_wifi
-// ("skipped" after token-only setup) and mg_proof_k (the token proof key,
-// hex). Device-level keys are
-// preserved by config_clear_pairing(), config_unpair() and config_clear_setup().
+// wifi_trial_r, wifi_trial_n (see wifi_known.h), access_token, refresh_token,
+// vm_url, username, api_url, api_url_v2, noise_host, setup_complete, and on
+// gadgets setup_wifi ("skipped" after token-only setup) and mg_proof_k (the
+// token proof key, hex). Device-level keys are preserved by
+// config_clear_pairing(), config_unpair() and config_clear_setup().
 // Device key: dev_key and dev_key_id (standard base64), bound_vm_id and
 // bound_vm_kind (the kind name the app sent; device_key.h), always written
 // and cleared as a set.

@@ -61,7 +61,7 @@ typedef struct { uint8_t bssid[6]; uint8_t reason; int8_t rssi; } wifi_event_sta
 static bssid_cache_entry_t s_bssid_cache[MAX_CACHED_SCANS];
 static int s_bssid_cache_count, s_bssid_lock;
 static int64_t s_now;
-static bool s_ap_here, s_password_ok, s_ap_hidden;
+static bool s_ap_here, s_password_ok;
 static uint8_t s_ap_channel;   /* 0: whatever channel is asked */
 static int s_remembered_hidden = -1;
 static wifi_known_auth_t s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
@@ -70,8 +70,13 @@ static wifi_known_auth_t s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
 static bool s_home_unknown, s_wpa3_only;
 static wifi_known_auth_t s_listed = WIFI_KNOWN_AUTH_UNKNOWN;
 static int s_named_any;   /* scans that named a network, on one channel or all */
+static bool s_required, s_lookalike;   /* held to WPA3; a visible lookalike of a hidden home */
 static bool wifi_mgr_connected_wpa3_only(void) { return s_wpa3_only; }
-static wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) { (void)ssid; return s_listed; }
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) { (void)ssid; return s_listed; }
+static bool wifi_mgr_require_wpa3(void) { s_required = true; return true; }
+static bool s_ap_hidden;
+/* The AP joined broadcasts its name unless it's the hidden one. */
+static bool wifi_mgr_joined_ap_broadcasts(void) { return !s_ap_hidden; }
 /* A second saved network, "office", hidden, and the boot scan's cache holding
  * only a neighbour's network. The names probed for on every channel, in order. */
 static bool s_two_nets, s_office_here, s_cached_neighbour;
@@ -162,7 +167,7 @@ static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char
     if (!s_ap_here) return 0;
     if (ch && s_ap_channel && ch != s_ap_channel) return 0;   /* the saved channel went stale */
     memset(out, 0, sizeof(*out));
-    if (s_ap_hidden && !ssid) {   /* a hidden AP answers only a probe for its name */
+    if (s_ap_hidden && !ssid && !s_lookalike) {   /* a hidden AP answers only a probe for its name */
         out->rssi = s_ap_rssi;
         return 1;
     }
@@ -330,11 +335,20 @@ int main(int argc, char **argv) {
                   where an AP of its name was heard taking WPA2 */
         s_wpa3_only = true;
         assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
-        assert(s_remembered_auth == WIFI_KNOWN_AUTH_SAE && s_remembered_hidden == 0);
+        assert(s_remembered_auth == WIFI_KNOWN_AUTH_SAE && s_remembered_hidden == 0 && s_required);
         s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+        s_required = false;
         s_listed = WIFI_KNOWN_AUTH_PSK;
         assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
-        assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN);
+        assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN && !s_required);
+        break;
+    case 22:   /* a hidden home whose visibility isn't known, a neighbour beaconing its name: the
+                  scan shows the name and the join takes the hidden AP, which broadcasts nothing,
+                  so its visibility stays unknown (asked for by name next time) */
+        s_home_unknown = true;
+        s_lookalike = true;
+        assert(run_boot(true, true, 0) == APP_WIFI_JOINED);
+        assert(s_remembered_hidden == -1);
         break;
     case 17: {   /* at the hidden office, home (joined last) away, 9 s left after the hint's
                     probe and the scan: the office is asked for by name before home */
@@ -449,6 +463,9 @@ class WifiRejoinShortcut(unittest.TestCase):
 
     def test_a_wpa3_join_saves_the_network_as_wpa3(self):
         self.run_case(21)
+
+    def test_a_lookalike_of_a_hidden_network_never_makes_it_visible(self):
+        self.run_case(22)
 
     def test_known_hidden_network_asked_for_before_the_last_one(self):
         self.run_case(17)

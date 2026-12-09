@@ -468,24 +468,75 @@ int main(int argc, char **argv) {
         add_ap("lab", 2, -60, WIFI_AUTH_WPA3_PSK, "lab-pass");
         add_ap("lab", 4, -45, WIFI_AUTH_OPEN, NULL);   // an open lookalike changes nothing
         CHECK(wifi_mgr_network_auth("lab") == WIFI_KNOWN_AUTH_SAE);
-        CHECK(wifi_mgr_scan_and_cache() == 1 && wifi_mgr_listed_network_auth("lab") == WIFI_KNOWN_AUTH_SAE);
+        CHECK(wifi_mgr_scan_and_cache() == 1 && wifi_mgr_heard_network_auth("lab") == WIFI_KNOWN_AUTH_SAE);
         int old = add_ap("lab", 3, -70, WIFI_AUTH_WPA2_PSK, "lab-pass");
-        CHECK(wifi_mgr_scan_and_merge_cache() == 1 && wifi_mgr_listed_network_auth("lab") == WIFI_KNOWN_AUTH_PSK);
+        CHECK(wifi_mgr_scan_and_merge_cache() == 1 && wifi_mgr_heard_network_auth("lab") == WIFI_KNOWN_AUTH_PSK);
         s_aps[old].present = false;   // missed by a later scan: still WPA2 or better
-        CHECK(wifi_mgr_scan_and_merge_cache() == 1 && wifi_mgr_listed_network_auth("lab") == WIFI_KNOWN_AUTH_PSK);
+        CHECK(wifi_mgr_scan_and_merge_cache() == 1 && wifi_mgr_heard_network_auth("lab") == WIFI_KNOWN_AUTH_PSK);
         s_nap = 0;
         add_ap("mixed", 5, -50, WIFI_AUTH_WPA2_WPA3_PSK, "pw-mixed");
         CHECK(wifi_mgr_network_auth("mixed") == WIFI_KNOWN_AUTH_PSK);
+        // A plain scan (a picker's) is heard too.
+        s_nap = 0;
+        add_ap("cafe", 6, -50, WIFI_AUTH_OWE, NULL);
+        CHECK(wifi_mgr_heard_network_auth("cafe") == WIFI_KNOWN_AUTH_UNKNOWN);
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1 && wifi_mgr_heard_network_auth("cafe") == WIFI_KNOWN_AUTH_OWE);
         // Whether the AP the connection in use joined speaks WPA3 alone.
         s_nap = 0;
         lab = add_ap("lab", 1, -50, WIFI_AUTH_WPA3_PSK, "lab-pass");
         CHECK(!wifi_mgr_connected_wpa3_only());
         CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_PSK) && on(lab) && wifi_mgr_connected_wpa3_only());
+        // Held to WPA3 from here: the configuration its reconnects use asks for
+        // WPA3 and protected management frames.
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_WPA2_PSK && !s_cfg.sta.pmf_cfg.required);
+        CHECK(wifi_mgr_require_wpa3());
+        CHECK(s_cfg.sta.threshold.authmode == WIFI_AUTH_WPA3_PSK && s_cfg.sta.pmf_cfg.required);
         wifi_mgr_disconnect();
         CHECK(!wifi_mgr_connected_wpa3_only());
         s_aps[lab].auth = WIFI_AUTH_WPA2_WPA3_PSK;
         CHECK(join_as("lab", "lab-pass", WIFI_KNOWN_AUTH_PSK) && on(lab) && !wifi_mgr_connected_wpa3_only());
         printf("PASS wpa3_only\n");
+    } else if (!strcmp(which, "link_stats")) {
+        // The connections to the network last joined, each that got an
+        // address, and the time connected to it, since another was joined.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        uint32_t links;
+        int64_t on_us;
+        CHECK(!wifi_mgr_link_stats("home", &links, &on_us) && links == 0 && on_us == 0);
+        CHECK(join("home", "longpassword") && on(home));
+        s_now_us += 5000000;
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 1 && on_us >= 5000000 && on_us < 6000000);
+        wifi_mgr_disconnect();
+        s_now_us += 60000000;   // off it a minute: not counted
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 1 && on_us >= 5000000 && on_us < 6000000);
+        CHECK(join("home", "longpassword") && on(home));
+        s_now_us += 2000000;
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 2 && on_us >= 7000000 && on_us < 9000000);
+        int cafe = add_ap("cafe", 2, -40, WIFI_AUTH_OPEN, NULL);
+        CHECK(join("cafe", "") && on(cafe));
+        CHECK(!wifi_mgr_link_stats("home", &links, &on_us) && links == 0 && on_us == 0);   // another since
+        CHECK(wifi_mgr_link_stats("cafe", &links, &on_us) && links == 1);
+        CHECK(join("home", "longpassword") && on(home));
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us) && links == 1);   // counted afresh
+        printf("PASS link_stats\n");
+    } else if (!strcmp(which, "broadcasts")) {
+        // Whether the AP joined broadcasts its name: as the last scan naming no
+        // network heard it; a probe naming the network is answered by a hidden
+        // one too.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        int hid = add_ap("hid", 2, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        s_aps[hid].hidden = true;
+        CHECK(join("home", "longpassword") && on(home) && !wifi_mgr_joined_ap_broadcasts());   // no scan yet
+        wifi_scan_entry_t seen[8];
+        CHECK(wifi_mgr_scan(seen, 8, 0, "home") == 1 && !wifi_mgr_joined_ap_broadcasts());   // named: says nothing
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1 && wifi_mgr_joined_ap_broadcasts());
+        CHECK(join("hid", "longpassword") && on(hid) && !wifi_mgr_joined_ap_broadcasts());
+        // A visible lookalike of the hidden one, by its name: the AP joined still doesn't.
+        int twin = add_ap("hid", 3, -80, WIFI_AUTH_OPEN, NULL);
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 2 && on(hid) && !wifi_mgr_joined_ap_broadcasts());
+        (void)twin;
+        printf("PASS broadcasts\n");
     } else if (!strcmp(which, "owe_shadow")) {
         // An OWE AP never hides an AP that asks for a password under the same
         // name, whichever is stronger or heard first, in a scan or across

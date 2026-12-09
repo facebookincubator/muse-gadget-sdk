@@ -62,10 +62,11 @@ static const char *TAG = "test";
 static bool g_heard_open, g_heard_owe;   /* what the scan list shows under the name */
 static bool g_heard_wpa3;                /* the scan list shows it speaking WPA3 alone */
 static wifi_known_auth_t g_was = WIFI_KNOWN_AUTH_UNKNOWN;   /* the kind it's saved as, if it is */
+static bool g_lookup_fails;   /* the saved networks can't be read to tell */
 static wifi_known_auth_t g_saved = (wifi_known_auth_t)-1;
 static char g_saved_pass[65];
 /* As wifi_mgr.c sums a network's access points up: a password over OWE over open. */
-static wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) {
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) {
     (void)ssid;
     return g_heard_wpa3 ? WIFI_KNOWN_AUTH_SAE : g_heard_owe ? WIFI_KNOWN_AUTH_OWE
            : g_heard_open ? WIFI_KNOWN_AUTH_OPEN : WIFI_KNOWN_AUTH_UNKNOWN;
@@ -74,7 +75,7 @@ static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *
     (void)ssid;
     *found = g_was != WIFI_KNOWN_AUTH_UNKNOWN;
     *auth = g_was;
-    return true;
+    return !g_lookup_fails;
 }
 static int g_saved_hidden;
 static bool wifi_known_remember(const char *ssid, const char *pass, wifi_known_auth_t auth, int hidden) {
@@ -90,6 +91,8 @@ static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
 static bool g_cached;   /* the cached scan shows the network by name */
 static bool wifi_mgr_cached_scan_has(const char *ssid) { (void)ssid; return g_cached; }
+static bool g_broadcasts;   /* the access point joined broadcasts its name */
+static bool wifi_mgr_joined_ap_broadcasts(void) { return g_broadcasts; }
 
 @HIDDEN_UNKNOWN@
 @FUNCTION@
@@ -131,14 +134,36 @@ int main(void) {
     g_trial_ends = 0;
     typed("secret", false, false);
     EXPECT(g_trial_ends == 1, "a typed network ends the trial");
-    // A setup's network: not hidden where the cached scan shows it by name;
-    // else whether it's hidden isn't known (asked for by name until a scan
-    // shows it), never saved hidden on that one miss.
+    // Its visibility: hidden as the person says; a saved network keeps what's
+    // known of it (a re-entry never makes a hidden or unknown one visible); a
+    // new one is not hidden where the scan list shows it, else unknown.
     g_cached = true;
-    EXPECT(remember_joined_wifi("net", "secret", WIFI_KNOWN_AUTH_PSK) && g_saved_hidden == 0, "seen: not hidden");
+    g_was = WIFI_KNOWN_AUTH_PSK;
+    typed("secret", false, false);
+    EXPECT(g_saved_hidden == -1, "saved, said not hidden: kept as it was");
+    g_was = WIFI_KNOWN_AUTH_UNKNOWN;
+    typed("secret", false, false);
+    EXPECT(g_saved_hidden == 0, "new, listed: not hidden");
     g_cached = false;
+    typed("secret", false, false);
+    EXPECT(g_saved_hidden == WIFI_KNOWN_HIDDEN_UNKNOWN, "new, not listed: unknown");
+    app_wifi_set_credentials("net", "secret", true);
+    EXPECT(g_saved_hidden == 1, "said hidden: hidden");
+    // Saved networks that can't be read can't say what it's saved as:
+    // nothing saved over it.
+    g_lookup_fails = true;
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "unreadable: not saved");
+    g_lookup_fails = false;
+    // A setup's network: not hidden where the access point joined broadcasts
+    // its name; else whether it's hidden isn't known (asked for by name until
+    // a scan shows it), never saved hidden on one miss, nor visible because
+    // another access point shows the name.
+    g_broadcasts = true;
+    EXPECT(remember_joined_wifi("net", "secret", WIFI_KNOWN_AUTH_PSK) && g_saved_hidden == 0, "broadcasts: not hidden");
+    g_broadcasts = false;
+    g_cached = true;
     EXPECT(remember_joined_wifi("net", "secret", WIFI_KNOWN_AUTH_PSK) && g_saved_hidden == WIFI_KNOWN_HIDDEN_UNKNOWN,
-           "not seen: unknown, not hidden");
+           "doesn't (a lookalike listed): unknown, not hidden");
     puts("PASS typed wifi kind");
     return 0;
 }

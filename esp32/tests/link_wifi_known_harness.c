@@ -858,11 +858,16 @@ static void test_lookup(void) {
     CHECK(looked_up("Lab", &found) == WIFI_KNOWN_AUTH_SAE && found, "Lab");
     CHECK(looked_up("Cafe", &found) == WIFI_KNOWN_AUTH_OPEN && found, "Cafe");
     CHECK(looked_up("Gone", &found) == WIFI_KNOWN_AUTH_UNKNOWN && !found, "Gone");
-    // The others unreadable: what's found is known, but not that a name is absent.
+    // The others unreadable: not that a name is absent, nor the first's kind
+    // for sure (fail closed).
     s_unreadable = "wifi_others";
     wifi_known_auth_t auth;
-    CHECK(wifi_known_lookup("Cafe", &found, &auth) && found && auth == WIFI_KNOWN_AUTH_OPEN, "the first, read");
     CHECK(!wifi_known_lookup("Gone", &found, &auth), "absence can't be told");
+    CHECK(!wifi_known_lookup("Cafe", &found, &auth), "the first, with the list half read");
+    // The first's kind unreadable: it can't say; one among the others can.
+    s_unreadable = "wifi_auth";
+    CHECK(!wifi_known_lookup("Cafe", &found, &auth), "the first's kind unread: can't tell");
+    CHECK(wifi_known_lookup("Lab", &found, &auth) && found && auth == WIFI_KNOWN_AUTH_SAE, "another: known");
     s_unreadable = NULL;
 }
 
@@ -1161,6 +1166,26 @@ static void test_hidden_unknown(void) {
     CHECK(load() == 3 && s_list.nets[0].hidden && !s_list.nets[0].hidden_unknown, "said hidden: hidden");
 }
 
+// A power cut while a hidden network becomes first never leaves it saved as
+// not hidden (it would never be asked for by name again): wherever it is, it
+// reads hidden, or as not known.
+static void test_power_cut_never_makes_a_hidden_network_visible(void) {
+    for (int cut = 0; cut < 16; cut++) {
+        fake_reset();
+        remember("Hid", "hid-pass", 1);
+        remember("Seen", "seen-pass", 0);   // first, saved not hidden ("0")
+        s_commit_budget = cut;
+        (void)wifi_known_remember("Hid", "hid-pass", WIFI_KNOWN_AUTH_PSK, -1);   // a join moves it first
+        s_commit_budget = -1;
+        load();
+        for (int i = 0; i < s_list.count; i++) {
+            if (strcmp(s_list.nets[i].ssid, "Hid")) continue;
+            CHECK(s_list.nets[i].hidden || s_list.nets[i].hidden_unknown,
+                  "cut after %d writes: the hidden network reads as not hidden", cut);
+        }
+    }
+}
+
 // A revert owed outlasts everything but its own doing, a person's edit or a
 // forget; joins of the network on trial add up until another takes its name.
 static void test_trial_owed_and_joins(void) {
@@ -1184,6 +1209,12 @@ static void test_trial_owed_and_joins(void) {
     CHECK(wifi_known_trial_revert() && !wifi_known_trial_revert_owed() && !trial_name(name)
           && !fake_get("wifi_trial_r") && !fake_get("wifi_trial_n"), "done: nothing owed");
     expect_order((const char *[]){"Lab", "Home"}, 2);
+    // A trial whose name can't be read now isn't over: not taken as reverted.
+    start_trial();
+    s_unreadable = "wifi_trial";
+    CHECK(!wifi_known_trial_revert(), "a trial whose name can't be read: not put back");
+    s_unreadable = NULL;
+    CHECK(trial_name(name), "still on trial");
     start_trial();
     CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_end() && !wifi_known_trial_revert_owed(),
           "an edit ends it");
@@ -1222,6 +1253,7 @@ int main(void) {
     test_put_back_needs_nothing_read();
     test_trial();
     test_hidden_unknown();
+    test_power_cut_never_makes_a_hidden_network_visible();
     test_trial_owed_and_joins();
     puts("wifi_known: ok");
     return 0;

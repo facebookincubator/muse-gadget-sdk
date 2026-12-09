@@ -87,10 +87,19 @@ bool wifi_mgr_connected_ssid(char *ssid, size_t cap);
 // When the connection in use got its address (esp_timer time); 0 when not
 // connected. A reconnect, to the same network or another, moves it.
 int64_t wifi_mgr_connected_at_us(void);
-// Connections that got an address since boot (each reconnect counts).
-uint32_t wifi_mgr_link_count(void);
+// The connections to ssid (each that got an address) and the time connected
+// to it in all, since the device last connected to another network; false
+// (and 0s) when the last network connected to is another.
+bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_us);
 // Whether the access point the connection in use joined speaks WPA3 alone.
 bool wifi_mgr_connected_wpa3_only(void);
+// Holds the connection in use to WPA3 with protected management frames, for
+// its reconnects too (a network just learned to be WPA3: wifi_mgr_connect()
+// sets it for joins of one saved so).
+bool wifi_mgr_require_wpa3(void);
+// Whether the access point the connection in use joined broadcasts its name:
+// heard by the last scan that named no network.
+bool wifi_mgr_joined_ap_broadcasts(void);
 
 // While wifi_mgr_connect() is joining a network, copies its name out and
 // returns true.
@@ -129,6 +138,7 @@ bool wifi_mgr_cached_scan_has(const char *ssid);
 // neither heard it. Scans: takes seconds.
 wifi_known_auth_t wifi_mgr_network_auth(const char *ssid);
 
-// The kind the cached scan list (the one the pickers show) gives ssid, with no
-// scan of its own: unknown if it isn't listed.
-wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid);
+// The kind the device's scans since boot (the pickers' and joins' own) heard
+// ssid as, summed up as wifi_mgr_network_auth() does and never lowered, with
+// no scan of its own: unknown if none heard it.
+wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid);

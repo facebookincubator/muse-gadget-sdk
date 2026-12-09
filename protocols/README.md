@@ -78,8 +78,9 @@ Gadgets add:
   An optional `auth` names the network's kind: `"open"`, `"owe"` (Enhanced
   Open), `"psk"` (WPA2-Personal or better) or `"sae"` (WPA3-Personal only:
   the device joins it with WPA3 and protected management frames, never a
-  WPA2 access point). The device saves it with the network. `"open"` and
-  `"owe"` take an empty `password`, `"psk"` and `"sae"` a nonempty one; a
+  WPA2 access point). The device saves it with the network (`"psk"` may be
+  raised to `"sae"` after a join, below). `"open"` and `"owe"` take an empty
+  `password`, `"psk"` and `"sae"` a nonempty one; a
   mismatch, or a name the firmware doesn't know, answers `wifi_failed`
   (`unsupported_security`). Absent or `null`, a `password` means a secured
   network, and an empty one joins only a network the device's own scan shows
@@ -92,10 +93,11 @@ Gadgets add:
   missing or unreadable saved password never makes a network open. In
   `wifi_scan_result`, `secure` says whether the network asks for a password
   (false for an OWE network). A password with no kind means `"sae"` where the
-  device saved the network so, or its scan list shows every access point
-  asking for a password speaking WPA3 alone, and a network joined at an
-  access point that speaks WPA3 alone is saved as `"sae"` unless one taking
-  WPA2 was heard under its name.
+  device saved the network so, or its scans heard every access point asking
+  for a password speaking WPA3 alone; and a `"psk"` network joined at an
+  access point that speaks WPA3 alone is `"sae"` from then on (saved so, and
+  its reconnects held to WPA3) unless a scan heard one taking WPA2 under its
+  name.
 
   A setup that fails puts the device's saved networks back as they were.
   Where the setup checks the VM before it commits (boards without the full

@@ -86,6 +86,7 @@ static void reset(void) {
     g_wpa3_only = false;
     g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
     g_revert_owed = false;
+    g_revert_fails = false;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -551,25 +552,36 @@ static int wpa3(void) {
         g_network_auth = WIFI_KNOWN_AUTH_UNKNOWN;   // not heard (yet)
         g_wpa3_only = true;
         provision_as("pw", sent[i], NULL, NULL);
-        EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_SAE, "a WPA3 join: WPA3");
+        EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_SAE && has("require_wpa3"),
+               "a WPA3 join: WPA3, and the connection held to it");
         reset();
         g_network_auth = WIFI_KNOWN_AUTH_UNKNOWN;
         g_wpa3_only = true;
         g_listed = WIFI_KNOWN_AUTH_PSK;
         provision_as("pw", sent[i], NULL, NULL);
-        EXPECT(g_saved_kind == WIFI_KNOWN_AUTH_PSK, "a WPA3 join where WPA2 was heard: WPA2 or better");
+        EXPECT(g_saved_kind == WIFI_KNOWN_AUTH_PSK && !has("require_wpa3"),
+               "a WPA3 join where WPA2 was heard: WPA2 or better");
     }
     return 0;
 }
 
 static int owed_revert(void) {
-    // A revert a cut-short re-setup owes is done first: what it puts back is
-    // what this setup starts from.
+    // A revert a cut-short re-setup owes is done first, before the saved
+    // networks say anything of this one: what it puts back is what this
+    // setup starts from.
     reset();
     g_revert_owed = true;
     provision("", NULL, NULL);
-    EXPECT(has("trial_revert") && find("trial_revert") < find("snapshot") && has("setup_complete"),
-           "the owed revert, then the setup");
+    EXPECT(has("trial_revert") && find("trial_revert") < find("lookup") && find("trial_revert") < find("snapshot")
+           && has("setup_complete"), "the owed revert, then the setup");
+    // One that can't be done is given up (its trial ended), never failing
+    // every setup after it.
+    reset();
+    g_revert_owed = true;
+    g_revert_fails = true;
+    provision("", NULL, NULL);
+    EXPECT(has("trial_revert") && find("trial_end") > find("trial_revert") && find("trial_end") < find("lookup")
+           && has("setup_complete"), "an owed revert that can't be done: given up, the setup goes on");
     // A setup's trial times its own network from 0, even under an older
     // trial's name.
     EXPECT(find("trial_clock") > find("trial_begin"), "the trial's clock starts over");

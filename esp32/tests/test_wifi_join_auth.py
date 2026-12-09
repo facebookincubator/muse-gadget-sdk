@@ -105,6 +105,12 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_a_network_heard_only_as_wpa3_is_wpa3(self) -> None:
         self.run_case("wpa3_only")
 
+    def test_connections_and_time_are_counted_per_network(self) -> None:
+        self.run_case("link_stats")
+
+    def test_whether_the_joined_access_point_broadcasts_its_name(self) -> None:
+        self.run_case("broadcasts")
+
     def test_an_owe_lookalike_never_hides_a_secured_access_point(self) -> None:
         self.run_case("owe_shadow")
 

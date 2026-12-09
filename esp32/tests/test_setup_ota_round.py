@@ -223,6 +223,7 @@ static wifi_known_auth_t g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
 static bool g_lookup_ok = true;
 bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid;
+    ev("lookup");
     *found = g_saved_auth != WIFI_KNOWN_AUTH_UNKNOWN;
     *auth = g_saved_auth;
     return g_lookup_ok;
@@ -234,18 +235,26 @@ static bool wifi_mgr_joins(wifi_known_auth_t auth) {
            || (auth == WIFI_KNOWN_AUTH_OWE && g_owe_joins);
 }
 static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; ev("network_auth"); return g_network_auth; }
-/* The access point the join took speaks WPA3 alone (wifi_mgr_connected_wpa3_only), and
- * the kind the scan list gives the network (wifi_mgr_listed_network_auth). */
+/* The access point the join took speaks WPA3 alone (wifi_mgr_connected_wpa3_only), the
+ * kind the device's scans heard the network as (wifi_mgr_heard_network_auth), and the
+ * connection held to WPA3 (wifi_mgr_require_wpa3). */
 static bool g_wpa3_only;
 static wifi_known_auth_t g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
 static bool wifi_mgr_connected_wpa3_only(void) { return g_wpa3_only; }
-static wifi_known_auth_t wifi_mgr_listed_network_auth(const char *ssid) { (void)ssid; return g_listed; }
-/* A revert a re-setup a power cut stopped owes (wifi_known_trial_revert_owed). */
-static bool g_revert_owed;
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) { (void)ssid; return g_listed; }
+static bool wifi_mgr_require_wpa3(void) { ev("require_wpa3"); return true; }
+/* A revert a re-setup a power cut stopped owes (wifi_known_trial_revert_owed), and
+ * whether it holds. */
+static bool g_revert_owed, g_revert_fails;
 bool wifi_known_trial_revert_owed(void) { return g_revert_owed; }
-bool wifi_known_trial_revert(void) { ev("trial_revert"); g_revert_owed = false; return true; }
-/* The heartbeat's clock for the network on trial (wifi_trial_tick()), started over. */
-static void wifi_trial_clock_reset(void) { ev("trial_clock"); }
+bool wifi_known_trial_revert(void) {
+    ev("trial_revert");
+    if (g_revert_fails) return false;
+    g_revert_owed = false;
+    return true;
+}
+/* The heartbeat's clock for the network on trial (wifi_trial_tick()), started. */
+static void wifi_trial_clock_start(const char *ssid) { (void)ssid; ev("trial_clock"); }
 bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
     (void)ssid; (void)p; ev("set:proxy"); return true;
 }
