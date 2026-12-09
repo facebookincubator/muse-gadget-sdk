@@ -20,12 +20,12 @@
  * height and stride in 16-bit header fields unchecked, so a large enough shape
  * gets an allocation far smaller than the shape. cmake/lvgl_draw_buf_fix.cmake
  * sizes it in 64 bits and refuses what the header can't hold, a stride shorter
- * than a row, and sizes past 2 GB; the simulator compiles the same fixed file
- * as the firmware.
+ * than a row, an odd RGB565A8 stride, and sizes past 2 GB; the simulator
+ * compiles the same fixed file as the firmware.
  *
  * First the buffers themselves: unpatched, LVGL hands back buffers whose
- * header was cut short, whose size wrapped or whose rows overrun their stride,
- * with or without sanitizers.
+ * header was cut short, whose size wrapped, whose rows overrun their stride or
+ * whose alpha plane is smaller than LVGL reads, with or without sanitizers.
  * Then the way the UI meets it: an object much larger than the screen inside a
  * scaled-down parent gets a transform layer as large as itself. Unpatched,
  * clearing that layer writes far past its buffer (AddressSanitizer stops it,
@@ -81,6 +81,9 @@ static void buffers(void)
     refused("a stride past the header's 16 bits", 16384, 4, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
     refused("an RGB565A8 size that wraps 32 bits", 21846, 65535, LV_COLOR_FORMAT_RGB565A8, LV_STRIDE_AUTO);
     refused("a stride shorter than a row", 100, 1, LV_COLOR_FORMAT_RGB565, 100);
+    /* RGB565A8's alpha rows are half the stride: LVGL sizes the alpha plane at 100 bytes a row,
+     * but its rounded-corner image draw reads row y at y * 201 / 2, past the buffer's end. */
+    refused("an odd RGB565A8 stride", 100, 50, LV_COLOR_FORMAT_RGB565A8, 201);
     /* Unpatched, allocated whole: past what a signed 32-bit offset into it reaches. */
     refused("a size past 2 GB", 16383, 65535, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
 
@@ -102,6 +105,9 @@ static void buffers(void)
         check(lv_draw_buf_reshape(buf, LV_COLOR_FORMAT_RGB565, 300, 300, 400) == NULL &&
               buf->header.w == 300 && buf->header.h == 300 && buf->header.stride == 600,
               "reshaping it to a stride shorter than a row is refused");
+        check(lv_draw_buf_reshape(buf, LV_COLOR_FORMAT_RGB565A8, 100, 50, 201) == NULL &&
+              buf->header.cf == LV_COLOR_FORMAT_RGB565 && buf->header.stride == 600,
+              "reshaping it to an odd RGB565A8 stride is refused");
         check(lv_draw_buf_reshape(buf, LV_COLOR_FORMAT_RGB565, 200, 100, LV_STRIDE_AUTO) == buf &&
               buf->header.w == 200 && buf->header.h == 100 && buf->header.stride == 400,
               "reshaping it smaller still works");
@@ -115,6 +121,16 @@ static void buffers(void)
     if (buf) {
         check(lv_draw_buf_adjust_stride(buf, 70000) == LV_RESULT_INVALID && buf->header.stride == 200,
               "a stride past the header's 16 bits is refused");
+        lv_draw_buf_destroy(buf);
+    }
+
+    /* And making an RGB565A8 stride odd, even when both planes would fit. */
+    buf = lv_draw_buf_create(100, 50, LV_COLOR_FORMAT_RGB565A8, LV_STRIDE_AUTO);
+    check(buf && lv_draw_buf_reshape(buf, LV_COLOR_FORMAT_RGB565A8, 100, 2, LV_STRIDE_AUTO) == buf,
+          "a 100x2 RGB565A8 buffer with room to spare");
+    if (buf) {
+        check(lv_draw_buf_adjust_stride(buf, 201) == LV_RESULT_INVALID && buf->header.stride == 200,
+              "an odd RGB565A8 stride is refused");
         lv_draw_buf_destroy(buf);
     }
 }

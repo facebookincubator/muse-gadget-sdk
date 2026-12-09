@@ -25,12 +25,14 @@
 # So the build compiles a copy of that file with the sizes in 64 bits:
 # lv_draw_buf_create_ex() (behind lv_draw_buf_create()), lv_draw_buf_reshape()
 # and lv_draw_buf_adjust_stride() refuse a shape whose width, height or stride
-# doesn't fit the header, whose stride is shorter than one row of its pixels,
-# or whose size passes 2 GB (more than any board has; below it neither an
-# allocator's alignment padding in a 32-bit size_t nor a signed 32-bit byte
-# offset into the buffer can wrap). Every draw buffer LVGL allocates goes
-# through lv_draw_buf_create_ex(). LVGL 9.6 skips a layer it can't allocate,
-# as it does when memory runs out, so a refused layer isn't drawn.
+# doesn't fit the header, whose stride is shorter than one row of its pixels
+# or, for RGB565A8, odd (LVGL lays out and reads its alpha plane in rows of
+# half the stride), or whose size passes 2 GB (more than any board has; below
+# it neither an allocator's alignment padding in a 32-bit size_t nor a signed
+# 32-bit byte offset into the buffer can wrap). Every draw buffer LVGL
+# allocates goes through lv_draw_buf_create_ex(). LVGL 9.6 skips a layer it
+# can't allocate, as it does when memory runs out, so a refused layer isn't
+# drawn.
 #
 # LVGL must be 9.6.0, each edit must match its file exactly once and the
 # result must have the sha256 below, or the build stops. On an LVGL version
@@ -41,7 +43,7 @@
 
 set(MUSE_LVGL_DRAW_BUF_FIX_VERSION "9.6.0")
 # sha256 of the fixed copy: 9.6.0's lv_draw_buf.c with the edits below.
-set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "3e5ab7a786cca011a33b28862d82d363927d33ae44d9863f840d6d8f080e0e81")
+set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "d2aa6530e13db8dd9de4d3d0b730a6be2705a79216bb72478cabc3cc523c8bbc")
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
 
 # Rewrites lv_draw_buf.c's text (code) into out_var. Pure CMake, so the host
@@ -77,7 +79,7 @@ static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, ui
 
     uint64_t size = _calculate_draw_buf_size(w, h, cf, stride);
     if(!draw_buf_shape_fits(w, h, cf, stride, size)) {
-        LV_LOG_WARN("Too large: %"LV_PRIu32"x%"LV_PRIu32", cf: %d, stride: %"LV_PRIu32, w, h, cf, stride);
+        LV_LOG_WARN("Bad shape: %"LV_PRIu32"x%"LV_PRIu32", cf: %d, stride: %"LV_PRIu32, w, h, cf, stride);
         return NULL;
     }
 
@@ -166,13 +168,15 @@ static uint64_t _calculate_draw_buf_size(uint32_t w, uint32_t h, lv_color_format
 
 /**
  * Whether a draw buffer of this shape can be described and allocated: the header's width, height
- * and stride are 16 bit, a row of pixels fits the stride, and under 2 GB neither the allocator's
+ * and stride are 16 bit, a row of pixels fits the stride, an RGB565A8 stride is even (its alpha
+ * plane is sized and read in rows of half the stride), and under 2 GB neither the allocator's
  * alignment padding in a 32 bit size_t nor a signed 32 bit byte offset into the buffer can wrap.
  */
 static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, uint32_t stride, uint64_t size)
 {
     uint64_t row = ((uint64_t)w * lv_color_format_get_bpp(cf) + 7) >> 3;
-    return w <= 0xFFFF && h <= 0xFFFF && stride <= 0xFFFF && stride >= row && size <= 0x7FFFFFFF;
+    bool planes = cf != LV_COLOR_FORMAT_RGB565A8 || stride % 2 == 0;
+    return w <= 0xFFFF && h <= 0xFFFF && stride <= 0xFFFF && stride >= row && planes && size <= 0x7FFFFFFF;
 }
 ]=])
     foreach(i 1 2 3 4 5 6)

@@ -3337,7 +3337,8 @@ For app authoring and the guide to send Muse, see
   unchecked, so a large enough shape (a transform layer for an object much
   larger than the screen) gets an allocation smaller than its header says.
   The build compiles a copy with the sizes in 64 bits that refuses shapes the
-  header can't hold, strides shorter than a row and sizes past 2 GB,
+  header can't hold, strides shorter than a row, odd RGB565A8 strides (its
+  alpha plane's rows are half the stride) and sizes past 2 GB,
   `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`,
   the simulator through its own CMakeLists); configure stops unless LVGL is
   9.6.0, each edit matches once and the result has the pinned sha256. **On an
