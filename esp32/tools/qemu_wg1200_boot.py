@@ -86,6 +86,7 @@ PARTITION_TABLE_OFFSET = 0xC000          # CONFIG_PARTITION_TABLE_OFFSET, device
 PARTITION_TABLE_SIZE = 0x1000
 APP_PARTITION = "ota_1"                  # where tools/wg1200_dualboot.sh installs Muse
 APP_OFFSET, APP_SIZE = 0x820000, 0x400000   # its place in partitions_wg1200_dualboot.csv
+MUSE_NVS_OFFSET, MUSE_NVS_SIZE = 0xF21000, 0x10000
 SECTOR = 0x1000
 
 EXIT_FAIL = 1
@@ -233,9 +234,13 @@ def compose_flash(bootloader: bytes, table: bytes, app: bytes, otadata: bytes | 
     if (slot.offset, slot.size) != (APP_OFFSET, APP_SIZE):
         raise BootError(f"partition table: {APP_PARTITION} is {slot.size:#x} bytes at {slot.offset:#x}, not the "
                         f"dual-boot table's {APP_SIZE:#x} bytes at {APP_OFFSET:#x}")
-    if not any(part.label == "muse_nvs" for part in parts):     # the stock table has otadata and ota_1 too
+    nvs = [part for part in parts if part.label == "muse_nvs"]
+    if not nvs:                     # the stock table has otadata and ota_1 too
         raise BootError("partition table has no `muse_nvs` partition: this is WeatherXM's stock table, "
                         "not the dual-boot one (partitions_wg1200_dualboot.csv)")
+    if (nvs[0].offset, nvs[0].size) != (MUSE_NVS_OFFSET, MUSE_NVS_SIZE):
+        raise BootError(f"partition table: muse_nvs is {nvs[0].size:#x} bytes at {nvs[0].offset:#x}, not the "
+                        f"dual-boot table's {MUSE_NVS_SIZE:#x} bytes at {MUSE_NVS_OFFSET:#x}")
     if otadata is None:
         otadata = make_otadata(1)
     if otadata_slot(otadata) != 1:
@@ -272,10 +277,8 @@ def make_efuse() -> bytes:
 # Each stage and the line that shows it, in boot order.
 STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("rom", "ROM loaded the second-stage bootloader", re.compile(r"boot: ESP-IDF \S+ 2nd stage bootloader")),
-    # The dual-boot table's own muse_nvs row (the stock table lacks it), after its
-    # ota_1 row (OTA1_ROW_RE).
-    ("bootloader", "bootloader read the dual-boot partition table",
-     re.compile(r"boot:\s+\d+ muse_nvs\s+WiFi data\s+01 02 00f21000 00010000")),
+    # The end of the table it printed, once that held both DUALBOOT_ROWS.
+    ("bootloader", "bootloader read the dual-boot partition table", re.compile(r"boot: End of partition table")),
     ("app-loaded", "bootloader loaded the app from ota_1",
      re.compile(r"boot: Loaded app from partition at offset 0x820000")),
     ("app-start", "the app's startup printed its description", re.compile(r"app_init: Project name:\s+muse-gadget")),
@@ -283,7 +286,12 @@ STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("muse-init", "Muse picked the WG1200 board", re.compile(r"board: WeatherXM WG1200")),
 ]
 STAGE_NAMES = [name for name, _, _ in STAGES]
-OTA1_ROW_RE = re.compile(r"boot:\s+\d+ ota_1\s+OTA app\s+00 11 00820000 00400000")
+# The dual-boot table's ota_1 and muse_nvs rows, in any order (the stock table
+# has no muse_nvs).
+DUALBOOT_ROWS = [
+    re.compile(r"boot:\s+\d+ ota_1\s+OTA app\s+00 11 00820000 00400000\s*$"),
+    re.compile(r"boot:\s+\d+ muse_nvs\s+WiFi data\s+01 02 00f21000 00010000\s*$"),
+]
 
 # A CPU exception or memory fault: never expected, at any stage.
 FAULT_RE = re.compile(r"Guru Meditation Error|Stack smashing protect failure|Stack canary watchpoint|"
@@ -326,7 +334,7 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
     lines = text.replace("\r", "").split("\n")
     booted = False
     hardware_missing = False
-    ota1_row = False
+    rows = [False] * len(DUALBOOT_ROWS)
     stopping = ""                   # board->init()'s ESP_ERROR_CHECK line, until its abort
     stopped = False
     for line in lines:
@@ -339,6 +347,8 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
             result.failure = f"CPU exception after `{result.last}`: {line.strip()}"
             return result
         if stopping:
+            if stopped:
+                continue            # the rest of the first boot: only a fault (above) still counts
             expression = CHECK_EXPRESSION_RE.match(line)
             if expression and expression.group(1) != "board->init()":
                 result.failure = (f"the firmware stopped after `{result.last}`, not at the PCA9535 probe: "
@@ -346,15 +356,16 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
                 return result
             if ABORT_CALLED_RE.search(line):
                 stopped = True      # the abort() that ESP_ERROR_CHECK calls
-                break
+                continue
             if ABORT_RE.search(line):
                 result.failure = f"the firmware stopped again after `{stopping}`: {line.strip()}"
                 return result
             continue
         if done and NO_HARDWARE_RE.search(line):
             hardware_missing = True
-        if OTA1_ROW_RE.search(line):
-            ota1_row = True
+        for i, row in enumerate(DUALBOOT_ROWS):
+            if row.search(line):
+                rows[i] = True
         if ABORT_RE.search(line):
             if not done:
                 result.failure = f"the firmware stopped after `{result.last}`: {line.strip()}"
@@ -368,7 +379,7 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
             result.note = f"a later stop is outside this check: {line.strip()}"
             break                   # past the stage asked for
         if not done and wanted[len(result.reached)][2].search(line):
-            if wanted[len(result.reached)][0] != "bootloader" or ota1_row:
+            if wanted[len(result.reached)][0] != "bootloader" or all(rows):
                 result.reached.append(wanted[len(result.reached)][0])
     if len(result.reached) < len(wanted):
         missing = wanted[len(result.reached)]
@@ -386,6 +397,7 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
 
 def log_decides(text: str, until: str) -> bool:
     """Whether a growing log already says how the boot ended."""
+    text = text[:text.rfind("\n") + 1]     # a line still being printed is not read yet
     result = check_boot_log(text, until)
     if result.failure and not result.failure.startswith("never reached"):
         return True                 # a panic: nothing more to wait for

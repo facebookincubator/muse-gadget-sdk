@@ -202,6 +202,7 @@ class OtadataTest(unittest.TestCase):
             head = struct.pack("<I20sII", seq, b"\xff" * 20, state, crc)
             return head + b"\xff" * (boot.SECTOR - len(head))
         self.assertEqual(boot.otadata_slot(entry(0, 2) + entry(2, 3)), 1)
+        self.assertEqual(boot.otadata_slot(entry(0, 2) + b"\xff" * boot.SECTOR), 1)
 
     def test_short_otadata_is_refused(self) -> None:
         with self.assertRaisesRegex(boot.BootError, "shorter than its two"):
@@ -298,6 +299,14 @@ class ComposeFlashTest(unittest.TestCase):
             with self.assertRaisesRegex(boot.BootError, "ota_1 is 0x3f0000 bytes at 0x820000"):
                 boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
 
+    def test_refuses_a_table_whose_muse_nvs_is_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "moved.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text().replace(
+                "muse_nvs,data,nvs,0xf21000,64K,", "muse_nvs,data,nvs,0xf31000,64K,"))
+            with self.assertRaisesRegex(boot.BootError, "muse_nvs is 0x10000 bytes at 0xf31000"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
     def test_refuses_a_table_without_ota_1(self) -> None:
         other = b"".join(struct.pack("<2sBBII16sI", b"\xaa\x50", t, s, o, z, n, 0) for t, s, o, z, n in (
             (0x01, 0x02, 0x9000, 0x6000, b"nvs"), (0x01, 0x00, 0xF000, 0x2000, b"otadata"),
@@ -380,6 +389,11 @@ class BootLogTest(unittest.TestCase):
         cut = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2]
         self.assertFalse(boot.check_boot_log(log_of(cut)).ok)
         self.assertFalse(boot.log_decides(log_of(cut), "muse-init"))
+        # A line still arriving is not read: "board->in" is not another expression.
+        self.assertFalse(boot.log_decides(log_of(cut) + "expression: board->in", "muse-init"))
+        # The expected stop, then a corrupted backtrace: a fault still fails.
+        corrupt = FULL[:-2] + ["Backtrace: 0x40388dad:0x3fceb150 |<-CORRUPTED", "Rebooting..."]
+        self.assertFalse(boot.check_boot_log(log_of(corrupt)).ok)
         # A second stop between the check and its abort().
         twice = cut + ["assert failed: muse_ui_start muse_ui.c:812 (x)"] + NO_HARDWARE[2:]
         self.assertFalse(boot.check_boot_log(log_of(twice)).ok)
@@ -415,6 +429,10 @@ class BootLogTest(unittest.TestCase):
         # muse_nvs is there, but ota_1 is not the 4 MB slot at 0x820000.
         moved = [line.replace("00820000 00400000", "00820000 003f0000") for line in FULL]
         self.assertFalse(boot.check_boot_log(log_of(moved), "bootloader").ok)
+        # The bootloader prints the rows in the table's order, whatever it is.
+        at = FULL.index(BOOTLOADER_LOG[5])
+        swapped = FULL[:at] + [FULL[at + 1], FULL[at]] + FULL[at + 2:]
+        self.assertTrue(boot.check_boot_log(log_of(swapped)).ok)
 
     def test_stages_out_of_order_do_not_count(self) -> None:
         result = boot.check_boot_log(log_of(ROM + APP_MAIN + MUSE_INIT + BOOTLOADER_LOG))
