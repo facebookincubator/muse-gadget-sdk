@@ -1233,10 +1233,22 @@ class PicturesKeptTest(unittest.TestCase):
         first = (sps(15, 15, sps_id=0) + sps(2, 2, sps_id=1) + pps(pps_id=0, sps_id=0) + pps(pps_id=1, sps_id=1)
                  + idr(225))
         lines = self.run_units(first, idr(4, pps_id=1, idr_pic_id=1), non_idr(4, pps_id=1))
-        self.assertEqual([may for may, _ in lines], [1, 1, 0])
+        self.assertEqual([may for may, _ in lines], [1, 1, 1])
         # The first keyframe's picture locked the stream's size (VIDEO.md, Damage doesn't stick), and the lock
         # holds at activation too: the other set, stored before the lock, is refused, and the slice after it.
+        # The failed activation leaves no sets active, so that slice may activate some (may_realloc).
         self.assertEqual([rc for _, rc in lines], [1, -1, -1])
+
+    def test_a_slice_after_a_failed_activation(self):
+        # An IDR slice naming a set of another size stored before the lock
+        # fails to activate it, which leaves the decoder with no sets active:
+        # its next slice, IDR or not, activates the stream's own set again
+        # (h264bsdActivateParamSets' first activation) and so may reallocate
+        # its pictures.
+        first = (sps(15, 15, sps_id=0) + sps(2, 2, sps_id=1) + pps(pps_id=0, sps_id=0) + pps(pps_id=1, sps_id=1)
+                 + idr(225))
+        lines = self.run_units(first, idr(4, pps_id=1, idr_pic_id=1), non_idr(225))
+        self.assertEqual([may for may, _ in lines], [1, 1, 1])
 
     def test_parameter_sets_from_an_earlier_access_unit(self):
         # The second set comes in an access unit of its own, a picture of the
@@ -1259,7 +1271,7 @@ class PicturesKeptTest(unittest.TestCase):
         bare = idr(4, pps_id=1, idr_pic_id=1)[4:]
         self.assertEqual(bare[0], 0x65)
         lines = self.run_units(first, bare, non_idr(4, pps_id=1)[4:])
-        self.assertEqual(lines, [(1, 1), (1, -1), (0, -1)])
+        self.assertEqual(lines, [(1, 1), (1, -1), (1, -1)])
         # A unit that starts with another kind still counts the parameter
         # sets behind start codes in it, as before.
         self.assertEqual(self.run_units(b"\x61" + sps(2, 2, sps_id=1))[0][0], 1)
