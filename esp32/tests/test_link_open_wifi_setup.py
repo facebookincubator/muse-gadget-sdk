@@ -615,6 +615,12 @@ static int owed_revert(void) {
     // A setup's trial times its own network from 0, even under an older
     // trial's name.
     EXPECT(has("trial_clock") && find("trial_clock") < find("set:ssid"), "the trial's clock starts over");
+    // Taken over, the trial begun and its clock started under the clock's
+    // lock, the clock once the trial is its network's: the heartbeat's count
+    // never runs in between.
+    EXPECT(find("clock_lock") < find("clock_take_over") && find("clock_take_over") < find("trial_begin")
+           && find("trial_begin") < find("trial_clock") && find("trial_clock") < find("clock_unlock"),
+           "the take-over, the begin and the clock under the clock's lock");
     return 0;
 }
 

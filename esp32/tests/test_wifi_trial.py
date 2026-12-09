@@ -103,8 +103,10 @@ static uint32_t g_epochs;
 static int g_joins;                /* joins of the network on trial, as stored */
 static bool g_owed;                /* a revert owed (a re-setup cut short) */
 int wifi_known_trial_joins(int added) { return g_joins += added; }
+static bool g_count_fails;         /* the stored count can't be read or written */
 int wifi_known_trial_count_joins(const char *ssid, int added) {
     if (!g_trial[0] || strcmp(ssid, g_trial)) return -1;   /* another trial's, or none */
+    if (g_count_fails) return WIFI_KNOWN_TRIAL_UNSTORED;
     return g_joins += added;
 }
 /* FreeRTOS: one task, nothing waits. */
@@ -112,7 +114,8 @@ typedef int *SemaphoreHandle_t;
 #define portMAX_DELAY 0
 static int xSemaphoreTake(SemaphoreHandle_t m, int wait) { (void)m; (void)wait; return 1; }
 static int xSemaphoreGive(SemaphoreHandle_t m) { (void)m; return 1; }
-bool wifi_known_trial_owe_revert(void) { ev("owe"); g_owed = true; return true; }
+static bool g_owe_fails;           /* the owed marker can't be written */
+bool wifi_known_trial_owe_revert(void) { ev("owe"); if (g_owe_fails) return false; g_owed = true; return true; }
 bool wifi_known_trial_revert_owed(void) { return g_owed && g_trial[0]; }
 
 bool wifi_known_trial_ssid(char *ssid, size_t cap) {
@@ -211,6 +214,8 @@ static void reset(void) {
     atomic_store(&s_link_wifi_left, false);
     g_joins = 0;
     g_owed = false;
+    g_owe_fails = false;
+    g_count_fails = false;
     g_on_after_revert = NULL;
     s_trial_revert_due = false;
 }
@@ -477,7 +482,8 @@ int main(void) {
     g_now_us = 300 * SEC;                      // the setup, on the same connection
     snprintf(g_trial, sizeof(g_trial), "%s", name);
     g_joins = 0;                               // a new trial's joins start at 0 (wifi_known)
-    wifi_trial_clock_start(name, 0);
+    wifi_trial_clock_take_over(0);
+    wifi_trial_clock_start(name);
     g_now_us = 330 * SEC;
     tick();                                    // 30 s of its own
     EXPECT(!has("revert") && g_joins == 0, "the same network again: timed from its setup");
@@ -491,8 +497,9 @@ int main(void) {
         char name[33];
         snprintf(name, sizeof(name), "%s", g_trial);
         int joins = g_joins;
-        wifi_trial_clock_start("Other", joins);   // the setup (wifi_known renamed it: joins 0)
-        g_joins = 0;
+        wifi_trial_clock_take_over(joins);     // the setup
+        g_joins = 0;                           // (wifi_known renamed it: joins 0)
+        wifi_trial_clock_start("Other");
         snprintf(g_trial, sizeof(g_trial), "Other");
         join_net("Other", 202, 0);             // it joins Other, then fails
         snprintf(g_trial, sizeof(g_trial), "%s", name);
@@ -610,7 +617,8 @@ int main(void) {
         char name[33];
         snprintf(name, sizeof(name), "%s", g_trial);
         g_joins = 0;
-        wifi_trial_clock_start(name, 0);       // the setup, off Wi-Fi now
+        wifi_trial_clock_take_over(0);         // the setup, off Wi-Fi now
+        wifi_trial_clock_start(name);
     }
     g_now_us = 210 * SEC;
     tick();
@@ -648,6 +656,63 @@ int main(void) {
     g_now_us = 162 * SEC;
     tick();
     EXPECT(has("revert") && !g_trial[0] && !s_trial_revert_due, "tried again: reverted, no longer due");
+
+    // A revert that doesn't hold, its owed marker not stored either: owed
+    // this boot all the same, so Muse answering doesn't keep the network,
+    // and the network gone from the saved ones doesn't end the trial.
+    reset();
+    g_revert_ok = false;
+    g_owe_fails = true;
+    g_now_us = g_joined_us + 120 * SEC;
+    tick();
+    EXPECT(has("revert") && g_trial[0] && s_trial_revert_due, "revert and marker failed: due");
+    g_n = 0;
+    answer(231);
+    g_now_us = 232 * SEC;
+    tick();
+    EXPECT(!has("keep") && g_trial[0], "due: an answer doesn't keep it");
+    g_n = 0;
+    g_saved = false;
+    g_now_us = 233 * SEC;
+    tick();
+    EXPECT(!has("keep") && g_trial[0], "due: gone from the saved ones, not ended");
+    // A join of the network on trial counted at once, as a join of a saved
+    // network returns (join_saved_network()), before any tick: a restart
+    // during what follows (the boot's VM fetch) doesn't lose it.
+    reset();
+    wifi_trial_count_join();
+    EXPECT(g_joins == 1 && g_n == 0, "a join counted at once, nothing decided");
+    rejoin(110, 0);
+    wifi_trial_count_join();
+    EXPECT(g_joins == 2, "the next one too");
+    g_trial[0] = '\0';
+    wifi_trial_count_join();
+    EXPECT(g_joins == 2, "no trial: nothing");
+    // A join whose count couldn't be stored is counted the next time.
+    reset();
+    g_count_fails = true;
+    tick();
+    EXPECT(g_joins == 0, "not stored");
+    g_count_fails = false;
+    g_now_us = 106 * SEC;
+    tick();
+    EXPECT(g_joins == 1, "stored the next time");
+    // A setup taking an earlier trial over: the heartbeat's count of the old
+    // trial while it does (before the rename) leaves the new one timed from
+    // its setup, not charged with time on its network from before.
+    reset();
+    tick();                                    // the earlier trial, timed
+    join_net("Home", 110, 0);                  // the network the setup is for, joined at 110 s
+    g_now_us = 400 * SEC;                      // the setup, 290 s on Home later
+    wifi_trial_clock_take_over(g_joins);
+    tick();                                    // the heartbeat, before the rename
+    snprintf(g_trial, sizeof(g_trial), "Home");
+    g_joins = 0;
+    wifi_trial_clock_start("Home");
+    g_n = 0;
+    g_now_us = 410 * SEC;
+    tick();
+    EXPECT(!has("revert"), "the new trial: 10 s of its own, not 300 s");
 
     puts("PASS wifi trial");
     return 0;
@@ -759,11 +824,23 @@ int main(void) {
     EXPECT(!recover_cut_resetup(&rolled_back) && rolled_back, "neither: not restored");
     EXPECT(g_recovers == 0 && g_journal == CONFIG_JOURNAL_OPEN, "neither: the journal stays open");
     EXPECT(s_trial_revert_due && g_running, "neither: due this boot");
-    // A journal that can't be read: nothing of the Wi-Fi decided (no revert,
-    // none owed), and Muse won't keep the network this boot either.
+    // A marker this boot couldn't write, whatever a read of it says (one from
+    // before, or one it can't read): not settled, the journal stays open.
+    again();
+    g_revert_ok = false;
+    g_owed = true;
+    g_owe_fails = true;
+    g_journal = CONFIG_JOURNAL_OPEN;
+    EXPECT(!recover_cut_resetup(&rolled_back) && g_recovers == 0 && s_trial_revert_due,
+           "a marker not written this boot: the journal stays open");
+    // A journal that can't be read: left alone (no recovery that, reading it
+    // a moment later, could close it before its Wi-Fi was owed), and nothing
+    // of the Wi-Fi decided (no revert, none owed), nor will Muse keep the
+    // network this boot.
     again();
     g_journal = CONFIG_JOURNAL_UNKNOWN;
     EXPECT(!recover_cut_resetup(&rolled_back) && rolled_back, "unknown: counts as open, nothing restored");
+    EXPECT(g_recovers == 0, "unknown: the journal left alone");
     EXPECT(g_reverts == 0 && !g_owed && g_running && s_trial_undecided, "unknown: nothing of the Wi-Fi decided");
     puts("PASS cut resetup");
     return 0;

@@ -1201,6 +1201,11 @@ static void test_trial_owed_and_joins(void) {
     CHECK(wifi_known_trial_count_joins("Cafe", 2) == 5 && wifi_known_trial_joins(0) == 5, "its own joins counted");
     CHECK(wifi_known_trial_count_joins("Lab", 4) == -1 && wifi_known_trial_joins(0) == 5, "another network's: none");
     CHECK(wifi_known_trial_count_joins("Cafe", 0) == 5, "none added: the count");
+    // A count that can't be read is never written over (from 0): not stored.
+    s_unreadable = "wifi_trial_n";
+    CHECK(wifi_known_trial_count_joins("Cafe", 1) == WIFI_KNOWN_TRIAL_UNSTORED, "unreadable count: not stored");
+    s_unreadable = NULL;
+    CHECK(wifi_known_trial_joins(0) == 5, "unreadable count: kept as it was");
     CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_revert_owed(), "owed");
     CHECK(wifi_known_trial_rename("Cafe2") && wifi_known_trial_revert_owed() && wifi_known_trial_joins(0) == 0,
           "another name: still owed, joins start over");

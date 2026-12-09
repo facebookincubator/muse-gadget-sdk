@@ -75,6 +75,8 @@ static bool wifi_mgr_connected_wpa3_only(void) { return s_wpa3_only; }
 static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password) { (void)ssid; (void)with_password; return s_listed; }
 static bool wifi_mgr_require_wpa3(void) { s_required = !s_require_fails; return !s_require_fails; }
 static bool s_ap_hidden;
+static int s_trial_counts;   /* joins handed to the trial's count (wifi_trial_count_join()) */
+static void wifi_trial_count_join(void) { s_trial_counts++; }
 /* The AP joined broadcasts its name unless it's the hidden one. */
 static bool wifi_mgr_joined_ap_broadcasts(void) { return !s_ap_hidden; }
 /* A second saved network, "office", hidden, and the boot scan's cache holding
@@ -407,8 +409,10 @@ int main(int argc, char **argv) {
         s_bssid_cache_count = 0;
         s_ap_hidden = false;
         s_remembered_hidden = -1;
+        s_trial_counts = 0;
         assert(join_saved_networks(20000, JOIN_FIRST, false, joined) == APP_WIFI_JOINED);
         assert(s_remembered_hidden == 0);
+        assert(s_trial_counts == 1);   /* counted at once, before anything goes over it */
         s_ap_hidden = true;
         s_remembered_hidden = -1;
         assert(join_saved_networks(20000, JOIN_FIRST, false, joined) == APP_WIFI_JOINED);

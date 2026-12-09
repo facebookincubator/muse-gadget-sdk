@@ -72,6 +72,7 @@ typedef struct {
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
     unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
+    bool https;       // over HTTPS: its status is an answer from the API (vm_api_on_answer())
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -190,6 +191,13 @@ unsigned vm_api_parse_retry_after(const char *s) {
 
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
+    // As the status comes in, over the connection that brought it (one that
+    // drops before the body, or a link taking over, changes nothing of that).
+    if (evt->event_id == HTTP_EVENT_ON_STATUS_CODE && r && r->https) {
+        void (*hook)(void) = s_answer_hook;
+        if (hook) hook();
+        return ESP_OK;
+    }
     if (evt->event_id == HTTP_EVENT_REDIRECT && r) {
         r->redirected = true;
         return ESP_OK;
@@ -254,6 +262,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
     *resp = (resp_buf_t){0};
     *status_out = 0;
+    resp->https = strncasecmp(url, "https://", 8) == 0;   // a redirect followed stays within the origin
 
     esp_http_client_config_t cfg = {
         .url = url,
@@ -320,8 +329,6 @@ static int http_json(const char *url, esp_http_client_method_t method,
         // does), whatever the answer says.
         if (*status_out >= 100 && strncasecmp(url, "https://", 8) == 0) {
             atomic_store(&s_last_answer_us, esp_timer_get_time());
-            void (*hook)(void) = s_answer_hook;
-            if (hook) hook();
         }
         if (!resp->redirected) break;
         // A 3xx whose body didn't all arrive is still a redirect: not followed;

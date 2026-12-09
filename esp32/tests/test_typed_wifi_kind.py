@@ -95,7 +95,7 @@ static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
 static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
 static bool g_cached;   /* the cached scan shows the network by name */
-static bool wifi_mgr_cached_scan_has(const char *ssid) { (void)ssid; return g_cached; }
+static __attribute__((unused)) bool wifi_mgr_cached_scan_has(const char *ssid) { (void)ssid; return g_cached; }
 static bool g_broadcasts;   /* the access point joined broadcasts its name */
 static bool wifi_mgr_joined_ap_broadcasts(void) { return g_broadcasts; }
 
@@ -144,14 +144,15 @@ int main(void) {
     EXPECT(g_trial_ends == 1, "a typed network ends the trial");
     // Its visibility: hidden as the person says; a saved network keeps what's
     // known of it (a re-entry never makes a hidden or unknown one visible); a
-    // new one is not hidden where the scan list shows it, else unknown.
+    // new one's is unknown until its join's own access point broadcasts the
+    // name, even where the scan list shows the name (a lookalike's).
     g_cached = true;
     g_was = WIFI_KNOWN_AUTH_PSK;
     typed("secret", false, false);
     EXPECT(g_saved_hidden == -1, "saved, said not hidden: kept as it was");
     g_was = WIFI_KNOWN_AUTH_UNKNOWN;
     typed("secret", false, false);
-    EXPECT(g_saved_hidden == 0, "new, listed: not hidden");
+    EXPECT(g_saved_hidden == WIFI_KNOWN_HIDDEN_UNKNOWN, "new, listed: unknown");
     g_cached = false;
     typed("secret", false, false);
     EXPECT(g_saved_hidden == WIFI_KNOWN_HIDDEN_UNKNOWN, "new, not listed: unknown");

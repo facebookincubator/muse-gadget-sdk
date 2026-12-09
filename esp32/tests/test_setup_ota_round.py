@@ -268,9 +268,10 @@ int wifi_known_trial_joins(int added) { return g_trial_joins += added; }
 /* The heartbeat's clock for the network on trial (wifi_trial_tick()), started
  * (with what the trial it took over had used up), and given back with it. */
 static int g_clock_joins = -1;
-static void wifi_trial_clock_start(const char *ssid, int prior_joins) {
-    (void)ssid; g_clock_joins = prior_joins; ev("trial_clock");
-}
+static void trial_clock_take(void) { ev("clock_lock"); }
+static void trial_clock_give(void) { ev("clock_unlock"); }
+static void wifi_trial_clock_take_over(int prior_joins) { g_clock_joins = prior_joins; ev("clock_take_over"); }
+static void wifi_trial_clock_start(const char *ssid) { (void)ssid; ev("trial_clock"); }
 static void wifi_trial_clock_give_back(const char *prior) {
     char e[48];
     snprintf(e, sizeof(e), "clock_back:%s", prior);
