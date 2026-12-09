@@ -738,6 +738,22 @@ static void timeout_status_outlives_the_keys(void) {
     free(status);
     assert(link_pairing_reset_session(confirmed));
 
+    // Expiry seen first by a display frame (link_pairing_confirmation_armed(), asked on every frame): sealed then
+    // too, and handed to the timeout's send.
+    prompt = armed_prompt();
+    confirmed = link_pairing_confirm_active_session(link_pairing_confirm_seq());
+    memcpy(tx, s_tx_key, sizeof(tx));
+    strcpy(session_id, s_session_id_b64);
+    next = s_tx_counter;
+    test_now += PAIRING_TIMEOUT_US + 1;
+    assert(!link_pairing_confirmation_armed() && s_state == PAIRING_IDLE && s_timeout_record);
+    timeout_record = 0;
+    status = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, confirmed, &timeout_record);
+    assert(status && link_pairing_record_session_is_current(timeout_record));
+    phone_opens(status, tx, session_id, next, timeout);
+    free(status);
+    assert(link_pairing_reset_session(confirmed));
+
     // A failed Wi-Fi join keeps the session for a retry (app.c extends the provisioning deadline); no retry in
     // time ends it the same way.
     prompt = armed_prompt();
@@ -791,6 +807,18 @@ static void timeout_status_outlives_the_keys(void) {
     next = s_tx_counter;
     test_now += PAIRING_CONFIRM_TIMEOUT_US + 1;
     assert(!link_pairing_confirm_active_session(link_pairing_confirm_seq()) && s_state == PAIRING_IDLE);
+    status = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, prompt, NULL);
+    assert(status);
+    phone_opens(status, tx, session_id, next, timeout);
+    free(status);
+    assert(link_pairing_reset_session(prompt));
+    // The same when the light's frame looks first.
+    prompt = armed_prompt();
+    memcpy(tx, s_tx_key, sizeof(tx));
+    strcpy(session_id, s_session_id_b64);
+    next = s_tx_counter;
+    test_now += PAIRING_CONFIRM_TIMEOUT_US + 1;
+    assert(!link_pairing_confirmation_armed() && s_state == PAIRING_IDLE && s_timeout_record);
     status = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, prompt, NULL);
     assert(status);
     phone_opens(status, tx, session_id, next, timeout);
