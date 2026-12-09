@@ -35,10 +35,10 @@ station's identity stay on the unit. From Muse, the screen or a 10-second hold
 of the top button boots WeatherXM; over USB,
 `wg1200_dualboot.sh boot-weatherxm` and `boot-muse` switch either way.
 
-Retail WG1200 units boot only images signed with WeatherXM's key: an unsigned
-or self-signed build of this source does not boot on them. Use an unfused
-development unit, or one fused with your own key (see
-[Signing and updates](#signing-and-updates)).
+Retail WG1200 units boot only images signed with WeatherXM's key, so a build of
+this source does not boot on them. Use an unfused development unit, which boots
+the build's `muse-gadget.bin` (signed with the SDK's development key), or one
+fused with your own key (see [Signing and updates](#signing-and-updates)).
 
 - [WeatherXM Weather Stations](https://weatherxm.com/stations/) (retail product)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
@@ -127,11 +127,15 @@ attached that could be the WG1200, pass its port or USB serial number
 
 - Retail WG1200 units enforce RSA-3072 Secure Boot V2 (eFuse) and boot only
   app images signed with WeatherXM's production key, which is not published.
-  An unsigned or self-signed build of this source does not boot on them.
+  A build of this source, signed with any other key or unsigned, does not boot
+  on them.
 - WeatherXM distributes its own signed firmware.
-- Unfused development units boot an unsigned build. On a unit fused with your
-  own key, `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install`
-  signs the image before writing it.
+- Unfused development units boot the build's `muse-gadget.bin`, which the build
+  signs with the SDK's shared development key (`dev_signing_key.pem`). The app
+  checks its own signature at startup, so an unsigned image
+  (`muse-gadget-unsigned.bin`) stops there. On a unit fused with your own key,
+  `WXM_SIGNING_KEY=/path/to/key.pem tools/wg1200_dualboot.sh install` signs the
+  image before writing it.
 - Muse's over-the-air update is off on this board: from `ota_1` the next
   update slot is `ota_0`.
 
@@ -172,9 +176,10 @@ USB serial after flashing (`>sdk_token=mgst_…`):
 tools/muse/board.sh build wg1200
 ```
 
-> **Secure Boot V2 note:** Unfused development boards boot the unsigned
-> `build-muse-wxm-wg1200/muse-gadget.bin` directly. Retail units boot only
-> WeatherXM-signed images (see [Signing and updates](#signing-and-updates)).
+> **Secure Boot V2 note:** Unfused development boards boot
+> `build-muse-wxm-wg1200/muse-gadget.bin`, which the build signs with the
+> development key. Retail units boot only WeatherXM-signed images (see
+> [Signing and updates](#signing-and-updates)).
 
 ### 3. Install into `ota_1` and set SDK token
 
