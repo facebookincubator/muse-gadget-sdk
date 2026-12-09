@@ -412,9 +412,10 @@ LVGL on a PC:
   It's the same object to `ui_*` calls (`GADGET_LV_HANDLE(obj)` and
   `GADGET_LV_OBJ(handle)` convert).
 - `lv_screen_active()` is the app's screen, which stays where the gadget put
-  it: it can't be moved, resized, hidden, deleted, faded, made see-through or
-  transformed (setting it opaque is fine), and keeps taking its touches;
-  whatever the app changes on it goes back when the app stops. A part's size
+  it: it can't be moved, resized, hidden, deleted, faded, made see-through,
+  rounded or transformed, by its own style or a shared one (setting it opaque
+  is fine), and keeps taking its touches; whatever else the app changes on it
+  goes back when the app stops. A part's size
   (`LV_PART_INDICATOR` and the like) is pixels, not `LV_PCT`.
   Its size is
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
@@ -743,7 +744,7 @@ As C defines, for an app:
 
 /* ---- Values ---- */
 
-/* The app's screen: the parent of top-level objects. It can't be deleted. */
+/* The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events. */
 #define UI_ROOT 1
 /* A width or height that fits the object's content. */
 #define SIZE_CONTENT 0x2FFFFFFF

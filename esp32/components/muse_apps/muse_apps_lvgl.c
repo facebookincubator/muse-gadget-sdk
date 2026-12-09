@@ -52,6 +52,8 @@
 #include "muse_apps_lvgl_priv.h"
 #include "muse_apps_priv.h"
 #include "muse_apps_ui_priv.h"
+#include "src/core/lv_obj_private.h"   /* the root's style list */
+#include "src/core/lv_obj_style_private.h"
 #include "wasm_export.h"
 
 static const char *TAG = "muse.apps.lvgl";
@@ -506,7 +508,7 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
     if (adds && text && lv_obj_has_class(o, &lv_textarea_class)) {
         c.n = muse_apps_text_takes(o, text, &c.chars, false);   /* what LVGL takes of it (0: none) */
     } else if (f->fn == (void *)lv_textarea_set_text && text) {
-        c.n = muse_apps_text_takes(o, text, &c.chars, true) + 1;
+        muse_apps_text_area_set(o, text, &c);
     }
     if (f->flags & LF_CELL) {
         c.cell = true;
@@ -553,6 +555,41 @@ static bool root_look_kept(const muse_lvgl_fn_t *f, const muse_lvgl_shape_t *sh,
     return (!strncmp(n, "translate_", 10) || !strncmp(n, "transform_", 10)) && v == 0;
 }
 
+/* After a call that names the app's screen or a shared style: anything on
+ * the screen's main part that doesn't keep it as the gadget shows it
+ * (muse_apps_root_keeps), a shared style given to it, set, copied or merged
+ * into, or a property of its own, comes off it again, before it's drawn.
+ * false: something did. */
+static bool root_kept(lv_obj_t *root)
+{
+    bool kept = true;
+    for (uint32_t i = root->style_cnt; i-- > 0;) {   /* removing one leaves those before it */
+        const lv_obj_style_t *st = &root->styles[i];
+        if (st->is_theme || st->is_trans || lv_obj_style_get_selector_part(st->selector) != LV_PART_MAIN ||
+            muse_apps_root_style_keeps(st->style, st->is_local)) {
+            continue;
+        }
+        kept = false;
+        if (!st->is_local) {
+            lv_obj_remove_style(root, (lv_style_t *)st->style, st->selector);
+            continue;
+        }
+        for (int p = 1; p < LV_STYLE_NUM_BUILT_IN_PROPS; p++) {   /* its own: the property back as the gadget's */
+            lv_style_value_t v;
+            if (lv_style_get_prop(st->style, (lv_style_prop_t)p, &v) == LV_STYLE_RES_FOUND &&
+                !muse_apps_root_keeps((lv_style_prop_t)p, v, true)) {
+                if (p == LV_STYLE_BG_OPA) {   /* opaque, as the gadget made it (LVGL's default is clear) */
+                    lv_obj_set_local_style_prop(root, LV_STYLE_BG_OPA, (lv_style_value_t){.num = LV_OPA_COVER},
+                                                st->selector);
+                } else {   /* LVGL's default keeps it */
+                    lv_obj_remove_local_style_prop(root, (lv_style_prop_t)p, st->selector);
+                }
+            }
+        }
+    }
+    return kept;
+}
+
 /* What the import does, once the lock is held: converts and checks the
  * arguments, calls, converts the result. */
 static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_lvgl_fn_t *f, uint64_t *raw)
@@ -576,6 +613,7 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     void *out[MUSE_LVGL_MAX_ARGS] = {0};
     lv_obj_t *root = muse_apps_ui_root();
     const char *text = NULL;
+    bool names_root = false;   /* the app's screen, or a shared style it may have */
     for (unsigned i = 0; i < sh->n; i++) {
         uint32_t v = (uint32_t)raw[base + i];
         switch (sh->kind[i]) {
@@ -596,6 +634,7 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
                 fail(inst, f, v ? "0x%x isn't a live object" : "an object can't be NULL here", (unsigned)v);
                 return;
             }
+            names_root |= a[i].p && a[i].p == root;
             /* The object moved is the first (lv_obj_align_to may align to the
              * root), or either swapped, or what an arc places at its angle. */
             if ((f->flags & LF_NOT_ROOT) && a[i].p && a[i].p == root &&
@@ -624,6 +663,7 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
                 fail(inst, f, "0x%x isn't a style lv_style_init set up", (unsigned)v);
                 return;
             }
+            names_root |= a[i].p != NULL;
             break;
         }
         case LK_TIMER:
@@ -807,6 +847,10 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     muse_apps_text_end(&held);
     if (o) {
         muse_apps_lvgl_ranges(o);
+    }
+    if (names_root && root && !root_kept(root)) {
+        fail(inst, f, "the app's screen stays where the gadget put it, opaque and untransformed");
+        return;
     }
 
     for (unsigned i = 0; i < sh->n; i++) {

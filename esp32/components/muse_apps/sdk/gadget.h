@@ -61,7 +61,7 @@
 
 /* ---- Values ---- */
 
-/* The app's screen: the parent of top-level objects. It can't be deleted. */
+/* The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events. */
 #define UI_ROOT 1
 /* A width or height that fits the object's content. */
 #define SIZE_CONTENT 0x2FFFFFFF

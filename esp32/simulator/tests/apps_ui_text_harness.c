@@ -244,6 +244,22 @@ int main(void)
     s_budget = SIZE_MAX;
     assert(gadget_ui_delete(NULL, pm) == 0 && s_charged == base);
 
+    /* A dropdown's own options (LVGL's, static) hold nothing: replacing them frees no room, and its text
+     * keeps its own. */
+    int32_t sd = make(GADGET_W_DROPDOWN);
+    lv_obj_t *sdo = muse_apps_ui_obj(sd);
+    char lvgl_options[64];
+    snprintf(lvgl_options, sizeof(lvgl_options), "%s", lv_dropdown_get_options(sdo));
+    assert(gadget_ui_set_text(NULL, sd, GADGET_P_TEXT, "a caption longer than LVGL's options") == 0);
+    size_t with_sd = s_charged;
+    s_budget = s_charged;
+    assert(gadget_ui_set_text(NULL, sd, GADGET_P_OPTIONS, "A") == GADGET_ERR_NO_MEMORY);
+    assert(s_charged == with_sd && !strcmp(lv_dropdown_get_options(sdo), lvgl_options));
+    assert(!strcmp(lv_dropdown_get_text(sdo), "a caption longer than LVGL's options"));
+    s_budget = SIZE_MAX;
+    assert(gadget_ui_set_text(NULL, sd, GADGET_P_OPTIONS, "A") == 0 && s_charged == with_sd + 2);
+    assert(gadget_ui_delete(NULL, sd) == 0 && s_charged == base);
+
     /* An open dropdown whose options change closes, to open again sized for the new ones; one set to
      * the same options stays open. */
     int32_t od = make(GADGET_W_DROPDOWN);
@@ -263,7 +279,6 @@ int main(void)
     size_t before = s_charged;
     lv_textarea_add_text(fto, "B");   /* as the keyboard types */
     assert(!strcmp(lv_textarea_get_text(fto), "") && s_charged == before);
-    s_budget = s_charged;
     s_budget = SIZE_MAX;
     int32_t ec = make(GADGET_W_CHECKBOX), ep = make(GADGET_W_TEXTAREA);
     assert(gadget_ui_set_text(NULL, ec, GADGET_P_TEXT, "") == 0);
@@ -272,6 +287,8 @@ int main(void)
     s_budget = s_charged;
     assert(gadget_ui_set_text(NULL, ec, GADGET_P_TEXT, "") == 0);
     assert(gadget_ui_set_text(NULL, ep, GADGET_P_TEXT, "AB") == 0);   /* LVGL keeps both, shows one */
+    assert(gadget_ui_set_text(NULL, ep, GADGET_P_TEXT, "ABC") == GADGET_ERR_NO_MEMORY);   /* it keeps all three */
+    assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ep)), "AB"));
     s_budget = SIZE_MAX;
     assert(gadget_ui_delete(NULL, ft) == 0 && gadget_ui_delete(NULL, ec) == 0);
     assert(gadget_ui_delete(NULL, ep) == 0 && s_charged == base);
@@ -566,11 +583,35 @@ int main(void)
     assert(gadget_ui_set(NULL, r0, GADGET_P_INFINITE, 1) == GADGET_ERR_ARG);
     assert(gadget_ui_delete(NULL, r0) == 0 && s_charged == base);
 
-    /* When an app stops, its screen goes back to how the gadget gave it, for the launcher that shows
-     * on it: whatever the app did to its look, flags and state, and its animations. */
-    assert(gadget_ui_set(NULL, GADGET_UI_ROOT, GADGET_P_CLICKABLE, 0) == GADGET_ERR_UNSUPPORTED);
-    assert(gadget_ui_set(NULL, GADGET_UI_ROOT, GADGET_P_EVENT_BUBBLE, 1) == GADGET_ERR_UNSUPPORTED);
-    assert(gadget_ui_set(NULL, GADGET_UI_ROOT, GADGET_P_OPA, 0) == 0);
+    /* While the app runs its screen stays opaque, square, unmoved and untransformed, taking its touches,
+     * so the gadget's screen under it stays hidden: what would change that is refused, set on it (in any
+     * state), in a shared style given to it or one it has, or animated, and it stays as it was. Setting it
+     * as it is, or styling its parts, is fine. */
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_CLICKABLE, 0) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_EVENT_BUBBLE, 1) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_OPA, 0) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_RADIUS, 10) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_style(NULL, ROOT, GADGET_STATE_PRESSED, GADGET_P_TRANSLATE_X, 10) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_animate(NULL, ROOT, GADGET_P_TRANSFORM_SCALE, 50, 100, 0) == GADGET_ERR_UNSUPPORTED);
+    int32_t clear = gadget_ui_style_create(NULL), outlined = gadget_ui_style_create(NULL);
+    assert(clear > 0 && outlined > 0);
+    assert(gadget_ui_style_set(NULL, clear, GADGET_P_BG_OPA, 0) == 0);   /* not the screen's: fine */
+    assert(gadget_ui_style_add(NULL, ROOT, clear, 0) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_style_add(NULL, ROOT, clear, GADGET_PART_SCROLLBAR) == 0);
+    assert(gadget_ui_style_set(NULL, outlined, GADGET_P_OUTLINE_WIDTH, 2) == 0);
+    assert(gadget_ui_style_add(NULL, ROOT, outlined, 0) == 0);
+    assert(gadget_ui_style_set(NULL, outlined, GADGET_P_OPA, 128) == GADGET_ERR_UNSUPPORTED);
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_BG_OPA, GADGET_OPA_COVER) == 0);
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_TRANSLATE_X, 0) == 0 && gadget_ui_set(NULL, ROOT, GADGET_P_RADIUS, 0) == 0);
+    lv_obj_add_state(s_root, LV_STATE_PRESSED);
+    assert(lv_obj_get_style_opa(s_root, 0) == LV_OPA_COVER && lv_obj_get_style_bg_opa(s_root, 0) == LV_OPA_COVER);
+    assert(lv_obj_get_style_translate_x(s_root, 0) == 0 && lv_obj_get_style_radius(s_root, 0) == 0);
+    assert(lv_obj_get_style_transform_scale_x(s_root, 0) == LV_SCALE_NONE);
+    lv_obj_remove_state(s_root, LV_STATE_PRESSED);
+
+    /* When an app stops, its screen goes back to how the gadget gave it before anything else shows:
+     * whatever the app did to its look, flags and state, and its animations. */
+    assert(gadget_ui_set(NULL, ROOT, GADGET_P_BG_COLOR, 0xFF0000) == 0);
     lv_obj_set_style_translate_x(s_root, 40, 0);
     lv_obj_set_style_bg_color(s_root, lv_color_hex(0xFF0000), 0);
     lv_obj_remove_flag(s_root, LV_OBJ_FLAG_CLICKABLE);

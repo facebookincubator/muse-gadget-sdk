@@ -603,6 +603,23 @@ static void style_put(lv_obj_t *o, lv_style_t *st, lv_style_selector_t sel, lv_s
     }
 }
 
+/* Whether the root keeps the look the gadget shows (muse_apps_root_keeps)
+ * with prop at v set on o for sel, or in st. */
+static bool root_takes(lv_obj_t *o, const lv_style_t *st, lv_style_selector_t sel, lv_style_prop_t prop,
+                       lv_style_value_t v)
+{
+    lv_obj_t *root = s_ui ? s_ui->slots[0].obj : NULL;
+    bool on_root = false;
+    if (o) {
+        on_root = o == root && lv_obj_style_get_selector_part(sel) == LV_PART_MAIN;
+    }
+    for (uint32_t i = 0; !o && root && !on_root && i < root->style_cnt; i++) {   /* a shared style it has */
+        on_root = root->styles[i].style == st && !root->styles[i].is_local &&
+                  lv_obj_style_get_selector_part(root->styles[i].selector) == LV_PART_MAIN;
+    }
+    return !on_root || muse_apps_root_keeps(prop, v, false);
+}
+
 /* A style property on an object (o, for sel) or in a shared style (st). */
 static int32_t style_set(lv_obj_t *o, lv_style_t *st, lv_style_selector_t sel, int32_t prop, int32_t v)
 {
@@ -623,6 +640,9 @@ static int32_t style_set(lv_obj_t *o, lv_style_t *st, lv_style_selector_t sel, i
     int32_t err = style_value(m->kind, v, &val);
     if (err) {
         return err;
+    }
+    if (!root_takes(o, st, sel, m->prop, val)) {   /* see-through, rounded, moved or transformed */
+        return GADGET_ERR_UNSUPPORTED;
     }
     style_put(o, st, sel, m->prop, val);
     if (m->kind == K_SCALE) {
@@ -1475,10 +1495,11 @@ static int32_t text_set(slot_t *s, int32_t prop, const char *text)
     bool none = !*text && (prop == GADGET_P_PLACEHOLDER || prop == GADGET_P_ACCEPTED_CHARS ||
                            (prop == GADGET_P_TEXT && t == GADGET_W_DROPDOWN));
     size_t n = none ? 0 : len + 1, chars = muse_apps_text_chars(text);
+    muse_apps_text_call_t call = {.n = n, .chars = chars, .replaced = old};
     if (prop == GADGET_P_TEXT && t == GADGET_W_TEXTAREA) {
-        n = muse_apps_text_takes(o, text, &chars, true) + 1;   /* within its max length and accepted characters */
+        muse_apps_text_area_set(o, text, &call);   /* within its max length and accepted characters */
     }
-    if (!text_begin(&op, s, (muse_apps_text_call_t){.n = n, .chars = chars, .replaced = old})) {
+    if (!text_begin(&op, s, call)) {
         muse_apps_free(copy);
         return GADGET_ERR_NO_MEMORY;
     }
@@ -2821,6 +2842,9 @@ int32_t gadget_ui_style_add(wasm_exec_env_t env, int32_t obj, int32_t style, int
     if (!muse_apps_ui_style_room(s->obj, false, sel)) {
         return GADGET_ERR_LIMIT;
     }
+    if (is_root(s) && lv_obj_style_get_selector_part(sel) == LV_PART_MAIN && !muse_apps_root_style_keeps(st, false)) {
+        return GADGET_ERR_UNSUPPORTED;
+    }
     lv_obj_add_style(s->obj, st, sel);
     return 0;
 }
@@ -2847,6 +2871,12 @@ int32_t gadget_ui_animate(wasm_exec_env_t env, int32_t obj, int32_t prop, int32_
     int32_t err = get_prop(s, prop, &from);
     if (err) {
         return err;
+    }
+    const style_map_t *m = style_entry(prop);
+    lv_style_value_t val;
+    if (is_root(s) && m && m->kind != K_PADS && !style_value(m->kind, to, &val) &&
+        !root_takes(s->obj, NULL, LV_PART_MAIN, m->prop, val)) {
+        return GADGET_ERR_UNSUPPORTED;   /* as ui_set */
     }
     if (type == PT_coord && (coord_special(from) || coord_special(to))) {
         return GADGET_ERR_ARG;   /* between pixels only */
@@ -3189,8 +3219,9 @@ int32_t gadget_ui_navigation(wasm_exec_env_t env, int32_t on)
 /* ---- The app starts and stops (the app task) -------------------------------------------------------- */
 
 /* The root as the gadget gave it: its own style properties, flags and
- * state. When the app stops the root goes back to it, so the launcher, which
- * shows on the same root, isn't left hidden, moved or deaf to touches. */
+ * state. When the app stops the root goes back to it before the view closes
+ * or opens again (each makes a fresh root): nothing the app did to it shows
+ * after the app, whatever is on the screen next. */
 static void root_keep(ui_t *ui, lv_obj_t *root)
 {
     for (uint32_t i = 0; i < root->style_cnt; i++) {

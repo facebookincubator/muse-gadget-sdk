@@ -195,25 +195,56 @@ static size_t bullets_held(lv_obj_t *o)
     return LV_MAX(bullets, str_held(shown));
 }
 
+/* Whether s is text o has statically: the text LVGL's widgets start with
+ * (apps can't set static text), which holds nothing. */
+static bool is_static(lv_obj_t *o, const char *s)
+{
+    if (lv_obj_has_class(o, &lv_checkbox_class)) {
+        const lv_checkbox_t *c = (const lv_checkbox_t *)o;
+        return s == c->txt && c->static_txt;
+    }
+    if (lv_obj_has_class(o, &lv_dropdown_class)) {
+        const lv_dropdown_t *d = (const lv_dropdown_t *)o;
+        return (s == d->options && d->static_options) || (s == d->text && d->static_text);
+    }
+    if (lv_obj_has_class(o, &lv_textarea_class)) {
+        const lv_textarea_t *ta = (const lv_textarea_t *)o;
+        return s == ta->accepted_chars && ta->static_accepted_chars;
+    }
+    if (lv_obj_has_class(o, &lv_roller_class)) {
+        const lv_label_t *l = (const lv_label_t *)lv_obj_get_child(o, 0);
+        return l && s == l->text && l->static_txt;
+    }
+    return false;
+}
+
+/* What o holds for its text s. */
+static size_t held_for(lv_obj_t *o, const char *s)
+{
+    return s && !is_static(o, s) ? strlen(s) + 1 : 0;
+}
+
 /* Whether s is text LVGL keeps for o (an empty one too): not a getter's
  * stand-in for none, nor static. */
 static bool keeps(lv_obj_t *o, const char *s)
 {
+    if (is_static(o, s)) {
+        return false;
+    }
     if (lv_obj_has_class(o, &lv_checkbox_class)) {
-        const lv_checkbox_t *c = (const lv_checkbox_t *)o;
-        return s == c->txt && !c->static_txt;
+        return s == ((const lv_checkbox_t *)o)->txt;
     }
     if (lv_obj_has_class(o, &lv_dropdown_class)) {
         const lv_dropdown_t *d = (const lv_dropdown_t *)o;
-        return (s == d->options && !d->static_options) || (s == d->text && !d->static_text);
+        return s == d->options || s == d->text;
     }
     if (lv_obj_has_class(o, &lv_textarea_class)) {
         const lv_textarea_t *ta = (const lv_textarea_t *)o;
-        return s == ta->placeholder_txt || s == ta->pwd_tmp || (s == ta->accepted_chars && !ta->static_accepted_chars);
+        return s == ta->placeholder_txt || s == ta->pwd_tmp || s == ta->accepted_chars;
     }
     if (lv_obj_has_class(o, &lv_roller_class)) {
         const lv_label_t *l = (const lv_label_t *)lv_obj_get_child(o, 0);
-        return l && s == l->text && !l->static_txt;
+        return l && s == l->text;
     }
     return false;
 }
@@ -275,6 +306,13 @@ size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, bool re
     return took;
 }
 
+void muse_apps_text_area_set(lv_obj_t *o, const char *text, muse_apps_text_call_t *c)
+{
+    size_t n = muse_apps_text_takes(o, text, &c->chars, true);
+    /* In password mode LVGL keeps a copy of all of it as well (lv_textarea_set_text's pwd_tmp). */
+    c->n = (((const lv_textarea_t *)o)->pwd_mode ? strlen(text) : n) + 1;
+}
+
 /* What LVGL holds for the object's text now, the way it will hold it: a
  * password's bullets before LVGL hides the last character typed. Text LVGL's
  * widgets start with is static (apps can't set static text): it holds
@@ -285,13 +323,11 @@ static size_t text_held(lv_obj_t *o)
         return str_held(((const lv_label_t *)o)->text);
     }
     if (lv_obj_has_class(o, &lv_checkbox_class)) {
-        const lv_checkbox_t *c = (const lv_checkbox_t *)o;
-        return c->static_txt ? 0 : str_held(c->txt);
+        return held_for(o, ((const lv_checkbox_t *)o)->txt);
     }
     if (lv_obj_has_class(o, &lv_textarea_class)) {
         const lv_textarea_t *ta = (const lv_textarea_t *)o;
-        size_t n = str_held(ta->placeholder_txt) + str_held(ta->pwd_bullet) +
-                   (ta->static_accepted_chars ? 0 : str_held(ta->accepted_chars));
+        size_t n = str_held(ta->placeholder_txt) + str_held(ta->pwd_bullet) + held_for(o, ta->accepted_chars);
         if (!ta->pwd_mode) {
             return n + str_held(lv_label_get_text(ta->label));
         }
@@ -299,7 +335,7 @@ static size_t text_held(lv_obj_t *o)
     }
     if (lv_obj_has_class(o, &lv_dropdown_class)) {
         const lv_dropdown_t *d = (const lv_dropdown_t *)o;
-        return (d->static_options ? 0 : str_held(d->options)) + (d->static_text ? 0 : str_held(d->text));
+        return held_for(o, d->options) + held_for(o, d->text);
     }
     if (lv_obj_has_class(o, &lv_roller_class)) {
         lv_obj_t *label = lv_obj_get_child(o, 0);   /* its options, repeated when infinite */
@@ -448,14 +484,14 @@ static bool begin(muse_apps_text_t *t, lv_obj_t *o, uint32_t *held, const muse_a
     }
     /* What it holds now (a person may have typed into a text area since, or
      * deleted), less what the setter replaces: a label's own text as it is
-     * once fitted, a password with its bullets. An empty text may be a
-     * getter's stand-in for none, so it frees nothing. */
+     * once fitted, a password with its bullets, nothing for static text. An
+     * empty text may be a getter's stand-in for none, so it frees nothing. */
     t->was = *held;
     const char *r = c->replaced;
     lv_obj_t *label = label_of(o);
     bool own = r && label && r == ((const lv_label_t *)label)->text;
     bool password = r && lv_obj_has_class(o, &lv_textarea_class) && r == ((const lv_textarea_t *)o)->pwd_tmp;
-    size_t gone = r && (*r || keeps(o, r)) && !own ? strlen(r) + 1 : 0;
+    size_t gone = r && (*r || keeps(o, r)) && !own ? held_for(o, r) : 0;
     fit(o, *held);
     gone += own ? str_held(((const lv_label_t *)label)->text) : password ? bullets_held(o) : 0;
     if (c->bullet && !c->converts) {

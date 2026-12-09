@@ -570,7 +570,7 @@ Sets a style property for one part and state: ui_style(slider, PART_INDICATOR, P
 
 - `selector`: A PART_ plus STATE_ bits.
 - `prop`: A style property.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiii)i`
 
 #### `ui_style_create`
@@ -593,7 +593,7 @@ int32_t ui_style_set(int32_t style, int32_t prop, int32_t value);
 Sets a property in a shared style. Objects using it update.
 
 - `prop`: A style property.
-- Errors: `ERR_HANDLE`, `ERR_ARG`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iii)i`
 
 #### `ui_style_add`
@@ -605,7 +605,7 @@ int32_t ui_style_add(int32_t obj, int32_t style, int32_t selector);
 Gives an object a shared style. With the selectors ui_style has set on it, 32 per object (limits.styles_per_object). Properties set on the object itself still win.
 
 - `selector`: A PART_ plus STATE_ bits.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iii)i`
 
 ### Animation
@@ -622,7 +622,7 @@ Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for
 
 - `prop`: A property that isn't text.
 - `easing`: An EASE_ plus ANIM_ flags.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiiii)i`
 
 #### `ui_animate_stop`

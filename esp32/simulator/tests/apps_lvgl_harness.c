@@ -903,6 +903,43 @@ int main(void)
     expect_ok();
     call("lv_obj_set_style_border_width", 3, ROOT, 2, 0);   /* its look otherwise is the app's */
     expect_ok();
+    /* Nor through a shared style, or a property not refused before: what would make it see-through, round,
+     * move or transform it comes off it again before it's drawn, whether the style is given to it (for
+     * any state) or set once it has it; a style that keeps it, or styles its parts, stays. */
+    lv_obj_t *root_o = muse_apps_ui_root();
+    call("lv_style_init", 1, 30000);
+    call("lv_style_set_opa", 2, 30000, LV_OPA_50);
+    call("lv_obj_add_style", 3, ROOT, 30000, 0);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_opa(root_o, 0) == LV_OPA_COVER);
+    call("lv_obj_add_style", 3, ROOT, 30000, LV_PART_SCROLLBAR);   /* its scrollbar */
+    expect_ok();
+    call("lv_style_init", 1, 30100);
+    call("lv_style_set_outline_width", 2, 30100, 3);
+    call("lv_obj_add_style", 3, ROOT, 30100, 0);
+    expect_ok();
+    assert(lv_obj_get_style_outline_width(root_o, 0) == 3);
+    call("lv_style_set_translate_x", 2, 30100, 40);   /* once it has it */
+    expect_trap("stays where the gadget put it");
+    lv_obj_update_layout(root_o);
+    assert(lv_obj_get_style_translate_x(root_o, 0) == 0 && lv_obj_get_x(root_o) == 0);
+    call("lv_style_init", 1, 30200);
+    call("lv_style_set_bg_opa", 2, 30200, LV_OPA_TRANSP);
+    call("lv_obj_add_style", 3, ROOT, 30200, LV_STATE_PRESSED);   /* when it's pressed */
+    expect_trap("stays where the gadget put it");
+    lv_obj_add_state(root_o, LV_STATE_PRESSED);
+    assert(lv_obj_get_style_bg_opa(root_o, 0) != LV_OPA_TRANSP);
+    lv_obj_remove_state(root_o, LV_STATE_PRESSED);
+    call("lv_obj_set_style_blend_mode", 3, ROOT, LV_BLEND_MODE_ADDITIVE, 0);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_blend_mode(root_o, 0) == LV_BLEND_MODE_NORMAL);
+    call("lv_obj_set_style_bg_main_opa", 3, ROOT, LV_OPA_50, 0);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_bg_main_opa(root_o, 0) == LV_OPA_COVER);
+    call("lv_obj_set_style_radius", 3, ROOT, 0, 0);   /* square, as it is */
+    expect_ok();
+    call("lv_obj_remove_style", 3, ROOT, 30100, 0);
+    expect_ok();
     /* A part's size is pixels and widths aren't negative: a chart 2 px wide with more points than
      * pixels sizes the buffer for its points from its indicator's width and its line's. */
     {
@@ -1925,6 +1962,22 @@ int main(void)
         expect_ok();
         s_budget = SIZE_MAX;
         call("lv_obj_delete", 1, pw2);
+        assert(s_charged == base);
+
+        /* A password's new text needs room for all of it, however little shows: LVGL keeps a copy of all it's
+         * given. */
+        int32_t pw3 = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_password_mode", 2, pw3, 1);
+        call("lv_textarea_set_max_length", 2, pw3, 1);
+        call("lv_textarea_set_text", 2, pw3, put_str(47200, "A"));
+        s_budget = s_charged;
+        call("lv_textarea_set_text", 2, pw3, put_str(47200, "AB"));
+        expect_trap("past the app's memory budget");
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(pw3)), "A"));
+        call("lv_textarea_set_text", 2, pw3, put_str(47200, "B"));   /* as long: in the A's room */
+        expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pw3);
         assert(s_charged == base);
 
         /* A dropdown keeps its options once: the list it opens shows them as they are, never options

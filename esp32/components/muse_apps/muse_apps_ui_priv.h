@@ -81,6 +81,61 @@ uint32_t *muse_apps_ui_text_held(lv_obj_t *obj);
  * height, the font's line plus the letter space. */
 bool muse_apps_ui_roller_can_loop(lv_obj_t *roller);
 
+/* ---- The app's screen, as both APIs keep it ---- */
+
+/* While an app runs its screen (the root) stays opaque, square, unmoved and
+ * untransformed, so the gadget's screen under it stays hidden and takes no
+ * touches. Whether a style property at v on its main part, in any state,
+ * keeps it so: one of its look only at what the gadget shows (opaque, normal
+ * blending, no radius, translate or transform), and its size and place only
+ * in the root's own style, where the gadget set them (own; an app's calls that
+ * set them are refused before). */
+static inline bool muse_apps_root_keeps(lv_style_prop_t p, lv_style_value_t v, bool own)
+{
+    switch (p) {
+    case LV_STYLE_OPA:
+    case LV_STYLE_OPA_LAYERED:
+    case LV_STYLE_BG_OPA:
+    case LV_STYLE_BG_MAIN_OPA:
+    case LV_STYLE_BG_GRAD_OPA: return v.num == LV_OPA_COVER;
+    case LV_STYLE_BLEND_MODE: return v.num == LV_BLEND_MODE_NORMAL;
+    case LV_STYLE_TRANSFORM_SCALE_X:
+    case LV_STYLE_TRANSFORM_SCALE_Y: return v.num == LV_SCALE_NONE;
+    case LV_STYLE_RADIUS:
+    case LV_STYLE_TRANSLATE_X:
+    case LV_STYLE_TRANSLATE_Y:
+    case LV_STYLE_TRANSLATE_RADIAL:
+    case LV_STYLE_TRANSFORM_WIDTH:
+    case LV_STYLE_TRANSFORM_HEIGHT:
+    case LV_STYLE_TRANSFORM_ROTATION:
+    case LV_STYLE_TRANSFORM_SKEW_X:
+    case LV_STYLE_TRANSFORM_SKEW_Y: return v.num == 0;
+    case LV_STYLE_X:
+    case LV_STYLE_Y:
+    case LV_STYLE_ALIGN:
+    case LV_STYLE_WIDTH:
+    case LV_STYLE_HEIGHT:
+    case LV_STYLE_MIN_WIDTH:
+    case LV_STYLE_MAX_WIDTH:
+    case LV_STYLE_MIN_HEIGHT:
+    case LV_STYLE_MAX_HEIGHT: return own;
+    default: return true;
+    }
+}
+
+/* Whether every property in a style keeps the app's screen so. */
+static inline bool muse_apps_root_style_keeps(const lv_style_t *st, bool own)
+{
+    for (int p = 1; p < LV_STYLE_NUM_BUILT_IN_PROPS; p++) {
+        lv_style_value_t v;
+        if (lv_style_get_prop(st, (lv_style_prop_t)p, &v) == LV_STYLE_RES_FOUND &&
+            !muse_apps_root_keeps((lv_style_prop_t)p, v, own)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* ---- muse_apps_text.c gives the object table and LVGL's own API ---- */
 
 /* Around a call that can change the text LVGL holds for an object (a label,
@@ -126,6 +181,11 @@ void muse_apps_text_settle(lv_obj_t *textarea, uint32_t *held);
  * its max length and accepted characters (replaces: as its new text), and how
  * many times an infinite roller would keep options. */
 size_t muse_apps_text_takes(lv_obj_t *textarea, const char *add, size_t *chars, bool replaces);
+/* A text area's new text (lv_textarea_set_text, ui_set_text's P_TEXT) as a
+ * call brings it: the characters LVGL shows, within its max length and
+ * accepted characters, and the bytes it keeps (all of text too in password
+ * mode). */
+void muse_apps_text_area_set(lv_obj_t *textarea, const char *text, muse_apps_text_call_t *call);
 uint32_t muse_apps_text_roller_pages(lv_obj_t *roller, const char *options);
 /* Whole UTF-8 characters only; how many characters (a byte outside one counts as one). */
 bool muse_apps_text_utf8_ok(const char *s);
