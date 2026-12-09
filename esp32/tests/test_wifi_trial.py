@@ -114,8 +114,10 @@ bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     *auth = WIFI_KNOWN_AUTH_OPEN;
     return g_lookup_ok;
 }
+static const char *g_on_after_revert;   /* the network the driver's own reconnect takes during the restore */
 bool wifi_known_trial_revert(void) {
     ev("revert");
+    if (g_on_after_revert) snprintf(g_on, sizeof(g_on), "%s", g_on_after_revert);
     if (g_revert_ok) {
         g_trial[0] = '\0';
         g_owed = false;
@@ -187,6 +189,7 @@ static void reset(void) {
     atomic_store(&s_link_wifi_left, false);
     g_joins = 0;
     g_owed = false;
+    g_on_after_revert = NULL;
 }
 
 /* The connection in use ends at `at` seconds. */
@@ -314,6 +317,26 @@ int main(void) {
     join_net("Home", 100, 0);
     tick();
     EXPECT(has("revert") && !has("disconnect"), "no setup, on another network: reverted, that one kept");
+    // The driver's own reconnect takes the network on trial while the
+    // networks are put back: it's left all the same.
+    {
+        reset();
+        char name[33];
+        snprintf(name, sizeof(name), "%s", g_trial);
+        g_set_up = false;
+        drop(100);
+        g_on_after_revert = name;
+        tick();
+        EXPECT(has("revert") && has("disconnect") && atomic_load(&s_link_wifi_left),
+               "taken again during the restore: left");
+        // Another network taken meanwhile stays.
+        reset();
+        g_set_up = false;
+        drop(100);
+        g_on_after_revert = "Home";
+        tick();
+        EXPECT(has("revert") && !has("disconnect"), "another taken during the restore: kept");
+    }
     reset();
     g_set_up = false;
     g_answer_us = 101 * SEC;
@@ -424,10 +447,35 @@ int main(void) {
     g_now_us = 300 * SEC;                      // the setup, on the same connection
     snprintf(g_trial, sizeof(g_trial), "%s", name);
     g_joins = 0;                               // a new trial's joins start at 0 (wifi_known)
-    wifi_trial_clock_start(name);
+    wifi_trial_clock_start(name, 0);
     g_now_us = 330 * SEC;
     tick();                                    // 30 s of its own
     EXPECT(!has("revert") && g_joins == 0, "the same network again: timed from its setup");
+
+    // A setup that takes the trial over (another network) and fails gives
+    // it back with the joins and time it had used up: no fresh budget.
+    reset();
+    g_now_us = 200 * SEC;
+    tick();                                    // 100 s, join 1
+    {
+        char name[33];
+        snprintf(name, sizeof(name), "%s", g_trial);
+        int joins = g_joins;
+        wifi_trial_clock_start("Other", joins);   // the setup (wifi_known renamed it: joins 0)
+        g_joins = 0;
+        snprintf(g_trial, sizeof(g_trial), "Other");
+        g_now_us = 205 * SEC;                  // its join fails: still on the first one
+        snprintf(g_trial, sizeof(g_trial), "%s", name);
+        wifi_trial_clock_give_back(name);      // renamed back (joins 0), then given back
+        EXPECT(g_joins == joins, "its joins given back");
+        g_n = 0;
+        g_now_us = 210 * SEC;
+        tick();                                // 110 s
+        EXPECT(!has("revert"), "110 s: waits");
+        g_now_us = 221 * SEC;
+        tick();                                // 121 s
+        EXPECT(has("revert"), "its time given back: 121 s in all, reverted");
+    }
 
     // An answer over a later connection keeps it.
     reset();
@@ -474,8 +522,9 @@ int main(void) {
     tick();
     EXPECT(has("gate") && !has("revert") && !has("keep") && !has("ungate"), "gate busy: nothing, quietly");
 
-    // A revert that doesn't hold leaves the device where it is, and is tried
-    // again at the next tick.
+    // A revert that doesn't hold leaves the device where it is, owed, and is
+    // tried again a minute later (not at every tick); Muse answering
+    // meanwhile keeps nothing.
     reset();
     g_revert_ok = false;
     g_now_us = g_joined_us + 120 * SEC;

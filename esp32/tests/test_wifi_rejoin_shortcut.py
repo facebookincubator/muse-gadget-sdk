@@ -150,8 +150,20 @@ static int wifi_known_load(wifi_known_list_t *l) {
     }
     return l->count;
 }
+/* A crowded place (s_crowded): more, stronger networks than a scan's cap, so a
+ * scan naming no network shows home only if the caller keeps it. */
+static bool s_crowded;
+static int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid,
+                                 const char *const *keep, int n_keep);
 static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid) {
+    return wifi_mgr_scan_keeping(out, max, ch, ssid, NULL, 0);
+}
+static int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid,
+                                 const char *const *keep, int n_keep) {
     (void)max; (void)ch; (void)ssid;
+    bool kept = false;
+    for (int i = 0; i < n_keep; i++) kept = kept || !strcmp(keep[i], "home");
+    if (s_crowded && !ssid && !kept) { s_scans++; s_now += 2000 * 1000LL; return 0; }
     s_scans++;
     s_now += 2000 * 1000LL;
     if (s_cancel_in_scan) atomic_store(&s_join_cancels, 1);
@@ -353,6 +365,12 @@ int main(int argc, char **argv) {
         assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
         assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN);
         break;
+    case 23:   /* a crowded place, home (visible) moved channel: the scan keeps the saved
+                  network past its cap, so home is found and joined without a probe naming it */
+        s_crowded = true;
+        assert(run_boot(true, false, 11) == APP_WIFI_JOINED);
+        assert(s_named_any == 0 && s_connects == 1);
+        break;
     case 22:   /* a hidden home whose visibility isn't known, a neighbour beaconing its name: the
                   scan shows the name and the join takes the hidden AP, which broadcasts nothing,
                   so its visibility stays unknown (asked for by name next time) */
@@ -477,6 +495,9 @@ class WifiRejoinShortcut(unittest.TestCase):
 
     def test_a_lookalike_of_a_hidden_network_never_makes_it_visible(self):
         self.run_case(22)
+
+    def test_a_crowded_place_never_hides_a_saved_network(self):
+        self.run_case(23)
 
     def test_known_hidden_network_asked_for_before_the_last_one(self):
         self.run_case(17)

@@ -88,6 +88,8 @@ static void reset(void) {
     g_revert_owed = false;
     g_revert_fails = false;
     g_require_fails = false;
+    g_trial_joins = 0;
+    g_clock_joins = -1;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -451,10 +453,14 @@ static int trial(void) {
         reset();
         g_set_up = again;
         g_prior_trial = "Cafe";
+        g_trial_joins = 3;
         g_complete_ok = false;
         provision("pw", NULL, NULL);
         EXPECT(find("put_back") < find("trial_rename:Cafe") && !has("trial_end"),
                "a failed setup gives the earlier trial back");
+        // With what it had used up (its joins, its time): no fresh budget.
+        EXPECT(g_clock_joins == 3 && find("clock_back:Cafe") > find("trial_rename:Cafe"),
+               "the earlier trial's budget given back with it");
         // A trial that can't begin stops the setup before anything is saved.
         reset();
         g_set_up = again;

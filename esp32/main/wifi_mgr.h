@@ -114,6 +114,11 @@ bool wifi_mgr_joining(char *ssid, size_t cap);
 // scan or a connect had the radio).
 int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
                   const char *target_ssid);
+// wifi_mgr_scan(), keeping the networks named in keep (n_keep of them: the
+// saved ones) whatever max_entries leaves out: a place with more, stronger
+// networks pushes none of them out. Names none of them in a probe.
+int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
+                          const char *target_ssid, const char *const *keep, int n_keep);
 
 // Run a scan and store the results in the internal cache. Returns count.
 int wifi_mgr_scan_and_cache(void);
@@ -141,5 +146,6 @@ wifi_known_auth_t wifi_mgr_network_auth(const char *ssid);
 
 // The kind the device's scans since boot (the pickers' and joins' own) heard
 // ssid as, summed up as wifi_mgr_network_auth() does and never lowered, with
-// no scan of its own: unknown if none heard it.
+// the cached scan list's word merged in (whichever asks more of a join); no
+// scan of its own: unknown if neither has it.
 wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid);

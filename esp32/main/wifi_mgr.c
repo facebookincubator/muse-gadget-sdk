@@ -172,12 +172,20 @@ static int cached_ap_locked(const char *ssid, wifi_known_auth_t auth) {
 // Caches an AP as the one for its SSID and kind: it replaces the entry of
 // that kind, and entries of the other kinds stay. An AP no join can take
 // (WEP, WPA alone, enterprise) isn't cached. Called under s_bssid_lock.
+// keep: one the device needs (a saved network's, the one it's on) takes the
+// weakest entry's place when the cache is full.
 static void cache_ap_locked(const char *ssid, const uint8_t bssid[6], int8_t rssi,
-                            uint8_t channel, uint8_t authmode) {
+                            uint8_t channel, uint8_t authmode, bool keep) {
     wifi_known_auth_t kind = ap_kind(authmode);
     if (kind == WIFI_KNOWN_AUTH_UNKNOWN) return;
     int k = cached_ap_locked(ssid, kind);
     if (k < 0 && s_bssid_cache_count < MAX_CACHED_SCANS) k = s_bssid_cache_count++;
+    if (k < 0 && keep && s_bssid_cache_count > 0) {
+        k = 0;   // full: the weakest entry goes
+        for (int j = 1; j < s_bssid_cache_count; j++) {
+            if (s_bssid_cache[j].rssi < s_bssid_cache[k].rssi) k = j;
+        }
+    }
     if (k < 0) return;
     bssid_cache_entry_t *e = &s_bssid_cache[k];
     strlcpy(e->ssid, ssid, sizeof(e->ssid));
@@ -214,7 +222,7 @@ static void cache_connected_ap(void) {
     if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !ap.ssid[0]) return;
     ap.ssid[sizeof(ap.ssid) - 1] = '\0';   // a C string for the copies below
     portENTER_CRITICAL(&s_bssid_lock);
-    cache_ap_locked((const char *)ap.ssid, ap.bssid, ap.rssi, ap.primary, (uint8_t)ap.authmode);
+    cache_ap_locked((const char *)ap.ssid, ap.bssid, ap.rssi, ap.primary, (uint8_t)ap.authmode, true);
     portEXIT_CRITICAL(&s_bssid_lock);
 }
 
@@ -896,8 +904,57 @@ static void note_heard(const wifi_scan_entry_t *e) {
     portEXIT_CRITICAL(&s_bssid_lock);
 }
 
+// One access point a scan heard, the strongest of its kind for an SSID.
+typedef struct {
+    bool set;
+    uint8_t bssid[6];
+    int8_t rssi;
+    uint8_t channel;
+    uint8_t authmode;
+} scan_ap_t;
+
+// One network a scan heard: its summary, whether the caller keeps it whatever
+// the cap, and its strongest access point of each kind (ap_kind()).
+typedef struct {
+    wifi_scan_entry_t e;
+    bool keep;
+    scan_ap_t ap[WIFI_KNOWN_AUTH_PSK + 1];
+} scan_slot_t;
+
+static int slot_by_strength(const void *a, const void *b) {
+    return ((const scan_slot_t *)b)->e.rssi - ((const scan_slot_t *)a)->e.rssi;
+}
+
+static bool kept_name(const char *ssid, const char *const *keep, int n_keep) {
+    for (int i = 0; i < n_keep; i++) {
+        if (keep[i] && strcmp(keep[i], ssid) == 0) return true;
+    }
+    return false;
+}
+
+// An access point a scan naming no network heard broadcasting a name
+// (wifi_mgr_joined_ap_broadcasts()): the first SCAN_MAX_RECORDS of them, the
+// kept networks' pushing others out when it's full. named_keep: which are.
+static void note_named(const uint8_t bssid[6], bool keeps, bool *named_keep) {
+    portENTER_CRITICAL(&s_bssid_lock);
+    int at = s_named_count < SCAN_MAX_RECORDS ? s_named_count++ : -1;
+    for (int i = s_named_count - 1; at < 0 && keeps && i >= 0; i--) {
+        if (!named_keep[i]) at = i;
+    }
+    if (at >= 0) {
+        memcpy(s_named_bssids[at], bssid, 6);
+        named_keep[at] = keeps;
+    }
+    portEXIT_CRITICAL(&s_bssid_lock);
+}
+
 int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
                   const char *target_ssid) {
+    return wifi_mgr_scan_keeping(out, max_entries, channel, target_ssid, NULL, 0);
+}
+
+int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
+                          const char *target_ssid, const char *const *keep, int n_keep) {
     if (!s_inited || !out || max_entries <= 0) return 0;
     // A name longer than 802.11 allows names no network, and goes to no driver.
     if (target_ssid && strnlen(target_ssid, SSID_MAX + 1) > SSID_MAX) return 0;
@@ -964,72 +1021,97 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
         xSemaphoreGive(s_scan_mutex);
         return 0;
     }
-    uint16_t want = total > SCAN_MAX_RECORDS ? SCAN_MAX_RECORDS : total;
-
-    wifi_ap_record_t *recs = calloc(want, sizeof(*recs));
-    if (!recs) {
+    scan_slot_t *slots = calloc((size_t)max_entries, sizeof(*slots));
+    if (!slots) {
         esp_wifi_clear_ap_list();
         xSemaphoreGive(s_scan_mutex);
         return -1;
     }
-    esp_wifi_scan_get_ap_records(&want, recs);
 
-    if (!target_ssid) {
-        portENTER_CRITICAL(&s_bssid_lock);
-        for (int i = 0; i < want; i++) {
-            if (recs[i].ssid[0]) memcpy(s_named_bssids[s_named_count++], recs[i].bssid, 6);
-        }
-        portEXIT_CRITICAL(&s_bssid_lock);
-    }
-
-    // Collapse the per-BSSID records to one entry per SSID: a dual-band or
-    // mesh network shows up once per radio. recs is sorted by RSSI desc
-    // (esp_wifi_scan_get_ap_records), so the first BSSID seen for an SSID is
-    // its strongest and the deduped list stays RSSI-ordered. Mark secure if
-    // any BSSID is secured, and drop hidden (blank) SSIDs.
-    //
-    // Also populate the BSSID cache with the strongest AP of each kind per
-    // SSID (the first of its kind seen), so wifi_mgr_connect can target it
-    // directly without re-scanning. Entries missed by a BLE coexistence
-    // refresh are retained, so Connect can still use the boot-scan target.
-    int n = 0;
-    bool cached_kind[WIFI_KNOWN_AUTH_PSK + 1][SCAN_MAX_RECORDS] = {{false}};   // [ap_kind][out index]
-    for (int i = 0; i < want; i++) {
-        const char *ssid = (const char *)recs[i].ssid;
+    // Every record, one at a time (esp_wifi_scan_get_ap_record(): no cap on
+    // how many, in no particular order), collapsed to one entry per SSID: a
+    // dual-band or mesh network shows up once per radio. An entry takes its
+    // strongest RSSI and the auth mode asking most of a join (auth_rank(): a
+    // password if any BSSID asks for one), and keeps its strongest access
+    // point of each kind for the BSSID cache, so wifi_mgr_connect can target
+    // it without re-scanning. Hidden (blank) SSIDs are dropped. Past
+    // max_entries the strongest SSIDs stay, and those the caller keeps (its
+    // saved networks) are never pushed out, however weak: a crowded place
+    // hides none of them, and no probe names them.
+    int n = 0, records = 0;
+    bool named_keep[SCAN_MAX_RECORDS] = {false};
+    wifi_ap_record_t rec;
+    while (esp_wifi_scan_get_ap_record(&rec) == ESP_OK) {
+        records++;
+        rec.ssid[sizeof(rec.ssid) - 1] = '\0';
+        const char *ssid = (const char *)rec.ssid;
         if (ssid[0] == '\0') continue;
-
+        bool keeps = kept_name(ssid, keep, n_keep);
+        if (!target_ssid) note_named(rec.bssid, keeps, named_keep);
         int found = -1;
-        for (int j = 0; j < n; j++) {
-            if (strcmp(out[j].ssid, ssid) == 0) { found = j; break; }
+        for (int j = 0; j < n && found < 0; j++) {
+            if (strcmp(slots[j].e.ssid, ssid) == 0) found = j;
         }
-        if (found >= 0) {
-            if (recs[i].rssi > out[found].rssi) out[found].rssi = recs[i].rssi;
-            if (auth_rank((uint8_t)recs[i].authmode) > auth_rank(out[found].auth_mode)) {
-                out[found].auth_mode = (uint8_t)recs[i].authmode;
+        if (found < 0) {
+            if (n < max_entries) {
+                found = n++;
+            } else {
+                int weakest = -1;
+                for (int j = 0; j < n; j++) {
+                    if (!slots[j].keep && (weakest < 0 || slots[j].e.rssi < slots[weakest].e.rssi)) weakest = j;
+                }
+                if (weakest < 0 || (!keeps && rec.rssi <= slots[weakest].e.rssi)) continue;
+                found = weakest;
             }
+            memset(&slots[found], 0, sizeof(slots[found]));
+            strlcpy(slots[found].e.ssid, ssid, sizeof(slots[found].e.ssid));
+            slots[found].e.rssi = rec.rssi;
+            slots[found].e.auth_mode = (uint8_t)rec.authmode;
+            slots[found].keep = keeps;
         } else {
-            if (n >= max_entries) continue;
-            found = n++;
-            strncpy(out[found].ssid, ssid, sizeof(out[found].ssid) - 1);
-            out[found].ssid[sizeof(out[found].ssid) - 1] = '\0';
-            out[found].rssi = recs[i].rssi;
-            out[found].auth_mode = (uint8_t)recs[i].authmode;
+            if (rec.rssi > slots[found].e.rssi) slots[found].e.rssi = rec.rssi;
+            if (auth_rank((uint8_t)rec.authmode) > auth_rank(slots[found].e.auth_mode)) {
+                slots[found].e.auth_mode = (uint8_t)rec.authmode;
+            }
         }
-        wifi_known_auth_t kind = ap_kind((uint8_t)recs[i].authmode);
+        wifi_known_auth_t kind = ap_kind((uint8_t)rec.authmode);
         if (kind == WIFI_KNOWN_AUTH_UNKNOWN) continue;
-        bool *cached = &cached_kind[kind][found];
-        if (*cached) continue;
-        *cached = true;
-        portENTER_CRITICAL(&s_bssid_lock);
-        cache_ap_locked(ssid, recs[i].bssid, recs[i].rssi, recs[i].primary,
-                        (uint8_t)recs[i].authmode);
-        portEXIT_CRITICAL(&s_bssid_lock);
+        scan_ap_t *ap = &slots[found].ap[kind];
+        if (!ap->set || rec.rssi > ap->rssi) {
+            ap->set = true;
+            memcpy(ap->bssid, rec.bssid, sizeof(ap->bssid));
+            ap->rssi = rec.rssi;
+            ap->channel = rec.primary;
+            ap->authmode = (uint8_t)rec.authmode;
+        }
     }
-    free(recs);
-    for (int i = 0; i < n; i++) note_heard(&out[i]);
+    esp_wifi_clear_ap_list();   // anything a failed read left behind
+
+    // Strongest first, as the pickers show them; into the BSSID cache the
+    // kept networks' access points go first, then the rest. Entries missed by
+    // a BLE coexistence refresh are retained, so Connect can still use the
+    // boot-scan target.
+    qsort(slots, (size_t)n, sizeof(*slots), slot_by_strength);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < n; i++) {
+            if (slots[i].keep != (pass == 0)) continue;
+            for (int k = 0; k <= WIFI_KNOWN_AUTH_PSK; k++) {
+                const scan_ap_t *ap = &slots[i].ap[k];
+                if (!ap->set) continue;
+                portENTER_CRITICAL(&s_bssid_lock);
+                cache_ap_locked(slots[i].e.ssid, ap->bssid, ap->rssi, ap->channel, ap->authmode, slots[i].keep);
+                portEXIT_CRITICAL(&s_bssid_lock);
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        out[i] = slots[i].e;
+        note_heard(&out[i]);
+    }
+    free(slots);
     xSemaphoreGive(s_scan_mutex);
 
-    ESP_LOGI(TAG, "scan: %d records -> %d unique SSIDs", (int)want, n);
+    ESP_LOGI(TAG, "scan: %d records -> %d unique SSIDs", records, n);
     return n;
 }
 
@@ -1129,8 +1211,13 @@ wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid) {
         if (strcmp(s_heard[i].ssid, ssid) == 0) auth = s_heard[i].auth_mode;
     }
     portEXIT_CRITICAL(&s_bssid_lock);
-    // Gone from it (more networks heard since): the cached scan list's word.
-    return heard_kind(auth >= 0 ? auth : cached_scan_auth(ssid), -1);
+    // With the cached scan list's word for it, whichever asks more of a join
+    // (auth_rank()): a hearing after it went from here (more networks heard
+    // since), of only some of its access points, never weakens it.
+    int cached = cached_scan_auth(ssid);
+    int both = auth < 0 ? cached
+               : cached >= 0 && auth_rank((uint8_t)cached) > auth_rank((uint8_t)auth) ? cached : auth;
+    return heard_kind(both, -1);
 }
 
 int wifi_mgr_get_cached_scan(wifi_scan_entry_t *out, int max_entries) {

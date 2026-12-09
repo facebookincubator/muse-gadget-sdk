@@ -609,11 +609,16 @@ static int join_ms_left(int64_t deadline_us) {
 // the deadline.
 // With ssid, only that network's access points come back. by_name: the
 // probe names it, all a hidden network answers, so the name goes out over
-// the air wherever the device is: only for a network that needs it.
+// the air wherever the device is: only for a network that needs it. The
+// saved networks (list) are kept whatever the scan's cap: in a crowded place
+// stronger networks push none of them out, and no probe names them.
 static int join_scan(int64_t deadline_us, wifi_scan_entry_t *seen,
-                     uint8_t channel, const char *ssid, bool by_name) {
+                     uint8_t channel, const char *ssid, bool by_name, const wifi_known_list_t *list) {
+    const char *keep[WIFI_KNOWN_MAX];
+    int n_keep = 0;
+    for (int k = 0; list && k < list->count && k < WIFI_KNOWN_MAX; k++) keep[n_keep++] = list->nets[k].ssid;
     for (;;) {
-        int n = wifi_mgr_scan(seen, WIFI_JOIN_SCAN_MAX, channel, by_name ? ssid : NULL);
+        int n = wifi_mgr_scan_keeping(seen, WIFI_JOIN_SCAN_MAX, channel, by_name ? ssid : NULL, keep, n_keep);
         if (n > 0 && ssid && !by_name) {
             int kept = 0;
             for (int i = 0; i < n; i++) {
@@ -762,10 +767,10 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         // looked for without first, and seen so, it isn't.
         const wifi_known_net_t *first = &list->nets[0];
         bool by_name = first->hidden;
-        n = join_scan(deadline, seen, channel, first->ssid, by_name);
+        n = join_scan(deadline, seen, channel, first->ssid, by_name, list);
         if (n == 0 && first->hidden_unknown && !join_cancelled(&cancelled)) {
             by_name = true;
-            n = join_scan(deadline, seen, channel, first->ssid, true);
+            n = join_scan(deadline, seen, channel, first->ssid, true, list);
         }
         scanned = n >= 0;
         if (join_cancelled(&cancelled)) goto done;
@@ -783,7 +788,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     // The boot scan can predate the network (a router that came up after
     // it): with none of the saved networks in it, a scan of its own follows.
     bool cached = n > 0;
-    if (n <= 0) n = join_scan(deadline, seen, 0, NULL, false);
+    if (n <= 0) n = join_scan(deadline, seen, 0, NULL, false, list);
     scanned = scanned || n >= 0;
     for (;;) {
         while (tries < WIFI_JOIN_TRIES) {
@@ -814,7 +819,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (!cached || !none_tried || tries >= WIFI_JOIN_TRIES || join_ms_left(deadline) < 2000) break;
         cached = false;
         if (join_cancelled(&cancelled)) goto done;
-        n = join_scan(deadline, seen, 0, NULL, false);
+        n = join_scan(deadline, seen, 0, NULL, false, list);
         scanned = scanned || n >= 0;
     }
 
@@ -837,7 +842,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (tried[k] || !saved_network_joinable(&list->nets[k])) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
         if (join_cancelled(&cancelled)) goto done;
-        n = join_scan(deadline, seen, 0, list->nets[k].ssid, true);
+        n = join_scan(deadline, seen, 0, list->nets[k].ssid, true, list);
         scanned = scanned || n >= 0;
         if (join_cancelled(&cancelled)) goto done;
         if (n <= 0) continue;
@@ -910,7 +915,8 @@ static bool remember_joined_wifi(const char *ssid, const char *password, wifi_kn
     return true;
 }
 
-static void wifi_trial_clock_start(const char *ssid);
+static void wifi_trial_clock_start(const char *ssid, int prior_joins);
+static void wifi_trial_clock_give_back(const char *prior);
 
 // Saves the network a setup joined, with the proxy the setup sent (else the
 // one it kept, wifi_known_remember()) and its channel. *before gets the saved
@@ -927,8 +933,11 @@ static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_a
                             const network_proxy_config_t *proxy, wifi_known_list_t **before,
                             bool *on_trial) {
     *before = wifi_known_snapshot();
+    // A trial already running: what it used up, given back with it if this
+    // setup fails (give_back_trial()).
+    int prior_joins = wifi_known_trial_joins(0);
     if (!*before || !wifi_known_trial_begin(*before, ssid)) return false;
-    wifi_trial_clock_start(ssid);   // this setup's network: timed from here, even under an old trial's name
+    wifi_trial_clock_start(ssid, prior_joins);   // this setup's network: timed from here, even under an old trial's name
     *on_trial = true;
     if (!remember_joined_wifi(ssid, password, auth) || (proxy && !wifi_known_set_proxy(ssid, proxy))) return false;
     persist_connected_wifi_channel();
@@ -949,6 +958,8 @@ static void commit_setup_wifi(wifi_known_list_t **before, bool checked) {
 static void give_back_trial(const char *prior) {
     if (!(prior[0] ? wifi_known_trial_rename(prior) : wifi_known_trial_end())) {
         ESP_LOGW(TAG, "couldn't give the Wi-Fi trial back");
+    } else if (prior[0]) {
+        wifi_trial_clock_give_back(prior);   // with what it had used up: no fresh budget
     }
 }
 
@@ -4709,12 +4720,42 @@ static void wifi_trial_clock_reset(void) {
     s_trial_retry_us = 0;
 }
 
+// The clock of a trial a setup took over (its joins, prior_joins, as stored
+// before), given back if that setup fails (wifi_trial_clock_give_back()).
+static struct {
+    char trial_for[WIFI_KNOWN_SSID_MAX + 1];
+    int64_t on_us, link_on_us, retry_us;
+    uint32_t links, epoch;
+    int joins;
+} s_trial_taken;
+
 // A trial begins (save_setup_wifi()): its network's connections and time are
 // counted from now, not from before the setup.
-static void wifi_trial_clock_start(const char *ssid) {
+static void wifi_trial_clock_start(const char *ssid, int prior_joins) {
+    memcpy(s_trial_taken.trial_for, s_trial_for, sizeof(s_trial_taken.trial_for));
+    s_trial_taken.on_us = s_trial_on_us;
+    s_trial_taken.link_on_us = s_trial_link_on_us;
+    s_trial_taken.retry_us = s_trial_retry_us;
+    s_trial_taken.links = s_trial_links;
+    s_trial_taken.epoch = s_trial_epoch;
+    s_trial_taken.joins = prior_joins;
     wifi_trial_clock_reset();
     snprintf(s_trial_for, sizeof(s_trial_for), "%s", ssid);
     (void)wifi_mgr_link_stats(ssid, &s_trial_links, &s_trial_link_on_us, &s_trial_epoch);
+}
+
+// A failed setup gave the trial it took over back (give_back_trial()): with
+// the joins and time it had used up, so it doesn't start over.
+static void wifi_trial_clock_give_back(const char *prior) {
+    (void)wifi_known_trial_joins(s_trial_taken.joins);
+    wifi_trial_clock_reset();
+    if (strcmp(s_trial_taken.trial_for, prior) != 0) return;   // not timed yet this boot
+    memcpy(s_trial_for, s_trial_taken.trial_for, sizeof(s_trial_for));
+    s_trial_on_us = s_trial_taken.on_us;
+    s_trial_link_on_us = s_trial_taken.link_on_us;
+    s_trial_retry_us = s_trial_taken.retry_us;
+    s_trial_links = s_trial_taken.links;
+    s_trial_epoch = s_trial_taken.epoch;
 }
 
 // A network a setup committed without hearing from Muse over it is kept once
@@ -4785,9 +4826,13 @@ static void wifi_trial_tick(void) {
     if (revert && wifi_known_trial_revert()) {
         ESP_LOGW(TAG, "Wi-Fi %s on trial: %s; back to the networks saved before", trial, revert);
         s_trial_retry_us = 0;
-        // Off it as well as on it: off, the driver's own reconnect may still
-        // be after it. On another network, that one stays.
-        if (on_trial_network || !wifi_mgr_is_connected()) {
+        // Wherever the device is now (the driver's own reconnect may have
+        // taken the network on trial again while the networks were put
+        // back), it leaves that network, or the attempt; only another network
+        // stays.
+        char now_on[WIFI_KNOWN_SSID_MAX + 1] = "";
+        bool elsewhere = wifi_mgr_connected_ssid(now_on, sizeof(now_on)) && strcmp(now_on, trial) != 0;
+        if (!elsewhere) {
             wifi_mgr_disconnect();
             atomic_store(&s_link_wifi_left, true);   // Link's heartbeat rejoins (Muse's keeper does by itself)
         }

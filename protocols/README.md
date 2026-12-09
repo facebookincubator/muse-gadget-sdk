@@ -94,10 +94,11 @@ Gadgets add:
   `wifi_scan_result`, `secure` says whether the network asks for a password
   (false for an OWE network). A password with no kind means `"sae"` where the
   device saved the network so, or its scans heard every access point asking
-  for a password speaking WPA3 alone; and a `"psk"` network joined at an
-  access point that speaks WPA3 alone is `"sae"` from then on (saved so, and
-  its reconnects held to WPA3) unless a scan heard one taking WPA2 under its
-  name.
+  for a password speaking WPA3 alone. A `"psk"` network joined at an access
+  point that speaks WPA3 alone becomes `"sae"` (saved so, its reconnects held
+  to WPA3) only where the scans heard it that way too, every access point
+  asking for a password under its name speaking WPA3 alone, and once the
+  connection is held to WPA3.
 
   A setup that fails puts the device's saved networks back as they were.
   Where the setup checks the VM before it commits (boards without the full
