@@ -470,13 +470,14 @@ static constexpr bool kNoNet = true;
 static constexpr bool kNoNet = false;
 #endif
 
-static bool write_all(esp_tls_t *tls, const void *buf, size_t len)
+/* Writes all of len by `by` (now_us() time; 0: IO_TIMEOUT_US from now, ordinary session traffic). */
+static bool write_all(esp_tls_t *tls, const void *buf, size_t len, int64_t by = 0)
 {
     if (kNoNet) {
         return false;
     }
     const uint8_t *p = static_cast<const uint8_t *>(buf);
-    int64_t deadline = now_us() + IO_TIMEOUT_US;
+    int64_t deadline = by ? by : now_us() + IO_TIMEOUT_US;
     while (len) {
         if (now_us() >= deadline) {
             return false;
@@ -495,13 +496,13 @@ static bool write_all(esp_tls_t *tls, const void *buf, size_t len)
     return true;
 }
 
-/* Reads exactly len bytes, waiting up to the I/O timeout. */
-static bool read_all(esp_tls_t *tls, uint8_t *buf, size_t len)
+/* Reads exactly len bytes by `by` (as write_all: 0 waits up to the I/O timeout). */
+static bool read_all(esp_tls_t *tls, uint8_t *buf, size_t len, int64_t by = 0)
 {
     if (kNoNet) {
         return false;
     }
-    int64_t deadline = now_us() + IO_TIMEOUT_US;
+    int64_t deadline = by ? by : now_us() + IO_TIMEOUT_US;
     while (len) {
         if (now_us() >= deadline) {
             return false;
@@ -560,27 +561,28 @@ static bool ws_send_binary(esp_tls_t *tls, const uint8_t *payload, size_t len)
     return true;
 }
 
-static bool ws_send_ping(esp_tls_t *tls)
+static bool ws_send_ping(esp_tls_t *tls, int64_t by = 0)
 {
     uint8_t frame[6] = { 0x89, 0x80 };
     uint32_t key = esp_random();
     memcpy(frame + 2, &key, 4);
-    return write_all(tls, frame, sizeof(frame));
+    return write_all(tls, frame, sizeof(frame), by);
 }
 
 /*
  * Reads one WebSocket frame. With `wait` false, returns -2 at once if nothing
  * is pending. Returns the payload length, -3 for a ping/pong (answered here),
  * 0 when the peer closed, NOISE_DEVICE_KEY_WS_RECV_CLOSED for a close frame (its code in
- * s_close_code), -1 on error.
+ * s_close_code), -1 on error. Its reads and a pong's write end by `by`, as
+ * read_all's (0: the I/O timeout each).
  */
-static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
+static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait, int64_t by = 0)
 {
     if (kNoNet) {
         return -1;
     }
     uint8_t hdr[2];
-    int64_t deadline = now_us() + IO_TIMEOUT_US;
+    int64_t deadline = by ? by : now_us() + IO_TIMEOUT_US;
     for (;;) {
         ssize_t n = esp_tls_conn_read(tls, hdr, 1);
         if (n == 1) {
@@ -598,7 +600,7 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         }
         return n == 0 ? 0 : -1;
     }
-    if (!read_all(tls, hdr + 1, 1)) {
+    if (!read_all(tls, hdr + 1, 1, by)) {
         return -1;
     }
     uint8_t opcode = hdr[0] & 0x0f;
@@ -606,12 +608,12 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
     uint64_t plen = hdr[1] & 0x7f;
     uint8_t ext[8];
     if (plen == 126) {
-        if (!read_all(tls, ext, 2)) {
+        if (!read_all(tls, ext, 2, by)) {
             return -1;
         }
         plen = (ext[0] << 8) | ext[1];
     } else if (plen == 127) {
-        if (!read_all(tls, ext, 8)) {
+        if (!read_all(tls, ext, 8, by)) {
             return -1;
         }
         plen = 0;
@@ -620,7 +622,7 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         }
     }
     uint8_t mask[4] = { 0 };
-    if (masked && !read_all(tls, mask, 4)) {
+    if (masked && !read_all(tls, mask, 4, by)) {
         return -1;
     }
     if (plen > cap) {
@@ -633,7 +635,7 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         ESP_LOGE(TAG, "WS control frame too large: %llu", (unsigned long long)plen);
         return -1;
     }
-    if (!read_all(tls, buf, plen)) {
+    if (!read_all(tls, buf, plen, by)) {
         return -1;
     }
     if (masked) {
@@ -647,10 +649,10 @@ static ssize_t ws_recv(esp_tls_t *tls, uint8_t *buf, size_t cap, bool wait)
         return NOISE_DEVICE_KEY_WS_RECV_CLOSED;
     }
     if (opcode == 0x9) {
+        /* A pong cut short leaves half a frame on the connection: that fails it, as any failed write does. */
         uint8_t pong[6] = { 0x8A, (uint8_t)(0x80 | plen), 0, 0, 0, 0 };   /* mask key 0 */
-        write_all(tls, pong, sizeof(pong));
-        if (plen) {
-            write_all(tls, buf, plen);
+        if (!write_all(tls, pong, sizeof(pong), by) || (plen && !write_all(tls, buf, plen, by))) {
+            return -1;
         }
         return -3;
     }
@@ -3051,15 +3053,16 @@ static bool reads_held(void)
     return false;
 }
 
-/* Handles whatever the server sent. Returns false if the connection failed. */
-static bool poll_socket(void)
+/* Handles whatever the server sent (a close behind a pong included, before a turn uses the connection); a frame
+ * begun is read to its end by `by` (0: the I/O timeout). Returns false if the connection failed. */
+static bool poll_socket(int64_t by = 0)
 {
     static HeaderView hdrs[16];
     for (int budget = 0; budget < 8; budget++) {
         if (reads_held()) {
             return true;
         }
-        ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false);
+        ssize_t n = ws_recv(s_conn.tls, s_conn.rx, SCRATCH, false, by);
         if (n == -2) {
             return true;
         }
@@ -3124,8 +3127,11 @@ static void drop_connection(const char *why)
  * that drops quiet flows, a roam) still looks connected: a turn on it stalls
  * until a send times out or DEAD_US passes, and fails. Before a turn or a call
  * uses one that has been silent PROBE_IDLE_US, it's pinged; nothing back within
- * PROBE_US and it's replaced. The mic fills the turn's backlog meanwhile. Not
- * while reads wait for local room: the silence is ours, not the network's.
+ * PROBE_US and it's replaced. The probe's own I/O ends by then too: a ping the
+ * socket won't take, or a frame that starts and stalls, would otherwise hold
+ * it for the session's 15 s I/O timeout. The mic fills the turn's backlog
+ * meanwhile. Not while reads wait for local room: the silence is ours, not the
+ * network's.
  */
 static bool connection_answers(void)
 {
@@ -3134,9 +3140,10 @@ static bool connection_answers(void)
         return true;
     }
     s_conn.last_ping_us = sent;
-    bool pinged = ws_send_ping(s_conn.tls), ok = pinged;
-    while (ok && now_us() - sent < PROBE_US) {
-        ok = poll_socket() && s_connected;
+    int64_t by = sent + PROBE_US;
+    bool pinged = ws_send_ping(s_conn.tls, by), ok = pinged;
+    while (ok && now_us() < by) {
+        ok = poll_socket(by) && s_connected;
         if (ok && s_conn.last_rx_us >= sent) {
             return true;
         }
