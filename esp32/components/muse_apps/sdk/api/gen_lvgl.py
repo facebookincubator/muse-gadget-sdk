@@ -352,16 +352,18 @@ RETS = ["VOID", "INT", "OBJ", "FONT", "SRET", "SERIES"]
 COORD_NAMES = {"x", "y", "x_ofs", "y_ofs", "ofs_x", "ofs_y", "dx", "dy"}
 SIZE_NAMES = {"w", "h", "width", "height"}
 # A style setter's value, by property: muse_apps_lvgl.c's clamp_value.
-CLAMPS = ["NONE", "SHADOW", "OFFSET", "RADIUS", "SPACE", "INT16", "SCALE", "ANGLE", "COORD", "SIZE"]
+CLAMPS = ["NONE", "SHADOW", "OFFSET", "RADIUS", "SPACE", "INT16", "SCALE", "ANGLE", "COORD", "SIZE", "WIDTH"]
 PROP_CLAMPS = {
     "SHADOW": ["shadow_width", "shadow_spread", "line_dash_width", "line_dash_gap"],
     "OFFSET": ["shadow_offset_x", "shadow_offset_y"],
     "RADIUS": ["radius"],
     "SPACE": ["text_line_space"],
-    "INT16": ["pad_all", "pad_hor", "pad_ver", "pad_top", "pad_bottom", "pad_left", "pad_right", "pad_row",
-              "pad_column", "pad_gap", "pad_radial", "margin_top", "margin_bottom", "margin_left", "margin_right",
-              "margin_all", "margin_hor", "margin_ver", "border_width", "outline_width", "outline_pad", "arc_width",
-              "line_width", "text_letter_space", "length"],
+    "INT16": ["margin_top", "margin_bottom", "margin_left", "margin_right", "margin_all", "margin_hor", "margin_ver",
+              "text_letter_space", "length"],
+    # Widths and pads LVGL sizes things and allocates from: never negative.
+    "WIDTH": ["pad_all", "pad_hor", "pad_ver", "pad_top", "pad_bottom", "pad_left", "pad_right", "pad_row",
+              "pad_column", "pad_gap", "pad_radial", "border_width", "outline_width", "outline_pad", "arc_width",
+              "line_width"],
     "SCALE": ["transform_scale", "transform_scale_x", "transform_scale_y"],
     "ANGLE": ["transform_rotation", "transform_skew_x", "transform_skew_y"],
     "SIZE": ["width", "height", "min_width", "max_width", "min_height", "max_height", "transform_width",
@@ -551,7 +553,7 @@ def served(decls, allow, widgets):
                 entry["flags"].append("LOCAL_STYLE")
             if name == "lv_obj_add_style":
                 entry["flags"].append("ADD_STYLE")
-            if name in ("lv_obj_add_flag", "lv_obj_set_flag"):
+            if name in ("lv_obj_add_flag", "lv_obj_set_flag", "lv_obj_remove_flag"):
                 entry["flags"].append("FLAGS")
             if name == "lv_obj_set_checkable":
                 entry["flags"].append("CHECKABLE")
@@ -577,6 +579,19 @@ def served(decls, allow, widgets):
                 entry["ranges"].append((idx, lo, hi))
         why[name] = "served" + (" by hand (LS_%s)" % special if special else "")
         out.append(entry)
+    # The widgets LVGL keeps text for are those whose functions take text. Every
+    # call on one that can change it (its first argument isn't const, and it
+    # neither gets nor selects) is charged what the widget holds after
+    # (muse_apps_text.c); a table's calls naming a cell change only that cell.
+    holders = {e["cls"] for e in out if e["cls"] and any(k.startswith("STR") for k, _ in e.get("kinds", []))}
+    for e in out:
+        f = e["f"]
+        if e["cls"] in holders and not e["special"] and f["params"][0][1] == "lv_obj_t *" and \
+                not re.match(r"lv_[a-z]+_(get|is|has)_|lv_[a-z]+_set_selected", e["name"]):
+            e["flags"].append("TEXT")
+            why[e["name"]] += "; what it leaves the widget holding is charged to the app's budget"
+            if [p for p, _ in f["params"][1:3]] == ["row", "col"]:
+                e["flags"].append("CELL")
     for name, sig, special in allow["pseudo"]:
         out.append({"name": name, "f": None, "sig": sig, "special": special, "cls": None, "flags": [],
                     "clamp": "NONE", "coords": 0, "sizes": 0, "wtype": 0, "ranges": []})
@@ -608,7 +623,8 @@ def emit_table(decls, entries, allow):
     classes = sorted({e["cls"] for e in entries if e["cls"]})
     specials = sorted({e["special"] for e in entries if e["special"]})
     max_args = max(len(e["f"]["params"]) for e in entries if e["f"])
-    flags = ["CREATE", "LOCAL_STYLE", "ADD_STYLE", "FLAGS", "CHECKABLE", "GROW", "NOT_ROOT", "CANVAS", "CANVAS_XY"]
+    flags = ["CREATE", "LOCAL_STYLE", "ADD_STYLE", "FLAGS", "CHECKABLE", "GROW", "NOT_ROOT", "CANVAS", "CANVAS_XY",
+             "TEXT", "CELL"]
     lay = decls["layout"]
     L = []
     w = L.append
@@ -759,6 +775,20 @@ def emit_table(decls, entries, allow):
         f = names[name]
         args = ["o"] + ["(%s)%s" % (t, "ab"[k]) for k, (_, t) in enumerate(f["params"][1:3])]
         w("    case %d: return %s(%s);" % (i, name, ", ".join(args)))
+    w("    default: return NULL;")
+    w("    }")
+    w("}")
+    # A setter of the text a text getter gives (lv_X_set_Y beside lv_X_get_Y) replaces it.
+    w("/* The text an LF_TEXT setter replaces: what its getter gives (lv_X_set_Y, lv_X_get_Y), or NULL. */")
+    w("static const char *muse_lvgl_replaced(int fn, lv_obj_t *o)")
+    w("{")
+    w("    (void)o;")
+    w("    switch (fn) {")
+    for i, e in enumerate(entries):
+        getter = e["name"].replace("_set_", "_get_", 1)
+        if "TEXT" in e["flags"] and "_set_" in e["name"] and getter in allow["text"] and \
+                len(names[getter]["params"]) == 1 and any(k.startswith("STR") for k, _ in e.get("kinds", [])):
+            w("    case %d: return %s(o);" % (i, getter))
     w("    default: return NULL;")
     w("    }")
     w("}")

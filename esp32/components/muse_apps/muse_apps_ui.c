@@ -117,7 +117,9 @@ typedef struct {
     lv_obj_t *obj;      /* NULL: free */
     uint32_t gen;       /* in the handle; moves on each time the slot frees */
     uint32_t events;    /* GADGET_UI_ bits from ui_on */
+    uint32_t events_charged;   /* how many of their callbacks are charged */
     uint32_t charged;   /* bytes charged to the budget for it */
+    uint32_t text;      /* and for the text LVGL holds for it (muse_apps_text.c) */
     void *ext;          /* by type: image_t, a canvas, line points, chart_t, roller_t */
     int32_t *grid;      /* ui_grid's column and row tracks */
     int32_t needle_of;  /* a line: the scale it's the needle of (its handle), or 0 */
@@ -132,8 +134,20 @@ typedef struct {
     int32_t from, to;
 } anim_t;
 
+#define ROOT_PROPS 16   /* the root's own style properties as the gadget gave it (the view sets a few) */
+
+typedef struct {
+    lv_style_prop_t prop;
+    lv_style_selector_t sel;
+    lv_style_value_t v;
+} root_prop_t;
+
 typedef struct {
     slot_t slots[MAX_OBJECTS];  /* 0 is the root */
+    root_prop_t root_props[ROOT_PROPS];   /* the root as the gadget gave it, to go back to */
+    int n_root_props;
+    uint32_t root_flags;
+    lv_state_t root_state;
     lv_style_t *styles[MAX_STYLES];
     anim_t anims[MAX_ANIMS];
     int n_styles;
@@ -439,7 +453,7 @@ static int prop_info(int32_t prop)
 /* ---- Style properties (100 to 154) ------------------------------------------------------- */
 
 enum { K_INT = 1, K_COORD, K_RGB, K_OPA, K_BOOL, K_FONT, K_ANGLE, K_SCALE, K_TEXT_ALIGN, K_GRAD, K_SIDE, K_DECOR, K_PADS,
-       K_SHADOW, K_OFFSET, K_RADIUS, K_SPACE };
+       K_SHADOW, K_OFFSET, K_RADIUS, K_SPACE, K_TIME, K_WIDTH };
 
 /* Shadows, radii and dashes within 64 px, as cv_rect_style's: LVGL sizes a
  * shadow's corner buffer from them, and steps a dash in 16 bits. */
@@ -457,12 +471,12 @@ static const style_map_t s_style_map[] = {
     [GADGET_P_BG_GRAD_COLOR - 100] = {LV_STYLE_BG_GRAD_COLOR, K_RGB},
     [GADGET_P_BG_GRAD_DIR - 100] = {LV_STYLE_BG_GRAD_DIR, K_GRAD},
     [GADGET_P_BORDER_COLOR - 100] = {LV_STYLE_BORDER_COLOR, K_RGB},
-    [GADGET_P_BORDER_WIDTH - 100] = {LV_STYLE_BORDER_WIDTH, K_INT},
+    [GADGET_P_BORDER_WIDTH - 100] = {LV_STYLE_BORDER_WIDTH, K_WIDTH},
     [GADGET_P_BORDER_OPA - 100] = {LV_STYLE_BORDER_OPA, K_OPA},
     [GADGET_P_BORDER_SIDE - 100] = {LV_STYLE_BORDER_SIDE, K_SIDE},
     [GADGET_P_OUTLINE_COLOR - 100] = {LV_STYLE_OUTLINE_COLOR, K_RGB},
-    [GADGET_P_OUTLINE_WIDTH - 100] = {LV_STYLE_OUTLINE_WIDTH, K_INT},
-    [GADGET_P_OUTLINE_PAD - 100] = {LV_STYLE_OUTLINE_PAD, K_INT},
+    [GADGET_P_OUTLINE_WIDTH - 100] = {LV_STYLE_OUTLINE_WIDTH, K_WIDTH},
+    [GADGET_P_OUTLINE_PAD - 100] = {LV_STYLE_OUTLINE_PAD, K_WIDTH},
     [GADGET_P_SHADOW_COLOR - 100] = {LV_STYLE_SHADOW_COLOR, K_RGB},
     [GADGET_P_SHADOW_WIDTH - 100] = {LV_STYLE_SHADOW_WIDTH, K_SHADOW},
     [GADGET_P_SHADOW_OPA - 100] = {LV_STYLE_SHADOW_OPA, K_OPA},
@@ -471,12 +485,12 @@ static const style_map_t s_style_map[] = {
     [GADGET_P_SHADOW_SPREAD - 100] = {LV_STYLE_SHADOW_SPREAD, K_SHADOW},
     [GADGET_P_RADIUS - 100] = {LV_STYLE_RADIUS, K_RADIUS},
     [GADGET_P_PAD_ALL - 100] = {LV_STYLE_PAD_TOP, K_PADS},
-    [GADGET_P_PAD_LEFT - 100] = {LV_STYLE_PAD_LEFT, K_INT},
-    [GADGET_P_PAD_RIGHT - 100] = {LV_STYLE_PAD_RIGHT, K_INT},
-    [GADGET_P_PAD_TOP - 100] = {LV_STYLE_PAD_TOP, K_INT},
-    [GADGET_P_PAD_BOTTOM - 100] = {LV_STYLE_PAD_BOTTOM, K_INT},
-    [GADGET_P_PAD_ROW - 100] = {LV_STYLE_PAD_ROW, K_INT},
-    [GADGET_P_PAD_COLUMN - 100] = {LV_STYLE_PAD_COLUMN, K_INT},
+    [GADGET_P_PAD_LEFT - 100] = {LV_STYLE_PAD_LEFT, K_WIDTH},
+    [GADGET_P_PAD_RIGHT - 100] = {LV_STYLE_PAD_RIGHT, K_WIDTH},
+    [GADGET_P_PAD_TOP - 100] = {LV_STYLE_PAD_TOP, K_WIDTH},
+    [GADGET_P_PAD_BOTTOM - 100] = {LV_STYLE_PAD_BOTTOM, K_WIDTH},
+    [GADGET_P_PAD_ROW - 100] = {LV_STYLE_PAD_ROW, K_WIDTH},
+    [GADGET_P_PAD_COLUMN - 100] = {LV_STYLE_PAD_COLUMN, K_WIDTH},
     [GADGET_P_TEXT_COLOR - 100] = {LV_STYLE_TEXT_COLOR, K_RGB},
     [GADGET_P_TEXT_OPA - 100] = {LV_STYLE_TEXT_OPA, K_OPA},
     [GADGET_P_TEXT_FONT - 100] = {LV_STYLE_TEXT_FONT, K_FONT},
@@ -485,13 +499,13 @@ static const style_map_t s_style_map[] = {
     [GADGET_P_TEXT_LINE_SPACE - 100] = {LV_STYLE_TEXT_LINE_SPACE, K_SPACE},
     [GADGET_P_TEXT_DECOR - 100] = {LV_STYLE_TEXT_DECOR, K_DECOR},
     [GADGET_P_LINE_COLOR - 100] = {LV_STYLE_LINE_COLOR, K_RGB},
-    [GADGET_P_LINE_WIDTH - 100] = {LV_STYLE_LINE_WIDTH, K_INT},
+    [GADGET_P_LINE_WIDTH - 100] = {LV_STYLE_LINE_WIDTH, K_WIDTH},
     [GADGET_P_LINE_OPA - 100] = {LV_STYLE_LINE_OPA, K_OPA},
     [GADGET_P_LINE_ROUNDED - 100] = {LV_STYLE_LINE_ROUNDED, K_BOOL},
     [GADGET_P_LINE_DASH_WIDTH - 100] = {LV_STYLE_LINE_DASH_WIDTH, K_SHADOW},
     [GADGET_P_LINE_DASH_GAP - 100] = {LV_STYLE_LINE_DASH_GAP, K_SHADOW},
     [GADGET_P_ARC_COLOR - 100] = {LV_STYLE_ARC_COLOR, K_RGB},
-    [GADGET_P_ARC_WIDTH - 100] = {LV_STYLE_ARC_WIDTH, K_INT},
+    [GADGET_P_ARC_WIDTH - 100] = {LV_STYLE_ARC_WIDTH, K_WIDTH},
     [GADGET_P_ARC_OPA - 100] = {LV_STYLE_ARC_OPA, K_OPA},
     [GADGET_P_ARC_ROUNDED - 100] = {LV_STYLE_ARC_ROUNDED, K_BOOL},
     [GADGET_P_IMAGE_OPA - 100] = {LV_STYLE_IMAGE_OPA, K_OPA},
@@ -506,7 +520,7 @@ static const style_map_t s_style_map[] = {
     [GADGET_P_TRANSLATE_Y - 100] = {LV_STYLE_TRANSLATE_Y, K_COORD},
     [GADGET_P_LENGTH - 100] = {LV_STYLE_LENGTH, K_INT},
     [GADGET_P_CLIP_CORNER - 100] = {LV_STYLE_CLIP_CORNER, K_BOOL},
-    [GADGET_P_ANIM_DURATION - 100] = {LV_STYLE_ANIM_DURATION, K_INT},
+    [GADGET_P_ANIM_DURATION - 100] = {LV_STYLE_ANIM_DURATION, K_TIME},
 };
 
 static const style_map_t *style_entry(int32_t prop)
@@ -527,6 +541,8 @@ static int32_t style_value(int kind, int32_t v, lv_style_value_t *out)
     case K_SHADOW: out->num = clamp(v, 0, SHADOW_MAX); return 0;   /* a negative spread overruns LVGL's buffer */
     case K_OFFSET: out->num = clamp(v, -SHADOW_MAX, SHADOW_MAX); return 0;
     case K_SPACE: out->num = v < 0 ? 0 : v; return 0;   /* a roller divides by the line plus this */
+    case K_TIME: out->num = clamp(v, 0, 32767); return 0;   /* a negative one reads as a speed LVGL divides by */
+    case K_WIDTH: out->num = clamp(v, 0, 32767); return 0;   /* LVGL sizes and allocates from widths and pads */
     case K_RADIUS: out->num = v == GADGET_RADIUS_CIRCLE ? v : clamp(v, 0, SHADOW_MAX); return 0;
     case K_COORD:
         if (!coord_in(v, false, &c)) {
@@ -598,7 +614,7 @@ static int32_t style_set(lv_obj_t *o, lv_style_t *st, lv_style_selector_t sel, i
     if (m->kind == K_PADS) {
         static const lv_style_prop_t pads[] = {LV_STYLE_PAD_TOP, LV_STYLE_PAD_BOTTOM, LV_STYLE_PAD_LEFT,
                                                LV_STYLE_PAD_RIGHT};
-        val.num = clamp(v, -32767, 32767);
+        val.num = clamp(v, 0, 32767);   /* as K_WIDTH */
         for (size_t i = 0; i < sizeof(pads) / sizeof(pads[0]); i++) {
             style_put(o, st, sel, pads[i], val);
         }
@@ -666,19 +682,18 @@ static int32_t set_state(lv_obj_t *o, lv_state_t st, int32_t v)
     return 0;
 }
 
-/* Gives back what ui_table_cell charged for the cells outside rows x cols,
- * which LVGL frees when the table shrinks. */
-static void table_refund(slot_t *s, uint32_t rows, uint32_t cols)
+/* Starts a call that can change the text LVGL holds for s's object: false
+ * past the budget. text_end() charges what it holds after. */
+static bool text_begin(muse_apps_text_t *t, slot_t *s, muse_apps_text_call_t call)
 {
-    uint32_t n_rows = lv_table_get_row_count(s->obj), n_cols = lv_table_get_column_count(s->obj);
-    for (uint32_t r = 0; r < n_rows; r++) {
-        for (uint32_t c = r < rows ? cols : 0; c < n_cols; c++) {
-            const char *v = lv_table_get_cell_value(s->obj, r, c);
-            if (v && *v) {
-                charge_delta(s, strlen(v) + 8, 0);
-            }
-        }
-    }
+    return muse_apps_text_begin(t, s->obj, &s->text, &call);
+}
+#define text_end muse_apps_text_end
+
+uint32_t *muse_apps_ui_text_held(lv_obj_t *obj)
+{
+    slot_t *s = slot_of(obj);
+    return s ? &s->text : NULL;
 }
 
 static int32_t obj_set(slot_t *s, int32_t prop, int32_t v)
@@ -686,9 +701,11 @@ static int32_t obj_set(slot_t *s, int32_t prop, int32_t v)
     lv_obj_t *o = s->obj;
     int32_t c;
     uint8_t m = 0;
-    /* The root stays where the view put it, whole and shown. */
+    /* The root stays where the view put it, whole and shown, takes the
+     * touches on it and keeps its events from the gadget's screen. */
     if (is_root(s) && ((prop >= GADGET_P_X && prop <= GADGET_P_HIDDEN) || prop == GADGET_P_FLOATING ||
-                       prop == GADGET_P_INDEX)) {
+                       prop == GADGET_P_INDEX || (prop == GADGET_P_CLICKABLE && !v) ||
+                       (prop == GADGET_P_EVENT_BUBBLE && v))) {
         return GADGET_ERR_UNSUPPORTED;
     }
     switch (prop) {
@@ -878,24 +895,51 @@ static chart_t *chart_ext(slot_t *s)
     return s->ext;
 }
 
+bool muse_apps_ui_roller_can_loop(lv_obj_t *roller)
+{
+    return lv_font_get_line_height(lv_obj_get_style_text_font(roller, LV_PART_MAIN)) +
+               lv_obj_get_style_text_letter_space(roller, LV_PART_MAIN) > 0;
+}
+
 /* A roller's options and mode, together as LVGL takes them. */
 static int32_t roller_set(slot_t *s, const char *options, bool infinite)
 {
-    /* LVGL divides by an option's height (the font's line plus the letter space) to lay out infinite pages */
-    if (infinite && lv_font_get_line_height(lv_obj_get_style_text_font(s->obj, LV_PART_MAIN)) +
-                            lv_obj_get_style_text_letter_space(s->obj, LV_PART_MAIN) <= 0) {
+    if (infinite && !muse_apps_ui_roller_can_loop(s->obj)) {
         return GADGET_ERR_ARG;
     }
     size_t n = strlen(options);
     roller_t *r = muse_apps_alloc(sizeof(roller_t) + n + 1);
-    if (!r) {
+    muse_apps_text_t t;
+    muse_apps_text_call_t call = {.n = n + 1, .replaced = lv_roller_get_options(s->obj),
+                                  .copies = infinite ? muse_apps_text_roller_pages(s->obj, options) : 1};
+    if (!r || !text_begin(&t, s, call)) {
+        muse_apps_free(r);
         return GADGET_ERR_NO_MEMORY;
     }
     r->infinite = infinite;
     memcpy(r->options, options, n + 1);
     lv_roller_set_options(s->obj, r->options, infinite ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
+    text_end(&t);
     muse_apps_free(s->ext);
     s->ext = r;
+    return 0;
+}
+
+/* A table's rows (or columns): LVGL frees the cells outside them, and sizes
+ * its arrays to them. */
+static int32_t table_count(slot_t *s, bool rows, uint32_t n)
+{
+    muse_apps_text_t t;
+    uint32_t r = lv_table_get_row_count(s->obj), c = lv_table_get_column_count(s->obj);
+    if (!text_begin(&t, s, (muse_apps_text_call_t){.sized = true, .rows = rows ? n : r, .cols = rows ? c : n})) {
+        return GADGET_ERR_NO_MEMORY;
+    }
+    if (rows) {
+        lv_table_set_row_count(s->obj, n);
+    } else {
+        lv_table_set_column_count(s->obj, n);
+    }
+    text_end(&t);
     return 0;
 }
 
@@ -1087,7 +1131,16 @@ static int32_t widget_set(slot_t *s, int32_t prop, int32_t v)
         lv_dropdown_set_dir(o, (lv_dir_t)v);
         return 0;
     case GADGET_P_ONE_LINE: ONLY(GADGET_W_TEXTAREA); lv_textarea_set_one_line(o, v != 0); return 0;
-    case GADGET_P_PASSWORD: ONLY(GADGET_W_TEXTAREA); lv_textarea_set_password_mode(o, v != 0); return 0;
+    case GADGET_P_PASSWORD: {   /* a copy of the text, and a bullet for each character */
+        ONLY(GADGET_W_TEXTAREA);
+        muse_apps_text_t t;
+        if (!text_begin(&t, s, (muse_apps_text_call_t){.converts = v && !lv_textarea_get_password_mode(o)})) {
+            return GADGET_ERR_NO_MEMORY;
+        }
+        lv_textarea_set_password_mode(o, v != 0);
+        text_end(&t);
+        return 0;
+    }
     case GADGET_P_MAX_LENGTH:
         ONLY(GADGET_W_TEXTAREA);
         lv_textarea_set_max_length(o, (uint32_t)clamp(v, 0, MAX_TEXT));
@@ -1166,17 +1219,13 @@ static int32_t widget_set(slot_t *s, int32_t prop, int32_t v)
         if (v < 0 || v > MAX_TABLE_ROWS) {
             return GADGET_ERR_ARG;
         }
-        table_refund(s, (uint32_t)v, lv_table_get_column_count(o));
-        lv_table_set_row_count(o, (uint32_t)v);
-        return 0;
+        return table_count(s, true, (uint32_t)v);
     case GADGET_P_COLUMN_COUNT:
         ONLY(GADGET_W_TABLE);
         if (v < 1 || v > MAX_TABLE_COLS) {
             return GADGET_ERR_ARG;
         }
-        table_refund(s, lv_table_get_row_count(o), (uint32_t)v);
-        lv_table_set_column_count(o, (uint32_t)v);
-        return 0;
+        return table_count(s, false, (uint32_t)v);
     case GADGET_P_IMAGE_SCALE:
         ONLY(GADGET_W_IMAGE);
         if (v < 1 || v > 10000) {
@@ -1402,15 +1451,32 @@ static int32_t text_set(slot_t *s, int32_t prop, const char *text)
     lv_obj_t *o = s->obj;
     int t = s->type;
     int32_t err;
-    const char *old = text_get(s, prop, &err);
+    const char *old = text_get(s, prop, &err);   /* the text this replaces, if the object has it */
     if (err) {
         return err;
     }
-    size_t old_len = old ? strlen(old) : 0, len = strlen(text);
+    size_t len = strlen(text);
     if (len > MAX_TEXT) {
         return GADGET_ERR_ARG;
     }
-    if (!charge_delta(s, old_len, len)) {
+    char *copy;
+    text = muse_apps_text_whole(text, &copy);   /* LVGL keeps it, and steps through it */
+    if (!text) {
+        return GADGET_ERR_NO_MEMORY;
+    }
+    if (prop == GADGET_P_OPTIONS && t == GADGET_W_ROLLER) {
+        roller_t *r = s->ext;
+        err = roller_set(s, text, r && r->infinite);
+        muse_apps_free(copy);
+        return err;
+    }
+    muse_apps_text_t op;
+    /* An empty placeholder, filter or dropdown text is none: LVGL keeps nothing for it. */
+    bool none = !*text && (prop == GADGET_P_PLACEHOLDER || prop == GADGET_P_ACCEPTED_CHARS ||
+                           (prop == GADGET_P_TEXT && t == GADGET_W_DROPDOWN));
+    size_t n = none ? 0 : len + 1;
+    if (!text_begin(&op, s, (muse_apps_text_call_t){.n = n, .chars = muse_apps_text_chars(text), .replaced = old})) {
+        muse_apps_free(copy);
         return GADGET_ERR_NO_MEMORY;
     }
     switch (prop) {
@@ -1421,28 +1487,17 @@ static int32_t text_set(slot_t *s, int32_t prop, const char *text)
             lv_checkbox_set_text(o, text);
         } else if (t == GADGET_W_TEXTAREA) {
             lv_textarea_set_text(o, text);
-            /* It keeps what its max length and accepted characters allow:
-             * charge that, not what was offered. */
-            const char *kept = lv_textarea_get_text(o);
-            charge_delta(s, len, kept ? strlen(kept) : 0);
         } else {
             lv_dropdown_set_text(o, *text ? text : NULL);   /* "": the selected option again */
         }
-        return 0;
-    case GADGET_P_OPTIONS:
-        if (t == GADGET_W_ROLLER) {
-            roller_t *r = s->ext;
-            err = roller_set(s, text, r && r->infinite);
-            if (err) {
-                charge_delta(s, len, old_len);
-            }
-            return err;
-        }
-        lv_dropdown_set_options(o, text);
-        return 0;
-    case GADGET_P_PLACEHOLDER: lv_textarea_set_placeholder_text(o, text); return 0;
-    default: lv_textarea_set_accepted_chars(o, *text ? text : NULL); return 0;
+        break;
+    case GADGET_P_OPTIONS: lv_dropdown_set_options(o, text); break;
+    case GADGET_P_PLACEHOLDER: lv_textarea_set_placeholder_text(o, text); break;
+    default: lv_textarea_set_accepted_chars(o, *text ? text : NULL); break;
     }
+    text_end(&op);
+    muse_apps_free(copy);
+    return 0;
 }
 
 /* ---- Images ---------------------------------------------------------------------------------- */
@@ -1648,7 +1703,10 @@ static int32_t image_attach(slot_t *s, image_t *img)
         muse_apps_ui_pixels_take(old_px);
         return GADGET_ERR_NO_MEMORY;
     }
+    muse_apps_text_t t;
+    (void)text_begin(&t, s, (muse_apps_text_call_t){0});   /* takes nothing: a symbol it showed goes */
     lv_image_set_src(s->obj, &img->dsc);
+    text_end(&t);
     s->ext = img;
     if (old) {
         IMAGE_DROP(&old->dsc);
@@ -1793,7 +1851,7 @@ static void on_delete(lv_event_t *e)
     default: muse_apps_free(s->ext); break;   /* line points, chart_t, roller_t, or NULL */
     }
     muse_apps_free(s->grid);
-    muse_apps_uncharge(s->charged);
+    muse_apps_uncharge(s->charged + s->text);
     uint32_t gen = s->gen >= 0x7FFFFF ? 1 : s->gen + 1;
     memset(s, 0, sizeof(*s));
     s->gen = gen;
@@ -1834,20 +1892,28 @@ static void first_cell(lv_obj_t *o)
 }
 
 /* A crowded line chart (as many points as pixels) has LVGL allocate
- * (w + 2 * extra) * 3 points for up to w + 1 columns: with no content width,
- * or no extra (no bullet and no line width), it writes past them. Such a
- * chart isn't drawn. */
+ * (w + 2 * extra) * 3 points, in 32 bits, for up to w + 1 columns: with no
+ * content width, no extra (no bullet and no line width), or an extra so
+ * large the size wraps, it writes past them. A press on a chart with no
+ * content width divides by it. Such a chart isn't drawn, or pressed. */
 static void chart_guard(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_current_target(e);
-    uint32_t n = lv_chart_get_point_count(o);
     int32_t w = lv_obj_get_content_width(o);
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        if (w < 1) {
+            lv_event_stop_processing(e);
+        }
+        return;
+    }
+    uint32_t n = lv_chart_get_point_count(o);
     if (lv_chart_get_type(o) != LV_CHART_TYPE_LINE || n < 2 || (int64_t)n < w) {
         return;
     }
-    int32_t extra = w / (int32_t)(n - 1) + lv_obj_get_style_width(o, LV_PART_INDICATOR) / 2 +
+    int64_t extra = w / (int64_t)(n - 1) + lv_obj_get_style_width(o, LV_PART_INDICATOR) / 2 +
                     lv_obj_get_style_line_width(o, LV_PART_ITEMS);
-    if (w < 1 || extra < 1) {
+    int64_t bytes = ((int64_t)w + 2 * extra) * 3 * (int64_t)sizeof(lv_point_precise_t);
+    if (w < 1 || extra < 1 || bytes > INT32_MAX) {
         lv_event_stop_processing(e);
     }
 }
@@ -1872,6 +1938,21 @@ static void slider_guard(lv_event_t *e)
     bool vertical = m == LV_SLIDER_ORIENTATION_VERTICAL || (m == LV_SLIDER_ORIENTATION_AUTO && lv_obj_get_width(o) < h);
     if (vertical && h == lv_obj_get_style_pad_top(o, LV_PART_MAIN) + lv_obj_get_style_pad_bottom(o, LV_PART_MAIN)) {
         lv_event_stop_processing(e);
+    }
+}
+
+/* Whatever puts text into a text area (a person typing, a keyboard typing
+ * for the app, the app's own calls) keeps it within 4096 bytes and the
+ * budget, charged before it goes in; past them LVGL drops it. */
+static void insert_guard(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    const char *add = lv_event_get_param(e);
+    if (o != lv_event_get_target_obj(e)) {
+        return;   /* a text area inside this one, whose own guard decides */
+    }
+    if (add && !muse_apps_text_insert(o, muse_apps_ui_text_held(o), add)) {
+        lv_textarea_set_insert_replace(o, "");
     }
 }
 
@@ -1957,8 +2038,11 @@ int32_t gadget_ui_create(wasm_exec_env_t env, int32_t type, int32_t parent)
     }
     if (type == GADGET_W_CHART) {
         lv_obj_add_event_cb(o, chart_guard, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
+        lv_obj_add_event_cb(o, chart_guard, LV_EVENT_PRESSED | LV_EVENT_PREPROCESS, NULL);
     } else if (type == GADGET_W_SLIDER) {
         lv_obj_add_event_cb(o, slider_guard, LV_EVENT_ALL | LV_EVENT_PREPROCESS, NULL);
+    } else if (type == GADGET_W_TEXTAREA) {
+        lv_obj_add_event_cb(o, insert_guard, LV_EVENT_INSERT, NULL);
     }
     slot_t *s = &s_ui->slots[idx];
     uint32_t gen = s->gen ? s->gen : 1;
@@ -2110,7 +2194,8 @@ int32_t gadget_ui_on(wasm_exec_env_t env, int32_t obj, int32_t events)
     if (!s) {
         return GADGET_ERR_HANDLE;
     }
-    uint32_t had = lv_obj_remove_event_cb(s->obj, on_ui_event), have = 0;
+    uint32_t have = 0;
+    lv_obj_remove_event_cb(s->obj, on_ui_event);
     s->events = (uint32_t)events;
     for (size_t i = 0; i < N_EVENTS; i++) {
         if (s->events & s_events[i].bit) {
@@ -2118,7 +2203,11 @@ int32_t gadget_ui_on(wasm_exec_env_t env, int32_t obj, int32_t events)
             have++;
         }
     }
-    charge_delta(s, had * EVENT_COST, have * EVENT_COST);
+    /* Only what was charged is given back: past the budget, the callbacks
+     * charged before stay the charge. */
+    if (charge_delta(s, s->events_charged * EVENT_COST, have * EVENT_COST)) {
+        s->events_charged = have;
+    }
     return 0;
 }
 
@@ -2568,13 +2657,17 @@ int32_t gadget_ui_table_cell(wasm_exec_env_t env, int32_t table, int32_t row, in
     if (row < 0 || row >= MAX_TABLE_ROWS || col < 0 || col >= MAX_TABLE_COLS || len > MAX_TEXT) {
         return GADGET_ERR_ARG;
     }
-    const char *old = (uint32_t)row < lv_table_get_row_count(s->obj) && (uint32_t)col < lv_table_get_column_count(s->obj)
-                          ? lv_table_get_cell_value(s->obj, (uint32_t)row, (uint32_t)col)
-                          : NULL;
-    if (!charge_delta(s, old ? strlen(old) + 8 : 0, len + 8)) {
+    char *copy;
+    muse_apps_text_t t;
+    text = muse_apps_text_whole(text, &copy);   /* LVGL keeps it, and steps through it */
+    if (!text ||
+        !text_begin(&t, s, (muse_apps_text_call_t){.n = len + 1, .cell = true, .row = (uint32_t)row, .col = (uint32_t)col})) {
+        muse_apps_free(copy);
         return GADGET_ERR_NO_MEMORY;
     }
     lv_table_set_cell_value(s->obj, (uint32_t)row, (uint32_t)col, text);
+    text_end(&t);
+    muse_apps_free(copy);
     return 0;
 }
 
@@ -2589,7 +2682,10 @@ int32_t gadget_ui_table_column_width(wasm_exec_env_t env, int32_t table, int32_t
         return GADGET_ERR_ARG;
     }
     if ((uint32_t)col >= lv_table_get_column_count(s->obj)) {
-        lv_table_set_column_count(s->obj, (uint32_t)col + 1);
+        int32_t err = table_count(s, false, (uint32_t)col + 1);
+        if (err) {
+            return err;
+        }
     }
     lv_table_set_column_width(s->obj, (uint32_t)col, clamp(width, 0, 32767));
     return 0;
@@ -2824,7 +2920,14 @@ int32_t muse_apps_ui_image_symbol(int32_t obj, const char *symbol)
     if (!s || s->type != GADGET_W_IMAGE) {
         return GADGET_ERR_HANDLE;
     }
+    muse_apps_text_t t;
+    const void *src = lv_image_get_src(s->obj);
+    const char *shown = src && lv_image_src_get_type(src) == LV_IMAGE_SRC_SYMBOL ? src : NULL;
+    if (!text_begin(&t, s, (muse_apps_text_call_t){.n = symbol ? strlen(symbol) + 1 : 0, .replaced = shown})) {
+        return GADGET_ERR_NO_MEMORY;
+    }
     lv_image_set_src(s->obj, symbol);   /* LVGL keeps a copy */
+    text_end(&t);
     image_t *old = s->ext;
     if (old) {
         muse_apps_ui_pixels_give(old->pixels);
@@ -3071,6 +3174,45 @@ int32_t gadget_ui_navigation(wasm_exec_env_t env, int32_t on)
 
 /* ---- The app starts and stops (the app task) -------------------------------------------------------- */
 
+/* The root as the gadget gave it: its own style properties, flags and
+ * state. When the app stops the root goes back to it, so the launcher, which
+ * shows on the same root, isn't left hidden, moved or deaf to touches. */
+static void root_keep(ui_t *ui, lv_obj_t *root)
+{
+    for (uint32_t i = 0; i < root->style_cnt; i++) {
+        const lv_obj_style_t *st = &root->styles[i];
+        for (int p = 1; st->is_local && p < LV_STYLE_NUM_BUILT_IN_PROPS && ui->n_root_props < ROOT_PROPS; p++) {
+            lv_style_value_t v;
+            if (lv_style_get_prop(st->style, (lv_style_prop_t)p, &v) == LV_STYLE_RES_FOUND) {
+                ui->root_props[ui->n_root_props++] = (root_prop_t){(lv_style_prop_t)p, st->selector, v};
+            }
+        }
+    }
+    for (int b = 0; b < 32; b++) {
+        ui->root_flags |= lv_obj_has_flag(root, 1u << b) ? 1u << b : 0;
+    }
+    ui->root_state = lv_obj_get_state(root);
+}
+
+static void root_restore(const ui_t *ui, lv_obj_t *root)
+{
+    lv_anim_delete(root, NULL);   /* a fade, say */
+    for (uint32_t i = root->style_cnt; i-- > 0;) {
+        const lv_obj_style_t *st = &root->styles[i];
+        if (st->is_local) {
+            lv_obj_remove_style(root, (lv_style_t *)st->style, st->selector);
+        }
+    }
+    for (int i = 0; i < ui->n_root_props; i++) {
+        lv_obj_set_local_style_prop(root, ui->root_props[i].prop, ui->root_props[i].v, ui->root_props[i].sel);
+    }
+    lv_obj_add_flag(root, ui->root_flags);
+    lv_obj_remove_flag(root, ~ui->root_flags);
+    lv_obj_remove_state(root, lv_obj_get_state(root) & ~ui->root_state);
+    lv_obj_add_state(root, ui->root_state);
+    lv_obj_scroll_to(root, 0, 0, LV_ANIM_OFF);
+}
+
 void muse_apps_ui_start(void)
 {
     ui_t *ui = muse_apps_calloc(1, sizeof(ui_t));
@@ -3085,6 +3227,7 @@ void muse_apps_ui_start(void)
         ui->pixel_limit = (uint32_t)(w * h);   /* limits.image_pixels: the screen's own count */
         ui->slots[0].obj = root;
         ui->slots[0].type = GADGET_W_OBJ;
+        root_keep(ui, root);
         /* FONT_DEFAULT is what text gets unless the app picks another. */
         lv_obj_set_style_text_font(root, muse_apps_ui_font(GADGET_FONT_DEFAULT), 0);
     } else {
@@ -3115,6 +3258,7 @@ void muse_apps_ui_stop(void)
                 lv_obj_set_layout(root, LV_LAYOUT_NONE);
                 lv_obj_set_grid_dsc_array(root, NULL, NULL);
             }
+            root_restore(s_ui, root);
         }
         muse_apps_free(s_ui->slots[0].grid);
         muse_apps_uncharge(s_ui->slots[0].charged);

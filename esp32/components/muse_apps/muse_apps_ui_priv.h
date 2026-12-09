@@ -74,6 +74,62 @@ int32_t muse_apps_ui_canvas_buffer(int32_t canvas, int32_t w, int32_t h);
 int32_t muse_apps_ui_image_copy(int32_t obj, const lv_image_header_t *header, const void *data, uint32_t size);
 int32_t muse_apps_ui_image_symbol(int32_t obj, const char *symbol);
 
+/* Where a live object's text charge is kept (muse_apps_text.c), or NULL for
+ * an object the app didn't make. */
+uint32_t *muse_apps_ui_text_held(lv_obj_t *obj);
+/* Whether a roller can lay out infinite pages: LVGL divides by an option's
+ * height, the font's line plus the letter space. */
+/* Whether LVGL takes text a text area is sent (its max length, its accepted
+ * characters), and how many times an infinite roller would keep options. */
+bool muse_apps_text_accepts(lv_obj_t *o, const char *add);
+uint32_t muse_apps_text_roller_pages(lv_obj_t *o, const char *options);
+bool muse_apps_ui_roller_can_loop(lv_obj_t *roller);
+
+/* ---- muse_apps_text.c gives the object table and LVGL's own API ---- */
+
+/* Around a call that can change the text LVGL holds for an object (a label,
+ * checkbox, text area, dropdown, roller, table or image symbol), held being
+ * its text charge (muse_apps_ui_text_held; NULL: nothing to do). begin charges
+ * the most the call can leave it holding; false past the budget (charging no
+ * more than the object holds). end charges what it holds after. */
+typedef struct {
+    size_t n;                       /* bytes of text it brings, its NUL (or a new option's newline) included; 0: none */
+    size_t chars;                   /* the characters in it (a password keeps a bullet for each) */
+    const char *replaced;           /* the text it replaces (a setter's), as the object holds it; NULL: none */
+    bool adds;                      /* it adds to the text (inserts) rather than setting a field */
+    bool bullet;                    /* it replaces a text area's password bullet */
+    uint8_t copies;                 /* how many times a roller keeps the options (0: as infinite mode does) */
+    bool cell;                      /* it changes a table's cell (row, col), growing the table to hold it */
+    bool sized;                     /* it gives a table rows x cols */
+    bool converts;                  /* it makes a text area's text a password's: password mode on, its bullet */
+    uint32_t row, col, rows, cols;
+} muse_apps_text_call_t;
+typedef struct {
+    lv_obj_t *obj;
+    uint32_t *held;
+    bool cell;                      /* a table cell's call: its cell, and the charge, cell and arrays before */
+    uint32_t row, col;
+    size_t was, had, arrays;
+    const char *options;            /* a dropdown's options before, their length and count */
+    size_t options_len;
+    uint32_t options_n;
+} muse_apps_text_t;
+bool muse_apps_text_begin(muse_apps_text_t *t, lv_obj_t *obj, uint32_t *held, const muse_apps_text_call_t *call);
+void muse_apps_text_end(const muse_apps_text_t *t);
+/* A label's (or a text area's label's) whole text, in an allocation its size:
+ * LVGL cuts and dots a label's text in place. */
+void muse_apps_text_fit(lv_obj_t *obj);
+/* Text going into a text area (a person typing, a keyboard): false, and
+ * nothing charged, if it would pass 4096 bytes or the budget (held as for
+ * begin). */
+bool muse_apps_text_insert(lv_obj_t *textarea, uint32_t *held, const char *add);
+/* Whole UTF-8 characters only; how many characters (a byte outside one counts as one). */
+bool muse_apps_text_utf8_ok(const char *s);
+size_t muse_apps_text_chars(const char *s);
+/* text as whole UTF-8 characters: itself, or a copy in *copy (muse_apps_free
+ * it) where each byte outside a whole character is '?'; NULL if out of memory. */
+const char *muse_apps_text_whole(const char *text, char **copy);
+
 /* ---- muse_apps_lvgl.c gives the object table ---- */
 
 /* The app stopped and its objects are gone: frees its shared styles,

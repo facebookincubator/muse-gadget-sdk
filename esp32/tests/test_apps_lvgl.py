@@ -20,16 +20,24 @@ imports only what the gadget serves; build.py names what it doesn't.
 The firmware side (muse_apps_lvgl.c against real LVGL: conversions, checks
 and traps) is the simulator's muse_apps_lvgl ctest."""
 
+import concurrent.futures
+import contextlib
+import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import runpy
 import tempfile
+import threading
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "components/muse_apps/sdk"
@@ -129,7 +137,7 @@ class AppsLvglTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("warning", r.stderr)
             self.assertTrue((app / "app.wasm").exists())
-            self.assertTrue(list((folder / ".cache/muse-gadget-sdk").glob("lvgl-app-*/gadget_lvgl_support.c")))
+            self.assertTrue(list((folder / ".cache/muse-gadget-sdk").glob("lvgl-kit-*/gadget_lvgl_support.c")))
 
     def test_build_names_lvgl_calls_the_gadget_doesnt_serve(self):
         if not have_wasm_compiler():
@@ -234,6 +242,141 @@ class AppsLvglTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr[-3000:])
             run = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout)
+
+    def test_every_widget_that_keeps_text_has_it_charged(self):
+        """LVGL copies the text it's given: a widget whose functions take text keeps it. Each of its
+        calls that can change that text (all but getters and selections) is charged what the widget
+        holds after (LF_TEXT), and muse_apps_text.c measures the widget. The simulator's
+        muse_apps_lvgl ctest checks the charges against real LVGL."""
+        table = (SDK.parent / "muse_apps_lvgl_table.h").read_text()
+        block = table[table.index("s_lvgl_shapes[] = {"):]
+        shapes = re.findall(r"^    \{(.*)\},$", block[:block.index("\n};")], re.M)
+        classes = [None] + [c.strip().strip('"') for c in
+                            re.search(r"s_lvgl_class_names\[\] = \{NULL, ([^}]*)\}", table).group(1).split(",")]
+        measured = (SDK.parent / "muse_apps_text.c").read_text()
+        entries = re.findall(r'\{"(lv_\w+)", "[^"]*", \(void \*\)\w+, (\d+), (\d+), ([^,]+),', table)
+        holders = {classes[int(cls)] for _, shape, cls, _ in entries if int(cls) and "LK_STR" in shapes[int(shape)]}
+        for name, shape, cls, flags in entries:
+            if classes[int(cls)] in holders and re.match(r"[^{]*\{LK_OBJ\b", shapes[int(shape)]) and \
+                    not re.search(r"_(get|is|has)_|_set_selected", name):
+                self.assertIn("LF_TEXT", flags, "%s can change its widget's text: charge it" % name)
+        self.assertTrue(holders)
+        for c in holders:
+            self.assertIn("&lv_%s_class" % c, measured, "muse_apps_text.c doesn't measure the %s widget's text" % c)
+
+    def test_lvgl_through_an_apps_own_header_is_found(self):
+        """build.py gives an app LVGL when a source includes lvgl.h, or includes a header of the app's
+        (here, in a folder of its own) that does."""
+        build = runpy.run_path(str(SDK / "build.py"))
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d)
+            (app / "ui").mkdir()
+            (app / "main.c").write_text('#include "ui/ui.h"\nint x;\n')
+            (app / "ui" / "ui.h").write_text('#include "widgets.h"\n')
+            (app / "ui" / "widgets.h").write_text('#include "lvgl.h"\n')
+            (app / "plain.c").write_text('#include "gadget.h"\n')
+            self.assertTrue(build["uses_lvgl"]([str(app / "main.c")]))
+            self.assertFalse(build["uses_lvgl"]([str(app / "plain.c")]))
+
+    def test_an_lvgl_include_the_preprocessor_drops_needs_no_lvgl(self):
+        """An app whose own header includes lvgl.h only under #if 0 builds without LVGL: for a gadget
+        without it, and for one with it without fetching its headers."""
+        if not have_wasm_compiler():
+            self.skipTest("no wasm compiler (set WASI_SDK, or run with a Python that has ziglang)")
+        guide = (SDK / "MUSE.md").read_text()
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            for name, lang in (("gadget.h", "c"), ("build.py", "python")):
+                body = re.search(r"<!-- BEGIN %s -->\n```%s\n(.*?)\n```\n<!-- END %s -->"
+                                 % (re.escape(name), lang, re.escape(name)), guide, re.S).group(1)
+                (folder / name).write_text(body + "\n")
+            app = folder / "plain"
+            app.mkdir()
+            (app / "ui.h").write_text('#if 0\n#include "lvgl.h"\n#endif\n')
+            (app / "plain.c").write_text('#include "../gadget.h"\n#include "ui.h"\n'
+                                         'GADGET_MANIFEST("{\\"api\\":\\"1.0\\",\\"name\\":\\"plain\\"}");\n'
+                                         "GADGET_EXPORT(on_start) void on_start(void) {}\n")
+            r = subprocess.run([sys.executable, str(folder / "build.py"), str(app)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue((app / "app.wasm").exists())
+            served = {"lvgl": CAPS["lvgl"], "module": "lvgl", "functions": CAPS["functions"],
+                      "headers": {p: d[:16] for p, d in CAPS["headers"].items()},
+                      "files": {n: (SDK / "lvgl_app" / n).read_text()
+                                for n in ("lv_conf.h", "lvgl.h", "gadget_lvgl.c", "gadget_lvgl_support.c")}}
+            (folder / "lvgl.capabilities.json").write_text(json.dumps(served))
+            env = dict(os.environ, GADGET_LVGL="")
+            env.pop("GADGET_LVGL")
+            r = subprocess.run([sys.executable, str(folder / "build.py"), str(app)], capture_output=True, text=True,
+                               env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("Fetching", r.stderr)
+            self.assertNotIn("LVGL", r.stdout)
+
+    def test_an_lvgl_include_only_the_compile_sees_is_found(self):
+        """Detection preprocesses as the build compiles: an include under #ifdef __OPTIMIZE__ (the build's -O2),
+        or under __has_include("lvgl.h"), gives the app LVGL."""
+        if not have_wasm_compiler():
+            self.skipTest("no wasm compiler (set WASI_SDK, or run with a Python that has ziglang)")
+        lvgl = pinned_lvgl()
+        if not lvgl:
+            self.skipTest("configure a Muse LVGL build to fetch the pinned LVGL source")
+        for guard in ("#ifdef __OPTIMIZE__", '#if __has_include("lvgl.h")'):
+            with self.subTest(guard=guard):
+                self.build_lit(guard, lvgl)
+
+    def build_lit(self, guard, lvgl):
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d) / "lit"
+            app.mkdir()
+            (app / "ui.h").write_text('%s\n#include "lvgl.h"\n#endif\n' % guard)
+            (app / "lit.c").write_text('#include "gadget.h"\n#include "ui.h"\n'
+                                       'GADGET_MANIFEST("{\\"api\\":\\"1.0\\",\\"name\\":\\"lit\\"}");\n'
+                                       "GADGET_EXPORT(on_start) void on_start(void) { lv_obj_create(lv_screen_active()); }\n")
+            r = subprocess.run([sys.executable, str(SDK / "build.py"), str(app)], capture_output=True, text=True,
+                               env=dict(os.environ, GADGET_LVGL=str(lvgl), HOME=d))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("LVGL", r.stdout)
+
+    def test_first_builds_at_once_share_lvgls_headers(self):
+        """Builds that fetch LVGL's headers at the same time each publish a whole copy, or use the one
+        published first: none fails, none removes another's, and the headers stay."""
+        build = runpy.run_path(str(SDK / "build.py"))
+        blob = b"/* lvgl.h */\n"
+        api = types.SimpleNamespace(lvgl_version="9.6.0", lvgl_headers={"lvgl.h": hashlib.sha256(blob).hexdigest()})
+        both = threading.Barrier(2)
+
+        def fetch(*args, **kwargs):
+            both.wait(10)   # both builds are fetching at once
+            return io.BytesIO(blob)
+
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}), \
+                mock.patch("urllib.request.urlopen", side_effect=fetch), contextlib.redirect_stderr(io.StringIO()):
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                got = list(pool.map(lambda _: build["lvgl_headers"](api, None), range(2)))
+            self.assertEqual(len(set(got)), 1)
+            cache = Path(got[0])
+            self.assertEqual((cache / "lvgl" / "lvgl.h").read_bytes(), blob)
+            self.assertEqual([p.name for p in cache.parent.iterdir()], [cache.name])
+
+    def test_a_half_written_app_kit_isnt_used(self):
+        """A standalone build.py writes the app's side of LVGL from lvgl.capabilities.json whole, and
+        never uses one an interrupted build left with only some of its files."""
+        files = {"lv_conf.h": "/* conf */\n", "gadget_lvgl.c": "/* c */\n", "gadget_lvgl_support.c": "/* s */\n"}
+        api = types.SimpleNamespace(lvgl_version="9.6.0", lvgl_files=files, lvgl={"lv_obj_create": 1})
+        blob = json.dumps(files, sort_keys=True).encode()
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"HOME": d}):
+            shutil.copy(SDK / "build.py", d)   # standalone: no lvgl_app/ beside it
+            build = runpy.run_path(str(Path(d) / "build.py"))
+            digest = hashlib.sha256(blob).hexdigest()[:16]
+            half = Path(d) / ".cache/muse-gadget-sdk" / ("lvgl-app-" + digest)   # as an older build.py left it
+            half.mkdir(parents=True)
+            (half / "lv_conf.h").write_text(files["lv_conf.h"])
+            folder, _ = build["lvgl_app"](api)
+            kit = Path(folder)
+            self.assertNotEqual(kit, half)
+            self.assertEqual({p.name: p.read_text() for p in kit.iterdir()}, files)
+            self.assertEqual(sorted(p.name for p in kit.parent.iterdir()), sorted([half.name, kit.name]))
+            self.assertEqual(build["lvgl_app"](api)[0], folder)   # and used as it is from then on
 
     def test_why_explains_what_is_and_isnt_served(self):
         if not have_wasm_compiler():

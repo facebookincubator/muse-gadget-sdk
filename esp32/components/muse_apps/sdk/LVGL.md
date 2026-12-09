@@ -75,7 +75,12 @@ A call the gadget doesn't serve fails at link time, naming it.
   `GADGET_LV_HANDLE(obj)` and `GADGET_LV_OBJ(handle)` convert. Never read an
   object's memory through the pointer.
 - `lv_screen_active()` and `lv_layer_top()` are the app's screen. It stays
-  where the gadget put it: it can't be moved, resized, hidden or deleted.
+  where the gadget put it: it can't be moved, resized, hidden or deleted,
+  and calls that fade it (`lv_obj_fade_*`), set its opacity, translate or
+  transform it, remove all its styles or its theme, shrink where it takes
+  touches, stop it taking them or bubble its events to the gadget's screen
+  are refused (`ui_set` too, for touches and bubbling). Whatever else the
+  app does to it goes back when the app stops.
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one give its
   size.
 - Objects LVGL makes itself (a dropdown's list, a textarea's label) have no
@@ -120,9 +125,16 @@ A call the gadget doesn't serve fails at link time, naming it.
   (`lv_arc_set_value` on a label), a style `lv_style_init` never saw, a
   pointer outside the app's memory, a limit above, an object swapped with its
   own parent or child, a keyboard given anything but a textarea, text that
-  isn't whole UTF-8 characters, a speed of 0 (`lv_anim_speed` below 10), or
-  more than 1000 scale ticks.
+  isn't whole UTF-8 characters, a password bullet of more than one character,
+  an infinite roller whose options have no height (a letter space of minus
+  the line), a speed of 0 (`lv_anim_speed` below 10), more than 1000 scale
+  ticks, or text past the app's memory budget.
   A chart axis, arc or scale whose min equals its max runs min to min + 1.
+- The text LVGL keeps counts against the budget, as `ui_*`'s does: a label's,
+  a dropdown's options, an infinite roller's up to 15 times, a password beside
+  a bullet for each character, a table's cells with their arrays. Text typed
+  into a text area (by a person or a keyboard) stays within 4096 bytes and the
+  budget too: past them it isn't added (deleting always works).
 
 ## Building
 
@@ -159,9 +171,10 @@ For changing the firmware side (`components/muse_apps/`):
 - Callbacks (`muse_apps_lvgl_cb.c`) are kept on LVGL's task and run on the
   app's turn through two trampolines the app exports (`gadget_lvgl_cb1` and
   `_cb2`, in `lvgl_app/gadget_lvgl_support.c`), metered and type-checked like
-  any callback. An animation's `exec_cb` that's one of LVGL's functions is
-  found from the module's import and element sections and runs on LVGL's
-  task.
+  any callback. LVGL keeps drawing while one runs, until its first LVGL call
+  takes LVGL's lock (kept until it returns, as for `on_event`). An
+  animation's `exec_cb` that's one of LVGL's functions is found from the
+  module's import and element sections and runs on LVGL's task.
 - Charts, grids, images and canvases (`muse_apps_lvgl_draw.c`): series and
   cursors are checked handles, arrays are copied through the object table,
   and draw descriptors are read field by field by converters generated from
