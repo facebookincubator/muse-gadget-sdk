@@ -35,7 +35,11 @@ station's identity stay on the unit. From Muse, the screen or a 10-second hold
 of the top button boots WeatherXM; `wg1200_dualboot.sh boot-muse` over USB
 boots Muse again.
 
-- [WeatherXM Weather Stations](https://weatherxm.com/stations/)
+Retail WG1200 units boot only WeatherXM-signed firmware and can't run builds of
+this source: use an unfused development unit, or one fused with your own key
+(see [Signing and updates](#signing-and-updates)).
+
+- [WeatherXM Weather Stations](https://weatherxm.com/stations/) (retail product)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
 
 ## Hardware overview
