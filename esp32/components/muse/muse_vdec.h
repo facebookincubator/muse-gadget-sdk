@@ -109,6 +109,7 @@ typedef struct {
     uint32_t pps_ids[8];       /* the picture parameter set ids (up to 256), likewise */
     uint16_t sps_arrays[32];   /* each stored sequence set's arrays (picture order count offsets, VUI), in bytes */
     uint16_t kept_arrays;      /* the kept copy's (the active sets a keyframe made a picture with), likewise */
+    size_t kept;               /* the kept copy as allocated, its two sets and their arrays (0: none) */
 } muse_vdec_mem_t;
 muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d);
 /* What opening an H.264 decoder takes before any set asks for pictures: itself and its slack (as a set's bytes
@@ -116,24 +117,28 @@ muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d);
 size_t muse_vdec_open_bytes(void);
 /* What an access unit's H.264 parameter sets ask of a decoder from muse_vdec_open. */
 typedef struct {
-    unsigned refs;   /* the most num_ref_frames of its sequence parameter sets (0: none) */
-    size_t bytes;    /* the most any of those asks the decoder to allocate, itself included: max(refs, 1) + 1
-                      * pictures (no output reordering), and the kept copy's growth if a keyframe makes it active;
-                      * 0 for none */
-    size_t sets;     /* what storing its parameter sets adds to those the decoder stores: a set with a new id,
-                      * and a sequence set's arrays beyond its id's (each parse replacing another one at a time:
-                      * dec_bytes' slack) */
+    unsigned refs;    /* the most num_ref_frames of its sequence parameter sets (0: none) */
+    size_t bytes;     /* the most any of those asks the decoder to allocate, itself included: max(refs, 1) + 1
+                       * pictures (no output reordering), and the kept copy's growth if a keyframe makes it active;
+                       * 0 for none */
+    size_t sets;      /* what storing its parameter sets adds to those the decoder stores once they're read: sets
+                       * with new ids, sequence sets' arrays beyond their ids' */
+    size_t at_once;   /* the most they add at any moment while they're read in turn (each set's parse is made
+                       * beside the one it replaces): sets, or more */
+    size_t copy;      /* with an IDR slice: the kept copy a keyframe's copy of the active sets is made beside
+                       * (muse_vdec_decode), after its pictures */
 } muse_vdec_needs_t;
 typedef enum {
     MUSE_VDEC_SPS_NONE,     /* no parameter set in it */
     MUSE_VDEC_SPS_READ,     /* *out: what they ask for */
     MUSE_VDEC_SPS_UNREAD,   /* a sequence parameter set it couldn't read (too long, damaged, no memory): its cost is
-                             * unknown */
+                             * unknown; or a picture parameter set id tinyh264 refuses (past 255): damaged */
 } muse_vdec_sps_t;
 /* The parameter sets in an access unit (start codes, or one NAL unit without
  * one, as a bottom band may come), each read as tinyh264 reads it, without
  * touching au, against the ids a decoder stores (stored: muse_vdec_memory's;
- * zeros for a new decoder). */
+ * zeros for a new decoder). *out also with none: an IDR slice alone has its
+ * copy. */
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, const muse_vdec_mem_t *stored,
                                     muse_vdec_needs_t *out);
 void muse_vdec_close(muse_vdec_t *d);

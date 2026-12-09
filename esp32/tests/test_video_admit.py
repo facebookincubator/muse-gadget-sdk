@@ -519,23 +519,50 @@ class VideoAdmit(unittest.TestCase):
         return int(subprocess.run([str(self.exe), "vui"], capture_output=True, text=True, check=True).stdout)
 
     def test_a_steady_stream_resending_its_sets_keeps_playing(self):
-        # Each keyframe of a phone's stream re-sends its sets, VUI and all; tinyh264 parses each and lets the
-        # copy it replaces go (one set at a time: the decoder's slack). Nothing stays, so with little more than
-        # the reserve free (something else took the rest) the stream plays on.
+        # Each keyframe of a phone's stream re-sends its sets, VUI and all: tinyh264 parses each beside the one
+        # it replaces, and copies the active sets beside the kept ones, then lets the old go. Nothing stays, so
+        # with room for that past the reserve (something else took the rest) the stream plays on, and the
+        # reserve stays.
         key = self.file("vui-key.264", self.sps_vui() + pps() + idr(900))
-        verdicts, _ = self.near_the_reserve(key, key, above=200)
+        vui = self.vui_bytes()
+        verdicts, low = self.near_the_reserve(key, key, above=2 * vui)
         self.assertEqual([v[0] for v in verdicts], ["ok", "ok"])
         self.assertEqual([v[3] for v in verdicts], [1, 1], "each keyframe decodes to a picture")
-        # So does an access unit of nothing but that set, sent eight times.
+        self.assertGreaterEqual(low, RESERVE)
+        # With less than one set's parse past the reserve, the keyframe is refused rather than parsed into it.
+        self.assertEqual(self.keeps_the_reserve_near(key, key, above=200), ["ok", "memory"])
+        # An access unit of nothing but that set, sent eight times: one parse at a time.
         sets = self.file("vui-sets.264", self.sps_vui() * 8)
-        verdicts, _ = self.near_the_reserve(key, sets, above=200)
-        self.assertEqual([v[0] for v in verdicts], ["ok", "ok"])
+        self.assertEqual(self.keeps_the_reserve_near(key, sets, above=2 * vui), ["ok", "ok"])
         # And one replacing a stored set back and forth, with and without VUI, eight times: each replacement
-        # lets the one before go, so it holds one VUI at most (and the kept copy's, if a keyframe takes it).
+        # lets the one before go, so it holds one VUI at most.
         stored = self.file("vui-1.264", self.sps_vui(1))
         swaps = self.file("vui-swaps.264", (sps(30, 30, 14, sps_id=1) + self.sps_vui(1)) * 8)
-        verdicts, _ = self.near_the_reserve(key, stored, swaps, above=3 * self.vui_bytes())
-        self.assertEqual([v[0] for v in verdicts], ["ok", "ok", "ok"])
+        self.assertEqual(self.keeps_the_reserve_near(key, stored, swaps, above=2 * vui), ["ok", "ok", "ok"])
+
+    def test_sets_replaced_in_turn_count_what_they_hold_at_once(self):
+        # A stream with its active set (VUI and all) and eight other sets stored without VUI. One access unit
+        # gives each of them VUI and takes it away again before the next: tinyh264 holds one more VUI at a time.
+        # Counted id by id, that was eight, and the stream stopped with room for two. It plays on.
+        key = self.file("vui-key.264", self.sps_vui() + pps() + idr(900))
+        plain = self.file("plain-1-8.264", b"".join(sps(30, 30, 14, sps_id=i) for i in range(1, 9)))
+        toggles = self.file("toggle-1-8.264",
+                            b"".join(self.sps_vui(i) + sps(30, 30, 14, sps_id=i) for i in range(1, 9)))
+        self.assertEqual(self.keeps_the_reserve_near(key, plain, toggles, above=2 * self.vui_bytes()),
+                         ["ok", "ok", "ok"])
+
+    def test_a_picture_set_id_tinyh264_refuses_is_dropped_as_damaged(self):
+        # A picture parameter set with id 256: tinyh264 refuses it (ids stop at 255) and stores nothing. It was
+        # counted as a new set, so a damaged frame with less than a set's room past the reserve stopped the
+        # stream. It's dropped as damaged instead, and the stream goes on at its next keyframe.
+        first = self.ui_stream(1)
+        bad = self.file("pps-256.264", pps(pps_id=256) + non_idr(900))
+        free = self.admit(1 << 30, first)[2] + RESERVE + 64 * 1024
+        left = self.free_seen(free, first, bad)[-1] - RESERVE
+        verdicts, low = self.stream(free, first, self.take(left), bad, self.take(-left), first)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "unread", "ok"])
+        self.assertEqual(verdicts[-1][3], 1, "the next keyframe decodes to a picture")
+        self.assertGreaterEqual(low, RESERVE)
 
     def test_a_set_gaining_vui_counts_its_kept_copy_too(self):
         # A keyframe whose sequence set gains VUI stores it twice: the set, and the copy kept from that keyframe
@@ -555,7 +582,7 @@ class VideoAdmit(unittest.TestCase):
         self.assertEqual([v[0] for v in verdicts], ["ok", "ok", "memory"])
         self.assertGreaterEqual(low, RESERVE)
         without = self.file("plain-1-sets.264", sps(30, 30, 14, sps_id=1) + pps(pps_id=1, sps_id=1))
-        self.assertEqual(self.keeps_the_reserve_near(plain, without, later, above=vui * 3 // 4), ["ok", "ok", "none"])
+        self.assertEqual(self.keeps_the_reserve_near(plain, without, later, above=vui * 3 // 4), ["ok", "ok", "ok"])
 
     def test_a_stored_set_sent_again_counts_its_kept_copy_once(self):
         # A set with VUI stored earlier, then a keyframe sending it again and taking it: the kept copy takes its

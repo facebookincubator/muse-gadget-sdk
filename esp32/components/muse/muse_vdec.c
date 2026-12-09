@@ -213,9 +213,9 @@ void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs)
 /* What a decoder takes: h264bsdInitDpb's pictures of mbs macroblocks,
  * h264bsdActivateParamSets' entry and slice group map word for each of
  * entries macroblocks, the decoder itself, and under 4 KB besides (the
- * kept copies' sets, one set's parse or copy at a time, the DPB's lists, the
- * macroblock layer). The parameter sets it stores, and the kept copy's
- * arrays, are counted as they come (muse_vdec_sps_needs). */
+ * kept copy's two sets, the DPB's lists, the macroblock layer). The
+ * parameter sets it stores, the kept copy's arrays, and each parse or copy
+ * beside the one it replaces are counted as they come (muse_vdec_sps_needs). */
 static size_t dec_bytes(size_t pics, size_t mbs, size_t entries)
 {
     return pics * (mbs * 384 + 32 + TINYH264_PIC_ALIGN - 1) + entries * (sizeof(mbStorage_t) + sizeof(u32)) +
@@ -256,8 +256,9 @@ static size_t sps_arrays(const seqParamSet_t *sps)
 /* What a decoder stores as an access unit's parameter sets are read in turn. */
 typedef struct {
     muse_vdec_mem_t m;     /* the decoder's before the access unit, with the ids it adds */
-    uint16_t peak[32];     /* each sequence set id's largest arrays meanwhile (each replaces the one before) */
-    size_t added;          /* sets with new ids */
+    uint16_t cur[32];      /* each sequence set id's arrays as stored so far */
+    size_t now;            /* what its stored sets take so far: the arrays, and the blocks of ids it adds */
+    size_t most;           /* the most they took at once meanwhile, each parse beside the set it replaces */
 } sets_t;
 
 _Static_assert(MAX_NUM_SEQ_PARAM_SETS <= 32 && MAX_NUM_PIC_PARAM_SETS <= 8 * 32, "muse_vdec_mem_t's id masks");
@@ -270,22 +271,22 @@ static bool take_id(uint32_t *ids, uint32_t id)
 }
 
 /* One sequence parameter set, as h264bsdStoreSeqParamSet stores it: a new id
- * adds the set, and its arrays replace its id's (the most they reach counts:
- * muse_vdec_sps_needs). Each parse is made before the one it replaces goes,
- * one set at a time: dec_bytes' slack. */
+ * adds the set, and its arrays replace its id's. They're parsed (allocated)
+ * before the ones they replace go: both are there for a moment. */
 static void sps_stored(sets_t *st, uint32_t id, size_t arrays)
 {
-    if (take_id(&st->m.sps_ids, id)) {
-        st->added += BLOCK(sizeof(seqParamSet_t));
-    }
-    st->peak[id] = arrays > st->peak[id] ? (uint16_t)arrays : st->peak[id];
+    size_t block = take_id(&st->m.sps_ids, id) ? BLOCK(sizeof(seqParamSet_t)) : 0;
+    size_t at_once = st->now + arrays + block;
+    st->most = at_once > st->most ? at_once : st->most;
+    st->now = at_once - st->cur[id];
+    st->cur[id] = (uint16_t)arrays;
 }
 
 /* A keyframe that makes a set with these arrays active copies it
  * (h264bsdKeepParamSets), arrays and all, over the kept copy: what that copy
  * grows by. It's part of what taking that set asks for, once, whether the set
  * was stored earlier (muse_vdec_memory) or comes again (sps_needs); the copy
- * is made before the one it replaces goes: dec_bytes' slack. */
+ * is made before the one it replaces goes (muse_vdec_needs_t.copy). */
 static size_t kept_growth(size_t arrays, size_t kept_arrays)
 {
     return arrays > kept_arrays ? arrays - kept_arrays : 0;
@@ -320,15 +321,17 @@ static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, sets_t *st, m
         return MUSE_VDEC_SPS_UNREAD;
     }
     sps_stored(st, sps.seqParameterSetId, arrays);
-    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps_bytes(&sps) + kept_growth(arrays, st->m.kept_arrays), 0 };
+    *out = (muse_vdec_needs_t){ .refs = sps.numRefFrames,
+                                .bytes = sps_bytes(&sps) + kept_growth(arrays, st->m.kept_arrays) };
     return MUSE_VDEC_SPS_READ;
 }
 
 /* One picture parameter set, as h264bsdStorePicParamSet stores it: a new id
  * adds the set. Its id, its first field, is read from its first bytes as
  * tinyh264 reads it; one that can't be read there counts as new (tinyh264,
- * seeing all of it, may store it). */
-static void pps_stored(const uint8_t *nal, uint32_t len, sets_t *st)
+ * seeing all of it, may store it). false: an id tinyh264 refuses (past 255,
+ * h264bsdDecodePicParamSet), a damaged set. */
+static bool pps_stored(const uint8_t *nal, uint32_t len, sets_t *st)
 {
     u8 head[16];   /* a start code, the NAL header and an Exp-Golomb id: 9 bytes at most, emulation prevention included */
     u32 n = len < sizeof(head) ? len : sizeof(head), read, id;
@@ -338,11 +341,18 @@ static void pps_stored(const uint8_t *nal, uint32_t len, sets_t *st)
     }
     strmData_t strm;
     nalUnit_t unit;
-    if (h264bsdExtractNalUnit(head, n, &strm, &read) != HANTRO_OK || h264bsdDecodeNalUnit(&strm, &unit) != HANTRO_OK ||
-        unit.nalUnitType != NAL_PIC_PARAM_SET || h264bsdDecodeExpGolombUnsigned(&strm, &id) != HANTRO_OK ||
-        id >= MAX_NUM_PIC_PARAM_SETS || take_id(st->m.pps_ids, id)) {
-        st->added += BLOCK(sizeof(picParamSet_t));
+    if (h264bsdExtractNalUnit(head, n, &strm, &read) == HANTRO_OK && h264bsdDecodeNalUnit(&strm, &unit) == HANTRO_OK &&
+        unit.nalUnitType == NAL_PIC_PARAM_SET && h264bsdDecodeExpGolombUnsigned(&strm, &id) == HANTRO_OK) {
+        if (id >= MAX_NUM_PIC_PARAM_SETS) {
+            return false;
+        }
+        if (!take_id(st->m.pps_ids, id)) {
+            return true;   /* stored: the store reuses its block */
+        }
     }
+    st->now += BLOCK(sizeof(picParamSet_t));
+    st->most = st->now > st->most ? st->now : st->most;
+    return true;
 }
 
 /* Folds one parameter set (its NAL unit, from its start code if it has one; type: its header's) into what the
@@ -350,7 +360,7 @@ static void pps_stored(const uint8_t *nal, uint32_t len, sets_t *st)
 static muse_vdec_sps_t needs_add(muse_vdec_sps_t got, muse_vdec_needs_t *acc, uint8_t type, const uint8_t *nal,
                                  uint32_t len, sets_t *st)
 {
-    muse_vdec_needs_t n = { 0, 0, 0 };
+    muse_vdec_needs_t n = { 0 };
     if (got == MUSE_VDEC_SPS_UNREAD) {
         return got;
     }
@@ -358,11 +368,8 @@ static muse_vdec_sps_t needs_add(muse_vdec_sps_t got, muse_vdec_needs_t *acc, ui
         if (sps_needs(nal, len, st, &n) == MUSE_VDEC_SPS_UNREAD) {
             return MUSE_VDEC_SPS_UNREAD;
         }
-    } else {
-        pps_stored(nal, len, st);
-    }
-    if (got == MUSE_VDEC_SPS_NONE) {
-        *acc = (muse_vdec_needs_t){ 0, 0, 0 };
+    } else if (!pps_stored(nal, len, st)) {
+        return MUSE_VDEC_SPS_UNREAD;
     }
     acc->refs = acc->refs > n.refs ? acc->refs : n.refs;
     acc->bytes = acc->bytes > n.bytes ? acc->bytes : n.bytes;
@@ -374,6 +381,24 @@ static bool is_set(uint8_t type)
     return type == NAL_SEQ_PARAM_SET || type == NAL_PIC_PARAM_SET;
 }
 
+/* An IDR slice (NAL unit type 5) in the access unit: muse_vdec_decode keeps its sets. */
+static bool au_has_idr(const uint8_t *buf, uint32_t len)
+{
+    for (uint32_t i = 0; i + 3 < len; i++) {
+        if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
+            uint8_t t = buf[i + 3] & 0x1f;
+            if (t == 5) {
+                return true;
+            }
+            if (t == 1) {
+                return false;   /* a picture's first slice decides */
+            }
+            i += 2;
+        }
+    }
+    return false;
+}
+
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, const muse_vdec_mem_t *stored,
                                     muse_vdec_needs_t *out)
 {
@@ -382,7 +407,12 @@ muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, const muse_
     if (stored) {
         st.m = *stored;
     }
-    memcpy(st.peak, st.m.sps_arrays, sizeof(st.peak));
+    memcpy(st.cur, st.m.sps_arrays, sizeof(st.cur));
+    for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
+        st.now += st.cur[i];
+    }
+    size_t before = st.most = st.now;
+    *out = (muse_vdec_needs_t){ 0 };
     /* No start code first: one NAL unit to tinyh264 (muse_vdec_may_realloc). */
     if (len && (len <= 3 || au[0] || au[1] || (au[2] & 0xfe))) {
         got = is_set(au[0] & 0x1f) ? needs_add(got, out, au[0] & 0x1f, au, len, &st) : got;
@@ -403,11 +433,12 @@ muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, const muse_
             }
         }
     }
-    if (got == MUSE_VDEC_SPS_READ) {
-        for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
-            st.added += (size_t)(st.peak[i] - st.m.sps_arrays[i]);   /* never below: peak starts there */
-        }
-        out->sets = st.added;
+    if (got != MUSE_VDEC_SPS_UNREAD) {
+        out->sets = st.now > before ? st.now - before : 0;
+        out->at_once = st.most - before;   /* never below: most starts there */
+        /* A keyframe that makes a picture copies the active sets over the kept
+         * copy, the new one made before the old one goes. */
+        out->copy = au_has_idr(au, len) ? st.m.kept : 0;
     }
     return got;
 }
@@ -430,6 +461,7 @@ muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d)
         m.sps_arrays[i] = s->sps[i] ? (uint16_t)sps_arrays(s->sps[i]) : 0;
     }
     m.kept_arrays = s->goodSps ? (uint16_t)sps_arrays(s->goodSps) : 0;
+    m.kept = s->goodSps && s->goodPps ? BLOCK(sizeof(seqParamSet_t)) + m.kept_arrays + BLOCK(sizeof(picParamSet_t)) : 0;
     for (u32 i = 0; i < MAX_NUM_PIC_PARAM_SETS; i++) {
         m.pps_ids[i / 32] |= (uint32_t)(s->pps[i] != NULL) << (i % 32);
     }
@@ -539,24 +571,6 @@ bool muse_vdec_may_realloc(const muse_vdec_t *d, const uint8_t *buf, uint32_t le
     for (uint32_t i = 0; i + 3 < len; i++) {
         if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1 && h264_may_realloc(buf[i + 3])) {
             return true;
-        }
-    }
-    return false;
-}
-
-/* An IDR slice (NAL unit type 5) in the access unit. */
-static bool au_has_idr(const uint8_t *buf, uint32_t len)
-{
-    for (uint32_t i = 0; i + 3 < len; i++) {
-        if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
-            uint8_t t = buf[i + 3] & 0x1f;
-            if (t == 5) {
-                return true;
-            }
-            if (t == 1) {
-                return false;   /* a picture's first slice decides */
-            }
-            i += 2;
         }
     }
     return false;

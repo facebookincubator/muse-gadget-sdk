@@ -3296,12 +3296,13 @@ static void decode_task(void *arg)
                 s_streaming = false;
             }
             if (v == MUSE_VADMIT_UNREAD) {
-                /* Damaged, or past what the check reads: a decode error, the
-                 * stream goes on from a keyframe (asked for as after one). */
+                /* Damaged (a picture set id tinyh264 refuses too), or past
+                 * what the check reads: a decode error, the stream goes on
+                 * from a keyframe (asked for as after one). */
                 static int64_t told;
                 if (now - told > 2000000) {
                     told = now;
-                    ESP_LOGW(TAG, "frame %u dropped: a sequence parameter set the check can't read (too long, damaged, or no memory)",
+                    ESP_LOGW(TAG, "frame %u dropped: a parameter set the check can't read (too long, damaged, or no memory)",
                              fr.number);
                 }
                 muse_vgate_result(&gate, false, false, key, now, &ask);

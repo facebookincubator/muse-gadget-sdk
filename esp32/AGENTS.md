@@ -1222,17 +1222,21 @@ the design, the Wi-Fi protocol and the numbers.
   sequence set's arrays: tinyh264 keeps up to 32 sequence and 256 picture
   sets, up to about 90 KB a decoder), must fit, so the first keyframe admits
   the stream and a set asking for more is counted when it may be used.
-  Only what stays counts: a keyframe re-sending its own sets adds nothing,
-  and one set's parse or copy replacing another is within the decoder's
-  slack. A decoder whose active sets were replaced (tinyh264's ids 256 and
-  257) is checked at its next slice, as a new one is.
+  What's there for a moment must fit too, at its most: each set's parse
+  beside the one it replaces as the sets are read in turn (replacements one
+  after another hold one at a time), then the pictures and a keyframe's copy
+  of its sets beside the kept one. A keyframe re-sending its own sets keeps
+  nothing more, so a steady stream plays on while that moment fits. A
+  decoder whose active sets were replaced (tinyh264's ids 256 and 257) is
+  checked at its next slice, as a new one is.
   Decoders that don't fit in free PSRAM with 512 KB to spare
   (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
   reordering), more than 4 reference frames, or a decoder that can't take its
   pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
   with a reason; an access unit with a set that can't be read (past 2 KB,
-  damaged) never reaches the decoders and is a decode error: a keyframe is
-  asked for (`tests/test_video_admit.py`).
+  damaged, or a picture set id past tinyh264's 255) never reaches the
+  decoders and is a decode error: a keyframe is asked for
+  (`tests/test_video_admit.py`).
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to
