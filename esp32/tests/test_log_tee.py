@@ -15,7 +15,7 @@
 """The log tee (components/log_tee): the log mirrors' one hook. Many tasks logging at once each get every line to
 every sink that wants it, whole, once and in order; a line logged from inside the logger or from an interrupt never
 deadlocks or tears the line being handed out, and is counted when no sink could take it; a line from before a
-reset is turned away by its sink."""
+reset is turned away by its sink; while the cable mirror has the console, every sink still gets every line."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 
 import tsan_run  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [ROOT / "tests" / "log_tee_harness.c", ROOT / "components" / "log_tee" / "log_tee.c"]
@@ -38,21 +39,21 @@ INCLUDES = ["-I", str(ROOT / "tests" / "link_fakes"), "-I", str(ROOT / "componen
 
 
 class LogTeeTest(unittest.TestCase):
-    def build(self, tmp: str, sanitize: str) -> Path:
+    def build(self, tmp: str, kinds: str = "") -> Path:
         cc = shlex.split(os.environ.get("CC", "cc"))
         if not cc or shutil.which(cc[0]) is None:
             self.skipTest("C compiler not available")
         exe = Path(tmp) / "log_tee"
         built = subprocess.run(
             [*cc, "-std=c11", "-D_GNU_SOURCE", "-DLINK_FAKE_CUSTOM_CURRENT_TASK=1", "-pthread", "-Wall", "-Wextra", "-Werror", "-g", "-O1",
-             f"-fsanitize={sanitize}", *INCLUDES, *map(str, SOURCES), "-o", str(exe)],
+             *sanitizer_flags(kinds=kinds), *INCLUDES, *map(str, SOURCES), "-o", str(exe)],
             capture_output=True, text=True)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         return exe
 
     def test_concurrent_and_nested_logging(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            exe = self.build(tmp, "address,undefined")
+            exe = self.build(tmp)
             ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300,
                                  env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1"})
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)

@@ -145,6 +145,29 @@ peripheral they ran Link setup with, so gadget firmware must advertise Link
 setup and the musegadgets service from the same identity address (ESP32
 uses one public-address advertiser that takes turns between the two UUIDs).
 
+### Which VM a set-up device connects to
+
+`provision_v2` may carry `preferred_vm_id`: the `vm_id` of the VM the Muse
+app was connected to during setup, 1 to 64 printable ASCII bytes with no
+spaces. A device that reaches its VM itself (any `wifi` but `"none"`) saves
+it with the endpoints, and each time it connects picks, first match wins:
+
+1. the VM its device key is bound to, when setup sent one, and nothing else;
+2. the VM `device.set_vm` picked;
+3. `preferred_vm_id`, while `fetch_vms` lists it;
+4. the account's default VM (`default: true`), else the first listed.
+
+A value that isn't a VM id is ignored, never refused, and a VM that a reset
+replaced is passed over for the default rather than retried. A setup without
+the field erases the one an earlier setup saved; `device.reset_vm` and
+unpairing erase it too. Firmware and clients that predate it ignore it, as
+they ignore any field they don't know. It is not `vm_id`, which belongs to
+the device key and must come with `device_key`, `device_key_id` and
+`vm_kind`: sent alone, `vm_id` makes a device-key build refuse the setup with
+`error_invalid_device_key`. The ESP32 firmware follows all four rules
+(`main/vm_connect.h`, `vm_select_unbound()`). The Linux client has no device
+key or `device.set_vm`, so only 3 and 4 apply there (`service.select_vm()`).
+
 ### Gadget setup v2
 
 What every BLE Muse Gadget does on top of the above, and what the Muse apps

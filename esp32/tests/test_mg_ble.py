@@ -248,11 +248,12 @@ int main(void) {
 
 
 class CommandsThatDecideTheDataApplyInLine(unittest.TestCase):
-    """mg_ble.c's GATT write callback (mg_access, compiled from the glue itself with the real mg_proto_host_command
+    """mg_ble.c's GATT write callback (mg_access, compiled from the glue itself with the real mg_proto_at_write
     and mg_proto.h; the stack, the lock and the proto's entry points faked): a Control write whose first two bytes
     name a command applied in line with the Data (the selector, an A/V anchor, a flush, a throughput test's start or
-    stop) is handed to the proto on the BLE host task, whole and numbered, before the callback returns, whatever its
-    length, so it takes effect between the Data writes around it; every other Control write goes to the worker."""
+    stop), or a stop_mic, is handed to the proto on the BLE host task, whole and numbered, before the callback
+    returns, whatever its length, so it takes effect between the Data writes around it (and a stop_mic is never lost
+    to a full worker queue); every other Control write goes to the worker."""
 
     DRIVER = r"""
 #include <stdbool.h>
@@ -321,6 +322,7 @@ void mg_proto_write(mg_proto_t *p, mg_ch_t ch, const uint8_t *data, size_t len) 
 }
 void mg_proto_arrived(mg_proto_t *p, uint32_t seq) { (void)p; (void)seq; arrived++; }
 @HOST@
+@ATWRITE@
 @SESSION@
 @ACCESS@
 static void reset(void) {
@@ -379,7 +381,7 @@ int main(void) {
         if (b0 == mg_command_session) continue;
         for (int b1 = 0; b1 < 256; b1++) {
             const uint8_t head[2] = { (uint8_t)b0, (uint8_t)b1 };
-            int want = mg_proto_host_command(head, sizeof(head)) ? 1 : 0;
+            int want = mg_proto_at_write(&s_proto, head, sizeof(head)) ? 1 : 0;
             for (size_t l = 0; l < sizeof(LENS) / sizeof(LENS[0]); l++) {
                 int got = control((uint8_t)b0, (uint8_t)b1, LENS[l]);
                 if (got != want) {
@@ -392,6 +394,31 @@ int main(void) {
             }
         }
     }
+    /* A stop_mic with the worker's queue full (it drops what it can't take): handed to the proto all the same. */
+    reset();
+    for (int i = 0; i < 6; i++) {
+        uint8_t status[1] = { mg_command_request_status };
+        (void)write_(MG_CH_CONTROL, status, 1);
+    }
+    int full = queued;
+    uint8_t stop[3] = { mg_command_stop_mic, 0, 0 };
+    int rc = write_(MG_CH_CONTROL, stop, sizeof(stop));
+    printf("stop with the queue full: queued %d applied %d head %d rc %d\n", full, napplied,
+           napplied ? applied[0].head[0] : -1, rc);
+    /* Numbering goes on past UINT32_MAX at 1, never 0 (unnumbered). */
+    s_ctl_seq = UINT32_MAX - 1;
+    uint32_t seqs[3];
+    for (int i = 0; i < 3; i++) {
+        uint8_t stopw[1] = { mg_command_stop_mic };
+        reset();
+        (void)write_(MG_CH_CONTROL, stopw, 1);
+        seqs[i] = napplied ? applied[0].seq : 0;
+    }
+    printf("seq past the top: %u %u %u\n", (unsigned)seqs[0], (unsigned)seqs[1], (unsigned)seqs[2]);
+    /* A recovery mode captures nothing: its stop_mic is answered in order, from the worker. */
+    s_proto.cfg.recovery_mode = 1;
+    printf("recovery stop: %d\n", control(mg_command_stop_mic, 0, 2));
+    s_proto.cfg.recovery_mode = 0;
     reset();
     printf("named %d inline %d worker %d wrong %d\n", named_ok, inl, worker, wrong);
     return 0;
@@ -408,6 +435,7 @@ int main(void) {
         ev = ble[ble.index("typedef enum {\n    EV_WRITE,"):ble.index("} ev_t;\n") + len("} ev_t;\n")]
         src = (self.DRIVER.replace("@EV@", ev)
                .replace("@HOST@", fn(proto, "bool mg_proto_host_command(const uint8_t *d, size_t n)\n{"))
+               .replace("@ATWRITE@", fn(proto, "bool mg_proto_at_write(const mg_proto_t *p, const uint8_t *d, size_t n)\n{"))
                .replace("@SESSION@", fn(ble, "static bool session_on_host(uint8_t sub)\n{"))
                .replace("@ACCESS@", fn(ble, "static int mg_access(uint16_t conn,", start="#define MG_WRITE_MAX ")))
         _, defs, incs = codec_build(False)   # mg_proto.h's codec headers
@@ -420,6 +448,9 @@ int main(void) {
         last = out.strip().splitlines()[-1]
         named, inl, worker, wrong = (int(x) for x in re.fullmatch(r"named (\d+) inline (\d+) worker (\d+) wrong (\d+)",
                                                                    last).groups())
+        self.assertIn(f"stop with the queue full: queued 4 applied 1 head {0x02} rc 0", out)
+        self.assertIn("recovery stop: 0", out)   # queued whole for the worker, in order
+        self.assertIn(f"seq past the top: {2**32 - 1} 1 2", out)
         self.assertEqual(named, 4 * 3, out)   # each named command, at each length, ahead of the Data after it
         self.assertEqual(wrong, 0, out)
         self.assertGreaterEqual(inl, named, out)
@@ -592,7 +623,7 @@ class MgBleTest(unittest.TestCase):
         if "address" not in sanitizers().split(","):
             self.skipTest("HOST_SANITIZERS leaves out AddressSanitizer")
         cc = shlex.split(os.environ.get("CC", "cc"))
-        probe = run_child([*cc, "-fsanitize=address", "-x", "c", "-", "-o", os.devnull],
+        probe = run_child([*cc, *sanitizer_flags(kinds="address"), "-x", "c", "-", "-o", os.devnull],
                           input="int main(void){return 0;}", text=True, capture_output=True)
         if probe.returncode != 0:
             self.skipTest("no AddressSanitizer here")

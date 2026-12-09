@@ -202,6 +202,12 @@ class MgCodecsTest(unittest.TestCase):
                               [*defs, 'PACKAGE_VERSION="1.6.1"'], incs, vendor=[opus / n for n in names])
         self.assertIn("PASS mg_opus interop", out)
         self.assertIn("200/200 of the firmware's packets decode alike, 200/200 of opus_encode's", out)
+        # Concealed 10 ms at a time (the player's chunk) after 20 ms packets, as opus_decode conceals 10 ms.
+        self.assertIn("a lost 20 ms packet concealed 10 ms at a time, and the packet after it, decode alike: yes", out)
+        # Every CELT packet length a client may send, and each padded as a CBR encoder pads it (code 3).
+        for ms, packets in (("2.5", 1600), ("5.0", 800), ("10.0", 400)):
+            self.assertRegex(out, r"opus interop %s ms: \d+ B packets, %d/%d decode alike, %d/%d padded ones too"
+                                  % (re.escape(ms), packets, packets, packets, packets))
 
     def test_libopus_is_the_pinned_release(self) -> None:
         # components/libopus fetches xiph.org's opus-1.6.1.tar.gz at build time (not vendored) and FetchContent checks

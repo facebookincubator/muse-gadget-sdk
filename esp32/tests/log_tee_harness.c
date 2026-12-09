@@ -405,6 +405,33 @@ static void test_a_reset_while_a_line_waits(void)
     CHECK(g_a.other == a + 1 && strstr(g_a.last, "after the reset"), "a line after the reset was lost");
 }
 
+/* The cable mirror frames the console's part of each line for a while: the sinks still get every line, the
+ * console's part goes to the stand-in, and putting the console back the same way prints as before. */
+static char g_framed[128];
+static int g_framed_lines;
+static int framed(const char *format, va_list args)
+{
+    g_framed_lines++;
+    return vsnprintf(g_framed, sizeof(g_framed), format, args);
+}
+
+static void test_a_console_for_a_while(void)
+{
+    int a = g_a.other, b = g_b.other;
+    vprintf_like_t was = log_tee_set_console(framed);
+    CHECK(was == console, "the console handed back isn't the one replaced");
+    log_line("I (1) mirror: while the viewer has the cable\n");
+    CHECK(g_a.other == a + 1 && g_b.other == b + 1, "a sink lost a line while the console was replaced");
+    CHECK(g_framed_lines == 1 && strcmp(g_framed, "I (1) mirror: while the viewer has the cable\n") == 0,
+          "the stand-in didn't print the line: %s", g_framed);
+    CHECK(console_count("while the viewer has the cable") == 0, "the replaced console still printed");
+    CHECK(log_tee_set_console(was) == framed, "putting the console back didn't hand back the stand-in");
+    log_line("I (1) mirror: after the viewer let go\n");
+    CHECK(g_framed_lines == 1 && console_count("after the viewer let go") == 1, "the console didn't come back");
+    CHECK(g_a.other == a + 2, "a sink lost the line after");
+    CHECK(log_tee_set_console(NULL) == NULL, "a NULL console was taken");
+}
+
 int main(void)
 {
     g_console = calloc(1, CONSOLE_BYTES + 1);
@@ -415,6 +442,7 @@ int main(void)
     test_logging_from_a_sink();
     test_logging_from_an_interrupt();
     test_a_reset_while_a_line_waits();
+    test_a_console_for_a_while();
     printf("log tee: %d tasks x %d lines, missed %u\n", TASKS, LINES, (unsigned)log_tee_missed());
     return 0;
 }

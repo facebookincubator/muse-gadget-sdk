@@ -106,7 +106,8 @@ DFRobot's [K10 Muse walkthrough](https://www.unihiker.com/wiki/K10/Playground/mu
 also demonstrates its full-feature firmware; this port supports the functions
 listed under **Included functionality**.
 
-Enable Developer mode in the Muse phone app, add K10, press A to confirm,
+Turn on **Allow community devices** in the Muse phone app (Settings > Devices >
+Developer mode), add K10, press A to confirm,
 and configure Wi-Fi. Hold A while speaking and release it to send. Muse's
 reply appears as captions and plays on the speaker when it includes audio. B
 opens or advances the menu; A selects its item.

@@ -37,13 +37,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
 TESTS = ROOT / 'tests'
 FAKES = TESTS / 'voice_call_fakes'
 JSON_SRC = cjson_dir()
-SANITIZE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+SANITIZE = ['-O1', '-g', *sanitizer_flags()]
 WARN = ['-Wall', '-Wextra', '-Werror']
 # cJSON's sprintf calls trip Apple's deprecation warning; they aren't this code's.
 JSON_WARN = ['-Wno-deprecated-declarations'] if sys.platform == 'darwin' else []

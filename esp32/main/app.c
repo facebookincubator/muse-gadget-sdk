@@ -663,7 +663,8 @@ static bool join_cancelled(bool *cancelled) {
 
 // Joins whichever saved network is in range: the first on its saved channel
 // if it's there, else the ones a scan shows, strongest first, then any hidden
-// ones, which only answer a probe that names them. Tries at most
+// ones, which only answer a probe that names them, then the first by name if
+// no scan showed it (older firmware didn't store whether it's hidden). Tries at most
 // WIFI_JOIN_TRIES within timeout_ms. led: show joining on the LED. joined gets
 // the network's name (WIFI_KNOWN_SSID_MAX + 1 bytes). Cancelled by setup, it
 // stops before its next scan or attempt and is APP_WIFI_BUSY. Needs an
@@ -678,6 +679,7 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
     bool scanned = false;
     bool ok = false;
     bool cancelled = false;
+    bool fresh_scan = true;   // the scan below ran now, not the boot scan's cache
     int n = -1;
     uint8_t channel = 0;
     joined[0] = '\0';
@@ -740,6 +742,9 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
 
     if (join_cancelled(&cancelled)) goto done;
     n = mode == JOIN_ANY_CACHED ? wifi_mgr_get_cached_scan(seen, WIFI_JOIN_SCAN_MAX) : 0;
+    // The boot scan can predate the network (a router that came up after
+    // it): missing from it says nothing about whether the network is hidden.
+    fresh_scan = n <= 0;
     if (n <= 0) n = join_scan(deadline, seen, 0, NULL);
     scanned = scanned || n >= 0;
     while (tries < WIFI_JOIN_TRIES) {
@@ -764,8 +769,21 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (ok) goto done;
     }
 
-    for (int k = 0; k < list->count && tries < WIFI_JOIN_TRIES; k++) {
-        if (!list->nets[k].hidden || tried[k] || !saved_network_joinable(&list->nets[k])) continue;
+    // Networks no scan shows, asked for by name: the hidden ones, then the
+    // one joined last, whose visibility firmware before the saved-network list
+    // never stored (it always joined by name), so a hidden one it set up reads
+    // as visible. The known hidden ones go first, so that guess never takes
+    // their time. Found only by name after a fresh scan, it's saved as hidden
+    // from then on.
+    int by_name[WIFI_KNOWN_MAX + 1];
+    int names = 0;
+    for (int k = 0; k < list->count; k++) {
+        if (list->nets[k].hidden) by_name[names++] = k;
+    }
+    if (!list->nets[0].hidden) by_name[names++] = 0;
+    for (int i = 0; i < names && tries < WIFI_JOIN_TRIES; i++) {
+        int k = by_name[i];
+        if (tried[k] || !saved_network_joinable(&list->nets[k])) continue;
         if (join_ms_left(deadline) < WIFI_JOIN_TRY_MIN_MS) break;
         if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, list->nets[k].ssid);
@@ -774,7 +792,8 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
         if (n <= 0) continue;
         tried[k] = true;
         tries++;
-        ok = join_saved_network(list, k, join_ms_left(deadline), led, 1, joined);
+        int hidden = list->nets[k].hidden || fresh_scan ? 1 : -1;
+        ok = join_saved_network(list, k, join_ms_left(deadline), led, hidden, joined);
         if (ok) goto done;
     }
 
@@ -1975,6 +1994,14 @@ static config_device_key_state_t device_key_state(void) {
 #endif
 }
 
+// The VM device.set_vm picked (by URL) and the one setup named
+// (save_setup_vm()), for vm_select_unbound(); each "" when there is none.
+static void load_unbound_vm_choice(char *picked_url, size_t url_cap,
+                                   char *setup_vm_id, size_t id_cap) {
+    if (!config_get_str("vm_url", picked_url, url_cap)) picked_url[0] = '\0';
+    if (!config_get_str("setup_vm", setup_vm_id, id_cap)) setup_vm_id[0] = '\0';
+}
+
 // A keyed device connects only to the VM its key is bound to. PRESENT fills
 // bound_vm_id. UNUSABLE means keyed without a usable binding: connect nowhere
 // rather than fall back to the keyless path.
@@ -2069,12 +2096,9 @@ static bool connect_preferred_vm_with_gate_held(uint32_t session_generation) {
             note_bound_vm_unavailable_with_gate_held();
         }
     } else {
-        char preferred[256] = {0};
-        config_get_str("vm_url", preferred, sizeof(preferred));
-        if (preferred[0]) {
-            target = vm_find_by_url(vms, count, preferred);
-        }
-        if (!target) target = vm_find_default(vms, count);
+        char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+        load_unbound_vm_choice(picked_url, sizeof(picked_url), setup_vm_id, sizeof(setup_vm_id));
+        target = vm_select_unbound(vms, count, picked_url, setup_vm_id);
     }
     if (!target) {
         vm_list_free(vms, count);
@@ -2268,6 +2292,15 @@ static bool save_setup_endpoints(const char *api_url, const char *api_url_v2,
     noise_ctrl_set_host(noise_host);
     return true;
 }
+
+// The VM the phone was connected to during setup (provision_v2's
+// preferred_vm_id; "" for none): an unbound device connects to it while
+// fetch_vms lists it (vm_select_unbound()). Saved, or the last setup's
+// erased, beside the endpoints and under the same rule.
+static bool save_setup_vm(const char *preferred_vm_id) {
+    return preferred_vm_id && *preferred_vm_id
+        ? config_set_str("setup_vm", preferred_vm_id) : config_erase_key("setup_vm");
+}
 // Whether the bootloader could still roll the running image back: a Wi-Fi
 // OTA's image awaiting its health check (s_ota_pending_verify), or one otadata
 // still holds PENDING_VERIFY that flag leaves alone (a Bluetooth update SMP
@@ -2403,11 +2436,14 @@ static bool provision_token_only_with_gate_held(const char *access_token,
                                                 const char *api_url_v2,
                                                 const char *noise_host,
                                                 const device_key_binding_t *device_key,
+                                                const char *preferred_vm_id,
                                                 uint32_t session_generation) {
     setup_stage_set("auth");
     if (link_pairing_wifi_mode() != LINK_WIFI_NONE) {
-        // Kept for a device that joins Wi-Fi later, as the Wi-Fi path does.
-        if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
+        // Kept for a device that joins Wi-Fi later, as the Wi-Fi path does,
+        // which also drops the VM device.set_vm picked: this setup's VM wins.
+        if (!save_setup_endpoints(api_url, api_url_v2, noise_host)
+            || !config_erase_key("vm_url") || !save_setup_vm(preferred_vm_id)) {
             setup_fail_for_session("storage", "error_storage", "", session_generation);
             return false;
         }
@@ -2480,6 +2516,7 @@ static void on_provision(const char *ssid, const char *password,
                          const char *noise_host,
                          const network_proxy_config_t *proxy,
                          const device_key_binding_t *device_key,
+                         const char *preferred_vm_id,
                          uint32_t session_generation) {
     if (session_generation == 0) return;
     // The saved networks before this setup saved its own, until it commits.
@@ -2548,7 +2585,7 @@ static void on_provision(const char *ssid, const char *password,
     (void)ota_force;
     if (provision_token_only_with_gate_held(access_token, refresh_token, username,
                                             api_url, api_url_v2, noise_host, device_key,
-                                            session_generation)) {
+                                            preferred_vm_id, session_generation)) {
         return;   // the gate stays held until the restart
     }
 #else
@@ -2557,7 +2594,7 @@ static void on_provision(const char *ssid, const char *password,
     if (!*ssid && link_pairing_wifi_mode() != LINK_WIFI_REQUIRED) {
         if (provision_token_only_with_gate_held(access_token, refresh_token, username,
                                                 api_url, api_url_v2, noise_host, device_key,
-                                                session_generation)) {
+                                                preferred_vm_id, session_generation)) {
             return;   // the gate stays held until the restart
         }
         goto done;
@@ -2675,7 +2712,9 @@ static void on_provision(const char *ssid, const char *password,
     }
     // Endpoints only with this setup's stored credentials (see
     // save_setup_endpoints); the binding and tokens are already in NVS.
-    if (!save_setup_endpoints(api_url, api_url_v2, noise_host)) {
+    // The VM setup named goes with them, before the VM step uses it.
+    if (!save_setup_endpoints(api_url, api_url_v2, noise_host)
+        || !save_setup_vm(preferred_vm_id)) {
         setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
@@ -2963,6 +3002,14 @@ static bool reset_setup_with_gate_held(const char *source,
         ble_server_send_status("error_storage");
         return false;
     }
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    // A factory reset or an unpair: the device may change hands, so a waiting
+    // crash report doesn't go to whoever pairs it next, even if the cleanup
+    // below fails. A refused token's reset keeps it, since the device stays
+    // with its owner. The wipe has stopped the control task, so nothing is
+    // sending it.
+    if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
+#endif
     bool forgot = passcode_forget("setup reset");
     bool links = forget_owner_links();
     if (!forgot || !links) {
@@ -2973,11 +3020,6 @@ static bool reset_setup_with_gate_held(const char *source,
         ble_server_send_status("error_storage");
         return false;
     }
-#if CONFIG_HOMEHUB_ERROR_REPORT
-    // A factory reset forgets everything, and the device may change hands.
-    // The wipe has stopped the control task, so nothing is sending it.
-    if (scope == SETUP_RESET_FORGET_WIFI) error_report_discard();
-#endif
     finish_setup_reset_with_gate_held();
     return true;
 }
@@ -3385,6 +3427,7 @@ static void reset_default_vm_with_gate_held(void) {
     muse_apps_vm_changed();
 #endif
     config_erase_key("vm_url");
+    config_erase_key("setup_vm");   // back to the account's default VM
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
@@ -3468,6 +3511,14 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
                                  "failed to clear setup credentials");
         }
         args->setup_credentials_cleared = true;
+#if CONFIG_HOMEHUB_ERROR_REPORT
+        // An unpair, as in reset_setup_with_gate_held(): a waiting crash
+        // report doesn't go to whoever pairs the device next. Here, once the
+        // pairing's erase is verified, so a failure below or a worker that
+        // can't start (a restart) keeps nothing; this is the session task
+        // that sends it, so nothing is sending it.
+        error_report_discard();
+#endif
         if (!forget_owner_links()) {
             operation_gate_give();
             free_ws_control_args(args);
@@ -3515,8 +3566,9 @@ static cJSON *list_vms_with_gate_held(void) {
         return command_error("fetch_failed", "failed to fetch VMs");
     }
 
-    char current_url[256] = {0};
-    config_get_str("vm_url", current_url, sizeof(current_url));
+    char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+    load_unbound_vm_choice(picked_url, sizeof(picked_url), setup_vm_id, sizeof(setup_vm_id));
+    const vm_info_t *unbound = vm_select_unbound(vms, count, picked_url, setup_vm_id);
     char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
     config_device_key_state_t binding =
         load_vm_binding(bound_vm_id, sizeof(bound_vm_id));
@@ -3527,10 +3579,7 @@ static cJSON *list_vms_with_gate_held(void) {
         cJSON_AddStringToObject(item, "vm_url", vms[i].vm_url ? vms[i].vm_url : "");
         cJSON_AddStringToObject(item, "vm_name", vms[i].vm_name ? vms[i].vm_name : "");
         cJSON_AddBoolToObject(item, "is_default", vms[i].is_default);
-        bool is_current = current_url[0]
-                          ? (vms[i].vm_url
-                             && strcmp(current_url, vms[i].vm_url) == 0)
-                          : vms[i].is_default;
+        bool is_current = &vms[i] == unbound;
         if (binding != CONFIG_DEVICE_KEY_ABSENT) {
             is_current = vm_entry_has_id(&vms[i], bound_vm_id);
         }
@@ -4836,12 +4885,13 @@ static void hatch_vm_task(void *arg) {
                 if (req->want_vm && req->want_vm[0]) {
                     target = find_vm_by_id(vms, count, req->want_vm);
                 }
-                char preferred[256] = {0};
-                if (!target && config_get_str("vm_url", preferred, sizeof(preferred))
-                    && preferred[0]) {
-                    target = vm_find_by_url(vms, count, preferred);
+                if (!target) {
+                    // The VM Link connects to (connect_preferred_vm_with_gate_held()).
+                    char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+                    load_unbound_vm_choice(picked_url, sizeof(picked_url),
+                                           setup_vm_id, sizeof(setup_vm_id));
+                    target = vm_select_unbound(vms, count, picked_url, setup_vm_id);
                 }
-                if (!target) target = vm_find_default(vms, count);
             }
             const char *token = NULL;
             // The host with the token, under the gate that provisioning holds

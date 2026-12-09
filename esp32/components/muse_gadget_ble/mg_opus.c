@@ -99,33 +99,86 @@ bool mg_opus_dec_init(mg_opus_dec_t *d)
     return true;
 }
 
-uint32_t mg_opus_packet_us(uint8_t toc)
+uint32_t mg_opus_toc_us(uint8_t toc)
 {
     unsigned config = toc >> 3;
-    if (config < 16 || (toc & 0x07)) {
-        return 0;   /* SILK or hybrid; or stereo, or not a single frame */
+    if (config < 16 || (toc & 0x04)) {
+        return 0;   /* SILK or hybrid; or stereo */
     }
     return 2500u << (config & 3);
+}
+
+/* Where a one-frame packet's frame is (RFC 6716, 3.2): after the TOC (code 0), or after code 3's frame count
+ * (1) and its padding length, with the padding at the end. False for two frames (codes 1 and 2), code 3 with
+ * another count, or a header longer than the packet. */
+static bool one_frame(const uint8_t *pkt, size_t len, size_t *off, size_t *flen)
+{
+    if (!len) {
+        return false;
+    }
+    if ((pkt[0] & 0x03) == 0) {
+        *off = 1;
+        *flen = len - 1;
+        return true;
+    }
+    if ((pkt[0] & 0x03) != 3 || len < 2 || (pkt[1] & 0x3f) != 1) {
+        return false;
+    }
+    size_t at = 2, pad = 0;
+    if (pkt[1] & 0x40) {
+        /* The padding length: each 255 is 254 bytes and another length byte; the last byte adds its value. */
+        uint8_t b;
+        do {
+            if (at >= len) {
+                return false;
+            }
+            b = pkt[at++];
+            pad += b == 255 ? 254 : b;
+        } while (b == 255);
+    }
+    if (pad > len - at) {
+        return false;
+    }
+    *off = at;
+    *flen = len - at - pad;
+    return true;
+}
+
+uint32_t mg_opus_packet_us(const uint8_t *pkt, size_t len)
+{
+    size_t off, flen;
+    if (!pkt || !one_frame(pkt, len, &off, &flen) || flen > 1275) {
+        return 0;   /* 1275: the longest Opus frame (RFC 6716, 3.2.1) */
+    }
+    return mg_opus_toc_us(pkt[0]);
 }
 
 int mg_opus_decode(mg_opus_dec_t *d, const uint8_t *pkt, size_t len, int16_t *pcm, size_t cap)
 {
     CELTDecoder *st = dec_of(d);
     if (!pkt || len <= 1) {
-        /* Lost (a TOC alone is too, as opus_decode reads it): the decoder's concealment. */
+        /* Lost (a TOC alone is too, as opus_decode reads it): the decoder's concealment, in the longest CELT
+         * frame that is no longer than the last packet or than `cap` (opus_decode_frame: 20, 10, 5, 2.5 ms). */
         int n = d->last_samples;
+        while ((size_t)n > cap && n > MG_OPUS_RATE / 400) {
+            n >>= 1;
+        }
         if ((size_t)n > cap) {
             return -1;
         }
         return celt_decode_with_ec(st, NULL, 0, (opus_res *)pcm, n, NULL, 0) == n ? n : -1;
     }
-    uint32_t us = mg_opus_packet_us(pkt[0]);
+    size_t off = 0, flen = 0;
+    uint32_t us = one_frame(pkt, len, &off, &flen) && flen <= 1275 ? mg_opus_toc_us(pkt[0]) : 0;
     int n = (int)(us * (MG_OPUS_RATE / 1000) / 1000);   /* 40, 80, 160 or 320 */
-    if (!us || (size_t)n > cap || len - 1 > 1275) {
-        return -1;   /* 1275: the longest Opus frame (RFC 6716, 3.2.1) */
+    if (!us || (size_t)n > cap) {
+        return -1;
     }
-    celt_decoder_ctl(st, CELT_SET_END_BAND(END_BAND[((pkt[0] >> 3) - 16) >> 2]));
-    if (celt_decode_with_ec(st, pkt + 1, (int)(len - 1), (opus_res *)pcm, n, NULL, 0) != n) {
+    if (flen > 1) {
+        /* An empty frame (padding only) is concealed by the decoder, as opus_decode does, with no band change. */
+        celt_decoder_ctl(st, CELT_SET_END_BAND(END_BAND[((pkt[0] >> 3) - 16) >> 2]));
+    }
+    if (celt_decode_with_ec(st, pkt + off, (int)flen, (opus_res *)pcm, n, NULL, 0) != n) {
         return -1;
     }
     d->last_samples = (uint16_t)n;

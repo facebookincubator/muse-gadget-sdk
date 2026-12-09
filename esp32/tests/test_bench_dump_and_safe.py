@@ -25,9 +25,12 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,7 +60,7 @@ def build_and_run(src: str) -> str:
         # here define: GCC's -Waddress and Clang's -Wpointer-bool-conversion both flag that.
         flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-address",
                  "-Wno-pointer-bool-conversion", "-Wno-unknown-warning-option", "-g"]
-        san = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        san = sanitizer_flags()
         r = subprocess.run([*cc, *flags, *san, str(c), "-o", str(exe)], capture_output=True, text=True)
         if r.returncode != 0:
             r = subprocess.run([*cc, *flags, str(c), "-o", str(exe)], capture_output=True, text=True)

@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "esp_log_write.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,6 +55,12 @@ bool log_tee_add(const log_tee_sink_t *sink);
  * (the tee takes no lock there; the console path is ESP-IDF's, as before), or from inside a sink. The console got
  * them all. */
 uint32_t log_tee_missed(void);
+
+/* Where the console's part of every line goes for a while (the cable mirror frames log lines between its own
+ * messages); the sinks still get each line first. Returns the console it replaces, to put back the same way. NULL,
+ * changing nothing, for a NULL console or when the tee can't start. Whatever takes the console over calls this; it
+ * never installs a hook of its own. Task context. */
+vprintf_like_t log_tee_set_console(vprintf_like_t console);
 
 #ifdef __cplusplus
 }

@@ -91,8 +91,8 @@ For anything more, Muse asks the owner first.
 - Muse records at most one report per device per minute. A Muse that doesn't
   know the message ignores it, so a gadget needs no version check.
 - The ESP32 keeps its record in memory that survives a reset and nowhere
-  else: nothing is written to flash, and losing power or a factory reset
-  discards it. Linux keeps it in `error_report.json` in the state directory.
+  else: nothing is written to flash, and losing power, a factory reset or an
+  unpair discards it. Linux keeps it in `error_report.json` in the state directory.
 
 ## Compatibility
 

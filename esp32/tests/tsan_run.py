@@ -36,6 +36,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from host_sanitizers import sanitizer_flags
+
 MAPPING = "ThreadSanitizer: unexpected memory mapping"
 PROBE_C = """#include <pthread.h>
 static int shared;
@@ -92,13 +94,17 @@ def probe() -> str:
     global _probe_reason
     if _probe_reason is not None:
         return _probe_reason
+    flags = sanitizer_flags(kinds="thread")
+    if not flags:
+        _probe_reason = "HOST_SANITIZERS is empty, so nothing is built with ThreadSanitizer"
+        return _probe_reason
     cc = os.environ.get("CC", "cc")   # split as the tests split it ("ccache gcc")
     with tempfile.TemporaryDirectory(prefix="tsan-probe-") as d:
         src = Path(d) / "probe.c"
         exe = Path(d) / "probe"
         src.write_text(PROBE_C)
         try:
-            c = subprocess.run([*shlex.split(cc), "-fsanitize=thread", "-g", "-O1", "-pthread", str(src),
+            c = subprocess.run([*shlex.split(cc), *flags, "-g", "-O1", "-pthread", str(src),
                                 "-o", str(exe)],
                                capture_output=True, text=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:

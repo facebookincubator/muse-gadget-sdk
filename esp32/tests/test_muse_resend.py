@@ -19,9 +19,12 @@ test_muse_ptt_ui.py runs muse_voice.c with them."""
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -67,7 +70,7 @@ class ResendRules(unittest.TestCase):
         cls.binary = Path(cls.tmp.name) / 'resend'
         result = subprocess.run(
             [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
-             '-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+             '-O1', '-g', *sanitizer_flags(),
              '-I', str(MUSE), str(driver), str(MUSE / 'muse_resend.c'), '-o', str(cls.binary)],
             capture_output=True, text=True)
         if result.returncode:

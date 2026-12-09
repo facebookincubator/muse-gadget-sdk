@@ -94,7 +94,7 @@ static void reset(void) {
 static void provision_as(const char *password, wifi_known_auth_t auth, const char *ota_url,
                          const network_proxy_config_t *proxy) {
     on_provision("home", password, auth, "access", "refresh", "user", ota_url, false,
-                 "https://api.example", "https://api-v2.example", "noise.example", proxy, NULL, 7);
+                 "https://api.example", "https://api-v2.example", "noise.example", proxy, NULL, "", 7);
 }
 
 /* As today's apps send it: no kind. */
