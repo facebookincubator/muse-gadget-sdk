@@ -889,6 +889,87 @@ class SmpProvesFirst(unittest.TestCase):
         self.assertIn("not confirmed: no press in time or cancelled; run dfu again", str(e.exception))
         self.assertEqual(asyncio.run(C.smp_request_pressed(FakeClient([0]), req, "upload")).rc, 0)
 
+    def upload(self, image: bytes, window: int, lose: int | None = None):
+        """C.smp_upload through smpclient's SMPClient to a fake SMP server that behaves like Zephyr's img_mgmt:
+        requests handled in order, each answered with the server's offset (where it still is after one out of
+        order); request number `lose` is lost, with no answer. Returns the server, the progress offsets and the
+        number of requests sent."""
+        try:
+            from smp import header as smphdr
+            from smp import image_management as smpimg
+            from smpclient import SMPClient
+            from smpclient.transport import SMPTransport
+        except ImportError:
+            self.skipTest("smpclient isn't installed (tools/requirements-bench.txt)")
+
+        class FakeServer(SMPTransport):
+            def __init__(self):
+                self.rx = bytearray()  # the image as written
+                self.out: list[bytes] = []
+                self.inflight = self.max_inflight = self.requests = self.biggest = 0
+                self.initialize(2475)  # the server's MCUmgr buffer
+
+            @property
+            def mtu(self) -> int:
+                return 244
+
+            async def connect(self, address, timeout_s):
+                pass
+
+            async def disconnect(self):
+                pass
+
+            async def send(self, data: bytes) -> None:
+                self.requests += 1
+                self.biggest = max(self.biggest, len(data))
+                self.inflight += 1
+                self.max_inflight = max(self.max_inflight, self.inflight)
+                if self.requests == lose:
+                    self.inflight -= 1
+                    return
+                h = smphdr.Header.loads(data[:smphdr.Header.SIZE])
+                req = smpimg.ImageUploadWriteRequest.loads(data)
+                if req.off == len(self.rx):
+                    self.rx += req.data
+                self.out.append(smpimg.ImageUploadWriteResponse(sequence=h.sequence, off=len(self.rx)).BYTES)
+
+            async def receive(self) -> bytes:
+                while not self.out:
+                    await asyncio.sleep(0)
+                self.inflight -= 1
+                return self.out.pop(0)
+
+            async def send_and_receive(self, data: bytes) -> bytes:
+                await self.send(data)
+                return await self.receive()
+
+        fake = FakeServer()
+        offs: list[int] = []
+        sent = asyncio.run(C.smp_upload(SMPClient(fake, "fake"), image, window, offs.append, timeout_s=1.0))
+        return fake, offs, sent
+
+    def test_dfu_upload_pipelines_up_to_its_window(self) -> None:
+        """smp_upload writes the whole image, keeps up to its window of requests in flight and never more, and
+        fills each request to the server's buffer, not one ATT write."""
+        image = bytes(range(256)) * 400  # 100 KB
+        for window in (1, 2, 3):
+            with self.subTest(window=window):
+                fake, offs, sent = self.upload(image, window)
+                self.assertEqual(bytes(fake.rx), image)
+                self.assertEqual(offs[-1], len(image))
+                self.assertEqual(fake.max_inflight, window)
+                self.assertLessEqual(fake.biggest, 2475)
+                self.assertLess(sent, len(image) // 2000 + 3)
+
+    def test_dfu_upload_resumes_after_a_lost_request(self) -> None:
+        """A request lost in a pipelined upload: the next answer carries the server's offset, and smp_upload
+        resumes from there to a complete image."""
+        image = bytes(range(256)) * 400
+        fake, offs, _ = self.upload(image, 2, lose=7)
+        self.assertEqual(bytes(fake.rx), image)
+        self.assertEqual(offs[-1], len(image))
+        self.assertLessEqual(fake.max_inflight, 2)
+
     def test_queue_clear_needs_the_listed_queue(self):
         def status(clips, used):
             return bytes([C.P["mg_command_audio_queue"], C.P["mg_audio_queue_command_status"], 1]) \

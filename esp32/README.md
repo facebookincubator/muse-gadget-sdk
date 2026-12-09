@@ -226,7 +226,7 @@ error) after the keeper writes and reads back the value. Headless boards answer
 
 The encrypted BLE `provision_v2` object optionally accepts the same `proxy`
 object. An absent field preserves the saved setting for that SSID, unless the
-network's password came or went (an open network now, or the reverse): a
+network changed between secured and not (open or OWE now, or the reverse): a
 proxy stays with the network it was set up for, so that one gets none. An
 explicit `{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
 Wi-Fi or credentials change. The Muse phone app needs its own change to send
@@ -341,6 +341,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-S3-Touch-LCD-1.46 (also 1.46B, 1.46C) | UI, touch, hold-the-face or BOOT push-to-talk, settings, images | `tools/muse/board.sh build 146` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.43 | UI, touch, settings, images; no built-in audio | `tools/muse/board.sh build 143` |
 | LilyGO T-Display-S3 AMOLED 1.75 | UI, touch, settings; text replies, no audio | `tools/muse/board.sh build lilygo175` |
+| LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |

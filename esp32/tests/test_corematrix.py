@@ -21,9 +21,12 @@ when the matrix or the power chip doesn't answer."""
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "components/m5stack_corematrix"
@@ -303,7 +306,7 @@ class CoreMatrixTest(unittest.TestCase):
             (tmp / "harness.c").write_text(HARNESS)
             cc = shlex.split(os.environ.get("CC", "cc"))
             result = subprocess.run(
-                [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                  "-DCONFIG_HOMEHUB_LED_MATRIX=1", "-DCONFIG_HOMEHUB_LED_BACKEND_M5_COREMATRIX=1",
                  "-I", str(tmp), "-I", str(ROOT / "main"), "-I", str(BOARD), "-I", str(BOARD / "include"),
                  str(tmp / "harness.c"), str(BOARD / "m5stack_corematrix.c"), str(BOARD / "tm1680.c"),

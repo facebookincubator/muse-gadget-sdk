@@ -423,7 +423,7 @@ static void scan_task(void *arg) {
             muse_wifi_ap_t *ap = &s_aps[s_ap_count++];
             strlcpy(ap->ssid, found[i].ssid, sizeof(ap->ssid));
             ap->rssi = found[i].rssi;
-            ap->secure = found[i].auth_mode != WIFI_AUTH_OPEN;
+            ap->secure = wifi_mgr_authmode_asks_password(found[i].auth_mode);   // not OWE either
             if (saved_locked(ap->ssid)) s_saw_saved_us = now;
         }
         s_scan_gen++;
@@ -667,6 +667,9 @@ static bool none_nearby_lately(void) {
 
 static void save_proxy(int64_t *next_try) {
     // s_proxy_pending owns these fields until the result is published.
+    // The person's own change ends a Wi-Fi trial first, so a revert never
+    // undoes it (this runs outside the setup gate the trial's revert takes).
+    (void)wifi_known_trial_end();
     bool ok = wifi_known_set_proxy(s_proxy_ssid, &s_proxy_next);
     network_proxy_config_t check;
     if (ok) ok = wifi_known_get_proxy(s_proxy_ssid, &check)

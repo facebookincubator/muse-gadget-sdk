@@ -80,6 +80,11 @@ class BleServerTest(unittest.TestCase):
         # Plaintext ota, device.ota and unpair get error_encryption_required; decrypted ones wait for the press.
         self.scenario("sensitive_gate")
 
+    def test_setup_passes_on_the_vm_the_phone_named(self) -> None:
+        # provision_v2's preferred_vm_id reaches the application when it is a VM id, and is dropped otherwise
+        # without refusing the setup.
+        self.scenario("preferred_vm")
+
     def test_encrypted_replies_leave_whole_in_counter_order(self) -> None:
         # An encrypted status and an encrypted JSON reply from two tasks at once: neither's record can go out
         # before an earlier counter's, nor between another record's chunks.
@@ -96,6 +101,9 @@ class BleServerTest(unittest.TestCase):
 
     def test_safe_on_the_public_address_refuses_link_writes(self) -> None:
         self.scenario("safe_link_write")
+
+    def test_provision_carries_the_networks_kind_as_the_app_names_it(self) -> None:
+        self.scenario("provision_auth")
 
 
 if __name__ == "__main__":

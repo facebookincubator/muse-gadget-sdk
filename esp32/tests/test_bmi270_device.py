@@ -14,8 +14,11 @@ from pathlib import Path
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / 'components/muse/boards'
@@ -323,7 +326,7 @@ class Bmi270AdapterTest(unittest.TestCase):
             (root / 'harness.c').write_text(HARNESS)
             binary = root / 'harness'
             command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
-                       '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                       '-Wno-unused-parameter', *sanitizer_flags(),
                        '-I', str(root), '-I', str(BOARD), '-I', str(ROOT / 'components/capabilities_registry/include'),
                        str(root / 'harness.c'), str(BOARD / 'imu_events.c'), '-lm', '-o', str(binary)]
             compiled = subprocess.run(command, capture_output=True, text=True)

@@ -104,6 +104,7 @@ BOARDS = {
     "Waveshare ESP32-S3-RLCD-4.2": "rlcd42",
     "Waveshare ESP32-S3-Touch-AMOLED-1.43": "143",
     "LilyGO T-Display-S3 AMOLED 1.75": "lilygo175",
+    "LilyGO T-Embed CC1101": "tembed-cc1101",
     "AIPI Lite": "aipi",
     "ALIENTEK ATK-DNESP32S3-BOX": "atk-box",
     "ALIENTEK ATK-DNESP32S3-BOX2": "atk-box2",
@@ -144,7 +145,7 @@ BOARDS = {
 }
 # Keep the existing keys for saved avatar builds and flash history.
 BOARD_ALIASES = {"ostb-echoear-2st": "echoear"}
-CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
+CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "tembed-cc1101", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
 # A board.sh case line: alias) profile=...; ...;;
 BOARD_LINE = re.compile(r"^\s*([\w.-]+)\)\s+profile=([\w.-]+);([^\n]*?);;", re.M)
 

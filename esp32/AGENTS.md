@@ -106,6 +106,7 @@ before adding a feature to one.
 | Waveshare ESP32-S3-Touch-LCD-1.46 (also 1.46B, 1.46C) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-146` | `tools/muse/board.sh build 146` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.43 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-143` | `tools/muse/board.sh build 143` |
 | LilyGO T-Display-S3 AMOLED 1.75 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-s3-amoled-175` | `tools/muse/board.sh build lilygo175` |
+| LilyGO T-Embed CC1101 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101` | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-S3-Touch-LCD-3.49 V2 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-lcd349` | `tools/muse/board.sh build lcd349` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd35` | `tools/muse/board.sh build p4lcd35` |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-spotpear-esp32-ai-128` | `tools/muse/board.sh build spotpear` |
@@ -203,7 +204,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -366,6 +367,7 @@ flash size and status backend.
    | `key` | Waveshare ESP32-S3-Touch-AMOLED-2.16 |
    | `bottom right` | AIPI Lite |
    | `wheel` | Seeed SenseCAP Watcher |
+   | `knob` | LilyGO T-Embed CC1101 or OpenGND S1 — tell them apart by the `muse: board:` line a reset logs |
    | `boot` (`BOOT` on the C6 1.8 since the v1.0 UI) | Waveshare ESP32-C6-Touch-AMOLED-1.8 or 2.06, the ESP32-S3-Touch-AMOLED-1.75, 1.8, 2.06, 1.43C or 1.43, the LilyGO T-Display-S3 AMOLED 1.75, the Elecrow CrowPanel Advance 4.3, the Guition JC3248W535, the Waveshare ESP32-S3-Touch-LCD-1.85B or 3.49, the VN ESP32-S3 1.83-inch NV3023, the Deotaland RoRoLee, the Waveshare ESP32-S3-Touch-LCD-1.9, the Waveshare ESP32-S3-Touch-LCD-3.5, the Espressif ESP32-S3-BOX-3, the Freenove FNK0104B or the SpotPear ESP32-AI-1.28 v1.0 — tell the C6 boards by their target (`esp32c6`), and each board by the `muse: board:` line a reset logs |
    | `BOOT` | Waveshare ESP32-S3-Touch-LCD-1.46 or 1.85C, or the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 — tell the P4 by its target (`esp32p4`), and the S3 boards by the `muse: board:` line a reset logs |
    | `screen` | Waveshare ESP32-S3-Touch-LCD-7 or ESP32-S3-Touch-LCD-1.28 — tell them apart by the `muse: board:` line a reset logs |
@@ -434,8 +436,10 @@ python ../tools/muse/paced_esptool.py --chip esp32s3 -p PORT -b 115200 \
 - `flash` writes the bootloader, the partition table (at `0x10000`, not the IDF
   default `0x8000`), otadata, phy_init and the app to `ota_0`. NVS is left
   alone, so pairing and Wi-Fi credentials survive a reflash.
-- `idf.py -p PORT erase-flash` wipes everything, including pairing. Do this
-  only when you mean to start from scratch.
+- `python -m esptool --chip <chip> -p PORT erase-flash`, with the board's chip
+  (Supported boards), wipes everything, including pairing. Do this only when
+  you mean to start from scratch. (`idf.py -p PORT erase-flash` takes the chip
+  from `build/`, the C5 DevKitC-1's, and refuses any other.)
 - The app is signed with the committed `dev_signing_key.pem`, and Secure Boot
   is **not** enabled, so flashing never burns eFuses. Keep it that way: don't
   enable `CONFIG_SECURE_BOOT`, flash encryption, or
@@ -750,7 +754,13 @@ once its setup is committed. The factory-test service
 owner's setup window is open, and on a release build it notifies the
 gadget's presses only then (`tests/test_factory_test_access.py`).
 Link setup (community pairing v5 and `provision_v2`, with the press) is the
-way a phone sets Wi-Fi up.
+way a phone sets Wi-Fi up. A setup that runs out of time (no `provision_v2`
+within 2 minutes of the press, no retry within 2 minutes of a failed Wi-Fi
+join, or on Home Link no press within its 60 s window) ends with an encrypted
+`pairing_confirm_timeout` and a disconnect, and the phone has to start again,
+press included. The status is sealed as the session's keys are cleared
+(`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
+the deadline.
 
 To skip BLE Wi-Fi provisioning while you iterate, set
 `CONFIG_HOMEHUB_WIFI_SSID` and `CONFIG_HOMEHUB_WIFI_PASSWORD` in `menuconfig`.
@@ -788,6 +798,10 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   class (`mcu-wearable`) drops speech it takes as not addressed to it, which
   loses a call's opening sentences (#344). Spoken turns outside calls still
   send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`).
+- A build that draws on no screen (neither the full UI nor a Link display
+  backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
+  XVF3800, adds `"screen": false` to the admission record. A build with a
+  screen leaves the key out; nothing sends `true`.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
@@ -1157,14 +1171,23 @@ the design, the Wi-Fi protocol and the numbers.
   decoding` and `memory after the stream` on `muse_video` (free, largest,
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
-  An H.264 stream's memory is checked from its own sequence parameter sets,
-  each band's, before the decoders see them (`muse_video_admit.h`): the
-  first keyframe admits it, and a later set asking for more is counted too.
+  An H.264 stream's memory is checked before the decoders see any access
+  unit that may make them allocate (a parameter set, an IDR slice, or
+  anything while a decoder has no parameter sets active;
+  `muse_video_admit.h`): each band's decoder may come to hold what any set it
+  may then use asks for, one in the access unit (every set read as tinyh264
+  reads it, trailing zero bytes dropped) or one it stored earlier
+  (`muse_vdec_memory`); which one a picture names isn't resolved, so the most
+  demanding counts. What that is beyond what the decoders hold then must
+  fit, so the first keyframe admits the stream and a set asking for more is
+  counted when it may be used.
   Decoders that don't fit in free PSRAM with 512 KB to spare
   (`muse_vdec_sps_needs`: max(refs, 1) + 1 pictures each, no output
   reordering), more than 4 reference frames, or a decoder that can't take its
   pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
-  with a reason (`tests/test_video_admit.py`).
+  with a reason; an access unit with a set that can't be read (past 2 KB,
+  damaged) never reaches the decoders and is a decode error: a keyframe is
+  asked for (`tests/test_video_admit.py`).
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to
@@ -1371,7 +1394,8 @@ its constants.
   (`muse_link_bench_confirm()`). The
   provisioning first keeps the old setup aside (`config_reprovision_begin()`:
   the tokens, the key, the Wi-Fi-skipped marker, username, endpoints,
-  `vm_url` and the SDK token hint copied to `rp_*`, then the marker
+  `vm_url`, the VM setup named (`setup_vm`) and the SDK token hint copied
+  to `rp_*`, then the marker
   `rp_open`); the commit's last write erases `rp_open`. A failure before
   that (`setup_fail_for_session()`) copies the old setup back and the gadget
   stays set up and connected; boot does the same after a power loss
@@ -1585,11 +1609,12 @@ its constants.
   outbox holds anything, a client's Control command that answers through it
   waits as a command (`mg_cmdq_t`, in order, whole at any length; past 1 KB
   waiting, refused busy in its turn, except an end: a stream's stop, a
-  haptic stop or a call's end waits in a place of its own) and runs once the
+  haptic stop or a call's end waits in places of its own, four per kind) and runs once the
   outbox and the kept in-line answers (where a stream's stop that finds no
   room also waits, in its turn) are out, so one command's answer always fits;
-  a stop_mic never waits (the capture ends when it arrives; a start_mic
-  waiting before it never runs, unanswered); a token
+  a stop_mic is applied when it's written, on the BLE host task, never queued
+  for the worker nor lost to its full queue (the capture ends then; a
+  start_mic written before it never runs, unanswered); a token
   proof and the
   device session's messages never wait, nor do the commands applied in line
   with the Data writes (`mg_proto_host_command`: the selector, an A/V
@@ -1913,8 +1938,11 @@ its constants.
   resets it to 30. Judged at the next stream's start, logged `mg.play: start
   threshold 50 ms (early underrun last reply)` (`clean reply`); early
   underruns still count as underruns, and the `av play end` line adds
-  `early=N`. `test_mg_play` runs it. A gap is concealed (LC3's packet loss concealment for its
-  first 60 ms, a faded repeat of the last 10 ms for SBC and PCM, then
+  `early=N`. `test_mg_play` runs it. The stream's clock (the `t=` of `av
+  play`, the first second, the 400 ms reply boundary) moves by the audio each
+  pop takes, whole frames (a 20 ms Opus packet is 20 ms of it), and by 10 ms
+  for each chunk of silence or concealment. A gap is concealed (LC3's packet loss concealment for its
+  first 60 ms, Opus's too, exactly as long as the gap, 10 ms at a time, a faded repeat of the last 10 ms for SBC and PCM, then
   silence) and the next frame plays at once (`mg_dec_conceal`). Every
   board with musegadgets playback (the StopWatch, Watcher, ESP-Mosaico,
   Waveshare S3 1.75C and C6 1.8) makes its duplex I2S 3 x 160 frames
@@ -1968,14 +1996,23 @@ its constants.
   call too. With it the device holds queued ms at max(asked, floor), and
   audio in flight doesn't count against it (~70 ms in flight left
   ~20 ms on the device under a queued + in-flight cap): the credit
-  (`mg_play_credit`) is depth - queued + what it sees in flight (the time
+  (`mg_play_credit`, at the stream's own byte rate: for SBC and Opus the
+  larger of the bitrate start_streaming named and what its frames have
+  carried, since an Opus packet lasts what its TOC says, 2.5 to 20 ms; before
+  either, 20 ms an Opus packet; whole frames of LC3 and Opus) is depth - queued + what it sees in flight (the time
   from a buffer_update that raised the client's allowed total to the first
   byte past the total before it, smoothed, at most 250 ms:
   `mg_proto_t.flight_us`, kept per connection) + the in-flight allowance
   (`mg_play_t.live_allow_us`: 0, +20 ms per underrun to 40 ms, -5 ms per
   5 s of audio played clean; kept across streams, reset at connect; logged
   `live depth: in-flight allowance 20 ms (underrun)`). Writes already past
-  it are kept, not credited again until the depth falls. start_streaming's
+  it are kept, not credited again until the depth falls. A live stream
+  starts at its threshold, or once the credit can't admit another frame of
+  the stream's size with nothing in flight, or once the client has sent
+  nothing for 100 ms while it holds audio (a frame larger than the credit, a
+  reply shorter than the start). `test_mg_play`'s live feed: SBC, LC3 and Opus at every
+  packet length, depths 70 to 100 ms, the start at 30 to 70 ms, 0 to 15 ms in
+  flight, each playing at once with 0 underruns. start_streaming's
   entries carry no length, so an unknown parameter id ends the list and
   what came before applies (defaults for the rest), never `unsupported`
   (`test_mg_ble`: a client writing 20 ms only when credit allows, a 15 ms
@@ -3014,8 +3051,9 @@ its constants.
   stock libopus both ways, the libopus pin against the release's SHA-256 and its CELT sources), `test_mg_play`
   (playback: resampler, ring, decoders, Opus's included), `test_mg_ble_client` (the bench
   client's settings, token proof and sealed session against the firmware's
-  protocol code, its update and queue checks, and its Link setup crypto against
-  `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
+  protocol code, its update and queue checks, the pipelined update upload
+  against a fake SMP server (needs `smpclient`), and its Link setup crypto
+  against `tests/vectors/link_pairing_v5.json`, which needs `cryptography`; setup
   with `--confirm-serial` against a console on a pty; `reprovision`'s checks
   against the firmware's token proof code), `test_mg_ui` (`hid_map`, the HID
   report map parsed into its reports, the relative pointer's steps) and `test_mg_confirm`
@@ -3113,9 +3151,10 @@ For app authoring and the guide to send Muse, see
   costs the task that logs it about 0.9 KB of stack on an S3 (ESP-IDF's
   formatting), where each mirror's own copy used to make it 1.6 KB. A new log
   mirror adds a `log_tee_sink_t` rather than a hook of its own, and never
-  formats a line into a buffer on the caller's stack. (The cable mirror's
-  session and the power-test image still take the console over with their
-  own hook while they run.)
+  formats a line into a buffer on the caller's stack. The cable mirror's
+  session takes only the console's part (`log_tee_set_console`), so the
+  sinks keep their lines; the power-test image, which starts no log
+  mirror, keeps a hook of its own.
 - The BLE gadget profiles (every overlay that turns on
   `CONFIG_MUSE_GADGET_BLE_AUDIO`: the `-gadget` overlays, the C6's BLE-only
   one, `sdkconfig.muse-video-ble`) share three settings other boards don't
@@ -3642,6 +3681,13 @@ The e-ink navigation and presentation tests use the pinned FreeInk source
 (`tests/host_freeink.py`): `FREEINK_SOURCE_DIR` if set, else
 `managed_components/freeink-sdk` from a Sticky configure. CI checks out that
 exact pin for the host tests.
+
+The compiled harnesses build with AddressSanitizer and UBSan. On a host
+without their runtimes, set `HOST_SANITIZERS=` (empty) to build them without;
+another value picks other sanitizers (race and UBSan-only tests keep their own,
+on or off with it). Every harness takes its flags from
+`tests/host_sanitizers.py` (`test_host_sanitizers` fails on one written
+anywhere else), and the Zephyr and portable host suites read it too.
 
 A test that feeds its driver input passes it through a temporary file
 (`tests/host_child.py`): on macOS, feeding it through a pipe can deadlock

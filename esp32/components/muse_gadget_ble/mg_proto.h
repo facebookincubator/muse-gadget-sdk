@@ -573,20 +573,23 @@ typedef struct {
  * the answers of the commands before it, never ahead. Past those, a command is
  * dropped unanswered. Both counted, never expected. A command that ends what
  * the client started (a stream's stop, a haptic stop, a call's end) is not
- * refused for room: it waits in places of its own (MG_CMDQ_ENDS), what its
- * handler reads of it kept. A stop_mic never
- * waits: the capture ends when it arrives, and a start_mic waiting before it
- * never runs (no answer, as a call ignores one). */
+ * refused for room: it waits in places of its own, MG_CMDQ_ENDS_EACH for each
+ * kind (one kind's ends never take another's), what its handler reads of it
+ * kept. A stop_mic is applied when it's written, on the BLE host task
+ * (mg_proto_at_write), never behind a full worker queue: the capture ends
+ * then, and a start_mic that arrived before it never runs (no answer, as a
+ * call ignores one), wherever it still waits. */
 #define MG_CMDQ_BYTES (2 * (MG_MAX_ATT_VALUE + 32))   /* two of the longest writes, with their bookkeeping */
 #define MG_CMDQ_REFUSALS 16
-#define MG_CMDQ_ENDS 4
+#define MG_CMDQ_END_KINDS 4   /* audio stop, video stop, haptic stop, call end */
+#define MG_CMDQ_ENDS_EACH 4
 typedef struct mg_cmd mg_cmd_t;  /* one waiting command, or a refusal (mg_proto.c) */
 typedef struct {
     mg_cmd_t *head, *tail;       /* oldest first */
     uint16_t used;               /* bytes held, bookkeeping included */
     uint8_t n, most;             /* commands and refusals waiting; the most ever (a bench line) */
     uint8_t refusals;            /* refusals waiting (MG_CMDQ_REFUSALS at most) */
-    uint8_t ends;                /* ends waiting past the room (MG_CMDQ_ENDS at most) */
+    uint8_t ends[MG_CMDQ_END_KINDS];   /* ends waiting past the room, by kind (MG_CMDQ_ENDS_EACH each) */
     uint32_t refused;            /* commands refused busy for want of room, or dropped past the refusals (never expected) */
     bool running;                /* running one now: its own replies don't run the next */
 } mg_cmdq_t;
@@ -669,6 +672,7 @@ typedef struct {
     bool audio_paused;           /* ...and a Live call's reply stream waits for it, its audio kept (mg_proto_play_held) */
     bool turn;                   /* a push-to-talk turn holds the speaker: playback waits, starts are taken */
     uint8_t stops_owed;          /* client stop_streaming answers owed for the playing stream (each answered once) */
+    uint32_t mic_stop_seq;       /* the arrival of this connection's latest stop_mic: a start_mic before it never runs */
     bool barge_paused;           /* a talk press's touch-down holds the reply until tap or turn (mg_proto_barge_pause) */
     uint32_t barge_ms;           /* ...since when (MG_PROTO_BARGE_PAUSE_MAX_MS) */
     bool claim_deferred;         /* the turn's claim waits for its release (a held turn, mg_proto_turn_hold) */
@@ -883,6 +887,10 @@ void mg_proto_arrived(mg_proto_t *p, uint32_t seq);
  * throughput test's start or stop, which decide whether it counts. mg_proto never holds them behind waiting
  * replies (mg_cmdq_t). */
 bool mg_proto_host_command(const uint8_t *d, size_t n);
+/* A Control write mg_ble hands to the proto when it's written, on the BLE host task: the commands above, and a
+ * stop_mic (the capture ends at once, never behind a full worker queue; not in a recovery mode, which captures
+ * nothing and answers it in order). */
+bool mg_proto_at_write(const mg_proto_t *p, const uint8_t *d, size_t n);
 /* Timeouts (the throughput test). Call about once a second. */
 void mg_proto_tick(mg_proto_t *p);
 

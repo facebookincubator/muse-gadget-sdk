@@ -151,14 +151,17 @@ static void new_setup_live(void) {
 
 int main(void) {
     const char *stages[] = { "wifi", "auth", "vm", "storage", "pairing" };
+    /* The reason each failure's caller passes: this attempt's own, never one
+     * an earlier join left behind (join_failure says "wrong_password"). */
+    const char *reasons[] = { "unsupported_security", "", "", "", "" };
     for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); i++) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         /* A re-setup: the rollback's servers, stored and in RAM, before the old tokens. */
         new_setup_live();
         journal_open = true;
-        setup_fail_for_session(stages[i], "auth_failed", 1);
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(rolled_back && !wiped && releases == 1);
-        assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, i == 0 ? "wrong_password" : ""));
+        assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, reasons[i]));
         assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
         assert(owner_wipes == 0 && passcode_forgets == 0 && owner_links == 0 && restarts == 0);   /* the owner keeps it */
         /* A re-setup whose old setup can't be put back: the gadget ends up with no owner, so the last one's things
@@ -166,7 +169,7 @@ int main(void) {
         new_setup_live();
         journal_open = true;
         rollback_fails = true;
-        setup_fail_for_session(stages[i], "auth_failed", 1);
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
         assert(owner_wipes == 1 && owner_wipe_before_erase && passcode_forgets == 1 && owner_links == 1);
         assert(restarts == 1);   /* before a new owner sets it up */
@@ -175,16 +178,16 @@ int main(void) {
         new_setup_live();
         journal_open = true;
         rollback_fails = wipe_unrecorded = true;
-        setup_fail_for_session(stages[i], "auth_failed", 1);
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(!wiped && stored_api[0] && journal_open && passcode_forgets == 0 && owner_links == 0);
 #endif
         /* A first setup: wiped, and the defaults in RAM. */
         new_setup_live();
         journal_open = false;
-        setup_fail_for_session(stages[i], "auth_failed", 1);
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
-        /* Only a failed join says why, as it was before the cleanup above. */
-        assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, i == 0 ? "wrong_password" : ""));
+        /* The phone hears the reason the caller passed, never an earlier join's. */
+        assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, reasons[i]));
         assert(!strcmp(s_api_base, VM_API_DEFAULT_BASE_URL) && !strcmp(s_noise_host, NOISE_DEFAULT_HOST));
         assert(owner_wipes == 0);   /* no owner before it */
     }

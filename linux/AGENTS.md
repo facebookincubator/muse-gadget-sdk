@@ -263,6 +263,9 @@ never has a command's parameters, output or error message.
   (`mcu-wearable`) drops speech it takes as not addressed to it, which loses a
   call's opening sentences (#344). Spoken turns outside calls can still ask
   for it (`device=` on `send_chat` and `send_voice`, below).
+- The admission record carries `"screen": false`: this client has no screen.
+  A gadget with its own display passes `VoiceCall(..., screen=True)`, which
+  leaves the key out; nothing sends `true`.
 - Wait for HTTP success and matching call/session readiness before microphone
   upload. Explicitly end the call before upload EOS, including
   failure/cancellation paths, with bounded cleanup.

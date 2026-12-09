@@ -37,6 +37,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "vm_api.h"
+#include "wifi_known_auth.h"
 
 #define CHECK(cond, ...) do {                                                \
     if (!(cond)) {                                                           \
@@ -412,11 +413,22 @@ static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
 static bool provision_gate_take(void) { return operation_gate_take(0, "BLE provision"); }
 #define MUSE_RESTART_SETUP 4
 typedef struct network_proxy_config network_proxy_config_t;
-static bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
-    (void)ssid; (void)password; (void)timeout_ms; return true;
+static bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_auth_t auth, int timeout_ms) {
+    (void)ssid; (void)password; (void)auth; (void)timeout_ms; return true;
 }
+static const char *wifi_mgr_last_join_failure(void) { return ""; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
-static bool wifi_mgr_network_open(const char *ssid) { (void)ssid; return true; }   // its own test: test_link_open_wifi_setup
+// The network's kind and the trial: their own tests (test_link_open_wifi_setup, test_link_wifi_known).
+#define WIFI_KNOWN_SSID_MAX 32
+static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; return WIFI_KNOWN_AUTH_OPEN; }
+static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
+    (void)ssid; *found = false; *auth = WIFI_KNOWN_AUTH_UNKNOWN; return true;
+}
+int64_t vm_api_last_request_us(void) { return 0; }
+static bool wifi_mgr_joins(wifi_known_auth_t auth) { return auth != WIFI_KNOWN_AUTH_UNKNOWN && auth != WIFI_KNOWN_AUTH_UNSUPPORTED; }
+static bool wifi_known_trial_ssid(char *ssid, size_t cap) { (void)ssid; (void)cap; return false; }
+static bool wifi_known_trial_rename(const char *ssid) { (void)ssid; return true; }
+int64_t vm_api_last_answer_us(void) { return 0; }
 static void wifi_mgr_disconnect(void) {}
 static atomic_bool s_link_wifi_left;
 // The saved networks (app.c save_setup_wifi()): the network the setup joined is saved, and put back as it was if the
@@ -428,9 +440,10 @@ static void put_saved(const char *key, const char *value, bool had) {
     if (had) nvs_put(key, value);
     else if (nvs_find(key) >= 0) s_nvs[nvs_find(key)].used = false;
 }
-static bool save_setup_wifi(const char *ssid, const char *password, const network_proxy_config_t *proxy,
-                            wifi_known_list_t **before) {
-    (void)proxy;
+static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_auth_t auth,
+                            const network_proxy_config_t *proxy, wifi_known_list_t **before, bool *on_trial) {
+    (void)proxy; (void)auth;
+    *on_trial = true;
     int i = nvs_find("ssid"), j = nvs_find("password");
     s_wifi_before.had = i >= 0;
     snprintf(s_wifi_before.ssid, sizeof(s_wifi_before.ssid), "%s", i >= 0 ? s_nvs[i].value : "");
@@ -441,12 +454,20 @@ static bool save_setup_wifi(const char *ssid, const char *password, const networ
     return true;
 }
 static void wifi_known_drop(wifi_known_list_t *list) { (void)list; }
-static void put_back_setup_wifi(wifi_known_list_t **before) {
+static bool wifi_known_trial_end(void) { return true; }
+static void give_back_trial(const char *prior) { (void)(prior[0] ? wifi_known_trial_rename(prior) : wifi_known_trial_end()); }
+static void commit_setup_wifi(wifi_known_list_t **before, bool checked) {
+    (void)checked;
+    wifi_known_drop(*before);
+    *before = NULL;
+}
+static bool put_back_setup_wifi(wifi_known_list_t **before) {
     if (*before) {
         put_saved("ssid", (*before)->ssid, (*before)->had);
         put_saved("password", (*before)->password, (*before)->had);
     }
     *before = NULL;
+    return true;
 }
 static void network_proxy_set_active(const network_proxy_config_t *proxy) { (void)proxy; }
 // An update the setup asked for starts here; it restarts the device before the commit.
@@ -472,8 +493,9 @@ static void ble_server_send_pairing_status(const char *status, uint32_t session_
     }
 }
 static bool setup_wipe_to_clean(setup_reset_scope_t scope);
-static void setup_fail_for_session(const char *stage, const char *status, uint32_t session_generation) {
-    (void)stage;
+static void setup_fail_for_session(const char *stage, const char *status, const char *reason,
+                                   uint32_t session_generation) {
+    (void)stage; (void)reason;
     CHECK(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI), "a failed setup's clean-up");
     ble_server_send_pairing_status(status, session_generation);
 }
@@ -495,6 +517,8 @@ static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s)
 // The heartbeat's Wi-Fi rejoin has its own test (test_link_wifi_rejoin.py).
 static void link_keep_wifi(void) {}
 #endif
+// A network on trial: its own test (test_wifi_trial).
+static void wifi_trial_tick(void) {}
 
 // One heartbeat of app_run()'s loop: its deferred resets and, on Link
 // builds, the paired-but-disconnected retry, verbatim.
@@ -1311,8 +1335,8 @@ static void unset_device_with_a_hand_set_account(void) {
 }
 
 static void provision(const char *ota_url) {
-    on_provision("home", "wifi-secret", "access-new", "refresh-new", "user2", ota_url, false,
-                 NULL, "https://api.example", "noise.example", NULL, NULL, 7);
+    on_provision("home", "wifi-secret", WIFI_KNOWN_AUTH_PSK, "access-new", "refresh-new", "user2", ota_url, false,
+                 NULL, "https://api.example", "noise.example", NULL, NULL, "", 7);
 }
 
 static void first_setup_never_keeps_a_hand_set_account(void) {

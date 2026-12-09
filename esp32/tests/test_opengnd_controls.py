@@ -22,9 +22,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "components/muse/boards/board_opengnd_sku01.c"
@@ -200,7 +203,7 @@ class OpenGndControlsTest(unittest.TestCase):
         (out / "opengnd.c").write_text(code)
         cls.exe = out / "opengnd"
         subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-Wno-unused-variable", "-Wno-unused-parameter", "-g", "-fsanitize=address,undefined",
+                        "-Wno-unused-variable", "-Wno-unused-parameter", "-g", *sanitizer_flags(),
                         str(out / "opengnd.c"), "-o", str(cls.exe)], check=True)
 
     def run_case(self, case):

@@ -41,10 +41,10 @@ static void (*before_open)(void);
 static jmp_buf cut, stalled;
 static const char *const credentials[] = {
     "api_url", "api_url_v2", "noise_host", "access_token", "refresh_token",
-    "auth_token", "vm_url", "username", "pair_sdk_hint", "node_id", "setup_complete",
+    "auth_token", "vm_url", "setup_vm", "username", "pair_sdk_hint", "node_id", "setup_complete",
     // A gadget's: its token proof key and the pair's expiry, and copies a
     // re-provisioning journal left without its marker (the binding's too).
-    "mg_proof_k", "tok_exp", "rp_at", "rp_dk", "rp_bvk",
+    "mg_proof_k", "tok_exp", "rp_at", "rp_svm", "rp_dk", "rp_bvk",
     // A gadget's token-only setup's mark that it skipped Wi-Fi: the setup's, so it goes in both scopes.
     "setup_wifi",
 };

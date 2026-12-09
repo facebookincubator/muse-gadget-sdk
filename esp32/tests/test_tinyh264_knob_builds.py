@@ -40,6 +40,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -73,8 +75,10 @@ KNOBS = {
 
 def sanitizer_problem(tmp: str) -> str | None:
     """None if an ASan and UBSan build runs here, else why not."""
+    if not sanitizer_flags():
+        return "HOST_SANITIZERS is empty"
     exe = Path(tmp, "probe")
-    cmd = [*shlex.split(os.environ.get("CC", "cc")), "-fsanitize=address,undefined", "-x", "c", "-",
+    cmd = [*shlex.split(os.environ.get("CC", "cc")), *sanitizer_flags(), "-x", "c", "-",
            "-o", str(exe)]
     r = subprocess.run(cmd, input="int main(void) { return 0; }\n", capture_output=True, text=True, timeout=120)
     if r.returncode:
@@ -86,12 +90,12 @@ def sanitizer_problem(tmp: str) -> str | None:
 
 
 class TinyH264KnobBuildsTest(unittest.TestCase):
-    sanitize = False
+    san = ""   # the probed sanitizer flags, passed to every build (the decoder shifts negative values, as esp32/tests)
 
     def hash(self, tmp: str, name: str, cflags: str) -> Path:
         out = Path(tmp, name + ".txt")
-        r = subprocess.run([sys.executable, str(CORPUS), "hash", "--src", str(TINY), f"--cflags={cflags}",
-                            *(["--sanitize"] if self.sanitize else []), "-o", str(out), str(VECTORS)],
+        r = subprocess.run([sys.executable, str(CORPUS), "hash", "--src", str(TINY), f"--cflags={cflags} {self.san}",
+                            "-o", str(out), str(VECTORS)],
                            capture_output=True, text=True, timeout=1200)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return out
@@ -99,7 +103,8 @@ class TinyH264KnobBuildsTest(unittest.TestCase):
     def test_knobs_decode_the_same_pictures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             problem = sanitizer_problem(tmp)
-            self.sanitize = problem is None
+            if problem is None:
+                self.san = shlex.join(sanitizer_flags("-fno-sanitize-recover=all", "-fno-sanitize=shift-base", "-g"))
             ref = self.hash(tmp, "off", "")
             self.assertIn(" f ", ref.read_text())
             for name, cflags in KNOBS.items():

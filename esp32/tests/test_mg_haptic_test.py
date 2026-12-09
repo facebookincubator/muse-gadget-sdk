@@ -18,9 +18,12 @@ vendored core, unchanged, under ASan/UBSan (tests/mg_haptic_test_harness.c)."""
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BLE = ROOT / "components" / "muse_gadget_ble"
@@ -37,7 +40,7 @@ class Engine(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.exe = os.path.join(cls.tmp.name, "mg_haptic_test")
         cc = os.environ.get("CC", "cc")
-        san = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined",
+        san = [*sanitizer_flags("-fno-sanitize-recover=undefined"),
                "-fno-sanitize=object-size"]  # GCC flags (c ? A : B)[i] on two arrays as an overrun
         subprocess.run([cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *san,
                         "-DMGH_MGCOMMANDS_H=\"mgcommands.h\"", f"-I{CORE}", f"-I{BLE / 'include'}", f"-I{PROTOCOLS}",

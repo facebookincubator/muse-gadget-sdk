@@ -146,6 +146,7 @@ typedef struct {
     wifi_sort_method_t sort_method;
     struct { int8_t rssi; wifi_auth_mode_t authmode; } threshold;
     struct { bool capable; bool required; } pmf_cfg;
+    uint32_t owe_enabled: 1;
 } wifi_sta_config_t;
 typedef union { wifi_sta_config_t sta; } wifi_config_t;
 

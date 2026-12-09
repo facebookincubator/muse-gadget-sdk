@@ -271,7 +271,8 @@ static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
 muse_hatch_ev_t muse_hatch_turn_event(char *p,size_t n) {
     if(ev_script_at<ev_script_n && turn_ends>ev_script_gate) {
-        snprintf(p,n,"%s",ev_script[ev_script_at].text);
+        const char *text=ev_script[ev_script_at].text;   /* never NULL; GCC without ASan can't tell */
+        snprintf(p,n,"%s",text?text:"");
         if(ev_script[ev_script_at].ev==MUSE_HATCH_EV_ERROR) last_fail=ev_script[ev_script_at].fail;
         return ev_script[ev_script_at++].ev;
     }

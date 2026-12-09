@@ -37,13 +37,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
 TESTS = ROOT / 'tests'
 FAKES = TESTS / 'voice_call_fakes'
 JSON_SRC = cjson_dir()
-SANITIZE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+SANITIZE = ['-O1', '-g', *sanitizer_flags()]
 WARN = ['-Wall', '-Wextra', '-Werror']
 # cJSON's sprintf calls trip Apple's deprecation warning; they aren't this code's.
 JSON_WARN = ['-Wno-deprecated-declarations'] if sys.platform == 'darwin' else []
@@ -295,15 +296,15 @@ class VoiceCallCore(unittest.TestCase):
 
     def test_admission_record(self):
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
-        record = self.run_mode('admission', call_id, 'homelink-00a1b2', 1)
+        record = self.run_mode('admission', call_id, 'homelink-00a1b2', 1, 1)
         self.assertTrue(record.endswith('\n') and record.count('\n') == 1)
         self.assertEqual(json.loads(record), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
             'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': True})
-        self.assertEqual(json.loads(self.run_mode('admission', call_id, '', 0)), {
+        self.assertEqual(json.loads(self.run_mode('admission', call_id, '', 0, 0)), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'proactive_greeting_enabled': False})
-        self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0))['device_id'], 'x\\y')
+            'proactive_greeting_enabled': False, 'screen': False})
+        self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0, 1))['device_id'], 'x\\y')
 
     def test_end_call_body(self):
         wall = 1791527758123
@@ -354,28 +355,38 @@ class VoiceCallSession(unittest.TestCase):
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
              'caption_not_utf8', 'hang_up_while_connecting']
 
+    INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        out = Path(cls.tmp.name)
-        inc = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
-        cls.binary = out / 'call'
+        cls.out = out = Path(cls.tmp.name)
         build([
-            [*CC, '-std=c11', *SANITIZE, *WARN, *inc, '-c', str(MUSE / 'muse_voice_call_core.c'), '-o',
+            [*CC, '-std=c11', *SANITIZE, *WARN, *cls.INC, '-c', str(MUSE / 'muse_voice_call_core.c'), '-o',
              str(out / 'core.o')],
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *inc, '-include', str(TESTS / 'host_compat.h'),
-             '-include', str(FAKES / 'wall_clock.h'), '-c',
-             str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / 'call.o')],
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *inc, '-c', str(TESTS / 'muse_voice_call_harness.cpp'), '-o',
-             str(out / 'harness.o')],
-            [*CXX, *SANITIZE, str(out / 'core.o'), str(out / 'call.o'), str(out / 'harness.o'), '-lm', '-o',
-             str(cls.binary)],
+            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *cls.INC, '-c', str(TESTS / 'muse_voice_call_harness.cpp'),
+             '-o', str(out / 'harness.o')],
         ])
+        # A Muse build: the full UI draws on the board's screen.
+        cls.binary = cls.build_call('call', '-DCONFIG_MUSE_ENABLED=1')
 
-    def run_case(self, name):
-        result = subprocess.run([str(self.binary), str(self.CASES.index(name))], capture_output=True, text=True,
-                                env=ENV)
+    @classmethod
+    def build_call(cls, name, *config):
+        """muse_voice_call.cpp as one build configures it, between the fakes."""
+        out = cls.out
+        build([
+            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *config, *cls.INC, '-include', str(TESTS / 'host_compat.h'),
+             '-include', str(FAKES / 'wall_clock.h'), '-c',
+             str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))],
+            [*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')), str(out / 'harness.o'), '-lm', '-o',
+             str(out / name)],
+        ])
+        return out / name
+
+    def run_case(self, name, binary=None):
+        result = subprocess.run([str(binary or self.binary), str(self.CASES.index(name))], capture_output=True,
+                                text=True, env=ENV)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -523,7 +534,7 @@ class VoiceCallSession(unittest.TestCase):
         self.assertTrue(media['body'].endswith('\n') and media['body'].count('\n') == 2)
         first, offer = media['body'].splitlines()
         self.assertEqual(json.loads(offer), {'type': 'hatch.voice.capability.offer', 'end_call_stop': 1})
-        # The whole record: no device class, on every board.
+        # The whole record: no device class, on every board, and no screen key from a build with a screen.
         self.assertEqual(json.loads(first), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
             'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': False})
@@ -542,6 +553,19 @@ class VoiceCallSession(unittest.TestCase):
         half = ops.index(end) + 1
         self.assertEqual(ops[half], {**ops[half], 'op': 'send', 'id': media['id'], 'end': True, 'body': ''})
         self.assertEqual(len(ops), half + 1)
+
+    def test_a_build_without_a_screen_says_so_at_admission(self):
+        # The Voice PE's build draws on no screen. Link's voice build with a
+        # display backend (the e-paper 1.54G's) has one, as the full UI does.
+        voice_pe = ['-I', str(FAKES / 'voice_pe')]
+        for name, config, screen in (('call_voice_pe', voice_pe, {'screen': False}),
+                                     ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'], {})):
+            with self.subTest(name):
+                media = self.run_case('happy', self.build_call(name, *config))[0]
+                call_id = media['path'].split('=', 1)[1]
+                self.assertEqual(json.loads(media['body'].splitlines()[0]), {
+                    'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+                    'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': False, **screen})
 
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')

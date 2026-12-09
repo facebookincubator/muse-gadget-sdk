@@ -49,6 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_mg_ble import MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 MUSE = ROOT / "components/muse"
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -61,7 +62,7 @@ def sanitizers(cc: list[str], tmp: Path) -> list[str]:
     """ASan and UBSan where the compiler has them: damaged input must not read
     or write out of bounds, or through NULL (unguarded, the 'sps' scenario
     does, in h264bsdDecode)."""
-    flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    flags = sanitizer_flags("-fno-sanitize-recover=all")
     probe = tmp / "probe.c"
     probe.write_text("int main(void) { return 0; }\n")
     r = subprocess.run([*cc, *flags, str(probe), "-o", str(tmp / "probe")], capture_output=True)

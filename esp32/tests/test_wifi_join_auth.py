@@ -18,8 +18,9 @@ Builds the real main/wifi_mgr.c against a fake radio
 (tests/wifi_mgr_join_harness.c, tests/wifi_mgr_fakes/) and checks that a join
 with a password never takes an open (or WEP) access point named like the
 network, that the access point a join pins from the last scan is one of the
-kind it can join, and that a scan says a network is open only when no access
-point under its name asks for a password.
+kind it can join, that a scan says a network is open only when no access
+point under its name asks for a password, that an OWE network joins as OWE,
+and that a join whose password doesn't fit its kind reaches no driver.
 """
 
 from __future__ import annotations
@@ -28,9 +29,16 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +56,9 @@ class WifiJoinAuthTest(unittest.TestCase):
         built = subprocess.run(
             # GNU C for strnlen, as the firmware; its callbacks' unused parameters are ESP-IDF's.
             [*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Dstrlcpy=fake_strlcpy",
-             "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+             *sanitizer_flags(),
+             # ESP-IDF's default: stations join OWE networks.
+             "-DCONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=1",
              # The fakes first: they stand in for ESP-IDF's headers of the same names.
              "-I", str(ROOT / "tests" / "wifi_mgr_fakes"),
              "-I", str(ROOT / "main"),
@@ -84,7 +94,22 @@ class WifiJoinAuthTest(unittest.TestCase):
         self.run_case("merge_keeps_secured")
 
     def test_open_only_when_no_access_point_asks_for_a_password(self) -> None:
-        self.run_case("network_open")
+        self.run_case("network_auth")
+
+    def test_an_owe_network_joins_as_owe(self) -> None:
+        self.run_case("owe")
+
+    def test_a_wpa3_network_never_joins_a_wpa2_lookalike(self) -> None:
+        self.run_case("sae")
+
+    def test_an_owe_lookalike_never_hides_a_secured_access_point(self) -> None:
+        self.run_case("owe_shadow")
+
+    def test_a_password_that_doesnt_fit_the_kind_reaches_no_driver(self) -> None:
+        self.run_case("kind_mismatch")
+
+    def test_the_network_in_use_and_since_when(self) -> None:
+        self.run_case("connected")
 
 
 if __name__ == "__main__":

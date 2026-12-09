@@ -255,7 +255,8 @@ static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err)
 
 /* ---- the peer's scripts ------------------------------------------------ */
 
-static const u8_t MSS_1200[] = { 0x02, 0x04, 0x04, 0xb0 };
+/* A LAN peer's usual offer, over the gadget's own TCP_MSS: the connection runs at TCP_MSS. */
+static const u8_t MSS_1460[] = { 0x02, 0x04, 0x05, 0xb4 };
 static const u8_t MSS_536[] = { 0x02, 0x04, 0x02, 0x18 };
 /* MSS 1, behind a NOP, after the kinds lwIP's parser walks past. */
 static const u8_t MSS_1_LATE[] = { 0x01, 0x04, 0x02, 0x02, 0x04, 0x00, 0x01, 0x01 };
@@ -282,12 +283,13 @@ static int attack(int split)
 {
     /* The peer's zero receive window keeps the hello the device wrote on
      * accept queued, unsent. */
-    printf("[1] SYN, MSS 1200, window 0\n");
-    u32_t sn = handshake(MSS_1200, sizeof(MSS_1200), 0);
+    printf("[1] SYN, MSS 1460, window 0\n");
+    u32_t sn = handshake(MSS_1460, sizeof(MSS_1460), 0);
     if (!s_client) {
         printf("FAIL: no connection\n");
         return 2;
     }
+    u16_t mss = s_client->mss;
     printf("[2] hello queued; %d segments out\n", s_rx_count);
     printf("[3] established ACK/PSH carrying an MSS option of 1%s, and the status request\n",
            split ? ", options split across two pbufs" : "");
@@ -296,7 +298,7 @@ static int attack(int split)
         printf("FAIL: the connection is gone\n");
         return 1;
     }
-    if (s_client->mss != 1200) {
+    if (s_client->mss != mss) {
         printf("FAIL: the peer resized the connection to %u\n", s_client->mss);
         return 1;
     }
@@ -317,8 +319,8 @@ static int attack(int split)
  * with MIN(pcb->mss, snd_wnd_max / 2), and snd_wnd_max only grows). */
 static int attack_window(void)
 {
-    printf("[1] SYN, MSS 1200, window 0\n");
-    u32_t sn = handshake(MSS_1200, sizeof(MSS_1200), 0);
+    printf("[1] SYN, MSS 1460, window 0\n");
+    u32_t sn = handshake(MSS_1460, sizeof(MSS_1460), 0);
     if (!s_client) {
         printf("FAIL: no connection\n");
         return 2;
@@ -346,8 +348,8 @@ static int attack_window(void)
  * LWIP_NETIF_TX_SINGLE_PBUF, so every queued write has some). */
 static int attack_oversize(void)
 {
-    printf("[1] SYN, MSS 1200, window 0\n");
-    u32_t sn = handshake(MSS_1200, sizeof(MSS_1200), 0);
+    printf("[1] SYN, MSS 1460, window 0\n");
+    u32_t sn = handshake(MSS_1460, sizeof(MSS_1460), 0);
     if (!s_client) {
         printf("FAIL: no connection\n");
         return 2;
@@ -373,8 +375,8 @@ static int attack_oversize(void)
  * it does without the guard. */
 static int drain(void)
 {
-    printf("[1] SYN, MSS 1200, window 0\n");
-    u32_t sn = handshake(MSS_1200, sizeof(MSS_1200), 0);
+    printf("[1] SYN, MSS 1460, window 0\n");
+    u32_t sn = handshake(MSS_1460, sizeof(MSS_1460), 0);
     printf("[2] hello queued; %u bytes out\n", s_rx_bytes);
     printf("[3] window update to 512, nothing else\n");
     peer_send(0x10, C_ISN + 1, sn, 512, NULL, 0, NULL, 0, 0);
@@ -421,8 +423,8 @@ int main(int argc, char **argv)
         return drain();
     }
     if (!strcmp(mode, "normal")) {
-        printf("[1] SYN, MSS 1200, window 8000\n");
-        u32_t sn = handshake(MSS_1200, sizeof(MSS_1200), 8000);
+        printf("[1] SYN, MSS 1460, window 8000\n");
+        u32_t sn = handshake(MSS_1460, sizeof(MSS_1460), 8000);
         printf("[2] hello out: %d segments, largest %u bytes\n", s_rx_count, s_rx_maxlen);
         peer_send(0x18, C_ISN + 1, sn, 8000, NULL, 0, STATUS, sizeof(STATUS), 0);
         if (s_rx_bytes != HELLO_LEN + REPLY_LEN) {

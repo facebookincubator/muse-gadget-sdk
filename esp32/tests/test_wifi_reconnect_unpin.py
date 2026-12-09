@@ -27,9 +27,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,6 +109,7 @@ static void xEventGroupClearBits(EventGroupHandle_t e, int b) { (void)e; (void)b
 static void xEventGroupSetBits(EventGroupHandle_t e, int b) { (void)e; (void)b; }
 static bool s_has_ip;
 static int64_t s_ip_lost_us;
+static _Atomic int64_t s_got_ip_us;
 static atomic_bool s_sta_idle;
 static bool s_connecting, s_keep_connected;
 static int s_retry;
@@ -251,7 +255,7 @@ class WifiReconnectUnpinTest(unittest.TestCase):
                 [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O1",
                  "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                  "-Wno-unused-parameter",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  str(src), "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

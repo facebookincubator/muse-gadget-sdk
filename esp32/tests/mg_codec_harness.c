@@ -237,7 +237,7 @@ static void test_opus(const char *path)
     size_t n = encode(mg_data_type_audio_opus, &frames);
     CHECK(frames == N / 320 && n == (size_t)frames * 40);
     for (int i = 0; i < frames; i++) {
-        CHECK(stream[i * 40] == MG_OPUS_TOC && mg_opus_packet_us(stream[i * 40]) == 20000);
+        CHECK(stream[i * 40] == MG_OPUS_TOC && mg_opus_packet_us(stream + i * 40, 40) == 20000);
     }
     if (path) {
         FILE *fp = fopen(path, "wb");
@@ -283,7 +283,8 @@ static void test_opus(const char *path)
     static const uint8_t silk[] = { 0x08, 1, 2, 3 }, stereo[] = { 0xBC, 1, 2, 3 }, two[] = { 0xB9, 1, 2, 3 };
     CHECK(mg_opus_decode(&d, silk, 4, out, 320) == -1 && mg_opus_decode(&d, stereo, 4, out, 320) == -1 &&
           mg_opus_decode(&d, two, 4, out, 320) == -1);
-    CHECK(mg_opus_packet_us(0x80) == 2500 && mg_opus_packet_us(0xF8) == 20000 && mg_opus_packet_us(0x78) == 0);
+    CHECK(mg_opus_toc_us(0x80) == 2500 && mg_opus_toc_us(0xF8) == 20000 && mg_opus_toc_us(0x78) == 0);
+    CHECK(mg_opus_packet_us(two, 4) == 0 && mg_opus_packet_us(stereo, 4) == 0 && mg_opus_packet_us(silk, 4) == 0);
 
     /* One packet per notification, even where several would fit. */
     CHECK(mg_codec_frames_per_chunk(&f, 244) == 1 && mg_codec_frames_per_chunk(&f, 97 - 21) == 1 &&

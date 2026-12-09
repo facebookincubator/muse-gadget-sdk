@@ -24,6 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -109,7 +110,7 @@ class StopWatchPTT(unittest.TestCase):
                            '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                            '-Wno-unused-variable', '-Wno-unused-function',
                            '-ffunction-sections', '-fdata-sections', *LINK_GC,
-                           '-g', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                           '-g', '-O1', *sanitizer_flags(),
                            *NO_PIE, '-include', str(ROOT / 'tests/host_compat.h'),
                            '-I', str(stage),
                            '-I', str(MG / 'include'),   # header-only helpers muse_voice.c takes (mg_loud1s.h)

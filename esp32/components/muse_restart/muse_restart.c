@@ -96,7 +96,7 @@ bool muse_restart_boot_intentional(muse_restart_why_t *why, uint32_t *core)
     if (core) {
         *core = s_core;
     }
-    return s_marked && (s_chip_reason == ESP_RST_SW || s_chip_reason == ESP_RST_WDT);
+    return s_marked && muse_restart_reason_ends_restart(s_chip_reason);
 }
 
 void muse_restart_boot_describe(char *buf, size_t cap)
@@ -109,7 +109,7 @@ void muse_restart_boot_describe(char *buf, size_t cap)
 #else
     int raw1 = -1;
 #endif
-    if (s_marked && (s_chip_reason == ESP_RST_SW || s_chip_reason == ESP_RST_WDT)) {
+    if (s_marked && muse_restart_reason_ends_restart(s_chip_reason)) {
         snprintf(buf, cap, "intentional restart (%s, from core %u)%s; chip: %s, raw 0x%02x/0x%02x",
                  muse_restart_why_name(s_why), (unsigned)s_core,
                  s_chip_reason == ESP_RST_WDT ? ", completed by esp_restart()'s RTC watchdog" : "",
@@ -120,8 +120,11 @@ void muse_restart_boot_describe(char *buf, size_t cap)
                  eff == ESP_RST_SW ? ": esp_restart()" : ", the panic handler's restart",
                  muse_restart_reason_name(s_chip_reason), raw0, raw1);
     } else {
-        snprintf(buf, cap, "%s%s; raw 0x%02x/0x%02x", muse_restart_reason_name(eff),
-                 s_marked ? " (a restart was asked for, but this is something else)" : "", raw0, raw1);
+        /* Marked but not ended as restarts end: off the S31, an RTC watchdog is the restart hanging. */
+        const char *note = !s_marked ? ""
+                           : s_chip_reason == ESP_RST_WDT ? " (a planned restart that hung on its way down)"
+                                                          : " (a restart was asked for, but this is something else)";
+        snprintf(buf, cap, "%s%s; raw 0x%02x/0x%02x", muse_restart_reason_name(eff), note, raw0, raw1);
     }
 }
 

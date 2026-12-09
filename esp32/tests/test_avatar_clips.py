@@ -27,6 +27,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 ROOT=Path(__file__).resolve().parents[1]
 MUSE=ROOT/'components/muse'
 spec=importlib.util.spec_from_file_location('avatar_clips',ROOT/'tools/muse/avatar_clips.py')
@@ -124,7 +125,7 @@ class AvatarClips(unittest.TestCase):
         self.assertEqual(commands,['avatar.assets'])
     def compile(self,tmp,source,decoder=False,target=None,heap_free=128*1024):
         src=Path(tmp)/'harness.c';src.write_text(source);exe=Path(tmp)/'harness'
-        command=[*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer',
+        command=[*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O1','-g',*sanitizer_flags(),
             '-I',str(MUSE),'-I',str(ROOT/'components/muse_vstream/include'),'-I',str(ROOT.parent/'xplat/tinyh264/src')]
         if decoder:
             config='#define CONFIG_MUSE_VIDEO_VP8 0\n'
@@ -278,7 +279,7 @@ int main(void) {
 """
         with tempfile.TemporaryDirectory() as tmp:
             src=Path(tmp)/'refs.c';src.write_text(harness);exe=Path(tmp)/'refs'
-            subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror','-Wno-deprecated-declarations','-fsanitize=address,undefined',
+            subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror','-Wno-deprecated-declarations',*sanitizer_flags(),
                 '-I',str(ROOT/'main'),'-I',str(MUSE),'-I',str(cjson),str(src),str(ROOT/'main/avatar_clip_refs.c'),
                 str(ROOT/'main/avatar_identity.c'),str(cjson/'cJSON.c'),'-o',str(exe)],check=True)
             result=subprocess.run([str(exe)],capture_output=True,text=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})

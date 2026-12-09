@@ -18,6 +18,7 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_muse_ptt_ui import FAKE_HEADERS, LINK_GC
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT=Path(__file__).resolve().parents[1]
 class AvatarSettings(unittest.TestCase):
@@ -35,7 +36,7 @@ class AvatarSettings(unittest.TestCase):
             exe=str(stage/'settings')
             subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=gnu11',
                             '-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-DESP_ERR_INVALID_ARG=0x102',
-                            '-ffunction-sections','-fdata-sections',*LINK_GC,'-fsanitize=address,undefined',
+                            '-ffunction-sections','-fdata-sections',*LINK_GC,*sanitizer_flags(),
                             '-include',str(ROOT/'tests/host_compat.h'),'-I',tmp,
                             str(ROOT/'tests/avatar_settings_harness.c'),'-o',exe],check=True)
             subprocess.run([exe],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})

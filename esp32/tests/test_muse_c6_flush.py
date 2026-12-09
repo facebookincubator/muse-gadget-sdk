@@ -32,8 +32,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 BOARD = Path(__file__).resolve().parents[1] / "components/muse/boards/board_waveshare_c6_18.c"
 CC = shlex.split(os.environ.get("CC", "cc"))
@@ -293,7 +296,7 @@ def build(directory, sanitized=False):
     exe = directory / "c6_flush"
     flags = ["-std=c11", "-O2", "-g", "-Wall", "-Wextra", "-Werror"]
     if sanitized:
-        flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+        flags += sanitizer_flags("-fno-sanitize-recover=all")
     run(CC + flags + [str(source), "-o", str(exe)])
     return exe
 
@@ -352,8 +355,7 @@ int main(void) {
             flags = ["-std=c11", "-O2", "-g", "-Wall", "-Wextra", "-Werror"]
             for sanitized in (False, True):
                 source.write_text(prelude + actual + postlude)
-                sanitizer = (["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-                             if sanitized else [])
+                sanitizer = sanitizer_flags("-fno-sanitize-recover=all") if sanitized else []
                 run(CC + flags + sanitizer + [str(source), "-o", str(exe)])
                 env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
                            UBSAN_OPTIONS="halt_on_error=1")

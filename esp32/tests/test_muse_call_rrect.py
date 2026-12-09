@@ -21,9 +21,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -71,7 +74,7 @@ class MuseCallRrectTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             src, exe = Path(t, "h.c"), Path(t, "h")
             src.write_text(HARNESS)
-            r = subprocess.run([*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            r = subprocess.run([*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                                 "-I", str(MUSE), str(src), "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)

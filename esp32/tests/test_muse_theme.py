@@ -15,7 +15,10 @@
 """Exercise the standalone palette, independently of avatar support."""
 import os,subprocess,tempfile,shlex
 from pathlib import Path
+import sys
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 ROOT=Path(__file__).resolve().parents[1]
 class Theme(unittest.TestCase):
  def test_palette_and_contrast(self):
@@ -41,6 +44,6 @@ int main(void) {
 """
   with tempfile.TemporaryDirectory() as tmp:
    p=Path(tmp);(p/'test.c').write_text(source)
-   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror',*sanitizer_flags(),
     '-I',str(ROOT/'components/muse'),str(p/'test.c'),str(ROOT/'components/muse/muse_theme_policy.c'),'-lm','-o',str(p/'test')],check=True)
    subprocess.run([str(p/'test')],check=True)

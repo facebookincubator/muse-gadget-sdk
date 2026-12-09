@@ -13,9 +13,12 @@ from pathlib import Path
 import shlex
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -89,8 +92,7 @@ class PixelArt(unittest.TestCase):
             (root / 'test.c').write_text(HARNESS)
             executable = root / 'pixel-test'
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O1', '-g',
-                            '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                            '-fno-omit-frame-pointer', '-I', str(MUSE), str(root / 'test.c'),
+                            '-Wall', '-Wextra', '-Werror', *sanitizer_flags(), '-I', str(MUSE), str(root / 'test.c'),
                             str(MUSE / 'muse_pixel_art.c'), '-o', str(executable)], check=True)
             subprocess.run([str(executable), str(root / 'asset.msp')], check=True, timeout=60,
                            env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

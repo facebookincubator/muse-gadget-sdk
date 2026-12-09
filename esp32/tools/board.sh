@@ -61,6 +61,7 @@
 # The action defaults to build. Without PORT, flash and monitor use the only
 # matching serial port, if there is exactly one.
 set -euo pipefail
+umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
 
 usage() { sed -n '16,62p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
@@ -188,6 +189,7 @@ if [ "$ACTION" != build ]; then
 fi
 
 BUILD_DIR="$PROJECT/build-$BOARD"
+[ -d "$BUILD_DIR" ] && chmod -R go= "$BUILD_DIR"   # one made before umask 077 (or by hand): private too
 cd "$PROJECT"
 exec idf.py -B "$BUILD_DIR" \
   -DIDF_TARGET="$TARGET" \

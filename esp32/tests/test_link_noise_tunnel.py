@@ -18,8 +18,11 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -91,7 +94,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             compiled_json = subprocess.run(
                 [*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
                  "-Wall", "-Wextra", "-Werror", "-g",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-c", str(ROOT / "tests/link_fakes/cJSON.c"),
                  "-o", str(json_object)],
                 capture_output=True, text=True, env=env,
@@ -105,7 +108,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             compiled = subprocess.run(
                 [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17",
                  "-Wall", "-Wextra", "-Werror", "-g",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-DCONFIG_SPIRAM=1", "-DCONFIG_HOMEHUB_TUNNEL=1",
                  "-I", str(ROOT / "main"), "-I", tmpdir,
                  "-I", str(core / "include"),

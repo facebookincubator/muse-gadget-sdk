@@ -124,6 +124,7 @@ static void log_sink(const char *fmt, ...) { (void)fmt; }
 typedef struct { int unused; } device_key_binding_t;
 typedef struct wifi_known_list wifi_known_list_t;
 static void wifi_known_drop(wifi_known_list_t *l) { (void)l; }
+static void commit_setup_wifi(wifi_known_list_t **before, bool checked) { wifi_known_drop(*before); *before = NULL; (void)checked; }
 
 /* noise_control.cpp's, from the other unit. */
 bool noise_ctrl_connect(const char *vm_id, const char *auth_token, const char *network_ssid);
@@ -192,13 +193,17 @@ static void gadget_commit_clear(void) {}
 static bool config_reprovision_open(void) { return resetup; }
 static void setup_stage_set(const char *s) { (void)s; }
 static bool save_setup_endpoints(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; return true; }
+static bool config_erase_key(const char *key) { (void)key; return true; }
+static bool save_setup_vm(const char *preferred_vm_id) { (void)preferred_vm_id; return true; }
 static void auth_lock_take(void) {}
 static void auth_lock_give(void) {}
 static void store_pairing_username_unlocked(const char *u) { (void)u; }
 static bool require_provisioning_pairing_session(uint32_t g) { return g != 0; }
 static bool commit_pending_image(const char *why) { (void)why; return true; }
 static bool store_device_key_binding(const device_key_binding_t *k) { (void)k; return true; }
-static void setup_fail_for_session(const char *stage, const char *status, uint32_t g) {
+static void setup_fail_for_session(const char *stage, const char *status, const char *reason,
+                                   uint32_t g) {
+    (void)reason;
     fprintf(stderr, "setup failed at %s (%s, %u)\n", stage, status, (unsigned)g);
     abort();
 }
@@ -221,6 +226,7 @@ static bool provision_token_only_with_gate_held(const char *access_token, const 
                                                 const char *username, const char *api_url,
                                                 const char *api_url_v2, const char *noise_host,
                                                 const device_key_binding_t *device_key,
+                                                const char *preferred_vm_id,
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
@@ -229,6 +235,7 @@ static bool provision_token_only_with_gate_held(const char *access_token, const 
 static void wifi_commit(bool reprovisioning, uint32_t session_generation) {
     wifi_known_list_t *wifi_before = NULL;
     bool joined = true;
+    bool vm_checked = false;
 @WIFI_COMMIT@
     (void)wifi_before;
     (void)joined;
@@ -264,7 +271,7 @@ static void set_up(const char *access) {
 static void re_setup(const char *access) {
     resetup = config_is_provisioned();
     nstarts = 0;
-    assert(!provision_token_only_with_gate_held(access, "refresh", "", "", "", "", NULL, 7));
+    assert(!provision_token_only_with_gate_held(access, "refresh", "", "", "", "", NULL, "", 7));
     assert(!strcmp(stored_access, access));
 }
 
@@ -357,8 +364,8 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
                   .replace("@TRANSPORTS@", _between(app, "static void end_vm_transports(bool forget) {",
                                                     "#if !CONFIG_MUSE_GADGET_BLE_STANDALONE\n// The server addresses"))
                   .replace("@WIFI_COMMIT@", _between(
-                      app, "    wifi_known_drop(wifi_before);   // committed: its network stays\n"
-                           "    wifi_before = NULL;\n    joined = false;\n    s_consumed_session = session_generation;",
+                      app, "    commit_setup_wifi(&wifi_before, vm_checked);\n"
+                           "    joined = false;\n    s_consumed_session = session_generation;",
                       '    ble_server_send_pairing_status("auth_ok", session_generation);\n    stop_setup_ble("provision");'))
                   .replace("@CLEAN@", _function_body(app, "static void setup_disconnect_to_clean(void) {"))
                   .replace("@TOKEN_ONLY@", _function_body(app, "static bool provision_token_only_with_gate_held("))

@@ -98,7 +98,7 @@ calls send their media directly, not through the proxy.
 
 When the installer says pairing is open, go to the Muse app:
 
-1. Turn on **Settings > Devices > Developer mode**.
+1. Turn on **Allow community devices** (**Settings > Devices > Developer mode**).
 2. Add a device (**Settings > Devices > Add Device**, the **+** icon in the
    top right). It shows up as `MuseGadgetXXXXXX`, with the name the
    installer printed.

@@ -20,9 +20,12 @@ session."""
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "main/noise_control.cpp"
@@ -49,7 +52,7 @@ class DaemonRequests(unittest.TestCase):
                    "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
             built = subprocess.run(
                 [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17", "-Wall", "-Wextra", "-Werror", "-g",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-DCONFIG_SPIRAM=1",
+                 *sanitizer_flags(), "-DCONFIG_SPIRAM=1",
                  "-I", str(ROOT / "main"), "-I", str(ROOT / "tests"), "-I", tmp, "-I", str(core / "include"),
                  str(ROOT / "tests/link_daemon_requests_harness.cpp"), *map(str, sources), "-o", str(binary)],
                 capture_output=True, text=True, env=env)

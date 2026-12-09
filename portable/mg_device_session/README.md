@@ -133,8 +133,12 @@ the next one `invalid_value`, a wrong tag `invalid_value` (its counter unused), 
 `invalid_value` (its counter used); none erases anything. Taken, the port's `clear()` erases the tokens, K and the
 setup markers at once; only the answer waits for what goes out before it (a sealed `credentials_saved`, a data
 message part-way): then the device answers a sealed `[1]` (`[0]` if the erase failed; sub-command clear) on its
-next counter, sealed with the session's kept keys, and the session ends; other writes meanwhile get
-`invalid_value`. Credentials not started yet never go out and their counter is never used: the answer is sealed on device counter 0. Two cases erase only
+next counter, sealed with the session's kept keys, and the session ends; meanwhile nothing reopens it: a state open,
+wake and every other write but hello, credit, abort, data (refused, its bytes back) and a state that closes (it ends
+the data message part-way) get `invalid_value`, and no `open_request [1]` goes (an owed `[0]` goes first). A device
+message not yet started never goes out and its counter is never used: credentials not started (the answer is sealed
+on device counter 0), or the port's message whose first fragment the stack refused (its reserved counter is the
+answer's). Two cases erase only
 when the answer's turn comes: behind credentials part way out (they are read from the stored pair), and in every case without `MGDS_KEEP_KEYS` (the keys come from K, and a message
 part-way is sealed under them). A port whose erase runs elsewhere (a flash erase off this context) returns
 `MGDS_CLEAR_PENDING` from `clear()` and calls `mgds_clear_done(t, erased)` when it ends: once what went out before
