@@ -243,11 +243,12 @@ static void run_lvgl(void)
 /* The send task takes the band and its last piece fails. */
 static void send_and_fail(void)
 {
+    uint32_t gen = bands_q.items[0].gen;
     bands_q.items[0] = bands_q.items[1];
     bands_q.n--;
     outstanding--;
     preempt_point();
-    band_failed();
+    band_failed(gen);
 }
 
 /* argv: "waiting" or "drawing" (LVGL when A fails), then the preemption point. */

@@ -83,6 +83,7 @@ static SemaphoreHandle_t s_band_done;    /* given once the band LVGL queued has 
 static volatile bool s_band_busy;        /* queued and not yet gone */
 /* The last band LVGL queued, and the one on the wire: an abandoned band's late last piece doesn't end a newer one. */
 static volatile uint32_t s_band_gen, s_band_sending;
+static volatile bool s_band_copying;     /* the sender is copying a piece from LVGL's buffer (band_revoke) */
 static const char *volatile s_send_at = "idle";   /* where the send task is, for a timeout's log */
 static volatile int64_t s_send_at_us;
 static volatile uint32_t s_lost_pieces, s_lost_flushes;
@@ -182,15 +183,20 @@ static bool IRAM_ATTR on_chunk_sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_
  * queued. The give comes after, and only wakes wait_band; one LVGL didn't
  * wait for just makes wait_band look at s_band_busy again.
  */
-static void band_failed(void)
+static void band_failed(uint32_t gen)
 {
     portENTER_CRITICAL(&s_lock);
-    if (s_disp) {
-        lv_display_flush_ready(s_disp);
+    bool latest = gen == s_band_gen;   /* (a band LVGL gave up for a newer one ends nothing of that one) */
+    if (latest) {
+        if (s_disp) {
+            lv_display_flush_ready(s_disp);
+        }
+        s_band_busy = false;
     }
-    s_band_busy = false;
     portEXIT_CRITICAL(&s_lock);
-    xSemaphoreGive(s_band_done);
+    if (latest) {
+        xSemaphoreGive(s_band_done);
+    }
 }
 
 /*
@@ -233,7 +239,7 @@ static void piece_lost(const char *where, int held)
                  "up and redrawn (%u so far)", where, PIECE_WAIT_MS, out, (unsigned)free, owed, (unsigned)n);
     }
     if (s_band_out) {
-        band_failed();
+        band_failed(s_band_sending);
     }
 }
 
@@ -331,9 +337,38 @@ static bool wait_band(lv_display_t *disp)
  * LVGL goes on (it clears its flushing flag) and the screen is drawn again
  * once the send task is back.
  */
+/*
+ * LVGL gives a band up (its flush wait timed out) and may reuse its buffer and arm its next flush as soon as
+ * flush_wait returns: the band's count is revoked with its completion, so its late last piece ends nothing
+ * (on_chunk_sent) and the sender reads no more of the buffer (send_band_pieces checks the count and claims the copy
+ * under the same lock). True if a copy from the buffer was in flight then: the caller waits for it to end.
+ */
+static bool band_revoke(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_band_gen++;
+    s_band_busy = false;
+    bool copying = s_band_copying;
+    portEXIT_CRITICAL(&s_lock);
+    return copying;
+}
+
+/* LVGL gives a band up: from here the sender reads none of it, and a piece's copy that has already started is
+ * waited for to its end - the buffer isn't handed back while a copy is in it. A copy is one piece's memcpy, which
+ * nothing in it can block, so the wait lasts as long as that copy does (well under a tick; the send task, on this
+ * core, runs while LVGL's sleeps). */
+static void band_give_up(void)
+{
+    if (!band_revoke()) return;
+    while (s_band_copying) {
+        vTaskDelay(1);
+    }
+}
+
 static void flush_wait(lv_display_t *disp)
 {
     if (!wait_band(disp)) {
+        band_give_up();
         uint32_t n = ++s_lost_flushes;
         s_redraw = true;
         if (n <= 3 || n % 50 == 0) {
@@ -684,6 +719,15 @@ static void te_band(int y1, int y2, size_t bytes)
 static void send_band_pieces(const band_t *b, int *k);
 static void send_band(const band_t *b, int *k)
 {
+    /* The band before's pieces all back first: a late last piece of one LVGL gave up never counts against this
+     * one. And one LVGL gave up for a newer band (its buffer drawn into again) isn't read at all. */
+    if (!wire_idle(0)) {
+        band_failed(b->gen);
+        return;
+    }
+    if (b->gen != s_band_gen) {
+        return;
+    }
     s_band_out = true;   /* a lost piece fails this band (piece_lost) */
     s_band_sending = b->gen;
     send_band_pieces(b, k);
@@ -706,7 +750,24 @@ static void send_band_pieces(const band_t *b, int *k)
         if (!take_chunk("a band's piece", 0)) {
             return;
         }
+        /* (given up by LVGL meanwhile: the rest of its buffer isn't this band's. The check and the copy's claim
+         * under one lock with band_revoke, so a give-up between them waits for the copy before LVGL reuses it.) */
+        portENTER_CRITICAL(&s_lock);
+        bool mine = b->gen == s_band_gen;
+        s_band_copying = mine;
+        portEXIT_CRITICAL(&s_lock);
+        if (!mine) {
+            xSemaphoreGive(s_chunk_free);
+            return;
+        }
         memcpy(s_chunk[*k], b->data + (size_t)(y - b->y1) * row, h * row);
+        s_band_copying = false;
+        if (b->gen != s_band_gen) {
+            /* Given up just after this copy ended (band_give_up waits only for a copy in flight): LVGL may draw
+             * into the buffer from here, so the piece isn't sent. */
+            xSemaphoreGive(s_chunk_free);
+            return;
+        }
         if (!wire_idle(1)) {
             return;
         }
@@ -715,7 +776,7 @@ static void send_band_pieces(const band_t *b, int *k)
         if (err != ESP_OK) {
             xSemaphoreGive(s_chunk_free);
             if (chunk_done()) {
-                band_failed();
+                band_failed(b->gen);
             }
         }
         *k ^= 1;
