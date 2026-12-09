@@ -39,20 +39,20 @@ def sent(monkeypatch):
 
 
 def test_refresh_sends_only_the_device_id_without_a_key(sent):
-    assert muse_api.refresh_device_token("r", "homelink-abcdef") == (TOKENS, 200)
-    assert sent == [("Bearer hatch_refresh:r", {"device_id": "homelink-abcdef"})]
+    assert muse_api.refresh_device_token("r", "gadget-abcdef") == (TOKENS, 200)
+    assert sent == [("Bearer hatch_refresh:r", {"device_id": "gadget-abcdef"})]
 
 
 def test_refresh_sends_the_sdk_token(sent):
-    muse_api.refresh_device_token("r", "homelink-abcdef", sdk_token="mgst_token")
-    assert sent == [("Bearer hatch_refresh:r", {"device_id": "homelink-abcdef", "sdk_token": "mgst_token"})]
+    muse_api.refresh_device_token("r", "gadget-abcdef", sdk_token="mgst_token")
+    assert sent == [("Bearer hatch_refresh:r", {"device_id": "gadget-abcdef", "sdk_token": "mgst_token"})]
 
 
 
 def test_refresh_never_presents_the_access_token_or_doubles_the_prefix(sent):
     for stored in ("hatch_refresh:raw-r", "raw-r"):
         sent.clear()
-        assert muse_api.refresh_device_token(stored, "homelink-abcdef") == (TOKENS, 200)
+        assert muse_api.refresh_device_token(stored, "gadget-abcdef") == (TOKENS, 200)
         assert [header for header, _ in sent] == ["Bearer hatch_refresh:raw-r"]
 
 
@@ -61,7 +61,7 @@ def test_a_rejected_refresh_reports_401(monkeypatch):
         raise muse_api.urllib.error.HTTPError(req.full_url, 401, "", {}, io.BytesIO(b""))
 
     monkeypatch.setattr(muse_api, "_open", fake_open)
-    assert muse_api.refresh_device_token("r", "homelink-abcdef") == (None, 401)
+    assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, 401)
 
 
 @pytest.mark.parametrize("operation", ["fetch", "refresh"])
@@ -77,7 +77,7 @@ def test_short_http_body_is_a_retryable_failure(monkeypatch, operation):
     if operation == "fetch":
         assert muse_api.fetch_vms_with_status("a") == ([], None)
     else:
-        assert muse_api.refresh_device_token("r", "homelink-abcdef") == (None, None)
+        assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, None)
 
 
 @pytest.mark.parametrize("operation", ["fetch", "refresh"])
@@ -93,4 +93,4 @@ def test_invalid_response_encoding_is_a_retryable_failure(monkeypatch, operation
     if operation == "fetch":
         assert muse_api.fetch_vms_with_status("a") == ([], None)
     else:
-        assert muse_api.refresh_device_token("r", "homelink-abcdef") == (None, None)
+        assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, None)

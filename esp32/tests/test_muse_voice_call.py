@@ -296,11 +296,11 @@ class VoiceCallCore(unittest.TestCase):
 
     def test_admission_record(self):
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
-        record = self.run_mode('admission', call_id, 'homelink-00a1b2', 1, 1)
+        record = self.run_mode('admission', call_id, 'gadget-00a1b2', 1, 1)
         self.assertTrue(record.endswith('\n') and record.count('\n') == 1)
         self.assertEqual(json.loads(record), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': True})
+            'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': True})
         self.assertEqual(json.loads(self.run_mode('admission', call_id, '', 0, 0)), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
             'proactive_greeting_enabled': False, 'screen': False})
@@ -537,7 +537,7 @@ class VoiceCallSession(unittest.TestCase):
         # The whole record: no device class, on every board, and no screen key from a build with a screen.
         self.assertEqual(json.loads(first), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': False})
+            'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False})
         appends = [o for o in ops if o['op'] == 'send' and o['body']]
         self.assertEqual(len(appends), 25)
         for op in appends:
@@ -565,7 +565,7 @@ class VoiceCallSession(unittest.TestCase):
                 call_id = media['path'].split('=', 1)[1]
                 self.assertEqual(json.loads(media['body'].splitlines()[0]), {
                     'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-                    'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': False, **screen})
+                    'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False, **screen})
 
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')

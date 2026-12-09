@@ -389,6 +389,43 @@ install -o {OTHER_UID} -m 0644 /dev/null /opt/musegadget/venv/planted.pth
 """
 
 
+def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
+    """A saved pairing the service won't use (no node id, unreadable) is paired again with --force; a good one is
+    kept, and a check that fails leaves the pairing to the service rather than replacing it."""
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    python = venv / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
+              'NO_PAIR=1; pair')
+
+    def pair(text: str) -> str:
+        (state / "pairing.json").write_text(text)
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        return result.stdout + result.stderr
+
+    tokens = '"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1'
+    assert "Already paired" in pair('{' + tokens + ', "node_id": "gadget-abcdef"}')
+    assert "musegadget pair --force" in pair('{' + tokens + '}')   # made before pairings named their node id
+    assert "musegadget pair --force" in pair('{')
+    python.write_text('#!/bin/sh\nexit 1\n')   # the check itself fails
+    output = pair('{' + tokens + '}')
+    assert "couldn't check the saved pairing" in output and "--force" not in output
+
+
+def test_every_python_the_installer_runs_is_isolated():
+    """Each Python the installer runs as root ignores the current directory
+    and the environment (-I), so a module planted there never runs as root."""
+    text = INSTALL_SH.read_text()
+    calls = re.findall(r'(?:(?<!--python )"\$(?:VENV|1)/bin/python"|(?<!--python )"\$SYSTEM_PYTHON"|as_root python3)[ \t]+(\S+)',
+                       text)
+    assert len(calls) >= 7 and all(arg == "-I" for arg in calls), calls
+
+
 @needs_namespace
 def test_venv_is_rebuilt_and_uv_and_python_ignore_the_current_directory(env):
     """install_musegadget swaps in a new venv, and root's uv and python ignore

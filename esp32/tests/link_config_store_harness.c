@@ -367,11 +367,11 @@ static void test_token_pair_is_one_update(void) {
     fake_put("access_token", "old-access");
     fake_put("refresh_token", "old-refresh");
     fake_put("mg_proof_k", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
-    fake_put("node_id", "homelink-1a2b3c");
+    fake_put("node_id", "gadget-1a2b3c");
     CHECK(config_set_token_pair("new-access", "new-refresh", 0), "a token pair update must store");
     CHECK(value_of("access_token") && strcmp(value_of("access_token"), "new-access") == 0, "access not stored");
     CHECK(value_of("refresh_token") && strcmp(value_of("refresh_token"), "new-refresh") == 0, "refresh not stored");
-    CHECK(strncmp(value_of("mg_proof_k"), "0011", 4) == 0 && strcmp(value_of("node_id"), "homelink-1a2b3c") == 0,
+    CHECK(strncmp(value_of("mg_proof_k"), "0011", 4) == 0 && strcmp(value_of("node_id"), "gadget-1a2b3c") == 0,
           "K and node_id must stay");
     CHECK(!find_entry("rp_open") && !find_entry("rp_at") && !find_entry("rp_k") && !find_entry("tok_update"),
           "the journal must be closed and its copies gone");

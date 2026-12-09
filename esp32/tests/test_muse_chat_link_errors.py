@@ -129,7 +129,7 @@ size_t muse_hatch_base64(const uint8_t *p,size_t n,char *out) {
     (void)p; size_t len=(n+2)/3*4; memset(out,'A',len); return len;
 }
 void muse_hatch_tail_words(const char *text,char *out,size_t cap) { strlcpy(out,text,cap); }
-const char *muse_chat_node_id(void) { return "homelink-0a1b2c"; }
+const char *muse_chat_node_id(void) { return "gadget-0a1b2c"; }
 bool muse_hatch_caption_at(const char *text,size_t at,char *out,size_t cap) {
     (void)at; strlcpy(out,text,cap); return text[0]!=0;
 }
@@ -342,7 +342,7 @@ static void text_modality(void) {
     assert(text);
     assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(text,"output_modality")),"text"));
     /* the gadget's node at the top level, never chat_context */
-    assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(text,"node_id")),"homelink-0a1b2c"));
+    assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(text,"node_id")),"gadget-0a1b2c"));
     assert(!cJSON_GetObjectItem(text,"chat_context")&&!cJSON_GetObjectItem(text,"session_id")&&!cJSON_GetObjectItem(text,"thread_id"));
     const char *device=cJSON_GetStringValue(cJSON_GetObjectItem(text,"device"));
     assert(device && !strcmp(device,"mcu-wearable"));

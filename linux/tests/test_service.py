@@ -232,7 +232,7 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
                 register = await vm.next_message()
                 assert register["method"] == "link.register"
                 assert register["params"] == {
-                    "node_id": "homelink-000001", "display_name": "Lamp", "version": "2.0",
+                    "node_id": "gadget-000001", "display_name": "Lamp", "version": "2.0",
                     "platform": "linux", "device_family": "gadget", "model_id": "muse-gadget-linux",
                     "metadata": {"model_name": "Linux gadget"}, "is_wakeup_supported": False,
                     "commands_v2": {"lamp.on": {"description": "Turn on the lamp", "required": {}, "optional": {}}},
@@ -250,7 +250,7 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
                 request = await vm.next_frame()
                 assert (request.value.verb, request.value.path) == ("POST", "/chat/stream")
                 assert json.loads(request.value.body) == {
-                    "message": "hi", "output_modality": "text", "device_id": "homelink-000001",
+                    "message": "hi", "output_modality": "text", "device_id": "gadget-000001",
                 }
                 await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
                     status=200, body=b'{"message_id":"user-1"}', end_body=True,
@@ -458,19 +458,22 @@ def refresh_with(service_kwargs, pairing, calls=1):
 
 
 def fresh_pairing() -> dict:
-    return {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time())}
+    return {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time()),
+            "node_id": "gadget-000001"}
 
 
 @pytest.mark.parametrize("invalid_fields", [
     {"refresh_token": None},
     {"access_token_saved_at": None},
+    {"node_id": None},   # made before ids were stored: tokens for another id
 ])
 def test_service_waits_for_repaired_pairing(tmp_path, monkeypatch, caplog, invalid_fields):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
     valid = fresh_pairing()
     invalid = {**valid, **invalid_fields}
-    if invalid["refresh_token"] is None:
-        del invalid["refresh_token"]
+    for key in ("refresh_token", "node_id"):
+        if invalid[key] is None:
+            del invalid[key]
     config.save_json(config.PAIRING_FILE, invalid)
     path = tmp_path / config.PAIRING_FILE
     original = path.read_bytes()
@@ -754,7 +757,6 @@ def test_repeated_rejection_backoff_is_bounded_in_the_run_loop(tmp_path, monkeyp
 @pytest.mark.parametrize("stored, used", [
     ({"node_id": "gadget-000001"}, "gadget-000001"),
     ({"node_id": "homelink-000001"}, "homelink-000001"),   # a stored id is never renamed
-    ({}, "homelink-000001"),                                # paired before ids were stored
 ])
 def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, tmp_path, stored, used):
     # The stored id is never renamed: a refresh asks for it and the
@@ -801,7 +803,6 @@ def test_a_rotation_never_brings_back_a_pairing_changed_meanwhile(monkeypatch, t
 @pytest.mark.parametrize("stored, used", [
     ({"node_id": "gadget-000001"}, "gadget-000001"),
     ({"node_id": "homelink-000001"}, "homelink-000001"),
-    ({}, "homelink-000001"),
 ])
 def test_the_service_registers_with_the_pairings_node_id(monkeypatch, stored, used):
     # The service follows the pairing it connects with, even one made after
@@ -839,7 +840,8 @@ SETUP_VM = {"vm_id": "vm-setup", "vm_name": "setup", "vm_auth_token": "t2", "is_
     (42, "vm-default"),
 ])
 def test_the_service_connects_to_the_vm_setup_named(monkeypatch, preferred, chosen):
-    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time())}
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": int(time.time()),
+               "node_id": "gadget-000001"}
     if preferred is not None:
         pairing["preferred_vm_id"] = preferred
     monkeypatch.setattr(service_module.tls, "client_context", lambda: None)

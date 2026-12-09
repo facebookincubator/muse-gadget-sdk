@@ -20,12 +20,11 @@ interface, so it works on machines without Wi-Fi and never exposes a real
 hardware address. The derived names follow the Muse Gadget conventions the
 apps expect: the node id and the BLE name end in the same six hex digits.
 
-Node ids: a new pairing offers ``gadget-xxxxxx`` when
-``MUSEGADGET_GADGET_NODE_ID=1`` (off by default), else ``homelink-xxxxxx``, and stores it with the
-device tokens, which are issued for it. The stored id is the one in use until
-the device is paired again; a pairing made before ids were stored keeps
-``homelink-xxxxxx``, the id its tokens were issued for. A stored id is never
-renamed.
+Node ids: a new pairing offers ``gadget-xxxxxx`` and stores it with the device
+tokens, which are issued for it. The stored id is the one in use until the
+device is paired again. A stored id is never renamed. A pairing made before
+ids were stored names none and isn't used (``config.pairing_problem()``): pair
+again.
 """
 
 from __future__ import annotations
@@ -39,13 +38,8 @@ from typing import Callable
 from musegadget import config
 
 NODE_ID_PREFIX = "gadget-"
-# The node ids new pairings offer while gadget ids are off, and those of
-# pairings made before ids were stored, which keep them until the device is
-# paired again.
-LEGACY_NODE_ID_PREFIX = "homelink-"
 BLE_NAME_PREFIX = "MuseGadget"
 _MAC_RE = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
-_NODE_ID_RE = re.compile(r"[a-z]+-[0-9a-f]{6}")
 
 
 @dataclass(frozen=True)
@@ -65,24 +59,15 @@ class Identity:
 
     @property
     def setup_node_id(self) -> str:
-        """The node id a new pairing offers and stores (config.gadget_node_ids())."""
-        prefix = NODE_ID_PREFIX if config.gadget_node_ids() else LEGACY_NODE_ID_PREFIX
-        return prefix + self.suffix
+        """The node id a new pairing offers and stores."""
+        return NODE_ID_PREFIX + self.suffix
 
-    @property
-    def legacy_node_id(self) -> str:
-        return LEGACY_NODE_ID_PREFIX + self.suffix
-
-    def paired_node_id(self, pairing: dict) -> str:
-        """The node id ``pairing`` was made for.
-
-        The id stored with its tokens, or, for a pairing made before ids were
-        stored, the ``homelink-`` id its tokens were issued for.
-        """
+    def paired_node_id(self, pairing: dict) -> str | None:
+        """The node id stored with ``pairing``'s tokens, or None if it names none."""
         stored = pairing.get("node_id")
-        if isinstance(stored, str) and _NODE_ID_RE.fullmatch(stored):
+        if isinstance(stored, str) and config.NODE_ID_RE.fullmatch(stored):
             return stored
-        return self.legacy_node_id
+        return None
 
     def for_pairing(self, pairing: dict | None) -> Identity:
         """This identity with ``pairing``'s node id (none: not paired)."""

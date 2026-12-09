@@ -500,26 +500,22 @@ statuses, `link_pairing.c` session, `app.c` phases):
   `cvm_supported: true` (the phone
   runs the device session, the attestation handshake included), `mgcommands: 1`. The
   node id is `gadget-` and the last six hex digits of the advertised name in
-  lowercase (`MuseGadget-1A2B3C` is `gadget-1a2b3c`; `homelink-`
-  confused community gadgets with the Home Link),
-  with `CONFIG_MG_NODE_ID_GADGET` (off by default; turn it on when the
-  apps you pair with classify gadget nodes by family; `overlay-bench.conf`
-  and BabbleSim turn it on); without it `homelink-1a2b3c` as before. A setup offers its form (device_info, the
-  transcript, pairing_ready), derives K with it and stores it with K (the
-  commit record's flag 0x10 for gadget-, kept by token updates); a gadget
-  keeps the id it was set up with, K, session, sealed credentials and
-  link.register included, whatever a later image offers, until it is set up
-  again: no forced re-pair (`mg_identity_node_id()` is the id in use,
-  `mg_identity_offer_node_id()` what a setup offers; host `test_node_ids`,
-  `test_handover_node_id`).
+  lowercase (`MuseGadget-1A2B3C` is `gadget-1a2b3c`). A setup offers it
+  (device_info, the transcript, pairing_ready), derives K with it and stores
+  its form with K (the commit record's flag 0x10, kept by token updates); a
+  gadget set up with `homelink-1a2b3c` by an earlier image (a record without
+  the flag) keeps that id, K, session, sealed credentials and link.register
+  included, until it is set up again (`mg_identity_node_id()` is the id in
+  use, `mg_identity_offer_node_id()` what a setup offers; host
+  `test_node_ids`, `test_handover_node_id`).
   A product in the Muse
   Gadget catalog sets its model code (`CONFIG_MG_DEVICE_PRODUCT_CODE`, e.g.
   `XN54`): `MuseGadget-XN54-1A2B3C`, with the same node id. The XIAO's is
   `XN54` (its board `.conf`): it advertises `MuseGadget-XN54-1A2B3C`
-  (node id `gadget-1a2b3c` with `CONFIG_MG_NODE_ID_GADGET`). The host and unit Link setup
-  replays offer `homelink-`, the form `community_v5` was made with; host
-  `test_setup_crypto` checks `community_gadget_v5` (node `gadget-000001`)
-  and `test_node_ids` sets up with the `gadget-` form.
+  (node id `gadget-1a2b3c`). The host Link setup replays use
+  `community_gadget_v5` (node `gadget-000001`); `test_setup_crypto` checks
+  every community vector. `CONFIG_MG_NODE_ID_GADGET` is gone: drop it from
+  your own configs (Kconfig refuses an unknown symbol).
 - **provision_v2** is token-only: `access_token`, `refresh_token` and
   `token_type: "device"` are required (`error_missing_credentials`); a
   nonempty `ssid` or `password` gets `error_wifi_unsupported` and stores
@@ -2177,7 +2173,7 @@ How each is exercised: host `test_nus_policy` (the board words' lock),
 (`src/mg_smp_req_gen.c`'s reassembly wraps in `smp_bt`'s call order: a
 partial request from a connection that's gone dropped, each request stamped
 with its first fragment's connection); the unit suite
-`tap`; and the BabbleSim gadget-homelink build (`tests/run_all.sh`), which
+`tap`; and the BabbleSim gadget-hooks build (`tests/run_all.sh`), which
 turns on `tests/Kconfig.ext`'s `CONFIG_MG_TEST_BOARD_HOOKS` (simulation
 only): `tests/app_ext.cmake` adds `tests/board_hooks.c`, which defines the
 hooks as a board would and logs each call (the run checks the reset cause
@@ -2399,8 +2395,8 @@ Apple silicon included (above).
   again on that connection (the hook holds the button 3 s; the old K fails the
   proof, the new one matches), clear, reconnect (Link setup advertised, no
   token). The Link setup payload's flags byte is checked (0x02). `setup`
-  runs twice: on the bench build's `gadget-` node id and on a gadget built
-  with the default (`homelink-`, `gadget-homelink`).
+  runs twice: on the bench build and on the board hooks' build
+  (`gadget-hooks`).
 - `tests/smp_link` (native_sim, clients on the Mac): the Muse apps' update
   flows as `smplink.py` models them: update at several MTUs, resume (from the
   first block too), a stale partial request (a lost write), a corrupted

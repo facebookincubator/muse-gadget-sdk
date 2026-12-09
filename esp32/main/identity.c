@@ -35,11 +35,9 @@ static const char *TAG = "link.identity";
 
 // Device identity. The device advertises over BLE as "MuseGadget-XXXXXX" and
 // identifies itself to the remote service by its node id (device-token
-// mint/refresh): a new setup offers "gadget-XXXXXX" on a Muse Gadget build
-// with CONFIG_MUSE_GADGET_NODE_ID_PREFIX, else "homelink-XXXXXX", and a
-// set-up device keeps the id its setup stored, or the "homelink-XXXXXX" a
-// device set up before ids were stored keeps (identity.h). XXXXXX = last 3
-// WiFi STA MAC octets in hex. Builds may change the visible BLE prefix
+// mint/refresh): a new setup offers "gadget-XXXXXX", and a set-up device
+// keeps the id its setup stored (identity.h). XXXXXX = last 3 WiFi STA MAC
+// octets in hex. Builds may change the visible BLE prefix
 // (CONFIG_HOMEHUB_BLE_NAME_PREFIX) and bench boards add a suffix
 // (CONFIG_HOMEHUB_BLE_NAME_SUFFIX). A product in the Muse Gadget catalog adds
 // its model code (CONFIG_HOMEHUB_BLE_PRODUCT_CODE): MuseGadget-<PRODUCT>-XXXXXX,
@@ -47,16 +45,16 @@ static const char *TAG = "link.identity";
 // ESP32 catalog boards (name_tail_is_bt_address()). None of them changes the
 // node id.
 #define BLE_NAME_PREFIX CONFIG_HOMEHUB_BLE_NAME_PREFIX CONFIG_HOMEHUB_BLE_NAME_SUFFIX
-// A plain Home Link's node ids, those of gadgets set up before gadget ids
-// came in, which keep them until they are set up again, and what
-// a gadget's new setup offers while gadget ids are off
-// (CONFIG_MUSE_GADGET_NODE_ID_PREFIX).
-#define HOMELINK_NODE_ID_PREFIX "homelink"
-#if CONFIG_MUSE_GADGET_BLE_AUDIO && CONFIG_MUSE_GADGET_NODE_ID_PREFIX
-#define SETUP_NODE_ID_PREFIX "gadget"
-#else
-#define SETUP_NODE_ID_PREFIX HOMELINK_NODE_ID_PREFIX
+// Every build of this SDK offers gadget-XXXXXX. Firmware for a product whose
+// devices hold Muse's Home Link device token defines MUSE_NODE_ID_PREFIX
+// "homelink" (docs/product-integration.md).
+#ifndef MUSE_NODE_ID_PREFIX
+#define MUSE_NODE_ID_PREFIX "gadget"
 #endif
+_Static_assert(sizeof(MUSE_NODE_ID_PREFIX) > 1 && sizeof(MUSE_NODE_ID_PREFIX) - 1 <= 16,
+               "MUSE_NODE_ID_PREFIX must be 1 to 16 characters");
+// The id setups offered before setup stored it (identity_unstored_id_usable()).
+#define UNSTORED_NODE_ID_PREFIX "homelink"
 #define PRODUCT_CODE CONFIG_HOMEHUB_BLE_PRODUCT_CODE
 // The name has to fit the scan response with the -XXXXXX tail.
 _Static_assert(sizeof(BLE_NAME_PREFIX) - 1 + (sizeof(PRODUCT_CODE) > 1 ? sizeof(PRODUCT_CODE) : 0) <= 22,
@@ -80,7 +78,6 @@ static bool name_tail_is_bt_address(void) {
 }
 
 static char s_setup_node_id[32];
-static char s_homelink_node_id[32];
 // The stored id, in two buffers so a reader of the one in use never sees it
 // rewritten (it changes only when a setup commits).
 static char s_stored_node_id[2][32];
@@ -114,10 +111,8 @@ void identity_init(void) {
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "STA MAC unavailable (%s); using zeros", esp_err_to_name(err));
     }
-    snprintf(s_setup_node_id, sizeof(s_setup_node_id),
-             SETUP_NODE_ID_PREFIX "-%02x%02x%02x", mac[3], mac[4], mac[5]);
-    snprintf(s_homelink_node_id, sizeof(s_homelink_node_id),
-             HOMELINK_NODE_ID_PREFIX "-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(s_setup_node_id, sizeof(s_setup_node_id), "%s-%02x%02x%02x",
+             MUSE_NODE_ID_PREFIX, mac[3], mac[4], mac[5]);
     identity_refresh_node_id();
     uint8_t tail[6];
     memcpy(tail, mac, sizeof(tail));
@@ -152,12 +147,9 @@ bool identity_refresh_node_id(void) {
         s_stored_slot ^= 1;
         memcpy(s_stored_node_id[s_stored_slot], stored, sizeof(stored));
         use = s_stored_node_id[s_stored_slot];
-    } else if (config_is_provisioned()) {
-        // Credentials from a setup that stored no id: earlier firmware, or a
-        // gadget setup without a proof key. They were issued for the
-        // homelink- id.
-        use = s_homelink_node_id;
     } else {
+        // Not set up. (Credentials stored without an id are kept only where
+        // they were issued for this id: identity_unstored_id_usable().)
         use = s_setup_node_id;
     }
     atomic_store(&s_node_id, use);
@@ -166,6 +158,7 @@ bool identity_refresh_node_id(void) {
 
 const char *identity_node_id(void) { return atomic_load(&s_node_id); }
 const char *identity_setup_node_id(void) { return s_setup_node_id; }
+bool identity_unstored_id_usable(void) { return strcmp(MUSE_NODE_ID_PREFIX, UNSTORED_NODE_ID_PREFIX) == 0; }
 const char *identity_ble_name(void) { return s_ble_name; }
 const char *identity_mac(void) { return s_mac; }
 const char *identity_device_id(void) { return s_device_id; }

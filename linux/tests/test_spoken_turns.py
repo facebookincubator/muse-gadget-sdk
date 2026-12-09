@@ -22,11 +22,11 @@ from test_streaming import connected, response
 
 @pytest.mark.parametrize("send, expected", [
     (lambda session, options: session.send_chat("Hello", "side-chat", **options),
-     {"message": "Hello", "device_id": "homelink-abcdef", "session_id": "side-chat",
+     {"message": "Hello", "device_id": "gadget-abcdef", "session_id": "side-chat",
       "output_modality": "text"}),
     (lambda session, options: session.send_voice(
         b"WAV", "side-chat", message="Describe the sound.", output_modality="text", **options),
-     {"message": "Describe the sound.", "device_id": "homelink-abcdef",
+     {"message": "Describe the sound.", "device_id": "gadget-abcdef",
       "session_id": "side-chat", "output_modality": "text",
       "items": [{"type": "text", "text": "Describe the sound."},
                 {"type": "file", "mime_type": "audio/wav", "filename": "voice_note.wav",

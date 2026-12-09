@@ -615,11 +615,16 @@ Voice PE, `MuseGadget-respeaker-XXXXXX` on the reSpeaker Lite,
 `MuseGadget-xvf3800-XXXXXX` on the reSpeaker XVF3800,
 `MuseGadget-Oled-XXXXXX` on the ESP32-C3 OLED, which shows the status as words). Its
 node id, the name Muse knows it by, ends in the same six hex digits in
-lowercase: setup offers `gadget-XXXXXX` with `CONFIG_MUSE_GADGET_NODE_ID_PREFIX`
-(off by default; bench builds turn it on), else `homelink-XXXXXX`, and stores
-it with the device tokens. A device keeps its stored id, and one set up by earlier firmware, which
-stored none, keeps `homelink-XXXXXX`, until it is set up again
-(`main/identity.h`, `tests/test_link_node_id.py`). It uses
+lowercase: setup offers `gadget-XXXXXX` and stores it with the device tokens.
+A device keeps its stored id (`homelink-XXXXXX` from an earlier setup
+included) until it is set up again. One set up by earlier firmware that
+stored no id holds tokens for `homelink-XXXXXX`: it is unpaired at boot as an
+unpair does it (`boot_forget_owner()`, Wi-Fi kept; an update still to be
+verified is kept first, or the unpair waits for the next boot) and must be set
+up again (`main/identity.h`, `tests/test_link_token_refusal.py`,
+`tests/test_link_gadget_setup.py`). Firmware for Muse's own Home Link product
+offers `homelink-XXXXXX` instead and keeps such credentials
+(`docs/product-integration.md`). It uses
 **community pairing v5**, so the phone app must support v5
 and list community devices. Community pairing needs the explicit device press but has no
 manufacturer attestation, and it doesn't stop an active man-in-the-middle.
@@ -1691,14 +1696,14 @@ its constants.
   commit (every gadget setup, with a proof key or without), and that stored
   id is the one in use (`identity_node_id()`): a new setup offers
   `gadget-XXXXXX` (`identity_setup_node_id()`, in device_info,
-  the transcript, K and a setup's mint) with `CONFIG_MUSE_GADGET_NODE_ID_PREFIX`
-  (default n: off by default, bench builds turn it on in
-  `devices/sdkconfig.muse-bench`; off it offers `homelink-XXXXXX` as before),
-  a gadget set up earlier keeps its
-  `homelink-XXXXXX` until a setup commits (a re-setup included; a failed or
-  abandoned one keeps it), a gadget holding credentials but no stored id
-  (older firmware) stays `homelink-XXXXXX`, and a plain Home Link build
-  keeps `homelink-XXXXXX` (`test_link_node_id`). Never rename a stored id.
+  the transcript, K and a setup's mint), a gadget set up earlier keeps its
+  stored id (`homelink-XXXXXX` included) until a setup commits (a re-setup
+  included; a failed or abandoned one keeps it), and one holding
+  credentials but no stored id (firmware before ids were stored) is unpaired
+  at boot and set up again, and its device session hands over no
+  credentials (`test_link_node_id`'s `HandoverTest`), except on a Home Link
+  build (`MUSE_NODE_ID_PREFIX "homelink"`), whose id they are. Never rename a
+  stored id.
   credentials_update (a flat object; unknown members ignored)
   replaces the pair and its `access_expires_at` in one commit through the
   re-provisioning journal (`config_set_token_pair()`, K and node_id kept),
@@ -1937,8 +1942,8 @@ its constants.
   boards, 25 KB on the C6, 5.7 KB on the ESP-Mosaico). Keep it that way: a
   new call into Wi-Fi, lwIP or TLS from code a BLE-only build runs needs the
   same `#if`, or the stack comes back. Link setup runs without Wi-Fi: until the
-  gadget is set up (the setup marker and the proof key; anything less is
-  wiped at boot) it advertises setup, taking turns with the musegadgets UUID
+  gadget is set up (the setup marker, the proof key and the node id, which a
+  Home Link build doesn't need; anything less is wiped at boot) it advertises setup, taking turns with the musegadgets UUID
   from the same address, and accepts community pairing v5 (the talk button
   confirms), token-only `provision_v2`, `device_info` and `unpair`; set up,
   it advertises musegadgets only and is set up again on the same service. The
@@ -3327,6 +3332,19 @@ For app authoring and the guide to send Muse, see
   release has the fix (then drop the file) or re-derive the edit and the hash
   (`tests/test_lvgl_transform_fix.py` runs the edit on upstream's row walks,
   `tests/vectors/lvgl/transform_rows_9.6.0.c`).
+- LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
+  bits and keeps its width, height and stride in 16-bit header fields
+  unchecked, so a large enough shape (a transform layer for an object much
+  larger than the screen) gets an allocation smaller than its header says.
+  The build compiles a copy with the sizes in 64 bits that refuses shapes the
+  header can't hold, strides shorter than a row, odd RGB565A8 strides (its
+  alpha plane's rows are half the stride) and sizes past 2 GB,
+  `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`,
+  the simulator through its own CMakeLists); configure stops unless LVGL is
+  9.6.0, each edit matches once and the result has the pinned sha256. **On an
+  LVGL version bump**, check whether the release has the fix (then drop the
+  file) or re-derive the edits and the hash (`tests/test_lvgl_draw_buf_fix.py`
+  runs them on `tests/vectors/lvgl/draw_buf_9.6.0.c`).
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass
