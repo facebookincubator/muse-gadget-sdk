@@ -120,7 +120,8 @@ A call the gadget doesn't serve fails at link time, naming it.
   (`lv_arc_set_value` on a label), a style `lv_style_init` never saw, a
   pointer outside the app's memory, a limit above, an object swapped with its
   own parent or child, a keyboard given anything but a textarea, text that
-  isn't whole UTF-8 characters, or a speed of 0 (`lv_anim_speed` below 10).
+  isn't whole UTF-8 characters, a speed of 0 (`lv_anim_speed` below 10), or
+  more than 1000 scale ticks.
   A chart axis, arc or scale whose min equals its max runs min to min + 1.
 
 ## Building

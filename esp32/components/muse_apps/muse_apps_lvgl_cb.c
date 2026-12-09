@@ -948,7 +948,8 @@ bool muse_apps_lvgl_turn(void)
                 break;
             }
             m->pending = false;
-            ok = call_cb(s, m->cb, handle(MUSE_LVGL_TAG_TIMER, q.idx, q.gen), 0, false, "an LVGL timer callback");
+            ok = !m->cb || call_cb(s, m->cb, handle(MUSE_LVGL_TAG_TIMER, q.idx, q.gen), 0, false,
+                                   "an LVGL timer callback");   /* cleared while its tick waited */
             if (ok && s_cb && m->gen == q.gen && m->t && m->auto_delete && m->t->repeat_count == 0) {
                 timer_free(m);   /* its last run: LVGL would have deleted it */
             }

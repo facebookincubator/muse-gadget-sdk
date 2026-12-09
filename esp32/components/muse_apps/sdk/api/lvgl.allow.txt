@@ -79,6 +79,7 @@ notroot lv_obj_set_style_y
 notroot lv_obj_set_style_width
 notroot lv_obj_set_style_height
 notroot lv_obj_set_style_size
+notroot lv_obj_remove_style_all
 notroot lv_obj_set_style_min_*
 notroot lv_obj_set_style_max_*
 notroot lv_obj_set_style_align
@@ -185,6 +186,8 @@ deny lv_scale_set_image_needle_value
 nullable lv_keyboard_set_textarea ta
 # Its maps are a 10-entry table, the last unset: text, upper, special, number, 4 user.
 range lv_keyboard_set_mode mode 0 7
+# LVGL draws every tick on each refresh: as ui_* (P_TICKS).
+range lv_scale_set_total_tick_count total_tick_count 0 1000
 
 # ---- Charts ----
 header include/lvgl/widgets/lv_chart.h lv_chart_class

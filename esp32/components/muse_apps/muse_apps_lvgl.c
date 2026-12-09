@@ -400,12 +400,22 @@ static const char *bad_pair(const muse_lvgl_fn_t *f, const muse_lvgl_arg_t *a)
     if (f->fn == (void *)lv_keyboard_set_textarea && a[1].p && !lv_obj_has_class(a[1].p, &lv_textarea_class)) {
         return "the keyboard's target must be an lv_textarea";   /* LVGL types into it as one */
     }
-    /* A duration that's a speed (lv_anim_speed) of 0: LVGL divides by it when the animation starts. */
+    /* A duration or delay that's a speed (lv_anim_speed) of 0: LVGL divides by it when the animation starts. */
     if ((f->fn == (void *)lv_anim_set_duration || f->fn == (void *)lv_anim_set_reverse_duration ||
-         f->fn == (void *)lv_anim_set_reverse_time || f->fn == (void *)lv_obj_fade_in || f->fn == (void *)lv_obj_fade_out ||
+         f->fn == (void *)lv_anim_set_reverse_time || f->fn == (void *)lv_anim_set_delay ||
+         f->fn == (void *)lv_anim_set_repeat_delay || f->fn == (void *)lv_anim_set_reverse_delay ||
+         f->fn == (void *)lv_obj_fade_in || f->fn == (void *)lv_obj_fade_out ||
+         f->fn == (void *)lv_spinner_set_anim_duration || f->fn == (void *)lv_spinner_set_anim_params ||
          f->fn == (void *)lv_obj_set_style_anim_duration || f->fn == (void *)lv_style_set_anim_duration) &&
         (a[1].u & 0x80000000u) && !(a[1].u & 0x3FFu)) {
         return "a speed of 0 (lv_anim_speed takes 10 and up)";
+    }
+    if (f->fn == (void *)lv_textarea_add_char) {   /* LVGL inserts c's bytes as they are */
+        char c[5] = {0};
+        memcpy(c, &a[1].u, 4);
+        if (!utf8_ok(c)) {
+            return "the character isn't a whole UTF-8 one";
+        }
     }
     return NULL;
 }
@@ -423,16 +433,21 @@ bool muse_apps_lvgl_exec_ok(const muse_lvgl_fn_t *f)
 }
 
 /* Text an LF_GROW call would leave on the object, past MAX_TEXT. */
+static const char *grow_text(lv_obj_t *o)
+{
+    if (lv_obj_has_class(o, &lv_label_class)) {
+        return lv_label_get_text(o);
+    } else if (lv_obj_has_class(o, &lv_textarea_class)) {
+        return lv_textarea_get_text(o);
+    } else if (lv_obj_has_class(o, &lv_dropdown_class)) {
+        return lv_dropdown_get_options(o);
+    }
+    return NULL;
+}
+
 static bool grows_too_far(lv_obj_t *o, const char *add)
 {
-    const char *now = NULL;
-    if (lv_obj_has_class(o, &lv_label_class)) {
-        now = lv_label_get_text(o);
-    } else if (lv_obj_has_class(o, &lv_textarea_class)) {
-        now = lv_textarea_get_text(o);
-    } else if (lv_obj_has_class(o, &lv_dropdown_class)) {
-        now = lv_dropdown_get_options(o);
-    }
+    const char *now = grow_text(o);
     size_t n = now ? strlen(now) : 0;
     return n + (add ? strlen(add) + 1 : 4) > MAX_TEXT;
 }
@@ -624,6 +639,11 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
             return;
         }
     }
+    const char *now = (f->flags & LF_GROW) ? grow_text(o) : NULL;
+    if (now && !utf8_ok(now)) {   /* set through ui_*: LVGL would insert past its end */
+        fail(inst, f, "the text it adds to isn't whole UTF-8 characters");
+        return;
+    }
     if ((f->flags & LF_GROW) && grows_too_far(o, text)) {
         fail(inst, f, "past %d bytes of text", MAX_TEXT);
         return;
@@ -632,6 +652,11 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     if (bad) {
         fail(inst, f, "%s", bad);
         return;
+    }
+    if (f->fn == (void *)lv_atan2 && !a[0].u && !a[1].u) {
+        a[1].u = 1;   /* atan2 of (0, 0) is 0, as LVGL gives (0, 1); it divides by zero */
+    } else if (f->fn == (void *)lv_rand && a[1].u - a[0].u == UINT32_MAX) {
+        a[1].u--;   /* LVGL takes the range's size as a modulus, 0 here */
     }
 
     muse_lvgl_call(f->shape, f->fn, a, &r);
@@ -777,7 +802,7 @@ static int fn_index(const uint8_t *name, uint32_t n)
 {
     for (int i = 0; i < MUSE_LVGL_COUNT; i++) {
         const char *s = s_lvgl_fns[i].name;
-        if (!strncmp(s, (const char *)name, n) && s[n] == '\0') {
+        if (strlen(s) == n && !memcmp(s, name, n)) {   /* a name may hold a NUL */
             return i;
         }
     }

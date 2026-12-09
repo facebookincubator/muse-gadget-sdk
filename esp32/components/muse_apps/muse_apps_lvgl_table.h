@@ -87,7 +87,7 @@ typedef struct {
     int32_t lo, hi;
 } muse_lvgl_range_t;
 
-#define MUSE_LVGL_RANGES 18
+#define MUSE_LVGL_RANGES 19
 #define MUSE_LVGL_TEXTS 8
 
 /* The data and the calls: muse_apps_lvgl.c's alone (it defines MUSE_LVGL_TABLE_DATA). */
@@ -371,6 +371,7 @@ static const muse_lvgl_range_t s_lvgl_ranges[] = {
     {147, 1, 0, 100},
     {266, 1, 0, 7},
     {644, 1, 0, 2},
+    {801, 1, 0, 1000},
     {843, 1, 0, 2},
     {947, 1, 0, 255},
     {947, 2, 0, 15},
@@ -947,7 +948,7 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_obj_remove_local_style_prop", "(iii)i", (void *)lv_obj_remove_local_style_prop, 165, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_remove_state", "(ii)", (void *)lv_obj_remove_state, 119, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_remove_style", "(iii)", (void *)lv_obj_remove_style, 166, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_obj_remove_style_all", "(i)", (void *)lv_obj_remove_style_all, 53, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_obj_remove_style_all", "(i)", (void *)lv_obj_remove_style_all, 53, 0, LF_NOT_ROOT, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_remove_theme", "(ii)", (void *)lv_obj_remove_theme, 167, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_replace_style", "(iiii)i", (void *)lv_obj_replace_style, 168, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_obj_report_style_change", "(i)", (void *)lv_obj_report_style_change, 169, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1187,7 +1188,7 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_scale_set_post_draw", "(ii)", (void *)lv_scale_set_post_draw, 98, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_set_range", "(iii)", (void *)lv_scale_set_range, 23, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_scale_set_rotation", "(ii)", (void *)lv_scale_set_rotation, 21, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_scale_set_total_tick_count", "(ii)", (void *)lv_scale_set_total_tick_count, 20, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
+    {"lv_scale_set_total_tick_count", "(ii)", (void *)lv_scale_set_total_tick_count, 20, 12, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 7},
     {"lv_screen_active", "()i", (void *)lv_screen_active, 0, 0, 0, LC_NONE, 0x00, 0x00, LS_SCREEN_ACTIVE, 0, 0},
     {"lv_slider_create", "(i)i", (void *)lv_slider_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 8, 0},
     {"lv_slider_get_left_value", "(i)i", (void *)lv_slider_get_left_value, 16, 13, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1229,7 +1230,7 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_style_set_base_dir", "(ii)", (void *)lv_style_set_base_dir, 239, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_bg_color", "(ii)", (void *)lv_style_set_bg_color, 235, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_bg_grad_color", "(ii)", (void *)lv_style_set_bg_grad_color, 235, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_style_set_bg_grad_dir", "(ii)", (void *)lv_style_set_bg_grad_dir, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 7},
+    {"lv_style_set_bg_grad_dir", "(ii)", (void *)lv_style_set_bg_grad_dir, 240, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 8},
     {"lv_style_set_bg_grad_opa", "(ii)", (void *)lv_style_set_bg_grad_opa, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_bg_grad_stop", "(ii)", (void *)lv_style_set_bg_grad_stop, 238, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_style_set_bg_image_opa", "(ii)", (void *)lv_style_set_bg_image_opa, 236, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
@@ -1333,18 +1334,18 @@ static const muse_lvgl_fn_t s_lvgl_fns[MUSE_LVGL_COUNT] = {
     {"lv_switch_create", "(i)i", (void *)lv_switch_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 9, 0},
     {"lv_switch_get_orientation", "(i)i", (void *)lv_switch_get_orientation, 251, 15, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_switch_set_orientation", "(ii)", (void *)lv_switch_set_orientation, 252, 15, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_table_clear_cell_ctrl", "(iiii)", (void *)lv_table_clear_cell_ctrl, 253, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 8},
+    {"lv_table_clear_cell_ctrl", "(iiii)", (void *)lv_table_clear_cell_ctrl, 253, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 9},
     {"lv_table_create", "(i)i", (void *)lv_table_create, 13, 0, LF_CREATE, LC_NONE, 0x00, 0x00, LS_NONE, 18, 0},
     {"lv_table_get_column_count", "(i)i", (void *)lv_table_get_column_count, 15, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_table_get_column_width", "(ii)i", (void *)lv_table_get_column_width, 254, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_table_get_row_count", "(i)i", (void *)lv_table_get_row_count, 15, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_table_has_cell_ctrl", "(iiii)i", (void *)lv_table_has_cell_ctrl, 255, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
-    {"lv_table_set_cell_ctrl", "(iiii)", (void *)lv_table_set_cell_ctrl, 253, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 10},
-    {"lv_table_set_cell_value", "(iiii)", (void *)lv_table_set_cell_value, 256, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 12},
-    {"lv_table_set_column_count", "(ii)", (void *)lv_table_set_column_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 14},
-    {"lv_table_set_column_width", "(iii)", (void *)lv_table_set_column_width, 257, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 15},
-    {"lv_table_set_row_count", "(ii)", (void *)lv_table_set_row_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 16},
-    {"lv_table_set_selected_cell", "(iii)", (void *)lv_table_set_selected_cell, 258, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 17},
+    {"lv_table_set_cell_ctrl", "(iiii)", (void *)lv_table_set_cell_ctrl, 253, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 11},
+    {"lv_table_set_cell_value", "(iiii)", (void *)lv_table_set_cell_value, 256, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 13},
+    {"lv_table_set_column_count", "(ii)", (void *)lv_table_set_column_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 15},
+    {"lv_table_set_column_width", "(iii)", (void *)lv_table_set_column_width, 257, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 16},
+    {"lv_table_set_row_count", "(ii)", (void *)lv_table_set_row_count, 20, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 17},
+    {"lv_table_set_selected_cell", "(iii)", (void *)lv_table_set_selected_cell, 258, 16, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 18},
     {"lv_text_get_size", "(iiiiiii)", (void *)lv_text_get_size, 259, 0, 0, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_add_char", "(ii)", (void *)lv_textarea_add_char, 20, 17, LF_GROW, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},
     {"lv_textarea_add_text", "(ii)", (void *)lv_textarea_add_text, 69, 17, LF_GROW, LC_NONE, 0x00, 0x00, LS_NONE, 0, 0},

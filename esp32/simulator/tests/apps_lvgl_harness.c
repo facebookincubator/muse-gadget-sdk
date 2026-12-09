@@ -286,6 +286,7 @@ int32_t gadget_ui_create(wasm_exec_env_t env, int32_t type, int32_t parent)
     case GADGET_W_LINE: o = lv_line_create(p); break;
     case GADGET_W_KEYBOARD: o = lv_keyboard_create(p); break;
     case GADGET_W_SCALE: o = lv_scale_create(p); break;
+    case GADGET_W_SPINNER: o = lv_spinner_create(p); break;
     default: return GADGET_ERR_ARG;
     }
     for (int i = 1; i < MAX_OBJ; i++) {
@@ -964,6 +965,14 @@ int main(void)
     call("lv_obj_delete", 1, busy);
     expect_ok();
     call("lv_timer_delete", 1, kept);
+    /* A callback cleared while its tick waits isn't called. */
+    uint32_t cleared = call("lv_timer_create", 3, 11, 10, 0);
+    run_lvgl(12);
+    call("lv_timer_set_cb", 2, cleared, 0);
+    expect_ok();
+    runs = s_timer_runs;
+    assert(muse_apps_lvgl_turn() && s_timer_runs == runs);
+    call("lv_timer_delete", 1, cleared);
     call("lv_timer_resume", 1, kept);
     expect_trap("isn't one of the app's timers");
 
@@ -1434,6 +1443,23 @@ int main(void)
         expect_trap("a speed of 0");
         call("lv_obj_fade_in", 3, arc, (int)0x80000000u, 0);
         expect_trap("a speed of 0");
+        call("lv_anim_set_repeat_delay", 2, 9100, (int)0x80000000u);
+        expect_trap("a speed of 0");
+        int32_t spin = (int32_t)call("lv_spinner_create", 1, ROOT);
+        call("lv_spinner_set_anim_params", 3, spin, (int)0x80000000u, 60);
+        expect_trap("a speed of 0");
+        call("lv_obj_delete", 1, spin);
+        /* LVGL's math helpers at their edges: atan2 of (0, 0) and the whole 32-bit range. */
+        assert(call("lv_atan2", 2, 0, 0) == 0);
+        call("lv_rand", 2, 0, (int)0xFFFFFFFFu);
+        expect_ok();
+        /* An import name holding a NUL isn't LVGL's (nor read past the name it matches). */
+        assert(fn_index((const uint8_t *)"lv_obj_create\0zzzz", 18) == -1);
+        assert(fn_index((const uint8_t *)"lv_obj_create", 13) >= 0);
+        call("lv_scale_set_total_tick_count", 2, scale, 100000);   /* each tick drawn on every refresh */
+        expect_trap("not 0 to 1000");
+        call("lv_obj_remove_style_all", 1, ROOT);
+        expect_trap("stays where the gadget put it");
         /* Text is whole UTF-8 characters: LVGL steps a cut-off one past the end. */
         call("lv_label_set_text", 2, label, put_str(5700, "ab\xf0"));
         expect_trap("UTF-8");
@@ -1441,6 +1467,17 @@ int main(void)
         expect_ok();
         call("lv_label_ins_text", 3, label, LV_LABEL_POS_LAST, put_str(5720, "c\xc3"));
         expect_trap("UTF-8");
+        lv_label_set_text(muse_apps_ui_obj(label), "ab\xf0");   /* as ui_set_text could leave it */
+        call("lv_label_ins_text", 3, label, LV_LABEL_POS_LAST, put_str(5720, "c"));
+        expect_trap("isn't whole UTF-8");
+        lv_label_set_text(muse_apps_ui_obj(label), "ab");
+        int32_t tx = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_add_char", 2, tx, 0xF0);   /* a lone lead byte */
+        expect_trap("whole UTF-8 one");
+        call("lv_textarea_add_char", 2, tx, 0xA9C3);   /* U+00E9, as LVGL packs it */
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(tx)), "\xc3\xa9"));
+        call("lv_obj_delete", 1, tx);
         /* An RGB565A8 image's stride is even: its alpha plane is read at stride / 2. */
         int32_t img = (int32_t)call("lv_image_create", 1, ROOT);
         lv_image_dsc_t odd = {.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8, .w = 1, .h = 4,
