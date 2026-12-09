@@ -181,8 +181,9 @@ never has a command's parameters, output or error message.
   in use (`link.register`, token refresh, chat turns) until the device is
   paired again, so one paired with `homelink-xxxxxx` by an earlier version
   keeps it. A pairing made before ids were stored names none: its tokens are
-  another id's, so neither the service nor `voice-call` uses it
-  (`config.pairing_problem()`) and the device is paired again. `Identity.node_id` is the stored id
+  another id's, so neither the service (`config.pairing_problem()`) nor
+  `voice-call` (`Identity.paired_node_id()`) uses it, and the device is paired
+  again (the installer does it with `--force`). `Identity.node_id` is the stored id
   (`load_or_create()` reads it from the pairing, and `Service` follows the
   pairing it connects with), or, while not paired, the one a new pairing
   offers. Never rename a stored id.
