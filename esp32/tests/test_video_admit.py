@@ -87,18 +87,19 @@ int main(int argc, char **argv)
     static const char *names[] = { "none", "ok", "refs", "memory", "unread" };
     if (argc >= 9 && !strcmp(argv[1], "admit")) {
         /* admit MAX_REFS FREE RESERVE W H TOP BOTTOM|- [TOP BOTTOM|-]...: access units of one stream in turn,
-         * as muse_video.c's decode task takes them: each band's decoder opened at the start (W x H), PSRAM free
-         * what FREE leaves past tinyh264's allocations, decoded when the check lets it through, the stream
-         * ended at a refusal; checked only when it may make a decoder allocate (muse_vdec_may_realloc, each
-         * band's own). A "take=N -" pair instead: something else takes N bytes of PSRAM from then on. Each
-         * access unit's verdict, the top band's decode result (9: not decoded) and the PSRAM free its check saw,
-         * then the least PSRAM free once a decode was done. */
+         * as muse_video.c's decode task takes them: the top band's decoder opened at the start (W x H), the
+         * bottom band's at its first access unit once that's let through (as the band task opens it), PSRAM
+         * free what FREE leaves past tinyh264's allocations, decoded when the check lets it through, the
+         * stream ended at a refusal; checked only when it may make a decoder allocate (muse_vdec_may_realloc,
+         * each band's own, or no bottom decoder yet). A "take=N -" pair instead: something else takes N bytes
+         * of PSRAM from then on. Each access unit's verdict, the top band's decode result (9: not decoded) and
+         * the PSRAM free its check saw, then the least PSRAM free once a decode was done. */
         long long free0 = strtoll(argv[3], NULL, 10), low = free0;
-        muse_vdec_t *d[2] = { muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])),
-                              muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])) };
-        if (!d[0] || !d[1]) return 2;
+        unsigned refs = (unsigned)atoi(argv[2]);
+        muse_vdec_t *d[2] = { muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])), NULL };
+        if (!d[0]) return 2;
         size_t base = g_now;
-        for (int b = 0; b < 2; b++) muse_vdec_limit_refs(d[b], (unsigned)atoi(argv[2]));
+        muse_vdec_limit_refs(d[0], refs);
         for (int i = 7; i + 1 < argc; i += 2) {
             if (!strncmp(argv[i], "take=", 5)) {
                 free0 -= strtoll(argv[i] + 5, NULL, 10);
@@ -108,10 +109,11 @@ int main(int argc, char **argv)
             uint8_t *a0 = load(argv[i], &l0), *a1 = load(argv[i + 1], &l1);
             muse_vadmit_info_t info = { 0, 0, 0 };
             long long now = free0 - (long long)(g_now - base);
-            muse_vdec_mem_t mem[2] = { muse_vdec_memory(d[0]), muse_vdec_memory(d[1]) };
+            muse_vdec_mem_t none = { .idle = true };   /* muse_video.c's for no bottom decoder */
+            muse_vdec_mem_t mem[2] = { muse_vdec_memory(d[0]), d[1] ? muse_vdec_memory(d[1]) : none };
             muse_vadmit_t v = MUSE_VADMIT_NONE;
-            if (muse_vdec_may_realloc(d[0], a0, l0) || (a1 && muse_vdec_may_realloc(d[1], a1, l1))) {
-                v = muse_video_admit(a0, l0, a1, l1, (unsigned)atoi(argv[2]), mem, now > 0 ? (size_t)now : 0,
+            if (muse_vdec_may_realloc(d[0], a0, l0) || (a1 && (mem[1].idle || muse_vdec_may_realloc(d[1], a1, l1)))) {
+                v = muse_video_admit(a0, l0, a1, l1, refs, mem, now > 0 ? (size_t)now : 0,
                                      (size_t)strtoull(argv[4], NULL, 10), &info);
             }
             int rc = 9;
@@ -119,7 +121,10 @@ int main(int argc, char **argv)
                 muse_pic_t pic;
                 g_peak = g_now;
                 rc = (int)muse_vdec_decode(d[0], a0, l0, &pic);
-                if (a1) muse_vdec_decode(d[1], a1, l1, &pic);
+                if (a1 && !d[1] && (d[1] = muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[5]), atoi(argv[6])))) {
+                    muse_vdec_limit_refs(d[1], refs);
+                }
+                if (a1 && d[1]) muse_vdec_decode(d[1], a1, l1, &pic);
                 if (free0 - (long long)(g_peak - base) < low) low = free0 - (long long)(g_peak - base);
             }
             printf("%s %u %zu %d %lld\n", names[v], info.refs, info.need, rc, now);
@@ -130,6 +135,15 @@ int main(int argc, char **argv)
         printf("low %lld\n", low);
         muse_vdec_close(d[0]);
         muse_vdec_close(d[1]);
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "open")) {
+        /* open MAX_W MAX_H: what tinyh264 allocates for a decoder opened, nothing decoded yet */
+        size_t before = g_now;
+        muse_vdec_t *d = muse_vdec_open(MUSE_VIDEO_CODEC_H264, atoi(argv[2]), atoi(argv[3]));
+        if (!d) return 2;
+        printf("%zu\n", g_now - before);
+        muse_vdec_close(d);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "vui")) {
@@ -265,8 +279,20 @@ class VideoAdmit(unittest.TestCase):
         took = self.peak(480, 272, top) + self.peak(480, 194, bottom)
         self.assertGreaterEqual(need, took)
         self.assertLess(need - took, 32 * 1024)
-        self.assertEqual(self.admit(need + RESERVE, (top, bottom))[0], "ok")
+        self.assertEqual(self.keeps_the_reserve(need + RESERVE, (top, bottom)), ["ok"])
         self.assertEqual(self.admit(need + RESERVE - 1, (top, bottom))[0], "memory")
+
+    def open_bytes(self):
+        """What opening a 466 x 466 decoder takes, before any access unit."""
+        r = subprocess.run([str(self.exe), "open", "466", "466"], capture_output=True, text=True, check=True)
+        return int(r.stdout)
+
+    def test_the_bottom_band_decoder_is_counted_when_it_opens(self):
+        # The bottom band's decoder opens at the stream's first two-band frame, after the check. A first frame
+        # whose bands carry only a picture parameter set each was checked for those sets alone, and opening the
+        # decoder then took PSRAM into the reserve. Counted, the frame is refused and the reserve stays.
+        frame = (self.file("pps-top.264", pps() + idr(510)), self.file("pps-bottom.264", pps() + idr(390)))
+        self.assertEqual(self.keeps_the_reserve_near(frame, above=self.open_bytes() // 2), ["memory"])
 
     def test_a_one_reference_ui_stream_fits_an_8_mb_s3_with_an_avatar_shown(self):
         # About 1.9 MiB of PSRAM free on an 8 MB S3 with a matted avatar
@@ -499,6 +525,7 @@ class VideoAdmit(unittest.TestCase):
         key = self.file("vui-key.264", self.sps_vui() + pps() + idr(900))
         verdicts, _ = self.near_the_reserve(key, key, above=200)
         self.assertEqual([v[0] for v in verdicts], ["ok", "ok"])
+        self.assertEqual([v[3] for v in verdicts], [1, 1], "each keyframe decodes to a picture")
         # So does an access unit of nothing but that set, sent eight times.
         sets = self.file("vui-sets.264", self.sps_vui() * 8)
         verdicts, _ = self.near_the_reserve(key, sets, above=200)
@@ -529,6 +556,18 @@ class VideoAdmit(unittest.TestCase):
         self.assertGreaterEqual(low, RESERVE)
         without = self.file("plain-1-sets.264", sps(30, 30, 14, sps_id=1) + pps(pps_id=1, sps_id=1))
         self.assertEqual(self.keeps_the_reserve_near(plain, without, later, above=vui * 3 // 4), ["ok", "ok", "none"])
+
+    def test_a_stored_set_sent_again_counts_its_kept_copy_once(self):
+        # A set with VUI stored earlier, then a keyframe sending it again and taking it: the kept copy takes its
+        # VUI once (the set itself is already stored). It was counted for the stored set and again for the one
+        # sent, so with room for one VUI past the reserve but not two the stream was stopped. It plays on.
+        plain = self.file("plain-key.264", sps(30, 30, 14) + pps() + idr(900))
+        with_vui = self.file("vui-1-sets.264", self.sps_vui(1) + pps(pps_id=1, sps_id=1))
+        again = self.file("vui-1-key.264", self.sps_vui(1) + pps(pps_id=1, sps_id=1) + idr(900, pps_id=1))
+        verdicts, low = self.near_the_reserve(plain, with_vui, again, above=self.vui_bytes() * 3 // 2)
+        self.assertEqual([v[0] for v in verdicts], ["ok", "ok", "ok"])
+        self.assertEqual(verdicts[-1][3], 1, "the keyframe decodes to a picture")
+        self.assertGreaterEqual(low, RESERVE)
 
     def test_picture_sets_with_an_emulation_byte_past_their_id_are_counted(self):
         # A picture parameter set is read from its first bytes for its id. One whose emulation prevention byte

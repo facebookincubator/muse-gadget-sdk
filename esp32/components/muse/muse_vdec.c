@@ -258,7 +258,6 @@ typedef struct {
     muse_vdec_mem_t m;     /* the decoder's before the access unit, with the ids it adds */
     uint16_t peak[32];     /* each sequence set id's largest arrays meanwhile (each replaces the one before) */
     size_t added;          /* sets with new ids */
-    size_t kept_grows;     /* the most a kept copy of one of them grows by (one picture: one active set) */
 } sets_t;
 
 _Static_assert(MAX_NUM_SEQ_PARAM_SETS <= 32 && MAX_NUM_PIC_PARAM_SETS <= 8 * 32, "muse_vdec_mem_t's id masks");
@@ -272,19 +271,24 @@ static bool take_id(uint32_t *ids, uint32_t id)
 
 /* One sequence parameter set, as h264bsdStoreSeqParamSet stores it: a new id
  * adds the set, and its arrays replace its id's (the most they reach counts:
- * muse_vdec_sps_needs). A keyframe that makes it active copies it
- * (h264bsdKeepParamSets), arrays and all, over the kept copy. Each parse and
- * copy is made before the one it replaces goes, one set at a time:
- * dec_bytes' slack. */
+ * muse_vdec_sps_needs). Each parse is made before the one it replaces goes,
+ * one set at a time: dec_bytes' slack. */
 static void sps_stored(sets_t *st, uint32_t id, size_t arrays)
 {
     if (take_id(&st->m.sps_ids, id)) {
         st->added += BLOCK(sizeof(seqParamSet_t));
     }
     st->peak[id] = arrays > st->peak[id] ? (uint16_t)arrays : st->peak[id];
-    if (arrays > st->m.kept_arrays && arrays - st->m.kept_arrays > st->kept_grows) {
-        st->kept_grows = arrays - st->m.kept_arrays;
-    }
+}
+
+/* A keyframe that makes a set with these arrays active copies it
+ * (h264bsdKeepParamSets), arrays and all, over the kept copy: what that copy
+ * grows by. It's part of what taking that set asks for, once, whether the set
+ * was stored earlier (muse_vdec_memory) or comes again (sps_needs); the copy
+ * is made before the one it replaces goes: dec_bytes' slack. */
+static size_t kept_growth(size_t arrays, size_t kept_arrays)
+{
+    return arrays > kept_arrays ? arrays - kept_arrays : 0;
 }
 
 static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, sets_t *st, muse_vdec_needs_t *out)
@@ -316,7 +320,7 @@ static muse_vdec_sps_t sps_needs(const uint8_t *nal, uint32_t len, sets_t *st, m
         return MUSE_VDEC_SPS_UNREAD;
     }
     sps_stored(st, sps.seqParameterSetId, arrays);
-    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps_bytes(&sps), 0 };
+    *out = (muse_vdec_needs_t){ sps.numRefFrames, sps_bytes(&sps) + kept_growth(arrays, st->m.kept_arrays), 0 };
     return MUSE_VDEC_SPS_READ;
 }
 
@@ -403,14 +407,19 @@ muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, const muse_
         for (u32 i = 0; i < MAX_NUM_SEQ_PARAM_SETS; i++) {
             st.added += (size_t)(st.peak[i] - st.m.sps_arrays[i]);   /* never below: peak starts there */
         }
-        out->sets = st.added + st.kept_grows;
+        out->sets = st.added;
     }
     return got;
 }
 
+size_t muse_vdec_open_bytes(void)
+{
+    return dec_bytes(0, 0, 0);
+}
+
 muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d)
 {
-    muse_vdec_mem_t m = { 0 };
+    muse_vdec_mem_t m = { .open = d != NULL };
     const storage_t *s = d ? d->h264 : NULL;
     if (!s) {
         return m;
@@ -444,7 +453,7 @@ muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d)
         if (sps && !(s->lockWidthMbs && (sps->picWidthInMbs != s->lockWidthMbs ||
                                          sps->picHeightInMbs != s->lockHeightMbs ||
                                          sps->profileIdc != s->lockProfileIdc))) {
-            size_t b = sps_bytes(sps) + (m.sps_arrays[i] > m.kept_arrays ? m.sps_arrays[i] - m.kept_arrays : 0);
+            size_t b = sps_bytes(sps) + kept_growth(m.sps_arrays[i], m.kept_arrays);
             m.most = b > m.most ? b : m.most;
         }
     }

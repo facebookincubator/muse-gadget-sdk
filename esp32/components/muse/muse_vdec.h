@@ -103,6 +103,7 @@ void muse_vdec_limit_refs(muse_vdec_t *d, unsigned max_refs);
 typedef struct {
     size_t held;   /* its pictures and macroblock entries as allocated now (0 mid-activation: never more) */
     size_t most;   /* the most any set it has stored and may still activate asks for, its kept copy's growth too */
+    bool open;     /* a decoder (false: none yet, as zeros: the first access unit for it opens one) */
     bool idle;     /* no parameter sets active: its next slice, IDR or not, may allocate (muse_vdec_may_realloc) */
     uint32_t sps_ids;          /* the sequence parameter set ids it stores (tinyh264 keeps up to 32), a bit each */
     uint32_t pps_ids[8];       /* the picture parameter set ids (up to 256), likewise */
@@ -110,14 +111,18 @@ typedef struct {
     uint16_t kept_arrays;      /* the kept copy's (the active sets a keyframe made a picture with), likewise */
 } muse_vdec_mem_t;
 muse_vdec_mem_t muse_vdec_memory(const muse_vdec_t *d);
+/* What opening an H.264 decoder takes before any set asks for pictures: itself and its slack (as a set's bytes
+ * count them). */
+size_t muse_vdec_open_bytes(void);
 /* What an access unit's H.264 parameter sets ask of a decoder from muse_vdec_open. */
 typedef struct {
     unsigned refs;   /* the most num_ref_frames of its sequence parameter sets (0: none) */
     size_t bytes;    /* the most any of those asks the decoder to allocate, itself included: max(refs, 1) + 1
-                      * pictures (no output reordering); 0 for none */
+                      * pictures (no output reordering), and the kept copy's growth if a keyframe makes it active;
+                      * 0 for none */
     size_t sets;     /* what storing its parameter sets adds to those the decoder stores: a set with a new id,
-                      * a sequence set's arrays beyond its id's, and the kept copy's growth if a keyframe makes it
-                      * active (each parse and copy replacing another one at a time: dec_bytes' slack) */
+                      * and a sequence set's arrays beyond its id's (each parse replacing another one at a time:
+                      * dec_bytes' slack) */
 } muse_vdec_needs_t;
 typedef enum {
     MUSE_VDEC_SPS_NONE,     /* no parameter set in it */

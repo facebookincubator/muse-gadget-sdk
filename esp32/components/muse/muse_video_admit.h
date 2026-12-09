@@ -22,14 +22,16 @@
  * see it: each band's decoder may come to hold what any set it may then use
  * asks for, one in the access unit (every set read as tinyh264 reads it,
  * muse_vdec_sps_needs) or one it stored earlier (muse_vdec_memory). Which
- * one a picture names isn't resolved: the most demanding counts. What that
- * is beyond what the decoders hold now, and what storing the access unit's
- * parameter sets adds (tinyh264 keeps up to 32 sequence and 256 picture
- * parameter sets, about 60 KB a decoder), must fit in free PSRAM with the
- * reserve to spare, so the first keyframe admits the stream, and a set
- * asking for more is counted when it may be used, against what's free then,
- * whichever band it's in. A set that can't be read is never decoded: its
- * cost is unknown. VP8 isn't checked: its frame buffers are libvpx's.
+ * one a picture names isn't resolved: the most demanding counts. A band
+ * whose decoder isn't open yet (the bottom one, opened for its first access
+ * unit) asks at least for opening it, sets or not. What that is beyond what
+ * the decoders hold now, and what storing the access unit's parameter sets
+ * adds (tinyh264 keeps up to 32 sequence and 256 picture parameter sets, up
+ * to about 90 KB a decoder), must fit in free PSRAM with the reserve to
+ * spare, so the first keyframe admits the stream, and a set asking for more
+ * is counted when it may be used, against what's free then, whichever band
+ * it's in. A set that can't be read is never decoded: its cost is unknown.
+ * VP8 isn't checked: its frame buffers are libvpx's.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -52,7 +54,7 @@ typedef struct {
 } muse_vadmit_info_t;
 
 /* au1: the bottom band's access unit, or NULL for one band. mem: each band's
- * decoder before it (muse_vdec_memory; zeros for none). */
+ * decoder before it (muse_vdec_memory; not open for none). */
 static inline muse_vadmit_t muse_video_admit(const uint8_t *au0, uint32_t len0, const uint8_t *au1, uint32_t len1,
                                              unsigned max_refs, const muse_vdec_mem_t mem[2], size_t free_bytes,
                                              size_t reserve, muse_vadmit_info_t *info)
@@ -70,6 +72,10 @@ static inline muse_vadmit_t muse_video_admit(const uint8_t *au0, uint32_t len0, 
             info->refs = n[b].refs > info->refs ? n[b].refs : info->refs;
             want = n[b].bytes > want ? n[b].bytes : want;
             sets = n[b].sets;
+        }
+        if (!mem[b].open && (b == 0 || au1)) {
+            size_t open = muse_vdec_open_bytes();   /* this access unit opens its decoder */
+            want = open > want ? open : want;
         }
         info->need += want + sets;
         info->grow += (want > mem[b].held ? want - mem[b].held : 0) + sets;

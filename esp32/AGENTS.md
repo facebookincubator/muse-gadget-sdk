@@ -1214,11 +1214,14 @@ the design, the Wi-Fi protocol and the numbers.
   may then use asks for, one in the access unit (every set read as tinyh264
   reads it, trailing zero bytes dropped) or one it stored earlier
   (`muse_vdec_memory`); which one a picture names isn't resolved, so the most
-  demanding counts. What that is beyond what the decoders hold then, and
-  what storing the access unit's parameter sets adds (a set with an id new to
-  the decoder, a sequence set's arrays: tinyh264 keeps up to 32 sequence and
-  256 picture sets, about 60 KB a decoder), must fit, so the first keyframe
-  admits the stream and a set asking for more is counted when it may be used.
+  demanding counts, with what the kept copy grows by when a keyframe takes it
+  (once, stored or sent again). The bottom band's decoder, opened for its
+  first access unit, counts at least what opening it takes, sets or not.
+  What that is beyond what the decoders hold then, and what storing the
+  access unit's parameter sets adds (a set with an id new to the decoder, a
+  sequence set's arrays: tinyh264 keeps up to 32 sequence and 256 picture
+  sets, up to about 90 KB a decoder), must fit, so the first keyframe admits
+  the stream and a set asking for more is counted when it may be used.
   Only what stays counts: a keyframe re-sending its own sets adds nothing,
   and one set's parse or copy replacing another is within the decoder's
   slack. A decoder whose active sets were replaced (tinyh264's ids 256 and
@@ -2056,8 +2059,7 @@ its constants.
   `mg_proto.c`): bytes the client sent within a grant are never dropped as
   past a later, smaller one, and the cadence announces a moved total even
   when available is unchanged (the floor again after a frame played). A
-  live stream
-  starts at its threshold, or once the credit can't admit another frame of
+  live stream starts at its threshold, or once the credit can't admit another frame of
   the stream's size with nothing in flight, or once the client has sent
   nothing for 100 ms while it holds audio (a frame larger than the credit, a
   reply shorter than the start). `test_mg_play`'s live feed: SBC, LC3 and Opus at every

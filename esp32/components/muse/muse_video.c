@@ -183,7 +183,7 @@ typedef struct {
     volatile uint32_t us;              /* its decode time */
     volatile int h;                    /* its picture's rows */
 } band_job_t;
-static band_job_t s_band = { .mem = { .idle = true } };   /* no decoder yet: its first slice allocates */
+static band_job_t s_band = { .mem = { .idle = true } };   /* no decoder yet: its first access unit opens one */
 /* Playout pacing (pace_due()): waits and late frames, for the stats. */
 static uint32_t s_pace_waits_us, s_pace_late, s_late_in, s_slot_wait_us;
 /* Two bands: each band's decode time, for the stats (which core is the long pole). */
@@ -2890,15 +2890,15 @@ static void band_task(void *arg)
         if (!j->sl) {   /* close */
             muse_vdec_close(dec);
             dec = NULL;
-            j->mem = (muse_vdec_mem_t){ .idle = true };   /* none: a new one's next slice allocates */
+            j->mem = (muse_vdec_mem_t){ .idle = true };   /* none: the next job opens one */
             xSemaphoreGive(s_band_done);
             continue;
         }
         if (!dec || gen != j->gen) {
             muse_vdec_close(dec);
             gen = j->gen;
-            /* The decode task admitted the whole stream, both bands, before
-             * this job (muse_video_admit.h). */
+            /* The decode task admitted the whole stream, both bands and
+             * opening this decoder, before this job (muse_video_admit.h). */
             dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
             if (dec) {
                 muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
