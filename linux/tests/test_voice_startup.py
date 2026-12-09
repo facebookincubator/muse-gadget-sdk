@@ -67,7 +67,7 @@ def test_fragmented_zero_keepalive_before_ready_does_not_activate_audio(monkeypa
 
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = voice.VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=0.2)
+            call = voice.VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.2)
             activity = call._activity
             task = asyncio.create_task(call.run(microphone(), output))
             try:
@@ -104,7 +104,7 @@ def test_startup_keepalives_do_not_renew_deadlines(monkeypatch, deadline):
 
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = voice.VoiceCall(session, device_id="homelink-synthetic", ready_timeout=35,
+            call = voice.VoiceCall(session, device_id="gadget-synthetic", ready_timeout=35,
                                   overall_timeout=30 if deadline == "overall" else 300)
             task = asyncio.create_task(call.run(microphone(), output))
             media, start = await initial_media(vm, cavd(b"\0" * voice.FRAME_BYTES))
@@ -136,7 +136,7 @@ def test_startup_silence_exception_does_not_weaken_validation(failure):
 
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = voice.VoiceCall(session, device_id="homelink-synthetic")
+            call = voice.VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(microphone(), output))
             event = cavd(TONE if failure == "nonzero" else b"\0" * voice.FRAME_BYTES)
             if failure == "bad-base64":

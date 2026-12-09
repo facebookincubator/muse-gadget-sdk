@@ -152,7 +152,7 @@ typedef struct mgls_config {
 	/* Identity. bd_addr is the identity address, most significant byte
 	 * first (as printed). Strings left NULL are derived from it the way the
 	 * reference firmware does: mac "aa:bb:cc:dd:ee:ff" (lowercase),
-	 * device_id "hatch-link:<mac>", node_id "homelink-" + the last three
+	 * device_id "hatch-link:<mac>", node_id "gadget-" + the last three
 	 * bytes in lowercase hex. Each string is at most MGLS_ID_MAX bytes. */
 	const uint8_t *bd_addr;
 	const char *node_id;

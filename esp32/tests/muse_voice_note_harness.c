@@ -110,7 +110,7 @@ static int body(const uint8_t *pcm, size_t n)
     memcpy(wav + MUSE_HATCH_WAV_HEADER, pcm, n);
     size_t b64_len = muse_hatch_base64(wav, wav_len, b64);
     char head[MUSE_NOTE_HEAD_MAX];
-    size_t head_len = muse_note_head(head, sizeof(head), "homelink-0a1b2c");
+    size_t head_len = muse_note_head(head, sizeof(head), "gadget-0a1b2c");
     if (!head_len) {
         return 2;
     }

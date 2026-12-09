@@ -17,14 +17,14 @@
 /*
  * Node ids: main/identity.c on the real
  * main/config_store.c, over a fake NVS that keeps its contents across
- * "reboots" (identity_init() again). With CONFIG_MUSE_GADGET_NODE_ID_PREFIX
- * (GADGET_IDS) a Muse Gadget build's new setup offers gadget-XXXXXX, else
- * homelink-XXXXXX (as a plain Home Link always does), and stores it with its
- * tokens. A device set up earlier keeps its stored id
- * (homelink-XXXXXX, or gadget-XXXXXX from a bench image), or the
- * homelink-XXXXXX a setup that stored none was issued tokens for, through
- * reboots, updates and token refreshes until a setup commits a new one. A
- * stored id is never renamed.
+ * "reboots" (identity_init() again). Every build of the SDK offers
+ * gadget-XXXXXX to a new setup and stores it with its tokens; a Home Link
+ * product build (HOME_LINK: MUSE_NODE_ID_PREFIX "homelink") offers
+ * homelink-XXXXXX. A device set up earlier keeps its stored id through
+ * reboots, updates and token refreshes until a setup commits a new one; a
+ * stored id is never renamed. Credentials stored without an id were issued
+ * for homelink-XXXXXX: only the Home Link build uses them
+ * (identity_unstored_id_usable(); app.c clears them on every other build).
  *
  * A setup stores the id before its tokens (app.c accept_pairing_credentials());
  * a Muse Gadget build (GADGET_BUILD) also commits it with K through the
@@ -135,8 +135,15 @@ esp_err_t esp_read_mac(uint8_t *mac, int type) {
     return ESP_OK;
 }
 
-#define NEW_ID "gadget-abcdef"
-#define OLD_ID "homelink-abcdef"
+#define GADGET_ID "gadget-abcdef"
+#define HOMELINK_ID "homelink-abcdef"
+#ifdef HOME_LINK
+#define SETUP_ID HOMELINK_ID
+#define OTHER_ID GADGET_ID
+#else
+#define SETUP_ID GADGET_ID
+#define OTHER_ID HOMELINK_ID
+#endif
 #define K_HEX "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 static const char *nvs(const char *key) {
@@ -160,15 +167,15 @@ static void expect(const char *in_use, const char *when) {
 
 static void test_stored_id_never_renamed(void) {
     wipe();
-    config_set_str("node_id", OLD_ID);
+    config_set_str("node_id", HOMELINK_ID);
     config_set_str("access_token", "access");
     boot();
-    expect(OLD_ID, "stored homelink- id");
+    expect(HOMELINK_ID, "stored homelink- id");
     wipe();
-    config_set_str("node_id", NEW_ID);
+    config_set_str("node_id", GADGET_ID);
     config_set_str("access_token", "access");
     boot();
-    expect(NEW_ID, "stored gadget- id");
+    expect(GADGET_ID, "stored gadget- id");
 }
 
 // What a setup stores (app.c, accept_pairing_credentials() and the commit):
@@ -181,8 +188,8 @@ static void set_up(const char *access) {
     (void)identity_refresh_node_id();
 }
 
-// A device set up by earlier firmware: tokens, no stored id.
-static void earlier_setup(void) {
+// A device set up by firmware that stored no id: tokens, no node_id.
+static void unstored_setup(void) {
     wipe();
     config_set_str("ssid", "home");
     config_set_str("access_token", "old-access");
@@ -190,103 +197,86 @@ static void earlier_setup(void) {
     config_set_str("setup_complete", "1");
 }
 
-#if defined(GADGET_BUILD) && defined(GADGET_IDS)
-// A gadget's setup with gadget ids on, storing the id before its tokens
-// (accept_pairing_credentials()).
-static void test_setup_storing_the_id_first_takes_gadget_id(void) {
+// A device set up earlier with the other prefix, stored with its tokens.
+static void other_setup(void) {
+    unstored_setup();
+    config_set_str("node_id", OTHER_ID);
+}
+
+static void test_new_setup_offers_and_stores_its_id(void) {
     wipe();
     boot();
-    CHECK(strcmp(identity_setup_node_id(), NEW_ID) == 0, "setup id %s", identity_setup_node_id());
-    expect(NEW_ID, "not set up");
+    CHECK(strcmp(identity_setup_node_id(), SETUP_ID) == 0, "setup id %s", identity_setup_node_id());
+    expect(SETUP_ID, "not set up");
     CHECK(strcmp(identity_ble_name(), "MuseGadget-ABCDEF") == 0, "name %s", identity_ble_name());
     set_up("access");
-    CHECK(strcmp(nvs("node_id"), NEW_ID) == 0, "stored %s", nvs("node_id"));
-    expect(NEW_ID, "set up");
+    CHECK(strcmp(nvs("node_id"), SETUP_ID) == 0, "stored %s", nvs("node_id"));
+    expect(SETUP_ID, "set up");
     boot();
-    expect(NEW_ID, "reboot after setup");
+    expect(SETUP_ID, "reboot after setup");
     // A token refresh leaves the id alone.
     CHECK(config_set_str("access_token", "refreshed") && config_set_str("refresh_token", "r2"), "refresh");
     CHECK(!identity_refresh_node_id(), "a refresh changed the id");
-    expect(NEW_ID, "after a refresh");
+    expect(SETUP_ID, "after a refresh");
 }
 
-static void test_earlier_setup_keeps_homelink(void) {
-    earlier_setup();
+static void test_stored_other_id_kept_until_set_up_again(void) {
+    other_setup();
     boot();
-    expect(OLD_ID, "boot");
-    CHECK(strcmp(identity_setup_node_id(), NEW_ID) == 0, "setup id %s", identity_setup_node_id());
+    expect(OTHER_ID, "boot");
+    CHECK(strcmp(identity_setup_node_id(), SETUP_ID) == 0, "setup id %s", identity_setup_node_id());
     boot();   // an update's first boot reads the same NVS
-    expect(OLD_ID, "reboot / OTA");
-    CHECK(config_set_str("access_token", "refreshed") && config_set_str("refresh_token", "r2"), "refresh");
-    CHECK(!identity_refresh_node_id(), "a refresh changed the id");
+    expect(OTHER_ID, "reboot / OTA");
+    CHECK(config_set_token_pair("new-access", "new-refresh", 0), "token update");
+    CHECK(!identity_refresh_node_id(), "a token update changed the id");
     boot();
-    expect(OLD_ID, "reboot after a refresh");
-    CHECK(!nvs("node_id"), "an id was stored for it");
+    expect(OTHER_ID, "reboot after a token update");
+    CHECK(strcmp(nvs("node_id"), OTHER_ID) == 0, "stored id renamed to %s", nvs("node_id"));
+    set_up("second-access");
+    expect(SETUP_ID, "set up again");
+    boot();
+    expect(SETUP_ID, "reboot");
+}
+
+static void test_unstored_credentials(void) {
+    unstored_setup();
+    boot();
+#ifdef HOME_LINK
+    // Issued for homelink-XXXXXX, the id this build offers: kept.
+    CHECK(identity_unstored_id_usable(), "a Home Link build refused unstored credentials");
+#else
+    // Issued for homelink-XXXXXX, not this build's id: never used under it
+    // (app.c clears them at boot); not set up, the device offers its own.
+    CHECK(!identity_unstored_id_usable(), "a community build kept unstored credentials");
+#endif
+    expect(SETUP_ID, "unstored credentials");
+    CHECK(!nvs("node_id"), "an id was stored for them");
     wipe();
     config_set_str("auth_token", "legacy");   // the oldest credentials
     boot();
-    expect(OLD_ID, "legacy auth token");
+    expect(SETUP_ID, "legacy auth token");
 }
 
-static void test_accepted_setup_again_takes_gadget_id(void) {
-    earlier_setup();
-    boot();
-    set_up("second-access");
-    expect(NEW_ID, "set up again");
-    boot();
-    expect(NEW_ID, "reboot");
-}
-
-static void test_reset_or_unpair_then_setup_takes_gadget_id(void) {
-    earlier_setup();
+static void test_reset_or_unpair_then_setup(void) {
+    other_setup();
     boot();
     CHECK(config_clear_setup(), "reset");
     boot();
-    expect(NEW_ID, "after reset");
+    expect(SETUP_ID, "after reset");
     set_up("access");
-    expect(NEW_ID, "setup after reset");
-
-    set_up("access");
+    expect(SETUP_ID, "setup after reset");
+    other_setup();
+    boot();
     CHECK(config_unpair(), "unpair");
     CHECK(!nvs("node_id"), "unpair kept the node id");
-    CHECK(identity_refresh_node_id() || strcmp(identity_node_id(), NEW_ID) == 0, "refresh");
-    expect(NEW_ID, "unpaired");
-    earlier_setup();
+    CHECK(identity_refresh_node_id(), "an unpair kept the old id");
+    expect(SETUP_ID, "unpaired");
+    other_setup();
     boot();
     CHECK(config_clear_pairing(), "credentials cleared");
-    CHECK(identity_refresh_node_id(), "cleared credentials kept the homelink- id");
-    expect(NEW_ID, "credentials cleared");
+    CHECK(identity_refresh_node_id(), "cleared credentials kept the old id");
+    expect(SETUP_ID, "credentials cleared");
 }
-#else
-// Homelink- offered (a gadget release image, CONFIG_MUSE_GADGET_NODE_ID_PREFIX
-// off, or a plain Home Link with or without it): a new setup offers
-// homelink- as before and stores it; an id stored with gadget ids on is kept
-// until the next setup.
-static void test_off_offers_homelink(void) {
-    wipe();
-    boot();
-    CHECK(strcmp(identity_setup_node_id(), OLD_ID) == 0, "setup id %s", identity_setup_node_id());
-    expect(OLD_ID, "not set up");
-    set_up("access");
-    CHECK(strcmp(nvs("node_id"), OLD_ID) == 0, "stored %s", nvs("node_id"));
-    boot();
-    expect(OLD_ID, "reboot after setup");
-}
-
-static void test_off_keeps_a_stored_gadget_id(void) {
-    earlier_setup();
-    config_set_str("node_id", NEW_ID);
-    boot();
-    expect(NEW_ID, "boot");
-    CHECK(config_set_str("access_token", "refreshed") && config_set_str("refresh_token", "r2"), "refresh");
-    CHECK(!identity_refresh_node_id(), "a refresh changed the id");
-    boot();
-    expect(NEW_ID, "reboot after a refresh");
-    set_up("second-access");
-    expect(OLD_ID, "set up again");
-}
-
-#endif
 
 #ifdef GADGET_BUILD
 // What commit_setup() stores (app.c): the pair, K, the id device_info
@@ -300,237 +290,111 @@ static void commit_setup(const char *access, bool again) {
     (void)identity_refresh_node_id();
 }
 
-// A gadget set up by firmware before gadget ids: its homelink- id
-// stored with K.
-static void old_setup(void) {
+// A gadget set up earlier with the other id, stored with K.
+static void old_gadget_setup(void) {
     wipe();
     config_set_str("access_token", "old-access");
     config_set_str("refresh_token", "old-refresh");
     config_set_str("mg_proof_k", K_HEX);
-    config_set_str("node_id", OLD_ID);
+    config_set_str("node_id", OTHER_ID);
     config_set_str("setup_complete", "1");
 }
 
-// The node id the device session's credentials hand over (mg_glue.c,
-// session_credentials()): the one stored with the current pair, else the id
-// in use.
+// The node id the device session's credentials hand over (mg_glue.c session_credentials(), run by
+// test_link_node_id.py's HandoverTest): the one stored with the current pair, journal-aware.
 static const char *handover_node(void) {
     static char node[64];
-    if (!config_get_node_id(node, sizeof(node))) snprintf(node, sizeof(node), "%s", identity_node_id());
-    return node;
+    return config_get_node_id(node, sizeof(node)) ? node : "";
 }
 
-#ifdef GADGET_IDS
-static void test_new_setup_takes_gadget_id(void) {
+static void test_gadget_commit_stores_its_id(void) {
     wipe();
     boot();
-    CHECK(strcmp(identity_setup_node_id(), NEW_ID) == 0, "setup id %s", identity_setup_node_id());
-    expect(NEW_ID, "not set up");
-    CHECK(strcmp(identity_ble_name(), "MuseGadget-ABCDEF") == 0, "name %s", identity_ble_name());
     commit_setup("access", false);
-    CHECK(strcmp(nvs("node_id"), NEW_ID) == 0, "stored %s", nvs("node_id"));
-    expect(NEW_ID, "set up");
+    CHECK(strcmp(nvs("node_id"), SETUP_ID) == 0, "stored %s", nvs("node_id"));
+    expect(SETUP_ID, "set up");
     boot();
-    expect(NEW_ID, "reboot after setup");
-}
-
-static void test_stored_homelink_id_kept(void) {
-    old_setup();
-    boot();
-    expect(OLD_ID, "boot");
-    CHECK(strcmp(identity_setup_node_id(), NEW_ID) == 0, "setup id %s", identity_setup_node_id());
-    boot();   // an update's first boot reads the same NVS
-    expect(OLD_ID, "reboot / OTA");
+    expect(SETUP_ID, "reboot after setup");
     // A credentials update (the device session's, or a refresh): the pair
     // changes in one journalled commit, K and the id stay.
     CHECK(config_set_token_pair("new-access", "new-refresh", 0), "token update");
     CHECK(!identity_refresh_node_id(), "a token update changed the id");
-    expect(OLD_ID, "credentials update");
-    boot();
-    expect(OLD_ID, "reboot after credentials update");
-    CHECK(strcmp(nvs("node_id"), OLD_ID) == 0, "stored id renamed to %s", nvs("node_id"));
+    expect(SETUP_ID, "credentials update");
 }
 
-static void test_credentials_without_stored_id_are_homelink(void) {
-    // Set up before the id was stored, or without a proof key: the tokens
-    // were issued for the homelink- id.
-    wipe();
-    config_set_str("access_token", "access");
-    config_set_str("setup_complete", "1");
-    boot();
-    expect(OLD_ID, "access token, no stored id");
-    wipe();
-    config_set_str("auth_token", "legacy");
-    boot();
-    expect(OLD_ID, "legacy auth token, no stored id");
-}
-
-static void test_setup_again_takes_gadget_id(void) {
-    old_setup();
+static void test_setup_again_takes_the_new_id(void) {
+    old_gadget_setup();
     boot();
     CHECK(config_reprovision_begin(), "journal begin");
-    expect(OLD_ID, "during a re-setup, before its commit");
+    expect(OTHER_ID, "during a re-setup, before its commit");
     commit_setup("second-access", true);
-    expect(NEW_ID, "re-setup committed");
+    expect(SETUP_ID, "re-setup committed");
     boot();
-    expect(NEW_ID, "reboot after re-setup");
+    expect(SETUP_ID, "reboot after re-setup");
 }
 
 static void test_abandoned_setup_again_keeps_old_id(void) {
-    old_setup();
+    old_gadget_setup();
     boot();
     CHECK(config_reprovision_begin(), "journal begin");
     config_set_str("access_token", "second-access");
-    config_set_str("node_id", NEW_ID);
+    config_set_str("node_id", SETUP_ID);
     CHECK(config_reprovision_rollback(), "rollback");
     CHECK(!identity_refresh_node_id(), "a rolled-back setup changed the id");
-    expect(OLD_ID, "rolled back");
+    expect(OTHER_ID, "rolled back");
     // A power cut before the commit: boot recovery puts the old setup back.
     CHECK(config_reprovision_begin(), "journal begin");
     config_set_str("access_token", "third-access");
-    config_set_str("node_id", NEW_ID);
+    config_set_str("node_id", SETUP_ID);
     boot();
-    expect(OLD_ID, "power cut before the commit");
-    CHECK(strcmp(nvs("node_id"), OLD_ID) == 0, "stored %s", nvs("node_id"));
+    expect(OTHER_ID, "power cut before the commit");
+    CHECK(strcmp(nvs("node_id"), OTHER_ID) == 0, "stored %s", nvs("node_id"));
 }
 
 static void test_handover_names_the_current_pairs_id(void) {
-    // A homelink- gadget being set up again: device_info offers gadget-, the
-    // re-setup has written its id, but until the commit the handover names
-    // the id the current pair is for.
-    old_setup();
+    // A gadget being set up again: device_info offers the new id, the
+    // re-setup has written it, but until the commit the handover names the
+    // id the current pair is for.
+    old_gadget_setup();
     boot();
-    CHECK(strcmp(handover_node(), OLD_ID) == 0, "set up: %s", handover_node());
+    CHECK(strcmp(handover_node(), OTHER_ID) == 0, "set up: %s", handover_node());
     CHECK(config_reprovision_begin(), "journal begin");
     CHECK(config_set_str("access_token", "second-access") && config_set_str("node_id", identity_setup_node_id()),
           "re-setup writes");
-    CHECK(strcmp(identity_setup_node_id(), NEW_ID) == 0, "offer %s", identity_setup_node_id());
-    CHECK(strcmp(handover_node(), OLD_ID) == 0, "mid re-setup: %s", handover_node());
+    CHECK(strcmp(identity_setup_node_id(), SETUP_ID) == 0, "offer %s", identity_setup_node_id());
+    CHECK(strcmp(handover_node(), OTHER_ID) == 0, "mid re-setup: %s", handover_node());
     commit_setup("second-access", true);
-    CHECK(strcmp(handover_node(), NEW_ID) == 0, "committed: %s", handover_node());
+    CHECK(strcmp(handover_node(), SETUP_ID) == 0, "committed: %s", handover_node());
 
     // Abandoned: still the old id.
-    old_setup();
+    old_gadget_setup();
     boot();
     CHECK(config_reprovision_begin(), "journal begin");
-    CHECK(config_set_str("node_id", NEW_ID), "re-setup write");
-    CHECK(strcmp(handover_node(), OLD_ID) == 0, "mid re-setup: %s", handover_node());
+    CHECK(config_set_str("node_id", SETUP_ID), "re-setup write");
+    CHECK(strcmp(handover_node(), OTHER_ID) == 0, "mid re-setup: %s", handover_node());
     CHECK(config_reprovision_rollback(), "rollback");
-    CHECK(strcmp(handover_node(), OLD_ID) == 0, "abandoned: %s", handover_node());
-
-    // Set up before ids were stored: the homelink- id throughout a re-setup,
-    // gadget- once it commits.
-    old_setup();
-    config_erase_key("node_id");
-    boot();
-    CHECK(strcmp(handover_node(), OLD_ID) == 0, "no stored id: %s", handover_node());
-    CHECK(config_reprovision_begin(), "journal begin");
-    CHECK(config_set_str("node_id", NEW_ID), "re-setup write");
-    CHECK(strcmp(handover_node(), OLD_ID) == 0, "no stored id, mid re-setup: %s", handover_node());
-    commit_setup("second-access", true);
-    CHECK(strcmp(handover_node(), NEW_ID) == 0, "no stored id, committed: %s", handover_node());
-}
-
-static void test_reset_then_setup_takes_gadget_id(void) {
-    old_setup();
-    boot();
-    CHECK(config_clear_setup(), "reset");
-    boot();   // a setup reset restarts
-    expect(NEW_ID, "after reset");
-    commit_setup("access", false);
-    expect(NEW_ID, "new setup after reset");
-    boot();
-    expect(NEW_ID, "reboot");
-}
-
-static void test_cleared_pairing_offers_gadget_id(void) {
-    // Credentials revoked (config_clear_pairing): nothing is set up for the
-    // old id any more, so the next setup and the id in use are gadget-.
-    old_setup();
-    boot();
-    CHECK(config_clear_pairing(), "clear pairing");
-    CHECK(identity_refresh_node_id(), "a cleared pairing kept the old id");
-    expect(NEW_ID, "cleared pairing");
-}
-#else
-// A release image (CONFIG_MUSE_GADGET_NODE_ID_PREFIX off): new setups offer
-// homelink- as before; the rest is the same, so an id stored by a bench image
-// (gadget-) survives too, until the next setup.
-static void test_release_offers_homelink(void) {
-    wipe();
-    boot();
-    CHECK(strcmp(identity_setup_node_id(), OLD_ID) == 0, "setup id %s", identity_setup_node_id());
-    expect(OLD_ID, "not set up");
-    commit_setup("access", false);
-    CHECK(strcmp(nvs("node_id"), OLD_ID) == 0, "stored %s", nvs("node_id"));   // stored either way
-    boot();
-    expect(OLD_ID, "reboot after setup");
-}
-
-static void test_release_keeps_a_stored_gadget_id(void) {
-    old_setup();
-    config_set_str("node_id", NEW_ID);   // set up by a bench image
-    boot();
-    expect(NEW_ID, "boot");
-    CHECK(config_set_token_pair("new-access", "new-refresh", 0), "token update");
-    CHECK(!identity_refresh_node_id(), "a token update changed the id");
-    boot();
-    expect(NEW_ID, "reboot after credentials update");
-    CHECK(strcmp(handover_node(), NEW_ID) == 0, "handover %s", handover_node());
-    // Set up again: the handover names the current pair's id until the
-    // commit, then the setup's (homelink- here).
-    CHECK(config_reprovision_begin(), "journal begin");
-    CHECK(config_set_str("node_id", identity_setup_node_id()), "re-setup write");
-    CHECK(strcmp(handover_node(), NEW_ID) == 0, "mid re-setup: %s", handover_node());
-    commit_setup("second-access", true);
-    expect(OLD_ID, "re-setup committed");
-    CHECK(strcmp(handover_node(), OLD_ID) == 0, "committed: %s", handover_node());
-}
-#endif
-#else
-// A plain Home Link: credentials from a setup that stored no id are the
-// homelink- id, as on a gadget.
-static void test_off_credentials_without_stored_id_are_homelink(void) {
-    wipe();
-    boot();
-    CHECK(strcmp(identity_setup_node_id(), OLD_ID) == 0, "setup id %s", identity_setup_node_id());
-    expect(OLD_ID, "not set up");
-    config_set_str("access_token", "access");
-    config_set_str("setup_complete", "1");
-    boot();
-    expect(OLD_ID, "set up, no stored id");
+    CHECK(strcmp(handover_node(), OTHER_ID) == 0, "abandoned: %s", handover_node());
 }
 #endif
 
 int main(void) {
-#if defined(GADGET_BUILD) && !defined(GADGET_IDS)
-    test_release_offers_homelink();
-    test_release_keeps_a_stored_gadget_id();
-    test_off_offers_homelink();
-    test_off_keeps_a_stored_gadget_id();
     test_stored_id_never_renamed();
-    puts("node id harness (gadget, release): PASS");
-#elif defined(GADGET_BUILD)
-    test_new_setup_takes_gadget_id();
-    test_stored_homelink_id_kept();
-    test_credentials_without_stored_id_are_homelink();
-    test_stored_id_never_renamed();
-    test_setup_again_takes_gadget_id();
+    test_new_setup_offers_and_stores_its_id();
+    test_stored_other_id_kept_until_set_up_again();
+    test_unstored_credentials();
+    test_reset_or_unpair_then_setup();
+#ifdef GADGET_BUILD
+    test_gadget_commit_stores_its_id();
+    test_setup_again_takes_the_new_id();
     test_abandoned_setup_again_keeps_old_id();
     test_handover_names_the_current_pairs_id();
-    test_reset_then_setup_takes_gadget_id();
-    test_cleared_pairing_offers_gadget_id();
-    test_setup_storing_the_id_first_takes_gadget_id();
-    test_earlier_setup_keeps_homelink();
-    test_accepted_setup_again_takes_gadget_id();
-    test_reset_or_unpair_then_setup_takes_gadget_id();
+#endif
+#if defined(HOME_LINK)
+    puts("node id harness (Home Link): PASS");
+#elif defined(GADGET_BUILD)
     puts("node id harness (gadget): PASS");
 #else
-    test_off_offers_homelink();
-    test_off_keeps_a_stored_gadget_id();
-    test_off_credentials_without_stored_id_are_homelink();
-    test_stored_id_never_renamed();
-    puts("node id harness (Home Link): PASS");
+    puts("node id harness (Wi-Fi): PASS");
 #endif
     return 0;
 }

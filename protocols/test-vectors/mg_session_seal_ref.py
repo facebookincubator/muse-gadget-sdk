@@ -275,7 +275,7 @@ def expires_update(access: str, refresh: str, raw: str | None) -> bytes:
     return (body + "}").encode("utf-8")
 
 
-EXPIRES_NODE = "homelink-1a2b3c"
+EXPIRES_NODE = "gadget-1a2b3c"
 EXPIRES_K = det("seal K expires", 32)
 EXPIRES_SESSIONS = [(det("expires cn 1", 16), det("expires dn 1", 16)),
                     (det("expires cn 2", 16), det("expires dn 2", 16)),
@@ -364,7 +364,7 @@ def check_expires(v: dict) -> list[str]:
     return bad
 
 
-SAVED_NODE = "homelink-5a7e00"
+SAVED_NODE = "gadget-5a7e00"
 SAVED_K = det("seal K saved", 32)
 SAVED_CN, SAVED_DN = det("saved cn", 16), det("saved dn", 16)
 # (what, the device's answers to that update: ("sealed", ok, hash of which update's refresh) or ("unsealed", result))
@@ -465,18 +465,18 @@ INPUTS = [
         "K": det("seal K basic", 32),
         "client_nonce": bytes(range(16)),
         "device_nonce": bytes(range(0xF0, 0x100)),
-        "node_id": "homelink-1a2b3c",
+        "node_id": "gadget-1a2b3c",
         "direction": DEVICE_TO_CLIENT,
         "counter": 0,
         "plaintext": creds_json("mga_test_access_" + det("acc", 24).hex(), "mga_test_refresh_" + det("ref", 16).hex(),
-                                "homelink-1a2b3c"),
+                                "gadget-1a2b3c"),
     },
     {
         "name": "credentials_update (client to device)",
         "K": det("seal K basic", 32),
         "client_nonce": bytes(range(16)),
         "device_nonce": bytes(range(0xF0, 0x100)),
-        "node_id": "homelink-1a2b3c",
+        "node_id": "gadget-1a2b3c",
         "direction": CLIENT_TO_DEVICE,
         "counter": 0,
         "plaintext": creds_json("mga_test_access_2_" + det("acc2", 24).hex(), "mga_test_refresh_2_" + det("ref2", 16).hex()),
@@ -486,10 +486,10 @@ INPUTS = [
         "K": det("seal K long", 32),
         "client_nonce": det("seal cn long", 16),
         "device_nonce": det("seal dn long", 16),
-        "node_id": "homelink-a7f5b4",
+        "node_id": "gadget-a7f5b4",
         "direction": DEVICE_TO_CLIENT,
         "counter": 1,
-        "plaintext": creds_json("eyJ" + det("long access", 300).hex(), det("long refresh", 72).hex(), "homelink-a7f5b4"),
+        "plaintext": creds_json("eyJ" + det("long access", 300).hex(), det("long refresh", 72).hex(), "gadget-a7f5b4"),
     },
 ]
 
@@ -653,7 +653,7 @@ class SealedReceiver:
         return ("message", plaintext)
 
 
-DATA_NODE = "homelink-d47a00"
+DATA_NODE = "gadget-d47a00"
 DATA_K = det("seal K data", 32)
 DATA_CN, DATA_DN = det("data cn", 16), det("data dn", 16)
 DATA_MAX_WRITE = 97  # ATT_MTU 100
@@ -1114,7 +1114,7 @@ def check_restart(v: dict) -> list[str]:
 # relays) and sits on the link can turn one message into another. Binding the sub-command and the session epoch
 # into the tag is seal v2.
 
-RELABEL_NODE = "homelink-3c5e22"
+RELABEL_NODE = "gadget-3c5e22"
 RELABEL_K = det("seal K relabel", 32)
 RELABEL_CN, RELABEL_DN = det("relabel cn", 16), det("relabel dn", 16)
 RELABEL_CASES = [

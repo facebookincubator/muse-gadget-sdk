@@ -60,7 +60,8 @@ def test_invalid_pairing_timestamp_is_reported(tmp_path: Path, stamp: object) ->
 
 def test_pairing_accepts_saved_tokens_without_creating_identity(tmp_path: Path) -> None:
     (tmp_path / config.PAIRING_FILE).write_text(
-        json.dumps({"access_token": "secret-access", "refresh_token": "secret-refresh"}),
+        json.dumps({"access_token": "secret-access", "refresh_token": "secret-refresh",
+                    "node_id": "gadget-abcdef"}),
         encoding="utf-8",
     )
     before: bytes = (tmp_path / config.PAIRING_FILE).read_bytes()
@@ -69,6 +70,17 @@ def test_pairing_accepts_saved_tokens_without_creating_identity(tmp_path: Path) 
     assert "secret" not in doctor.format_check(result)
     assert (tmp_path / config.PAIRING_FILE).read_bytes() == before
     assert not (tmp_path / config.IDENTITY_FILE).exists()
+
+
+def test_pairing_without_a_node_id_is_reported(tmp_path: Path) -> None:
+    # Made before ids were stored: its tokens are another id's.
+    config.save_json(config.PAIRING_FILE, {
+        "access_token": "secret-access", "refresh_token": "secret-refresh",
+    }, tmp_path)
+    result = doctor.check_pairing(tmp_path)
+    assert result["status"] == "FAIL"
+    assert "node id" in result["detail"] and "pair --force" in result["hint"]
+    assert "secret" not in doctor.format_check(result)
 
 
 def test_missing_pairing_leaves_directory_absent(tmp_path: Path) -> None:

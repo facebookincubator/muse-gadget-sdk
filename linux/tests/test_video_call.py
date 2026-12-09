@@ -749,7 +749,7 @@ def test_queued_wake_word_capture_is_paced_not_burst():
             return self.frames.pop(0)
 
     async def scenario():
-        call = VideoCall(None, device_id="homelink-synthetic", video_output=None)
+        call = VideoCall(None, device_id="gadget-synthetic", video_output=None)
         call.media = Media()
         frame = b"\0" * 1920   # 40 ms at 24 kHz
         task = asyncio.create_task(call._input(Queued([frame] * 25), realtime=True))   # 1 s queued

@@ -31,7 +31,7 @@ SIM = os.environ.get("MGLS_SIM", os.path.join(os.path.dirname(__file__), "build"
 REPO = os.environ.get("MGLS_REPO",
                       os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 SDK = "mgst_" + "T" * 43  # synthetic, the shape of a real one
-NODE = "homelink-000001"  # the sim's default address 02:00:00:00:00:01
+NODE = "gadget-000001"  # the sim's default address 02:00:00:00:00:01
 B64STD = string.ascii_letters + string.digits + "+/"
 
 
@@ -102,7 +102,7 @@ class DeviceInfoAndVectors(Base):
 
     def test_link_pairing_v5_vector(self):
         with open(os.path.join(REPO, "esp32/tests/vectors/link_pairing_v5.json")) as f:
-            v = next(x for x in json.load(f)["vectors"] if x["name"] == "community_v5")
+            v = next(x for x in json.load(f)["vectors"] if x["name"] == "community_gadget_v5")
         p = self.phone(private_value=1, mobile_nonce=unb64u(v["mobile_nonce"]))
         self.assertEqual(p.mobile_pub, v["mobile_pub"])
         self.sim.cmd("eph " + v["device_private_scalar_hex"])
@@ -1105,11 +1105,11 @@ class Storage(Base):
     def test_pair_the_session_cant_hand_back(self):
         # The device session hands the pair back in one credentials document of at most 2,048 B,
         # {"node_id":"..","access_token":"..","refresh_token":"..","access_expires_at":N} (N up to 20 digits, where
-        # the board keeps one): with this node_id the pair is at most 1,941 B. One byte over, or a byte that document
+        # the board keeps one): with this node_id the pair is at most 1,943 B. One byte over, or a byte that document
         # can't carry, is refused before anything is stored.
         self.setup_device()
         before = self.sim.dump()
-        for what, a, r in (("one byte over", token(600, 91), token(1342, 92)),
+        for what, a, r in (("one byte over", token(600, 91), token(1344, 92)),
                            ("a quote", token(600, 93), token(1300, 94) + '"'),
                            ("a control character", token(600, 95), "\x01" + token(1300, 96)),
                            ("a backslash", "\\" + token(600, 97), token(1300, 98))):
@@ -1123,7 +1123,7 @@ class Storage(Base):
         self.sim.cmd("disconnect")
         p = self.phone()
         p.pair()
-        a, r = token(600, 99), token(1341, 100)       # the document exactly 2,048 B with a 20-digit expiry
+        a, r = token(600, 99), token(1343, 100)       # the document exactly 2,048 B with a 20-digit expiry
         self.assertEqual(p.provision(a, r)["status"], "auth_ok")
         self.assertEqual(self.sim.dump()["refresh"], r.encode())
 

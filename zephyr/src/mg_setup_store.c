@@ -42,10 +42,10 @@ LOG_MODULE_REGISTER(mg_setup_store, CONFIG_MG_LOG_LEVEL);
 /* That build's "the pair is in atb/rtb": such a record is not read. */
 #define FLAG_LEGACY_TOKENS_B 0x04
 #define FLAG_DEVICE_KEY   0x08
-/* The set's node id is gadget-1a2b3c, the form the
- * setup offered and derived K with; a record without it is homelink- (from
- * before, or offered without CONFIG_MG_NODE_ID_GADGET). A token update
- * keeps the record's flags, so the id stays with K. */
+/* The set's node id is gadget-1a2b3c, the form the setup offered and
+ * derived K with (every setup sets it); a record without it is homelink-,
+ * stored by a setup that offered that form. A token update keeps the
+ * record's flags, so the id stays with K until the gadget is set up again. */
 #define FLAG_GADGET_NODE  0x10
 /* A re-setup's mark that the earlier owner's offline clips must go, durable
  * with the new set; cleared once they are erased. */
@@ -597,7 +597,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 	again = complete;
 	err = commit_set(access, access_len, refresh, refresh_len, k, dk,
 			 FLAG_COMPLETE | FLAG_WIFI_SKIPPED |
-				 (mg_identity_offer_gadget() ? FLAG_GADGET_NODE : 0) |
+				 FLAG_GADGET_NODE |
 				 (again && IS_ENABLED(CONFIG_MG_CLIP_STORE) ? FLAG_CLIPS : 0),
 			 0);
 	if (err) {

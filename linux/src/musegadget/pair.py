@@ -61,7 +61,7 @@ class _SystemNetwork:
 
 
 def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bool]], bool],
-                     sdk_token: str | None = None, node_id: str | None = None) -> None:
+                     node_id: str, sdk_token: str | None = None) -> None:
     api_url = credentials.api_url if credentials.api_url.startswith("https://") else ""
     api_url_v2 = credentials.api_url_v2 if credentials.api_url_v2.startswith("https://") else ""
     vms, status = muse_api.fetch_vms_with_status(
@@ -82,16 +82,15 @@ def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bo
         "access_token_saved_at": int(time.time()),
         # Muse records the SDK token only at pairing; see Service.
         "sdk_token_hint": config.sdk_token_hint(sdk_token),
+        # The id device_info offered, which the tokens are for, in the same
+        # write: the id in use until the next pairing (identity.py).
+        "node_id": node_id,
     }
     preferred_vm_id = getattr(credentials, "preferred_vm_id", "")
     if preferred_vm_id:
         # The VM the Muse app was on during setup: Service connects to it
         # while fetch_vms lists it (service.select_vm).
         record["preferred_vm_id"] = preferred_vm_id
-    if node_id:
-        # The id device_info offered, which the tokens are for, in the same
-        # write: the id in use until the next pairing (identity.py).
-        record["node_id"] = node_id
 
     def save() -> bool:
         config.save_pairing(record)   # the earlier owner's files go first, under the unpair's lock
@@ -150,7 +149,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         transport=server,
         network=_SystemNetwork(),
         provision=lambda credentials, commit: _verify_and_save(
-            credentials, commit, sdk_token, ident.setup_node_id),
+            credentials, commit, ident.setup_node_id, sdk_token),
         on_complete=finish,
     )
     window = threading.Timer(timeout_s, server.stop)

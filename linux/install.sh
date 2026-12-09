@@ -1175,12 +1175,37 @@ install_service() {
 }
 
 pair() {
+    local force='' checked=0
     if as_root test -s "$STATE_DIR/pairing.json"; then
-        say "Already paired; the service will reconnect to your Muse."
-        return
+        # One the service won't use (config.pairing_problem(), such as one
+        # from before pairings named their node id) is paired again: 3. Any
+        # other failure (a check that can't run or that fails) leaves it to
+        # the service.
+        as_root "$VENV/bin/python" -I -c 'import json, sys
+try:
+    from musegadget import config
+    with open(sys.argv[1], encoding="utf-8") as f:
+        text = f.read()
+except Exception:
+    sys.exit(2)
+try:
+    saved = json.loads(text)
+except ValueError:
+    sys.exit(3)
+sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pairing.json" 2>/dev/null || checked=$?
+        if [ "$checked" = 0 ]; then
+            say "Already paired; the service will reconnect to your Muse."
+            return
+        fi
+        if [ "$checked" != 3 ]; then
+            warn "couldn't check the saved pairing; 'sudo musegadget info' shows whether it's used."
+            return
+        fi
+        say "The saved pairing can't be used; pair again."
+        force=1
     fi
     if [ "$NO_PAIR" = 1 ]; then
-        say "Skipping pairing. Run 'sudo musegadget pair' when you're ready."
+        say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
         return
     fi
     cat <<EOF
@@ -1191,7 +1216,8 @@ Pair with your Muse:
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 
 EOF
-    as_root "$VENV/bin/musegadget" pair || warn "not paired. Run 'sudo musegadget pair' to try again."
+    as_root "$VENV/bin/musegadget" pair ${force:+--force} \
+        || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
 }
 
 summary() {

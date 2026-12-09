@@ -168,7 +168,7 @@ static void old_setup(void) {
     put("setup_wifi", "skipped");
     put("setup_complete", "1");
     put("pair_sdk_hint", "mgst_abcdefg");
-    put("node_id", "homelink-1a2b3c");   // stored with K
+    put("node_id", "gadget-1a2b3c");   // stored with K
     put("node_key", "device-level");   // never part of setup
 }
 
@@ -186,7 +186,7 @@ static void check_old(const char *when) {
     CHECK(get("setup_complete") && strcmp(get("setup_complete"), "1") == 0, "%s: marker", when);
     CHECK(get("pair_sdk_hint") && strcmp(get("pair_sdk_hint"), "mgst_abcdefg") == 0, "%s: hint", when);
     CHECK(!get("username") && !get("api_url_v2") && !get("noise_host"), "%s: absent stays absent", when);
-    CHECK(get("node_id") && strcmp(get("node_id"), "homelink-1a2b3c") == 0, "%s: node id", when);
+    CHECK(get("node_id") && strcmp(get("node_id"), "gadget-1a2b3c") == 0, "%s: node id", when);
     CHECK(get("node_key") != NULL, "%s: device key", when);
     for (size_t i = 0; i < MAX_ENTRIES; i++) {
         CHECK(!s_entries[i].used || strncmp(s_entries[i].key, "rp_", 3) != 0,
@@ -204,7 +204,7 @@ static void overwrite(void) {
     CHECK(config_set_str("api_url_v2", "https://api"), "write api");
     CHECK(config_set_str("mg_proof_k", "ffee"), "write key");
     CHECK(config_set_str("pair_sdk_hint", "mgst_zzzzzzz"), "write hint");
-    CHECK(config_set_str("node_id", "homelink-ffffff"), "write node id");
+    CHECK(config_set_str("node_id", "gadget-ffffff"), "write node id");
     CHECK(config_set_str("setup_vm", "4e024627-69ec-4c83-a7fa-9ff8b8d73c61"), "write setup VM");
 }
 
@@ -385,7 +385,7 @@ static void check_after_update(const char *when, bool want_new) {
               "%s: the old pair and its expiry", when);
         CHECK(config_get_token_expires() == 1700000000ull, "%s: the old expiry read", when);
     }
-    CHECK(strncmp(get("mg_proof_k"), "0011", 4) == 0 && strcmp(get("node_id"), "homelink-1a2b3c") == 0,
+    CHECK(strncmp(get("mg_proof_k"), "0011", 4) == 0 && strcmp(get("node_id"), "gadget-1a2b3c") == 0,
           "%s: K and node id unchanged", when);
     CHECK(strcmp(get("setup_complete"), "1") == 0 && strcmp(get("setup_wifi"), "skipped") == 0,
           "%s: still set up", when);

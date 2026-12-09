@@ -30,7 +30,7 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
     ident = identity.load_or_create()
     pairing = {"access_token": "synthetic-device-token", "noise_host": "noise.example",
-               "api_url_v2": "https://api.example"}
+               "api_url_v2": "https://api.example", "node_id": ident.setup_node_id}
     config.save_json(config.PAIRING_FILE, pairing)
     original_pairing = (config.state_dir() / config.PAIRING_FILE).read_bytes()
     calls = []
@@ -83,9 +83,24 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     assert logging.getLogger("websockets").level >= logging.WARNING
 
 
-def test_cli_does_not_fall_back_to_default_vm(tmp_path, monkeypatch):
+def test_cli_refuses_a_pairing_without_a_node_id(tmp_path, monkeypatch, capsys):
+    # Made before ids were stored: its tokens are another id's.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.PAIRING_FILE, {"access_token": "synthetic"})
+    fetched = []
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: fetched.append(a) or ([], 200))
+    in_wav = tmp_path / "in.wav"
+    with wave.open(str(in_wav), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+    assert cli.main(["voice-call", "--vm-id", "vm", "--in-wav", str(in_wav),
+                     "--out-wav", str(tmp_path / "out.wav")]) == 1
+    assert "no node id" in capsys.readouterr().err
+    assert not fetched
+
+
+def test_cli_does_not_fall_back_to_default_vm(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-abcdef"})
     monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: (
         [{"vm_id": "default", "is_default": True}], 200))
     opened = []
@@ -119,7 +134,7 @@ def test_cli_video_call_signals_over_noise_and_writes_h264(tmp_path, monkeypatch
 
     opus_or_skip()
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "noise_host": "noise.example"})
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "noise_host": "noise.example", "node_id": "gadget-abcdef"})
     monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: (
         [{"vm_id": "target", "vm_auth_token": "synthetic-vm-token"}], 200))
     served = []
@@ -176,7 +191,7 @@ def test_cli_reports_a_missing_video_player_before_calling(tmp_path, monkeypatch
     monkeypatch.setattr(opus, "_opus", lambda: None)
 
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic"})
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-abcdef"})
     monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: pytest.fail("called Muse"))
     assert cli.main(["voice-call", "--vm-id", "target", "--live", "--video-player"]) == 2
@@ -192,7 +207,7 @@ def test_cli_reports_missing_libopus_before_calling(tmp_path, monkeypatch, capsy
         raise opus.OpusUnavailable("libopus not found; install it (e.g. apt install libopus0)")
 
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic"})
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-abcdef"})
     monkeypatch.setattr(opus, "_opus", missing)
     monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: pytest.fail("called Muse"))
     assert cli.main(["voice-call", "--vm-id", "target", "--live", "--video-player"]) == 2
@@ -209,7 +224,7 @@ def test_cli_refuses_video_outputs_that_would_destroy_audio_or_cannot_run(tmp_pa
     monkeypatch.setattr(opus, "_opus", lambda: None)
 
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic"})
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-abcdef"})
     monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: pytest.fail("called Muse"))
     in_wav = tmp_path / "in.wav"
     with wave.open(str(in_wav), "wb") as wav:

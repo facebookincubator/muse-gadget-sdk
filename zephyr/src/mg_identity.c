@@ -20,18 +20,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <zephyr/sys/util.h>
-
 #include "mg_setup_store.h"
 
 static char name[32];
 static char safe_name[32]; /* SAFE-[<PRODUCT>-]1A2B3C: the recovery identity */
 static char node_id[24];     /* the current one (mg_identity_node_id) */
-static char node_gadget[24]; /* gadget-1a2b3c */
-static char node_legacy[24]; /* homelink-1a2b3c: setups from before */
-/* What a new setup offers: gadget- with CONFIG_MG_NODE_ID_GADGET (off by
- * default), else homelink-. */
-static bool offer_gadget = IS_ENABLED(CONFIG_MG_NODE_ID_GADGET);
+static char node_gadget[24]; /* gadget-1a2b3c: what a new setup offers */
+static char node_legacy[24]; /* homelink-1a2b3c: stored by earlier setups */
 static uint8_t suffix[3];
 
 static void build_node_ids(void)
@@ -46,7 +41,7 @@ static void build_node_ids(void)
 void mg_identity_node_refresh(void)
 {
 	/* Set up: the form stored with K; not set up: what setup offers. */
-	bool gadget = mg_setup_store_complete() ? mg_setup_store_gadget_node() : offer_gadget;
+	bool gadget = !mg_setup_store_complete() || mg_setup_store_gadget_node();
 	const char *now = gadget ? node_gadget : node_legacy;
 
 	if (strcmp(node_id, now) != 0) {
@@ -54,16 +49,6 @@ void mg_identity_node_refresh(void)
 	}
 }
 
-void mg_identity_set_offer_gadget(bool on)
-{
-	offer_gadget = on;
-	mg_identity_node_refresh();
-}
-
-bool mg_identity_offer_gadget(void)
-{
-	return offer_gadget;
-}
 static char mac[18];
 static char device_id[32];
 
@@ -102,12 +87,7 @@ const char *mg_identity_node_id(void)
 
 const char *mg_identity_offer_node_id(void)
 {
-	return offer_gadget ? node_gadget : node_legacy;
-}
-
-const char *mg_identity_legacy_node_id(void)
-{
-	return node_legacy;
+	return node_gadget;
 }
 
 const char *mg_identity_mac(void)
