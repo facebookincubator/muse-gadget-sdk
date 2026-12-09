@@ -553,8 +553,8 @@ static owner_reset_t read_owner_reset(void) {
 }
 
 static const char *const WIFI_KEYS[] = {
-    "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden",
-    "wifi_proxy", "setup_wifi",
+    "ssid", "password", "wifi_auth", "wifi_channel", "wifi_others", "wifi_hidden",
+    "wifi_proxy", "setup_wifi", "wifi_trial", "wifi_trial_f", "wifi_trial_o",
 };
 #define WIFI_KEY_COUNT (sizeof(WIFI_KEYS) / sizeof(WIFI_KEYS[0]))
 
@@ -600,7 +600,11 @@ bool config_make_room_for_reset(bool forget_wifi) {
     // journal is left alone. A power cut from here leaves the owner a gadget to
     // reset again, never an unpaired one that kept their data.
     static const char *const keys[] = {"username", "pair_sdk_hint", "avatar_vm", "refresh_token"};
-    static const char *const wifi[] = {"password", "wifi_others", "wifi_proxy", "wifi_channel", "wifi_hidden"};
+    // A Wi-Fi trial's copies of the networks go too (with no name, wifi_known
+    // never reads them); the first network's kind stays with its name, so its
+    // password gone never makes it an open network (wifi_known.h).
+    static const char *const wifi[] = {"wifi_trial", "wifi_trial_f", "wifi_trial_o", "password",
+                                       "wifi_others", "wifi_proxy", "wifi_channel", "wifi_hidden"};
     // A writer already inside NVS could put one back after its erase.
     if (atomic_load(&s_config_writers) != 0) return false;
     ESP_LOGW(TAG, "NVS full: erasing the last owner's entries a set-up gadget can do without");

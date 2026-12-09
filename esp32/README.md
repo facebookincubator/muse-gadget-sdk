@@ -226,7 +226,7 @@ error) after the keeper writes and reads back the value. Headless boards answer
 
 The encrypted BLE `provision_v2` object optionally accepts the same `proxy`
 object. An absent field preserves the saved setting for that SSID, unless the
-network's password came or went (an open network now, or the reverse): a
+network changed between secured and not (open or OWE now, or the reverse): a
 proxy stays with the network it was set up for, so that one gets none. An
 explicit `{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
 Wi-Fi or credentials change. The Muse phone app needs its own change to send

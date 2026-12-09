@@ -134,6 +134,8 @@ static network_proxy_config_t s_proxy_next = {2}, active_proxy;
 static struct { char ssid[33]; network_proxy_config_t proxy; bool hidden, forgotten; } s_saved[1] = {{"Office", {0}, false, false}};
 static bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) { (void)ssid; (void)p; return proxy_write_ok; }
 static bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *p) { (void)ssid; *p = s_proxy_next; return proxy_read_ok; }
+static int trial_ends;   /* a person's proxy change ends a Wi-Fi trial (wifi_known.h) */
+static bool wifi_known_trial_end(void) { trial_ends++; return true; }
 static bool network_proxy_equal(const network_proxy_config_t *a, const network_proxy_config_t *b) { return a->type == b->type; }
 static void network_proxy_wipe(void *p, unsigned n) { memset(p, 0, n); }
 static void network_proxy_set_active(const network_proxy_config_t *p) { active_proxy = *p; }
@@ -238,6 +240,7 @@ int main(int argc, char **argv) {
         int64_t next = 99; save_proxy(&next);
         assert(disconnects == 1 && next == 0 && active_proxy.type == 2);
         assert(!s_proxy_pending && s_proxy_result == 0 && s_saved[0].proxy.type == 2 && s_proxy_next.type == 0);
+        assert(trial_ends == 1);   // the person's change, ended first: a revert never undoes it
         break;
     }
     case 10: { // Failed persistence/readback keeps the working connection intact.
@@ -245,6 +248,7 @@ int main(int argc, char **argv) {
         int64_t next = 99; save_proxy(&next);
         assert(disconnects == 0 && next == 99 && active_proxy.type == 0);
         assert(!s_proxy_pending && s_proxy_result == -2 && s_proxy_next.type == 0);
+        assert(trial_ends == 1);   // the person's change ended the trial before it was written
         break;
     }
     case 11: { // Editing another network never interrupts the active one.

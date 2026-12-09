@@ -190,8 +190,9 @@ static void wifi_mgr_disconnect(void) {}
 static void ui_set_vm(const char *value) { (void)value; }
 static void ui_set_wifi(const char *value) { (void)value; }
 @PRODUCTION@
-static void setup_fail_for_session(const char *stage, const char *status,
+static void setup_fail_for_session(const char *stage, const char *status, const char *reason,
                                    unsigned generation) {
+    assert(!strcmp(reason, ""));   /* no Wi-Fi reason past the Wi-Fi */
     assert((!strcmp(stage, "storage") && !strcmp(status, "error_storage"))
            || (!strcmp(stage, "auth") && !strcmp(status, "auth_failed")));
     assert(generation == 1);

@@ -177,6 +177,14 @@ static void check_gadget_device_info(void) {
         link_pairing_add_device_info(info);
         assert(strcmp(cJSON_GetObjectItem(info, "wifi")->valuestring, cases[i].wifi) == 0);
         assert(cJSON_GetObjectItem(info, "mgcommands")->valueint == 1);
+        // The Wi-Fi kinds provision_v2's "auth" takes, where there's Wi-Fi.
+        const cJSON *kinds = cJSON_GetObjectItem(info, "wifi_auth");
+        if (cases[i].mode == LINK_WIFI_NONE) {
+            assert(!kinds);
+        } else {
+            assert(cJSON_IsArray(kinds) && cJSON_GetArraySize(kinds) >= 3);
+            assert(!strcmp(cJSON_GetArrayItem(kinds, 0)->valuestring, "open"));
+        }
         assert(cJSON_GetObjectItem(info, "pairing_protocol")->valueint == 5);
         cJSON_Delete(info);
     }
@@ -184,6 +192,7 @@ static void check_gadget_device_info(void) {
     cJSON *info = cJSON_CreateObject();
     link_pairing_add_device_info(info);
     assert(!cJSON_GetObjectItem(info, "wifi") && !cJSON_GetObjectItem(info, "mgcommands"));
+    assert(cJSON_IsArray(cJSON_GetObjectItem(info, "wifi_auth")));   // Wi-Fi required: the kinds too
     cJSON_Delete(info);
 }
 static void verify_official_proof(cJSON *ready) {

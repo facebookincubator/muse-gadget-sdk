@@ -23,11 +23,15 @@
 #include "network_proxy.h"
 
 #include "device_key.h"
+#include "wifi_known_auth.h"
 
 // device_key is NULL when provision_v2 carried no device key fields; the
-// callee must not keep the pointer. preferred_vm_id is the VM the phone was
-// connected to during setup, or "" when it named none (or none valid).
+// callee must not keep the pointer. auth is provision_v2's "auth": UNKNOWN
+// when it sent none, UNSUPPORTED for a kind this firmware doesn't know.
+// preferred_vm_id is the VM the phone was connected to during setup, or ""
+// when it named none (or none valid).
 typedef void (*ble_provision_cb)(const char *ssid, const char *password,
+                                 wifi_known_auth_t auth,
                                  const char *access_token,
                                  const char *refresh_token,
                                  const char *username,

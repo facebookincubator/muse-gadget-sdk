@@ -109,6 +109,7 @@ static void xEventGroupClearBits(EventGroupHandle_t e, int b) { (void)e; (void)b
 static void xEventGroupSetBits(EventGroupHandle_t e, int b) { (void)e; (void)b; }
 static bool s_has_ip;
 static int64_t s_ip_lost_us;
+static _Atomic int64_t s_got_ip_us;
 static atomic_bool s_sta_idle;
 static bool s_connecting, s_keep_connected;
 static int s_retry;

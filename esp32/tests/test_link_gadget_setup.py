@@ -56,6 +56,7 @@ PROVISION_V2 = r"""
 #include "device_key.h"
 #include "link_pairing.h"
 #include "network_proxy.h"
+#include "wifi_known_auth.h"
 #define mbedtls_platform_zeroize(p, n) memset((p), 0, (n))
 #define cJSON_GetObjectItemCaseSensitive cJSON_GetObjectItem
 /* A network's proxy (network_proxy.c and its own tests): none here. */
@@ -325,8 +326,8 @@ static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, iden
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }
 static void identity_note_paired_sdk_token(void) { config_set_str("pair_sdk_hint", "mgst_hint"); }
-static void setup_fail_for_session(const char *stage, const char *status, uint32_t g) {
-    (void)stage; assert(g != 0);
+static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
+    (void)stage; (void)reason; assert(g != 0);
 @FAIL_RESTORE@
     (void)resetup;   /* a failed rollback's owner wipe: test_link_setup_failure_servers.py */
     bool cleared = restored || config_clear_setup();   /* as the app's: setup_wipe_to_clean() */
@@ -336,7 +337,7 @@ static void setup_fail_for_session(const char *stage, const char *status, uint32
 }
 static bool require_provisioning_pairing_session(uint32_t g) {
     if (session_valid) return true;
-    setup_fail_for_session("pairing", "auth_failed", g);
+    setup_fail_for_session("pairing", "auth_failed", "", g);
     return false;
 }
 static void auth_lock_take(void) {}
