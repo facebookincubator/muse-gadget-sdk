@@ -18,9 +18,8 @@ limitations under the License.
 
 ![WeatherXM WG1200 running Muse Gadget](images/wxm-wg1200.jpg)
 
-The **WeatherXM WG1200** is the indoor console of the
-[WeatherXM D1 Wi-Fi Weather Station](https://weatherxm.com/stations/): a
-desktop unit with a 4.0-inch 480×480 touchscreen that receives an outdoor
+The **WeatherXM WG1200** is the indoor console of the WeatherXM D1 Wi-Fi
+Weather Station: a desktop unit with a 4.0-inch 480×480 touchscreen that receives an outdoor
 weather-station sensor array over sub-GHz LoRa and sends its readings out over
 Wi-Fi. It also carries an indoor barometer and a passive buzzer.
 
@@ -41,7 +40,6 @@ build's `muse-gadget.bin`, which is signed with the SDK's development key. Use
 an unfused development unit, or one fused with your own key (see
 [Signing and updates](#signing-and-updates)).
 
-- [WeatherXM Weather Stations](https://weatherxm.com/stations/) (retail product)
 - [WeatherXM WG1200 firmware repository](https://github.com/WeatherXM/wg1200-firmware)
 
 ## Hardware overview

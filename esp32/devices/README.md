@@ -96,7 +96,7 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-LCD-1.9** | ESP32-S3 | 1.9" 170×320 LCD, touch | 16 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-LCD-1.9/Resources-And-Documents), [GitHub](https://github.com/waveshareteam/ESP32-S3-LCD-1.9) | [Waveshare](https://www.waveshare.com/esp32-s3-lcd-1.9.htm) |
 | **Waveshare ESP32-S3-Touch-LCD-3.5** | ESP32-S3 | 3.5" 320×480 LCD (ST7796), touch | 16 MB / 8 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-3.5), [xiaozhi-esp32 board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/waveshare/esp32-s3-touch-lcd-3.5) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-3.5.htm) |
 | **DFRobot UNIHIKER K10** | ESP32-S3 | 2.8" 240×320 LCD (ILI9341), no touch | 16 MB / 8 MB | [K10 setup](dfrobot-unihiker-k10.md) | [DFRobot](https://www.dfrobot.com/product-2904.html), [distributors](https://www.unihiker.com/distributors) |
-| **WeatherXM WG1200** | ESP32-S3 | 4.0" 480×480 RGB LCD (ST7701S), touch | 16 MB / 8 MB | [WG1200 setup](wxm-wg1200.md) | [WeatherXM](https://weatherxm.com/stations/) (retail: WeatherXM-signed firmware only) |
+| **WeatherXM WG1200** | ESP32-S3 | 4.0" 480×480 RGB LCD (ST7701S), touch | 16 MB / 8 MB | [WG1200 setup](wxm-wg1200.md) | — |
 | **OpenGND S1** | ESP32-S3 | 2.8" 320×240 IPS LCD (NV3031A), touch, battery | 16 MB / 8 MB | [GitHub](https://github.com/OpenGND/s1-firmware); [port details](#opengnd-s1) | [OpenGND](https://opengnd.com/s1) |
 | **Waveshare ESP32-S3-RLCD-4.2** | ESP32-S3 | 4.2" 400×300 reflective LCD (ST7305), no touch | 16 MB / 8 MB | [Waveshare docs](https://docs.waveshare.com/ESP32-S3-RLCD-4.2), [GitHub](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2) | — |
 | **LilyGO T-Embed CC1101** | ESP32-S3 | 1.9" 320×170 IPS LCD (ST7789), rotary encoder, no touch | 16 MB / 8 MB octal | [LilyGO GitHub](https://github.com/Xinyuan-LilyGO/T-Embed-CC1101) | — |
@@ -1443,7 +1443,7 @@ To go back, write that unit's backup with
 
 ## WeatherXM WG1200
 
-The indoor console of the [WeatherXM D1 Wi-Fi weather station](https://weatherxm.com/stations/),
+The indoor console of the WeatherXM D1 Wi-Fi weather station,
 an ESP32-S3 desktop unit with 16 MB flash (partition
 table at `0xC000`), 8 MB octal PSRAM, a 4.0" 480×480 ST7701S RGB565 touch
 display (FT6336U), no RP2040, an onboard Bosch BMP390 barometer (`0x77`), a
