@@ -535,6 +535,35 @@ def test_a_first_chunk_that_started_before_an_owner_change_isn_t_kept(ex, tmp_pa
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
+def test_a_release_right_after_the_generation_check_keeps_the_write_from_the_next_owner(ex, tmp_path,
+                                                                                         monkeypatch):
+    # The owner changes just after a first chunk compared generations: the
+    # write must not land in the next owner's table.
+    monkeypatch.setattr(executor, "threading", types.SimpleNamespace(Thread=_InlineRemoval, Lock=threading.Lock))
+    real_lock = ex._table
+    fired = []
+
+    class Hooked:
+        entries = 0
+
+        def __enter__(self):
+            real_lock.acquire()
+            Hooked.entries += 1
+            return self
+
+        def __exit__(self, *exc):
+            real_lock.release()
+            # The third hold is the commit's generation check (the first two:
+            # looking up and borrowing the upload).
+            if Hooked.entries == 3 and not fired:
+                fired.append(True)
+                ex.release()
+    monkeypatch.setattr(ex, "_table", Hooked())
+    ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
+    assert fired and not ex._uploads
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 

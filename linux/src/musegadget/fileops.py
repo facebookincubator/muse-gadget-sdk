@@ -158,58 +158,20 @@ def _ours(info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
 
 
-# File systems whose modes are fixed at mount time (fmask, dmask, file_mode,
-# dir_mode): chmod on a directory there changes nothing, even where a file's
-# owner-write bit maps to a DOS read-only flag (vfat).
-_FIXED_MODES = frozenset({0x4D44,        # vfat, msdos
-                          0x2011BAB0,    # exfat
-                          0xFF534D42,    # cifs
-                          0xFE534D42,    # smb2
-                          0x517B})       # smb
-
-
-def _fs_type(fd: int) -> int | None:
-    """The file system type (statfs f_type) of ``fd``, or None off Linux or
-    when it can't be read."""
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        buf = ctypes.create_string_buffer(512)   # larger than any struct statfs
-        call = getattr(libc, "fstatfs64", None) or libc.fstatfs
-        if call(fd, buf) != 0:
-            return None
-        return ctypes.c_long.from_buffer(buf).value & 0xFFFFFFFF   # f_type comes first
-    except (OSError, AttributeError, ValueError):
-        return None
-
-
-def _probe(parent: int) -> tuple:
-    """What a file made in ``parent`` gets here, read from a throwaway file
-    made there, then removed: (its group, given by a setgid directory, a
-    mount that gives files their directory's group or a fixed gid=; whether
-    this file system ignores chmod, as vfat or CIFS with fixed modes do)."""
+def _probe_group(parent: int) -> int:
+    """The group a file made in ``parent`` gets here (its setgid, a mount
+    that gives files their directory's group, a fixed gid=): read from a
+    throwaway file made there, then removed."""
     name = f".musegadget-{secrets.token_hex(8)}.probe"
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     try:
         info = os.fstat(fd)
-        # chmod is ignored when either of two modes doesn't take on this
-        # file of our own (a mount with a fixed file mode can match the first).
-        ignored = False
-        for mode in (0o600, 0o400):
-            if stat.S_IMODE(os.fstat(fd).st_mode) & 0o777 != mode:
-                with contextlib.suppress(OSError):
-                    os.fchmod(fd, mode)
-                if stat.S_IMODE(os.fstat(fd).st_mode) & 0o777 != mode:
-                    ignored = True
-                    break
         with contextlib.suppress(OSError):
             if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(info):
                 os.unlink(name, dir_fd=parent)
     finally:
         os.close(fd)
-    return info.st_gid, ignored or _fs_type(parent) in _FIXED_MODES
+    return info.st_gid
 
 
 # A staging directory refused where files can still be made (some FUSE, NFS
@@ -219,7 +181,7 @@ _NO_DIRECTORIES = frozenset({errno.EACCES, errno.EPERM, errno.ENOTSUP,
                              errno.ENOSPC})
 
 
-def _make_directory(parent: int, group: int, modes_ignored: bool = False) -> tuple:
+def _make_directory(parent: int, group: int) -> tuple:
     """Make a write's own directory in ``parent``: (descriptor, name).
 
     A directory that needs its permissions changed (a default ACL) is
@@ -274,16 +236,19 @@ def _make_directory(parent: int, group: int, modes_ignored: bool = False) -> tup
             # Not the directory just made: left as it was.
             raise FileOpError("the upload directory changed; try again")
         info = os.fstat(directory)
-        mode = stat.S_IMODE(info.st_mode)
-        if mode & 0o777 != 0o700 and not (modes_ignored and _shared(parent) and mode & 0o700 == 0o700):
+        if stat.S_IMODE(info.st_mode) & 0o777 != 0o700:
             # Not 0700 as asked (a default ACL can take the owner's search
-            # permission away, or open it to others). Left alone otherwise,
-            # so a setgid directory's group stays for the file. A file system
-            # that ignores chmod leaves a directory its owner can use as it
-            # is, changing nothing, even where others can rename.
+            # permission away, or open it to others; a file system that sets
+            # modes itself gives every directory the same mode). Left alone
+            # otherwise, so a setgid directory's group stays for the file.
             _may_repair(parent, info)
             repaired = True
             os.fchmod(directory, 0o700 | (info.st_mode & stat.S_ISGID))
+            if stat.S_IMODE(os.fstat(directory).st_mode) & 0o022:
+                # The chmod changed nothing (modes set by the file system):
+                # never a staging directory others can write in.
+                raise FileOpError("can't write here: this file system makes every directory writable "
+                                  "by others, so a write can't be kept private")
     except BaseException:
         if repaired:
             with contextlib.suppress(OSError):
@@ -300,15 +265,15 @@ def _may_repair(parent: int, info: os.stat_result) -> None:
     directory at the name might not be ours to change), or where the chmod
     would drop a setgid bit."""
     if _shared(parent):
-        raise _refuse_shared("the staging directory would need its permissions changed "
-                             "(a default ACL)")
+        raise _refuse_shared("the staging directory isn't private as made (a default ACL, or a file "
+                             "system that sets modes itself)")
     if not _keeps_setgid(info):
         raise FileOpError(_NONMEMBER)
 
 
 def _as_made_here(parent: int, info: os.stat_result, group: int) -> bool:
     """Whether a directory's group and setgid bit are what one made in
-    ``parent`` gets: exactly the group a file made there gets (_probe),
+    ``parent`` gets: exactly the group a file made there gets (_probe_group),
     and ``parent``'s setgid bit. Another, renamed to the name, could give
     the file another group."""
     setgid = bool(os.fstat(parent).st_mode & stat.S_ISGID)
@@ -474,18 +439,19 @@ def _held(upload: object, file_optional: bool = False) -> tuple:
 
 def _still_ours(directory: int, fd: int, name: str) -> bool:
     """Whether the write's directory is this account's and its file is still
-    in it (a file moved out, or anything put in its place, is not)."""
-    info = os.fstat(directory)
-    partial = os.fstat(fd)
-    if not (stat.S_ISDIR(info.st_mode) and (_flat(name) or info.st_uid == os.geteuid())) or not _ours(partial):
-        return False
+    in it (a file moved out, or anything put in its place, is not). One it
+    can't tell (an I/O error) raises NotWritten: nothing is written, and the
+    write stays for the same chunk to be sent again."""
     try:
+        info = os.fstat(directory)
+        partial = os.fstat(fd)
+        if not (stat.S_ISDIR(info.st_mode) and (_flat(name) or info.st_uid == os.geteuid())) \
+                or not _ours(partial):
+            return False
         named = os.stat(_partial(name), dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return False
     except OSError as exc:
-        # Can't tell (an I/O error): nothing is written, and the write stays
-        # for the same chunk to be sent again.
         raise NotWritten(f"couldn't check the write's file ({type(exc).__name__}); send the chunk "
                          "again") from None
     return _identity(named) == _identity(partial)
@@ -612,9 +578,9 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
     # the path above it, now or between chunks.
     parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     try:
-        group, modes_ignored = _probe(parent)
+        group = _probe_group(parent)
         try:
-            directory, name = _make_directory(parent, group, modes_ignored)
+            directory, name = _make_directory(parent, group)
         except _NoPrivateDirectory as exc:
             directory, name = _flat_directory(parent, str(exc))
         try:
@@ -663,7 +629,7 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
 
 def _keep_group(writer: int, group: int) -> None:
     """Give the file exactly the group one made in the target directory gets
-    (_probe). Its own directory can lose setgid on the way (made 0700
+    (_probe_group). Its own directory can lose setgid on the way (made 0700
     for an account outside that group); then the file takes the group
     itself, or the write is refused."""
     if os.fstat(writer).st_gid == group:

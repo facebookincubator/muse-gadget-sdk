@@ -727,8 +727,7 @@ def test_the_group_probe_reads_what_a_file_made_there_gets_and_leaves_nothing(tm
     plain = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         # Not setgid: this account's group (or the directory's, on a group mount).
-        assert fileops._probe(plain)[0] in (os.getegid(), os.stat(tmp_path).st_gid)
-        assert fileops._probe(plain)[1] is False   # chmod works here
+        assert fileops._probe_group(plain) in (os.getegid(), os.stat(tmp_path).st_gid)
     finally:
         os.close(plain)
     assert not list(tmp_path.iterdir())
@@ -740,7 +739,7 @@ def test_the_group_probe_reads_what_a_file_made_there_gets_and_leaves_nothing(tm
         project.chmod(0o2775)
         fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            assert fileops._probe(fd)[0] == others[0]
+            assert fileops._probe_group(fd) == others[0]
         finally:
             os.close(fd)
         assert not list(project.iterdir())
@@ -751,7 +750,6 @@ def _fake_group_mount(monkeypatch, directory, group):
     ``group`` (grpid/BSD groups, or vfat with a fixed gid=), on a file
     system that doesn't do that itself."""
     mkdir = os.mkdir
-    monkeypatch.setattr(fileops, "_probe", lambda parent: (group, False), raising=False)
     monkeypatch.setattr(fileops, "_probe_group", lambda parent: group, raising=False)
 
     def group_mkdir(path, mode=0o777, *, dir_fd=None):
@@ -788,7 +786,6 @@ def test_a_swap_with_this_account_s_own_group_is_refused_on_a_group_mount(tmp_pa
     target.write_bytes(b"old")
     os.chown(target, -1, others[0])
     target.chmod(0o640)
-    monkeypatch.setattr(fileops, "_probe", lambda parent: (others[0], False), raising=False)
     monkeypatch.setattr(fileops, "_probe_group", lambda parent: others[0], raising=False)
     mkdir = os.mkdir
 
@@ -951,73 +948,6 @@ def test_a_private_target_with_a_default_acl_still_writes(tmp_path, service, mon
     assert not leftovers(tmp_path)
 
 
-def test_a_shared_target_on_a_file_system_that_ignores_chmod_still_writes(tmp_path, service, monkeypatch):
-    # vfat or exFAT with umask=000: everything is 0777 and chmod changes
-    # nothing, so nothing is changed and the write goes on, as on main.
-    shared = tmp_path / "usb"
-    shared.mkdir()
-    shared.chmod(0o777)
-    monkeypatch.setattr(fileops, "_probe", lambda parent: (os.getegid(), True), raising=False)
-    mkdir = os.mkdir
-
-    def fat_mkdir(path, mode=0o777, *, dir_fd=None):
-        mkdir(path, mode, dir_fd=dir_fd)
-        os.chmod(path, 0o777, dir_fd=dir_fd)
-    monkeypatch.setattr(fileops.os, "mkdir", fat_mkdir)
-    assert service.send(request_for(shared / "new"))["complete"]
-    assert (shared / "new").read_bytes() == b"contents"
-
-
-def test_a_shared_target_on_a_mount_with_fixed_modes_still_writes(tmp_path, service, monkeypatch):
-    # CIFS with file_mode=0600,dir_mode=0777: a new file is 0600 as asked,
-    # but chmod changes nothing; a new directory is 0777.
-    shared = tmp_path / "share"
-    shared.mkdir()
-    shared.chmod(0o777)
-    mkdir, real_chmod = os.mkdir, os.chmod
-    monkeypatch.setattr(fileops.os, "fchmod", lambda fd, mode: None)
-    monkeypatch.setattr(fileops.os, "chmod", lambda *a, **k: None)
-
-    def fixed_mkdir(path, mode=0o777, *, dir_fd=None):
-        mkdir(path, mode, dir_fd=dir_fd)
-        real_chmod(path, 0o777, dir_fd=dir_fd)
-    monkeypatch.setattr(fileops.os, "mkdir", fixed_mkdir)
-    assert service.send(request_for(shared / "new"))["complete"]
-    assert (shared / "new").read_bytes() == b"contents"
-
-
-def test_a_shared_target_on_vfat_with_masks_still_writes(tmp_path, service, monkeypatch):
-    # vfat with fmask=0177,dmask=0000: a file's 0600 and 0400 take (through
-    # the DOS read-only flag), directories stay 0777 whatever chmod asks.
-    shared = tmp_path / "usb"
-    shared.mkdir()
-    shared.chmod(0o777)
-    monkeypatch.setattr(fileops, "_fs_type", lambda fd: 0x4D44, raising=False)
-    mkdir, real_chmod, real_fchmod = os.mkdir, os.chmod, os.fchmod
-
-    def fat_mkdir(path, mode=0o777, *, dir_fd=None):
-        mkdir(path, mode, dir_fd=dir_fd)
-        real_chmod(path, 0o777, dir_fd=dir_fd)
-
-    def fat_fchmod(fd, mode):
-        if not stat.S_ISDIR(os.fstat(fd).st_mode):
-            real_fchmod(fd, mode)
-    monkeypatch.setattr(fileops.os, "mkdir", fat_mkdir)
-    monkeypatch.setattr(fileops.os, "fchmod", fat_fchmod)
-    assert service.send(request_for(shared / "new"))["complete"]
-    assert (shared / "new").read_bytes() == b"contents"
-
-
-def test_the_file_system_type_is_read(tmp_path):
-    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        kind = fileops._fs_type(fd)
-    finally:
-        os.close(fd)
-    if sys.platform.startswith("linux"):
-        assert isinstance(kind, int) and kind not in fileops._FIXED_MODES
-    else:
-        assert kind is None
 
 
 def test_a_read_only_remount_between_chunks_leaves_the_write_to_resume(tmp_path, service, monkeypatch):
@@ -1064,7 +994,6 @@ def test_cifs_with_working_chmod_repairs_only_where_nobody_else_can_rename(tmp_p
     target_dir = tmp_path / "share"
     target_dir.mkdir()
     target_dir.chmod(0o777 if shared else 0o700)
-    monkeypatch.setattr(fileops, "_fs_type", lambda fd: 0xFF534D42, raising=False)
     mkdir, real_chmod = os.mkdir, os.chmod
 
     def inherited(path, mode=0o777, *, dir_fd=None):
@@ -1079,6 +1008,95 @@ def test_cifs_with_working_chmod_repairs_only_where_nobody_else_can_rename(tmp_p
             service.send(request_for(target_dir / "new"))
         assert not (target_dir / "new").exists()
     assert not leftovers(target_dir)
+
+
+def _fixed_mode_mount(monkeypatch, directory_mode, kind):
+    """A mount that sets every directory's mode itself (vfat dmask=,
+    CIFS dir_mode=): new directories get ``directory_mode`` and chmod on a
+    directory changes nothing. ``kind`` is its statfs type, which the
+    previous version trusted."""
+    monkeypatch.setattr(fileops, "_fs_type", lambda fd: kind, raising=False)
+    mkdir, real_chmod, real_fchmod = os.mkdir, os.chmod, os.fchmod
+
+    def fixed_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        real_chmod(path, directory_mode, dir_fd=dir_fd)
+
+    def fixed_fchmod(fd, mode):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            real_fchmod(fd, mode)
+    monkeypatch.setattr(fileops.os, "mkdir", fixed_mkdir)
+    monkeypatch.setattr(fileops.os, "fchmod", fixed_fchmod)
+
+
+@pytest.mark.parametrize("kind", [0x4D44, 0x2011BAB0, 0xFF534D42])   # vfat, exFAT, CIFS
+def test_a_world_writable_mount_is_refused_with_the_reason(tmp_path, service, monkeypatch, kind):
+    # umask=000 or dir_mode=0777: every directory is 0777, so a staging
+    # directory can never be private and others can rename in the target.
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    usb.chmod(0o777)
+    _fixed_mode_mount(monkeypatch, 0o777, kind)
+    with pytest.raises(fileops.FileOpError, match="another account can rename"):
+        service.send(request_for(usb / "new"))
+    assert not (usb / "new").exists() and not leftovers(usb)
+
+
+def test_a_private_automounted_vfat_target_still_writes(tmp_path, service, monkeypatch):
+    # udisks: uid= this account, dmask=022, so directories are 0755 and only
+    # this account can rename; the chmod changes nothing and isn't needed.
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    usb.chmod(0o755)
+    _fixed_mode_mount(monkeypatch, 0o755, 0x4D44)
+    assert service.send(request_for(usb / "new"))["complete"]
+    assert (usb / "new").read_bytes() == b"contents"
+    assert not leftovers(usb)
+
+
+def test_a_swapped_in_writable_directory_on_posix_cifs_is_refused(tmp_path, service, monkeypatch):
+    # CIFS with POSIX modes (chmod works) and a shared target: an empty
+    # directory of this account's, group-writable, swapped in at the staging
+    # name is never used, whatever the file system's type.
+    group = os.getegid()
+    share = tmp_path / "share"
+    share.mkdir()
+    share.chmod(0o777)
+    monkeypatch.setattr(fileops, "_fs_type", lambda fd: 0xFF534D42, raising=False)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    victim.chmod(0o770)
+    os.chown(victim, -1, group)
+    mkdir = os.mkdir
+
+    def swapped(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.rename(path, "made", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.rename(victim, share / path)
+    monkeypatch.setattr(fileops.os, "mkdir", swapped)
+    with pytest.raises(fileops.FileOpError, match="another account can rename"):
+        service.send(request_for(share / "new"))
+    assert not (share / "new").exists()
+
+
+def test_an_io_error_reading_the_write_s_descriptors_leaves_it_to_resume(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_fstat = os.fstat
+    armed = [True]
+
+    def flaky(fd):
+        if armed[0]:
+            armed[0] = False
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_fstat(fd)
+    monkeypatch.setattr(fileops.os, "fstat", flaky)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    monkeypatch.setattr(fileops.os, "fstat", real_fstat)
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
@@ -1132,10 +1150,10 @@ def test_any_target_name_up_to_the_limit_can_be_written(tmp_path, service):
         assert (tmp_path / name).read_bytes() == b"contents"
 
 
-def test_a_file_system_that_sets_modes_itself_takes_writes(tmp_path, service, monkeypatch):
-    # vfat, exFAT or CIFS: everything shows the mount's mode (0777 with
-    # umask=000) and chmod changes nothing, as writes worked there before.
-    mkdir, fchmod = os.mkdir, os.fchmod
+def test_a_staging_directory_others_can_still_write_is_never_used(tmp_path, service, monkeypatch):
+    # New directories come out writable by others and chmod changes nothing:
+    # the write is refused rather than kept where others could reach it.
+    mkdir = os.mkdir
 
     def mount_mkdir(path, mode=0o777, *, dir_fd=None):
         mkdir(path, mode, dir_fd=dir_fd)
@@ -1143,11 +1161,9 @@ def test_a_file_system_that_sets_modes_itself_takes_writes(tmp_path, service, mo
     monkeypatch.setattr(fileops.os, "mkdir", mount_mkdir)
     monkeypatch.setattr(fileops.os, "fchmod", lambda fd, mode: None)
     target = tmp_path / "new"
-    service.send(request_for(target, final=False))
-    service.send(request_for(target, offset=8, final=False))
-    assert service.send(request_for(target, offset=16))["complete"]
-    assert target.read_bytes() == b"contents" * 3
-    assert not leftovers(tmp_path)
+    with pytest.raises(fileops.FileOpError, match="writable by others"):
+        service.send(request_for(target))
+    assert not target.exists() and not leftovers(tmp_path)
 
 
 def test_a_mount_that_gives_new_files_to_another_account_is_refused_plainly(tmp_path, service, monkeypatch):

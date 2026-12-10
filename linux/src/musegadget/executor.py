@@ -489,26 +489,27 @@ class Executor:
         if failure is not None:
             raise failure
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
-        with self._table:
-            released = self._generation != generation
-        if kept is not None and (key is None or released):
-            # Started before an owner change: none of it goes to the next owner.
-            self._discard(kept)
-        elif kept is not None:
+        if kept is not None:
             # A new write took over the path: the old one goes only now that
-            # this one succeeded (a failed one leaves it to go on).
+            # this one succeeded (a failed one leaves it to go on). One that
+            # started before an owner change goes to nobody: checked and
+            # installed under one lock, so a release can't come in between.
+            gone = []
             with self._table:
-                replaced = self._uploads.pop(key, None)
-                self._uploads[key] = kept
-                evicted = []
-                while len(self._uploads) > _upload_cap():
-                    evicted.append(self._uploads.popitem(last=False)[1])
-            for upload in ([replaced] if replaced is not None else []) + evicted:
+                if key is None or self._generation != generation:
+                    gone.append(kept)
+                else:
+                    replaced = self._uploads.pop(key, None)
+                    self._uploads[key] = kept
+                    gone.extend([replaced] if replaced is not None else [])
+                    while len(self._uploads) > _upload_cap():
+                        gone.append(self._uploads.popitem(last=False)[1])
+            for upload in gone:
                 self._discard(upload)
         elif first:
             if isinstance(result, dict) and result.get("ok"):
                 with self._table:   # written in one chunk, over the old write
-                    replaced = None if released else self._uploads.pop(key, None)
+                    replaced = self._uploads.pop(key, None) if self._generation == generation else None
                 if replaced is not None:
                     self._discard(replaced)
                 payload = result.get("payload")
