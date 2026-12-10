@@ -343,9 +343,10 @@ _PROTECT = {"*": "\ue000", "?": "\ue001", "[": "\ue002", "{": "\ue003", "}": "\u
 _UNPROTECT = str.maketrans({stand_in: ch for ch, stand_in in _PROTECT.items()})
 _STAND_INS = frozenset(_PROTECT.values())
 _GLOB_CHARS = "*?["
-# A word bash would tilde-expand to a path the guard doesn't model: ~user/...,
-# ~+, ~-, and a ~ after "=" or ":" in an assignment-shaped word (x=~root/y).
-_HIDDEN_TILDE = re.compile(r"^~(?!/|$)|^[A-Za-z_][A-Za-z0-9_]*=(?:.*:)?~")
+# A word bash may tilde-expand to a path the guard doesn't model: ~user/...,
+# ~+, ~-, and any ~ after "=" or ":" (x=~/y, x+=~/y, PATH=a:~/b), which bash
+# expands in words shaped like an assignment. A ~ elsewhere (notes~) is a name.
+_HIDDEN_TILDE = re.compile(r"^~(?!/|$)|[=:]~")
 # Longest option cluster (-rnf...) whose letters the guard splits to find an
 # attached value; a longer one is not validated.
 _MAX_OPTION_CLUSTER = 32
@@ -534,6 +535,14 @@ def _operands(args: list) -> tuple:
             words.append(word)
             if "=" in word:
                 words.append(word.split("=", 1)[1])
+            if options_done and word.startswith("-") and word != "-":
+                # A "--" may have been an option's value: later words may
+                # still be options with attached paths.
+                values = _option_values(word)
+                if values is None:
+                    complete = False
+                else:
+                    words.extend(values)
         elif word == "--":
             options_done = True
             words.append(word)   # it may be the option before's value (wc --files0-from --)
@@ -772,6 +781,10 @@ def _classify_segment(policy: Policy, lexed: list, cwd: str) -> RuleDecision:
             return RuleDecision(ALLOW, f"read-only command: systemctl {sub}")
         return RuleDecision(CONFIRM, f"systemctl {sub} may change the system; confirmation required")
 
+    if any(word.lstrip("-").startswith("files0-from") for word in lexed[1:] if word.startswith("-")):
+        # File names read from a file (wc, du, find): the guard can't see them.
+        return RuleDecision(CONFIRM, "names read from a file the guard can't check; confirmation required")
+
     if first == "find" and any(t in _FIND_ACTIONS for t in tokens):
         return RuleDecision(CONFIRM, "find that runs, deletes or writes; confirmation required")
 
@@ -780,7 +793,7 @@ def _classify_segment(policy: Policy, lexed: list, cwd: str) -> RuleDecision:
     else:
         starts = _walk_starts(first, lexed[1:], cwd)
     # A glob start is never allowed anyway, so only names are followed here.
-    walked = [path for start in starts if not _globs(start) for path in _paths(start)]
+    walked = [path for start in starts if start == cwd or not _globs(start) for path in _paths(start)]
     if any(policy.walks_into_sensitive(start, cwd) for start in walked):
         return RuleDecision(CONFIRM, f"{first} would walk into a sensitive path; "
                                      "confirmation required")

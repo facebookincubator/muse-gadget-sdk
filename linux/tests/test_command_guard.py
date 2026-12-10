@@ -557,6 +557,40 @@ def test_a_walk_starting_at_a_name_with_brackets_is_compared_by_name(pol):
     assert layer1(pol, "system.run", {"command": "grep -r x '/home/[p]i'", "cwd": "/tmp"}) == "allow"
 
 
+@pytest.mark.parametrize("command", [
+    "cat m689+=~/../../../.ssh/id_ed25519",   # x+=~/y: bash expands the ~
+    "cat x=~/../.ssh/id_rsa",
+    "cat PATH=a:~/.ssh/id_rsa",
+])
+def test_a_tilde_bash_expands_inside_a_word_is_not_allowed(pol, command):
+    assert layer1(pol, "system.run", {"command": command, "cwd": HOME}) != "allow", command
+
+
+def test_a_tilde_bash_leaves_alone_is_a_name(pol):
+    assert layer1(pol, "system.run", {"command": "cat notes~", "cwd": HOME}) == "allow"
+
+
+def test_options_after_a_double_dash_value_are_still_read(tmp_path):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    guard_policy = load_policy(home=str(home))
+    command = f"grep -f -- -f{home}/.ssh/id_rsa x"
+    assert layer1(guard_policy, "system.run", {"command": command, "cwd": str(home)}) == "block"
+
+
+@pytest.mark.parametrize("command", ["wc --files0-from=names.txt", "wc --files0-from names.txt"])
+def test_names_read_from_a_file_confirm(pol, command):
+    assert layer1(pol, "system.run", {"command": command, "cwd": "/home/pi/projects"}) == "confirm", command
+
+
+def test_a_working_directory_with_glob_characters_is_still_walked(tmp_path):
+    # A home named "pi[1]": grep -r with no operand walks it, ~/.ssh included.
+    home = tmp_path / "pi[1]"
+    (home / ".ssh").mkdir(parents=True)
+    guard_policy = load_policy(home=str(home))
+    assert layer1(guard_policy, "system.run", {"command": "grep -r x", "cwd": str(home)}) == "confirm"
+
+
 def test_grep_s_pattern_is_not_where_it_searches(pol):
     assert layer1(pol, "system.run", {"command": "grep -r . /home/pi/projects", "cwd": HOME}) == "allow"
 
