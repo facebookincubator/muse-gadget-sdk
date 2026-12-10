@@ -470,7 +470,8 @@ static int rotated_draws(lv_display_t *disp, uint32_t rgb)
     s_px_flushed = s_px_wrong = 0;
     lv_obj_invalidate(scr);
     lv_refr_now(disp);
-    return s_px_flushed >= 8 * 4 && s_px_wrong == 0;
+    return s_px_flushed >= (unsigned)(lv_display_get_horizontal_resolution(disp) * lv_display_get_vertical_resolution(disp)) &&
+           s_px_wrong == 0;
 }
 
 /* A rotated display's own buffers, laid out for it as LVGL draws it: a full-screen one with rows
@@ -479,20 +480,25 @@ static void rotated(lv_display_t *main_disp)
 {
     static uint8_t full[4 * 2 * 8] __attribute__((aligned(64)));
     static uint8_t row[4 * 2] __attribute__((aligned(64)));
+    static uint8_t wide[8 * 2 * 4] __attribute__((aligned(64)));
     struct {
+        int32_t w, h;   /* the display's own sides, before it's turned */
         void *buf;
-        uint32_t size;
+        uint32_t size, stride;
         lv_display_render_mode_t mode;
         const char *what;
     } cases[] = {
-        {full, sizeof full, LV_DISPLAY_RENDER_MODE_FULL, "a rotated display's full-screen buffer with its rows draws"},
-        {row, sizeof row, LV_DISPLAY_RENDER_MODE_PARTIAL, "a rotated display's one-row partial buffer draws"},
+        {8, 4, full, sizeof full, 4 * 2, LV_DISPLAY_RENDER_MODE_FULL,
+         "a rotated display's full-screen buffer with its rows draws"},
+        {8, 4, row, sizeof row, 4 * 2, LV_DISPLAY_RENDER_MODE_PARTIAL, "a rotated display's one-row partial buffer draws"},
+        {4, 8, wide, sizeof wide, 8 * 2, LV_DISPLAY_RENDER_MODE_FULL,
+         "a tall display turned wide draws its full-screen buffer with wide rows"},
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        lv_display_t *d = lv_display_create(8, 4);
+        lv_display_t *d = lv_display_create(cases[i].w, cases[i].h);
         lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
         lv_display_set_flush_cb(d, colour_flush);
-        lv_display_set_buffers_with_stride(d, cases[i].buf, NULL, cases[i].size, 4 * 2, cases[i].mode);
+        lv_display_set_buffers_with_stride(d, cases[i].buf, NULL, cases[i].size, cases[i].stride, cases[i].mode);
         lv_display_set_rotation(d, LV_DISPLAY_ROTATION_90);
         check(rotated_draws(d, 0xff00ff), cases[i].what);
         narrow_done(d, main_disp);
@@ -536,15 +542,30 @@ static void neither_way(lv_display_t *main_disp)
 {
     static uint8_t good[8 * 2 * 4] __attribute__((aligned(64)));
     static uint8_t bad[8 * 4] __attribute__((aligned(64)));
-    lv_display_t *d = lv_display_create(8, 4);
-    lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_flush_cb(d, colour_flush);
-    lv_display_set_buffers(d, good, NULL, sizeof good, LV_DISPLAY_RENDER_MODE_PARTIAL);
-    int before = rotated_draws(d, 0xff0000);
-    lv_display_set_buffers_with_stride(d, bad, NULL, sizeof bad, 8, LV_DISPLAY_RENDER_MODE_FULL);
-    check(before && rotated_draws(d, 0x00ff00) && lv_display_get_buf_active(d)->data == good,
-          "a display refused a full-screen buffer it fits neither way round keeps drawing with its own");
-    narrow_done(d, main_disp);
+    static uint8_t tight[3 * 2 * 3] __attribute__((aligned(64)));
+    struct {
+        int32_t w, h;
+        void *buf;
+        uint32_t size, stride;
+        const char *what;
+    } cases[] = {
+        /* rows of the display's height, room for only four of them */
+        {8, 4, bad, sizeof bad, 8, "a display refused a full-screen buffer it fits neither way round keeps its own"},
+        /* LVGL sizes a draw buffer up to LV_DRAW_BUF_ALIGN: 3x3 RGB565 needs 20 bytes, not 18 */
+        {3, 3, tight, sizeof tight, 6,
+         "a display refused a full-screen buffer short of LVGL's aligned size keeps its own"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        lv_display_t *d = lv_display_create(cases[i].w, cases[i].h);
+        lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+        lv_display_set_flush_cb(d, colour_flush);
+        lv_display_set_buffers(d, good, NULL, sizeof good, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        int before = rotated_draws(d, 0xff0000);
+        lv_display_set_buffers_with_stride(d, cases[i].buf, NULL, cases[i].size, cases[i].stride,
+                                           LV_DISPLAY_RENDER_MODE_FULL);
+        check(before && rotated_draws(d, 0x00ff00) && lv_display_get_buf_active(d)->data == good, cases[i].what);
+        narrow_done(d, main_disp);
+    }
 }
 
 static void layer(lv_display_t *disp)

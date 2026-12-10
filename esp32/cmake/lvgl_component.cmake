@@ -101,9 +101,11 @@ function(muse_lvgl_targets dir out_var)
 endfunction()
 
 # Stops the build when a target other than lvgl__lvgl's compiles LVGL's
-# library sources: an lv_init.c, or a source file under lvgl__lvgl's src/.
-# Only targets that compile count, and only the sources they compile (not the
-# headers they list). Runs once every target exists (cmake_language(DEFER)).
+# library sources, or hands them to the targets linking it (INTERFACE_SOURCES):
+# an lv_init.c, or a source file under lvgl__lvgl's src/. Only targets that
+# compile count, and only what they compile (not the headers or the
+# HEADER_FILE_ONLY files they list). Runs once every target exists
+# (cmake_language(DEFER)).
 function(muse_lvgl_check_sources)
     idf_build_get_property(components BUILD_COMPONENTS)
     set(lvgl_lib "")
@@ -117,31 +119,45 @@ function(muse_lvgl_check_sources)
     muse_lvgl_targets("${CMAKE_SOURCE_DIR}" targets)
     set(found "")
     foreach(target IN LISTS targets)
-        get_target_property(type ${target} TYPE)
-        get_target_property(srcs ${target} SOURCES)
-        get_target_property(src_dir ${target} SOURCE_DIR)
-        if(target STREQUAL lvgl_lib OR NOT srcs OR
-           NOT type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+        if(target STREQUAL lvgl_lib)
             continue()
         endif()
-        foreach(s IN LISTS srcs)
-            if(s MATCHES "\\$<" OR NOT s MATCHES "\\.(c|cc|cpp|cxx|S|s)$")   # generator expressions, headers
+        get_target_property(type ${target} TYPE)
+        get_target_property(src_dir ${target} SOURCE_DIR)
+        # What a target compiles itself, and what it hands every target linking it to compile.
+        set(lists INTERFACE_SOURCES)
+        if(type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+            list(APPEND lists SOURCES)
+        endif()
+        foreach(list_name IN LISTS lists)
+            get_target_property(srcs ${target} ${list_name})
+            if(NOT srcs)
                 continue()
             endif()
-            if(NOT IS_ABSOLUTE "${s}")
-                set(s "${src_dir}/${s}")
-            endif()
-            get_filename_component(s "${s}" REALPATH)
-            set(in_tree -1)
-            if(DEFINED lvgl_tree)
-                string(FIND "${s}/" "${lvgl_tree}/" in_tree)
-            endif()
-            if(s MATCHES "/src/lv_init\\.c$" OR in_tree EQUAL 0)
-                list(APPEND found ${target})
-                break()
-            endif()
+            foreach(s IN LISTS srcs)
+                if(s MATCHES "\\$<" OR NOT s MATCHES "\\.(c|cc|cpp|cxx|S|s)$")   # generator expressions, headers
+                    continue()
+                endif()
+                if(NOT IS_ABSOLUTE "${s}")
+                    set(s "${src_dir}/${s}")
+                endif()
+                get_source_file_property(header_only "${s}" TARGET_DIRECTORY ${target} HEADER_FILE_ONLY)
+                if(header_only)   # listed, not compiled
+                    continue()
+                endif()
+                get_filename_component(s "${s}" REALPATH)
+                set(in_tree -1)
+                if(DEFINED lvgl_tree)
+                    string(FIND "${s}/" "${lvgl_tree}/" in_tree)
+                endif()
+                if(s MATCHES "/src/lv_init\\.c$" OR in_tree EQUAL 0)
+                    list(APPEND found ${target})
+                    break()
+                endif()
+            endforeach()
         endforeach()
     endforeach()
+    list(REMOVE_DUPLICATES found)
     if(NOT found STREQUAL "")
         list(JOIN found ", " names)
         message(FATAL_ERROR
