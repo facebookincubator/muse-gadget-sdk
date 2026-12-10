@@ -279,8 +279,9 @@ never has a command's parameters, output or error message.
   time each pass takes adds up and playback runs slow. Paced upload
   (`voice_call.next_slot`) restarts its schedule after a frame that goes out
   more than a quarter frame late (a gate, a hold, the send lock), so it never
-  bunches up. Playback catches up by at most one frame, and the mic gate waits
-  for what the output says it still holds. Live capture isn't paced: it goes
+  bunches up. Playback catches up by at most one frame after a late pass,
+  waits while the output reports more than two frames queued, and holds the
+  mic gate until what it wrote has played. Live capture isn't paced: it goes
   out as it arrives, so what `LiveAudio` buffered during a stall (at most eight
   frames) goes back to back. Queued wake-word capture (`backlog_bytes`) keeps
   its own catch-up pacing.
@@ -603,8 +604,11 @@ run_command=...)` is one encrypted session with a Muse VM.
   `flush()` the bytes it discarded, as a non-boolean `numbers.Integral`
   count. One that plays at once returns None. Any other `write()` return
   value counts as None, any other `flush()` return value as nothing
-  discarded by the output, and without `on_event`
-  the return value is ignored. If `flush()` raises, the event still reports
+  discarded by the output. A `write()` count always paces playback (it
+  waits while the output holds more than two frames) and holds the
+  half-duplex mic gate until the queued audio has played; without
+  `on_event`, it feeds no events and `flush()`'s return value is
+  ignored. If `flush()` raises, the event still reports
   the audio discarded from the call's own queue. If the callback also
   raises, the output's error wins and the callback's error type is logged.
 

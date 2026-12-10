@@ -16,8 +16,9 @@
 
 Input is an async iterator of PCM16LE mono 24 kHz frames (up to 960 samples).
 Output implements write(pcm) and flush(), both nonblocking. Buffered outputs
-can return queued bytes from write() and discarded bytes from flush() for exact
-flush events; None assumes immediate playback. The WAV and optional sounddevice
+can return queued bytes from write(), which paces playback and holds the
+half-duplex mic gate until they have played, and discarded bytes from flush()
+for exact flush events; None assumes immediate playback. The WAV and optional sounddevice
 adapters are in voice_audio. No device commands are advertised.
 An optional on_event callback receives the reply's lifecycle, transcript and
 accepted audio as VoiceEvent values.
@@ -291,6 +292,7 @@ class VoiceCall:
         self._audible_frames = 0
         self._received_audio = False
         self._playing_until = 0.0
+        self._written_until = 0.0  # when audio handed to the output ends, by the clock
         self._activity = time.monotonic()
         self._used = False
 
@@ -805,6 +807,7 @@ class VoiceCall:
         self._audible_frames = 0
         self._received_audio = False
         self._playing_until = 0
+        self._written_until = 0.0
         error = None
         try:
             discarded = self._output.flush()
@@ -920,6 +923,7 @@ class VoiceCall:
         while True:
             if not self._playback:
                 await asyncio.sleep(0.01)
+                deadline = time.monotonic()
                 continue
             pcm, audible, response_id = self._playback[0]
             pending = self._output.write(pcm)
@@ -931,19 +935,26 @@ class VoiceCall:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)
             duration = len(pcm) / (SAMPLE_RATE * 2)
+            now = time.monotonic()
+            if counted:
+                # The output says how much it still holds, this frame included.
+                pending = min(max(pending, len(pcm)), MAX_PLAYBACK_BYTES)
+                self._written_until = now + pending / (SAMPLE_RATE * 2)
+            else:
+                self._written_until = max(self._written_until, now) + duration
             if audible:
-                # An output that queues audio says how much it still holds,
-                # this frame included: the mic gate waits for all of it.
-                held = max(pending, len(pcm)) if counted else len(pcm)
-                self._playing_until = time.monotonic() + held / (SAMPLE_RATE * 2) + SETTLE_SECONDS
-                self._activity = time.monotonic()
-            # Pace against the clock with at most one frame of credit, as video
-            # calls do with theirs: a pass that runs late catches up rather
-            # than playing slower than real time.
-            deadline = max(deadline + duration, time.monotonic() - duration)
+                # The mic gate waits until everything written has played.
+                self._playing_until = self._written_until + SETTLE_SECONDS
+                self._activity = now
+            # Pace against the clock: a pass that runs late catches up by at
+            # most one frame rather than playing slower than real time.
+            deadline = max(deadline + duration, time.monotonic())
             if counted and pending > 2 * FRAME_BYTES:
-                # Nor ahead of a device that plays slower than the clock.
-                deadline = max(deadline, time.monotonic() + (pending - 2 * FRAME_BYTES) / (SAMPLE_RATE * 2))
+                # Nor ahead of a device that plays slower than the clock: wait
+                # at most one frame extra per pass, so a flush never leaves a
+                # long wait for audio that is gone.
+                excess = (pending - 2 * FRAME_BYTES) / (SAMPLE_RATE * 2)
+                deadline = max(deadline, time.monotonic() + duration + min(duration, excess))
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))
 
     async def _watchdog(self) -> None:
