@@ -273,6 +273,27 @@ def test_a_write_pushed_out_by_newer_ones_leaves_nothing_behind(ex, tmp_path, mo
     assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == 2
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts descriptors through /proc")
+@pytest.mark.parametrize("release", ["close", "drop"])
+def test_releasing_an_executor_lets_go_of_its_writes(tmp_path, release):
+    import gc
+
+    account = Account.current()
+    gc.collect()   # earlier tests' garbage, so only this test's descriptors count
+    before = len(os.listdir("/proc/self/fd"))
+    ex = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    for n in range(2):
+        assert ex.run("file.write", {"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="})["ok"]
+    assert len(os.listdir("/proc/self/fd")) == before + 6
+    if release == "close":
+        ex.close()
+    else:
+        del ex
+        gc.collect()
+    assert len(os.listdir("/proc/self/fd")) == before
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
 def test_a_continuation_with_bad_data_can_be_sent_again(ex, tmp_path):
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]

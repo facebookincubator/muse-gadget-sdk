@@ -22,6 +22,7 @@ the device credentials. A command gets exactly the access that account has.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -394,6 +395,25 @@ class Executor:
             # sent again.
             self._forget(key)
         return result
+
+    def close(self, wait: bool = True) -> None:
+        """Let go of every write in progress: their descriptors are closed and
+        their directories removed. Without ``wait``, when another thread is
+        writing, only the descriptors are closed."""
+        if not _FILE_WRITES.acquire(blocking=wait):
+            while self._uploads:
+                self._uploads.popitem()[1].close()
+            return
+        try:
+            while self._uploads:
+                self._discard(self._uploads.popitem(last=False)[1])
+        finally:
+            _FILE_WRITES.release()
+
+    def __del__(self) -> None:
+        if getattr(self, "_uploads", None):
+            with contextlib.suppress(Exception):
+                self.close(wait=False)
 
     def _forget(self, key) -> None:
         upload = self._uploads.pop(key, None)

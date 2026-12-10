@@ -438,6 +438,25 @@ def test_a_path_naming_a_directory_is_refused_before_anything_is_made(tmp_path, 
     assert not leftovers(tmp_path) and not leftovers(tmp_path.parent)
 
 
+def test_a_published_program_can_be_run_at_once(tmp_path, service, monkeypatch):
+    # Run the instant it is published, while the write's descriptors are
+    # still held: nothing may have it open for writing (ETXTBSY).
+    target = tmp_path / "run.sh"
+    target.write_bytes(b"#!/bin/sh\necho old\n")
+    target.chmod(0o755)
+    script = b"#!/bin/sh\necho new\n"
+    publish = fileops._publish
+    ran = []
+
+    def publish_and_run(*args):
+        publish(*args)
+        ran.append(subprocess.run([str(target)], capture_output=True).stdout)
+    monkeypatch.setattr(fileops, "_publish", publish_and_run)
+    service.send(request_for(target, data_b64=b64(script[:8]), final=False, overwrite=True))
+    assert service.send(request_for(target, data_b64=b64(script[8:]), offset=8, overwrite=True))["complete"]
+    assert ran == [b"new\n"]
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

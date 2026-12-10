@@ -63,7 +63,7 @@ _NO_HARD_LINKS = frozenset(
 )
 
 # Between the service and this child only (``Executor.file_op``):
-UPLOAD = "_upload"          # a write in progress: {"parent", "dir", "file": fds, "name", "tail"}
+UPLOAD = "_upload"          # a write in progress: {"parent", "dir", "file" (read-only): fds, "name", "tail"}
 REPLACES = "_replaces"      # the same, for the write a new first chunk replaces
 KEEP_SOCKET = "_keep_socket"   # where a first chunk hands its descriptors back
 RETRY = "_retry"            # in a result: refused before anything was written
@@ -306,37 +306,76 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
     parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     try:
         directory, name = _make_directory(parent)
+        # 0600 whatever the caller's umask: later chunks open it to write.
+        mask = os.umask(0o077)
         try:
-            fd = os.open(_PARTIAL, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
-                         dir_fd=directory)
+            writer = [os.open(_PARTIAL, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                              dir_fd=directory)]
         except BaseException:
+            os.umask(mask)
             _remove_directory(parent, name, directory)
             os.close(directory)
             raise
+        os.umask(mask)
+        fd = -1
         try:
-            result = _write_data(request, parent, directory, fd, name, tail, path, 0, data, umask)
+            # Held between chunks and at publication: read-only, so nothing
+            # holds the file open for writing once it is published.
+            fd = _reader(directory, writer[0])
+            result = _write_data(request, parent, directory, fd, writer, name, tail, path, 0, data, umask)
             if not result["complete"] and keep is not None:
                 keep(os.dup(parent), os.dup(directory), os.dup(fd), name, tail)
             _drop(replaces)
             return result
         except BaseException:
-            _remove_directory(parent, name, directory, fd)
+            _remove_directory(parent, name, directory, fd if fd >= 0 else writer[0])
             raise
         finally:
-            os.close(fd)
+            _close(writer)
+            if fd >= 0:
+                os.close(fd)
             os.close(directory)
     finally:
         os.close(parent)
 
 
+def _reader(directory: int, writer: int) -> int:
+    """A read-only descriptor for the file ``writer`` writes, in the write's
+    directory."""
+    fd = os.open(_PARTIAL, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    if _identity(os.fstat(fd)) != _identity(os.fstat(writer)):
+        os.close(fd)
+        raise FileOpError(_NOT_OURS)
+    return fd
+
+
+def _writer(directory: int, fd: int) -> int:
+    """A descriptor to write the file ``fd`` reads, in the write's directory:
+    the same file, which ``fd`` keeps from being replaced by another."""
+    writer = os.open(_PARTIAL, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    if _identity(os.fstat(writer)) != _identity(os.fstat(fd)):
+        os.close(writer)
+        raise FileOpError(_NOT_OURS)
+    return writer
+
+
+def _close(writer: list) -> None:
+    """Close the writer held in ``writer`` once, if still open."""
+    fd, writer[0] = writer[0], -1
+    if fd >= 0:
+        os.close(fd)
+
+
 def _continue(request: dict, path: str, offset: int, data: bytes, upload: object, umask: int) -> dict:
     parent, directory, fd, name, tail = _held(upload)
+    writer = [-1]
     try:
         if not _still_ours(directory, fd):
             _remove_directory(parent, name, directory)   # only if empty
             raise FileOpError(_NOT_OURS)
         try:
-            return _write_data(request, parent, directory, fd, name, tail, path, offset, data, umask)
+            writer[0] = _writer(directory, fd)
+            return _write_data(request, parent, directory, fd, writer, name, tail, path, offset, data, umask)
         except NotWritten:
             raise
         except BaseException:
@@ -344,21 +383,29 @@ def _continue(request: dict, path: str, offset: int, data: bytes, upload: object
             _remove_directory(parent, name, directory, fd)
             raise
     finally:
+        _close(writer)
         for held in (fd, directory, parent):
             os.close(held)
 
 
-def _write_data(request: dict, parent: int, directory: int, fd: int, name: str, tail: str,
-                path: str, offset: int, data: bytes, umask: int) -> dict:
-    size = os.lseek(fd, 0, os.SEEK_END)
+def _write_data(request: dict, parent: int, directory: int, fd: int, writer: list, name: str,
+                tail: str, path: str, offset: int, data: bytes, umask: int) -> dict:
+    """Write ``data`` at ``offset`` through ``writer[0]``; on the last chunk,
+    check, close the writer and publish the file ``fd`` reads."""
+    size = os.fstat(fd).st_size
     if offset != size:
         raise NotWritten(f"expected offset {size}, got {offset}")
+    os.lseek(writer[0], size, os.SEEK_SET)
     view = memoryview(data)
     while view:
-        view = view[os.write(fd, view):]
+        view = view[os.write(writer[0], view):]
     written = size + len(data)
     if not request.get("final"):
         return {"path": path, "received": written, "complete": False}
+    os.fsync(writer[0])
+    # No descriptor for writing stays open once the file is published, so it
+    # can be run at once (no ETXTBSY), as when it was written in place.
+    _close(writer)
     digest = hashlib.sha256()
     os.lseek(fd, 0, os.SEEK_SET)
     for block in iter(lambda: os.read(fd, 1 << 20), b""):
