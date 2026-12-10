@@ -454,6 +454,20 @@ def test_an_nfs_removal_lets_go_of_the_file_and_retries_only_the_directory(ex, t
     assert not staging.exists()
 
 
+def _settled(ex, tmp_path, real):
+    """Let the background removals finish with a working mount, so they
+    don't reach into later tests."""
+    import time as clock
+
+    ex._file_op = real
+    deadline = clock.monotonic() + 30
+    while clock.monotonic() < deadline and (
+            ex._discards or ex._retrying.locked()
+            or [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]):
+        ex._retry_discards(force=True)
+        clock.sleep(0.05)
+
+
 def test_a_new_owner_doesn_t_wait_for_hung_removals(ex, tmp_path, monkeypatch):
     import time as clock
 
@@ -463,7 +477,7 @@ def test_a_new_owner_doesn_t_wait_for_hung_removals(ex, tmp_path, monkeypatch):
 
     def hung(op, params, pass_fds=()):
         if op == "drop":   # a hung mount
-            clock.sleep(1.0)
+            clock.sleep(0.3)
             raise OSError(errno.ETIMEDOUT, "timed out")
         return real(op, params, pass_fds)
     monkeypatch.setattr(ex, "_file_op", hung)
@@ -471,7 +485,8 @@ def test_a_new_owner_doesn_t_wait_for_hung_removals(ex, tmp_path, monkeypatch):
     ex.release()   # an owner change
     assert not ex._uploads   # nothing of the last owner's stays
     assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
-    assert clock.monotonic() - started < 1.0
+    assert clock.monotonic() - started < 1.0   # ten hung removals take 3 s
+    _settled(ex, tmp_path, real)
 
 
 class _InlineRemoval:
@@ -552,6 +567,28 @@ def test_a_release_at_the_commit_keeps_the_write_from_the_next_owner(ex, tmp_pat
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
+@pytest.mark.parametrize("length,taken", [(2000, True), (9000, False)])
+def test_a_handoff_is_taken_only_whole(tmp_path, length, taken):
+    # A file system can allow a file name longer than 1024 bytes; a cut one
+    # would publish under another name.
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    fds = [os.open(tmp_path, os.O_RDONLY) for _ in range(3)]
+    tail = "n" * length
+    try:
+        socket.send_fds(theirs, [b".musegadget-0123456789abcdef/" + tail.encode()], fds)
+        box = []
+        executor._receive(ours, box)
+        assert theirs.recv(8) == (b"ok" if taken else b"no")
+        assert [u.tail for u in box] == ([tail] if taken else [])
+        for upload in box:
+            upload.close()
+    finally:
+        for fd in fds:
+            os.close(fd)
+        ours.close()
+        theirs.close()
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 
@@ -569,6 +606,7 @@ def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     started = clock.monotonic()
     assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
     assert clock.monotonic() - started < 1.0
+    _settled(ex, tmp_path, real)
 
 
 def test_a_continuation_with_bad_data_can_be_sent_again(ex, tmp_path):

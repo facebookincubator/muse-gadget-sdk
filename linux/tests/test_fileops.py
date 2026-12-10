@@ -1121,6 +1121,26 @@ def test_an_io_error_getting_a_chunk_ready_leaves_the_write_to_resume(tmp_path, 
     assert not leftovers(tmp_path)
 
 
+def test_a_full_disk_partway_through_a_chunk_leaves_the_write_as_acknowledged(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_write = os.write
+    armed = [True]
+
+    def full_disk(fd, data):
+        if armed[0]:
+            armed[0] = False
+            real_write(fd, bytes(data[:3]))   # some of the chunk lands, then the disk is full
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_write(fd, data)
+    monkeypatch.setattr(fileops.os, "write", full_disk)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

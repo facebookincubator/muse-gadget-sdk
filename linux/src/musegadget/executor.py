@@ -150,7 +150,7 @@ def _receive(channel: socket.socket, box: list) -> None:
     arrived (it removes the write itself otherwise). Ends when the channel
     is shut down."""
     try:
-        message, fds, flags, _ = socket.recv_fds(channel, 1024, 3)
+        message, fds, flags, _ = socket.recv_fds(channel, _HANDOFF_BYTES, 3)
     except OSError:
         return
     upload = _handoff(message, fds, flags)
@@ -164,10 +164,16 @@ def _receive(channel: socket.socket, box: list) -> None:
         box.append(upload)
 
 
+# Room for the staging name, "/" and any file name a file system allows.
+_HANDOFF_BYTES = 8192
+
+
 def _handoff(message: bytes, fds: list, flags: int):
-    """The write a first chunk handed back, if all of it arrived."""
+    """The write a first chunk handed back, if all of it arrived (its
+    descriptors and its whole message: a cut file name would publish
+    elsewhere)."""
     name, slash, tail = message.partition(b"/")
-    if len(fds) == 3 and slash and not flags & socket.MSG_CTRUNC:
+    if len(fds) == 3 and slash and not flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC):
         try:
             return _Upload(fds[0], fds[1], fds[2], name.decode("ascii"), os.fsdecode(tail))
         except UnicodeDecodeError:
@@ -625,6 +631,7 @@ class Executor:
     def _discard_all(self, uploads: list) -> None:
         for upload in uploads:
             self._discard(upload)
+        self._retry_discards(force=True)   # an owner change retries earlier removals too
 
     def _retry_discards(self, force: bool = False) -> None:
         """Try again to remove the directories of writes let go of earlier:

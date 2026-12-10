@@ -725,8 +725,17 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
     ``writer[0]``; on the last chunk, check, close the writer and publish the
     file ``fd`` reads."""
     view = memoryview(data)
-    while view:
-        view = view[os.write(writer[0], view):]
+    try:
+        while view:
+            view = view[os.write(writer[0], view):]
+    except OSError as exc:
+        # A full disk, say: back to where the chunk started, so the write
+        # stays exactly as acknowledged for the same chunk to be sent again.
+        try:
+            os.ftruncate(writer[0], size)
+        except OSError:
+            raise exc from None
+        raise NotWritten(f"couldn't write the chunk ({type(exc).__name__}); send it again") from None
     written = size + len(data)
     if not request.get("final"):
         return {"path": path, "received": written, "complete": False}
