@@ -316,6 +316,15 @@ jobs:
           - board: muse-aipi-voice-note-toggle
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-aipi;devices/sdkconfig.muse-voice-note-toggle"
+          - board: muse-seeed-xiao-amoled-175
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-175"
+          - board: muse-seeed-xiao-amoled-205
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-205"
+          - board: muse-seeed-xiao-amoled-216
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-216"
           - board: muse-aipi
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-aipi"
