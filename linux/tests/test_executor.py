@@ -428,6 +428,51 @@ def test_a_removal_that_reports_failure_is_tried_again(ex, tmp_path, monkeypatch
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
+def test_an_nfs_removal_lets_go_of_the_file_and_retries_only_the_directory(ex, tmp_path, monkeypatch):
+    # NFSv3 keeps a removed file that a descriptor still holds in its
+    # directory as .nfs…, so the directory can't go while the service holds
+    # the file; the client removes .nfs… once the last descriptor closes.
+    assert ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
+    [upload] = ex._uploads.values()
+    [staging] = [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+    real = ex._file_op
+    held = upload.file
+
+    def nfs(op, params, pass_fds=()):
+        if op == "drop" and held in pass_fds:
+            (staging / "partial").rename(staging / ".nfs0001")
+            return {"ok": False, "error": "couldn't remove the write's directory", "file_removed": True}
+        if op == "drop":
+            for leftover in staging.glob(".nfs*"):
+                leftover.unlink()
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", nfs)
+    ex.close()
+    assert upload.file == -1   # the service let go of the file
+    ex.close()   # the retry removes only the directory
+    assert not staging.exists()
+
+
+def test_a_new_owner_doesn_t_wait_for_hung_removals(ex, tmp_path, monkeypatch):
+    import time as clock
+
+    for i in range(10):
+        assert ex.run("file.write", {"path": str(tmp_path / f"old{i}"), "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def hung(op, params, pass_fds=()):
+        if op == "drop":   # a hung mount
+            clock.sleep(1.0)
+            raise OSError(errno.ETIMEDOUT, "timed out")
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", hung)
+    started = clock.monotonic()
+    ex.release()   # an owner change
+    assert not ex._uploads   # nothing of the last owner's stays
+    assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
+    assert clock.monotonic() - started < 1.0
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 

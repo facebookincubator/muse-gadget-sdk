@@ -108,14 +108,22 @@ class _Upload:
     tail: str
 
     def fds(self) -> tuple:
-        return self.parent, self.directory, self.file
+        return (self.parent, self.directory) + ((self.file,) if self.file >= 0 else ())
 
     def message(self) -> dict:
-        return {"parent": self.parent, "dir": self.directory, "file": self.file,
+        return {"parent": self.parent, "dir": self.directory, "file": self.file if self.file >= 0 else None,
                 "name": self.name, "tail": self.tail}
 
+    def release_file(self) -> None:
+        """Let go of the file once it is removed: an NFS client keeps a
+        removed file (.nfs…) in the directory while a descriptor holds it."""
+        if self.file >= 0:
+            os.close(self.file)
+            self.file = -1
+
     def close(self) -> None:
-        for fd in (self.file, self.directory, self.parent):
+        self.release_file()
+        for fd in (self.directory, self.parent):
             os.close(fd)
 
 
@@ -243,6 +251,7 @@ class Executor:
         # Writes let go of whose directories couldn't be removed yet (the
         # drop child couldn't start): tried again at the next cleanup.
         self._discards: list = []
+        self._discards_lock = threading.Lock()
         self._retried = 0.0
         self._retrying = threading.Lock()
 
@@ -524,6 +533,8 @@ class Executor:
             return False
         if not (isinstance(result, dict) and result.get("ok")):
             log.warning("couldn't remove an unfinished write's directory; trying again later")
+            if isinstance(result, dict) and result.get("file_removed"):
+                upload.release_file()   # only the directory is left to remove
             self._keep_for_retry(upload)
             return False
         upload.close()
@@ -532,10 +543,28 @@ class Executor:
     def _keep_for_retry(self, upload: _Upload) -> None:
         """Keep a write whose directory couldn't be removed, to try again; at
         most as many as uploads, so they don't use up the descriptors."""
-        self._discards.append(upload)
-        while len(self._discards) > _upload_cap():
-            self._discards.pop(0).close()
-            log.warning("gave up removing an unfinished write's directory")
+        with self._discards_lock:
+            self._discards.append(upload)
+            while len(self._discards) > _upload_cap():
+                self._discards.pop(0).close()
+                log.warning("gave up removing an unfinished write's directory")
+
+    def release(self) -> None:
+        """Let go of every write in progress at once (an owner change): they
+        leave this executor now, and their directories are removed in the
+        background, so nothing waits on the disk."""
+        old, self._uploads = self._uploads, OrderedDict()
+        if not old:
+            return
+        try:
+            threading.Thread(target=self._discard_all, args=(list(old.values()),), daemon=True).start()
+        except RuntimeError:   # no thread to be had: tried again later
+            for upload in old.values():
+                self._keep_for_retry(upload)
+
+    def _discard_all(self, uploads: list) -> None:
+        for upload in uploads:
+            self._discard(upload)
 
     def _retry_discards(self, force: bool = False) -> None:
         """Try again to remove the directories of writes let go of earlier:
@@ -547,7 +576,8 @@ class Executor:
             if not force and time.monotonic() - self._retried < _RETRY_S:
                 return
             self._retried = time.monotonic()
-            pending, self._discards = self._discards, []
+            with self._discards_lock:
+                pending, self._discards = self._discards, []
             for upload in pending:
                 self._discard(upload)
         finally:

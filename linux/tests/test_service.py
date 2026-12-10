@@ -22,6 +22,7 @@ import os
 import re
 import stat
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 from musegadget import commands, config, device_guide, muse_api, service as service_module
+from musegadget import executor as executor_module
 from musegadget.executor import Account, Executor
 from musegadget.identity import Identity
 from musegadget.link_client import (
@@ -913,7 +915,11 @@ def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, 
     if then == "reconnect":
         assert held   # the same owner: the write goes on
     else:
-        assert not held and not executor._uploads
+        assert not executor._uploads   # at once
+        deadline = time.monotonic() + 10   # its directory goes in the background
+        while [p for p in files.iterdir() if p.name.startswith(".musegadget-")] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts descriptors through /proc")
@@ -929,16 +935,25 @@ def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypa
     executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
     assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    real_close = executor.close
+    real_close, real_release = executor.close, executor.release
 
-    def close_out_of_descriptors(*args, **kwargs):
+    class Inline:   # the background removal, run in place to bound the low limit
+        def __init__(self, target, args=(), daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+
+    def release_out_of_descriptors():
         # No descriptor left for the cleanup's child, only during the cleanup.
         resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")), hard))
         try:
-            return real_close(*args, **kwargs)
+            return real_release()
         finally:
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-    monkeypatch.setattr(executor, "close", close_out_of_descriptors)
+    monkeypatch.setattr(executor_module, "threading",
+                        SimpleNamespace(Thread=Inline, Lock=threading.Lock))
+    monkeypatch.setattr(executor, "release", release_out_of_descriptors)
     sessions = []
 
     async def scenario():

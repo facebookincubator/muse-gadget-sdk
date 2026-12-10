@@ -846,10 +846,10 @@ def test_dropping_a_write_tells_a_failed_removal_from_one_already_gone(tmp_path,
     rmdir = os.rmdir
     monkeypatch.setattr(fileops.os, "rmdir", lambda *a, **k: (_ for _ in ()).throw(
         PermissionError(errno.EACCES, "read-only")))
-    assert fileops._drop(upload) is False
+    assert fileops._drop(upload) == (True, False)   # the file went, the directory didn't
     monkeypatch.setattr(fileops.os, "rmdir", rmdir)
-    assert fileops._drop(upload) is True and not leftovers(tmp_path)
-    assert fileops._drop(upload) is True   # already gone
+    assert fileops._drop(upload) == (True, True) and not leftovers(tmp_path)
+    assert fileops._drop(upload) == (True, True)   # already gone
 
 
 def test_a_zero_byte_write_on_a_full_disk_still_lands(tmp_path, service, monkeypatch):
@@ -984,6 +984,58 @@ def test_a_shared_target_on_a_mount_with_fixed_modes_still_writes(tmp_path, serv
     monkeypatch.setattr(fileops.os, "mkdir", fixed_mkdir)
     assert service.send(request_for(shared / "new"))["complete"]
     assert (shared / "new").read_bytes() == b"contents"
+
+
+def test_a_shared_target_on_vfat_with_masks_still_writes(tmp_path, service, monkeypatch):
+    # vfat with fmask=0177,dmask=0000: a file's 0600 and 0400 take (through
+    # the DOS read-only flag), directories stay 0777 whatever chmod asks.
+    shared = tmp_path / "usb"
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.setattr(fileops, "_fs_type", lambda fd: 0x4D44, raising=False)
+    mkdir, real_chmod, real_fchmod = os.mkdir, os.chmod, os.fchmod
+
+    def fat_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        real_chmod(path, 0o777, dir_fd=dir_fd)
+
+    def fat_fchmod(fd, mode):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            real_fchmod(fd, mode)
+    monkeypatch.setattr(fileops.os, "mkdir", fat_mkdir)
+    monkeypatch.setattr(fileops.os, "fchmod", fat_fchmod)
+    assert service.send(request_for(shared / "new"))["complete"]
+    assert (shared / "new").read_bytes() == b"contents"
+
+
+def test_the_file_system_type_is_read(tmp_path):
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        kind = fileops._fs_type(fd)
+    finally:
+        os.close(fd)
+    if sys.platform.startswith("linux"):
+        assert isinstance(kind, int) and kind not in fileops._FIXED_MODES
+    else:
+        assert kind is None
+
+
+def test_a_read_only_remount_between_chunks_leaves_the_write_to_resume(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_open = os.open
+
+    def read_only(path, flags, *args, **kwargs):
+        if path == "partial" and flags & os.O_WRONLY:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+        return real_open(path, flags, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "open", read_only)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    monkeypatch.setattr(fileops.os, "open", real_open)   # writable again
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

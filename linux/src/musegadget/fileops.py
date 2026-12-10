@@ -158,6 +158,33 @@ def _ours(info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
 
 
+# File systems whose modes are fixed at mount time (fmask, dmask, file_mode,
+# dir_mode): chmod on a directory there changes nothing, even where a file's
+# owner-write bit maps to a DOS read-only flag (vfat).
+_FIXED_MODES = frozenset({0x4D44,        # vfat, msdos
+                          0x2011BAB0,    # exfat
+                          0xFF534D42,    # cifs
+                          0xFE534D42,    # smb2
+                          0x517B})       # smb
+
+
+def _fs_type(fd: int) -> int | None:
+    """The file system type (statfs f_type) of ``fd``, or None off Linux or
+    when it can't be read."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        buf = ctypes.create_string_buffer(512)   # larger than any struct statfs
+        call = getattr(libc, "fstatfs64", None) or libc.fstatfs
+        if call(fd, buf) != 0:
+            return None
+        return ctypes.c_long.from_buffer(buf).value & 0xFFFFFFFF   # f_type comes first
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 def _probe(parent: int) -> tuple:
     """What a file made in ``parent`` gets here, read from a throwaway file
     made there, then removed: (its group, given by a setgid directory, a
@@ -182,7 +209,7 @@ def _probe(parent: int) -> tuple:
                 os.unlink(name, dir_fd=parent)
     finally:
         os.close(fd)
-    return info.st_gid, ignored
+    return info.st_gid, ignored or _fs_type(parent) in _FIXED_MODES
 
 
 # A staging directory refused where files can still be made (some FUSE, NFS
@@ -380,13 +407,19 @@ def _reopen(handle: int) -> int:
     return directory
 
 
-def _remove_directory(parent: int, name: str, directory: int, fd: int | None = None) -> bool:
+def _remove_directory(parent: int, name: str, directory: int, fd: int | None = None,
+                      ours: bool = False) -> bool:
     """Remove a write's directory: its file, if it is the write's own (``fd``),
     then the directory, if the name in ``parent`` still holds it and it is
     empty (a file made in the target directory itself has no directory).
-    False when a removal failed (not when the entry was already gone or is
-    no longer the write's)."""
-    removed = True
+    False when a removal failed (not when the entry was already gone or,
+    unless ``ours``, isn't empty because it isn't the write's)."""
+    return all(_remove_parts(parent, name, directory, fd, ours or fd is not None))
+
+
+def _remove_parts(parent: int, name: str, directory: int, fd: int | None, ours: bool) -> tuple:
+    """(file removed, directory removed) for _remove_directory."""
+    file_removed = True
     partial = _partial(name)
     if fd is not None:
         try:
@@ -395,27 +428,32 @@ def _remove_directory(parent: int, name: str, directory: int, fd: int | None = N
         except FileNotFoundError:
             pass
         except OSError:
-            removed = False
+            file_removed = False
     if _flat(name):
-        return removed
+        return file_removed, True
+    directory_removed = True
     try:
         if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(os.fstat(directory)):
             os.rmdir(name, dir_fd=parent)
     except FileNotFoundError:
         pass
     except OSError as exc:
-        # Not empty when it isn't the write's own (left alone on purpose).
-        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST) or fd is not None:
-            removed = False
-    return removed
+        # Not empty when it isn't the write's own (left alone on purpose); for
+        # the write's own, an NFS client can hold its removed file there
+        # (.nfs…) until the last descriptor to it closes.
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST) or ours:
+            directory_removed = False
+    return file_removed, directory_removed
 
 
-def _held(upload: object) -> tuple:
+def _held(upload: object, file_optional: bool = False) -> tuple:
     """A later chunk's write, held open by the service between chunks:
-    (target directory, write directory, file, name, target name)."""
+    (target directory, write directory, file, name, target name). With
+    ``file_optional``, a write whose file is already removed has file None."""
     if not isinstance(upload, dict):
         raise FileOpError(_NO_WRITE)
-    fds = [upload.get(key) for key in ("parent", "dir", "file")]
+    keys = ("parent", "dir") if file_optional and upload.get("file") is None else ("parent", "dir", "file")
+    fds = [upload.get(key) for key in keys]
     name, tail = upload.get("name"), upload.get("tail")
     if (not all(isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0 for fd in fds)
             or not isinstance(name, str) or not (_DIRECTORY_NAME.fullmatch(name) or _flat(name))
@@ -429,7 +467,7 @@ def _held(upload: object) -> tuple:
         for fd in held:
             os.close(fd)
         raise FileOpError(_NO_WRITE) from None
-    return held[0], held[1], held[2], name, tail
+    return held[0], held[1], held[2] if len(held) == 3 else None, name, tail
 
 
 def _still_ours(directory: int, fd: int, name: str) -> bool:
@@ -445,18 +483,20 @@ def _still_ours(directory: int, fd: int, name: str) -> bool:
             and _ours(partial) and _identity(named) == _identity(partial))
 
 
-def _drop(upload: object) -> bool:
-    """Remove the directory of a write the service lets go of; False when a
-    removal failed."""
+def _drop(upload: object) -> tuple:
+    """Remove the directory of a write the service lets go of: (file removed,
+    directory removed). A write whose file is already gone (``file`` None)
+    has only its directory left to remove."""
     try:
-        parent, directory, fd, name, _tail = _held(upload)
+        parent, directory, fd, name, _tail = _held(upload, file_optional=True)
     except FileOpError:
-        return True
+        return True, True
     try:
-        return _remove_directory(parent, name, directory, fd)
+        return _remove_parts(parent, name, directory, fd, True)
     finally:
         for held in (fd, directory, parent):
-            os.close(held)
+            if held is not None:
+                os.close(held)
 
 
 def _publish_without_link(parent: int, directory: int, tail: str, partial: str) -> None:
@@ -673,6 +713,12 @@ def _continue(request: dict, path: str, offset: int, data: bytes, upload: object
             raise FileOpError(_NOT_OURS)
         try:
             writer[0] = _writer(directory, fd, _partial(name))
+        except OSError as exc:
+            # Nothing written (a read-only remount, say): the write stays for
+            # the same chunk to be sent again.
+            raise NotWritten(f"couldn't open the write's file ({type(exc).__name__}); send the chunk "
+                             "again") from None
+        try:
             return _write_data(request, parent, directory, fd, writer, name, tail, path, offset, data, umask)
         except NotWritten:
             raise
@@ -760,8 +806,10 @@ def main() -> int:
         if request["op"] == "write":
             result = {"ok": True, "payload": write(request, upload=upload, keep=keep)}
         elif request["op"] == "drop":   # the service lets go of a write
-            result = ({"ok": True, "payload": {}} if _drop(upload)
-                      else {"ok": False, "error": "couldn't remove the write's directory"})
+            file_removed, directory_removed = _drop(upload)
+            result = ({"ok": True, "payload": {}} if file_removed and directory_removed
+                      else {"ok": False, "error": "couldn't remove the write's directory",
+                            "file_removed": file_removed})
         else:
             result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
     except NotWritten as exc:
