@@ -36,7 +36,8 @@
  * hand lv_draw_buf_init() more than the header can hold and reshape it after:
  * a snapshot into a buffer past 64 KB, and partial display buffers with room
  * for 65536 rows or more or a stride the header can't take (LVGL draws their
- * areas with an automatic one). A display refused new buffers keeps its own.
+ * areas with an automatic one), and a rotated display's buffers laid out for
+ * it. A display refused new buffers keeps its own.
  * Then the way the UI meets it: an object much larger than the screen inside a
  * scaled-down parent gets a transform layer as large as itself. Unpatched,
  * clearing that layer writes far past its buffer (AddressSanitizer stops it,
@@ -437,6 +438,66 @@ static void narrow_replacement(lv_display_t *main_disp)
     narrow_done(narrow, main_disp);
 }
 
+/* An 8x4 RGB565 display turned a quarter: LVGL draws it 4 wide and 8 high, whatever order the
+ * buffers and the rotation come in. colour_flush() counts the pixels it's handed and those that
+ * aren't s_px_want. */
+static unsigned s_px_flushed, s_px_wrong;
+static uint16_t s_px_want;
+
+static void colour_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
+{
+    int32_t w = lv_area_get_width(area);
+    int32_t h = lv_area_get_height(area);
+    uint32_t stride = lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_RGB565);
+    for (int32_t y = 0; y < h; y++) {
+        for (int32_t x = 0; x < w; x++) {
+            uint16_t c;
+            memcpy(&c, px + (size_t)y * stride + (size_t)x * 2, 2);
+            s_px_wrong += c != s_px_want;
+            s_px_flushed++;
+        }
+    }
+    lv_display_flush_ready(disp);
+}
+
+static int rotated_draws(lv_display_t *disp, uint32_t rgb)
+{
+    lv_obj_t *scr = lv_display_get_screen_active(disp);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(rgb), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    s_px_want = lv_color_to_u16(lv_color_hex(rgb));
+    s_px_flushed = s_px_wrong = 0;
+    lv_obj_invalidate(scr);
+    lv_refr_now(disp);
+    return s_px_flushed >= 8 * 4 && s_px_wrong == 0;
+}
+
+/* A rotated display's own buffers, laid out for it as LVGL draws it: a full-screen one with rows
+ * of the display's height, and a partial one of one such row. Both draw, as before. */
+static void rotated(lv_display_t *main_disp)
+{
+    static uint8_t full[4 * 2 * 8] __attribute__((aligned(64)));
+    static uint8_t row[4 * 2] __attribute__((aligned(64)));
+    struct {
+        void *buf;
+        uint32_t size;
+        lv_display_render_mode_t mode;
+        const char *what;
+    } cases[] = {
+        {full, sizeof full, LV_DISPLAY_RENDER_MODE_FULL, "a rotated display's full-screen buffer with its rows draws"},
+        {row, sizeof row, LV_DISPLAY_RENDER_MODE_PARTIAL, "a rotated display's one-row partial buffer draws"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        lv_display_t *d = lv_display_create(8, 4);
+        lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+        lv_display_set_flush_cb(d, colour_flush);
+        lv_display_set_buffers_with_stride(d, cases[i].buf, NULL, cases[i].size, 4 * 2, cases[i].mode);
+        lv_display_set_rotation(d, LV_DISPLAY_ROTATION_90);
+        check(rotated_draws(d, 0xff00ff), cases[i].what);
+        narrow_done(d, main_disp);
+    }
+}
+
 static void layer(lv_display_t *disp)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -483,10 +544,12 @@ static void layer(lv_display_t *disp)
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
+    unsigned ran = 0;
 #define RUN(name, call)                         \
     do {                                        \
         if (!only || !strcmp(only, #name)) {    \
             call;                               \
+            ran++;                              \
         }                                       \
     } while (0)
 
@@ -503,9 +566,14 @@ int main(int argc, char **argv)
     RUN(narrow_display, narrow_display(disp));
     RUN(narrow_strides, narrow_strides(disp));
     RUN(narrow_replacement, narrow_replacement(disp));
+    RUN(rotated, rotated(disp));
     RUN(layer, layer(disp));
     RUN(short_image, short_image(disp));
 
+    if (!ran) {
+        fprintf(stderr, "no check named %s\n", only);
+        return 2;
+    }
     if (s_failed) {
         fprintf(stderr, "%u draw buffer checks failed\n", s_failed);
         return 1;

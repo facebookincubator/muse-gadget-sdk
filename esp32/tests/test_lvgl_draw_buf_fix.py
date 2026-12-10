@@ -104,7 +104,8 @@ class LvglDrawBufFix(unittest.TestCase):
         out = self.tmp / name / "out"
         r = subprocess.run([self.cmake, f"-DFIX={FIX}", f"-DLVGL={lvgl}", f"-DOUT={out}", "-P",
                             str(self.tmp / "build.cmake")], capture_output=True, text=True)
-        fixed = {f.name: f.read_text() for f in out.glob("*.c")} if out.exists() else {}
+        fixed = {f.name: f.read_text() for f in out.rglob("*.c")} if out.exists() else {}
+        self.out = out
         # CMake wraps long messages: compare them with their whitespace folded.
         return r.returncode, " ".join((r.stdout + r.stderr).split()), fixed
 
@@ -117,9 +118,11 @@ class LvglDrawBufFix(unittest.TestCase):
         rc, log, fixed = self.build("v960", (9, 6, 0))
         self.assertEqual(rc, 0, log)
         self.assertEqual(sorted(fixed), sorted(FILES))
-        for name in FILES:
+        for name, (rel, _, _, _) in FILES.items():
             with self.subTest(name):
                 self.assertEqual(hashlib.sha256(fixed[name].encode()).hexdigest(), self.pinned[name])
+                # At the original's path, so its relative includes stay among the copies.
+                self.assertTrue((self.out / rel).is_file())
 
     def test_another_lvgl_version_stops_the_build(self) -> None:
         for version in [(9, 6, 1), (9, 7, 0), (10, 0, 0), (9, 5, 0)]:

@@ -3352,8 +3352,8 @@ For app authoring and the guide to send Muse, see
   which passed a buffer's size as a stride) and partial display buffers
   (`src/display/lv_display.c`: described with the automatic stride LVGL draws
   their areas with and a height the header holds, so any size or stride works
-  as before), and a display keeps its buffers when it's handed ones it can't
-  take. `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha plane it
+  as before, as does a buffer laid out for the display turned a quarter), and
+  a display keeps its buffers when it's handed ones it can't take. `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha plane it
   would leave behind.
   Configure stops unless LVGL is 9.6.0, each edit matches once and the result
   has the pinned sha256. **On an LVGL version bump**, check whether the
@@ -3363,10 +3363,12 @@ For app authoring and the guide to send Muse, see
 - Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
   stops a build with LVGL's sources at the top of, or one directory below, a
-  component of any other name, alone or beside it, and one whose `lvgl__lvgl`
-  holds them a directory down rather than at its top
-  (`tests/test_lvgl_component.py`). LVGL deeper in a component, or prebuilt,
-  isn't seen.
+  component of any other name, alone or beside it (a tree at a registered
+  component's top is that component's alone), one whose `lvgl__lvgl` holds
+  them a directory down rather than at its top, and, once every target
+  exists, one where another component's target compiles an `lv_init.c` or any
+  file of `lvgl__lvgl`'s tree (`tests/test_lvgl_component.py`). A prebuilt
+  LVGL isn't seen.
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass

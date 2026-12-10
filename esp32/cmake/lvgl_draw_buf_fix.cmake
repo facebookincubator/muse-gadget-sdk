@@ -69,7 +69,7 @@ set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "93d0ff7af3397258e5648d7c3fc71bcc63ccb5b6a2723
 # sha256 of the fixed lv_snapshot.c and lv_display.c: 9.6.0's with the edits in
 # muse_lvgl_snapshot_fix_text() and muse_lvgl_display_fix_text().
 set(MUSE_LVGL_SNAPSHOT_FIX_SHA256 "9db14154922af1533e8870e395da396feba8a24494704b08d0c9c769f1a436d1")
-set(MUSE_LVGL_DISPLAY_FIX_SHA256 "737255549a10304057bb6336f96553a197d78e64daa8e426fc0369433c79c6eb")
+set(MUSE_LVGL_DISPLAY_FIX_SHA256 "652985ed3ed4e2cc1befd1a2ea5ea7084126effbdde97189cc7f8e3e6f0eb58b")
 # The files fixed copies are compiled for, from the root of LVGL's tree.
 set(MUSE_LVGL_DRAW_BUF_FIX_SOURCES src/draw/lv_draw_buf.c src/draw/snapshot/lv_snapshot.c src/display/lv_display.c)
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
@@ -313,24 +313,50 @@ endfunction()
 
 # Rewrites lv_display.c's text (code) into out_var: a partial buffer is
 # described with the stride LVGL draws its areas with (an automatic one, from
-# its size, whatever the caller's) and a height the header holds (the display's
-# past 65535 rows), and the display takes new buffers only once
-# lv_draw_buf_init() accepts them, keeping the ones it has otherwise.
+# its size, whatever the caller's: rows of the display's width, or of its
+# height when only those fit, as a quarter-turn rotation draws) and a height
+# the header holds (the display's past 65535 rows); a full-screen buffer laid
+# out for the display rotated a quarter turn is described that way; and the
+# display takes new buffers only once lv_draw_buf_init() accepts them, keeping
+# the ones it has otherwise.
 function(muse_lvgl_display_fix_text code out_var)
     muse_lvgl_draw_buf_fix_once("${code}" [=[
         h = buf_size / stride;
         LV_CHECK_ARG_MSG(h, return, "the buffer is too small");
     }
+    else {
+        LV_CHECK_ARG_FORMAT_MSG(stride * h <= buf_size, return, "%s mode requires screen sized buffer(s)",
+                                render_mode == LV_DISPLAY_RENDER_MODE_FULL ? "FULL" : "DIRECT");
+    }
 ]=] [=[
         h = buf_size / stride;
         LV_CHECK_ARG_MSG(h, return, "the buffer is too small");
-        /*Each area is drawn after reshaping the buffer to it with an automatic stride (refr_area()),
-         *so describe it with that one, and a height the header holds: past it, the display's own*/
+        /*Each area is drawn after reshaping the buffer to it with an automatic stride (refr_area()), so
+         *describe it with that one: rows of the display's width or, rotated a quarter turn, of its
+         *height (the widest area either way), as many as the header holds*/
         stride = lv_draw_buf_width_to_stride(w, cf);
-        LV_CHECK_ARG_FORMAT_MSG(stride != 0, return, "stride is 0, check your color format %d", cf);
+        if(stride > buf_size) {
+            w = (uint32_t)lv_display_get_original_vertical_resolution(disp);
+            stride = lv_draw_buf_width_to_stride(w, cf);
+        }
+        if(stride == 0 || stride > buf_size) {
+            LV_LOG_WARN("The buffer is smaller than a row");
+            return;
+        }
         h = buf_size / stride;
         if(h > 0xFFFF) h = LV_MIN((uint32_t)lv_display_get_original_vertical_resolution(disp), 0xFFFFu);
-        LV_CHECK_ARG_MSG(h, return, "the buffer is smaller than a row");
+    }
+    else {
+        LV_CHECK_ARG_FORMAT_MSG(stride * h <= buf_size, return, "%s mode requires screen sized buffer(s)",
+                                render_mode == LV_DISPLAY_RENDER_MODE_FULL ? "FULL" : "DIRECT");
+        /*A framebuffer laid out for the display rotated a quarter turn has rows of its height, and LVGL
+         *draws it so (refr_area()): describe it that way*/
+        if(stride < lv_draw_buf_width_to_stride(w, cf) && stride >= lv_draw_buf_width_to_stride(h, cf) &&
+           (uint64_t)stride * w <= buf_size) {
+            uint32_t rows = w;
+            w = h;
+            h = rows;
+        }
     }
 ]=] "edit 1 of lv_display.c" code)
     muse_lvgl_draw_buf_fix_once("${code}" [=[
@@ -359,6 +385,8 @@ endfunction()
 
 # Writes `code` to `out` unless it already holds it (so the copy isn't rebuilt).
 function(muse_lvgl_draw_buf_fix_write out code)
+    get_filename_component(parent "${out}" DIRECTORY)
+    file(MAKE_DIRECTORY "${parent}")
     set(previous "")
     if(EXISTS "${out}")
         file(READ "${out}" previous)
@@ -419,8 +447,10 @@ function(muse_lvgl_draw_buf_fix_file lvgl_dir dir out_var)
                 "${fixed_sha}. Re-check ${rel} and cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, "
                 "Configuration gotchas).")
         endif()
-        muse_lvgl_draw_buf_fix_write("${dir}/${name}.c" "${code}")
-        list(APPEND fixed "${dir}/${name}.c")
+        # At the original's path under `dir`, so the copy's relative includes,
+        # tried first beside it, stay in `dir` and fall back to LVGL's tree.
+        muse_lvgl_draw_buf_fix_write("${dir}/${rel}" "${code}")
+        list(APPEND fixed "${dir}/${rel}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
     endforeach()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MUSE_LVGL_DRAW_BUF_FIX_FILE}")
@@ -436,9 +466,14 @@ function(muse_lvgl_draw_buf_fix_target target fixed lvgl_dir)
         get_filename_component(name "${copy}" NAME)
         set(rel "")
         foreach(candidate IN LISTS MUSE_LVGL_DRAW_BUF_FIX_SOURCES)
-            get_filename_component(candidate_name "${candidate}" NAME)
-            if(candidate_name STREQUAL name)
-                set(rel "${candidate}")
+            string(LENGTH "${candidate}" size)
+            string(LENGTH "${copy}" whole)
+            if(whole GREATER size)
+                math(EXPR at "${whole} - ${size}")
+                string(SUBSTRING "${copy}" ${at} -1 tail)
+                if(tail STREQUAL candidate)
+                    set(rel "${candidate}")
+                endif()
             endif()
         endforeach()
         string(REPLACE "." "\\." pattern "${rel}")
