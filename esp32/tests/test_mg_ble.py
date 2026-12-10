@@ -150,7 +150,7 @@ class NusRingAcrossALink(unittest.TestCase):
     """mg_ble.c's NUS log ring, compiled from the glue itself (nus_ring_reset and nus_drain, the stack faked): a new
     link that empties the ring while a drain is between its copy and its debit (the host task's connect, during the
     drain's notify) moves the ring's generation on, so the drain debits nothing: the count never underflows, and the
-    last link's retained bytes never go to the new, unproven central (#525 council). The new link's own reply, queued
+    last link's retained bytes never go to the new, unproven central. The new link's own reply, queued
     after the reset, goes out whole, and nothing else."""
 
     def test_a_connect_during_a_drain(self) -> None:

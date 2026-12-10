@@ -2298,7 +2298,8 @@ toolchain as an image for an x86-64 Linux host that has no Zephyr setup:
 
 ```sh
 docker build -t mgzephyr86 tests/docker
-tar -C /path/to/muse-gadget-sdk -cf - zephyr protocols xplat | \
+tar -C /path/to/muse-gadget-sdk -cf - zephyr protocols xplat esp32/main \
+  esp32/tests/vectors/link_pairing_v5.json | \
   docker run -i --rm -v "$HOME/zephyrproject:/zp" \
   -e ZEPHYR_BASE=/zp/zephyr -e BSIM_OUT_PATH=/zp/tools/bsim \
   -e BSIM_COMPONENTS_PATH=/zp/tools/bsim/components -w /zp mgzephyr86 \
