@@ -30,7 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also w
 from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRMWARE = (ROOT / "main", ROOT / "components", ROOT / "components_mosaico")
+FIRMWARE = (ROOT / "main", ROOT / "components", ROOT / "components_mosaico",
+            ROOT.parent / "xplat/mg_ble_core", ROOT.parent / "xplat/muse_vstream")   # the BLE core the firmware builds
 
 # Where muse_restart() itself may run: a task sized for it, or the fallback
 # when no restart task can start.
@@ -341,7 +342,7 @@ class RestartStack(unittest.TestCase):
         found = set()
         for top in FIRMWARE:
             for path in sorted(top.rglob("*.c")) + sorted(top.rglob("*.cpp")):
-                rel = path.relative_to(ROOT).as_posix()
+                rel = Path(os.path.relpath(path, ROOT)).as_posix()
                 if "/tests/" in rel or "managed_components" in rel:
                     continue
                 code = code_only(path.read_text(errors="replace"))
@@ -358,7 +359,7 @@ class RestartStack(unittest.TestCase):
         found = set()
         for top in FIRMWARE:
             for path in sorted(top.rglob("*.c")) + sorted(top.rglob("*.cpp")):
-                rel = path.relative_to(ROOT).as_posix()
+                rel = Path(os.path.relpath(path, ROOT)).as_posix()
                 if "/tests/" in rel or "managed_components" in rel:
                     continue
                 code = code_only(path.read_text(errors="replace"))
