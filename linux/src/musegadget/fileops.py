@@ -179,7 +179,7 @@ def _probe_group(parent: int) -> int:
 # or quota setups): the file is then made in the target, as main made it.
 _NO_DIRECTORIES = frozenset({errno.EACCES, errno.EPERM, errno.ENOTSUP,
                              getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.EDQUOT, errno.EMLINK,
-                             errno.ENOSPC})
+                             errno.ENOSPC, errno.ENOSYS})
 
 
 def _make_directory(parent: int, group: int) -> tuple:
@@ -500,10 +500,29 @@ def _publish_without_link(parent: int, directory: int, tail: str, partial: str) 
         raise
 
 
+# Errors from the one rename or link that publishes a write which leave
+# nothing changed and may pass (a full disk or quota, an I/O error, a
+# read-only remount): the write is rolled back for the chunk to be sent again.
+_TRANSIENT = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS})
+
+
+class _Unpublished(Exception):
+    """The publishing rename or link failed with a _TRANSIENT error."""
+
+    def __init__(self, cause: OSError):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 def _publish(request: dict, parent: int, directory: int, tail: str, partial: str) -> None:
     """Put the partial at ``tail``, from the write's own directory."""
     if request.get("overwrite", True):
-        os.replace(partial, tail, src_dir_fd=directory, dst_dir_fd=parent)
+        try:
+            os.replace(partial, tail, src_dir_fd=directory, dst_dir_fd=parent)
+        except OSError as exc:
+            if exc.errno in _TRANSIENT:
+                raise _Unpublished(exc) from None
+            raise
         return
     # link() atomically refuses an existing entry (including a dangling
     # symlink); an exists()/rename() pair would let another writer's file be
@@ -514,9 +533,11 @@ def _publish(request: dict, parent: int, directory: int, tail: str, partial: str
         try:
             os.link(partial, tail, src_dir_fd=directory, dst_dir_fd=parent, follow_symlinks=False)
         except OSError as exc:
+            if exc.errno in _TRANSIENT:
+                raise _Unpublished(exc) from None
             if exc.errno not in _NO_HARD_LINKS:
                 raise
-            _publish_without_link(parent, directory, tail, partial)
+            _publish_without_link(parent, directory, tail, partial)   # several steps: errors are final
     except FileExistsError:
         raise FileOpError("file exists and overwrite is false") from None
 
@@ -724,6 +745,8 @@ def _roll_back(directory: int, fd: int, writer: list, name: str, size: int, exc:
     """Cut the write's file back to ``size`` and raise NotWritten; if that
     fails too, ``exc`` stands."""
     try:
+        if writer[0] < 0:
+            os.fchmod(fd, 0o600)   # as between chunks (it may have the target's mode by now)
         opened = writer[0] if writer[0] >= 0 else _writer(directory, fd, _partial(name))
         try:
             os.ftruncate(opened, size)
@@ -764,26 +787,32 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
         # it can be run at once (no ETXTBSY), as when it was written in place.
         _close(writer)
         # Keep the permission bits of the file being replaced, such as 0600 or
-        # 0755, but not its setuid, setgid or sticky bits. A new file gets
-        # 0644, less the umask.
+        # 0755, but not its setuid, setgid or sticky bits. A new file (none
+        # there, or not one that can be read) gets 0644, less the umask; any
+        # other error reading it is retried rather than widening its mode.
         try:
             mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
             mode = 0o644 & ~umask
-        if not _flat(name):
-            os.fchmod(fd, mode)   # in its own 0700 directory, out of everyone's reach
+        # Made in the target itself, it takes no group or other write bit
+        # before it is the target, so nobody else can change the bytes between
+        # their hash and the rename; it is runnable the instant it lands. In
+        # its own 0700 directory, out of everyone's reach, it takes all of it.
+        os.fchmod(fd, mode & ~0o022 if _flat(name) else mode)
     except OSError as exc:
         _roll_back(directory, fd, writer, name, size, exc)
-    _publish(request, parent, directory, tail, _partial(name))
-    if _flat(name):
-        # Made in the target itself: it stays 0600 until it is the target, so
-        # nobody else (a group the target's mode lets write) can change the
-        # bytes between their hash and the rename.
+    try:
+        _publish(request, parent, directory, tail, _partial(name))
+    except _Unpublished as exc:
+        _roll_back(directory, fd, writer, name, size, exc.cause)
+    if _flat(name) and mode & 0o022:
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            raise FileOpError(f"published, but couldn't give it the target's mode ({type(exc).__name__})") \
-                from None
+            raise FileOpError(f"published, but couldn't give it the target's group or other write permission "
+                              f"({type(exc).__name__})") from None
     _remove_directory(parent, name, directory, fd)
     return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
 

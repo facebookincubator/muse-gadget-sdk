@@ -804,7 +804,8 @@ def test_a_swap_with_this_account_s_own_group_is_refused_on_a_group_mount(tmp_pa
     assert target.stat().st_gid == others[0]   # never this account's own group
 
 
-@pytest.mark.parametrize("refusal", [errno.EACCES, errno.EPERM, errno.EDQUOT, errno.EMLINK, errno.ENOSPC])
+@pytest.mark.parametrize("refusal", [errno.EACCES, errno.EPERM, errno.EDQUOT, errno.EMLINK, errno.ENOSPC,
+                                     errno.ENOSYS])
 def test_a_target_that_refuses_directories_still_takes_writes(tmp_path, service, monkeypatch, refusal):
     # Some FUSE, NFS or quota setups let files be made but not directories.
     def no_directories(path, mode=0o777, *, dir_fd=None):
@@ -1010,33 +1011,40 @@ def test_cifs_with_working_chmod_repairs_only_where_nobody_else_can_rename(tmp_p
     assert not leftovers(target_dir)
 
 
-def _fixed_mode_mount(monkeypatch, directory_mode, kind):
-    """A mount that sets every directory's mode itself (vfat dmask=,
-    CIFS dir_mode=): new directories get ``directory_mode`` and chmod on a
-    directory changes nothing. ``kind`` is its statfs type, which the
-    previous version trusted."""
-    monkeypatch.setattr(fileops, "_fs_type", lambda fd: kind, raising=False)
-    mkdir, real_chmod, real_fchmod = os.mkdir, os.chmod, os.fchmod
+def _fixed_mode_mount(monkeypatch, directory_mode, file_mode):
+    """A mount that sets modes itself (vfat dmask=/fmask=, CIFS
+    dir_mode=/file_mode=): every new directory and file gets the mount's
+    mode, and chmod changes nothing."""
+    mkdir, real_open, real_fchmod = os.mkdir, os.open, os.fchmod
 
     def fixed_mkdir(path, mode=0o777, *, dir_fd=None):
         mkdir(path, mode, dir_fd=dir_fd)
-        real_chmod(path, directory_mode, dir_fd=dir_fd)
+        fd = real_open(path, os.O_RDONLY | os.O_DIRECTORY, dir_fd=dir_fd)
+        try:
+            real_fchmod(fd, directory_mode)
+        finally:
+            os.close(fd)
 
-    def fixed_fchmod(fd, mode):
-        if not stat.S_ISDIR(os.fstat(fd).st_mode):
-            real_fchmod(fd, mode)
+    def fixed_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
+        if flags & os.O_CREAT:
+            real_fchmod(fd, file_mode)
+        return fd
     monkeypatch.setattr(fileops.os, "mkdir", fixed_mkdir)
-    monkeypatch.setattr(fileops.os, "fchmod", fixed_fchmod)
+    monkeypatch.setattr(fileops.os, "open", fixed_open)
+    monkeypatch.setattr(fileops.os, "fchmod", lambda fd, mode: None)
 
 
-@pytest.mark.parametrize("kind", [0x4D44, 0x2011BAB0, 0xFF534D42])   # vfat, exFAT, CIFS
-def test_a_world_writable_mount_is_refused_with_the_reason(tmp_path, service, monkeypatch, kind):
-    # umask=000 or dir_mode=0777: every directory is 0777, so a staging
-    # directory can never be private and others can rename in the target.
+@pytest.mark.parametrize("directory_mode,file_mode", [(0o777, 0o666), (0o777, 0o600), (0o777, 0o777)])
+def test_a_world_writable_mount_is_refused_with_the_reason(tmp_path, service, monkeypatch, directory_mode,
+                                                           file_mode):
+    # umask=000, or dir_mode=0777 with any file_mode: every directory is
+    # 0777, so a staging directory can never be private and others can
+    # rename in the target.
     usb = tmp_path / "usb"
     usb.mkdir()
     usb.chmod(0o777)
-    _fixed_mode_mount(monkeypatch, 0o777, kind)
+    _fixed_mode_mount(monkeypatch, directory_mode, file_mode)
     with pytest.raises(fileops.FileOpError, match="another account can rename"):
         service.send(request_for(usb / "new"))
     assert not (usb / "new").exists() and not leftovers(usb)
@@ -1048,7 +1056,7 @@ def test_a_private_automounted_vfat_target_still_writes(tmp_path, service, monke
     usb = tmp_path / "usb"
     usb.mkdir()
     usb.chmod(0o755)
-    _fixed_mode_mount(monkeypatch, 0o755, 0x4D44)
+    _fixed_mode_mount(monkeypatch, 0o755, 0o644)
     assert service.send(request_for(usb / "new"))["complete"]
     assert (usb / "new").read_bytes() == b"contents"
     assert not leftovers(usb)
@@ -1062,7 +1070,6 @@ def test_a_swapped_in_writable_directory_on_posix_cifs_is_refused(tmp_path, serv
     share = tmp_path / "share"
     share.mkdir()
     share.chmod(0o777)
-    monkeypatch.setattr(fileops, "_fs_type", lambda fd: 0xFF534D42, raising=False)
     victim = tmp_path / "victim"
     victim.mkdir()
     victim.chmod(0o770)
@@ -1210,6 +1217,69 @@ def test_a_file_made_in_the_target_takes_its_mode_only_once_published(tmp_path, 
     assert service.send(request_for(target, overwrite=True))["complete"]
     assert seen and not seen[0] & 0o022   # nobody else could write it until it was the target
     assert stat.S_IMODE(target.stat().st_mode) == 0o664 and target.read_bytes() == b"contents"
+
+
+def test_a_program_made_in_the_target_can_be_run_the_instant_it_lands(tmp_path, service, monkeypatch):
+    program = tmp_path / "job.sh"
+    program.write_text("#!/bin/sh\necho old\n")
+    program.chmod(0o755)
+
+    def no_directories(path, mode=0o777, *, dir_fd=None):
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+    monkeypatch.setattr(fileops.os, "mkdir", no_directories)
+    real_replace = os.replace
+    ran = []
+
+    def replace_then_run(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        ran.append(subprocess.run([str(program)], capture_output=True, text=True).stdout)
+    monkeypatch.setattr(fileops.os, "replace", replace_then_run)
+    new = base64.b64encode(b"#!/bin/sh\necho new\n").decode()
+    assert service.send(request_for(program, data_b64=new, overwrite=True))["complete"]
+    assert ran == ["new\n"]   # run at once, before anything else touched its mode
+
+
+@pytest.mark.parametrize("old_mode", [0o644, 0o444])
+def test_a_quota_error_publishing_leaves_the_write_to_resend(tmp_path, service, monkeypatch, old_mode):
+    target = tmp_path / "target"
+    target.write_bytes(b"old")
+    target.chmod(old_mode)
+    service.send(request_for(target, final=False, overwrite=True))
+    real_replace = os.replace
+    armed = [True]
+
+    def quota(*args, **kwargs):
+        if armed[0]:
+            armed[0] = False
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))
+        return real_replace(*args, **kwargs)
+    monkeypatch.setattr(fileops.os, "replace", quota)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8, overwrite=True))
+    assert target.read_bytes() == b"old"
+    assert service.send(request_for(target, offset=8, overwrite=True))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert stat.S_IMODE(target.stat().st_mode) == old_mode
+    assert not leftovers(tmp_path)
+
+
+def test_an_io_error_reading_the_target_s_mode_never_widens_it(tmp_path, service, monkeypatch):
+    target = tmp_path / "secret"
+    target.write_bytes(b"old")
+    target.chmod(0o600)
+    real_stat = os.stat
+    armed = [True]
+
+    def flaky(path, *args, **kwargs):
+        if armed[0] and path == "secret":
+            armed[0] = False
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", flaky)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, overwrite=True))
+    assert service.send(request_for(target, overwrite=True))["complete"]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
@@ -1395,14 +1465,22 @@ def test_no_overwrite_link_file_exists_error_is_not_retried(tmp_path, monkeypatc
     assert not leftovers(tmp_path)
 
 
-@pytest.mark.parametrize(
-    "code", [errno.ENOSPC, errno.EACCES, errno.EROFS, errno.EIO], ids=errno.errorcode.get
-)
-def test_no_overwrite_other_link_errors_propagate(tmp_path, monkeypatch, code):
-    fail_link(monkeypatch, code)
+def test_no_overwrite_other_link_errors_propagate(tmp_path, monkeypatch):
+    fail_link(monkeypatch, errno.EACCES)
     target = tmp_path / "new"
     with pytest.raises(OSError) as raised:
         fileops.write(request_for(target))
-    assert raised.value.errno == code
+    assert raised.value.errno == errno.EACCES
+    assert not os.path.lexists(target)
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO], ids=errno.errorcode.get)
+def test_no_overwrite_link_errors_that_may_pass_can_be_sent_again(tmp_path, monkeypatch, code):
+    # Nothing was published, so the same chunk can be sent again.
+    fail_link(monkeypatch, code)
+    target = tmp_path / "new"
+    with pytest.raises(fileops.NotWritten):
+        fileops.write(request_for(target))
     assert not os.path.lexists(target)
     assert not leftovers(tmp_path)
