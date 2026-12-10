@@ -62,27 +62,52 @@ MAX_OUTPUT_BYTES = 96 * 1024
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Held while a file.write chunk runs (Executor.file_op).
 _FILE_WRITES = threading.Lock()
-# Each write in progress, by path: a descriptor for the partial file its
-# first chunk made, held open for its later chunks (fileops). The oldest are
-# closed past this many.
-_PARTIALS: OrderedDict = OrderedDict()
-_MAX_PARTIALS = 64
+# Each write in progress, by path: the directory and file its first chunk
+# made, held open for its later chunks, and the directory's name (fileops).
+# The oldest are let go past this many.
+_UPLOADS: OrderedDict = OrderedDict()
+_MAX_UPLOADS = 64
+
+
+@dataclass
+class _Upload:
+    directory: int
+    file: int
+    name: str
+
+    def fds(self) -> tuple:
+        return self.directory, self.file
+
+    def message(self) -> dict:
+        return {"dir": self.directory, "file": self.file, "name": self.name}
+
+    def close(self) -> None:
+        os.close(self.file)
+        os.close(self.directory)
 
 
 def _forget(key) -> None:
-    fd = _PARTIALS.pop(key, None)
-    if fd is not None:
-        os.close(fd)
+    upload = _UPLOADS.pop(key, None)
+    if upload is not None:
+        upload.close()
 
 
-def _received_fd(channel: socket.socket):
-    """The descriptor a first chunk handed back, if it sent one."""
+def _received(channel: socket.socket):
+    """The directory and file a first chunk handed back, if it sent them."""
     channel.setblocking(False)
     try:
-        _, fds, _, _ = socket.recv_fds(channel, 16, 1)
+        message, fds, _, _ = socket.recv_fds(channel, 256, 2)
     except OSError:   # BlockingIOError: it sent none
         return None
-    return fds[0] if fds else None
+    if len(fds) == 2:
+        try:
+            return _Upload(fds[0], fds[1], message.decode("ascii"))
+        except UnicodeDecodeError:
+            pass
+    for fd in fds:
+        os.close(fd)
+    return None
+
 
 COMMAND_SPECS = {
     "system.run": {
@@ -326,40 +351,47 @@ class Executor:
     def _write_chunk(self, params: dict) -> dict:
         path = params.get("path")
         key = path if isinstance(path, str) else None
-        # Each chunk runs in a new child. The first hands back a descriptor
-        # for the partial it made, which this process keeps open and passes
-        # to the path's later chunks, so they write to that file and look up
-        # no name. Muse's own values for these never stand in.
+        # Each chunk runs in a new child. The first hands back descriptors
+        # for the directory and file it made, which this process keeps open
+        # and passes to the path's later chunks. Muse's own values for these
+        # never stand in.
         try:   # as the child reads it: "0" starts a write too
             first = int(params.get("offset") or 0) == 0
         except (TypeError, ValueError):
             first = False   # the child refuses it
-        if first:
-            _forget(key)   # a first chunk starts the path's write over
-        held = None if first else _PARTIALS.get(key)
+        current = _UPLOADS.get(key)
+        held, replaces = (None, current) if first else (current, None)
+        clean = {k: v for k, v in params.items()
+                 if k not in (fileops.UPLOAD, fileops.REPLACES, fileops.KEEP_SOCKET, fileops.RETRY)}
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         try:
-            request = {**params, fileops.HELD_FD: held, fileops.KEEP_SOCKET: theirs.fileno()}
-            passed = (theirs.fileno(),) + ((held,) if held is not None else ())
+            request = {**clean, fileops.KEEP_SOCKET: theirs.fileno(),
+                       fileops.UPLOAD: held.message() if held else None,
+                       fileops.REPLACES: replaces.message() if replaces else None}
+            passed = (theirs.fileno(),) + (held.fds() if held else ()) + (replaces.fds() if replaces else ())
             result = self._file_op("write", request, pass_fds=passed)
-            kept = _received_fd(ours)
+            kept = _received(ours)
         finally:
             theirs.close()
             ours.close()
-        if kept is not None and key is not None and not params.get("final"):
-            _forget(key)
-            _PARTIALS[key] = kept
-            while len(_PARTIALS) > _MAX_PARTIALS:
-                os.close(_PARTIALS.popitem(last=False)[1])
+        retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
+        if kept is not None and key is None:
+            kept.close()
         elif kept is not None:
-            os.close(kept)
-        if params.get("final") and held is not None:
-            # Published, or discarded (a bad checksum): the partial lost its
-            # name. Refused before writing (a wrong offset): still there, so
-            # the chunk can be sent again.
-            payload = result.get("payload") if isinstance(result, dict) else None
-            if (isinstance(payload, dict) and payload.get("complete")) or os.fstat(held).st_nlink == 0:
-                _forget(key)
+            # A new write took over the path (the child removed the old one's
+            # directory).
+            _forget(key)
+            _UPLOADS[key] = kept
+            while len(_UPLOADS) > _MAX_UPLOADS:
+                _UPLOADS.popitem(last=False)[1].close()
+        elif first:
+            if isinstance(result, dict) and result.get("ok"):
+                _forget(key)   # written in one chunk, over the old write
+            # Refused: the write in progress, if any, goes on.
+        elif held is not None and not retry and (params.get("final") or not result.get("ok")):
+            # Published, discarded or failed: the child removed its directory.
+            # Refused before writing (a wrong offset): it can be sent again.
+            _forget(key)
         return result
 
     def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:

@@ -186,15 +186,16 @@ def test_file_write_drops_setuid_setgid_and_sticky_bits(ex, tmp_path, monkeypatc
 def test_file_write_keeps_the_partial_file_private_until_it_is_done(ex, tmp_path, monkeypatch):
     target = tmp_path / "new"
     first = ex.run("file.write", {"path": str(target), "data_b64": "aGk="})
-    assert first["ok"] and "_partial" not in first["payload"]   # the service keeps it
-    partial = tmp_path / ".new.musegadget-partial"
-    assert stat.S_ISREG(partial.lstat().st_mode)
-    assert stat.S_IMODE(partial.stat().st_mode) == 0o600
+    assert first["ok"] and set(first["payload"]) == {"path", "received", "complete"}   # the service keeps the rest
+    [directory] = [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+    assert stat.S_IMODE(directory.lstat().st_mode) == 0o700
+    assert stat.S_IMODE((directory / "partial").lstat().st_mode) == 0o600
     result = ex.run("file.write", {"path": str(target), "data_b64": "aGk=", "offset": 2, "final": True})
     assert result["ok"], result
     umask = os.umask(0)
     os.umask(umask)
     assert stat.S_IMODE(target.stat().st_mode) == 0o644 & ~umask
+    assert not directory.exists()
 
 
 def test_muse_cannot_name_the_partial_file_itself(ex, tmp_path):
@@ -202,15 +203,16 @@ def test_muse_cannot_name_the_partial_file_itself(ex, tmp_path):
     # ones; the same field in Muse's request counts for nothing.
     target = tmp_path / "f"
     first = fileops.write({"path": str(target), "data_b64": "aGk="})   # not through this service
+    [name] = [p.name for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
     result = ex.run("file.write", {"path": str(target), "data_b64": "aGk=", "offset": 2, "final": True,
-                                   "_partial": first.get("_partial"), fileops.HELD_FD: 0,
+                                   fileops.UPLOAD: {"dir": 0, "file": 1, "name": name},
                                    fileops.KEEP_SOCKET: 1})
     assert not result["ok"] and "no write in progress" in result["error"]
     assert not target.exists()
 
 
 def test_failed_final_chunks_do_not_push_out_a_write_in_progress(ex, tmp_path, monkeypatch):
-    monkeypatch.setattr(executor, "_MAX_PARTIALS", 3)
+    monkeypatch.setattr(executor, "_MAX_UPLOADS", 3)
     live = str(tmp_path / "live")
     assert ex.run("file.write", {"path": live, "data_b64": "aGk="})["ok"]
     for n in range(5):   # each started, then discarded on a bad checksum
@@ -238,11 +240,32 @@ def test_an_offset_of_text_zero_starts_a_write_and_holds_one_file(ex, tmp_path):
     before = len(os.listdir("/proc/self/fd"))
     assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 0})["ok"]
     assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": "0"})["ok"]
-    assert len(os.listdir("/proc/self/fd")) == before + 1   # the second's file, not both
+    assert len(os.listdir("/proc/self/fd")) == before + 2   # the second's directory and file, not both
     done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
     assert done["ok"], done
     assert (tmp_path / "f").read_bytes() == b"hihi"
     assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_rejected_first_chunk_leaves_the_write_in_progress(ex, tmp_path):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    rejected = ex.run("file.write", {"path": target, "data_b64": "not base64!"})
+    assert not rejected["ok"]
+    done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"], done
+    assert (tmp_path / "f").read_bytes() == b"hihi"
+
+
+def test_a_new_first_chunk_replaces_the_write_and_its_directory(ex, tmp_path):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": base64.b64encode(b"old").decode()})["ok"]
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == 1
+    done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"], done
+    assert (tmp_path / "f").read_bytes() == b"hihi"
+    assert [p.name for p in tmp_path.iterdir()] == ["f"]
 
 
 def test_file_paths_must_be_absolute(ex, monkeypatch):
