@@ -415,12 +415,16 @@ class Executor:
         box: list = []
         receiver = threading.Thread(target=_receive, args=(ours, box), daemon=True)
         receiver.start()
+        failure = None
+        result = None
         try:
             request = {**clean, fileops.KEEP_SOCKET: theirs.fileno(),
                        fileops.UPLOAD: held.message() if held else None,
                        fileops.REPLACES: replaces.message() if replaces else None}
             passed = (theirs.fileno(),) + (held.fds() if held else ()) + (replaces.fds() if replaces else ())
             result = self._file_op("write", request, pass_fds=passed)
+        except Exception as exc:  # noqa: BLE001 - raised again below, after the cleanup
+            failure = exc   # such as a timeout that stopped the child
         finally:
             with contextlib.suppress(OSError):
                 ours.shutdown(socket.SHUT_RDWR)
@@ -428,11 +432,13 @@ class Executor:
             theirs.close()
             ours.close()
         kept = box[0] if box else None
-        if kept is not None and not (isinstance(result, dict) and result.get("ok")):
+        if kept is not None and (failure is not None or not (isinstance(result, dict) and result.get("ok"))):
             # The chunk failed after the handoff (the child removed the write,
             # or was stopped before it could): make sure it is gone.
             self._discard(kept)
             kept = None
+        if failure is not None:
+            raise failure
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
         if kept is not None and key is None:
             self._discard(kept)

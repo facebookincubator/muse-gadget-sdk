@@ -816,6 +816,25 @@ def test_a_target_that_refuses_directories_still_takes_writes(tmp_path, service,
     assert not leftovers(tmp_path)
 
 
+@pytest.mark.parametrize("full", [errno.EDQUOT, errno.ENOSPC])
+def test_a_staging_directory_that_takes_the_last_inode_still_lets_the_write_through(tmp_path, service,
+                                                                                     monkeypatch, full):
+    # One inode left: the staging directory takes it and its file can't be
+    # made; without the directory, the file is made in the target, as on main.
+    real_open = os.open
+
+    def last_inode(path, flags, *args, **kwargs):
+        if path == "partial" and flags & os.O_CREAT:
+            raise OSError(full, os.strerror(full), path)
+        return real_open(path, flags, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "open", last_inode)
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

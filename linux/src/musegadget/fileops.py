@@ -478,17 +478,25 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
             directory, name = _make_directory(parent, group)
         except _NoPrivateDirectory:
             directory, name = os.dup(parent), f".musegadget-{secrets.token_hex(8)}.partial"
-        # 0600 whatever the caller's umask: later chunks open it to write.
-        mask = os.umask(0o077)
         try:
-            writer = [os.open(_partial(name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
-                              dir_fd=directory)]
+            writer = [_create(directory, name)]
+        except OSError as exc:
+            _remove_directory(parent, name, directory)
+            os.close(directory)
+            if exc.errno not in (errno.EDQUOT, errno.ENOSPC) or _flat(name):
+                raise
+            # The staging directory took the last inode the file needed: with
+            # it gone, the file is made in the target, as main made it.
+            directory, name = os.dup(parent), f".musegadget-{secrets.token_hex(8)}.partial"
+            try:
+                writer = [_create(directory, name)]
+            except BaseException:
+                os.close(directory)
+                raise
         except BaseException:
-            os.umask(mask)
             _remove_directory(parent, name, directory)
             os.close(directory)
             raise
-        os.umask(mask)
         fd = -1
         try:
             # 0600 whatever a default ACL gave it: later chunks open it to write.
@@ -526,6 +534,17 @@ def _keep_group(writer: int, group: int) -> None:
     except OSError:
         raise FileOpError("can't write here: files in this directory take its group, which this "
                           "account can't give them (it isn't in that group); nothing was replaced") from None
+
+
+def _create(directory: int, name: str) -> int:
+    """Make the write's file, 0600 whatever the caller's umask (later chunks
+    open it to write)."""
+    mask = os.umask(0o077)
+    try:
+        return os.open(_partial(name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                       dir_fd=directory)
+    finally:
+        os.umask(mask)
 
 
 def _reader(directory: int, writer: int, partial: str) -> int:
