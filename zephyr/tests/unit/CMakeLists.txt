@@ -22,8 +22,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/mg_common.cmake)
 
 target_include_directories(app PRIVATE ${MG_PROTOCOLS} ${MG_SRC} src ${CMAKE_CURRENT_BINARY_DIR})
 # After src: the app's own mg_token_proof.h comes first.
-target_include_directories(app PRIVATE ${MG_SRC}/../../xplat/mg_device_session/include
-  ${MG_SRC}/../../xplat/mg_link_setup/include)
+target_include_directories(app PRIVATE ${MG_XPLAT}/mg_device_session/include
+  ${MG_XPLAT}/mg_link_setup/include)
 target_compile_definitions(app PRIVATE MGLS_CRYPTO_PSA)
 
 # The portable modules under test; the rest (BLE, audio thread, LED) are
@@ -50,7 +50,7 @@ target_sources(app PRIVATE
   ${MG_SRC}/mg_envelope.c
   ${MG_SRC}/mg_vm_session.c
   ${MG_SRC}/mg_vm_link.c
-  ${MG_SRC}/../../xplat/mg_device_session/src/mg_session_seal.c
+  ${MG_XPLAT}/mg_device_session/src/mg_session_seal.c
   ${MG_SRC}/mg_seal_crypto.c
   src/fakes.c
   src/test_settings.c

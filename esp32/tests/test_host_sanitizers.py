@@ -31,8 +31,7 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[2]
-HARNESS_TREES = ("esp32/tests", "esp32/components", "xplat/mg_device_session", "xplat/mg_link_setup", "xplat/mg_rng",
-                 "zephyr")
+HARNESS_TREES = ("esp32/tests", "esp32/components", "xplat", ":(exclude)xplat/tests", "zephyr")
 # Vendored whole (haptics/VENDORED.md): the core's own suite reads HOST_SANITIZERS itself, so a copy runs alone.
 VENDORED = {"esp32/components/muse_gadget_ble/haptics/tests/test_mg_haptics.py"}
 FLAG = b"-f" b"sanitize"   # spelled apart so this file passes its own check

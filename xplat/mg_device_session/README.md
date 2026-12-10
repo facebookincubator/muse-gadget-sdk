@@ -25,8 +25,8 @@ and token proof it uses).
 
 | Layer | Files | Who uses it |
 |---|---|---|
-| 1. The seal | `include/mg_session_seal.h`, `src/mg_session_seal.c` | every gadget: the boards with their own session code (ESP32, Zephyr) use only this |
-| 2. The device session | `include/mg_device_session.h`, `src/mg_device_session.c` | credentials-only gadgets (a board with no session code of its own): hello, credentials, credentials_update, sealed data's rules, the refusals and deferral, through a port; with `MGDS_DATA=1` (default 0, experimental) also the VM session's data path (e.g. a watch face showing the user's avatar) |
+| 1. The seal | `include/mg_session_seal.h`, `src/mg_session_seal.c` | every gadget; Zephyr, which has its own session code, uses only this |
+| 2. The device session | `include/mg_device_session.h`, `src/mg_device_session.c` | credentials-only gadgets (a board with no session code of its own, and the ESP32's Wi-Fi gadgets): hello, credentials, credentials_update, sealed data's rules, the refusals and deferral, through a port; with `MGDS_DATA=1` (default 0, experimental) also the VM session's data path (e.g. a watch face showing the user's avatar) |
 
 ## Layer 1
 
