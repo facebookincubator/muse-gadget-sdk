@@ -508,6 +508,55 @@ def test_a_quote_inside_a_word_is_part_of_its_name(tmp_path):
         assert layer1(guard_policy, "system.run", {"command": command, "cwd": str(work)}) == "block", command
 
 
+@pytest.mark.parametrize("cwd", [" ", "  ", "\t"])
+def test_a_working_directory_of_blanks_is_not_allowed(pol, cwd):
+    # The executor runs from such a cwd as given, relative to its own.
+    result = layer1(pol, "system.run", {"command": "cat ../../.ssh/id_ed25519", "cwd": cwd})
+    assert result != "allow", cwd
+
+
+def test_a_double_dash_value_is_checked_as_a_path(tmp_path):
+    # wc --files0-from takes the next word as its file, even "--".
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_ed25519").write_text("")
+    project = home / "project"
+    project.mkdir()
+    (project / "--").symlink_to(home / ".ssh" / "id_ed25519")
+    guard_policy = load_policy(home=str(home))
+    for command in ("wc --files0-from --", "date --file --", "grep -f -- x"):
+        assert layer1(guard_policy, "system.run", {"command": command, "cwd": str(project)}) == "block", command
+
+
+@pytest.mark.parametrize("command", [
+    "grep -r -X grep '[A-Z]'",          # -X takes a value
+    "grep -rXgrep -i SECRET",
+    "grep -r -J x",                      # a letter the guard doesn't know
+    "grep -r --frobnicate x",
+    "ls -R -j",
+    "du --frobnicate /home/pi/projects",
+])
+def test_an_option_the_guard_does_not_know_confirms(pol, command):
+    assert layer1(pol, "system.run", {"command": command, "cwd": HOME}) == "confirm", command
+
+
+def test_find_takes_words_starting_with_a_comma_or_paren_as_paths(pol):
+    # findutils: only a bare "," or ")" after a starting point is an operator.
+    assert layer1(pol, "system.run", {"command": "find /home/pi/projects ,/..", "cwd": HOME}) == "confirm"
+    assert layer1(pol, "system.run", {"command": "find /home/pi/projects ')/..'", "cwd": HOME}) == "confirm"
+    assert layer1(pol, "system.run", {"command": "find /home/pi/projects -name x", "cwd": HOME}) == "allow"
+
+
+def test_a_tilde_with_a_doubled_slash_is_the_home(pol):
+    assert layer1(pol, "system.run", {"command": "cat ~//.ssh/id_rsa"}) == "block"
+    assert layer1(pol, "file.read", {"path": "~//.ssh/id_rsa"}) == "block"
+
+
+def test_a_walk_starting_at_a_name_with_brackets_is_compared_by_name(pol):
+    # '/home/[p]i' is a directory named "[p]i", not the home.
+    assert layer1(pol, "system.run", {"command": "grep -r x '/home/[p]i'", "cwd": "/tmp"}) == "allow"
+
+
 def test_grep_s_pattern_is_not_where_it_searches(pol):
     assert layer1(pol, "system.run", {"command": "grep -r . /home/pi/projects", "cwd": HOME}) == "allow"
 

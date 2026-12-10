@@ -130,7 +130,7 @@ class Policy:
             # home of whoever loads the policy.
             if p == "~":
                 return home
-            return os.path.join(home, p[2:]) if p.startswith("~/") else _absolute(p)
+            return os.path.join(home, p[2:].lstrip("/")) if p.startswith("~/") else _absolute(p)
 
         try:
             max_chars = int(merged["max_command_chars"])
@@ -177,8 +177,8 @@ class Policy:
         p = path
         if p == "~":
             p = self.home
-        elif p.startswith("~/"):
-            p = os.path.join(self.home, p[2:])
+        elif p.startswith("~/"):   # ~//x is the home's x too
+            p = os.path.join(self.home, p[2:].lstrip("/"))
         if not os.path.isabs(p):
             p = os.path.join(cwd or self.home, p)
         return p
@@ -218,13 +218,11 @@ class Policy:
 
     def walks_into_sensitive(self, path: str, cwd: str = "") -> bool:
         """Whether walking the tree at ``path`` reaches a sensitive path:
-        ``path`` is one or a directory above one (a glob: one of its matches
-        could be)."""
+        ``path`` is one or a directory above one, by name."""
         parts = [p for p in self.resolve(path, cwd).split("/") if p]
         for prefix in _reached(self.sensitive_paths):
             want = [p for p in prefix.split("/") if p]
-            if len(parts) <= len(want) and all(
-                    _name_matches(name, pat) for name, pat in zip(want, parts)):
+            if len(parts) <= len(want) and want[:len(parts)] == parts:   # names, not patterns
                 return True
         return False
 
@@ -353,7 +351,7 @@ _HIDDEN_TILDE = re.compile(r"^~(?!/|$)|^[A-Za-z_][A-Za-z0-9_]*=(?:.*:)?~")
 _MAX_OPTION_CLUSTER = 32
 # Options that take a value, in the tree-walking tools whose operands the
 # guard must find exactly (_walk_starts): the short letters, and the long names.
-_GREP_VALUE_OPTIONS = ("efmABCdD", (
+_GREP_VALUE_OPTIONS = ("efmABCdDX", (
     "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
     "--directories", "--devices", "--label", "--include", "--exclude", "--exclude-from",
     "--exclude-dir", "--binary-files", "--group-separator"))
@@ -363,6 +361,36 @@ _VALUE_OPTIONS = {
                    "--quoting-style", "--sort", "--tabsize", "--time", "--time-style", "--width")),
     "du": ("BdtX", ("--block-size", "--exclude", "--exclude-from", "--files0-from", "--max-depth",
                     "--threshold", "--time-style")),
+}
+# Every option the tools in _VALUE_OPTIONS take (GNU grep, ls, du): one the
+# guard doesn't know may take a value it would misplace, so it confirms.
+_KNOWN_OPTIONS = {
+    "grep": ("0123456789ABCDEFGHILPRTUVXZabcdefhilmnoqrsuvwxyz", (
+        "--after-context", "--basic-regexp", "--before-context", "--binary", "--binary-files",
+        "--byte-offset", "--color", "--colour", "--context", "--count", "--dereference-recursive",
+        "--devices", "--directories", "--exclude", "--exclude-dir", "--exclude-from",
+        "--extended-regexp", "--file", "--files-with-matches", "--files-without-match",
+        "--fixed-regexp", "--fixed-strings", "--group-separator", "--help", "--ignore-case",
+        "--include", "--initial-tab", "--invert-match", "--label", "--line-buffered",
+        "--line-number", "--line-regexp", "--max-count", "--no-filename", "--no-group-separator",
+        "--no-ignore-case", "--no-messages", "--null", "--null-data", "--only-matching",
+        "--perl-regexp", "--quiet", "--recursive", "--regexp", "--silent", "--text",
+        "--unix-byte-offsets", "--version", "--with-filename", "--word-regexp")),
+    "ls": ("abcdfghiklmnopqrstuvwxABCDFGHILNQRSTUXZ1", (
+        "--all", "--almost-all", "--author", "--block-size", "--classify", "--color", "--context",
+        "--dereference", "--dereference-command-line", "--dereference-command-line-symlink-to-dir",
+        "--directory", "--dired", "--escape", "--file-type", "--format", "--full-time",
+        "--group-directories-first", "--help", "--hide", "--hide-control-chars",
+        "--human-readable", "--hyperlink", "--ignore", "--ignore-backups", "--indicator-style",
+        "--inode", "--kibibytes", "--literal", "--no-group", "--numeric-uid-gid", "--quote-name",
+        "--quoting-style", "--recursive", "--reverse", "--show-control-chars", "--si", "--size",
+        "--sort", "--tabsize", "--time", "--time-style", "--version", "--width", "--zero")),
+    "du": ("0abcdhklmstxBDHLPSX", (
+        "--all", "--apparent-size", "--block-size", "--bytes", "--count-links", "--dereference",
+        "--dereference-args", "--exclude", "--exclude-from", "--files0-from", "--help",
+        "--human-readable", "--inodes", "--max-depth", "--no-dereference", "--null",
+        "--one-file-system", "--separate-dirs", "--si", "--summarize", "--threshold", "--time",
+        "--time-style", "--total", "--version")),
 }
 # Long options that take no value although they begin another's name: an
 # exact name is that option (getopt).
@@ -508,6 +536,7 @@ def _operands(args: list) -> tuple:
                 words.append(word.split("=", 1)[1])
         elif word == "--":
             options_done = True
+            words.append(word)   # it may be the option before's value (wc --files0-from --)
         else:
             words.append(word)
             values = _option_values(word)
@@ -599,6 +628,18 @@ def _named(names: list, option: str) -> bool:
     return any(len(name) > 2 and option.startswith(name) for name in names)
 
 
+def _find_expression(word: str, leading: bool) -> bool:
+    """Whether find reads ``word`` as the start of its expression rather than
+    a starting point (findutils' looks_like_expression): "-name" but not "-",
+    and "(", "!" and, after a starting point, ")" and ","; ",/x" or ")x" is a
+    path. Unsure forms count as paths: they are checked either way."""
+    if word.startswith("-"):
+        return len(word) > 1
+    if word in (")", ","):
+        return not leading
+    return word in ("(", "!")
+
+
 def _walk_starts(first: str, args: list, cwd: str) -> list:
     """Where a command that walks a directory tree starts, or [] if it
     doesn't walk one.
@@ -622,13 +663,18 @@ def _walk_starts(first: str, args: list, cwd: str) -> list:
         if i < len(args) and args[i] == "--":
             i += 1
         starts = []
-        while i < len(args) and not args[i].startswith(("-", "(", ")", "!", ",")):
+        while i < len(args) and not _find_expression(args[i], leading=not starts):
             starts.append(args[i])
             i += 1
         return starts or [cwd]
     if first not in _VALUE_OPTIONS:
         return []
     letters, names, values, operands, given = _getopt(first, args)
+    known_letters, known_names = _KNOWN_OPTIONS[first]
+    if (any(letter not in known_letters for letter in letters)
+            or any(not any(len(name) > 2 and option.startswith(name) for option in known_names)
+                   for name in names if name != "--")):
+        return ["/"]   # an option the guard doesn't know: it can't tell what is a path
     short = "".join(letters)   # an attached value's letters (grep -eERROR) aren't options
     files = operands
     if first == "grep":
@@ -839,8 +885,10 @@ def _check_system_run(policy: Policy, command: str, cwd: str) -> RuleDecision:
 
 
 def _system_run_cwd(policy: Policy, params: dict) -> str:
+    # The executor's own rule: any cwd that isn't empty is used as given,
+    # spaces and all (Executor.system_run: cwd or home).
     raw = params.get("cwd")
-    if isinstance(raw, str) and raw.strip():
+    if isinstance(raw, str) and raw:
         return policy.resolve(raw, cwd=policy.home)
     return policy.home
 
@@ -854,8 +902,8 @@ def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
         cwd = _system_run_cwd(policy, params)
         decision = _check_system_run(policy, str(params.get("command") or ""), cwd)
         raw_cwd = params.get("cwd")
-        if (decision.action != BLOCK and isinstance(raw_cwd, str) and raw_cwd.strip()
-                and (not raw_cwd.startswith("/") or policy.per_process(raw_cwd))):
+        if decision.action != BLOCK and raw_cwd and (
+                not isinstance(raw_cwd, str) or not raw_cwd.startswith("/") or policy.per_process(raw_cwd)):
             # The executor takes a relative cwd from its own, not the home:
             # the block rules still apply, but nothing is allowed.
             return RuleDecision(CONFIRM, "the working directory is not one the guard can "
