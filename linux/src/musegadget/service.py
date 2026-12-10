@@ -159,9 +159,12 @@ class Service:
         token_rejected = False
         while not self._stop.is_set():
             pairing = config.load_json(config.PAIRING_FILE)
-            # Another owner only when the pairing is gone or names another: a
-            # read that failed (an I/O error, a partial write) changes nothing.
-            if pairing != self._pairing_seen and (pairing is not None or _pairing_gone()):
+            # Another owner only when the pairing is gone or a valid one names
+            # another: a read that failed (an I/O error, a partial write) or
+            # a record that isn't a pairing changes nothing.
+            if pairing != self._pairing_seen and (
+                    (pairing is None and _pairing_gone())
+                    or (pairing is not None and config.pairing_problem(pairing) is None)):
                 if self._pairing_seen is not None:
                     await self._owner_changed()
                 self._pairing_seen = pairing

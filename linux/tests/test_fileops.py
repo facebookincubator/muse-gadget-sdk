@@ -533,6 +533,11 @@ def test_a_partial_a_default_acl_makes_read_only_still_takes_its_next_chunk(tmp_
     assert target.read_bytes() == b"contentscontents"
 
 
+_NEEDS_O_PATH = pytest.mark.skipif(sys.platform != "linux",
+                                   reason="a directory without read permission needs O_PATH (Linux)")
+
+
+@_NEEDS_O_PATH
 def test_a_directory_a_default_acl_leaves_unreadable_still_takes_writes(tmp_path, service, monkeypatch):
     # A default ACL of u::-wx: the new upload directory can't be opened to
     # read until its owner's permissions are given back.
@@ -549,7 +554,7 @@ def test_a_directory_a_default_acl_leaves_unreadable_still_takes_writes(tmp_path
     assert not leftovers(tmp_path)
 
 
-@pytest.mark.parametrize("mode", [0o700, 0o300, 0o600])   # 0300: u::-wx, 0600: u::rw-
+@pytest.mark.parametrize("mode", [0o700, pytest.param(0o300, marks=_NEEDS_O_PATH), 0o600])   # u::-wx, u::rw-
 def test_writes_work_without_proc(tmp_path, service, monkeypatch, mode):
     # A chroot or a minimal container: no /proc/self/fd.
     real_isdir, real_open, mkdir = os.path.isdir, os.open, os.mkdir
@@ -659,6 +664,35 @@ def test_a_rejected_unreadable_directory_keeps_its_mode(tmp_path, service, monke
     (tmp_path / name).chmod(0o700)
 
 
+@_NEEDS_O_PATH
+def test_a_drop_box_with_a_default_acl_takes_writes_without_proc(tmp_path, service, monkeypatch):
+    import shutil
+    import subprocess
+
+    if not shutil.which("setfacl"):
+        pytest.skip("needs setfacl")
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    if subprocess.run(["setfacl", "-d", "-m", "u:nobody:rwx", str(drop)]).returncode:
+        pytest.skip("this file system has no ACLs")
+    drop.chmod(0o300)   # write and search only
+    real_isdir, real_open = os.path.isdir, os.open
+    monkeypatch.setattr(fileops.os.path, "isdir",
+                        lambda path: False if str(path).startswith("/proc") else real_isdir(path))
+
+    def no_proc_open(path, *args, **kwargs):
+        if str(path).startswith("/proc"):
+            raise FileNotFoundError(errno.ENOENT, "no /proc", path)
+        return real_open(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "open", no_proc_open)
+    try:
+        assert service.send(request_for(drop / "new"))["complete"]
+    finally:
+        drop.chmod(0o700)
+    assert (drop / "new").read_bytes() == b"contents"
+    assert not leftovers(drop)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -738,6 +772,7 @@ def test_a_mount_that_gives_new_files_to_another_account_is_refused_plainly(tmp_
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@_NEEDS_O_PATH
 def test_a_directory_without_read_permission_takes_writes(tmp_path, service):
     drop = tmp_path / "drop"
     drop.mkdir()

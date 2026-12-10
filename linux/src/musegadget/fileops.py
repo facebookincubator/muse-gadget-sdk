@@ -190,16 +190,37 @@ def _same_default_acl(parent: int, directory: int) -> bool:
     if os.path.isdir("/proc/self/fd") and _O_PATH != os.O_RDONLY:
         theirs = _default_acl(f"/proc/self/fd/{parent}")
     else:
-        try:
-            above = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
-        except OSError:
-            theirs = _UNKNOWN
-        else:
-            try:
-                theirs = _default_acl(above)
-            finally:
-                os.close(above)
+        theirs = _parent_default_acl(parent)
     return ours is None if theirs is _UNKNOWN else ours == theirs
+
+
+def _parent_default_acl(parent: int):
+    """The target directory's default ACL without /proc: through a
+    descriptor to read it, else from inside it ("." needs only search, as
+    in a drop box); _UNKNOWN when neither works."""
+    try:
+        above = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
+    except OSError:
+        pass
+    else:
+        try:
+            return _default_acl(above)
+        finally:
+            os.close(above)
+    try:
+        here = os.open(".", _O_PATH | os.O_DIRECTORY)
+    except OSError:
+        return _UNKNOWN
+    try:
+        os.fchdir(parent)
+        try:
+            return _default_acl(".")
+        finally:
+            os.fchdir(here)
+    except OSError:
+        return _UNKNOWN
+    finally:
+        os.close(here)
 
 
 def _open_to_read(parent: int, name: str, handle: int, info: os.stat_result) -> int:

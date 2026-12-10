@@ -967,8 +967,10 @@ def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypa
     assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
 
 
-def test_a_failed_pairing_read_keeps_the_owner_s_uploads(tmp_path, monkeypatch):
-    # An I/O error reading the pairing (or a partial write) is not an unpair.
+@pytest.mark.parametrize("read", [None, {}, {"access_token": "a"}])
+def test_a_failed_pairing_read_keeps_the_owner_s_uploads(tmp_path, monkeypatch, read):
+    # An I/O error reading the pairing, or a record that isn't a pairing (a
+    # partial write), is not an unpair.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})
     config.save_json(config.PAIRING_FILE, fresh_pairing())
@@ -990,7 +992,7 @@ def test_a_failed_pairing_read_keeps_the_owner_s_uploads(tmp_path, monkeypatch):
             sleeps.append(delay)
             if len(sleeps) == 1:   # the next read fails
                 monkeypatch.setattr(config, "load_json",
-                                    lambda name, *a, **k: None if name == config.PAIRING_FILE
+                                    lambda name, *a, **k: read if name == config.PAIRING_FILE
                                     else real_load(name, *a, **k))
             else:
                 service.stop()
