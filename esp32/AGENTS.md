@@ -3367,9 +3367,10 @@ For app authoring and the guide to send Muse, see
   component of any other name, alone or beside it (a tree at a registered
   component's top is that component's alone), one whose `lvgl__lvgl` holds
   them a directory down rather than at its top, and, once every target
-  exists, one where another component's target compiles an `lv_init.c` or any
-  file of `lvgl__lvgl`'s tree (`tests/test_lvgl_component.py`). A prebuilt
-  LVGL isn't seen.
+  exists, one where any other target compiles an `lv_init.c` or a source under
+  `lvgl__lvgl`'s `src/` (`tests/test_lvgl_component.py`; listed headers, utility
+  targets and the tree's demos don't count). A prebuilt LVGL, or a source
+  added through a generator expression, isn't seen.
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass

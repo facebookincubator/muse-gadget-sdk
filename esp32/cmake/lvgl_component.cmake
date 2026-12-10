@@ -20,10 +20,11 @@
 # instead. A component holds LVGL when its directory, or a directory one level
 # below it, has LVGL's src/lv_init.c (a tree at another registered component's
 # top is that component's). Once every target exists, the build also stops
-# when a target other than lvgl__lvgl's compiles LVGL's sources: an lv_init.c
-# anywhere, or any source file of lvgl__lvgl's tree (a component holding
-# lvgl__lvgl's directory could compile its files too). A prebuilt LVGL isn't
-# seen. components/muse checks before it uses LVGL, and the check stays when
+# when a target other than lvgl__lvgl's compiles LVGL's library sources: an
+# lv_init.c anywhere, or a source file under lvgl__lvgl's src/ (a component
+# holding lvgl__lvgl's directory could compile its files too; its demos and
+# examples are another target's to build). A prebuilt LVGL, or a source added
+# through a generator expression, isn't seen. components/muse checks before it uses LVGL, and the check stays when
 # either fix is dropped. The host test is tests/test_lvgl_component.py.
 
 # Stops the build unless its LVGL, if it has one, is lvgl__lvgl with LVGL's
@@ -80,7 +81,11 @@ function(muse_lvgl_check_component)
     get_property(deferred GLOBAL PROPERTY MUSE_LVGL_CHECK_SOURCES_DEFERRED)
     if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT deferred)
         set_property(GLOBAL PROPERTY MUSE_LVGL_CHECK_SOURCES_DEFERRED TRUE)
-        cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL muse_lvgl_check_sources)
+        if(CMAKE_VERSION VERSION_LESS 3.19)
+            message(WARNING "CMake ${CMAKE_VERSION} can't check which targets compile LVGL's sources (it needs 3.19).")
+        else()
+            cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL muse_lvgl_check_sources)
+        endif()
     endif()
 endfunction()
 
@@ -96,9 +101,9 @@ function(muse_lvgl_targets dir out_var)
 endfunction()
 
 # Stops the build when a target other than lvgl__lvgl's compiles LVGL's
-# sources: an lv_init.c, or any source file of lvgl__lvgl's tree (headers a
-# target lists aren't compiled, so they don't count). Runs once every target
-# exists (cmake_language(DEFER), in ESP-IDF's CMake 3.22 and later).
+# library sources: an lv_init.c, or a source file under lvgl__lvgl's src/.
+# Only targets that compile count, and only the sources they compile (not the
+# headers they list). Runs once every target exists (cmake_language(DEFER)).
 function(muse_lvgl_check_sources)
     idf_build_get_property(components BUILD_COMPONENTS)
     set(lvgl_lib "")
@@ -107,7 +112,7 @@ function(muse_lvgl_check_sources)
     if(NOT at EQUAL -1)
         idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
         idf_component_get_property(dir lvgl__lvgl COMPONENT_DIR)
-        get_filename_component(lvgl_tree "${dir}" REALPATH)
+        get_filename_component(lvgl_tree "${dir}/src" REALPATH)
     endif()
     muse_lvgl_targets("${CMAKE_SOURCE_DIR}" targets)
     set(found "")
@@ -115,7 +120,8 @@ function(muse_lvgl_check_sources)
         get_target_property(type ${target} TYPE)
         get_target_property(srcs ${target} SOURCES)
         get_target_property(src_dir ${target} SOURCE_DIR)
-        if(target STREQUAL lvgl_lib OR type STREQUAL "INTERFACE_LIBRARY" OR NOT srcs)
+        if(target STREQUAL lvgl_lib OR NOT srcs OR
+           NOT type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
             continue()
         endif()
         foreach(s IN LISTS srcs)

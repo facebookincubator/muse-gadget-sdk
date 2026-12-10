@@ -46,10 +46,11 @@ muse_lvgl_check_component()
 message(STATUS "LVGL component checked")
 """
 
-# A project whose components' targets list the sources the test gives them.
+# A project whose components' libraries compile the sources the test gives them (configured, not
+# built), with a utility target that only lists sources (for an IDE, say) when the test names one.
 PROJECT = r"""
 cmake_minimum_required(VERSION 3.20)
-project(lvgl_component_check NONE)
+project(lvgl_component_check C)
 function(idf_build_get_property var property)
     set(${var} "${COMPONENTS}" PARENT_SCOPE)
 endfunction()
@@ -65,8 +66,11 @@ endfunction()
 include("${CHECK}")
 muse_lvgl_check_component()
 foreach(component IN LISTS COMPONENTS)
-    add_custom_target(__idf_${component} SOURCES ${SRCS_${component}})
+    add_library(__idf_${component} STATIC ${SRCS_${component}})
 endforeach()
+if(LISTED)
+    add_custom_target(ide_sources SOURCES ${LISTED})
+endif()
 message(STATUS "LVGL component checked")
 """
 
@@ -144,9 +148,10 @@ class LvglComponent(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn("LVGL is in the component(s) lvgl__lvgl, lvgl:", log)
 
-    def configure(self, name: str, components: list, lvgl: dict, srcs: dict, dirs: dict = None):
-        """The checks in a configured project: components laid out as check() does, each target compiling
-        `srcs[component]` (paths relative to the root; its own src/main.c when not given)."""
+    def configure(self, name: str, components: list, lvgl: dict, srcs: dict, dirs: dict = None, listed: list = None):
+        """The checks in a configured project: components laid out as check() does, each library compiling
+        `srcs[component]` (paths relative to the root; its own src/main.c when not given), and a utility
+        target listing `listed`."""
         root = self.tmp / name
         dirs = dirs or {}
         for c in components:
@@ -158,7 +163,7 @@ class LvglComponent(unittest.TestCase):
                 (src / "draw").mkdir(parents=True, exist_ok=True)
                 (src / "lv_init.c").write_text("")
                 (src / "draw/lv_draw_buf.c").write_text("")
-        for files in srcs.values():
+        for files in list(srcs.values()) + [listed or []]:
             for f in files:
                 (root / f).parent.mkdir(parents=True, exist_ok=True)
                 (root / f).touch()
@@ -170,6 +175,8 @@ class LvglComponent(unittest.TestCase):
         for c in components:
             files = srcs.get(c, [f"{dirs.get(c, c)}/src/main.c"])
             args.append(f"-DSRCS_{c}={';'.join(str(root / f) for f in files)}")
+        if listed:
+            args.append(f"-DLISTED={';'.join(str(root / f) for f in listed)}")
         r = subprocess.run([self.cmake, "-S", str(project), "-B", str(project / "build"), *args],
                            capture_output=True, text=True)
         return r.returncode, " ".join((r.stdout + r.stderr).split())
@@ -182,14 +189,19 @@ class LvglComponent(unittest.TestCase):
         self.assertEqual(rc, 0, log)
         self.assertIn("LVGL component checked", log)
 
-    def test_listing_lvgls_headers_is_not_compiling_it(self) -> None:
-        """ui listing lvgl.h of the tree it holds (for an IDE, say) compiles no LVGL: the build goes on."""
-        rc, log = self.configure("sources-header", ["main", "ui", "lvgl__lvgl"], {"lvgl__lvgl": ""},
-                                 {"lvgl__lvgl": ["ui/lvgl__lvgl/src/lv_init.c"],
-                                  "ui": ["ui/src/main.c", "ui/lvgl__lvgl/lvgl.h"]},
-                                 dirs={"lvgl__lvgl": "ui/lvgl__lvgl"})
-        self.assertEqual(rc, 0, log)
-        self.assertIn("LVGL component checked", log)
+    def test_listing_lvgls_files_is_not_compiling_them(self) -> None:
+        """ui listing lvgl.h of the tree it holds, a utility target listing LVGL's C files (for an IDE, say),
+        or an app compiling the tree's demos: no second LVGL, so the build goes on."""
+        for name, srcs, listed in [
+                ("header", {"ui": ["ui/src/main.c", "ui/lvgl__lvgl/lvgl.h"]}, None),
+                ("utility", {}, ["ui/lvgl__lvgl/src/lv_init.c", "ui/lvgl__lvgl/src/draw/lv_draw_buf.c"]),
+                ("demos", {"main": ["main/src/main.c", "ui/lvgl__lvgl/demos/widgets/lv_demo_widgets.c"]}, None)]:
+            with self.subTest(name):
+                srcs["lvgl__lvgl"] = ["ui/lvgl__lvgl/src/lv_init.c"]
+                rc, log = self.configure("sources-" + name, ["main", "ui", "lvgl__lvgl"], {"lvgl__lvgl": ""}, srcs,
+                                         dirs={"lvgl__lvgl": "ui/lvgl__lvgl"}, listed=listed)
+                self.assertEqual(rc, 0, log)
+                self.assertIn("LVGL component checked", log)
 
     def test_without_lvgl__lvgl_an_lvgl_compiled_elsewhere_stops_the_build(self) -> None:
         """No lvgl__lvgl at all, and a component compiling an LVGL deeper than the directory check looks."""

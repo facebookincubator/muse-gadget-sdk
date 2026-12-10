@@ -499,8 +499,9 @@ static void rotated(lv_display_t *main_disp)
     }
 }
 
-/* A partial buffer given its own stride, then drawn in DIRECT mode: its rows stay at that stride, as
- * the controller reads them. */
+/* A partial buffer given its own stride, then switched to DIRECT mode before it's drawn: its rows
+ * stay at that stride, as the controller reads them. (Once a partial frame is drawn, LVGL keeps the
+ * automatic stride it drew with, as it did before.) */
 static void ready_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
     (void)area;
@@ -525,7 +526,24 @@ static void kept_stride(lv_display_t *main_disp)
     uint16_t second_row;
     memcpy(&second_row, buf + 12, 2);
     check(lv_display_get_buf_active(d)->header.stride == 12 && second_row == 0xf800 && buf[8] == 0xAA,
-          "a buffer drawn in DIRECT mode keeps the stride it was given");
+          "a partial buffer switched to DIRECT mode before it's drawn keeps the stride it was given");
+    narrow_done(d, main_disp);
+}
+
+/* An 8x4 display handed a full-screen buffer with rows of its height but room for only four of them:
+ * it fits the display neither way round, so the display keeps drawing with its own. */
+static void neither_way(lv_display_t *main_disp)
+{
+    static uint8_t good[8 * 2 * 4] __attribute__((aligned(64)));
+    static uint8_t bad[8 * 4] __attribute__((aligned(64)));
+    lv_display_t *d = lv_display_create(8, 4);
+    lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_flush_cb(d, colour_flush);
+    lv_display_set_buffers(d, good, NULL, sizeof good, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    int before = rotated_draws(d, 0xff0000);
+    lv_display_set_buffers_with_stride(d, bad, NULL, sizeof bad, 8, LV_DISPLAY_RENDER_MODE_FULL);
+    check(before && rotated_draws(d, 0x00ff00) && lv_display_get_buf_active(d)->data == good,
+          "a display refused a full-screen buffer it fits neither way round keeps drawing with its own");
     narrow_done(d, main_disp);
 }
 
@@ -599,6 +617,7 @@ int main(int argc, char **argv)
     RUN(narrow_replacement, narrow_replacement(disp));
     RUN(rotated, rotated(disp));
     RUN(kept_stride, kept_stride(disp));
+    RUN(neither_way, neither_way(disp));
     RUN(layer, layer(disp));
     RUN(short_image, short_image(disp));
 

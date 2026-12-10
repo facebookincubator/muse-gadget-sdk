@@ -201,9 +201,10 @@ pins (`lvgl__lvgl` in ESP-IDF). The build compiles fixed copies of two of its
 files (`cmake/lvgl_transform_fix.cmake`, `cmake/lvgl_draw_buf_fix.cmake`) into
 that component only, so it stops if a product brings LVGL in a component of
 another name, alone or beside it (`cmake/lvgl_component.cmake` looks for LVGL's
-sources at the top of each component and one directory below), or if another
-component's target compiles LVGL's files. Don't link a prebuilt LVGL: neither
-fix would reach it, and the check can't see it.
+sources at the top of each component and one directory below), or if any other
+target compiles LVGL's library sources. Don't link a prebuilt LVGL, or add
+LVGL's sources through a generator expression: neither fix would reach it, and
+the check can't see it.
 
 The fixed `lv_draw_buf.c` refuses buffers its 16-bit header can't describe, and
 an image whose `data_size` doesn't cover all of it (an indexed palette, an

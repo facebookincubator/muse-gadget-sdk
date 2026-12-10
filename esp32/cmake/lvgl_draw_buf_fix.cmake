@@ -32,25 +32,25 @@
 # 32-bit byte offset into the buffer can wrap). Every draw buffer LVGL
 # allocates goes through lv_draw_buf_create_ex(). LVGL 9.6 skips a layer it
 # can't allocate, as it does when memory runs out, so a refused layer isn't
-# drawn. A draw buffer over the caller's own memory gets the same shape checks:
-# lv_draw_buf_init() asks the memory to hold the colour rows, as LVGL sizes its
-# canvas and display buffers, and lv_draw_buf_from_image() asks an image's data
-# to hold all of it (an indexed image's palette, an RGB565A8 image's alpha
-# plane). So an RGB565A8 canvas set with lv_canvas_set_buffer(), which records
-# only the colour rows, isn't drawn: give it a buffer from lv_draw_buf_create()
-# with lv_canvas_set_draw_buf(). Two of LVGL's callers handed lv_draw_buf_init()
-# a shape the header can't hold and relied on a later reshape, so the build
-# compiles fixed copies of them too: the deprecated lv_snapshot_take_to_buf()
-# (src/draw/snapshot/lv_snapshot.c) passed its buffer's size as a stride and
-# ignored the result, and now starts with LV_STRIDE_AUTO and checks it; a
-# display's buffers (src/display/lv_display.c) were described with the
-# display's width and a height from their size, which LVGL never draws with
-# (each use reshapes them), and are now described only as wide and high as
-# their stride and size hold. Both take the same buffers as before, and a
-# display keeps its buffers when it's handed ones lv_draw_buf_init() refuses
-# (or a full-screen one whose stride holds no row of either side). lv_draw_buf_reshape()
-# refuses a buffer of no known format, as a refused lv_draw_buf_init() leaves
-# one.
+# drawn. A draw buffer over the caller's own memory gets the same shape
+# checks: lv_draw_buf_init() asks the memory to hold the colour rows, as LVGL
+# sizes its canvas and display buffers, and lv_draw_buf_from_image() asks an
+# image's data to hold all of it (an indexed image's palette, an RGB565A8
+# image's alpha plane). So an RGB565A8 canvas set with lv_canvas_set_buffer(),
+# which records only the colour rows, isn't drawn: give it a buffer from
+# lv_draw_buf_create() with lv_canvas_set_draw_buf(). Two of LVGL's callers
+# handed lv_draw_buf_init() a shape the header can't hold and relied on a
+# later reshape, so the build compiles fixed copies of them too: the
+# deprecated lv_snapshot_take_to_buf() (src/draw/snapshot/lv_snapshot.c)
+# passed its buffer's size as a stride and ignored the result, and now starts
+# with LV_STRIDE_AUTO and checks it; a display's buffers
+# (src/display/lv_display.c) were described with the display's width and a
+# height from their size, which LVGL never draws with (each use reshapes
+# them), and are now described only as wide and high as their stride and size
+# hold. Both take the same buffers as before, and a display keeps its buffers
+# when it's handed ones lv_draw_buf_init() refuses, or a full-screen one it
+# fits neither way round. lv_draw_buf_reshape() refuses a buffer of no known
+# format, as a refused lv_draw_buf_init() leaves one.
 # lv_draw_buf_adjust_stride() refuses RGB565A8, whose alpha plane it would
 # leave behind.
 #
@@ -70,7 +70,7 @@ set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "93d0ff7af3397258e5648d7c3fc71bcc63ccb5b6a2723
 # sha256 of the fixed lv_snapshot.c and lv_display.c: 9.6.0's with the edits in
 # muse_lvgl_snapshot_fix_text() and muse_lvgl_display_fix_text().
 set(MUSE_LVGL_SNAPSHOT_FIX_SHA256 "9db14154922af1533e8870e395da396feba8a24494704b08d0c9c769f1a436d1")
-set(MUSE_LVGL_DISPLAY_FIX_SHA256 "834aea321cb09c7f62d8d4d68e779cfc2597ac9fa75bd5efd72c0303bef99bed")
+set(MUSE_LVGL_DISPLAY_FIX_SHA256 "8ab196a88101f6b9dd564c92372b07adb5dfef1ad3998f0c707b9d1277b3c1fa")
 # The files fixed copies are compiled for, from the root of LVGL's tree.
 set(MUSE_LVGL_DRAW_BUF_FIX_SOURCES src/draw/lv_draw_buf.c src/draw/snapshot/lv_snapshot.c src/display/lv_display.c)
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
@@ -318,8 +318,8 @@ endfunction()
 # rows of the display's width or, turned a quarter, of its height. So they're
 # described with the caller's stride (an automatic one where a partial buffer's
 # can't be held), only as wide and as high as that stride and their size hold;
-# a full-screen buffer whose stride can't hold a row of either side is
-# refused. The display takes new buffers only once lv_draw_buf_init() accepts
+# a full-screen buffer the display fits neither way round (rows of its width,
+# as many as its height, or turned a quarter) is refused. The display takes new buffers only once lv_draw_buf_init() accepts
 # them, keeping the ones it has otherwise.
 function(muse_lvgl_display_fix_text code out_var)
     muse_lvgl_draw_buf_fix_once("${code}" [=[
@@ -342,8 +342,10 @@ function(muse_lvgl_display_fix_text code out_var)
     if(render_mode == LV_DISPLAY_RENDER_MODE_PARTIAL && stride > 0xFFFF) {
         stride = lv_draw_buf_width_to_stride(w, cf);
     }
-    if(render_mode != LV_DISPLAY_RENDER_MODE_PARTIAL && (uint64_t)stride * 8 < (uint64_t)LV_MIN(w, ver) * bpp) {
-        LV_LOG_WARN("A row of the display doesn't fit in a %" LV_PRIu32 "-byte stride", stride);
+    if(render_mode != LV_DISPLAY_RENDER_MODE_PARTIAL &&
+       !(((uint64_t)stride * 8 >= (uint64_t)w * bpp && (uint64_t)stride * ver <= buf_size) ||
+         ((uint64_t)stride * 8 >= (uint64_t)ver * bpp && (uint64_t)stride * w <= buf_size))) {
+        LV_LOG_WARN("The display fits the buffer neither way round");
         return;
     }
     if(bpp && (uint64_t)w * bpp > (uint64_t)stride * 8) w = (uint32_t)(((uint64_t)stride * 8) / bpp);
@@ -458,25 +460,15 @@ endfunction()
 # the copies still include from.
 function(muse_lvgl_draw_buf_fix_target target fixed lvgl_dir)
     get_target_property(srcs ${target} SOURCES)
-    foreach(copy IN LISTS fixed)
-        get_filename_component(name "${copy}" NAME)
-        set(rel "")
-        foreach(candidate IN LISTS MUSE_LVGL_DRAW_BUF_FIX_SOURCES)
-            string(LENGTH "${candidate}" size)
-            string(LENGTH "${copy}" whole)
-            if(whole GREATER size)
-                math(EXPR at "${whole} - ${size}")
-                string(SUBSTRING "${copy}" ${at} -1 tail)
-                if(tail STREQUAL candidate)
-                    set(rel "${candidate}")
-                endif()
-            endif()
-        endforeach()
+    set(i 0)
+    foreach(copy IN LISTS fixed)   # in MUSE_LVGL_DRAW_BUF_FIX_SOURCES' order
+        list(GET MUSE_LVGL_DRAW_BUF_FIX_SOURCES ${i} rel)
+        math(EXPR i "${i} + 1")
         string(REPLACE "." "\\." pattern "${rel}")
         set(new_srcs "")
         set(swapped 0)
         foreach(s IN LISTS srcs)
-            if(NOT rel STREQUAL "" AND s MATCHES "(^|/)${pattern}$")
+            if(s MATCHES "(^|/)${pattern}$")
                 list(APPEND new_srcs "${copy}")
                 math(EXPR swapped "${swapped} + 1")
             else()
@@ -484,7 +476,7 @@ function(muse_lvgl_draw_buf_fix_target target fixed lvgl_dir)
             endif()
         endforeach()
         if(NOT swapped EQUAL 1)
-            message(FATAL_ERROR "LVGL draw buffer fix: ${name} isn't in ${target}'s sources once "
+            message(FATAL_ERROR "LVGL draw buffer fix: ${rel} isn't in ${target}'s sources once "
                                 "(${swapped}): update cmake/lvgl_draw_buf_fix.cmake.")
         endif()
         set(srcs ${new_srcs})
