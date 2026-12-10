@@ -124,17 +124,22 @@ def _make_directory(parent: int) -> tuple:
             # its own directory at the name).
             raise FileOpError("can't write here: files made in this directory belong to another "
                               "account (a mount with a fixed uid); mount it with this account's uid")
+        if not _as_made_here(parent, info):
+            raise FileOpError("the upload directory changed; try again")
         directory = _open_to_read(parent, name, handle, info)
     except BaseException:
         _remove_directory(parent, name, handle)   # only while empty
         os.close(handle)
         raise
     os.close(handle)
+    made = stat.S_IMODE(info.st_mode)
     try:
-        info = os.fstat(directory)
-        if os.listdir(directory):
-            # Not the directory just made: left as it is.
+        if not _same_default_acl(parent, directory) or os.listdir(directory):
+            # Not the directory just made: left as it was.
+            if not made & stat.S_IRUSR:
+                os.fchmod(directory, made)
             raise FileOpError("the upload directory changed; try again")
+        info = os.fstat(directory)
         if stat.S_IMODE(info.st_mode) & 0o777 != 0o700:
             # Not 0700 as asked (a default ACL can take the owner's search
             # permission away, and a directory renamed to the name can be
@@ -147,6 +152,54 @@ def _make_directory(parent: int) -> tuple:
         os.close(directory)
         raise
     return directory, name
+
+
+def _as_made_here(parent: int, info: os.stat_result) -> bool:
+    """Whether a directory's group and setgid bit are what one made in
+    ``parent`` gets: the directory's group and setgid when it is setgid,
+    else this account's group (or the directory's, on a mount that gives
+    every file its directory's group) and no setgid. Another, renamed to
+    the name, could give the file another group."""
+    above = os.fstat(parent)
+    if above.st_mode & stat.S_ISGID:
+        return info.st_gid == above.st_gid and bool(info.st_mode & stat.S_ISGID)
+    return info.st_gid in (os.getegid(), above.st_gid) and not info.st_mode & stat.S_ISGID
+
+
+_ACL_DEFAULT = "system.posix_acl_default"
+_UNKNOWN = object()
+
+
+def _default_acl(target):
+    """A directory's default ACL (None for none, or no ACLs here)."""
+    if not hasattr(os, "getxattr"):
+        return None
+    try:
+        return os.getxattr(target, _ACL_DEFAULT)
+    except OSError as exc:
+        if exc.errno in (errno.ENODATA, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)):
+            return None
+        raise
+
+
+def _same_default_acl(parent: int, directory: int) -> bool:
+    """Whether ``directory`` has the default ACL one made in ``parent`` gets
+    (the same as ``parent``'s): another's would reach the file. When
+    ``parent``'s can't be read, only none at all is taken."""
+    ours = _default_acl(directory)
+    if os.path.isdir("/proc/self/fd") and _O_PATH != os.O_RDONLY:
+        theirs = _default_acl(f"/proc/self/fd/{parent}")
+    else:
+        try:
+            above = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
+        except OSError:
+            theirs = _UNKNOWN
+        else:
+            try:
+                theirs = _default_acl(above)
+            finally:
+                os.close(above)
+    return ours is None if theirs is _UNKNOWN else ours == theirs
 
 
 def _open_to_read(parent: int, name: str, handle: int, info: os.stat_result) -> int:
@@ -388,15 +441,22 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
 
 
 def _keep_group(parent: int, writer: int) -> None:
-    """Give the file the group of a setgid target directory, as a file made
-    there directly gets. Its own directory can lose setgid on the way (made
-    0700 for an account outside that group); then the file takes the group
-    itself, or the write is refused."""
+    """Give the file the group one made in the target directory gets: the
+    directory's when it is setgid, else this account's (or the directory's,
+    on a mount that gives every file its directory's group). Its own
+    directory can lose setgid on the way (made 0700 for an account outside
+    that group); then the file takes the group itself, or the write is
+    refused."""
     info = os.fstat(parent)
-    if not info.st_mode & stat.S_ISGID or os.fstat(writer).st_gid == info.st_gid:
+    group = os.fstat(writer).st_gid
+    if info.st_mode & stat.S_ISGID:
+        wanted, accepted = info.st_gid, (info.st_gid,)
+    else:
+        wanted, accepted = os.getegid(), (os.getegid(), info.st_gid)
+    if group in accepted:
         return
     try:
-        os.fchown(writer, -1, info.st_gid)
+        os.fchown(writer, -1, wanted)
     except OSError:
         raise FileOpError("can't write here: files in this directory take its group, which this "
                           "account can't give them (it isn't in that group); nothing was replaced") from None

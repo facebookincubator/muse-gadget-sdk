@@ -575,6 +575,90 @@ def test_writes_work_without_proc(tmp_path, service, monkeypatch, mode):
     assert not leftovers(tmp_path)
 
 
+def _swap_in_after_mkdir(monkeypatch, tmp_path, prepare):
+    """Another account renames a directory of this account's (made by
+    ``prepare``) to the new upload directory's name right after mkdir."""
+    mkdir = os.mkdir
+
+    def swapped(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.rename(path, "made", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        victim = tmp_path / "victim"
+        mkdir(str(victim), 0o700)   # the real mkdir: pathlib may call the patched one
+        prepare(victim)
+        os.rename(victim, tmp_path / path)
+    monkeypatch.setattr(fileops.os, "mkdir", swapped)
+
+
+def test_a_swapped_in_setgid_directory_can_t_give_the_file_its_group(tmp_path, service, monkeypatch):
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if not others:
+        pytest.skip("this account has no other group")
+    target = tmp_path / "private.txt"
+    target.write_bytes(b"old")
+    target.chmod(0o640)
+
+    def prepare(victim):
+        os.chown(victim, -1, others[0])
+        victim.chmod(0o2700)
+        if not victim.stat().st_mode & stat.S_ISGID:
+            pytest.skip("this file system has no setgid directories")
+    _swap_in_after_mkdir(monkeypatch, tmp_path, prepare)
+    with pytest.raises(fileops.FileOpError, match="changed"):
+        service.send(request_for(target, overwrite=True))
+    assert target.read_bytes() == b"old" and target.stat().st_gid == os.getegid()
+
+
+def test_a_swapped_in_directory_s_default_acl_can_t_reach_the_file(tmp_path, service, monkeypatch):
+    import shutil
+    import subprocess
+
+    if not shutil.which("setfacl"):
+        pytest.skip("needs setfacl")
+    target = tmp_path / "private.txt"
+    target.write_bytes(b"old")
+    target.chmod(0o640)
+
+    def prepare(victim):
+        victim.chmod(0o700)
+        if subprocess.run(["setfacl", "-d", "-m", "u:nobody:rwx", str(victim)]).returncode:
+            pytest.skip("this file system has no ACLs")
+    _swap_in_after_mkdir(monkeypatch, tmp_path, prepare)
+    with pytest.raises(fileops.FileOpError, match="changed"):
+        service.send(request_for(target, overwrite=True))
+    assert target.read_bytes() == b"old"
+    assert "user:nobody" not in subprocess.run(["getfacl", "-p", str(target)], capture_output=True,
+                                               text=True).stdout
+
+
+def test_a_destination_s_own_default_acl_still_reaches_the_file(tmp_path, service):
+    import shutil
+    import subprocess
+
+    if not shutil.which("setfacl"):
+        pytest.skip("needs setfacl")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    if subprocess.run(["setfacl", "-d", "-m", "u:nobody:rwx", str(shared)]).returncode:
+        pytest.skip("this file system has no ACLs")
+    assert service.send(request_for(shared / "new"))["complete"]
+    assert "user:nobody" in subprocess.run(["getfacl", "-p", str(shared / "new")], capture_output=True,
+                                           text=True).stdout   # as when made there directly
+    assert not leftovers(shared)
+
+
+def test_a_rejected_unreadable_directory_keeps_its_mode(tmp_path, service, monkeypatch):
+    def prepare(victim):
+        (victim / "keep").write_bytes(b"keep me")
+        victim.chmod(0o300)
+    _swap_in_after_mkdir(monkeypatch, tmp_path, prepare)
+    with pytest.raises(fileops.FileOpError, match="changed"):
+        service.send(request_for(tmp_path / "new"))
+    [name] = leftovers(tmp_path)
+    assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o300
+    (tmp_path / name).chmod(0o700)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
