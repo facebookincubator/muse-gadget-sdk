@@ -3204,7 +3204,7 @@ void mg_proto_video_tick(mg_proto_t *p)
     uint32_t since = now_ms(p) - p->video.update_ms;
     uint32_t avail = muse_vstream_available(p->cfg.vstream);
     uint32_t got = muse_vstream_received(p->cfg.vstream) - p->video.update_recv;
-    /* Video credit back promptly (the AV60 bench test, tools/av60.py): the apps keep only 2-3 KB of
+    /* Video credit back promptly (the AV60 bench test, esp32/tools/av60.py): the apps keep only 2-3 KB of
      * video in flight during a reply, so an update goes once 1 KB has been taken from the ring (the
      * room freed: what avail grew by, plus what came in meanwhile) or 1 KB received, else 20 ms after
      * any news (bytes in, room freed, a picture shown), never held to a decode pass or 100 ms. At most

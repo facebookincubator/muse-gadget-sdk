@@ -137,8 +137,8 @@
  *   off closes an open window. mg_linkpol_wake_sync() tells the caller what
  *   to do with its override; mg_ble.c holds the mechanism (the S3 and C3
  *   controllers' vendor command 0xFC13, Set Preferred Slave Latency 0; on the
- *   others a notification kept pending every half interval, since a
- *   peripheral with queued data transmits at every event: README, Link modes).
+ *   others a notification kept pending every half interval, since a peripheral
+ *   with queued data transmits at every event: esp32/components/muse_gadget_ble/README.md, Link modes).
  *
  * - The sleep set's bench knob (link.sleep=ITVL_MIN,ITVL_MAX,LAT, the
  *   sleep-parameter A/B): RAM only and kept across connections like

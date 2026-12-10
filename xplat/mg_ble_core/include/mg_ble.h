@@ -173,7 +173,7 @@ typedef struct {
      */
     void (*vibrate)(uint16_t freq_hz, uint16_t ms, uint8_t volume_pct);
     /*
-     * Haptics (the haptics core, haptics/): the actuator's setting 15
+     * Haptics (the haptics core, esp32/components/muse_gadget_ble/haptics/): the actuator's setting 15
      * (kind, flags, min_on_ms, strength steps) and its drive: on (with the
      * longest it may stay on, a safety stop) or off at once. Both or NULL:
      * then only the talk buzz (vibrate) and no haptic_play.
