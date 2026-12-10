@@ -28,6 +28,7 @@ import datetime
 import hashlib
 import io
 import os
+import pty
 import pwd
 import re
 import shlex
@@ -470,10 +471,40 @@ def test_a_local_source_is_given_to_uv_by_its_absolute_path(tmp_path):
     (tmp_path / "https:" / "example.invalid" / "m.whl").write_bytes(b"")
     (tmp_path / "git+https:" / "example.invalid" / "x").mkdir(parents=True)
     urls = ["https://example.invalid/m.whl", "git+https://example.invalid/x"]
-    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; '
+    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; export CDPATH=.; '
               f'for SOURCE in linux musegadget.whl {" ".join(urls)}; do resolve_source; echo "$SOURCE"; done')
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
     assert out == [str(tmp_path / "linux"), str(tmp_path / "musegadget.whl"), *urls]
+
+
+@needs_namespace
+def test_root_commands_never_get_the_callers_temporary_directory(env):
+    # Run as root, as_root hands on what sudo would: no TMPDIR, TMP or TEMP.
+    result = run(env, """
+export TMP=/mnt/other-tmp TEMP=/mnt/other-tmp
+as_root env | grep -c -E '^(TMPDIR|TMP|TEMP)=' || true
+PROXY=http://proxy.example:3128 as_root env | grep -c -E '^(TMPDIR|TMP|TEMP)=' || true
+""")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split()[:2] == ["0", "0"]
+
+
+def test_end_of_input_at_a_prompt_is_not_a_yes(tmp_path):
+    pid, fd = pty.fork()
+    if pid == 0:    # the child, with the pty as its terminal
+        os.execvp("bash", ["bash", "-c", f'source "{INSTALL_SH}"; ASSUME_YES=0; '
+                                         'if ask "Stop trusting them?"; then echo YES; else echo NO; fi'])
+    output = b""
+    while b"[Y/n]" not in output:
+        output += os.read(fd, 1024)
+    os.write(fd, b"\x04")
+    try:
+        while chunk := os.read(fd, 1024):
+            output += chunk
+    except OSError:     # the child closed the terminal
+        pass
+    os.waitpid(pid, 0)
+    assert output.split(b"[Y/n]", 1)[1].split()[-1] == b"NO"
 
 
 @needs_namespace
@@ -1018,7 +1049,8 @@ def bullseye_store(tmp_path, g3=None):
     """Debian 11's trust store, with a stand-in for its update-ca-certificates.
 
     The stub builds the store (``ca-certificates.crt``) as Debian's does: the
-    files the conf selects, each under ``share``. Returns the conf and the store.
+    files the conf selects, each under ``share``, then those under ``local``
+    (/usr/local/share/ca-certificates). Returns the conf and the store.
     """
     roots = published_roots()
     share = tmp_path / "share"
@@ -1037,7 +1069,8 @@ def bullseye_store(tmp_path, g3=None):
         f'echo ran >> {shlex.quote(str(tmp_path / "update-calls"))}\n'
         f"sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
         f'    if [ -f {shlex.quote(str(share))}/"$crt" ]; then cat {shlex.quote(str(share))}/"$crt"; fi\n'
-        f"done > {shlex.quote(str(store))}\n")
+        f"done > {shlex.quote(str(store))}\n"
+        f"cat {shlex.quote(str(tmp_path / 'local'))}/*.crt >> {shlex.quote(str(store))} 2>/dev/null || :\n")
     update.chmod(0o755)
     subprocess.run([update], check=True)
     (tmp_path / "update-calls").unlink()
@@ -1061,7 +1094,7 @@ def test_bullseye_stops_trusting_its_compromised_roots_and_installs(tmp_path, g3
     result = distrust_then_check(tmp_path, conf, store)
     assert result.returncode == 0, result.stderr
     assert "carried on with CA_FILE=" in result.stdout
-    assert "Stopped trusting Comodo AAA Services root, emSign ECC Root CA - G3." in result.stdout
+    assert "Deselected Comodo AAA Services root, emSign ECC Root CA - G3 in " in result.stdout
     assert conf.read_text() == BULLSEYE_CONF.replace(
         "mozilla/Comodo_AAA_Services_root.crt", "!mozilla/Comodo_AAA_Services_root.crt").replace(
         "\nmozilla/emSign_ECC_Root_CA_-_G3.crt", "\n!mozilla/emSign_ECC_Root_CA_-_G3.crt")
@@ -1088,7 +1121,7 @@ def test_a_file_with_another_root_beside_a_compromised_one_stays_selected(tmp_pa
     conf, store = bullseye_store(tmp_path, published_roots()["emSign ECC Root CA - G3"] + other)
     result = distrust_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert "Stopped trusting Comodo AAA Services root." in result.stdout
+    assert "Deselected Comodo AAA Services root in " in result.stdout
     assert "\nmozilla/emSign_ECC_Root_CA_-_G3.crt\n" in conf.read_text()
     assert "still trusts emSign ECC Root CA - G3." in result.stderr
 
@@ -1115,19 +1148,39 @@ def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
     assert "\nmozilla/fifo.crt\n" in conf.read_text() and "!mozilla/Comodo" in conf.read_text()
 
 
+def test_a_store_not_rebuilt_after_deselecting_is_rebuilt(tmp_path):
+    # As when an earlier run stopped between changing the conf and update-ca-certificates.
+    conf, store = bullseye_store(tmp_path)
+    deselected = BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC")
+    conf.write_text(deselected)
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 0, result.stderr
+    assert "already deselects" in result.stdout and (tmp_path / "update-calls").read_text() == "ran\n"
+    assert conf.read_text() == deselected
+
+
+def test_the_conf_keeps_its_end_and_the_last_line_debian_skips(tmp_path):
+    # update-ca-certificates never reads a last line without a newline, so it is no root of the store.
+    conf, store = bullseye_store(tmp_path)
+    text = BULLSEYE_CONF.replace("mozilla/emSign_ECC_Root_CA_-_G3.crt\n", "") + "mozilla/emSign_ECC_Root_CA_-_G3.crt"
+    conf.write_text(text)
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 0, result.stderr
+    assert conf.read_text() == text.replace("mozilla/Comodo", "!mozilla/Comodo")
+
+
 def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):
     # Such as one under /usr/local/share/ca-certificates: the check, not the conf, decides.
     conf, store = bullseye_store(tmp_path)
-    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo")
-                    .replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / "mine.crt").write_text(published_roots()["emSign ECC Root CA - G3"])
     subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
     (tmp_path / "update-calls").unlink()
-    with store.open("a") as extra:
-        extra.write(published_roots()["emSign ECC Root CA - G3"])
     result = distrust_then_check(tmp_path, conf, store)
     assert result.returncode == 78
+    assert "Deselected Comodo AAA Services root, emSign ECC Root CA - G3 in " in result.stdout
     assert "still trusts emSign ECC Root CA - G3." in result.stderr
-    assert "Stopped trusting" not in result.stdout and not (tmp_path / "update-calls").exists()
 
 
 def run_distutils(tmp_path, python, *, family="debian", steps="install_distutils", missing=False):

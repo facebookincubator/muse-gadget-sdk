@@ -135,7 +135,7 @@ ask() {
     if [ "$ASSUME_YES" = 1 ]; then return 0; fi
     if [ ! -r /dev/tty ]; then die "no terminal to confirm on; rerun with --yes"; fi
     printf '%s [Y/n] ' "$prompt" >/dev/tty
-    read -r answer </dev/tty || true
+    read -r answer </dev/tty || return 1    # end of input (Ctrl-D) is not a yes
     case "$answer" in ""|y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
@@ -156,6 +156,9 @@ pick_elevate() {
 # can read (ps, sudo's log) and the URL can hold a password. doas has no
 # --preserve-env, and the command line is the only other way through, so a
 # proxied install under doas is refused rather than leaked.
+# Run as root already, root commands still don't get the caller's temporary
+# directory, which another account may own: sudo and doas drop it too, and
+# apt's maintainer scripts and update-ca-certificates make files there.
 as_root() {
     if [ "$(id -u)" -ne 0 ]; then
         pick_elevate
@@ -164,7 +167,7 @@ as_root() {
         fi
     fi
     if [ -z "${PROXY:-}" ]; then
-        if [ "$(id -u)" -eq 0 ]; then "$@"; else "$ELEVATE" "$@"; fi
+        if [ "$(id -u)" -eq 0 ]; then env -u TMPDIR -u TMP -u TEMP "$@"; else "$ELEVATE" "$@"; fi
         return
     fi
     # Run as root, the installer still hands the proxy to what it runs.
@@ -172,7 +175,7 @@ as_root() {
         keep=http_proxy,https_proxy
         export http_proxy="$PROXY" https_proxy="$PROXY"
         if [ -n "${NO_PROXY_HOSTS:-}" ]; then export no_proxy="$NO_PROXY_HOSTS"; keep+=,no_proxy; fi
-        if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo --preserve-env="$keep" "$@"; fi
+        if [ "$(id -u)" -eq 0 ]; then env -u TMPDIR -u TMP -u TEMP "$@"; else sudo --preserve-env="$keep" "$@"; fi
     )
 }
 
@@ -591,47 +594,74 @@ update_ca_certificates() {
 # the installer offers that for a compromised root still selected there. The
 # trust store check after it still decides.
 distrust_compromised_roots() {
-    local found text
+    local out found stale text
     if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null; then
         return 0
     fi
     # Nothing here stops the installer: the check after it does, and that
     # also stops an earlier install's service.
-    if ! found="$(compromised_conf_lines list)"; then
+    if ! out="$(compromised_conf_lines list)"; then
         warn "couldn't check $CA_CERTIFICATES_CONF for compromised root CAs."
         return 0
     fi
-    [ -n "$found" ] || return 0
-    say "The system trust store still trusts $found, which current ca-certificates packages no longer include."
-    ask "Stop trusting them on this machine (a '!' in front of their lines in $CA_CERTIFICATES_CONF)?" || return 0
-    # Read in full first, so that a failed read never replaces the file.
-    if ! text="$(compromised_conf_lines rewrite)" ||
-        ! printf '%s\n' "$text" | write_root_file 0644 "$CA_CERTIFICATES_CONF"; then
-        warn "couldn't change $CA_CERTIFICATES_CONF."
+    found="${out%%$'\t'*}" stale="${out#*$'\t'}"
+    if [ -n "$found" ]; then
+        say "The system trust store still trusts $found, which current ca-certificates packages no longer include."
+        ask "Stop trusting them on this machine (a '!' in front of their lines in $CA_CERTIFICATES_CONF)?" || return 0
+        # Read in full first, so that a failed read never replaces the file;
+        # the x keeps its end (a last newline or none) exactly as it was.
+        if ! text="$(compromised_conf_lines rewrite && echo x)" ||
+            ! printf '%s' "${text%x}" | write_root_file 0644 "$CA_CERTIFICATES_CONF"; then
+            warn "couldn't change $CA_CERTIFICATES_CONF."
+            return 0
+        fi
+    elif [ -n "$stale" ]; then
+        # Deselected already, but the store wasn't rebuilt after that, as when
+        # an earlier run stopped between the two.
+        say "The system trust store still trusts $stale, which $CA_CERTIFICATES_CONF already deselects."
+        ask "Rebuild the trust store (update-ca-certificates)?" || return 0
+    else
         return 0
     fi
-    if as_root "$UPDATE_CA_CERTIFICATES" >/dev/null </dev/null; then
-        say "Stopped trusting $found. To undo, remove the '!' in front of their lines in $CA_CERTIFICATES_CONF and run 'sudo update-ca-certificates'."
-    else
+    if ! as_root "$UPDATE_CA_CERTIFICATES" >/dev/null </dev/null; then
         warn "update-ca-certificates failed."
+    elif [ -n "$found" ]; then
+        say "Deselected $found in $CA_CERTIFICATES_CONF and rebuilt the trust store. To undo, remove the '!' in front of their lines there and run 'sudo update-ca-certificates'."
+    else
+        say "Rebuilt the trust store."
     fi
 }
 
 # With "list", prints the names of the compromised roots that lines of
 # $CA_CERTIFICATES_CONF select, matched as the trust store check matches
-# them; with "rewrite", prints the file with a '!' in front of those lines.
-# A line is only taken when every certificate in its file is a compromised
-# root: deselecting a file drops all of them.
+# them, then a tab and those of the ones it deselects that the system CA
+# bundle still has; with "rewrite", prints the file with a '!' in front of
+# the selecting lines. A line is only taken when every certificate in its
+# file is a compromised root: deselecting a file drops all of them.
 compromised_conf_lines() {
-    as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" \
+    as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
 import base64, hashlib, os, re, sys, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-mode, conf, directory = sys.argv[1:4]
-roots = [entry.split(" ", 2) for entry in sys.argv[4:]]
+mode, conf, directory, bundle = sys.argv[1:5]
+roots = [entry.split(" ", 2) for entry in sys.argv[5:]]
+PEM = rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$"
+
+
+def names_of(der):
+    # The compromised roots der is, by certificate or key hash.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            key = x509.load_der_x509_certificate(der).public_key()
+        spki = hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    except Exception:   # as in the check: an unparsable root matches no key hash
+        spki = None
+    cert = hashlib.sha256(der).hexdigest()
+    return {name for pinned_cert, pinned_spki, name in roots if cert == pinned_cert or spki == pinned_spki}
 
 
 def compromised(path):
@@ -645,44 +675,54 @@ def compromised(path):
         return set()
     if any(label != b"CERTIFICATE" for label in re.findall(rb"^-----BEGIN ([^\r\n]*?)-----", text, re.M)):
         return set()    # such as a TRUSTED CERTIFICATE, which OpenSSL also loads
-    blocks = re.findall(rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$", text, re.M | re.S)
-    if len(blocks) != text.count(b"-----BEGIN "):
+    blocks = re.findall(PEM, text, re.M | re.S)
+    if not blocks or len(blocks) != text.count(b"-----BEGIN "):
+        return set()
+    found = []
+    for block in blocks:
+        try:
+            found.append(names_of(base64.b64decode(b"".join(block.split()), validate=True)))
+        except ValueError:
+            return set()
+    return set().union(*found) if all(found) else set()
+
+
+def in_bundle():
+    # The compromised roots in the system CA bundle.
+    try:
+        with open(bundle, "rb") as pem:
+            blocks = re.findall(PEM, pem.read(), re.M | re.S)
+    except OSError:
         return set()
     found = set()
     for block in blocks:
         try:
-            der = base64.b64decode(b"".join(block.split()), validate=True)
+            found |= names_of(base64.b64decode(b"".join(block.split()), validate=True))
         except ValueError:
-            return set()
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                key = x509.load_der_x509_certificate(der).public_key()
-            spki = hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
-        except Exception:   # as in the check: an unparsable root matches no key hash
-            spki = None
-        cert = hashlib.sha256(der).hexdigest()
-        matched = {name for pinned_cert, pinned_spki, name in roots if cert == pinned_cert or spki == pinned_spki}
-        if not matched:
-            return set()
-        found |= matched
+            pass
     return found
 
 
 with open(conf, "rb") as source:
     lines = source.read().splitlines(keepends=True)
-names, out = set(), []
+selected, deselected, out = set(), set(), []
 for line in lines:
-    # As update-ca-certificates reads it: a line that is not empty and does
-    # not start with # or ! names a file under the directory.
+    # As update-ca-certificates reads it: each whole line (its read loop
+    # drops a last one without a newline) that is not empty and does not
+    # start with # names a file under the directory, deselected after a !.
     entry = line.strip()
-    found = compromised(directory.encode() + b"/" + entry) if entry and line[:1] not in b"#!" else set()
-    names |= found
+    found = set()
+    if line.endswith(b"\n") and entry and line[:1] != b"#":
+        if line[:1] == b"!":
+            deselected |= compromised(directory.encode() + b"/" + entry[1:].strip())
+        else:
+            found = compromised(directory.encode() + b"/" + entry)
+    selected |= found
     out.append(b"!" + line if found else line)
 if mode == "rewrite":
     sys.stdout.buffer.write(b"".join(out))
 else:
-    print(", ".join(sorted(names)))
+    print(", ".join(sorted(selected)) + "\t" + ", ".join(sorted(deselected & in_bundle() if deselected else ())))
 EOF
 }
 
@@ -986,10 +1026,11 @@ data_dir() {
 # uv runs in / (run_uv), so a local source is given to it by its absolute path.
 resolve_source() {
     case "$SOURCE" in *://*) return ;; esac    # a URL, even where a path of that name exists
+    # With CDPATH set, cd would print the directory too.
     if [ -d "$SOURCE" ]; then
-        SOURCE="$(cd "$SOURCE" && pwd)"
+        SOURCE="$(CDPATH='' cd -- "$SOURCE" && pwd)"
     elif [ -f "$SOURCE" ]; then
-        SOURCE="$(cd "$(dirname -- "$SOURCE")" && pwd)/${SOURCE##*/}"
+        SOURCE="$(CDPATH='' cd -- "$(dirname -- "$SOURCE")" && pwd)/${SOURCE##*/}"
     fi
 }
 
