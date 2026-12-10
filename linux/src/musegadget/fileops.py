@@ -33,10 +33,11 @@ descriptors for the target's directory, its own directory and its file, which th
 open and passes to the path's later chunks (``Executor.file_op``): a later
 chunk looks up no name outside its own directory (it writes and publishes
 through the descriptors, whatever the path names by then), and nothing is
-kept on disk to say which write a directory is for. On a file system that sets modes
-itself (vfat or exFAT mounted ``umask=000``, CIFS with ``dir_mode=0777``)
-the directory can't be made private: writes still work there, but no more
-safely than before, against an account that can write the same mount.
+kept on disk to say which write a directory is for. Where another account
+can rename in the target's directory, only a staging directory that is
+private as made is used; anything else (a default ACL to repair, a
+world-writable vfat, exFAT or CIFS mount) is refused, as is making the file
+in the target itself there.
 """
 
 from __future__ import annotations
@@ -686,14 +687,16 @@ def _continue(request: dict, path: str, offset: int, data: bytes, upload: object
             _remove_directory(parent, name, directory)   # only if empty
             raise FileOpError(_NOT_OURS)
         try:
+            # Everything before the first byte is written: an error here (a
+            # read-only remount, an I/O error) leaves the write for the same
+            # chunk to be sent again.
             writer[0] = _writer(directory, fd, _partial(name))
+            size = _ready(writer[0], fd, offset)
         except OSError as exc:
-            # Nothing written (a read-only remount, say): the write stays for
-            # the same chunk to be sent again.
-            raise NotWritten(f"couldn't open the write's file ({type(exc).__name__}); send the chunk "
+            raise NotWritten(f"couldn't get the write ready ({type(exc).__name__}); send the chunk "
                              "again") from None
         try:
-            return _write_data(request, parent, directory, fd, writer, name, tail, path, offset, data, umask)
+            return _write_data(request, parent, directory, fd, writer, name, tail, path, size, data, umask)
         except NotWritten:
             raise
         except BaseException:
@@ -706,14 +709,21 @@ def _continue(request: dict, path: str, offset: int, data: bytes, upload: object
             os.close(held)
 
 
-def _write_data(request: dict, parent: int, directory: int, fd: int, writer: list, name: str,
-                tail: str, path: str, offset: int, data: bytes, umask: int) -> dict:
-    """Write ``data`` at ``offset`` through ``writer[0]``; on the last chunk,
-    check, close the writer and publish the file ``fd`` reads."""
+def _ready(writer: int, fd: int, offset: int) -> int:
+    """Check that a chunk goes on where the file ends and seek there: the
+    file's size."""
     size = os.fstat(fd).st_size
     if offset != size:
         raise NotWritten(f"expected offset {size}, got {offset}")
-    os.lseek(writer[0], size, os.SEEK_SET)
+    os.lseek(writer, size, os.SEEK_SET)
+    return size
+
+
+def _write_data(request: dict, parent: int, directory: int, fd: int, writer: list, name: str,
+                tail: str, path: str, size: int, data: bytes, umask: int) -> dict:
+    """Write ``data`` at ``size`` (where the file ends, _ready) through
+    ``writer[0]``; on the last chunk, check, close the writer and publish the
+    file ``fd`` reads."""
     view = memoryview(data)
     while view:
         view = view[os.write(writer[0], view):]

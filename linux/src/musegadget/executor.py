@@ -490,21 +490,7 @@ class Executor:
             raise failure
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
         if kept is not None:
-            # A new write took over the path: the old one goes only now that
-            # this one succeeded (a failed one leaves it to go on). One that
-            # started before an owner change goes to nobody: checked and
-            # installed under one lock, so a release can't come in between.
-            gone = []
-            with self._table:
-                if key is None or self._generation != generation:
-                    gone.append(kept)
-                else:
-                    replaced = self._uploads.pop(key, None)
-                    self._uploads[key] = kept
-                    gone.extend([replaced] if replaced is not None else [])
-                    while len(self._uploads) > _upload_cap():
-                        gone.append(self._uploads.popitem(last=False)[1])
-            for upload in gone:
+            for upload in self._install(key, kept, generation):
                 self._discard(upload)
         elif first:
             if isinstance(result, dict) and result.get("ok"):
@@ -524,6 +510,22 @@ class Executor:
             # sent again.
             self._forget(key, current)
         return result
+
+    def _install(self, key, kept: _Upload, generation: int) -> list:
+        """Make ``kept`` the path's write; the writes to discard. A new write
+        takes over the path: the old one goes only now that this one
+        succeeded (a failed one leaves it to go on). One that started before
+        an owner change goes to nobody: checked and installed under one hold
+        of the lock, so a release can't come in between."""
+        with self._table:
+            if key is None or self._generation != generation:
+                return [kept]
+            replaced = self._uploads.pop(key, None)
+            self._uploads[key] = kept
+            gone = [replaced] if replaced is not None else []
+            while len(self._uploads) > _upload_cap():
+                gone.append(self._uploads.popitem(last=False)[1])
+            return gone
 
     def _make_room(self, keep) -> None:
         """Discard the oldest uploads (not ``keep``) while too few descriptors

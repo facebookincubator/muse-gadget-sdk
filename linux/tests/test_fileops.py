@@ -1099,6 +1099,28 @@ def test_an_io_error_reading_the_write_s_descriptors_leaves_it_to_resume(tmp_pat
     assert not leftovers(tmp_path)
 
 
+@pytest.mark.parametrize("step", ["fstat", "lseek"])
+def test_an_io_error_getting_a_chunk_ready_leaves_the_write_to_resume(tmp_path, service, monkeypatch, step):
+    # The size check and the seek come before any byte is written.
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real = getattr(os, step)
+    armed = [True]
+
+    def flaky(*args, **kwargs):
+        if armed[0] and (step == "lseek" or sys._getframe(1).f_code.co_name in ("_ready", "_write_data")):
+            armed[0] = False
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(fileops.os, step, flaky)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    monkeypatch.setattr(fileops.os, step, real)
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
