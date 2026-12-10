@@ -620,7 +620,7 @@ class Executor:
         with self._table:
             old, self._uploads = self._uploads, OrderedDict()
             self._generation += 1
-        if not old:
+        if not old and not self._discards:
             return
         try:
             threading.Thread(target=self._discard_all, args=(list(old.values()),), daemon=True).start()

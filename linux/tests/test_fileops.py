@@ -1141,6 +1141,32 @@ def test_a_full_disk_partway_through_a_chunk_leaves_the_write_as_acknowledged(tm
     assert not leftovers(tmp_path)
 
 
+@pytest.mark.parametrize("step", ["fsync", "read", "close"])
+def test_a_full_disk_finishing_the_last_chunk_leaves_the_write_as_acknowledged(tmp_path, service, monkeypatch,
+                                                                              step):
+    # Delayed writes can fail at the sync (or at close, on NFS), after the
+    # chunk's bytes went in; reading the file back can fail too.
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real = getattr(os, step)
+    armed = [True]
+
+    def failing(*args, **kwargs):
+        if armed[0] and sys._getframe(1).f_code.co_name in ("_write_data", "<lambda>", "_close"):
+            armed[0] = False
+            if step == "close":
+                real(*args, **kwargs)   # the descriptor goes, the error stays
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(fileops.os, step, failing)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    monkeypatch.setattr(fileops.os, step, real)
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

@@ -719,37 +719,50 @@ def _ready(writer: int, fd: int, offset: int) -> int:
     return size
 
 
+def _roll_back(directory: int, fd: int, writer: list, name: str, size: int, exc: OSError) -> None:
+    """Cut the write's file back to ``size`` and raise NotWritten; if that
+    fails too, ``exc`` stands."""
+    try:
+        opened = writer[0] if writer[0] >= 0 else _writer(directory, fd, _partial(name))
+        try:
+            os.ftruncate(opened, size)
+        finally:
+            if opened != writer[0]:
+                os.close(opened)
+    except (OSError, FileOpError):
+        raise exc from None
+    raise NotWritten(f"couldn't write the chunk ({type(exc).__name__}); send it again") from None
+
+
 def _write_data(request: dict, parent: int, directory: int, fd: int, writer: list, name: str,
                 tail: str, path: str, size: int, data: bytes, umask: int) -> dict:
     """Write ``data`` at ``size`` (where the file ends, _ready) through
     ``writer[0]``; on the last chunk, check, close the writer and publish the
     file ``fd`` reads."""
-    view = memoryview(data)
+    written = size + len(data)
     try:
+        # From the first byte to publication, an I/O error (a full disk, at
+        # the write or at the sync of delayed writes) takes the file back to
+        # where the chunk started: the write stays exactly as acknowledged,
+        # for the same chunk to be sent again.
+        view = memoryview(data)
         while view:
             view = view[os.write(writer[0], view):]
+        if not request.get("final"):
+            return {"path": path, "received": written, "complete": False}
+        os.fsync(writer[0])
+        digest = hashlib.sha256()
+        os.lseek(fd, 0, os.SEEK_SET)
+        for block in iter(lambda: os.read(fd, 1 << 20), b""):
+            digest.update(block)
+        expected = request.get("sha256")
+        if expected and expected.lower() != digest.hexdigest():
+            raise FileOpError("sha256 mismatch; write discarded")
+        # No descriptor for writing stays open once the file is published, so
+        # it can be run at once (no ETXTBSY), as when it was written in place.
+        _close(writer)
     except OSError as exc:
-        # A full disk, say: back to where the chunk started, so the write
-        # stays exactly as acknowledged for the same chunk to be sent again.
-        try:
-            os.ftruncate(writer[0], size)
-        except OSError:
-            raise exc from None
-        raise NotWritten(f"couldn't write the chunk ({type(exc).__name__}); send it again") from None
-    written = size + len(data)
-    if not request.get("final"):
-        return {"path": path, "received": written, "complete": False}
-    os.fsync(writer[0])
-    # No descriptor for writing stays open once the file is published, so it
-    # can be run at once (no ETXTBSY), as when it was written in place.
-    _close(writer)
-    digest = hashlib.sha256()
-    os.lseek(fd, 0, os.SEEK_SET)
-    for block in iter(lambda: os.read(fd, 1 << 20), b""):
-        digest.update(block)
-    expected = request.get("sha256")
-    if expected and expected.lower() != digest.hexdigest():
-        raise FileOpError("sha256 mismatch; write discarded")
+        _roll_back(directory, fd, writer, name, size, exc)
     # Keep the permission bits of the file being replaced, such as 0600 or
     # 0755, but not its setuid, setgid or sticky bits. A new file gets 0644,
     # less the umask.

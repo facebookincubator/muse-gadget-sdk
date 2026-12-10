@@ -589,6 +589,27 @@ def test_a_handoff_is_taken_only_whole(tmp_path, length, taken):
         theirs.close()
 
 
+def test_an_owner_change_retries_earlier_removals_with_nothing_in_progress(ex, tmp_path, monkeypatch):
+    assert ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def failing(op, params, pass_fds=()):
+        if op == "drop":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", failing)
+    ex.release()   # the removal fails and is kept for later
+    deadline = time.monotonic() + 10
+    while not ex._discards and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ex._discards and not ex._uploads
+    monkeypatch.setattr(ex, "_file_op", real)
+    monkeypatch.setattr(executor, "threading", types.SimpleNamespace(Thread=_InlineRemoval, Lock=threading.Lock))
+    ex.release()   # the next owner change, nothing in progress
+    assert not ex._discards
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 
