@@ -123,7 +123,11 @@ while it can't be read or still has a compromised root CA. Then curl, git and
 root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
 `/opt/musegadget`). The installer's `COMPROMISED_ROOTS` must match `tls.py`'s;
 `tests/test_install_sh.py` checks that, and that it refuses every store
-`tls.py` refuses.
+`tls.py` refuses. On Debian, before that check, the installer offers to
+deselect a compromised root still selected in `/etc/ca-certificates.conf`
+(Debian 11 gets no more `ca-certificates` updates) and runs
+`update-ca-certificates`; the check still decides. On Debian it also installs
+`python3-distutils` when uv needs it for the system Python (before 3.10).
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;

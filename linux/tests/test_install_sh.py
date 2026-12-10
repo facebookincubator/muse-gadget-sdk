@@ -657,7 +657,7 @@ def self_signed_ca(name, public_key=None, *, ca=True):
 
 
 def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=None, family="debian",
-                           python=None, unit=False):
+                           python=None, unit=False, prelude=""):
     """Run check_trust_store_before_downloads with only these stores, and no network.
 
     ``bundles`` stand in for CA_BUNDLES. ``cert_file`` and ``cert_dir`` stand
@@ -667,6 +667,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
     SSL_CERT_* settings (set to elsewhere here). With ``unit``, an earlier
     install's service exists. The installer's prefix is ``prefix``. Prints
     CA_FILE after the check; ``systemctl_calls`` returns the systemctl runs.
+    ``prelude`` runs just before the check.
     """
     bundles = bundles or [tmp_path / "no-such-bundle.crt"]
     if cert_file is True:
@@ -694,7 +695,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
         f'DISTRO_FAMILY={family}; SYSTEM_PYTHON={shlex.quote(str(python))}; '
         f'UNIT={shlex.quote(str(unit_path))}; PREFIX={shlex.quote(str(tmp_path / "prefix"))}; '
         f'CA_BUNDLES=({" ".join(shlex.quote(str(path)) for path in bundles)}); '
-        'check_trust_store_before_downloads; echo "carried on with CA_FILE=$CA_FILE"'
+        f'{prelude}check_trust_store_before_downloads; echo "carried on with CA_FILE=$CA_FILE"'
     )
     env = {
         **os.environ,
@@ -739,7 +740,9 @@ def test_a_compromised_root_stops_the_installer_and_the_service(tmp_path, name, 
     assert result.returncode == 78, result.stderr
     assert "carried on" not in result.stdout
     assert (f"not installing: the system trust store still trusts {name}. "
-            "Update your ca-certificates package, then run this installer again.") in result.stderr
+            "Update your ca-certificates package, or put '!' in front of its line in "
+            "/etc/ca-certificates.conf and run 'sudo update-ca-certificates' (see \"Root CAs\" "
+            "in the musegadget README), then run this installer again.") in result.stderr
     assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
 
 
@@ -964,6 +967,167 @@ def test_main_checks_the_trust_store_before_downloading():
              "check_trust_store_before_downloads", "install_uv", "install_musegadget", "check_trust_store")
     order = [main.index(f"\n    {step}\n") for step in steps]
     assert order == sorted(order)
+
+
+# --- Debian 11 (Raspberry Pi OS Bullseye) ------------------------------------
+
+# /etc/ca-certificates.conf as Debian 11 writes it, with a line per root under
+# /usr/share/ca-certificates.
+BULLSEYE_CONF = """\
+# This file lists certificates that you wish to use or to ignore to be
+# installed in /etc/ssl/certs.
+# update-ca-certificates(8) will update /etc/ssl/certs by reading this file.
+#
+# line begins with # is comment.
+# line begins with ! is certificate filename to be deselected.
+#
+mozilla/Comodo_AAA_Services_root.crt
+mozilla/Fine.crt
+!mozilla/Old.crt
+mozilla/emSign_ECC_Root_CA_-_G3.crt
+mozilla/emSign_Root_CA_-_C1.crt
+"""
+
+
+def bullseye_store(tmp_path, g3=None):
+    """Debian 11's trust store, with a stand-in for its update-ca-certificates.
+
+    The stub builds the store (``ca-certificates.crt``) as Debian's does: the
+    files the conf selects, each under ``share``. Returns the conf and the store.
+    """
+    roots = published_roots()
+    share = tmp_path / "share"
+    (share / "mozilla").mkdir(parents=True)
+    for name, pem in {"Comodo_AAA_Services_root.crt": roots["Comodo AAA Services root"],
+                      "Fine.crt": self_signed_ca("Fine"), "Old.crt": self_signed_ca("Old"),
+                      "emSign_ECC_Root_CA_-_G3.crt": g3 or roots["emSign ECC Root CA - G3"],
+                      "emSign_Root_CA_-_C1.crt": roots["emSign Root CA - C1"]}.items():
+        (share / "mozilla" / name).write_text(pem)
+    conf, store = tmp_path / "ca-certificates.conf", tmp_path / "ca-certificates.crt"
+    conf.write_text(BULLSEYE_CONF)
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    update = tmp_path / "bin" / "update-ca-certificates"
+    update.write_text(
+        "#!/bin/sh\n"
+        f'echo ran >> {shlex.quote(str(tmp_path / "update-calls"))}\n'
+        f"sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
+        f'    cat {shlex.quote(str(share))}/"$crt"\n'
+        f"done > {shlex.quote(str(store))}\n")
+    update.chmod(0o755)
+    subprocess.run([update], check=True)
+    (tmp_path / "update-calls").unlink()
+    return conf, store
+
+
+def distrust_then_check(tmp_path, conf, store, *, answer=True):
+    """distrust_compromised_roots, answering ``answer``, then the check before downloads."""
+    prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
+               f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
+               f"ask() {{ {'true' if answer else 'false'}; }}; chown() {{ :; }}; distrust_compromised_roots; ")
+    return check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=prelude)
+
+
+@pytest.mark.parametrize("g3", ["published", "reissued"])
+def test_bullseye_stops_trusting_its_compromised_roots_and_installs(tmp_path, g3):
+    # Debian 11's last ca-certificates still has both, and no update will drop them.
+    key = x509.load_pem_x509_certificate(published_roots()["emSign ECC Root CA - G3"].encode()).public_key()
+    conf, store = bullseye_store(tmp_path, self_signed_ca("Reissue", key) if g3 == "reissued" else None)
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 0, result.stderr
+    assert "carried on with CA_FILE=" in result.stdout
+    assert "Stopped trusting Comodo AAA Services root, emSign ECC Root CA - G3." in result.stdout
+    assert conf.read_text() == BULLSEYE_CONF.replace(
+        "mozilla/Comodo_AAA_Services_root.crt", "!mozilla/Comodo_AAA_Services_root.crt").replace(
+        "\nmozilla/emSign_ECC_Root_CA_-_G3.crt", "\n!mozilla/emSign_ECC_Root_CA_-_G3.crt")
+    assert (tmp_path / "update-calls").read_text() == "ran\n"
+    assert systemctl_calls(tmp_path) == []
+
+
+def test_bullseye_keeps_its_store_when_you_decline(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    before = store.read_bytes()
+    result = distrust_then_check(tmp_path, conf, store, answer=False)
+    assert result.returncode == 78
+    assert "not installing: the system trust store still trusts Comodo AAA Services root, emSign ECC Root CA - G3. " \
+           "Update your ca-certificates package, or put '!' in front of its line in /etc/ca-certificates.conf" \
+           in result.stderr
+    assert conf.read_text() == BULLSEYE_CONF and store.read_bytes() == before
+    assert not (tmp_path / "update-calls").exists()
+
+
+def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):
+    # Such as one under /usr/local/share/ca-certificates: the check, not the conf, decides.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo")
+                    .replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    (tmp_path / "update-calls").unlink()
+    with store.open("a") as extra:
+        extra.write(published_roots()["emSign ECC Root CA - G3"])
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert "still trusts emSign ECC Root CA - G3." in result.stderr
+    assert "Stopped trusting" not in result.stdout and not (tmp_path / "update-calls").exists()
+
+
+def run_distutils(tmp_path, python, *, family="debian", steps="install_distutils", missing=False):
+    """Run ``steps`` (install_packages, install_distutils) with a fake apt-get and dpkg-query.
+
+    ``python`` is the code run before the installer's own, in place of the
+    system Python's: it fakes that Python's version and modules. With
+    ``missing``, dpkg-query finds none of the installer's packages. Returns
+    the apt-get calls.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "apt-get").write_text(f'#!/bin/sh\necho "$*" >> {shlex.quote(str(tmp_path / "apt-calls"))}\n')
+    (bin_dir / "dpkg-query").write_text("#!/bin/sh\n" + ("" if missing else "echo 'install ok installed'\n"))
+    system_python = bin_dir / "python3"
+    system_python.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(python)}'\n"
+        "exec(compile(sys.stdin.read(), \"<stdin>\", \"exec\"))'\n")
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; DISTRO_FAMILY={family}; SOURCE=/linux; '
+              f'SYSTEM_PYTHON={shlex.quote(str(system_python))}; {steps}')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+    assert result.returncode == 0, result.stderr
+    calls = tmp_path / "apt-calls"
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+# A Python of that version whose distro leaves the choice to pip's default (as Debian's
+# does; RHEL's own Python 3.9 sets _PIP_USE_SYSCONFIG).
+def python_of(version):
+    return f'import sys, sysconfig; vars(sysconfig).pop("_PIP_USE_SYSCONFIG", None); sys.version_info = {version}\n'
+
+
+PYTHON_39 = python_of((3, 9, 2, "final", 0))
+NO_DISTUTILS = 'sys.modules["distutils"] = None\n'
+DISTUTILS = ('import types; sys.modules["distutils"] = types.ModuleType("distutils"); '
+             'sys.modules["distutils"].__path__ = []; '
+             'sys.modules["distutils.dist"] = types.ModuleType("distutils.dist")\n')
+INSTALL_DISTUTILS = ["update -qq", "install -y -qq --no-install-recommends python3-distutils"]
+
+
+@pytest.mark.parametrize("python,family,calls", [
+    (PYTHON_39 + NO_DISTUTILS, "debian", INSTALL_DISTUTILS),          # Raspberry Pi OS Bullseye Lite
+    (PYTHON_39 + DISTUTILS, "debian", []),
+    (PYTHON_39 + NO_DISTUTILS, "fedora", []),
+    (python_of((3, 11, 2, "final", 0)) + NO_DISTUTILS, "debian", []),
+    ("import sys, sysconfig; sysconfig._PIP_USE_SYSCONFIG = False\n" + NO_DISTUTILS, "debian", INSTALL_DISTUTILS),
+], ids=["bullseye-lite", "bullseye-with-distutils", "not-debian", "bookworm", "distro-says-distutils"])
+def test_uv_gets_distutils_where_it_reads_python_with_it(tmp_path, python, family, calls):
+    assert run_distutils(tmp_path, python, family=family) == calls
+
+
+def test_distutils_comes_after_the_other_packages_with_one_update(tmp_path):
+    # python3 may come with them, so the system Python is asked only after.
+    calls = run_distutils(tmp_path, PYTHON_39 + NO_DISTUTILS, steps="install_packages; install_distutils",
+                          missing=True)
+    assert calls[0] == "update -qq" and calls[1].startswith("install -y -qq --no-install-recommends bluez ")
+    assert calls[2:] == INSTALL_DISTUTILS[1:]
 
 
 # --- Proxy -------------------------------------------------------------------

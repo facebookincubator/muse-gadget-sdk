@@ -72,6 +72,10 @@ COMPROMISED_ROOTS=(
 # SUSE.
 CA_BUNDLES=(/etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /var/lib/ca-certificates/ca-bundle.pem)
 CA_FILE=""   # The CA bundle downloads use, once checked: $PREFIX/ca-bundle.crt.
+# On Debian, the roots update-ca-certificates puts in the store: one file
+# under CA_CERTIFICATES_DIR per line, and '!' in front of a line deselects it.
+CA_CERTIFICATES_CONF=/etc/ca-certificates.conf
+CA_CERTIFICATES_DIR=/usr/share/ca-certificates
 # An empty CA directory for curl and git, so that they look only in CA_FILE.
 NO_CA_DIR="$PREFIX/no-ca-dir"
 # The interpreter musegadget's venv is built on, with the distro's bindings
@@ -504,8 +508,46 @@ install_packages() {
     elif [ "$DISTRO_FAMILY" = chimera ]; then
         as_root apk add --no-cache "${missing[@]}"
     else
+        apt_install "${missing[@]}"
+    fi
+}
+
+APT_UPDATED=0
+# apt-get install, after one apt-get update per run.
+apt_install() {
+    if [ "$APT_UPDATED" = 0 ]; then
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+        APT_UPDATED=1
+    fi
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@"
+}
+
+# uv reads a Python's install paths through distutils where pip would (before
+# Python 3.10, unless the distro says otherwise), and Debian packages distutils
+# separately, as python3-distutils, which Raspberry Pi OS Lite leaves out.
+# True if the system Python needs it and can't import it, as uv decides.
+python_lacks_distutils() {
+    as_root "$SYSTEM_PYTHON" -I - >/dev/null 2>&1 <<'EOF'
+import sys, sysconfig
+if getattr(sysconfig, "_PIP_USE_SYSCONFIG", sys.version_info >= (3, 10)):
+    sys.exit(1)
+try:    # setuptools may stand in for distutils; uv takes that shim out first
+    __import__("_distutils_hack").remove_shim()
+except (ImportError, AttributeError):
+    pass
+try:
+    import distutils.dist
+except ImportError:
+    sys.exit(0)
+sys.exit(1)
+EOF
+}
+
+# Run once install_packages has put python3 in.
+install_distutils() {
+    if [ "$DISTRO_FAMILY" = debian ] && python_lacks_distutils; then
+        say "Installing system packages: python3-distutils"
+        apt_install python3-distutils
     fi
 }
 
@@ -540,12 +582,101 @@ update_ca_certificates() {
     fi
 }
 
+# Debian 11 (Raspberry Pi OS Bullseye) gets no more ca-certificates updates,
+# and its last one still has the compromised roots, which Debian 12 and later
+# dropped. Without an update, Debian stops trusting a root by a '!' in front
+# of its line in /etc/ca-certificates.conf, then update-ca-certificates, so
+# the installer offers that for a compromised root still selected there. The
+# trust store check after it still decides.
+distrust_compromised_roots() {
+    local found text
+    if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null; then
+        return 0
+    fi
+    if ! found="$(compromised_conf_lines list)"; then
+        warn "couldn't check $CA_CERTIFICATES_CONF for compromised root CAs."
+        return 0
+    fi
+    [ -n "$found" ] || return 0
+    say "This system's ca-certificates package still trusts $found, which Debian 12 and later no longer ship."
+    ask "Stop trusting them on this machine (a '!' in front of their lines in $CA_CERTIFICATES_CONF)?" || return 0
+    # Read in full first, so that a failed read never replaces the file.
+    text="$(compromised_conf_lines rewrite)" || die "couldn't change $CA_CERTIFICATES_CONF."
+    printf '%s\n' "$text" | write_root_file 0644 "$CA_CERTIFICATES_CONF"
+    if as_root update-ca-certificates >/dev/null </dev/null; then
+        say "Stopped trusting $found. To undo, remove the '!' in front of their lines in $CA_CERTIFICATES_CONF and run 'sudo update-ca-certificates'."
+    else
+        warn "update-ca-certificates failed."
+    fi
+}
+
+# With "list", prints the names of the compromised roots that lines of
+# $CA_CERTIFICATES_CONF select, matched as the trust store check matches
+# them; with "rewrite", prints the file with a '!' in front of those lines.
+compromised_conf_lines() {
+    as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" \
+        "${COMPROMISED_ROOTS[@]}" <<'EOF'
+import base64, hashlib, re, sys, warnings
+
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+mode, conf, directory = sys.argv[1:4]
+roots = [entry.split(" ", 2) for entry in sys.argv[4:]]
+
+
+def compromised(path):
+    # The compromised roots among the PEM certificates in the file at path.
+    try:
+        with open(path, "rb") as pem:
+            blocks = re.findall(rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$",
+                                pem.read(), re.M | re.S)
+    except OSError:     # not a file: update-ca-certificates skips it too
+        return set()
+    found = set()
+    for block in blocks:
+        try:
+            der = base64.b64decode(b"".join(block.split()), validate=True)
+        except ValueError:
+            continue
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                key = x509.load_der_x509_certificate(der).public_key()
+            spki = hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+        except Exception:   # as in the check: an unparsable root matches no key hash
+            spki = None
+        cert = hashlib.sha256(der).hexdigest()
+        found.update(name for pinned_cert, pinned_spki, name in roots
+                     if cert == pinned_cert or spki == pinned_spki)
+    return found
+
+
+with open(conf, "rb") as source:
+    lines = source.read().splitlines(keepends=True)
+names, out = set(), []
+for line in lines:
+    # As update-ca-certificates reads it: a line that is not empty and does
+    # not start with # or ! names a file under the directory.
+    entry = line.strip()
+    found = compromised(directory.encode() + b"/" + entry) if entry and line[:1] not in b"#!" else set()
+    names |= found
+    out.append(b"!" + line if found else line)
+if mode == "rewrite":
+    sys.stdout.buffer.write(b"".join(out))
+else:
+    print(", ".join(sorted(names)))
+EOF
+}
+
 # How to fix the trust store on this distro, as a sentence.
 trust_store_fix() {
     if [ "$DISTRO_FAMILY" = chimera ]; then
         echo "Update ca-certificates, or put '!' in front of its line in /etc/ca-certificates.conf and run 'doas update-ca-certificates', then run this installer again."
     elif [ "$DISTRO_FAMILY" = suse ]; then
         echo "Update ca-certificates-mozilla, or put the root in /etc/pki/trust/blocklist/ and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
+    elif [ "$DISTRO_FAMILY" = debian ]; then
+        echo "Update your ca-certificates package, or put '!' in front of its line in /etc/ca-certificates.conf and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
     else
         echo "Update your ca-certificates package, then run this installer again."
     fi
@@ -1352,7 +1483,9 @@ main() {
     fi
     choose_account
     install_packages
+    install_distutils
     update_ca_certificates
+    distrust_compromised_roots
     enable_bluez
     prepare_prefix
     check_trust_store_before_downloads

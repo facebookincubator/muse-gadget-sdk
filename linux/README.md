@@ -596,6 +596,10 @@ linked to eMudhra:
   `ca-certificates` package, then restart musegadget. The installer updates
   that package, and stops before it downloads uv or musegadget (exit code 78)
   if the store still trusts one of these roots.
+  Debian 11 and Raspberry Pi OS Bullseye get no more `ca-certificates`
+  updates, and their last one still has both roots, which Debian 12 and later
+  dropped. There the installer offers to stop trusting them on the machine,
+  as described below, then runs `update-ca-certificates`.
   openSUSE's store still includes Comodo AAA Services root (for email), so
   on openSUSE put it in the blocklist, as described below, before installing.
 - **Retired:** emSign Root CA - C1 and emSign ECC Root CA - C3, which Mozilla
@@ -604,13 +608,23 @@ linked to eMudhra:
   include them. musegadget still connects, but logs a warning, `doctor`
   reports `WARN`, and the installer prints a warning.
 
-To stop trusting the retired roots yourself on Debian, Ubuntu or Raspberry Pi
-OS, put `!` in front of their lines in `/etc/ca-certificates.conf` (change the
-existing lines rather than adding new ones), then rebuild the store:
+To stop trusting one of these roots yourself on Debian, Ubuntu or Raspberry
+Pi OS, put `!` in front of its line in `/etc/ca-certificates.conf` (change the
+existing line rather than adding a new one), then rebuild the store. For the
+retired roots:
 
 ```sh
 sudo sed -i -e 's|^mozilla/emSign_Root_CA_-_C1\.crt$|!&|' \
     -e 's|^mozilla/emSign_ECC_Root_CA_-_C3\.crt$|!&|' /etc/ca-certificates.conf
+sudo update-ca-certificates
+```
+
+For the compromised roots on Debian 11 or Raspberry Pi OS Bullseye, which is
+what the installer does when you agree:
+
+```sh
+sudo sed -i -e 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' \
+    -e 's|^mozilla/Comodo_AAA_Services_root\.crt$|!&|' /etc/ca-certificates.conf
 sudo update-ca-certificates
 ```
 
