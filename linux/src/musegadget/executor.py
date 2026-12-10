@@ -520,12 +520,22 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 - cleanup must not end the caller
             log.warning("couldn't remove an unfinished write's directory (%s); trying again later",
                         type(exc).__name__)
-            self._discards.append(upload)
+            self._keep_for_retry(upload)
             return False
         if not (isinstance(result, dict) and result.get("ok")):
-            log.warning("couldn't remove an unfinished write's directory")
+            log.warning("couldn't remove an unfinished write's directory; trying again later")
+            self._keep_for_retry(upload)
+            return False
         upload.close()
         return True
+
+    def _keep_for_retry(self, upload: _Upload) -> None:
+        """Keep a write whose directory couldn't be removed, to try again; at
+        most as many as uploads, so they don't use up the descriptors."""
+        self._discards.append(upload)
+        while len(self._discards) > _upload_cap():
+            self._discards.pop(0).close()
+            log.warning("gave up removing an unfinished write's directory")
 
     def _retry_discards(self, force: bool = False) -> None:
         """Try again to remove the directories of writes let go of earlier:

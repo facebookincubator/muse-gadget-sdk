@@ -19,6 +19,7 @@ import errno
 import hashlib
 import json
 import os
+import socket
 import stat
 import sys
 import threading
@@ -384,8 +385,9 @@ def test_a_failed_handoff_leaves_the_write_in_progress(ex, tmp_path, monkeypatch
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
     real = executor._handoff
-    monkeypatch.setattr(executor, "_handoff", lambda message, fds, flags: real(message, fds, flags | 8))
-    assert not ex.run("file.write", {"path": target, "data_b64": "eW8="})["ok"]   # MSG_CTRUNC
+    monkeypatch.setattr(executor, "_handoff",
+                        lambda message, fds, flags: real(message, fds, flags | socket.MSG_CTRUNC))
+    assert not ex.run("file.write", {"path": target, "data_b64": "eW8="})["ok"]
     monkeypatch.setattr(executor, "_handoff", real)
     assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
     assert (tmp_path / "f").read_bytes() == b"hihi"
@@ -404,6 +406,24 @@ def test_a_failed_cleanup_is_logged_and_tried_again(ex, tmp_path, monkeypatch, c
     assert "couldn't remove" in caplog.text
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
     monkeypatch.setattr(ex, "_file_op", real)
+    ex.close()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def test_a_removal_that_reports_failure_is_tried_again(ex, tmp_path, monkeypatch, caplog):
+    # A read-only remount: the cleanup child runs but can't remove anything.
+    assert ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def read_only(op, params, pass_fds=()):
+        if op == "drop":
+            return executor.error("couldn't remove the write's directory")
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", read_only)
+    ex.close()
+    assert "couldn't remove" in caplog.text
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+    monkeypatch.setattr(ex, "_file_op", real)   # writable again
     ex.close()
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 

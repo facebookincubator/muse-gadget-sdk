@@ -167,11 +167,16 @@ def _probe(parent: int) -> tuple:
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     try:
         info = os.fstat(fd)
-        ignored = stat.S_IMODE(info.st_mode) & 0o777 != 0o600
-        if ignored:
-            with contextlib.suppress(OSError):
-                os.fchmod(fd, 0o600)
-            ignored = stat.S_IMODE(os.fstat(fd).st_mode) & 0o777 != 0o600
+        # chmod is ignored when either of two modes doesn't take on this
+        # file of our own (a mount with a fixed file mode can match the first).
+        ignored = False
+        for mode in (0o600, 0o400):
+            if stat.S_IMODE(os.fstat(fd).st_mode) & 0o777 != mode:
+                with contextlib.suppress(OSError):
+                    os.fchmod(fd, mode)
+                if stat.S_IMODE(os.fstat(fd).st_mode) & 0o777 != mode:
+                    ignored = True
+                    break
         with contextlib.suppress(OSError):
             if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(info):
                 os.unlink(name, dir_fd=parent)

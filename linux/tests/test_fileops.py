@@ -968,6 +968,24 @@ def test_a_shared_target_on_a_file_system_that_ignores_chmod_still_writes(tmp_pa
     assert (shared / "new").read_bytes() == b"contents"
 
 
+def test_a_shared_target_on_a_mount_with_fixed_modes_still_writes(tmp_path, service, monkeypatch):
+    # CIFS with file_mode=0600,dir_mode=0777: a new file is 0600 as asked,
+    # but chmod changes nothing; a new directory is 0777.
+    shared = tmp_path / "share"
+    shared.mkdir()
+    shared.chmod(0o777)
+    mkdir, real_chmod = os.mkdir, os.chmod
+    monkeypatch.setattr(fileops.os, "fchmod", lambda fd, mode: None)
+    monkeypatch.setattr(fileops.os, "chmod", lambda *a, **k: None)
+
+    def fixed_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        real_chmod(path, 0o777, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", fixed_mkdir)
+    assert service.send(request_for(shared / "new"))["complete"]
+    assert (shared / "new").read_bytes() == b"contents"
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
