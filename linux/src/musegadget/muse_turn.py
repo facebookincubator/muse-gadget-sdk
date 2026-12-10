@@ -195,6 +195,15 @@ def _acknowledged_message_ids(response: dict) -> set[str]:
     return user_ids
 
 
+def _parent_id(payload: dict) -> Optional[str]:
+    """The event's parent message ID: the first of its two parent keys that holds one."""
+    for key in ("reply_to_message_id", "parent_message_id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def transcript_text(value, message_id: Optional[str] = None) -> str:
     """Read only assistant text content from Muse's structured transcript."""
     if isinstance(value, str):
@@ -382,8 +391,7 @@ class MuseTurn:
     def _status(self, name: str, payload: dict, scoped: bool) -> list[TurnEvent]:
         activity = payload.get("activity_code")
         status = payload.get("status")
-        parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
-        parent = parent if isinstance(parent, str) else None
+        parent = _parent_id(payload)
         message_id = payload.get("message_id")
         reply = self._replies.get(message_id) if isinstance(message_id, str) else None
         parent_reply = self._replies.get(parent) if isinstance(parent, str) else None
@@ -436,8 +444,7 @@ class MuseTurn:
         message_id = payload.get("message_id") or event.get("message_id") or payload.get("id")
         if not isinstance(message_id, str) or not message_id or payload.get("role") == "user":
             return []
-        parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
-        parent = parent if isinstance(parent, str) else None
+        parent = _parent_id(payload)
         reply = self._replies.get(message_id)
         if (parent and parent not in self._user_ids and parent not in self._replies
                 and not (scoped and parent == message_id)):

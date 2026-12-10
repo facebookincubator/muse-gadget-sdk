@@ -316,7 +316,7 @@ def test_shared_chat_parentless_status_keeps_legacy_behavior():
     assert turn.complete(turn.last_activity)
 
 
-@pytest.mark.parametrize("parent", [["u1"], {"id": "u1"}, 7])
+@pytest.mark.parametrize("parent", [["u1"], {"id": "u1"}, 7, [], {}])
 @pytest.mark.parametrize("parent_key", ["reply_to_message_id", "parent_message_id"])
 def test_a_parent_id_that_is_not_a_string_counts_as_no_parent(parent, parent_key):
     # As the service's own router reads it: a malformed parent is no parent, never a TypeError.
@@ -326,6 +326,21 @@ def test_a_parent_id_that_is_not_a_string_counts_as_no_parent(parent, parent_key
     assert turn.feed(event("agent.status", **{parent_key: parent}, activity_code="working")) == []
     assert turn.feed(event("delta.message_done", "r1", **{parent_key: parent}, content="Hi")) == [
         Reply("r1", "Hi", "", done=True, bound=False)]
+
+
+@pytest.mark.parametrize("malformed", [["u1"], {"id": "u1"}, 7, []])
+def test_a_malformed_reply_to_falls_back_to_parent_message_id(malformed):
+    # As the ESP32 client reads it: the parent is the first of the two keys that holds an ID.
+    turn = shared_turn()
+    turn.feed(event("task.status", reply_to_message_id=malformed, parent_message_id="u1", status="running"))
+    assert turn.feed(event("delta.message_done", "r2", reply_to_message_id=malformed,
+                           parent_message_id="another-request", content="Not ours")) == []
+    assert turn.feed(event("task.status", reply_to_message_id=malformed,
+                           parent_message_id="another-request", status="completed")) == []
+    assert turn.busy and not turn.task_finished
+    assert turn.feed(event("delta.message_done", "r1", reply_to_message_id=malformed,
+                           parent_message_id="u1", content="Ours")) == [
+        Reply("r1", "Ours", "", done=True, bound=True)]
 
 
 def test_shared_chat_status_can_reference_a_bound_reply():
