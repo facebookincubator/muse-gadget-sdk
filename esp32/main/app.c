@@ -84,6 +84,7 @@
 #include "noise_tunnel.h"
 #include "led_status.h"
 #include "session_image.h"
+#include "daily_wake.h"
 #include "mg_face.h"
 #include "button.h"
 #include "tunnel_netif.h"
@@ -438,6 +439,18 @@ static void auth_lock_take(void) {
 static void auth_lock_give(void) {
     if (s_auth_lock) xSemaphoreGive(s_auth_lock);
 }
+
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: the daily wake holds this lock into its deep sleep, so a
+// device-token refresh never loses its rotated refresh token to the sleep.
+bool app_auth_claim(void) {
+    return !s_auth_lock || xSemaphoreTake(s_auth_lock, 0) == pdTRUE;
+}
+
+void app_auth_release(void) {
+    auth_lock_give();
+}
+#endif
 
 // Count one refusal of freshly-obtained VM credentials and widen the floor
 // between refresh attempts accordingly: 1m/2m/4m/8m/16m/30m, each up to a
@@ -2664,6 +2677,14 @@ static esp_err_t running_image_rollback_pending(bool *pending) {
     return ESP_OK;
 }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: the daily wake never deep-sleeps while the bootloader could
+// still roll the running image back, nor when that can't be told.
+esp_err_t app_image_rollback_pending(bool *pending) {
+    return running_image_rollback_pending(pending);
+}
+#endif
+
 // Commits the running image before a BLE setup stores credentials on it, if
 // the bootloader could still roll it back, and refuses the setup when that
 // can't be told or the commit doesn't hold. Booted and through a confirmed
@@ -3667,6 +3688,18 @@ static void discover_end(void) {
     atomic_store_explicit(&s_discover_running, false, memory_order_release);
 }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: the daily wake takes the scan slot into its deep sleep, so a
+// device.discover that outlasts its command minute isn't cut short.
+bool app_discover_claim(void) {
+    return discover_try_begin();
+}
+
+void app_discover_release(void) {
+    discover_end();
+}
+#endif
+
 static void discover_task(void *arg) {
     discover_task_args_t *args = (discover_task_args_t *)arg;
     ESP_LOGI(TAG, "starting network discovery scan");
@@ -3707,6 +3740,13 @@ static bool start_discover_task(discover_task_args_t *args) {
         || xTaskCreateWithCaps(discover_task, "discover", 8192, args, 4, NULL,
                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) == pdPASS;
 }
+#endif
+#if CONFIG_HOMEHUB_DAILY_WAKE && !CONFIG_HOMEHUB_TUNNEL
+bool app_discover_claim(void) {
+    return true;
+}
+
+void app_discover_release(void) {}
 #endif
 
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
@@ -6431,6 +6471,7 @@ void app_run(void) {
     // ble_server.c refuses a setup with an ssid and the app sets up token-only.
     link_pairing_set_gadget(muse_bootguard_mode() == MUSE_BOOT_SAFE ? LINK_WIFI_NONE : LINK_WIFI_OPTIONAL, true);
 #endif
+    daily_wake_boot();   // why it woke, before the panel decides whether to redraw
     vm_api_set_sdk_token(identity_sdk_token());
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE && !CONFIG_MUSE_ENABLED
     // Muse boards' own console takes the command (muse_glue_start).
@@ -6732,6 +6773,7 @@ void app_run(void) {
     CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
     reterminal_battery_init();
 #endif
+    daily_wake_start();
 
     if (!setup_complete) {
         // Unpaired devices advertise automatically — no button press is needed

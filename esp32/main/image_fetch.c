@@ -22,6 +22,9 @@
 #endif
 #include "noise_control.h"
 #include "sdkconfig.h"
+#if CONFIG_HOMEHUB_DAILY_WAKE
+#include "daily_wake.h"
+#endif
 
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
 
@@ -902,6 +905,23 @@ static void fetch_task(void *arg) {
             led_status_draw_done();
 #endif
         }
+#if CONFIG_HOMEHUB_DAILY_WAKE
+        // Only a whole image the panel really shows ends the daily wake's
+        // wait: rows from a download that broke off don't (Muse retries). A
+        // whole one the panel didn't show is reported, so Muse retries that too.
+        int shown = led_status_take_shown();
+        if (shown > 0 && !fail) {
+            daily_wake_drawn();
+        } else if (shown < 0 && !fail) {
+            result.code = "display_failed";
+            fail = "display refresh failed";
+        } else if (shown == 0 && !fail && result.height > 0) {
+            // Rows were drawn but never refreshed: the status screen took
+            // the panel back first.
+            result.code = "display_failed";
+            fail = "image replaced before it showed";
+        }
+#endif
         if (fail && f->timed_out) fail = "download timed out";
         if (fail) {
             result.message = fail;

@@ -44,6 +44,8 @@ set(GADGET_SRCS
     "mg_face_core.c"
     "mg_face_jpeg.c"
     "session_image_core.c"
+    "daily_wake.c"
+    "daily_wake_core.c"
     "../avatar/happy_anim.c"
     "pixel_font.c"
     "button.c"

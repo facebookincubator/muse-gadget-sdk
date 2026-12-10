@@ -207,6 +207,9 @@ jobs:
           - board: reterminal-e1002
             target: esp32s3
             overlays: ";devices/sdkconfig.reterminal-e1002"
+          - board: reterminal-e1002-daily
+            target: esp32s3
+            overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"
           - board: reterminal-e1003
             target: esp32s3
             overlays: ";devices/sdkconfig.reterminal-e1003"
