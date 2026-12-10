@@ -624,7 +624,9 @@ its tokens goes out), is unpaired at boot as an unpair does it
 first, or the unpair waits for the next boot and that boot runs unset, its
 tokens withheld) and must be set up again (`main/identity.h`,
 `tests/test_link_token_refusal.py`, `tests/test_link_gadget_setup.py`). A
-gadget set up without its proof key goes the same way, in the same decision.
+gadget set up without its proof key goes the same way, in the same decision,
+but its whole setup goes, Wi-Fi with it (a setup from before ids had neither
+field, so on a Muse Gadgets build that's the case).
 A stored id that can't be read is never taken for none: no mint, refresh or
 `link.register` goes out until it reads (`tests/test_link_node_id.py`). Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials

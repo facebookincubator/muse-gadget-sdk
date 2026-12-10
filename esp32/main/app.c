@@ -1979,6 +1979,12 @@ done:
 }
 
 static int fetch_vms_with_refresh_with_gate_held(vm_info_t *vms, int max) {
+    // No id the stored tokens are for (identity.h): the device's bearer goes nowhere, so no VM list (nor the
+    // Muse VM's token for chat) under none.
+    if (!paired_node_id()[0]) {
+        ESP_LOGE(TAG, "no node id for these credentials; no VM list");
+        return VM_API_ERR_FAILED;
+    }
     if (!ensure_access_token_ready_with_gate_held(false, true)) {
         return VM_API_ERR_FAILED;
     }

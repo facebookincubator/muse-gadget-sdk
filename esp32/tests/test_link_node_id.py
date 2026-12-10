@@ -110,9 +110,12 @@ HANDOVER = r"""
 void mg_token_proof_wipe(void *p, size_t n) { volatile unsigned char *q = p; while (n--) *q++ = 0; }
 /* What setup stored (app.c app_gadget_read_session_setup()): the pair, K and a device key, and the node id or none. */
 static const char *s_stored_node;
+static bool s_unreadable;   /* set up, but the setup can't be read whole now */
+static bool config_set_up_or_unreadable(void) { return true; }
 static bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access_token, size_t access_size,
                                           char *refresh_token, size_t refresh_size, uint64_t *access_expires_at,
                                           char *proof_k_hex, size_t proof_k_size, app_session_binding_t *binding) {
+    if (s_unreadable) return false;
     snprintf(node_id, node_size, "%s", s_stored_node);
     snprintf(access_token, access_size, "access");
     snprintf(refresh_token, refresh_size, "refresh");
@@ -149,6 +152,12 @@ int main(void) {
     /* The Home Link product's build: they are its id's. */
     s_home_link = true;
     assert(session_credentials(&c) && !strcmp(c.node_id, "homelink-0a1b2c") && !strcmp(c.refresh_token, "refresh"));
+    /* Set up, but not readable whole now: none handed over, and marked unreadable (nothing to check an update
+     * against, mg_session.c update_fits()). */
+    memset(&c, 0, sizeof(c));
+    s_unreadable = true;
+    assert(!session_credentials(&c) && c.unreadable);
+    s_unreadable = false;
     puts("PASS handover");
     return 0;
 }

@@ -146,8 +146,9 @@ static int64_t open_stream(kind_t kind, const char *verb, const char *path, cons
     return 7;
 }
 static bool send_body(int64_t, const uint8_t *, size_t, bool) { return true; }
-/* The app's: Link's node id, which every chat body names (muse_chat_priv.h). */
-const char *muse_chat_node_id(void) { return "gadget-0a1b2c"; }
+/* The app's: Link's node id, which every chat body names (muse_chat_priv.h); "" when there's none to use. */
+static const char *chat_node = "gadget-0a1b2c";
+const char *muse_chat_node_id(void) { return chat_node; }
 static void disconnect(const char *) {}
 static bool send_reset(int64_t) { return true; }
 ''' + done + reset + handlers + start_tts + check + chat + r'''
@@ -382,6 +383,19 @@ static void chat_request(bool spoken) {
     assert(!strcmp(chat_body, spoken ? "{\"node_id\":\"gadget-0a1b2c\",\"message\":\"Hi\",\"output_modality\":\"text\","
                                        "\"device\":\"mcu-wearable\"}"
                                      : "{\"node_id\":\"gadget-0a1b2c\",\"message\":\"Hi\",\"output_modality\":\"text\"}"));
+}
+/* No node id the device's credentials are for (identity.h): no turn goes, dictated or typed, and none is left
+ * waiting. */
+static void no_turn_without_a_node(bool spoken) {
+    chat_node = "";
+    chat_body[0] = '\0';
+    if (spoken) {
+        assert(turn_start(s_turn.gen + 1, false));
+        post_chat(" Hi");
+    } else {
+        text_begin("Hi");
+    }
+    assert(!chat_body[0] && s_turn.phase != P_WAIT_REPLY && !s_turn.chat_id);
 }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 static char review[40000];
@@ -885,6 +899,8 @@ int main(int argc, char **argv) {
     case 17: typed_reply_at_cap(false, false); break;
     case 21: chat_request(true); break;
     case 22: chat_request(false); break;
+    case 44: no_turn_without_a_node(true); break;
+    case 45: no_turn_without_a_node(false); break;
     case 23: detaches_only_while_muse_works(); break;
     case 24: late_reply_matched_by_its_request(); break;
     case 25: pending_is_forgotten(); break;
@@ -1117,6 +1133,11 @@ int main(int argc, char **argv) {
             for name, case in [('dictated', 21), ('typed', 22)]:
                 with self.subTest(turn=name, watcher=watcher):
                     self.run_case(case, watcher=watcher)
+
+    def test_no_turn_without_a_node_id(self):
+        for name, case in [('dictated', 44), ('typed', 45)]:
+            with self.subTest(turn=name):
+                self.run_case(case)
 
     def test_slow_reply_detaches_only_while_muse_says_it_is_working(self):
         self.run_case(23)

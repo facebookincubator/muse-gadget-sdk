@@ -205,6 +205,67 @@ class Requests(unittest.TestCase):
         self.assertIn('muse_apps_permitted("chat.send")', function(chat, "int32_t gadget_chat_send("))
         self.assertIn("muse_apps_vm_path(", function(FILES.read_text(), "int32_t gadget_file_read("))
 
+    def test_a_sent_turn_names_the_node(self):
+        # chat_send's body names the gadget's node; with none (no id the credentials are for) no turn goes.
+        chat = CHAT.read_text()
+        priv = (ROOT / "components/muse/muse_chat_priv.h").read_text()
+        job = re.search(r"typedef struct \{\s*int32_t op;\s*size_t len;\s*char body\[\];\s*\} send_job_t;", chat).group(0)
+        defines = "\n".join(re.findall(r"^#define (?:SEND_TEXT_MAX|MUSE_CHAT_NODE_MAX) .*$", chat + priv, re.M))
+        source = r"""
+#define _POSIX_C_SOURCE 200809L
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define GADGET_ERR_ARG (-1)
+#define GADGET_ERR_NO_MEMORY (-3)
+#define GADGET_ERR_OFFLINE (-6)
+#define GADGET_ERR_DENIED (-7)
+#define GADGET_ERR_FAILED (-12)
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+typedef void *wasm_exec_env_t;
+static void *heap_caps_malloc(size_t n, int caps) { (void)caps; return malloc(n); }
+static void heap_caps_free(void *p) { free(p); }
+static bool muse_apps_permitted(const char *p) { (void)p; return true; }
+static bool muse_link_req_ready(void) { return true; }
+static const char *muse_apps_name(void) { return "clock"; }
+static size_t muse_apps_vm_json_escape(char *o, const char *s, size_t n) { memcpy(o, s, n); return n; }
+static int32_t muse_apps_op_begin(wasm_exec_env_t e, void *b, uint32_t c) { (void)e; (void)b; (void)c; return 5; }
+static void muse_apps_op_finish(int32_t op, int32_t r, void *d, size_t n) { (void)op; (void)r; (void)d; (void)n; }
+static const char *node = "gadget-0a1b2c";
+static const char *muse_chat_node_id(void) { return node; }
+@DEFINES@
+@JOB@
+static char posted[1024];
+static int jobs;
+static void send_run(void *a) { (void)a; }
+static void send_drop(void *a) { (void)a; }
+static bool muse_apps_vm_job(void (*run)(void *), void (*drop)(void *), void *arg) {
+    (void)run; (void)drop;
+    send_job_t *j = arg;
+    memcpy(posted, j->body, j->len);
+    posted[j->len] = 0;
+    jobs++;
+    free(j);
+    return true;
+}
+@FIELD@
+@SEND@
+int main(void) {
+    if (gadget_chat_send(NULL, "hi") != 5 || jobs != 1 || !strstr(posted, "\"node_id\":\"gadget-0a1b2c\"")) return 1;
+    node = "";
+    if (gadget_chat_send(NULL, "hi") != GADGET_ERR_OFFLINE || jobs != 1) return 2;
+    puts("PASS");
+    return 0;
+}
+"""
+        source = (source.replace("@DEFINES@", defines).replace("@JOB@", job)
+                  .replace("@FIELD@", function(priv, "static inline size_t muse_chat_node_field("))
+                  .replace("@SEND@", function(chat, "int32_t gadget_chat_send(")))
+        self.assertIn(b"PASS", build_and_run(source))
+
     def test_no_large_static_buffers(self):
         for path in (CHAT, FILES, VM):
             source = path.read_text()

@@ -1358,8 +1358,15 @@ int32_t gadget_chat_send(wasm_exec_env_t env, const char *text)
     char *o = j->body;
     *o++ = '{';
     /* The gadget's node first, at the top level: a gadget's chat turn names
-     * its node, never chat_context, which the VM refuses (muse_chat_priv.h). */
-    o += muse_chat_node_field(o, MUSE_CHAT_NODE_MAX + 16, muse_chat_node_id());
+     * its node, never chat_context, which the VM refuses (muse_chat_priv.h).
+     * None (no id the credentials are for): no turn goes. */
+    size_t node = muse_chat_node_field(o, MUSE_CHAT_NODE_MAX + 16, muse_chat_node_id());
+    if (!node) {
+        heap_caps_free(message);
+        heap_caps_free(j);
+        return GADGET_ERR_OFFLINE;
+    }
+    o += node;
     o += sprintf(o, "\"message\":\"");
     o += muse_apps_vm_json_escape(o, message, (size_t)len);
     o += sprintf(o, "\",\"output_modality\":\"text\"}");

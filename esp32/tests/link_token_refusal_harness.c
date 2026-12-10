@@ -1551,6 +1551,7 @@ static void no_node_id_no_token_goes_out(void) {
     s_paired_id_asks = 0;
     s_fetch_rc = VM_API_ERR_AUTH;   // the access token refused: a refresh is due
     CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) <= 0, "fetch with no id");
+    CHECK(s_fetches == 0, "the VM list asked for, its bearer sent, with no node id");
     CHECK(s_refreshes == 0 && s_paired_id_asks > 0, "a refresh went out with no node id");
     expect_pairing_kept("a refresh with no node id");   // not taken for a revocation
     CHECK(!atomic_load(&s_token_revoked_reset_pending), "no node id taken for a revocation");
@@ -1568,10 +1569,11 @@ static void no_node_id_no_token_goes_out(void) {
           "a legacy token migrated with no node id");
     CHECK(config_erase_key("auth_token"), "fixture");
     nvs_put("access_token", "access");
-    // Read again: the stored id now reads, and the pair is minted for it.
+    // Read again: the stored id now reads, and the pair is minted for it, and the VM list asked for.
     s_paired_node_id = "node";
     reset_counters();
     CHECK(ensure_access_token_ready_with_gate_held(true, false) && s_mints == 1, "the id read again, no mint");
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) > 0 && s_fetches == 1, "the id read again, no VM list");
 }
 
 #if GADGET_PROOF

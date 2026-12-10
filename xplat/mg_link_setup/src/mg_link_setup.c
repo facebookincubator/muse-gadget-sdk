@@ -230,6 +230,10 @@ static const char *id_node(const mgls_t *s)
 	return s->cfg->node_id ? s->cfg->node_id : s->ws->id_node;
 }
 
+/* A derived node id ("gadget-" and six hex digits) fits every identity string: a build that can't hold one doesn't
+ * build. */
+typedef char mgls_check_id_max[(MGLS_ID_MAX >= 13) ? 1 : -1];
+
 int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[MGLS_ID_MAX + 1])
 {
 	static const char prefix[] = "gadget-";
@@ -245,7 +249,7 @@ int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[M
 		return (int)n;
 	}
 	n = sizeof(prefix) - 1;
-	if (cfg->bd_addr == NULL || n + 6 > MGLS_ID_MAX) {
+	if (cfg->bd_addr == NULL) {
 		return -1;
 	}
 	memcpy(out, prefix, n);
@@ -1441,6 +1445,13 @@ int mgls_init(mgls_t *s, const mgls_config_t *cfg)
 	if (cfg->bd_addr == NULL && (cfg->node_id == NULL || cfg->mac == NULL ||
 				     cfg->device_id == NULL)) {
 		LOG(s, "no identity");
+	}
+	/* A node id the board gives is what every set it commits names (MGLS_CRED_OWN_NODE): an empty one, or one
+	 * too long to send, would be committed and then refused by the readers. */
+	if (cfg->node_id != NULL && (cfg->node_id[0] == '\0' || strlen(cfg->node_id) > MGLS_ID_MAX)) {
+		LOG(s, "config refused: node_id empty or longer than MGLS_ID_MAX");
+		s->refused = 1;
+		return MGLS_E_CONFIG;
 	}
 	/* Fail closed: without set_up() a re-setup would pass for a first setup (the talk key confirming it); in a
 	 * release build without may_prompt() the re-setup prompt would have no rate. */

@@ -106,15 +106,12 @@ unit() {
 		fi
 	done
 	echo "  ok"
-	step "a short MGLS_ID_MAX: a derived id that can't fit is refused, nothing written past the buffer"
-	printf '%s\n' '#include <string.h>' '#include "mg_link_setup.h"' 'int main(void)' '{' \
-		'	static const uint8_t a[6] = {2, 0, 0, 0xab, 0xcd, 0xef};' '	mgls_config_t c;' \
-		'	char out[MGLS_ID_MAX + 1 + 8];' '	memset(&c, 0, sizeof(c));' '	c.bd_addr = a;' \
-		'	memset(out, 0x55, sizeof(out));' '	if (mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, out) >= 0)' '		return 1;' \
-		'	for (size_t i = MGLS_ID_MAX + 1; i < sizeof(out); i++)' '		if (out[i] != 0x55)' '			return 2;' \
-		'	return 0;' '}' > "$B/small_id.c"
-	"$CC" -std=c99 "${SAN[@]}" -DMGLS_ID_MAX=12 "${INC[@]}" "$B/small_id.c" "${CORE[@]}" "${BUILTIN[@]}" -o "$B/small_id"
-	"$B/small_id"
+	step "an MGLS_ID_MAX too short for a derived node id doesn't build"
+	"$CC" -std=c99 -DMGLS_ID_MAX=13 "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o"   # the shortest that holds one
+	if "$CC" -std=c99 -DMGLS_ID_MAX=12 "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o" 2>/dev/null; then
+		echo "mg_link_setup.c built with MGLS_ID_MAX=12" >&2
+		exit 1
+	fi
 	echo "  ok"
 	step "unit tests: a test build (MGLS_RELEASE=0: the hooks' test defaults)"
 	"$CC" -std=c99 "${SAN[@]}" -DMGLS_RELEASE=0 "${INC[@]}" tests/test_unit.c "${CORE[@]}" "${BUILTIN[@]}" \

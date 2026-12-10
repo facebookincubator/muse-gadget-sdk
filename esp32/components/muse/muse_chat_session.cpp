@@ -1712,10 +1712,15 @@ static bool record_note(void)
 static void send_chat(const char *text, const char *modality, bool spoken, cJSON *provided = nullptr)
 {
     s_turn.chat_posted = true;
-    cJSON *body = provided ? provided : cJSON_CreateObject();
-    /* The gadget's node at the top level, never chat_context (muse_chat_priv.h). */
+    /* The gadget's node at the top level, never chat_context (muse_chat_priv.h); none (""): no turn goes. */
     const char *node = muse_chat_node_id();
-    cJSON_AddStringToObject(body, "node_id", node ? node : "");
+    if (!node || !node[0]) {
+        cJSON_Delete(provided);
+        turn_fail("CAN'T REACH MUSE");
+        return;
+    }
+    cJSON *body = provided ? provided : cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "node_id", node);
     if (!provided) {
         cJSON_AddStringToObject(body, "message", text);
         cJSON_AddStringToObject(body, "output_modality", modality);
