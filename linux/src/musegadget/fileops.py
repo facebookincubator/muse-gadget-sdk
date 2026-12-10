@@ -124,7 +124,9 @@ def _make_directory(parent: int) -> tuple:
             # its own directory at the name).
             raise FileOpError("can't write here: files made in this directory belong to another "
                               "account (a mount with a fixed uid); mount it with this account's uid")
-        if info.st_mode & 0o700 != 0o700:
+        if info.st_mode & 0o500 != 0o500:
+            # Its owner can't look inside (no read or search): needed back
+            # before it can be checked.
             _chmod_handle(handle, 0o700 | (info.st_mode & stat.S_ISGID))
         directory = _reopen(handle)
     except BaseException:
@@ -135,6 +137,7 @@ def _make_directory(parent: int) -> tuple:
     try:
         info = os.fstat(directory)
         if os.listdir(directory):
+            # Not the directory just made: left as it is.
             raise FileOpError("the upload directory changed; try again")
         if stat.S_IMODE(info.st_mode) & 0o777 != 0o700:
             # Not 0700 as asked (a default ACL can take the owner's search
@@ -151,18 +154,18 @@ def _make_directory(parent: int) -> tuple:
 
 
 def _chmod_handle(handle: int, mode: int) -> None:
-    """chmod the directory an O_PATH ``handle`` holds (fchmod refuses one)."""
+    """chmod the directory an O_PATH ``handle`` holds (fchmod refuses one):
+    through /proc/self/fd, which needs no permission on it, or else as "."
+    in it, which needs search."""
     if _O_PATH != os.O_RDONLY and os.path.isdir("/proc/self/fd"):
         os.chmod(f"/proc/self/fd/{handle}", mode)
     else:
-        os.fchmod(handle, mode)
+        os.chmod(".", mode, dir_fd=handle)
 
 
 def _reopen(handle: int) -> int:
-    """A descriptor to read the directory ``handle`` holds: the same one."""
-    if _O_PATH == os.O_RDONLY or not os.path.isdir("/proc/self/fd"):
-        return os.dup(handle)
-    directory = os.open(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_DIRECTORY)
+    """A descriptor to read the directory ``handle`` holds: "." in it."""
+    directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=handle)
     if _identity(os.fstat(directory)) != _identity(os.fstat(handle)):
         os.close(directory)
         raise FileOpError("the upload directory changed; try again")

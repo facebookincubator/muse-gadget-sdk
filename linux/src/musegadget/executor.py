@@ -224,6 +224,9 @@ class Executor:
         # directory and file its first chunk made, held open for its later
         # chunks (fileops).
         self._uploads: OrderedDict = OrderedDict()
+        # Writes let go of whose directories couldn't be removed yet (the
+        # drop child couldn't start): tried again at the next cleanup.
+        self._discards: list = []
 
     def specs(self, *, node_id: str = "", display_name: str = "", version: str = __version__,
               model_id: str = DEFAULT_MODEL_ID, model_name: str = DEFAULT_MODEL_NAME,
@@ -434,14 +437,14 @@ class Executor:
     def _make_room(self, keep) -> None:
         """Discard the oldest uploads (not ``keep``) while too few descriptors
         are free for a chunk to run."""
+        self._retry_discards()
         while True:
             free = _free_fds()
             if free is None or free >= _CHUNK_FDS:
                 return
             oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
-            if oldest is None:
+            if oldest is None or not self._discard(self._uploads.pop(oldest)):
                 return
-            self._discard(self._uploads.pop(oldest))
 
     def close(self, wait: bool = True) -> None:
         """Let go of every write in progress: their descriptors are closed and
@@ -452,27 +455,44 @@ class Executor:
                 self._uploads.popitem()[1].close()
             return
         try:
+            self._retry_discards()
             while self._uploads:
                 self._discard(self._uploads.popitem(last=False)[1])
         finally:
             _FILE_WRITES.release()
 
     def __del__(self) -> None:
-        if getattr(self, "_uploads", None):
+        if getattr(self, "_uploads", None) or getattr(self, "_discards", None):
             with contextlib.suppress(Exception):
                 self.close(wait=False)
+                for upload in self._discards:
+                    upload.close()
 
     def _forget(self, key) -> None:
         upload = self._uploads.pop(key, None)
         if upload is not None:
             upload.close()
 
-    def _discard(self, upload: _Upload) -> None:
-        """Let go of a write that won't go on, removing its directory."""
+    def _discard(self, upload: _Upload) -> bool:
+        """Let go of a write that won't go on, removing its directory. Never
+        raises: if the child that removes it can't start (out of
+        descriptors), the write is kept to try again at the next cleanup."""
         try:
-            self._file_op("drop", {fileops.UPLOAD: upload.message()}, pass_fds=upload.fds())
-        finally:
-            upload.close()
+            result = self._file_op("drop", {fileops.UPLOAD: upload.message()}, pass_fds=upload.fds())
+        except Exception as exc:  # noqa: BLE001 - cleanup must not end the caller
+            log.warning("couldn't remove an unfinished write's directory (%s); trying again later",
+                        type(exc).__name__)
+            self._discards.append(upload)
+            return False
+        if not (isinstance(result, dict) and result.get("ok")):
+            log.warning("couldn't remove an unfinished write's directory")
+        upload.close()
+        return True
+
+    def _retry_discards(self) -> None:
+        pending, self._discards = self._discards, []
+        for upload in pending:
+            self._discard(upload)
 
     def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:
         request = json.dumps({**params, "op": op})

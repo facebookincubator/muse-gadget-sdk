@@ -916,6 +916,46 @@ def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, 
         assert not held and not executor._uploads
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts descriptors through /proc")
+def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypatch):
+    import resource
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+
+        async def session(vm, current):
+            # Unpaired, with no descriptors left for the cleanup's child.
+            resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")), hard))
+            return Outcome.UNPAIRED, 0.0
+
+        async def sleep(delay):
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+            service.stop()
+
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()   # the cleanup's failure doesn't end it
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    executor.close()   # the next cleanup removes what was left
+    assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
+
+
 def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
     # The Muse's unpair (or a revoked token) for the pairing a session ran with: its owner's state goes. Paired again
     # meanwhile: the new owner's stays.

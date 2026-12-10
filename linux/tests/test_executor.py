@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -321,6 +322,23 @@ def test_a_write_whose_descriptors_never_came_back_is_not_acknowledged(ex, tmp_p
     monkeypatch.setattr(executor, "_received", lambda channel: None)
     result = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
     assert not result["ok"] and "start again" in result["error"]
+
+
+def test_a_failed_cleanup_is_logged_and_tried_again(ex, tmp_path, monkeypatch, caplog):
+    assert ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def failing(op, params, pass_fds=()):
+        if op == "drop":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", failing)
+    ex.close()   # doesn't raise
+    assert "couldn't remove" in caplog.text
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+    monkeypatch.setattr(ex, "_file_op", real)
+    ex.close()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
 def test_a_continuation_with_bad_data_can_be_sent_again(ex, tmp_path):

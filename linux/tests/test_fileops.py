@@ -361,14 +361,17 @@ def test_a_destination_directory_swapped_between_chunks_gets_nothing(tmp_path, s
     assert not leftovers(tmp_path / "aside")
 
 
-def test_a_directory_swapped_in_before_it_is_opened_is_left_whole(tmp_path, service, monkeypatch):
-    # Another account renames a private, non-empty directory of this
-    # account's to the new directory's name before the write opens it.
+@pytest.mark.parametrize("victim_mode", [0o700, 0o555])
+def test_a_directory_swapped_in_before_it_is_opened_is_left_whole(tmp_path, service, monkeypatch,
+                                                                 victim_mode):
+    # Another account renames a non-empty directory of this account's to
+    # the new directory's name before the write opens it.
     mkdir = os.mkdir
     victim = tmp_path / "victim"
     victim.mkdir(mode=0o700)
     (victim / "partial").write_bytes(b"keep me")
     (victim / "partial").chmod(0o400)
+    victim.chmod(victim_mode)
 
     def swapped(path, mode=0o777, *, dir_fd=None):
         mkdir(path, mode, dir_fd=dir_fd)
@@ -379,7 +382,8 @@ def test_a_directory_swapped_in_before_it_is_opened_is_left_whole(tmp_path, serv
         service.send(request_for(tmp_path / "new"))
     [name] = leftovers(tmp_path)
     assert (tmp_path / name / "partial").read_bytes() == b"keep me"
-    assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / name).stat().st_mode) == victim_mode
+    (tmp_path / name).chmod(0o700)
 
 
 @pytest.mark.parametrize("bad", [{"data_b64": "not base64!"}, {"data_b64": b64(b"x" * 65537)},
@@ -537,6 +541,32 @@ def test_a_directory_a_default_acl_leaves_unreadable_still_takes_writes(tmp_path
     def acl_mkdir(path, mode=0o777, *, dir_fd=None):
         mkdir(path, mode, dir_fd=dir_fd)
         os.chmod(path, 0o300, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.parametrize("mode", [0o700, 0o300])
+def test_writes_work_without_proc(tmp_path, service, monkeypatch, mode):
+    # A chroot or a minimal container: no /proc/self/fd.
+    real_isdir, real_open, mkdir = os.path.isdir, os.open, os.mkdir
+
+    def no_proc_isdir(path):
+        return False if str(path).startswith("/proc") else real_isdir(path)
+
+    def no_proc_open(path, *args, **kwargs):
+        if str(path).startswith("/proc"):
+            raise FileNotFoundError(errno.ENOENT, "no /proc", path)
+        return real_open(path, *args, **kwargs)
+
+    def acl_mkdir(path, m=0o777, *, dir_fd=None):
+        mkdir(path, m, dir_fd=dir_fd)
+        os.chmod(path, mode, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os.path, "isdir", no_proc_isdir)
+    monkeypatch.setattr(fileops.os, "open", no_proc_open)
     monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

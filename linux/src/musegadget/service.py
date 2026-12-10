@@ -214,8 +214,12 @@ class Service:
         """Another owner, or none: nothing of the last one's stays with the
         executor (unfinished uploads go, their directories removed)."""
         close = getattr(self.executor, "close", None)
-        if callable(close):
+        if not callable(close):
+            return
+        try:
             await asyncio.to_thread(close)
+        except Exception as exc:  # noqa: BLE001 - the service keeps running; the next cleanup tries again
+            log.warning("couldn't let go of the last owner's unfinished writes (%s)", type(exc).__name__)
 
     def describe(self) -> DeviceDescription:
         """Describe the device to register with Muse for each session."""
