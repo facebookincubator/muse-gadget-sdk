@@ -190,8 +190,9 @@ bool config_is_provisioned(void);
 /* Tokens in NVS a boot left the gadget unset with (a setup it couldn't clear
  * yet because an update still to be verified couldn't be kept, app.c): until a
  * setup stores its own pair, config_is_provisioned() and
- * config_get_token_pair() read none and config_set_up_or_unreadable() reads set
- * up. Until the restart; the next boot decides again. */
+ * config_get_token_pair() read none (the setup's marker stays, so
+ * config_set_up_or_unreadable() still reads set up). Until the restart; the
+ * next boot decides again. */
 void config_withhold_credentials(void);
 bool config_credentials_withheld(void);
 bool config_setup_complete(void);
