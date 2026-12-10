@@ -597,19 +597,17 @@ update_ca_certificates() {
 # and its last one still has the compromised roots, which Debian 12 and later
 # dropped. Without an update, Debian stops trusting a root by a '!' in front
 # of its line in /etc/ca-certificates.conf, then update-ca-certificates. The
-# installer changes nothing there: when the conf selects a compromised root
-# the store has, the trust store check's message gives the exact commands
-# (GUIDED_FIX), and the check stops the install as it does anyway.
-GUIDED_FIX=""
-guide_compromised_roots() {
+# installer changes nothing there: when the trust store check refuses the
+# store and the conf selects a compromised root it has, the check's message
+# gives the exact commands, worked out only then (a Debian 12 store passes).
+guided_fix() {
     local elevate=""
     if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null ||
         as_root test -L "$CA_CERTIFICATES_CONF" </dev/null; then
-        return 0    # sed -i would replace a symbolic link with a file
+        return 1    # sed -i would replace a symbolic link with a file
     fi
     if [ "$(id -u)" -ne 0 ]; then pick_elevate; elevate="$ELEVATE "; fi
-    # Without exact commands to give, the check's own message stands.
-    GUIDED_FIX="$(compromised_conf_lines "$elevate" 2>/dev/null)" || GUIDED_FIX=""
+    compromised_conf_lines "$elevate" 2>/dev/null
 }
 
 # Prints the commands that stop trusting the compromised roots the lines of
@@ -750,12 +748,14 @@ EOF
 
 # How to fix the trust store on this distro, as a sentence.
 trust_store_fix() {
+    local fix
     if [ "$DISTRO_FAMILY" = chimera ]; then
         echo "Update ca-certificates, or put '!' in front of its line in /etc/ca-certificates.conf and run 'doas update-ca-certificates', then run this installer again."
     elif [ "$DISTRO_FAMILY" = suse ]; then
         echo "Update ca-certificates-mozilla, or put the root in /etc/pki/trust/blocklist/ and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
-    elif [ "$DISTRO_FAMILY" = debian ] && [ -n "$GUIDED_FIX" ]; then
-        printf 'Stop trusting them on this machine with these commands (see "Root CAs" in the musegadget README), then run this installer again:\n%s\n' "$GUIDED_FIX"
+    elif [ "$DISTRO_FAMILY" = debian ] && fix="$(guided_fix)" && [ -n "$fix" ]; then
+        # Without exact commands to give, the general one below stands.
+        printf 'Stop trusting them on this machine with these commands (see "Root CAs" in the musegadget README), then run this installer again:\n%s\n' "$fix"
     elif [ "$DISTRO_FAMILY" = debian ]; then
         echo "Update your ca-certificates package, or put '!' in front of its line in /etc/ca-certificates.conf and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
     else
@@ -1609,7 +1609,6 @@ main() {
     choose_account
     install_packages
     update_ca_certificates
-    guide_compromised_roots
     enable_bluez
     prepare_prefix
     check_trust_store_before_downloads

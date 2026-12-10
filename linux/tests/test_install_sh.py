@@ -1095,7 +1095,7 @@ def test_uv_and_git_use_only_the_checked_bundle(tmp_path):
 def test_main_checks_the_trust_store_before_downloading():
     """Before the check, only the package manager, which checks package signatures, downloads."""
     main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
-    steps = ("install_packages", "update_ca_certificates", "guide_compromised_roots", "prepare_prefix",
+    steps = ("install_packages", "update_ca_certificates", "prepare_prefix",
              "check_trust_store_before_downloads", "install_distutils", "install_uv", "install_musegadget",
              "check_trust_store")
     order = [main.index(f"\n    {step}\n") for step in steps]
@@ -1156,13 +1156,13 @@ def bullseye_store(tmp_path, g3=None):
 
 
 def guide_then_check(tmp_path, conf, store, *, bundles=None):
-    """guide_compromised_roots, then the check before downloads, as an account that uses sudo.
+    """The check before downloads, with Debian 11's conf, as an account that uses sudo.
 
     ``bundles`` stand in for CA_BUNDLES (the store by default)."""
     prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
                f"CA_CERTIFICATES_LOCAL_DIR={shlex.quote(str(tmp_path / 'local'))}; "
-               "pick_elevate() { ELEVATE=sudo; }; guide_compromised_roots; ")
+               "pick_elevate() { ELEVATE=sudo; }; ")
     return check_before_downloads(tmp_path, bundles or [store], cert_file=store, unit=True, prelude=prelude)
 
 
@@ -1310,6 +1310,20 @@ def test_a_conf_the_store_only_partly_matches_gets_the_general_hint(tmp_path, pe
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78 and printed_commands(result) == []
     assert "still trusts Comodo AAA Services root." in result.stderr
+
+
+def test_a_store_the_check_accepts_gets_no_guidance_work(tmp_path):
+    # Debian 12's store passes: the conf is not even read for commands.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    mark = tmp_path / "guidance-ran"
+    result = check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=(
+        f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
+        f"compromised_conf_lines() {{ touch {shlex.quote(str(mark))}; }}; "))
+    assert result.returncode == 0, result.stderr
+    assert not mark.exists()
 
 
 def test_a_bundle_that_is_a_fifo_does_not_hang_it(tmp_path):
