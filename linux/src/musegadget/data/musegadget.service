@@ -17,7 +17,7 @@
 # to the account that installed the device.
 
 [Unit]
-Description=Muse Home Link (Linux Device SDK)
+Description=Muse Gadget (Linux Device SDK)
 Wants=network-online.target
 After=network-online.target bluetooth.target
 

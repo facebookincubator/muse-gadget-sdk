@@ -168,7 +168,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         pass
     finally:
         window.cancel()
-        controller.stop()
+        paired = controller.stop()   # nothing is saved after this
         shutdown.cancel()   # setup ended first (window, Ctrl-C): it never fires later
 
-    return PairResult(PairOutcome.PAIRED if completed.is_set() else PairOutcome.WINDOW_CLOSED)
+    return PairResult(PairOutcome.PAIRED if paired else PairOutcome.WINDOW_CLOSED)

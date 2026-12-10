@@ -222,9 +222,6 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
         # Its tokens are another id's (identity.py): never used under this one.
         print(f"{config.NO_NODE_ID} Run `musegadget pair --force` to pair again.", file=sys.stderr)
         return 1
-    # WebSocket debug logs include the Authorization header. Never enable them
-    # for a credentialed call, even when the CLI was invoked with -v.
-    logging.getLogger("websockets").setLevel(logging.WARNING)
 
     async def invoke(audio, source):
         current_pairing = config.load_json(config.PAIRING_FILE)
