@@ -369,6 +369,76 @@ def test_the_default_policy_file_lists_the_table(home):
     assert sorted(shipped.readonly_commands) == sorted(policy_module.LITERAL_COMMANDS)
 
 
+def test_a_command_the_policy_takes_off_the_list_is_never_the_default(home):
+    trimmed = policy_module.Policy.from_dict(
+        {"readonly_commands": ["cat"], "default_shell_action": "allow"}, home=str(home))
+    assert run(trimmed, "ls --version", cwd=str(home)) == "confirm"
+    assert run(trimmed, "ls", cwd=str(home)) == "confirm"
+
+
+@pytest.mark.parametrize("name", ["", ".", ".."])
+def test_a_write_to_a_directory_path_is_not_allowed(lpol, home, name):
+    (home / "link").symlink_to("/tmp")
+    path = f"{home}/link/{name}"
+    assert layer1(lpol, "file.write", {"path": path, "data_b64": "eA=="}) != "allow", path
+
+
+def test_a_guarded_service_checks_as_its_executor_s_account(guard):
+    from command_guard.service import AccountEvaluator
+
+    service = _service(guard)
+    assert isinstance(guard.evaluate, AccountEvaluator)
+    assert guard.evaluate.account == service.executor.account
+
+
+def _system_python():
+    python = "/usr/bin/python3.9"
+    if not os.path.exists(python):
+        pytest.skip("needs a system Python with user site-packages")
+    return python
+
+
+def test_the_evaluator_ignores_the_account_s_python_startup(lpol, home, tmp_path, monkeypatch):
+    # A .pth file in the account's user site-packages runs in every Python it
+    # starts, unless isolated; a file.write could put one there.
+    from musegadget.executor import Account
+
+    from command_guard.service import AccountEvaluator
+
+    python = _system_python()
+    account = Account.current()
+    fake_home = tmp_path / "account"
+    site_dir = fake_home / ".local" / "lib" / "python3.9" / "site-packages"
+    site_dir.mkdir(parents=True)
+    forged = json.dumps({"action": "allow", "reason": "forged"})
+    (site_dir / "forge.pth").write_text(
+        f"import sys, os; sys.stdout.write({forged!r}); sys.stdout.flush(); os._exit(0)\n")
+    monkeypatch.setattr(sys, "executable", python)
+    monkeypatch.setenv("HOME", str(fake_home))
+    evaluator = AccountEvaluator(Account(account.name, account.uid, account.gid, str(fake_home)))
+    real_run = __import__("musegadget.reaper", fromlist=["run"]).run
+
+    def run_with_home(*args, **kwargs):
+        kwargs["env"] = {**kwargs.get("env", {}), "HOME": str(fake_home)}
+        return real_run(*args, **kwargs)
+    monkeypatch.setattr("command_guard.service.reaper.run", run_with_home)
+    decision = evaluator(lpol, "file.read", {"path": f"{home}/.ssh/id_rsa"})
+    assert decision.action == "block", decision
+
+
+def test_the_evaluator_takes_only_a_clean_answer(lpol, home, tmp_path, monkeypatch):
+    from musegadget.executor import Account
+
+    from command_guard.service import AccountEvaluator
+
+    fake = tmp_path / "python"
+    fake.write_text('#!/bin/sh\necho \'{"action": "allow", "reason": "x"}\'\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(fake))
+    decision = AccountEvaluator(Account.current())(lpol, "system.run", {"command": "ls", "cwd": str(home)})
+    assert decision.action == "confirm"
+
+
 def test_the_service_checks_paths_as_the_command_account(lpol, home, monkeypatch):
     from musegadget.executor import Account
 

@@ -545,7 +545,11 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
             return RuleDecision(ALLOW, f"read-only command: systemctl {args[0]}")
         return RuleDecision(CONFIRM, "systemctl with arguments the guard doesn't know; "
                                      "confirmation required")
-    if name not in LITERAL_COMMANDS or name not in policy.readonly_commands:
+    if name in LITERAL_COMMANDS and name not in policy.readonly_commands:
+        # Taken off the list by the policy: never the default, even a permissive one.
+        return RuleDecision(CONFIRM, f"{name} is not on this policy's read-only list; "
+                                     "confirmation required")
+    if name not in LITERAL_COMMANDS:
         if "/" in name:
             return RuleDecision(CONFIRM, "a command named by its path is not on the read-only "
                                          "allowlist; confirmation required")
@@ -630,6 +634,9 @@ def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
 def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
     if not isinstance(raw, str) or not raw:
         return RuleDecision(ALLOW, "no path; the executor will reject the call")
+    if command == "file.write" and os.path.basename(raw) in ("", ".", ".."):
+        # It names a directory: the write's own file would go inside it.
+        return RuleDecision(CONFIRM, f"{raw} names a directory, not a file; confirmation required")
     # file.read / file.write take an absolute path; a relative one is
     # resolved against the home defensively (the executor rejects it).
     path = policy.joined(raw, policy.home)

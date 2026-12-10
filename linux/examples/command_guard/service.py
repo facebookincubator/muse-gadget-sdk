@@ -75,6 +75,15 @@ class GuardedService(Service):
 
     guard: Guard | None = None
 
+    def __post_init__(self) -> None:
+        super_post_init = getattr(super(), "__post_init__", None)
+        if super_post_init is not None:
+            super_post_init()
+        # Layer 1 follows paths as the account commands run as, unless the
+        # caller gave the guard an evaluator of its own.
+        if self.guard is not None and self.guard.evaluate is None:
+            self.guard.evaluate = AccountEvaluator(self.executor.account)
+
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
         """Guard one command, then delegate to the base executor on allow.
 
@@ -101,7 +110,10 @@ class AccountEvaluator:
     The guard follows paths (links, directories) to decide, and the service
     runs as root: in-process it would see what that account can't, and its
     answers would tell a Muse turn about files the account has no access to.
-    As the account, it sees what the command would. Any failure is confirm.
+    As the account, it sees what the command would. The child runs Python
+    isolated (-I), so nothing the account wrote (a .pth in its user
+    site-packages, PYTHON* variables) runs in it, and only a clean exit
+    with a decision and nothing else counts. Any failure is confirm.
     """
 
     def __init__(self, account: Account, timeout_s: float = 10.0) -> None:
@@ -113,21 +125,22 @@ class AccountEvaluator:
             return policy_module.evaluate(policy, command, params)   # reads no files
         request = json.dumps({"policy": dataclasses.asdict(policy), "command": command,
                               "params": params})
-        here = os.path.dirname(os.path.abspath(__file__))
-        package = os.path.dirname(os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__)))
-        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-               "PYTHONPATH": os.pathsep.join([os.path.dirname(here), package])}
+        examples = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        launch = ("import sys; sys.path.insert(0, %r); "
+                  "from command_guard.policy import main; sys.exit(main())" % examples)
+        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
         options: dict = {}
         if os.geteuid() == 0 and self.account.uid != 0:
             options = dict(user=self.account.uid, group=self.account.gid,
                            extra_groups=os.getgrouplist(self.account.name, self.account.gid))
         try:
-            proc = reaper.run([sys.executable, "-m", "command_guard.policy"], input=request.encode(),
+            proc = reaper.run([sys.executable, "-I", "-c", launch], input=request.encode(),
                               capture_output=True, timeout=self.timeout_s, cwd="/", env=env,
                               start_new_session=True, **options)
             answer = json.loads(proc.stdout)
-            if answer.get("action") in (policy_module.ALLOW, policy_module.CONFIRM, policy_module.BLOCK):
-                return policy_module.RuleDecision(answer["action"], str(answer.get("reason", "")))
+            if (proc.returncode == 0 and isinstance(answer, dict) and set(answer) == {"action", "reason"}
+                    and answer["action"] in (policy_module.ALLOW, policy_module.CONFIRM, policy_module.BLOCK)):
+                return policy_module.RuleDecision(answer["action"], str(answer["reason"]))
         except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
             pass
         return policy_module.RuleDecision(
@@ -190,7 +203,6 @@ def main(argv: list | None = None) -> int:
         sdk_token = None
 
     guard = build_guard(home=account.home)
-    guard.evaluate = AccountEvaluator(account)
     log.info("musegadget %s (command guard enabled): commands run as %s",
              __version__, account.name)
     drop_ins = commands.load(config.commands_dir())

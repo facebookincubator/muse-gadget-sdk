@@ -109,8 +109,9 @@ links followed, and block sudo, destructive commands, sensitive paths
 paths. A command they miss is still never allowed. The command length is
 **capped before any matching runs**.
 
-The service runs Layer 1 as the account commands run as
-(`service.AccountEvaluator`), so the guard follows paths with that
+`GuardedService` runs Layer 1 as the account its executor runs commands as
+(`service.AccountEvaluator`, a child process running Python isolated, so
+nothing that account wrote runs in it), so the guard follows paths with that
 account's permissions: it sees what the command would see, and its answers
 say nothing about files that account can't reach. The check sees the file
 system as it is when the command arrives: a file another local account
