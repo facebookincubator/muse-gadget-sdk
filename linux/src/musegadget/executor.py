@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from musegadget import __version__, device_guide, reaper
-from musegadget.fileops import PARTIAL_ID
+from musegadget import fileops
 from musegadget.commands import DropInCommand, InvalidCommand
 from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, DeviceDescription, MAX_CONTROL_MESSAGE_BYTES,
@@ -62,11 +62,27 @@ MAX_OUTPUT_BYTES = 96 * 1024
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Held while a file.write chunk runs (Executor.file_op).
 _FILE_WRITES = threading.Lock()
-# Each write in progress, by path: the device and inode of the partial file
-# its first chunk made, which its later chunks must find (fileops). The
-# oldest are forgotten past this many.
+# Each write in progress, by path: a descriptor for the partial file its
+# first chunk made, held open for its later chunks (fileops). The oldest are
+# closed past this many.
 _PARTIALS: OrderedDict = OrderedDict()
 _MAX_PARTIALS = 64
+
+
+def _forget(key) -> None:
+    fd = _PARTIALS.pop(key, None)
+    if fd is not None:
+        os.close(fd)
+
+
+def _received_fd(channel: socket.socket):
+    """The descriptor a first chunk handed back, if it sent one."""
+    channel.setblocking(False)
+    try:
+        _, fds, _, _ = socket.recv_fds(channel, 16, 1)
+    except OSError:   # BlockingIOError: it sent none
+        return None
+    return fds[0] if fds else None
 
 COMMAND_SPECS = {
     "system.run": {
@@ -310,25 +326,33 @@ class Executor:
     def _write_chunk(self, params: dict) -> dict:
         path = params.get("path")
         key = path if isinstance(path, str) else None
-        # Each chunk runs in a new child, which opens the partial again by
-        # name; this process remembers which file the first chunk made, and
-        # a later chunk writes only to that one. Muse's own value never
-        # stands in for it.
-        request = {**params, PARTIAL_ID: _PARTIALS.get(key) if params.get("offset") else None}
-        result = self._file_op("write", request)
-        payload = result.get("payload") if isinstance(result, dict) else None
-        if isinstance(payload, dict):
-            made = payload.pop(PARTIAL_ID, None)
-            if payload.get("complete"):
-                _PARTIALS.pop(key, None)
-            elif made is not None and key is not None:
-                _PARTIALS[key] = made
-                _PARTIALS.move_to_end(key)
-                while len(_PARTIALS) > _MAX_PARTIALS:
-                    _PARTIALS.popitem(last=False)
+        # Each chunk runs in a new child. The first hands back a descriptor
+        # for the partial it made, which this process keeps open and passes
+        # to the path's later chunks, so they write to that file and look up
+        # no name. Muse's own values for these never stand in.
+        if not params.get("offset"):
+            _forget(key)   # a first chunk starts the path's write over
+        held = _PARTIALS.get(key)
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            request = {**params, fileops.HELD_FD: held, fileops.KEEP_SOCKET: theirs.fileno()}
+            passed = (theirs.fileno(),) + ((held,) if held is not None else ())
+            result = self._file_op("write", request, pass_fds=passed)
+            kept = _received_fd(ours)
+        finally:
+            theirs.close()
+            ours.close()
+        if params.get("final") or key is None:
+            _forget(key)   # done or discarded: no chunk follows
+            if kept is not None:
+                os.close(kept)
+        elif kept is not None:
+            _PARTIALS[key] = kept
+            while len(_PARTIALS) > _MAX_PARTIALS:
+                os.close(_PARTIALS.popitem(last=False)[1])
         return result
 
-    def _file_op(self, op: str, params: dict) -> dict:
+    def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:
         request = json.dumps({**params, "op": op})
         options = self._child_options()
         # The child runs with a scrubbed env and cwd="/", so it can only
@@ -346,7 +370,7 @@ class Executor:
         options["env"] = env
         proc = reaper.run(
             [sys.executable, "-m", "musegadget.fileops"], input=request.encode(),
-            capture_output=True, timeout=60, cwd="/", **options,
+            capture_output=True, timeout=60, cwd="/", pass_fds=pass_fds, **options,
         )
         try:
             return json.loads(proc.stdout)

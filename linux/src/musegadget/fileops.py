@@ -26,14 +26,13 @@ filesystem without hard links, see ``_publish_without_link`` for the limit.
 
 The partial is opened without following a link, and every check on it is
 made on the open descriptor: a regular file of this account's with one link,
-chmodded, written and hashed through it. Each chunk runs in its own process
-and opens the partial again by name, so a first chunk reports the file's
-device and inode (``_partial``) and the service passes them back with the
-path's later chunks (``Executor.file_op``): a later chunk writes only to the
-file the path's latest first chunk made, never to another file of this
-account's that something put at that name. Publication is a rename by name,
-made only while the name still holds that file; one that still published a
-different file (swapped in between the check and the rename) says so.
+chmodded, written and hashed through it. Each chunk runs in its own process,
+so the first chunk hands the service a descriptor for the file it made, which
+the service keeps open and passes to each later chunk of that path
+(``Executor.file_op``): a later chunk looks up no name, and no other file can
+stand in for the one it continues. Publication is a rename by name, made only
+while the name still holds that file; one that still published a different
+file (swapped in between the check and the rename) says so.
 """
 
 from __future__ import annotations
@@ -44,6 +43,7 @@ import errno
 import hashlib
 import json
 import os
+import socket
 import stat
 import sys
 
@@ -57,9 +57,11 @@ _NO_HARD_LINKS = frozenset(
 )
 
 
-# Between the service and this child only: the device and inode of the
-# partial a write's first chunk made (``Executor.file_op``).
-PARTIAL_ID = "_partial"
+# Between the service and this child only (``Executor.file_op``): the
+# descriptor the service holds for a write's partial, which a later chunk
+# writes to, and the socket a first chunk hands its own descriptor back over.
+HELD_FD = "_held_fd"
+KEEP_SOCKET = "_keep_socket"
 _NOT_OURS = "the partial file is not this write's; start at offset 0"
 # A directory (O_PATH: search permission is enough), or an entry to fstat.
 _O_PATH = getattr(os, "O_PATH", os.O_RDONLY)
@@ -113,20 +115,16 @@ def _create_partial(parent: int, name: str) -> int:
     raise FileOpError("another write to this file is starting; try again")
 
 
-def _open_partial(parent: int, name: str, expected: object) -> int:
-    """Open a later chunk's partial: the file its write's first chunk made."""
-    if not isinstance(expected, list) or len(expected) != 2:
+def _held_partial(held: object) -> int:
+    """A later chunk's partial: the file its write's first chunk made, held
+    open by the service between chunks, so no name is looked up for it."""
+    if not isinstance(held, int) or isinstance(held, bool) or held < 0:
         raise FileOpError("no write in progress; start at offset 0")
-    try:   # O_NONBLOCK: a FIFO put here can't hang the open
-        fd = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    except FileNotFoundError:
+    try:
+        fd = os.dup(held)
+    except OSError:
         raise FileOpError("no write in progress; start at offset 0") from None
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise FileOpError(_NOT_OURS) from None
-        raise
-    info = os.fstat(fd)
-    if not _ours(info) or _identity(info) != expected:
+    if not _ours(os.fstat(fd)):   # removed (no link left) or changed hands
         os.close(fd)
         raise FileOpError(_NOT_OURS)
     return fd
@@ -196,7 +194,11 @@ def read(request: dict) -> dict:
     }
 
 
-def write(request: dict) -> dict:
+def write(request: dict, partial_fd: int | None = None, keep=None) -> dict:
+    """Write one chunk. A later chunk writes to ``partial_fd``, the first
+    chunk's file held open between chunks; a first chunk that isn't the last
+    hands ``keep`` a new descriptor for the file it made, which the caller
+    then owns and passes back as ``partial_fd``."""
     path = _require_absolute(request.get("path"))
     offset = int(request.get("offset") or 0)
     data = base64.b64decode(request.get("data_b64") or "", validate=True)
@@ -209,12 +211,13 @@ def write(request: dict) -> dict:
     # the path above it.
     parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     try:
-        return _write(request, parent, path, tail, offset, data)
+        return _write(request, parent, path, tail, offset, data, partial_fd, keep)
     finally:
         os.close(parent)
 
 
-def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: bytes) -> dict:
+def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: bytes,
+           partial_fd: int | None, keep) -> dict:
     partial = _partial_name(tail)
     if offset == 0:
         fd = _create_partial(parent, partial)
@@ -229,7 +232,7 @@ def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: 
         # the final mode, which may be wider, is applied just before the rename.
         os.fchmod(fd, 0o600)
     else:
-        fd = _open_partial(parent, partial, request.get(PARTIAL_ID))
+        fd = _held_partial(partial_fd)
     try:
         size = os.lseek(fd, 0, os.SEEK_END)
         if offset != size:
@@ -239,8 +242,9 @@ def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: 
             view = view[os.write(fd, view):]
         written = size + len(data)
         if not request.get("final"):
-            return {"path": path, "received": written, "complete": False,
-                    PARTIAL_ID: _identity(os.fstat(fd))}
+            if offset == 0 and keep is not None:
+                keep(os.dup(fd))
+            return {"path": path, "received": written, "complete": False}
         digest = hashlib.sha256()
         os.lseek(fd, 0, os.SEEK_SET)
         for block in iter(lambda: os.read(fd, 1 << 20), b""):
@@ -268,11 +272,13 @@ def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: 
         if named is None or _identity(named) != _identity(os.fstat(fd)):
             raise FileOpError("the partial file changed before it was published; write it again")
         _publish(request, parent, partial, tail)
+        # A file already gone, as from a drop box whose reader takes each one,
+        # was this write's: the name held it just before.
         try:
             published = os.stat(tail, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             published = None
-        if published is None or _identity(published) != _identity(os.fstat(fd)):
+        if published is not None and _identity(published) != _identity(os.fstat(fd)):
             raise FileOpError("the file changed while it was published; write it again")
         return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
     finally:
@@ -305,10 +311,28 @@ def _publish(request: dict, parent: int, partial: str, tail: str) -> None:
 OPERATIONS = {"read": read, "write": write}
 
 
+def _keeper(sock: object):
+    """Hand a first chunk's descriptor back to the service over ``sock``."""
+    if not isinstance(sock, int) or isinstance(sock, bool):
+        return None
+
+    def keep(fd: int) -> None:
+        try:
+            with socket.socket(fileno=os.dup(sock)) as channel:
+                socket.send_fds(channel, [b"p"], [fd])
+        finally:
+            os.close(fd)
+    return keep
+
+
 def main() -> int:
     try:
         request = json.load(sys.stdin)
-        result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
+        held, keep = request.pop(HELD_FD, None), _keeper(request.pop(KEEP_SOCKET, None))
+        if request["op"] == "write":
+            result = {"ok": True, "payload": write(request, partial_fd=held, keep=keep)}
+        else:
+            result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
     except (FileOpError, OSError, ValueError, KeyError) as exc:
         result = {"ok": False, "error": str(exc) or type(exc).__name__}
     json.dump(result, sys.stdout)

@@ -33,6 +33,7 @@ from musegadget import fileops
 CHILD = """import json, sys
 from musegadget import fileops
 request = json.loads(sys.stdin.readline())
+held = request.pop(fileops.HELD_FD, None)
 replace, link = fileops.os.replace, fileops.os.link
 
 def pause(publish):
@@ -45,7 +46,7 @@ def pause(publish):
 fileops.os.replace = pause(replace)
 fileops.os.link = pause(link)
 try:
-    result = {"ok": True, "payload": fileops.write(request)}
+    result = {"ok": True, "payload": fileops.write(request, partial_fd=held)}
 except (fileops.FileOpError, OSError, ValueError) as exc:
     result = {"ok": False, "error": type(exc).__name__}
 print(json.dumps(result), flush=True)
@@ -130,25 +131,59 @@ def test_no_overwrite_publication_failure_discards_partial(tmp_path, monkeypatch
     assert not (tmp_path / ".new.musegadget-partial").exists()
 
 
-def chunk(path, previous=None, **fields):
-    """A write's next chunk, carrying the partial file its first chunk made,
-    as the service passes it (Executor.file_op)."""
-    request = request_for(path, **fields)
-    if previous is not None:
-        request[fileops.PARTIAL_ID] = previous[fileops.PARTIAL_ID]
-    return request
+chunk = request_for
+
+# Each write's partial, held open between its chunks as the service holds it
+# (Executor.file_op), by path.
+_HELD: dict = {}
+
+
+def _drop(path):
+    fd = _HELD.pop(path, None)
+    if fd is not None:
+        os.close(fd)
+
+
+@pytest.fixture(autouse=True)
+def _close_held():
+    yield
+    for path in list(_HELD):
+        _drop(path)
+
+
+def send(request):
+    """fileops.write as the service runs a chunk: a first chunk's file is held
+    open for the path's later chunks, which write to it."""
+    path = request["path"]
+    if not request.get("offset"):
+        _drop(path)
+
+    def keep(fd):
+        _drop(path)
+        _HELD[path] = fd
+    try:
+        return fileops.write(request, partial_fd=_HELD.get(path), keep=keep)
+    finally:
+        if request.get("final"):
+            _drop(path)
+
+
+def _with_held(request):
+    """A later chunk's request for a child process, and the descriptor to pass it."""
+    held = _HELD.get(request["path"])
+    return {**request, fileops.HELD_FD: held}, (held,) if held is not None else ()
 
 
 def test_a_partial_is_a_private_file_beside_the_target_while_it_arrives(tmp_path):
     umask = os.umask(0)
     try:
-        first = fileops.write(chunk(tmp_path / "new", final=False))
+        first = send(chunk(tmp_path / "new", final=False))
     finally:
         os.umask(umask)
     partial = tmp_path / ".new.musegadget-partial"
     assert stat.S_ISREG(partial.lstat().st_mode)
     assert stat.S_IMODE(partial.stat().st_mode) == 0o600
-    assert first[fileops.PARTIAL_ID] == [partial.stat().st_dev, partial.stat().st_ino]
+    assert os.fstat(_HELD[str(tmp_path / "new")]).st_ino == partial.stat().st_ino   # the service holds it
 
 
 @pytest.mark.parametrize("overwrite", [True, False])
@@ -159,7 +194,7 @@ def test_a_symlink_planted_at_the_partial_name_is_never_written_through(tmp_path
     victim.chmod(0o600)
     (tmp_path / ".report.txt.musegadget-partial").symlink_to(victim)
     with pytest.raises(fileops.FileOpError, match="in the way"):
-        fileops.write(chunk(tmp_path / "report.txt", overwrite=overwrite))
+        send(chunk(tmp_path / "report.txt", overwrite=overwrite))
     assert victim.read_bytes() == b"secret"
     assert stat.S_IMODE(victim.stat().st_mode) == 0o600
     assert not (tmp_path / "report.txt").exists()
@@ -172,7 +207,7 @@ def test_a_partial_swapped_between_chunks_is_refused(tmp_path, swap):
     # file passes a check of owner, type and link count, but isn't the file
     # the first chunk made.
     target = tmp_path / "new"
-    first = fileops.write(chunk(target, final=False))
+    first = send(chunk(target, final=False))
     partial = tmp_path / ".new.musegadget-partial"
     partial.rename(tmp_path / "set-aside")
     victim = tmp_path / "private"
@@ -188,26 +223,51 @@ def test_a_partial_swapped_between_chunks_is_refused(tmp_path, swap):
     else:
         partial.mkdir()
     with pytest.raises((fileops.FileOpError, OSError)):
-        fileops.write(chunk(target, first, offset=len(b"contents"), data_b64=""))
+        send(chunk(target, offset=len(b"contents"), data_b64=""))
     assert victim.read_bytes() == b"contents"
     assert stat.S_IMODE(victim.stat().st_mode) == 0o600
     assert not os.path.lexists(target)
 
 
-def test_a_later_chunk_needs_its_first_chunk_s_file(tmp_path):
+def test_a_continuation_named_only_by_device_and_inode_is_refused(tmp_path):
+    # Numbers can be reused by another file once the first is gone; only the
+    # first chunk's file itself, held open, continues a write.
     target = tmp_path / "new"
     fileops.write(chunk(target, final=False))
+    partial = (tmp_path / ".new.musegadget-partial").stat()
     with pytest.raises(fileops.FileOpError, match="no write in progress"):
-        fileops.write(chunk(target, offset=len(b"contents")))
+        fileops.write(chunk(target, offset=len(b"contents"), _partial=[partial.st_dev, partial.st_ino]))
+    assert not target.exists()
+
+
+def test_a_file_a_drop_box_takes_at_once_was_still_written(tmp_path, monkeypatch):
+    # The directory's reader moves each new file away as soon as it lands.
+    replace = os.replace
+
+    def taken(src, dst, **kwargs):
+        replace(src, dst, **kwargs)
+        replace(dst, "taken", src_dir_fd=kwargs["dst_dir_fd"], dst_dir_fd=kwargs["dst_dir_fd"])
+    monkeypatch.setattr(fileops.os, "replace", taken)
+    result = fileops.write(chunk(tmp_path / "new", overwrite=True))
+    assert result["complete"]
+    assert (tmp_path / "taken").read_bytes() == b"contents"
+
+
+def test_a_later_chunk_needs_its_first_chunk_s_file(tmp_path):
+    target = tmp_path / "new"
+    send(chunk(target, final=False))
+    with pytest.raises(fileops.FileOpError, match="no write in progress"):
+        fileops.write(chunk(target, offset=len(b"contents")))   # no file held for it
     assert not target.exists()
 
 
 def _paused_writer(params):
     """A fileops.write child that stops just before it publishes, until told to go on."""
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(Path(fileops.__file__).parent.parent)}
+    params, passed = _with_held(params)
     child = subprocess.Popen(
         [sys.executable, "-c", CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, env=env,
+        stderr=subprocess.PIPE, text=True, env=env, pass_fds=passed,
     )
     child.stdin.write(json.dumps(params) + "\n")
     child.stdin.flush()
@@ -223,20 +283,20 @@ def test_a_write_never_reports_publishing_a_file_it_did_not_hash(tmp_path, secon
     # is about to publish it by name: this one reports a failure, not the
     # other's file under its digest.
     target = tmp_path / "destination"
-    first = fileops.write(chunk(target, final=False, overwrite=True))
-    paused = _paused_writer(chunk(target, first, offset=8, data_b64=base64.b64encode(b"!").decode(),
+    first = send(chunk(target, final=False, overwrite=True))
+    paused = _paused_writer(chunk(target, offset=8, data_b64=base64.b64encode(b"!").decode(),
                                   overwrite=True))
     try:
-        other = fileops.write(chunk(target, final=second == "finished", overwrite=True,
+        other = send(chunk(target, final=second == "finished", overwrite=True,
                                     data_b64=base64.b64encode(b"other").decode()))
         paused.stdin.write("publish\n")
         paused.stdin.flush()
         output, stderr = paused.communicate(timeout=5)
         result = json.loads(output)
         assert result["ok"] is False, (result, stderr)
+        assert target.read_bytes() == b"other"   # "started": the known limit, published but reported
         if second == "finished":
             assert other["complete"]
-            assert target.read_bytes() == b"other"
     finally:
         if paused.poll() is None:
             paused.kill()
@@ -247,10 +307,11 @@ def test_a_partial_swapped_just_before_publication_is_not_published(tmp_path):
     # The final chunk stops after chmodding its file, as if just before the
     # rename; meanwhile a file of this account's is put at the partial name.
     target = tmp_path / "destination"
-    first = fileops.write(chunk(target, final=False, overwrite=True))
+    first = send(chunk(target, final=False, overwrite=True))
     stall = ("import json, sys\n"
              "from musegadget import fileops\n"
              "request = json.loads(sys.stdin.readline())\n"
+             "held = request.pop(fileops.HELD_FD, None)\n"
              "fchmod = fileops.os.fchmod\n"
              "def paused(fd, mode):\n"
              "    fchmod(fd, mode)\n"
@@ -259,15 +320,16 @@ def test_a_partial_swapped_just_before_publication_is_not_published(tmp_path):
              "        sys.stdin.readline()\n"
              "fileops.os.fchmod = paused\n"
              "try:\n"
-             "    result = {'ok': True, 'payload': fileops.write(request)}\n"
+             "    result = {'ok': True, 'payload': fileops.write(request, partial_fd=held)}\n"
              "except (fileops.FileOpError, OSError) as exc:\n"
              "    result = {'ok': False, 'error': str(exc)}\n"
              "print(json.dumps(result), flush=True)\n")
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(Path(fileops.__file__).parent.parent)}
+    request, passed = _with_held(chunk(target, offset=8, overwrite=True))
     child = subprocess.Popen([sys.executable, "-c", stall], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, env=env)
+                             stderr=subprocess.PIPE, text=True, env=env, pass_fds=passed)
     try:
-        child.stdin.write(json.dumps(chunk(target, first, offset=8, overwrite=True)) + "\n")
+        child.stdin.write(json.dumps(request) + "\n")
         child.stdin.flush()
         ready, _, _ = select.select([child.stdout], [], [], 5)
         assert ready and child.stdout.readline().strip() == "READY"
@@ -296,8 +358,8 @@ def test_a_restrictive_umask_does_not_stop_the_next_chunk(tmp_path, mask):
     target = tmp_path / "new"
     umask = os.umask(mask)
     try:
-        first = fileops.write(chunk(target, final=False))
-        result = fileops.write(chunk(target, first, offset=len(b"contents")))
+        first = send(chunk(target, final=False))
+        result = send(chunk(target, offset=len(b"contents")))
     finally:
         os.umask(umask)
     assert result["complete"]
@@ -313,7 +375,7 @@ def test_a_directory_at_the_partial_name_stays(tmp_path, contents):
     if contents:
         (keep / contents).write_bytes(b"someone's")
     with pytest.raises(fileops.FileOpError, match="in the way"):
-        fileops.write(chunk(tmp_path / "new"))
+        send(chunk(tmp_path / "new"))
     assert keep.is_dir()
     if contents:
         assert (keep / contents).read_bytes() == b"someone's"
@@ -326,7 +388,7 @@ def test_a_read_only_file_at_the_partial_name_stays(tmp_path):
     keep.write_bytes(b"keep me")
     keep.chmod(0o400)
     with pytest.raises(fileops.FileOpError, match="in the way"):
-        fileops.write(chunk(tmp_path / "new"))
+        send(chunk(tmp_path / "new"))
     assert keep.read_bytes() == b"keep me"
     assert not (tmp_path / "new").exists()
 
@@ -339,15 +401,15 @@ def test_another_account_s_file_at_the_partial_name_stays(tmp_path, monkeypatch)
     euid = os.geteuid()
     monkeypatch.setattr(fileops.os, "geteuid", lambda: euid + 1)   # the file is now another account's
     with pytest.raises(fileops.FileOpError, match="in the way"):
-        fileops.write(chunk(tmp_path / "new", overwrite=False))
+        send(chunk(tmp_path / "new", overwrite=False))
     assert theirs.read_bytes() == b"their upload"
     assert not (tmp_path / "new").exists()
 
 
 def test_an_abandoned_write_is_replaced_by_a_new_one(tmp_path):
     target = tmp_path / "new"
-    fileops.write(chunk(target, final=False, data_b64=base64.b64encode(b"old").decode()))
-    assert fileops.write(chunk(target))["complete"]
+    send(chunk(target, final=False, data_b64=base64.b64encode(b"old").decode()))
+    assert send(chunk(target))["complete"]
     assert target.read_bytes() == b"contents"
     assert not (tmp_path / ".new.musegadget-partial").exists()
 
@@ -367,9 +429,9 @@ def test_a_file_system_that_sets_modes_itself_takes_writes(tmp_path, monkeypatch
     monkeypatch.setattr(fileops.os, "open", mount_open)
     monkeypatch.setattr(fileops.os, "fchmod", lambda fd, mode: None)
     target = tmp_path / "new"
-    first = fileops.write(chunk(target, final=False))
-    second = fileops.write(chunk(target, first, offset=8, final=False))
-    assert fileops.write(chunk(target, second, offset=16))["complete"]
+    first = send(chunk(target, final=False))
+    second = send(chunk(target, offset=8, final=False))
+    assert send(chunk(target, offset=16))["complete"]
     assert target.read_bytes() == b"contents" * 3
     assert not (tmp_path / ".new.musegadget-partial").exists()
 
@@ -381,14 +443,14 @@ def test_a_mount_that_gives_new_files_to_another_account_is_refused_plainly(tmp_
     euid = os.geteuid()
     monkeypatch.setattr(fileops.os, "geteuid", lambda: euid + 1)
     with pytest.raises(fileops.FileOpError, match="belong to another account"):
-        fileops.write(chunk(tmp_path / "new"))
+        send(chunk(tmp_path / "new"))
     assert not (tmp_path / ".new.musegadget-partial").exists()
     assert not (tmp_path / "new").exists()
 
 
 @pytest.mark.parametrize("name", ["staged", "transfer", ".musegadget-staging"])
 def test_any_target_name_can_be_written(tmp_path, name):
-    assert fileops.write(chunk(tmp_path / name))["complete"]
+    assert send(chunk(tmp_path / name))["complete"]
     assert (tmp_path / name).read_bytes() == b"contents"
 
 
@@ -398,8 +460,8 @@ def test_a_directory_without_read_permission_takes_writes(tmp_path):
     drop.mkdir()
     drop.chmod(0o300)   # write and search only, like an upload drop box
     try:
-        first = fileops.write(chunk(drop / "new", final=False))
-        assert fileops.write(chunk(drop / "new", first, offset=8))["complete"]
+        first = send(chunk(drop / "new", final=False))
+        assert send(chunk(drop / "new", offset=8))["complete"]
     finally:
         drop.chmod(0o700)
     assert (drop / "new").read_bytes() == b"contentscontents"
@@ -411,7 +473,7 @@ def test_the_partial_takes_a_setgid_directory_s_group(tmp_path):
     shared.chmod(0o2775)
     if not shared.stat().st_mode & stat.S_ISGID:
         pytest.skip("this file system has no setgid directories")
-    fileops.write(chunk(shared / "new", final=False))
+    send(chunk(shared / "new", final=False))
     assert (shared / ".new.musegadget-partial").stat().st_gid == shared.stat().st_gid
 
 

@@ -203,9 +203,24 @@ def test_muse_cannot_name_the_partial_file_itself(ex, tmp_path):
     target = tmp_path / "f"
     first = fileops.write({"path": str(target), "data_b64": "aGk="})   # not through this service
     result = ex.run("file.write", {"path": str(target), "data_b64": "aGk=", "offset": 2, "final": True,
-                                   "_partial": first.get("_partial")})
+                                   "_partial": first.get("_partial"), fileops.HELD_FD: 0,
+                                   fileops.KEEP_SOCKET: 1})
     assert not result["ok"] and "no write in progress" in result["error"]
     assert not target.exists()
+
+
+def test_failed_final_chunks_do_not_push_out_a_write_in_progress(ex, tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "_MAX_PARTIALS", 3)
+    live = str(tmp_path / "live")
+    assert ex.run("file.write", {"path": live, "data_b64": "aGk="})["ok"]
+    for n in range(5):   # each started, then discarded on a bad checksum
+        other = str(tmp_path / f"other{n}")
+        assert ex.run("file.write", {"path": other, "data_b64": "aGk="})["ok"]
+        assert not ex.run("file.write", {"path": other, "data_b64": "aGk=", "offset": 2,
+                                         "final": True, "sha256": "00"})["ok"]
+    done = ex.run("file.write", {"path": live, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"], done
+    assert (tmp_path / "live").read_bytes() == b"hihi"
 
 
 def test_file_paths_must_be_absolute(ex, monkeypatch):
@@ -261,7 +276,7 @@ def test_file_write_chunks_run_one_at_a_time(ex, monkeypatch):
     running, most = [0], [0]
     gate = threading.Lock()
 
-    def file_op(self, op, params):
+    def file_op(self, op, params, pass_fds=()):
         with gate:
             running[0] += 1
             most[0] = max(most[0], running[0])
