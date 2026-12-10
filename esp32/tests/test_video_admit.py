@@ -758,7 +758,9 @@ class VideoAdmit(unittest.TestCase):
         p1 = self.file("p-pps1-changed.264", self.pps_qp(1, 30) + self.non_idr_qp(900, 1, 2, 25))
         free = self.admit(1 << 30, key0)[2] + RESERVE + 64 * 1024
         seen = self.free_seen(free, key0, key1, p0, p1)[1]
-        for room, kept in ((16, "no room for its copies"), (64 * 1024, "with room")):
+        for room, kept in ((0, "no room for its copies"), (64 * 1024, "with room")):
+            # At the reserve, the first keyframe's copy freed gives back less than the new one needs (the heap's
+            # charge): none is made.
             with self.subTest(kept):
                 verdicts, low = self.stream(free, key0, self.take(seen - RESERVE - room), key1, p0, p1)
                 self.assertEqual([v[3] for v in verdicts if v[0] != "take"], [1, 1, 1, 1], verdicts)
@@ -889,15 +891,23 @@ class SramFloor(unittest.TestCase):
     the floor checks take allocates nothing: ESP-IDF creates a statically initialised pthread mutex from the heap
     at its first lock (modelled below), which with main SRAM 64 B past its floor took it under."""
 
-    def build(self, tmp, harness, vp8=False):
+    def build(self, tmp, harness, vp8=False, tracking=False):
         """harness.c with muse_vdec.c built as on an ESP32-S3 with PSRAM, over test_lv_mem_floor's three heaps
-        (g_low: each one's least free); with vp8, libvpx's decoder too (its memory its own, from malloc())."""
+        (g_low: each one's least free); with vp8, libvpx's decoder too (its memory its own, from malloc()); with
+        tracking, heap task tracking on (CONFIG_HEAP_TASK_TRACKING): a 64-byte record of each block in the largest
+        heap, PSRAM, as ESP-IDF keeps it."""
         from test_lv_mem_floor import HEAP
         heap = HEAP.replace("extern size_t g_free[3];", "extern size_t g_free[3], g_low[3];").replace(
             "g_free[h] -= n;", "g_free[h] -= n;\n            if (g_free[h] < g_low[h]) g_low[h] = g_free[h];")
+        if tracking:
+            heap = heap.replace(
+                "g_free[h] -= n;", "g_free[h] -= n;\n            g_free[H_PSRAM] -= g_free[H_PSRAM] < 64 ? g_free[H_PSRAM] : 64;\n"
+                "            if (g_free[H_PSRAM] < g_low[H_PSRAM]) g_low[H_PSRAM] = g_free[H_PSRAM];").replace(
+                "g_free[b->heap] += b->n;", "g_free[b->heap] += b->n;\n    g_free[H_PSRAM] += 64;")
         (tmp / "esp_heap_caps.h").write_text(heap)
         (tmp / "sdkconfig.h").write_text("#define CONFIG_SPIRAM 1\n#define CONFIG_IDF_TARGET_ESP32S3 1\n"
-                                         "#define CONFIG_MUSE_VIDEO_VP8 %d\n" % int(vp8))
+                                         "#define CONFIG_MUSE_VIDEO_VP8 %d\n#define CONFIG_HEAP_TASK_TRACKING %d\n"
+                                         % (int(vp8), int(tracking)))
         if not vp8:
             # ESP-IDF's pthread mutex (components/pthread): one statically initialised is created at its first
             # lock, from malloc()'s heaps. FreeRTOS's static mutex takes nothing.
@@ -970,6 +980,39 @@ int main(int argc, char **argv)
                     got, low = map(int, r.stdout.split())
                     self.assertEqual(got == 1, read)   # MUSE_VDEC_SPS_READ
                     self.assertGreaterEqual(low, floor, "main SRAM under its floor")
+
+    def test_heap_task_trackings_records_never_take_the_reserve(self):
+        # With heap task tracking (a diagnostic build) each block's record goes to the largest heap, PSRAM. With
+        # PSRAM at a stream's reserve and main SRAM well stocked, a set read into main SRAM put its records into
+        # the reserve. Without room for them past the reserve it isn't read; with room, it is, the reserve kept.
+        harness = r"""
+#include <stdio.h>
+#include "esp_heap_caps.h"
+#include "muse_vdec.h"
+size_t g_free[3], g_low[3];
+int main(int argc, char **argv)
+{
+    static const uint8_t set[] = { SET };
+    const size_t reserve = 512 * 1024;
+    muse_vdec_needs_t n;
+    g_free[H_PSRAM] = reserve + (size_t)atoi(argv[1]);   /* PSRAM past the reserve by that */
+    g_free[H_MAIN] = MUSE_VDEC_HOT_FLOOR + 64 * 1024;   /* main SRAM well stocked */
+    g_free[H_RESERVE] = 4096;
+    for (int h = 0; h < 3; h++) g_low[h] = g_free[h];
+    int got = muse_vdec_sps_needs(set, sizeof(set), reserve, &n);
+    printf("%d %zu\n", got, g_low[H_PSRAM]);
+    return 0;
+}
+""".replace("SET", ",".join(str(b) for b in sps(15, 15)))
+        with tempfile.TemporaryDirectory(prefix="video-admit-track-") as tmp:
+            exe = self.build(Path(tmp), harness, tracking=True)
+            for past, read in ((0, False), (4096, True)):
+                with self.subTest(past=past):
+                    r = subprocess.run([str(exe), str(past)], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    got, low = map(int, r.stdout.split())
+                    self.assertEqual(got == 1, read)   # MUSE_VDEC_SPS_READ
+                    self.assertGreaterEqual(low, RESERVE, "PSRAM under the reserve")
 
     def test_a_vp8_decoder_without_psram_for_its_own_block_opens(self):
         # No PSRAM for a VP8 decoder's own block and 24 KiB of main SRAM, under the hot floor: its block comes

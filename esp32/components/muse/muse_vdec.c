@@ -156,6 +156,16 @@ static bool room(size_t free_now, size_t floor, size_t n)
     return free_now >= floor && free_now - floor >= n && free_now - floor - n >= MUSE_VDEC_HEAP_CHARGE;
 }
 
+/* A diagnostic build's heap task tracking (CONFIG_HEAP_TASK_TRACKING) keeps a
+ * record of each block, and of a task's first ones on a heap more, in the
+ * largest heap: PSRAM on a board with it, whichever memory the block takes.
+ * Room for them past the reserve too. */
+#if CONFIG_HEAP_TASK_TRACKING
+#define TRACK_CHARGE 256
+#else
+#define TRACK_CHARGE 0
+#endif
+
 /* A block from PSRAM that leaves t_reserve free. */
 static void *big_block(size_t n)
 {
@@ -164,7 +174,8 @@ static void *big_block(size_t n)
         return HEAP_BIG(n);
     }
     floor_lock();
-    void *p = room(HEAP_BIG_FREE(), reserve, n) ? HEAP_BIG(n) : NULL;
+    void *p = room(HEAP_BIG_FREE(), reserve, n > SIZE_MAX - TRACK_CHARGE ? SIZE_MAX : n + TRACK_CHARGE) ? HEAP_BIG(n)
+                                                                                                    : NULL;
     if (p && HEAP_BIG_FREE() < reserve) {
         HEAP_RELEASE(p);
         p = NULL;
@@ -203,13 +214,23 @@ static size_t sram_size(size_t n)
     return n > SIZE_MAX - a ? SIZE_MAX : (n + a - 1) & ~(a - 1);
 }
 
-/* A block from main SRAM that leaves MUSE_VDEC_HOT_FLOOR free. */
+/* A block from main SRAM that leaves MUSE_VDEC_HOT_FLOOR free (and, with
+ * heap task tracking, t_reserve of PSRAM past the block's records). */
 static void *sram_block(size_t n)
 {
+    size_t reserve = t_reserve;
+    (void)reserve;
     floor_lock();
-    void *p = room(SRAM_FREE(), MUSE_VDEC_HOT_FLOOR, sram_size(n)) ? heap_caps_malloc(n, SRAM_CAPS | MALLOC_CAP_8BIT)
-                                                                   : NULL;
-    if (p && SRAM_FREE() < MUSE_VDEC_HOT_FLOOR) {
+    bool fits = room(SRAM_FREE(), MUSE_VDEC_HOT_FLOOR, sram_size(n));
+#if CONFIG_HEAP_TASK_TRACKING
+    fits = fits && (!reserve || room(HEAP_BIG_FREE(), reserve, TRACK_CHARGE));
+#endif
+    void *p = fits ? heap_caps_malloc(n, SRAM_CAPS | MALLOC_CAP_8BIT) : NULL;
+    bool left = p && SRAM_FREE() >= MUSE_VDEC_HOT_FLOOR;
+#if CONFIG_HEAP_TASK_TRACKING
+    left = left && (!reserve || HEAP_BIG_FREE() >= reserve);
+#endif
+    if (p && !left) {
         heap_caps_free(p);
         p = NULL;
     }
