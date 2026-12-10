@@ -128,6 +128,8 @@ deselect a compromised root still selected in `/etc/ca-certificates.conf`
 (Debian 11 gets no more `ca-certificates` updates) and runs
 `update-ca-certificates`; the check still decides. On Debian it also installs
 `python3-distutils` when uv needs it for the system Python (before 3.10).
+Root's uv runs in `/` and without a cache (`run_uv`): through distutils, uv
+also reads a `setup.cfg` in the current directory, and its cache keeps that.
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;

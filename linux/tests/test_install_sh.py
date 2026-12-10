@@ -373,7 +373,8 @@ def fake_uv(marks, fail_pip=False):
     """A uv that records its calls and makes just enough of a venv."""
     return f"""cat > /opt/musegadget/bin/uv <<'UV'
 #!/bin/sh
-echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
+echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE UV_NO_CACHE=$UV_NO_CACHE $*" >> {marks}/uv
+pwd >> {marks}/uv-cwd
 for arg; do last="$arg"; done
 case "$1" in
     venv)
@@ -436,6 +437,7 @@ mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
 prepare_prefix
 {fake_uv(marks)}
 install -d -o {OTHER_UID} -m 0755 /mnt/cwd
+printf '[install]\\ninstall_lib = /etc\\n' > /mnt/cwd/setup.cfg
 cd /mnt/cwd
 SOURCE=/src.whl
 install_musegadget
@@ -447,9 +449,21 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     assert "planted gone" in result.stdout and "new venv in place" in result.stdout
     assert "leftovers: 0" in result.stdout
     calls = ran(result, "uv")
-    assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy ") for call in calls)
-    assert calls[0].split()[2] == "venv" and "--relocatable" in calls[0]
+    assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy UV_NO_CACHE=1 ") for call in calls)
+    assert calls[0].split()[3] == "venv" and "--relocatable" in calls[0]
+    # Not even distutils, which uv uses for Python 3.9, reads a setup.cfg there,
+    # and no cache keeps what an earlier run read.
+    assert set(ran(result, "uv-cwd")) == {"/"}
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
+
+
+def test_a_local_source_is_given_to_uv_by_its_absolute_path(tmp_path):
+    (tmp_path / "linux").mkdir()
+    (tmp_path / "musegadget.whl").write_bytes(b"")
+    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; '
+              'for SOURCE in linux musegadget.whl git+https://example.invalid/x; do resolve_source; echo "$SOURCE"; done')
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
+    assert out == [str(tmp_path / "linux"), str(tmp_path / "musegadget.whl"), "git+https://example.invalid/x"]
 
 
 @needs_namespace
@@ -963,8 +977,9 @@ def test_uv_and_git_use_only_the_checked_bundle(tmp_path):
 def test_main_checks_the_trust_store_before_downloading():
     """Before the check, only the package manager, which checks package signatures, downloads."""
     main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
-    steps = ("install_packages", "update_ca_certificates", "prepare_prefix",
-             "check_trust_store_before_downloads", "install_uv", "install_musegadget", "check_trust_store")
+    steps = ("install_packages", "install_distutils", "update_ca_certificates", "distrust_compromised_roots",
+             "prepare_prefix", "check_trust_store_before_downloads", "install_uv", "install_musegadget",
+             "check_trust_store")
     order = [main.index(f"\n    {step}\n") for step in steps]
     assert order == sorted(order)
 
@@ -1023,6 +1038,7 @@ def distrust_then_check(tmp_path, conf, store, *, answer=True):
     """distrust_compromised_roots, answering ``answer``, then the check before downloads."""
     prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
+               f"UPDATE_CA_CERTIFICATES={shlex.quote(str(tmp_path / 'bin' / 'update-ca-certificates'))}; "
                f"ask() {{ {'true' if answer else 'false'}; }}; chown() {{ :; }}; distrust_compromised_roots; ")
     return check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=prelude)
 
@@ -1055,6 +1071,28 @@ def test_bullseye_keeps_its_store_when_you_decline(tmp_path):
     assert not (tmp_path / "update-calls").exists()
 
 
+def test_a_file_with_another_root_beside_a_compromised_one_stays_selected(tmp_path):
+    # Deselecting it would drop that root too; the check still stops the installer.
+    conf, store = bullseye_store(tmp_path, published_roots()["emSign ECC Root CA - G3"] + self_signed_ca("Private"))
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert "Stopped trusting Comodo AAA Services root." in result.stdout
+    assert "\nmozilla/emSign_ECC_Root_CA_-_G3.crt\n" in conf.read_text()
+    assert "still trusts emSign ECC Root CA - G3." in result.stderr
+
+
+def test_a_conf_it_cannot_replace_still_stops_the_installer_and_the_service(tmp_path):
+    # write_root_file refuses a symbolic link; the check after it still decides.
+    conf, store = bullseye_store(tmp_path)
+    link = tmp_path / "linked.conf"
+    link.symlink_to(conf)
+    result = distrust_then_check(tmp_path, link, store)
+    assert result.returncode == 78, result.stderr
+    assert "couldn't change" in result.stderr and "still trusts Comodo AAA Services root" in result.stderr
+    assert conf.read_text() == BULLSEYE_CONF
+    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+
+
 def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):
     # Such as one under /usr/local/share/ca-certificates: the check, not the conf, decides.
     conf, store = bullseye_store(tmp_path)
@@ -1083,9 +1121,8 @@ def run_distutils(tmp_path, python, *, family="debian", steps="install_distutils
     (bin_dir / "apt-get").write_text(f'#!/bin/sh\necho "$*" >> {shlex.quote(str(tmp_path / "apt-calls"))}\n')
     (bin_dir / "dpkg-query").write_text("#!/bin/sh\n" + ("" if missing else "echo 'install ok installed'\n"))
     system_python = bin_dir / "python3"
-    system_python.write_text(
-        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(python)}'\n"
-        "exec(compile(sys.stdin.read(), \"<stdin>\", \"exec\"))'\n")
+    code = python + 'exec(compile(sys.stdin.read(), "<stdin>", "exec"))\n'
+    system_python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(code)}\n")
     for path in bin_dir.iterdir():
         path.chmod(0o755)
     script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; DISTRO_FAMILY={family}; SOURCE=/linux; '

@@ -76,6 +76,7 @@ CA_FILE=""   # The CA bundle downloads use, once checked: $PREFIX/ca-bundle.crt.
 # under CA_CERTIFICATES_DIR per line, and '!' in front of a line deselects it.
 CA_CERTIFICATES_CONF=/etc/ca-certificates.conf
 CA_CERTIFICATES_DIR=/usr/share/ca-certificates
+UPDATE_CA_CERTIFICATES=/usr/sbin/update-ca-certificates
 # An empty CA directory for curl and git, so that they look only in CA_FILE.
 NO_CA_DIR="$PREFIX/no-ca-dir"
 # The interpreter musegadget's venv is built on, with the distro's bindings
@@ -593,17 +594,22 @@ distrust_compromised_roots() {
     if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null; then
         return 0
     fi
+    # Nothing here stops the installer: the check after it does, and that
+    # also stops an earlier install's service.
     if ! found="$(compromised_conf_lines list)"; then
         warn "couldn't check $CA_CERTIFICATES_CONF for compromised root CAs."
         return 0
     fi
     [ -n "$found" ] || return 0
-    say "This system's ca-certificates package still trusts $found, which Debian 12 and later no longer ship."
+    say "The system trust store still trusts $found, which current ca-certificates packages no longer include."
     ask "Stop trusting them on this machine (a '!' in front of their lines in $CA_CERTIFICATES_CONF)?" || return 0
     # Read in full first, so that a failed read never replaces the file.
-    text="$(compromised_conf_lines rewrite)" || die "couldn't change $CA_CERTIFICATES_CONF."
-    printf '%s\n' "$text" | write_root_file 0644 "$CA_CERTIFICATES_CONF"
-    if as_root update-ca-certificates >/dev/null </dev/null; then
+    if ! text="$(compromised_conf_lines rewrite)" ||
+        ! printf '%s\n' "$text" | write_root_file 0644 "$CA_CERTIFICATES_CONF"; then
+        warn "couldn't change $CA_CERTIFICATES_CONF."
+        return 0
+    fi
+    if as_root "$UPDATE_CA_CERTIFICATES" >/dev/null </dev/null; then
         say "Stopped trusting $found. To undo, remove the '!' in front of their lines in $CA_CERTIFICATES_CONF and run 'sudo update-ca-certificates'."
     else
         warn "update-ca-certificates failed."
@@ -613,6 +619,8 @@ distrust_compromised_roots() {
 # With "list", prints the names of the compromised roots that lines of
 # $CA_CERTIFICATES_CONF select, matched as the trust store check matches
 # them; with "rewrite", prints the file with a '!' in front of those lines.
+# A line is only taken when every certificate in its file is a compromised
+# root: deselecting a file drops all of them.
 compromised_conf_lines() {
     as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
@@ -626,7 +634,7 @@ roots = [entry.split(" ", 2) for entry in sys.argv[4:]]
 
 
 def compromised(path):
-    # The compromised roots among the PEM certificates in the file at path.
+    # The compromised roots in the file at path, if it holds nothing else.
     try:
         with open(path, "rb") as pem:
             blocks = re.findall(rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$",
@@ -638,7 +646,7 @@ def compromised(path):
         try:
             der = base64.b64decode(b"".join(block.split()), validate=True)
         except ValueError:
-            continue
+            return set()
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -647,8 +655,10 @@ def compromised(path):
         except Exception:   # as in the check: an unparsable root matches no key hash
             spki = None
         cert = hashlib.sha256(der).hexdigest()
-        found.update(name for pinned_cert, pinned_spki, name in roots
-                     if cert == pinned_cert or spki == pinned_spki)
+        matched = {name for pinned_cert, pinned_spki, name in roots if cert == pinned_cert or spki == pinned_spki}
+        if not matched:
+            return set()
+        found |= matched
     return found
 
 
@@ -948,15 +958,28 @@ enable_bluez() {
 # CA_FILE for CA certificates, rather than uv's own root CAs or git's CA
 # settings. Root's own settings that turn off verification are overridden
 # where they can be (git 2.31 and later reads GIT_CONFIG_COUNT).
-run_uv() {
-    as_root env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u UV_INSECURE_HOST UV_NO_CONFIG=1 UV_LINK_MODE=copy \
+# Runs in /, which only root can change, and without a cache: before Python
+# 3.10, uv reads the interpreter's install paths through distutils, which also
+# reads a setup.cfg in the current directory, and its cache keeps what it read.
+run_uv() (
+    cd /
+    as_root env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u UV_INSECURE_HOST UV_NO_CONFIG=1 UV_LINK_MODE=copy UV_NO_CACHE=1 \
         SSL_CERT_FILE="${CA_FILE:?the trust store is not checked}" GIT_SSL_CAINFO="$CA_FILE" \
         GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=true \
         "$PREFIX/bin/uv" "$@"
-}
+)
 
 data_dir() {
     "$1/bin/python" -I -c 'import musegadget, os; print(os.path.join(os.path.dirname(musegadget.__file__), "data"))'
+}
+
+# uv runs in / (run_uv), so a local source is given to it by its absolute path.
+resolve_source() {
+    if [ -d "$SOURCE" ]; then
+        SOURCE="$(cd "$SOURCE" && pwd)"
+    elif [ -f "$SOURCE" ]; then
+        SOURCE="$(cd "$(dirname -- "$SOURCE")" && pwd)/${SOURCE##*/}"
+    fi
 }
 
 install_musegadget() {
@@ -1472,7 +1495,7 @@ main() {
         as_root true || die "this installer needs $ELEVATE."
     fi
     if [ "$UNINSTALL" = 1 ]; then uninstall; return; fi
-    if [ -d "$SOURCE" ]; then SOURCE="$(cd "$SOURCE" && pwd)"; fi
+    resolve_source
     load_saved_proxy
     check_proxy_confd
 
