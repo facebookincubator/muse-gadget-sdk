@@ -457,6 +457,71 @@ def test_a_published_program_can_be_run_at_once(tmp_path, service, monkeypatch):
     assert ran == [b"new\n"]
 
 
+@pytest.mark.parametrize("member", [True, False])
+def test_a_setgid_directory_repaired_for_a_nonmember_keeps_its_group_or_refuses(tmp_path, service,
+                                                                               monkeypatch, member):
+    # A default ACL of u::rw- makes the upload directory 0600, so it is
+    # chmodded to 0700; for an account outside the directory's group that
+    # clears setgid, and the file would take the writer's own group.
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if not others:
+        pytest.skip("this account has no other group to give the project")
+    project = tmp_path / "project"
+    project.mkdir()
+    os.chown(project, -1, others[0])
+    project.chmod(0o2775)
+    if not project.stat().st_mode & stat.S_ISGID:
+        pytest.skip("this file system has no setgid directories")
+    target = project / "job.sh"
+    target.write_bytes(b"old")
+    target.chmod(0o770)
+    mkdir, fchmod, fchown = os.mkdir, os.fchmod, os.fchown
+
+    def acl_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chmod(path, 0o2600, dir_fd=dir_fd)
+
+    def nonmember_fchmod(fd, mode):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            mode &= ~stat.S_ISGID
+        fchmod(fd, mode)
+
+    def nonmember_fchown(fd, uid, gid):
+        if gid == others[0] and not member:
+            raise PermissionError(errno.EPERM, "not a member")
+        fchown(fd, uid, gid)
+    monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
+    monkeypatch.setattr(fileops.os, "fchmod", nonmember_fchmod)
+    monkeypatch.setattr(fileops.os, "fchown", nonmember_fchown)
+    request = request_for(target, overwrite=True)
+    if member:
+        assert service.send(request)["complete"]
+        assert target.read_bytes() == b"contents"
+    else:
+        with pytest.raises(fileops.FileOpError, match="group") as raised:
+            service.send(request)
+        assert not isinstance(raised.value, fileops.NotWritten)
+        assert target.read_bytes() == b"old"
+    assert target.stat().st_gid == others[0]
+    assert not leftovers(project)
+
+
+def test_a_partial_a_default_acl_makes_read_only_still_takes_its_next_chunk(tmp_path, service, monkeypatch):
+    # An inherited default ACL of r-x for the owner creates the file 0400.
+    real_open = os.open
+
+    def acl_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
+        if path == "partial" and flags & os.O_CREAT:
+            os.fchmod(fd, 0o400)
+        return fd
+    monkeypatch.setattr(fileops.os, "open", acl_open)
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

@@ -319,6 +319,9 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
         os.umask(mask)
         fd = -1
         try:
+            # 0600 whatever a default ACL gave it: later chunks open it to write.
+            os.fchmod(writer[0], 0o600)
+            _keep_group(parent, writer[0])
             # Held between chunks and at publication: read-only, so nothing
             # holds the file open for writing once it is published.
             fd = _reader(directory, writer[0])
@@ -337,6 +340,21 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
             os.close(directory)
     finally:
         os.close(parent)
+
+
+def _keep_group(parent: int, writer: int) -> None:
+    """Give the file the group of a setgid target directory, as a file made
+    there directly gets. Its own directory can lose setgid on the way (made
+    0700 for an account outside that group); then the file takes the group
+    itself, or the write is refused."""
+    info = os.fstat(parent)
+    if not info.st_mode & stat.S_ISGID or os.fstat(writer).st_gid == info.st_gid:
+        return
+    try:
+        os.fchown(writer, -1, info.st_gid)
+    except OSError:
+        raise FileOpError("can't write here: files in this directory take its group, which this "
+                          "account can't give them (it isn't in that group); nothing was replaced") from None
 
 
 def _reader(directory: int, writer: int) -> int:
