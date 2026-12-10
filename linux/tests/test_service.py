@@ -959,6 +959,72 @@ def test_a_write_started_while_unpaired_isn_t_handed_to_the_next_owner(tmp_path,
     assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
 
 
+def _plain_service(executor):
+    async def make():   # Python 3.9's asyncio primitives want a running loop
+        return Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+    return asyncio.run(make())
+
+
+def _queued(service, executor, monkeypatch, command, params):
+    """Run a command the way a session's worker does, held after admission
+    until told to go on (queued behind another write): (go, thread, result)."""
+    import threading
+
+    go, admitted, result = threading.Event(), threading.Event(), []
+    real_run = executor.run
+
+    def held_run(*args, **kwargs):
+        if threading.current_thread() is worker:
+            admitted.set()
+            go.wait(10)
+        return real_run(*args, **kwargs)
+    monkeypatch.setattr(executor, "run", held_run)
+    worker = threading.Thread(target=lambda: result.append(service.run_command(command, params)))
+    worker.start()
+    assert admitted.wait(10)
+    return go, worker, result
+
+
+def test_a_first_chunk_queued_across_an_owner_change_goes_to_nobody(tmp_path, monkeypatch):
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    service = _plain_service(executor)
+    go, worker, result = _queued(service, executor, monkeypatch, "file.write",
+                                 {"path": str(files / "f"), "data_b64": "aGk="})
+    executor.release()   # the owner changes while it waits
+    go.set()
+    worker.join(10)
+    assert not result[0]["ok"] and not executor._uploads
+    deadline = time.monotonic() + 10
+    while [p for p in files.iterdir() if p.name.startswith(".musegadget-")] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def test_a_continuation_queued_across_an_owner_change_leaves_the_next_owner_s_write_alone(tmp_path,
+                                                                                       monkeypatch):
+    files = tmp_path / "files"
+    files.mkdir()
+    target = str(files / "f")
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    service = _plain_service(executor)
+    assert service.run_command("file.write", {"path": target, "data_b64": "b2xk"})["ok"]   # "old"
+    go, worker, result = _queued(service, executor, monkeypatch, "file.write",
+                                 {"path": target, "data_b64": "b2xk", "offset": 3})
+    executor.release()   # the owner changes; the next one starts its own write there
+    monkeypatch.undo()
+    assert service.run_command("file.write", {"path": target, "data_b64": "bmV3"})["ok"]   # "new"
+    go.set()
+    worker.join(10)
+    assert not result[0]["ok"]   # the old owner's chunk touched nothing
+    done = service.run_command("file.write", {"path": target, "data_b64": "bmV3", "offset": 3, "final": True})
+    assert done["ok"], done
+    assert (files / "f").read_bytes() == b"newnew"
+
+
 def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):
     # The pairing read at startup is nobody's change: an executor of the
     # gadget's own isn't closed.

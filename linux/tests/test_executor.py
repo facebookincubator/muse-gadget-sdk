@@ -610,6 +610,22 @@ def test_an_owner_change_retries_earlier_removals_with_nothing_in_progress(ex, t
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
+def test_only_a_first_chunk_that_isn_t_the_last_opens_a_handoff(ex, tmp_path, monkeypatch):
+    opened = []
+    real = socket.socketpair
+
+    def counting(*args, **kwargs):
+        opened.append(True)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(executor.socket, "socketpair", counting)
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    assert len(opened) == 1   # the first chunk hands back the write
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
+    assert ex.run("file.write", {"path": str(tmp_path / "g"), "data_b64": "aGk=", "final": True})["ok"]
+    assert len(opened) == 1   # a continuation and a one-chunk write hand back nothing
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 

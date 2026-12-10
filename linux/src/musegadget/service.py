@@ -257,6 +257,12 @@ class Service:
 
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
         """Handle one command from Muse. LinkSession calls this in a worker thread."""
+        # The executor's generation as the command is admitted, before it
+        # waits for anything: if the owner changes meanwhile, a write it
+        # carries touches nothing of the next owner's.
+        generation = getattr(self.executor, "generation", None)
+        if isinstance(generation, int) and not isinstance(generation, bool):
+            return self.executor.run(name, params, timeout_ms, generation=generation)
         return self.executor.run(name, params, timeout_ms)
 
     async def serve(self, session: LinkSession, vm: dict, stop: asyncio.Event) -> Outcome:

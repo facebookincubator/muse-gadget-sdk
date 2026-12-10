@@ -312,12 +312,22 @@ class Executor:
         self.drop_ins = admitted
         return specs
 
-    def run(self, command: str, params: dict, timeout_ms: int | None = None) -> dict:
+    @property
+    def generation(self) -> int:
+        """One more at each owner change (release). Read when a command is
+        admitted, it fences the command from the next owner's writes."""
+        with self._table:
+            return self._generation
+
+    def run(self, command: str, params: dict, timeout_ms: int | None = None, *,
+            generation: int | None = None) -> dict:
+        """Run one command; ``generation`` is the executor's when the command
+        was admitted (Service.run_command)."""
         try:
             if command == "system.run":
                 return self.system_run(params, timeout_ms)
             if command in ("file.read", "file.write"):
-                return self.file_op(command.split(".")[1], params)
+                return self.file_op(command.split(".")[1], params, generation=generation)
             if command == "device.health":
                 return ok(device_health())
             if command in self.drop_ins:
@@ -428,15 +438,15 @@ class Executor:
                 if pipe is not None:
                     pipe.close()
 
-    def file_op(self, op: str, params: dict) -> dict:
+    def file_op(self, op: str, params: dict, generation: int | None = None) -> dict:
         if op != "write":
             return self._file_op(op, params)
         # One chunk at a time: two at once could append to a file the other
         # has just hashed or published.
         with _FILE_WRITES:
-            return self._write_chunk(params)
+            return self._write_chunk(params, generation)
 
-    def _write_chunk(self, params: dict) -> dict:
+    def _write_chunk(self, params: dict, admitted: int | None = None) -> dict:
         path = params.get("path")
         key = path if isinstance(path, str) else None
         # Each chunk runs in a new child. The first hands back descriptors
@@ -448,6 +458,10 @@ class Executor:
         except (TypeError, ValueError):
             first = False   # the child refuses it
         with self._table:
+            if admitted is not None and admitted != self._generation:
+                # Admitted for the last owner (a command still running after
+                # an unpair): nothing of it touches the next owner's writes.
+                return error("the device's owner changed; start the write again at offset 0")
             current = self._uploads.get(key)
             generation = self._generation
         self._make_room(keep=current)
@@ -467,25 +481,29 @@ class Executor:
     def _run_chunk(self, params: dict, key, first: bool, current, held, generation: int) -> dict:
         clean = {k: v for k, v in params.items()
                  if k not in (fileops.UPLOAD, fileops.KEEP_SOCKET, fileops.RETRY)}
-        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        # Only a first chunk that isn't the last hands back descriptors.
+        handoff = first and not params.get("final")
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM) if handoff else (None, None)
         box: list = []
-        receiver = threading.Thread(target=_receive, args=(ours, box), daemon=True)
-        receiver.start()
+        receiver = threading.Thread(target=_receive, args=(ours, box), daemon=True) if handoff else None
+        if receiver is not None:
+            receiver.start()
         failure = None
         result = None
         try:
-            request = {**clean, fileops.KEEP_SOCKET: theirs.fileno(),
+            request = {**clean, fileops.KEEP_SOCKET: theirs.fileno() if theirs else None,
                        fileops.UPLOAD: held.message() if held else None}
-            passed = (theirs.fileno(),) + (held.fds() if held else ())
+            passed = ((theirs.fileno(),) if theirs else ()) + (held.fds() if held else ())
             result = self._file_op("write", request, pass_fds=passed)
         except Exception as exc:  # noqa: BLE001 - raised again below, after the cleanup
             failure = exc   # such as a timeout that stopped the child
         finally:
-            with contextlib.suppress(OSError):
-                ours.shutdown(socket.SHUT_RDWR)
-            receiver.join()
-            theirs.close()
-            ours.close()
+            if receiver is not None:
+                with contextlib.suppress(OSError):
+                    ours.shutdown(socket.SHUT_RDWR)
+                receiver.join()
+                theirs.close()
+                ours.close()
         kept = box[0] if box else None
         if kept is not None and (failure is not None or not (isinstance(result, dict) and result.get("ok"))):
             # The chunk failed after the handoff (the child removed the write,

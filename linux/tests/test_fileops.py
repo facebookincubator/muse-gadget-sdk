@@ -1301,6 +1301,41 @@ def test_a_publish_whose_reply_was_lost_isn_t_rolled_back(tmp_path, service, mon
     assert not leftovers(tmp_path)
 
 
+def test_a_lost_link_reply_then_an_immediate_pickup_leaves_the_consumer_every_byte(tmp_path, service,
+                                                                                  monkeypatch):
+    # NFS links the file but the reply is lost, and a drop-box consumer moves
+    # the target away before the write looks: the target's name is gone, but
+    # the file is published.
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    taken = tmp_path / "taken"
+    target = drop / "new"
+    real_link = os.link
+
+    def link_then_pickup(*args, **kwargs):
+        real_link(*args, **kwargs)
+        os.rename(target, taken)   # the consumer
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, "link", link_then_pickup)
+    service.send(request_for(target, final=False))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert taken.read_bytes() == b"contentscontents"
+    assert not leftovers(drop)
+
+
+def test_a_mount_that_makes_files_writable_by_others_is_refused(tmp_path, service, monkeypatch):
+    # vfat with fmask=0111 and dmask=022: directories 0755, files 0666,
+    # and chmod changes nothing, so others could change the bytes after
+    # their hash.
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    usb.chmod(0o755)
+    _fixed_mode_mount(monkeypatch, 0o755, 0o666)
+    with pytest.raises(fileops.FileOpError, match="writable by others"):
+        service.send(request_for(usb / "new"))
+    assert not (usb / "new").exists() and not leftovers(usb)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

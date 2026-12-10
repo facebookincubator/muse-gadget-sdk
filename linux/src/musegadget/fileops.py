@@ -509,9 +509,10 @@ _TRANSIENT = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS})
 class _Unpublished(Exception):
     """The publishing rename or link failed with a _TRANSIENT error."""
 
-    def __init__(self, cause: OSError):
+    def __init__(self, cause: OSError, by_link: bool):
         super().__init__(str(cause))
         self.cause = cause
+        self.by_link = by_link
 
 
 def _publish(request: dict, parent: int, directory: int, tail: str, partial: str) -> None:
@@ -521,7 +522,7 @@ def _publish(request: dict, parent: int, directory: int, tail: str, partial: str
             os.replace(partial, tail, src_dir_fd=directory, dst_dir_fd=parent)
         except OSError as exc:
             if exc.errno in _TRANSIENT:
-                raise _Unpublished(exc) from None
+                raise _Unpublished(exc, by_link=False) from None
             raise
         return
     # link() atomically refuses an existing entry (including a dangling
@@ -534,7 +535,7 @@ def _publish(request: dict, parent: int, directory: int, tail: str, partial: str
             os.link(partial, tail, src_dir_fd=directory, dst_dir_fd=parent, follow_symlinks=False)
         except OSError as exc:
             if exc.errno in _TRANSIENT:
-                raise _Unpublished(exc) from None
+                raise _Unpublished(exc, by_link=True) from None
             if exc.errno not in _NO_HARD_LINKS:
                 raise
             _publish_without_link(parent, directory, tail, partial)   # several steps: errors are final
@@ -629,6 +630,11 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
         try:
             # 0600 whatever a default ACL gave it: later chunks open it to write.
             os.fchmod(writer[0], 0o600)
+            if stat.S_IMODE(os.fstat(writer[0]).st_mode) & 0o022:
+                # The chmod changed nothing (file modes set by the file system,
+                # vfat fmask=0111): others could change the bytes after their hash.
+                raise FileOpError("can't write here: this file system makes files writable by others, so "
+                                  "a write can't be kept private")
             _keep_group(writer[0], group)
             # Held between chunks and at publication: read-only, so nothing
             # holds the file open for writing once it is published.
@@ -741,14 +747,26 @@ def _ready(writer: int, fd: int, offset: int) -> int:
     return size
 
 
-def _published(parent: int, tail: str, fd: int):
-    """Whether ``tail`` in ``parent`` is the write's own file (``fd``); None
-    when that can't be told."""
+def _published(parent: int, directory: int, tail: str, partial: str, fd: int, by_link: bool):
+    """Whether a rename or link that reported an error published the write's
+    file (``fd``) anyway; None when that can't be told. Told by the file
+    itself, not only the target's name, which a consumer can move at once: a
+    link left it a second name; a rename took its name in the staging
+    directory."""
     try:
-        named = os.stat(tail, dir_fd=parent, follow_symlinks=False)
-        return _identity(named) == _identity(os.fstat(fd))
-    except FileNotFoundError:
-        return False
+        info = os.fstat(fd)
+        if by_link:
+            if info.st_nlink > 1:
+                return True
+            try:
+                return _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info)
+            except FileNotFoundError:
+                return False
+        try:
+            still = os.stat(partial, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return True
+        return False if _identity(still) == _identity(info) else None
     except OSError:
         return None
 
@@ -819,8 +837,8 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
         _publish(request, parent, directory, tail, _partial(name))
     except _Unpublished as exc:
         # The server can carry out a rename or link whose reply was lost (NFS):
-        # only a write that is certainly not at the target is rolled back.
-        published = _published(parent, tail, fd)
+        # only a write that is certainly not published is rolled back.
+        published = _published(parent, directory, tail, _partial(name), fd, exc.by_link)
         if published is None:
             raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") \
                 from None
