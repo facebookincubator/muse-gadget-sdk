@@ -625,6 +625,36 @@ def test_only_a_first_chunk_that_isn_t_the_last_opens_a_handoff(ex, tmp_path, mo
     assert len(opened) == 1   # a continuation and a one-chunk write hand back nothing
 
 
+def test_a_stale_write_waiting_for_room_starts_no_child(ex, tmp_path, monkeypatch):
+    # Admitted for the last owner, it waits for room (an eviction) while the
+    # owner changes: nothing of it is written.
+    admitted = ex.generation
+    real_make_room = ex._make_room
+
+    def waiting(keep):
+        ex.release()   # the owner changes meanwhile
+        return real_make_room(keep)
+    monkeypatch.setattr(ex, "_make_room", waiting)
+    result = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk=", "final": True},
+                    generation=admitted)
+    assert not result["ok"] and not (tmp_path / "f").exists()
+
+
+def test_a_continuation_whose_child_dies_without_a_word_leaves_nothing_behind(ex, tmp_path, monkeypatch):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def dies(op, params, pass_fds=()):
+        if op == "write":   # killed before it could say anything or clean up
+            return executor.error("file operation failed")
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", dies)
+    assert not ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
+    assert not ex._uploads
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 

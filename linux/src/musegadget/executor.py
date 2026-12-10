@@ -474,6 +474,11 @@ class Executor:
         self._make_room(keep=current)
         try:
             with self._table:
+                if admitted is not None and admitted != self._generation:
+                    # The owner changed while it waited for room: no child
+                    # starts for it (between here and the child's start there
+                    # is no I/O for a release to fall into but a few steps).
+                    return error("the device's owner changed; start the write again at offset 0")
                 # Its own copies: a release meanwhile closes only the table's.
                 held = None if first or current is None or self._uploads.get(key) is not current \
                     else current.borrow()
@@ -518,6 +523,8 @@ class Executor:
             self._discard(kept)
             kept = None
         if failure is not None:
+            if held is not None:
+                self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
             raise failure
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
         if kept is not None:
@@ -535,11 +542,14 @@ class Executor:
                     # chunk would find no write.
                     return error("the write could not be kept for its next chunk; start again at offset 0")
             # Refused: the write in progress, if any, goes on.
-        elif held is not None and not retry and (params.get("final") or not result.get("ok")):
-            # Published, discarded or failed: the child removed its directory.
-            # Refused before writing (a wrong offset, bad data): it can be
-            # sent again.
-            self._forget(key, current)
+        elif held is not None and not retry and result.get("ok") and params.get("final"):
+            self._forget(key, current)   # published: the child removed its directory
+        elif held is not None and not retry and not result.get("ok"):
+            # Failed for good. The child removes the write's directory when it
+            # can say so; one that died without a word didn't, so the removal
+            # goes the way of any other (retried if it fails). Refused before
+            # writing (a wrong offset, bad data): it can be sent again.
+            self._let_go(key, current)
         return result
 
     def _install(self, key, kept: _Upload, generation: int) -> list:
@@ -600,6 +610,14 @@ class Executor:
                     pending, self._discards = self._discards, []
                 for upload in pending:
                     upload.close()
+
+    def _let_go(self, key, upload) -> None:
+        """Take a write that won't go on out of the table and discard it."""
+        with self._table:
+            if self._uploads.get(key) is not upload:
+                return
+            del self._uploads[key]
+        self._discard(upload)
 
     def _forget(self, key, upload) -> None:
         """Close a write that is over, if the table still holds it."""

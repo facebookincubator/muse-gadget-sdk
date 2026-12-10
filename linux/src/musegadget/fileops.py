@@ -763,12 +763,15 @@ def _published(parent: int, directory: int, tail: str, partial: str, fd: int, by
             if info.st_nlink > 1:
                 return True
             try:
-                return _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info)
+                if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info):
+                    return True
             except FileNotFoundError:
-                # After an I/O error the link may have been made and already
-                # taken away (a consumer that opened and removed it): can't
-                # tell. A full disk or quota made nothing.
-                return None if error == errno.EIO else False
+                pass
+            # After an I/O error the link may have been made and already taken
+            # away (a consumer that opened and removed it, and maybe someone
+            # else's file at the name since): can't tell. A full disk, quota or
+            # read-only file system made nothing.
+            return None if error == errno.EIO else False
         try:
             still = os.stat(partial, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:

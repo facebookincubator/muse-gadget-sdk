@@ -1393,6 +1393,35 @@ def test_overwriting_a_symlink_into_a_closed_directory_takes_the_new_file_s_mode
     assert not target.is_symlink() and target.read_bytes() == b"contents"
 
 
+def test_a_lost_link_reply_then_a_name_taken_by_someone_else_touches_nothing(tmp_path, service, monkeypatch):
+    # The link is made, the reply lost; a consumer opens the file and removes
+    # its name, and someone else puts a file of their own there: the target
+    # isn't the write's, but that doesn't say the link failed.
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    target = drop / "new"
+    real_link = os.link
+    held = []
+
+    def link_consume_replace(*args, **kwargs):
+        real_link(*args, **kwargs)
+        held.append(os.open(target, os.O_RDONLY))
+        os.unlink(target)
+        target.write_bytes(b"someone else's")
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, "link", link_consume_replace)
+    service.send(request_for(target, final=False))
+    try:
+        with pytest.raises(fileops.FileOpError, match="couldn't tell"):
+            service.send(request_for(target, offset=8))
+        os.lseek(held[0], 0, os.SEEK_SET)
+        assert os.read(held[0], 64) == b"contentscontents"
+        assert target.read_bytes() == b"someone else's"
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
