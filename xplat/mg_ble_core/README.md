@@ -72,8 +72,12 @@ A platform supplies:
 
   [`tests/host/mg_port.h`](tests/host/mg_port.h) is the smallest port, and
   `esp32/components/muse_gadget_ble/port/mg_port.h` the ESP-IDF one.
-- **A BLE layer**: the services in `mgcommands.h`, one `mg_proto_t` per
-  connection driven through `mg_proto_ops_t`, what `mg_voice.c` calls (the
+- **A BLE layer**: the services in `mgcommands.h`; one `mg_proto_t`, set up
+  once with `mg_proto_init()` (it allocates state it never frees) and reused
+  for every connection, `mg_proto_connect()` when a client's link comes up
+  and `mg_proto_disconnect()` when it ends, as `mg_ble.c` does; its
+  `mg_proto_ops_t`, `mono_ms` included (a 64-bit millisecond clock that
+  never goes back: the press window reads it); what `mg_voice.c` calls (the
   functions in `src/mg_ble_priv.h`: the lock, the protocol and queue
   instances, the clocks, the worker and playback wake-ups, haptics; and
   `mg_ble_link_activity`, `mg_ble_link_turn` and `mg_ble_link_action` in
@@ -96,12 +100,21 @@ and update gates off, as the host tests run them. A shipped build sets, as
 - `mg_proto_config_t`'s `output_proof`, `press_gate` and `proof_inputs`
   true;
 - `mg_proto_ops_t`'s `proof_key`, `proof_clear`, `set_up` and `random`, with
-  `random` drawing from a CSPRNG;
+  `random` drawing from a CSPRNG, and `mono_ms` (with neither it nor
+  `now_ms`, a press never expires);
 - `mg_proto_press()` called only for presses the device itself detected;
 - in the SMP core, `mg_smp_platform_t`'s `may_change`, `may_upload` and
   `refusal_rc`, over a backend that refuses another board's image before
   writing any of it and checks the image's signature before `commit()` makes
-  it bootable.
+  it bootable;
+- in front of the SMP core, the BLE layer's own request checks, as
+  `esp32/components/muse_gadget_ble/mg_smp_front.c` does: requests put back
+  together within 1024 B (a longer one's header alone reaches the core, which
+  answers EMSGSIZE, and the rest is dropped); a request nested deeper than 8
+  levels, or one that can't be read to its end, refused with rc 3 before any
+  decoder sees it; and an upload write past the upload's declared length
+  answered with rc 11, which ends the upload (the core alone would drop the
+  extra bytes and answer 0).
 
 To build it, compile `src/*.c` (`mg_opus.c` only with Opus) and `smp/*.c`
 with the port's directory (the one holding `mg_port.h`), `include`, `src`
