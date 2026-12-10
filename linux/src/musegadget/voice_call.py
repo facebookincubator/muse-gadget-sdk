@@ -122,7 +122,7 @@ def pcm_rms(pcm: bytes) -> float:
 def next_slot(slot: float, started: float, sent: float, duration: float) -> float:
     """When the next frame is due, after the frame due at `slot`.
 
-    `started` is when it was ready to send, `sent` when the send finished. The
+    `started` is when it got the send lock, `sent` when the send finished. The
     schedule holds while a frame starts within a quarter frame (10 ms) of its
     slot and its send ends before the next slot, so the time each pass and
     each send takes never adds up (on a slow CPU, sleeping a frame after each
@@ -299,6 +299,9 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0.0
         self._written_until = 0.0  # when audio handed to the output ends, by the clock
+        self._admitted = 0.0  # when the last input frame got the send lock
+        self._held = 0  # what the output said it held after the last write
+        self._played_at = 0.0  # when the output was last seen playing
         self._activity = time.monotonic()
         self._used = False
 
@@ -435,6 +438,7 @@ class VoiceCall:
         def input_admissible():
             if self._gated() or epoch != self._mic_epoch:
                 raise _InputGated
+            self._admitted = time.monotonic()  # under the send lock, before encryption
 
         check = input_admissible if event["type"] in (
             "input_audio_buffer.append", "input_audio_buffer.commit",
@@ -772,10 +776,18 @@ class VoiceCall:
 
     async def _drain_playback(self) -> None:
         self._remote_ended = True
-        # Keep final speech, but a stalled sink cannot postpone hangup forever.
-        deadline = time.monotonic() + MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS
-        while ((self._playback or time.monotonic() < self._playing_until)
-               and time.monotonic() < deadline):
+        # Keep final speech, but a stalled sink cannot postpone hangup forever:
+        # past the time a full queue takes at real time, keep waiting only
+        # while the output is still playing (a device slower than the clock),
+        # and never past twice that.
+        start = time.monotonic()
+        budget = MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS
+        deadline, cap = start + budget, start + 2 * budget
+        while self._playback or time.monotonic() < self._playing_until:
+            now = time.monotonic()
+            if now >= cap or (now >= deadline and self._playback
+                              and now - self._played_at > 4 * FRAME_SECONDS):
+                return
             await asyncio.sleep(FRAME_SECONDS)
 
     async def barge_in(self) -> None:
@@ -814,6 +826,7 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0
         self._written_until = 0.0
+        self._held = 0
         error = None
         try:
             discarded = self._output.flush()
@@ -892,7 +905,6 @@ class VoiceCall:
                 await asyncio.sleep(max(0, next_send - time.monotonic()))
             else:
                 await asyncio.sleep(0)  # still yield once per frame
-            started = time.monotonic()
             # A hold/playback cycle during pacing invalidates this frame even
             # if the gate reopened before we woke up.
             if epoch != self._mic_epoch:
@@ -913,7 +925,7 @@ class VoiceCall:
             duration = len(pcm) / (SAMPLE_RATE * 2)
             queued = getattr(source, "backlog_bytes", None)
             if queued is None:
-                sent = time.monotonic()
+                started, sent = self._admitted, time.monotonic()
                 # After live capture, quiet frames start one frame after its last send.
                 next_send = sent + duration if live and not eof else next_slot(next_send, started, sent, duration)
             else:
@@ -947,8 +959,12 @@ class VoiceCall:
                 # The output says how much it still holds, this frame included.
                 pending = min(max(pending, len(pcm)), MAX_PLAYBACK_BYTES)
                 self._written_until = now + pending / (SAMPLE_RATE * 2)
+                if pending < self._held + len(pcm):
+                    self._played_at = now
+                self._held = pending
             else:
                 self._written_until = max(self._written_until, now) + duration
+                self._played_at = now
             if audible:
                 # The mic gate waits until everything written has played.
                 self._playing_until = self._written_until + SETTLE_SECONDS

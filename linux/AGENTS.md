@@ -274,9 +274,9 @@ never has a command's parameters, output or error message.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
-- Pace upload and playback against the clock, not by sleeping one frame
-  after each send or write: on a single-core board such as the Pi Zero W, the
-  time each pass takes adds up and playback runs slow. Paced upload
+- Pace upload and playback against the clock, not by sleeping one frame after
+  each send or write: on a single-core board such as the Pi Zero W, the time
+  each pass takes adds up and playback runs slow. Paced upload
   (`voice_call.next_slot`) keeps its schedule while a frame starts within a
   quarter frame of its slot and its send ends before the next one, so slow
   sends don't drift; after a longer wait (a gate, a hold, the send lock) it
@@ -284,9 +284,11 @@ never has a command's parameters, output or error message.
   after a late pass, waits while the output reports more than five frames
   queued (a device that pulls four frames per callback stays fed, under
   `LiveAudio`'s eight), and holds the mic gate until what it wrote has played.
-  Live capture isn't paced: it goes out as it arrives, so what `LiveAudio`
-  buffered during a stall (at most eight frames) goes back to back. Queued
-  wake-word capture (`backlog_bytes`) keeps its own catch-up pacing.
+  At the end of a call it drains past the usual 5.2 s only while the output is
+  still playing, never past twice that. Live capture isn't paced: it goes out
+  as it arrives, so what `LiveAudio` buffered during a stall (at most eight
+  frames) goes back to back. Queued wake-word capture (`backlog_bytes`) keeps
+  its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.

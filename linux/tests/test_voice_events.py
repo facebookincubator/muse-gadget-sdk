@@ -658,17 +658,27 @@ class DeviceOutput:
 
 
 class FakeClockAsyncio:
-    """voice_call's asyncio with sleep() moving the fake clock and the device model."""
+    """voice_call's asyncio with sleep() on the fake clock: the earliest sleeper moves it and the device model."""
 
     def __init__(self, output):
-        self.output = output
+        self.output, self.wakes = output, []
 
     def __getattr__(self, name):
         return getattr(asyncio, name)
 
     async def sleep(self, seconds):
-        self.output.advance(max(0.0, seconds))
-        await asyncio.sleep(0)
+        clock = self.output.clock
+        wake = clock[0] + max(0.0, seconds)
+        self.wakes.append(wake)
+        try:
+            while clock[0] < wake:
+                if wake <= min(self.wakes):
+                    self.output.advance(wake - clock[0])
+                else:
+                    await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        finally:
+            self.wakes.remove(wake)
 
 
 @pytest.mark.parametrize("period, frames, stall_at", [
@@ -706,6 +716,38 @@ def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(monkeypatch
     assert output.open_mic_pulls == 0  # the mic stays shut while the device still holds the reply
     gaps = [b - a for a, b in zip(output.writes, output.writes[1:])]
     assert min(gaps) >= voice.FRAME_SECONDS - 1e-9  # no bursts, at the start or after a stall
+
+
+@pytest.mark.parametrize("period, plays_all", [
+    (0.04 / 0.9, True),
+    (1e9, False),
+], ids=["ten_percent_slow_device", "stalled_device"])
+def test_remote_stop_after_a_full_reply_plays_it_unless_the_device_stalls(monkeypatch, period, plays_all):
+    clock = [1000.0]
+    output = DeviceOutput(clock, period, 1)
+    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(voice, "asyncio", FakeClockAsyncio(output))
+
+    async def scenario():
+        call = VoiceCall(None, device_id="gadget-synthetic")
+        call._output = output
+        output.call = call
+        call._queue_pcm(TONE * 125, "r1")  # a full 5 s reply, then the remote stops
+        task = asyncio.create_task(call._play())
+        try:
+            stopped = clock[0]
+            await asyncio.wait_for(call._drain_playback(), 10)
+            return clock[0] - stopped, len(call._playback)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    took, left = asyncio.run(scenario())
+    if plays_all:
+        assert left == 0 and len(output.writes) == 125
+    else:  # a sink that never plays still can't hold the hangup past the usual drain
+        assert left > 0
+        assert took <= voice.MAX_PLAYBACK_BYTES / (voice.SAMPLE_RATE * 2) + voice.SETTLE_SECONDS + 0.05
 
 
 def test_next_slot_keeps_the_schedule_until_a_frame_is_late():

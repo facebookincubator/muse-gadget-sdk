@@ -20,7 +20,7 @@ import pytest
 
 from musegadget.voice_call import VoiceCall
 from test_streaming import connected, response, chunk
-from test_voice_call import Output, TONE, admit, hangup, line, next_event
+from test_voice_call import Output, TONE, admit, hangup, line, next_event, source
 from test_voice_lifecycle import wait_until
 
 
@@ -93,6 +93,32 @@ def test_queued_microphone_is_rechecked_under_send_lock(gate):
             next_capture.set()
             event = await next_event(vm)
             assert base64.b64decode(event["audio"]) == b"\x01\0" * 960
+            task.cancel()
+            await hangup(vm, media, start)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_paced_upload_after_a_send_lock_wait_does_not_bunch_up():
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            call = VoiceCall(session, device_id="gadget-synthetic", half_duplex=False)
+            task = asyncio.create_task(call.run(source(TONE, TONE, TONE, TONE), Output()))
+            media, start = await admit(vm)
+            assert (await next_event(vm))["type"] == "input_audio_buffer.append"
+            # Hold the send lock past the second frame's slot, as another request would.
+            await session._send_lock.acquire()
+            await asyncio.sleep(0.075)
+            session._send_lock.release()
+            arrived = []
+            for _ in range(2):
+                assert (await next_event(vm))["type"] == "input_audio_buffer.append"
+                arrived.append(asyncio.get_running_loop().time())
+            # The late frame restarts the schedule: the next one waits a frame
+            # instead of following it at once to catch up.
+            assert arrived[1] - arrived[0] >= 0.025
             task.cancel()
             await hangup(vm, media, start)
             with pytest.raises(asyncio.CancelledError):

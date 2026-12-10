@@ -240,10 +240,11 @@ timers. The SDK honors the existing
 on the admitted call's realtime response stream. The item's `call_id` is a
 **control ID**, not the voice call ID; the dedicated stream provides the call
 boundary. Stops are terminal and processed once, and cleanup ignores subsequent
-records. On a stop or remote EOF the client drains queued
-speech for at most 5.2 seconds, then explicitly ends the call. Without that
-server support, use explicit hang-up or the client idle timer. The SDK adds no
-server events or permissions itself.
+records. On a stop or remote EOF the client drains queued speech for at most 5.2
+seconds (up to 10.4 while a sound device that plays slower than real time is
+still playing), then explicitly ends the call. Without that server support, use
+explicit hang-up or the client idle timer. The SDK adds no server events or
+permissions itself.
 
 ### Video calls
 
