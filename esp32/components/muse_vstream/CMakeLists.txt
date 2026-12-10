@@ -15,5 +15,9 @@
 
 # The receive ring and frame format every video transport shares (Wi-Fi in
 # components/muse/muse_video_wifi.c), built from xplat/muse_vstream.
-set(src_dir "${CMAKE_CURRENT_LIST_DIR}/../../../xplat/muse_vstream")
+get_filename_component(src_dir "${CMAKE_CURRENT_LIST_DIR}/../../../xplat/muse_vstream" ABSOLUTE)
 idf_component_register(SRCS "${src_dir}/src/muse_vstream.c" INCLUDE_DIRS "${src_dir}/include")
+# ESP-IDF maps __FILE__ only under the project and IDF: the ring's asserts name
+# their file as this component's, as they did when it lived here, never by the
+# build machine's absolute path.
+target_compile_options(${COMPONENT_LIB} PRIVATE "-fmacro-prefix-map=${src_dir}/src=./components/muse_vstream")
