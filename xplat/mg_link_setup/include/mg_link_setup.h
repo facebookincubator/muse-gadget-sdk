@@ -113,8 +113,8 @@ typedef struct mgls_credentials {
 #define MGLS_CRED_SETUP_COMPLETE 0x01u
 #define MGLS_CRED_WIFI_SKIPPED   0x02u /* token-only: setup_wifi=skipped */
 /* K and the tokens are for the node id derived from bd_addr with "gadget-": every set this core commits with a
- * derived id. A set without it was committed by a version that derived "homelink-", and stays that id's
- * (mgls_stored_node_id()). The store keeps it with the set. */
+ * derived id. A set without it, from a version before the flag (which derived "homelink-" or, later, "gadget-"),
+ * names no id: mgls_stored_node_id() refuses it and the gadget is set up again. The store keeps it with the set. */
 #define MGLS_CRED_GADGET_NODE    0x04u
 
 enum mgls_event {
@@ -322,10 +322,11 @@ typedef struct mgls {
 /* ---- API ---------------------------------------------------------------- */
 
 /* The node id a stored set is for (K's HKDF info, the id its tokens were issued for), from the set's flags: cfg's
- * node_id when given, else derived from bd_addr, "gadget-" with MGLS_CRED_GADGET_NODE, "homelink-" without (a set
- * from a version that derived it). The device session (mgds node_id()) and anything else naming the gadget use it
- * while it holds that set; a new setup offers, and commits, the derived "gadget-". The length, or -1 (no node_id,
- * no bd_addr, or a node_id over MGLS_ID_MAX). */
+ * node_id when given, else "gadget-" derived from bd_addr when the set has MGLS_CRED_GADGET_NODE. The device session
+ * (mgds node_id()) and anything else naming the gadget use it while it holds that set; a new setup offers, and
+ * commits, the derived "gadget-". The length, or -1: the set names no id (no flag: a set from before it, whose id
+ * can't be known, or no set readable; erase it and set up again, never guess), no bd_addr, or a node_id over
+ * MGLS_ID_MAX. */
 int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[MGLS_ID_MAX + 1]);
 
 /* Once at boot. cfg must stay valid (const, in flash) for the lifetime. MGLS_OK, or MGLS_E_CONFIG when a required

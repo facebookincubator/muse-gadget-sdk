@@ -232,7 +232,7 @@ static const char *id_node(const mgls_t *s)
 
 int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[MGLS_ID_MAX + 1])
 {
-	const char *prefix = (cred_flags & MGLS_CRED_GADGET_NODE) ? "gadget-" : "homelink-";
+	static const char prefix[] = "gadget-";
 	size_t n;
 
 	if (cfg->node_id != NULL) {
@@ -243,10 +243,10 @@ int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[M
 		memcpy(out, cfg->node_id, n + 1);
 		return (int)n;
 	}
-	if (cfg->bd_addr == NULL) {
+	if (cfg->bd_addr == NULL || !(cred_flags & MGLS_CRED_GADGET_NODE)) {
 		return -1;
 	}
-	n = strlen(prefix);
+	n = sizeof(prefix) - 1;
 	memcpy(out, prefix, n);
 	for (int i = 0; i < 3; i++) {
 		hex_byte(&out[n + (size_t)i * 2], cfg->bd_addr[3 + i], 0);

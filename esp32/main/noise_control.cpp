@@ -61,6 +61,7 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
 #include "session_image_core.h"
@@ -4431,6 +4432,9 @@ static bool ble_session_begin(ble_link &link, uint32_t id) {
     s_register_acked = false;
     s_register_rejected = false;
     s_heartbeat_registered = false;
+    // The id the stored tokens are for, read again when the last read couldn't (a boot's included): the session
+    // registers once the store reads.
+    if (!s_node_id[0]) noise_ctrl_set_node_id(identity_paired_node_id());
     char *reg_json = build_register_json();
     if (!reg_json) {
         ESP_LOGE(MG_SESSION_TAG, "device session: %s", s_node_id[0] ? "could not build link.register"

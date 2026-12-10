@@ -3094,8 +3094,9 @@ static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool
     return true;
 }
 
-// A setup this build can't use as stored (no node id, or no proof key: app_run(), run_ble_standalone()), once: an
-// update still to be verified, a Wi-Fi OTA's or a Bluetooth one's, is kept first (unpaired, it has no session to prove
+// A setup boot unpairs (one it can't use as stored, no node id or no proof key: app_run(), run_ble_standalone(); no
+// saved Wi-Fi, or an unpair cut short: app_run()), once: every boot unpair goes this way. An update still to be
+// verified, a Wi-Fi OTA's or a Bluetooth one's, is kept first (unpaired, it has no session to prove
 // itself with, and the unpair's restart would roll it back without its pairing), then the device is unpaired as an
 // unpair does it (boot_forget_owner(); whole: the unfinished setup, Wi-Fi with it, else the tokens, Wi-Fi kept).
 // UNUSABLE_SETUP_UNPAIRED: done. UNUSABLE_SETUP_DEFERRED: the update couldn't be kept, so the setup stays whole in
@@ -5785,13 +5786,14 @@ void app_run(void) {
             break;
         case SETUP_BOOT_FINISH_UNPAIR:
             ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
-            setup_complete = !boot_forget_owner("an unpair cut short", config_unpair, false);
+            // Unpaired, or unset for this boot only (an update to verify not kept: NVS keeps it for the next).
+            setup_complete = unusable_setup_at_boot("an unpair cut short", false) == UNUSABLE_SETUP_KEPT;
             break;
         case SETUP_BOOT_CLEAR_NO_WIFI:
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
-            if (boot_forget_owner("no saved Wi-Fi", config_unpair, false)) {
+            if (unusable_setup_at_boot("no saved Wi-Fi", false) != UNUSABLE_SETUP_KEPT) {
                 setup_complete = false;
-                provisioned = false;
+                provisioned = config_is_provisioned();   // withheld tokens don't count
             }
             break;
         case SETUP_BOOT_KEEP:

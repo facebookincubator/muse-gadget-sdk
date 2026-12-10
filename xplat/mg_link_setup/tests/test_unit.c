@@ -1036,8 +1036,8 @@ static void test_store(void)
 	CHECK(mglss_commit(&st, &big) != 0 && holds(&st, &s1));
 }
 
-/* The id a stored set is for: its flags name it, kept with it, and a set from before (a version 1 record) is the
- * homelink- id's; a set never goes by another (K's HKDF info and its tokens are that id's). */
+/* The id a stored set is for: its flags name it, kept with it; a set from before the flag (a version 1 record) names
+ * none, and a set never goes by a guessed id (K's HKDF info and its tokens are its own id's). */
 static void test_stored_node_id(void)
 {
 	static char a1[403], r1[1396];
@@ -1052,12 +1052,13 @@ static void test_stored_node_id(void)
 	c.bd_addr = addr;
 	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_GADGET_NODE, id) == 13 &&
 	      strcmp(id, "gadget-abcdef") == 0);
-	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE, id) == 15 && strcmp(id, "homelink-abcdef") == 0);
+	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE, id) < 0);   /* no flag: no id named, never a guess */
 	c.node_id = "acme-123";   /* a board's own id: always that */
 	CHECK(mgls_stored_node_id(&c, 0, id) == 8 && strcmp(id, "acme-123") == 0);
 	c.node_id = NULL;
 	c.bd_addr = NULL;
 	CHECK(mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, id) < 0);   /* nothing to name it by */
+	c.bd_addr = addr;
 
 	memset(fl.mem, 0xFF, sizeof(fl.mem));
 	fl.ops_left = -1;
@@ -1068,13 +1069,19 @@ static void test_stored_node_id(void)
 	CHECK(mglss_commit(&st, &s1) == 0 && (mglss_flags(&st) & MGLS_CRED_GADGET_NODE));
 	CHECK(mglss_load(&st, &FL) == 0 && holds(&st, &s1) && (mglss_flags(&st) & MGLS_CRED_GADGET_NODE));
 	CHECK(fl.mem[st.cur * SLOT + 5] == 2);   /* version 2: its flags name its id */
-	/* An earlier version's record (version 1): still the gadget's set, the homelink- id's, never the gadget- id's
-	 * (its flags byte had no such meaning). */
+	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) > 0 && strcmp(id, "gadget-abcdef") == 0);
+	/* A slot that can't be read: set up (fail closed), but no id named. */
+	fl.reads_left = 0;
+	CHECK(mglss_load(&st, &FL) == -2 && mglss_set_up(&st) && mglss_flags(&st) == 0);
+	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) < 0);
+	fl.reads_left = -1;
+	/* An earlier version's record (version 1, written for homelink- or, after #575, gadget-): still the gadget's set,
+	 * but it names no id, whatever its flags byte holds; the board erases it and the gadget is set up again. */
+	CHECK(mglss_load(&st, &FL) == 0 && holds(&st, &s1));
 	as_version_1(&st, MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED | MGLS_CRED_GADGET_NODE);
 	CHECK(mglss_load(&st, &FL) == 0 && holds(&st, &s1));
 	CHECK((mglss_flags(&st) & (MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_GADGET_NODE)) == MGLS_CRED_SETUP_COMPLETE);
-	c.bd_addr = addr;
-	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) > 0 && strcmp(id, "homelink-abcdef") == 0);
+	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) < 0);
 	/* The next setup replaces it with a gadget- set. */
 	CHECK(mglss_commit(&st, &s1) == 0 && mglss_load(&st, &FL) == 0);
 	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) > 0 && strcmp(id, "gadget-abcdef") == 0);

@@ -1405,6 +1405,14 @@ static void test_vm_unpaired(void)
 		CHECK(!mg_setup_store_complete() && !mg_vm_session_is_open());
 		CHECK(mg_setup_store_load() == 0 && !mg_setup_store_complete());
 	}
+	/* Tokens rotated on the session (credentials_update) are the same setup's: its unpair still goes. */
+	use_vector_commands();
+	open_session(247, 65536);
+	update("{\"access_token\":\"at-2\",\"refresh_token\":\"rt-2\"}");
+	CHECK(stored_pair("at-2", "rt-2"));
+	vm_send_json("{\"type\":\"event\",\"event\":\"link.unpaired\"}");
+	host_advance(1);
+	CHECK(!mg_setup_store_complete());
 	use_vector_commands();
 	open_session(247, 65536);
 	vm_send_json("{\"type\":\"event\",\"event\":\"node.unpaired\"}");

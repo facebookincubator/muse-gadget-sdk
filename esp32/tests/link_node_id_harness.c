@@ -292,6 +292,15 @@ static void test_unreadable_stored_id(void) {
     CHECK(strcmp(identity_paired_node_id(), OTHER_ID) == 0, "the stored id not read again: %s",
           identity_paired_node_id());
     expect(OTHER_ID, "the stored id, read again");
+    // Nor while the re-provisioning journal's marker can't be read: which key holds the id is unknown.
+    other_setup();
+    config_set_str("rp_open", "1");
+    s_read_fails = "rp_open";
+    s_read_fail_times = 0;
+    boot();
+    expect("", "the id while the journal's marker can't be read");
+    s_read_fails = NULL;
+    config_erase_key("rp_open");
     // One stored empty (a torn write) is no id either, never the setup id in its place.
     other_setup();
     config_set_str("node_id", "");

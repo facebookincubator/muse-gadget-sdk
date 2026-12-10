@@ -1313,6 +1313,11 @@ static void reboot_handles_each_state(void) {
     s_image_pending = s_commit_fails = true;
     boot();
     expect_setup_kept_for_the_next_boot("credentials without a node id, the update not kept");
+    // A new setup on that boot uses its own pair; one that fails puts the withheld pair back, still withheld.
+    CHECK(config_reprovision_begin() && config_set_str("access_token", "access-2") && !config_credentials_withheld(),
+          "a new setup's own pair withheld");
+    CHECK(config_reprovision_rollback() && config_credentials_withheld() && !strcmp(value_of("access_token"), "access-1"),
+          "a failed setup released the withheld pair");
     // The next boot (the update kept by then, or rolled back) decides again: the unpair.
     s_image_pending = s_commit_fails = false;
     atomic_store(&s_ota_pending_verify, false);
@@ -1354,6 +1359,23 @@ static void reboot_handles_each_state(void) {
     CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "an unpair cut short kept the owner's passcode or bonds");
     CHECK(s_restarts == 1, "an unpair cut short didn't restart");
     expect_wifi_kept("interrupted unpair");
+    // An update still to be verified is kept first; one that can't be kept leaves the unpair to the next boot, never
+    // finished (and restarted) under the update.
+    paired_device();
+    CHECK(config_clear_pairing(), "fixture");
+    reset_counters();
+    atomic_store(&s_ota_pending_verify, true);
+    s_image_pending = s_commit_fails = true;
+    boot();
+    CHECK(!s_boot_setup_complete && has("setup_complete") && s_owner_wipes == 0 && s_restarts == 0 && s_image_pending,
+          "an unpair cut short finished under an update to verify");
+    s_commit_fails = false;
+    reset_counters();
+    boot();
+    CHECK(!s_image_pending && s_ota_kept == 1 && !has("setup_complete") && s_restarts == 1,
+          "an unpair cut short finished before keeping the update");
+    s_ota_kept = 0;
+    atomic_store(&s_ota_pending_verify, false);
 
     // A power cut once the pairing had gone but before its late part (the lock, the face): a boot finds the gadget
     // unpaired and finishes it. One still set up (a reset that failed) keeps its owner's lock.
@@ -1405,6 +1427,24 @@ static void reboot_handles_each_state(void) {
     CHECK(has("password") && has("wifi_others"), "unpair erased Wi-Fi keys");
     CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "unpaired without Wi-Fi, the owner's apps and files kept");
     CHECK(s_passcode_forgets == 1, "unpaired without Wi-Fi, the owner's passcode kept");
+    // With an update still to be verified: kept first; one that can't be kept leaves the setup whole for the next
+    // boot, this one unset with its tokens withheld.
+    paired_device();
+    CHECK(config_erase_key("ssid"), "fixture");
+    reset_counters();
+    atomic_store(&s_ota_pending_verify, true);
+    s_image_pending = s_commit_fails = true;
+    boot();
+    CHECK(!s_boot_setup_complete && !s_boot_provisioned && has("access_token") && has("setup_complete")
+          && s_owner_wipes == 0 && s_restarts == 0 && s_image_pending && config_credentials_withheld(),
+          "Muse without Wi-Fi unpaired under an update to verify");
+    s_commit_fails = false;
+    reset_counters();
+    boot();
+    CHECK(!s_image_pending && s_ota_kept == 1 && !has("access_token") && !has("setup_complete"),
+          "Muse without Wi-Fi unpaired before keeping the update");
+    s_ota_kept = 0;
+    atomic_store(&s_ota_pending_verify, false);
 #else
     CHECK(s_boot_setup_complete && has("access_token"), "Link without saved Wi-Fi unpaired");
     CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");

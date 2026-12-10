@@ -938,8 +938,8 @@ supersedes.
   on the app's queue: tokens, K, the device key, the earlier owner's clips;
   the session ends with it, Link setup advertises again), as the ESP32 and
   Linux gadgets do. Only the setup the session opened on: a setup committed
-  or erased since (`mg_setup_store_generation()`) is left alone, so an old
-  session never clears a newer pairing. An erase that fails is logged; the
+  or erased since (`mg_setup_store_generation()`; a token refresh is the same
+  setup's) is left alone, so an old session never clears a newer pairing. An erase that fails is logged; the
   VM says it again at the next session (host `test_vm_unpaired`).
 - **Device commands** (`src/mg_vm_commands.c`): `device.health` (overall,
   metrics with uptime and battery, version, as a Wi-Fi gadget) and, with an

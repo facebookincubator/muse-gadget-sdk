@@ -80,7 +80,7 @@ no CSR or other privileged instructions, no floating point.
 
 | Hook | Contract |
 |---|---|
-| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info and the id the tokens were issued for, so a stored set is used only under its own id: the core marks every set it commits with a derived id `MGLS_CRED_GADGET_NODE`, and a set without it (from a version that derived `homelink-`) stays that id's. While the gadget holds a set, name it with `mgls_stored_node_id(cfg, flags, out)` (the device session's `node_id()` included): `mglss_flags()` with the store of section 7, or the flags byte your own store keeps with the set. A new setup offers and commits `gadget-`. |
+| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info and the id the tokens were issued for, so a stored set is used only under its own id: the core marks every set it commits with a derived id `MGLS_CRED_GADGET_NODE`. While the gadget holds a set, name it with `mgls_stored_node_id(cfg, flags, out)` (the device session's `node_id()` included): `mglss_flags()` with the store of section 7, or the flags byte your own store keeps with the set. A set without the flag, from a version before it (which derived `homelink-` or, later, `gadget-` with nothing to tell them apart), names no id: `mgls_stored_node_id()` returns -1, and the board erases the set at boot (`mglss_erase()`, or your own store's) so the gadget is set up again, never used under a guessed id. A new setup offers and commits `gadget-`. |
 | `firmware_version` | `device_info.version` and the transcript's `firmware_version` |
 | `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is always `"none"` |
 | `borrow(ctx, need)` / `release(ctx, ws)` | lend `need` (= `sizeof(mgls_workspace_t)`) bytes, 4-byte aligned, or NULL (the write is dropped; the phone times out). Called at the first setup write; the region comes back through `release()` already wiped (keys, tokens) once the session ends or the client disconnects (section 6) |
@@ -300,9 +300,9 @@ and the proof matches after it.
   valid slot first). The proof's `get_k()`: `mglss_get_k()`.
 - The record keeps the set's flags (version 2): `mglss_flags()` gives them
   to `mgls_stored_node_id()`. A version 1 record, from before the flags
-  named the id, loads as the `homelink-` id's set (firmware that reads only
-  version 1 takes a version 2 record for none, and the gadget is set up
-  again, never used under the wrong id).
+  named the id, loads with none named (erase it and set up again);
+  firmware that reads only version 1 takes a version 2 record for none,
+  and the gadget is set up again, never used under the wrong id.
   `mglss_read_token()` copies a token out for the firmware's own use.
 
 On a key-value store instead (a vendor SDK's record store or journal): write

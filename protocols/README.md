@@ -223,18 +223,20 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   setup names, never a guess: each target records it with the credentials
   (ESP32 and Linux the id itself, with K in the commit; Zephyr and the
   portable setup library a flag naming its form, `FLAG_GADGET_NODE` and
-  `MGLS_CRED_GADGET_NODE`, a record from before the flag naming
-  `homelink-<id>`), and it stays in use until the device is set up again: a
+  `MGLS_CRED_GADGET_NODE`: a Zephyr record from before its flag names
+  `homelink-<id>`, a portable one names none, since versions before the
+  flag stored either id), and it stays in use until the device is set up again: a
   gadget set up earlier with `homelink-<id>` keeps it, and its next
   `provision_v2` that commits, a re-provisioning included, gives it
   `gadget-<id>`. A stored id is never renamed, and one that can't be read is
   never taken for none: no device token goes out (a mint, a refresh,
   `link.register`) until it reads. Credentials with no record of their id
   (ESP32 and Linux setups from before ids were stored, whose tokens were
-  issued for `homelink-<id>`) are never used, under a guessed id or another:
-  ESP32 firmware clears them at boot once an update still to be verified is
-  kept (until then they're unused; Home Link firmware, whose id they are,
-  keeps them), the Linux client refuses them, and the device is set up
+  issued for `homelink-<id>`; portable sets from before the flag) are never
+  used, under a guessed id or another: ESP32 firmware clears them at boot
+  once an update still to be verified is kept (until then they're unused;
+  Home Link firmware, whose id they are, keeps them), the Linux client
+  refuses them, a portable board erases them, and the device is set up
   again. Every target follows the same rule (an id is used only where the
   stored setup names it), so a record that's missing it or can't be read
   fails closed into a new setup rather than a token used under an id it

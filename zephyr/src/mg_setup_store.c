@@ -393,8 +393,8 @@ bool mg_setup_store_gadget_node(void)
 	return complete && (found.done.flags & FLAG_GADGET_NODE);
 }
 
-/* Bumped by every commit of a set and every erase (in RAM, from 0 at boot): who acted for one setup tells a newer
- * one from it (mg_vm_link.c: the VM's unpair). */
+/* Bumped by every setup's commit and every erase, never a token refresh (in RAM, from 0 at boot): who acted for one
+ * setup tells a newer one from it (mg_vm_link.c: the VM's unpair). */
 static atomic_t generation;
 
 uint32_t mg_setup_store_generation(void)
@@ -567,7 +567,6 @@ static int commit_set(const char *access, size_t access_len, const char *refresh
 	set_complete(true);
 	active = (uint8_t)slot;
 	wifi_skipped = (d.flags & FLAG_WIFI_SKIPPED) != 0;
-	atomic_inc(&generation);
 	mg_identity_node_refresh();
 	return 0;
 }
@@ -625,6 +624,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 		dk ? ", device key" : "");
 	/* A setup (an ownership change), never a token refresh (commit_set is
 	 * shared with credentials_update). */
+	atomic_inc(&generation);
 	mg_setup_store_committed();
 	if (dk) {
 		LOG_INF("device key bound to vm_id %u B, vm_kind %d",
