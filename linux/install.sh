@@ -111,7 +111,9 @@ usage() {
 Usage: install.sh [options]
 
   --from SOURCE     Install musegadget from SOURCE: a local linux/ checkout, a
-                    wheel, or a pip/uv URL. Default: $DEFAULT_SOURCE
+                    wheel file, or a URL (git+https://, https://, file:///),
+                    alone or as NAME @ URL. Nothing else: uv runs as root, so
+                    it never parses a caller's path. Default: $DEFAULT_SOURCE
   --run-as USER     Account whose permissions your Muse's commands run with.
                     Default: the account running this installer.
   --sdk-token TOKEN Your mgst_ SDK token from gadgets.muse.ai. If omitted, an
@@ -619,10 +621,11 @@ guided_fix() {
 # .crt under $CA_CERTIFICATES_LOCAL_DIR, or a file the conf keeps selected
 # beside other roots).
 compromised_conf_lines() {
-    as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" \
-        "$CA_CERTIFICATES_LOCAL_DIR" \
+    # The same Python, and the same OpenSSL CA directory, as the check's.
+    as_root env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$SYSTEM_PYTHON" -I - "$1" \
+        "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" "$CA_CERTIFICATES_LOCAL_DIR" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
-import base64, hashlib, os, re, shlex, sys, warnings
+import base64, hashlib, os, re, shlex, ssl, sys, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -703,7 +706,7 @@ with open(conf, "rb") as source:
 # Its read loop keeps a CR, drops a NUL and takes a backslash as an escape.
 if re.search(rb"[\x00\r\\\x0b\x0c]", data):
     sys.exit(1)
-lines, selected, deselected, contained, kept = [], set(), set(), set(), set()
+lines, selected, deselected, contained, kept, removed = [], set(), set(), set(), set(), set()
 for line in data.splitlines(keepends=True):
     # As update-ca-certificates reads it: each whole line (its read loop
     # drops a last one without a newline) that is not empty and does not
@@ -712,19 +715,42 @@ for line in data.splitlines(keepends=True):
     if not line.endswith(b"\n") or not entry or line[:1] == b"#":
         continue
     if line[:1] == b"!":
-        deselected |= compromised(directory.encode() + b"/" + entry[1:].strip(b" \t"))
-        continue
-    path = directory.encode() + b"/" + entry
-    contained |= names_in(path)
-    found = compromised(path)
-    kept |= set() if found else names_in(path)     # a file it can't deselect alone
+        entry = entry[1:].strip(b" \t")
+        found = compromised(directory.encode() + b"/" + entry)
+        deselected |= found
+    else:
+        path = directory.encode() + b"/" + entry
+        contained |= names_in(path)
+        found = compromised(path)
+        kept |= set() if found else names_in(path)     # a file it can't deselect alone
+        if found:
+            selected |= found
+            lines.append(line[:-1])
     if found:
-        selected |= found
-        lines.append(line[:-1])
+        # update-ca-certificates removes its link by the name with spaces and
+        # commas, but made it with them as _ (so the link would stay).
+        if re.search(rb"[ ,]", entry):
+            sys.exit(1)
+        removed.add(os.path.realpath(directory.encode() + b"/" + entry))
 present = names_in(bundle.encode())
 # A rebuild adds the local ones back, and those the conf keeps selected.
 for top, _, files in os.walk(local, followlinks=True):
     kept |= set().union(*(names_in(os.path.join(top, name)) for name in files if name.endswith(".crt")))
+# And every compromised root the check finds in OpenSSL's CA directory is
+# one of those files: a link update-ca-certificates removes (and not, say, a
+# PEM put there by hand, or a link left from a line since commented out).
+paths = ssl.get_default_verify_paths()
+listed = os.environ.get(paths.openssl_capath_env)
+for ca_dir in listed.split(os.pathsep) if listed else [paths.capath] if paths.capath else []:
+    try:
+        names = os.listdir(ca_dir)
+    except OSError:
+        continue
+    for name in names:
+        path = os.path.join(ca_dir, name)
+        if (re.fullmatch(r"[0-9a-f]{8}\.r?[0-9]+", name, re.I) and names_in(path.encode())
+                and os.path.realpath(path.encode()) not in removed):
+            sys.exit(1)
 if contained - present or kept or not (selected or deselected & present):
     sys.exit(1)
 commands = []
@@ -1046,61 +1072,62 @@ data_dir() {
 }
 
 # uv runs in / (run_uv), so a local source is given to it by its absolute path.
-# uv runs in / (run_uv), so a local source is given to it absolute. A URL
-# or an absolute file: URL, alone or in a requirement (name @ location),
-# stays as it is, even where a path of that name exists. Otherwise a
-# directory that exists here is that directory, as before, and anything else
-# is what uv makes of it, a requirement or a location, with a relative
-# file: URL or path taken from the current directory, whether or not this
-# account can see it (root may, and a missing one must stay missing).
+# uv reads --from through its requirement grammar, which trims spaces,
+# expands ${VARIABLES} and normalizes paths, and root's uv runs in / with its
+# own HOME (run_uv). So uv is given only what it can't misread: a URL as it
+# is, alone or as NAME @ URL, as before; and for a local checkout or wheel
+# file, a link under UV_TMP with a safe name, to its physical path
+# (LOCAL_SOURCE, LOCAL_NAME; see install_musegadget). Anything else is
+# refused rather than guessed at.
+LOCAL_SOURCE="" LOCAL_NAME=""
 resolve_source() {
-    local name="" location="$SOURCE"
-    if [[ "$SOURCE" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*(\[[^]@]*\])?[[:space:]]*@[[:space:]]*)(.+)$ ]]; then
-        name="${BASH_REMATCH[1]}" location="${BASH_REMATCH[3]}"
-    fi
-    if [[ "$location" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || [ "${location#file:/}" != "$location" ]; then
+    local text cwd
+    LOCAL_SOURCE="" LOCAL_NAME=""
+    case "$SOURCE" in
+        *[[:cntrl:]]* | *"\${"*) refuse_source ;;    # uv would expand a ${VARIABLE}
+    esac
+    # uv trims leading and trailing spaces before it reads one.
+    text="${SOURCE#"${SOURCE%%[! ]*}"}"
+    text="${text%"${text##*[! ]}"}"
+    if is_url "$text"; then return; fi
+    if [[ "$text" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\ *(\[[^]]*\])?\ *@\ *(.*)$ ]] &&
+        is_url "${BASH_REMATCH[3]}"; then
         return
     fi
-    if [ -d "$SOURCE" ]; then
-        absolute_location "$SOURCE" path
-        SOURCE="$LOCATION"
+    if as_root test -d "$text" </dev/null; then
+        LOCAL_NAME=src
+    elif as_root test -f "$text" </dev/null; then
+        LOCAL_NAME="${text##*/}"
+        [[ "$LOCAL_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*\.whl$ ]] ||
+            die "--from: $LOCAL_NAME is not a wheel's file name (letters, digits and ._+- only, ending in .whl)."
     else
-        absolute_location "$location"
-        SOURCE="$name$LOCATION"
+        refuse_source
+    fi
+    if [ "${text:0:1}" = / ]; then
+        LOCAL_SOURCE="$text"
+    else
+        # The x keeps a directory name that ends in a newline whole:
+        # command substitution drops trailing newlines.
+        cwd="$(pwd -P && echo x)" || die "couldn't resolve the current directory."
+        LOCAL_SOURCE="${cwd%$'\n'x}/$text"
     fi
 }
 
-# Sets LOCATION to $1, a relative path or file: URL, made absolute from the
-# current directory; with "path" as $2, $1 is a path even where it starts
-# with file:.
-absolute_location() {
-    local cwd
-    LOCATION="$1"
-    if [ "${LOCATION:0:1}" = / ]; then return; fi
-    # The x keeps a directory name that ends in a newline whole: command
-    # substitution drops trailing newlines.
-    cwd="$(pwd -P && echo x)" || die "couldn't resolve the current directory."
-    cwd="${cwd%$'\n'x}"
-    if [ "${2:-}" != path ] && [ "${LOCATION#file:}" != "$LOCATION" ]; then
-        # uv decodes a file: URL, so the directory goes in encoded.
-        LOCATION="file:$(url_path "$cwd")/${LOCATION#file:}"
-    else
-        LOCATION="$cwd/$LOCATION"
-    fi
+refuse_source() {
+    die "--from takes a local linux/ checkout, a wheel file, or a URL (git+https://, https://, file:///), alone or as NAME @ URL; not $(printf '%q' "$SOURCE"). uv runs as root here, so it never parses a caller's path."
 }
 
-# $1 percent-encoded, byte by byte, for the path of a file: URL.
-url_path() {
-    local hex byte out=""
-    hex="$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F)"
-    while [ -n "$hex" ]; do
-        byte="${hex:0:2}" hex="${hex:2}"
-        case "$byte" in
-            2[DEF]|3[0-9]|4[1-9A-F]|5[0-9AF]|6[1-9A-F]|7[0-9AE]) printf -v byte '%b' "\\x$byte"; out+="$byte" ;;
-            *) out+="%$byte" ;;
-        esac
-    done
-    printf '%s' "$out"
+# Whether uv reads $1 as a URL: a scheme it knows, then a colon. A file: URL
+# must be absolute, as a relative one would be read from /.
+is_url() {
+    [[ "$1" =~ ^([A-Za-z][A-Za-z0-9+.-]*): ]] || return 1
+    case "${BASH_REMATCH[1]}" in
+        file) [ "${1:5:1}" = / ] || refuse_source ;;
+        git+* | http | https | bzr+http | bzr+https | bzr+ssh | bzr+sftp | bzr+ftp | bzr+lp | bzr+file | \
+            hg+file | hg+http | hg+https | hg+ssh | hg+static-http | svn+ssh | svn+http | svn+https | \
+            svn+svn | svn+file) ;;
+        *) return 1 ;;
+    esac
 }
 
 install_musegadget() {
@@ -1117,7 +1144,14 @@ install_musegadget() {
     run_uv venv --quiet --relocatable --allow-existing --python "$SYSTEM_PYTHON" \
         --system-site-packages "$new"
     say "Installing musegadget from $SOURCE"
-    run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
+    if [ -n "$LOCAL_SOURCE" ]; then
+        # The kernel, not uv, reads the caller's path: uv gets the link.
+        as_root mkdir -m 0700 "$UV_TMP/source" </dev/null
+        as_root ln -s -- "$LOCAL_SOURCE" "$UV_TMP/source/$LOCAL_NAME" </dev/null
+        run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$UV_TMP/source/$LOCAL_NAME"
+    else
+        run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
+    fi
     run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
         -r "$(data_dir "$new")/requirements.lock"
     remove_uv_tmp

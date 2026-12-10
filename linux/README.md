@@ -647,6 +647,9 @@ uv run --with pytest --with . pytest
 
 The tests run anywhere, with no Bluetooth or Muse needed. To try a change on a
 device, copy this directory to it and run `bash install.sh --from .`.
+`--from` takes a local checkout of this directory, a wheel file, or a URL
+(`git+https://…`, `https://…`, `file:///…`), alone or as `NAME @ URL`, and
+nothing else: uv runs as root there, so it is never given a path to parse.
 
 ## Community
 

@@ -38,7 +38,6 @@ import subprocess
 import sys
 import tarfile
 import time
-import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -381,6 +380,7 @@ echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
 pwd >> {marks}/uv-cwd
 echo "$TMPDIR $UV_CACHE_DIR $HOME" >> {marks}/uv-tmp
 for arg; do last="$arg"; done
+if [ -L "$last" ]; then echo "$last -> $(readlink "$last") ($(cat "$last"))" >> {marks}/uv-link; fi
 case "$1" in
     venv)
         mkdir -p "$last/bin"
@@ -467,86 +467,92 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
 
 
-def test_a_local_source_is_given_to_uv_by_its_absolute_path(tmp_path):
-    (tmp_path / "linux").mkdir()
-    (tmp_path / "musegadget.whl").write_bytes(b"")
-    # A URL stays a URL, even where another account made a path of that name.
-    (tmp_path / "https:" / "example.invalid").mkdir(parents=True)
-    (tmp_path / "https:" / "example.invalid" / "m.whl").write_bytes(b"")
-    (tmp_path / "git+https:" / "example.invalid" / "x").mkdir(parents=True)
-    urls = ["https://example.invalid/m.whl", "git+https://example.invalid/x"]
-    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; export CDPATH=.; '
-              f'for SOURCE in linux musegadget.whl {" ".join(urls)}; do resolve_source; echo "$SOURCE"; done')
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
-    here = os.path.realpath(tmp_path)  # the physical directory, as on macOS's /private/var
-    assert out == [f"{here}/linux", f"{here}/musegadget.whl", *urls]
+def resolve(cwd, sources):
+    """resolve_source for each of sources, from cwd: (SOURCE, LOCAL_SOURCE, LOCAL_NAME) or the error."""
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; cd -- {shlex.quote(str(cwd))}; export CDPATH=.; '
+              'while IFS= read -r -d "" SOURCE; do ( resolve_source; '
+              'printf "%s\\0%s\\0%s\\0" "$SOURCE" "$LOCAL_SOURCE" "$LOCAL_NAME" ) 2>&1 || printf "\\0\\0\\0"; done')
+    out = subprocess.run(["bash", "-c", script], input="".join(f"{source}\0" for source in sources),
+                         capture_output=True, text=True, timeout=60).stdout.split("\0")
+    return [tuple(out[i:i + 3]) for i in range(0, len(out) - 1, 3)]
 
 
-def test_a_relative_source_is_read_from_the_callers_directory_even_where_missing(tmp_path):
-    # uv runs in /: a missing ../../tmp/x.whl must not become /tmp/x.whl, nor a
-    # path this account can't see (root may) stay relative to /.
-    cwd = tmp_path / "work" / "dir"
-    cwd.mkdir(parents=True)
-    (cwd / "dangling").symlink_to(tmp_path / "nowhere")
-    sources = ["../../missing/m.whl", "dangling", "./local://name.whl", "releases/current"]
-    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(cwd))}; '
-              f'for SOURCE in {" ".join(shlex.quote(s) for s in sources)}; do resolve_source; echo "$SOURCE"; done')
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
-    assert out == [f"{os.path.realpath(cwd)}/{source}" for source in sources]
+URLS = ["https://example.invalid/m.whl", "git+https://example.invalid/x@main#subdirectory=linux",
+        "file:///srv/m.whl", "file:/srv/m.whl", "musegadget @ https://example.invalid/m.whl",
+        "musegadget [voice] @ file:///srv/m.whl", "musegadget[voice]@git+https://example.invalid/x"]
 
 
-def test_file_urls_and_requirements_are_read_from_the_callers_directory_as_uv_reads_them(tmp_path):
-    # uv reads file:x.whl and name @ file:x.whl from its current directory, and file:/x.whl,
-    # file:///x.whl and name @ https://... as they are; it runs in /, so only the relative
-    # ones change, to what they meant here.
-    here = os.path.realpath(tmp_path)
-    cases = {"file:m.whl": f"file:{here}/m.whl", "file:/srv/m.whl": "file:/srv/m.whl",
-             "file:///srv/m.whl": "file:///srv/m.whl",
-             "musegadget @ https://example.com/m.whl": "musegadget @ https://example.com/m.whl",
-             "musegadget[x] @ file:m.whl": f"musegadget[x] @ file:{here}/m.whl",
-             "musegadget @ file:/srv/m.whl": "musegadget @ file:/srv/m.whl",
-             "musegadget @ dist/m.whl": f"musegadget @ {here}/dist/m.whl"}
-    (tmp_path / "file:" / "srv").mkdir(parents=True)  # another account's look-alike of file:/srv
-    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; while IFS= read -r SOURCE; do '
-              'resolve_source; printf "%s\\n" "$SOURCE"; done')
-    out = subprocess.run(["bash", "-c", script], input="".join(f"{c}\n" for c in cases), capture_output=True,
-                         text=True, timeout=60).stdout.splitlines()
-    assert out == list(cases.values())
+def test_a_url_reaches_uv_as_given_even_where_a_path_of_that_name_exists(tmp_path):
+    # Another account made look-alike paths, with and without the leading space uv trims.
+    for path in ["https:/example.invalid/m.whl", " https:/example.invalid/m.whl", "file:/srv/m.whl",
+                 "musegadget @ https:/example.invalid/m.whl"]:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("planted")
+    sources = [*URLS, " https://example.invalid/m.whl", "  musegadget @ https://example.invalid/m.whl"]
+    assert resolve(tmp_path, sources) == [(source, "", "") for source in sources]
 
 
-@pytest.mark.parametrize("cwd", ["mg%2Devil", "a b", "n\u00e9e"])
-def test_a_relative_file_url_keeps_the_callers_directory_as_uv_decodes_it(tmp_path, cwd):
-    # uv decodes a file: URL, so a %2D in the directory must not turn into another one's -.
+@pytest.mark.parametrize("cwd", ["plain", "mg%2Devil", "lab/${PROJECT_ROOT}/safe", "${HOME}", "a b",
+                                 "trusted\n", "n\u00e9e"])
+def test_a_local_checkout_or_wheel_reaches_uv_by_its_physical_path(tmp_path, cwd):
+    # uv expands ${VARIABLES}, trims spaces and stops at a newline: it gets none of these
+    # paths as text, only a link to them (install_musegadget), so the wheel is this one.
     here = tmp_path / cwd
-    here.mkdir()
-    (tmp_path / "mg-evil").mkdir()
-    script = (f'source "{INSTALL_SH}"; cd -- {shlex.quote(str(here))}; '
-              'for SOURCE in file:m.whl "musegadget @ file:m.whl"; do resolve_source; printf "%s\\n" "$SOURCE"; done')
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
-    url = "file:" + urllib.parse.quote(os.path.realpath(here), safe="/") + "/m.whl"
-    assert out == [url, "musegadget @ " + url]
-    assert urllib.parse.unquote(url.removeprefix("file:")) == os.path.realpath(here) + "/m.whl"
+    (here / "linux").mkdir(parents=True)
+    (here / "sdk@2" / "linux").mkdir(parents=True)
+    (here / "musegadget-0.1.0-py3-none-any.whl").write_text("genuine")
+    physical = os.path.realpath(here)
+    wheel = "musegadget-0.1.0-py3-none-any.whl"
+    sources = [".", "linux", "sdk@2/linux", f"./{wheel}", wheel, f"  {wheel} "]
+    assert resolve(here, sources) == [
+        (".", f"{physical}/.", "src"), ("linux", f"{physical}/linux", "src"),
+        ("sdk@2/linux", f"{physical}/sdk@2/linux", "src"), (f"./{wheel}", f"{physical}/./{wheel}", wheel),
+        (wheel, f"{physical}/{wheel}", wheel), (f"  {wheel} ", f"{physical}/{wheel}", wheel)]
+    assert open(f"{physical}/./{wheel}").read() == "genuine"
+    if "\n" not in cwd and "${" not in cwd:   # else refused: a control character, or what uv would expand
+        assert resolve(tmp_path, [f"{physical}/{wheel}"]) == [(f"{physical}/{wheel}", f"{physical}/{wheel}", wheel)]
 
 
-def test_a_directory_that_exists_is_a_path_even_where_it_reads_as_a_requirement(tmp_path):
-    (tmp_path / "sdk@2" / "linux").mkdir(parents=True)
-    script = f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; SOURCE=sdk@2/linux; resolve_source; echo "$SOURCE"'
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.strip()
-    assert out == f"{os.path.realpath(tmp_path)}/sdk@2/linux"
+def test_other_sources_are_refused(tmp_path):
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "m-0.1-py3-none-any.whl").write_text("")
+    (tmp_path / "odd name.whl").write_text("")
+    (tmp_path / "work").mkdir()
+    refused = ["musegadget", "musegadget==0.1.0", "musegadget @ ./dist/m-0.1-py3-none-any.whl",
+               "musegadget @ dist/m-0.1-py3-none-any.whl", "file:dist/m-0.1-py3-none-any.whl",
+               "musegadget @ file:dist/m-0.1-py3-none-any.whl", "${HOME}/m.whl", "dist/missing.whl",
+               "../../tmp/m.whl", "x\ny", "HTTPS://example.invalid/m.whl", "foo:bar.whl", "odd name.whl"]
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; cd {shlex.quote(str(tmp_path))}; '
+              'while IFS= read -r -d "" SOURCE; do ( resolve_source; echo "accepted: $SOURCE" ) 2>&1 || :; done')
+    result = subprocess.run(["bash", "-c", script], input="".join(f"{source}\0" for source in refused),
+                            capture_output=True, text=True, timeout=60)
+    assert "accepted" not in result.stdout, result.stdout
+    assert result.stdout.count("--from takes a local linux/ checkout") == len(refused) - 1
+    assert "odd name.whl is not a wheel's file name" in result.stdout
 
 
-def test_a_local_source_whose_directory_ends_in_a_newline_stays_that_file(tmp_path):
-    # Command substitution drops trailing newlines; the sibling without one is another account's.
-    (tmp_path / "trusted\n").mkdir()
-    (tmp_path / "trusted\n" / "m.whl").write_text("genuine")
-    (tmp_path / "trusted").mkdir()
-    (tmp_path / "trusted" / "m.whl").write_text("planted")
-    for cwd, source in [(tmp_path, "$'trusted\\n/m.whl'"), (tmp_path / "trusted\n", "m.whl"),
-                        (tmp_path, shlex.quote(str(tmp_path / "trusted\n" / "m.whl")))]:
-        script = (f'source "{INSTALL_SH}"; cd -- {shlex.quote(str(cwd))}; SOURCE={source}; resolve_source; '
-                  'cat -- "$SOURCE"')
-        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
-        assert result.stdout == "genuine", (cwd, source, result.stderr)
+@needs_namespace
+def test_install_gives_uv_a_link_to_a_local_source_under_its_own_directory(env):
+    # The caller's directory has ${PROJECT_ROOT} in it, which uv would expand to its own, /.
+    marks = env["marks"]
+    result = run(env, f"""
+mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
+prepare_prefix
+{fake_uv(marks)}
+install -d '/mnt/lab/${{PROJECT_ROOT}}/safe' /mnt/lab/safe
+echo genuine > '/mnt/lab/${{PROJECT_ROOT}}/safe/m-0.1-py3-none-any.whl'
+echo planted > /mnt/lab/safe/m-0.1-py3-none-any.whl
+cd '/mnt/lab/${{PROJECT_ROOT}}/safe'
+SOURCE=./m-0.1-py3-none-any.whl
+resolve_source
+install_musegadget
+echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    [link] = ran(result, "uv-link")
+    assert re.fullmatch(r"/opt/musegadget/\.uv\.\w+/source/m-0\.1-py3-none-any\.whl -> "
+                        r"/mnt/lab/\$\{PROJECT_ROOT\}/safe/\./m-0\.1-py3-none-any\.whl \(genuine\)", link), link
+    assert "leftovers: 0" in result.stdout
 
 
 @needs_namespace
@@ -1177,7 +1183,7 @@ def bullseye_store(tmp_path, g3=None):
     return conf, store
 
 
-def guide_then_check(tmp_path, conf, store, *, bundles=None):
+def guide_then_check(tmp_path, conf, store, *, bundles=None, cert_dir=None):
     """The check before downloads, with Debian 11's conf, as an account that uses sudo.
 
     ``bundles`` stand in for CA_BUNDLES (the store by default)."""
@@ -1185,7 +1191,8 @@ def guide_then_check(tmp_path, conf, store, *, bundles=None):
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
                f"CA_CERTIFICATES_LOCAL_DIR={shlex.quote(str(tmp_path / 'local'))}; "
                "pick_elevate() { ELEVATE=sudo; }; ")
-    return check_before_downloads(tmp_path, bundles or [store], cert_file=store, unit=True, prelude=prelude)
+    return check_before_downloads(tmp_path, bundles or [store], cert_file=store, cert_dir=cert_dir, unit=True,
+                                  prelude=prelude)
 
 
 # The commands the installer prints start with sudo, unless it runs as root (as in CI's
@@ -1357,6 +1364,51 @@ def test_a_store_the_check_accepts_gets_no_guidance_work(tmp_path):
         f"compromised_conf_lines() {{ touch {shlex.quote(str(mark))}; }}; "))
     assert result.returncode == 0, result.stderr
     assert not mark.exists()
+
+
+def ca_directory(tmp_path, *names):
+    """OpenSSL's CA directory as update-ca-certificates makes it: a hash link to each file."""
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    for number, name in enumerate(names):
+        (certs / f"{number:08x}.0").symlink_to(tmp_path / "share" / "mozilla" / name)
+    return certs
+
+
+def test_the_ca_directory_as_update_ca_certificates_makes_it_gets_the_commands(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    certs = ca_directory(tmp_path, "Comodo_AAA_Services_root.crt", "emSign_ECC_Root_CA_-_G3.crt", "Fine.crt")
+    result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert result.returncode == 78
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
+
+
+@pytest.mark.parametrize("case", ["commented-out line", "PEM put there by hand"])
+def test_a_compromised_root_the_commands_would_leave_in_the_ca_directory_gets_the_general_hint(tmp_path, case):
+    # update-ca-certificates removes a link only for a line with a '!': the next run would
+    # find G3 there again, so no commands are given.
+    conf, store = bullseye_store(tmp_path)
+    certs = ca_directory(tmp_path, "Comodo_AAA_Services_root.crt", "emSign_ECC_Root_CA_-_G3.crt")
+    if case == "commented-out line":
+        conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n#mozilla/emSign_ECC"))
+        subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    else:
+        (certs / "abcdef01.0").write_text(published_roots()["emSign ECC Root CA - G3"])
+    result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
+
+
+def test_a_compromised_root_whose_file_name_has_a_space_gets_the_general_hint(tmp_path):
+    # update-ca-certificates links it as Comodo_AAA.pem but removes Comodo AAA.pem.
+    conf, store = bullseye_store(tmp_path)
+    share = tmp_path / "share" / "mozilla"
+    (share / "Comodo_AAA_Services_root.crt").rename(share / "Comodo AAA Services root.crt")
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo_AAA_Services_root.crt",
+                                          "mozilla/Comodo AAA Services root.crt"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
 
 
 def test_a_bundle_that_is_a_fifo_does_not_hang_it(tmp_path):

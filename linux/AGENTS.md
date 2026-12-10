@@ -131,6 +131,10 @@ installer itself never changes that file. On Debian it also installs
 Root's uv runs in `/`, with a new cache, temporary and home directory under
 `/opt/musegadget` (`run_uv`): through distutils, uv also reads a `setup.cfg`
 in the current directory and `~/.pydistutils.cfg`, and its cache keeps that.
+`--from` takes a local checkout, a wheel file or a URL (alone or as
+`NAME @ URL`), and refuses anything else (`resolve_source`). A URL goes to uv
+as given; a local source goes as a link under that work directory, so uv
+never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
