@@ -552,7 +552,7 @@ def test_end_of_input_at_a_prompt_is_not_a_yes(tmp_path):
     pid, fd = pty.fork()
     if pid == 0:    # the child, with the pty as its terminal
         os.execvp("bash", ["bash", "-c", f'source "{INSTALL_SH}"; ASSUME_YES=0; '
-                                         'if ask "Stop trusting them?"; then echo YES; else echo NO; fi'])
+                                         'if ask "Continue?"; then echo YES; else echo NO; fi'])
     deadline = time.monotonic() + 30
 
     def read():
@@ -1147,7 +1147,8 @@ def bullseye_store(tmp_path, g3=None):
         f"sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
         f'    if [ -f {shlex.quote(str(share))}/"$crt" ]; then cat {shlex.quote(str(share))}/"$crt"; fi\n'
         f"done > {shlex.quote(str(store))}\n"
-        f"cat {shlex.quote(str(tmp_path / 'local'))}/*.crt >> {shlex.quote(str(store))} 2>/dev/null || :\n")
+        f"find -L {shlex.quote(str(tmp_path / 'local'))} -type f -name '*.crt' -exec cat {{}} + "
+        f">> {shlex.quote(str(store))} 2>/dev/null || :\n")
     update.chmod(0o755)
     subprocess.run([update], check=True)
     (tmp_path / "update-calls").unlink()
@@ -1160,6 +1161,7 @@ def guide_then_check(tmp_path, conf, store, *, bundles=None):
     ``bundles`` stand in for CA_BUNDLES (the store by default)."""
     prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
+               f"CA_CERTIFICATES_LOCAL_DIR={shlex.quote(str(tmp_path / 'local'))}; "
                "pick_elevate() { ELEVATE=sudo; }; guide_compromised_roots; ")
     return check_before_downloads(tmp_path, bundles or [store], cert_file=store, unit=True, prelude=prelude)
 
@@ -1212,14 +1214,13 @@ def test_bullseye_prints_the_commands_that_stop_trusting_its_compromised_roots(t
 
 
 @pytest.mark.parametrize("label", ["CERTIFICATE", "TRUSTED CERTIFICATE"])
-def test_a_file_with_another_root_beside_a_compromised_one_is_left_out_of_the_commands(tmp_path, label):
-    # Deselecting it would drop that root too, so only the other line is in them.
+def test_a_file_with_another_root_beside_a_compromised_one_gets_the_general_hint(tmp_path, label):
+    # Deselecting it would drop that root too, and the commands could not stop trusting G3.
     other = self_signed_ca("Private").replace("CERTIFICATE-----", f"{label}-----")
     conf, store = bullseye_store(tmp_path, published_roots()["emSign ECC Root CA - G3"] + other)
     result = guide_then_check(tmp_path, conf, store)
-    assert result.returncode == 78
-    assert printed_commands(result)[0] == (
-        f"{SUDO}sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' {conf}")
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
 
 
 def test_an_entry_with_characters_sed_reads_specially_is_matched_exactly(tmp_path):
@@ -1319,17 +1320,22 @@ def test_a_bundle_that_is_a_fifo_does_not_hang_it(tmp_path):
     assert result.returncode == 78
 
 
-def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):
-    # Such as one under /usr/local/share/ca-certificates: the check, not the conf, decides.
+@pytest.mark.parametrize("deselected", [False, True], ids=["selected", "deselected"])
+@pytest.mark.parametrize("applied", [True, False], ids=["applied", "pending"])
+def test_a_compromised_root_under_the_local_directory_gets_the_general_hint(tmp_path, deselected, applied):
+    # update-ca-certificates adds every .crt under /usr/local/share/ca-certificates back, so the
+    # commands could not stop trusting it, and might turn it on: they are not given.
     conf, store = bullseye_store(tmp_path)
-    (tmp_path / "local").mkdir()
-    (tmp_path / "local" / "mine.crt").write_text(published_roots()["emSign ECC Root CA - G3"])
-    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    if deselected:
+        conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    (tmp_path / "local" / "site").mkdir(parents=True)
+    pem = published_roots()["emSign ECC Root CA - G3"]
+    (tmp_path / "local" / "site" / "mine.crt").write_text(pem)
+    if applied:
+        subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
     result = guide_then_check(tmp_path, conf, store)
-    assert result.returncode == 78
-    follow(tmp_path, printed_commands(result))
-    again = guide_then_check(tmp_path, conf, store)
-    assert again.returncode == 78 and "still trusts emSign ECC Root CA - G3." in again.stderr
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
 
 
 def run_distutils(tmp_path, python, *, family="debian", steps="install_distutils", missing=False):

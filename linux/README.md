@@ -624,8 +624,8 @@ For the compromised roots on Debian 11 or Raspberry Pi OS Bullseye (the
 commands the installer prints):
 
 ```sh
-sudo sed -i -e 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' \
-    -e 's|^mozilla/Comodo_AAA_Services_root\.crt$|!&|' /etc/ca-certificates.conf
+sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\.crt$|!&|' \
+    -e 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' /etc/ca-certificates.conf
 sudo update-ca-certificates
 ```
 

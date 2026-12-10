@@ -76,6 +76,8 @@ CA_FILE=""   # The CA bundle downloads use, once checked: $PREFIX/ca-bundle.crt.
 # under CA_CERTIFICATES_DIR per line, and '!' in front of a line deselects it.
 CA_CERTIFICATES_CONF=/etc/ca-certificates.conf
 CA_CERTIFICATES_DIR=/usr/share/ca-certificates
+# update-ca-certificates also adds every .crt under this one.
+CA_CERTIFICATES_LOCAL_DIR=/usr/local/share/ca-certificates
 # An empty CA directory for curl and git, so that they look only in CA_FILE.
 NO_CA_DIR="$PREFIX/no-ca-dir"
 # The interpreter musegadget's venv is built on, with the distro's bindings
@@ -616,19 +618,22 @@ guide_compromised_roots() {
 # exactly those lines, then update-ca-certificates. A line is only taken
 # when every certificate in its file is a compromised root, as deselecting a
 # file drops all of them. Prints nothing, failing, when those commands would
-# not do it exactly: bytes update-ca-certificates reads differently, or a
+# not do it exactly: bytes update-ca-certificates reads differently, a
 # selected file with a compromised root the store lacks (an edit not yet
-# applied, which a rebuild would apply too).
+# applied, which a rebuild would apply too), or one a rebuild would keep (a
+# .crt under $CA_CERTIFICATES_LOCAL_DIR, or a file the conf keeps selected
+# beside other roots).
 compromised_conf_lines() {
     as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" \
+        "$CA_CERTIFICATES_LOCAL_DIR" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
 import base64, hashlib, os, re, shlex, sys, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-prefix, conf, directory, bundle = sys.argv[1:5]
-roots = [entry.split(" ", 2) for entry in sys.argv[5:]]
+prefix, conf, directory, bundle, local = sys.argv[1:6]
+roots = [entry.split(" ", 2) for entry in sys.argv[6:]]
 PEM = rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$"
 
 
@@ -703,7 +708,7 @@ with open(conf, "rb") as source:
 # Its read loop keeps a CR, drops a NUL and takes a backslash as an escape.
 if re.search(rb"[\x00\r\\\x0b\x0c]", data):
     sys.exit(1)
-lines, selected, deselected, contained = [], set(), set(), set()
+lines, selected, deselected, contained, kept = [], set(), set(), set(), set()
 for line in data.splitlines(keepends=True):
     # As update-ca-certificates reads it: each whole line (its read loop
     # drops a last one without a newline) that is not empty and does not
@@ -717,11 +722,15 @@ for line in data.splitlines(keepends=True):
     path = directory.encode() + b"/" + entry
     contained |= names_in(path)
     found = compromised(path)
+    kept |= set() if found else names_in(path)     # a file it can't deselect alone
     if found:
         selected |= found
         lines.append(line[:-1])
 present = names_in(bundle.encode())
-if contained - present or not (selected or deselected & present):
+# A rebuild adds the local ones back, and those the conf keeps selected.
+for top, _, files in os.walk(local, followlinks=True):
+    kept |= set().union(*(names_in(os.path.join(top, name)) for name in files if name.endswith(".crt")))
+if contained - present or kept or not (selected or deselected & present):
     sys.exit(1)
 commands = []
 if lines:
