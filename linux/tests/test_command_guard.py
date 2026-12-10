@@ -376,6 +376,13 @@ def test_a_command_the_policy_takes_off_the_list_is_never_the_default(home):
     assert run(trimmed, "ls", cwd=str(home)) == "confirm"
 
 
+def test_a_command_the_policy_takes_off_the_list_keeps_a_strict_default(home):
+    strict = policy_module.Policy.from_dict(
+        {"readonly_commands": ["cat"], "default_shell_action": "block"}, home=str(home))
+    assert run(strict, "ls", cwd=str(home)) == "block"   # as on main
+    assert run(strict, f"cat {home}/notes.txt", cwd=str(home)) == "allow"
+
+
 @pytest.mark.parametrize("name", ["", ".", ".."])
 def test_a_write_to_a_directory_path_is_not_allowed(lpol, home, name):
     (home / "link").symlink_to("/tmp")
@@ -391,7 +398,12 @@ def test_a_guarded_service_checks_as_its_executor_s_account(guard, monkeypatch):
                         lambda self, policy, command, params: seen.append(self.account)
                         or policy_module.RuleDecision("confirm", "x"))
     monkeypatch.setattr("command_guard.service.install_problems", lambda account, path=None: [])
-    first, second = _service(guard, evaluate=None), _service(guard, evaluate=None)
+    from musegadget.executor import Account, Executor
+
+    me = Account.current()
+    first, second = (GuardedService(identity=object(), guard=guard,
+                                    executor=Executor(Account(name, me.uid, me.gid, guard.home)))
+                     for name in ("first-account", "second-account"))
     first.run_command("system.run", {"command": "ls"})
     second.run_command("system.run", {"command": "ls"})
     assert seen == [first.executor.account, second.executor.account]

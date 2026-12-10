@@ -555,9 +555,11 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
         return RuleDecision(CONFIRM, "systemctl with arguments the guard doesn't know; "
                                      "confirmation required")
     if name in LITERAL_COMMANDS and name not in policy.readonly_commands:
-        # Taken off the list by the policy: never the default, even a permissive one.
-        return RuleDecision(CONFIRM, f"{name} is not on this policy's read-only list; "
-                                     "confirmation required")
+        # Taken off the list by the policy: never allowed by a permissive
+        # default, still blocked by a strict one.
+        action = worse(policy.default_shell_action, CONFIRM)
+        return RuleDecision(action, f"{name} is not on this policy's read-only list"
+                                    + ("" if action == BLOCK else "; confirmation required"))
     if name not in LITERAL_COMMANDS:
         if "/" in name:
             return RuleDecision(CONFIRM, "a command named by its path is not on the read-only "
