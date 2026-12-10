@@ -52,10 +52,14 @@ doesn't build this one.
 
 A platform supplies:
 
-- **`mg_port.h`**, on the core's include path:
+- **`mg_port.h`**, the same file on the include path of the core and of
+  every file that includes a core header (the BLE layer and the push-to-talk
+  loop too). A core file built without it stops with an `#error`; host tests
+  with no port define `MG_WITH_LC3` and `MG_WITH_OPUS` themselves, and
+  `MG_NO_PORT` where they include `include/mg_voice.h`. It gives:
   - the `CONFIG_MUSE_GADGET_BLE_*` options in effect, with the names and
-    meanings of `esp32/components/muse_gadget_ble/Kconfig` (none set: the
-    defaults in `src/mg_config.h`);
+    meanings of `esp32/components/muse_gadget_ble/Kconfig`, a bool option 1
+    when on (none set: the defaults in `src/mg_config.h`);
   - `MG_LOGE`, `MG_LOGW` and `MG_LOGI(tag, fmt, ...)`: one log line each,
     printf formats, no newline;
   - `int64_t mg_port_time_us(void)`: microseconds since boot, never going
@@ -80,7 +84,8 @@ A platform supplies:
   for video.
 
 To build it, compile `src/*.c` (`mg_opus.c` only with Opus) and `smp/*.c`
-with `include`, `src` and `smp` here, `protocols/`, the codecs' headers,
+with the port's directory (the one holding `mg_port.h`), `include`, `src`
+and `smp` here, `protocols/`, the codecs' headers,
 `xplat/mg_device_session/include` and `xplat/muse_vstream/include` on the
 include path.
 

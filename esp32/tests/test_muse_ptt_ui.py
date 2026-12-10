@@ -132,8 +132,9 @@ class StopWatchPTT(unittest.TestCase):
                     command.append(str(MUSE / 'muse_voice_call_core.c'))
                 if ble:
                     # mg_turn() keeps a count only its log line reads; the fakes' ESP_LOGI drops it.
-                    command += ['-Wno-unused-but-set-variable', '-I', str(MG / 'include'), '-I', str(CORE / 'include'),
-                                '-I', str(ROOT.parent / 'protocols'), str(CORE / 'src/mg_route.c')]
+                    # mg_voice.h with no port (MG_NO_PORT): the harness fakes the calls behind it.
+                    command += ['-Wno-unused-but-set-variable', '-DMG_NO_PORT', '-I', str(MG / 'include'),
+                                '-I', str(CORE / 'include'), '-I', str(ROOT.parent / 'protocols'), str(CORE / 'src/mg_route.c')]
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_adpcm.c'))
                     command.append(str(MUSE / 'muse_resend.c'))

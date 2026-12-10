@@ -25,7 +25,13 @@
 #if defined(__has_include)
 #if __has_include("mg_port.h")
 #include "mg_port.h"   /* MG_VOICE_ENCODER_STACK's option */
+#define MG_PORT 1
 #endif
+#endif
+/* The voice task's stack below follows the port's options: without the port
+ * it would quietly differ from mg_voice.c's. MG_NO_PORT: a host test's fakes. */
+#if !defined(MG_PORT) && !defined(MG_NO_PORT)
+#error "mg_port.h not found: see xplat/mg_ble_core/README.md, Porting"
 #endif
 
 #ifdef __cplusplus
