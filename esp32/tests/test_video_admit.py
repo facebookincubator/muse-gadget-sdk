@@ -885,7 +885,9 @@ class SramFloor(unittest.TestCase):
     """Main SRAM's floor counted as LVGL counts it (muse_lv_mem.c): malloc()'s DMA-capable heaps, not the DMA
     reserve (main.c registers it without MALLOC_CAP_DEFAULT). With PSRAM at a stream's reserve and main SRAM just
     past its floor, a set's 255 offsets (1,020 B) can't be read: the free bytes of the DMA reserve counted with main
-    SRAM's let the block into main SRAM, under its floor. It isn't now; with main SRAM's room it is."""
+    SRAM's let the block into main SRAM, under its floor. It isn't now; with main SRAM's room it is. And the lock
+    the floor checks take allocates nothing: ESP-IDF creates a statically initialised pthread mutex from the heap
+    at its first lock (modelled below), which with main SRAM 64 B past its floor took it under."""
 
     def test_the_dma_reserve_isnt_main_srams_room(self):
         from test_lv_mem_floor import HEAP
@@ -915,6 +917,31 @@ int main(int argc, char **argv)
             (tmp / "esp_heap_caps.h").write_text(heap)
             (tmp / "sdkconfig.h").write_text("#define CONFIG_SPIRAM 1\n#define CONFIG_IDF_TARGET_ESP32S3 1\n"
                                              "#define CONFIG_MUSE_VIDEO_VP8 0\n")
+            # ESP-IDF's pthread mutex (components/pthread): one statically initialised is created at its first
+            # lock, from malloc()'s heaps. FreeRTOS's static mutex takes nothing. No cache line to round to (S3).
+            (tmp / "pthread.h").write_text("#pragma once\n#include_next <pthread.h>\n#include \"esp_heap_caps.h\"\n"
+                                           "static void *esp_mutex_made;\n"
+                                           "static inline int esp_mutex_lock(pthread_mutex_t *m)\n"
+                                           "{\n"
+                                           "    if (!esp_mutex_made && !(esp_mutex_made = heap_caps_malloc(96, MALLOC_CAP_DEFAULT)))\n"
+                                           "        return 12;\n"
+                                           "    return pthread_mutex_lock(m);\n"
+                                           "}\n"
+                                           "#define pthread_mutex_lock(m) esp_mutex_lock(m)\n")
+            (tmp / "freertos").mkdir()
+            (tmp / "freertos/FreeRTOS.h").write_text("#pragma once\ntypedef int StaticSemaphore_t, portMUX_TYPE;\n"
+                                                     "typedef StaticSemaphore_t *SemaphoreHandle_t;\n"
+                                                     "#define portMUX_INITIALIZER_UNLOCKED 0\n"
+                                                     "#define portENTER_CRITICAL(m) ((void)(m))\n"
+                                                     "#define portEXIT_CRITICAL(m) ((void)(m))\n"
+                                                     "#define portMAX_DELAY 0\n")
+            (tmp / "freertos/semphr.h").write_text("#pragma once\n"
+                                                   "#define xSemaphoreCreateMutexStatic(b) (b)\n"
+                                                   "#define xSemaphoreTake(s, t) ((void)(s), 1)\n"
+                                                   "#define xSemaphoreGive(s) ((void)(s), 1)\n")
+            (tmp / "esp_cache.h").write_text("#pragma once\n#include <stddef.h>\n"
+                                             "static inline size_t esp_cache_get_line_size_by_addr(const void *p)\n"
+                                             "{ (void)p; return 0; }\n")
             (tmp / "harness.c").write_text(harness)
             exe = tmp / "sram"
             cc = shlex.split(os.environ.get("CC", "cc"))
@@ -926,7 +953,7 @@ int main(int argc, char **argv)
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-8000:])
             floor = 32 * 1024   # MUSE_VDEC_HOT_FLOOR
-            for past, read in ((512, False), (4096, True)):
+            for past, read in ((64, False), (512, False), (4096, True)):
                 with self.subTest(past=past):
                     r = subprocess.run([str(exe), str(past)], capture_output=True, text=True, timeout=60)
                     self.assertEqual(r.returncode, 0, r.stderr)

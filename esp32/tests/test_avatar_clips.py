@@ -102,6 +102,25 @@ int main(int argc,char **argv) {
 }
 '''
 
+
+# FreeRTOS's static mutex, for the decoder built as on a device (muse_vdec.c's floor lock).
+FREERTOS_H = r'''#pragma once
+#include <pthread.h>
+typedef struct { pthread_mutex_t m; } StaticSemaphore_t;
+typedef StaticSemaphore_t *SemaphoreHandle_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+#define portMAX_DELAY 0xffffffffu
+'''
+SEMPHR_H = r'''#pragma once
+#include "freertos/FreeRTOS.h"
+static inline SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *b) { pthread_mutex_init(&b->m, 0); return b; }
+static inline int xSemaphoreTake(SemaphoreHandle_t s, unsigned t) { (void)t; return pthread_mutex_lock(&s->m) == 0; }
+static inline int xSemaphoreGive(SemaphoreHandle_t s) { return pthread_mutex_unlock(&s->m) == 0; }
+'''
+
 class AvatarClips(unittest.TestCase):
     def test_console_reply_after_log_prefix(self):
         class Board:
@@ -148,6 +167,16 @@ static inline void *heap_caps_malloc(size_t n,unsigned caps) {test_heap_last_cap
 static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_heap_last_caps=caps;return calloc(n,bytes);}
 static inline void heap_caps_free(void *p) {free(p);}
 ''')
+                # A target's cache line for DMA-capable internal memory (0: not cached) and FreeRTOS's mutex.
+                (Path(tmp)/'esp_cache.h').write_text('''
+#pragma once
+#include <stddef.h>
+__attribute__((weak)) size_t test_cache_alignment;
+static inline size_t esp_cache_get_line_size_by_addr(const void *p) {(void)p;return test_cache_alignment;}
+''')
+                (Path(tmp)/'freertos').mkdir(exist_ok=True)
+                (Path(tmp)/'freertos/FreeRTOS.h').write_text(FREERTOS_H)
+                (Path(tmp)/'freertos/semphr.h').write_text(SEMPHR_H)
                 command+=['-DESP_PLATFORM=1','-DMUSE_TEST_FREE_INTERNAL=%d'%heap_free,
                           '-DTINYH264_CUSTOM_ALLOC=1']   # as the firmware builds it: muse_vdec.c is its allocator
             (Path(tmp)/'sdkconfig.h').write_text(config)
@@ -182,6 +211,7 @@ static inline void heap_caps_free(void *p) {free(p);}
     def test_hot_decoder_allocator_keeps_upstream_internal_floor(self):
         source=r'''
 #include <assert.h>
+#include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "h264bsd_util.h"
 #include "muse_vdec.h"
@@ -194,6 +224,15 @@ int main(void) {
     p=h264bsdMallocHot(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
     p=h264bsdMalloc(n);assert(p);
+    assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
+    /* A P4 rounds a DMA-capable block to its 64-byte cache line: a 192 x 192 avatar's 144-byte map takes 192
+     * there, so room for 144 isn't room for it. */
+    test_cache_alignment=64;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+192+MUSE_VDEC_HEAP_CHARGE;
+    p=h264bsdMallocHot(144);assert(p);
+    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_DEFAULT|MALLOC_CAP_DMA|MALLOC_CAP_8BIT));free(p);
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+192+MUSE_VDEC_HEAP_CHARGE-1;
+    p=h264bsdMallocHot(144);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
 }
 '''

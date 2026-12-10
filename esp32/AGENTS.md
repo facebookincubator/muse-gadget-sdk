@@ -1233,7 +1233,9 @@ the design, the Wi-Fi protocol and the numbers.
   ordered against it, and a block that then leaves less is given back; a
   small block PSRAM can't give above the reserve goes to main SRAM while its
   own 32 KB floor stays free, checked the same way and counted as LVGL counts
-  it, without the DMA reserve): the decoder itself, the parameter
+  it, without the DMA reserve, the block's size rounded up to the target's
+  cache line for DMA-capable memory, 64 B on the P4; the lock is FreeRTOS's
+  static mutex, which takes no memory): the decoder itself, the parameter
   sets it stores (tinyh264 keeps up to 32 sequence and 256 picture sets),
   each parse beside the set it replaces, the copy of a keyframe's sets kept
   beside the old one, the copy that puts them back after damage, and the

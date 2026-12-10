@@ -23,6 +23,7 @@
 #if defined(ESP_PLATFORM)
 #include "sdkconfig.h"
 #if CONFIG_SPIRAM
+#include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "muse_mem.h"   /* MUSE_SIMD_CAPS: main SRAM for what the SIMD code touches */
 #endif
@@ -81,7 +82,12 @@ static size_t reserve_set(size_t reserve)
  * component's CMakeLists.txt); host tests that count the decoder's memory
  * build it with MUSE_VDEC_HOST_HEAP and their own heap. */
 #if defined(ESP_PLATFORM) || MUSE_VDEC_HOST_HEAP
+#if defined(ESP_PLATFORM)
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#else
 #include <pthread.h>
+#endif
 #define MUSE_VDEC_ALLOCATES 1
 #if !TINYH264_CUSTOM_ALLOC
 #error "muse_vdec.c is tinyh264's allocator: build tinyh264 with TINYH264_CUSTOM_ALLOC=1"
@@ -106,8 +112,41 @@ size_t muse_vdec_heap_free_bytes(void);
 /* One block past a floor at a time across the decoders (the two bands' on
  * two tasks, an avatar's on another): each sees what the others took. Other
  * allocators can take memory at the same moment; a block that then leaves
- * less than its floor is given back. */
-static pthread_mutex_t s_floor_lock = PTHREAD_MUTEX_INITIALIZER;
+ * less than its floor is given back. A lock that takes no memory: ESP-IDF
+ * creates a statically initialised pthread mutex from the heap at its first
+ * lock, which could itself cross a floor. */
+#if defined(ESP_PLATFORM)
+static StaticSemaphore_t s_floor_buf;
+static SemaphoreHandle_t s_floor;
+static portMUX_TYPE s_floor_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void floor_lock(void)
+{
+    portENTER_CRITICAL(&s_floor_mux);
+    if (!s_floor) {
+        s_floor = xSemaphoreCreateMutexStatic(&s_floor_buf);
+    }
+    portEXIT_CRITICAL(&s_floor_mux);
+    xSemaphoreTake(s_floor, portMAX_DELAY);
+}
+
+static void floor_unlock(void)
+{
+    xSemaphoreGive(s_floor);
+}
+#else
+static pthread_mutex_t s_floor_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void floor_lock(void)
+{
+    pthread_mutex_lock(&s_floor_mutex);
+}
+
+static void floor_unlock(void)
+{
+    pthread_mutex_unlock(&s_floor_mutex);
+}
+#endif
 
 /* Room for a block of n bytes past a floor, the heap's charge for it
  * (MUSE_VDEC_HEAP_CHARGE) included. */
@@ -123,13 +162,13 @@ static void *big_block(size_t n)
     if (!reserve) {
         return HEAP_BIG(n);
     }
-    pthread_mutex_lock(&s_floor_lock);
+    floor_lock();
     void *p = room(HEAP_BIG_FREE(), reserve, n) ? HEAP_BIG(n) : NULL;
     if (p && HEAP_BIG_FREE() < reserve) {
         HEAP_RELEASE(p);
         p = NULL;
     }
-    pthread_mutex_unlock(&s_floor_lock);
+    floor_unlock();
     return p;
 }
 
@@ -150,16 +189,30 @@ static void *big_block(size_t n)
 #define SRAM_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT | MALLOC_CAP_DMA)
 #define SRAM_FREE() heap_caps_get_free_size(SRAM_CAPS)
 
+/* What a block of n bytes there takes before the heap's own charge: ESP-IDF
+ * rounds a DMA-capable block up to internal memory's data cache line where
+ * it's cached (the P4's 64 bytes, 0 elsewhere: esp_heap_adjust_alignment_to_hw);
+ * asked of a static here, which lives in internal memory. */
+static size_t sram_size(size_t n)
+{
+    size_t a = esp_cache_get_line_size_by_addr(&s_floor_buf);
+    if (a < 2) {
+        return n;
+    }
+    return n > SIZE_MAX - a ? SIZE_MAX : (n + a - 1) & ~(a - 1);
+}
+
 /* A block from main SRAM that leaves MUSE_VDEC_HOT_FLOOR free. */
 static void *sram_block(size_t n)
 {
-    pthread_mutex_lock(&s_floor_lock);
-    void *p = room(SRAM_FREE(), MUSE_VDEC_HOT_FLOOR, n) ? heap_caps_malloc(n, SRAM_CAPS | MALLOC_CAP_8BIT) : NULL;
+    floor_lock();
+    void *p = room(SRAM_FREE(), MUSE_VDEC_HOT_FLOOR, sram_size(n)) ? heap_caps_malloc(n, SRAM_CAPS | MALLOC_CAP_8BIT)
+                                                                   : NULL;
     if (p && SRAM_FREE() < MUSE_VDEC_HOT_FLOOR) {
         heap_caps_free(p);
         p = NULL;
     }
-    pthread_mutex_unlock(&s_floor_lock);
+    floor_unlock();
     return p;
 }
 
