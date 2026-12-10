@@ -82,6 +82,17 @@ def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
     return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
 
 
+def _pairing_gone() -> bool:
+    """Whether the pairing file is confirmed absent (not merely unreadable)."""
+    try:
+        os.stat(config.state_dir() / config.PAIRING_FILE)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def forget_owner_of(pairing: dict) -> None:
     """The owner of `pairing` is gone: their state goes (config.forget_owner), unless the device was paired again
     while the session that heard it ran, whose new owner's state stays."""
@@ -148,7 +159,9 @@ class Service:
         token_rejected = False
         while not self._stop.is_set():
             pairing = config.load_json(config.PAIRING_FILE)
-            if pairing != self._pairing_seen:
+            # Another owner only when the pairing is gone or names another: a
+            # read that failed (an I/O error, a partial write) changes nothing.
+            if pairing != self._pairing_seen and (pairing is not None or _pairing_gone()):
                 if self._pairing_seen is not None:
                     await self._owner_changed()
                 self._pairing_seen = pairing

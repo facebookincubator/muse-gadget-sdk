@@ -361,7 +361,7 @@ def test_a_destination_directory_swapped_between_chunks_gets_nothing(tmp_path, s
     assert not leftovers(tmp_path / "aside")
 
 
-@pytest.mark.parametrize("victim_mode", [0o700, 0o555])
+@pytest.mark.parametrize("victim_mode", [0o700, 0o555, 0o600])
 def test_a_directory_swapped_in_before_it_is_opened_is_left_whole(tmp_path, service, monkeypatch,
                                                                  victim_mode):
     # Another account renames a non-empty directory of this account's to
@@ -381,9 +381,9 @@ def test_a_directory_swapped_in_before_it_is_opened_is_left_whole(tmp_path, serv
     with pytest.raises(fileops.FileOpError, match="changed"):
         service.send(request_for(tmp_path / "new"))
     [name] = leftovers(tmp_path)
-    assert (tmp_path / name / "partial").read_bytes() == b"keep me"
     assert stat.S_IMODE((tmp_path / name).stat().st_mode) == victim_mode
     (tmp_path / name).chmod(0o700)
+    assert (tmp_path / name / "partial").read_bytes() == b"keep me"
 
 
 @pytest.mark.parametrize("bad", [{"data_b64": "not base64!"}, {"data_b64": b64(b"x" * 65537)},
@@ -549,7 +549,7 @@ def test_a_directory_a_default_acl_leaves_unreadable_still_takes_writes(tmp_path
     assert not leftovers(tmp_path)
 
 
-@pytest.mark.parametrize("mode", [0o700, 0o300])
+@pytest.mark.parametrize("mode", [0o700, 0o300, 0o600])   # 0300: u::-wx, 0600: u::rw-
 def test_writes_work_without_proc(tmp_path, service, monkeypatch, mode):
     # A chroot or a minimal container: no /proc/self/fd.
     real_isdir, real_open, mkdir = os.path.isdir, os.open, os.mkdir

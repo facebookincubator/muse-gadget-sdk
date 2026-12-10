@@ -124,11 +124,7 @@ def _make_directory(parent: int) -> tuple:
             # its own directory at the name).
             raise FileOpError("can't write here: files made in this directory belong to another "
                               "account (a mount with a fixed uid); mount it with this account's uid")
-        if info.st_mode & 0o500 != 0o500:
-            # Its owner can't look inside (no read or search): needed back
-            # before it can be checked.
-            _chmod_handle(handle, 0o700 | (info.st_mode & stat.S_ISGID))
-        directory = _reopen(handle)
+        directory = _open_to_read(parent, name, handle, info)
     except BaseException:
         _remove_directory(parent, name, handle)   # only while empty
         os.close(handle)
@@ -151,6 +147,21 @@ def _make_directory(parent: int) -> tuple:
         os.close(directory)
         raise
     return directory, name
+
+
+def _open_to_read(parent: int, name: str, handle: int, info: os.stat_result) -> int:
+    """A descriptor to read the directory ``handle`` holds. One its owner can
+    read is opened by name and checked to be that directory, changing
+    nothing (it is checked empty before any chmod); one it can't (a default
+    ACL) gets its owner's permissions back through the handle first."""
+    if info.st_mode & stat.S_IRUSR:
+        directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        if _identity(os.fstat(directory)) != _identity(info):
+            os.close(directory)
+            raise FileOpError("the upload directory changed; try again")
+        return directory
+    _chmod_handle(handle, 0o700 | (info.st_mode & stat.S_ISGID))
+    return _reopen(handle)
 
 
 def _chmod_handle(handle: int, mode: int) -> None:

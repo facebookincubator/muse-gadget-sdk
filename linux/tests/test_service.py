@@ -929,17 +929,29 @@ def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypa
     executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
     assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    real_close = executor.close
+
+    def close_out_of_descriptors(*args, **kwargs):
+        # No descriptor left for the cleanup's child, only during the cleanup.
+        resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")), hard))
+        try:
+            return real_close(*args, **kwargs)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    monkeypatch.setattr(executor, "close", close_out_of_descriptors)
+    sessions = []
 
     async def scenario():
         service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
 
         async def session(vm, current):
-            # Unpaired, with no descriptors left for the cleanup's child.
-            resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")), hard))
+            sessions.append(vm)
+            if len(sessions) > 1:   # bounded: never loops
+                service.stop()
+                return Outcome.STOPPED, 0.0
             return Outcome.UNPAIRED, 0.0
 
         async def sleep(delay):
-            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
             service.stop()
 
         monkeypatch.setattr(service, "_session", session)
@@ -948,12 +960,53 @@ def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypa
         monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
         await service.run()   # the cleanup's failure doesn't end it
 
-    try:
-        asyncio.run(scenario())
-    finally:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-    executor.close()   # the next cleanup removes what was left
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert len(sessions) == 1
+    assert [p for p in files.iterdir() if p.name.startswith(".musegadget-")]   # its child couldn't start
+    real_close()   # the next cleanup removes what was left
     assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def test_a_failed_pairing_read_keeps_the_owner_s_uploads(tmp_path, monkeypatch):
+    # An I/O error reading the pairing (or a partial write) is not an unpair.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_load = config.load_json
+    sleeps = []
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+
+        async def session(vm, current):
+            return Outcome.CLOSED, 0.0
+
+        async def sleep(delay):
+            sleeps.append(delay)
+            if len(sleeps) == 1:   # the next read fails
+                monkeypatch.setattr(config, "load_json",
+                                    lambda name, *a, **k: None if name == config.PAIRING_FILE
+                                    else real_load(name, *a, **k))
+            else:
+                service.stop()
+
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    monkeypatch.setattr(config, "load_json", real_load)
+    done = executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2,
+                                       "final": True})
+    assert done["ok"], done
+    assert (files / "f").read_bytes() == b"hihi"
 
 
 def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
