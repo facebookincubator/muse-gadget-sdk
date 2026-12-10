@@ -150,6 +150,7 @@ class Policy:
     default_shell_action: str = CONFIRM
     max_command_chars: int = DEFAULT_MAX_COMMAND_CHARS
     home: str = ""
+    path: str = ""   # the policy file it was loaded from, if any
 
     @classmethod
     def from_dict(cls, data: dict, home: str = "") -> "Policy":
@@ -359,10 +360,14 @@ def load_policy(path: str | None = None, home: str = "") -> Policy:
     no dependency beyond the standard library."""
     data = {}
     candidate = path or default_policy_path()
+    loaded = ""
     if candidate and os.path.exists(candidate):
         with open(candidate, encoding="utf-8") as fh:
             data = json.load(fh)
-    return Policy.from_dict(data, home=home)
+        loaded = os.path.abspath(candidate)
+    policy = Policy.from_dict(data, home=home)
+    policy.path = loaded
+    return policy
 
 
 # -- block rules -------------------------------------------------------------------

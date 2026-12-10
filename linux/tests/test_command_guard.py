@@ -390,7 +390,8 @@ def test_a_guarded_service_checks_as_its_executor_s_account(guard, monkeypatch):
     monkeypatch.setattr(AccountEvaluator, "__call__",
                         lambda self, policy, command, params: seen.append(self.account)
                         or policy_module.RuleDecision("confirm", "x"))
-    first, second = _service(guard), _service(guard)
+    monkeypatch.setattr("command_guard.service.install_problems", lambda account, path=None: [])
+    first, second = _service(guard, evaluate=None), _service(guard, evaluate=None)
     first.run_command("system.run", {"command": "ls"})
     second.run_command("system.run", {"command": "ls"})
     assert seen == [first.executor.account, second.executor.account]
@@ -400,6 +401,43 @@ def test_a_guarded_service_checks_as_its_executor_s_account(guard, monkeypatch):
 def test_a_guard_built_for_another_home_is_refused(guard, tmp_path):
     with pytest.raises(ValueError, match="built for the home"):
         _service(guard, home=str(tmp_path / "elsewhere"))
+    from command_guard.guard import Guard
+
+    mixed = Guard(policy=load_policy(home=str(tmp_path / "elsewhere")), home=guard.home)
+    with pytest.raises(ValueError, match="built for the home"):
+        _service(mixed)
+
+
+def test_a_guarded_service_built_in_code_checks_the_install(guard):
+    # From this checkout, which the command account (the test's own) owns.
+    with pytest.raises(ValueError, match="can be changed by"):
+        _service(guard, evaluate=None)
+
+
+def test_the_install_check_follows_the_interpreter_as_launched(tmp_path, monkeypatch):
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    bin_dir = tmp_path / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    alias = bin_dir / "python"
+    alias.symlink_to(os.path.realpath(sys.executable))
+    bin_dir.chmod(0o777)   # anyone could replace the alias
+    monkeypatch.setattr(sys, "executable", str(alias))
+    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(tmp_path))
+    assert str(alias) in install_problems(other)
+
+
+def test_the_install_check_ends_on_a_doubled_slash():
+    import subprocess
+
+    code = ("import sys; sys.path[:0] = [%r, %r]\n"
+            "from command_guard.service import _changeable_by\n"
+            "print(_changeable_by('//etc/hostname', 2 ** 31 - 7, set()))\n" % (_EXAMPLES, os.path.join(
+                os.path.dirname(_HERE), "src")))
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20)
+    assert done.stdout.strip() == "False", done.stderr
 
 
 def test_the_evaluator_runs_the_policy_it_started_with(lpol, home, tmp_path, monkeypatch):
@@ -523,7 +561,7 @@ def test_the_service_checks_paths_as_the_command_account(lpol, home, monkeypatch
     assert evaluator(lpol, "system.run", {"command": "ls projects", "cwd": str(home)}).action == "allow"
     assert evaluator(lpol, "system.run", {"command": "cat .ssh/id_rsa", "cwd": str(home)}).action == "block"
     assert evaluator(lpol, "device.health", {}).action == "allow"
-    monkeypatch.setattr(sys, "executable", "/bin/false")   # the child gives no answer
+    evaluator.python = "/bin/false"   # the child gives no answer
     failed = evaluator(lpol, "system.run", {"command": "ls", "cwd": str(home)})
     assert failed.action == "confirm"
 
@@ -650,12 +688,16 @@ def test_check_fails_closed_when_ledger_raises(tmp_path, monkeypatch):
 
 # -- Condition 1: GuardedService.run_command (the integration seam) ------------
 
-def _service(guard, home=None):
+def _service(guard, home=None, evaluate=policy_module.evaluate):
+    # This checkout is the test account's own, so the service's default
+    # evaluator would refuse it (install_problems): the tests give one.
     from musegadget.executor import Account, Executor
 
     account = Account.current()
     home = home or (guard.home if guard is not None else HOME)
     ex = Executor(Account(account.name, account.uid, account.gid, home))
+    if guard is not None and evaluate is not None:
+        guard.evaluate = evaluate
     return GuardedService(identity=object(), executor=ex, guard=guard)
 
 

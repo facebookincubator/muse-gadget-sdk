@@ -81,12 +81,21 @@ class GuardedService(Service):
         if super_post_init is not None:
             super_post_init()
         account = self.executor.account
-        if self.guard is not None and os.path.normpath(self.guard.home) != os.path.normpath(account.home):
-            raise ValueError(f"the guard was built for the home {self.guard.home}, but commands run "
-                             f"as {account.name}, whose home is {account.home}")
+        if self.guard is None:
+            return
+        for home in (self.guard.home, self.guard.policy.home):
+            if os.path.normpath(home) != os.path.normpath(account.home):
+                raise ValueError(f"the guard was built for the home {home}, but commands run "
+                                 f"as {account.name}, whose home is {account.home}")
         # Layer 1 follows paths as this service's command account, unless
-        # the caller gave the guard an evaluator of its own.
-        self._evaluate = AccountEvaluator(account)
+        # the caller gave the guard an evaluator of its own (and with it, the
+        # responsibility for what that account can change).
+        self._evaluate = None
+        if self.guard.evaluate is None:
+            problems = install_problems(account, self.guard.policy.path or None)
+            if problems:
+                raise ValueError(_install_message(problems[0], account))
+            self._evaluate = AccountEvaluator(account)
 
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
         """Guard one command, then delegate to the base executor on allow.
@@ -127,7 +136,9 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
     groups = set(os.getgrouplist(account.name, account.gid))
     here = os.path.dirname(os.path.abspath(__file__))
     package = os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))
-    roots = [here, package, os.path.realpath(sys.executable),
+    # The interpreter as launched and where its links lead (the evaluator
+    # runs the latter, _python()), and the standard library it imports.
+    roots = [here, package, sys.executable, _python(),
              os.path.dirname(os.path.abspath(os.__file__)), policy_path or policy_module.default_policy_path()]
     problems = []
     for root in roots:
@@ -151,7 +162,20 @@ def _changeable_by(path: str, uid: int, groups: set) -> bool:
                for candidate in {os.path.abspath(path), os.path.realpath(path)})
 
 
+def _python() -> str:
+    """The interpreter the evaluator runs: where sys.executable's links lead,
+    taken once, so no link hop can be swapped after it was checked."""
+    return os.path.realpath(sys.executable)
+
+
+def _install_message(path: str, account: Account) -> str:
+    return (f"{path} can be changed by {account.name}, whose commands the guard checks. Install "
+            f"the guard and its policy where {account.name} can't write (as install.sh installs "
+            f"musegadget under /opt/musegadget).")
+
+
 def _chain_changeable(path: str, uid: int, groups: set) -> bool:
+    path = "/" + os.path.normpath(path).lstrip("/")   # "//x" is "/x"
     leaf = True
     while True:
         try:
@@ -164,10 +188,11 @@ def _chain_changeable(path: str, uid: int, groups: set) -> bool:
             bool(info.st_mode & stat.S_IWGRP) and info.st_gid in groups)
         if writable and not stat.S_ISLNK(info.st_mode) and (leaf or not info.st_mode & stat.S_ISVTX):
             return True
-        if path == "/":
+        parent = os.path.dirname(path)
+        if parent == path:
             return False
         leaf = False
-        path = os.path.dirname(path)
+        path = parent
 
 
 class AccountEvaluator:
@@ -186,6 +211,7 @@ class AccountEvaluator:
     def __init__(self, account: Account, timeout_s: float = 10.0) -> None:
         self.account = account
         self.timeout_s = timeout_s
+        self.python = _python()
         with open(policy_module.__file__, encoding="utf-8") as fh:
             self.source = fh.read()
 
@@ -200,7 +226,7 @@ class AccountEvaluator:
             options = dict(user=self.account.uid, group=self.account.gid,
                            extra_groups=os.getgrouplist(self.account.name, self.account.gid))
         try:
-            proc = reaper.run([sys.executable, "-I", "-S", "-c", _LAUNCH], input=request.encode(),
+            proc = reaper.run([self.python, "-I", "-S", "-c", _LAUNCH], input=request.encode(),
                               capture_output=True, timeout=self.timeout_s, cwd="/", env=env,
                               start_new_session=True, **options)
             answer = json.loads(proc.stdout)
@@ -268,13 +294,10 @@ def main(argv: list | None = None) -> int:
         log.warning("running without an SDK token: %s", exc)
         sdk_token = None
 
-    policy_path = os.environ.get("MUSEGADGET_GUARD_POLICY") or None
-    problems = install_problems(account, policy_path)
-    if problems:
-        raise SystemExit(f"{problems[0]} can be changed by {account.name}, whose commands the guard "
-                         f"checks. Install the guard and its policy where {account.name} can't write "
-                         f"(as install.sh installs musegadget under /opt/musegadget).")
     guard = build_guard(home=account.home)
+    problems = install_problems(account, guard.policy.path or None)
+    if problems:
+        raise SystemExit(_install_message(problems[0], account))
     log.info("musegadget %s (command guard enabled): commands run as %s",
              __version__, account.name)
     drop_ins = commands.load(config.commands_dir())
