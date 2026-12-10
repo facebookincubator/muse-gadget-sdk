@@ -34,6 +34,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import sys
 import tarfile
 import urllib.request
@@ -42,11 +43,36 @@ from pathlib import Path
 PACKAGE = "esp-web-tools"
 OUT = Path(__file__).resolve().parent / PACKAGE
 BUNDLE = "package/dist/web/"
+ENTRY = "install-button.js"
+# A bundle file's name: a plain .js file name, on every platform (no separators, no "..").
+SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.js")
 
 
 def fetch(url: str) -> bytes:
     with urllib.request.urlopen(url, timeout=60) as response:
         return response.read()
+
+
+def bundle_files(tarball: bytes) -> dict[str, bytes]:
+    """The tarball's dist/web files by name. Anything else there, a name that isn't a
+    plain .js file name or a bundle without its entry point, stops it."""
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(tarball)) as tar:
+        for member in tar.getmembers():
+            if not member.name.startswith(BUNDLE):
+                continue
+            name = member.name[len(BUNDLE):]
+            if not member.isfile() or not SAFE_NAME.fullmatch(name) or name in files:
+                sys.exit(f"{member.name}: not a plain file of the bundle; nothing written")
+            files[name] = tar.extractfile(member).read()
+    if ENTRY not in files:
+        sys.exit(f"no {BUNDLE}{ENTRY} in the tarball; nothing written")
+    return files
+
+
+def vendored() -> dict[str, bytes]:
+    """The vendored bundle files by name."""
+    return {p.name: p.read_bytes() for p in OUT.glob("*.js")}
 
 
 def main() -> int:
@@ -60,12 +86,7 @@ def main() -> int:
     algorithm, digest = dist["integrity"].split("-", 1)
     if base64.b64encode(hashlib.new(algorithm, tarball).digest()).decode() != digest:
         sys.exit(f"{dist['tarball']}: does not match the registry's integrity {dist['integrity']}")
-    files = {}
-    with tarfile.open(fileobj=io.BytesIO(tarball)) as tar:
-        for member in tar.getmembers():
-            name = member.name[len(BUNDLE):]
-            if member.isfile() and member.name.startswith(BUNDLE) and "/" not in name:
-                files[name] = tar.extractfile(member).read()
+    files = bundle_files(tarball)
     source = {
         "package": PACKAGE,
         "version": args.version,
@@ -76,8 +97,7 @@ def main() -> int:
         "files": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())},
     }
     if args.check:
-        vendored = json.loads((OUT / "SOURCE.json").read_text())
-        same = vendored == source and all((OUT / n).read_bytes() == d for n, d in files.items())
+        same = json.loads((OUT / "SOURCE.json").read_text()) == source and vendored() == files
         print("matches" if same else "differs")
         return 0 if same else 1
     OUT.mkdir(exist_ok=True)

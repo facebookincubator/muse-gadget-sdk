@@ -485,5 +485,43 @@ class MakeManifestTest(unittest.TestCase):
         self.assertEqual(make_manifest.app_version(app_image(b"x" * 32)), "x" * 32)
 
 
+class FetchEspWebToolsTest(unittest.TestCase):
+    """vendor/fetch_esp_web_tools.py takes only the bundle's plain .js files."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fetch_esp_web_tools", FLASHER / "vendor/fetch_esp_web_tools.py")
+        cls.F = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.F)
+
+    @staticmethod
+    def tarball(*names: str) -> bytes:
+        import io
+        import tarfile
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            for name in names:
+                info = tarfile.TarInfo(name)
+                info.size = len(name)
+                tar.addfile(info, io.BytesIO(name.encode()))
+        return out.getvalue()
+
+    def test_the_bundle_files_by_name(self) -> None:
+        files = self.F.bundle_files(self.tarball("package/README.md", "package/dist/web/install-button.js",
+                                                 "package/dist/web/styles-sT2V1cOw.js"))
+        self.assertEqual(sorted(files), ["install-button.js", "styles-sT2V1cOw.js"])
+
+    def test_a_name_that_could_leave_the_directory_stops_it(self) -> None:
+        for name in ("..\\fetch_esp_web_tools.js", "../x.js", "sub/x.js", "x.js\\..\\y.js", ".hidden.js",
+                     "x.map", "C:x.js"):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.F.bundle_files(self.tarball("package/dist/web/install-button.js", "package/dist/web/" + name))
+
+    def test_a_bundle_without_its_entry_point_stops_it(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.F.bundle_files(self.tarball("package/dist/web/styles-sT2V1cOw.js"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,7 +30,9 @@ only scripts the site serves: its Content-Security-Policy (`index.html`) has
 10.4.0's browser bundle is vendored in `vendor/esp-web-tools/`, as the npm
 package ships it: `SOURCE.json` records the tarball's URL, its npm SHA-512
 integrity and SHA-256, and each file's SHA-256, which `tests/vendor.test.mjs`
-checks. `LICENSE` is ESP Web Tools' and `THIRD_PARTY_LICENSES.md` lists the
+checks; the web flasher CI also compares them with the registry's tarball
+(`fetch_esp_web_tools.py <version> --check`). Its 12 stub flashers are
+esptool-js 0.6.0's (`src/targets/stub_flasher/*.json` at its `v0.6.0` tag). `LICENSE` is ESP Web Tools' and `THIRD_PARTY_LICENSES.md` lists the
 packages its bundle includes. To move to another version, run
 `python3 vendor/fetch_esp_web_tools.py <version>` (it checks the tarball
 against the registry's integrity), update `THIRD_PARTY_LICENSES.md` from that

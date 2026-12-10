@@ -15,12 +15,12 @@
 """Host test for tools/wg1200_dualboot.sh (backup, signed install, the unit
 check before any write) and board.sh's hand-off to it.
 
-Runs the script against fake `python3 -m esptool`, `espsecure.py` and `idf.py`
-on PATH. The fake esptool reads one region per read_flash call, as esptool v5
-does; at 0xC000 it returns the partition table in STUB_TABLE, at an offset in
-STUB_REGIONS that file (the rest of the region erased), elsewhere 0xA5 bytes.
-verify_flash compares the same contents. The fake espsecure.py prints to
-stdout, as the real one does.
+Runs the script against a fake esptool package (the library calls
+tools/wg1200_unit.py makes), and fake `espsecure.py` and `idf.py` on PATH. The
+fake unit's flash holds the partition table in STUB_TABLE at 0xC000, the file
+an offset names in STUB_REGIONS there (the rest of the region erased), and
+0xA5 bytes elsewhere; flash_md5sum hashes the same contents. Every call is
+logged. The fake espsecure.py prints to stdout, as the real one does.
 """
 
 from __future__ import annotations
@@ -78,14 +78,14 @@ def partition_table(rows, md5=True, flags=None) -> bytes:
 
 
 BACKUP_REGIONS = [
-    ("0x000000", 0x16000, "low_flash_0x0_to_0x16000.bin"),
-    ("0x00C000", 0x01000, "partition-table.bin"),
-    ("0x00D000", 0x02000, "esp_secure_cert.bin"),
-    ("0x00F000", 0x04000, "nvs.bin"),
-    ("0x013000", 0x02000, "otadata.bin"),
-    ("0x015000", 0x01000, "phy_init.bin"),
-    ("0xC20000", 0x01000, "nvs_key.bin"),
-    ("0x820000", 0x400000, "ota_1.bin"),
+    (0x000000, 0x16000, "low_flash_0x0_to_0x16000.bin"),
+    (0x00C000, 0x01000, "partition-table.bin"),
+    (0x00D000, 0x02000, "esp_secure_cert.bin"),
+    (0x00F000, 0x04000, "nvs.bin"),
+    (0x013000, 0x02000, "otadata.bin"),
+    (0x015000, 0x01000, "phy_init.bin"),
+    (0xC20000, 0x01000, "nvs_key.bin"),
+    (0x820000, 0x400000, "ota_1.bin"),
 ]
 
 
@@ -108,13 +108,17 @@ def otadata(*entries: tuple[int, int]) -> bytes:
     return out.ljust(0x2000, b"\xff")
 
 
-FAKE_ESPTOOL = r"""
-import json, os, sys
+# The esptool library calls wg1200_unit.py makes, on a fake unit; each is logged.
+FAKE_ESPTOOL = {
+    "esptool/__init__.py": "",
+    "esptool/loader.py": "class ESPLoader:\n    ESP_ROM_BAUD = 115200\n",
+    "esptool/cmds.py": r"""
+import hashlib, json, os
 
-args = sys.argv[1:]
-with open(os.environ["STUB_LOG"], "a") as log:
-    log.write(json.dumps(["esptool", *args]) + "\n")
-print("esptool v5 fake")
+
+def log(*entry):
+    with open(os.environ["STUB_LOG"], "a") as f:
+        f.write(json.dumps(["esptool", *entry]) + "\n")
 
 
 def flash(offset, size):
@@ -126,36 +130,78 @@ def flash(offset, size):
     return b"\xa5" * size
 
 
-if "read_flash" in args:
-    region = args[args.index("read_flash") + 1:]
-    if len(region) != 3:
-        sys.exit("read_flash takes one address, size and output file")
-    offset, size, out = region
-    if offset == os.environ.get("STUB_FAIL_READ_AT"):
-        sys.exit("read failed")
-    data = flash(int(offset, 0), int(size, 0))
-    if offset == os.environ.get("STUB_SHORT_READ_AT"):
+def env_offset(name):
+    return int(os.environ[name], 0) if os.environ.get(name) else None
+
+
+class Loader:
+    CHIP_NAME = os.environ.get("STUB_CHIP", "ESP32-S3")
+
+    def change_baud(self, baud):
+        log("change_baud", baud)
+
+    def read_mac(self, mac_type="BASE_MAC"):
+        log("read_mac", mac_type)
+        if os.environ.get("STUB_FAIL_READ_MAC"):
+            raise RuntimeError("read_mac failed")
+        return tuple(int(b, 16) for b in os.environ.get("STUB_MAC", "7c:df:a1:00:00:01").split(":"))
+
+    def flash_md5sum(self, addr, size):
+        log("flash_md5sum", addr, size)
+        if os.environ.get("STUB_FAIL_MD5"):
+            raise RuntimeError("the port went away")
+        return hashlib.md5(flash(addr, size)).hexdigest()
+
+    def __exit__(self, *exc):
+        log("close")
+
+
+def detect_chip(port, baud, connect_mode, *args, **kwargs):
+    log("connect", port, baud, connect_mode)
+    if os.environ.get("STUB_FAIL_CONNECT"):
+        raise RuntimeError("no device")
+    return Loader()
+
+
+def attach_flash(esp, *args, **kwargs):
+    log("attach_flash")
+
+
+def read_flash(esp, address, size, output=None, no_progress=False, **kwargs):
+    log("read_flash", address, size)
+    if address == env_offset("STUB_FAIL_READ_AT"):
+        raise RuntimeError("read failed")
+    data = flash(address, size)
+    if address == env_offset("STUB_SHORT_READ_AT"):
         data = data[:len(data) // 2]   # the port went away mid-read
-    with open(out, "wb") as f:
-        f.write(data)
-if "read_mac" in args:
-    if os.environ.get("STUB_FAIL_READ_MAC"):
-        sys.exit("read_mac failed")
-    mac = os.environ.get("STUB_MAC", "7c:df:a1:00:00:01")
-    print("MAC: " + mac)   # as esptool prints on connecting
-    print("MAC:".ljust(20) + mac)
-if "write_flash" in args and os.environ.get("STUB_WRITTEN"):
-    pairs = args[args.index("write_flash") + 1:]
-    for offset, path in zip(pairs[::2], pairs[1::2]):
-        with open(os.path.join(os.environ["STUB_WRITTEN"], offset + ".bin"), "wb") as f:
-            f.write(open(path, "rb").read())   # what went to the unit, kept after the run
-if "verify_flash" in args:
-    pairs = args[args.index("verify_flash") + 1:]
-    for offset, path in zip(pairs[::2], pairs[1::2]):
-        want = open(path, "rb").read()
-        if flash(int(offset, 0), len(want)) != want:
-            sys.exit("verify FAILED: digest mismatch")
-"""
+    return data
+
+
+def write_flash(esp, addr_data, **kwargs):
+    entry = []
+    for addr, data in addr_data:
+        content = open(data, "rb").read() if isinstance(data, str) else bytes(data)
+        entry += [addr, data if isinstance(data, str) else f"<{len(content)} bytes>"]
+        with open(os.path.join(os.environ["STUB_WRITTEN"], f"{addr:#08x}.bin"), "wb") as f:
+            f.write(content)   # what went to the unit, kept after the run
+    log("write_flash", *entry)
+    if os.environ.get("STUB_FAIL_WRITE"):
+        raise RuntimeError("the port went away")
+
+
+def reset_chip(esp, reset_mode="hard-reset"):
+    log("reset_chip", reset_mode)
+""",
+}
+
+
+def install_fake_esptool(stubs: Path) -> Path:
+    """The fake esptool package under stubs/py, for PYTHONPATH."""
+    for rel, text in FAKE_ESPTOOL.items():
+        (stubs / "py" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (stubs / "py" / rel).write_text(text)
+    return stubs / "py"
+
 
 FAKE_ESPSECURE = r"""
 import json, os, sys
@@ -200,18 +246,11 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.written.mkdir()
         self.mac = "7c:df:a1:00:00:01"   # the unit's chip
 
-        (self.stubs / "fake_esptool.py").write_text(FAKE_ESPTOOL)
+        self.pythonpath = install_fake_esptool(self.stubs)
         (self.stubs / "fake_espsecure.py").write_text(FAKE_ESPSECURE)
         real = sys.executable
-        # `python3 -m esptool` goes to the fake; every other python3 call in
-        # the script (the otadata generator) runs the real interpreter.
-        self.stub("python3", f"""#!/bin/sh
-if [ "$1" = "-m" ] && [ "$2" = "esptool" ]; then
-    shift 2
-    exec "{real}" "{self.stubs}/fake_esptool.py" "$@"
-fi
-exec "{real}" "$@"
-""")
+        # python3 is this interpreter; it finds the fake esptool first (PYTHONPATH).
+        self.stub("python3", f'#!/bin/sh\nexec "{real}" "$@"\n')
         self.stub("espsecure.py", f'#!/bin/sh\nexec "{real}" "{self.stubs}/fake_espsecure.py" "$@"\n')
         self.stub("idf.py", "#!/bin/sh\nexit 0\n")
 
@@ -231,6 +270,7 @@ exec "{real}" "$@"
             **os.environ,
             "PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
             "STUB_LOG": str(self.log),
+            "PYTHONPATH": str(self.pythonpath),
             "BUILD_DIR": str(self.build_dir),
             "BACKUP_DIR": str(self.backup_dir),
             "STUB_TABLE": str(self.table),
@@ -248,29 +288,31 @@ exec "{real}" "$@"
             ["/bin/bash", str(script), *args], env=full_env, capture_output=True, text=True,
         )
 
-    def calls(self, tool: str) -> list[list[str]]:
+    def calls(self, tool: str) -> list[list]:
         lines = [json.loads(line) for line in self.log.read_text().splitlines()]
         return [line[1:] for line in lines if line[0] == tool]
 
-    def read_regions(self) -> list[list[str]]:
-        return [c[c.index("read_flash") + 1:] for c in self.calls("esptool") if "read_flash" in c]
+    def read_regions(self) -> list[list[int]]:
+        """[offset, size] of each read from the unit, in order."""
+        return [c[1:] for c in self.calls("esptool") if c[0] == "read_flash"]
 
     def writes(self) -> list[list[str]]:
-        return [c[c.index("write_flash") + 1:] for c in self.calls("esptool") if "write_flash" in c]
+        return [c[1:] for c in self.calls("esptool") if c[0] == "write_flash"]
 
-    def test_backup_reads_each_region_in_its_own_call(self) -> None:
+    def connects(self) -> list[list]:
+        return [c[1:] for c in self.calls("esptool") if c[0] == "connect"]
+
+    def test_backup_reads_each_region_whole_over_one_connection(self) -> None:
         result = self.run_script("backup", PORT)
         self.assertEqual(result.returncode, 0, result.stderr)
         [saved] = self.backup_dir.iterdir()
         check, *regions = self.read_regions()
-        self.assertEqual(check[:2], ["0x00C000", "0x1000"])   # the unit's table, before anything is saved
-        self.assertEqual(
-            [[offset, size, Path(out).name] for offset, size, out in regions],
-            [[offset, f"0x{size:05x}", name] for offset, size, name in BACKUP_REGIONS],
-        )
-        for call in self.calls("esptool"):
-            self.assertEqual(call[:7], ["--chip", "esp32s3", "-p", PORT, "-b", "460800", "--no-stub"])
-            self.assertIn(call[7], ("read_flash", "read_mac"))
+        self.assertEqual(check, [0xC000, 0x1000])   # the unit's table, before anything is saved
+        self.assertEqual(regions, [[offset, size] for offset, size, _ in BACKUP_REGIONS])
+        # One connection at the ROM loader's baud, then 460800, no stub, and a restart at the end.
+        self.assertEqual(self.connects(), [[PORT, 115200, "default-reset"]])
+        self.assertIn(["change_baud", 460800], self.calls("esptool"))
+        self.assertEqual(self.calls("esptool")[-2:], [["reset_chip", "hard-reset"], ["close"]])
         self.assertEqual(
             {p.name: p.stat().st_size for p in saved.iterdir() if p.name not in ("SHA256SUMS", "mac.txt")},
             {name: size for _, size, name in BACKUP_REGIONS},
@@ -285,7 +327,7 @@ exec "{real}" "$@"
     def test_backup_stops_at_the_first_failed_read(self) -> None:
         result = self.run_script("backup", PORT, STUB_FAIL_READ_AT="0x00F000")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual([r[0] for r in self.read_regions()[1:]], ["0x000000", "0x00C000", "0x00D000", "0x00F000"])
+        self.assertEqual([r[0] for r in self.read_regions()[1:]], [0x000000, 0x00C000, 0x00D000, 0x00F000])
         self.assertNotIn("Backup saved", result.stdout)
         [left] = self.backup_dir.iterdir()
         self.assertTrue(left.name.endswith(".partial"), left.name)
@@ -312,10 +354,10 @@ exec "{real}" "$@"
         signed = str(self.build_dir / "muse-gadget-signed.bin")
         self.assertEqual([c[0] for c in self.calls("espsecure")], ["sign_data", "verify_signature"])
         [write] = self.writes()
-        self.assertEqual(write[:2], ["0x00C000", str(self.build_dir / "partition_table/partition-table.bin")])
-        self.assertEqual(write[2], "0x013000")
+        self.assertEqual(write[:2], [0x00C000, str(self.build_dir / "partition_table/partition-table.bin")])
+        self.assertEqual(write[2], 0x013000)
         self.assertEqual((self.written / "0x013000.bin").read_bytes(), otadata((1, 2), (2, 2)))   # ota_1
-        self.assertEqual(write[4:], ["0x820000", signed])
+        self.assertEqual(write[4:], [0x820000, signed])
         self.assertNotIn("STUB-ESPSECURE-STDOUT", result.stdout)
         self.assertIn("STUB-ESPSECURE-STDOUT sign_data", result.stderr)
         self.assertIn("STUB-ESPSECURE-STDOUT verify_signature", result.stderr)
@@ -325,7 +367,7 @@ exec "{real}" "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls("espsecure"), [])
         [write] = self.writes()
-        self.assertEqual(write[-2:], ["0x820000", str(self.build_dir / "muse-gadget.bin")])
+        self.assertEqual(write[-2:], [0x820000, str(self.build_dir / "muse-gadget.bin")])
 
     def test_install_writes_nothing_when_signing_or_verification_fails(self) -> None:
         for step in ("sign_data", "verify_signature"):
@@ -344,7 +386,7 @@ exec "{real}" "$@"
                 result = self.run_script("install", PORT)
                 if fits:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(self.writes()[0][-2:], ["0x820000", str(image)])
+                    self.assertEqual(self.writes()[0][-2:], [0x820000, str(image)])
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("ota_1", result.stderr)
@@ -405,7 +447,7 @@ exec "{real}" "$@"
                     result = self.run_script(command, PORT)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(len(self.writes()), 1)
-                    self.assertEqual(self.read_regions()[0][:2], ["0x00C000", "0x1000"])
+                    self.assertEqual(self.read_regions()[0], [0xC000, 0x1000])
 
     def test_boot_muse_needs_muse_installed(self) -> None:
         result = self.run_script("boot-muse", PORT)   # a stock unit
@@ -439,9 +481,8 @@ exec "{real}" "$@"
         self.assertIn("Run '", result.stderr)
         self.assertIn("backup' first; nothing written", result.stderr)
         # The selector and ota_1's header, each read whole, and the chip's MAC.
-        self.assertEqual([r[:2] for r in self.read_regions()],
-                         [["0x00C000", "0x1000"], ["0x013000", "0x2000"], ["0x820000", "0x120"]])
-        self.assertEqual(len([c for c in self.calls("esptool") if "read_mac" in c]), 1)
+        self.assertEqual(self.read_regions(), [[0xC000, 0x1000], [0x13000, 0x2000], [0x820000, 0x120]])
+        self.assertEqual(len([c for c in self.calls("esptool") if c[0] == "read_mac"]), 1)
 
     def test_install_over_stock_firmware_with_a_backup_of_it(self) -> None:
         self.stock_unit_running_ota_1()
@@ -452,9 +493,9 @@ exec "{real}" "$@"
         result = self.run_script("install", PORT)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"checked against the unit: {saved}", result.stdout)
-        verify = [c[c.index("verify_flash") + 1:] for c in self.calls("esptool") if "verify_flash" in c]
-        self.assertEqual(verify, [["0x820000", str(saved / "ota_1.bin")]])
+        self.assertEqual([c[1:] for c in self.calls("esptool") if c[0] == "flash_md5sum"], [[0x820000, 0x400000]])
         self.assertEqual(len(self.writes()), 1)
+        self.assertEqual(len(self.connects()), 1)   # checked and written over one connection
 
     def test_a_backup_that_isnt_the_unit_now_is_not_used(self) -> None:
         def no_ota_1(saved: Path) -> None:   # a backup from before backups held ota_1
@@ -501,7 +542,7 @@ exec "{real}" "$@"
         self.flash(0x013000, otadata((1, 2), (2, 2)))   # seq 2: ota_1, Muse
         result = self.run_script("install", PORT)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any("verify_flash" in c for c in self.calls("esptool")))
+        self.assertFalse(any(c[0] in ("flash_md5sum", "read_mac") for c in self.calls("esptool")))
         self.assertEqual(len(self.writes()), 1)
 
     def test_install_needs_whole_reads_of_the_selector_ota_1_and_mac(self) -> None:
@@ -541,20 +582,68 @@ exec "{real}" "$@"
                 result = self.run_script("boot-weatherxm", PORT)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 [write] = self.writes()
-                self.assertEqual(write[0], "0x013000")
+                self.assertEqual(write[0], 0x013000)
                 want = b"\xff" * 0x2000 if slot == "factory" else otadata((3, 2), (2, 2))
                 self.assertEqual((self.written / "0x013000.bin").read_bytes(), want)
                 self.assertIn(f"switched to WeatherXM ({slot})", result.stdout)
-                # Made for this run alone: not in the build directory another run shares, and gone after.
-                self.assertFalse(Path(write[1]).is_relative_to(self.build_dir), write[1])
-                self.assertFalse(Path(write[1]).exists(), write[1])
+                # Made for this run alone, in memory: no file in the build directory another run shares.
+                self.assertEqual(write[1], "<8192 bytes>")
+
+    def test_each_command_checks_and_writes_the_unit_over_one_connection(self) -> None:
+        self.table.write_bytes(partition_table(DUAL_BOOT))
+        self.flash(0x420000, app_header("wg1200-firmware"))
+        for command in ("install", "boot-weatherxm", "boot-muse"):
+            with self.subTest(command=command):
+                self.log.write_text("")
+                result = self.run_script(command, PORT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ops = [c[0] for c in self.calls("esptool")]
+                self.assertEqual(ops.count("connect"), 1, ops)
+                self.assertLess(ops.index("read_flash"), ops.index("write_flash"))
+                self.assertEqual(ops[-3:], ["write_flash", "reset_chip", "close"])
+
+    def test_a_unit_that_goes_away_after_its_checks_gets_nothing_written(self) -> None:
+        # With its backup checked by table, otadata and MAC, the unit drops off before
+        # its ota_1 is verified: nothing is written, and no other device is opened.
+        self.stock_unit_running_ota_1()
+        self.assertEqual(self.run_script("backup", PORT).returncode, 0)
+        self.log.write_text("")
+        result = self.run_script("install", PORT, STUB_FAIL_MD5="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(len(self.connects()), 1)
+        self.assertIn("nothing written", result.stderr)
+
+    def test_a_write_that_fails_says_the_unit_may_be_partly_written(self) -> None:
+        self.table.write_bytes(partition_table(DUAL_BOOT))
+        result = self.run_script("boot-muse", PORT, STUB_FAIL_WRITE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed partway", result.stderr)
+        self.assertNotIn("nothing written", result.stderr)
+
+    def test_a_refused_install_leaves_the_unit_running(self) -> None:
+        self.stock_unit_running_ota_1()
+        result = self.run_script("install", PORT)   # no backup
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls("esptool")[-2:], [["reset_chip", "hard-reset"], ["close"]])
+
+    def test_only_an_esp32_s3_is_touched(self) -> None:
+        for command in ("backup", "install", "boot-weatherxm", "boot-muse"):
+            with self.subTest(command=command):
+                self.log.write_text("")
+                result = self.run_script(command, PORT, STUB_CHIP="ESP32-C3")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.read_regions(), [])
+                self.assertEqual(self.writes(), [])
+                self.assertIn("not the WG1200's ESP32-S3", result.stderr)
 
     def test_backups_default_to_a_private_directory_outside_the_checkout(self) -> None:
         home = self.tmp / "home"
         home.mkdir()
         env = {k: v for k, v in os.environ.items() if k not in ("XDG_DATA_HOME", "BACKUP_DIR", "PORT")}
         env.update(PATH=f"{self.stubs}{os.pathsep}{os.environ['PATH']}", STUB_LOG=str(self.log),
-                   STUB_TABLE=str(self.table), HOME=str(home), BUILD_DIR=str(self.build_dir))
+                   STUB_TABLE=str(self.table), HOME=str(home), BUILD_DIR=str(self.build_dir),
+                   PYTHONPATH=str(self.pythonpath), STUB_WRITTEN=str(self.written))
         result = subprocess.run(["/bin/bash", str(SCRIPT), "backup", PORT], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         backups = home / ".local/share/muse-gadgets/wg1200-backups"
@@ -565,7 +654,6 @@ exec "{real}" "$@"
             self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700, d)
         for p in saved.iterdir():
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p.name)
-        self.assertTrue(all(Path(r[2]).is_relative_to(backups) for r in self.read_regions()[1:]))
 
     def test_a_backup_directory_in_the_checkout_is_refused(self) -> None:
         link = self.tmp / "link-into-checkout"
@@ -610,7 +698,7 @@ class BoardShHandoffTest(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.root = self.tmp / "esp32"
         for rel in ("tools/muse/board.sh", "tools/muse/ports.py", "tools/wg1200_dualboot.sh",
-                    "partitions_wg1200_dualboot.csv"):
+                    "tools/wg1200_unit.py", "partitions_wg1200_dualboot.csv"):
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, self.root / rel)
         for build in ("build-muse-wxm-wg1200", "build-muse-wxm-wg1200-bench"):
@@ -619,14 +707,10 @@ class BoardShHandoffTest(unittest.TestCase):
             (self.root / build / "muse-gadget.bin").write_bytes(build.encode())
         stubs = self.tmp / "stubs"
         stubs.mkdir()
-        (stubs / "fake_esptool.py").write_text(FAKE_ESPTOOL)
-        (stubs / "python3").write_text(f"""#!/bin/sh
-if [ "$1" = "-m" ] && [ "$2" = "esptool" ]; then
-    shift 2
-    exec "{sys.executable}" "{stubs}/fake_esptool.py" "$@"
-fi
-exec "{sys.executable}" "$@"
-""")
+        pythonpath = install_fake_esptool(stubs)
+        (stubs / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        written = self.tmp / "written"
+        written.mkdir()
         (stubs / "idf.py").write_text("#!/bin/sh\nexit 0\n")
         for name in ("python3", "idf.py"):
             (stubs / name).chmod(0o755)
@@ -640,14 +724,15 @@ exec "{sys.executable}" "$@"
         ota_1.write_bytes(app_header("muse-gadget"))
         self.env.update(PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", HOME=str(self.tmp),
                         STUB_LOG=str(self.log), STUB_TABLE=str(self.table), MUSE_BENCH="1",
-                        STUB_REGIONS=json.dumps({"0x820000": str(ota_1)}))
+                        STUB_REGIONS=json.dumps({"0x820000": str(ota_1)}), PYTHONPATH=str(pythonpath),
+                        STUB_WRITTEN=str(written))
 
     def flashed_image(self, *command: str) -> str:
         result = subprocess.run(["/bin/bash", *command], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = [json.loads(line) for line in self.log.read_text().splitlines()]
-        [write] = [line for line in lines if "write_flash" in line]
-        return write[write.index("0x820000") + 1]
+        [write] = [line[2:] for line in lines if line[:2] == ["esptool", "write_flash"]]
+        return write[write.index(0x820000) + 1]
 
     def test_a_bench_flash_writes_the_bench_build(self) -> None:
         image = self.flashed_image(str(self.root / "tools/muse/board.sh"), "flash", "wg1200", PORT)

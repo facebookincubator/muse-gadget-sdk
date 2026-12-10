@@ -61,8 +61,9 @@ def credential_fields() -> set[str]:
     names: set[str] = set()
     for top in FIELD_SOURCES:
         for path in (ROOT.parent / top).rglob("*"):
+            within = path.relative_to(ROOT.parent).parts   # not the checkout's own path
             if (path.suffix not in {".c", ".h", ".cpp", ".py", ".md", ".json", ".js"} or not path.is_file()
-                    or {"third_party", "managed_components", "vendor", "tests", "build"} & set(path.parts)):
+                    or {"third_party", "managed_components", "vendor", "tests", "build"} & set(within)):
                 continue
             text = path.read_text(errors="ignore")
             for pattern in FIELD_NAMES:

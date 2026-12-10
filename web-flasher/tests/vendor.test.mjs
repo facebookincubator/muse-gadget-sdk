@@ -38,7 +38,11 @@ test("the vendored ESP Web Tools files are the ones SOURCE.json pins", async () 
   assert.equal(source.tarball, `https://registry.npmjs.org/esp-web-tools/-/esp-web-tools-${source.version}.tgz`);
   assert.match(source.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
   assert.match(source.tarball_sha256, /^[0-9a-f]{64}$/);
-  const files = (await readdir(vendor)).filter((f) => f.endsWith(".js")).sort();
+  // Nothing else is in the directory the Pages job publishes.
+  const all = (await readdir(vendor)).sort();
+  const files = all.filter((f) => f.endsWith(".js"));
+  assert.deepEqual(all.filter((f) => !f.endsWith(".js")),
+    [".gitattributes", "LICENSE", "SOURCE.json", "THIRD_PARTY_LICENSES.md"]);
   assert.deepEqual(files, Object.keys(source.files).sort());
   for (const file of files) assert.equal(sha256(await readFile(path.join(vendor, file))), source.files[file], file);
   assert.match(await readFile(path.join(vendor, "LICENSE"), "utf8"), /Apache License\s+Version 2\.0/);

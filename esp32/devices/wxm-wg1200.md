@@ -111,7 +111,8 @@ targets `bootloader` (`0x0`) and `factory` (`0x20000`). Both
 only `0x00C000`, `0x013000` and `0x820000`, and Muse's over-the-air update is
 off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable). Before the
 first write, every `wg1200_dualboot.sh` command that writes reads the unit's
-partition table at `0x00C000` and stops unless it is the stock table above
+partition table at `0x00C000`, over the same esptool connection it then writes
+with (`tools/wg1200_unit.py`), and stops unless it is the stock table above
 (without `muse_nvs`) or the dual-boot one (`boot-muse`: only the dual-boot
 one): other ESP32-S3 boards share the WG1200's USB IDs. `install` also checks
 that the table it writes is the dual-boot one, and before esptool runs, that
