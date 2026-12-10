@@ -478,7 +478,8 @@ def resolve(cwd, sources):
 
 
 URLS = ["https://example.invalid/m.whl", "git+https://example.invalid/x@main#subdirectory=linux",
-        "file:///srv/m.whl", "file:/srv/m.whl", "musegadget @ https://example.invalid/m.whl",
+        "file:///srv/m.whl", "file:/srv/m.whl", "file://localhost/srv/m.whl",
+        "musegadget @ https://example.invalid/m.whl",
         "musegadget [voice] @ file:///srv/m.whl", "musegadget[voice]@git+https://example.invalid/x"]
 
 
@@ -513,6 +514,22 @@ def test_a_local_checkout_or_wheel_reaches_uv_by_its_physical_path(tmp_path, cwd
         assert resolve(tmp_path, [f"{physical}/{wheel}"]) == [(f"{physical}/{wheel}", f"{physical}/{wheel}", wheel)]
 
 
+def test_a_directory_named_with_spaces_is_that_directory(tmp_path):
+    # As before: a directory of that very name wins over the one uv would read without them.
+    (tmp_path / " linux").mkdir()
+    (tmp_path / "linux").mkdir()
+    here = os.path.realpath(tmp_path)
+    assert resolve(tmp_path, [" linux", "linux "]) == [(" linux", f"{here}/ linux", "src"),
+                                                        ("linux ", f"{here}/linux", "src")]
+
+
+def test_a_named_git_url_gets_git(tmp_path):
+    calls = run_distutils(tmp_path, PYTHON_39, steps=(
+        "command() { if [ \"$2\" = git ]; then return 1; fi; builtin command \"$@\"; }; "
+        "SOURCE='musegadget @ git+https://example.invalid/x'; resolve_source; install_packages"))
+    assert any(call.startswith("install ") and call.endswith(" git") for call in calls), calls
+
+
 def test_other_sources_are_refused(tmp_path):
     (tmp_path / "dist").mkdir()
     (tmp_path / "dist" / "m-0.1-py3-none-any.whl").write_text("")
@@ -521,6 +538,9 @@ def test_other_sources_are_refused(tmp_path):
     refused = ["musegadget", "musegadget==0.1.0", "musegadget @ ./dist/m-0.1-py3-none-any.whl",
                "musegadget @ dist/m-0.1-py3-none-any.whl", "file:dist/m-0.1-py3-none-any.whl",
                "musegadget @ file:dist/m-0.1-py3-none-any.whl", "${HOME}/m.whl", "dist/missing.whl",
+               # uv drops the //, and would read these from /.
+               "file://dist/m-0.1-py3-none-any.whl", "file://./dist/m-0.1-py3-none-any.whl",
+               "file://%74mp/m.whl", "file://localhost", "musegadget @ file://dist/m-0.1-py3-none-any.whl",
                "../../tmp/m.whl", "x\ny", "HTTPS://example.invalid/m.whl", "foo:bar.whl", "odd name.whl"]
     script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; cd {shlex.quote(str(tmp_path))}; '
               'while IFS= read -r -d "" SOURCE; do ( resolve_source; echo "accepted: $SOURCE" ) 2>&1 || :; done')
@@ -1383,7 +1403,7 @@ def test_the_ca_directory_as_update_ca_certificates_makes_it_gets_the_commands(t
     assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
 
 
-@pytest.mark.parametrize("case", ["commented-out line", "PEM put there by hand"])
+@pytest.mark.parametrize("case", ["commented-out line", "PEM put there by hand", "PEM a rehash would index"])
 def test_a_compromised_root_the_commands_would_leave_in_the_ca_directory_gets_the_general_hint(tmp_path, case):
     # update-ca-certificates removes a link only for a line with a '!': the next run would
     # find G3 there again, so no commands are given.
@@ -1392,23 +1412,50 @@ def test_a_compromised_root_the_commands_would_leave_in_the_ca_directory_gets_th
     if case == "commented-out line":
         conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n#mozilla/emSign_ECC"))
         subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
-    else:
+    elif case == "PEM put there by hand":
         (certs / "abcdef01.0").write_text(published_roots()["emSign ECC Root CA - G3"])
+    else:   # update-ca-certificates' openssl rehash links any file of one certificate
+        (certs / "saved.pem").write_text(published_roots()["emSign ECC Root CA - G3"])
     result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
     assert result.returncode == 78 and printed_commands(result) == []
     assert "put '!' in front of its line" in result.stderr
 
 
-def test_a_compromised_root_whose_file_name_has_a_space_gets_the_general_hint(tmp_path):
-    # update-ca-certificates links it as Comodo_AAA.pem but removes Comodo AAA.pem.
+@pytest.mark.parametrize("name", ["Comodo AAA Services root.crt", "Comodo,AAA.crt", "Comodo(AAA).crt"])
+def test_a_compromised_root_whose_file_name_debian_links_by_another_gets_the_general_hint(tmp_path, name):
+    # update-ca-certificates links Comodo AAA.crt as Comodo_AAA.pem but removes Comodo AAA.pem.
     conf, store = bullseye_store(tmp_path)
     share = tmp_path / "share" / "mozilla"
-    (share / "Comodo_AAA_Services_root.crt").rename(share / "Comodo AAA Services root.crt")
-    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo_AAA_Services_root.crt",
-                                          "mozilla/Comodo AAA Services root.crt"))
+    (share / "Comodo_AAA_Services_root.crt").rename(share / name)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo_AAA_Services_root.crt", f"mozilla/{name}"))
     subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78 and printed_commands(result) == []
+
+
+def test_the_ca_directory_s_own_bundle_and_files_a_rehash_skips_do_not_count(tmp_path):
+    # /etc/ssl/certs holds ca-certificates.crt itself, which rehash skips (more than one certificate).
+    conf, store = bullseye_store(tmp_path)
+    certs = ca_directory(tmp_path, "Comodo_AAA_Services_root.crt", "emSign_ECC_Root_CA_-_G3.crt")
+    (certs / "ca-certificates.crt").symlink_to(store)
+    (certs / "two.pem").write_text(published_roots()["emSign ECC Root CA - G3"] + self_signed_ca("Other"))
+    result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
+
+
+def test_a_store_that_cannot_be_read_gets_no_commands(tmp_path):
+    # The commands are for a store that still trusts a compromised root, not one it can't read.
+    conf, store = bullseye_store(tmp_path)
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    certs.chmod(0)
+    try:
+        result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    finally:
+        certs.chmod(0o755)
+    if os.geteuid() == 0:
+        pytest.skip("root reads it anyway")
+    assert result.returncode == 78 and "can't read" in result.stderr and printed_commands(result) == []
 
 
 def test_a_bundle_that_is_a_fifo_does_not_hang_it(tmp_path):

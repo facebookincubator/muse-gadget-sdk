@@ -103,7 +103,7 @@ refuse_trust_store() {
     if dinit_running && [ -e "$DINIT_UNIT" ]; then
         as_root dinitctl stop musegadget >/dev/null 2>&1 || true
     fi
-    die_trust_store "$* $(trust_store_fix)"
+    die_trust_store "$1 $(trust_store_fix "${2:-}")"
 }
 
 usage() {
@@ -498,7 +498,7 @@ install_packages() {
             dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
         done
     fi
-    case "$SOURCE" in
+    case "${SOURCE_URL:-$SOURCE}" in
         git+*)
             if ! command -v git >/dev/null; then
                 if [ "$DISTRO_FAMILY" = gentoo ]; then missing+=(dev-vcs/git); else missing+=(git); fi
@@ -727,19 +727,30 @@ for line in data.splitlines(keepends=True):
             selected |= found
             lines.append(line[:-1])
     if found:
-        # update-ca-certificates removes its link by the name with spaces and
-        # commas, but made it with them as _ (so the link would stay).
-        if re.search(rb"[ ,]", entry):
+        # update-ca-certificates removes its link by the name with spaces,
+        # commas and parentheses, but made it with them as _ or = (so the
+        # link would stay).
+        if re.search(rb"[ ,()]", entry):
             sys.exit(1)
         removed.add(os.path.realpath(directory.encode() + b"/" + entry))
 present = names_in(bundle.encode())
 # A rebuild adds the local ones back, and those the conf keeps selected.
-for top, _, files in os.walk(local, followlinks=True):
+seen = set()
+for top, dirs, files in os.walk(local, followlinks=True):
+    if os.path.realpath(top) in seen:     # a link loop: find -L stops there too
+        dirs[:] = []
+        continue
+    seen.add(os.path.realpath(top))
     kept |= set().union(*(names_in(os.path.join(top, name)) for name in files if name.endswith(".crt")))
-# And every compromised root the check finds in OpenSSL's CA directory is
-# one of those files: a link update-ca-certificates removes (and not, say, a
-# PEM put there by hand, or a link left from a line since commented out).
+# And every compromised root the check finds in OpenSSL's CA directory,
+# now or once update-ca-certificates rehashes it (a file of one certificate
+# or CRL ending in .pem, .crt, .cer or .crl), is one of those files: a link
+# update-ca-certificates removes, not a PEM put there by hand or a link left
+# from a line since commented out. Its CA file too must be the bundle.
 paths = ssl.get_default_verify_paths()
+if paths.cafile and names_in(paths.cafile.encode()) and \
+        os.path.realpath(paths.cafile.encode()) != os.path.realpath(bundle.encode()):
+    sys.exit(1)
 listed = os.environ.get(paths.openssl_capath_env)
 for ca_dir in listed.split(os.pathsep) if listed else [paths.capath] if paths.capath else []:
     try:
@@ -747,9 +758,17 @@ for ca_dir in listed.split(os.pathsep) if listed else [paths.capath] if paths.ca
     except OSError:
         continue
     for name in names:
-        path = os.path.join(ca_dir, name)
-        if (re.fullmatch(r"[0-9a-f]{8}\.r?[0-9]+", name, re.I) and names_in(path.encode())
-                and os.path.realpath(path.encode()) not in removed):
+        path = os.path.join(ca_dir, name).encode()
+        if not re.fullmatch(r"[0-9a-f]{8}\.r?[0-9]+", name, re.I):
+            if not name.lower().endswith((".pem", ".crt", ".cer", ".crl")) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as pem:
+                    if len(re.findall(rb"^-----BEGIN ", pem.read(), re.M)) != 1:
+                        continue    # rehash skips it
+            except OSError:
+                continue
+        if names_in(path) and os.path.realpath(path) not in removed:
             sys.exit(1)
 if contained - present or kept or not (selected or deselected & present):
     sys.exit(1)
@@ -770,13 +789,15 @@ EOF
 }
 
 # How to fix the trust store on this distro, as a sentence.
+# The fix for an unsafe trust store; with "guided", for one that still has a
+# compromised root, the exact commands where they can be worked out.
 trust_store_fix() {
     local fix
     if [ "$DISTRO_FAMILY" = chimera ]; then
         echo "Update ca-certificates, or put '!' in front of its line in /etc/ca-certificates.conf and run 'doas update-ca-certificates', then run this installer again."
     elif [ "$DISTRO_FAMILY" = suse ]; then
         echo "Update ca-certificates-mozilla, or put the root in /etc/pki/trust/blocklist/ and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
-    elif [ "$DISTRO_FAMILY" = debian ] && fix="$(guided_fix)" && [ -n "$fix" ]; then
+    elif [ "$DISTRO_FAMILY" = debian ] && [ "${1:-}" = guided ] && fix="$(guided_fix)" && [ -n "$fix" ]; then
         # Without exact commands to give, the general one below stands.
         printf 'Stop trusting them on this machine with these commands (see "Root CAs" in the musegadget README), then run this installer again:\n%s\n' "$fix"
     elif [ "$DISTRO_FAMILY" = debian ]; then
@@ -893,9 +914,9 @@ EOF
     case "$status" in
         0) CA_FILE="$PREFIX/ca-bundle.crt" ;;
         3) refuse_trust_store "not installing: can't read the system trust store: $out." ;;
-        5) refuse_trust_store "not installing: the system trust store still trusts $out." ;;
+        5) refuse_trust_store "not installing: the system trust store still trusts $out." guided ;;
         4) die_trust_store "not installing: can't read the system CA bundle: $out. $(trust_store_fix)" ;;
-        6) die_trust_store "not installing: the system CA bundle still trusts $out. $(trust_store_fix)" ;;
+        6) die_trust_store "not installing: the system CA bundle still trusts $out. $(trust_store_fix guided)" ;;
         *) die "couldn't check the system trust store${out:+: $out}." ;;
     esac
 }
@@ -1071,7 +1092,6 @@ data_dir() {
     "$1/bin/python" -I -c 'import musegadget, os; print(os.path.join(os.path.dirname(musegadget.__file__), "data"))'
 }
 
-# uv runs in / (run_uv), so a local source is given to it by its absolute path.
 # uv reads --from through its requirement grammar, which trims spaces,
 # expands ${VARIABLES} and normalizes paths, and root's uv runs in / with its
 # own HOME (run_uv). So uv is given only what it can't misread: a URL as it
@@ -1079,22 +1099,27 @@ data_dir() {
 # file, a link under UV_TMP with a safe name, to its physical path
 # (LOCAL_SOURCE, LOCAL_NAME; see install_musegadget). Anything else is
 # refused rather than guessed at.
-LOCAL_SOURCE="" LOCAL_NAME=""
+LOCAL_SOURCE="" LOCAL_NAME="" SOURCE_URL=""
 resolve_source() {
     local text cwd
-    LOCAL_SOURCE="" LOCAL_NAME=""
+    LOCAL_SOURCE="" LOCAL_NAME="" SOURCE_URL=""
     case "$SOURCE" in
         *[[:cntrl:]]* | *"\${"*) refuse_source ;;    # uv would expand a ${VARIABLE}
     esac
     # uv trims leading and trailing spaces before it reads one.
     text="${SOURCE#"${SOURCE%%[! ]*}"}"
     text="${text%"${text##*[! ]}"}"
-    if is_url "$text"; then return; fi
-    if [[ "$text" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\ *(\[[^]]*\])?\ *@\ *(.*)$ ]] &&
-        is_url "${BASH_REMATCH[3]}"; then
-        return
+    if is_url "$text"; then SOURCE_URL="$text"; return; fi
+    if [[ "$text" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\ *(\[[^]]*\])?\ *@\ *(.*)$ ]]; then
+        SOURCE_URL="${BASH_REMATCH[3]}"
+        if is_url "$SOURCE_URL"; then return; fi
+        SOURCE_URL=""
     fi
-    if as_root test -d "$text" </dev/null; then
+    # A directory of that very name, spaces and all, as before; otherwise
+    # what uv would read, without them.
+    if as_root test -d "$SOURCE" </dev/null; then
+        text="$SOURCE" LOCAL_NAME=src
+    elif as_root test -d "$text" </dev/null; then
         LOCAL_NAME=src
     elif as_root test -f "$text" </dev/null; then
         LOCAL_NAME="${text##*/}"
@@ -1118,11 +1143,18 @@ refuse_source() {
 }
 
 # Whether uv reads $1 as a URL: a scheme it knows, then a colon. A file: URL
-# must be absolute, as a relative one would be read from /.
+# must be absolute as uv reads it, as a relative one would be read from /:
+# uv drops a // and a //localhost before a /, and any other //.
 is_url() {
     [[ "$1" =~ ^([A-Za-z][A-Za-z0-9+.-]*): ]] || return 1
     case "${BASH_REMATCH[1]}" in
-        file) [ "${1:5:1}" = / ] || refuse_source ;;
+        file)
+            case "$1" in
+                file:///* | file://localhost/*) ;;
+                file://*) refuse_source ;;
+                file:/*) ;;
+                *) refuse_source ;;
+            esac ;;
         git+* | http | https | bzr+http | bzr+https | bzr+ssh | bzr+sftp | bzr+ftp | bzr+lp | bzr+file | \
             hg+file | hg+http | hg+https | hg+ssh | hg+static-http | svn+ssh | svn+http | svn+https | \
             svn+svn | svn+file) ;;
@@ -1143,7 +1175,7 @@ install_musegadget() {
     trap remove_uv_tmp EXIT
     run_uv venv --quiet --relocatable --allow-existing --python "$SYSTEM_PYTHON" \
         --system-site-packages "$new"
-    say "Installing musegadget from $SOURCE"
+    say "Installing musegadget from ${LOCAL_SOURCE:-$SOURCE}"
     if [ -n "$LOCAL_SOURCE" ]; then
         # The kernel, not uv, reads the caller's path: uv gets the link.
         as_root mkdir -m 0700 "$UV_TMP/source" </dev/null
@@ -1177,7 +1209,7 @@ check_trust_store() {
         warn_retired_roots "${out#$'\n'}"
         return
     fi
-    refuse_trust_store "musegadget won't connect: $problem."
+    refuse_trust_store "musegadget won't connect: $problem." guided
 }
 
 warn_retired_roots() {  # $1 = tls.trust_store_warning(), or empty
