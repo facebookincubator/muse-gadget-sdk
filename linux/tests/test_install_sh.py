@@ -475,7 +475,21 @@ def test_a_local_source_is_given_to_uv_by_its_absolute_path(tmp_path):
     script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; export CDPATH=.; '
               f'for SOURCE in linux musegadget.whl {" ".join(urls)}; do resolve_source; echo "$SOURCE"; done')
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
-    assert out == [str(tmp_path / "linux"), str(tmp_path / "musegadget.whl"), *urls]
+    here = os.path.realpath(tmp_path)  # the physical directory, as on macOS's /private/var
+    assert out == [f"{here}/linux", f"{here}/musegadget.whl", *urls]
+
+
+def test_a_relative_source_is_read_from_the_callers_directory_even_where_missing(tmp_path):
+    # uv runs in /: a missing ../../tmp/x.whl must not become /tmp/x.whl, nor a
+    # path this account can't see (root may) stay relative to /.
+    cwd = tmp_path / "work" / "dir"
+    cwd.mkdir(parents=True)
+    (cwd / "dangling").symlink_to(tmp_path / "nowhere")
+    sources = ["../../missing/m.whl", "dangling", "./local://name.whl", "releases/current"]
+    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(cwd))}; '
+              f'for SOURCE in {" ".join(shlex.quote(s) for s in sources)}; do resolve_source; echo "$SOURCE"; done')
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
+    assert out == [f"{os.path.realpath(cwd)}/{source}" for source in sources]
 
 
 def test_a_local_source_whose_directory_ends_in_a_newline_stays_that_file(tmp_path):
@@ -528,7 +542,9 @@ def test_end_of_input_at_a_prompt_is_not_a_yes(tmp_path):
     except OSError:     # the child closed the terminal
         pass
     os.waitpid(pid, 0)
-    assert output.split(b"[Y/n]", 1)[1].split()[-1] == b"NO"
+    # macOS's terminal echoes the Ctrl-D as ^D and two backspaces, right before the answer.
+    answer = output.split(b"[Y/n]", 1)[1]
+    assert answer.rstrip().endswith(b"NO") and b"YES" not in answer
 
 
 @needs_namespace
@@ -1101,12 +1117,17 @@ def bullseye_store(tmp_path, g3=None):
     return conf, store
 
 
-def distrust_then_check(tmp_path, conf, store, *, answer=True):
-    """distrust_compromised_roots, answering ``answer``, then the check before downloads."""
+def distrust_then_check(tmp_path, conf, store, *, answer=True, distrust_python=None):
+    """distrust_compromised_roots, answering ``answer``, then the check before downloads.
+
+    ``distrust_python`` is the system Python the first step alone gets."""
+    python = f"SYSTEM_PYTHON={shlex.quote(str(distrust_python))}" if distrust_python else ":"
     prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
                f"UPDATE_CA_CERTIFICATES={shlex.quote(str(tmp_path / 'bin' / 'update-ca-certificates'))}; "
-               f"ask() {{ {'true' if answer else 'false'}; }}; chown() {{ :; }}; distrust_compromised_roots; ")
+               f"ask() {{ {'true' if answer else 'false'}; }}; chown() {{ :; }}; "
+               f'checked_python="$SYSTEM_PYTHON"; {python}; distrust_compromised_roots; '
+               f'SYSTEM_PYTHON="$checked_python"; ')
     return check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=prelude)
 
 
@@ -1235,10 +1256,29 @@ def test_a_conf_with_an_acl_or_other_attributes_is_left_alone(tmp_path):
     conf, store = bullseye_store(tmp_path)
     try:
         os.setxattr(conf, "user.musegadget-test", b"1")
-    except OSError:
-        pytest.skip("no extended attributes on this file system")
+    except (AttributeError, OSError):  # no os.setxattr off Linux
+        pytest.skip("no extended attributes here")
     result = distrust_then_check(tmp_path, conf, store)
     assert result.returncode == 78
+    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
+
+
+def test_a_conf_whose_attributes_cannot_be_read_is_left_alone(tmp_path):
+    # If they can't be listed, they can't be kept: here listing them fails with E2BIG.
+    conf, store = bullseye_store(tmp_path)
+    python = tmp_path / "python-without-xattrs"
+    python.write_text(
+        "#!/bin/sh\n"  # only a program on stdin (python -I - ARGS...) gets the failing listxattr
+        f'[ "$2" = - ] || exec {shlex.quote(sys.executable)} "$@"\n'
+        f'shift 2; exec {shlex.quote(sys.executable)} -I -c "import errno, os, sys\n'
+        "def fail(*args, **kwargs): raise OSError(errno.E2BIG, 'too big')\n"
+        "os.listxattr = fail\n"
+        "sys.argv[0] = '-'\n"
+        "exec(compile(sys.stdin.read(), '<stdin>', 'exec'))\" \"$@\"\n")
+    python.chmod(0o755)
+    result = distrust_then_check(tmp_path, conf, store, distrust_python=python)
+    assert result.returncode == 78, result.stdout + result.stderr
+    assert "couldn't check" not in result.stdout + result.stderr  # it ran, and declined
     assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
 
 

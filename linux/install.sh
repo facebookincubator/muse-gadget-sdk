@@ -655,7 +655,7 @@ print("%o %d:%d" % (st.st_mode & 0o7777, st.st_uid, st.st_gid))' "$CA_CERTIFICAT
 compromised_conf_lines() {
     as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
-import base64, hashlib, os, re, sys, warnings
+import base64, errno, hashlib, os, re, sys, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -721,8 +721,11 @@ with open(conf, "rb") as source:
     data = source.read()
 try:
     attributes = os.listxattr(conf)
-except OSError:
+except AttributeError:  # this Python has no extended attributes (not Linux)
     attributes = []
+except OSError as error:
+    # None on this file system; if they can't be read, they can't be kept.
+    attributes = [] if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP) else [None]
 if attributes or re.search(rb"[\r\\\x0b\x0c]", data):
     # An ACL or other attributes the new file would lose, or bytes that
     # update-ca-certificates reads differently (its read loop keeps a CR and
@@ -1054,13 +1057,14 @@ data_dir() {
 # uv runs in / (run_uv), so a local source is given to it by its absolute path.
 resolve_source() {
     local cwd
-    case "$SOURCE" in *://*|/*) return ;; esac    # a URL (even where a path of that name exists), or absolute
-    if [ -d "$SOURCE" ] || [ -f "$SOURCE" ]; then
-        # The x keeps a directory name that ends in a newline whole:
-        # command substitution drops trailing newlines.
-        cwd="$(pwd -P && echo x)" || die "couldn't resolve the current directory."
-        SOURCE="${cwd%$'\n'x}/$SOURCE"
-    fi
+    # A URL (even where a path of that name exists), or already absolute.
+    if [[ "$SOURCE" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || [ "${SOURCE:0:1}" = / ]; then return; fi
+    # Anything else is a local path from here, whether or not this account
+    # can see it (root may, and a missing one must stay missing). The x keeps
+    # a directory name that ends in a newline whole: command substitution
+    # drops trailing newlines.
+    cwd="$(pwd -P && echo x)" || die "couldn't resolve the current directory."
+    SOURCE="${cwd%$'\n'x}/$SOURCE"
 }
 
 install_musegadget() {
