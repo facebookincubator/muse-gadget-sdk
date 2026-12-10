@@ -1242,7 +1242,8 @@ the design, the Wi-Fi protocol and the numbers.
   maps of unchanged macroblocks. A decoder out of memory ends the stream; a
   copy or map that doesn't fit waits (the next keyframe makes it, or damage
   asks for one); the check's own reading of a set stays within the reserve
-  too. VP8's frame buffers are libvpx's: no reserve.
+  too. VP8's frame buffers are libvpx's: no reserve, and its decoder's own
+  block (an avatar's too) comes from malloc() when PSRAM can't give it.
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to

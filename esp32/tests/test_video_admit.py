@@ -889,10 +889,58 @@ class SramFloor(unittest.TestCase):
     the floor checks take allocates nothing: ESP-IDF creates a statically initialised pthread mutex from the heap
     at its first lock (modelled below), which with main SRAM 64 B past its floor took it under."""
 
-    def test_the_dma_reserve_isnt_main_srams_room(self):
+    def build(self, tmp, harness, vp8=False):
+        """harness.c with muse_vdec.c built as on an ESP32-S3 with PSRAM, over test_lv_mem_floor's three heaps
+        (g_low: each one's least free); with vp8, libvpx's decoder too (its memory its own, from malloc())."""
         from test_lv_mem_floor import HEAP
         heap = HEAP.replace("extern size_t g_free[3];", "extern size_t g_free[3], g_low[3];").replace(
             "g_free[h] -= n;", "g_free[h] -= n;\n            if (g_free[h] < g_low[h]) g_low[h] = g_free[h];")
+        (tmp / "esp_heap_caps.h").write_text(heap)
+        (tmp / "sdkconfig.h").write_text("#define CONFIG_SPIRAM 1\n#define CONFIG_IDF_TARGET_ESP32S3 1\n"
+                                         "#define CONFIG_MUSE_VIDEO_VP8 %d\n" % int(vp8))
+        if not vp8:
+            # ESP-IDF's pthread mutex (components/pthread): one statically initialised is created at its first
+            # lock, from malloc()'s heaps. FreeRTOS's static mutex takes nothing.
+            (tmp / "pthread.h").write_text("#pragma once\n#include_next <pthread.h>\n#include \"esp_heap_caps.h\"\n"
+                                           "static void *esp_mutex_made;\n"
+                                           "static inline int esp_mutex_lock(pthread_mutex_t *m)\n"
+                                           "{\n"
+                                           "    if (!esp_mutex_made && !(esp_mutex_made = heap_caps_malloc(96, MALLOC_CAP_DEFAULT)))\n"
+                                           "        return 12;\n"
+                                           "    return pthread_mutex_lock(m);\n"
+                                           "}\n"
+                                           "#define pthread_mutex_lock(m) esp_mutex_lock(m)\n")
+        (tmp / "freertos").mkdir()
+        (tmp / "freertos/FreeRTOS.h").write_text("#pragma once\ntypedef int StaticSemaphore_t, portMUX_TYPE;\n"
+                                                 "typedef StaticSemaphore_t *SemaphoreHandle_t;\n"
+                                                 "#define portMUX_INITIALIZER_UNLOCKED 0\n"
+                                                 "#define portENTER_CRITICAL(m) ((void)(m))\n"
+                                                 "#define portEXIT_CRITICAL(m) ((void)(m))\n"
+                                                 "#define portMAX_DELAY 0\n")
+        (tmp / "freertos/semphr.h").write_text("#pragma once\n"
+                                               "#define xSemaphoreCreateMutexStatic(b) (b)\n"
+                                               "#define xSemaphoreTake(s, t) ((void)(s), 1)\n"
+                                               "#define xSemaphoreGive(s) ((void)(s), 1)\n")
+        # No cache line to round to (S3).
+        (tmp / "esp_cache.h").write_text("#pragma once\n#include <stddef.h>\n"
+                                         "static inline size_t esp_cache_get_line_size_by_addr(const void *p)\n"
+                                         "{ (void)p; return 0; }\n")
+        (tmp / "harness.c").write_text(harness)
+        exe = tmp / "esp"
+        vpx = ROOT.parent / "xplat/libvpx_vp8/src"
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        r = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", "-pthread", "-DESP_PLATFORM=1",
+                            "-DTINYH264_CUSTOM_ALLOC=1", "-I", str(tmp), "-I", str(MUSE), "-I",
+                            str(ROOT / "components/muse_vstream/include"), "-I", str(TINY),
+                            *(["-I", str(vpx)] if vp8 else []), str(tmp / "harness.c"),
+                            str(MUSE / "muse_vdec.c"), str(MUSE / "muse_vdec_same.c"),
+                            *sorted(map(str, TINY.glob("*.c"))),
+                            *(sorted(map(str, vpx.rglob("*.c"))) if vp8 else []), "-lm", "-o", str(exe)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-8000:])
+        return exe
+
+    def test_the_dma_reserve_isnt_main_srams_room(self):
         harness = r"""
 #include <stdio.h>
 #include "esp_heap_caps.h"
@@ -913,45 +961,7 @@ int main(int argc, char **argv)
 }
 """.replace("SET", ",".join(str(b) for b in VideoAdmit.poc1_sps(1)))
         with tempfile.TemporaryDirectory(prefix="video-admit-sram-") as tmp:
-            tmp = Path(tmp)
-            (tmp / "esp_heap_caps.h").write_text(heap)
-            (tmp / "sdkconfig.h").write_text("#define CONFIG_SPIRAM 1\n#define CONFIG_IDF_TARGET_ESP32S3 1\n"
-                                             "#define CONFIG_MUSE_VIDEO_VP8 0\n")
-            # ESP-IDF's pthread mutex (components/pthread): one statically initialised is created at its first
-            # lock, from malloc()'s heaps. FreeRTOS's static mutex takes nothing. No cache line to round to (S3).
-            (tmp / "pthread.h").write_text("#pragma once\n#include_next <pthread.h>\n#include \"esp_heap_caps.h\"\n"
-                                           "static void *esp_mutex_made;\n"
-                                           "static inline int esp_mutex_lock(pthread_mutex_t *m)\n"
-                                           "{\n"
-                                           "    if (!esp_mutex_made && !(esp_mutex_made = heap_caps_malloc(96, MALLOC_CAP_DEFAULT)))\n"
-                                           "        return 12;\n"
-                                           "    return pthread_mutex_lock(m);\n"
-                                           "}\n"
-                                           "#define pthread_mutex_lock(m) esp_mutex_lock(m)\n")
-            (tmp / "freertos").mkdir()
-            (tmp / "freertos/FreeRTOS.h").write_text("#pragma once\ntypedef int StaticSemaphore_t, portMUX_TYPE;\n"
-                                                     "typedef StaticSemaphore_t *SemaphoreHandle_t;\n"
-                                                     "#define portMUX_INITIALIZER_UNLOCKED 0\n"
-                                                     "#define portENTER_CRITICAL(m) ((void)(m))\n"
-                                                     "#define portEXIT_CRITICAL(m) ((void)(m))\n"
-                                                     "#define portMAX_DELAY 0\n")
-            (tmp / "freertos/semphr.h").write_text("#pragma once\n"
-                                                   "#define xSemaphoreCreateMutexStatic(b) (b)\n"
-                                                   "#define xSemaphoreTake(s, t) ((void)(s), 1)\n"
-                                                   "#define xSemaphoreGive(s) ((void)(s), 1)\n")
-            (tmp / "esp_cache.h").write_text("#pragma once\n#include <stddef.h>\n"
-                                             "static inline size_t esp_cache_get_line_size_by_addr(const void *p)\n"
-                                             "{ (void)p; return 0; }\n")
-            (tmp / "harness.c").write_text(harness)
-            exe = tmp / "sram"
-            cc = shlex.split(os.environ.get("CC", "cc"))
-            r = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", "-pthread", "-DESP_PLATFORM=1",
-                                "-DTINYH264_CUSTOM_ALLOC=1", "-I", str(tmp), "-I", str(MUSE), "-I",
-                                str(ROOT / "components/muse_vstream/include"), "-I", str(TINY), str(tmp / "harness.c"),
-                                str(MUSE / "muse_vdec.c"), str(MUSE / "muse_vdec_same.c"),
-                                *sorted(map(str, TINY.glob("*.c"))), "-lm", "-o", str(exe)],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-8000:])
+            exe = self.build(Path(tmp), harness)
             floor = 32 * 1024   # MUSE_VDEC_HOT_FLOOR
             for past, read in ((64, False), (512, False), (4096, True)):
                 with self.subTest(past=past):
@@ -961,6 +971,41 @@ int main(int argc, char **argv)
                     self.assertEqual(got == 1, read)   # MUSE_VDEC_SPS_READ
                     self.assertGreaterEqual(low, floor, "main SRAM under its floor")
 
+    def test_a_vp8_decoder_without_psram_for_its_own_block_opens(self):
+        # No PSRAM for a VP8 decoder's own block and 24 KiB of main SRAM, under the hot floor: its block comes
+        # from malloc(), as it did before the floor (held to the floor as a stream's H.264 decoder is, it didn't
+        # open and the stream stopped), and its keyframe decodes once PSRAM has room for libvpx's pictures.
+        key = (ROOT / "tests/vectors/vp8/p0_keyframes.ivf").read_bytes()
+        key = key[32 + 12:32 + 12 + int.from_bytes(key[32:36], "little")]   # the IVF's first frame, a keyframe
+        harness = r"""
+#include <stdio.h>
+#include "esp_heap_caps.h"
+#include "muse_vdec.h"
+#include "muse_vstream.h"
+size_t g_free[3], g_low[3];
+int main(int argc, char **argv)
+{
+    static uint8_t buf[1 << 16];
+    FILE *f = fopen(argv[1], "rb");
+    uint32_t len = (uint32_t)fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    g_free[H_PSRAM] = 0;            /* no PSRAM */
+    g_free[H_MAIN] = 24 * 1024;     /* 24 KiB of main SRAM */
+    g_free[H_RESERVE] = 4096;
+    muse_vdec_t *d = muse_vdec_open_reserve(MUSE_VIDEO_CODEC_VP8, 240, 240, 512 * 1024);
+    g_free[H_PSRAM] = 8 << 20;      /* then PSRAM for its pictures (libvpx takes them at the first frame) */
+    muse_pic_t pic;
+    int rc = d ? (int)muse_vdec_decode(d, buf, len, &pic) : 9;
+    printf("%d %d\n", d != NULL, rc);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="video-admit-vp8-sram-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "key.ivf").write_bytes(key)
+            exe = self.build(tmp, harness, vp8=True)
+            r = subprocess.run([str(exe), str(tmp / "key.ivf")], capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stdout.split()), (0, ["1", "1"]), r.stderr)
 
 if __name__ == "__main__":
     unittest.main()

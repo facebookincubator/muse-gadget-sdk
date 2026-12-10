@@ -60,6 +60,7 @@ struct muse_vdec {
     vpx_codec_ctx_t vp8;
     bool vp8_open;
 #endif
+    bool malloced;        /* its own block from malloc() (vdec_new) */
 };
 
 /* ---- tinyh264's memory (TINYH264_CUSTOM_ALLOC, h264bsd_util.h) ---------- */
@@ -341,15 +342,27 @@ static void vp8_progress(void *ctx, const unsigned char *y, const unsigned char 
 
 /* The decoder itself: in PSRAM where there is some, like its own memory, and
  * within its reserve (tinyh264_alloc). */
-static muse_vdec_t *vdec_new(void)
+/* The decoder's own block, in PSRAM where there is some, like its memory. A
+ * stream's H.264 decoder's within its reserve (tinyh264_alloc: main SRAM only
+ * above its floor); one without a reserve (VP8's, an avatar's) from malloc()
+ * when PSRAM can't give it, as before: nothing to keep, and libvpx's own
+ * memory comes from there too. */
+static muse_vdec_t *vdec_new(size_t reserve)
 {
 #if MUSE_VDEC_ALLOCATES
-    muse_vdec_t *d = tinyh264_alloc(sizeof(*d));
+    muse_vdec_t *d = reserve ? tinyh264_alloc(sizeof(*d)) : HEAP_BIG(sizeof(*d));
+    bool malloced = false;
+    if (!d && !reserve) {
+        d = malloc(sizeof(*d));
+        malloced = true;
+    }
     if (d) {
         memset(d, 0, sizeof(*d));
+        d->malloced = malloced;
     }
     return d;
 #else
+    (void)reserve;
     return calloc(1, sizeof(struct muse_vdec));
 #endif
 }
@@ -357,7 +370,11 @@ static muse_vdec_t *vdec_new(void)
 static void vdec_delete(muse_vdec_t *d)
 {
 #if MUSE_VDEC_ALLOCATES
-    tinyh264_free(d);
+    if (d->malloced) {
+        free(d);
+    } else {
+        tinyh264_free(d);
+    }
 #else
     free(d);
 #endif
@@ -386,7 +403,7 @@ static void map_delete(uint8_t *map)
 
 static muse_vdec_t *vdec_open(uint8_t codec, int max_w, int max_h, size_t reserve)
 {
-    muse_vdec_t *d = vdec_new();
+    muse_vdec_t *d = vdec_new(reserve);
     if (!d) {
         return NULL;
     }
