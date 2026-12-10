@@ -28,6 +28,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# The BLE core the firmware builds from xplat/.
+CORE_SOURCES = [*(ROOT.parent / "xplat/mg_ble_core").glob("src/*.c"), *(ROOT.parent / "xplat/mg_ble_core").glob("smp/*.c"),
+                *(ROOT.parent / "xplat/muse_vstream").glob("src/*.c")]
 
 
 class TokenLogsTest(unittest.TestCase):
@@ -36,10 +39,10 @@ class TokenLogsTest(unittest.TestCase):
         # token_fp_text() (length and SHA-256 prefix) or lengths.
         secret = re.compile(r"\b(s_sdk_token|sdk_token|identity_sdk_token\(\)|token|access_token|refresh_token|"
                             r"access|refresh|raw|tok|paired_sdk_hint|hex|key)\b")
-        log = re.compile(r"(ESP_LOG[EWIDV]|printf)\s*\((.*)\);")
+        log = re.compile(r"(ESP_LOG[EWIDV]|MG_LOG[EWI]|printf)\s*\((.*)\);")
         bad = []
         for path in list((ROOT / "main").glob("*.c")) + list((ROOT / "main").glob("*.cpp")) + \
-                list((ROOT / "components").glob("muse*/**/*.c")):
+                list((ROOT / "components").glob("muse*/**/*.c")) + CORE_SOURCES:
             text = path.read_text(errors="replace")
             for m in log.finditer(text):
                 call = m.group(2)
@@ -48,10 +51,10 @@ class TokenLogsTest(unittest.TestCase):
                     continue
                 args = call[fmt.end():]
                 if re.search(r"%\.\d+s|%\.\*s", fmt.group(1)) and secret.search(args):
-                    bad.append(f"{path.relative_to(ROOT)}: {m.group(0)[:120]}")
+                    bad.append(f"{os.path.relpath(path, ROOT)}: {m.group(0)[:120]}")
                 elif re.search(r"\b(s_sdk_token|identity_sdk_token\(\)|paired_sdk_hint)\b", args) \
                         and "token_fp_text" not in args:
-                    bad.append(f"{path.relative_to(ROOT)}: {m.group(0)[:120]}")
+                    bad.append(f"{os.path.relpath(path, ROOT)}: {m.group(0)[:120]}")
         self.assertEqual(bad, [])
 
 
@@ -65,7 +68,7 @@ class TokenLogsTest(unittest.TestCase):
         dump = re.compile(r"\b(ESP_LOG_BUFFER_\w+|esp_log_buffer_\w+|ESP_LOG_LEVEL_LOCAL|hexdump|LOG_HEXDUMP_\w+)\s*\(")
         bad = []
         sources = list((ROOT / "main").glob("*.c")) + list((ROOT / "main").glob("*.cpp")) + \
-            list((ROOT / "components").glob("muse*/**/*.c")) + list((ROOT.parent / "zephyr" / "src").glob("*.c"))
+            list((ROOT / "components").glob("muse*/**/*.c")) + CORE_SOURCES + list((ROOT.parent / "zephyr" / "src").glob("*.c"))
         for path in sources:
             for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
                 if dump.search(line):
