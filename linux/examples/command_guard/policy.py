@@ -664,6 +664,10 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
             return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "
                                          "confirmation required")
         return RuleDecision(ALLOW, "file read on a non-sensitive path")
+    # A system path by its own spelling stays one, wherever a link in it
+    # leads (main's rule), as does an entry a link leads into one.
+    if policy.is_system_write(path):
+        return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
     entry, state = _entry(path)
     if state == UNKNOWN:
         return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "

@@ -529,6 +529,19 @@ def test_a_write_to_a_protected_directory_path_is_blocked(lpol, home, path):
     assert layer1(lpol, "file.write", params) == "block", path
 
 
+def test_a_write_by_a_system_path_that_links_into_the_home_is_blocked(home, tmp_path):
+    # /etc/gadget-settings is a link to a directory in the home: a write
+    # by its system spelling is blocked, as on main.
+    system = tmp_path / "etc"
+    system.mkdir()
+    (home / "settings").mkdir()
+    (system / "gadget-settings").symlink_to(home / "settings")
+    pol = policy_module.Policy.from_dict({"system_write_paths": [str(system)]}, home=str(home))
+    params = {"path": f"{system}/gadget-settings/display.json", "data_b64": "eA=="}
+    assert layer1(pol, "file.write", params) == "block"
+    assert layer1(pol, "file.write", {"path": f"{home}/settings/display.json", "data_b64": "eA=="}) == "allow"
+
+
 def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appear(tmp_path):
     from musegadget.executor import Account
 
