@@ -139,8 +139,10 @@ void h264bsdAbandonPicture(storage_t *pStorage);
 /* OPT: after an IDR picture decoded, keep the active parameter sets and lock
  * the stream's size and profile (sequence parameter sets for another are
  * refused from then on); after an error, put the kept ones back, in case
- * damaged bytes replaced them. HANTRO_OK, or MEMORY_ALLOCATION_ERROR (nothing
- * changed). */
+ * damaged bytes replaced them. HANTRO_OK, or MEMORY_ALLOCATION_ERROR: the
+ * size and profile still lock and the picture's set is still the one guarded
+ * (h264bsdAllowParamSetChange), and an earlier keyframe's copies are dropped
+ * (nothing to put back until a keyframe's copies are made). */
 u32 h264bsdKeepParamSets(storage_t *pStorage);
 u32 h264bsdRestoreParamSets(storage_t *pStorage);
 /* OPT: once parameter sets are kept, one that differs from the kept one with

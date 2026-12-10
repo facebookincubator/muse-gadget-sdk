@@ -755,8 +755,9 @@ static muse_vdec_result_t h264_decode(muse_vdec_t *d, const uint8_t *buf, uint32
         if (idr) {
             /* The stream's own parameter sets and format, from a keyframe
              * that made a picture: kept, to put back after damage. Without
-             * memory for the copies the format still locks (the next
-             * keyframe tries the copies again). */
+             * memory for the copies the format still locks and this
+             * keyframe's picture set is still the guarded one; an earlier
+             * keyframe's copies go (the next keyframe tries again). */
             h264bsdKeepParamSets(d->h264);
         }
         return MUSE_VDEC_PICTURE;

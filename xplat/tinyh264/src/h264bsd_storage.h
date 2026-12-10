@@ -158,6 +158,10 @@ typedef struct storage
     u32 ppsChangeAllowed;
     seqParamSet_t *goodSps;
     picParamSet_t *goodPps;
+    /* OPT: the id of the picture parameter set that last IDR picture decoded
+     * with, which the guard above holds whether or not its copy (goodPps)
+     * could be made: without one, against the set stored with that id */
+    u32 keptPpsId;
 #if H264BSD_LOWMEM
     /* OPT: low-memory mode (h264bsdSetLowMem, h264bsd_lowmem.c) */
     u32 lmFlags;            /* H264BSD_LOWMEM_* */

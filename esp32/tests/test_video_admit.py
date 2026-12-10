@@ -29,7 +29,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_video_untrusted import Bits, band, idr, nal, non_idr, pps, sps  # noqa: E402
+from test_video_untrusted import Bits, band, idr, nal, non_idr, pcm, pps, sps  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -704,6 +704,65 @@ class VideoAdmit(unittest.TestCase):
         verdicts, low = self.near_the_reserve(plain, with_vui, again, above=vui * 3 // 2)
         self.assertEqual((self.outcomes(verdicts), verdicts[-1][3]), (["ok", "ok", "ok"], 1))
         self.assertGreaterEqual(low, RESERVE)
+
+    @staticmethod
+    def se(b, v):
+        b.ue(2 * v - 1 if v > 0 else -2 * v)
+
+    @classmethod
+    def pps_qp(cls, pps_id, init_qp):
+        """pps(pps_id=pps_id) with pic_init_qp init_qp."""
+        b = Bits()
+        b.ue(pps_id)
+        b.ue(0)       # seq_parameter_set_id
+        b.u(1, 0)
+        b.u(1, 0)
+        b.ue(0)       # num_slice_groups_minus1
+        b.ue(0)
+        b.ue(0)
+        b.u(1, 0)
+        b.u(2, 0)
+        cls.se(b, init_qp - 26)   # pic_init_qp_minus26
+        b.ue(0)
+        b.ue(0)
+        b.u(1, 1)
+        b.u(1, 0)
+        b.u(1, 0)
+        return nal(0x68, b)
+
+    @classmethod
+    def non_idr_qp(cls, mbs, pps_id, frame_num, qp_delta):
+        """non_idr(mbs, pps_id, frame_num) with slice_qp_delta qp_delta: its QP, the set's initial one plus that, must
+        be 0 to 51."""
+        b = Bits()
+        b.ue(0)
+        b.ue(7)
+        b.ue(pps_id)
+        b.u(4, frame_num)
+        b.u(1, 0)
+        cls.se(b, qp_delta)
+        b.ue(1)
+        pcm(b, mbs)
+        return nal(0x61, b)
+
+    def test_a_keyframe_whose_sets_cant_be_kept_guards_its_own(self):
+        # Two picture sets of one sequence set (initial QP 24 and 26). A keyframe on the first keeps copies of
+        # its sets; the next, on the second, plays with no room left for its own. The first one's copy still
+        # guarded its set, so a later set replacing it outside a keyframe (QP 24 to 26) was refused, and a slice
+        # on it whose QP is valid only with the new set (26 - 25) lost its picture. The set the last keyframe
+        # decoded with is the guarded one, copy or not: replacing the first plays; changing the second outside
+        # a keyframe (QP 26 to 30) is refused, and a slice valid only with the one kept (26 + 25) plays.
+        key0 = self.file("key-pps0.264", sps(30, 30, 14) + self.pps_qp(0, 24) + self.pps_qp(1, 26) + idr(900))
+        key1 = self.file("key-pps1.264", idr(900, pps_id=1, idr_pic_id=1))
+        p0 = self.file("p-pps0-new.264", self.pps_qp(0, 26) + self.non_idr_qp(900, 0, 1, -25))
+        p1 = self.file("p-pps1-changed.264", self.pps_qp(1, 30) + self.non_idr_qp(900, 1, 2, 25))
+        free = self.admit(1 << 30, key0)[2] + RESERVE + 64 * 1024
+        seen = self.free_seen(free, key0, key1, p0, p1)[1]
+        for room, kept in ((16, "no room for its copies"), (64 * 1024, "with room")):
+            with self.subTest(kept):
+                verdicts, low = self.stream(free, key0, self.take(seen - RESERVE - room), key1, p0, p1)
+                self.assertEqual([v[3] for v in verdicts if v[0] != "take"], [1, 1, 1, 1], verdicts)
+                self.assertGreaterEqual(low, RESERVE)
 
     def test_the_heaps_own_charge_counts_against_the_reserve(self):
         # A heap keeps a header beside each block. Checked by what the decoder asked for alone, its last block

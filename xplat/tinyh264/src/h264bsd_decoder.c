@@ -1238,15 +1238,20 @@ u32 h264bsdKeepParamSets(storage_t *pStorage)
 
     if (pStorage->activeSps == NULL || pStorage->activePps == NULL)
         return HANTRO_OK;
-    /* The format locks even if the copies below can't be made. */
+    /* The format locks, and this picture's set is the one guarded, even if
+     * the copies below can't be made. */
     pStorage->lockWidthMbs = pStorage->activeSps->picWidthInMbs;
     pStorage->lockHeightMbs = pStorage->activeSps->picHeightInMbs;
     pStorage->lockProfileIdc = pStorage->activeSps->profileIdc;
+    pStorage->keptPpsId = pStorage->activePps->picParameterSetId;
     sps = CopySps(pStorage->activeSps);
     pps = sps ? CopyPps(pStorage->activePps) : NULL;
     if (pps == NULL)
     {
+        /* An earlier keyframe's copies are neither put back nor guarded. */
         FreeSps(&sps);
+        FreeSps(&pStorage->goodSps);
+        FreePps(&pStorage->goodPps);
         return MEMORY_ALLOCATION_ERROR;
     }
     FreeSps(&pStorage->goodSps);
