@@ -16,7 +16,7 @@
 
 /*
  * The two primitives the vendored seal (xplat/mg_device_session,
- * mg_session_seal.c, used unchanged) takes from the portable setup core's
+ * mg_session_seal.c, used unchanged) takes from xplat/mg_link_setup's
  * crypto backend: mglsc_hmac_sha256() and mglsc_ct_equal(), on this SDK's
  * token proof crypto (mg_token_proof.c: PSA Crypto on the device, the host
  * tests' reference on the host). The rest of xplat/mg_link_setup isn't

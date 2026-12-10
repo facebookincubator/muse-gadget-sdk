@@ -15,7 +15,7 @@
  */
 
 /* The primitives the vendored seal (xplat/mg_device_session,
- * mg_session_seal.c) takes from the portable setup core's crypto backend,
+ * mg_session_seal.c) takes from xplat/mg_link_setup's crypto backend,
  * mglsc_hmac_sha256(), mglsc_ct_equal() and, for MGSEAL_EXT_SHA, the
  * incremental mglsc_sha256_init / _update / _final (off here: PSA's
  * multipart hash would cost more than the seal's own SHA-256, which

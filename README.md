@@ -54,8 +54,9 @@ Developer mode), then look for devices prefixed with "MuseGadget".
 
 The Zephyr gadget, and ESP32 boards with musegadgets BLE audio turned on,
 talk to the Muse app over the BLE protocol in [`protocols/`](protocols).
-[`xplat/`](xplat) holds the C code every SDK shares: the codecs and the Link
-setup, device session and RNG libraries.
+[`xplat/`](xplat) holds C kept in one copy for the SDKs to share: the codecs
+and the device session library that the ESP32 and Zephyr SDKs build, and the
+Link setup and RNG libraries for gadget SDKs without their own.
 Each SDK directory has a `README.md` to get started and an `AGENTS.md` for coding
 agents like [Muse Code](https://developer.meta.com/ai/lp/muse-code/).
 [`protocols/DEVICE.md`](protocols/DEVICE.md) says how a gadget describes itself

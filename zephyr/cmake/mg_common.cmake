@@ -18,8 +18,8 @@
 
 set(MG_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 set(MG_PROTOCOLS ${MG_ROOT}/../protocols)
-# The codecs and the Link setup and device session libraries: one copy,
-# shared with the ESP32 SDK.
+# The codecs, and the shared seal (xplat/mg_device_session) with its crypto
+# header (xplat/mg_link_setup): one copy, shared with the ESP32 SDK.
 set(MG_XPLAT ${MG_ROOT}/../xplat)
 # The Muse Link setup transcript (pairing v5), compiled from the ESP32 SDK.
 set(MG_TRANSCRIPT ${MG_ROOT}/../esp32/main/pairing_transcript)

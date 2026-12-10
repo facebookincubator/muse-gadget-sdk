@@ -17,8 +17,8 @@
 
 /*
  * mg_session_seal.c (xplat/mg_device_session, vendored unchanged) includes
- * "mgls_crypto.h" for its two primitives. This forwards to the portable
- * header without putting xplat/mg_link_setup/include on the include path,
- * whose mg_token_proof.h would shadow this component's own.
+ * "mgls_crypto.h" for its two primitives. This forwards to the Link setup
+ * library's header without putting xplat/mg_link_setup/include on the
+ * include path, whose mg_token_proof.h would shadow this component's own.
  */
 #include "../../../../xplat/mg_link_setup/include/mgls_crypto.h"
