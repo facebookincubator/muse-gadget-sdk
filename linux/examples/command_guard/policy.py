@@ -612,19 +612,26 @@ def _not_listed(policy: Policy, name: str) -> RuleDecision:
                                 + ("" if action == BLOCK else "; confirmation required"), by_default=True)
 
 
-def _unlisted(policy: Policy, command: str):
-    """For a line the shell interprets: the decision for the first command
-    in it the policy doesn't list, if any."""
+def _segments(policy: Policy, command: str, cwd: str):
+    """For a line the shell interprets: each command in it decided on its
+    own (its specific rule, else the policy default when the policy doesn't
+    list it), and the strictest of those, if any."""
     try:
         segments = _segmentize(_lex(command))[0]
     except ValueError:
         return None
+    found = None
     for words in segments:
-        name = words[0] if words else ""
-        if name and name not in policy.readonly_commands and name not in _TREE_COMMANDS \
+        if not words:
+            continue
+        decision = _segment_rules(policy, words, cwd)
+        name = words[0]
+        if decision is None and name not in policy.readonly_commands and name not in _TREE_COMMANDS \
                 and name != "systemctl":
-            return _not_listed(policy, name)
-    return None
+            decision = _not_listed(policy, name)
+        if decision is not None and (found is None or _SEVERITY[decision.action] > _SEVERITY[found.action]):
+            found = decision
+    return found
 
 
 def _system_run_cwd(policy: Policy, raw) -> tuple:
@@ -669,12 +676,10 @@ def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
     literal = _literal(policy, cmd, followed)
     if literal.action == BLOCK and not literal.by_default:
         return literal
+    if not _LITERAL_LINE.fullmatch(cmd):
+        return _segments(policy, cmd, cwd) or literal
     if ruled is not None:
         return ruled
-    if not _LITERAL_LINE.fullmatch(cmd):
-        unlisted = _unlisted(policy, cmd)
-        if unlisted is not None:
-            return unlisted
     return literal
 
 

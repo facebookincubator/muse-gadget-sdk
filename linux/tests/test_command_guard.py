@@ -396,6 +396,10 @@ def test_a_specific_confirm_beats_a_strict_default_but_not_a_block(home):
     strict = policy_module.Policy.from_dict(
         {"readonly_commands": ["cat"], "default_shell_action": "block"}, home=str(home))
     assert run(strict, "mv old new", cwd=str(home)) == "confirm"   # as on main: a person can approve it
+    assert run(strict, "cat notes.txt; mv old new", cwd=str(home)) == "confirm"
+    # Each command on its own: the unlisted one is still blocked, as on main.
+    assert run(strict, "ls; mv old new", cwd=str(home)) == "block"
+    assert run(strict, "mv old new; ls", cwd=str(home)) == "block"
     for command in ("sudo ls", "cat ~/.ssh/id_rsa", f"cat {home}/.ssh/id_rsa", "rm -rf /"):
         assert run(strict, command, cwd=str(home)) == "block", command
 
