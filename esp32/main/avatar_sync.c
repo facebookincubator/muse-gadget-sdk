@@ -426,12 +426,22 @@ static bool cancelled(unsigned generation) {
 }
 
 static void *request_alloc(size_t n) {
+    /* Every avatar request, the identity probe's too, comes through here and
+     * fails as a bare NULL: say so once per run of refusals, or a board whose
+     * free PSRAM sits under the reserve loses avatar sync with nothing in the log. */
+    static atomic_bool refusing;
+    if (!n) return NULL;
     size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    if (!n || free <= AVATAR_RESERVE || n > free - AVATAR_RESERVE) return NULL;
-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void *p = NULL;
+    if (free > AVATAR_RESERVE && n <= free - AVATAR_RESERVE)
+        p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AVATAR_RESERVE) {
         heap_caps_free(p); p = NULL;
     }
+    if (p) atomic_store(&refusing, false);
+    else if (!atomic_exchange(&refusing, true))
+        ESP_LOGW("link.avatar", "request of %u refused: free PSRAM %u, reserve %u", (unsigned)n,
+                 (unsigned)free, (unsigned)AVATAR_RESERVE);
     return p;
 }
 static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || muse_state_asleep() || busy(); }

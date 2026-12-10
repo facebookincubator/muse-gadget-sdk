@@ -64,7 +64,9 @@ PRELUDE = r'''
 #define portENTER_CRITICAL(p) ((void)0)
 #define portEXIT_CRITICAL(p) ((void)0)
 #define ESP_LOGI(...) ((void)0)
-#define ESP_LOGW(...) ((void)0)
+/* Counts warnings: a refusal under the reserve has to leave a line in the log. */
+static unsigned warnings;
+#define ESP_LOGW(...) ((void)warnings++)
 #define pdMS_TO_TICKS(n) (n)
 /* Cache filenames are private temporary fixtures. Never create /files. */
 static int test_mkdir(const char *path,unsigned mode) {assert(!strcmp(path,"/files/.muse-avatar-v1") && mode==0700);return 0;}
@@ -327,6 +329,17 @@ int main(int argc,char **argv) {
         assert(allocation_budget(AVATAR_WORKSPACE));post_pressure=true;
         assert(!muse_webp_malloc(128) && avatar_webp_live_bytes()==live && s_image==old);disk_matches(old->raw_pixels,512);
         free_psram(3u*MIB);post_pressure=true;assert(!request_alloc(128));free_psram(3u*MIB);
+    } else if(!strcmp(which,"reserve_decline_logged")) {
+        /* Free PSRAM at the reserve: every request is refused, and the first refusal of a run is logged once. */
+        free_psram(AVATAR_RESERVE);warnings=0;
+        assert(!request_alloc(128) && warnings==1);assert(!request_alloc(128) && warnings==1);
+        assert(!request_alloc(0) && warnings==1);   /* a zero-byte request isn't the reserve's doing */
+        /* Room again: a request goes through, and the next refusal starts a new run. */
+        free_psram(3u*MIB);void *p=request_alloc(128);assert(p && warnings==1);heap_caps_free(p);
+        free_psram(AVATAR_RESERVE+64);assert(!request_alloc(128) && warnings==2);
+        /* Taken, then given back for leaving less than the reserve: logged the same way. */
+        free_psram(3u*MIB);p=request_alloc(128);assert(p);heap_caps_free(p);
+        post_pressure=true;assert(!request_alloc(128) && warnings==3);free_psram(3u*MIB);
     } else if(!strcmp(which,"release_sampling")) {
         image_t *old=seed();const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);publish(NULL);
         size_t before=heap_used;free_psram(3u*MIB);release_on_free=held;
@@ -562,6 +575,9 @@ endforeach()
 
     def test_pressure_after_admission_rolls_back_allocations_without_taking_reserve(self):
         self.run_case('post_pressure')
+
+    def test_a_request_refused_for_the_reserve_is_logged_once_per_run(self):
+        self.run_case('reserve_decline_logged')
 
     def test_live_release_during_sampling_is_not_double_counted(self):
         self.run_case('release_sampling')
