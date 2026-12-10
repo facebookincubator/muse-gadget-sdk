@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The page's own script, run on a minimal DOM built from index.html's
+// The page's own script (page.js), run on a minimal DOM built from index.html's
 // elements: which buttons the page leaves on while Device settings or the
 // token step holds a serial port. Clicks reach a button only while it's
 // enabled, as in a browser.
@@ -42,6 +42,7 @@ class Element {
   }
   get ownerDocument() { return document; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
   dispatch(type, event = {}) {
     return Promise.all((this.listeners[type] ?? []).map((fn) => fn({ target: this, preventDefault() {}, ...event })));
@@ -142,17 +143,17 @@ Object.defineProperty(globalThis, "navigator", {
     },
   },
 });
+// A manifest the test holds back answers when the test says.
+const heldManifests = new Map();
 globalThis.fetch = async (path) => {
   if (path === "boards.json") return { json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
-  if (path.endsWith("/manifest.json")) return { json: async () => ({ version: "1.0.0" }) };
+  if (heldManifests.has(path)) return { json: () => heldManifests.get(path).promise };
+  if (path.endsWith("/manifest.json")) return { json: async () => ({ version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 }) };
   throw new TypeError("not found");
 };
 
-// The page's module script, its imports pointed at the files beside it.
-const start = html.indexOf('<script type="module">') + '<script type="module">'.length;
-const script = html.slice(start, html.indexOf("</script>", start))
-  .replace(/from "\.\/([\w-]+\.js)"/g, (_, file) => `from ${JSON.stringify(new URL(file, dir).href)}`);
-await import(`data:text/javascript,${encodeURIComponent(script)}`);
+// The page's module script.
+await import(new URL("page.js", dir));
 
 // Lets the page's promises and streams run until `cond` holds.
 const until = async (cond, what) => {
@@ -216,4 +217,35 @@ test("the card can't take a port while the token goes out", async (t) => {
   port.opening.reject(new Error("unplugged"));
   await sending;
   assert.equal(el("settings-connect").disabled, false);
+});
+
+test("the installer stays off until the selected board's manifest is in, and off without its minimum", async (t) => {
+  // Before page.js runs (it waits for the first manifest) the button is off too.
+  assert.match(html, /<button [^>]*id="install-activate"[^>]*\sdisabled[\s>]/);
+  const select = el("board");
+  const first = select.value;
+  const other = select.options.find((o) => o.value !== first).value;
+  t.after(async () => {
+    select.value = first;
+    await select.dispatch("change");
+  });
+  for (const [body, on] of [[{ version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 }, true], [{ version: "1.0.0" }, false]]) {
+    const path = `firmware/${other}/manifest.json`;
+    let answer;
+    heldManifests.set(path, { promise: new Promise((resolve) => { answer = resolve; }) });
+    select.value = other;
+    const changing = select.dispatch("change");
+    await until(() => el("install-activate").disabled, "the installer goes off");
+    assert.equal(el("install").attributes.manifest, undefined, "ESP Web Tools has no manifest while it loads");
+    answer(body);
+    await changing;
+    heldManifests.delete(path);
+    assert.equal(el("install-activate").disabled, !on, JSON.stringify(body));
+    assert.equal(el("install").attributes.manifest, on ? path : undefined, JSON.stringify(body));
+    if (!on) assert.match(el("install-status").textContent, /couldn't load the build/);
+    select.value = first;
+    await select.dispatch("change");
+    assert.equal(el("install-activate").disabled, false, "the first board's manifest is in");
+    assert.equal(el("install-status").textContent, "", "its error is gone");
+  }
 });
