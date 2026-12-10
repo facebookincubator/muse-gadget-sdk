@@ -341,6 +341,7 @@ class RestartStack(unittest.TestCase):
     def test_only_sized_tasks_call_muse_restart(self):
         found = set()
         for top in FIRMWARE:
+            self.assertTrue(any(top.rglob("*.c")), f"{top}: nothing to scan")
             for path in sorted(top.rglob("*.c")) + sorted(top.rglob("*.cpp")):
                 rel = Path(os.path.relpath(path, ROOT)).as_posix()
                 if "/tests/" in rel or "managed_components" in rel:
@@ -358,6 +359,7 @@ class RestartStack(unittest.TestCase):
     def test_plain_esp_restart_only_out_of_failures(self):
         found = set()
         for top in FIRMWARE:
+            self.assertTrue(any(top.rglob("*.c")), f"{top}: nothing to scan")
             for path in sorted(top.rglob("*.c")) + sorted(top.rglob("*.cpp")):
                 rel = Path(os.path.relpath(path, ROOT)).as_posix()
                 if "/tests/" in rel or "managed_components" in rel:

@@ -28,9 +28,20 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# The BLE core the firmware builds from xplat/.
-CORE_SOURCES = [*(ROOT.parent / "xplat/mg_ble_core").glob("src/*.c"), *(ROOT.parent / "xplat/mg_ble_core").glob("smp/*.c"),
-                *(ROOT.parent / "xplat/muse_vstream").glob("src/*.c")]
+# The firmware's C: esp32/main, the Muse components and the BLE core it builds from xplat/.
+FIRMWARE_GLOBS = [(ROOT / "main", "*.c"), (ROOT / "main", "*.cpp"), (ROOT / "components", "muse*/**/*.c"),
+                  (ROOT.parent / "xplat/mg_ble_core", "src/*.c"), (ROOT.parent / "xplat/mg_ble_core", "smp/*.c"),
+                  (ROOT.parent / "xplat/muse_vstream", "src/*.c")]
+
+
+def firmware_sources(case, extra=()):
+    """Every source the scans read; a glob that finds nothing fails, so a move can't take files out unnoticed."""
+    out = []
+    for root, pattern in [*FIRMWARE_GLOBS, *extra]:
+        found = sorted(root.glob(pattern))
+        case.assertTrue(found, f"{os.path.relpath(root, ROOT)}/{pattern}: nothing to scan")
+        out += found
+    return out
 
 
 class TokenLogsTest(unittest.TestCase):
@@ -39,10 +50,9 @@ class TokenLogsTest(unittest.TestCase):
         # token_fp_text() (length and SHA-256 prefix) or lengths.
         secret = re.compile(r"\b(s_sdk_token|sdk_token|identity_sdk_token\(\)|token|access_token|refresh_token|"
                             r"access|refresh|raw|tok|paired_sdk_hint|hex|key)\b")
-        log = re.compile(r"(ESP_LOG[EWIDV]|MG_LOG[EWI]|printf)\s*\((.*)\);")
+        log = re.compile(r"(ESP_LOG[EWIDV]|MG_LOG[A-Z]+|printf)\s*\((.*)\);")
         bad = []
-        for path in list((ROOT / "main").glob("*.c")) + list((ROOT / "main").glob("*.cpp")) + \
-                list((ROOT / "components").glob("muse*/**/*.c")) + CORE_SOURCES:
+        for path in firmware_sources(self):
             text = path.read_text(errors="replace")
             for m in log.finditer(text):
                 call = m.group(2)
@@ -67,9 +77,7 @@ class TokenLogsTest(unittest.TestCase):
         # goes to its retained flash partition for Vibe Mode, never the console.
         dump = re.compile(r"\b(ESP_LOG_BUFFER_\w+|esp_log_buffer_\w+|ESP_LOG_LEVEL_LOCAL|hexdump|LOG_HEXDUMP_\w+)\s*\(")
         bad = []
-        sources = list((ROOT / "main").glob("*.c")) + list((ROOT / "main").glob("*.cpp")) + \
-            list((ROOT / "components").glob("muse*/**/*.c")) + CORE_SOURCES + list((ROOT.parent / "zephyr" / "src").glob("*.c"))
-        for path in sources:
+        for path in firmware_sources(self, extra=[(ROOT.parent / "zephyr" / "src", "*.c")]):
             for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
                 if dump.search(line):
                     bad.append(f"{path.name}:{n}: {line.strip()[:100]}")

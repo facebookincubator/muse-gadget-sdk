@@ -237,7 +237,7 @@ class StatusConnTest(unittest.TestCase):
         # Nordic UART mirror (every mg.* log line) into its logs. No log or console call that the mirror
         # can carry prints client_name, client_app or the GAP name: they reach the screen only.
         names = re.compile(r"client_name|client_app|gap_name|app_name|app_version|peer\.|s_gap_name|\bb\b,")
-        call = re.compile(r"\b(ESP_LOG[EWIDV]|ESP_EARLY_LOG[EWIDV]|MG_LOG[EWI]|printf|nus_printf|mg_nus_\w+|puts)\s*\(", re.S)
+        call = re.compile(r"\b(ESP_LOG[EWIDV]|ESP_EARLY_LOG[EWIDV]|MG_LOG[A-Z]+|printf|nus_printf|mg_nus_\w+|puts)\s*\(", re.S)
         files = [MG / "mg_ble.c", CORE / "src/mg_proto.c", MUSE / "muse_home.c", MUSE / "muse_status_conn.c",
                  MUSE / "muse_input.c", ROOT / "main" / "mg_glue.c", ROOT / "main" / "muse_glue.c"]
         for path in files:
