@@ -226,6 +226,22 @@ static void sticky_invalidate()
 static bool sticky_pending() { return s_settling.pending != 0; }
 }  // namespace
 
+#if FREEINK_DEVICE_STICKY
+namespace freeink {
+bool stickyHasSsd2677();   // Ssd1677Driver.cpp: probes the panel once, then cached
+}  // namespace freeink
+#endif
+
+/* The panel controller's probe bit-bangs the SPI pins as GPIOs, which takes
+ * them off a bus already running. board_reterminal_sticky.c runs it before it
+ * starts the SD card's bus; FreeInk then reads the cached answer. */
+extern "C" void sticky_eink_probe_controller(void)
+{
+#if FREEINK_DEVICE_STICKY
+    (void)freeink::stickyHasSsd2677();
+#endif
+}
+
 namespace muse_eink {
 const BoardRendering *board_rendering()
 {
