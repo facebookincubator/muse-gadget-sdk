@@ -112,6 +112,36 @@ small button marked **B** to the right of USB-C. **R** resets the ESP32.
 - Calls remain half duplex because this profile does not claim a verified AEC
   playback-reference route.
 
+## Wake word (hands-free)
+
+Say **"Hey Muse"** and then your question, with no button press. This
+profile compiles in the SDK's wake word (`components/muse_wakeword`, the
+same model and runner as the full UI), but listening is **off until you turn
+it on at the device**: press the Mute button three times within 2 s. If
+BOOT is reachable (no case), muting and then double-pressing BOOT does the
+same. The ring shows the new state for a moment: all blue for on, a single
+blue LED at the top for off. Do the same to turn it off again. Three
+presses leave the mics muted if they started unmuted: press Mute once more
+to use it. The choice is kept across restarts. Muse can turn
+listening off (`wakeword.disable`) but never on, and unpairing turns it
+off.
+
+While listening is on, the device listens only once it is paired and
+unmuted, the same guard as the button. After "Hey Muse" it waits up to
+2.5 s for you to start talking; if you don't, nothing is sent. Once you
+talk, the note starts with up to 1 s of the audio before your speech (so
+it usually includes the wake word), and ends about 0.7 s after you stop
+talking, or at the 15 s cap. The timings are under Muse wake word in
+menuconfig (`CONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS`,
+`CONFIG_MUSE_WAKEWORD_END_SILENCE_MS`). The button still works while
+listening.
+
+To test: flash, pair, press Mute three times, unmute, and say "Hey Muse,
+what time is it?". The serial log shows `link.wake_word: wake word heard`
+and then the usual `link.voice: recorded ...` line, and the reply appears
+in the Muse app. The boot log's `link.wake_word: wake word ready` line says
+whether listening is on.
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -143,3 +173,12 @@ tap-to-call with tap-to-hang-up were checked. Mute during capture, the volume
 range and a long-idle reconnect were not re-checked for this change. Clean
 builds do not establish audible channel content, timing or echo cancellation,
 which remains unverified.
+
+The "Hey Muse" wake word was checked on one unit in a case that leaves only
+Mute reachable: pairing with the wake word compiled in, Mute pressed three
+times turning listening on and off with the ring feedback, a "Hey Muse"
+turn ending on silence and answered, and a wake with no speech after it
+sending nothing. The SDK's speech level (`CONFIG_HOMEHUB_WAKE_SPEECH_RMS`,
+512) worked here; the FutureProofHomes Satellite1's quieter processed mic
+needed 64. If wakes are ignored with "wake ignored (no speech followed)" in
+the log, lower it. The BOOT double-press opt-in was not tried on this board.

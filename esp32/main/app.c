@@ -97,6 +97,10 @@
 #if CONFIG_HOMEHUB_VOICE
 #include "voice.h"
 #endif
+#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+#include "muse_wakeword_glue.h"   // the opt-in API, from wake_word.c on this path
+#include "wake_word.h"
+#endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
 #include "sensecap_sensors.h"
 #endif
@@ -5115,6 +5119,12 @@ static bool on_button_confirm(void) {
 #endif
 
 static void on_button_double_press(void) {
+#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+    // While muted (the voice task leaves the button alone then), a double
+    // press turns "Hey Muse" listening on or off: the screenless boards'
+    // opt-in, made at the device.
+    if (wake_word_toggle_if_muted()) return;
+#endif
     ESP_LOGI(TAG, "button double-press ignored");
 }
 

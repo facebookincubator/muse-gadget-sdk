@@ -859,6 +859,20 @@ menu "ESP32 Device SDK"
 
     endchoice
 
+    config HOMEHUB_WAKE_SPEECH_RMS
+        int "Wake word: speech level (RMS) on this board's mic"
+        depends on MUSE_WAKEWORD_ENABLE && !MUSE_ENABLED
+        range 16 4096
+        default 512
+        help
+            After "Hey Muse", a chunk of mic audio at or above this RMS
+            counts as speech: it starts the note, and the note ends once
+            the level stays below it for the end-of-speech silence. 512 is
+            the SDK's default (MUSE_WAKEWORD_ENERGY_RMS_DEFAULT, about
+            -36 dBFS). Boards whose processed mic channel is quieter set a
+            lower value in their overlay; too high and every wake is
+            dropped as "no speech followed".
+
     config HOMEHUB_SENSECAP_SENSORS
         bool "SenseCAP Indicator air sensors (sensors.read)"
         depends on HOMEHUB_LED_BACKEND_SENSECAP_ST7701

@@ -335,6 +335,9 @@ static led_voice_t s_voice = LED_VOICE_IDLE;
 static float s_level = 0;
 static int s_volume = 0;
 static int64_t s_volume_until = 0;
+// The wake word was just turned on or off (led_status_show_wake_word).
+static bool s_wake_on = false;
+static int64_t s_wake_until = 0;
 #endif
 
 typedef struct {
@@ -1491,7 +1494,19 @@ static bool voice_render(void) {
     float level = s_level;
     int volume = s_volume;
     bool show_volume = esp_timer_get_time() < s_volume_until;
+    bool wake_on = s_wake_on;
+    bool show_wake = esp_timer_get_time() < s_wake_until;
     xSemaphoreGive(s_mutex);
+    if (show_wake) {
+        // Listening on: the whole ring blue. Off: one blue LED at the top.
+        rgb_t px[RING_LEDS] = {0};
+        for (int i = 0; i < RING_LEDS; i++) {
+            if (wake_on || i == 0) px[i] = COLOR_BLUE;
+        }
+        ring_show(px);
+        led_wait(VOICE_FRAME_MS);
+        return true;
+    }
     if (show_volume) {
         // Over any state; the state's animation picks up where it was.
         rgb_t px[RING_LEDS];
@@ -1764,6 +1779,15 @@ void led_status_show_volume(int percent) {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_volume = percent < 0 ? 0 : percent > 100 ? 100 : percent;
     s_volume_until = esp_timer_get_time() + VOICE_VOLUME_MS * 1000LL;
+    xSemaphoreGive(s_mutex);
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+void led_status_show_wake_word(bool on) {
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_wake_on = on;
+    s_wake_until = esp_timer_get_time() + VOICE_VOLUME_MS * 1000LL;
     xSemaphoreGive(s_mutex);
     if (s_task) xTaskNotifyGive(s_task);
 }
