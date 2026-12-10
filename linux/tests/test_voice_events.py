@@ -617,13 +617,15 @@ def test_playback_flush_tracks_delayed_live_audio_callbacks(monkeypatch, consump
 class DeviceOutput:
     """A buffered output whose device pulls `frames` frames every `period` s of the fake clock.
 
-    write() returns the bytes still queued, as LiveAudio does.
+    write() returns the bytes still queued, as LiveAudio does; `preload` frames
+    are queued before the call writes any.
     """
 
-    def __init__(self, clock, period, frames, stall_at=None):
+    def __init__(self, clock, period, frames, stall_at=None, preload=0):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.stall_at, self.stalling = stall_at, False
-        self.queued = self.most = self.short_pulls = self.open_mic_pulls = 0
+        self.queued = self.most = preload * voice.FRAME_BYTES
+        self.short_pulls = self.open_mic_pulls = 0
         self.next_pull = None
         self.writes = []
         self.call = None
@@ -658,7 +660,10 @@ class DeviceOutput:
 
 
 class FakeClockAsyncio:
-    """voice_call's asyncio with sleep() on the fake clock: the earliest sleeper moves it and the device model."""
+    """voice_call's asyncio with sleep() on the fake clock.
+
+    The earliest sleeper moves the clock and the device model.
+    """
 
     def __init__(self, output):
         self.output, self.wakes = output, []
@@ -681,22 +686,32 @@ class FakeClockAsyncio:
             self.wakes.remove(wake)
 
 
-@pytest.mark.parametrize("period, frames, stall_at", [
-    (0.04, 1, None),
-    (0.16, 4, None),
-    (0.04 / 0.9, 1, None),
-    (0.04, 1, 20),
-], ids=["frame_callbacks", "four_frame_callbacks", "ten_percent_slow_device", "cpu_stall"])
-def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(monkeypatch, period, frames, stall_at):
-    clock = [1000.0]
-    output = DeviceOutput(clock, period, frames, stall_at)
+def device_call(monkeypatch, output):
+    clock = output.clock
     monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(voice, "asyncio", FakeClockAsyncio(output))
+    call = VoiceCall(None, device_id="gadget-synthetic")  # no on_event: write() counts still apply
+    call._output = output
+    output.call = call
+    return call
+
+
+# The mic gate assumes the device plays what it holds at real time once the
+# reply is written, so it opens early for one far slower (as before).
+@pytest.mark.parametrize("period, frames, stall_at, mic_shut", [
+    (0.04, 1, None, True),
+    (0.16, 4, None, True),
+    (0.04 / 0.9, 1, None, True),
+    (0.1, 1, None, False),
+    (0.04, 1, 20, True),
+], ids=["frame_callbacks", "four_frame_callbacks", "ten_percent_slow_device",
+        "forty_percent_speed_device", "cpu_stall"])
+def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(
+        monkeypatch, period, frames, stall_at, mic_shut):
+    output = DeviceOutput([1000.0], period, frames, stall_at)
 
     async def scenario():
-        call = VoiceCall(None, device_id="gadget-synthetic")  # no on_event: write() counts still apply
-        call._output = output
-        output.call = call
+        call = device_call(monkeypatch, output)
         call._queue_pcm(TONE * 100, "r1")
         task = asyncio.create_task(call._play())
 
@@ -704,7 +719,7 @@ def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(monkeypatch
             while call._playback or output.queued:
                 await asyncio.sleep(0)
         try:
-            await asyncio.wait_for(drained(), 10)
+            await asyncio.wait_for(drained(), 20)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -713,49 +728,79 @@ def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(monkeypatch
     assert len(output.writes) == 100
     assert output.short_pulls == 0  # the device never runs dry while the reply still has audio
     assert output.most <= 8 * voice.FRAME_BYTES  # LiveAudio refuses more
-    assert output.open_mic_pulls == 0  # the mic stays shut while the device still holds the reply
+    if mic_shut:  # the mic stays shut while the device still holds the reply
+        assert output.open_mic_pulls == 0
     gaps = [b - a for a, b in zip(output.writes, output.writes[1:])]
     assert min(gaps) >= voice.FRAME_SECONDS - 1e-9  # no bursts, at the start or after a stall
 
 
-@pytest.mark.parametrize("period, plays_all", [
-    (0.04 / 0.9, True),
-    (1e9, False),
-], ids=["ten_percent_slow_device", "stalled_device"])
-def test_remote_stop_after_a_full_reply_plays_it_unless_the_device_stalls(monkeypatch, period, plays_all):
-    clock = [1000.0]
-    output = DeviceOutput(clock, period, 1)
-    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(voice, "asyncio", FakeClockAsyncio(output))
+def test_a_flush_ends_the_wait_for_a_slow_device(monkeypatch):
+    output = DeviceOutput([1000.0], 1e9, 1, preload=100)  # holds 4 s and plays none of it
 
     async def scenario():
-        call = VoiceCall(None, device_id="gadget-synthetic")
-        call._output = output
-        output.call = call
-        call._queue_pcm(TONE * 125, "r1")  # a full 5 s reply, then the remote stops
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * 2, "r1")
         task = asyncio.create_task(call._play())
         try:
-            stopped = clock[0]
-            await asyncio.wait_for(call._drain_playback(), 10)
-            return clock[0] - stopped, len(call._playback)
+            while not output.writes:
+                await asyncio.sleep(0)
+            await voice.asyncio.sleep(0.1)  # on the fake clock, while playback waits
+            call._flush()  # a barge-in: what playback waited for is gone
+            flushed = output.clock[0]
+            call._queue_pcm(TONE, "r2")
+            while len(output.writes) < 2:
+                await asyncio.sleep(0)
+            return output.writes[1] - flushed
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    # The new reply doesn't wait out the old one.
+    assert asyncio.run(scenario()) <= voice.FRAME_SECONDS
+
+
+@pytest.mark.parametrize("period, frames, preload, reply, plays_all", [
+    (0.04 / 0.9, 1, 0, 125, True),
+    (0.24, 4, 0, 125, True),
+    (1e9, 1, 0, 125, False),
+    (1e9, 1, 100, 24, False),
+], ids=["ten_percent_slow_device", "two_thirds_speed_four_frame_pulls", "stalled_device",
+        "stalled_full_output"])
+def test_remote_stop_after_a_reply_plays_it_unless_the_device_stalls(
+        monkeypatch, period, frames, preload, reply, plays_all):
+    output = DeviceOutput([1000.0], period, frames, preload=preload)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * reply, "r1")  # then the remote stops
+        task = asyncio.create_task(call._play())
+
+        async def drain():  # the clock read inside it, wherever wait_for runs it
+            stopped = output.clock[0]
+            await call._drain_playback()
+            return output.clock[0] - stopped
+        try:
+            return await asyncio.wait_for(drain(), 20), len(call._playback)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
     took, left = asyncio.run(scenario())
+    usual = voice.MAX_PLAYBACK_BYTES / (voice.SAMPLE_RATE * 2) + voice.SETTLE_SECONDS
     if plays_all:
-        assert left == 0 and len(output.writes) == 125
-    else:  # a sink that never plays still can't hold the hangup past the usual drain
-        assert left > 0
-        assert took <= voice.MAX_PLAYBACK_BYTES / (voice.SAMPLE_RATE * 2) + voice.SETTLE_SECONDS + 0.05
+        assert left == 0 and len(output.writes) == reply
+    else:  # a sink that doesn't play can't hold the hangup past the usual drain
+        assert took <= usual + 0.05
 
 
 def test_next_slot_keeps_the_schedule_until_a_frame_is_late():
     frame = voice.FRAME_SECONDS
-    assert voice.next_slot(10.0, 10.009, 10.03, frame) == pytest.approx(10.0 + frame)  # a slow send doesn't drift
-    assert voice.next_slot(10.0, 10.005, 10.006, frame / 2) == pytest.approx(10.0 + frame / 2)  # short frames too
-    assert voice.next_slot(10.0, 10.011, 10.012, frame) == pytest.approx(10.012 + frame)  # started late
-    assert voice.next_slot(10.0, 10.0, 10.08, frame) == pytest.approx(10.08 + frame)  # send lock past the next slot
+    # A slow send doesn't drift, short frames included.
+    assert voice.next_slot(10.0, 10.009, 10.03, frame) == pytest.approx(10.0 + frame)
+    assert voice.next_slot(10.0, 10.005, 10.006, frame / 2) == pytest.approx(10.0 + frame / 2)
+    # Started late, or the send lock held it past the next slot: restart.
+    assert voice.next_slot(10.0, 10.011, 10.012, frame) == pytest.approx(10.012 + frame)
+    assert voice.next_slot(10.0, 10.0, 10.08, frame) == pytest.approx(10.08 + frame)
 
 
 def test_barge_in_silences_the_words_of_the_reply_it_cuts_before_its_audio():

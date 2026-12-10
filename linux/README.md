@@ -30,9 +30,9 @@ command.
 ## What you need
 
 - **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5, Zero 2 W or Zero W. On a
-  Zero W, use 32-bit Raspberry Pi OS (Lite is enough): its ARMv6 processor
-  doesn't run the 64-bit image or Debian's own armhf images. Other Linux
-  computers work too, as long as they have Bluetooth LE.
+  Zero W, use 32-bit Raspberry Pi OS Trixie or later (Lite is enough): its
+  ARMv6 processor doesn't run the 64-bit image or Debian's own armhf images.
+  Other Linux computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
   or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
   or Gentoo (with OpenRC), or Chimera (with dinit), already on your

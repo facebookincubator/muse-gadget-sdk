@@ -71,6 +71,10 @@ SETTLE_SECONDS = 0.2
 # a device that pulls four frames per callback, below LiveAudio's eight-frame
 # limit.
 MAX_OUTPUT_LEAD_BYTES = 5 * FRAME_BYTES
+# How long a buffered output may go without playing before the end-of-call
+# drain stops waiting for it: longer than LiveAudio's eight-frame queue, so a
+# device that pulls in bursts never looks stalled between pulls.
+OUTPUT_STALL_SECONDS = 0.5
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
 END_CALL_STOP_OFFER = {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
@@ -299,9 +303,10 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0.0
         self._written_until = 0.0  # when audio handed to the output ends, by the clock
-        self._admitted = 0.0  # when the last input frame got the send lock
         self._held = 0  # what the output said it held after the last write
         self._played_at = 0.0  # when the output was last seen playing
+        self._last_write = 0.0
+        self._flushes = 0  # counts flushes, so a wait for the output can end on one
         self._activity = time.monotonic()
         self._used = False
 
@@ -431,19 +436,23 @@ class VoiceCall:
         await self._event(END_CALL_STOP_OFFER)
         await self._stream.wait_response()
 
-    async def _event(self, event: dict) -> None:
+    async def _event(self, event: dict) -> float | None:
+        """Send one event. For microphone input, returns when it got the send lock."""
         data = json.dumps(event, separators=(",", ":")).encode() + b"\n"
         epoch = self._mic_epoch
+        admitted = None
 
         def input_admissible():
+            nonlocal admitted
             if self._gated() or epoch != self._mic_epoch:
                 raise _InputGated
-            self._admitted = time.monotonic()  # under the send lock, before encryption
+            admitted = time.monotonic()  # under the send lock, before encryption
 
         check = input_admissible if event["type"] in (
             "input_audio_buffer.append", "input_audio_buffer.commit",
         ) else None
         await self._stream.send_body(data, check=check)
+        return admitted
 
     def _confirm(self, event: dict) -> None:
         if self.ready.is_set() or event.get("call_id") != self.call_id:
@@ -785,9 +794,14 @@ class VoiceCall:
         deadline, cap = start + budget, start + 2 * budget
         while self._playback or time.monotonic() < self._playing_until:
             now = time.monotonic()
-            if now >= cap or (now >= deadline and self._playback
-                              and now - self._played_at > 4 * FRAME_SECONDS):
+            if now >= cap:
                 return
+            if now >= deadline:
+                # Seen playing lately while the call still has audio to write,
+                # or, once it has written it all, at its last write.
+                seen = now if self._playback else self._last_write
+                if seen - self._played_at > OUTPUT_STALL_SECONDS:
+                    return
             await asyncio.sleep(FRAME_SECONDS)
 
     async def barge_in(self) -> None:
@@ -827,6 +841,7 @@ class VoiceCall:
         self._playing_until = 0
         self._written_until = 0.0
         self._held = 0
+        self._flushes += 1
         error = None
         try:
             discarded = self._output.flush()
@@ -915,9 +930,9 @@ class VoiceCall:
                 while self._gated():
                     await asyncio.sleep(FRAME_SECONDS)
             try:
-                await self._event({"type": "input_audio_buffer.append",
-                                   "audio": base64.b64encode(pcm).decode("ascii"),
-                                   "send_timestamp_ms": int(time.time() * 1000)})
+                started = await self._event({"type": "input_audio_buffer.append",
+                                             "audio": base64.b64encode(pcm).decode("ascii"),
+                                             "send_timestamp_ms": int(time.time() * 1000)})
             except _InputGated:
                 continue  # Never replay a frame invalidated while it waited for the wire.
             if self._quiet_left is not None and (eof or position >= self._speech_after_bytes):
@@ -925,9 +940,13 @@ class VoiceCall:
             duration = len(pcm) / (SAMPLE_RATE * 2)
             queued = getattr(source, "backlog_bytes", None)
             if queued is None:
-                started, sent = self._admitted, time.monotonic()
-                # After live capture, quiet frames start one frame after its last send.
-                next_send = sent + duration if live and not eof else next_slot(next_send, started, sent, duration)
+                sent = time.monotonic()
+                if live and not eof:
+                    # Live capture isn't paced; quiet frames after it start
+                    # one frame after its last send.
+                    next_send = sent + duration
+                else:
+                    next_send = next_slot(next_send, started, sent, duration)
             else:
                 # Queued capture (pre-roll and audio from before the call was
                 # ready) catches up instead of arriving later and later: pace
@@ -954,7 +973,7 @@ class VoiceCall:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)
             duration = len(pcm) / (SAMPLE_RATE * 2)
-            now = time.monotonic()
+            now = self._last_write = time.monotonic()
             if counted:
                 # The output says how much it still holds, this frame included.
                 pending = min(max(pending, len(pcm)), MAX_PLAYBACK_BYTES)
@@ -974,11 +993,17 @@ class VoiceCall:
             deadline = max(deadline + duration, time.monotonic())
             if counted and pending > MAX_OUTPUT_LEAD_BYTES:
                 # Nor ahead of a device that plays slower than the clock: wait
-                # at most one frame extra per pass, so a flush never leaves a
-                # long wait for audio that is gone.
+                # until it has played what it holds beyond the lead.
                 excess = (pending - MAX_OUTPUT_LEAD_BYTES) / (SAMPLE_RATE * 2)
-                deadline = max(deadline, time.monotonic() + duration + min(duration, excess))
-            await asyncio.sleep(max(0.0, deadline - time.monotonic()))
+                deadline = max(deadline, time.monotonic() + duration + excess)
+            # Always yield once; a flush ends the wait, since what it waits
+            # for is gone.
+            flushes = self._flushes
+            await asyncio.sleep(max(0.0, min(FRAME_SECONDS, deadline - time.monotonic())))
+            while flushes == self._flushes and time.monotonic() < deadline:
+                await asyncio.sleep(min(FRAME_SECONDS, deadline - time.monotonic()))
+            if flushes != self._flushes:
+                deadline = time.monotonic()
 
     async def _watchdog(self) -> None:
         while True:
