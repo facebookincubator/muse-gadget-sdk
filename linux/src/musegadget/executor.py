@@ -114,17 +114,35 @@ class _Upload:
         return {"parent": self.parent, "dir": self.directory, "file": self.file if self.file >= 0 else None,
                 "name": self.name, "tail": self.tail}
 
+    def borrow(self) -> "_Upload":
+        """A copy with descriptors of its own (dup), for one chunk's child:
+        closing this upload meanwhile can't change what the child gets."""
+        fds: list = []
+        try:
+            for fd in (self.parent, self.directory, self.file):
+                fds.append(os.dup(fd) if fd >= 0 else -1)
+        except OSError:
+            for fd in fds:
+                if fd >= 0:
+                    os.close(fd)
+            raise
+        return _Upload(fds[0], fds[1], fds[2], self.name, self.tail)
+
     def release_file(self) -> None:
         """Let go of the file once it is removed: an NFS client keeps a
         removed file (.nfs…) in the directory while a descriptor holds it."""
         if self.file >= 0:
-            os.close(self.file)
-            self.file = -1
+            fd, self.file = self.file, -1
+            os.close(fd)
 
     def close(self) -> None:
+        """Close its descriptors, once: each is -1 after."""
         self.release_file()
-        for fd in (self.directory, self.parent):
-            os.close(fd)
+        for field in ("directory", "parent"):
+            fd = getattr(self, field)
+            if fd >= 0:
+                setattr(self, field, -1)
+                os.close(fd)
 
 
 def _receive(channel: socket.socket, box: list) -> None:
@@ -252,6 +270,10 @@ class Executor:
         # drop child couldn't start): tried again at the next cleanup.
         self._discards: list = []
         self._discards_lock = threading.Lock()
+        # Guards the table of uploads against release() and close() from
+        # other threads; a chunk borrows its upload's descriptors under it.
+        self._table = threading.Lock()
+        self._generation = 0   # one more at each release (an owner change)
         self._retried = 0.0
         self._retrying = threading.Lock()
 
@@ -419,9 +441,24 @@ class Executor:
             first = int(params.get("offset") or 0) == 0
         except (TypeError, ValueError):
             first = False   # the child refuses it
-        current = self._uploads.get(key)
-        held = None if first else current
+        with self._table:
+            current = self._uploads.get(key)
+            generation = self._generation
         self._make_room(keep=current)
+        try:
+            with self._table:
+                # Its own copies: a release meanwhile closes only the table's.
+                held = None if first or current is None or self._uploads.get(key) is not current \
+                    else current.borrow()
+        except OSError:
+            return error("out of descriptors for the write; send the chunk again")
+        try:
+            return self._run_chunk(params, key, first, current, held, generation)
+        finally:
+            if held is not None:
+                held.close()
+
+    def _run_chunk(self, params: dict, key, first: bool, current, held, generation: int) -> dict:
         clean = {k: v for k, v in params.items()
                  if k not in (fileops.UPLOAD, fileops.KEEP_SOCKET, fileops.RETRY)}
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -452,20 +489,26 @@ class Executor:
         if failure is not None:
             raise failure
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
-        if kept is not None and key is None:
+        with self._table:
+            released = self._generation != generation
+        if kept is not None and (key is None or released):
+            # Started before an owner change: none of it goes to the next owner.
             self._discard(kept)
         elif kept is not None:
             # A new write took over the path: the old one goes only now that
             # this one succeeded (a failed one leaves it to go on).
-            replaced = self._uploads.pop(key, None)
-            self._uploads[key] = kept
-            if replaced is not None:
-                self._discard(replaced)
-            while len(self._uploads) > _upload_cap():
-                self._discard(self._uploads.popitem(last=False)[1])
+            with self._table:
+                replaced = self._uploads.pop(key, None)
+                self._uploads[key] = kept
+                evicted = []
+                while len(self._uploads) > _upload_cap():
+                    evicted.append(self._uploads.popitem(last=False)[1])
+            for upload in ([replaced] if replaced is not None else []) + evicted:
+                self._discard(upload)
         elif first:
             if isinstance(result, dict) and result.get("ok"):
-                replaced = self._uploads.pop(key, None)   # written in one chunk, over the old write
+                with self._table:   # written in one chunk, over the old write
+                    replaced = None if released else self._uploads.pop(key, None)
                 if replaced is not None:
                     self._discard(replaced)
                 payload = result.get("payload")
@@ -478,7 +521,7 @@ class Executor:
             # Published, discarded or failed: the child removed its directory.
             # Refused before writing (a wrong offset, bad data): it can be
             # sent again.
-            self._forget(key)
+            self._forget(key, current)
         return result
 
     def _make_room(self, keep) -> None:
@@ -489,8 +532,10 @@ class Executor:
             free = _free_fds()
             if free is None or free >= _CHUNK_FDS:
                 return
-            oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
-            if oldest is None or not self._discard(self._uploads.pop(oldest)):
+            with self._table:
+                oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
+                upload = self._uploads.pop(oldest) if oldest is not None else None
+            if upload is None or not self._discard(upload):
                 return
 
     def close(self, wait: bool = True) -> None:
@@ -498,13 +543,18 @@ class Executor:
         their directories removed. Without ``wait``, when another thread is
         writing, only the descriptors are closed."""
         if not _FILE_WRITES.acquire(blocking=wait):
-            while self._uploads:
-                self._uploads.popitem()[1].close()
+            with self._table:
+                old, self._uploads = self._uploads, OrderedDict()
+                self._generation += 1
+            for upload in old.values():   # a chunk in flight has its own copies
+                upload.close()
             return
         try:
             self._retry_discards(force=True)
-            while self._uploads:
-                self._discard(self._uploads.popitem(last=False)[1])
+            with self._table:
+                old, self._uploads = self._uploads, OrderedDict()
+            for upload in old.values():
+                self._discard(upload)
         finally:
             _FILE_WRITES.release()
 
@@ -512,13 +562,18 @@ class Executor:
         if getattr(self, "_uploads", None) or getattr(self, "_discards", None):
             with contextlib.suppress(Exception):
                 self.close(wait=False)
-                for upload in self._discards:
+                with self._discards_lock:
+                    pending, self._discards = self._discards, []
+                for upload in pending:
                     upload.close()
 
-    def _forget(self, key) -> None:
-        upload = self._uploads.pop(key, None)
-        if upload is not None:
-            upload.close()
+    def _forget(self, key, upload) -> None:
+        """Close a write that is over, if the table still holds it."""
+        with self._table:
+            if self._uploads.get(key) is not upload:
+                return
+            del self._uploads[key]
+        upload.close()
 
     def _discard(self, upload: _Upload) -> bool:
         """Let go of a write that won't go on, removing its directory. Never
@@ -553,7 +608,9 @@ class Executor:
         """Let go of every write in progress at once (an owner change): they
         leave this executor now, and their directories are removed in the
         background, so nothing waits on the disk."""
-        old, self._uploads = self._uploads, OrderedDict()
+        with self._table:
+            old, self._uploads = self._uploads, OrderedDict()
+            self._generation += 1
         if not old:
             return
         try:

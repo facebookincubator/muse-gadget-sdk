@@ -23,6 +23,7 @@ import socket
 import stat
 import sys
 import threading
+import types
 import time
 from types import SimpleNamespace
 
@@ -471,6 +472,67 @@ def test_a_new_owner_doesn_t_wait_for_hung_removals(ex, tmp_path, monkeypatch):
     assert not ex._uploads   # nothing of the last owner's stays
     assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
     assert clock.monotonic() - started < 1.0
+
+
+class _InlineRemoval:
+    """Runs release()'s background removal in place (other threads as usual)."""
+
+    def __init__(self, target, args=(), daemon=None):
+        self.thread = None if getattr(target, "__name__", "") == "_discard_all" else \
+            threading.Thread(target=target, args=args, daemon=daemon)
+        self.target, self.args = target, args
+
+    def start(self):
+        if self.thread is None:
+            self.target(*self.args)
+        else:
+            self.thread.start()
+
+    def join(self, timeout=None):
+        if self.thread is not None:
+            self.thread.join(timeout)
+
+
+def test_a_release_during_a_chunk_never_hands_its_child_another_descriptor(ex, tmp_path, monkeypatch):
+    # An owner change while a continuation is about to start its child: the
+    # descriptors the child gets must still be the write's, whatever this
+    # process opens meanwhile in the numbers the release freed.
+    secret = tmp_path / "pairing.json"
+    secret.write_text("{}")
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    monkeypatch.setattr(executor, "threading", types.SimpleNamespace(Thread=_InlineRemoval, Lock=threading.Lock))
+    real = ex._file_op
+    opened, given = [], []
+
+    def racing(op, params, pass_fds=()):
+        if op == "write" and params.get("offset"):
+            ex.release()   # the owner changes now
+            opened.extend(os.open(secret, os.O_RDONLY) for _ in range(4))   # root reuses the numbers
+            given.extend(os.fstat(fd) for fd in pass_fds)
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", racing)
+    try:
+        ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+        mine = os.stat(secret)
+        assert given and not [g for g in given if (g.st_dev, g.st_ino) == (mine.st_dev, mine.st_ino)]
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
+def test_a_first_chunk_that_started_before_an_owner_change_isn_t_kept(ex, tmp_path, monkeypatch):
+    real = ex._file_op
+
+    def racing(op, params, pass_fds=()):
+        result = real(op, params, pass_fds)
+        if op == "write" and not params.get("offset"):
+            ex.release()   # the owner changes while the chunk runs
+        return result
+    monkeypatch.setattr(ex, "_file_op", racing)
+    ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
+    assert not ex._uploads   # nothing goes to the next owner
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):

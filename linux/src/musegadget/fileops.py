@@ -256,7 +256,7 @@ def _make_directory(parent: int, group: int, modes_ignored: bool = False) -> tup
         if not _as_made_here(parent, info, group):
             raise FileOpError("the upload directory changed; try again")
         if not info.st_mode & stat.S_IRUSR:
-            _may_repair(parent, info, modes_ignored)
+            _may_repair(parent, info)
         directory = _open_to_read(parent, name, handle, info)
     except BaseException:
         if info is not None and not info.st_mode & stat.S_IRUSR:
@@ -274,12 +274,14 @@ def _make_directory(parent: int, group: int, modes_ignored: bool = False) -> tup
             # Not the directory just made: left as it was.
             raise FileOpError("the upload directory changed; try again")
         info = os.fstat(directory)
-        if stat.S_IMODE(info.st_mode) & 0o777 != 0o700 and not modes_ignored:
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & 0o777 != 0o700 and not (modes_ignored and _shared(parent) and mode & 0o700 == 0o700):
             # Not 0700 as asked (a default ACL can take the owner's search
             # permission away, or open it to others). Left alone otherwise,
-            # so a setgid directory's group stays for the file. (On a file
-            # system that ignores chmod, a chmod would change nothing.)
-            _may_repair(parent, info, modes_ignored)
+            # so a setgid directory's group stays for the file. A file system
+            # that ignores chmod leaves a directory its owner can use as it
+            # is, changing nothing, even where others can rename.
+            _may_repair(parent, info)
             repaired = True
             os.fchmod(directory, 0o700 | (info.st_mode & stat.S_ISGID))
     except BaseException:
@@ -292,12 +294,12 @@ def _make_directory(parent: int, group: int, modes_ignored: bool = False) -> tup
     return directory, name
 
 
-def _may_repair(parent: int, info: os.stat_result, modes_ignored: bool) -> None:
+def _may_repair(parent: int, info: os.stat_result) -> None:
     """Refuse, before any chmod, where changing a staging directory's
     permissions isn't safe: in a directory other accounts can rename in (the
     directory at the name might not be ours to change), or where the chmod
     would drop a setgid bit."""
-    if _shared(parent) and not modes_ignored:
+    if _shared(parent):
         raise _refuse_shared("the staging directory would need its permissions changed "
                              "(a default ACL)")
     if not _keeps_setgid(info):
@@ -475,12 +477,18 @@ def _still_ours(directory: int, fd: int, name: str) -> bool:
     in it (a file moved out, or anything put in its place, is not)."""
     info = os.fstat(directory)
     partial = os.fstat(fd)
+    if not (stat.S_ISDIR(info.st_mode) and (_flat(name) or info.st_uid == os.geteuid())) or not _ours(partial):
+        return False
     try:
         named = os.stat(_partial(name), dir_fd=directory, follow_symlinks=False)
-    except OSError:
+    except FileNotFoundError:
         return False
-    return ((_flat(name) or (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()))
-            and _ours(partial) and _identity(named) == _identity(partial))
+    except OSError as exc:
+        # Can't tell (an I/O error): nothing is written, and the write stays
+        # for the same chunk to be sent again.
+        raise NotWritten(f"couldn't check the write's file ({type(exc).__name__}); send the chunk "
+                         "again") from None
+    return _identity(named) == _identity(partial)
 
 
 def _drop(upload: object) -> tuple:

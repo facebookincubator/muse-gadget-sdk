@@ -1038,6 +1038,49 @@ def test_a_read_only_remount_between_chunks_leaves_the_write_to_resume(tmp_path,
     assert not leftovers(tmp_path)
 
 
+def test_an_io_error_checking_the_write_leaves_it_to_resume(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_stat = os.stat
+
+    def flaky(path, *args, **kwargs):
+        if path == "partial":
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", flaky)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    monkeypatch.setattr(fileops.os, "stat", real_stat)
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.parametrize("shared,writes", [(False, True), (True, False)])
+def test_cifs_with_working_chmod_repairs_only_where_nobody_else_can_rename(tmp_path, service, monkeypatch,
+                                                                         shared, writes):
+    # A CIFS share with POSIX modes: chmod works, and a staging directory
+    # can inherit 0600 (its owner can't search it), so it needs repair.
+    target_dir = tmp_path / "share"
+    target_dir.mkdir()
+    target_dir.chmod(0o777 if shared else 0o700)
+    monkeypatch.setattr(fileops, "_fs_type", lambda fd: 0xFF534D42, raising=False)
+    mkdir, real_chmod = os.mkdir, os.chmod
+
+    def inherited(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        real_chmod(path, 0o600, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", inherited)
+    if writes:
+        assert service.send(request_for(target_dir / "new"))["complete"]
+        assert (target_dir / "new").read_bytes() == b"contents"
+    else:
+        with pytest.raises(fileops.FileOpError, match="another account can rename"):
+            service.send(request_for(target_dir / "new"))
+        assert not (target_dir / "new").exists()
+    assert not leftovers(target_dir)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
