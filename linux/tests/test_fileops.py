@@ -1167,6 +1167,51 @@ def test_a_full_disk_finishing_the_last_chunk_leaves_the_write_as_acknowledged(t
     assert not leftovers(tmp_path)
 
 
+def test_a_quota_error_closing_a_middle_chunk_leaves_the_write_as_acknowledged(tmp_path, service, monkeypatch):
+    # NFS or a quota reports delayed write errors when the file is closed.
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_close = os.close
+    armed = [True]
+
+    def quota(fd):
+        real_close(fd)
+        if armed[0] and sys._getframe(1).f_code.co_name == "_close":
+            armed[0] = False
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))
+    monkeypatch.setattr(fileops.os, "close", quota)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8, final=False))
+    monkeypatch.setattr(fileops.os, "close", real_close)
+    service.send(request_for(target, offset=8, final=False))
+    assert service.send(request_for(target, offset=16))["complete"]
+    assert target.read_bytes() == b"contents" * 3
+    assert not leftovers(tmp_path)
+
+
+def test_a_file_made_in_the_target_takes_its_mode_only_once_published(tmp_path, service, monkeypatch):
+    # Made in the target itself (the staging directory refused): with the
+    # target's group-writable mode before the rename, a group member could
+    # change the bytes after their hash.
+    target = tmp_path / "shared.txt"
+    target.write_bytes(b"old")
+    target.chmod(0o664)
+
+    def no_directories(path, mode=0o777, *, dir_fd=None):
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+    monkeypatch.setattr(fileops.os, "mkdir", no_directories)
+    real_publish = fileops._publish
+    seen = []
+
+    def publish(request, parent, directory, tail, partial):
+        seen.append(stat.S_IMODE(os.stat(partial, dir_fd=directory).st_mode))
+        return real_publish(request, parent, directory, tail, partial)
+    monkeypatch.setattr(fileops, "_publish", publish)
+    assert service.send(request_for(target, overwrite=True))["complete"]
+    assert seen and not seen[0] & 0o022   # nobody else could write it until it was the target
+    assert stat.S_IMODE(target.stat().st_mode) == 0o664 and target.read_bytes() == b"contents"
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

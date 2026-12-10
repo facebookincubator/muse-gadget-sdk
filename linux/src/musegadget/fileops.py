@@ -706,7 +706,8 @@ def _continue(request: dict, path: str, offset: int, data: bytes, upload: object
     finally:
         _close(writer)
         for held in (fd, directory, parent):
-            os.close(held)
+            with contextlib.suppress(OSError):   # read-only and directory descriptors: nothing to lose
+                os.close(held)
 
 
 def _ready(writer: int, fd: int, offset: int) -> int:
@@ -749,6 +750,7 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
         while view:
             view = view[os.write(writer[0], view):]
         if not request.get("final"):
+            _close(writer)   # delayed write errors (NFS, quotas) show up here
             return {"path": path, "received": written, "complete": False}
         os.fsync(writer[0])
         digest = hashlib.sha256()
@@ -761,17 +763,27 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
         # No descriptor for writing stays open once the file is published, so
         # it can be run at once (no ETXTBSY), as when it was written in place.
         _close(writer)
+        # Keep the permission bits of the file being replaced, such as 0600 or
+        # 0755, but not its setuid, setgid or sticky bits. A new file gets
+        # 0644, less the umask.
+        try:
+            mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
+        except OSError:
+            mode = 0o644 & ~umask
+        if not _flat(name):
+            os.fchmod(fd, mode)   # in its own 0700 directory, out of everyone's reach
     except OSError as exc:
         _roll_back(directory, fd, writer, name, size, exc)
-    # Keep the permission bits of the file being replaced, such as 0600 or
-    # 0755, but not its setuid, setgid or sticky bits. A new file gets 0644,
-    # less the umask.
-    try:
-        mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
-    except OSError:
-        mode = 0o644 & ~umask
-    os.fchmod(fd, mode)
     _publish(request, parent, directory, tail, _partial(name))
+    if _flat(name):
+        # Made in the target itself: it stays 0600 until it is the target, so
+        # nobody else (a group the target's mode lets write) can change the
+        # bytes between their hash and the rename.
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            raise FileOpError(f"published, but couldn't give it the target's mode ({type(exc).__name__})") \
+                from None
     _remove_directory(parent, name, directory, fd)
     return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
 
