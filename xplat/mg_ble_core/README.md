@@ -63,7 +63,8 @@ A platform supplies:
   - `MG_LOGE`, `MG_LOGW` and `MG_LOGI(tag, fmt, ...)`: one log line each,
     printf formats, no newline;
   - `int64_t mg_port_time_us(void)`: microseconds since boot, never going
-    back. The BLE layer stamps `mg_capture_req_t.armed_us` with the same clock;
+    back. The BLE layer must stamp `mg_capture_req_t.armed_us` with this same
+    clock: `mg_voice.c` measures start_mic's window against it;
   - memory that `free()` releases: `mg_port_malloc_prefer_ext(n)` (external
     RAM where the board has it, else internal), `mg_port_malloc_ext(n)`
     (external only, NULL without), `mg_port_malloc_int(n)` (internal only)
@@ -72,16 +73,35 @@ A platform supplies:
   [`tests/host/mg_port.h`](tests/host/mg_port.h) is the smallest port, and
   `esp32/components/muse_gadget_ble/port/mg_port.h` the ESP-IDF one.
 - **A BLE layer**: the services in `mgcommands.h`, one `mg_proto_t` per
-  connection driven through `mg_proto_ops_t`, the functions in
-  `src/mg_ble_priv.h` that `mg_voice.c` calls (the lock, the protocol and
-  queue instances, the clocks, the worker and playback wake-ups, haptics), and
-  `include/mg_ble.h` for the gadget's own code.
+  connection driven through `mg_proto_ops_t`, what `mg_voice.c` calls (the
+  functions in `src/mg_ble_priv.h`: the lock, the protocol and queue
+  instances, the clocks, the worker and playback wake-ups, haptics; and
+  `mg_ble_link_activity`, `mg_ble_link_turn` and `mg_ble_link_action` in
+  `include/mg_ble.h`), and `include/mg_ble.h` for the gadget's own code. That
+  header is the ESP32 BLE layer's API: its hooks for the host BLE server
+  (`mg_ble_services`, `mg_ble_gap_event` and `mg_ble_configure_host` in
+  NimBLE's types, and the advertising hooks beside them for Home Link's
+  server) are ESP32's, and a layer on another stack leaves them out.
 - **The rest**: the token proof's crypto (`include/mg_token_proof.h`), the
   seal's ([`xplat/mg_device_session`](../mg_device_session)), an SMP backend
   for updates, the codecs ([`xplat/libsbc`](../libsbc), and
   [`xplat/liblc3`](../liblc3) or [`xplat/lc3fx`](../lc3fx) for LC3,
   libopus's CELT layer for Opus) and [`xplat/muse_vstream`](../muse_vstream)
   for video.
+
+Left zeroed, the core's config, ops and SMP platform keep the proof, press
+and update gates off, as the host tests run them. A shipped build sets, as
+`esp32/components/muse_gadget_ble/mg_ble.c` does:
+
+- `mg_proto_config_t`'s `output_proof`, `press_gate` and `proof_inputs`
+  true;
+- `mg_proto_ops_t`'s `proof_key`, `proof_clear`, `set_up` and `random`, with
+  `random` drawing from a CSPRNG;
+- `mg_proto_press()` called only for presses the device itself detected;
+- in the SMP core, `mg_smp_platform_t`'s `may_change`, `may_upload` and
+  `refusal_rc`, over a backend that refuses another board's image before
+  writing any of it and checks the image's signature before `commit()` makes
+  it bootable.
 
 To build it, compile `src/*.c` (`mg_opus.c` only with Opus) and `smp/*.c`
 with the port's directory (the one holding `mg_port.h`), `include`, `src`
@@ -92,7 +112,12 @@ include path.
 ## Tests
 
 `tests/run.sh` builds every source with the host port and no platform
-headers. The behavior tests compile these sources against fakes in
-`esp32/tests` (from `esp32/`: `python3 -m unittest discover -s tests -p
-'test_mg_*.py'`). CI runs the first in `.github/workflows/xplat-libraries.yml`
-and the second in `.github/workflows/esp32.yml`.
+headers. The behavior tests compile these sources against fakes
+in `esp32/tests`: `test_mg_ble`, `test_mg_ble_client`, `test_mg_codecs`,
+`test_mg_hand_token_owner`, `test_mg_link_answer`, `test_mg_linkpol`,
+`test_mg_play`, `test_mg_session`, `test_mg_smp`, `test_mg_token_proof`,
+`test_mg_ui`, `test_muse_ptt_ui`, `test_muse_spk_dsp`, `test_muse_subs`,
+`test_muse_voice_call` and `test_video_route` (from `esp32/`, each with
+`python3 -m unittest discover -s tests -p '<module>.py'`). CI runs the first
+in `.github/workflows/xplat-libraries.yml` and the second in
+`.github/workflows/esp32.yml`.

@@ -30,7 +30,7 @@ SDK.
 | [`mg_link_setup`](mg_link_setup) | Muse Link setup and the token proof, device side, for gadget SDKs without their own | No SDK here: ESP32 and Zephyr have their own Link setup and token proof, and take only its `include/mgls_crypto.h` for the seal | `mg_link_setup/tests/run.sh` |
 | [`mg_device_session`](mg_device_session) | Sealed device-session credentials | ESP32 (layers 1 and 2), Zephyr (layer 1, the seal) | `mg_device_session/tests/run.sh` |
 | [`mg_rng`](mg_rng) | A CSPRNG seeded from counted noise (experimental) | None: no board here uses it | `mg_rng/tests/run.sh` |
-| [`mg_ble_core`](mg_ble_core) | The musegadgets BLE protocol with no Bluetooth stack in it, and its port | ESP32 (the NimBLE glue is `esp32/components/muse_gadget_ble`) | `mg_ble_core/tests/run.sh`, `esp32/tests/test_mg_*.py` |
+| [`mg_ble_core`](mg_ble_core) | The musegadgets BLE protocol with no Bluetooth stack in it, and its port | ESP32 (the NimBLE glue is `esp32/components/muse_gadget_ble`) | `mg_ble_core/tests/run.sh`, the `esp32/tests` modules its README lists |
 | [`muse_vstream`](muse_vstream) | The video receive ring every transport fills | ESP32 | `esp32/tests/test_mg_ble.py`, `test_muse_video.py`, `test_video_*.py` |
 
 `include/rv_xpulp.h` has the RISC-V Xpulp helpers and their plain-C twins.
