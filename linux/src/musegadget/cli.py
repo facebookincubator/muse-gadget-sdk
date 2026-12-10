@@ -32,6 +32,16 @@ EXIT_TRUST_STORE = 78
 WAKE_SPEECH_TIMEOUT = 5.0
 
 
+def _tcp_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("port must be an integer") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
+
+
 def _setup_open(window: SetupWindow) -> None:
     if not window.has_sdk_token:
         print("No SDK token yet. Get one at gadgets.muse.ai and run "
@@ -196,18 +206,28 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
 
     from musegadget import muse_api, server_hosts
     from musegadget.link_client import DeviceDescription, LinkSession
-    from musegadget.voice_audio import LiveAudio, WavAudio
+    from musegadget.voice_audio import AudioSocketAudio, AudioSocketHangup, LiveAudio, WavAudio
     from musegadget.voice_call import TRANSPORT_READY_TIMEOUT_S, VoiceCall
     from musegadget.wakeword_input import WakeWordBacklogError
 
     tls.client_context()
     # With video on standard output, everything this command prints goes to stderr.
     report = sys.stderr if args.video_out == "-" else sys.stdout
+    if args.audiosocket and (args.live or args.in_wav or args.out_wav):
+        print("Choose --audiosocket or --live / WAV input and output.", file=sys.stderr)
+        return 2
     if args.live and (args.in_wav or args.out_wav):
         print("Choose --live or both --in-wav and --out-wav.", file=sys.stderr)
         return 2
-    if not args.live and not (args.in_wav and args.out_wav):
+    if not args.audiosocket and not args.live and not (args.in_wav and args.out_wav):
         print("WAV mode requires --in-wav and --out-wav.", file=sys.stderr)
+        return 2
+    if args.audiosocket and (args.video_out or args.video_player):
+        print("AudioSocket mode supports voice-only calls; remove the video options.", file=sys.stderr)
+        return 2
+    if args.audiosocket and (args.wake_word or args.wake_model or args.wake_timeout
+                             or args.wake_sensitivity != "default"):
+        print("Wake-word options cannot be used with --audiosocket.", file=sys.stderr)
         return 2
     if ((args.wake_model or args.wake_sensitivity != "default" or args.wake_timeout)
             and not args.wake_word):
@@ -275,7 +295,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                 call = VideoCall(session, video_output=video, **options)
             calls[:] = [call]  # only the current call; earlier ones are released
             try:
-                return await call.run(source, audio, realtime_input=args.live)
+                return await call.run(source, audio, realtime_input=args.live or args.audiosocket)
             except WakeWordBacklogError:
                 # The call failed closed (its audio is never truncated). Live
                 # mode listens again only if the call really ended: a failed
@@ -306,6 +326,57 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(signum, current.cancel)
         try:
+            if args.audiosocket:
+                active_call = False
+
+                async def handle_socket(reader, writer):
+                    nonlocal active_call
+                    audio_socket = AudioSocketAudio(reader, writer)
+                    owns_call = False
+                    try:
+                        await asyncio.wait_for(audio_socket.read_uuid(), 5)
+                        if active_call:
+                            audio_socket.terminate()
+                            await writer.drain()
+                            return
+                        active_call = owns_call = True
+                        await asyncio.wait_for(audio_socket.start(), 15)
+                        print("Asterisk AudioSocket connected.", file=report)
+                        try:
+                            reason = await invoke(audio_socket, audio_socket.frames())
+                        except AudioSocketHangup:
+                            reason = "asterisk_hangup"
+                        print(f"Voice call ended: {reason}.", file=report)
+                    except AudioSocketHangup:
+                        print("Asterisk AudioSocket closed before the Muse call started.", file=report)
+                    except (asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ValueError,
+                            ConnectionError) as exc:
+                        if owns_call and not isinstance(exc, AudioSocketHangup):
+                            audio_socket.terminate()
+                            try:
+                                await writer.drain()
+                            except OSError:
+                                pass
+                        print(f"AudioSocket call failed ({type(exc).__name__}).", file=sys.stderr)
+                    except Exception as exc:
+                        print(f"AudioSocket call failed ({type(exc).__name__}).", file=sys.stderr)
+                    finally:
+                        if owns_call:
+                            active_call = False
+                        writer.close()
+                        try:
+                            await writer.wait_closed()
+                        except OSError:
+                            pass
+
+                server = await asyncio.start_server(handle_socket, args.audiosocket_host,
+                                                    args.audiosocket_port)
+                address = server.sockets[0].getsockname()
+                print(f"Listening for Asterisk AudioSocket on {address[0]}:{address[1]} "
+                      "(24 kHz PCM only; Ctrl-C to stop).", file=report)
+                async with server:
+                    await server.serve_forever()
+                return "listener_stopped"
             if detector is None:
                 return await invoke(audio, audio.frames())
             from musegadget.wakeword_input import WakeWordInput
@@ -353,7 +424,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                   "1.4 times an hour (low to high sensitivity); real voices haven't been "
                   f"measured. Each wake starts a call that sends audio to Muse{guard}.",
                   file=sys.stderr)
-        audio = LiveAudio() if args.live else WavAudio(args.in_wav, args.out_wav)
+        if not args.audiosocket:
+            audio = LiveAudio() if args.live else WavAudio(args.in_wav, args.out_wav)
         reason = asyncio.run(run(audio))
         print(f"{'Video' if video else 'Voice'} call ended: {reason}.", file=report)
         return 0
@@ -522,6 +594,12 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--in-wav", help="PCM16LE mono 24 kHz input WAV")
     voice.add_argument("--out-wav", help="write played reply audio to this WAV")
     voice.add_argument("--live", action="store_true", help="use microphone and speaker (requires [voice])")
+    voice.add_argument("--audiosocket", action="store_true",
+                       help="accept Asterisk AudioSocket connections instead of local audio")
+    voice.add_argument("--audiosocket-host", default="127.0.0.1",
+                       help="AudioSocket listen address (default: %(default)s)")
+    voice.add_argument("--audiosocket-port", type=_tcp_port, default=9019,
+                       help="AudioSocket listen port (default: %(default)s)")
     voice.add_argument("--full-duplex", action="store_true", help="disable speaker mic gating; use headphones")
     voice.add_argument("--mic-threshold", type=int, default=0,
                        help="optional RMS mic gate, 0 disables it (range 0–32767)")

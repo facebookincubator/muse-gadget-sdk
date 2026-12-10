@@ -15,13 +15,117 @@
 import asyncio
 import json
 import logging
+import struct
+import uuid
 import wave
+from types import SimpleNamespace
 
 from musegadget import cli, config, identity, muse_api
 from musegadget.link_client import LinkSession
 from test_link_client import FakeVm, Pipe
 from test_streaming import chunk, response
 from test_voice_call import TONE, cavd, line
+
+
+def test_cli_audiosocket_mode_rejects_other_io_and_video_options(capsys):
+    for options in (["--live"], ["--in-wav", "in.wav", "--out-wav", "out.wav"],
+                    ["--video-player"], ["--wake-word"]):
+        assert cli.main(["voice-call", "--audiosocket", *options]) == 2
+    errors = capsys.readouterr().err
+    assert "Choose --audiosocket" in errors
+    assert "voice-only" in errors
+
+
+def test_cli_audiosocket_port_must_be_valid():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        cli.main(["voice-call", "--audiosocket", "--audiosocket-port", "0"])
+
+
+def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monkeypatch, capsys):
+    import pytest
+
+    from musegadget.voice_audio import AudioSocketHangup
+    from musegadget.voice_call import FRAME_BYTES
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    ident = identity.load_or_create()
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": ident.setup_node_id})
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: (
+        [{"vm_id": "target", "vm_auth_token": "synthetic-vm-token"}], 200))
+    calls = []
+
+    class Session:
+        def __init__(self, **options):
+            pass
+
+        async def run(self, stop):
+            await stop.wait()
+
+        async def wait_transport_ready(self, timeout):
+            pass
+
+    class Call:
+        def __init__(self, session, **options):
+            calls.append(options)
+
+        async def run(self, source, output, *, realtime_input):
+            assert realtime_input
+            assert len(await source.__anext__()) == FRAME_BYTES
+            with pytest.raises(AudioSocketHangup):
+                await source.__anext__()
+            return "remote_end"
+
+    class Writer:
+        def write(self, data):
+            pass
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    class Server:
+        sockets = [SimpleNamespace(getsockname=lambda: ("127.0.0.1", 9019))]
+
+        def __init__(self, callback):
+            self.callback = callback
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *unused):
+            return False
+
+        async def serve_forever(self):
+            reader = asyncio.StreamReader()
+            stream_id = uuid.uuid4()
+
+            def packet(kind, payload=b""):
+                return struct.pack("!BH", kind, len(payload)) + payload
+
+            pcm = struct.pack("<960h", *([1000] * 960))
+            reader.feed_data(packet(0x01, stream_id.bytes) + packet(0x13, pcm))
+            reader.feed_eof()
+            await self.callback(reader, Writer())
+
+    async def start_server(callback, host, port):
+        return Server(callback)
+
+    monkeypatch.setattr("musegadget.link_client.LinkSession", Session)
+    monkeypatch.setattr("musegadget.voice_call.VoiceCall", Call)
+    monkeypatch.setattr(asyncio, "start_server", start_server)
+    assert cli.main(["voice-call", "--vm-id", "target", "--audiosocket"]) == 0
+    assert calls == [{"device_id": ident.setup_node_id, "thread_id": None, "half_duplex": True,
+                      "mic_threshold": 0, "idle_timeout": 45, "overall_timeout": 300}]
+    output = capsys.readouterr().out
+    assert "Listening for Asterisk AudioSocket" in output
+    assert "Voice call ended: remote_end." in output
 
 
 def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monkeypatch, capsys, caplog):

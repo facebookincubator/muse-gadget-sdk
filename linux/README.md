@@ -243,6 +243,42 @@ speech for at most 5.2 seconds, then explicitly ends the call. Without that
 server support, use explicit hang-up or the client idle timer. The SDK adds no
 server events or permissions itself.
 
+### Asterisk AudioSocket
+
+To bridge an Asterisk call to Muse, run the TCP listener instead of opening a
+local microphone or WAV file:
+
+```sh
+musegadget voice-call --vm-id YOUR_VM_ID --audiosocket
+```
+
+The listener binds to `127.0.0.1:9019` by default. Use Asterisk's
+`AudioSocket` **channel driver** with `Dial` and its `c(codec)` option to
+select `slin24` (24 kHz PCM, AudioSocket type `0x13`). For example, add an
+extension like this to `extensions.conf`:
+
+```ini
+[from-internal]
+exten => 700,1,Answer()
+ same => n,Set(MUSE_UUID=${UUID()})
+ same => n,Dial(AudioSocket/127.0.0.1:9019/${MUSE_UUID}/c(slin24))
+ same => n,Hangup()
+```
+
+Do not use the `AudioSocket()` dialplan application for this setup: that
+application sets the channel to `slin` (8 kHz), which this listener rejects.
+The channel driver's `c(slin24)` option selects the 24 kHz format. The
+AudioSocket UUID identifies the stream, and Asterisk hangup ends the Muse
+call. DTMF events are ignored. See Asterisk's
+[AudioSocket application documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Applications/AudioSocket/)
+and [`UUID()` function documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Functions/UUID/).
+
+For Asterisk on another host, bind to a private interface, for example
+`--audiosocket-host 192.168.1.20`, and restrict the port with your firewall.
+AudioSocket has no authentication or encryption; do not expose this listener
+to an untrusted network. Only one Asterisk call is handled at a time; while it
+is active, additional connections are closed.
+
 ### Video calls
 
 Add `--video-player` (mpv or ffplay, or any command that reads raw H.264 on
