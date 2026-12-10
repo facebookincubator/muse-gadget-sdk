@@ -271,6 +271,10 @@ def _walk(path: str) -> tuple:
             info = os.lstat(current)
         except FileNotFoundError:
             rest = [n for n in todo[::-1]]
+            if ".." in rest:
+                # Made later (create_parents), the missing name could lead
+                # anywhere before the "..": the rest can't be taken by its names.
+                return None, UNKNOWN
             return "/" + "/".join(_lexical(parts + [name] + rest)), MISSING
         except (OSError, ValueError):
             return None, UNKNOWN
@@ -674,18 +678,20 @@ def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
     return RuleDecision(ALLOW, f"{command} is not a shell or file command; not inspected")
 
 
-def main() -> int:
-    """Evaluate one command from a JSON request on stdin
-    (``{"policy": ..., "command": ..., "params": ...}``) and print the
-    decision: how ``service.AccountEvaluator`` runs this layer as the
-    account commands run as."""
+def answer(request: dict) -> dict:
+    """The decision for one request (``{"policy": ..., "command": ...,
+    "params": ...}``): how ``service.AccountEvaluator`` runs this layer as
+    the account commands run as."""
     try:
-        request = json.load(sys.stdin)
         policy = Policy(**{f.name: request["policy"][f.name] for f in dataclasses.fields(Policy)})
         decision = evaluate(policy, request["command"], request.get("params") or {})
     except Exception as exc:  # noqa: BLE001 - the caller fails closed on any answer but this
         decision = RuleDecision(CONFIRM, f"the guard could not check this command ({type(exc).__name__})")
-    json.dump({"action": decision.action, "reason": decision.reason}, sys.stdout)
+    return {"action": decision.action, "reason": decision.reason}
+
+
+def main() -> int:
+    json.dump(answer(json.load(sys.stdin)), sys.stdout)
     return 0
 
 

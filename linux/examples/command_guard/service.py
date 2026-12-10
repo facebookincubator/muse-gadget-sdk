@@ -49,6 +49,7 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -79,10 +80,13 @@ class GuardedService(Service):
         super_post_init = getattr(super(), "__post_init__", None)
         if super_post_init is not None:
             super_post_init()
-        # Layer 1 follows paths as the account commands run as, unless the
-        # caller gave the guard an evaluator of its own.
-        if self.guard is not None and self.guard.evaluate is None:
-            self.guard.evaluate = AccountEvaluator(self.executor.account)
+        account = self.executor.account
+        if self.guard is not None and os.path.normpath(self.guard.home) != os.path.normpath(account.home):
+            raise ValueError(f"the guard was built for the home {self.guard.home}, but commands run "
+                             f"as {account.name}, whose home is {account.home}")
+        # Layer 1 follows paths as this service's command account, unless
+        # the caller gave the guard an evaluator of its own.
+        self._evaluate = AccountEvaluator(account)
 
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
         """Guard one command, then delegate to the base executor on allow.
@@ -95,13 +99,75 @@ class GuardedService(Service):
         if guard is None:
             return super().run_command(name, params, timeout_ms)
         try:
-            decision = guard.check(name, params or {})
+            decision = guard.check(name, params or {}, evaluate=guard.evaluate or self._evaluate)
             if decision.action != "allow":
                 return error(f"guard: {decision.action}: {decision.reason}")
             return super().run_command(name, params, timeout_ms)
         except Exception as exc:  # noqa: BLE001 - never surface an exception to Muse
             log.exception("guarded run_command failed; failing closed")
             return error(f"guard: block: internal error ({type(exc).__name__})")
+
+
+# The evaluator child: runs the policy code it is given on the request.
+_LAUNCH = """
+import json, sys, types
+payload = json.load(sys.stdin)
+module = types.ModuleType("command_guard_policy")
+sys.modules[module.__name__] = module
+exec(compile(payload["source"], "command_guard/policy.py", "exec"), module.__dict__)
+json.dump(module.answer(payload["request"]), sys.stdout)
+"""
+
+
+def install_problems(account: Account, policy_path: str | None = None) -> list:
+    """What the command account could change that the guard runs or reads:
+    its code, the musegadget package, the Python running it, its policy.
+    A guard whose code the guarded account can rewrite (one file.write away)
+    guards nothing, so the service won't start on one."""
+    groups = set(os.getgrouplist(account.name, account.gid))
+    here = os.path.dirname(os.path.abspath(__file__))
+    package = os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))
+    roots = [here, package, os.path.realpath(sys.executable),
+             os.path.dirname(os.path.abspath(os.__file__)), policy_path or policy_module.default_policy_path()]
+    problems = []
+    for root in roots:
+        paths = [root]
+        if os.path.isdir(root) and root in (here, package):
+            for top, dirs, files in os.walk(root):
+                paths += [os.path.join(top, name) for name in dirs + files]
+        for path in paths:
+            if _changeable_by(path, account.uid, groups):
+                problems.append(path)
+                break
+    return problems
+
+
+def _changeable_by(path: str, uid: int, groups: set) -> bool:
+    """Whether ``uid`` could change ``path``, as written or where its links
+    lead: it, or a directory above it, is the account's own; it is writable
+    by the account; or a directory above it is (a sticky one protects the
+    entries that aren't the account's)."""
+    return any(_chain_changeable(candidate, uid, groups)
+               for candidate in {os.path.abspath(path), os.path.realpath(path)})
+
+
+def _chain_changeable(path: str, uid: int, groups: set) -> bool:
+    leaf = True
+    while True:
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return True   # can't tell: count it
+        if info.st_uid == uid:
+            return True
+        writable = bool(info.st_mode & stat.S_IWOTH) or (
+            bool(info.st_mode & stat.S_IWGRP) and info.st_gid in groups)
+        if writable and not stat.S_ISLNK(info.st_mode) and (leaf or not info.st_mode & stat.S_ISVTX):
+            return True
+        if path == "/":
+            return False
+        leaf = False
+        path = os.path.dirname(path)
 
 
 class AccountEvaluator:
@@ -111,30 +177,30 @@ class AccountEvaluator:
     runs as root: in-process it would see what that account can't, and its
     answers would tell a Muse turn about files the account has no access to.
     As the account, it sees what the command would. The child runs Python
-    isolated (-I), so nothing the account wrote (a .pth in its user
-    site-packages, PYTHON* variables) runs in it, and only a clean exit
-    with a decision and nothing else counts. Any failure is confirm.
+    isolated and without site (-I -S), on the policy code this process read
+    when it started, passed in: nothing the account can write (a module file,
+    a .pth, PYTHON* variables) runs in it. Only a clean exit with exactly a
+    decision counts; any failure is confirm.
     """
 
     def __init__(self, account: Account, timeout_s: float = 10.0) -> None:
         self.account = account
         self.timeout_s = timeout_s
+        with open(policy_module.__file__, encoding="utf-8") as fh:
+            self.source = fh.read()
 
     def __call__(self, policy, command: str, params: dict):
         if command not in ("system.run", "file.read", "file.write"):
             return policy_module.evaluate(policy, command, params)   # reads no files
-        request = json.dumps({"policy": dataclasses.asdict(policy), "command": command,
-                              "params": params})
-        examples = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        launch = ("import sys; sys.path.insert(0, %r); "
-                  "from command_guard.policy import main; sys.exit(main())" % examples)
+        request = json.dumps({"source": self.source, "request": {
+            "policy": dataclasses.asdict(policy), "command": command, "params": params}})
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
         options: dict = {}
         if os.geteuid() == 0 and self.account.uid != 0:
             options = dict(user=self.account.uid, group=self.account.gid,
                            extra_groups=os.getgrouplist(self.account.name, self.account.gid))
         try:
-            proc = reaper.run([sys.executable, "-I", "-c", launch], input=request.encode(),
+            proc = reaper.run([sys.executable, "-I", "-S", "-c", _LAUNCH], input=request.encode(),
                               capture_output=True, timeout=self.timeout_s, cwd="/", env=env,
                               start_new_session=True, **options)
             answer = json.loads(proc.stdout)
@@ -202,6 +268,12 @@ def main(argv: list | None = None) -> int:
         log.warning("running without an SDK token: %s", exc)
         sdk_token = None
 
+    policy_path = os.environ.get("MUSEGADGET_GUARD_POLICY") or None
+    problems = install_problems(account, policy_path)
+    if problems:
+        raise SystemExit(f"{problems[0]} can be changed by {account.name}, whose commands the guard "
+                         f"checks. Install the guard and its policy where {account.name} can't write "
+                         f"(as install.sh installs musegadget under /opt/musegadget).")
     guard = build_guard(home=account.home)
     log.info("musegadget %s (command guard enabled): commands run as %s",
              __version__, account.name)

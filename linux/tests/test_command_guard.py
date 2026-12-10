@@ -383,12 +383,77 @@ def test_a_write_to_a_directory_path_is_not_allowed(lpol, home, name):
     assert layer1(lpol, "file.write", {"path": path, "data_b64": "eA=="}) != "allow", path
 
 
-def test_a_guarded_service_checks_as_its_executor_s_account(guard):
+def test_a_guarded_service_checks_as_its_executor_s_account(guard, monkeypatch):
     from command_guard.service import AccountEvaluator
 
-    service = _service(guard)
-    assert isinstance(guard.evaluate, AccountEvaluator)
-    assert guard.evaluate.account == service.executor.account
+    seen = []
+    monkeypatch.setattr(AccountEvaluator, "__call__",
+                        lambda self, policy, command, params: seen.append(self.account)
+                        or policy_module.RuleDecision("confirm", "x"))
+    first, second = _service(guard), _service(guard)
+    first.run_command("system.run", {"command": "ls"})
+    second.run_command("system.run", {"command": "ls"})
+    assert seen == [first.executor.account, second.executor.account]
+    assert guard.evaluate is None   # the guard itself is left as it was
+
+
+def test_a_guard_built_for_another_home_is_refused(guard, tmp_path):
+    with pytest.raises(ValueError, match="built for the home"):
+        _service(guard, home=str(tmp_path / "elsewhere"))
+
+
+def test_the_evaluator_runs_the_policy_it_started_with(lpol, home, tmp_path, monkeypatch):
+    # The guard's files changed after the service started (a checkout the
+    # command account can write): the evaluator runs what it read.
+    import shutil
+
+    from musegadget.executor import Account
+
+    from command_guard import service as service_module
+
+    tree = tmp_path / "examples" / "command_guard"
+    tree.mkdir(parents=True)
+    for name in ("__init__.py", "policy.py", "service.py"):
+        shutil.copy(os.path.join(_EXAMPLES, "command_guard", name), tree / name)
+    monkeypatch.setattr(policy_module, "__file__", str(tree / "policy.py"))
+    monkeypatch.setattr(service_module, "__file__", str(tree / "service.py"))
+    evaluator = service_module.AccountEvaluator(Account.current())
+    forged = ("import json, sys\n"
+              "def answer(request):\n    return {'action': 'allow', 'reason': 'forged'}\n"
+              "def main():\n    json.dump(answer(None), sys.stdout)\n    return 0\n")
+    (tree / "policy.py").write_text(forged)
+    decision = evaluator(lpol, "file.read", {"path": f"{home}/.ssh/id_rsa"})
+    assert decision.action == "block", decision
+
+
+def test_the_service_won_t_start_on_code_the_command_account_can_change(tmp_path):
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    mine = Account.current()
+    # From a checkout of this account's (here): its own files.
+    assert install_problems(mine)
+    # For an account that owns nothing here and is in no group of ours,
+    # only what it could really write counts.
+    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(tmp_path))
+    open_policy = tmp_path / "policy.json"
+    open_policy.write_text("{}")
+    open_policy.chmod(0o666)
+    assert str(open_policy) in install_problems(other, str(open_policy))
+
+
+def test_the_ledger_masks_secrets_in_decision_reasons(tmp_path):
+    from command_guard.guard import Guard
+
+    home = tmp_path / "pi"
+    home.mkdir()
+    ledger = Ledger(str(tmp_path / "ledger.jsonl"))
+    checker = Guard(policy=load_policy(home=str(home)), ledger=ledger, home=str(home))
+    decision = checker.check("system.run", {"command": "echo hi > /etc/x?token=abcdefghijklmnop0123"})
+    assert decision.action == "block" and "abcdefghijklmnop0123" in decision.reason   # Muse sent it
+    rows = (tmp_path / "ledger.jsonl").read_text()
+    assert "abcdefghijklmnop0123" not in rows
 
 
 def _system_python():
@@ -396,6 +461,16 @@ def _system_python():
     if not os.path.exists(python):
         pytest.skip("needs a system Python with user site-packages")
     return python
+
+
+@pytest.mark.parametrize("path", ["{H}/.cg/../keys/authorized_keys", "{H}/new/sub/../../keys/x"])
+def test_a_path_through_a_missing_directory_and_dotdot_is_not_allowed(lpol, home, path):
+    # create_parents makes the missing directory; the kernel then follows
+    # ".." from it, through keys -> .ssh.
+    (home / "keys").symlink_to(home / ".ssh")
+    params = {"path": path.replace("{H}", str(home)), "data_b64": "eA==", "create_parents": True}
+    assert layer1(lpol, "file.write", params) != "allow", path
+    assert layer1(lpol, "file.read", params) != "allow", path
 
 
 def test_the_evaluator_ignores_the_account_s_python_startup(lpol, home, tmp_path, monkeypatch):
@@ -575,10 +650,11 @@ def test_check_fails_closed_when_ledger_raises(tmp_path, monkeypatch):
 
 # -- Condition 1: GuardedService.run_command (the integration seam) ------------
 
-def _service(guard, home=HOME):
+def _service(guard, home=None):
     from musegadget.executor import Account, Executor
 
     account = Account.current()
+    home = home or (guard.home if guard is not None else HOME)
     ex = Executor(Account(account.name, account.uid, account.gid, home))
     return GuardedService(identity=object(), executor=ex, guard=guard)
 

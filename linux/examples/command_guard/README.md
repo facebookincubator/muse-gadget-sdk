@@ -110,10 +110,14 @@ paths. A command they miss is still never allowed. The command length is
 **capped before any matching runs**.
 
 `GuardedService` runs Layer 1 as the account its executor runs commands as
-(`service.AccountEvaluator`, a child process running Python isolated, so
-nothing that account wrote runs in it), so the guard follows paths with that
-account's permissions: it sees what the command would see, and its answers
-say nothing about files that account can't reach. The check sees the file
+(`service.AccountEvaluator`: a child process running Python isolated, on the
+policy code the service read when it started), so the guard follows paths
+with that account's permissions: it sees what the command would see, and its
+answers say nothing about files that account can't reach. The service won't
+start when that account could change the guard's code, the musegadget
+package, the Python running them or the policy file: one `file.write` would
+undo the guard. Install them where it can't write, as `install.sh` installs
+musegadget under `/opt/musegadget`. The check sees the file
 system as it is when the command arrives: a file another local account
 moves into place before the command runs is not seen.
 
