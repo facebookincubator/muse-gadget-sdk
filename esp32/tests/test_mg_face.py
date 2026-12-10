@@ -301,6 +301,10 @@ static void t_pick_name_set(void)
     char small[6];
     const char *u = "{\"result\":{\"name\":\"ab\xc3\xa9\xc3\xa9\"}}";   /* ab + two 2-byte chars */
     CHECK(face_identity_name(u, strlen(u), small, sizeof(small)) && !strcmp(small, "ab\xc3\xa9"));
+    const char *cut_at_space = "{\"result\":{\"name\":\"abcd ef\"}}";       /* room for "abcd " */
+    CHECK(face_identity_name(cut_at_space, strlen(cut_at_space), small, sizeof(small)) && !strcmp(small, "abcd"));
+    const char *cut_after_space = "{\"result\":{\"name\":\"abc \xc3\xa9\xc3\xa9\"}}";   /* "abc " + half a char */
+    CHECK(face_identity_name(cut_after_space, strlen(cut_after_space), small, sizeof(small)) && !strcmp(small, "abc"));
     CHECK(!strcmp(face_label(""), "My Muse") && !strcmp(face_label("Mika"), "Mika"));
     const char *own = "workspace/devices/n1/face.jpg";
     uint32_t len;
