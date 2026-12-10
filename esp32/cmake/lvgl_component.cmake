@@ -18,8 +18,9 @@
 # of another name, alone or beside lvgl__lvgl (a copy in a product's
 # components/, a renamed fork), would build unfixed, so the build stops
 # instead. A component holds LVGL when its directory, or a directory one level
-# below it, has LVGL's src/lv_init.c; LVGL deeper in a component, or prebuilt,
-# isn't seen. components/muse checks before it uses LVGL, and the check stays
+# below it, has LVGL's src/lv_init.c (a tree at another registered component's
+# top is that component's); LVGL deeper in a component, or prebuilt, isn't
+# seen. components/muse checks before it uses LVGL, and the check stays
 # when either fix is dropped. The host test is tests/test_lvgl_component.py.
 
 # Stops the build unless its LVGL, if it has one, is lvgl__lvgl with LVGL's
@@ -28,14 +29,32 @@
 function(muse_lvgl_check_component)
     idf_build_get_property(components BUILD_COMPONENTS)
     set(found "")
-    foreach(component IN LISTS components)
-        idf_component_get_property(dir ${component} COMPONENT_DIR)
-        if(dir)
-            file(GLOB lvgl "${dir}/src/lv_init.c" "${dir}/*/src/lv_init.c")
-            if(lvgl)
-                list(APPEND found ${component})
+    set(tops "")
+    # LVGL at a component's top first: a tree there is that component's, even
+    # when it sits one level below another component's directory too (each
+    # tree counts once, by its real path).
+    foreach(where "src/lv_init.c" "*/src/lv_init.c")
+        foreach(component IN LISTS components)
+            idf_component_get_property(dir ${component} COMPONENT_DIR)
+            if(NOT dir)
+                continue()
             endif()
-        endif()
+            file(GLOB inits "${dir}/${where}")
+            foreach(init IN LISTS inits)
+                get_filename_component(tree "${init}" DIRECTORY)
+                get_filename_component(tree "${tree}/.." REALPATH)
+                list(FIND tops "${tree}" top)
+                if(where STREQUAL "src/lv_init.c")
+                    list(APPEND tops "${tree}")
+                elseif(NOT top EQUAL -1)
+                    continue()
+                endif()
+                list(FIND found ${component} known)
+                if(known EQUAL -1)
+                    list(APPEND found ${component})
+                endif()
+            endforeach()
+        endforeach()
     endforeach()
     if(NOT found STREQUAL "" AND NOT found STREQUAL "lvgl__lvgl")
         list(JOIN found ", " names)

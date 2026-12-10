@@ -43,30 +43,33 @@
 # compiles fixed copies of them too: the deprecated lv_snapshot_take_to_buf()
 # (src/draw/snapshot/lv_snapshot.c) passed its buffer's size as a stride and
 # ignored the result, and now starts with LV_STRIDE_AUTO and checks it; a
-# partial display buffer (src/display/lv_display.c) with room for 65536 rows or
-# more took its height from its size, and now keeps the display's height there.
-# Both take the same buffers as before. lv_draw_buf_reshape() refuses a buffer
-# of no known format, as a refused lv_draw_buf_init() leaves one.
+# partial display buffer (src/display/lv_display.c) took its height from its
+# size and the caller's stride, which LVGL then ignores to draw each area with
+# an automatic one, and is now described with that stride and a height the
+# header holds. Both take the same buffers as before, and a display keeps its
+# buffers when it's handed ones lv_draw_buf_init() refuses. lv_draw_buf_reshape()
+# refuses a buffer of no known format, as a refused lv_draw_buf_init() leaves
+# one.
 # lv_draw_buf_adjust_stride() refuses RGB565A8, whose alpha plane it would
 # leave behind.
 #
-# Only lvgl__lvgl, the lvgl/lvgl component, gets the fixed copy:
+# Only lvgl__lvgl, the lvgl/lvgl component, gets the fixed copies:
 # cmake/lvgl_component.cmake stops a build whose LVGL is in another component.
 #
 # LVGL must be 9.6.0, each edit must match its file exactly once and each
 # result must have its sha256 below, or the build stops. On an LVGL version
 # bump, check whether the release fixes it (then drop this file) or re-derive
-# the edits and the hash. The host test tests/test_lvgl_draw_buf_fix.py runs
-# the edits on 9.6.0's file (tests/vectors/lvgl/draw_buf_9.6.0.c), and the
-# simulator's muse_draw_buf test draws such a layer under AddressSanitizer.
+# the edits and the hashes. The host test tests/test_lvgl_draw_buf_fix.py runs
+# the edits on 9.6.0's files (tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c),
+# and the simulator's muse_draw_buf test draws with them under AddressSanitizer.
 
 set(MUSE_LVGL_DRAW_BUF_FIX_VERSION "9.6.0")
 # sha256 of the fixed copy: 9.6.0's lv_draw_buf.c with the edits below.
-set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "be4666ec6b9f67e6515f5a1e034c9ebd363878bac4f8793869d0757cef2882e2")
+set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "93d0ff7af3397258e5648d7c3fc71bcc63ccb5b6a27235082b13c94b8f6ebf72")
 # sha256 of the fixed lv_snapshot.c and lv_display.c: 9.6.0's with the edits in
 # muse_lvgl_snapshot_fix_text() and muse_lvgl_display_fix_text().
 set(MUSE_LVGL_SNAPSHOT_FIX_SHA256 "9db14154922af1533e8870e395da396feba8a24494704b08d0c9c769f1a436d1")
-set(MUSE_LVGL_DISPLAY_FIX_SHA256 "e9b289d6065cbd1bb67984a8a1ff7b87d469012e978c21903c3a34edc9dcc403")
+set(MUSE_LVGL_DISPLAY_FIX_SHA256 "737255549a10304057bb6336f96553a197d78e64daa8e426fc0369433c79c6eb")
 # The files fixed copies are compiled for, from the root of LVGL's tree.
 set(MUSE_LVGL_DRAW_BUF_FIX_SOURCES src/draw/lv_draw_buf.c src/draw/snapshot/lv_snapshot.c src/display/lv_display.c)
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
@@ -244,6 +247,7 @@ static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, ui
     uint64_t size = draw_buf_layout_size(img->header.w, img->header.h, img->header.cf, stride);
     if(!draw_buf_shape_fits(img->header.w, img->header.h, img->header.cf, stride, size) || size > img->data_size) {
         LV_LOG_WARN("Data size too small for the image: %"LV_PRIu32" bytes", img->data_size);
+        lv_memzero(buf, sizeof(lv_draw_buf_t));
         return LV_RESULT_INVALID;
     }
 
@@ -267,25 +271,14 @@ static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, ui
     uint32_t bpp = lv_color_format_get_bpp(header->cf);
 ]=])
     foreach(i 1 2 3 4 5 6 7 8 9)
-        string(LENGTH "${code}" whole)
-        string(REPLACE "${old${i}}" "" without "${code}")
-        string(LENGTH "${without}" rest)
-        string(LENGTH "${old${i}}" size)
-        math(EXPR count "(${whole} - ${rest}) / ${size}")
-        if(NOT count EQUAL 1)
-            message(FATAL_ERROR
-                "LVGL draw buffer fix: edit ${i} matches lv_draw_buf.c ${count} times, not once (not LVGL "
-                "${MUSE_LVGL_DRAW_BUF_FIX_VERSION}'s text any more): re-check it and update or drop "
-                "cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, Configuration gotchas).")
-        endif()
-        string(REPLACE "${old${i}}" "${new${i}}" code "${code}")
+        muse_lvgl_draw_buf_fix_once("${code}" "${old${i}}" "${new${i}}" "edit ${i} of lv_draw_buf.c" code)
     endforeach()
     set(${out_var} "${code}" PARENT_SCOPE)
 endfunction()
 
 # Replaces `old` with `new` in `code` into out_var, stopping the build unless
-# `old` is in `code` exactly once (`file` names the file for the message).
-function(muse_lvgl_draw_buf_fix_once code old new file out_var)
+# `old` is in `code` exactly once (`what` names the edit for the message).
+function(muse_lvgl_draw_buf_fix_once code old new what out_var)
     string(LENGTH "${code}" whole)
     string(REPLACE "${old}" "" without "${code}")
     string(LENGTH "${without}" rest)
@@ -293,7 +286,7 @@ function(muse_lvgl_draw_buf_fix_once code old new file out_var)
     math(EXPR count "(${whole} - ${rest}) / ${size}")
     if(NOT count EQUAL 1)
         message(FATAL_ERROR
-            "LVGL draw buffer fix: its edit matches ${file} ${count} times, not once (not LVGL "
+            "LVGL draw buffer fix: ${what} matches ${count} times, not once (not LVGL "
             "${MUSE_LVGL_DRAW_BUF_FIX_VERSION}'s text any more): re-check it and update or drop "
             "cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, Configuration gotchas).")
     endif()
@@ -314,13 +307,15 @@ function(muse_lvgl_snapshot_fix_text code out_var)
     lv_result_t res = lv_draw_buf_init(&draw_buf, 1, 1, cf, LV_STRIDE_AUTO, buf, buf_size);
     if(res != LV_RESULT_OK) return res;
     res = lv_snapshot_take_to_draw_buf(obj, cf, &draw_buf);
-]=] lv_snapshot.c code)
+]=] "the edit of lv_snapshot.c" code)
     set(${out_var} "${code}" PARENT_SCOPE)
 endfunction()
 
-# Rewrites lv_display.c's text (code) into out_var: a partial buffer's height,
-# taken from its size, is kept within the header (the display's height past
-# 65535 rows).
+# Rewrites lv_display.c's text (code) into out_var: a partial buffer is
+# described with the stride LVGL draws its areas with (an automatic one, from
+# its size, whatever the caller's) and a height the header holds (the display's
+# past 65535 rows), and the display takes new buffers only once
+# lv_draw_buf_init() accepts them, keeping the ones it has otherwise.
 function(muse_lvgl_display_fix_text code out_var)
     muse_lvgl_draw_buf_fix_once("${code}" [=[
         h = buf_size / stride;
@@ -329,11 +324,36 @@ function(muse_lvgl_display_fix_text code out_var)
 ]=] [=[
         h = buf_size / stride;
         LV_CHECK_ARG_MSG(h, return, "the buffer is too small");
-        /*Each area is drawn after reshaping the buffer from its data_size, so the height only has to fit
-         *the header: past that, the display's own*/
+        /*Each area is drawn after reshaping the buffer to it with an automatic stride (refr_area()),
+         *so describe it with that one, and a height the header holds: past it, the display's own*/
+        stride = lv_draw_buf_width_to_stride(w, cf);
+        LV_CHECK_ARG_FORMAT_MSG(stride != 0, return, "stride is 0, check your color format %d", cf);
+        h = buf_size / stride;
         if(h > 0xFFFF) h = LV_MIN((uint32_t)lv_display_get_original_vertical_resolution(disp), 0xFFFFu);
+        LV_CHECK_ARG_MSG(h, return, "the buffer is smaller than a row");
     }
-]=] lv_display.c code)
+]=] "edit 1 of lv_display.c" code)
+    muse_lvgl_draw_buf_fix_once("${code}" [=[
+    lv_draw_buf_init(&disp->_static_buf1, w, h, cf, stride, buf1, buf_size);
+    if(buf2) {
+        lv_draw_buf_init(&disp->_static_buf2, w, h, cf, stride, buf2, buf_size);
+    }
+    lv_display_set_draw_buffers(disp, &disp->_static_buf1, buf2 ? &disp->_static_buf2 : NULL);
+]=] [=[
+    /*Shaped aside first: buffers lv_draw_buf_init() refuses leave the display the ones it has*/
+    lv_draw_buf_t new_buf1;
+    lv_draw_buf_t new_buf2;
+    if(lv_draw_buf_init(&new_buf1, w, h, cf, stride, buf1, buf_size) != LV_RESULT_OK ||
+       (buf2 && lv_draw_buf_init(&new_buf2, w, h, cf, stride, buf2, buf_size) != LV_RESULT_OK)) {
+        LV_LOG_WARN("Buffers refused: the display keeps its own");
+        return;
+    }
+    disp->_static_buf1 = new_buf1;
+    if(buf2) {
+        disp->_static_buf2 = new_buf2;
+    }
+    lv_display_set_draw_buffers(disp, &disp->_static_buf1, buf2 ? &disp->_static_buf2 : NULL);
+]=] "edit 2 of lv_display.c" code)
     set(${out_var} "${code}" PARENT_SCOPE)
 endfunction()
 
@@ -372,8 +392,8 @@ function(muse_lvgl_draw_buf_fix_file lvgl_dir dir out_var)
     if(NOT ver STREQUAL MUSE_LVGL_DRAW_BUF_FIX_VERSION)
         message(FATAL_ERROR
             "LVGL is '${ver}', the draw buffer fix was made for ${MUSE_LVGL_DRAW_BUF_FIX_VERSION}: re-check "
-            "lv_draw_buf.c and update or drop cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, Configuration "
-            "gotchas).")
+            "lv_draw_buf.c, lv_snapshot.c and lv_display.c and update or drop cmake/lvgl_draw_buf_fix.cmake "
+            "(esp32/AGENTS.md, Configuration gotchas).")
     endif()
     set(fixed "")
     foreach(rel IN LISTS MUSE_LVGL_DRAW_BUF_FIX_SOURCES)

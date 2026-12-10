@@ -34,8 +34,9 @@
  * colour rows and leaves its alpha plane behind. An RGB565A8 canvas given a
  * buffer from lv_draw_buf_create() still draws, and so do the two callers that
  * hand lv_draw_buf_init() more than the header can hold and reshape it after:
- * a snapshot into a buffer past 64 KB, and a partial display buffer with room
- * for 65536 rows or more.
+ * a snapshot into a buffer past 64 KB, and partial display buffers with room
+ * for 65536 rows or more or a stride the header can't take (LVGL draws their
+ * areas with an automatic one). A display refused new buffers keeps its own.
  * Then the way the UI meets it: an object much larger than the screen inside a
  * scaled-down parent gets a transform layer as large as itself. Unpatched,
  * clearing that layer writes far past its buffer (AddressSanitizer stops it,
@@ -184,6 +185,8 @@ static void caller_memory(void)
     img.data_size = 100 * 50;
     check(lv_draw_buf_from_image(&buf, &img) == LV_RESULT_INVALID,
           "lv_draw_buf_from_image: an I8 image without room for its palette is refused");
+    check(buf.data == NULL && buf.header.cf == LV_COLOR_FORMAT_UNKNOWN,
+          "a refused image leaves the draw buffer empty, as a refused lv_draw_buf_init() does");
     img.data_size = 256 * 4 + 100 * 50;
     check(lv_draw_buf_from_image(&buf, &img) == LV_RESULT_OK,
           "lv_draw_buf_from_image: an I8 image with its palette");
@@ -336,8 +339,7 @@ static void snapshot_to_buf(void)
     lv_obj_delete(marker);
 }
 
-/* A partial display buffer with room for 65536 rows of a narrow display (LVGL 9.6.0 takes the height
- * from its size, more than the header holds): the display draws, as before. */
+/* A 4x4 RGB565 display, drawn into s_narrow_frame. */
 static uint16_t s_narrow_frame[4 * 4];
 static unsigned s_narrow_flushed;
 
@@ -351,24 +353,88 @@ static void narrow_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(disp);
 }
 
+static lv_display_t *narrow_new(void)
+{
+    lv_display_t *narrow = lv_display_create(4, 4);
+    lv_display_set_color_format(narrow, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_flush_cb(narrow, narrow_flush);
+    return narrow;
+}
+
+/* Fills the narrow display's screen with `rgb` and draws it: whether every pixel came out so. */
+static int narrow_draws(lv_display_t *narrow, uint32_t rgb)
+{
+    lv_obj_t *scr = lv_display_get_screen_active(narrow);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(rgb), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    memset(s_narrow_frame, 0, sizeof s_narrow_frame);
+    s_narrow_flushed = 0;
+    lv_obj_invalidate(scr);
+    lv_refr_now(narrow);
+    uint16_t want = lv_color_to_u16(lv_color_hex(rgb));
+    for (int i = 0; i < 4 * 4; i++) {
+        if (s_narrow_frame[i] != want) {
+            return 0;
+        }
+    }
+    return s_narrow_flushed > 0;
+}
+
+static void narrow_done(lv_display_t *narrow, lv_display_t *main_disp)
+{
+    lv_display_delete(narrow);
+    lv_display_set_default(main_disp);
+}
+
+/* A partial display buffer with room for 65536 rows (LVGL 9.6.0 takes the height from its size,
+ * more than the header holds): the display draws, as before. */
 static void narrow_display(lv_display_t *main_disp)
 {
     static uint8_t big[4 * 2 * 65536] __attribute__((aligned(64)));
-    lv_display_t *narrow = lv_display_create(4, 4);
-    lv_display_set_color_format(narrow, LV_COLOR_FORMAT_RGB565);
+    check(sizeof big / lv_draw_buf_width_to_stride(4, LV_COLOR_FORMAT_RGB565) >= 65536,
+          "the big buffer has 65536 rows of a 4 px RGB565 display");
+    lv_display_t *narrow = narrow_new();
     lv_display_set_buffers(narrow, big, NULL, sizeof big, LV_DISPLAY_RENDER_MODE_PARTIAL);
-    lv_display_set_flush_cb(narrow, narrow_flush);
-    lv_obj_t *scr = lv_display_get_screen_active(narrow);
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0xff0000), 0);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    check(narrow_draws(narrow, 0xff0000), "a 4x4 display with a 65536-row partial buffer draws");
+    narrow_done(narrow, main_disp);
+}
 
-    memset(s_narrow_frame, 0, sizeof s_narrow_frame);
-    lv_obj_invalidate(scr);
-    lv_refr_now(narrow);
-    check(s_narrow_flushed > 0 && s_narrow_frame[2 * 4 + 2] == 0xf800,
-          "a 4x4 display with a 65536-row partial buffer draws");
-    lv_display_delete(narrow);
-    lv_display_set_default(main_disp);
+/* Partial mode draws each area with an automatic stride, whatever stride the buffer came with:
+ * displays given one shorter than a row, or past the header's 16 bits, draw as before. */
+static void narrow_strides(lv_display_t *main_disp)
+{
+    static uint8_t short_rows[4 * 2 * 4] __attribute__((aligned(64)));
+    static uint8_t wide_rows[70000 * 2] __attribute__((aligned(64)));
+    struct {
+        void *buf;
+        uint32_t size, stride;
+        const char *what;
+    } cases[] = {
+        {short_rows, sizeof short_rows, 6, "a partial buffer with a stride shorter than a row draws"},
+        {wide_rows, sizeof wide_rows, 70000, "a partial buffer with a 70000-byte stride draws"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        lv_display_t *narrow = narrow_new();
+        lv_display_set_buffers_with_stride(narrow, cases[i].buf, NULL, cases[i].size, cases[i].stride,
+                                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+        check(narrow_draws(narrow, 0x00ff00), cases[i].what);
+        narrow_done(narrow, main_disp);
+    }
+}
+
+/* Buffers the display can't take (a full-screen one with a stride shorter than a row) leave it the
+ * ones it has, still drawing. */
+static void narrow_replacement(lv_display_t *main_disp)
+{
+    static uint8_t good[4 * 2 * 4] __attribute__((aligned(64)));
+    static uint8_t bad[4 * 2 * 4] __attribute__((aligned(64)));
+    lv_display_t *narrow = narrow_new();
+    lv_display_set_buffers(narrow, good, NULL, sizeof good, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    int before = narrow_draws(narrow, 0xff0000);
+    lv_display_set_buffers_with_stride(narrow, bad, NULL, sizeof bad, 6, LV_DISPLAY_RENDER_MODE_FULL);
+    check(before && narrow_draws(narrow, 0x0000ff) && lv_display_get_buf_active(narrow)->data == good,
+          "a display refused new buffers keeps drawing with its own");
+    narrow_done(narrow, main_disp);
 }
 
 static void layer(lv_display_t *disp)
@@ -412,21 +478,33 @@ static void layer(lv_display_t *disp)
     lv_refr_now(disp);
 }
 
-int main(void)
+/* With an argument, only the check it names (each runs on its own on a tree without the fix, where
+ * one crashes or hangs). */
+int main(int argc, char **argv)
 {
+    const char *only = argc > 1 ? argv[1] : NULL;
+#define RUN(name, call)                         \
+    do {                                        \
+        if (!only || !strcmp(only, #name)) {    \
+            call;                               \
+        }                                       \
+    } while (0)
+
     lv_init();
     lv_display_t *disp = lv_display_create(DISP_W, DISP_H);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(disp, s_draw, NULL, sizeof s_draw, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flush);
 
-    buffers();
-    caller_memory();
-    short_image(disp);
-    rgb565a8_canvas(disp);
-    snapshot_to_buf();
-    narrow_display(disp);
-    layer(disp);
+    RUN(buffers, buffers());
+    RUN(caller_memory, caller_memory());
+    RUN(rgb565a8_canvas, rgb565a8_canvas(disp));
+    RUN(snapshot_to_buf, snapshot_to_buf());
+    RUN(narrow_display, narrow_display(disp));
+    RUN(narrow_strides, narrow_strides(disp));
+    RUN(narrow_replacement, narrow_replacement(disp));
+    RUN(layer, layer(disp));
+    RUN(short_image, short_image(disp));
 
     if (s_failed) {
         fprintf(stderr, "%u draw buffer checks failed\n", s_failed);

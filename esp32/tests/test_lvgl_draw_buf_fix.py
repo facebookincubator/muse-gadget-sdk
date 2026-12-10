@@ -126,7 +126,8 @@ class LvglDrawBufFix(unittest.TestCase):
             with self.subTest(version=version):
                 rc, log, fixed = self.build("v%d%d%d" % version, version)
                 self.assertNotEqual(rc, 0)
-                self.assertIn("LVGL is '%d.%d.%d', the draw buffer fix was made for 9.6.0" % version, log)
+                self.assertIn("LVGL is '%d.%d.%d', the draw buffer fix was made for 9.6.0: re-check "
+                              "lv_draw_buf.c, lv_snapshot.c and lv_display.c" % version, log)
                 self.assertEqual(fixed, {})
         rc, log, fixed = self.build("unversioned", None)
         self.assertNotEqual(rc, 0)
@@ -139,18 +140,18 @@ class LvglDrawBufFix(unittest.TestCase):
         self.assertEqual(rc, 0)
         rc, log, _ = self.build("twice", (9, 6, 0), lv_draw_buf=fixed["lv_draw_buf.c"])
         self.assertNotEqual(rc, 0)
-        self.assertIn("edit 1 matches lv_draw_buf.c 0 times, not once", log)
-        for file in ("lv_snapshot.c", "lv_display.c"):
+        self.assertIn("edit 1 of lv_draw_buf.c matches 0 times, not once", log)
+        for file, edit in (("lv_snapshot.c", "the edit"), ("lv_display.c", "edit 1")):
             with self.subTest(twice=file):
                 rc, log, _ = self.build("twice-" + file, (9, 6, 0), **{file[:-2]: fixed[file]})
                 self.assertNotEqual(rc, 0)
-                self.assertIn(f"its edit matches {file} 0 times, not once", log)
+                self.assertIn(f"{edit} of {file} matches 0 times, not once", log)
 
         changed = lvgl_960("lv_draw_buf.c").replace("    if(size > draw_buf->data_size) {",
                                                     "    if(size > draw_buf->data_size || w == 0) {")
         rc, log, _ = self.build("edit-changed", (9, 6, 0), lv_draw_buf=changed)
         self.assertNotEqual(rc, 0)
-        self.assertIn("edit 4 matches lv_draw_buf.c 0 times, not once", log)
+        self.assertIn("edit 4 of lv_draw_buf.c matches 0 times, not once", log)
 
         for file in FILES:
             with self.subTest(byte_changed=file):

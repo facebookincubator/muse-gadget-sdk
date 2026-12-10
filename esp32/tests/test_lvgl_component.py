@@ -32,7 +32,11 @@ function(idf_build_get_property var property)
     set(${var} "${COMPONENTS}" PARENT_SCOPE)
 endfunction()
 function(idf_component_get_property var component property)
-    set(${var} "${ROOT}/${component}" PARENT_SCOPE)
+    if(DEFINED DIR_${component})
+        set(${var} "${ROOT}/${DIR_${component}}" PARENT_SCOPE)
+    else()
+        set(${var} "${ROOT}/${component}" PARENT_SCOPE)
+    endif()
 endfunction()
 include("${CHECK}")
 muse_lvgl_check_component()
@@ -53,17 +57,26 @@ class LvglComponent(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def check(self, name: str, components: list, lvgl: dict):
-        """The check over `components`; `lvgl` maps a component to where LVGL is in it ("" at its top)."""
+    def check(self, name: str, components: list, lvgl: dict, dirs: dict = None, links: dict = None):
+        """The check over `components`; `lvgl` maps a component to where LVGL is in it ("" at its top),
+        `dirs` a component to its directory when that isn't its name, `links` a component to the one
+        whose directory its own is a symbolic link to."""
         root = self.tmp / name
+        dirs = dirs or {}
         for c in components:
-            (root / c / "src").mkdir(parents=True)
-            (root / c / "src/main.c").write_text("")
+            if c in (links or {}):
+                continue
+            d = root / dirs.get(c, c)
+            (d / "src").mkdir(parents=True, exist_ok=True)
+            (d / "src/main.c").write_text("")
             if c in lvgl:
-                src = root / c / lvgl[c] / "src"
+                src = d / lvgl[c] / "src"
                 src.mkdir(parents=True, exist_ok=True)
                 (src / "lv_init.c").write_text("")
+        for c, target in (links or {}).items():
+            (root / dirs.get(c, c)).symlink_to(root / dirs.get(target, target), target_is_directory=True)
         r = subprocess.run([self.cmake, f"-DCHECK={CHECK}", f"-DROOT={root}", f"-DCOMPONENTS={';'.join(components)}",
+                            *[f"-DDIR_{c}={d}" for c, d in dirs.items()],
                             "-P", str(self.tmp / "check.cmake")], capture_output=True, text=True)
         # CMake wraps long messages: compare them with their whitespace folded.
         return r.returncode, " ".join((r.stdout + r.stderr).split())
@@ -73,22 +86,36 @@ class LvglComponent(unittest.TestCase):
         self.assertEqual(rc, 0, log)
         self.assertIn("LVGL component checked", log)
 
+    def test_lvgl_as_the_lvgl_component_inside_another_components_directory(self) -> None:
+        """lvgl__lvgl registered from a directory inside a component's own (components/ui/lvgl__lvgl):
+        the one tree is lvgl__lvgl's, not also ui's."""
+        rc, log = self.check("inside", ["main", "ui", "lvgl__lvgl"], {"lvgl__lvgl": ""}, dirs={"lvgl__lvgl": "ui/lvgl__lvgl"})
+        self.assertEqual(rc, 0, log)
+        self.assertIn("LVGL component checked", log)
+
     def test_a_build_without_lvgl(self) -> None:
         rc, log = self.check("none", ["main", "muse"], {})
         self.assertEqual(rc, 0, log)
         self.assertIn("LVGL component checked", log)
 
     def test_lvgl_in_another_component_stops_the_build(self) -> None:
-        """A copy in a product's components/, or one directory down inside a wrapper component."""
+        """A copy in a product's components/, one directory down inside a wrapper component, or a
+        second component that is the same tree under another name."""
         for name, components, lvgl, names in [
                 ("renamed", ["main", "lvgl", "muse"], {"lvgl": ""}, "lvgl"),
                 ("nested", ["main", "ui", "muse"], {"ui": "lvgl"}, "ui"),
-                ("beside", ["main", "lvgl__lvgl", "my_lvgl"], {"lvgl__lvgl": "", "my_lvgl": ""}, "lvgl__lvgl, my_lvgl")]:
+                ("beside", ["main", "lvgl__lvgl", "my_lvgl"], {"lvgl__lvgl": "", "my_lvgl": ""}, "lvgl__lvgl, my_lvgl"),
+                ("nested-beside", ["main", "lvgl__lvgl", "ui"], {"lvgl__lvgl": "", "ui": "lvgl"}, "lvgl__lvgl, ui")]:
             with self.subTest(name):
                 rc, log = self.check(name, components, lvgl)
                 self.assertNotEqual(rc, 0)
                 self.assertIn(f"LVGL is in the component(s) {names}:", log)
                 self.assertNotIn("LVGL component checked", log)
+        # Two components whose directories are the one tree both build it.
+        with self.subTest("alias"):
+            rc, log = self.check("alias", ["main", "lvgl__lvgl", "lvgl"], {"lvgl__lvgl": ""}, links={"lvgl": "lvgl__lvgl"})
+            self.assertNotEqual(rc, 0)
+            self.assertIn("LVGL is in the component(s) lvgl__lvgl, lvgl:", log)
 
     def test_lvgl_below_the_lvgl_components_top_stops_the_build(self) -> None:
         """The fixes look for LVGL's sources at lvgl__lvgl's top."""

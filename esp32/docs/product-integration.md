@@ -210,8 +210,9 @@ and an image whose `data_size` doesn't cover all of it (an indexed palette, an
 RGB565A8 alpha plane): give an RGB565A8 canvas a buffer from
 `lv_draw_buf_create()` with `lv_canvas_set_draw_buf()` (one set with
 `lv_canvas_set_buffer()` isn't drawn), and declare an image's whole data.
-`lv_snapshot_take_to_buf()` and partial display buffers of any size work as
-before (the build fixes `lv_snapshot.c` and `lv_display.c` for them).
+`lv_snapshot_take_to_buf()` and partial display buffers of any size or stride
+work as before (the build fixes `lv_snapshot.c` and `lv_display.c` for them),
+and a display handed buffers it can't take keeps its own.
 
 ## Transport compatibility
 

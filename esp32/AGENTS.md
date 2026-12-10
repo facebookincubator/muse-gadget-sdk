@@ -3349,10 +3349,12 @@ For app authoring and the guide to send Muse, see
   isn't drawn). Two LVGL callers that gave `lv_draw_buf_init()` more than the
   header holds and reshaped it after get fixed copies too, so they work as
   before: `lv_snapshot_take_to_buf()` (`src/draw/snapshot/lv_snapshot.c`,
-  which passed a buffer's size as a stride) and a partial display buffer with
-  room for 65536 rows or more (`src/display/lv_display.c`, its height kept to
-  the display's). `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha
-  plane it would leave behind.
+  which passed a buffer's size as a stride) and partial display buffers
+  (`src/display/lv_display.c`: described with the automatic stride LVGL draws
+  their areas with and a height the header holds, so any size or stride works
+  as before), and a display keeps its buffers when it's handed ones it can't
+  take. `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha plane it
+  would leave behind.
   Configure stops unless LVGL is 9.6.0, each edit matches once and the result
   has the pinned sha256. **On an LVGL version bump**, check whether the
   release has the fix (then drop the file) or re-derive the edits and the hash
