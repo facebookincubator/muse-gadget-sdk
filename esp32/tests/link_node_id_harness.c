@@ -313,6 +313,17 @@ static void test_unreadable_stored_id(void) {
     expect("", "the setup id for unreadable tokens");
 #endif
     s_read_fails = NULL;
+    // One that fails a single read, then reads: still none (the setup id needs both tokens read as absent).
+    unstored_setup();
+    s_read_fails = "access_token";
+    s_read_fail_times = 1;
+    boot();
+#ifdef HOME_LINK
+    expect(SETUP_ID, "a token read failing once on a Home Link build");
+#else
+    expect("", "the setup id after a token read failed once");
+#endif
+    s_read_fails = NULL;
     // One stored empty (a torn write) is no id either, never the setup id in its place.
     other_setup();
     config_set_str("node_id", "");

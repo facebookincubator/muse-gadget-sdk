@@ -38,9 +38,9 @@ extern "C" {
  *
  *   0   u32  seq        commit sequence, higher wins (serial arithmetic)
  *   4   u8   flags      MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED
- *                       | MGLS_CRED_GADGET_NODE
- *   5   u8   version    2 (1: an earlier version's, MGLS_CRED_GADGET_NODE
- *                       never set: its id can't be named)
+ *                       | MGLS_CRED_GADGET_NODE | MGLS_CRED_OWN_NODE
+ *   5   u8   version    2 (1: an earlier version's, neither id flag ever
+ *                       set: its id can't be named)
  *   6   u16  access_len
  *   8   u16  refresh_len
  *   10  u16  reserved   0

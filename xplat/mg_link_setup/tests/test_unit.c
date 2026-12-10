@@ -1053,8 +1053,10 @@ static void test_stored_node_id(void)
 	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_GADGET_NODE, id) == 13 &&
 	      strcmp(id, "gadget-abcdef") == 0);
 	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE, id) < 0);   /* no flag: no id named, never a guess */
-	c.node_id = "acme-123";   /* a board's own id: always that */
-	CHECK(mgls_stored_node_id(&c, 0, id) == 8 && strcmp(id, "acme-123") == 0);
+	c.node_id = "acme-123";   /* a set committed under the board's own id */
+	CHECK(mgls_stored_node_id(&c, MGLS_CRED_OWN_NODE, id) == 8 && strcmp(id, "acme-123") == 0);
+	/* One that names neither (from before the flags) isn't the board's id's because the board names one now. */
+	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE, id) < 0);
 	/* A set committed under the derived id keeps it when a later build names the board itself. */
 	CHECK(mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, id) == 13 && strcmp(id, "gadget-abcdef") == 0);
 	c.node_id = NULL;
@@ -1084,6 +1086,11 @@ static void test_stored_node_id(void)
 	CHECK(mglss_load(&st, &FL) == 0 && holds(&st, &s1));
 	CHECK((mglss_flags(&st) & (MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_GADGET_NODE)) == MGLS_CRED_SETUP_COMPLETE);
 	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) < 0);
+	as_version_1(&st, MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED | MGLS_CRED_OWN_NODE);
+	CHECK(mglss_load(&st, &FL) == 0 && !(mglss_flags(&st) & (MGLS_CRED_GADGET_NODE | MGLS_CRED_OWN_NODE)));
+	c.node_id = "acme-123";   /* a build that names the board now: still no id for the old set */
+	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) < 0);
+	c.node_id = NULL;
 	/* The next setup replaces it with a gadget- set. */
 	CHECK(mglss_commit(&st, &s1) == 0 && mglss_load(&st, &FL) == 0);
 	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) > 0 && strcmp(id, "gadget-abcdef") == 0);

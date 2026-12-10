@@ -112,10 +112,12 @@ typedef struct mgls_credentials {
 
 #define MGLS_CRED_SETUP_COMPLETE 0x01u
 #define MGLS_CRED_WIFI_SKIPPED   0x02u /* token-only: setup_wifi=skipped */
-/* K and the tokens are for the node id derived from bd_addr with "gadget-": every set this core commits with a
- * derived id. A set without it, from a version before the flag (which derived "homelink-" or, later, "gadget-"),
- * names no id: mgls_stored_node_id() refuses it and the gadget is set up again. The store keeps it with the set. */
+/* The id K and the tokens are for, named with the set (the store keeps the flags): MGLS_CRED_GADGET_NODE, the id
+ * derived from bd_addr with "gadget-"; MGLS_CRED_OWN_NODE, the board's own cfg node_id. Every set this core commits
+ * has one. A set with neither, from a version before them (which derived "homelink-" or, later, "gadget-", or took
+ * the board's id), names no id: mgls_stored_node_id() refuses it and the gadget is set up again. */
 #define MGLS_CRED_GADGET_NODE    0x04u
+#define MGLS_CRED_OWN_NODE       0x08u
 
 enum mgls_event {
 	/* pairing_ready went out: a phone is pairing. */
@@ -321,13 +323,14 @@ typedef struct mgls {
 
 /* ---- API ---------------------------------------------------------------- */
 
-/* The node id a stored set is for (K's HKDF info, the id its tokens were issued for), from the set's flags: with
- * MGLS_CRED_GADGET_NODE, "gadget-" derived from bd_addr (even if cfg now gives a node_id); without, cfg's node_id
- * (a board's own id, which never changes under a set). The device session (mgds node_id()) and anything else naming
- * the gadget use it while it holds that set; a new setup offers, and commits, the derived "gadget-". The length, or
- * -1: no id named (no flag and no node_id: a set from before the flag, whose id can't be known; once it has loaded,
- * erase it and set up again, never guess. A store that couldn't be read names none either, but erase nothing then:
- * the next load reads it again), no bd_addr, or an id over MGLS_ID_MAX. */
+/* The node id a stored set is for (K's HKDF info, the id its tokens were issued for), from the set's flags:
+ * MGLS_CRED_GADGET_NODE, "gadget-" derived from bd_addr (even if cfg now gives a node_id); MGLS_CRED_OWN_NODE, cfg's
+ * node_id (the board's own, which never changes under a set). The device session (mgds node_id()) and anything else
+ * naming the gadget use it while it holds that set; a new setup offers, and commits, the id cfg names (or the derived
+ * "gadget-"). The length, or -1: no id named (neither flag: a set from before them, whose id can't be known; once it
+ * has loaded, erase it and set up again, never guess. A store that couldn't be read names none either, but erase
+ * nothing then: the next load reads it again), the id it names unavailable (no bd_addr, no node_id), or one over
+ * MGLS_ID_MAX. */
 int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[MGLS_ID_MAX + 1]);
 
 /* Once at boot. cfg must stay valid (const, in flash) for the lifetime. MGLS_OK, or MGLS_E_CONFIG when a required

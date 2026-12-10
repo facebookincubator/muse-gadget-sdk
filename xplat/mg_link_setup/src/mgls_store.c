@@ -20,8 +20,8 @@
 
 #include "mgls_crypto.h"
 
-#define VERSION     2 /* the flags name the id form (MGLS_CRED_GADGET_NODE) */
-#define VERSION_1   1 /* before: the flag never set (homelink- or gadget-: no id named) */
+#define VERSION     2 /* the flags name the id (MGLS_CRED_GADGET_NODE, MGLS_CRED_OWN_NODE) */
+#define VERSION_1   1 /* before: neither flag (homelink-, gadget- or the board's id: no id named) */
 #define MAGIC       "MGS2"
 #define NO_TOKEN    1 /* MGTP_NO_TOKEN */
 #define UNREADABLE  (-2) /* mglss_t.cur: a slot couldn't be read, nothing known (mglss_set_up() true) */
@@ -219,7 +219,7 @@ int mglss_load(mglss_t *st, const mglss_flash_t *f)
 		st->cur = (int8_t)keep;
 		st->seq = get32(h);
 		/* A version 1 set names no id, whatever its flags byte holds (mgls_stored_node_id()). */
-		st->flags = h[5] == VERSION_1 ? (uint8_t)(h[4] & ~MGLS_CRED_GADGET_NODE) : h[4];
+		st->flags = h[5] == VERSION_1 ? (uint8_t)(h[4] & ~(MGLS_CRED_GADGET_NODE | MGLS_CRED_OWN_NODE)) : h[4];
 		st->access_len = get16(&h[6]);
 		st->refresh_len = get16(&h[8]);
 	}

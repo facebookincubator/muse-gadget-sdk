@@ -315,6 +315,15 @@ class StoredNodeId(Base):
         self.assertEqual(p.proof(proof_key(a1, self.sim.stored_node())), 1)
 
 
+class StoredOwnNodeId(Base):
+    sim_args = ("--sdk", SDK, "--node", "acme-123")
+
+    def test_a_set_names_the_boards_own_id(self):
+        # A board that names itself: the set is marked as its own id's (MGLS_CRED_OWN_NODE).
+        self.setup_device()
+        self.assertEqual(self.sim.stored_node(), "acme-123")
+
+
 class Reprovision(Base):
     def test_set_up_gadget_takes_a_new_setup(self):
         p, _, _, a1, _ = self.setup_device()

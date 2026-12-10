@@ -235,9 +235,10 @@ int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[M
 	static const char prefix[] = "gadget-";
 	size_t n;
 
-	/* The set's own record first: committed under the derived id, it keeps it whatever the board names now. */
+	/* The id the set names, whatever the board names now. */
 	if (!(cred_flags & MGLS_CRED_GADGET_NODE)) {
-		if (cfg->node_id == NULL || (n = strlen(cfg->node_id)) > MGLS_ID_MAX) {
+		if (!(cred_flags & MGLS_CRED_OWN_NODE) || cfg->node_id == NULL ||
+		    (n = strlen(cfg->node_id)) > MGLS_ID_MAX) {
 			return -1;
 		}
 		memcpy(out, cfg->node_id, n + 1);
@@ -1201,7 +1202,7 @@ static void handle_provision(mgls_t *s, const char *base)
 		cred.k = k;
 		/* The id K was derived with, named with the set (mgls_stored_node_id()). */
 		cred.flags = (uint8_t)(MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED |
-				       (s->cfg->node_id ? 0u : MGLS_CRED_GADGET_NODE));
+				       (s->cfg->node_id ? MGLS_CRED_OWN_NODE : MGLS_CRED_GADGET_NODE));
 		err = s->cfg->commit ? s->cfg->commit(s->cfg->ctx, &cred) : -1;
 	}
 	mglsc_wipe(k, sizeof(k));

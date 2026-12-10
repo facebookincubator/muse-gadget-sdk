@@ -165,12 +165,12 @@ bool identity_refresh_node_id(void) {
         // reads it again), never the setup id in its place.
         ESP_LOGW(TAG, "the stored node id can't be read; none in use until it can");
         use = "";
-    } else if ((config_is_provisioned() || config_key_lookup("access_token") == CONFIG_KEY_LOOKUP_ERROR
-                || config_key_lookup("auth_token") == CONFIG_KEY_LOOKUP_ERROR)
+    } else if ((config_key_lookup("access_token") != CONFIG_KEY_NOT_FOUND
+                || config_key_lookup("auth_token") != CONFIG_KEY_NOT_FOUND)
                && !identity_unstored_id_usable()) {
         // Credentials stored with none (firmware before ids were stored: their tokens are homelink-XXXXXX's), or
-        // ones there that can't be read (no proof there are none): no id to use them under (boot unpairs such a
-        // setup, app.c).
+        // ones that can't be read: the setup id only once both tokens read as absent. No id to use them under
+        // (boot unpairs such a setup, app.c).
         use = "";
     } else {
         use = s_setup_node_id;   // not set up

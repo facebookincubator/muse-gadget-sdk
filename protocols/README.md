@@ -222,8 +222,9 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   (`esp32/docs/product-integration.md`). The id in use is the one the stored
   setup names, never a guess: each target records it with the credentials
   (ESP32 and Linux the id itself, with K in the commit; Zephyr and the
-  portable setup library a flag naming its form, `FLAG_GADGET_NODE` and
-  `MGLS_CRED_GADGET_NODE`: a Zephyr record from before its flag names
+  portable setup library a flag naming its form, `FLAG_GADGET_NODE`, and
+  `MGLS_CRED_GADGET_NODE` or `MGLS_CRED_OWN_NODE` (the board's own id): a
+  Zephyr record from before its flag names
   `homelink-<id>`, a portable one names none, since versions before the
   flag stored either id), and it stays in use until the device is set up again: a
   gadget set up earlier with `homelink-<id>` keeps it, and its next

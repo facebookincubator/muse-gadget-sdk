@@ -1281,9 +1281,17 @@ bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access
         ok = false;
     }
 #endif
+    // The id the pair is for (none stored: a setup from before ids, mg_glue.c decides); one there that can't be read
+    // hands nothing over, never sealed under another id (the empty one included).
+    if (ok && config_read_node_id(node_id, node_size) == CONFIG_KEY_LOOKUP_ERROR) {
+        ESP_LOGE(TAG, "device session credentials: the node id can't be read; none handed over");
+        mbedtls_platform_zeroize(access_token, access_size);
+        mbedtls_platform_zeroize(refresh_token, refresh_size);
+        ok = false;
+    }
     if (!ok) mbedtls_platform_zeroize(binding, sizeof(*binding));
     *access_expires_at = ok ? config_get_token_expires() : 0;
-    if (!ok || !config_get_node_id(node_id, node_size)) node_id[0] = '\0';
+    if (!ok) node_id[0] = '\0';
     if (!ok || !config_get_proof_key_hex(proof_k_hex, proof_k_size)) proof_k_hex[0] = '\0';
     session_tokens_lock_give();
     return ok;
