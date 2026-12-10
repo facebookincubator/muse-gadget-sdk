@@ -32,7 +32,10 @@
  * palette (drawing an RGB565A8 one reads past the data: here into an
  * unreadable page), and lv_draw_buf_adjust_stride() moves an RGB565A8 image's
  * colour rows and leaves its alpha plane behind. An RGB565A8 canvas given a
- * buffer from lv_draw_buf_create() still draws.
+ * buffer from lv_draw_buf_create() still draws, and so do the two callers that
+ * hand lv_draw_buf_init() more than the header can hold and reshape it after:
+ * a snapshot into a buffer past 64 KB, and a partial display buffer with room
+ * for 65536 rows or more.
  * Then the way the UI meets it: an object much larger than the screen inside a
  * scaled-down parent gets a transform layer as large as itself. Unpatched,
  * clearing that layer writes far past its buffer (AddressSanitizer stops it,
@@ -305,17 +308,67 @@ static void rgb565a8_canvas(lv_display_t *disp)
     lv_draw_buf_destroy(buf);
 }
 
-/* The deprecated lv_snapshot_take_to_buf() passes its buffer's size as a stride: past 64 KB
- * the header can't hold it. It either fills the buffer or fails, never reports a snapshot with no
- * pixels. */
+/* The deprecated lv_snapshot_take_to_buf() into a buffer past 64 KB (LVGL 9.6.0 passes its size
+ * as a stride, more than the header holds): it takes the screen, pixels and all, as before. */
 static void snapshot_to_buf(void)
 {
-    static uint8_t snap[DISP_W * DISP_H * 2];
+    static uint8_t snap[DISP_W * DISP_H * 2] __attribute__((aligned(64)));
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_t *marker = lv_obj_create(scr);
+    lv_obj_remove_style_all(marker);
+    lv_obj_set_pos(marker, DISP_W - 40, DISP_H - 40);
+    lv_obj_set_size(marker, 20, 20);
+    lv_obj_set_style_bg_color(marker, lv_color_hex(0xff0000), 0);
+    lv_obj_set_style_bg_opa(marker, LV_OPA_COVER, 0);
+
     lv_image_dsc_t dsc;
     memset(&dsc, 0, sizeof dsc);
-    lv_result_t res = lv_snapshot_take_to_buf(lv_screen_active(), LV_COLOR_FORMAT_RGB565, &dsc, snap, sizeof snap);
-    check(res != LV_RESULT_OK || (dsc.data == snap && dsc.header.w == DISP_W && dsc.header.h == DISP_H),
-          "a snapshot into a 150 KB buffer fills it or fails, never succeeds without its pixels");
+    memset(snap, 0, sizeof snap);
+    lv_result_t res = lv_snapshot_take_to_buf(scr, LV_COLOR_FORMAT_RGB565, &dsc, snap, sizeof snap);
+    int ok = res == LV_RESULT_OK && dsc.data == snap && dsc.header.w == DISP_W && dsc.header.h == DISP_H;
+    if (ok) {
+        const uint16_t *row = (const uint16_t *)(snap + (size_t)(DISP_H - 30) * dsc.header.stride);
+        ok = row[DISP_W - 30] == 0xf800 && row[10] == 0x0000;
+    }
+    check(ok, "a snapshot into a 150 KB buffer takes the screen");
+    lv_obj_delete(marker);
+}
+
+/* A partial display buffer with room for 65536 rows of a narrow display (LVGL 9.6.0 takes the height
+ * from its size, more than the header holds): the display draws, as before. */
+static uint16_t s_narrow_frame[4 * 4];
+static unsigned s_narrow_flushed;
+
+static void narrow_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
+{
+    int32_t w = lv_area_get_width(area);
+    for (int32_t y = area->y1; y <= area->y2; y++) {
+        memcpy(&s_narrow_frame[y * 4 + area->x1], px + (size_t)(y - area->y1) * w * 2, (size_t)w * 2);
+    }
+    s_narrow_flushed++;
+    lv_display_flush_ready(disp);
+}
+
+static void narrow_display(lv_display_t *main_disp)
+{
+    static uint8_t big[4 * 2 * 65536] __attribute__((aligned(64)));
+    lv_display_t *narrow = lv_display_create(4, 4);
+    lv_display_set_color_format(narrow, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(narrow, big, NULL, sizeof big, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(narrow, narrow_flush);
+    lv_obj_t *scr = lv_display_get_screen_active(narrow);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0xff0000), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+
+    memset(s_narrow_frame, 0, sizeof s_narrow_frame);
+    lv_obj_invalidate(scr);
+    lv_refr_now(narrow);
+    check(s_narrow_flushed > 0 && s_narrow_frame[2 * 4 + 2] == 0xf800,
+          "a 4x4 display with a 65536-row partial buffer draws");
+    lv_display_delete(narrow);
+    lv_display_set_default(main_disp);
 }
 
 static void layer(lv_display_t *disp)
@@ -372,6 +425,7 @@ int main(void)
     short_image(disp);
     rgb565a8_canvas(disp);
     snapshot_to_buf();
+    narrow_display(disp);
     layer(disp);
 
     if (s_failed) {

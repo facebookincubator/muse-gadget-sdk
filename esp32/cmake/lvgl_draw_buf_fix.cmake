@@ -38,20 +38,23 @@
 # to hold all of it (an indexed image's palette, an RGB565A8 image's alpha
 # plane). So an RGB565A8 canvas set with lv_canvas_set_buffer(), which records
 # only the colour rows, isn't drawn: give it a buffer from lv_draw_buf_create()
-# with lv_canvas_set_draw_buf(). The deprecated lv_snapshot_take_to_buf()
-# passes its buffer's size as a stride, which the header can't hold past 64 KB,
-# so it fails for such a buffer (lv_draw_buf_reshape() refuses the buffer of no
-# format a refused lv_draw_buf_init() leaves): use
-# lv_snapshot_take_to_draw_buf(). A partial display buffer with room for more
-# than 65535 rows is refused the same way: give the display what it draws.
+# with lv_canvas_set_draw_buf(). Two of LVGL's callers handed lv_draw_buf_init()
+# a shape the header can't hold and relied on a later reshape, so the build
+# compiles fixed copies of them too: the deprecated lv_snapshot_take_to_buf()
+# (src/draw/snapshot/lv_snapshot.c) passed its buffer's size as a stride and
+# ignored the result, and now starts with LV_STRIDE_AUTO and checks it; a
+# partial display buffer (src/display/lv_display.c) with room for 65536 rows or
+# more took its height from its size, and now keeps the display's height there.
+# Both take the same buffers as before. lv_draw_buf_reshape() refuses a buffer
+# of no known format, as a refused lv_draw_buf_init() leaves one.
 # lv_draw_buf_adjust_stride() refuses RGB565A8, whose alpha plane it would
 # leave behind.
 #
 # Only lvgl__lvgl, the lvgl/lvgl component, gets the fixed copy:
 # cmake/lvgl_component.cmake stops a build whose LVGL is in another component.
 #
-# LVGL must be 9.6.0, each edit must match its file exactly once and the
-# result must have the sha256 below, or the build stops. On an LVGL version
+# LVGL must be 9.6.0, each edit must match its file exactly once and each
+# result must have its sha256 below, or the build stops. On an LVGL version
 # bump, check whether the release fixes it (then drop this file) or re-derive
 # the edits and the hash. The host test tests/test_lvgl_draw_buf_fix.py runs
 # the edits on 9.6.0's file (tests/vectors/lvgl/draw_buf_9.6.0.c), and the
@@ -60,6 +63,12 @@
 set(MUSE_LVGL_DRAW_BUF_FIX_VERSION "9.6.0")
 # sha256 of the fixed copy: 9.6.0's lv_draw_buf.c with the edits below.
 set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "be4666ec6b9f67e6515f5a1e034c9ebd363878bac4f8793869d0757cef2882e2")
+# sha256 of the fixed lv_snapshot.c and lv_display.c: 9.6.0's with the edits in
+# muse_lvgl_snapshot_fix_text() and muse_lvgl_display_fix_text().
+set(MUSE_LVGL_SNAPSHOT_FIX_SHA256 "9db14154922af1533e8870e395da396feba8a24494704b08d0c9c769f1a436d1")
+set(MUSE_LVGL_DISPLAY_FIX_SHA256 "e9b289d6065cbd1bb67984a8a1ff7b87d469012e978c21903c3a34edc9dcc403")
+# The files fixed copies are compiled for, from the root of LVGL's tree.
+set(MUSE_LVGL_DRAW_BUF_FIX_SOURCES src/draw/lv_draw_buf.c src/draw/snapshot/lv_snapshot.c src/display/lv_display.c)
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
 
 # Rewrites lv_draw_buf.c's text (code) into out_var. Pure CMake, so the host
@@ -274,6 +283,71 @@ static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, ui
     set(${out_var} "${code}" PARENT_SCOPE)
 endfunction()
 
+# Replaces `old` with `new` in `code` into out_var, stopping the build unless
+# `old` is in `code` exactly once (`file` names the file for the message).
+function(muse_lvgl_draw_buf_fix_once code old new file out_var)
+    string(LENGTH "${code}" whole)
+    string(REPLACE "${old}" "" without "${code}")
+    string(LENGTH "${without}" rest)
+    string(LENGTH "${old}" size)
+    math(EXPR count "(${whole} - ${rest}) / ${size}")
+    if(NOT count EQUAL 1)
+        message(FATAL_ERROR
+            "LVGL draw buffer fix: its edit matches ${file} ${count} times, not once (not LVGL "
+            "${MUSE_LVGL_DRAW_BUF_FIX_VERSION}'s text any more): re-check it and update or drop "
+            "cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, Configuration gotchas).")
+    endif()
+    string(REPLACE "${old}" "${new}" code "${code}")
+    set(${out_var} "${code}" PARENT_SCOPE)
+endfunction()
+
+# Rewrites lv_snapshot.c's text (code) into out_var: lv_snapshot_take_to_buf()
+# starts its 1x1 draw buffer with an automatic stride, the buffer's size only as
+# its capacity, and returns lv_draw_buf_init()'s refusal.
+function(muse_lvgl_snapshot_fix_text code out_var)
+    muse_lvgl_draw_buf_fix_once("${code}" [=[
+    lv_draw_buf_init(&draw_buf, 1, 1, cf, buf_size, buf, buf_size);
+    lv_result_t res = lv_snapshot_take_to_draw_buf(obj, cf, &draw_buf);
+]=] [=[
+    /*A 1x1 start that lv_snapshot_take_to_draw_buf() reshapes to the object: the buffer's size is its
+     *capacity, not a stride (the header can't hold one past 64 KB)*/
+    lv_result_t res = lv_draw_buf_init(&draw_buf, 1, 1, cf, LV_STRIDE_AUTO, buf, buf_size);
+    if(res != LV_RESULT_OK) return res;
+    res = lv_snapshot_take_to_draw_buf(obj, cf, &draw_buf);
+]=] lv_snapshot.c code)
+    set(${out_var} "${code}" PARENT_SCOPE)
+endfunction()
+
+# Rewrites lv_display.c's text (code) into out_var: a partial buffer's height,
+# taken from its size, is kept within the header (the display's height past
+# 65535 rows).
+function(muse_lvgl_display_fix_text code out_var)
+    muse_lvgl_draw_buf_fix_once("${code}" [=[
+        h = buf_size / stride;
+        LV_CHECK_ARG_MSG(h, return, "the buffer is too small");
+    }
+]=] [=[
+        h = buf_size / stride;
+        LV_CHECK_ARG_MSG(h, return, "the buffer is too small");
+        /*Each area is drawn after reshaping the buffer from its data_size, so the height only has to fit
+         *the header: past that, the display's own*/
+        if(h > 0xFFFF) h = LV_MIN((uint32_t)lv_display_get_original_vertical_resolution(disp), 0xFFFFu);
+    }
+]=] lv_display.c code)
+    set(${out_var} "${code}" PARENT_SCOPE)
+endfunction()
+
+# Writes `code` to `out` unless it already holds it (so the copy isn't rebuilt).
+function(muse_lvgl_draw_buf_fix_write out code)
+    set(previous "")
+    if(EXISTS "${out}")
+        file(READ "${out}" previous)
+    endif()
+    if(NOT previous STREQUAL code)
+        file(WRITE "${out}" "${code}")
+    endif()
+endfunction()
+
 # LVGL's version from the root of its tree (`lvgl_dir`), "" when unknown.
 # 9.6 moved the defines to include/lvgl/lv_version.h; the root file only
 # forwards to it.
@@ -290,8 +364,8 @@ function(muse_lvgl_draw_buf_version lvgl_dir out_var)
     set(${out_var} "${ver}" PARENT_SCOPE)
 endfunction()
 
-# Writes the fixed copy of LVGL's src/draw/lv_draw_buf.c (LVGL's tree at
-# `lvgl_dir`) under `dir` and hands back its path. Shared by the firmware
+# Writes the fixed copies of MUSE_LVGL_DRAW_BUF_FIX_SOURCES (LVGL's tree at
+# `lvgl_dir`) under `dir` and hands back their paths. Shared by the firmware
 # build below and the simulator (simulator/CMakeLists.txt).
 function(muse_lvgl_draw_buf_fix_file lvgl_dir dir out_var)
     muse_lvgl_draw_buf_version("${lvgl_dir}" ver)
@@ -301,55 +375,75 @@ function(muse_lvgl_draw_buf_fix_file lvgl_dir dir out_var)
             "lv_draw_buf.c and update or drop cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, Configuration "
             "gotchas).")
     endif()
-    set(src "${lvgl_dir}/src/draw/lv_draw_buf.c")
-    if(NOT EXISTS "${src}")
-        message(FATAL_ERROR "LVGL draw buffer fix: LVGL ${ver} has no ${src}: update cmake/lvgl_draw_buf_fix.cmake.")
-    endif()
-    file(READ "${src}" code)
-    muse_lvgl_draw_buf_fix_text("${code}" code)
-    string(SHA256 fixed_sha "${code}")
-    if(NOT fixed_sha STREQUAL MUSE_LVGL_DRAW_BUF_FIX_SHA256)
-        message(FATAL_ERROR
-            "LVGL draw buffer fix: the fixed copy of ${src} isn't the one this fix was made for: sha256 "
-            "${fixed_sha}. Re-check lv_draw_buf.c and cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, "
-            "Configuration gotchas).")
-    endif()
-    set(out "${dir}/lv_draw_buf.c")
-    set(previous "")
-    if(EXISTS "${out}")
-        file(READ "${out}" previous)
-    endif()
-    if(NOT previous STREQUAL code)
-        file(WRITE "${out}" "${code}")
-    endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}" "${MUSE_LVGL_DRAW_BUF_FIX_FILE}")
-    set(${out_var} "${out}" PARENT_SCOPE)
+    set(fixed "")
+    foreach(rel IN LISTS MUSE_LVGL_DRAW_BUF_FIX_SOURCES)
+        set(src "${lvgl_dir}/${rel}")
+        if(NOT EXISTS "${src}")
+            message(FATAL_ERROR "LVGL draw buffer fix: LVGL ${ver} has no ${src}: update cmake/lvgl_draw_buf_fix.cmake.")
+        endif()
+        file(READ "${src}" code)
+        get_filename_component(name "${rel}" NAME_WE)    # lv_draw_buf, lv_snapshot, lv_display
+        string(REGEX REPLACE "^lv_" "" part "${name}")
+        if(part STREQUAL "draw_buf")
+            muse_lvgl_draw_buf_fix_text("${code}" code)
+        elseif(part STREQUAL "snapshot")
+            muse_lvgl_snapshot_fix_text("${code}" code)
+        else()
+            muse_lvgl_display_fix_text("${code}" code)
+        endif()
+        string(TOUPPER "${part}" part)
+        string(SHA256 fixed_sha "${code}")
+        if(NOT fixed_sha STREQUAL MUSE_LVGL_${part}_FIX_SHA256)
+            message(FATAL_ERROR
+                "LVGL draw buffer fix: the fixed copy of ${src} isn't the one this fix was made for: sha256 "
+                "${fixed_sha}. Re-check ${rel} and cmake/lvgl_draw_buf_fix.cmake (esp32/AGENTS.md, "
+                "Configuration gotchas).")
+        endif()
+        muse_lvgl_draw_buf_fix_write("${dir}/${name}.c" "${code}")
+        list(APPEND fixed "${dir}/${name}.c")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MUSE_LVGL_DRAW_BUF_FIX_FILE}")
+    set(${out_var} "${fixed}" PARENT_SCOPE)
 endfunction()
 
-# Swaps the fixed copy into a target's sources, in place of LVGL's own
-# (`src`, whose directory the copy still includes from).
-function(muse_lvgl_draw_buf_fix_target target fixed src)
+# Swaps the fixed copies (`fixed`, from muse_lvgl_draw_buf_fix_file()) into a
+# target's sources, in place of LVGL's own under `lvgl_dir`, whose directories
+# the copies still include from.
+function(muse_lvgl_draw_buf_fix_target target fixed lvgl_dir)
     get_target_property(srcs ${target} SOURCES)
-    set(new_srcs "")
-    set(swapped 0)
-    foreach(s IN LISTS srcs)
-        if(s MATCHES "(^|/)src/draw/lv_draw_buf\\.c$")
-            list(APPEND new_srcs "${fixed}")
-            math(EXPR swapped "${swapped} + 1")
-        else()
-            list(APPEND new_srcs "${s}")
+    foreach(copy IN LISTS fixed)
+        get_filename_component(name "${copy}" NAME)
+        set(rel "")
+        foreach(candidate IN LISTS MUSE_LVGL_DRAW_BUF_FIX_SOURCES)
+            get_filename_component(candidate_name "${candidate}" NAME)
+            if(candidate_name STREQUAL name)
+                set(rel "${candidate}")
+            endif()
+        endforeach()
+        string(REPLACE "." "\\." pattern "${rel}")
+        set(new_srcs "")
+        set(swapped 0)
+        foreach(s IN LISTS srcs)
+            if(NOT rel STREQUAL "" AND s MATCHES "(^|/)${pattern}$")
+                list(APPEND new_srcs "${copy}")
+                math(EXPR swapped "${swapped} + 1")
+            else()
+                list(APPEND new_srcs "${s}")
+            endif()
+        endforeach()
+        if(NOT swapped EQUAL 1)
+            message(FATAL_ERROR "LVGL draw buffer fix: ${name} isn't in ${target}'s sources once "
+                                "(${swapped}): update cmake/lvgl_draw_buf_fix.cmake.")
         endif()
+        set(srcs ${new_srcs})
+        # The copy is compiled outside LVGL's tree, so its own relative
+        # includes need the original's directory, in the directory scope that
+        # compiles the target.
+        get_filename_component(src_dir "${lvgl_dir}/${rel}" DIRECTORY)
+        set_source_files_properties("${copy}" TARGET_DIRECTORY ${target} PROPERTIES INCLUDE_DIRECTORIES "${src_dir}")
     endforeach()
-    if(NOT swapped EQUAL 1)
-        message(FATAL_ERROR "LVGL draw buffer fix: lv_draw_buf.c isn't in ${target}'s sources once "
-                            "(${swapped}): update cmake/lvgl_draw_buf_fix.cmake.")
-    endif()
-    set_property(TARGET ${target} PROPERTY SOURCES ${new_srcs})
-    # The copy is compiled outside LVGL's tree, so its own relative includes
-    # need the original's directory, in the directory scope that compiles the
-    # target.
-    get_filename_component(src_dir "${src}" DIRECTORY)
-    set_source_files_properties("${fixed}" TARGET_DIRECTORY ${target} PROPERTIES INCLUDE_DIRECTORIES "${src_dir}")
+    set_property(TARGET ${target} PROPERTY SOURCES ${srcs})
 endfunction()
 
 # In an ESP-IDF project build (after project()): compile the fixed copy in
@@ -364,8 +458,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE AND COMMAND idf_build_get_property)
         idf_component_get_property(_muse_lvgl_db_dir lvgl__lvgl COMPONENT_DIR)
         muse_lvgl_draw_buf_fix_file("${_muse_lvgl_db_dir}" "${CMAKE_BINARY_DIR}/lvgl_draw_buf_fix"
                                     _muse_lvgl_db_fixed)
-        muse_lvgl_draw_buf_fix_target(${_muse_lvgl_db_lib} "${_muse_lvgl_db_fixed}"
-                                      "${_muse_lvgl_db_dir}/src/draw/lv_draw_buf.c")
+        muse_lvgl_draw_buf_fix_target(${_muse_lvgl_db_lib} "${_muse_lvgl_db_fixed}" "${_muse_lvgl_db_dir}")
         message(STATUS "LVGL ${MUSE_LVGL_DRAW_BUF_FIX_VERSION}: draw buffer sizes in 64 bits "
                        "(cmake/lvgl_draw_buf_fix.cmake)")
     endif()

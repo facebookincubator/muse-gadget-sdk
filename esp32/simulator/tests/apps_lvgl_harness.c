@@ -51,6 +51,7 @@
 #include "src/core/lv_obj_private.h"
 #include "src/core/lv_obj_style_private.h"
 #include "src/widgets/chart/lv_chart_private.h"   /* a cursor's series */
+#include "src/image/lv_image_decoder_private.h"   /* an image as LVGL decodes it */
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "src/misc/cache/instance/lv_image_header_cache.h"
 
@@ -1488,6 +1489,19 @@ int main(void)
         muse_lvgl_put(s_mem + 5800 + MUSE_LVGL_APP_PTR_lv_image_dsc_t_data, 4, 5900);
         call("lv_image_set_src", 2, img, 5800);
         expect_trap("its pixels");
+        /* The gadget's copy of an app's RGB565A8 image declares both planes, so LVGL, which refuses
+         * one whose data_size leaves out its alpha plane (cmake/lvgl_draw_buf_fix.cmake), decodes it. */
+        lv_image_dsc_t even = {.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8, .w = 1, .h = 4,
+                                          .stride = 2}, .data_size = 2 * 4 + 1 * 4};
+        muse_lvgl_out_lv_image_dsc_t(&even, app_dsc);
+        put(5800, app_dsc, sizeof(app_dsc));
+        muse_lvgl_put(s_mem + 5800 + MUSE_LVGL_APP_PTR_lv_image_dsc_t_data, 4, 5900);
+        call("lv_image_set_src", 2, img, 5800);
+        expect_ok();
+        lv_image_decoder_dsc_t decoded;
+        assert(lv_image_decoder_open(&decoded, lv_image_get_src(muse_apps_ui_obj(img)), NULL) == LV_RESULT_OK);
+        assert(decoded.decoded && decoded.decoded->header.cf == LV_COLOR_FORMAT_RGB565A8);
+        lv_image_decoder_close(&decoded);
         /* A canvas rectangle with a gradient LVGL can't draw gets none; a polyline's points are bounded. */
         int32_t cv2 = (int32_t)call("lv_canvas_create", 1, ROOT);
         call("lv_canvas_set_buffer", 5, cv2, 0, 32, 16, LV_COLOR_FORMAT_RGB565);

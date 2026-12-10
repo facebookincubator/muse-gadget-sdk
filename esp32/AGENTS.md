@@ -3346,16 +3346,18 @@ For app authoring and the guide to send Muse, see
   image (an indexed palette, an RGB565A8 alpha plane). So give an RGB565A8
   canvas a buffer from `lv_draw_buf_create()` with `lv_canvas_set_draw_buf()`
   (`lv_canvas_set_buffer()` records only the colour rows, and such a canvas
-  isn't drawn), use `lv_snapshot_take_to_draw_buf()`, not the deprecated
-  `lv_snapshot_take_to_buf()` (its buffer's size goes in as a stride, refused
-  past 64 KB), and keep a partial display buffer under 65536 rows of the
-  display's width. `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose
-  alpha plane it would leave behind.
+  isn't drawn). Two LVGL callers that gave `lv_draw_buf_init()` more than the
+  header holds and reshaped it after get fixed copies too, so they work as
+  before: `lv_snapshot_take_to_buf()` (`src/draw/snapshot/lv_snapshot.c`,
+  which passed a buffer's size as a stride) and a partial display buffer with
+  room for 65536 rows or more (`src/display/lv_display.c`, its height kept to
+  the display's). `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha
+  plane it would leave behind.
   Configure stops unless LVGL is 9.6.0, each edit matches once and the result
   has the pinned sha256. **On an LVGL version bump**, check whether the
   release has the fix (then drop the file) or re-derive the edits and the hash
   (`tests/test_lvgl_draw_buf_fix.py` runs them on
-  `tests/vectors/lvgl/draw_buf_9.6.0.c`).
+  `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
 - Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
   stops a build with LVGL's sources at the top of, or one directory below, a
