@@ -27,12 +27,21 @@ from musegadget.pair import PairOutcome, PairResult, SetupWindow, pair
 
 
 class FakeBleServer:
-    def __init__(self, name, *, on_write, on_disconnect):
+    # The real one runs its GLib loop until stop(), then tears Bluetooth down
+    # over D-Bus, which takes a while; tearing_down runs at that point.
+    tearing_down = None
+
+    def __init__(self, name, *, on_write, on_disconnect, on_stop=None):
         self.name = name
+        self.on_stop = on_stop
         self.stopped = threading.Event()
 
     def run(self):
         self.stopped.wait(5)
+        if self.on_stop is not None:
+            self.on_stop()
+        if FakeBleServer.tearing_down is not None:
+            FakeBleServer.tearing_down()
 
     def stop(self):
         self.stopped.set()
@@ -55,6 +64,24 @@ class CompletingController:
 class SilentController(CompletingController):
     def start(self):
         self.transport.stop()
+
+
+class LateController(SilentController):
+    """Its token check finishes while Bluetooth is being torn down."""
+    last = None
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.closed = False
+        LateController.last = self
+
+    def stop(self):
+        self.closed = True
+        return self.saved
+
+    def check_finishes(self):
+        if not self.closed:   # SetupController's commit, fenced by stop()
+            self.saved = True
 
 
 @pytest.fixture
@@ -96,6 +123,14 @@ def test_completed_setup_reports_paired(state, monkeypatch, capsys):
                           "and choose MuseGadgetABCDEF.\nPaired.\n")
     assert output.err == ("No SDK token yet. Get one at gadgets.muse.ai and run "
                           "`bash install.sh --sdk-token mgst_…`; gadgets without one will stop pairing.\n")
+
+
+def test_nothing_is_saved_while_bluetooth_is_torn_down(state, monkeypatch):
+    monkeypatch.setattr(pair_module, "SetupController", LateController)
+    monkeypatch.setattr(FakeBleServer, "tearing_down", lambda: LateController.last.check_finishes())
+    result = pair(on_open=lambda window: None, force=True, timeout_s=60)
+    assert result.outcome is PairOutcome.WINDOW_CLOSED
+    assert LateController.last.saved is False
 
 
 def test_a_setup_window_that_closes_unpaired_says_so(state, monkeypatch, capsys):
