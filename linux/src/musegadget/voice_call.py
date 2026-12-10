@@ -117,13 +117,14 @@ def pcm_rms(pcm: bytes) -> float:
 def next_slot(slot: float, sent: float, duration: float) -> float:
     """When the next frame is due, after the frame due at `slot` went out at `sent`.
 
-    The schedule holds while frames go out within a quarter frame of their
-    slot, so the time each pass takes never adds up (on a slow CPU, sleeping a
-    frame after each one runs slower than real time). After a longer wait, such
-    as a gate, a hold, the send lock or a slow source, it restarts from `sent`,
-    so frames never bunch up to catch up.
+    The schedule holds while frames go out within a quarter frame (10 ms) of
+    their slot, short frames included, so the time each pass takes never
+    adds up (on a slow CPU, sleeping a frame after each one runs slower than
+    real time). After a longer wait, such as a gate, a hold, the send lock
+    or a slow source, it restarts from `sent`, so frames never bunch up to
+    catch up.
     """
-    return (slot if sent - slot <= duration / 4 else sent) + duration
+    return (slot if sent - slot <= FRAME_SECONDS / 4 else sent) + duration
 
 
 class _InputGated(Exception):
@@ -298,9 +299,11 @@ class VoiceCall:
 
         WAV input pauses while gated; a live input discards gated capture rather
         than replaying stale microphone samples. A live input must arrive in real
-        time: it is sent as it arrives, not paced. EOF keeps a paced quiet-microphone
-        stream alive for provider endpointing until the call ends, without a
-        manual commit. Quiet PCM never counts as activity. Returns the termination reason.
+        time: it is sent as it arrives, not paced, unless it reports
+        `backlog_bytes` (the wake word listener), which catches up on a clock.
+        EOF keeps a paced quiet-microphone stream alive for provider endpointing
+        until the call ends, without a manual commit. Quiet PCM never counts as
+        activity. Returns the termination reason.
         """
         if self._used:
             raise ValueError("a VoiceCall can only run once")
@@ -938,6 +941,9 @@ class VoiceCall:
             # calls do with theirs: a pass that runs late catches up rather
             # than playing slower than real time.
             deadline = max(deadline + duration, time.monotonic() - duration)
+            if counted and pending > 2 * FRAME_BYTES:
+                # Nor ahead of a device that plays slower than the clock.
+                deadline = max(deadline, time.monotonic() + (pending - 2 * FRAME_BYTES) / (SAMPLE_RATE * 2))
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))
 
     async def _watchdog(self) -> None:
