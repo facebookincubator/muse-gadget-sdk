@@ -693,6 +693,35 @@ def test_a_drop_box_with_a_default_acl_takes_writes_without_proc(tmp_path, servi
     assert not leftovers(drop)
 
 
+@_NEEDS_O_PATH
+def test_a_staging_directory_that_can_t_be_repaired_without_proc_still_takes_writes(tmp_path, service,
+                                                                                     monkeypatch):
+    # No /proc, and a default ACL of u::-w-: the owner can neither read nor
+    # search the new directory, so the file is made in the target directory
+    # itself, as on main.
+    real_isdir, real_open, mkdir = os.path.isdir, os.open, os.mkdir
+    monkeypatch.setattr(fileops.os.path, "isdir",
+                        lambda path: False if str(path).startswith("/proc") else real_isdir(path))
+
+    def no_proc_open(path, *args, **kwargs):
+        if str(path).startswith("/proc"):
+            raise FileNotFoundError(errno.ENOENT, "no /proc", path)
+        return real_open(path, *args, **kwargs)
+
+    def acl_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chmod(path, 0o200, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "open", no_proc_open)
+    monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    [name] = [p.name for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+    assert name.endswith(".partial") and stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

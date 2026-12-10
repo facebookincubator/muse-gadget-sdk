@@ -319,9 +319,29 @@ def test_a_low_descriptor_limit_still_lets_writes_finish(ex, tmp_path):
 
 
 def test_a_write_whose_descriptors_never_came_back_is_not_acknowledged(ex, tmp_path, monkeypatch):
-    monkeypatch.setattr(executor, "_received", lambda channel: None)
-    result = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
-    assert not result["ok"] and "start again" in result["error"]
+    # The service didn't get the write's descriptors (cut short, out of
+    # descriptors): the write is an error and its child removes it, so
+    # retries leave nothing behind.
+    def lost(message, fds, flags):
+        for fd in fds:
+            os.close(fd)
+        return None
+    monkeypatch.setattr(executor, "_handoff", lost)
+    for _ in range(3):
+        result = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
+        assert not result["ok"] and "start again" in result["error"]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def test_a_failed_handoff_leaves_the_write_in_progress(ex, tmp_path, monkeypatch):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    real = executor._handoff
+    monkeypatch.setattr(executor, "_handoff", lambda message, fds, flags: real(message, fds, flags | 8))
+    assert not ex.run("file.write", {"path": target, "data_b64": "eW8="})["ok"]   # MSG_CTRUNC
+    monkeypatch.setattr(executor, "_handoff", real)
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
+    assert (tmp_path / "f").read_bytes() == b"hihi"
 
 
 def test_a_failed_cleanup_is_logged_and_tried_again(ex, tmp_path, monkeypatch, caplog):

@@ -117,15 +117,29 @@ class _Upload:
             os.close(fd)
 
 
-def _received(channel: socket.socket):
-    """The directories and file a first chunk handed back, if it sent them."""
-    channel.setblocking(False)
+def _receive(channel: socket.socket, box: list) -> None:
+    """Take the descriptors a first chunk hands back and tell it whether they
+    arrived (it removes the write itself otherwise). Ends when the channel
+    is shut down."""
     try:
-        message, fds, _, _ = socket.recv_fds(channel, 1024, 3)
-    except OSError:   # BlockingIOError: it sent none
-        return None
+        message, fds, flags, _ = socket.recv_fds(channel, 1024, 3)
+    except OSError:
+        return
+    upload = _handoff(message, fds, flags)
+    try:
+        channel.send(b"ok" if upload is not None else b"no")
+    except OSError:
+        if upload is not None:
+            upload.close()
+        return
+    if upload is not None:
+        box.append(upload)
+
+
+def _handoff(message: bytes, fds: list, flags: int):
+    """The write a first chunk handed back, if all of it arrived."""
     name, slash, tail = message.partition(b"/")
-    if len(fds) == 3 and slash:
+    if len(fds) == 3 and slash and not flags & socket.MSG_CTRUNC:
         try:
             return _Upload(fds[0], fds[1], fds[2], name.decode("ascii"), os.fsdecode(tail))
         except UnicodeDecodeError:
@@ -398,16 +412,26 @@ class Executor:
         clean = {k: v for k, v in params.items()
                  if k not in (fileops.UPLOAD, fileops.REPLACES, fileops.KEEP_SOCKET, fileops.RETRY)}
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        box: list = []
+        receiver = threading.Thread(target=_receive, args=(ours, box), daemon=True)
+        receiver.start()
         try:
             request = {**clean, fileops.KEEP_SOCKET: theirs.fileno(),
                        fileops.UPLOAD: held.message() if held else None,
                        fileops.REPLACES: replaces.message() if replaces else None}
             passed = (theirs.fileno(),) + (held.fds() if held else ()) + (replaces.fds() if replaces else ())
             result = self._file_op("write", request, pass_fds=passed)
-            kept = _received(ours)
         finally:
+            with contextlib.suppress(OSError):
+                ours.shutdown(socket.SHUT_RDWR)
+            receiver.join()
             theirs.close()
             ours.close()
+        kept = box[0] if box else None
+        if kept is not None and not (isinstance(result, dict) and result.get("ok")):
+            # The chunk failed after the handoff: the child removed the write.
+            kept.close()
+            kept = None
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
         if kept is not None and key is None:
             self._discard(kept)
