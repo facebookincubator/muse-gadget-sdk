@@ -330,9 +330,13 @@ class Executor:
         # for the partial it made, which this process keeps open and passes
         # to the path's later chunks, so they write to that file and look up
         # no name. Muse's own values for these never stand in.
-        if not params.get("offset"):
+        try:   # as the child reads it: "0" starts a write too
+            first = int(params.get("offset") or 0) == 0
+        except (TypeError, ValueError):
+            first = False   # the child refuses it
+        if first:
             _forget(key)   # a first chunk starts the path's write over
-        held = _PARTIALS.get(key)
+        held = None if first else _PARTIALS.get(key)
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         try:
             request = {**params, fileops.HELD_FD: held, fileops.KEEP_SOCKET: theirs.fileno()}
@@ -342,14 +346,20 @@ class Executor:
         finally:
             theirs.close()
             ours.close()
-        if params.get("final") or key is None:
-            _forget(key)   # done or discarded: no chunk follows
-            if kept is not None:
-                os.close(kept)
-        elif kept is not None:
+        if kept is not None and key is not None and not params.get("final"):
+            _forget(key)
             _PARTIALS[key] = kept
             while len(_PARTIALS) > _MAX_PARTIALS:
                 os.close(_PARTIALS.popitem(last=False)[1])
+        elif kept is not None:
+            os.close(kept)
+        if params.get("final") and held is not None:
+            # Published, or discarded (a bad checksum): the partial lost its
+            # name. Refused before writing (a wrong offset): still there, so
+            # the chunk can be sent again.
+            payload = result.get("payload") if isinstance(result, dict) else None
+            if (isinstance(payload, dict) and payload.get("complete")) or os.fstat(held).st_nlink == 0:
+                _forget(key)
         return result
 
     def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:

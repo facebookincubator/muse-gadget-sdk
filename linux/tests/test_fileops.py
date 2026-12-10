@@ -201,11 +201,11 @@ def test_a_symlink_planted_at_the_partial_name_is_never_written_through(tmp_path
 
 
 @pytest.mark.parametrize("swap", ["symlink", "renamed file", "hard link", "directory"])
-def test_a_partial_swapped_between_chunks_is_refused(tmp_path, swap):
+def test_a_partial_swapped_between_chunks_is_never_written_or_published(tmp_path, swap):
     # Another account that can rename entries in the directory puts something
-    # of this account's at the partial name between two chunks: a renamed
-    # file passes a check of owner, type and link count, but isn't the file
-    # the first chunk made.
+    # of this account's at the partial name between two chunks. The write
+    # goes on with the file its first chunk made, wherever that was moved,
+    # and leaves what is at the name alone.
     target = tmp_path / "new"
     first = send(chunk(target, final=False))
     partial = tmp_path / ".new.musegadget-partial"
@@ -222,11 +222,11 @@ def test_a_partial_swapped_between_chunks_is_refused(tmp_path, swap):
         os.link(victim, partial)
     else:
         partial.mkdir()
-    with pytest.raises((fileops.FileOpError, OSError)):
-        send(chunk(target, offset=len(b"contents"), data_b64=""))
-    assert victim.read_bytes() == b"contents"
+    victim.write_bytes(b"theirs!!")
+    assert send(chunk(target, offset=len(b"contents"), data_b64=""))["complete"]
+    assert target.read_bytes() == b"contents"          # the first chunk's file
+    assert victim.read_bytes() == b"theirs!!"
     assert stat.S_IMODE(victim.stat().st_mode) == 0o600
-    assert not os.path.lexists(target)
 
 
 def test_a_continuation_named_only_by_device_and_inode_is_refused(tmp_path):
@@ -279,9 +279,9 @@ def _paused_writer(params):
 
 @pytest.mark.parametrize("second", ["finished", "started"])
 def test_a_write_never_reports_publishing_a_file_it_did_not_hash(tmp_path, second):
-    # Another write to the same target replaces the partial while this one
-    # is about to publish it by name: this one reports a failure, not the
-    # other's file under its digest.
+    # Another write to the same target starts over (removing this one's
+    # partial) while this one is about to publish: this one reports a
+    # failure and publishes nothing, rather than the other's file.
     target = tmp_path / "destination"
     first = send(chunk(target, final=False, overwrite=True))
     paused = _paused_writer(chunk(target, offset=8, data_b64=base64.b64encode(b"!").decode(),
@@ -294,31 +294,38 @@ def test_a_write_never_reports_publishing_a_file_it_did_not_hash(tmp_path, secon
         output, stderr = paused.communicate(timeout=5)
         result = json.loads(output)
         assert result["ok"] is False, (result, stderr)
-        assert target.read_bytes() == b"other"   # "started": the known limit, published but reported
         if second == "finished":
             assert other["complete"]
+            assert target.read_bytes() == b"other"
+        else:
+            assert not target.exists()
     finally:
         if paused.poll() is None:
             paused.kill()
             paused.wait(timeout=5)
 
 
-def test_a_partial_swapped_just_before_publication_is_not_published(tmp_path):
-    # The final chunk stops after chmodding its file, as if just before the
-    # rename; meanwhile a file of this account's is put at the partial name.
+@pytest.mark.parametrize("publish", ["linked", "by name"])
+def test_a_partial_name_reused_just_before_publication_is_left_alone(tmp_path, publish):
+    # The final chunk stops after chmodding its file, just before publishing;
+    # meanwhile a private file of this account's is put at the partial name.
+    # Linked, the write publishes its own file; by name (no hard links, as on
+    # FAT), it publishes nothing and says so. Either way that file stays.
     target = tmp_path / "destination"
-    first = send(chunk(target, final=False, overwrite=True))
-    stall = ("import json, sys\n"
+    send(chunk(target, final=False, overwrite=True))
+    stall = ("import errno, json, sys\n"
              "from musegadget import fileops\n"
              "request = json.loads(sys.stdin.readline())\n"
              "held = request.pop(fileops.HELD_FD, None)\n"
-             "fchmod = fileops.os.fchmod\n"
+             "fchmod, link = fileops.os.fchmod, fileops.os.link\n"
              "def paused(fd, mode):\n"
              "    fchmod(fd, mode)\n"
-             "    if mode != 0o600:\n"
-             "        print('READY', flush=True)\n"
-             "        sys.stdin.readline()\n"
+             "    print('READY', flush=True)\n"
+             "    sys.stdin.readline()\n"
+             "def no_hard_links(src, dst, **kwargs):\n"
+             "    raise OSError(errno.EPERM, 'no hard links')\n"
              "fileops.os.fchmod = paused\n"
+             + ("fileops.os.link = no_hard_links\n" if publish == "by name" else "") +
              "try:\n"
              "    result = {'ok': True, 'payload': fileops.write(request, partial_fd=held)}\n"
              "except (fileops.FileOpError, OSError) as exc:\n"
@@ -343,8 +350,12 @@ def test_a_partial_swapped_just_before_publication_is_not_published(tmp_path):
         child.stdin.flush()
         output, stderr = child.communicate(timeout=5)
         result = json.loads(output)
-        assert result["ok"] is False, (result, stderr)
-        assert not target.exists()                         # nothing published
+        if publish == "linked":
+            assert result["ok"], (result, stderr)
+            assert target.read_bytes() == b"contentscontents"
+        else:
+            assert result["ok"] is False, (result, stderr)
+            assert not target.exists()
         assert partial.read_bytes() == b"secret"           # left where it was
         assert stat.S_IMODE(partial.stat().st_mode) == 0o600
     finally:

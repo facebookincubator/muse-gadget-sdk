@@ -30,9 +30,10 @@ chmodded, written and hashed through it. Each chunk runs in its own process,
 so the first chunk hands the service a descriptor for the file it made, which
 the service keeps open and passes to each later chunk of that path
 (``Executor.file_op``): a later chunk looks up no name, and no other file can
-stand in for the one it continues. Publication is a rename by name, made only
-while the name still holds that file; one that still published a different
-file (swapped in between the check and the rename) says so.
+stand in for the one it continues. Publication links that same open file into
+place (through /proc/self/fd), whatever its own name holds by then. Where that
+can't be done (no hard links, as on FAT, or no /proc), it is a rename by name,
+made only while the name holds the file; see ``_publish_by_name``.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ import errno
 import hashlib
 import json
 import os
+import secrets
 import socket
 import stat
 import sys
@@ -262,50 +264,96 @@ def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: 
             umask = os.umask(0)
             os.umask(umask)
             mode = 0o644 & ~umask
-        os.fchmod(fd, mode)
-        # The rename goes by name: publish only while the name holds this
-        # write's file, and say so if the rename still published another.
-        try:
-            named = os.stat(partial, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            named = None
-        if named is None or _identity(named) != _identity(os.fstat(fd)):
-            raise FileOpError("the partial file changed before it was published; write it again")
-        _publish(request, parent, partial, tail)
-        # A file already gone, as from a drop box whose reader takes each one,
-        # was this write's: the name held it just before.
-        try:
-            published = os.stat(tail, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            published = None
-        if published is not None and _identity(published) != _identity(os.fstat(fd)):
-            raise FileOpError("the file changed while it was published; write it again")
+        _publish(request, parent, partial, tail, fd, mode)
         return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
     finally:
         os.close(fd)
 
 
-def _publish(request: dict, parent: int, partial: str, tail: str) -> None:
+def _link_open_file(fd: int, parent: int, name: str) -> bool:
+    """Give the open file ``fd`` one more name in ``parent``: that file itself,
+    whatever its partial name holds now. False where the system can't
+    (no /proc, or a file system without hard links)."""
+    try:
+        os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=parent, follow_symlinks=True)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno in _NO_HARD_LINKS or exc.errno in (errno.ENOENT, errno.EXDEV):
+            return False
+        raise
+    return True
+
+
+def _publish(request: dict, parent: int, partial: str, tail: str, fd: int, mode: int) -> None:
+    """Put the file this write made at ``tail`` with ``mode``, then drop its
+    partial name if the name still holds it."""
+    os.fchmod(fd, mode)
+    if request.get("overwrite", True):
+        # A fresh name for exactly this file, then a rename over the target.
+        fresh = f".{tail}.musegadget-{secrets.token_hex(8)}"
+        if _link_open_file(fd, parent, fresh):
+            linked = os.fstat(fd).st_nlink
+            try:
+                os.replace(fresh, tail, src_dir_fd=parent, dst_dir_fd=parent)
+            except OSError:
+                _discard(parent, fresh, fd)
+                raise
+            # Had something replaced the fresh name first, the rename would
+            # have published that, and this file would have one name fewer.
+            if os.fstat(fd).st_nlink < linked:
+                raise FileOpError("the file changed while it was published; write it again")
+            _discard(parent, partial, fd)
+            return
+    else:
+        try:
+            # link() atomically refuses an existing entry, a dangling
+            # symlink included.
+            if _link_open_file(fd, parent, tail):
+                _discard(parent, partial, fd)
+                return
+        except FileExistsError:
+            _discard(parent, partial, fd)
+            raise FileOpError("file exists and overwrite is false") from None
+        except OSError:
+            _discard(parent, partial, fd)
+            raise
+    _publish_by_name(request, parent, partial, tail, fd)
+
+
+def _publish_by_name(request: dict, parent: int, partial: str, tail: str, fd: int) -> None:
+    """Publish by renaming the partial's name, where the open file can't be
+    linked: only while the name holds this write's file, and a rename that
+    still published another one (swapped in between) reports failure, as
+    does a target gone before it could be checked."""
+    try:
+        named = os.stat(partial, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        named = None
+    if named is None or _identity(named) != _identity(os.fstat(fd)):
+        raise FileOpError("the partial file changed before it was published; write it again")
     if request.get("overwrite", True):
         os.replace(partial, tail, src_dir_fd=parent, dst_dir_fd=parent)
-        return
-    # Both names are in the same directory. link() atomically refuses an
-    # existing entry (including a dangling symlink); an exists()/rename()
-    # pair would let another writer's file be replaced between the calls.
-    # Like rename(), publish the partial entry itself, never a symlink's
-    # target (Python 3.14 changed link()'s default to follow it).
-    try:
+    else:
+        # Like rename(), publish the partial entry itself, never a symlink's
+        # target (Python 3.14 changed link()'s default to follow it).
         try:
-            os.link(partial, tail, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
-        except OSError as exc:
-            if exc.errno not in _NO_HARD_LINKS:
-                raise
-            _publish_without_link(parent, partial, tail)
-    except FileExistsError:
-        raise FileOpError("file exists and overwrite is false") from None
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(partial, dir_fd=parent)
+            try:
+                os.link(partial, tail, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            except OSError as exc:
+                if exc.errno not in _NO_HARD_LINKS:
+                    raise
+                _publish_without_link(parent, partial, tail)
+        except FileExistsError:
+            raise FileOpError("file exists and overwrite is false") from None
+        finally:
+            _discard(parent, partial, fd)
+    try:
+        published = os.stat(tail, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        published = None
+    if published is None or _identity(published) != _identity(os.fstat(fd)):
+        raise FileOpError("the file changed while it was published; write it again")
 
 
 OPERATIONS = {"read": read, "write": write}

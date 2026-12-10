@@ -223,6 +223,28 @@ def test_failed_final_chunks_do_not_push_out_a_write_in_progress(ex, tmp_path, m
     assert (tmp_path / "live").read_bytes() == b"hihi"
 
 
+def test_a_final_chunk_at_the_wrong_offset_can_be_sent_again(ex, tmp_path):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    wrong = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 3, "final": True})
+    assert not wrong["ok"] and "expected offset 2" in wrong["error"]
+    right = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert right["ok"], right
+    assert (tmp_path / "f").read_bytes() == b"hihi"
+
+
+def test_an_offset_of_text_zero_starts_a_write_and_holds_one_file(ex, tmp_path):
+    target = str(tmp_path / "f")
+    before = len(os.listdir("/proc/self/fd"))
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 0})["ok"]
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": "0"})["ok"]
+    assert len(os.listdir("/proc/self/fd")) == before + 1   # the second's file, not both
+    done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"], done
+    assert (tmp_path / "f").read_bytes() == b"hihi"
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
 def test_file_paths_must_be_absolute(ex, monkeypatch):
     result = ex.run("file.read", {"path": "relative.txt"})
     assert result == {"ok": False, "error": "path must be an absolute path"}
