@@ -111,8 +111,9 @@ include path.
 
 ## Tests
 
-`tests/run.sh` builds every source with the host port and no platform
-headers. The behavior tests compile these sources against fakes
+`tests/run.sh` builds every source but `mg_opus.c`
+(`esp32/tests/test_mg_codecs` builds it with libopus) with the host port and
+no platform headers. The behavior tests compile these sources against fakes
 in `esp32/tests`: `test_mg_ble`, `test_mg_ble_client`, `test_mg_codecs`,
 `test_mg_hand_token_owner`, `test_mg_link_answer`, `test_mg_linkpol`,
 `test_mg_play`, `test_mg_session`, `test_mg_smp`, `test_mg_token_proof`,

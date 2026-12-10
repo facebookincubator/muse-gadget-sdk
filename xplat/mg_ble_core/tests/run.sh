@@ -13,9 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# The core builds with nothing but its port: every source, with the host port
+# The core builds with nothing but its port: every source but mg_opus.c
+# (esp32/tests/test_mg_codecs builds it with libopus), with the host port
 # (tests/host/mg_port.h) and no platform headers, -Werror, in the default build
-# and in one with LC3, its 24 kHz rate and a BLE-only gadget. The behavior
+# and in one with LC3, its 24 kHz rate, Opus and a BLE-only gadget. The behavior
 # tests run the same sources in esp32/tests (test_mg_ble, test_mg_session,
 # test_mg_play, test_mg_smp and the rest).
 set -euo pipefail
@@ -36,10 +37,10 @@ SRCS=($(ls src/*.c smp/*.c | grep -v 'src/mg_opus.c'))
 
 step() { printf '\n== %s\n' "$*"; }
 
-for cfg in "default:" "lc3, 24 kHz, BLE only:-DCONFIG_MUSE_GADGET_BLE_LC3=1 -DCONFIG_MUSE_GADGET_BLE_LC3_24K=1 -DCONFIG_MUSE_GADGET_BLE_STANDALONE=1"; do
+for cfg in "default:" "lc3, 24 kHz, opus, BLE only:-DCONFIG_MUSE_GADGET_BLE_LC3=1 -DCONFIG_MUSE_GADGET_BLE_LC3_24K=1 -DCONFIG_MUSE_GADGET_BLE_OPUS=1 -DCONFIG_MUSE_GADGET_BLE_STANDALONE=1"; do
 	name="${cfg%%:*}"
 	read -r -a defs <<< "${cfg#*:}"
-	step "every source builds with the host port ($name)"
+	step "every source but mg_opus.c builds with the host port ($name)"
 	for f in "${SRCS[@]}"; do
 		"$CC" "${STRICT[@]}" ${defs[@]+"${defs[@]}"} "${INC[@]}" -c "$f" -o "$B/$(basename "$f" .c).o"
 	done
