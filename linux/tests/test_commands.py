@@ -509,7 +509,8 @@ def test_run_child_bounds_continuous_output_and_timeout(account, tmp_path, watch
         "    os.write(2, b'e' * 65536)"
     ))
     started = time.monotonic()
-    out, err, code, timed_out = Executor(account)._run_child(argv, str(tmp_path), 0.3)
+    # Long enough for a single-core board to start Python and fill both caps.
+    out, err, code, timed_out = Executor(account)._run_child(argv, str(tmp_path), 1.0)
     assert timed_out and code == -signal.SIGKILL
     assert len(out) == len(err) == 96 * 1024 + 1
     assert time.monotonic() - started < 3

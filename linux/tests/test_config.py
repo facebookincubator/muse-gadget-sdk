@@ -122,7 +122,7 @@ def test_a_pairing_saved_meanwhile_stays(tmp_path):
 def test_pairing_waits_for_an_unpair_under_way(tmp_path):
     _owned(tmp_path)
     # The lock orders them across processes: a save can't land inside the sweep, where it would be taken with it.
-    import subprocess, sys, textwrap
+    import select, subprocess, sys, textwrap
     (tmp_path / config.IDENTITY_FILE).write_text("{}")
     with config.owner_lock(tmp_path):
         child = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
@@ -130,10 +130,13 @@ def test_pairing_waits_for_an_unpair_under_way(tmp_path):
             sys.path.insert(0, {str(config.__file__.rsplit("/musegadget/", 1)[0])!r})
             from pathlib import Path
             from musegadget import config
+            print("ready", flush=True)
             t = time.monotonic()
             with config.owner_lock(Path({str(tmp_path)!r})):
                 print(round(time.monotonic() - t, 1))
         """)], stdout=subprocess.PIPE, text=True)
+        # Hold the lock from when the child asks for it: starting Python can outlast the hold on a slow board.
+        assert select.select([child.stdout], [], [], 10)[0] and child.stdout.readline() == "ready\n"
         import time
         time.sleep(0.5)
     assert float(child.communicate(timeout=10)[0]) >= 0.4

@@ -114,6 +114,18 @@ def pcm_rms(pcm: bytes) -> float:
     return math.sqrt(sum(value * value for value in samples) / len(samples)) if samples else 0
 
 
+def next_slot(slot: float, sent: float, duration: float) -> float:
+    """When the next frame is due, after the frame due at `slot` went out at `sent`.
+
+    The schedule holds while frames go out within a quarter frame of their
+    slot, so the time each pass takes never adds up (on a slow CPU, sleeping a
+    frame after each one runs slower than real time). After a longer wait, such
+    as a gate, a hold, the send lock or a slow source, it restarts from `sent`,
+    so frames never bunch up to catch up.
+    """
+    return (slot if sent - slot <= duration / 4 else sent) + duration
+
+
 class _InputGated(Exception):
     """A queued input frame lost admission before encryption."""
 
@@ -285,7 +297,8 @@ class VoiceCall:
         """Run until remote stop/EOF, idle/overall deadline, or cancellation.
 
         WAV input pauses while gated; a live input discards gated capture rather
-        than replaying stale microphone samples. EOF keeps a paced quiet-microphone
+        than replaying stale microphone samples. A live input must arrive in real
+        time: it is sent as it arrives, not paced. EOF keeps a paced quiet-microphone
         stream alive for provider endpointing until the call ends, without a
         manual commit. Quiet PCM never counts as activity. Returns the termination reason.
         """
@@ -829,6 +842,9 @@ class VoiceCall:
         await self.ready.wait()
         last_speech = 0.0
         next_send = time.monotonic()
+        # Live capture arrives in real time, so it isn't paced, as in video
+        # calls: a backlog buffered during a stall goes out back to back.
+        live = realtime and not hasattr(source, "backlog_bytes")
         frames = source.__aiter__()
         eof = False
         while True:
@@ -860,7 +876,10 @@ class VoiceCall:
                 # Provider VAD owns turn boundaries. A manual commit can assign
                 # the final transcript to a different item than speech_started.
                 pcm = b"\0" * len(pcm)
-            await asyncio.sleep(max(0, next_send - now))
+            if eof or not live:
+                await asyncio.sleep(max(0, next_send - time.monotonic()))
+            else:
+                await asyncio.sleep(0)  # still yield once per frame
             # A hold/playback cycle during pacing invalidates this frame even
             # if the gate reopened before we woke up.
             if epoch != self._mic_epoch:
@@ -881,7 +900,9 @@ class VoiceCall:
             duration = len(pcm) / (SAMPLE_RATE * 2)
             queued = getattr(source, "backlog_bytes", None)
             if queued is None:
-                next_send = time.monotonic() + duration
+                sent = time.monotonic()
+                # After live capture, quiet frames start one frame after its last send.
+                next_send = sent + duration if live and not eof else next_slot(next_send, sent, duration)
             else:
                 # Queued capture (pre-roll and audio from before the call was
                 # ready) catches up instead of arriving later and later: pace
@@ -892,6 +913,7 @@ class VoiceCall:
                 next_send = max(next_send + step, time.monotonic() - duration)
 
     async def _play(self) -> None:
+        deadline = 0.0
         while True:
             if not self._playback:
                 await asyncio.sleep(0.01)
@@ -901,15 +923,22 @@ class VoiceCall:
             self._playback.popleft()
             self._playback_bytes -= len(pcm)
             self._audible_frames -= int(audible)
-            if (self._on_event is not None and isinstance(pending, Integral)
-                    and not isinstance(pending, bool)):
+            counted = isinstance(pending, Integral) and not isinstance(pending, bool)
+            if self._on_event is not None and counted:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)
             duration = len(pcm) / (SAMPLE_RATE * 2)
             if audible:
-                self._playing_until = time.monotonic() + duration + SETTLE_SECONDS
+                # An output that queues audio says how much it still holds,
+                # this frame included: the mic gate waits for all of it.
+                held = max(pending, len(pcm)) if counted else len(pcm)
+                self._playing_until = time.monotonic() + held / (SAMPLE_RATE * 2) + SETTLE_SECONDS
                 self._activity = time.monotonic()
-            await asyncio.sleep(duration)
+            # Pace against the clock with at most one frame of credit, as video
+            # calls do with theirs: a pass that runs late catches up rather
+            # than playing slower than real time.
+            deadline = max(deadline + duration, time.monotonic() - duration)
+            await asyncio.sleep(max(0.0, deadline - time.monotonic()))
 
     async def _watchdog(self) -> None:
         while True:

@@ -274,6 +274,16 @@ never has a command's parameters, output or error message.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
+- Pace upload and playback against the clock, not by sleeping one frame
+  after each send or write: on a single-core board such as the Pi Zero W, the
+  time each pass takes adds up and playback runs slow. Paced upload
+  (`voice_call.next_slot`) restarts its schedule after a frame that goes out
+  more than a quarter frame late (a gate, a hold, the send lock), so it never
+  bunches up. Playback catches up by at most one frame, and the mic gate waits
+  for what the output says it still holds. Live capture isn't paced: it goes
+  out as it arrives, so what `LiveAudio` buffered during a stall (at most eight
+  frames) goes back to back. Queued wake-word capture (`backlog_bytes`) keeps
+  its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
