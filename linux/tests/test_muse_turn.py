@@ -316,6 +316,18 @@ def test_shared_chat_parentless_status_keeps_legacy_behavior():
     assert turn.complete(turn.last_activity)
 
 
+@pytest.mark.parametrize("parent", [["u1"], {"id": "u1"}, 7])
+@pytest.mark.parametrize("parent_key", ["reply_to_message_id", "parent_message_id"])
+def test_a_parent_id_that_is_not_a_string_counts_as_no_parent(parent, parent_key):
+    # As the service's own router reads it: a malformed parent is no parent, never a TypeError.
+    turn = shared_turn()
+    turn.feed(event("task.status", **{parent_key: parent}, status="running"))
+    assert turn.busy
+    assert turn.feed(event("agent.status", **{parent_key: parent}, activity_code="working")) == []
+    assert turn.feed(event("delta.message_done", "r1", **{parent_key: parent}, content="Hi")) == [
+        Reply("r1", "Hi", "", done=True, bound=False)]
+
+
 def test_shared_chat_status_can_reference_a_bound_reply():
     turn = shared_turn()
     turn.feed(event("delta.message_done", "r1", parent="u1", content="Answer"))

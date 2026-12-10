@@ -383,6 +383,7 @@ class MuseTurn:
         activity = payload.get("activity_code")
         status = payload.get("status")
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
+        parent = parent if isinstance(parent, str) else None
         message_id = payload.get("message_id")
         reply = self._replies.get(message_id) if isinstance(message_id, str) else None
         parent_reply = self._replies.get(parent) if isinstance(parent, str) else None
@@ -436,6 +437,7 @@ class MuseTurn:
         if not isinstance(message_id, str) or not message_id or payload.get("role") == "user":
             return []
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
+        parent = parent if isinstance(parent, str) else None
         reply = self._replies.get(message_id)
         if (parent and parent not in self._user_ids and parent not in self._replies
                 and not (scoped and parent == message_id)):
