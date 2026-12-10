@@ -404,6 +404,14 @@ def test_a_specific_confirm_beats_a_strict_default_but_not_a_block(home):
         assert run(strict, command, cwd=str(home)) == "block", command
 
 
+@pytest.mark.parametrize("command,cwd", [("rm -rf *", "/"), ("rm -rf ./*", "/"), ("rm -rf x/../*", "/"),
+                                         ("rm -rf {H}/rootlink/*", "{H}"), ("rm -rf rootlink/*", "{H}")])
+def test_a_recursive_delete_of_everything_under_root_is_blocked(lpol, home, command, cwd):
+    (home / "rootlink").symlink_to("/")
+    command, cwd = command.replace("{H}", str(home)), cwd.replace("{H}", str(home))
+    assert run(lpol, command, cwd=cwd) == "block", (command, cwd)   # as on main
+
+
 def test_a_command_named_by_its_path_is_never_allowed_and_keeps_a_strict_default(home):
     strict = policy_module.Policy.from_dict(
         {"readonly_commands": ["cat"], "default_shell_action": "block"}, home=str(home))

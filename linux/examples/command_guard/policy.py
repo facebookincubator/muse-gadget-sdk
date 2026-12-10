@@ -488,8 +488,13 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str):
         if recursive:
             homes = {_walk(policy.home)[0] or policy.home, policy.home.rstrip("/")}
             for target in (a for a in args if not a.startswith("-")):
-                resolved = _walk(policy.joined(target, cwd))[0] or policy.joined(target, cwd)
-                if (target in ("/", "/*") or resolved == "/" or resolved in homes
+                joined = policy.joined(target, cwd)
+                resolved = _walk(joined)[0] or joined
+                # By its names and where it leads: "*" from / is "/*", as is
+                # a home link to / followed by "/*".
+                lexical = "/" + "/".join(_lexical(joined.split("/")))
+                if (target in ("/", "/*") or resolved in ("/", "/*") or lexical in ("/", "/*")
+                        or resolved in homes
                         or any(home.startswith(resolved.rstrip("/") + "/") for home in homes)):
                     return RuleDecision(BLOCK, f"recursive delete of {target} is blocked")
         return RuleDecision(CONFIRM, "delete is irreversible and a reversible alternative "
