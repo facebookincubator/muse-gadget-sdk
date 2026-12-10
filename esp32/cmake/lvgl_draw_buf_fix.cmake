@@ -32,7 +32,15 @@
 # 32-bit byte offset into the buffer can wrap). Every draw buffer LVGL
 # allocates goes through lv_draw_buf_create_ex(). LVGL 9.6 skips a layer it
 # can't allocate, as it does when memory runs out, so a refused layer isn't
-# drawn.
+# drawn. A draw buffer over the caller's own memory gets the same shape checks
+# (lv_draw_buf_init(), and lv_draw_buf_from_image() for an image descriptor,
+# whose data must hold an RGB565A8 image's alpha plane too), and
+# lv_draw_buf_adjust_stride() refuses RGB565A8, whose alpha plane it would
+# leave behind.
+#
+# Only the lvgl/lvgl component, lvgl__lvgl in ESP-IDF, gets the fixed copy (and
+# cmake/lvgl_transform_fix.cmake's): a build with LVGL in a component of any
+# other name stops instead of running it unfixed.
 #
 # LVGL must be 9.6.0, each edit must match its file exactly once and the
 # result must have the sha256 below, or the build stops. On an LVGL version
@@ -43,7 +51,7 @@
 
 set(MUSE_LVGL_DRAW_BUF_FIX_VERSION "9.6.0")
 # sha256 of the fixed copy: 9.6.0's lv_draw_buf.c with the edits below.
-set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "d2aa6530e13db8dd9de4d3d0b730a6be2705a79216bb72478cabc3cc523c8bbc")
+set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "d276ff13777ae95b798ecbb8624bffffc5ae9d6ea174407cd5d93b1cccb6633d")
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
 
 # Rewrites lv_draw_buf.c's text (code) into out_var. Pure CMake, so the host
@@ -179,7 +187,58 @@ static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, ui
     return w <= 0xFFFF && h <= 0xFFFF && stride <= 0xFFFF && stride >= row && planes && size <= 0x7FFFFFFF;
 }
 ]=])
-    foreach(i 1 2 3 4 5 6)
+    set(old7 [=[
+    LV_CHECK_ARG_FORMAT_MSG(data_size >= stride * h,
+                            return LV_RESULT_INVALID,
+                            "Data size too small, required: %" LV_PRId32 ", provided: %" LV_PRId32,
+                            stride * h, data_size);
+]=])
+    set(new7 [=[
+    /*The caller's memory holds the colour rows (as LVGL's canvas sizes it); in 64 bits, and only
+     *for a shape the header below can hold*/
+    uint64_t size = (uint64_t)stride * h;
+    if(!draw_buf_shape_fits(w, h, cf, stride, size) || size > data_size) {
+        LV_LOG_WARN("Bad shape or data size: %"LV_PRIu32"x%"LV_PRIu32", cf: %d, stride: %"LV_PRIu32", %"LV_PRIu32
+                    " bytes", w, h, cf, stride, data_size);
+        return LV_RESULT_INVALID;
+    }
+]=])
+    set(old8 [=[
+    const lv_result_t res = lv_draw_buf_init(buf, img->header.w, img->header.h, img->header.cf, img->header.stride,
+                                             (void *)img->data, img->data_size);
+]=])
+    set(new8 [=[
+    /*An image's data holds all of it: an RGB565A8 image's alpha plane follows its colour rows, in
+     *rows of half the stride, and the renderer reads it*/
+    if(img->header.cf == LV_COLOR_FORMAT_RGB565A8) {
+        uint32_t stride = img->header.stride;
+        if(stride == LV_STRIDE_AUTO) stride = lv_draw_buf_width_to_stride(img->header.w, LV_COLOR_FORMAT_RGB565A8);
+        if((uint64_t)stride * img->header.h + (uint64_t)(stride / 2) * img->header.h > img->data_size) {
+            LV_LOG_WARN("Data size too small for an RGB565A8 image's alpha plane");
+            return LV_RESULT_INVALID;
+        }
+    }
+
+    const lv_result_t res = lv_draw_buf_init(buf, img->header.w, img->header.h, img->header.cf, img->header.stride,
+                                             (void *)img->data, img->data_size);
+]=])
+    set(old9 [=[
+    /*Calculate the minimal stride allowed from bpp*/
+    uint32_t bpp = lv_color_format_get_bpp(header->cf);
+]=])
+    set(new9 [=[
+    /*RGB565A8 keeps its alpha plane after the colour rows, in rows of half the stride: moving only
+     *the colour rows would leave it behind. (LVGL's image decoder never adjusts its stride.)*/
+    if(header->cf == LV_COLOR_FORMAT_RGB565A8) {
+        LV_LOG_WARN("An RGB565A8 stride can't be adjusted");
+        LV_PROFILER_DRAW_END;
+        return LV_RESULT_INVALID;
+    }
+
+    /*Calculate the minimal stride allowed from bpp*/
+    uint32_t bpp = lv_color_format_get_bpp(header->cf);
+]=])
+    foreach(i 1 2 3 4 5 6 7 8 9)
         string(LENGTH "${code}" whole)
         string(REPLACE "${old${i}}" "" without "${code}")
         string(LENGTH "${without}" rest)
@@ -271,13 +330,38 @@ function(muse_lvgl_draw_buf_fix_target target fixed src)
     set_source_files_properties("${fixed}" TARGET_DIRECTORY ${target} PROPERTIES INCLUDE_DIRECTORIES "${src_dir}")
 endfunction()
 
+# The ESP-IDF component that holds LVGL in this build, into out_var: lvgl__lvgl
+# (the lvgl/lvgl component), or "" when the build has no LVGL. LVGL in a
+# component of any other name (a copy in a project's components/, a renamed
+# fork), alone or beside lvgl__lvgl, stops the build: neither this fix nor
+# cmake/lvgl_transform_fix.cmake would reach it.
+function(muse_lvgl_draw_buf_fix_idf_component out_var)
+    idf_build_get_property(components BUILD_COMPONENTS)
+    set(found "")
+    foreach(component IN LISTS components)
+        idf_component_get_property(dir ${component} COMPONENT_DIR)
+        if(dir AND EXISTS "${dir}/src/draw/lv_draw_buf.c")
+            list(APPEND found ${component})
+        endif()
+    endforeach()
+    if(NOT found STREQUAL "" AND NOT found STREQUAL "lvgl__lvgl")
+        list(JOIN found ", " names)
+        message(FATAL_ERROR
+            "LVGL is in the component(s) ${names}: the build's LVGL fixes (cmake/lvgl_draw_buf_fix.cmake, "
+            "cmake/lvgl_transform_fix.cmake) only reach lvgl__lvgl, the lvgl/lvgl component, so LVGL would run "
+            "unfixed. Build with lvgl/lvgl ${MUSE_LVGL_DRAW_BUF_FIX_VERSION} as components/muse/idf_component.yml "
+            "pins it (esp32/AGENTS.md, Configuration gotchas).")
+    endif()
+    set(${out_var} "${found}" PARENT_SCOPE)
+endfunction()
+
 # In an ESP-IDF project build (after project()): compile the fixed copy in
 # LVGL's library, when the build has LVGL at all. The host test includes this
 # file with `cmake -P`, and the simulator calls the functions above itself,
 # so neither reaches here.
 if(NOT CMAKE_SCRIPT_MODE_FILE AND COMMAND idf_build_get_property)
-    idf_build_get_property(_muse_lvgl_db_components BUILD_COMPONENTS)
-    if(lvgl__lvgl IN_LIST _muse_lvgl_db_components)
+    muse_lvgl_draw_buf_fix_idf_component(_muse_lvgl_db_component)
+    if(_muse_lvgl_db_component STREQUAL "lvgl__lvgl")
         idf_component_get_property(_muse_lvgl_db_lib lvgl__lvgl COMPONENT_LIB)
         idf_component_get_property(_muse_lvgl_db_dir lvgl__lvgl COMPONENT_DIR)
         muse_lvgl_draw_buf_fix_file("${_muse_lvgl_db_dir}" "${CMAKE_BINARY_DIR}/lvgl_draw_buf_fix"

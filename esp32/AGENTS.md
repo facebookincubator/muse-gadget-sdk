@@ -3340,11 +3340,17 @@ For app authoring and the guide to send Muse, see
   header can't hold, strides shorter than a row, odd RGB565A8 strides (its
   alpha plane's rows are half the stride) and sizes past 2 GB,
   `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`,
-  the simulator through its own CMakeLists); configure stops unless LVGL is
-  9.6.0, each edit matches once and the result has the pinned sha256. **On an
-  LVGL version bump**, check whether the release has the fix (then drop the
-  file) or re-derive the edits and the hash (`tests/test_lvgl_draw_buf_fix.py`
-  runs them on `tests/vectors/lvgl/draw_buf_9.6.0.c`).
+  the simulator through its own CMakeLists). A buffer over the caller's memory
+  (`lv_draw_buf_init()`, and `lv_draw_buf_from_image()` for an image, whose
+  data must also hold an RGB565A8 alpha plane) gets the same checks, and
+  `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha plane it would
+  leave behind. Only `lvgl__lvgl` (the `lvgl/lvgl` component) gets this and
+  the transform fix: LVGL in a component of any other name stops the build.
+  Configure stops unless LVGL is 9.6.0, each edit matches once and the result
+  has the pinned sha256. **On an LVGL version bump**, check whether the
+  release has the fix (then drop the file) or re-derive the edits and the hash
+  (`tests/test_lvgl_draw_buf_fix.py` runs them on
+  `tests/vectors/lvgl/draw_buf_9.6.0.c`).
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass

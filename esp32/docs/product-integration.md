@@ -194,6 +194,14 @@ commit (`cmake/version.cmake`). A product with a `version.txt` of its own beside
 its top-level `CMakeLists.txt` keeps that version: the SDK leaves `PROJECT_VER`
 to ESP-IDF, which reads the file. `-DPROJECT_VER=...` still overrides both.
 
+## LVGL
+
+The UI's LVGL is the `lvgl/lvgl` component that `components/muse/idf_component.yml`
+pins (`lvgl__lvgl` in ESP-IDF). The build compiles fixed copies of two of its
+files (`cmake/lvgl_transform_fix.cmake`, `cmake/lvgl_draw_buf_fix.cmake`) and
+stops if a product brings LVGL in a component of another name, alone or beside
+it: the fixes would not reach that copy.
+
 ## Transport compatibility
 
 Device control, tunnel (including in-place batches/resets), and agent identity use

@@ -26,6 +26,11 @@
  * First the buffers themselves: unpatched, LVGL hands back buffers whose
  * header was cut short, whose size wrapped, whose rows overrun their stride or
  * whose alpha plane is smaller than LVGL reads, with or without sanitizers.
+ * A draw buffer over the caller's memory gets the same checks: unpatched,
+ * lv_draw_buf_init() takes such shapes, lv_draw_buf_from_image() takes an
+ * RGB565A8 image whose data stops before its alpha plane (drawing it reads
+ * past the data: here into an unreadable page), and lv_draw_buf_adjust_stride()
+ * moves an RGB565A8 image's colour rows and leaves its alpha plane behind.
  * Then the way the UI meets it: an object much larger than the screen inside a
  * scaled-down parent gets a transform layer as large as itself. Unpatched,
  * clearing that layer writes far past its buffer (AddressSanitizer stops it,
@@ -35,6 +40,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "lvgl.h"
 
@@ -135,6 +142,122 @@ static void buffers(void)
     }
 }
 
+/* Over the caller's memory: refused shapes, and an exact (unrounded) size still taken. */
+static void caller_memory(void)
+{
+    static uint8_t mem[65600];
+    lv_draw_buf_t buf;
+    check(lv_draw_buf_init(&buf, 65537, 1, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO, mem, sizeof mem) == LV_RESULT_INVALID,
+          "lv_draw_buf_init: a width past the header's 16 bits is refused");
+    check(lv_draw_buf_init(&buf, 2, 65537, LV_COLOR_FORMAT_A8, 65536, mem, 65536) == LV_RESULT_INVALID,
+          "lv_draw_buf_init: a size that wraps 32 bits is refused");
+    check(lv_draw_buf_init(&buf, 100, 2, LV_COLOR_FORMAT_RGB565, 100, mem, 200) == LV_RESULT_INVALID,
+          "lv_draw_buf_init: a stride shorter than a row is refused");
+    check(lv_draw_buf_init(&buf, 100, 2, LV_COLOR_FORMAT_RGB565A8, 201, mem, 603) == LV_RESULT_INVALID,
+          "lv_draw_buf_init: an odd RGB565A8 stride is refused");
+    check(lv_draw_buf_init(&buf, 3, 3, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO, mem, 18) == LV_RESULT_OK &&
+          buf.header.w == 3 && buf.header.h == 3 && buf.header.stride == 6 && buf.data_size == 18,
+          "lv_draw_buf_init: a 3x3 RGB565 buffer of exactly 18 bytes");
+
+    lv_image_dsc_t img;
+    memset(&img, 0, sizeof img);
+    img.header.magic = LV_IMAGE_HEADER_MAGIC;
+    img.header.cf = LV_COLOR_FORMAT_RGB565A8;
+    img.header.w = 100;
+    img.header.h = 50;
+    img.header.stride = 200;
+    img.data = mem;
+    img.data_size = 200 * 50;
+    check(lv_draw_buf_from_image(&buf, &img) == LV_RESULT_INVALID,
+          "lv_draw_buf_from_image: an RGB565A8 image without room for its alpha plane is refused");
+    img.data_size = 200 * 50 + 100 * 50;
+    check(lv_draw_buf_from_image(&buf, &img) == LV_RESULT_OK && buf.header.stride == 200,
+          "lv_draw_buf_from_image: an RGB565A8 image with both planes");
+
+    /* An RGB565A8 buffer's stride stays as it is: its alpha plane, after the colour rows, would
+     * be left where the old stride put it. */
+    lv_draw_buf_t *rgba = lv_draw_buf_create(4, 2, LV_COLOR_FORMAT_RGB565A8, 16);
+    check(rgba != NULL, "a 4x2 RGB565A8 buffer with a 16-byte stride");
+    if (rgba) {
+        memset(rgba->data, 0, 16 * 2);
+        for (int i = 0; i < 8 * 2; i++) {
+            rgba->data[16 * 2 + i] = (uint8_t)(0x40 + i);   /* the alpha plane: 2 rows of 8 */
+        }
+        check(lv_draw_buf_adjust_stride(rgba, 8) == LV_RESULT_INVALID && rgba->header.stride == 16,
+              "adjusting an RGB565A8 stride is refused");
+        /* Where LVGL reads the alpha plane, by the buffer's stride now. */
+        const uint8_t *alpha = rgba->data + rgba->header.stride * 2;
+        int kept = 1;
+        for (uint32_t i = 0; i < rgba->header.stride; i++) {
+            kept &= alpha[i] == (uint8_t)(0x40 + i);
+        }
+        check(kept, "the alpha plane LVGL reads is still the buffer's alpha");
+        lv_draw_buf_destroy(rgba);
+    }
+}
+
+/* `bytes` readable and writable, ending where an unreadable page starts. */
+static uint8_t *guarded(size_t bytes, void **whole, size_t *whole_bytes)
+{
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t body = (bytes + page - 1) / page * page;
+    size_t guard = 16 * page;
+    *whole_bytes = body + guard;
+    uint8_t *base = mmap(NULL, *whole_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED || mprotect(base, body, PROT_READ | PROT_WRITE) != 0) {
+        return NULL;
+    }
+    *whole = base;
+    return base + body - bytes;
+}
+
+/* An RGB565A8 image whose data stops before its alpha plane isn't drawn: unpatched, drawing it
+ * reads the alpha plane from past the data (here, an unreadable page). */
+static void short_image(lv_display_t *disp)
+{
+    void *whole = NULL;
+    size_t whole_bytes = 0;
+    uint8_t *data = guarded(200 * 50, &whole, &whole_bytes);
+    check(data != NULL, "memory for a 100x50 RGB565A8 image's colour rows");
+    if (!data) {
+        return;
+    }
+    memset(data, 0xff, 200 * 50);
+    static lv_image_dsc_t img;
+    memset(&img, 0, sizeof img);
+    img.header.magic = LV_IMAGE_HEADER_MAGIC;
+    img.header.cf = LV_COLOR_FORMAT_RGB565A8;
+    img.header.w = 100;
+    img.header.h = 50;
+    img.header.stride = 200;
+    img.data = data;
+    img.data_size = 200 * 50;
+
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_t *image = lv_image_create(scr);
+    lv_image_set_src(image, &img);
+    lv_obj_set_pos(image, 0, 0);
+    lv_obj_t *marker = lv_obj_create(scr);
+    lv_obj_remove_style_all(marker);
+    lv_obj_set_pos(marker, DISP_W - 40, DISP_H - 40);
+    lv_obj_set_size(marker, 20, 20);
+    lv_obj_set_style_bg_color(marker, lv_color_hex(0xff0000), 0);
+    lv_obj_set_style_bg_opa(marker, LV_OPA_COVER, 0);
+
+    memset(s_frame, 0, sizeof s_frame);
+    lv_obj_invalidate(scr);
+    lv_refr_now(disp);
+    check(s_frame[(DISP_H - 30) * DISP_W + DISP_W - 30] == 0xf800,
+          "an RGB565A8 image without its alpha plane: the screen around it still draws");
+
+    lv_obj_delete(image);
+    lv_obj_delete(marker);
+    lv_refr_now(disp);
+    munmap(whole, whole_bytes);
+}
+
 static void layer(lv_display_t *disp)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -185,6 +308,8 @@ int main(void)
     lv_display_set_flush_cb(disp, flush);
 
     buffers();
+    caller_memory();
+    short_image(disp);
     layer(disp);
 
     if (s_failed) {
