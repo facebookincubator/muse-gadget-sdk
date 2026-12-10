@@ -31,11 +31,13 @@ import os
 import pty
 import pwd
 import re
+import select
 import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -532,16 +534,32 @@ def test_end_of_input_at_a_prompt_is_not_a_yes(tmp_path):
     if pid == 0:    # the child, with the pty as its terminal
         os.execvp("bash", ["bash", "-c", f'source "{INSTALL_SH}"; ASSUME_YES=0; '
                                          'if ask "Stop trusting them?"; then echo YES; else echo NO; fi'])
+    deadline = time.monotonic() + 30
+
+    def read():
+        if not select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+            raise AssertionError(f"no prompt or answer within 30 s: {output!r}")
+        try:
+            return os.read(fd, 1024)
+        except OSError:     # the child closed the terminal
+            return b""
+
     output = b""
-    while b"[Y/n]" not in output:
-        output += os.read(fd, 1024)
-    os.write(fd, b"\x04")
     try:
-        while chunk := os.read(fd, 1024):
+        while b"[Y/n]" not in output:
+            chunk = read()
+            assert chunk, output
             output += chunk
-    except OSError:     # the child closed the terminal
-        pass
-    os.waitpid(pid, 0)
+        os.write(fd, b"\x04")
+        while chunk := read():
+            output += chunk
+    finally:
+        os.close(fd)
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
     # macOS's terminal echoes the Ctrl-D as ^D and two backspaces, right before the answer.
     answer = output.split(b"[Y/n]", 1)[1]
     assert answer.rstrip().endswith(b"NO") and b"YES" not in answer
@@ -1263,23 +1281,71 @@ def test_a_conf_with_an_acl_or_other_attributes_is_left_alone(tmp_path):
     assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
 
 
+def python_with(tmp_path, preamble):
+    """A system Python that runs ``preamble`` before a program it gets on stdin (python -I - ARGS)."""
+    python = tmp_path / "python-with-preamble"
+    (tmp_path / "preamble.py").write_text(preamble)
+    python.write_text(
+        "#!/bin/sh\n"
+        f'[ "$2" = - ] || exec {shlex.quote(sys.executable)} "$@"\n'
+        f"shift 2; exec {shlex.quote(sys.executable)} -I -c "
+        f"\"import sys; sys.argv[0] = '-'; exec(open({str(tmp_path / 'preamble.py')!r}).read()); "
+        "exec(compile(sys.stdin.read(), '<stdin>', 'exec'))\" \"$@\"\n")
+    python.chmod(0o755)
+    return python
+
+
 def test_a_conf_whose_attributes_cannot_be_read_is_left_alone(tmp_path):
     # If they can't be listed, they can't be kept: here listing them fails with E2BIG.
     conf, store = bullseye_store(tmp_path)
-    python = tmp_path / "python-without-xattrs"
-    python.write_text(
-        "#!/bin/sh\n"  # only a program on stdin (python -I - ARGS...) gets the failing listxattr
-        f'[ "$2" = - ] || exec {shlex.quote(sys.executable)} "$@"\n'
-        f'shift 2; exec {shlex.quote(sys.executable)} -I -c "import errno, os, sys\n'
-        "def fail(*args, **kwargs): raise OSError(errno.E2BIG, 'too big')\n"
-        "os.listxattr = fail\n"
-        "sys.argv[0] = '-'\n"
-        "exec(compile(sys.stdin.read(), '<stdin>', 'exec'))\" \"$@\"\n")
-    python.chmod(0o755)
+    python = python_with(tmp_path, "import errno, os\n"
+                                   "def fail(*args, **kwargs): raise OSError(errno.E2BIG, 'too big')\n"
+                                   "os.listxattr = fail\n")
     result = distrust_then_check(tmp_path, conf, store, distrust_python=python)
     assert result.returncode == 78, result.stdout + result.stderr
     assert "couldn't check" not in result.stdout + result.stderr  # it ran, and declined
     assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
+
+
+def test_a_conf_changed_while_being_repaired_keeps_that_change(tmp_path):
+    # Another program edits it after it was read: the repair is dropped, not written over theirs.
+    conf, store = bullseye_store(tmp_path)
+    python = python_with(tmp_path, "import os, sys\n"
+                                   "real_fsync = os.fsync\n"
+                                   "def fsync(fd):\n"
+                                   "    real_fsync(fd)\n"
+                                   "    with open(sys.argv[2], 'ab') as conf: conf.write(b'# changed meanwhile\\n')\n"
+                                   "os.fsync = fsync\n")
+    result = distrust_then_check(tmp_path, conf, store, distrust_python=python)
+    assert result.returncode == 78, result.stdout + result.stderr
+    assert conf.read_text() == BULLSEYE_CONF + "# changed meanwhile\n"
+    assert "couldn't change" in result.stderr and not (tmp_path / "update-calls").exists()
+    assert not list(tmp_path.glob(".ca-certificates.conf.*"))
+
+
+def test_a_root_only_an_unapplied_conf_edit_selects_needs_no_repair(tmp_path):
+    # The store doesn't have it (the edit isn't applied yet): no rebuild, which would apply
+    # the conf's other edits too, and the check passes as on main.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo")
+                    .replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    (tmp_path / "update-calls").unlink()
+    conf.write_text(BULLSEYE_CONF)
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
+    assert systemctl_calls(tmp_path) == []
+
+
+def test_a_conf_with_a_nul_is_left_alone(tmp_path):
+    # update-ca-certificates' read loop drops it, so the conf isn't what it reads.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_bytes(b"# a\x00b\n" + BULLSEYE_CONF.encode())
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert conf.read_bytes() == b"# a\x00b\n" + BULLSEYE_CONF.encode()
+    assert not (tmp_path / "update-calls").exists()
 
 
 def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):

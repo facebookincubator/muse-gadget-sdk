@@ -193,13 +193,13 @@ as_root() {
 # alone and stops the installer. A subshell, so its cleanup trap never replaces
 # the caller's.
 write_root_file() (
-    mode="$1" dest="$2" owner="${3:-0:0}" tmp=""   # owner: uid:gid, root by default
+    mode="$1" dest="$2" tmp=""
     trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp" </dev/null; fi' EXIT
     if as_root test -d "$dest" </dev/null || as_root test -L "$dest" </dev/null; then
         die "couldn't write $dest: it is a directory or a symbolic link. Move it away and rerun."
     fi
     tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX" </dev/null)" || die "couldn't write $dest."
-    { as_root tee -- "$tmp" >/dev/null && as_root chown "$owner" "$tmp" </dev/null &&
+    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 "$tmp" </dev/null &&
         as_root chmod "$mode" "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
         die "couldn't write $dest."
     tmp=""
@@ -599,7 +599,7 @@ update_ca_certificates() {
 # the installer offers that for a compromised root still selected there. The
 # trust store check after it still decides.
 distrust_compromised_roots() {
-    local out found stale text meta
+    local out found stale
     if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null; then
         return 0
     fi
@@ -617,14 +617,7 @@ distrust_compromised_roots() {
         # its trust store may still be connected through these roots, and an
         # install that fails after the repair must not leave it running.
         stop_service
-        # Read in full first, so that a failed read never replaces the file;
-        # the x keeps its end (a last newline or none) exactly as it was. The
-        # new file keeps the old one's owner, group and mode.
-        if ! text="$(compromised_conf_lines rewrite && echo x)" ||
-            ! meta="$(as_root "$SYSTEM_PYTHON" -I -c 'import os, sys
-st = os.stat(sys.argv[1])
-print("%o %d:%d" % (st.st_mode & 0o7777, st.st_uid, st.st_gid))' "$CA_CERTIFICATES_CONF" </dev/null)" ||
-            ! printf '%s' "${text%x}" | write_root_file "${meta% *}" "$CA_CERTIFICATES_CONF" "${meta#* }"; then
+        if ! compromised_conf_lines apply; then
             warn "couldn't change $CA_CERTIFICATES_CONF."
             return 0
         fi
@@ -646,16 +639,18 @@ print("%o %d:%d" % (st.st_mode & 0o7777, st.st_uid, st.st_gid))' "$CA_CERTIFICAT
     fi
 }
 
-# With "list", prints the names of the compromised roots that lines of
-# $CA_CERTIFICATES_CONF select, matched as the trust store check matches
-# them, then a tab and those of the ones it deselects that the system CA
-# bundle still has; with "rewrite", prints the file with a '!' in front of
-# the selecting lines. A line is only taken when every certificate in its
-# file is a compromised root: deselecting a file drops all of them.
+# With "list", prints the names of the compromised roots in the system CA
+# bundle that lines of $CA_CERTIFICATES_CONF select, matched as the trust
+# store check matches them, then a tab and those it already deselects. With
+# "apply", puts a '!' in front of the selecting lines: a new file beside it
+# with the same bytes otherwise, owner, group and mode, renamed over it only
+# if it is still the file that was read. A line is only taken when every
+# certificate in its file is a compromised root: deselecting a file drops
+# all of them.
 compromised_conf_lines() {
     as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
-import base64, errno, hashlib, os, re, sys, warnings
+import base64, errno, hashlib, os, re, stat, sys, tempfile, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -726,11 +721,12 @@ except AttributeError:  # this Python has no extended attributes (not Linux)
 except OSError as error:
     # None on this file system; if they can't be read, they can't be kept.
     attributes = [] if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP) else [None]
-if attributes or re.search(rb"[\r\\\x0b\x0c]", data):
+if attributes or re.search(rb"[\x00\r\\\x0b\x0c]", data):
     # An ACL or other attributes the new file would lose, or bytes that
-    # update-ca-certificates reads differently (its read loop keeps a CR and
-    # takes a backslash as an escape): leave the file to the administrator.
-    if mode == "rewrite":
+    # update-ca-certificates reads differently (its read loop keeps a CR,
+    # drops a NUL and takes a backslash as an escape): leave the file to the
+    # administrator.
+    if mode == "apply":
         sys.exit(1)
     print("\t")
     sys.exit(0)
@@ -749,10 +745,32 @@ for line in lines:
             found = compromised(directory.encode() + b"/" + entry)
     selected |= found
     out.append(b"!" + line if found else line)
-if mode == "rewrite":
-    sys.stdout.buffer.write(b"".join(out))
+if mode == "apply":
+    before = os.lstat(conf)
+    if not stat.S_ISREG(before.st_mode):    # such as a symbolic link
+        sys.exit(1)
+    fd, new = tempfile.mkstemp(prefix="." + os.path.basename(conf) + ".", dir=os.path.dirname(conf))
+    try:
+        with os.fdopen(fd, "wb") as target:
+            target.write(b"".join(out))
+            os.fchown(target.fileno(), before.st_uid, before.st_gid)
+            os.fchmod(target.fileno(), stat.S_IMODE(before.st_mode))
+            target.flush()
+            os.fsync(target.fileno())
+        with open(conf, "rb") as source:
+            unchanged = source.read() == data and os.lstat(conf).st_ino == before.st_ino
+        if not unchanged:   # someone else changed it meanwhile: theirs stands
+            raise OSError("changed while being repaired")
+        os.replace(new, conf)
+    except OSError:
+        os.unlink(new)
+        sys.exit(1)
 else:
-    print(", ".join(sorted(selected)) + "\t" + ", ".join(sorted(deselected & in_bundle() if deselected else ())))
+    # Only roots the store has now: one the conf selects but the store lacks
+    # (an edit not yet applied) needs no rebuild, which would apply the
+    # others too.
+    present = in_bundle()
+    print(", ".join(sorted(selected & present)) + "\t" + ", ".join(sorted(deselected & present)))
 EOF
 }
 
