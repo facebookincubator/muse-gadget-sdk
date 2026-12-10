@@ -28,6 +28,7 @@ import io
 import json
 import re
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -55,21 +56,29 @@ FIELD_NAMES = [
 ]
 
 
-def credential_fields() -> set[str]:
+def credential_fields(checkout: Path = ROOT.parent, sources: list[str] = FIELD_SOURCES) -> set[str]:
     """Field names in those sources with a credential-like part ("device_key",
-    "vm_auth_token"); not function or message names (lv_*, mg_*, muse_*)."""
+    "vm_auth_token"); not function or message names (lv_*, mg_*, muse_*).
+    Fails if a source is missing or has no files to scan (a moved directory
+    would otherwise empty the scan without a word)."""
     names: set[str] = set()
-    for top in FIELD_SOURCES:
-        for path in (ROOT.parent / top).rglob("*"):
-            within = path.relative_to(ROOT.parent).parts   # not the checkout's own path
+    for top in sources:
+        if not (checkout / top).is_dir():
+            raise AssertionError(f"credential field source {top}/ is missing; update FIELD_SOURCES")
+        scanned = 0
+        for path in (checkout / top).rglob("*"):
+            within = path.relative_to(checkout).parts   # not the checkout's own path
             if (path.suffix not in {".c", ".h", ".cpp", ".py", ".md", ".json", ".js"} or not path.is_file()
                     or {"third_party", "managed_components", "vendor", "tests", "build"} & set(within)):
                 continue
+            scanned += 1
             text = path.read_text(errors="ignore")
             for pattern in FIELD_NAMES:
                 for name in pattern.findall(text):
                     if set(name.split("_")) & CREDENTIAL_PARTS and not name.startswith(("lv_", "mg_", "muse_")):
                         names.add(name)
+        if not scanned:
+            raise AssertionError(f"credential field source {top}/ has no files to scan; update FIELD_SOURCES")
     return names
 
 
@@ -115,6 +124,21 @@ class RedactTest(unittest.TestCase):
             self.assert_clean(shown)
         out = redact.redact_record(creds)
         self.assertEqual((out["key_id"], out["key"]), ("k1", "volume"))   # not secrets: still readable
+
+    def test_the_credential_field_scan_fails_on_a_moved_source(self) -> None:
+        # A source directory that moved (or holds only skipped files) must not empty the scan.
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp)
+            (checkout / "a").mkdir()
+            (checkout / "a/fields.c").write_text('cJSON_AddStringToObject(o, "device_key", k);\n')
+            (checkout / "b/tests").mkdir(parents=True)
+            (checkout / "b/tests/fields.c").write_text('"vm_auth_token":\n')
+            (checkout / "b/notes.txt").write_text('"vm_auth_token":\n')
+            self.assertEqual(credential_fields(checkout, ["a"]), {"device_key"})
+            with self.assertRaisesRegex(AssertionError, r"source moved/ is missing"):
+                credential_fields(checkout, ["a", "moved"])
+            with self.assertRaisesRegex(AssertionError, r"source b/ has no files to scan"):
+                credential_fields(checkout, ["a", "b"])
 
     def test_every_credential_field_is_masked(self) -> None:
         # Every field the protocols, the firmware and the clients name like a
